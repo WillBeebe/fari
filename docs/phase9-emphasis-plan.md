@@ -1,0 +1,7 @@
+# Can the listener learn how much to hear in an afterthought?
+
+An extra equal-weight sign hurt 64-way retrieval. This is a subsequent method comparison. Use three new rendering and initialization seeds, 92001–92003, preserving the same 23 agents, scenes and train/test split. Fit both the original inquiry model and a single scalar per direction from 16 ordinary examples. Use no test examples to select its value.
+
+At practice, have the listener ask for an additional sign for each of her 16 demonstrations in catalogue order. The producer continues the same greedy pursuit one step after the ordinary energy threshold. The listener chooses a weight in {0, 1/16, 1/8, 1/4, 1/2, 3/4, 1} by average leave-one-out directional similarity to her received and locally calibrated sketches. Ties favor smaller weights. A zero weight ignores the extra sign. Freeze that value before the new exam.
+
+Keep identical sender messages, listener calibration, challenges and receipts between conditions. Use fresh renderings for the 64-way exam. On the 16 held-out targets, compare weighted, equal-weight, no extra sign, a fixed weight of 1/4 and displaced extra signs. Use the same uncertainty-selected 32 out of 64 positions per link. Transmit the calibrated decisions over Comlink. Count repairs, losses and tied choices. An improvement over full weight is harm reduction. Require an advantage over both silence and a fixed quarter-weight on every new seed before claiming that learning an individual weight helps beyond a simple policy. No deployment claim.

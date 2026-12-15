@@ -22,6 +22,10 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "afterthought": (
+        "Build standalone fari/emphasis.py, numpy only. Inputs x float or int (n,16) nonnegative word counts with nonempty rows, y (n,d) nonnegative listener observations with nonempty rows, more length n integer additional glyphs 0..15, n>=3. Function weight(x,y,more) returns Python float. Fit a ridge listener on L2-normalized count rows X and normalized observations Y, lambda=0.15, no intercept. Use exact leave-one-out coefficient matrices (batched solve or Sherman Morrison) to score predicting each omitted Y from x[i] + alpha * onehot(more[i]) via that omitted-fit listener, normalizing each prediction and measuring mean cosine to Y. Choose alpha from [0.,0.0625,0.125,0.25,0.5,0.75,1.] with highest mean, ties within 1e-10 go smaller. Validate inputs, compact deterministic efficient code, no IO or dependencies beyond numpy.",
+        "Build standalone fari/paired.py numpy only. Function changes(base, adjusted, mask) takes same-shape bool numpy arrays (directed_pairs,items) for correctness and subset mask. Return dict Python ints with keys n,before,after,fixed,lost,unchanged and improved_pairs,regressed_pairs,tied_pairs, ignore pairs with zero eligible entries in pair counts. Pairs are compared by net eligible correct. Validate inputs, no IO, short deterministic code.",
+    ),
     "improv": (
         "Build fari/motif.py Python numpy only. No semantic slots. Function learn(x,initial,steps=120) for finite nonnegative arrays x (n,d), initial (16,d), return learned row-unit-norm nonnegative dictionary (16,d) via multiplicative-update NMF using only x. Deterministic, initialize coefficients by overlap. Function sing(x,atoms,limit=5,cost=0.11) returns a list of tuples (one per input row) each 1..limit integer glyphs in 0..15. Greedy nonnegative matching pursuit choose the unit atom maximizing residual correlation, subtract optimal nonnegative projection, allow repeats, stop after first if next reduction of squared error divided by ORIGINAL squared norm is below cost. Use signed residual. No feature metadata, no input modification, no file access. Validate values. Compact code.",
         "Build fari/inquiry.py Python numpy only. Function ask(bag,asked) takes finite nonnegative array (n,16) of glyph counts and a list of distinct prior row indices. Return int unasked index maximizing predictive variance z.T @ inv(0.15*I + Z.T @ Z) @ z where rows z=L2-normalized count vectors, Z=normalized asked rows, ties choose first. Function listen(train,observed,test) learns ridge regression from L2-normalized 16-d glyph counts in train to listener perceptions observed (n,d) nonnegative floats with each observation unit normalized, predicts array (m,d) for normalized test counts (m,16), ridge=0.15. No intercept. Validate dimensions, finiteness and nonnegative entries. Compact deterministic numpy only. No file access.",
@@ -135,6 +139,7 @@ def plan(panel="design", models=MODELS):
         "translation",
         "rejoin",
         "improv",
+        "afterthought",
     )
     if build:
         criteria = "Return a standalone Python module as plain source only."

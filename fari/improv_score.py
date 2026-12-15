@@ -79,7 +79,7 @@ def score(folder):
         train_counts.append(counts(train))
         tests.append(counts(test))
         lengths.update(map(len, test))
-        unique.append(len(set(tuple(sorted(w)) for w in train + test)))
+        unique.append(len({tuple(sorted(w)) for w in train + test}))
         inventory.append(len({x for word in train for x in word}))
         baselines.append(
             [
