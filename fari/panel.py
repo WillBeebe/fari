@@ -22,6 +22,10 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "rejoin": (
+        "Build fari/partial.py, numpy and itertools only. Function fit_partial(x,y) takes integer ndarrays (n,3), n>=0, paired words in two alphabets, source glyphs 0..15 and target -1..15 where -1 is missing. Return (order,table) numpy integer arrays (3,) and (3,16). Target slot j is a one-to-one substitution of source slot order[j]. Select permutation minimizing sum over target slots of bidirectional errors from contingency counts excluding missing targets for each slot, ties lexicographic. table[j,g] gives most frequent observed target for source glyph g in that paired column or -1 for unseen. No guessing missing values, validate inputs, compact deterministic code. No I/O.",
+        "Build fari/adapt.py using numpy and itertools only. Function next_word(words,asked,aligned) -> int selects unasked index. words integer ndarray (n,3) unique source words glyphs 0..15. asked list of distinct indices. aligned integer ndarray (len(asked),3) translated glyphs 0..15 OR -1 erasures. Target column j is injective substitution of unknown source column p[j]. Enumerate plausible permutations via equality consistency of known pairs separately for each target slot. Prioritize candidate words maximizing expected number of still missing associations (source glyph not seen WITH a known target in this slot, sum counts across plausible permutations and target slots), then try to disambiguate orders by comparing equality with previous words, then first index. No knowledge of future erasures. Validate inputs, fail closed on inconsistent or exhausted data. Efficient for 24 words and 8 turns. No I/O.",
+    ),
     "translation": (
         "Build fari/lexicon.py using only numpy and itertools. Learn a translator from aligned examples of two opaque three-glyph dialects with unknown column permutation and private distinct glyph substitutions in each slot. Function fit(x,y) takes integer numpy arrays (n,3) of glyphs 0..15 (allow n=0), returns (order,table) numpy int arrays shapes (3,) and (3,16). For target column j, source column order[j], table[j,source_glyph] predicts its target glyph by most frequent aligned target or -1 if unobserved. Choose permutation minimizing summed bidirectional prediction errors on counts, ties lexicographically first. translate(words,order,table) returns mapped int array shape like words (m,3) with -1 per missing glyph. Validate inputs. No I/O, compact and deterministic.",
         "Build fari/curiosity.py, only numpy and itertools. A listener has a catalogue of unique foreign three-glyph words and wants to learn a column permutation and 3 substitution tables from a few demonstrations. Function choose(words, asked, aligned) -> int index of next unasked word. words integer ndarray (n,3) 0..15. asked list of distinct row indices, aligned int array (len(asked),3) of local translations learned so far in same order. Prioritize covering unseen (source column,glyph) pairs, break ties by disambiguating remaining plausible permutations via equality patterns, then deterministic lowest index. Validate inputs, ValueError when exhausted. No I/O. Compact, fast for n=24 and thousands of calls.",
@@ -116,7 +120,7 @@ def plan(panel="design", models=MODELS):
         if original
         else "Give a concrete methodological critique in at most 130 words."
     )
-    build = panel in ("inheritance", "correction", "calibration", "translation")
+    build = panel in ("inheritance", "correction", "calibration", "translation", "rejoin")
     if build:
         criteria = "Return a standalone Python module as plain source only."
     nodes = []

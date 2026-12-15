@@ -1,7 +1,8 @@
 """Phase VIII. Local descriptions and small, measured Fari sensory sketches."""
 
-from itertools import product
 import random
+from itertools import product
+
 import numpy as np
 
 DRAW = 1126226673
@@ -141,9 +142,11 @@ def preferences(data, percepts):
 
 def personalize(study, voice, out):
     """New projections only for local play. Optional external Mothers voice module."""
-    from tokenizer.notation import DIGITS
-    from .sensors import project
     import importlib.util
+
+    from tokenizer.notation import DIGITS
+
+    from .sensors import project
 
     spec = importlib.util.spec_from_file_location("ear", voice / "ear_model.py")
     ear = importlib.util.module_from_spec(spec)
