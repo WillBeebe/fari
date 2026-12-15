@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+*.npz
+*.npy
+*.safetensors
+.DS_Store
+*.jsonl
+*.json
+.env*
+wire/wire
+runs/
+private/
+
