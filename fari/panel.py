@@ -22,6 +22,14 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "improv": (
+        "Build fari/motif.py Python numpy only. No semantic slots. Function learn(x,initial,steps=120) for finite nonnegative arrays x (n,d), initial (16,d), return learned row-unit-norm nonnegative dictionary (16,d) via multiplicative-update NMF using only x. Deterministic, initialize coefficients by overlap. Function sing(x,atoms,limit=5,cost=0.11) returns a list of tuples (one per input row) each 1..limit integer glyphs in 0..15. Greedy nonnegative matching pursuit choose the unit atom maximizing residual correlation, subtract optimal nonnegative projection, allow repeats, stop after first if next reduction of squared error divided by ORIGINAL squared norm is below cost. Use signed residual. No feature metadata, no input modification, no file access. Validate values. Compact code.",
+        "Build fari/inquiry.py Python numpy only. Function ask(bag,asked) takes finite nonnegative array (n,16) of glyph counts and a list of distinct prior row indices. Return int unasked index maximizing predictive variance z.T @ inv(0.15*I + Z.T @ Z) @ z where rows z=L2-normalized count vectors, Z=normalized asked rows, ties choose first. Function listen(train,observed,test) learns ridge regression from L2-normalized 16-d glyph counts in train to listener perceptions observed (n,d) nonnegative floats with each observation unit normalized, predicts array (m,d) for normalized test counts (m,16), ridge=0.15. No intercept. Validate dimensions, finiteness and nonnegative entries. Compact deterministic numpy only. No file access.",
+    ),
+    "improv_review": (
+        "Stress test a synthetic assay of grammar-free signaling. Each of 23 separate learners sees raw local measured light, audio summaries for 48 scenes, learns its own 16 atoms without labels. Variable-length sparse words on shared alphabet. Listener requests examples maximizing glyph coverage, binds to own perception by shared attention. Predict an unseen composition among eight local choices, 16 unseen global compositions. Give leakage controls and limits.",
+        "Design an independent diagnostic for partner-specific vs general communication and for curiosity vs random in a 23-agent nonnegative sensory dictionary, variable-length production and ridge-listener game. No preset slots. Which interpretation would be overreach? No user data.",
+    ),
     "rejoin": (
         "Build fari/partial.py, numpy and itertools only. Function fit_partial(x,y) takes integer ndarrays (n,3), n>=0, paired words in two alphabets, source glyphs 0..15 and target -1..15 where -1 is missing. Return (order,table) numpy integer arrays (3,) and (3,16). Target slot j is a one-to-one substitution of source slot order[j]. Select permutation minimizing sum over target slots of bidirectional errors from contingency counts excluding missing targets for each slot, ties lexicographic. table[j,g] gives most frequent observed target for source glyph g in that paired column or -1 for unseen. No guessing missing values, validate inputs, compact deterministic code. No I/O.",
         "Build fari/adapt.py using numpy and itertools only. Function next_word(words,asked,aligned) -> int selects unasked index. words integer ndarray (n,3) unique source words glyphs 0..15. asked list of distinct indices. aligned integer ndarray (len(asked),3) translated glyphs 0..15 OR -1 erasures. Target column j is injective substitution of unknown source column p[j]. Enumerate plausible permutations via equality consistency of known pairs separately for each target slot. Prioritize candidate words maximizing expected number of still missing associations (source glyph not seen WITH a known target in this slot, sum counts across plausible permutations and target slots), then try to disambiguate orders by comparing equality with previous words, then first index. No knowledge of future erasures. Validate inputs, fail closed on inconsistent or exhausted data. Efficient for 24 words and 8 turns. No I/O.",
@@ -126,6 +134,7 @@ def plan(panel="design", models=MODELS):
         "calibration",
         "translation",
         "rejoin",
+        "improv",
     )
     if build:
         criteria = "Return a standalone Python module as plain source only."
