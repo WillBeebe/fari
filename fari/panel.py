@@ -22,6 +22,14 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "correction": (
+        "Build fari/revision.py. Use numpy and from .heritage_fit import fit, predict. No IO. Implement challenge(state,x,scout), return uint8 (48,3) equal 1 where predict(state,x) differs from scout else 0. Implement revise(state,x,mask,prior,roots,readings,order) returning (new,changed) where changed is bool array (3,), new is copy of state. state uint8 (3,15) one opaque row per output, fit(x,y,order) produces that shape. x uint8 (48,8), scout and each reading uint8 (48,3) glyphs in 0..15, mask binary uint8 (48,3), prior integer root in 0..22, roots integer array (4,) in 0..22 and readings uint8 (4,48,3), order uint8 permutation of 0..15. Validate shapes, dtypes and bounds. Ignore prior and exclude any duplicated roots entirely. Require at least 3 remaining distinct roots. If fewer or no challenge, return unchanged. For each cell take strict majority across independent readings. Fill unresolved cells using inherited prediction. Fit one candidate on all 48 examples. Replace a single output row only where challenged at least once AND all 48 cells have strict majority in that output AND candidate makes at least 3 fewer errors than inherited on these targets. Apply independently by column. No truth access. Avoid mutation. Under 105 lines.",
+        "Build fari/revision_stats.py. Python 3.12 with numpy, no IO. Implement compare(scores, seats, valid), where valid bool ndarray (506,16) indicates valid test cells (4 to 16 per world) and scores dict with keys exactly before, corrected, successor, frozen, shuffled, scout each bool ndarray of shape (506,16), and seats integer array (506,9) in range 0..22. Validate strictly, 9 distinct per row, all 22 per role. Compute each world accuracy only over valid entries, equally weight all 506 worlds. Return JSON-safe dict with rates mapping each key to mean world accuracy, intervals mapping each string corrected-before, successor-frozen, successor-shuffled, successor-scout to list [lo,hi] of Bonferroni simultaneous two-sided 95% paired difference percentile intervals over 10000 bootstrap draws (seed 712447) resampling entire worlds and same draws for all four contrasts, and by_final list of 23 accuracies of successor grouped on seat column 5. No IO. Under 70 lines.",
+    ),
+    "dissent": (
+        "Critique a Fari correction study. Reopen 506 inherited E learners in paired natural and single feedback-inverted conditions. E detects conflict with a scout on 48 exercises, asks for provenance and corroboration from three independent sensors plus D her teacher. Only majority supported changes may update. E teaches F on 48 other inputs and shuts down. 4-16 never seen tests per world. Identify strongest controls for confounding correction with refitting and leakage, and honest scoring.",
+        "A learner sees a contradiction, asks who originally saw it through signed Fari messages, discounts her own lineage, seeks two further witnesses, and passes the amended rule to F. Which echo, provenance, and inaccurate-scout tests would refute overclaiming epistemic agency? Synthetic tasks, no authority.",
+    ),
     "retention": (
         "Critique the interpretation of these synthetic Phase VI aggregate results, no tools. A and B teach C from noisy observations. C teaches D, D teaches E using new unlabeled exercises after restarting from 45-byte sparse tables. E matches C 99.17%, gets 82.99% correct vs label shuffles around 12%, copies 98.51% of C mistakes. A single column flip in A/B feedback reaches E 99.56%. Fixed label tie break yields identical results. What is demonstrated, what remains unsupported?",
         "Consider interpretation and release criteria, no tools. 506 synthetic teaching chains cover ordered pairs across a fixed cohort of 23 model sensor caches. Tables are relearned from new examples in Fari after process exit. Separate pilot will re-open only the final 45-byte table on fresh examples. Given 82.99% answers vs 70.15% unambiguous physical recovery, recommend which use cases should remain research-only and a decisive falsification experiment.",
@@ -92,7 +100,7 @@ def plan(panel="design", models=MODELS):
         if original
         else "Give a concrete methodological critique in at most 130 words."
     )
-    build = panel == "inheritance"
+    build = panel in ("inheritance", "correction")
     if build:
         criteria = "Return a standalone Python module as plain source only."
     nodes = []
