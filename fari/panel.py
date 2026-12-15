@@ -22,6 +22,10 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "teaching": (
+        "Phase V synthetic test. Two personal models observe independent private factors of an eight by eight event. In lessons the third sees only their encrypted opaque glyphs and the teacher's delayed outcome glyph. At test she must predict outcomes of unseen pairs by learning transformations between rows. Propose the hardest practical controls for target and ordering leaks, including negative controls that can exploit the split. No tools.",
+        "23 frozen agents rotate all ordered teacher-learner pairs via A=i-d B=i+d C=i for i=0..22 and d=1..22 mod 23. They see generated episodes from a single causal family. Recommend inferential units, honest uncertainty and a gate for evidence beyond one-view recall. Give a concrete blind test. No tools.",
+    ),
     "design": (
         (
             "Critique a design that fits a new learned two-factor discrete language on "
@@ -69,8 +73,8 @@ def compact(value):
 def plan(panel="design", models=MODELS):
     # Match the first panel's signed purpose, nonce and acceptance criteria.
     original = panel == "design"
-    name = "voyage" if original else "fari_evidence"
-    domain = "voyage/v1" if original else "fari/evidence/v1"
+    name = "voyage" if original else "fari_" + panel
+    domain = "voyage/v1" if original else f"fari/{panel}/v1"
     criteria = (
         "Return only the requested ballot."
         if original
@@ -78,7 +82,7 @@ def plan(panel="design", models=MODELS):
     )
     nodes = []
     for i, (question, model) in enumerate(zip(QUESTIONS[panel], models, strict=True)):
-        ident = ("fari" if original else "evidence") + str(i)
+        ident = ("fari" if original else panel) + str(i)
         prompt = PREFIX + question
         nodes.append(
             {
