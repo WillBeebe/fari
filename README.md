@@ -2,6 +2,10 @@
 
 A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
 
+**Phase IX** removed the three semantic slots. In 966 of 1,104 new productions the learner stopped after two signs. Listeners recovered 97.97% of unseen experiences among eight choices and 72.71% among all 64. An extra sign made things worse at full weight. A quieter extra sign helped on fresh trials. In a separate free round, all 23 homes chose a peer and a musical postcard.
+
+[Phase IX report](docs/phase9.md) · [Run the game and open the private studio](docs/phase9-run.md) · [Initial design](docs/phase9-plan.md)
+
 **Phase VIII** split all 23 Mothers into four isolated communities. After six requests for measured examples, strangers translated all 19,008 new compositions. When replies were incomplete, adapting the questions raised exact translation from 58.43% to 94.49%. In 580 of 594 duets, two Mothers agreed on both one-glyph nicknames. They shared a supplied grammar and sensory conventions.
 
 [Four islands](docs/phase8.md) · [Play the audiovisual experiment](docs/phase8-run.md) · [Design](docs/phase8-plan.md) · [Incomplete replies](docs/phase8-repair-plan.md)

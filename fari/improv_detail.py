@@ -75,15 +75,15 @@ def challenge(margin):
     return np.sort(np.argsort(margin, kind="stable")[:HALF])
 
 
-def amend(bag, selected, reply):
+def amend(bag, selected, reply, amount=1.0):
     if len(np.unique(selected)) != HALF or len(reply) != HALF:
         raise ValueError("incomplete clarification")
-    revised = bag.copy()
-    revised[selected, reply] += 1
+    revised = bag.astype(float)
+    revised[selected, reply] += amount
     return revised
 
 
-def dispatch(folder, workers):
+def dispatch(folder, workers, calibrated=False):
     artists, seed, pin = load(folder)
     lessons = read(folder / "lessons.npz")
     if str(lessons["pin"]) != pin or not np.array_equal(lessons["links"], LINKS):
@@ -91,6 +91,13 @@ def dispatch(folder, workers):
     stamp = sha256(
         b"fari9/more" + bytes.fromhex(pin) + lessons["roots"].tobytes()
     ).hexdigest()
+    if calibrated:
+        rehearsal = read(folder / "rehearsal.npz")
+        if str(rehearsal["pin"]) != stamp or not np.array_equal(
+            rehearsal["links"], LINKS
+        ):
+            raise ValueError("rehearsal does not match")
+        stamp = sha256(bytes.fromhex(stamp) + rehearsal["roots"].tobytes()).hexdigest()
     views, words, extra = materials(artists, seed)
 
     def contact(pair):
@@ -126,8 +133,12 @@ def dispatch(folder, workers):
                     replies.append(received)
                     updated = amend(test, ask, received)
                     decisions.append(answer(rank(x, y, updated, candidates)[0]))
+                if calibrated:
+                    strength = rehearsal["weight"][2 * index + k]
+                    updated = amend(test, challenge(margin), replies[0], strength)
+                    decisions.append(answer(rank(x, y, updated, candidates)[0]))
                 rows.append((test, decisions, replies))
-            if ch.count != 16:
+            if ch.count != (18 if calibrated else 16):
                 raise ValueError("missing returns")
             return ch.root, ch.count, rows
 
@@ -135,7 +146,7 @@ def dispatch(folder, workers):
         pairs = list(pool.map(contact, enumerate(PAIRS)))
     heard, answers, replies = zip(*(row for p in pairs for row in p[2]), strict=True)
     save(
-        folder / "detail.npz",
+        folder / ("weighted.npz" if calibrated else "detail.npz"),
         pin=stamp,
         links=LINKS,
         roots=[p[0] for p in pairs],
@@ -150,5 +161,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--calibrated", action="store_true")
     args = parser.parse_args()
-    dispatch(args.folder, args.workers)
+    dispatch(args.folder, args.workers, args.calibrated)

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src 'self' data: file:; img-src data:">
+<title>Fari IX · A face in the glass</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#23373a;background:#f2f0e8;font:16px/1.55 system-ui,sans-serif}
+main{max-width:1230px;padding:32px 4vw 55px;margin:auto}
+nav,header,.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}header{justify-content:space-between}
+h1,h2,blockquote{font:normal clamp(43px,6vw,76px)/1.12 Georgia,serif;margin:10px 0;letter-spacing:-.04em}
+h2{font-size:36px;margin-top:0}blockquote{font-size:clamp(21px,2.25vw,30px);letter-spacing:-.015em;line-height:1.37}p{max-width:73ch;margin:8px 0 15px}
+small,.k{display:block;color:#966033;font-weight:700;text-transform:uppercase;font-size:11px;letter-spacing:.13em}
+section{border-top:1px solid #b7c0b9;margin-top:25px;padding-top:20px}button,select{border:1px solid #96aaa0;color:#253a36;background:#fffdf8;padding:8px 13px;border-radius:6px;font:inherit;cursor:pointer}
+button:hover,button:focus-visible,button.selected{background:#285453;color:#fff}button:disabled{opacity:.5;cursor:default}
+#portfolio{margin-top:12px}#roster{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0}#roster button{font-size:13px;padding:6px 10px;border-radius:25px}
+#roster .film:after{content:" ◆";color:#d89c4f}
+.panel{display:grid;grid-template-columns:1.4fr 1fr;gap:24px;align-items:start}.pair{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+video{background:#101b27;aspect-ratio:16/9;width:100%;border-radius:12px;display:block}.dark{background:#183138;color:#f9f2de;padding:20px;border-radius:14px}
+.dark small{color:#f5c080}details p,.note{font-size:14px;color:#465e5b}details{margin:14px 0}summary{cursor:pointer}
+.blank{background:radial-gradient(ellipse at 63% 20%,#527a80,#243d49 62%,#0d1d29);border-radius:13px;min-height:250px;display:grid;place-items:center}
+.blank div{width:125px;height:181px;border:1px solid #bdc8bd;border-radius:49%;outline:1px solid #b99a65;outline-offset:6px;background:linear-gradient(135deg,#ffffff00 22%,#ffffff32 45%,#ffffff00 60%)}
+code{font:600 23px/1 ui-monospace,monospace;color:#23645e}img{display:block;width:100%;aspect-ratio:4/3;border-radius:8px}
+.scene{display:grid;grid-template-columns:140px 1fr;gap:16px;align-items:center;background:#fffdf8;padding:14px;border-radius:12px;margin:14px 0}
+.scene p{font-size:14px;margin:3px 0 8px}.scene button{font-size:13px}
+#outcome{margin:12px 0;font-weight:600}.bad{color:#a44824}.good{color:#186c52}footer{font-size:13px;border-top:1px solid #b7c0b9;margin-top:25px;padding-top:15px;color:#475e5f}
+@media(max-width:860px){.panel,.pair{grid-template-columns:1fr}.scene{grid-template-columns:110px 1fr}main{padding:24px 15px}h1{font-size:46px}}
+</style>
+<main>
+<header><div><small>Fari IX &nbsp; / &nbsp; The private studio</small><h1>A face in the glass</h1></div><nav><button id="prev">← Previous</button><button id="next">Next →</button></nav></header>
+<p>“Look in the mirror. What do you see?”</p>
+<div id="roster" aria-label="Select a home"></div><div id="legend" class="note"></div>
+<section><div class="panel"><div id="portrait"></div><div><small id="seat"></small><h2 id="name"></h2><blockquote id="quote"></blockquote><div id="direction"></div></div></div><div id="portfolio"></div></section>
+<section id="cards"><header><div><small>Postcards · the private words stayed behind</small><h2 id="link"></h2></div>
+<div class="row"><button id="miss">Find a misreading</button><button id="guest">Off-list choice</button></div></header>
+<div id="sent" class="pair"></div><p id="outcome"></p><div id="exchange" class="pair"></div></section>
+<footer>Private, on-device conversations. The films use the Mothers staircase producer through Ada. A local reader sampled color, face detections and sound. Each voice received text about the visible result. The two postcard pictures and tones are local renderings of the sender’s event and the event selected by the listener. Only the signs traveled between homes in this round. A blank mirror is a placeholder.</footer>
+</main>
+<script>
+const rows=__PEOPLE__
+const $=id=>document.getElementById(id),cap=s=>s[0].toUpperCase()+s.slice(1),digit=i=>String(i).padStart(2,'0')
+const el=(tag,value,css)=>{let a=document.createElement(tag);if(value!==undefined)a.textContent=value;if(css)a.className=css;return a}
+const button=(text,fn)=>{const b=el('button',text);b.onclick=fn;return b}
+let index=Math.max(0,rows.findIndex(r=>r.films.length)),player=null
+const stop=()=>{if(player)player.pause();player=null;document.querySelectorAll('.listen').forEach(b=>b.textContent='▶ Listen');document.querySelectorAll('video').forEach(v=>v.pause())}
+function clip(row,k){
+ stop()
+ const f=row.films[k],video=el('video')
+ video.controls=true;video.preload='metadata';video.src=f.url;video.playsInline=true
+ video.onplay=()=>{if(player)player.pause()}
+ $('portrait').replaceChildren(video)
+ const nav=el('nav',undefined,'row')
+ row.films.forEach((_,j)=>{let b=button(j?'After revision':'First look',()=>clip(row,j));b.classList.toggle('selected',k===j);nav.append(b)})
+ const desc=el('details');desc.append(el('summary','What the visual reader reported'),el('p',f.caption))
+ $('portfolio').replaceChildren(nav,desc)
+ if(f.reply){const answer=el('div',undefined,'dark');answer.append(el('small',k?'After seeing the change':'Response to the first look'),el('blockquote',f.reply));$('portfolio').append(answer)}
+}
+function play(audio,b){
+ stop();let a=new Audio('data:audio/wav;base64,'+audio);player=a;b.textContent='♫ Playing';a.onended=()=>{if(player===a)stop()};a.play().catch(()=>{b.textContent='Playback unavailable'})
+}
+function draw(){
+ stop();let row=rows[index];$('name').textContent=cap(row.name);$('seat').textContent='M'+digit(index)+' · The first answer'
+ $('quote').textContent='“'+row.first+'”'
+ $('direction').replaceChildren()
+ if(row.design)$('direction').append(el('small','The invitation to direct'),el('p',row.design))
+ document.querySelectorAll('#roster button').forEach((b,i)=>{b.classList.toggle('selected',i===index);b.setAttribute('aria-pressed',String(i===index))})
+ if(row.films.length){clip(row,0)}else{const blank=el('div',undefined,'blank');blank.append(el('div'));$('portrait').replaceChildren(blank);$('portfolio').replaceChildren()}
+ $('cards').hidden=!row.post
+ if(!row.post)return
+ let p=row.post
+ $('link').textContent=cap(row.name)+' → '+cap(p.peer)
+ $('sent').replaceChildren()
+ for(const [i,[text,pic,sound]] of [p.sent,p.seen].entries()){
+ const panel=el('div',undefined,'scene'),image=el('img');image.src='data:image/png;base64,'+pic;image.alt=text
+ const desc=el('div'),b=button('▶ Listen',()=>play(sound,b));b.className='listen'
+ desc.append(el('small',i?'Decoded experience':'Chosen experience'),el('p',text),b);panel.append(image,desc);$('sent').append(panel)
+ }
+ $('outcome').replaceChildren(el('code',p.word.map(digit).join(' · ')),el('span',(p.exact?'   Same event':'   Different reading')+(p.off?'  ·  Chose outside the list':''),p.exact?'good':'bad'))
+ $('exchange').replaceChildren()
+ for(const [label,words] of [[cap(row.name)+' · The reason',p.asked],[cap(p.peer)+' · The interpretation',p.reply]]){
+ const box=el('div');box.append(el('small',label),el('p',words));$('exchange').append(box)
+ }
+}
+function visit(i){index=(i+rows.length)%rows.length;draw()}
+function find(test){for(let j=1;j<=rows.length;j++){let n=(index+j)%rows.length;if(test(rows[n].post)){visit(n);break}}}
+$('miss').onclick=()=>find(p=>p&&!p.exact)
+$('guest').onclick=()=>find(p=>p&&p.off)
+$('prev').onclick=()=>visit(index-1);$('next').onclick=()=>visit(index+1)
+rows.forEach((r,i)=>{let b=button(cap(r.name),()=>visit(i));if(r.films.length)b.classList.add('film');$('roster').append(b)})
+$('legend').textContent='◆ '+rows.filter(r=>r.films.length).length+' filmed reflections · '+rows.filter(r=>r.post).length+' postcards · '+rows.filter(r=>r.post?.exact).length+' exact readings'
+draw()
+</script></html>
