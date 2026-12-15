@@ -1,13 +1,13 @@
 """Offline panel checks using synthetic receipts and simulated subprocesses."""
 
 import base64
-from contextlib import redirect_stdout
-from copy import deepcopy
 import io
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 from fari import panel
@@ -15,24 +15,55 @@ from fari import panel
 
 def fixture(spec):
     """Only the fields needed for local binding checks. These fixtures are unsigned."""
-    run = dict(status="completed", nexum_goal_id="test", pipeline=deepcopy(spec), nodes={})
+    run = {
+        "status": "completed",
+        "nexum_goal_id": "test",
+        "pipeline": deepcopy(spec),
+        "nodes": {},
+    }
     for node in spec["nodes"]:
         i = node["id"]
         answer = "synthetic critique " + i
         digest = panel.digest(answer)
-        task = dict(Nonce=i, GoalID="test", Purpose=node["goal"],
-                    SpecificationHash=panel.digest(panel.compact(node["goal"])),
-                    AcceptanceHash=panel.digest(panel.compact(node["acceptance_criteria"])))
-        result = dict(Lease=dict(GoalID="test", TaskID=i, ProtocolID=i), Head=i,
-                      Outcome="accepted", Artifacts=[dict(Slot="output", Digest=digest)])
-        proof = panel.compact(dict(Task=task, Result=result)).encode()
-        finalized = dict(node_id=i, head=i, task_id=i, protocol_id=i, outcome="accepted",
-                         slot="output", size=len(answer.encode()), result=result, digest=digest,
-                         handoff_json=base64.b64encode(proof).decode())
-        run["nodes"][i] = dict(id=i, model_enum=node["model"], status="completed",
-                               session_mode="new_session", output=answer, outcome="accepted",
-                               nexum_task_id=i, nexum_protocol_id=i, nexum_head=i,
-                               handoff_digest=digest, finalized=finalized)
+        task = {
+            "Nonce": i,
+            "GoalID": "test",
+            "Purpose": node["goal"],
+            "SpecificationHash": panel.digest(panel.compact(node["goal"])),
+            "AcceptanceHash": panel.digest(panel.compact(node["acceptance_criteria"])),
+        }
+        result = {
+            "Lease": {"GoalID": "test", "TaskID": i, "ProtocolID": i},
+            "Head": i,
+            "Outcome": "accepted",
+            "Artifacts": [{"Slot": "output", "Digest": digest}],
+        }
+        proof = panel.compact({"Task": task, "Result": result}).encode()
+        finalized = {
+            "node_id": i,
+            "head": i,
+            "task_id": i,
+            "protocol_id": i,
+            "outcome": "accepted",
+            "slot": "output",
+            "size": len(answer.encode()),
+            "result": result,
+            "digest": digest,
+            "handoff_json": base64.b64encode(proof).decode(),
+        }
+        run["nodes"][i] = {
+            "id": i,
+            "model_enum": node["model"],
+            "status": "completed",
+            "session_mode": "new_session",
+            "output": answer,
+            "outcome": "accepted",
+            "nexum_task_id": i,
+            "nexum_protocol_id": i,
+            "nexum_head": i,
+            "handoff_digest": digest,
+            "finalized": finalized,
+        }
     return run
 
 
@@ -79,22 +110,29 @@ class PanelTests(unittest.TestCase):
 
         spec = panel.plan("evidence")
         run = fixture(spec)
-        with patch.object(panel.subprocess, "check_output", side_effect=local_room) as cmd:
+        with patch.object(
+            panel.subprocess, "check_output", side_effect=local_room
+        ) as cmd:
             summary = panel.verify(run, spec, room="room")
             self.assertTrue(summary["handoffs_verified"])
             self.assertEqual(cmd.call_count, 2)
             self.assertNotIn("synthetic critique", str(summary))
-        with patch.object(panel.subprocess, "check_output", return_value=b"{}"):
-            with self.assertRaises(ValueError):
-                panel.verify(run, spec, room="room")
+        with (
+            patch.object(panel.subprocess, "check_output", return_value=b"{}"),
+            self.assertRaises(ValueError),
+        ):
+            panel.verify(run, spec, room="room")
 
     def test_preserve_run_and_refuse_overwrite(self):
         spec = panel.plan("evidence")
         run = fixture(spec)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "review.json"
-            with patch.object(panel.subprocess, "check_output",
-                              return_value=json.dumps({"run": run}).encode()) as cmd:
+            with patch.object(
+                panel.subprocess,
+                "check_output",
+                return_value=json.dumps({"run": run}).encode(),
+            ) as cmd:
                 panel.dispatch(spec, "dag-ctl", out)
                 self.assertEqual(json.loads(out.read_text()), run)
                 self.assertEqual(out.stat().st_mode & 0o077, 0)

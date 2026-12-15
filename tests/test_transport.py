@@ -1,10 +1,9 @@
 """Local disposable handsets only. Build with (cd wire && go build -o wire .)."""
 
-from hashlib import sha256
 import unittest
+from hashlib import sha256
 
 from fari.transport import _binding, circuit
-
 
 BUNDLE = sha256(b"Fari transport test").hexdigest()
 
@@ -51,8 +50,12 @@ class TransportTest(unittest.TestCase):
             a = ch.send("a", "part", [1, 2])
             b = ch.send("b", "part", [7])
             second = ch.send("a", "part", [3], a)
-            for sender, kind, ref in (("a", "end", a), ("b", "cancel", second),
-                                      ("b", "refer", second), ("b", "which", second)):
+            for sender, kind, ref in (
+                ("a", "end", a),
+                ("b", "cancel", second),
+                ("b", "refer", second),
+                ("b", "which", second),
+            ):
                 with self.assertRaises(ValueError):
                     ch.send(sender, kind, [], ref)
             finish = ch.send("a", "end", [4], second)
@@ -83,10 +86,16 @@ class TransportTest(unittest.TestCase):
             old = ch.send("b", "say", [1])
         with local() as ch:
             own = ch.send("a", "say", [2])
-            for args in [("b", "which", [], old), ("a", "which", [], own),
-                         ("b", "clarify", [3], own), ("b", "refer", []),
-                         ("a", "echo", []), ("b", "end", []),
-                         ("c", "say", [1]), ("a", "approve", [2])]:
+            for args in [
+                ("b", "which", [], old),
+                ("a", "which", [], own),
+                ("b", "clarify", [3], own),
+                ("b", "refer", []),
+                ("a", "echo", []),
+                ("b", "end", []),
+                ("c", "say", [1]),
+                ("a", "approve", [2]),
+            ]:
                 with self.subTest(args=args), self.assertRaises(ValueError):
                     ch.send(*args)
             for tokens in ([], [None], [True], [-1], [65536], [1.25], [7] * 257):

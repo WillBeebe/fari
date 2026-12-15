@@ -13,3 +13,5 @@ wire/wire
 runs/
 private/
 
+.ruff_cache/
+*.log

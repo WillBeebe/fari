@@ -1,17 +1,16 @@
 """Fari v0 signed streaming speech between two disposable local handsets."""
 
-from contextlib import contextmanager
-from dataclasses import dataclass
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import select
 import subprocess
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
 from time import monotonic
-
 
 _WIRE = Path(__file__).resolve().parent.parent / "wire" / "wire"
 _KINDS = ("say", "part", "end", "cancel", "which", "clarify", "echo", "teach", "refer")
@@ -85,11 +84,18 @@ class _Channel:
             raise RuntimeError("closed circuit")
         if sender not in ("a", "b") or kind not in _KINDS:
             raise ValueError("unknown sender or frame kind")
-        if (not isinstance(tokens, (list, tuple)) or len(tokens) > 256
-                or any(type(t) is not int or not 0 <= t <= 65535 for t in tokens)):
+        if (
+            not isinstance(tokens, (list, tuple))
+            or len(tokens) > 256
+            or any(type(t) is not int or not 0 <= t <= 65535 for t in tokens)
+        ):
             raise ValueError("expected at most 256 unsigned 16-bit tokens")
-        packet = {"from": sender, "kind": kind, "tokens": list(tokens),
-                  "salt": secrets.token_hex(16)}
+        packet = {
+            "from": sender,
+            "kind": kind,
+            "tokens": list(tokens),
+            "salt": secrets.token_hex(16),
+        }
         if reply_to is not None:
             self.read(reply_to)
             packet["reply_to"] = reply_to
@@ -104,12 +110,16 @@ class _Channel:
         if isinstance(r, dict) and set(r) == {"rejected"}:
             self._closed = False
             raise ValueError(r["rejected"])
-        if (type(r["seq"]) is not int or r["seq"] != self.count + 1
-                or any(r.get(k) != v for k, v in packet.items())
-                or r.get("reply_to") != reply_to
-                or any(type(t) is not int for t in r["tokens"])
-                or not all(re.fullmatch("[0-9a-f]{64}", r[k]) for k in ("id", "root"))
-                or r["id"] in self._frames or r["root"] in self._roots):
+        if (
+            type(r["seq"]) is not int
+            or r["seq"] != self.count + 1
+            or any(r.get(k) != v for k, v in packet.items())
+            or r.get("reply_to") != reply_to
+            or any(type(t) is not int for t in r["tokens"])
+            or not all(re.fullmatch("[0-9a-f]{64}", r[k]) for k in ("id", "root"))
+            or r["id"] in self._frames
+            or r["root"] in self._roots
+        ):
             raise RuntimeError("unexpected Fari receipt")
 
         received = tuple(r["tokens"])
@@ -119,8 +129,15 @@ class _Channel:
             received = tuple(self._parts.pop(sender)) + received
         elif kind == "cancel":
             self._parts.pop(sender)
-        frame = Frame(r["id"], r["from"], r["kind"], received, r.get("reply_to"),
-                      r["seq"], r["root"])
+        frame = Frame(
+            r["id"],
+            r["from"],
+            r["kind"],
+            received,
+            r.get("reply_to"),
+            r["seq"],
+            r["root"],
+        )
         self._frames[frame.id] = frame
         self._roots.add(frame.root)
         self.root = frame.root
@@ -137,8 +154,9 @@ def circuit(bundle, a, b, *, bridge=None):
     """
     pin = _binding(bundle, a, b)
     binary = _WIRE if bridge is None else Path(bridge).resolve()
-    with subprocess.Popen([binary, "-bundle", pin], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen(
+        [binary, "-bundle", pin], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as proc:
         ch = _Channel(proc)
         try:
             yield ch
