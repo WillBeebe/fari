@@ -26,7 +26,7 @@ def ask(bag, asked):
     used = np.zeros(len(rows), dtype=bool)
     for i in asked:
         if isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer)):
-            raise ValueError("Expected integer row indices")
+            raise ValueError("Expected integer row indices")  # noqa: TRY004
         if not 0 <= i < len(rows) or used[i]:
             raise ValueError("Expected distinct row indices within the bag")
         used[i] = True

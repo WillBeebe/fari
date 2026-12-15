@@ -26,7 +26,11 @@ def respond(vc, home, message):
         {"instructions": vc.current_prompt(home), "message": message}
     ).encode()
     run = subprocess.run(
-        [vc.ROOT / "bin/voice-reply"], input=request, capture_output=True, timeout=90
+        [vc.ROOT / "bin/voice-reply"],
+        input=request,
+        capture_output=True,
+        timeout=90,
+        check=False,
     )
     if run.returncode or not run.stdout:
         raise RuntimeError("local responder unavailable or declined generation")
