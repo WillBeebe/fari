@@ -187,8 +187,19 @@ def evaluate(s, held, gold, truth, verified):
             ]
         )
         auth[k] = count(unique[valid])
+    clear = np.array([np.all(w.anchors[:, 0] != w.anchors[:, 1]) for w, _ in held])
+    by_anchor = {}
+    for group, rows in (("unique", clear), ("ambiguous", ~clear)):
+        active = valid & rows[:, None]
+        by_anchor[group] = {
+            "worlds": int(rows.sum()),
+            "cells": int(active.sum()),
+            "repairs": int((active & repaired).sum()),
+            "regressions": int((active & regress).sum()),
+        }
     flipped = np.array([a["revised"][i, w.position] for i, (w, _) in enumerate(held)])
     return {
+        "by_anchor": by_anchor,
         "network": network,
         "worlds_asked": int(a["mask"].any((1, 2)).sum()),
         "worlds_changed": int(a["revised"].any(1).sum()),
@@ -227,6 +238,17 @@ def run(sensors, archive, case, trial):
     require(
         np.array_equal(verified["echo"][1], verified["echo"][2]), "echo changed memory"
     )
+    echo = verified["echo"][0]
+    original = verified["inverted"][0]
+    for key in ("x", "scout", "mask", "tx", "q"):
+        require(np.array_equal(echo[key], original[key]), "unmatched echo")
+    frozen = np.stack(
+        [
+            controls(s, i, st, original["scout"][i], original["ty"][i])["frozen"]
+            for i, st in enumerate(verified["inverted"][1])
+        ]
+    )
+    require(np.array_equal(frozen[s.valid], echo["answers"][s.valid]), "echo changed F")
     gold, truth = proctor(held)
     result = {k: evaluate(s, held, gold, truth, v) for k, v in verified.items()}
     report = {

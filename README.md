@@ -2,6 +2,10 @@
 
 A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
 
+**Phase VII** let E question a conflicting report and teach an amended rule to F. F retained 1,215 of 1,216 repairs and all 365 new mistakes. On fresh worlds the calibration follow-up preserved 265 repairs with zero observed regressions on unambiguous readings. Across all worlds F’s physical recovery remained 73.52%.
+
+[Phase VII findings](docs/phase7.md) · [Run the experiment](docs/phase7-run.md) · [Dependency releases](docs/ship.md#does-phase-vii-need-upstream-releases)
+
 **Phase VI** tested inheritance. Two observers taught C. C restarted from a 45-byte table and taught D on new examples. D did the same for E. On 32,384 unseen questions E matched C **99.17%** of the time, including **98.51%** of C’s mistakes. E got **82.99%** right. A separate restart with just E's tables and 32 fresh questions per world yielded **82.91%**.
 
 [Phase VI report](docs/phase6.md) · [Try a three-generation lesson](docs/phase6-run.md) · [Frozen design](docs/phase6-plan.md)

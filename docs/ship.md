@@ -1,6 +1,6 @@
 # What can ship from Fari?
 
-**Ship the notation candidate to researchers and pilot a read-only local viewer. Keep real obligations outside the language.** The assessment covers [Phase V](phase5.md), [Phase VI](phase6.md) and the pinned transport dependencies. No production deployment has been performed.
+**Ship the notation candidate to researchers and pilot a read-only local viewer. Keep real obligations outside the language.** The assessment covers [Phase V](phase5.md), [Phase VI](phase6.md), [Phase VII](phase7.md) and the pinned transport dependencies. No production deployment has been performed.
 
 | Scope | Decision | Evidence or missing requirement |
 | --- | --- | --- |
@@ -9,6 +9,20 @@
 | Two-teacher lessons | Keep in the lab. | The structured learner recovers many new combinations. The same symbols can refer to different observations by position and speaker. Full physical recovery peaks at 66.5% in the two primary runs. |
 | Persisted lessons | Research only. | In Phase VI a restarted final student reproduced 98.51% of the first student's mistakes. Preserve lineage when assessing independence. |
 | Personal models, original vocabulary, active agents | Keep private. Block automatic decisions. | The 2,048-entry model tokenizer was learned from private data. The synthetic notation vocabulary has no compatible embeddings. |
+
+## Does Phase VII need upstream releases?
+
+**No.** Fari implemented the question policy, declared origins, calibrated votes, persistence, audit and scoring through existing frame kinds. The 16-symbol channel and Fari Notation candidate remain unchanged. This work did not release, deploy or upgrade a dependency.
+
+| Component | Decision as of 15 December 2026 |
+| --- | --- |
+| Fari | Keep Phase VII a private research revision. A future research tag can package the experiments independently of the tokenizer. |
+| Nexum | The pinned revision `6b6d1d734615` includes the decision package added at [26c1217](https://github.com/WillBeebe/nexum/commit/26c1217aab15). The newest Go tag [v3.4.0](https://github.com/WillBeebe/nexum/tree/v3.4.0) lacks it. For a fully tagged dependency chain, prepare a Nexum release containing that additive API, such as v3.5.0, after the [consumer checks](https://github.com/WillBeebe/nexum/blob/cf07754404ad037aaf8b020081972c5676169afb/scripts/release/README.md). This phase did not perform the full upstream release preflight. |
+| Comlink | [v1.3.0](https://github.com/WillBeebe/comlink/releases/tag/v1.3.0) passed the bridge race tests, vet and the fresh cohort experiment with Fari’s existing Nexum pin. Main retains the original Comlink pin. The bridge still relies on an internal package. A supported endpoint adapter remains a separate integration project. |
+| Nectere | Used the local signed DAG runner. [v1.11.1](https://github.com/WillBeebe/nectere/releases/tag/v1.11.1) exists. No new worker or runtime capability was required. |
+| Mothers | Used the existing local handoff verifier and frozen model caches. No runtime or weight change. |
+
+[Comlink v1.3.0](https://github.com/WillBeebe/comlink/blob/v1.3.0/go.mod) and [Nectere v1.11.1](https://github.com/WillBeebe/nectere/blob/v1.11.1/go.mod) already reference post-tag Nexum revisions. To publish an entirely tagged chain, update their module pins after Nexum ships and test the consumers before releasing them. That is distribution work, separate from the correction experiment.
 
 ## Check the research candidate
 
