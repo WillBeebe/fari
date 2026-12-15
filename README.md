@@ -2,7 +2,9 @@
 
 A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
 
-**Phase V** gave two observers different views of the same synthetic event. A third Mother learned from their Fari messages and predicted all three outcome symbols on **78.1%** of unseen pairs. A changed rule cut accuracy to **5.3%** with the original learner. A learner that searches small tables reached **80.5%**. The trials establish teaching under a fixed schedule. Ordinary symbol IDs reproduced every first-trial prediction.
+**Phase VI** tested inheritance. Two observers taught C. C restarted from a 45-byte table and taught D on new examples. D did the same for E. On 32,384 unseen questions E matched C **99.17%** of the time, including **98.51%** of C’s mistakes. E got **82.99%** right. A separate restart with just E's tables and 32 fresh questions per world yielded **82.91%**.
+
+[Phase VI report](docs/phase6.md) · [Try a three-generation lesson](docs/phase6-run.md) · [Frozen design](docs/phase6-plan.md)
 
 [Phase V report](docs/phase5.md) · [What can ship](docs/ship.md) · [Fari Notation tokenizer](tokenizer/README.md)
 

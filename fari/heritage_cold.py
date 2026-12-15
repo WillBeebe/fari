@@ -90,6 +90,7 @@ def answer(case, out, workers):
 
 def grade(sensors, archive, case, out):
     from .heritage import compact, settings
+    from .heritage_fit import predict
     from .heritage_world import SEED, N, alphabets, encode, law, roster
     from .lightbox_score import counts, physical
 
@@ -123,10 +124,23 @@ def grade(sensors, archive, case, out):
     require(np.array_equal(a, again), "failed cold replay")
     hits = []
     states = []
+    shuffled, empty = [], []
+    rng = np.random.default_rng(648114)
+    memory = np.frombuffer((case / "E").read_bytes(), dtype=np.uint8).reshape(n, 3, 15)
+    # Destructive *offline* counterfactuals on copies. Never substitute a shuffled checkpoint.
+
     for i, (w, idx) in enumerate(items):
         lamps = law(np.random.default_rng([SEED + i, 4]))[idx]
         hits.append((a[i] == encode(w.lamp, lamps)).all(1))
         states.append(physical(a[i], lamps, w.anchors))
+        broken = memory[i].copy()
+        for row in broken:
+            size = 1 << int((row[:3] != 255).sum())
+            rng.shuffle(row[6 : 6 + size])
+        gold = encode(w.lamp, lamps)
+        shuffled.append((predict(broken, q[i]) == gold).all(1))
+        empty.append((encode(w.lamp, rng.integers(2, size=(32, 3))) == gold).all(1))
+
     require(
         stamp["ask"]["frames"] == 2 * n and stamp["reply"]["frames"] == n,
         "missing frames",
@@ -134,6 +148,8 @@ def grade(sensors, archive, case, out):
     return {
         "word": counts(np.stack(hits)),
         "physical": counts(np.stack(states)),
+        "scrambled_bins": counts(np.stack(shuffled)),
+        "no_state": counts(np.stack(empty)),
         "frames": 3 * n,
         "sessions": stamp["ask"]["sessions"] + stamp["reply"]["sessions"],
     }
