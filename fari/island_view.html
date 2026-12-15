@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Fari VIII · Four islands</title>
+<style>
+*{box-sizing:border-box}body{background:#111827;color:#faf0df;margin:0;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1220px;margin:auto;padding:34px 4vw}h1,h2,p{margin:0}
+h1{font:normal clamp(45px,7vw,84px)/1.15 Georgia,serif;letter-spacing:-.035em}
+h2{font:normal 31px/1.3 Georgia,serif;margin:12px 0}p{color:#c3d0da;max-width:80ch}
+section,footer{border-top:1px solid #38455a;margin-top:23px;padding-top:16px}
+.k,small{font-size:11px;display:block;font-weight:650;letter-spacing:.13em;text-transform:uppercase;color:#eeb865}
+header,.row,nav,.metrics{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+header{justify-content:space-between}.metrics{gap:16px 42px;margin-top:20px}
+.metrics b{display:block;font:28px Georgia;color:#a1e4d1}.metrics div{color:#adbdce;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}
+article{background:#202d41;border-radius:12px;overflow:hidden;border:1px solid #3c4d61}
+img{width:100%;display:block;aspect-ratio:4/3}.pad{padding:14px}article p{font-size:13px;margin-top:9px}
+code{font:600 16px/1.65 ui-monospace,monospace;color:#a1e4d1;white-space:nowrap}
+button,select{background:#26354d;color:#fff8ed;border:1px solid #566479;
+border-radius:7px;cursor:pointer;padding:7px 11px;font:inherit}button:hover,button:focus-visible,select:hover,
+button.active{background:#f2be72;color:#171b27;border-color:#f2be72}button:hover code,button.active code{color:inherit}
+button:disabled{opacity:.5}nav{margin:12px 0}.play{font-size:13px;width:100%;margin-top:8px}
+.miss{color:#ff997f}.pass{color:#9de2ce}#scene{font-size:16px}.bar{background:#192639;padding:14px;border-radius:10px}
+#questions{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin:14px 0}
+#questions button{padding:9px 1px;font-size:12px}#questions code{font-size:12px;display:block}
+#questions i{font-style:normal;opacity:.8}summary{cursor:pointer}details{margin:15px 0}
+canvas{width:208px;image-rendering:pixelated}label{font-size:14px;color:#c8d5e6}
+footer{font-size:13px}#history{display:flex;overflow-x:auto;gap:16px}#history div{flex:none}
+#history b{font-size:13px}#caseNote{max-width:78ch}#evidence{display:flex;gap:20px;flex-wrap:wrap}
+@media(max-width:950px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}#questions{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:540px){.grid{grid-template-columns:1fr}#questions{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:20px 14px}#scene{width:100%}}
+</style>
+<main>
+<header><div><div class="k">Fari / VIII &nbsp; · &nbsp; A listening room for 23 Mothers</div>
+<h1>Four islands</h1></div><label>Replay &nbsp;<select id="run"></select></label></header>
+<p id="invite"></p><div id="totals" class="metrics"></div>
+<section><div class="row"><button id="prev" aria-label="Previous scene">←</button>
+<select id="scene" aria-label="Unseen scene"></select><button id="next" aria-label="Next scene">→</button></div>
+<div id="art" class="grid"></div>
+<p>One event, four renderings and four ways to say it. Play the original one-second stimuli. The words below each picture use Fari’s four-bit glyphs. These sounds inspired local observations. The exam carried only the words.</p></section>
+<section><div class="k">The crossing · both directions</div>
+<nav><label>From <select id="speaker"></select></label><button id="swap" aria-label="Swap roles">⇄</button>
+<label>To <select id="listener"></select></label><button id="gain">Find a repair</button>
+<button id="loss">Find a setback</button><button id="miss">Find a miss</button></nav>
+<div id="answers" class="grid"></div><p id="caseNote"></p>
+<h2>What would you ask next?</h2>
+<p>Each column shows the next word the listener asked about. Top is her own choice. Bottom replays her choices from another lesson. Both received the same pattern of incomplete replies here. Pick a question to inspect the actual Fari reply.</p>
+<div id="questions"></div><div class="bar" id="evidence"><canvas width="208" height="128" id="sketch" aria-label="Light samples on the left, energy and spectral readings on the right"></canvas>
+<div><div id="reply"></div><p>Four by four light samples at left. Eight beats with levels and pitch bands at right.<br>A dash means the listener could not name that part.</p></div></div>
+<details><summary>Inspect all 88 glyphs of this reply</summary><div id="raw"></div></details>
+</section>
+<section><div class="k">After the exam</div><h2>A nickname between two</h2>
+<p id="duetNote"></p><nav><button id="converged">Find agreement</button><button id="disagree">Find disagreement</button></nav>
+<div class="bar" id="history"></div></section>
+<footer><p>Private local replay. Aggregate counts cover the loaded runs. Each run uses the same 23 frozen personal encoders. Illustrated sounds are original studies inspired by musical practices. Personal models processed local descriptions of measurements. Slot structure, perception rules and the games were supplied.</p></footer>
+</main>
+<script>
+const d=__DATA__
+const $=id=>document.getElementById(id), label=i=>'M'+String(i).padStart(2,'0')
+const glyph=v=>v<0?'–':String(v).padStart(2,'0'), word=x=>x.map(glyph).join('·')
+const equal=(x,y)=>word(x)===word(y), option=(k,v)=>new Option(v,k)
+let ri=0,ix=0,scene=0,q=0,player=null
+const run=()=>d.runs[ri], call=()=>run().calls[ix]
+const percent=(a,b)=>(100*a/b).toFixed(2)+'%'
+const sum=f=>d.runs.reduce((a,r)=>a+f(r.checks),0)
+const n=sum(c=>c.feedback[0].n)
+$('totals').innerHTML=[[percent(sum(c=>c.controls.curve[0][5].exact),n),'six full replies'],
+[percent(sum(c=>c.feedback[0].exact),n),'adaptive, incomplete replies'],[percent(sum(c=>c.feedback[2].exact),n),'replayed questions'],
+[sum(c=>c.duet.agree.at(-1))+' / '+sum(c=>c.sessions?c.duet.n/32:0),'pairs agreeing on both nicknames']]
+.map(([a,b])=>'<div><b>'+a+'</b>'+b+'</div>').join('')
+$('invite').textContent='“'+d.invitation+'”'
+d.runs.forEach((r,i)=>$('run').add(option(i,'Run '+(i+1)+' · '+r.seed)))
+d.descriptions.forEach((s,i)=>$('scene').add(option(i,(i+1)+' / 16   '+s)))
+const title=['Fado','Morin khuur','Gamelan','Marimba']
+const who=i=>label(i)+' · '+title[d.home[i]]
+for(let i=0;i<23;i++)$('speaker').add(option(i,who(i)))
+function pick(a,b){ix=run().calls.findIndex(x=>x.a===a&&x.b===b); q=0; render()}
+function show(delta){scene=(scene+delta+16)%16;render()}
+$('prev').onclick=()=>show(-1);$('next').onclick=()=>show(1)
+$('run').onchange=e=>{ri=+e.target.value;render()}
+$('scene').onchange=e=>{scene=+e.target.value;render()}
+$('swap').onclick=()=>pick(call().b,call().a)
+$('speaker').onchange=e=>{const a=+e.target.value;pick(a,d.home[a]!==d.home[call().b]?call().b:run().calls.find(c=>c.a===a).b)}
+$('listener').onchange=e=>pick(call().a,+e.target.value)
+function locate(f){
+ const count=run().calls.length*16
+ for(let i=1;i<=count;i++){
+ const index=(ix*16+scene+i)%count,c=run().calls[Math.floor(index/16)],s=index%16
+ if(f(c,s,equal(c.own[s],c.want[s]),equal(c.replay[s],c.want[s]))){
+ ix=Math.floor(index/16);scene=s;q=Math.max(0,c.questions[0].findIndex((w,t)=>!equal(w,c.questions[1][t])));render();return
+ }}
+}
+$('gain').onclick=()=>locate((c,s,a,b)=>a&&!b)
+$('loss').onclick=()=>locate((c,s,a,b)=>!a&&b)
+$('miss').onclick=()=>locate((c,s,a)=>!a)
+const agree=c=>equal(...c.history.at(-1))
+$('converged').onclick=()=>locate(c=>agree(c)&&c!==call())
+$('disagree').onclick=()=>locate(c=>!agree(c)&&c!==call())
+function stop(){if(player)player.pause();player=null;document.querySelectorAll('.play').forEach(b=>b.textContent='▶  Listen')}
+function sound(i,b){
+ stop();const audio=new Audio('data:audio/wav;base64,'+run().clips[i][scene][1]);player=audio;b.textContent='♫  Playing'
+ audio.onended=()=>{if(player===audio)stop()};audio.play().catch(()=>{b.textContent='Play unavailable'})
+}
+function trace(){
+ const c=call()
+ $('questions').innerHTML=c.masks.map((m,t)=>'<button class="'+(q===t?'active':'')+'">'+(t+1)+' · '+['light','sound','both'][m]+'<code>'+word(c.questions[0][t])+'</code><i><code>'+word(c.questions[1][t])+'</code></i></button>').join('')
+ Array.from($('questions').children).forEach((b,t)=>b.onclick=()=>{q=t;trace();$('questions').children[t].focus()})
+ const arr=c.evidence[q],ctx=$('sketch').getContext('2d')
+ ctx.clearRect(0,0,208,128)
+ arr.forEach((v,i)=>{
+ let x,y,size
+ if(i<16){size=20;x=i%4*20;y=24+20*Math.floor(i/4)}
+ else{size=13;x=100+13*(i<24?i-16:Math.floor((i-24)/8));y=i<24?4:113-(i-24)%8*13}
+ ctx.fillStyle='rgb('+[15+v*15,25+v*10,43+v*4].join(',')+')';ctx.fillRect(x,y,size-1,size-1)
+ })
+ $('reply').innerHTML='<small>Question '+(q+1)+' · which → clarify</small><code>'+word(c.questions[0][q])+' → '+word(c.responses[q])+'</code>'
+ $('raw').innerHTML=arr.map((v,i)=>(i%8?'':'<br>')+'<code>'+glyph(v)+' </code>').join('')
+}
+function render(){
+ stop();const r=run(),c=call(),s=scene,g=c.want[s]
+ $('scene').value=s;$('speaker').value=c.a;$('listener').replaceChildren()
+ r.calls.filter(x=>x.a===c.a).forEach(x=>$('listener').add(option(x.b,who(x.b))));$('listener').value=c.b
+ $('art').innerHTML=d.names.map((name,i)=>'<article><img src="data:image/png;base64,'+r.clips[i][s][0]+'" alt="'+name+' · '+d.descriptions[s]+'"><div class="pad"><small>'+title[i]+' · '+d.seats[i].length+' seats</small><code>'+word(r.dialects[i][s])+'</code><button class="play" aria-label="Play '+title[i]+'">▶  Listen</button><p>'+d.cards[i]+'</p></div></article>').join('')
+ document.querySelectorAll('.play').forEach((b,i)=>b.onclick=()=>sound(i,b))
+ $('answers').innerHTML=[['Sent by '+label(c.a),c.said[s]],['Full replies',c.full[s]],['Adaptive',c.own[s]],['Replayed',c.replay[s]]].map(([name,w],i)=>'<article class="pad"><small>'+name+'</small><code class="'+(i&&!equal(w,g)?'miss':'')+'">'+word(w)+'</code><p>'+(i?(equal(w,g)?'Exact':w.includes(-1)?'Incomplete':'Wrong word'):'Bare exam word')+'</p></article>').join('')
+ $('caseNote').innerHTML='The expected word for '+who(c.b)+' was <code>'+word(g)+'</code>. Six complete examples and eight partly obscured examples were taught separately.'
+ $('duetNote').textContent=label(c.a)+' (top) and '+label(c.b)+' (bottom) proposed one glyph each for scenes 1 and 12. '+(agree(c)?'They settled on the same two signs.':'They still disagreed after six rounds.')
+ $('history').innerHTML=c.history.map(([a,b],i)=>'<div><small>'+(i?'Turn '+i:'Start')+'</small><code>'+word(a)+'<br>'+word(b)+'</code></div>').join('')
+ trace()
+}
+render()
+</script></html>

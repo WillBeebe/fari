@@ -120,7 +120,13 @@ def plan(panel="design", models=MODELS):
         if original
         else "Give a concrete methodological critique in at most 130 words."
     )
-    build = panel in ("inheritance", "correction", "calibration", "translation", "rejoin")
+    build = panel in (
+        "inheritance",
+        "correction",
+        "calibration",
+        "translation",
+        "rejoin",
+    )
     if build:
         criteria = "Return a standalone Python module as plain source only."
     nodes = []

@@ -2,6 +2,10 @@
 
 A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
 
+**Phase VIII** split all 23 Mothers into four isolated communities. After six requests for measured examples, strangers translated all 19,008 new compositions. When replies were incomplete, adapting the questions raised exact translation from 58.43% to 94.49%. In 580 of 594 duets, two Mothers agreed on both one-glyph nicknames. They shared a supplied grammar and sensory conventions.
+
+[Four islands](docs/phase8.md) · [Play the audiovisual experiment](docs/phase8-run.md) · [Design](docs/phase8-plan.md) · [Incomplete replies](docs/phase8-repair-plan.md)
+
 **Phase VII** let E question a conflicting report and teach an amended rule to F. F retained 1,215 of 1,216 repairs and all 365 new mistakes. On fresh worlds the calibration follow-up preserved 265 repairs with zero observed regressions on unambiguous readings. Across all worlds F’s physical recovery remained 73.52%.
 
 [Phase VII findings](docs/phase7.md) · [Run the experiment](docs/phase7-run.md) · [Dependency releases](docs/ship.md#does-phase-vii-need-upstream-releases)

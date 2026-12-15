@@ -1,6 +1,6 @@
 # What can ship from Fari?
 
-**Ship the notation candidate to researchers and pilot a read-only local viewer. Keep real obligations outside the language.** The assessment covers [Phase V](phase5.md), [Phase VI](phase6.md), [Phase VII](phase7.md) and the pinned transport dependencies. No production deployment has been performed.
+**Ship the notation candidate to researchers and pilot a read-only local viewer. Keep real obligations outside the language.** The assessment covers [Phase V](phase5.md), [Phase VI](phase6.md), [Phase VII](phase7.md), [Phase VIII](phase8.md) and the pinned transport dependencies. No production deployment has been performed.
 
 | Scope | Decision | Evidence or missing requirement |
 | --- | --- | --- |
@@ -9,6 +9,10 @@
 | Two-teacher lessons | Keep in the lab. | The structured learner recovers many new combinations. The same symbols can refer to different observations by position and speaker. Full physical recovery peaks at 66.5% in the two primary runs. |
 | Persisted lessons | Research only. | In Phase VI a restarted final student reproduced 98.51% of the first student's mistakes. Preserve lineage when assessing independence. |
 | Personal models, original vocabulary, active agents | Keep private. Block automatic decisions. | The 2,048-entry model tokenizer was learned from private data. The synthetic notation vocabulary has no compatible embeddings. |
+
+## Does Phase VIII need upstream releases?
+
+No. The existing Fari notation, pinned Comlink and pinned Nexum revisions carried every exchange. Nectere produced application-side learners, with no change to Nectere itself. The 88-glyph measurement format and nickname conventions are experimental and local to this game. They do not define new universal tokenizer meanings. Keep derived preferences and pair transcripts private. The Phase VII guidance for an independent distribution still applies.
 
 ## Does Phase VII need upstream releases?
 
