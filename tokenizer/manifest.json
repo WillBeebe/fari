@@ -1,0 +1,75 @@
+{
+  "atomic_ids": {
+    "<00>": 0,
+    "<01>": 1,
+    "<02>": 2,
+    "<03>": 3,
+    "<04>": 4,
+    "<05>": 5,
+    "<06>": 6,
+    "<07>": 7,
+    "<08>": 8,
+    "<09>": 9,
+    "<10>": 10,
+    "<11>": 11,
+    "<12>": 12,
+    "<13>": 13,
+    "<14>": 14,
+    "<15>": 15,
+    "<cancel>": 19,
+    "<clarify>": 21,
+    "<echo>": 22,
+    "<end>": 18,
+    "<part>": 17,
+    "<refer>": 24,
+    "<say>": 16,
+    "<teach>": 23,
+    "<which>": 20
+  },
+  "bytes_alphabet": 256,
+  "contract": "fari-notation/1",
+  "files": {
+    "tokenizer.json": {
+      "bytes": 24256,
+      "sha256": "92114984fc45628b5456dd0e314a4547fd948ecdb0d4a45a9120348e5be94bfe"
+    },
+    "tokenizer_config.json": {
+      "bytes": 121,
+      "sha256": "64edb16772da4e4368b52363669d8d7de58c6ea721f0bdd9afd02efd15bcbea0"
+    }
+  },
+  "library": {
+    "tokenizers": "0.23.3"
+  },
+  "merges": 231,
+  "private_checkpoint_compatible": false,
+  "release": "1.0.0-rc.1",
+  "training": {
+    "min_frequency": 3,
+    "rows": 4096,
+    "source": "synthetic only, build.py examples()",
+    "unique_rows": 4096,
+    "utf8_lf": {
+      "bytes": 397312,
+      "sha256": "a23af2e4d5b0bc59cdf7fc3b30353b9440e5bc01cd37bdee7d2dd4980286123f"
+    }
+  },
+  "vocab_size": 512,
+  "wire": {
+    "kind_separate": true,
+    "kinds": [
+      "say",
+      "part",
+      "end",
+      "cancel",
+      "which",
+      "clarify",
+      "echo",
+      "teach",
+      "refer"
+    ],
+    "payload_max": 15,
+    "payload_min": 0,
+    "version": "fari/stream/v0"
+  }
+}
