@@ -2,7 +2,7 @@
 
 ## Frozen design
 
-Use the original and feedback-inverted E memories from Phase VI. Keep the original D as their respective immediate teacher. For each rotation i,d (i = 0…22, d = 1…22), assign A through I to i + kd modulo 23, with k = −1…7. There are 506 chains, with 22 appearances per seat per role. All nine roles in each chain are distinct.
+Use the original and feedback-inverted E memories from Phase VI. Keep the original D as their respective immediate teacher. The preflight roster check caught an ordering typo for B and C before any trials. The following order matches the archived Phase VI roster. For each rotation i,d (i = 0…22, d = 1…22), assign A through I to i + kd modulo 23, with k = (−1, 1, 0, 2, 3, 4, 5, 6, 7). There are 506 chains, with 22 appearances per seat per role. All nine roles in each chain are distinct.
 
 Reopen 45-byte memories with their original configuration checks. Repurpose 48 previously unlabelled Phase VI exam inputs for challenges. Reserve the 16 other exam inputs plus the 32 previous cold questions for onward teaching. Neither block appeared in a prior lesson. Test on **every remaining input never seen in Phase VI**, excluding physical events, noisy words, training, exams and the cold reserve. The number varies from 4 to 16 per world. No physical test label participates in selection or fitting.
 
