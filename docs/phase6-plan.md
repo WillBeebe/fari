@@ -1,0 +1,22 @@
+# Phase VI · Persistence before interpretation
+
+We ask whether E can learn something about the original event after A and B disappear and C and D each restart from local state. This is an engineering test of learning by demonstration. No actions, commitments or real home messages are permitted.
+
+## Frozen design
+
+Use all 506 rotations A = i−d, B = i+d, C = i, D = i+2d, E = i+3d modulo 23. For each nonzero d and each i, allocate one world, starting at seed 614231 and incrementing in rotation order. Every pair of roles sees all ordered distinct seats. Independent random wiring makes each of three lamps depend on the parity of three of eight private binary controls with a hidden polarity. Use both panels per lamp, distinct supports and three independent rows over GF(2). No parity operation, labels, wiring, seeds, history, metadata or other teacher states are available to the learner. The experiment provides the schedule, alignment, column roles, two alternatives per position and a bias toward small lookup tables.
+
+1. A and B observe four controls apiece using the frozen personal sensor cache with randomized weather from Phase V. A later sees lamps 1 and 3. B sees lamp 2. They send 48 examples through encrypted Comlink circuits. Retire those teachers before fitting C. Retain only derived audit records outside the learner.
+2. C, D and E each fit their own small lookup tables from the 48 received pairs. Use each recipient's private glyph order for tie breaks. The only fitted state is 45 bytes per world. Save it locally, bind it to its generation, role order, condition and run, and terminate the fitting process. Restart a predictor from the validated state and new unlabeled inputs. Verify identical predictions after restart. Neither state bytes nor the old demonstrations cross a teaching link.
+3. A blind scheduler supplies C a fresh set of 48 opaque input words. C teaches D with her own guesses. After a new restart D teaches E on a further 48. Use fixed-length Fari blocks. Set aside another 64 queries for a common exam, unseen by all three during fitting or teaching. Transmit exam answers only after E is frozen. There is no answer feedback. Require disjoint physical input tuples and disjoint received input words across all four blocks. Exclude both the original physical inputs and their perceived versions before sampling later blocks. Never condition the split on outcomes.
+4. In a second encrypted chain change just one randomly chosen column of A/B's initial **feedback**, swapping its two local glyphs. Hold all other examples, identities, local orders, queries and wiring fixed. Measure how often E changes exactly that output and preserves the others. This probes causation by the lesson, including the possibility of inherited error.
+
+## Scoring and controls
+
+The primary outcome is E's exact three-symbol prediction against the canonical lamp codes for the underlying input. Resolve collapsed calibration pairs deterministically with the two distinct sensor codes for constructing the exercise, and separately report physical recovery using the original anchors, counting ambiguous readings as errors. Report C, D, E accuracy, agreement, fraction of C's correct and incorrect predictions preserved, repairs, and per-seat sensitivity.
+
+Compute matched offline controls with the same learner. Permute whole outcome rows inside C→D and D→E separately. Substitute an independent rule at the first relay using the same alphabet. Give an empty learner the unordered two-symbol output alphabet with uniform guesses. Include clean-sensor replay to separate perception losses from retransmission. Do not count these offline controls as sent frames.
+
+Require at least 50% exact E accuracy, at least 80% fidelity to C, and a simultaneous 95% lower bound above +15 percentage points against shuffled C→D, unrelated and empty controls. Require at least 80% exact response to the one-column intervention. Use 10,000 paired whole-world resamples with Bonferroni adjustment over the three controls and E minus C. Show the second-link shuffle separately. Require complete transport and restart checks. Include all worlds and publish failures. A pass is conditional on this structured family, fixed roster and supplied learner.
+
+The scoring and scheduling harness is trusted. Process separation tests data flow and durability in a single-host simulation. It provides no cross-host guarantee. No personal weights are updated and no production decisions are authorized.
