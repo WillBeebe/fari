@@ -22,6 +22,14 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "translation": (
+        "Build fari/lexicon.py using only numpy and itertools. Learn a translator from aligned examples of two opaque three-glyph dialects with unknown column permutation and private distinct glyph substitutions in each slot. Function fit(x,y) takes integer numpy arrays (n,3) of glyphs 0..15 (allow n=0), returns (order,table) numpy int arrays shapes (3,) and (3,16). For target column j, source column order[j], table[j,source_glyph] predicts its target glyph by most frequent aligned target or -1 if unobserved. Choose permutation minimizing summed bidirectional prediction errors on counts, ties lexicographically first. translate(words,order,table) returns mapped int array shape like words (m,3) with -1 per missing glyph. Validate inputs. No I/O, compact and deterministic.",
+        "Build fari/curiosity.py, only numpy and itertools. A listener has a catalogue of unique foreign three-glyph words and wants to learn a column permutation and 3 substitution tables from a few demonstrations. Function choose(words, asked, aligned) -> int index of next unasked word. words integer ndarray (n,3) 0..15. asked list of distinct row indices, aligned int array (len(asked),3) of local translations learned so far in same order. Prioritize covering unseen (source column,glyph) pairs, break ties by disambiguating remaining plausible permutations via equality patterns, then deterministic lowest index. Validate inputs, ValueError when exhausted. No I/O. Compact, fast for n=24 and thousands of calls.",
+    ),
+    "islands_review": (
+        "Four isolated naming games (23 frozen text encoders plus learned lexicons) invent triples for visual position, melody and rhythm. Foreigners see a shuffled catalogue then request measured four-bit pixel and spectral thumbnails in Fari for a few words. Test translation of new combinations from bare words. What critical leakage controls and limits should we include?",
+        "Audit this synthetic design. 23 private learners invent triples in four independent groups, then 396 directed pairs use Fari questions with iconic audiovisual demonstrations to induce translation. One fixed world plus independent replications, withheld compositions, shuffle and muted controls. Suggest strongest test that this was bilateral communication and not just an imposed cipher.",
+    ),
     "calibration": (
         "Write standalone Python module fari/calibration_vote.py, numpy only. Function consensus(roots,prior,flags,readings) returns (targets,available). roots integer array (6,) ids in 0..22, prior int source id 0..22, flags uint8 (6,3) binary indicates observer can distinguish a particular lamp's two states on calibration. readings uint8 (6,48,3) labels in 0..15. Reject malformed shapes, dtypes or ranges. Remove prior and duplicated roots entirely. Per output choose first five eligible flagged in original order if >=5 else first three if >=3 else abstain. Require strict majority on all 48 rows in that column. Return targets uint8 (48,3) with winning glyphs (zeros on abstained columns) and available bool (3,). Do not mutate inputs. No tools or IO, under 60 lines.",
         "Write Python module fari/calibration_stats.py numpy only with function interval(before,after,valid). Inputs bool ndarray (506,16) matrices marking per-cell hits and valid. Validate strictly, ignore empty worlds, reject zero total. For each nonempty world compute before and after accuracies restricted to valid cells. Return JSON-safe dict: worlds (count), before and after (unweighted mean world accuracies), gain (after minus before paired mean), bounds (two floats as list, paired two-sided percentile interval with Bonferroni for four contrasts, family 95%, seed 712900 and 10000 resamples over retained worlds). Batch for memory. Under 45 lines. No IO.",
@@ -108,7 +116,7 @@ def plan(panel="design", models=MODELS):
         if original
         else "Give a concrete methodological critique in at most 130 words."
     )
-    build = panel in ("inheritance", "correction", "calibration")
+    build = panel in ("inheritance", "correction", "calibration", "translation")
     if build:
         criteria = "Return a standalone Python module as plain source only."
     nodes = []
