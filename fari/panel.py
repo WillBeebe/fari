@@ -22,6 +22,18 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "retention": (
+        "Critique the interpretation of these synthetic Phase VI aggregate results, no tools. A and B teach C from noisy observations. C teaches D, D teaches E using new unlabeled exercises after restarting from 45-byte sparse tables. E matches C 99.17%, gets 82.99% correct vs label shuffles around 12%, copies 98.51% of C mistakes. A single column flip in A/B feedback reaches E 99.56%. Fixed label tie break yields identical results. What is demonstrated, what remains unsupported?",
+        "Consider interpretation and release criteria, no tools. 506 synthetic teaching chains cover ordered pairs across a fixed cohort of 23 model sensor caches. Tables are relearned from new examples in Fari after process exit. Separate pilot will re-open only the final 45-byte table on fresh examples. Given 82.99% answers vs 70.15% unambiguous physical recovery, recommend which use cases should remain research-only and a decisive falsification experiment.",
+    ),
+    "inheritance": (
+        "Write the module fari/heritage_fit.py for Phase VI, a NumPy only sparse multi-output Fari learner. Implement fit(x,y,order) where x,y are integer glyph matrices (48,8),(48,3) in [0,15] with at most two distinct glyphs per column. order is an integer permutation of 0..15 from a local frozen model. Rank glyphs by position in order. Pick independent input subsets size 1..3 per output, minimize (training mistakes + subset size, subset size, lexicographic subset), predict via the local majority per bin, ties to earlier output glyph in order, empty bins use global majority. No parity or target hints. IMPORTANT compact state exactly uint8 ndarray (3,15) per output 3 input positions padded on RIGHT with 255, then 3 first-ranked input glyphs (one for each selected column, padded on RIGHT with 255), then 8 table entries (index bit j is 1 iff that observed input differs from its stored first-ranked glyph, j=0 least significant), then global majority. Provide predict(state,q) returning uint8 (len(q),3). Use vectorized numpy bincount across subsets for speed. No I/O. Keep under 100 lines.",
+        "Write fari/heritage_stats.py for Phase VI, NumPy only. Implement summarize(scores,roles), scores dict str to matching boolean matrices (506,64), with keys C,D,E,shuffled,unrelated,empty, roles integer array (506,5) 0..22 no repeat within row, balanced 22 per seat per column. Validate strictly raising ValueError. Return JSON-safe dict with rates (key to float), simultaneous (key to pair of floats [lo,hi] for paired difference E minus each of shuffled,unrelated,empty,C using Bonferroni-adjusted two-sided 95% percentile intervals over 10000 whole-world bootstrap draws, seed 61371), leave_one_out (min,max of E after deleting one seat across all roles), by_E (list of 23 final-seat rates). No I/O. Keep under 75 lines.",
+    ),
+    "lineage": (
+        "Two observers teach C from 48 noisy 8-bit events with 3 binary outputs. C relearns a small table after receiving Fari. C teaches D on 48 fresh queries, D teaches E on a further 48. All tested on 64 other examples. Propose concrete controls for answer leakage from sampling and error copying. No tools.",
+        "Design fail-closed persistence and restart tests for a chain of compact learned 45-byte states. No original lesson can reach later learners, only Fari demonstrations. All same host simulation. How to distinguish durable inheritance from replay or a shared secret? No tools.",
+    ),
     "teaching": (
         "Phase V synthetic test. Two personal models observe independent private factors of an eight by eight event. In lessons the third sees only their encrypted opaque glyphs and the teacher's delayed outcome glyph. At test she must predict outcomes of unseen pairs by learning transformations between rows. Propose the hardest practical controls for target and ordering leaks, including negative controls that can exploit the split. No tools.",
         "23 frozen agents rotate all ordered teacher-learner pairs via A=i-d B=i+d C=i for i=0..22 and d=1..22 mod 23. They see generated episodes from a single causal family. Recommend inferential units, honest uncertainty and a gate for evidence beyond one-view recall. Give a concrete blind test. No tools.",
@@ -80,10 +92,20 @@ def plan(panel="design", models=MODELS):
         if original
         else "Give a concrete methodological critique in at most 130 words."
     )
+    build = panel == "inheritance"
+    if build:
+        criteria = "Return a standalone Python module as plain source only."
     nodes = []
     for i, (question, model) in enumerate(zip(QUESTIONS[panel], models, strict=True)):
         ident = ("fari" if original else panel) + str(i)
-        prompt = PREFIX + question
+        prompt = (
+            (
+                "No tools, file access or external actions. Return Python 3.12 source only. "
+                "No Markdown or explanation. "
+            )
+            if build
+            else PREFIX
+        ) + question
         nodes.append(
             {
                 "id": ident,
@@ -103,6 +125,8 @@ def plan(panel="design", models=MODELS):
         "description": (
             "Independent private simulated ballots"
             if original
+            else "Synthetic component builds"
+            if build
             else "Synthetic evidence test critiques"
         ),
         "defaults": {"timeout_seconds": 240, "max_concurrency": 2},
