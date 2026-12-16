@@ -1,0 +1,24 @@
+fari 2
+# Twelve singers vote using their 0-based index; the conductor counts matching
+# replies against a 2/3 threshold (8 of 12) and then checks choir[7].
+spawn conductor
+spawn choir[12] as singer
+
+when singer receives <say> as note
+    if index < 8
+        reply <echo> $note
+    else
+        reply <refer> "rest"
+    end
+end
+
+round = send conductor to choir <say> "la"
+yes   = await round count "la" within 10s
+seen  = replied round
+total = members round
+expect seen >= yes and total == 12
+expect yes >= 8
+
+solo  = send conductor to choir[7] <say> "la"
+heard = await solo
+expect heard == "la"

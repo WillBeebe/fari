@@ -94,3 +94,63 @@ func TestCompareActorPrograms(t *testing.T) {
 		t.Fatal("timeout", err)
 	}
 }
+
+func TestCompareActorProgramsV1AnyMembership(t *testing.T) {
+	dir := t.TempDir()
+	stub := func(name string, rows ...actor.Result) string {
+		t.Helper()
+		var b bytes.Buffer
+		for _, r := range rows {
+			if err := json.NewEncoder(&b).Encode(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\nprintf '%s' '"+b.String()+"'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	mk := func(seed, to, ticket, group, await string, resp []uint16) actor.Result {
+		id := func(n int) string { return strings.Repeat(seed[n:n+1], 64) }
+		return actor.Result{
+			From: "conductor", To: to, Ticket: ticket, Group: group, Await: await, ReplyLine: 6,
+			Request:  link.Receipt{ID: id(0), Root: id(1), From: "a", Seq: 1, Kind: "say", Tokens: []uint16{1, 2}},
+			Response: link.Receipt{ID: id(2), Root: id(3), From: "b", Seq: 2, Kind: "echo", Tokens: resp, ReplyTo: id(0)},
+		}
+	}
+	// Empty v1 trace allowed (e.g. `await ... any` timed out with 0 replies).
+	emptyGo, emptyRust := stub("empty-go"), stub("empty-rust")
+	if err := compareActorsV1(emptyGo, emptyRust, []string{"-json"}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("empty v1 trace rejected: %v", err)
+	}
+	// `any` winners from different members of the same pool match by membership.
+	goAny := stub("go-any", mk("1234", "choir[1]", "round[1]", "round", "any", []uint16{1}))
+	rustAny := stub("rust-any", mk("abcd", "choir[5]", "round[5]", "round", "any", []uint16{5}))
+	if err := compareActorsV1(goAny, rustAny, []string{"-json"}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("any membership match rejected: %v", err)
+	}
+	// Different request or different pool or outcome presence (0 vs 1) rejected.
+	badPool := stub("rust-badpool", mk("abcd", "other[5]", "round[5]", "round", "any", []uint16{5}))
+	if err := compareActorsV1(goAny, badPool, []string{"-json"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("accepted any winner from different pool")
+	}
+	if err := compareActorsV1(goAny, emptyRust, []string{"-json"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("accepted mismatched any outcome presence")
+	}
+	badIdxRow := mk("abcd", "choir[5]", "round[6]", "round", "any", []uint16{5})
+	if err := compareActorsV1(goAny, stub("rust-badidx", badIdxRow), []string{"-json"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("accepted any winner with mismatched ticket/member index")
+	}
+	badReqRow := mk("abcd", "choir[5]", "round[5]", "round", "any", []uint16{5})
+	badReqRow.Request.Tokens = []uint16{9}
+	if err := compareActorsV1(goAny, stub("rust-badreq2", badReqRow), []string{"-json"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("accepted any winner with mismatched request")
+	}
+	// `all` / `count` still require exact identity and response.
+	goAll := stub("go-all", mk("1234", "choir[0]", "round[0]", "round", "all", []uint16{1}))
+	rustAllDiff := stub("rust-all-diff", mk("abcd", "choir[0]", "round[0]", "round", "all", []uint16{2}))
+	if err := compareActorsV1(goAll, rustAllDiff, []string{"-json"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("accepted mismatched all response")
+	}
+}

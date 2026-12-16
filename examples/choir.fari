@@ -1,0 +1,23 @@
+fari 2
+# A conductor leads an eight-voice choir in unison, takes one rapid reply,
+# and follows up directly with choir[7].
+spawn conductor
+spawn choir[8] as singer
+
+when singer receives <say> as note
+    reply <echo> $note
+end
+
+unison = send conductor to choir <say> "la"
+chord  = await unison all within 10s
+expect chord == "la"
+expect replied unison == 8 and members unison == 8
+
+echo_round = send conductor to choir <say> $chord
+lead       = await echo_round any within 10s
+expect not empty lead
+expect replied echo_round == 1
+
+solo  = send conductor to choir[7] <say> $lead
+heard = await solo
+expect heard == "la"

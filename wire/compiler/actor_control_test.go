@@ -131,3 +131,37 @@ func TestActorControlRejections(t *testing.T) {
 		}
 	}
 }
+
+func TestActorPoolControls(t *testing.T) {
+	base := `fari 2
+supervisor hall restarts 256
+spawn conductor
+spawn choir[4] as singer under hall
+when singer receives <say> as note
+    reply <echo> $note
+end
+pause choir[2]
+resume choir[2]
+r = send conductor to choir <say> "la"
+await r all
+`
+	if _, err := Generate([]byte(base)); err != nil {
+		t.Fatalf("valid pool member control failed: %v", err)
+	}
+	for _, tc := range []struct{ find, replace, want string }{
+		{"restarts 256", "restarts 257", "restart limit"},
+		{"pause choir[2]\nresume choir[2]", "pause choir", "whole pool"},
+		{"resume choir[2]", "resume choir", "whole pool"},
+		{"resume choir[2]", "migrate choir to elora", "whole pool"},
+		{"resume choir[2]", "migrate choir[2] to elora", "migrated"},
+		{"resume choir[2]", "", "paused"},
+		{"pause choir[2]\nresume choir[2]\nr = send conductor to choir <say> \"la\"", "r = send conductor to choir <say> \"la\"\npause choir[2]", "outstanding"},
+		{"await r all", "await r all\npause choir[1]", "still paused"},
+		{"under hall", "", "supervised"},
+	} {
+		src := strings.Replace(base, tc.find, tc.replace, 1)
+		if _, err := Generate([]byte(src)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q -> %q: got %v, want %q", tc.find, tc.replace, err, tc.want)
+		}
+	}
+}

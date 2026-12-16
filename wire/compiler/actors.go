@@ -2,9 +2,13 @@ package compiler
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
@@ -13,6 +17,7 @@ import (
 // Actor programs have a checked setup phase, a sequence of nonblocking
 // submissions and joins, and pure, total per-message reply handlers.
 type actorProgram struct {
+	version     int
 	memory      string
 	retain      int
 	supervisors []actorControl
@@ -26,39 +31,79 @@ type actorControl struct {
 	limit         int
 }
 
-type actorSpawn struct{ name, role, supervisor string }
+type actorSpawn struct {
+	name, role, supervisor string
+	poolSize               int // 0 for singleton, >= 1 for pool spawn NAME[N]
+}
+
 type actorHandler struct {
 	role, kind, param string
 	body              *reaction
 }
 
+type actorOpKind uint8
+
+const (
+	actorOpLegacy actorOpKind = iota // control, send, or singleton await
+	actorOpGroupSend
+	actorOpGroupAwait
+	actorOpBind
+	actorOpExpect
+	actorOpFail
+	actorOpRest
+	actorOpIf
+	actorOpElse
+	actorOpEnd
+)
+
 type actorOp struct {
 	line
+	opKind                       actorOpKind
 	control                      actorControl
 	ticket, from, to, kind, bind string
 	payload                      actorValue
+	// Fari 2 pool and control-flow fields.
+	awaitMode  string // "all", "any", "count"
+	countExpr  *expr
+	within     time.Duration
+	bindExpr   *expr
+	cond       *cond
+	reason     *expr
+	expectText string
 }
 
 type actorValue struct {
 	ref    string
 	tokens []uint16
 }
+
 type reaction struct {
 	line
 	kind                       string
 	value                      actorValue
 	left, op, right, threshold string
+	cond                       *cond // Fari 2 handler condition (nil for fari 1)
 	yes, no                    *reaction
+}
+
+type actorBinding struct {
+	owner string // non-empty for await bindings (only sender may reuse in $send)
+	vkind valKind
 }
 
 var (
 	actorSend      = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63})\s*=\s*send\s+([a-z][a-z0-9_]{0,63})\s+to\s+([a-z][a-z0-9_]{0,63})\s+<(say|teach)>\s*(.+)$`)
+	actorSendV2    = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63})\s*=\s*send\s+(\S+)\s+to\s+(\S+)\s+<(say|teach)>\s*(.*)$`)
 	actorReply     = regexp.MustCompile(`^reply\s+<(echo|which|refer)>\s*(.*)$`)
 	actorAwait     = regexp.MustCompile(`^(?:([a-z][a-z0-9_]{0,63})\s*=\s*)?await\s+([a-z][a-z0-9_]{0,63})$`)
+	actorAwaitV2   = regexp.MustCompile(`^(?:[a-z][a-z0-9_]{0,63}\s*=\s*)?await(?:\s|$)`)
 	actorThreshold = regexp.MustCompile(`^if\s+confident\s+(0(?:\.[0-9]{1,17})?|1(?:\.0{1,17})?)$`)
+	indexedIdent   = regexp.MustCompile(`^([a-z][a-z0-9_]*)\[(0|[1-9][0-9]*)\]$`)
+	actorAssign    = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63})\s*=\s*(.+)$`)
 )
 
-func actorPayload(l line, v string) (actorValue, error) {
+func actorPayload(l line, v string, version int, lim limits.Limits) (actorValue, error) {
+	v = strings.TrimSpace(v)
 	if strings.HasPrefix(v, "$") {
 		if !identifier.MatchString(v[1:]) {
 			return actorValue{}, l.err("expected a message name after $")
@@ -66,8 +111,19 @@ func actorPayload(l line, v string) (actorValue, error) {
 		return actorValue{ref: v[1:]}, nil
 	}
 	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-		tokens, err := textSymbols(l, v[1:len(v)-1])
+		tokens, err := textSymbolsLimit(l, v[1:len(v)-1], lim.LiteralBytes)
 		return actorValue{tokens: tokens}, err
+	}
+	if version >= 2 && len(v) > 0 && v[0] >= '0' && v[0] <= '9' {
+		_, tokens, err := parseDecimal(l, v)
+		return actorValue{tokens: tokens}, err
+	}
+	if version >= 2 {
+		digits, err := parseGlyphs(v, lim.FrameSymbols)
+		if err != nil {
+			return actorValue{}, l.err("%v", err)
+		}
+		return actorValue{tokens: digits}, nil
 	}
 	digits, err := notation.Parse(v)
 	if err != nil {
@@ -79,20 +135,285 @@ func actorPayload(l line, v string) (actorValue, error) {
 func localWord(s string) bool    { return s == "observation" || s == "decision" }
 func reservedWord(s string) bool { return localWord(s) || s == "previous" }
 
+func (c *compiler) actorReserved(s string) bool {
+	if c.version >= 2 {
+		return fari2Reserved[s] || reservedWord(s) || (c.memory != "" && s == c.memory)
+	}
+	return reservedWord(s)
+}
+
+func (c *compiler) actorLimits() limits.Limits {
+	if c.lim == (limits.Limits{}) {
+		return limits.V0
+	}
+	return c.lim
+}
+
+func parseIndexedRef(raw string) (base string, idx int, isIndexed bool, ok bool) {
+	if !strings.ContainsAny(raw, "[]") {
+		return raw, 0, false, identifier.MatchString(raw)
+	}
+	m := indexedIdent.FindStringSubmatch(raw)
+	if m == nil || len(raw) > 64 || !identifier.MatchString(m[1]) {
+		return "", 0, true, false
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil || n < 0 {
+		return "", 0, true, false
+	}
+	return m[1], n, true, true
+}
+
+func memberPool(ref string) string {
+	base, _, isIdx, ok := parseIndexedRef(ref)
+	if isIdx && ok {
+		return base
+	}
+	return ""
+}
+
+func parseDuration(l line, raw string) (time.Duration, error) {
+	suffixes := []struct {
+		sfx  string
+		unit time.Duration
+	}{
+		{"ms", time.Millisecond},
+		{"s", time.Second},
+		{"m", time.Minute},
+		{"h", time.Hour},
+		{"d", 24 * time.Hour},
+	}
+	for _, s := range suffixes {
+		if numStr, ok := strings.CutSuffix(raw, s.sfx); ok {
+			if numStr == "" {
+				return 0, l.err("expected duration value before %q", s.sfx)
+			}
+			n, _, err := parseDecimal(l, numStr)
+			if err != nil {
+				return 0, l.err("invalid duration %q: %v", raw, err)
+			}
+			if n == 0 {
+				return 0, l.err("within duration must be positive")
+			}
+			if n > uint64(math.MaxInt64)/uint64(s.unit) {
+				return 0, l.err("within duration %q overflows", raw)
+			}
+			return time.Duration(n) * s.unit, nil
+		}
+	}
+	return 0, l.err("expected duration with unit ms, s, m, h or d, got %q", raw)
+}
+
+func checkActorCmpKinds(l line, op string, lk, rk valKind) error {
+	if op == "==" || op == "!=" {
+		if lk != kindUntagged && rk != kindUntagged && lk != rk {
+			return l.err("cannot compare %s with %s", lk, rk)
+		}
+		return nil
+	}
+	if lk == kindText || rk == kindText {
+		return l.err("ordered comparison %s requires numeric operands", op)
+	}
+	if lk != kindUntagged && rk != kindUntagged && lk != rk {
+		return l.err("cannot compare %s with %s", lk, rk)
+	}
+	return nil
+}
+
+type actorEP struct {
+	c       *compiler
+	line    line
+	toks    []tok
+	pos     int
+	resolve func(name string) (*expr, error)
+	stat    func(kind, ticket string) (*expr, error)
+}
+
+func (p *actorEP) peek() tok {
+	if p.pos >= len(p.toks) {
+		return tok{kind: tokEOF}
+	}
+	return p.toks[p.pos]
+}
+
+func (p *actorEP) parseValueExpr() (*expr, error) {
+	t := p.peek()
+	lim := p.c.actorLimits()
+	switch t.kind {
+	case tokOp:
+		if t.text == "(" {
+			p.pos++
+			inner, err := p.parseValueExpr()
+			if err != nil {
+				return nil, err
+			}
+			if p.peek().kind != tokOp || p.peek().text != ")" {
+				return nil, p.line.err("missing closing ')' in expression")
+			}
+			p.pos++
+			return inner, nil
+		}
+		if t.text == "-" || t.text == "+" {
+			return nil, p.line.err("signed decimal literals are not supported")
+		}
+		return nil, p.line.err("unexpected %q in expression", t.text)
+	case tokGlyph:
+		p.pos++
+		tokens, err := parseGlyphs(t.text, lim.FrameSymbols)
+		if err != nil {
+			return nil, p.line.err("%v", err)
+		}
+		return &expr{kind: exprLit, vkind: kindUntagged, count: len(tokens), tokens: tokens}, nil
+	case tokString:
+		p.pos++
+		tokens, err := textSymbolsLimit(p.line, t.text, lim.LiteralBytes)
+		if err != nil {
+			return nil, err
+		}
+		return &expr{kind: exprLit, vkind: kindText, count: len(tokens), tokens: tokens, isStr: true, strVal: t.text}, nil
+	case tokNum:
+		p.pos++
+		n, tokens, err := parseDecimal(p.line, t.text)
+		if err != nil {
+			return nil, err
+		}
+		return &expr{kind: exprLit, vkind: kindPlain, count: len(tokens), tokens: tokens, isNum: true, numVal: n}, nil
+	case tokWord:
+		if (t.text == "replied" || t.text == "members") && p.stat != nil {
+			p.pos++
+			nt := p.peek()
+			if nt.kind != tokWord || !identifier.MatchString(nt.text) {
+				return nil, p.line.err("expected group ticket name after %s", t.text)
+			}
+			p.pos++
+			return p.stat(t.text, nt.text)
+		}
+		e, err := p.resolve(t.text)
+		if err != nil {
+			return nil, err
+		}
+		p.pos++
+		return e, nil
+	default:
+		return nil, p.line.err("expected value expression")
+	}
+}
+
+func (p *actorEP) parseCond() (*cond, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokWord && p.peek().text == "or" {
+		p.pos++
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = &cond{kind: condOr, a: left, b: right}
+	}
+	return left, nil
+}
+
+func (p *actorEP) parseAnd() (*cond, error) {
+	left, err := p.parseNot()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokWord && p.peek().text == "and" {
+		p.pos++
+		right, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		left = &cond{kind: condAnd, a: left, b: right}
+	}
+	return left, nil
+}
+
+func (p *actorEP) parseNot() (*cond, error) {
+	if p.peek().kind == tokWord && p.peek().text == "not" {
+		p.pos++
+		sub, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		return &cond{kind: condNot, a: sub}, nil
+	}
+	return p.parsePrimary()
+}
+
+func (p *actorEP) parsePrimary() (*cond, error) {
+	t := p.peek()
+	if t.kind == tokOp && t.text == "(" {
+		saved := p.pos
+		p.pos++
+		if inner, err := p.parseCond(); err == nil && p.peek().kind == tokOp && p.peek().text == ")" {
+			p.pos++
+			if !isBinaryPredOp(p.peek()) {
+				return inner, nil
+			}
+		}
+		p.pos = saved
+	}
+	if t.kind == tokWord && t.text == "empty" {
+		p.pos++
+		v, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		return &cond{kind: condEmpty, left: v}, nil
+	}
+	lhs, err := p.parseValueExpr()
+	if err != nil {
+		return nil, err
+	}
+	op := p.peek()
+	if !isBinaryPredOp(op) {
+		return nil, p.line.err("expected comparison operator")
+	}
+	p.pos++
+	rhs, err := p.parseValueExpr()
+	if err != nil {
+		return nil, err
+	}
+	if err := checkActorCmpKinds(p.line, op.text, lhs.vkind, rhs.vkind); err != nil {
+		return nil, err
+	}
+	return &cond{kind: condCmp, op: op.text, left: lhs, right: rhs}, nil
+}
+
 func (c *compiler) reaction(param string, depth int, owner line) (*reaction, error) {
 	if len(c.lines) == 0 {
 		return nil, owner.err("missing reply")
 	}
 	l := c.lines[0]
 	c.lines = c.lines[1:]
+	lim := c.actorLimits()
 	r := &reaction{line: l}
 	valid := func(word string) bool {
-		return word == param || word == "previous" || (c.memory != "" && localWord(word))
+		if word == param || word == "previous" || (c.memory != "" && localWord(word)) {
+			return true
+		}
+		return c.version >= 2 && word == "index"
+	}
+	resolveHandler := func(word string) (*expr, error) {
+		if !valid(word) {
+			if c.version >= 2 && fari2Reserved[word] {
+				return nil, l.err("unexpected keyword %q in handler expression", word)
+			}
+			return nil, l.err("unknown handler word %q", word)
+		}
+		vk := kindUntagged
+		if word == "index" {
+			vk = kindPlain
+		}
+		return &expr{kind: exprIdent, vkind: vk, name: word}, nil
 	}
 	switch {
 	case actorReply.MatchString(l.text):
 		m := actorReply.FindStringSubmatch(l.text)
-		v, err := actorPayload(l, m[2])
+		v, err := actorPayload(l, m[2], c.version, lim)
 		if err != nil {
 			return nil, err
 		}
@@ -106,6 +427,21 @@ func (c *compiler) reaction(param string, depth int, owner line) (*reaction, err
 			return nil, l.err("confidence requires actor memory")
 		}
 		r.threshold = actorThreshold.FindStringSubmatch(l.text)[1]
+	case c.version >= 2 && (strings.HasPrefix(l.text, "if ") || strings.HasPrefix(l.text, "if(")):
+		rest := strings.TrimSpace(l.text[2:])
+		toks, err := lexLine(l, rest)
+		if err != nil {
+			return nil, err
+		}
+		ep := &actorEP{c: c, line: l, toks: toks, resolve: resolveHandler}
+		cd, err := ep.parseCond()
+		if err != nil {
+			return nil, err
+		}
+		if ep.peek().kind != tokEOF {
+			return nil, l.err("unexpected %q in handler condition", ep.peek().text)
+		}
+		r.cond = cd
 	case compare.MatchString(l.text) && strings.HasPrefix(l.text, "if"):
 		m := compare.FindStringSubmatch(l.text)
 		if !valid(m[2]) || !valid(m[4]) {
@@ -115,8 +451,11 @@ func (c *compiler) reaction(param string, depth int, owner line) (*reaction, err
 	default:
 		return nil, l.err("expected a reply or conditional reply")
 	}
-	if depth >= limits.V0.HandlerDepth {
-		return nil, l.err("at most six nested conditions in a handler")
+	if depth >= lim.HandlerDepth {
+		if c.version == 1 {
+			return nil, l.err("at most six nested conditions in a handler")
+		}
+		return nil, l.err("at most %d nested conditions in a handler", lim.HandlerDepth)
 	}
 	var err error
 	r.yes, err = c.reaction(param, depth+1, l)
@@ -138,16 +477,20 @@ func (c *compiler) reaction(param string, depth int, owner line) (*reaction, err
 	return r, nil
 }
 
-func parseSupervisor(l line, f []string) (actorControl, error) {
+func (c *compiler) parseSupervisor(l line, f []string) (actorControl, error) {
+	lim := c.actorLimits()
 	var ctl actorControl
 	if (len(f) != 4 && (len(f) != 6 || f[2] != "under" || !identifier.MatchString(f[3]))) ||
 		!identifier.MatchString(f[1]) || f[len(f)-2] != "restarts" {
 		return ctl, l.err("expected supervisor NAME [under PARENT] restarts LIMIT")
 	}
+	if c.version >= 2 && c.actorReserved(f[1]) {
+		return ctl, l.err("reserved supervisor name %q", f[1])
+	}
 	raw := f[len(f)-1]
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 || n > limits.V0.Restarts || strconv.Itoa(n) != raw {
-		return ctl, l.err("expected a restart limit from 0 to %d", limits.V0.Restarts)
+	if err != nil || n < 0 || n > lim.Restarts || strconv.Itoa(n) != raw {
+		return ctl, l.err("expected a restart limit from 0 to %d", lim.Restarts)
 	}
 	ctl = actorControl{op: "supervisor", name: f[1], limit: n}
 	if len(f) == 6 {
@@ -156,210 +499,828 @@ func parseSupervisor(l line, f []string) (actorControl, error) {
 	return ctl, nil
 }
 
-func parseSpawn(l line, f []string) (actorSpawn, error) {
+func (c *compiler) parseSpawn(l line, f []string) (actorSpawn, error) {
+	lim := c.actorLimits()
 	var a actorSpawn
 	if len(f) >= 4 && f[len(f)-2] == "under" {
 		a.supervisor = f[len(f)-1]
 		f = f[:len(f)-2]
 	}
-	if (len(f) != 2 && (len(f) != 4 || f[2] != "as")) || !identifier.MatchString(f[1]) ||
-		!identifier.MatchString(f[len(f)-1]) || a.supervisor != "" && !identifier.MatchString(a.supervisor) {
+	if len(f) != 2 && (len(f) != 4 || f[2] != "as") {
 		return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
 	}
-	a.name, a.role = f[1], f[len(f)-1]
+	if a.supervisor != "" && (!identifier.MatchString(a.supervisor) || (c.version >= 2 && c.actorReserved(a.supervisor))) {
+		return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
+	}
+	target := f[1]
+	if strings.ContainsAny(target, "[]") {
+		if c.version < 2 {
+			return a, l.err("actor pools require fari 2")
+		}
+		m := indexedIdent.FindStringSubmatch(target)
+		if m == nil || !identifier.MatchString(m[1]) {
+			return a, l.err("expected spawn NAME[COUNT] [as ROLE] [under SUPERVISOR]")
+		}
+		n, err := strconv.Atoi(m[2])
+		if err != nil || n < 1 || n > lim.Actors {
+			return a, l.err("pool size must be between 1 and %d", lim.Actors)
+		}
+		if len(fmt.Sprintf("%s[%d]", m[1], n-1)) > 64 {
+			return a, l.err("pool member name %s[%d] exceeds 64 bytes", m[1], n-1)
+		}
+		a.name, a.poolSize = m[1], n
+	} else {
+		if !identifier.MatchString(target) {
+			return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
+		}
+		a.name = target
+	}
+	a.role = a.name
+	if len(f) == 4 {
+		if !identifier.MatchString(f[3]) {
+			return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
+		}
+		a.role = f[3]
+	}
+	if c.version >= 2 && (c.actorReserved(a.name) || c.actorReserved(a.role)) {
+		return a, l.err("reserved actor or role name")
+	}
 	return a, nil
 }
 
-func (c *compiler) actors(digest string) (*Sources, error) {
-	p := actorProgram{memory: c.memory}
-	if p.memory != "" {
-		p.retain = c.ir[0].count
+type actorState struct {
+	c            *compiler
+	lim          limits.Limits
+	p            actorProgram
+	supervisors  map[string]bool
+	actors       map[string]actorSpawn
+	totalActors  int
+	totalTickets int
+	paused       map[string]line
+	migrated     map[string]bool
+	handlers     map[string]bool
+	submitted    map[string]actorOp
+	pending      map[string]bool
+	awaitedGroup map[string]bool
+	bindings     map[string]actorBinding
+	queued       map[string]int
+	poolQueued   map[string]int
+}
+
+func (st *actorState) isGroupTicket(ticket string) bool {
+	return st.submitted[ticket].opKind == actorOpGroupSend
+}
+
+func (st *actorState) resolveTopExpr(l line, word string) (*expr, error) {
+	if word == "index" {
+		return nil, l.err("index is only valid inside a when handler")
 	}
-	supervisors := map[string]bool{}
-	actors := map[string]actorSpawn{}
-	paused := map[string]line{}
-	migrated := map[string]bool{}
-	handlers := map[string]bool{}
-	submitted := map[string]actorOp{}
-	pending := map[string]bool{}
-	bindings := map[string]string{}
-	queued := map[string]int{}
+	if b, ok := st.bindings[word]; ok {
+		return &expr{kind: exprIdent, vkind: b.vkind, name: word}, nil
+	}
+	if fari2Reserved[word] {
+		return nil, l.err("unexpected keyword %q in expression", word)
+	}
+	return nil, l.err("unknown name %q", word)
+}
+
+func (st *actorState) resolveGroupStat(l line, kind, ticket string) (*expr, error) {
+	call, ok := st.submitted[ticket]
+	if !ok {
+		return nil, l.err("unknown ticket %q in %s", ticket, kind)
+	}
+	if call.opKind != actorOpGroupSend {
+		return nil, l.err("%s requires a group ticket, got singleton %q", kind, ticket)
+	}
+	if !st.awaitedGroup[ticket] {
+		return nil, l.err("group ticket %q must be awaited before %s", ticket, kind)
+	}
+	return &expr{kind: exprIdent, vkind: kindPlain, count: 16, name: "@" + kind + ":" + ticket}, nil
+}
+
+func (st *actorState) newEP(l line, toks []tok) *actorEP {
+	return &actorEP{
+		c:    st.c,
+		line: l,
+		toks: toks,
+		resolve: func(word string) (*expr, error) {
+			return st.resolveTopExpr(l, word)
+		},
+		stat: func(kind, ticket string) (*expr, error) {
+			return st.resolveGroupStat(l, kind, ticket)
+		},
+	}
+}
+
+func (st *actorState) resolveRef(l line, raw string) (name, base, role string, isPool bool, err error) {
+	b, idx, isIdx, ok := parseIndexedRef(raw)
+	if !ok {
+		if st.c.version < 2 {
+			return "", "", "", false, l.err("send requires distinct spawned actors")
+		}
+		return "", "", "", false, l.err("invalid actor reference %q", raw)
+	}
+	if isIdx {
+		if st.c.version < 2 {
+			return "", "", "", false, l.err("indexed pool members require fari 2")
+		}
+		sp, exists := st.actors[b]
+		if !exists || sp.name == "" {
+			return "", "", "", false, l.err("unknown pool %q", b)
+		}
+		if sp.poolSize == 0 {
+			return "", "", "", false, l.err("cannot index singleton actor %q", b)
+		}
+		if idx < 0 || idx >= sp.poolSize {
+			return "", "", "", false, l.err("pool index %d out of range for %s[%d]", idx, b, sp.poolSize)
+		}
+		return raw, b, sp.role, false, nil
+	}
+	sp, exists := st.actors[b]
+	if !exists || sp.name == "" {
+		return "", "", "", false, l.err("unknown actor %q", b)
+	}
+	return b, b, sp.role, sp.poolSize > 0, nil
+}
+
+func (st *actorState) hasPausedMember(pool string) (string, bool) {
+	for m := range st.paused {
+		if memberPool(m) == pool {
+			return m, true
+		}
+	}
+	return "", false
+}
+
+func (st *actorState) hasMigratedMember(pool string) (string, bool) {
+	for m := range st.migrated {
+		if memberPool(m) == pool {
+			return m, true
+		}
+	}
+	return "", false
+}
+
+func (st *actorState) checkFreshName(l line, name string) bool {
+	if _, ok := st.submitted[name]; ok {
+		return false
+	}
+	if _, ok := st.bindings[name]; ok {
+		return false
+	}
+	return !st.c.actorReserved(name)
+}
+
+func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
+	c := st.c
 	for len(c.lines) > 0 {
 		l := c.lines[0]
+		if inBranch && (l.text == "else" || l.text == "end") {
+			c.lines = c.lines[1:]
+			return l.text, nil
+		}
 		c.lines = c.lines[1:]
 		f := strings.Fields(l.text)
 		switch {
 		case f[0] == "supervisor" && (len(f) < 2 || f[1] != "="):
-			if len(p.spawns) != 0 {
-				return nil, l.err("declare supervisors before spawning actors")
+			if inBranch || len(st.p.spawns) != 0 {
+				return "", l.err("declare supervisors before spawning actors")
 			}
-			ctl, err := parseSupervisor(l, f)
+			ctl, err := c.parseSupervisor(l, f)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
-			if supervisors[ctl.name] {
-				return nil, l.err("duplicate supervisor %q", ctl.name)
+			if st.supervisors[ctl.name] {
+				return "", l.err("duplicate supervisor %q", ctl.name)
 			}
-			if ctl.arg != "" && !supervisors[ctl.arg] {
-				return nil, l.err("unknown supervisor parent %q", ctl.arg)
+			if ctl.arg != "" && !st.supervisors[ctl.arg] {
+				return "", l.err("unknown supervisor parent %q", ctl.arg)
 			}
-			supervisors[ctl.name] = true
-			p.supervisors = append(p.supervisors, ctl)
+			st.supervisors[ctl.name] = true
+			st.p.supervisors = append(st.p.supervisors, ctl)
 		case len(f) > 1 && f[0] == "spawn" && f[1] != "=":
-			if len(p.ops) != 0 {
-				return nil, l.err("spawn actors before sending or changing actor state")
+			if inBranch || len(st.p.ops) != 0 {
+				return "", l.err("spawn actors before sending or changing actor state")
 			}
-			a, err := parseSpawn(l, f)
+			a, err := c.parseSpawn(l, f)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
-			if actors[a.name].name != "" {
-				return nil, l.err("duplicate actor %q", a.name)
+			if st.actors[a.name].name != "" {
+				return "", l.err("duplicate actor %q", a.name)
 			}
-			if supervisors[a.name] {
-				return nil, l.err("actor %q conflicts with supervisor", a.name)
+			if st.supervisors[a.name] {
+				return "", l.err("actor %q conflicts with supervisor", a.name)
 			}
-			if a.supervisor != "" && !supervisors[a.supervisor] {
-				return nil, l.err("unknown supervisor %q", a.supervisor)
+			if a.supervisor != "" && !st.supervisors[a.supervisor] {
+				return "", l.err("unknown supervisor %q", a.supervisor)
 			}
-			if len(actors) >= limits.V0.Actors {
-				return nil, l.err("at most %d actors", limits.V0.Actors)
+			add := 1
+			if a.poolSize > 0 {
+				add = a.poolSize
 			}
-			actors[a.name] = a
-			p.spawns = append(p.spawns, a)
+			if st.totalActors+add > st.lim.Actors {
+				return "", l.err("at most %d actors", st.lim.Actors)
+			}
+			st.totalActors += add
+			st.actors[a.name] = a
+			st.p.spawns = append(st.p.spawns, a)
 		case len(f) > 1 && f[0] == "when" && f[1] != "=":
-			if len(p.ops) != 0 {
-				return nil, l.err("define handlers before sending")
+			if inBranch || len(st.p.ops) != 0 {
+				return "", l.err("define handlers before sending")
 			}
-			if len(f) != 6 || !identifier.MatchString(f[1]) || f[2] != "receives" || (f[3] != "<say>" && f[3] != "<teach>") || f[4] != "as" || !identifier.MatchString(f[5]) || reservedWord(f[5]) {
-				return nil, l.err("expected when ROLE receives <say> or <teach> as NAME")
+			if len(f) != 6 || !identifier.MatchString(f[1]) || f[2] != "receives" || (f[3] != "<say>" && f[3] != "<teach>") || f[4] != "as" || !identifier.MatchString(f[5]) || c.actorReserved(f[5]) {
+				return "", l.err("expected when ROLE receives <say> or <teach> as NAME")
+			}
+			if c.version >= 2 && c.actorReserved(f[1]) {
+				return "", l.err("reserved role name %q", f[1])
 			}
 			role, kind, param := f[1], strings.Trim(f[3], "<>"), f[5]
 			key := role + "/" + kind
-			if handlers[key] {
-				return nil, l.err("duplicate handler for %s", key)
+			if st.handlers[key] {
+				return "", l.err("duplicate handler for %s", key)
 			}
-			handlers[key] = true
+			st.handlers[key] = true
 			body, err := c.reaction(param, 0, l)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
 			if len(c.lines) == 0 || c.lines[0].text != "end" {
-				return nil, l.err("missing end for when")
+				return "", l.err("missing end for when")
 			}
 			c.lines = c.lines[1:]
-			p.handlers = append(p.handlers, actorHandler{role, kind, param, body})
+			st.p.handlers = append(st.p.handlers, actorHandler{role, kind, param, body})
 		case (f[0] == "pause" || f[0] == "resume" || f[0] == "migrate") && (len(f) < 2 || f[1] != "="):
-			move := f[0] == "migrate"
-			if (!move && len(f) != 2) || (move && (len(f) != 4 || f[2] != "to" || !identifier.MatchString(f[3]))) {
-				return nil, l.err("expected pause NAME, resume NAME or migrate NAME to DESTINATION")
+			if err := st.parseControl(l, f); err != nil {
+				return "", err
 			}
-			ctl := actorControl{op: f[0], name: f[1]}
-			name := ctl.name
-			if actors[name].supervisor == "" {
-				return nil, l.err("%s requires a spawned, supervised actor", ctl.op)
+		case c.version >= 2 && actorSendV2.MatchString(l.text):
+			if err := st.parseSend(l, actorSendV2.FindStringSubmatch(l.text)); err != nil {
+				return "", err
 			}
-			if migrated[name] {
-				return nil, l.err("actor %q already migrated", name)
+		case c.version == 1 && actorSend.MatchString(l.text):
+			if err := st.parseSend(l, actorSend.FindStringSubmatch(l.text)); err != nil {
+				return "", err
 			}
-			_, stopped := paused[name]
-			if ctl.op == "pause" {
-				if stopped {
-					return nil, l.err("actor %q already paused", name)
-				}
-				// The cut must be clear in both directions. An unawaited
-				// ticket counts even if its handler may have finished.
-				for ticket := range pending {
-					call := submitted[ticket]
-					if call.from == name || call.to == name {
-						return nil, l.err("cannot pause %s with outstanding tickets", name)
-					}
-				}
-				paused[name] = l
-			} else {
-				if !stopped {
-					return nil, l.err("%s requires a paused actor", ctl.op)
-				}
-				delete(paused, name)
-				if move {
-					ctl.arg = f[3]
-					migrated[name] = true
-				}
+		case c.version >= 2 && actorAwaitV2.MatchString(l.text):
+			if err := st.parseAwaitV2(l); err != nil {
+				return "", err
 			}
-			p.ops = append(p.ops, actorOp{line: l, control: ctl})
-		case actorSend.MatchString(l.text):
-			m := actorSend.FindStringSubmatch(l.text)
-			op := actorOp{line: l, ticket: m[1], from: m[2], to: m[3], kind: m[4]}
-			if _, ok := submitted[op.ticket]; ok || bindings[op.ticket] != "" || reservedWord(op.ticket) {
-				return nil, l.err("duplicate or reserved ticket %q", op.ticket)
-			}
-			if actors[op.from].name == "" || actors[op.to].name == "" || op.from == op.to {
-				return nil, l.err("send requires distinct spawned actors")
-			}
-			if _, ok := paused[op.from]; ok || migrated[op.from] {
-				return nil, l.err("cannot send from paused or migrated actor %q", op.from)
-			}
-			if !handlers[actors[op.to].role+"/"+op.kind] {
-				return nil, l.err("no %s handler for %s", op.kind, op.to)
-			}
-			v, err := actorPayload(l, m[5])
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case v.ref == "" && len(v.tokens) == 0:
-				return nil, l.err("empty request")
-			case localWord(v.ref):
-				if p.memory == "" {
-					return nil, l.err("declare actor memory before sending a sensory word")
-				}
-			case v.ref != "" && bindings[v.ref] != op.from:
-				return nil, l.err("reply %q must have been awaited by %s", v.ref, op.from)
-			}
-			// The accepted program fits even if nothing starts running before await.
-			queued[op.to]++
-			if queued[op.to] > limits.V0.MailboxDepth {
-				return nil, l.err("await a reply before exceeding %d outstanding messages to %s", limits.V0.MailboxDepth, op.to)
-			}
-			op.payload = v
-			p.ops = append(p.ops, op)
-			submitted[op.ticket] = op
-			pending[op.ticket] = true
 		case actorAwait.MatchString(l.text):
-			m := actorAwait.FindStringSubmatch(l.text)
-			bind, ticket := m[1], m[2]
-			if !pending[ticket] {
-				return nil, l.err("unknown or consumed ticket %q", ticket)
+			if err := st.parseAwaitV1(l, actorAwait.FindStringSubmatch(l.text)); err != nil {
+				return "", err
 			}
-			call := submitted[ticket]
-			if _, ok := paused[call.to]; ok {
-				return nil, l.err("cannot await a reply from paused actor %q", call.to)
+		case c.version >= 2 && (f[0] == "expect" || strings.HasPrefix(l.text, "expect(")):
+			if err := st.parseExpect(l); err != nil {
+				return "", err
 			}
-			if bind != "" {
-				if _, ok := submitted[bind]; ok || bindings[bind] != "" || reservedWord(bind) {
-					return nil, l.err("duplicate or reserved reply name %q", bind)
-				}
-				bindings[bind] = call.from
+		case c.version >= 2 && (f[0] == "if" || strings.HasPrefix(l.text, "if(")):
+			if err := st.parseIf(l); err != nil {
+				return "", err
 			}
-			queued[call.to]--
-			delete(pending, ticket)
-			p.ops = append(p.ops, actorOp{line: l, ticket: ticket, bind: bind})
+		case c.version >= 2 && f[0] == "fail":
+			if err := st.parseFail(l); err != nil {
+				return "", err
+			}
+		case c.version >= 2 && l.text == "rest":
+			st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpRest})
+		case c.version >= 2 && actorAssign.MatchString(l.text):
+			if err := st.parseBind(l, actorAssign.FindStringSubmatch(l.text)); err != nil {
+				return "", err
+			}
 		default:
-			return nil, l.err("expected spawn, supervisor, when, pause, resume, migrate, a named send or await")
+			return "", l.err("expected spawn, supervisor, when, pause, resume, migrate, a named send or await")
 		}
 	}
-	for _, a := range p.spawns {
-		if l, ok := paused[a.name]; ok {
+	return "", nil
+}
+
+func (st *actorState) parseControl(l line, f []string) error {
+	move := f[0] == "migrate"
+	if (!move && len(f) != 2) || (move && (len(f) != 4 || f[2] != "to" || !identifier.MatchString(f[3]))) {
+		return l.err("expected pause NAME, resume NAME or migrate NAME to DESTINATION")
+	}
+	if move && st.c.version >= 2 && st.c.actorReserved(f[3]) {
+		return l.err("reserved destination name %q", f[3])
+	}
+	ctl := actorControl{op: f[0], name: f[1]}
+	name, base, _, isPool, err := st.resolveRef(l, f[1])
+	if err != nil {
+		if st.c.version == 1 {
+			return l.err("%s requires a spawned, supervised actor", ctl.op)
+		}
+		return err
+	}
+	if isPool {
+		return l.err("cannot %s whole pool %q; address an individual member", ctl.op, name)
+	}
+	if st.actors[base].supervisor == "" {
+		return l.err("%s requires a spawned, supervised actor", ctl.op)
+	}
+	if st.migrated[name] {
+		return l.err("actor %q already migrated", name)
+	}
+	_, stopped := st.paused[name]
+	if ctl.op == "pause" {
+		if stopped {
+			return l.err("actor %q already paused", name)
+		}
+		for ticket := range st.pending {
+			call := st.submitted[ticket]
+			if call.from == name || call.to == name || (call.opKind == actorOpGroupSend && call.to == base) {
+				return l.err("cannot pause %s with outstanding tickets", name)
+			}
+		}
+		st.paused[name] = l
+	} else {
+		if !stopped {
+			return l.err("%s requires a paused actor", ctl.op)
+		}
+		delete(st.paused, name)
+		if move {
+			ctl.arg = f[3]
+			st.migrated[name] = true
+		}
+	}
+	st.p.ops = append(st.p.ops, actorOp{line: l, control: ctl})
+	return nil
+}
+
+func (st *actorState) parseSend(l line, m []string) error {
+	op := actorOp{line: l, ticket: m[1], kind: m[4]}
+	if !st.checkFreshName(l, op.ticket) {
+		return l.err("duplicate or reserved ticket %q", op.ticket)
+	}
+	fromName, fromBase, _, fromPool, err := st.resolveRef(l, m[2])
+	if err != nil {
+		if st.c.version == 1 {
+			return l.err("send requires distinct spawned actors")
+		}
+		return err
+	}
+	toName, toBase, toRole, toPool, err := st.resolveRef(l, m[3])
+	if err != nil {
+		if st.c.version == 1 {
+			return l.err("send requires distinct spawned actors")
+		}
+		return err
+	}
+	if fromPool {
+		return l.err("cannot send from pool %q; address an individual member", fromName)
+	}
+	if fromName == toName || (toPool && fromBase == toBase) {
+		return l.err("send requires distinct spawned actors")
+	}
+	op.from, op.to = fromName, toName
+	if _, ok := st.paused[op.from]; ok || st.migrated[op.from] {
+		return l.err("cannot send from paused or migrated actor %q", op.from)
+	}
+	if toPool {
+		if m, ok := st.hasPausedMember(toName); ok {
+			return l.err("cannot send to pool %q while member %s is paused", toName, m)
+		}
+		if m, ok := st.hasMigratedMember(toName); ok {
+			return l.err("cannot send to pool %q while member %s is migrated", toName, m)
+		}
+	}
+	if !st.handlers[toRole+"/"+op.kind] {
+		return l.err("no %s handler for %s", op.kind, op.to)
+	}
+	v, err := actorPayload(l, m[5], st.c.version, st.lim)
+	if err != nil {
+		return err
+	}
+	switch {
+	case v.ref == "" && len(v.tokens) == 0:
+		return l.err("empty request")
+	case v.ref == "index" && st.c.version >= 2:
+		return l.err("index is only valid inside a when handler")
+	case localWord(v.ref):
+		if st.p.memory == "" {
+			return l.err("declare actor memory before sending a sensory word")
+		}
+	case v.ref != "":
+		b, ok := st.bindings[v.ref]
+		if !ok || (b.owner != "" && b.owner != op.from) {
+			return l.err("reply %q must have been awaited by %s", v.ref, op.from)
+		}
+	}
+	if toPool {
+		n := st.actors[toName].poolSize
+		if len(fmt.Sprintf("%s[%d]", op.ticket, n-1)) > 64 {
+			return l.err("group ticket name %s[%d] exceeds 64 bytes", op.ticket, n-1)
+		}
+		if st.totalTickets+n > st.lim.Tickets {
+			return l.err("total actor tickets exceed %d", st.lim.Tickets)
+		}
+		nextPool := st.poolQueued[toName] + 1
+		if nextPool > st.lim.MailboxDepth {
+			return l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, toName)
+		}
+		for mem, q := range st.queued {
+			if q > 0 && memberPool(mem) == toName && nextPool+q > st.lim.MailboxDepth {
+				return l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, mem)
+			}
+		}
+		st.poolQueued[toName] = nextPool
+		st.totalTickets += n
+		op.opKind = actorOpGroupSend
+	} else {
+		if st.c.version >= 2 && st.totalTickets+1 > st.lim.Tickets {
+			return l.err("total actor tickets exceed %d", st.lim.Tickets)
+		}
+		baseQ := 0
+		if p := memberPool(op.to); p != "" {
+			baseQ = st.poolQueued[p]
+		}
+		if baseQ+st.queued[op.to]+1 > st.lim.MailboxDepth {
+			return l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, op.to)
+		}
+		st.queued[op.to]++
+		st.totalTickets++
+	}
+	op.payload = v
+	st.p.ops = append(st.p.ops, op)
+	st.submitted[op.ticket] = op
+	st.pending[op.ticket] = true
+	return nil
+}
+
+func (st *actorState) parseAwaitV1(l line, m []string) error {
+	bind, ticket := m[1], m[2]
+	if !st.pending[ticket] {
+		return l.err("unknown or consumed ticket %q", ticket)
+	}
+	call := st.submitted[ticket]
+	if _, ok := st.paused[call.to]; ok {
+		return l.err("cannot await a reply from paused actor %q", call.to)
+	}
+	if bind != "" {
+		if !st.checkFreshName(l, bind) {
+			return l.err("duplicate or reserved reply name %q", bind)
+		}
+		st.bindings[bind] = actorBinding{owner: call.from, vkind: kindUntagged}
+	}
+	st.queued[call.to]--
+	delete(st.pending, ticket)
+	st.p.ops = append(st.p.ops, actorOp{line: l, ticket: ticket, bind: bind})
+	return nil
+}
+
+func (st *actorState) parseAwaitV2(l line) error {
+	toks, err := lexLine(l, l.text)
+	if err != nil {
+		return err
+	}
+	pos := 0
+	var bind string
+	if len(toks) >= 2 && toks[1].kind == tokOp && toks[1].text == "=" {
+		if toks[0].kind != tokWord || !identifier.MatchString(toks[0].text) {
+			return l.err("expected reply name before '='")
+		}
+		bind = toks[0].text
+		pos = 2
+	}
+	if pos >= len(toks) || toks[pos].kind != tokWord || toks[pos].text != "await" {
+		return l.err("expected await")
+	}
+	pos++
+	if pos >= len(toks) || toks[pos].kind != tokWord || !identifier.MatchString(toks[pos].text) {
+		return l.err("expected ticket name after await")
+	}
+	ticket := toks[pos].text
+	pos++
+	if !st.pending[ticket] {
+		return l.err("unknown or consumed ticket %q", ticket)
+	}
+	call := st.submitted[ticket]
+	isGroup := call.opKind == actorOpGroupSend
+	if !isGroup {
+		if pos < len(toks) {
+			return l.err("singleton ticket %q does not accept group await mode or within", ticket)
+		}
+		if _, ok := st.paused[call.to]; ok {
+			return l.err("cannot await a reply from paused actor %q", call.to)
+		}
+		if bind != "" {
+			if !st.checkFreshName(l, bind) {
+				return l.err("duplicate or reserved reply name %q", bind)
+			}
+			st.bindings[bind] = actorBinding{owner: call.from, vkind: kindUntagged}
+		}
+		st.queued[call.to]--
+		delete(st.pending, ticket)
+		st.p.ops = append(st.p.ops, actorOp{line: l, ticket: ticket, bind: bind})
+		return nil
+	}
+	if pos >= len(toks) || toks[pos].kind != tokWord {
+		return l.err("group ticket %q requires await mode: all, any or count", ticket)
+	}
+	mode := toks[pos].text
+	pos++
+	var countExpr *expr
+	vkind := kindUntagged
+	switch mode {
+	case "all", "any":
+	case "count":
+		ep := st.newEP(l, toks[pos:])
+		ce, err := ep.parseValueExpr()
+		if err != nil {
+			return err
+		}
+		countExpr = ce
+		pos += ep.pos
+		vkind = kindPlain
+	default:
+		return l.err("group ticket %q requires await mode all, any or count, got %q", ticket, mode)
+	}
+	var within time.Duration
+	if pos < len(toks) {
+		if toks[pos].kind != tokWord || toks[pos].text != "within" || pos+1 >= len(toks) {
+			return l.err("expected optional 'within DURATION' after group await")
+		}
+		if toks[pos+1].kind != tokNum {
+			return l.err("expected duration after within")
+		}
+		dur, err := parseDuration(l, toks[pos+1].text)
+		if err != nil {
+			return err
+		}
+		within = dur
+		pos += 2
+	}
+	if pos != len(toks) {
+		return l.err("unexpected %q after group await", toks[pos].text)
+	}
+	if m, ok := st.hasPausedMember(call.to); ok {
+		return l.err("cannot await group %q while member %s is paused", ticket, m)
+	}
+	if bind != "" {
+		if !st.checkFreshName(l, bind) {
+			return l.err("duplicate or reserved reply name %q", bind)
+		}
+		st.bindings[bind] = actorBinding{owner: call.from, vkind: vkind}
+	}
+	st.poolQueued[call.to]--
+	delete(st.pending, ticket)
+	st.awaitedGroup[ticket] = true
+	st.p.ops = append(st.p.ops, actorOp{
+		line:      l,
+		opKind:    actorOpGroupAwait,
+		ticket:    ticket,
+		bind:      bind,
+		awaitMode: mode,
+		countExpr: countExpr,
+		within:    within,
+	})
+	return nil
+}
+
+func (st *actorState) parseExpect(l line) error {
+	restStr := strings.TrimSpace(l.text[len("expect"):])
+	rest, err := lexLine(l, restStr)
+	if err != nil {
+		return err
+	}
+	depth, becauseIdx := 0, -1
+	for i, t := range rest {
+		if t.kind == tokOp {
+			if t.text == "(" {
+				depth++
+			} else if t.text == ")" {
+				depth--
+			}
+		} else if depth == 0 && t.kind == tokWord && t.text == "because" {
+			if becauseIdx >= 0 {
+				return l.err("duplicate 'because' in expect")
+			}
+			becauseIdx = i
+		}
+	}
+	condToks := rest
+	var reason *expr
+	expectText := l.text
+	if becauseIdx >= 0 {
+		condToks = rest[:becauseIdx]
+		if becauseIdx+1 >= len(rest) {
+			return l.err("expected message expression after 'because'")
+		}
+		rep := st.newEP(l, rest[becauseIdx+1:])
+		reason, err = rep.parseValueExpr()
+		if err != nil {
+			return err
+		}
+		if rep.peek().kind != tokEOF {
+			return l.err("unexpected %q after expect reason", rep.peek().text)
+		}
+		if idx := findTopLevelBecause(l.text); idx > 0 {
+			expectText = strings.TrimSpace(l.text[:idx])
+		}
+	}
+	ep := st.newEP(l, condToks)
+	cd, err := ep.parseCond()
+	if err != nil {
+		return err
+	}
+	if ep.peek().kind != tokEOF {
+		return l.err("unexpected %q in expect condition", ep.peek().text)
+	}
+	st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpExpect, cond: cd, reason: reason, expectText: expectText})
+	return nil
+}
+
+func (st *actorState) parseFail(l line) error {
+	restStr := strings.TrimSpace(l.text[len("fail"):])
+	toks, err := lexLine(l, restStr)
+	if err != nil {
+		return err
+	}
+	ep := st.newEP(l, toks)
+	msg, err := ep.parseValueExpr()
+	if err != nil {
+		return err
+	}
+	if ep.peek().kind != tokEOF {
+		return l.err("unexpected %q in fail message", ep.peek().text)
+	}
+	st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpFail, reason: msg})
+	return nil
+}
+
+func (st *actorState) parseBind(l line, m []string) error {
+	name, rhs := m[1], strings.TrimSpace(m[2])
+	if strings.HasPrefix(rhs, "send ") || rhs == "send" || strings.HasPrefix(rhs, "await ") || rhs == "await" {
+		return l.err("invalid send or await statement")
+	}
+	if !st.checkFreshName(l, name) {
+		return l.err("duplicate or reserved name %q", name)
+	}
+	toks, err := lexLine(l, rhs)
+	if err != nil {
+		return err
+	}
+	ep := st.newEP(l, toks)
+	e, err := ep.parseValueExpr()
+	if err != nil {
+		return err
+	}
+	if ep.peek().kind != tokEOF {
+		return l.err("unexpected %q in binding", ep.peek().text)
+	}
+	owner := ""
+	if e.kind == exprIdent {
+		if b, ok := st.bindings[e.name]; ok {
+			owner = b.owner
+		}
+	}
+	st.bindings[name] = actorBinding{owner: owner, vkind: e.vkind}
+	st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpBind, bind: name, bindExpr: e})
+	return nil
+}
+
+func (st *actorState) parseIf(l line) error {
+	restStr := strings.TrimSpace(l.text[2:])
+	toks, err := lexLine(l, restStr)
+	if err != nil {
+		return err
+	}
+	ep := st.newEP(l, toks)
+	cd, err := ep.parseCond()
+	if err != nil {
+		return err
+	}
+	if ep.peek().kind != tokEOF {
+		return l.err("unexpected %q in if condition", ep.peek().text)
+	}
+	st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpIf, cond: cd})
+
+	prePending := maps.Clone(st.pending)
+	preAwaited := maps.Clone(st.awaitedGroup)
+	prePaused := maps.Clone(st.paused)
+	preMigrated := maps.Clone(st.migrated)
+	preQueued := maps.Clone(st.queued)
+	prePoolQueued := maps.Clone(st.poolQueued)
+	preBindings := maps.Clone(st.bindings)
+
+	checkNoLocalPending := func() error {
+		for _, ticket := range slices.Sorted(maps.Keys(st.pending)) {
+			if !prePending[ticket] {
+				return st.submitted[ticket].err("missing await for %s before leaving branch", ticket)
+			}
+		}
+		return nil
+	}
+
+	stop, err := st.parseBlock(true)
+	if err != nil {
+		return err
+	}
+	if stop == "" {
+		return l.err("missing end for if")
+	}
+	if err := checkNoLocalPending(); err != nil {
+		return err
+	}
+	thenPending := maps.Clone(st.pending)
+	thenAwaited := maps.Clone(st.awaitedGroup)
+	thenPaused := maps.Clone(st.paused)
+	thenMigrated := maps.Clone(st.migrated)
+
+	if stop == "else" {
+		st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpElse})
+		st.pending = maps.Clone(prePending)
+		st.awaitedGroup = maps.Clone(preAwaited)
+		st.paused = maps.Clone(prePaused)
+		st.migrated = maps.Clone(preMigrated)
+		st.queued = maps.Clone(preQueued)
+		st.poolQueued = maps.Clone(prePoolQueued)
+		st.bindings = maps.Clone(preBindings)
+
+		stop2, err := st.parseBlock(true)
+		if err != nil {
+			return err
+		}
+		if stop2 != "end" {
+			return l.err("missing end for if")
+		}
+		if err := checkNoLocalPending(); err != nil {
+			return err
+		}
+		if !maps.Equal(thenPending, st.pending) {
+			return l.err("if and else branches must await the same outer tickets")
+		}
+		if !sameKeys(thenPaused, st.paused) || !maps.Equal(thenMigrated, st.migrated) {
+			return l.err("if and else branches must leave the same actors paused and migrated")
+		}
+		for t := range st.awaitedGroup {
+			if !thenAwaited[t] {
+				delete(st.awaitedGroup, t)
+			}
+		}
+	} else {
+		if !maps.Equal(thenPending, prePending) {
+			return l.err("outer ticket cannot be awaited in only one branch of if")
+		}
+		if !sameKeys(thenPaused, prePaused) || !maps.Equal(thenMigrated, preMigrated) {
+			return l.err("actor pause/migrate state cannot change in only one branch of if")
+		}
+		st.awaitedGroup = preAwaited
+	}
+	st.bindings = preBindings
+	st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpEnd})
+	return nil
+}
+
+func sameKeys[K comparable, V any](a, b map[K]V) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *compiler) actors(digest string) (*Sources, error) {
+	st := &actorState{
+		c:            c,
+		lim:          c.actorLimits(),
+		p:            actorProgram{version: c.version, memory: c.memory},
+		supervisors:  map[string]bool{},
+		actors:       map[string]actorSpawn{},
+		paused:       map[string]line{},
+		migrated:     map[string]bool{},
+		handlers:     map[string]bool{},
+		submitted:    map[string]actorOp{},
+		pending:      map[string]bool{},
+		awaitedGroup: map[string]bool{},
+		bindings:     map[string]actorBinding{},
+		queued:       map[string]int{},
+		poolQueued:   map[string]int{},
+	}
+	if st.p.memory != "" {
+		st.p.retain = c.ir[0].count
+	}
+	if _, err := st.parseBlock(false); err != nil {
+		return nil, err
+	}
+	for _, a := range st.p.spawns {
+		if l, ok := st.paused[a.name]; ok {
 			return nil, l.err("actor %q still paused at end of program", a.name)
 		}
 	}
-	if len(submitted) == 0 {
+	for _, name := range slices.Sorted(maps.Keys(st.paused)) {
+		return nil, st.paused[name].err("actor %q still paused at end of program", name)
+	}
+	if len(st.submitted) == 0 {
 		return nil, fmt.Errorf("actor program requires at least one send")
 	}
-	for _, op := range p.ops {
-		if pending[op.ticket] {
+	for _, op := range st.p.ops {
+		if op.ticket != "" && st.pending[op.ticket] {
 			return nil, op.err("missing await for %s", op.ticket)
 		}
 	}
-	return emitActors(digest, p)
+	return emitActors(digest, st.p)
 }

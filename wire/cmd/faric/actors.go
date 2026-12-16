@@ -19,6 +19,22 @@ import (
 // Receipts belong to independent, freshly signed pairs. DecodeResults checks
 // each exchange's references locally before comparing the two conversations.
 func compareActors(goPath, rustPath string, args []string, stdout, stderr io.Writer) error {
+	return compareActorsWithVersion(goPath, rustPath, args, stdout, stderr, false)
+}
+
+func compareActorsV1(goPath, rustPath string, args []string, stdout, stderr io.Writer) error {
+	return compareActorsWithVersion(goPath, rustPath, args, stdout, stderr, true)
+}
+
+func actorPoolPrefix(name string) string {
+	base, _, ok := strings.Cut(name, "[")
+	if !ok || base == "" || !strings.HasSuffix(name, "]") {
+		return ""
+	}
+	return base
+}
+
+func compareActorsWithVersion(goPath, rustPath string, args []string, stdout, stderr io.Writer, v1 bool) error {
 	opts, err := actor.ParseOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -69,7 +85,11 @@ func compareActors(goPath, rustPath string, args []string, stdout, stderr io.Wri
 			}
 			return fmt.Errorf("%s actors: %w", backend, err)
 		}
-		traces[i], err = actor.DecodeResults(data)
+		if v1 {
+			traces[i], err = actor.DecodeResultsV1(data)
+		} else {
+			traces[i], err = actor.DecodeResults(data)
+		}
 		if err != nil {
 			return fmt.Errorf("%s actors: %w", backend, err)
 		}
@@ -80,10 +100,25 @@ func compareActors(goPath, rustPath string, args []string, stdout, stderr io.Wri
 	same := func(a, b link.Receipt) bool { return a.Kind == b.Kind && slices.Equal(a.Tokens, b.Tokens) }
 	for i, x := range traces[0] {
 		y := traces[1][i]
-		if x.From != y.From || x.To != y.To || x.Ticket != y.Ticket || x.ReplyLine != y.ReplyLine ||
+		if v1 && x.Await == "any" && y.Await == "any" {
+			// docs/fari2.md §11 item 12: compare `await ... any` rounds by membership.
+			px, py := actorPoolPrefix(x.To), actorPoolPrefix(y.To)
+			if x.Group == "" || x.Group != y.Group || x.From != y.From || !same(x.Request, y.Request) ||
+				px == "" || px != py ||
+				actorPoolPrefix(x.Ticket) != x.Group || actorPoolPrefix(y.Ticket) != y.Group ||
+				x.Ticket[len(x.Group):] != x.To[len(px):] || y.Ticket[len(y.Group):] != y.To[len(py):] {
+				return fmt.Errorf("Go and Rust disagree at exchange %d (Go ticket %q, Rust ticket %q)", i+1, x.Ticket, y.Ticket)
+			}
+			continue
+		}
+		if (v1 && (x.Group != y.Group || x.Await != y.Await)) ||
+			x.From != y.From || x.To != y.To || x.Ticket != y.Ticket || x.ReplyLine != y.ReplyLine ||
 			!same(x.Request, y.Request) || !same(x.Response, y.Response) {
 			return fmt.Errorf("Go and Rust disagree at exchange %d (Go ticket %q, Rust ticket %q)", i+1, x.Ticket, y.Ticket)
 		}
+	}
+	if v1 {
+		return actor.RenderV1(traces[0], opts, stdout)
 	}
 	return actor.Render(traces[0], opts, stdout)
 }
