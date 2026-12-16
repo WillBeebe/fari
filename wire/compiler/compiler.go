@@ -36,6 +36,9 @@ type value struct {
 }
 
 type compiler struct {
+	version               int
+	lim                   limits.Limits
+	exactPaths            bool
 	defaults              []uint16
 	actorProgram          bool
 	ir                    []*instruction
@@ -67,7 +70,11 @@ func Compile(src []byte) ([]byte, error) {
 
 // Generate validates all paths once and lowers the same instructions into both languages.
 func Generate(src []byte) (*Sources, error) {
-	c, err := parseSource(src)
+	return generateWithExactPaths(src, false)
+}
+
+func generateWithExactPaths(src []byte, exactPaths bool) (*Sources, error) {
+	c, err := parseSourceWithOptions(src, exactPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -75,29 +82,49 @@ func Generate(src []byte) (*Sources, error) {
 	if c.actorProgram {
 		return c.actors(digest)
 	}
-	return emit(digest, c.defaults, c.ir)
+	return emit(c.version, digest, c.defaults, c.ir)
 }
 
 // parseSource checks all stream paths before any backend emits code. Actors
 // have their own grammar and are handed off after the common declarations.
 func parseSource(src []byte) (*compiler, error) {
-	if len(src) > MaxSource || !utf8.Valid(src) || bytes.IndexByte(src, 0) >= 0 {
-		return nil, fmt.Errorf("expected UTF-8 source up to %d MiB without NUL", MaxSource>>20)
+	return parseSourceWithOptions(src, false)
+}
+
+func parseSourceWithOptions(src []byte, exactPaths bool) (*compiler, error) {
+	if len(src) > limits.V1.SourceBytes || !utf8.Valid(src) || bytes.IndexByte(src, 0) >= 0 {
+		return nil, fmt.Errorf("expected UTF-8 source up to %d MiB without NUL", limits.V1.SourceBytes>>20)
 	}
-	c := &compiler{names: map[string]value{}, parts: map[string]int{}, paths: []link.Checker{{}}}
+	c := &compiler{names: map[string]value{}, parts: map[string]int{}, exactPaths: exactPaths}
 	i := 0
 	for raw := range bytes.Lines(src) {
 		i++
 		code := stripComment(string(raw))
 		if code = strings.TrimSpace(code); code != "" {
-			if len(c.lines) >= limits.V0.Instructions {
-				return nil, line{i, code}.err("program exceeds %d instructions", limits.V0.Instructions)
+			if len(c.lines) == 0 {
+				switch code {
+				case "fari 1":
+					c.version = 1
+					c.lim = limits.V0
+					c.paths = []link.Checker{{}}
+				case "fari 2":
+					c.version = 2
+					c.lim = limits.V1
+					c.paths = []link.Checker{link.NewCheckerV1()}
+				default:
+					return nil, fmt.Errorf("expected 'fari 1' or 'fari 2' as the first instruction")
+				}
+				if len(src) > c.lim.SourceBytes {
+					return nil, fmt.Errorf("expected UTF-8 source up to %d MiB without NUL", c.lim.SourceBytes>>20)
+				}
+			} else if len(c.lines) >= c.lim.Instructions {
+				return nil, line{i, code}.err("program exceeds %d instructions", c.lim.Instructions)
 			}
 			c.lines = append(c.lines, line{i, code})
 		}
 	}
-	if len(c.lines) == 0 || c.lines[0].text != "fari 1" {
-		return nil, fmt.Errorf("expected 'fari 1' as the first instruction")
+	if len(c.lines) == 0 {
+		return nil, fmt.Errorf("expected 'fari 1' or 'fari 2' as the first instruction")
 	}
 	c.lines = c.lines[1:]
 	if len(c.lines) > 0 {
@@ -107,12 +134,12 @@ func parseSource(src []byte) (*compiler, error) {
 			if len(f) != 2 {
 				return nil, l.err("expected input followed by default symbols")
 			}
-			tokens, err := notation.Parse(f[1])
+			tokens, err := parseGlyphs(f[1], c.lim.InputSymbols)
 			if err != nil {
 				return nil, l.err("%v", err)
 			}
 			// Check every path against the longest possible replacement input.
-			c.names["input"] = value{count: limits.V0.InputSymbols}
+			c.names["input"] = value{count: c.lim.InputSymbols}
 			c.defaults = tokens
 			c.lines = c.lines[1:]
 		}
@@ -182,8 +209,8 @@ func (c *compiler) block() error {
 			continue
 		}
 		c.work++
-		if c.work > limits.V0.ExpandedWork {
-			return l.err("expanded work exceeds %d instructions", limits.V0.ExpandedWork)
+		if c.work > c.lim.ExpandedWork {
+			return l.err("expanded work exceeds %d instructions", c.lim.ExpandedWork)
 		}
 		if l.text == "break" {
 			if c.outside == nil {
@@ -252,7 +279,7 @@ func (c *compiler) block() error {
 		// A literal is encoded exactly once. Its text can never introduce a
 		// frame kind, reference, comment or host-language instruction.
 		if q := quoted.FindStringSubmatch(l.text); q != nil {
-			tokens, err := textSymbols(l, q[2])
+			tokens, err := textSymbolsLimit(l, q[2], c.lim.LiteralBytes)
 			if err != nil {
 				return err
 			}
@@ -269,12 +296,15 @@ func (c *compiler) block() error {
 	return nil
 }
 
-// A branch has local receipt names. Keep both wire histories after joining:
-// a later clarify must be legal even if the other path already answered.
+// A branch has local receipt names. Forget arm-local receipts at end and
+// OR-join answered flags across arms so branch checks remain linear.
 func (c *compiler) branch(l line) error {
 	c.branches++
-	if c.branches > limits.V0.StreamIfs {
-		return l.err("at most six if statements per program")
+	if c.branches > c.lim.StreamIfs {
+		if c.lim.StreamIfs == limits.V0.StreamIfs {
+			return l.err("at most six if statements per program")
+		}
+		return l.err("at most %d if statements per program", c.lim.StreamIfs)
 	}
 	if err := c.finish(); err != nil {
 		return l.err("finish streams before if: %v", err)
@@ -314,7 +344,33 @@ func (c *compiler) branch(l line) error {
 	}
 	c.lines = c.lines[1:]
 	c.ir = append(c.ir, &instruction{op: "end"})
-	c.paths = append(c.paths, other...)
+	if c.exactPaths {
+		c.paths = append(c.paths, other...)
+	} else {
+		liveIDs := make(map[string]bool, len(outer))
+		for _, v := range outer {
+			if v.id != "" {
+				liveIDs[v.id] = true
+			}
+		}
+		for i := range c.paths {
+			c.paths[i].Retain(liveIDs)
+		}
+		for i := range other {
+			other[i].Retain(liveIDs)
+		}
+		for i := 1; i < len(c.paths); i++ {
+			if err := c.paths[0].Join(c.paths[i]); err != nil {
+				return l.err("%v", err)
+			}
+		}
+		for i := range other {
+			if err := c.paths[0].Join(other[i]); err != nil {
+				return l.err("%v", err)
+			}
+		}
+		c.paths = c.paths[:1]
+	}
 	c.names = outer
 	return nil
 }
@@ -324,7 +380,7 @@ func (c *compiler) frame(l line, m []string) error {
 	if _, ok := c.names[name]; ok || name == "input" {
 		return l.err("duplicate or reserved name %q", name)
 	}
-	tokens, err := notation.Parse(glyphs)
+	tokens, err := parseGlyphs(glyphs, c.lim.FrameSymbols)
 	if err != nil {
 		return l.err("%v", err)
 	}
@@ -373,9 +429,31 @@ func (c *compiler) frame(l line, m []string) error {
 	return nil
 }
 
+func parseGlyphs(s string, maxSymbols int) ([]uint16, error) {
+	if maxSymbols == limits.V0.FrameSymbols {
+		return notation.Parse(s)
+	}
+	if len(s) > 4*maxSymbols {
+		return nil, fmt.Errorf("payload exceeds %d symbols", maxSymbols)
+	}
+	out := make([]uint16, 0, len(s)/4)
+	for len(s) > 0 {
+		if len(s) < 4 || s[0] != '<' || s[3] != '>' || s[1] < '0' || s[1] > '1' || s[2] < '0' || s[2] > '9' || s[1:3] > "15" {
+			return nil, fmt.Errorf("expected <00> through <15> at symbol %d", len(out)+1)
+		}
+		out = append(out, uint16(10*(s[1]-'0')+s[2]-'0'))
+		s = s[4:]
+	}
+	return out, nil
+}
+
 func textSymbols(l line, text string) ([]uint16, error) {
-	if len(text) > limits.V0.LiteralBytes {
-		return nil, l.err("a text frame holds at most %d ASCII bytes", limits.V0.LiteralBytes)
+	return textSymbolsLimit(l, text, limits.V0.LiteralBytes)
+}
+
+func textSymbolsLimit(l line, text string, limit int) ([]uint16, error) {
+	if len(text) > limit {
+		return nil, l.err("a text frame holds at most %d ASCII bytes", limit)
 	}
 	tokens := make([]uint16, 0, 2*len(text))
 	for _, ch := range text {

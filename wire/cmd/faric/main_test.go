@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,5 +131,55 @@ func TestHestiaEncore(t *testing.T) {
 		if len(lines) != 3 || json.Unmarshal(lines[2], &r) != nil || r.Name != tc.name || r.From != tc.from {
 			t.Fatalf("wrong ending: %s", out)
 		}
+	}
+}
+
+func TestFari2LargeSourceCLI(t *testing.T) {
+	dir := t.TempDir()
+	pad := strings.Repeat("#", limits.V0.SourceBytes+4096) + "\n"
+	f2 := filepath.Join(dir, "big2.fari")
+	if err := os.WriteFile(f2, []byte(pad+"fari 2\nx = a <say> \"ok\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := command([]string{"check", f2}); err != nil {
+		t.Fatalf("faric check >1 MiB fari 2 failed: %v", err)
+	}
+	goOut := filepath.Join(dir, "big2.go")
+	if err := command([]string{"go", "-o", goOut, f2}); err != nil {
+		t.Fatalf("faric go >1 MiB fari 2 failed: %v", err)
+	}
+	data, err := os.ReadFile(goOut)
+	if err != nil || !bytes.Contains(data, []byte("Fari source 2")) {
+		t.Fatalf("missing Fari source 2 banner: %v", err)
+	}
+
+	f1 := filepath.Join(dir, "big1.fari")
+	if err := os.WriteFile(f1, []byte("fari 1\nx = a <say> \"ok\"\n"+pad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := command([]string{"check", f1}); err == nil || !strings.Contains(err.Error(), "1 MiB") {
+		t.Fatalf("expected 1 MiB error for fari 1, got %v", err)
+	}
+
+	exact16 := make([]byte, limits.V1.SourceBytes)
+	const head = "fari 2\nx = a <say> \"ok\"\n"
+	copy(exact16, head)
+	for i := len(head); i < len(exact16); i++ {
+		exact16[i] = '#'
+	}
+	f16 := filepath.Join(dir, "exact16.fari")
+	if err := os.WriteFile(f16, exact16, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := command([]string{"check", f16}); err != nil {
+		t.Fatalf("faric check exact 16 MiB fari 2 failed: %v", err)
+	}
+
+	fOver := filepath.Join(dir, "over16.fari")
+	if err := os.WriteFile(fOver, append(exact16, '#'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := command([]string{"check", fOver}); err == nil || !strings.Contains(err.Error(), "16 MiB") {
+		t.Fatalf("expected 16 MiB error for fari 2, got %v", err)
 	}
 }

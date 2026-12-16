@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/comlink/experiments/fari/wire/compiler"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
 )
 
@@ -83,7 +84,7 @@ func command(args []string) error {
 		return err
 	}
 	defer f.Close()
-	src, err := io.ReadAll(io.LimitReader(f, int64(compiler.MaxSource)+1))
+	src, err := io.ReadAll(io.LimitReader(f, int64(limits.V1.SourceBytes)+1))
 	if err != nil {
 		return err
 	}

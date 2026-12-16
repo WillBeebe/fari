@@ -1,8 +1,11 @@
 package compiler
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 func TestLoopSyntax(t *testing.T) {
@@ -78,5 +81,41 @@ func TestLoopChecks(t *testing.T) {
 		if _, err := Generate([]byte("fari 1\n" + tc.src)); err == nil || !strings.Contains(err.Error(), tc.why) {
 			t.Errorf("%q: wanted %s, got %v", tc.src, tc.why, err)
 		}
+	}
+}
+
+func TestFari2LoopLimits(t *testing.T) {
+	// LoopCount boundary (repeat 4096 passes, 4097 fails).
+	if _, err := Generate([]byte(fmt.Sprintf("fari 2\nrepeat %d\nx = a <say><00>\nend", limits.V1.LoopCount))); err != nil {
+		t.Fatalf("exact repeat 4096 failed: %v", err)
+	}
+	if _, err := Generate([]byte(fmt.Sprintf("fari 2\nrepeat %d\nx = a <say><00>\nend", limits.V1.LoopCount+1))); err == nil || !strings.Contains(err.Error(), "1 to 4096") {
+		t.Fatalf("expected LoopCount error, got %v", err)
+	}
+
+	// Memory recent LoopCount + MemoryPageRows (65536 passes, 65537 fails).
+	mem := fmt.Sprintf("fari 2\nmemory s\ncodec gorilla\nretain 8\npage %d\npersist\nend\n", limits.V1.MemoryPageRows)
+	if _, err := Generate([]byte(mem + fmt.Sprintf("for obs dec in s last %d\nx = a <say> $obs\nend", limits.V1.LoopCount))); err != nil {
+		t.Fatalf("exact fari 2 memory page/last failed: %v", err)
+	}
+	if _, err := Generate([]byte(mem + fmt.Sprintf("for obs dec in s last %d\nx = a <say> $obs\nend", limits.V1.LoopCount+1))); err == nil || !strings.Contains(err.Error(), "1 to 4096") {
+		t.Fatalf("expected recent LoopCount error, got %v", err)
+	}
+	overPage := fmt.Sprintf("fari 2\nmemory s\ncodec gorilla\nretain 8\npage %d\npersist\nend\ncue = a <say><00>", limits.V1.MemoryPageRows+1)
+	if _, err := Generate([]byte(overPage)); err == nil || !strings.Contains(err.Error(), "1 to 65536") {
+		t.Fatalf("expected MemoryPageRows error, got %v", err)
+	}
+
+	// Nested loop ExpandedWork boundary: 64 * 64 = 4096 passes, 65 * 64 = 4160 fails.
+	if _, err := Generate([]byte("fari 2\nrepeat 64\nrepeat 64\nx = a <say><00>\nend\nend")); err != nil {
+		t.Fatalf("exact 4096 nested loop work failed: %v", err)
+	}
+	if _, err := Generate([]byte("fari 2\nrepeat 65\nrepeat 64\nx = a <say><00>\nend\nend")); err == nil || !strings.Contains(err.Error(), "4096 instructions") {
+		t.Fatalf("expected nested ExpandedWork error, got %v", err)
+	}
+
+	// Fari 1 retains V0 loop limits (repeat 257 fails).
+	if _, err := Generate([]byte("fari 1\nrepeat 257\nx = a <say><00>\nend")); err == nil || !strings.Contains(err.Error(), "1 to 256") {
+		t.Fatalf("fari 1 repeat 257: got %v", err)
 	}
 }
