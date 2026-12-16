@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
 )
 
 func TestCompareActorPrograms(t *testing.T) {
@@ -152,5 +155,127 @@ func TestCompareActorProgramsV1AnyMembership(t *testing.T) {
 	rustAllDiff := stub("rust-all-diff", mk("abcd", "choir[0]", "round[0]", "round", "all", []uint16{2}))
 	if err := compareActorsV1(goAll, rustAllDiff, []string{"-json"}, io.Discard, io.Discard); err == nil {
 		t.Fatal("accepted mismatched all response")
+	}
+}
+
+func TestQuorumChoirWAVAndNonPoolParity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs native Go examples")
+	}
+	module, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FARI_WIRE", module)
+	tmp := t.TempDir()
+
+	runGo := func(example string, extraArgs ...string) ([]byte, error) {
+		t.Helper()
+		src := filepath.Join(module, "..", "examples", example)
+		args := append([]string{"run", "-target", "go", src}, extraArgs...)
+		origStdout := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		var out bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			_, cpErr := io.Copy(&out, r)
+			done <- cpErr
+		}()
+		cmdErr := command(args)
+		_ = w.Close()
+		os.Stdout = origStdout
+		if cpErr := <-done; cpErr != nil && cmdErr == nil {
+			cmdErr = cpErr
+		}
+		_ = r.Close()
+		return out.Bytes(), cmdErr
+	}
+
+	// AC1: `faric run -target go examples/quorum.fari -wav FILE` renders the
+	// 12-member group round as a single chord (verified against score events).
+	wavDefault := filepath.Join(tmp, "quorum.wav")
+	if _, err := runGo("quorum.fari", "-wav", wavDefault); err != nil {
+		t.Fatalf("faric run quorum.fari -wav failed: %v", err)
+	}
+	wavJSON := filepath.Join(tmp, "quorum-json.wav")
+	jsonTrace, err := runGo("quorum.fari", "-json", "-wav", wavJSON)
+	if err != nil {
+		t.Fatalf("faric run quorum.fari -json -wav failed: %v", err)
+	}
+	results, err := actor.DecodeResultsV1(jsonTrace)
+	if err != nil || len(results) != 13 {
+		t.Fatalf("expected 13 verified results for quorum.fari, got %d err=%v", len(results), err)
+	}
+	events := actor.ScoreEvents(results)
+	if len(events) != 4 ||
+		events[0].Group != "round" || events[0].Phrase == nil ||
+		events[1].Group != "round" || events[1].Chord == nil || len(events[1].Chord.Voices) != 12 ||
+		events[2].Group != "" || events[2].Phrase == nil ||
+		events[3].Group != "" || events[3].Phrase == nil {
+		t.Fatalf("quorum.fari group round did not collapse into one chord: %+v", events)
+	}
+
+	ref := score.NewTape(limits.V1)
+	for _, ev := range events {
+		if ev.Chord != nil {
+			if err := ref.AppendChord(*ev.Chord); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := ref.Append(*ev.Phrase); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wantWAV bytes.Buffer
+	if err := ref.Render(&wantWAV); err != nil {
+		t.Fatal(err)
+	}
+	gotDefault, err := os.ReadFile(wavDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, err := os.ReadFile(wavJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotDefault, wantWAV.Bytes()) || !bytes.Equal(gotJSON, wantWAV.Bytes()) {
+		t.Fatal("quorum.fari WAV differed from reference ScoreEvents chord tape")
+	}
+	// Validate 26-pulse RIFF header (5 round req + 9 chord + 5 solo req + 5 solo resp + 2 release).
+	const wantData = uint32(26 * 9600 * 4)
+	if len(gotDefault) != 44+int(wantData) || string(gotDefault[:4]) != "RIFF" ||
+		binary.LittleEndian.Uint32(gotDefault[40:44]) != wantData {
+		t.Fatalf("unexpected quorum WAV header/size: len=%d want=%d", len(gotDefault), 44+int(wantData))
+	}
+
+	// AC3: Non-pool actor program (`examples/actors.fari`) emits only Phrase
+	// score events and produces byte-identical WAV to score.Render.
+	actorsWav := filepath.Join(tmp, "actors.wav")
+	actorsTrace, err := runGo("actors.fari", "-json", "-wav", actorsWav)
+	if err != nil {
+		t.Fatalf("faric run actors.fari failed: %v", err)
+	}
+	actorsResults, err := actor.DecodeResults(actorsTrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actorsEvents := actor.ScoreEvents(actorsResults)
+	var phrases []score.Phrase
+	for _, ev := range actorsEvents {
+		if ev.Chord != nil || ev.Phrase == nil {
+			t.Fatalf("non-pool actors.fari emitted unexpected chord event: %+v", ev)
+		}
+		phrases = append(phrases, *ev.Phrase)
+	}
+	var wantActorsWAV bytes.Buffer
+	if err := score.Render(&wantActorsWAV, phrases); err != nil {
+		t.Fatal(err)
+	}
+	gotActorsWAV, err := os.ReadFile(actorsWav)
+	if err != nil || !bytes.Equal(gotActorsWAV, wantActorsWAV.Bytes()) {
+		t.Fatalf("non-pool actors.fari WAV mismatch: err=%v", err)
 	}
 }

@@ -169,6 +169,50 @@ func RenderV1(results []Result, opts Options, out io.Writer) error {
 	return renderResults(results, opts, out, limits.V1, true, true)
 }
 
+// ScoreEvent describes one phrase or group chord rendered into a WAV score.
+type ScoreEvent struct {
+	Group  string
+	Ticket string
+	Phrase *score.Phrase
+	Chord  *score.Chord
+}
+
+// ScoreEvents maps verified exchanges to ordered score events. Exchanges
+// sharing a non-empty Group collapse at the group's first appearance into the
+// conductor's single request phrase followed by one chord of all verified
+// replies. Non-group exchanges become a request phrase and reply phrase pair.
+func ScoreEvents(results []Result) []ScoreEvent {
+	events := make([]ScoreEvent, 0, min(len(results), 64))
+	groupIdx := make(map[string]int)
+	for _, r := range results {
+		if r.Group != "" {
+			if idx, ok := groupIdx[r.Group]; ok {
+				if r.Response.Kind != "part" && r.Response.Kind != "cancel" {
+					events[idx].Chord.Voices = append(events[idx].Chord.Voices, score.Voice{Tokens: r.Response.Tokens, Count: 1})
+				}
+				continue
+			}
+			req := score.Phrase{From: r.Request.From, Kind: r.Request.Kind, Tokens: r.Request.Tokens}
+			var voices []score.Voice
+			if r.Response.Kind != "part" && r.Response.Kind != "cancel" {
+				voices = []score.Voice{{Tokens: r.Response.Tokens, Count: 1}}
+			}
+			chord := score.Chord{Voices: voices}
+			events = append(events,
+				ScoreEvent{Group: r.Group, Ticket: r.Ticket, Phrase: &req},
+				ScoreEvent{Group: r.Group, Ticket: r.Ticket, Chord: &chord},
+			)
+			groupIdx[r.Group] = len(events) - 1
+			continue
+		}
+		for _, f := range [...]link.Receipt{r.Request, r.Response} {
+			p := score.Phrase{From: f.From, Kind: f.Kind, Tokens: f.Tokens}
+			events = append(events, ScoreEvent{Ticket: r.Ticket, Phrase: &p})
+		}
+	}
+	return events
+}
+
 func renderResults(results []Result, opts Options, out io.Writer, lim limits.Limits, v1, allowEmpty bool) error {
 	count, err := checkResultsWithLimits(results, lim, v1, allowEmpty)
 	if err != nil {
@@ -179,7 +223,6 @@ func renderResults(results []Result, opts Options, out io.Writer, lim limits.Lim
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	tape := score.NewTape(lim)
 	for i, r := range results {
 		if opts.JSON {
 			if err := enc.Encode(r); err != nil {
@@ -189,14 +232,9 @@ func renderResults(results []Result, opts Options, out io.Writer, lim limits.Lim
 			fmt.Fprintf(&buf, "%2d  %s  %s → %s  <%s>%s\n", i+1, r.Ticket, r.From, r.To, r.Request.Kind, notation.Spell(r.Request.Tokens))
 			fmt.Fprintf(&buf, "    %*s  %s → %s  <%s>%s  (line %d)\n", len(r.Ticket), "", r.To, r.From, r.Response.Kind, notation.Spell(r.Response.Tokens), r.ReplyLine)
 		}
-		for _, f := range [...]link.Receipt{r.Request, r.Response} {
-			if opts.Text {
+		if opts.Text {
+			for _, f := range [...]link.Receipt{r.Request, r.Response} {
 				if err := stage.WriteText(&buf, f.Kind, f.Tokens); err != nil {
-					return fmt.Errorf("ticket %q: %w", r.Ticket, err)
-				}
-			}
-			if opts.WAV != "" {
-				if err := tape.Append(score.Phrase{From: f.From, Kind: f.Kind, Tokens: f.Tokens}); err != nil {
 					return fmt.Errorf("ticket %q: %w", r.Ticket, err)
 				}
 			}
@@ -210,6 +248,19 @@ func renderResults(results []Result, opts Options, out io.Writer, lim limits.Lim
 		fmt.Fprintf(&buf, "%d actors  %d %s  %d verified frames\n", count, len(results), word, 2*len(results))
 	}
 	if opts.WAV != "" {
+		tape := score.NewTape(lim)
+		defer tape.Reset()
+		for _, ev := range ScoreEvents(results) {
+			if ev.Chord != nil {
+				if err := tape.AppendChord(*ev.Chord); err != nil {
+					return fmt.Errorf("group %q: %w", ev.Group, err)
+				}
+				continue
+			}
+			if err := tape.Append(*ev.Phrase); err != nil {
+				return fmt.Errorf("ticket %q: %w", ev.Ticket, err)
+			}
+		}
 		if err := publishScore(opts.WAV, tape); err != nil {
 			return err
 		}
