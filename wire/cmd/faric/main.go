@@ -83,7 +83,7 @@ func command(args []string) error {
 		return err
 	}
 	defer f.Close()
-	src, err := io.ReadAll(io.LimitReader(f, compiler.MaxSource+1))
+	src, err := io.ReadAll(io.LimitReader(f, int64(compiler.MaxSource)+1))
 	if err != nil {
 		return err
 	}

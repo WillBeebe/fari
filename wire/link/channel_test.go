@@ -166,7 +166,7 @@ func TestChannelRejectsBrokenMessages(t *testing.T) {
 	}{
 		{"offset", 2, 1, 1},
 		{"truncated", channelChunk + 1, 0, channelChunk},
-		{"oversized", channelLimit + 1, 0, channelChunk},
+		{"oversized", uint32(channelLimit) + 1, 0, channelChunk},
 		{"short", channelChunk, 0, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {

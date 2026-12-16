@@ -43,10 +43,10 @@ func command(args []string) error {
 	var batch int
 	var page int
 	if args[0] == "append" {
-		fs.IntVar(&page, "page", 0, "write an indexed Gorilla frame with 1..4096 rows per page (0 uses the original format)")
+		fs.IntVar(&page, "page", 0, fmt.Sprintf("write an indexed Gorilla frame with 1..%d rows per page (0 uses the original format)", timeline.MaxBlock))
 	}
 	if args[0] == "stream" {
-		fs.IntVar(&batch, "batch", 8, "number of events per durable acknowledgement (1..4096)")
+		fs.IntVar(&batch, "batch", 8, fmt.Sprintf("number of events per durable acknowledgement (1..%d)", timeline.MaxBlock))
 	}
 	if args[0] == "append" || args[0] == "stream" {
 		fs.StringVar(&expected, "head", "", "expected previous digest")
@@ -64,7 +64,7 @@ func command(args []string) error {
 		out := json.NewEncoder(os.Stdout)
 		return store.Stream(expected, batch, os.Stdin, func(h timeline.Head) error { return out.Encode(h) })
 	case "append":
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32*timeline.MaxBlock+1))
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32*int64(timeline.MaxBlock)+1))
 		if err != nil {
 			return err
 		}

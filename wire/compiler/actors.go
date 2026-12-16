@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
 )
 
@@ -114,7 +115,7 @@ func (c *compiler) reaction(param string, depth int, owner line) (*reaction, err
 	default:
 		return nil, l.err("expected a reply or conditional reply")
 	}
-	if depth >= 6 {
+	if depth >= limits.V0.HandlerDepth {
 		return nil, l.err("at most six nested conditions in a handler")
 	}
 	var err error
@@ -145,8 +146,8 @@ func parseSupervisor(l line, f []string) (actorControl, error) {
 	}
 	raw := f[len(f)-1]
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 || n > 16 || strconv.Itoa(n) != raw {
-		return ctl, l.err("expected a restart limit from 0 to 16")
+	if err != nil || n < 0 || n > limits.V0.Restarts || strconv.Itoa(n) != raw {
+		return ctl, l.err("expected a restart limit from 0 to %d", limits.V0.Restarts)
 	}
 	ctl = actorControl{op: "supervisor", name: f[1], limit: n}
 	if len(f) == 6 {
@@ -221,8 +222,8 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 			if a.supervisor != "" && !supervisors[a.supervisor] {
 				return nil, l.err("unknown supervisor %q", a.supervisor)
 			}
-			if len(actors) >= 64 {
-				return nil, l.err("at most 64 actors")
+			if len(actors) >= limits.V0.Actors {
+				return nil, l.err("at most %d actors", limits.V0.Actors)
 			}
 			actors[a.name] = a
 			p.spawns = append(p.spawns, a)
@@ -317,8 +318,8 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 			}
 			// The accepted program fits even if nothing starts running before await.
 			queued[op.to]++
-			if queued[op.to] > 32 {
-				return nil, l.err("await a reply before exceeding 32 outstanding messages to %s", op.to)
+			if queued[op.to] > limits.V0.MailboxDepth {
+				return nil, l.err("await a reply before exceeding %d outstanding messages to %s", limits.V0.MailboxDepth, op.to)
 			}
 			op.payload = v
 			p.ops = append(p.ops, op)

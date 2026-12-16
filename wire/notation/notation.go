@@ -5,11 +5,13 @@ package notation
 import (
 	"fmt"
 	"strings"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 func Parse(s string) ([]uint16, error) {
-	if len(s) > 4*256 {
-		return nil, fmt.Errorf("payload exceeds 256 symbols")
+	if len(s) > 4*limits.V0.FrameSymbols {
+		return nil, fmt.Errorf("payload exceeds %d symbols", limits.V0.FrameSymbols)
 	}
 	out := make([]uint16, 0, len(s)/4)
 	for len(s) > 0 {

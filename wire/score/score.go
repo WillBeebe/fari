@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 // Phrase holds one received frame. End must carry the entire assembled stream.
@@ -102,7 +104,7 @@ func (t *Tape) Render(w io.Writer) error {
 	if err := header(w, (t.pulses+ring-2)*pulse*stride); err != nil {
 		return err
 	}
-	m := mixer{window: make([][channels]float64, ring*pulse), pcm: make([]byte, pulse*stride)}
+	m := mixer{notes: make([][16][]float64, limits.V0.ScoreVoices), window: make([][channels]float64, ring*pulse), pcm: make([]byte, pulse*stride)}
 	i := 0
 	for _, p := range t.phrases {
 		for range p.count {
@@ -130,7 +132,7 @@ func (t *Tape) Render(w io.Writer) error {
 }
 
 type mixer struct {
-	notes  [channels][16][]float64
+	notes  [][16][]float64
 	window [][channels]float64
 	pcm    []byte
 }
@@ -139,6 +141,9 @@ const reflection = rate * 67 / 1000
 
 func (m *mixer) beat(w io.Writer, voice int, symbol uint16) error {
 	if symbol != 0 {
+		if m.notes == nil {
+			m.notes = make([][16][]float64, limits.V0.ScoreVoices)
+		}
 		note := &m.notes[voice][symbol]
 		if *note == nil {
 			*note = tone(voice, symbol)

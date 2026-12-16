@@ -19,6 +19,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
 )
 
@@ -36,7 +37,7 @@ func run(s *stage.Session) error {
 	handle := cgo.NewHandle(e)
 	defer handle.Delete()
 	// Supply an aligned non-null pointer even to programs without input.
-	var buf [256]C.uint16_t
+	buf := make([]C.uint16_t, limits.V0.InputSymbols)
 	for i, v := range s.Input {
 		buf[i] = C.uint16_t(v)
 	}
@@ -80,7 +81,7 @@ func FariRun(argc C.int, argv **C.char, digest *C.char, defaults *C.uint16_t, de
 		}
 		args[i] = C.GoString(arg)
 	}
-	initial, err := symbols(defaults, defaultCount, 256)
+	initial, err := symbols(defaults, defaultCount, C.int(limits.V0.InputSymbols))
 	if err != nil {
 		return status(err)
 	}
@@ -101,7 +102,7 @@ func FariSend(handle C.uintptr_t, line C.int, name, from, kind *C.char, payload 
 		e.err = fmt.Errorf("line %d: missing native frame or output buffer", line)
 		return -1
 	}
-	values, err := symbols(payload, count, 256)
+	values, err := symbols(payload, count, C.int(limits.V0.FrameSymbols))
 	if err != nil {
 		e.err = fmt.Errorf("line %d: %w", line, err)
 		return -1
@@ -111,7 +112,7 @@ func FariSend(handle C.uintptr_t, line C.int, name, from, kind *C.char, payload 
 		e.err = err
 		return -1
 	}
-	if len(r.ID) != 64 || len(r.Tokens) > 4096 {
+	if len(r.ID) != 64 || len(r.Tokens) > limits.V0.StreamSymbols {
 		e.err = fmt.Errorf("line %d: receipt exceeds native output bounds", line)
 		return -1
 	}
@@ -143,7 +144,7 @@ func FariServe(handle C.uintptr_t, line C.int, path *C.char, input *C.uint16_t, 
 		e.err = fmt.Errorf("line %d: missing native route", line)
 		return -1
 	}
-	values, err := symbols(input, count, 4096)
+	values, err := symbols(input, count, C.int(limits.V0.StreamSymbols))
 	if err != nil {
 		e.err = fmt.Errorf("line %d: %w", line, err)
 		return -1

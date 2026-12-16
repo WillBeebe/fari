@@ -17,12 +17,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/internal/handset"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
+var channelLimit = limits.V0.ChannelBytes
+
 const (
-	channelLimit  = 1 << 20
 	channelHeader = 8 // uint32 total and offset, both big endian
 	channelChunk  = circuit.MaxText - channelHeader
 )
@@ -274,7 +276,7 @@ func (c *Channel) Send(data []byte) error {
 		return err
 	}
 	if len(data) > channelLimit {
-		return errors.New("channel message exceeds 1 MiB")
+		return fmt.Errorf("channel message exceeds %d MiB", channelLimit>>20)
 	}
 	for offset := 0; ; {
 		n := min(channelChunk, len(data)-offset)
@@ -316,7 +318,7 @@ func (c *Channel) Receive() ([]byte, error) {
 			return nil, errors.New("short channel header")
 		}
 		total, offset := binary.BigEndian.Uint32(chunk), binary.BigEndian.Uint32(chunk[4:])
-		if total > channelLimit || offset > total || offset != uint32(len(data)) || (data != nil && total != uint32(cap(data))) ||
+		if total > uint32(channelLimit) || offset > total || offset != uint32(len(data)) || (data != nil && total != uint32(cap(data))) ||
 			len(chunk)-channelHeader != int(min(channelChunk, total-offset)) {
 			c.Close()
 			return nil, errors.New("invalid channel chunk")

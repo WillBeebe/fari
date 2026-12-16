@@ -8,6 +8,8 @@ import (
 	"go/token"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 // GoLibraryOptions selects a callable, stateless Go target. Function defaults
@@ -159,7 +161,7 @@ func (g *libraryEmitter) emit(c *compiler) error {
 		g.linef("if input != nil { %s }", g.fail("program does not declare input"))
 	} else {
 		g.linef("if input == nil { input = []uint16{%s} }", numbers(c.defaults))
-		g.linef("if len(input) == 0 || len(input) > 256 { %s }", g.fail("expected 1 to 256 input symbols"))
+		g.linef("if len(input) == 0 || len(input) > %d { %s }", limits.V0.InputSymbols, g.fail(fmt.Sprintf("expected 1 to %d input symbols", limits.V0.InputSymbols)))
 		g.linef("for _, symbol := range input { if symbol > 15 { %s } }", g.fail("input symbol outside 00-15"))
 	}
 	if !g.direct {

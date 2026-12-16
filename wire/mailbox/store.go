@@ -18,10 +18,13 @@ import (
 	"regexp"
 	"sync"
 	"syscall"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
+var MaxBytes = limits.V0.MailboxBytes
+
 const (
-	MaxBytes = 1 << 20
 	// FMB1 | payload length (big endian) | previous digest | payload | digest
 	header   = 8 + sha256.Size
 	overhead = header + sha256.Size
@@ -201,7 +204,7 @@ func (s *Store) load() ([]byte, string, error) {
 		return nil, "", err
 	}
 	defer f.Close()
-	frame, err := io.ReadAll(io.LimitReader(f, MaxBytes+overhead+1))
+	frame, err := io.ReadAll(io.LimitReader(f, int64(MaxBytes)+overhead+1))
 	if err != nil {
 		return nil, "", err
 	}
@@ -229,7 +232,7 @@ func (s *Store) Commit(expected string, data []byte) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(data) > MaxBytes {
-		return "", errors.New("mailbox exceeds 1 MiB")
+		return "", fmt.Errorf("mailbox exceeds %d MiB", MaxBytes>>20)
 	}
 	_, head, err := s.load()
 	if err != nil {

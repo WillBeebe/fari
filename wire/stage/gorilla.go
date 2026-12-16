@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
 )
@@ -70,7 +71,7 @@ func DecodeWord(v uint64) ([]uint16, error) {
 // without decoding any later pages. Uncommitted writes remain invisible.
 func (s *Session) Recent(count, step int) (Lesson, bool, error) {
 	var lesson Lesson
-	if s.history == nil || s.history.window == nil || count < 1 || count > 256 || step < 0 || step >= count {
+	if s.history == nil || s.history.window == nil || count < 1 || count > limits.V0.LoopCount || step < 0 || step >= count {
 		return lesson, false, errors.New("invalid memory iteration")
 	}
 	h := s.history

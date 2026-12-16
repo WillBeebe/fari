@@ -1,0 +1,76 @@
+// Package limits defines the versioned static and runtime bounds for Fari.
+//
+// Unscaled protocol constants (the 16-symbol alphabet, 64-character names,
+// SHA-256 digest sizes, and the 10-second handshake timeout) stay outside this
+// table.
+package limits
+
+// Limits holds the capacity and size bounds for one Fari version.
+type Limits struct {
+	SourceBytes    int // Maximum UTF-8 source size in bytes.
+	Instructions   int // Maximum non-empty instructions per program.
+	ExpandedWork   int // Maximum expanded loop and statement work per program.
+	LoopCount      int // Maximum N in repeat N and last N.
+	StreamIfs      int // Maximum if statements per stream program.
+	HandlerDepth   int // Maximum nested conditions in an actor handler.
+	LiteralBytes   int // Maximum printable ASCII bytes per quoted literal.
+	InputSymbols   int // Maximum symbols in program input.
+	FrameSymbols   int // Maximum symbols in a single frame.
+	StreamSymbols  int // Maximum symbols in an assembled stream.
+	EnvelopeBytes  int // Maximum dialogue wire envelope size in bytes.
+	MailboxDepth   int // Maximum outstanding requests per recipient actor.
+	Restarts       int // Maximum restart limit per supervisor.
+	MailboxBytes   int // Maximum durable mailbox file payload in bytes.
+	ChannelBytes   int // Maximum Comlink channel message in bytes.
+	MemoryPageRows int // Maximum rows per memory page and timeline block.
+	Actors         int // Maximum actors per program.
+	Tickets        int // Maximum tickets per mesh.
+	ScoreVoices    int // Maximum score voices.
+}
+
+// V0 holds the Fari 1 / fari/stream/v0 limits. Treat as read-only.
+var V0 = Limits{
+	SourceBytes:    1 << 20, // 1 MiB
+	Instructions:   256,
+	ExpandedWork:   256,
+	LoopCount:      256,
+	StreamIfs:      6,
+	HandlerDepth:   6,
+	LiteralBytes:   128,
+	InputSymbols:   256,
+	FrameSymbols:   256,
+	StreamSymbols:  4096,
+	EnvelopeBytes:  2 << 10, // 2 KiB
+	MailboxDepth:   32,
+	Restarts:       16,
+	MailboxBytes:   1 << 20, // 1 MiB
+	ChannelBytes:   1 << 20, // 1 MiB
+	MemoryPageRows: 4096,
+	Actors:         64,
+	Tickets:        256,
+	ScoreVoices:    2,
+}
+
+// V1 holds the Fari 2 / fari/stream/v1 limits. Treat as read-only.
+// Not selectable yet; callers continue to use V0 until Fari 2 support lands.
+var V1 = Limits{
+	SourceBytes:    16 << 20, // 16 MiB
+	Instructions:   4096,
+	ExpandedWork:   4096,
+	LoopCount:      4096,
+	StreamIfs:      96,
+	HandlerDepth:   96,
+	LiteralBytes:   2048,
+	InputSymbols:   4096,
+	FrameSymbols:   4096,
+	StreamSymbols:  65536,
+	EnvelopeBytes:  32 << 10, // 32 KiB
+	MailboxDepth:   512,
+	Restarts:       256,
+	MailboxBytes:   16 << 20, // 16 MiB
+	ChannelBytes:   16 << 20, // 16 MiB
+	MemoryPageRows: 65536,
+	Actors:         16384,
+	Tickets:        65536,
+	ScoreVoices:    16,
+}

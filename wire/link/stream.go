@@ -2,7 +2,10 @@ package link
 
 import (
 	"errors"
+	"fmt"
 	"maps"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 // Both replicas validate frame grammar against their own admitted prefix.
@@ -17,9 +20,9 @@ type fragment struct {
 	size int
 }
 
-const (
-	maxTokens = 256
-	maxStream = 4096
+var (
+	maxTokens = limits.V0.FrameSymbols
+	maxStream = limits.V0.StreamSymbols
 )
 
 // Checker applies the Fari v0 frame grammar without opening a circuit or
@@ -86,7 +89,7 @@ func (r *Checker) checkFrame(from, kind string, n int, replyTo string) error {
 			return errors.New("expected the latest part from this sender")
 		}
 		if p.size+n > maxStream {
-			return errors.New("stream exceeds 4096 tokens")
+			return fmt.Errorf("stream exceeds %d tokens", maxStream)
 		}
 		if kind == "cancel" && n > 0 {
 			return errors.New("cancel carries no tokens")

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 // Routes contains complete, already rendered responses. HTTP requests never
@@ -27,8 +29,8 @@ func (s *Session) Serve(line int, path string, payload []uint16) error {
 	if _, exists := s.routes[path]; exists {
 		return fmt.Errorf("line %d: duplicate route %q", line, path)
 	}
-	if len(payload) == 0 || len(payload) > 4096 {
-		return fmt.Errorf("line %d: serve requires 2 to 4096 symbols", line)
+	if len(payload) == 0 || len(payload) > limits.V0.StreamSymbols {
+		return fmt.Errorf("line %d: serve requires 2 to %d symbols", line, limits.V0.StreamSymbols)
 	}
 	var buf strings.Builder
 	if err := WriteText(&buf, "say", payload); err != nil {

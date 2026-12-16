@@ -11,11 +11,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
 )
 
-const MaxSource = 1 << 20
+var MaxSource = limits.V0.SourceBytes
 
 type line struct {
 	num  int
@@ -81,7 +82,7 @@ func Generate(src []byte) (*Sources, error) {
 // have their own grammar and are handed off after the common declarations.
 func parseSource(src []byte) (*compiler, error) {
 	if len(src) > MaxSource || !utf8.Valid(src) || bytes.IndexByte(src, 0) >= 0 {
-		return nil, fmt.Errorf("expected UTF-8 source up to 1 MiB without NUL")
+		return nil, fmt.Errorf("expected UTF-8 source up to %d MiB without NUL", MaxSource>>20)
 	}
 	c := &compiler{names: map[string]value{}, parts: map[string]int{}, paths: []link.Checker{{}}}
 	i := 0
@@ -89,8 +90,8 @@ func parseSource(src []byte) (*compiler, error) {
 		i++
 		code := stripComment(string(raw))
 		if code = strings.TrimSpace(code); code != "" {
-			if len(c.lines) >= 256 {
-				return nil, line{i, code}.err("program exceeds 256 instructions")
+			if len(c.lines) >= limits.V0.Instructions {
+				return nil, line{i, code}.err("program exceeds %d instructions", limits.V0.Instructions)
 			}
 			c.lines = append(c.lines, line{i, code})
 		}
@@ -111,7 +112,7 @@ func parseSource(src []byte) (*compiler, error) {
 				return nil, l.err("%v", err)
 			}
 			// Check every path against the longest possible replacement input.
-			c.names["input"] = value{count: 256}
+			c.names["input"] = value{count: limits.V0.InputSymbols}
 			c.defaults = tokens
 			c.lines = c.lines[1:]
 		}
@@ -181,8 +182,8 @@ func (c *compiler) block() error {
 			continue
 		}
 		c.work++
-		if c.work > 256 {
-			return l.err("expanded work exceeds 256 instructions")
+		if c.work > limits.V0.ExpandedWork {
+			return l.err("expanded work exceeds %d instructions", limits.V0.ExpandedWork)
 		}
 		if l.text == "break" {
 			if c.outside == nil {
@@ -272,7 +273,7 @@ func (c *compiler) block() error {
 // a later clarify must be legal even if the other path already answered.
 func (c *compiler) branch(l line) error {
 	c.branches++
-	if c.branches > 6 {
+	if c.branches > limits.V0.StreamIfs {
 		return l.err("at most six if statements per program")
 	}
 	if err := c.finish(); err != nil {
@@ -373,8 +374,8 @@ func (c *compiler) frame(l line, m []string) error {
 }
 
 func textSymbols(l line, text string) ([]uint16, error) {
-	if len(text) > 128 {
-		return nil, l.err("a text frame holds at most 128 ASCII bytes")
+	if len(text) > limits.V0.LiteralBytes {
+		return nil, l.err("a text frame holds at most %d ASCII bytes", limits.V0.LiteralBytes)
 	}
 	tokens := make([]uint16, 0, 2*len(text))
 	for _, ch := range text {

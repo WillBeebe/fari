@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
@@ -91,7 +92,7 @@ func Execute(args []string, out, stderr io.Writer, digest string, defaults []uin
 	store := MemoryFlags(fs)
 	var input string
 	if defaults != nil {
-		fs.StringVar(&input, "input", notation.Spell(defaults), "supply 1 to 256 glyphs from <00> through <15>")
+		fs.StringVar(&input, "input", notation.Spell(defaults), fmt.Sprintf("supply 1 to %d glyphs from <00> through <15>", limits.V0.InputSymbols))
 	}
 	port := fs.Int("port", 8080, "HTTP port on 127.0.0.1 (0 chooses an available port)")
 	plan := fs.Bool("plan", false, "preview routes and memory writes on stderr without listening or committing")

@@ -43,7 +43,7 @@ func TestStoreResumePrefix(t *testing.T) {
 		t.Fatal("accepted incomplete final row")
 	}
 	part, err := s.Read(nil)
-	if err != nil || part.Events != MaxBlock || part.Blocks != 1 {
+	if err != nil || part.Events != uint64(MaxBlock) || part.Blocks != 1 {
 		t.Fatal(part, err)
 	}
 	h, err := s.Sync(bytes.NewReader(raw))

@@ -21,7 +21,7 @@ func seekCommand(args []string) error {
 	}
 	page, err := strconv.Atoi(args[2])
 	if err != nil || page < 1 || page > timeline.MaxBlock {
-		return errors.New("page size must be 1..4096")
+		return fmt.Errorf("page size must be 1..%d", timeline.MaxBlock)
 	}
 	repeats := 0
 	if args[0] == "seekbench" {

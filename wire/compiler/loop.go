@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -54,7 +56,7 @@ func (c *compiler) declaration() error {
 		case len(f) == 2 && f[0] == "codec" && f[1] == "gorilla":
 		case option.text == "persist":
 		case len(f) == 2 && (f[0] == "retain" || f[0] == "page"):
-			limit := 4096
+			limit := limits.V0.MemoryPageRows
 			if f[0] == "retain" {
 				limit = 1 << 20
 			}
@@ -102,7 +104,7 @@ func (c *compiler) loop(l line, f []string) error {
 	default:
 		return l.err("expected repeat N or for observation decision in NAME last N")
 	}
-	n, err := bound(l, f[len(f)-1], 256)
+	n, err := bound(l, f[len(f)-1], limits.V0.LoopCount)
 	if err != nil {
 		return err
 	}
@@ -131,8 +133,8 @@ func (c *compiler) loop(l line, f []string) error {
 		return l.err("finish streams inside loop: %v", err)
 	}
 	c.work = start + (c.work-start)*n
-	if c.work > 256 {
-		return l.err("expanded work exceeds 256 instructions")
+	if c.work > limits.V0.ExpandedWork {
+		return l.err("expanded work exceeds %d instructions", limits.V0.ExpandedWork)
 	}
 	c.names, c.outside = outer, previous
 	c.lines = c.lines[1:]

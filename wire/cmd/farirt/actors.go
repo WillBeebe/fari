@@ -36,6 +36,7 @@ import (
 	"unsafe"
 
 	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
 )
 
@@ -101,7 +102,7 @@ func FariActorSend(h C.uintptr_t, from, to, ticket, kind, source *C.char, payloa
 	if from == nil || to == nil || ticket == nil || kind == nil || source == nil {
 		return e.status(errors.New("missing native actor request"))
 	}
-	tokens, err := symbols(payload, count, 256)
+	tokens, err := symbols(payload, count, C.int(limits.V0.FrameSymbols))
 	if err != nil {
 		return e.status(err)
 	}
@@ -124,8 +125,8 @@ func FariActorWait(h C.uintptr_t, ticket *C.char, dst *C.uint16_t) C.int {
 	if err != nil {
 		return e.status(err)
 	}
-	if len(tokens) > 256 {
-		return e.status(errors.New("native actor reply exceeds 256 tokens"))
+	if len(tokens) > limits.V0.FrameSymbols {
+		return e.status(fmt.Errorf("native actor reply exceeds %d tokens", limits.V0.FrameSymbols))
 	}
 	copy(unsafe.Slice((*uint16)(unsafe.Pointer(dst)), len(tokens)), tokens)
 	return C.int(len(tokens))
@@ -185,7 +186,7 @@ func nativeReceive(receive C.fari_actor_receive, m actor.Incoming) (actor.Reply,
 	if kind != "echo" && kind != "refer" && kind != "which" {
 		return actor.Reply{}, errors.New("unsupported native actor reply kind")
 	}
-	tokens, err := symbols(&out.tokens[0], out.count, 256)
+	tokens, err := symbols(&out.tokens[0], out.count, C.int(limits.V0.FrameSymbols))
 	if err != nil {
 		return actor.Reply{}, err
 	}

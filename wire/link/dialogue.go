@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -132,7 +133,7 @@ func (d *Dialogue) step(sign bool, kind string, tokens []uint16, wire []byte) ([
 	} else {
 		// A canonical envelope with 256 nibbles, one reference and an
 		// Ed25519 signature fits comfortably below this parsing bound.
-		if len(wire) > 2048 {
+		if len(wire) > limits.V0.EnvelopeBytes {
 			return nil, Receipt{}, errDialogue
 		}
 		var e envelope

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
 )
 
@@ -38,10 +39,10 @@ type Result struct {
 // honor cancellation and may not submit more work to their own mesh.
 type Handler func(context.Context, Message) (Reply, error)
 
-const (
-	maxActors   = 64
-	maxTickets  = 256
-	mailboxSize = 32
+var (
+	maxActors   = limits.V0.Actors
+	maxTickets  = limits.V0.Tickets
+	mailboxSize = limits.V0.MailboxDepth
 )
 
 var actorName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -126,7 +127,7 @@ func (m *Mesh) Spawn(name string, handler Handler) error {
 }
 
 func actorSymbols(tokens []uint16) bool {
-	if len(tokens) > 256 {
+	if len(tokens) > limits.V0.FrameSymbols {
 		return false
 	}
 	for _, v := range tokens {
@@ -160,7 +161,7 @@ func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch fun
 		return nil, errors.New("actor submission limit exceeded")
 	}
 	if (kind != "say" && kind != "teach") || len(tokens) < 1 || !actorSymbols(tokens) {
-		return nil, errors.New("expected say or teach with 1..256 symbols")
+		return nil, fmt.Errorf("expected say or teach with 1..%d symbols", limits.V0.FrameSymbols)
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	req := &request{dispatch: dispatch, ctx: ctx, cancel: cancel, from: from, to: to, ticket: ticket, kind: kind, tokens: slices.Clone(tokens), ready: make(chan struct{})}
@@ -255,7 +256,7 @@ func (r *request) run(digest string, handler Handler) {
 			return errors.New("expected echo, refer or which reply")
 		}
 		if reply.Line < 1 || !actorSymbols(reply.Tokens) {
-			return errors.New("expected a positive reply line and up to 256 Fari symbols")
+			return fmt.Errorf("expected a positive reply line and up to %d Fari symbols", limits.V0.FrameSymbols)
 		}
 		response, err := pair.Send("b", reply.Kind, reply.Tokens, received.ID)
 		if err != nil {

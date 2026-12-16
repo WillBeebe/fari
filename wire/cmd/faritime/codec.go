@@ -27,7 +27,7 @@ func codecCommand(args []string) error {
 	if len(args) == 4 && name == "bench" {
 		block, err := strconv.Atoi(args[2])
 		if err != nil || block < 1 || block > timeline.MaxBlock {
-			return errors.New("block size must be 1..4096")
+			return fmt.Errorf("block size must be 1..%d", timeline.MaxBlock)
 		}
 		repeats, err := strconv.Atoi(args[3])
 		if err != nil || repeats < 1 {
@@ -39,8 +39,8 @@ func codecCommand(args []string) error {
 		return errors.New("expected encode, decode or bench FILE BLOCK_SIZE REPEATS")
 	}
 	// Worst case per additional event: 74 time bits (v2), three 78-bit columns.
-	const limit = timeline.MaxBlock * 39
-	input, err := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
+	limit := timeline.MaxBlock * 39
+	input, err := io.ReadAll(io.LimitReader(os.Stdin, int64(limit)+1))
 	if err != nil {
 		return err
 	}

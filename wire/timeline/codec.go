@@ -4,12 +4,15 @@ package timeline
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"math/bits"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 // MaxBlock bounds the allocation an untrusted count can request.
-const MaxBlock = 4096
+var MaxBlock = limits.V0.MemoryPageRows
 
 // Event records a nanosecond timestamp, two application-defined symbols, and
 // a finite confidence between zero and one. Even the sign of zero is preserved.
@@ -20,7 +23,7 @@ type Event struct {
 
 var (
 	errEvent = errors.New("invalid timeline timestamp or confidence")
-	errSize  = errors.New("expected 1 to 4096 events")
+	errSize  = fmt.Errorf("expected 1 to %d events", MaxBlock)
 	errBlock = errors.New("invalid or noncanonical timeline block")
 )
 
