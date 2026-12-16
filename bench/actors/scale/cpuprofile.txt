@@ -1,0 +1,125 @@
+=== CPU Profile: BenchmarkActorScale/actors=64/tickets=256 (3s) ===
+goos: linux
+goarch: amd64
+pkg: github.com/WillBeebe/comlink/experiments/fari/wire/actor
+cpu: Intel(R) Xeon(R) CPU @ 2.20GHz
+BenchmarkActorScale/actors=64/tickets=256-24         	       7	 597361591 ns/op	       368.0 delta-fds	         2.333 ms/ticket	   2333444 ns/ticket	       378.0 peak-fds	        65.00 peak-tmpdirs
+PASS
+ok  	github.com/WillBeebe/comlink/experiments/fari/wire/actor	9.646s
+File: actor.test
+Build ID: be73b7e1196a736159addda69c93d6f610927dbd
+Type: cpu
+Time: 2026-12-16 20:12:34 UTC
+Duration: 9.53s, Total samples = 137.46s (1442.92%)
+Showing nodes accounting for 58.46s, 42.53% of 137.46s total
+Dropped 965 nodes (cum <= 0.69s)
+Showing top 45 nodes out of 232
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%     77.58s 56.44%  sync.(*WaitGroup).Go.func1
+         0     0%     0%     77.02s 56.03%  github.com/WillBeebe/comlink/experiments/fari/wire/actor.(*Mesh).Spawn.func1
+     0.02s 0.015% 0.015%     77.02s 56.03%  github.com/WillBeebe/comlink/experiments/fari/wire/actor.(*request).run
+         0     0% 0.015%     76.87s 55.92%  github.com/WillBeebe/comlink/experiments/fari/wire/link.WithPairContext
+     0.03s 0.022% 0.036%     67.14s 48.84%  github.com/WillBeebe/nexum/v3/circuit.State.validate
+         0     0% 0.036%     64.74s 47.10%  crypto/ed25519.Verify (inline)
+     0.04s 0.029% 0.065%     64.74s 47.10%  crypto/ed25519.VerifyWithOptions
+         0     0% 0.065%     59.70s 43.43%  crypto/internal/fips140/ed25519.Verify (inline)
+     0.02s 0.015%  0.08%     59.70s 43.43%  crypto/internal/fips140/ed25519.verify
+     0.01s 0.0073% 0.087%     59.64s 43.39%  crypto/internal/fips140/ed25519.verifyWithDom
+     0.04s 0.029%  0.12%     55.04s 40.04%  github.com/WillBeebe/nexum/v3/circuit.Apply
+     1.17s  0.85%  0.97%     53.61s 39.00%  crypto/internal/fips140/edwards25519.(*Point).VarTimeDoubleScalarBaseMult
+     0.02s 0.015%  0.98%     50.90s 37.03%  github.com/WillBeebe/nexum/v3/circuit.Packet.Verify
+         0     0%  0.98%     48.38s 35.20%  github.com/WillBeebe/comlink/internal/handset.(*localLink).read
+     0.04s 0.029%  1.01%     41.16s 29.94%  github.com/WillBeebe/comlink/internal/handset.(*Phone).receiveFrom
+     1.44s  1.05%  2.06%     38.63s 28.10%  crypto/internal/fips140/edwards25519/field.(*Element).Multiply (inline)
+    37.17s 27.04% 29.10%     37.17s 27.04%  crypto/internal/fips140/edwards25519/field.feMul
+     0.03s 0.022% 29.12%     36.20s 26.33%  github.com/WillBeebe/nexum/v3/circuit.Credential.Verify
+         0     0% 29.12%     35.80s 26.04%  github.com/WillBeebe/comlink/internal/handset.(*Phone).Act (inline)
+     0.01s 0.0073% 29.13%     35.80s 26.04%  github.com/WillBeebe/comlink/internal/handset.(*Phone).ActSubmission
+     0.02s 0.015% 29.14%     35.79s 26.04%  github.com/WillBeebe/comlink/internal/handset.(*Phone).actOnCall
+     0.71s  0.52% 29.66%     34.37s 25.00%  crypto/ecdh.x25519ScalarMult
+         0     0% 29.66%     29.27s 21.29%  github.com/WillBeebe/comlink/experiments/fari/wire/link.pair
+     0.21s  0.15% 29.81%     27.78s 20.21%  crypto/internal/fips140/edwards25519/field.(*Element).Square (inline)
+     0.01s 0.0073% 29.82%     27.67s 20.13%  github.com/WillBeebe/comlink/experiments/fari/wire/actor.(*request).run.func2
+         0     0% 29.82%     27.66s 20.12%  github.com/WillBeebe/comlink/experiments/fari/wire/link.(*Pair).Send
+     0.01s 0.0073% 29.83%     27.64s 20.11%  github.com/WillBeebe/comlink/experiments/fari/wire/link.(*session).deliver
+     0.01s 0.0073% 29.83%     27.63s 20.10%  github.com/WillBeebe/comlink/experiments/fari/wire/link.transfer
+    10.96s  7.97% 37.81%     27.56s 20.05%  crypto/internal/fips140/edwards25519/field.feSquare
+         0     0% 37.81%     26.59s 19.34%  github.com/WillBeebe/comlink/internal/handset.(*Phone).startLocal.func1.1
+     1.77s  1.29% 39.10%     24.74s 18.00%  crypto/internal/fips140/edwards25519.(*projP1xP1).Double
+     0.01s 0.0073% 39.10%     23.41s 17.03%  crypto/ecdh.(*PrivateKey).ECDH
+     0.01s 0.0073% 39.11%     23.37s 17.00%  crypto/ecdh.(*x25519Curve).ecdh
+         0     0% 39.11%     17.89s 13.01%  github.com/WillBeebe/nexum/v3/circuit.Open
+     0.03s 0.022% 39.13%     17.80s 12.95%  github.com/WillBeebe/nexum/v3/circuit.State.boundAnswer
+         0     0% 39.13%     15.52s 11.29%  github.com/WillBeebe/comlink/experiments/fari/wire/link.connect
+     0.52s  0.38% 39.51%     12.70s  9.24%  crypto/internal/fips140/edwards25519.(*projP2).FromP1xP1
+         0     0% 39.51%     12.48s  9.08%  crypto/internal/fips140/edwards25519/field.(*Element).SquareN (inline)
+     4.12s  3.00% 42.51%     12.48s  9.08%  crypto/internal/fips140/edwards25519/field.feSquareN
+     0.01s 0.0073% 42.51%     11.22s  8.16%  crypto/ecdh.(*x25519Curve).NewPrivateKey
+     0.01s 0.0073% 42.52%     11.02s  8.02%  github.com/WillBeebe/comlink/internal/handset.(*Phone).Dial (inline)
+         0     0% 42.52%     11.01s  8.01%  github.com/WillBeebe/comlink/internal/handset.(*Phone).DialSubmission
+         0     0% 42.52%     11.01s  8.01%  github.com/WillBeebe/comlink/internal/handset.(*Phone).dialLocal
+         0     0% 42.52%     10.30s  7.49%  github.com/WillBeebe/nexum/v3/circuit.Key
+     0.01s 0.0073% 42.53%     10.11s  7.35%  github.com/WillBeebe/nexum/v3/internal/message.Identity.Public
+
+=== CPU Profile: BenchmarkActorScaleBreakdown/full_pair_ticket (2s) ===
+goos: linux
+goarch: amd64
+pkg: github.com/WillBeebe/comlink/experiments/fari/wire/actor
+cpu: Intel(R) Xeon(R) CPU @ 2.20GHz
+BenchmarkActorScaleBreakdown/full_pair_ticket-24         	     138	  18392825 ns/op
+PASS
+ok  	github.com/WillBeebe/comlink/experiments/fari/wire/actor	4.315s
+File: actor.test
+Build ID: be73b7e1196a736159addda69c93d6f610927dbd
+Type: cpu
+Time: 2026-12-16 20:12:44 UTC
+Duration: 4.30s, Total samples = 4.63s (107.67%)
+Showing nodes accounting for 2.46s, 53.13% of 4.63s total
+Dropped 234 nodes (cum <= 0.02s)
+Showing top 45 nodes out of 211
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      2.94s 63.50%  github.com/WillBeebe/comlink/experiments/fari/wire/actor.BenchmarkActorScaleBreakdown.func6
+         0     0%     0%      2.94s 63.50%  testing.(*B).runN
+         0     0%     0%      2.93s 63.28%  github.com/WillBeebe/comlink/experiments/fari/wire/link.WithPairContext
+         0     0%     0%      2.91s 62.85%  testing.(*B).launch
+         0     0%     0%      2.29s 49.46%  github.com/WillBeebe/nexum/v3/circuit.State.validate
+         0     0%     0%      2.05s 44.28%  crypto/ed25519.Verify (inline)
+         0     0%     0%      2.05s 44.28%  crypto/ed25519.VerifyWithOptions
+         0     0%     0%      1.91s 41.25%  github.com/WillBeebe/nexum/v3/circuit.Apply
+         0     0%     0%      1.83s 39.52%  crypto/internal/fips140/ed25519.Verify (inline)
+         0     0%     0%      1.83s 39.52%  crypto/internal/fips140/ed25519.verify
+         0     0%     0%      1.83s 39.52%  crypto/internal/fips140/ed25519.verifyWithDom
+         0     0%     0%      1.81s 39.09%  github.com/WillBeebe/nexum/v3/circuit.Packet.Verify
+     0.01s  0.22%  0.22%      1.73s 37.37%  crypto/internal/fips140/edwards25519.(*Point).VarTimeDoubleScalarBaseMult
+     0.03s  0.65%  0.86%      1.66s 35.85%  crypto/internal/fips140/edwards25519/field.(*Element).Multiply (inline)
+     1.63s 35.21% 36.07%      1.63s 35.21%  crypto/internal/fips140/edwards25519/field.feMul
+         0     0% 36.07%      1.46s 31.53%  github.com/WillBeebe/comlink/internal/handset.(*Phone).Act (inline)
+         0     0% 36.07%      1.46s 31.53%  github.com/WillBeebe/comlink/internal/handset.(*Phone).ActSubmission
+         0     0% 36.07%      1.46s 31.53%  github.com/WillBeebe/comlink/internal/handset.(*Phone).actOnCall
+         0     0% 36.07%      1.40s 30.24%  github.com/WillBeebe/comlink/internal/handset.(*localLink).read
+     0.02s  0.43% 36.50%      1.30s 28.08%  crypto/ecdh.x25519ScalarMult
+         0     0% 36.50%      1.12s 24.19%  github.com/WillBeebe/comlink/experiments/fari/wire/actor.BenchmarkActorScaleBreakdown.func6.1
+         0     0% 36.50%      1.12s 24.19%  github.com/WillBeebe/comlink/experiments/fari/wire/link.(*Pair).Send
+         0     0% 36.50%      1.12s 24.19%  github.com/WillBeebe/comlink/experiments/fari/wire/link.(*session).deliver
+         0     0% 36.50%      1.12s 24.19%  github.com/WillBeebe/comlink/experiments/fari/wire/link.transfer
+         0     0% 36.50%      1.12s 24.19%  github.com/WillBeebe/nexum/v3/circuit.Credential.Verify
+         0     0% 36.50%      1.11s 23.97%  github.com/WillBeebe/comlink/experiments/fari/wire/link.pair
+         0     0% 36.50%      1.11s 23.97%  github.com/WillBeebe/comlink/internal/handset.(*Phone).receiveFrom
+         0     0% 36.50%      0.94s 20.30%  crypto/ecdh.(*PrivateKey).ECDH
+         0     0% 36.50%      0.94s 20.30%  crypto/ecdh.(*x25519Curve).ecdh
+         0     0% 36.50%      0.82s 17.71%  github.com/WillBeebe/comlink/internal/handset.(*Phone).startLocal.func1.1
+     0.02s  0.43% 36.93%      0.80s 17.28%  crypto/internal/fips140/edwards25519/field.(*Element).Square (inline)
+     0.27s  5.83% 42.76%      0.78s 16.85%  crypto/internal/fips140/edwards25519/field.feSquare
+     0.08s  1.73% 44.49%      0.64s 13.82%  crypto/internal/fips140/edwards25519.(*projP1xP1).Double
+         0     0% 44.49%      0.64s 13.82%  github.com/WillBeebe/nexum/v3/circuit.State.boundAnswer
+         0     0% 44.49%      0.60s 12.96%  github.com/WillBeebe/comlink/experiments/fari/wire/link.connect
+         0     0% 44.49%      0.58s 12.53%  crypto/internal/fips140/edwards25519.(*projP2).FromP1xP1
+         0     0% 44.49%      0.55s 11.88%  github.com/WillBeebe/nexum/v3/circuit.Open
+         0     0% 44.49%      0.37s  7.99%  github.com/WillBeebe/comlink/internal/handset.(*Phone).Dial (inline)
+         0     0% 44.49%      0.37s  7.99%  github.com/WillBeebe/comlink/internal/handset.(*Phone).DialSubmission
+         0     0% 44.49%      0.37s  7.99%  github.com/WillBeebe/comlink/internal/handset.(*Phone).dialLocal
+         0     0% 44.49%      0.36s  7.78%  crypto/ecdh.(*x25519Curve).NewPrivateKey
+         0     0% 44.49%      0.35s  7.56%  crypto/internal/fips140/edwards25519/field.(*Element).SquareN (inline)
+     0.09s  1.94% 46.44%      0.35s  7.56%  crypto/internal/fips140/edwards25519/field.feSquareN
+         0     0% 46.44%      0.33s  7.13%  github.com/WillBeebe/nexum/v3/circuit.Key
+     0.31s  6.70% 53.13%      0.31s  6.70%  internal/runtime/syscall/linux.Syscall6

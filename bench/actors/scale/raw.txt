@@ -1,0 +1,57 @@
+=== Exact Criterion 1 Command ===
+$ go -C wire test -mod=readonly -run xxx -bench ActorScale ./actor
+goos: linux
+goarch: amd64
+pkg: github.com/WillBeebe/comlink/experiments/fari/wire/actor
+cpu: Intel(R) Xeon(R) CPU @ 2.20GHz
+BenchmarkActorScale/actors=8/tickets=64-24         	       3	 405366857 ns/op	        48.00 delta-fds	         6.334 ms/ticket	   6333857 ns/ticket	        57.00 peak-fds	         9.000 peak-tmpdirs
+BenchmarkActorScale/actors=8/tickets=256-24        	       1	1428814960 ns/op	        48.00 delta-fds	         5.581 ms/ticket	   5581308 ns/ticket	        57.00 peak-fds	        11.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=64-24        	       6	 201238323 ns/op	       338.0 delta-fds	         3.144 ms/ticket	   3144349 ns/ticket	       347.0 peak-fds	        63.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=256-24       	       1	1031865506 ns/op	       376.0 delta-fds	         4.031 ms/ticket	   4030725 ns/ticket	       385.0 peak-fds	        65.00 peak-tmpdirs
+BenchmarkActorScaleBreakdown/temp_dir-24           	    9544	    120026 ns/op
+BenchmarkActorScaleBreakdown/key_generation-24     	     596	   2388531 ns/op
+BenchmarkActorScaleBreakdown/handset_connect-24    	     100	  13039128 ns/op
+BenchmarkActorScaleBreakdown/signing-24            	     937	   1319185 ns/op
+BenchmarkActorScaleBreakdown/transfer-24           	      85	  13813225 ns/op
+BenchmarkActorScaleBreakdown/full_pair_ticket-24   	      30	  38114676 ns/op
+PASS
+ok  	github.com/WillBeebe/comlink/experiments/fari/wire/actor	21.518s
+
+=== 3-Run Sweep (-count=3) ===
+$ go -C wire test -mod=readonly -run xxx -bench ActorScale ./actor -count=3
+goos: linux
+goarch: amd64
+pkg: github.com/WillBeebe/comlink/experiments/fari/wire/actor
+cpu: Intel(R) Xeon(R) CPU @ 2.20GHz
+BenchmarkActorScale/actors=8/tickets=64-24         	       2	 563951583 ns/op	        48.00 delta-fds	         8.812 ms/ticket	   8811743 ns/ticket	        57.00 peak-fds	         9.000 peak-tmpdirs
+BenchmarkActorScale/actors=8/tickets=64-24         	       2	 567435072 ns/op	        48.00 delta-fds	         8.866 ms/ticket	   8866173 ns/ticket	        57.00 peak-fds	        10.00 peak-tmpdirs
+BenchmarkActorScale/actors=8/tickets=64-24         	       2	1007473222 ns/op	        48.00 delta-fds	        15.74 ms/ticket	  15741769 ns/ticket	        57.00 peak-fds	         9.000 peak-tmpdirs
+BenchmarkActorScale/actors=8/tickets=256-24        	       1	3335514164 ns/op	        48.00 delta-fds	        13.03 ms/ticket	  13029352 ns/ticket	        57.00 peak-fds	         9.000 peak-tmpdirs
+BenchmarkActorScale/actors=8/tickets=256-24        	       1	2238877187 ns/op	        48.00 delta-fds	         8.746 ms/ticket	   8745614 ns/ticket	        57.00 peak-fds	        10.00 peak-tmpdirs
+BenchmarkActorScale/actors=8/tickets=256-24        	       1	2465259213 ns/op	        48.00 delta-fds	         9.630 ms/ticket	   9629919 ns/ticket	        57.00 peak-fds	        10.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=64-24        	       3	 381220165 ns/op	       360.0 delta-fds	         5.957 ms/ticket	   5956565 ns/ticket	       369.0 peak-fds	        63.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=64-24        	       4	 375665742 ns/op	       362.0 delta-fds	         5.870 ms/ticket	   5869777 ns/ticket	       371.0 peak-fds	        64.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=64-24        	       2	 526095272 ns/op	       332.0 delta-fds	         8.220 ms/ticket	   8220239 ns/ticket	       341.0 peak-fds	        57.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=256-24       	       1	1045316205 ns/op	       381.0 delta-fds	         4.083 ms/ticket	   4083266 ns/ticket	       390.0 peak-fds	        65.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=256-24       	       1	1038249618 ns/op	       376.0 delta-fds	         4.056 ms/ticket	   4055663 ns/ticket	       385.0 peak-fds	        66.00 peak-tmpdirs
+BenchmarkActorScale/actors=64/tickets=256-24       	       1	1837992195 ns/op	       380.0 delta-fds	         7.180 ms/ticket	   7179657 ns/ticket	       389.0 peak-fds	        65.00 peak-tmpdirs
+BenchmarkActorScaleBreakdown/temp_dir-24           	    6330	    178198 ns/op
+BenchmarkActorScaleBreakdown/temp_dir-24           	    6948	    158982 ns/op
+BenchmarkActorScaleBreakdown/temp_dir-24           	   10000	    133978 ns/op
+BenchmarkActorScaleBreakdown/key_generation-24     	     526	   2436974 ns/op
+BenchmarkActorScaleBreakdown/key_generation-24     	     460	   2462515 ns/op
+BenchmarkActorScaleBreakdown/key_generation-24     	     540	   2715117 ns/op
+BenchmarkActorScaleBreakdown/handset_connect-24    	      92	  12897632 ns/op
+BenchmarkActorScaleBreakdown/handset_connect-24    	      88	  13631338 ns/op
+BenchmarkActorScaleBreakdown/handset_connect-24    	      85	  14006012 ns/op
+BenchmarkActorScaleBreakdown/signing-24            	    1036	   1201918 ns/op
+BenchmarkActorScaleBreakdown/signing-24            	    1250	   1204981 ns/op
+BenchmarkActorScaleBreakdown/signing-24            	     895	   1124833 ns/op
+BenchmarkActorScaleBreakdown/transfer-24           	     126	   9518338 ns/op
+BenchmarkActorScaleBreakdown/transfer-24           	     144	   9372149 ns/op
+BenchmarkActorScaleBreakdown/transfer-24           	     120	   9921217 ns/op
+BenchmarkActorScaleBreakdown/full_pair_ticket-24   	      37	  29916810 ns/op
+BenchmarkActorScaleBreakdown/full_pair_ticket-24   	      37	  34880336 ns/op
+BenchmarkActorScaleBreakdown/full_pair_ticket-24   	      38	  27171197 ns/op
+PASS
+ok  	github.com/WillBeebe/comlink/experiments/fari/wire/actor	72.620s
