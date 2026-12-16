@@ -23,6 +23,7 @@ type instruction struct {
 	name, who, kind, copyName, reply string
 	tokens                           []uint16
 	used                             bool
+	count, page                      int
 }
 
 func numbers(tokens []uint16) string {
@@ -76,6 +77,21 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 		}
 		indent := strings.Repeat("    ", depth)
 		switch i.op {
+		case "memory":
+			fmt.Fprintf(&g, "if err:=s.Gorilla(%q,%d,%d);err!=nil{return err}\n", i.name, i.count, i.page)
+			fmt.Fprintf(&r, "%ss.gorilla(%q, %d, %d)?;\n", indent, i.name, i.count, i.page)
+		case "repeat":
+			fmt.Fprintf(&g, "for range %d {\n", i.count)
+			fmt.Fprintf(&r, "%sfor _ in 0..%d {\n", indent, i.count)
+			depth++
+		case "break":
+			g.WriteString("break\n")
+			r.WriteString(indent + "break;\n")
+		case "recent":
+			fmt.Fprintf(&g, "for step:=range %d {\nlesson,ok,err:=s.Recent(%d,step)\nif err!=nil{return err}\nif !ok{break}\n", i.count, i.count)
+			fmt.Fprintf(&g, "v_%s,v_%s:=lesson.Observation,lesson.Decision\n_,_=v_%s,v_%s\n", i.left, i.right, i.left, i.right)
+			fmt.Fprintf(&r, "%sfor step in 0..%d {\n%s    let Some((v_%s,v_%s)) = s.recent(%d, step)? else { break; };\n", indent, i.count, indent, i.left, i.right, i.count)
+			depth++
 		case "remember":
 			fmt.Fprintf(&g, "if err:=s.Remember(%d,%s,%s,%s);err!=nil{return err}\n", i.num, goValue(i.left), goValue(i.right), i.threshold)
 			fmt.Fprintf(&r, "%ss.remember(%d, &%s, &%s, %sf64)?;\n", indent, i.num, rustValue(i.left), rustValue(i.right), i.threshold)
@@ -149,7 +165,7 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 
 // lastUses finds a safe release point in the defining scope of each receipt.
 // A conditional use extends through the matching end, including the other arm.
-// Programs are limited to 256 instructions and have no back edges.
+// Loop captures live through the final iteration. Each iteration owns its locals.
 func lastUses(ir []*instruction) map[int][]string {
 	result := make(map[int][]string)
 	for start, decl := range ir {
@@ -163,7 +179,7 @@ func lastUses(ir []*instruction) map[int][]string {
 			if depth == 0 && (i.op == "end" || i.op == "else") {
 				break
 			}
-			if i.op == "if" {
+			if i.op == "if" || i.op == "repeat" || i.op == "recent" {
 				depth++
 			}
 			if i.op == "end" {

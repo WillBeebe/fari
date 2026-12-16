@@ -167,7 +167,7 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 	if err := matchTraces(traces[0], traces[1]); err != nil {
 		return err
 	}
-	if plans[0].Head != plans[1].Head || !slices.Equal(plans[0].Writes, plans[1].Writes) {
+	if plans[0].Memory != plans[1].Memory || plans[0].Head != plans[1].Head || !slices.Equal(plans[0].Writes, plans[1].Writes) {
 		return errors.New("Go and Rust timeline proposals disagree")
 	}
 	if !maps.Equal(plans[0].Routes, plans[1].Routes) {

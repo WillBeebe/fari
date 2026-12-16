@@ -1,0 +1,25 @@
+fari 1
+# First hearing stores three examples. Later hearings revisit that phrase.
+input <04><11><00>
+memory sensory
+    codec gorilla
+    retain 4096
+    page 16
+    persist
+end
+
+sound = a <say> $input
+proposal = b <echo><01><05><08> @sound
+if recalled $sound $proposal 0.75
+    for sight choice in sensory last 3
+        motif = a <say> $sight
+        echo = b <echo> $choice @motif
+    end
+else
+    repeat 3
+        question = b <which> @sound
+        lesson = a <clarify> $proposal @question
+        expect lesson == proposal
+        remember $sound $lesson 0.90
+    end
+end

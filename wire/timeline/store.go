@@ -82,6 +82,12 @@ func (s Store) Read(visit func([]Event) error) (Head, error) {
 func (s Store) identity() [32]byte { return sha256.Sum256([]byte("fari/timeline/1\x00" + s.Seat)) }
 
 func (s Store) scan(f *os.File, visit func([]Event) error) (Head, error) {
+	return s.walk(f, visit, nil)
+}
+
+// The selective path checks each frame digest and directory but never
+// decodes an indexed payload here. The normal read path audits all rows.
+func (s Store) walk(f *os.File, visit func([]Event) error, window *Window) (Head, error) {
 	var head Head
 	var prev [32]byte
 	owner := s.identity()
@@ -95,7 +101,7 @@ func (s Store) scan(f *os.File, visit func([]Event) error) (Head, error) {
 		}
 		size := binary.BigEndian.Uint32(h[4:8])
 		version := string(h[:4])
-		if (version != "FTM1" && version != "FTM2" && version != "FTR1") || size > maxFrame || size < 32 || !bytes.Equal(h[8:40], owner[:]) || !bytes.Equal(h[40:], prev[:]) {
+		if (version != "FTG1" && version != "FTM1" && version != "FTM2" && version != "FTR1") || size > maxFrame || size < 32 || !bytes.Equal(h[8:40], owner[:]) || !bytes.Equal(h[40:], prev[:]) {
 			return Head{}, fmt.Errorf("invalid block or chain at byte %d", head.FileBytes)
 		}
 		frame := make([]byte, headerSize+int(size)+32)
@@ -111,6 +117,35 @@ func (s Store) scan(f *os.File, visit func([]Event) error) (Head, error) {
 		var err error
 		payload := frame[headerSize : len(frame)-32]
 		switch version {
+		case "FTG1":
+			first, last := binary.LittleEndian.Uint64(payload), binary.LittleEndian.Uint64(payload[8:])
+			index, e := OpenIndex(payload[16:])
+			if e != nil || index.Len() > MaxBlock || first < head.Last || last < first || last > 1<<63-1 {
+				return Head{}, errIndex
+			}
+			if window != nil {
+				window.push(index)
+				prev = sum
+				head.advanceCount(index.Len(), last, len(frame), sum)
+				continue
+			}
+			events, _, err = index.Range(0, index.Len())
+			if err == nil {
+				if events[0].Time != first || events[len(events)-1].Time != last {
+					return Head{}, errIndex
+				}
+				for i := 1; i < len(events); i++ {
+					if events[i].Time < events[i-1].Time {
+						return Head{}, errEvent
+					}
+				}
+				for i := 0; i < index.Len(); i++ {
+					fp, row := index.entry(i)
+					if fp != fingerprint(events[row].Observation) {
+						return Head{}, errIndex
+					}
+				}
+			}
 		case "FTM1":
 			events, err = Decode(payload)
 		case "FTM2":
@@ -132,6 +167,13 @@ func (s Store) scan(f *os.File, visit func([]Event) error) (Head, error) {
 		if events[0].Time < head.Last {
 			return Head{}, errors.New("time moved backwards between blocks")
 		}
+		if window != nil {
+			// Legacy frames have no directory. Account for the full decoding
+			// work required to adapt them before serving a selective query.
+			if err := window.legacy(events); err != nil {
+				return Head{}, err
+			}
+		}
 		prev = sum
 		head.advance(events, len(frame), sum)
 		if visit != nil {
@@ -144,9 +186,13 @@ func (s Store) scan(f *os.File, visit func([]Event) error) (Head, error) {
 }
 
 func (h *Head) advance(events []Event, size int, sum [32]byte) {
-	h.Last = events[len(events)-1].Time
+	h.advanceCount(len(events), events[len(events)-1].Time, size, sum)
+}
+
+func (h *Head) advanceCount(n int, last uint64, size int, sum [32]byte) {
+	h.Last = last
 	h.Blocks++
-	h.Events += uint64(len(events))
+	h.Events += uint64(n)
 	h.FileBytes += uint64(size)
 	h.PayloadBytes += uint64(size - headerSize - 32)
 	h.Digest = hex.EncodeToString(sum[:])
@@ -181,6 +227,13 @@ func (s Store) write(f *os.File, head Head, events []Event, blob []byte) (Head, 
 	if len(blob) >= 32*len(events) {
 		version = "FTR1"
 		blob = Raw(events)
+	}
+	return s.writeFrame(f, head, events, version, blob)
+}
+
+func (s Store) writeFrame(f *os.File, head Head, events []Event, version string, blob []byte) (Head, error) {
+	if len(blob) > maxFrame {
+		return Head{}, errSize
 	}
 	frame := make([]byte, headerSize+len(blob), headerSize+len(blob)+32)
 	copy(frame, version)

@@ -1,0 +1,18 @@
+fari 1
+# Each word becomes a fresh signed frame before either side cites it.
+memory sensory
+    codec gorilla
+    retain 4096
+    page 16
+    persist
+end
+
+for observation decision in sensory last 8
+    heard = a <say> $observation
+    choice = b <echo> $decision @heard
+    if recalled $heard $choice 0.75
+        agree = a <refer><01> @choice
+    else
+        ask = a <which> @choice
+    end
+end

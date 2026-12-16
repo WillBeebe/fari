@@ -3,6 +3,8 @@
 //! rustc --edition=2021 --test codec.rs -o test-codec && ./test-codec
 #![forbid(unsafe_code)]
 
+mod seek;
+
 use std::env;
 use std::fs;
 use std::hint::black_box;
@@ -393,7 +395,9 @@ fn run() -> Result<()> {
     let cmd = args.next().unwrap_or_default();
     let command = cmd.to_str().ok_or("invalid command")?;
     let args: Vec<_> = args.collect();
-    if let Some(base) = command.strip_suffix('2') {
+    if matches!(command, "pack" | "seekbench") {
+        seek::run(command, &args)
+    } else if let Some(base) = command.strip_suffix('2') {
         run_mode::<true>(base, &args)
     } else {
         run_mode::<false>(command, &args)
@@ -430,7 +434,7 @@ fn run_mode<const V2: bool>(cmd: &str, args: &[std::ffi::OsString]) -> Result<()
             let events = parse_raw(&fs::read(path).map_err(|_| "input read failed")?)?;
             benchmark::<V2>(&events, size, repeats)
         }
-        _ => Err("usage: faritime-rs encode[2] | decode[2] | bench[2] FILE BLOCK_SIZE REPEATS"),
+        _ => Err("usage: faritime-rs encode[2] | decode[2] | bench[2] FILE BLOCK_SIZE REPEATS | pack FILE PAGE | seekbench FILE PAGE REPEATS"),
     }
 }
 

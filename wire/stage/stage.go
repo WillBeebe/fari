@@ -15,10 +15,12 @@ import (
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
 )
 
 type Session struct {
 	history    *history
+	store      timeline.Store
 	count      int
 	record     bool
 	routes     Routes
@@ -116,9 +118,7 @@ func Execute(args []string, out, stderr io.Writer, digest string, defaults []uin
 		return errors.New("expected at least one input symbol")
 	}
 	s := &Session{record: *wav != "", Input: tokens, out: out, json: *stream, text: *text}
-	if err := s.load(*store); err != nil {
-		return err
-	}
+	s.store = *store
 	defer s.tape.Reset()
 	// Bind the exact source and invocation to this disposable pair.
 	binding := sha256.Sum256([]byte(strings.Join([]string{"fari/source/1", digest, input, "a", "b"}, "\x00")))
@@ -133,6 +133,11 @@ func Execute(args []string, out, stderr io.Writer, digest string, defaults []uin
 	proposal := Plan{Routes: s.routes}
 	if s.history != nil {
 		proposal.Head, proposal.Writes = s.history.head, s.history.writes
+		proposal.Memory = s.history.plan
+		if w := s.history.window; w != nil {
+			proposal.Memory.Decoded = w.Decoded
+			proposal.Memory.Events = w.Head.Events
+		}
 		s.history = nil
 	}
 	if *wav != "" {

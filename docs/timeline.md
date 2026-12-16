@@ -1,5 +1,7 @@
 # Continuous sensory memory
 
+[Named Gorilla memory](gorilla.md) adds persisted indexes, configurable recall and bounded loops. This guide describes the original unnamed memory and compatible timeline store.
+
 A Fari listener can keep a verified lesson after her process exits. The [example](../examples/remember.fari) starts with a sound and a proposed interpretation. On first hearing, the listener asks a question and remembers the clarification. On the next run the sender repeats the proposal. A new observation can still elicit a question.
 
 ## Try two processes

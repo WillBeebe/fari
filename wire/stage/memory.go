@@ -16,6 +16,7 @@ import (
 // checks both proposals before assigning a timestamp and appending once.
 type Plan struct {
 	Routes Routes
+	Memory MemoryPlan
 	Head   string
 	Writes []timeline.Event
 }
@@ -44,6 +45,14 @@ func (p Plan) Publish(store timeline.Store, preview bool, stderr io.Writer) erro
 	for i := range p.Writes {
 		p.Writes[i].Time = t + uint64(i)
 	}
+	if p.Memory.Name != "" {
+		named, err := p.Memory.store(store)
+		if err != nil {
+			return err
+		}
+		_, err = named.AppendIndexed(p.Head, p.Writes, p.Memory.Page)
+		return err
+	}
 	_, err := store.Append(p.Head, p.Writes)
 	return err
 }
@@ -52,6 +61,8 @@ func (p Plan) Publish(store timeline.Store, preview bool, stderr io.Writer) erro
 // contain verified complete words from previous commits, never provisional writes.
 type history struct {
 	head   string
+	plan   MemoryPlan
+	window *timeline.Window
 	recent []timeline.Event
 	next   int
 	writes []timeline.Event
@@ -97,6 +108,11 @@ func word(tokens []uint16) (uint64, error) {
 
 func (s *Session) event(obs, decision []uint16, confidence float64) (timeline.Event, error) {
 	if s.history == nil {
+		if err := s.load(s.store); err != nil {
+			return timeline.Event{}, err
+		}
+	}
+	if s.history == nil {
 		return timeline.Event{}, errors.New("memory instructions require -memory DIR -seat NAME")
 	}
 	if math.IsNaN(confidence) || confidence < 0 || confidence > 1 {
@@ -130,6 +146,13 @@ func (s *Session) Recalls(line int, obs, decision []uint16, minimum float64) (bo
 		return false, fmt.Errorf("line %d: %w", line, err)
 	}
 	h := s.history
+	if h.window != nil {
+		prior, ok, err := h.window.Latest(e.Observation)
+		if err != nil {
+			return false, fmt.Errorf("line %d: %w", line, err)
+		}
+		return ok && prior.Decision == e.Decision && prior.Confidence >= minimum, nil
+	}
 	for i := 1; i <= len(h.recent); i++ {
 		prior := h.recent[(h.next+len(h.recent)-i)%len(h.recent)]
 		if prior.Observation == e.Observation {

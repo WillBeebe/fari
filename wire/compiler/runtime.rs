@@ -34,6 +34,8 @@ mod farirt {
             handle: usize, line: c_int, observation: *const u16, observation_count: c_int,
             decision: *const u16, decision_count: c_int, threshold: f64,
         ) -> c_int;
+        fn FariGorilla(handle: usize, name: *const c_char, retain: c_int, page: c_int) -> c_int;
+        fn FariRecent(handle: usize, count: c_int, step: c_int, dst: *mut u16) -> c_int;
         fn FariFailed(handle: usize, line: c_int, expect: *const c_char);
     }
 
@@ -74,6 +76,33 @@ mod farirt {
     }
 
     impl Session {
+        #[allow(dead_code)]
+        pub(super) fn gorilla(&self, name: &str, retain: c_int, page: c_int) -> Result<(), ()> {
+            let name = CString::new(name).map_err(|_| ())?;
+            // SAFETY: the name is borrowed only for the duration of this callback.
+            let status = unsafe { FariGorilla(self.0, name.as_ptr(), retain, page) };
+            if status == 0 { Ok(()) } else { Err(()) }
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn recent(&self, count: usize, step: usize) -> Result<Option<(Receipt, Receipt)>, ()> {
+            if !(1..=256).contains(&count) || step >= count { return Err(()); }
+            let mut words = [0u16; 32];
+            // SAFETY: the bridge fills one pair of 16 u16 values. The owned
+            // buffer stays live for the synchronous call and no pointer escapes.
+            match unsafe { FariRecent(self.0, count as c_int, step as c_int, words.as_mut_ptr()) } {
+                0 => return Ok(None),
+                1 => (),
+                _ => return Err(()),
+            }
+            let word = |data: &[u16]| {
+                let n = data[0] as usize;
+                if !(1..=15).contains(&n) || !valid_code(&data[1..=n]) { return Err(()); }
+                Ok(Receipt { id: String::new(), tokens: data[1..=n].to_vec() })
+            };
+            Ok(Some((word(&words[..16])?, word(&words[16..])?)))
+        }
+
         pub(super) fn send(
             &self, line: c_int, name: &str, from: &str, kind: &str,
             payload: &[u16], reply: &str,

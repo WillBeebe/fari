@@ -1,0 +1,18 @@
+fari 1
+# Read in time order. Stop on the first choice that needs another hearing.
+memory sensory
+    codec gorilla
+    retain 4096
+    persist
+end
+
+for observation decision in sensory last 32
+    heard = a <say> $observation
+    choice = b <echo> $decision @heard
+    if recalled $heard $choice 0.75
+        agree = a <refer><01> @choice
+    else
+        ask = a <which> @choice
+        break
+    end
+end

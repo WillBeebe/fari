@@ -20,13 +20,15 @@ func main() {
 	}
 }
 
-const usage = "faritime encode[2] | decode[2] | bench[2] FILE BLOCK REPEATS | (inspect|export|sync|append -head DIGEST|stream -head DIGEST -batch N) -memory DIR -seat NAME"
+const usage = "faritime encode[2] | decode[2] | bench[2] FILE BLOCK REPEATS | pack RAWFILE PAGESIZE | seekbench RAWFILE PAGESIZE REPEATS | (inspect|export|sync|append -head DIGEST [-page N]|stream -head DIGEST -batch N) -memory DIR -seat NAME"
 
 func command(args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	switch args[0] {
+	case "pack", "seekbench":
+		return seekCommand(args)
 	case "encode", "decode", "bench", "encode2", "decode2", "bench2":
 		return codecCommand(args)
 	case "inspect", "export", "sync", "append", "stream":
@@ -39,6 +41,10 @@ func command(args []string) error {
 	fs.StringVar(&store.Seat, "seat", "", "seat identity")
 	var expected string
 	var batch int
+	var page int
+	if args[0] == "append" {
+		fs.IntVar(&page, "page", 0, "write an indexed Gorilla frame with 1..4096 rows per page (0 uses the original format)")
+	}
 	if args[0] == "stream" {
 		fs.IntVar(&batch, "batch", 8, "number of events per durable acknowledgement (1..4096)")
 	}
@@ -66,7 +72,12 @@ func command(args []string) error {
 		if err != nil {
 			return err
 		}
-		result, err := store.Append(expected, rows)
+		var result timeline.Head
+		if page == 0 {
+			result, err = store.Append(expected, rows)
+		} else {
+			result, err = store.AppendIndexed(expected, rows, page)
+		}
 		if err != nil {
 			return err
 		}

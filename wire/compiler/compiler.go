@@ -35,12 +35,14 @@ type value struct {
 }
 
 type compiler struct {
-	ir              []*instruction
-	lines           []line
-	paths           []link.Checker
-	names           map[string]value
-	parts           map[string]int
-	branches, sends int
+	ir                    []*instruction
+	lines                 []line
+	paths                 []link.Checker
+	names                 map[string]value
+	parts                 map[string]int
+	branches, sends, work int
+	memory                string
+	outside               map[string]value
 }
 
 var (
@@ -99,6 +101,9 @@ func Generate(src []byte) (*Sources, error) {
 			c.lines = c.lines[1:]
 		}
 	}
+	if err := c.declaration(); err != nil {
+		return nil, err
+	}
 	if err := c.block(); err != nil {
 		return nil, err
 	}
@@ -144,6 +149,29 @@ func (c *compiler) block() error {
 			return nil
 		}
 		c.lines = c.lines[1:]
+		if f := strings.Fields(l.text); (f[0] == "repeat" || f[0] == "for") && (len(f) < 2 || f[1] != "=") {
+			if err := c.loop(l, f); err != nil {
+				return err
+			}
+			continue
+		}
+		c.work++
+		if c.work > 256 {
+			return l.err("expanded work exceeds 256 instructions")
+		}
+		if l.text == "break" {
+			if c.outside == nil {
+				return l.err("break requires a loop")
+			}
+			if err := c.finish(); err != nil {
+				return l.err("finish streams before break: %v", err)
+			}
+			if len(c.lines) > 0 && c.lines[0].text != "end" && c.lines[0].text != "else" {
+				return l.err("unreachable statement after break")
+			}
+			c.ir = append(c.ir, &instruction{line: l, op: "break"})
+			continue
+		}
 		if m := memoryOp.FindStringSubmatch(l.text); m != nil {
 			for _, name := range m[2:4] {
 				v, err := c.payload(l, name)
@@ -165,6 +193,9 @@ func (c *compiler) block() error {
 			continue
 		}
 		if m := serve.FindStringSubmatch(l.text); m != nil {
+			if c.outside != nil {
+				return l.err("serve must be outside a loop")
+			}
 			value, err := c.payload(l, m[2])
 			if err != nil {
 				return err
@@ -290,6 +321,9 @@ func (c *compiler) frame(l line, m []string) error {
 	}
 	ref := ""
 	if reply != "" {
+		if _, outer := c.outside[reply]; outer && kind == "clarify" {
+			return l.err("a loop must answer only questions created in this iteration")
+		}
 		prior, ok := c.names[reply]
 		if !ok || prior.id == "" {
 			return l.err("unknown receipt @%s", reply)

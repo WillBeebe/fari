@@ -1,5 +1,7 @@
 # Sensory timelines on Elora
 
+See [selective recall](../../docs/gorilla.md) for indexed reads, the comparison with predecoded data and the FGI1 format.
+
 The [listener experiment](../../docs/timeline.md) produced a stream of observations, decisions and confidence. These measurements separate the work of compressing a block in memory from the work of safely adding it to disk.
 
 ## One pinned CPU

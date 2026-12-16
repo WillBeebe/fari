@@ -1,0 +1,20 @@
+{
+  "listen_back": {
+    "seats": 23,
+    "events": 25024,
+    "decisions": 184,
+    "agree": 175,
+    "decoded_per_target": 368,
+    "indexed_file_bytes": 589818,
+    "ask": 9
+  },
+  "first_doubt": {
+    "seats": 23,
+    "events": 25024,
+    "decisions": 626,
+    "agree": 621,
+    "ask": 5,
+    "decoded_per_target": 688,
+    "indexed_file_bytes": 589818
+  }
+}
