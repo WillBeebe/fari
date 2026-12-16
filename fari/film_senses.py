@@ -1,6 +1,5 @@
 import numpy as np
 
-
 _HANN = np.hanning(800)
 _FREQS = np.fft.rfftfreq(800, 1 / 16000)
 _EDGES = np.geomspace(60, 7600, 33)

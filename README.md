@@ -2,6 +2,8 @@
 
 A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
 
+**[Phase X](docs/phase10.md)** kept the same 23 listeners while changing the way sound reached their peers. In a noisy room, learned route choices raised scene retrieval from 25.36% to 72.02%. One fixed filter tied that result. Five mirror scenes and a local replay of 23 postcard choices tested the limits of recognition and the path from a signed event to a local selection.
+
 **Phase IX** removed the three semantic slots. In 966 of 1,104 new productions the learner stopped after two signs. Listeners recovered 97.97% of unseen experiences among eight choices and 72.71% among all 64. An extra sign made things worse at full weight. A quieter extra sign helped on fresh trials. In a separate free round, all 23 homes chose a peer and a musical postcard.
 
 [Phase IX report](docs/phase9.md) · [Run the game and open the private studio](docs/phase9-run.md) · [Initial design](docs/phase9-plan.md)
