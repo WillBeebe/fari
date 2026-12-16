@@ -30,6 +30,7 @@ const (
 	rf64DS64BodySize = 28
 	maxRIFFDataBytes = uint64(math.MaxUint32) - 36
 	shiftBufBytes    = 1 << 20
+	chordVoice       = 255
 )
 
 // Render writes a stereo PCM WAV. Zero rests and 01–15 ascend from D3 to D5
@@ -54,6 +55,8 @@ func Render(w io.Writer, phrases []Phrase) error {
 type Tape struct {
 	payload               []byte
 	phrases               []span
+	chords                []chordSpan
+	chordBytes            int
 	symbols, pulses, seen uint64
 	unboundedPulses       bool
 }
@@ -64,7 +67,8 @@ type Tape struct {
 func NewTape(lim limits.Limits) *Tape {
 	unbounded := lim.StreamSymbols > limits.V0.StreamSymbols ||
 		lim.Tickets > limits.V0.Tickets ||
-		lim.Actors > limits.V0.Actors
+		lim.Actors > limits.V0.Actors ||
+		lim.ScoreVoices > limits.V0.ScoreVoices
 	return &Tape{unboundedPulses: unbounded}
 }
 
@@ -74,7 +78,7 @@ type span struct {
 }
 
 // PayloadBytes excludes phrase metadata, slice capacity and playback scratch.
-func (t *Tape) PayloadBytes() int { return len(t.payload) }
+func (t *Tape) PayloadBytes() int { return len(t.payload) + t.chordBytes }
 
 // Reset releases the packed score and metadata for collection while keeping the
 // configured limit mode intact.
@@ -116,6 +120,19 @@ func totalDataBytes(pulses uint64) (uint64, error) {
 	return beats * beatBytes, nil
 }
 
+func checkPulseAddition(cur, n uint64, unbounded bool) (uint64, error) {
+	if !unbounded {
+		if cur > uint64(maxPulses)-uint64(ring-1) || n > uint64(maxPulses)-uint64(ring-1)-cur {
+			return 0, fmt.Errorf("score exceeds %d pulses", maxPulses)
+		}
+		return 0, nil
+	}
+	if n > math.MaxUint64-1 || n+1 > math.MaxUint64-cur {
+		return 0, errors.New("score pulse count overflows uint64")
+	}
+	return totalDataBytes(cur + n + 1)
+}
+
 // Append copies one completed phrase. A rejected phrase leaves the tape intact.
 func (t *Tape) Append(p Phrase) error {
 	if p.Kind == "part" || p.Kind == "cancel" {
@@ -126,20 +143,14 @@ func (t *Tape) Append(p Phrase) error {
 	if err != nil {
 		return err
 	}
-	if !t.unboundedPulses {
-		if t.pulses > uint64(maxPulses)-uint64(ring-1) || n > uint64(maxPulses)-uint64(ring-1)-t.pulses {
-			return fmt.Errorf("score exceeds %d pulses", maxPulses)
-		}
-	} else {
-		if n+1 > math.MaxUint64-t.pulses {
-			return errors.New("score pulse count overflows uint64")
-		}
-		if _, err := totalDataBytes(t.pulses + n + 1); err != nil {
-			return err
-		}
+	if _, err := checkPulseAddition(t.pulses, n, t.unboundedPulses); err != nil {
+		return err
 	}
 
 	nextSymbols := t.symbols + uint64(len(p.Tokens))
+	if (nextSymbols+1)/2 > uint64(math.MaxInt-t.chordBytes) {
+		return errors.New("score payload size overflows int")
+	}
 	size := int((nextSymbols + 1) / 2)
 	if size > len(t.payload) {
 		t.payload = append(t.payload, make([]byte, size-len(t.payload))...)
@@ -169,6 +180,12 @@ func (t *Tape) Render(w io.Writer) error {
 	m := newMixer()
 	var i uint64
 	for _, p := range t.phrases {
+		if p.voice == chordVoice {
+			if err := m.renderChord(w, t.chords[p.count]); err != nil {
+				return err
+			}
+			continue
+		}
 		for range p.count {
 			symbol := (t.payload[i/2] >> (4 * (i % 2))) & 15
 			if err := m.beat(w, int(p.voice), uint16(symbol)); err != nil {
@@ -454,7 +471,7 @@ type mixer struct {
 
 func newMixer() mixer {
 	return mixer{
-		notes:   make([][16][]float64, limits.V0.ScoreVoices),
+		notes:   make([][16][]float64, limits.V1.ScoreVoices),
 		window:  make([][channels]float64, ring*pulse),
 		pcm:     make([]byte, pulse*stride),
 		zeroPCM: make([]byte, pulse*stride),
@@ -463,22 +480,30 @@ func newMixer() mixer {
 
 const reflection = rate * 67 / 1000
 
+func (m *mixer) note(voice int, symbol uint16) []float64 {
+	if m.notes == nil {
+		m.notes = make([][16][]float64, limits.V1.ScoreVoices)
+	}
+	n := &m.notes[voice][symbol]
+	if *n == nil {
+		*n = tone(voice, symbol)
+	}
+	return *n
+}
+
 func (m *mixer) beat(w io.Writer, voice int, symbol uint16) error {
 	if symbol != 0 {
-		if m.notes == nil {
-			m.notes = make([][16][]float64, limits.V0.ScoreVoices)
-		}
-		note := &m.notes[voice][symbol]
-		if *note == nil {
-			*note = tone(voice, symbol)
-		}
-		for i, x := range *note {
+		for i, x := range m.note(voice, symbol) {
 			m.window[i][voice] += x
 			m.window[i][1-voice] += 0.62 * x
 			m.window[i+reflection][1-voice] += 0.13 * x
 		}
 		m.active = ring
 	}
+	return m.flush(w)
+}
+
+func (m *mixer) flush(w io.Writer) error {
 	if m.active == 0 {
 		if len(m.zeroPCM) == 0 {
 			m.zeroPCM = make([]byte, pulse*stride)
