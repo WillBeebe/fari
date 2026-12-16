@@ -8,7 +8,9 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"time"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
 )
@@ -19,6 +21,7 @@ type Incoming struct {
 	Role, Kind, From, To                    string
 	Tokens, Observation, Decision, Previous []uint16
 	Confidence                              float64
+	Index                                   int
 }
 
 type snapshot struct {
@@ -29,21 +32,37 @@ type snapshot struct {
 // Script is the single owner of admission and await order. Each handler runs
 // on a separate mailbox worker, with no access to the coordinator or its maps.
 type Script struct {
-	ctx       context.Context
-	mesh      *Mesh
-	dir       string
-	retain    int
-	handle    func(Incoming) (Reply, error)
-	seats     map[string]snapshot
-	pending   map[string]*Future
-	completed []Result
-	started   bool
-	life      *lifetime
-	admitted  map[string]letter
+	ctx          context.Context
+	mesh         *Mesh
+	dir          string
+	retain       int
+	lim          limits.Limits
+	v1           bool
+	handle       func(Incoming) (Reply, error)
+	seats        map[string]snapshot
+	pools        map[string]int
+	pending      map[string]*Future
+	groupPending map[string]*GroupFuture
+	groupStats   map[string]GroupOutcome
+	seenTickets  map[string]bool
+	completed    []Result
+	started      bool
+	groupAwaited bool
+	life         *lifetime
+	admitted     map[string]letter
 }
 
-// Execute runs one bounded program. No partial transcript is published on failure.
+// Execute runs one bounded v0 program. No partial transcript is published on failure.
 func Execute(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
+	return execute(args, out, stderr, digest, memory, retain, limits.V0, false, program, handle)
+}
+
+// ExecuteV1 runs one bounded Fari 2 (v1 / fari/actor/2) program.
+func ExecuteV1(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
+	return execute(args, out, stderr, digest, memory, retain, limits.V1, true, program, handle)
+}
+
+func execute(args []string, out, stderr io.Writer, digest, memory string, retain int, lim limits.Limits, v1 bool, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
 	opts, err := ParseOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -69,7 +88,7 @@ func Execute(args []string, out, stderr io.Writer, digest, memory string, retain
 		return errors.New("this program has no actor memory")
 	}
 
-	mesh, err := NewMesh(ctx, digest)
+	mesh, err := newMesh(ctx, digest, lim, v1, map[bool]string{false: "fari/actor/1", true: "fari/actor/2"}[v1])
 	if err != nil {
 		return err
 	}
@@ -83,12 +102,27 @@ func Execute(args []string, out, stderr io.Writer, digest, memory string, retain
 		defer life.close()
 	}
 	defer mesh.Close()
-	s := &Script{life: life, ctx: ctx, mesh: mesh, dir: dir, retain: retain, handle: handle, seats: make(map[string]snapshot), pending: make(map[string]*Future)}
+	s := &Script{
+		life:         life,
+		ctx:          ctx,
+		mesh:         mesh,
+		dir:          dir,
+		retain:       retain,
+		lim:          lim,
+		v1:           v1,
+		handle:       handle,
+		seats:        make(map[string]snapshot),
+		pools:        make(map[string]int),
+		pending:      make(map[string]*Future),
+		groupPending: make(map[string]*GroupFuture),
+		groupStats:   make(map[string]GroupOutcome),
+		seenTickets:  make(map[string]bool),
+	}
 	if err := program(s); err != nil {
 		return err
 	}
-	if len(s.pending) != 0 {
-		return fmt.Errorf("%d unconsumed actor tickets", len(s.pending))
+	if unawaited := len(s.pending) + len(s.groupPending); unawaited != 0 {
+		return fmt.Errorf("%d unconsumed actor tickets", unawaited)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -98,7 +132,7 @@ func Execute(args []string, out, stderr io.Writer, digest, memory string, retain
 			return err
 		}
 	}
-	return Render(s.completed, opts, out)
+	return renderResults(s.completed, opts, out, lim, v1, s.groupAwaited)
 }
 
 func (s *Script) Spawn(name, role string) error {
@@ -107,6 +141,9 @@ func (s *Script) Spawn(name, role string) error {
 	}
 	if s.started {
 		return errors.New("spawn all actors before sending")
+	}
+	if s.pools[name] > 0 {
+		return fmt.Errorf("duplicate actor or pool %q", name)
 	}
 	if s.life != nil {
 		return s.spawnDurable(name, role)
@@ -145,22 +182,120 @@ func (s *Script) Spawn(name, role string) error {
 	return nil
 }
 
-func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) error {
-	if source != "" {
-		if s.dir == "" || len(tokens) > 0 {
-			return errors.New("invalid sensory send")
-		}
-		switch source {
-		case "observation":
-			tokens = s.seats[from].observation
-		case "decision":
-			tokens = s.seats[from].decision
-		default:
-			return errors.New("unknown actor memory field")
+// SpawnPool registers count independent pool members sharing role, each
+// receiving its 0-based index in Incoming.Index.
+func (s *Script) SpawnPool(name string, count int, role string) error {
+	if !s.v1 {
+		return errors.New("actor pools require v1 script")
+	}
+	if !actorName.MatchString(name) || !actorName.MatchString(role) {
+		return errors.New("invalid actor pool name or role")
+	}
+	if s.started {
+		return errors.New("spawn all actors before sending")
+	}
+	if s.life != nil {
+		return errors.New("durable actor pools are not supported yet")
+	}
+	if _, ok := s.seats[name]; ok || s.pools[name] > 0 {
+		return fmt.Errorf("duplicate actor or pool %q", name)
+	}
+	if count < 1 || count > s.lim.Actors {
+		return fmt.Errorf("pool size %d out of range [1, %d]", count, s.lim.Actors)
+	}
+	var localSnaps []snapshot
+	if s.dir != "" {
+		localSnaps = make([]snapshot, count)
+		for i := range count {
+			member := fmt.Sprintf("%s[%d]", name, i)
+			snap, err := s.snapshot(member)
+			if err != nil {
+				return err
+			}
+			localSnaps[i] = snap
 		}
 	}
-	var future *Future
+	// Each member slot is owned exclusively by that member's serial worker.
+	perMemberPrev := make([]map[string][]uint16, count)
+	handle := s.handle
+	err := s.mesh.SpawnPool(name, count, func(ctx context.Context, msg Message) (Reply, error) {
+		if err := ctx.Err(); err != nil {
+			return Reply{}, err
+		}
+		idx := msg.Index
+		if idx < 0 || idx >= count {
+			return Reply{}, errors.New("invalid pool member index")
+		}
+		var snap snapshot
+		if len(localSnaps) > 0 {
+			snap = localSnaps[idx]
+		}
+		var prev []uint16
+		if m := perMemberPrev[idx]; m != nil {
+			prev = slices.Clone(m[msg.From])
+		}
+		in := Incoming{
+			Role:        role,
+			Kind:        msg.Receipt.Kind,
+			From:        msg.From,
+			To:          msg.To,
+			Tokens:      slices.Clone(msg.Receipt.Tokens),
+			Observation: slices.Clone(snap.observation),
+			Decision:    slices.Clone(snap.decision),
+			Confidence:  snap.confidence,
+			Previous:    prev,
+			Index:       idx,
+		}
+		reply, err := handle(in)
+		if err != nil {
+			return Reply{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return Reply{}, err
+		}
+		if perMemberPrev[idx] == nil {
+			perMemberPrev[idx] = make(map[string][]uint16)
+		}
+		perMemberPrev[idx][msg.From] = msg.Receipt.Tokens
+		return reply, nil
+	})
+	if err != nil {
+		return fmt.Errorf("spawn pool %s: %w", name, err)
+	}
+	s.pools[name] = count
+	for i, snap := range localSnaps {
+		s.seats[fmt.Sprintf("%s[%d]", name, i)] = snap
+	}
+	return nil
+}
+
+func (s *Script) resolveSource(from, source string, tokens []uint16) ([]uint16, error) {
+	if source == "" {
+		return tokens, nil
+	}
+	if s.dir == "" || len(tokens) > 0 {
+		return nil, errors.New("invalid sensory send")
+	}
+	switch source {
+	case "observation":
+		return s.seats[from].observation, nil
+	case "decision":
+		return s.seats[from].decision, nil
+	default:
+		return nil, errors.New("unknown actor memory field")
+	}
+}
+
+func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) error {
 	var err error
+	tokens, err = s.resolveSource(from, source, tokens)
+	if err != nil {
+		return err
+	}
+	if s.seenTickets[ticket] {
+		return fmt.Errorf("duplicate actor ticket %q", ticket)
+	}
+	var future *Future
 	if s.life != nil {
 		if err := s.ctx.Err(); err != nil {
 			return err
@@ -168,7 +303,7 @@ func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) er
 		if s.admitted == nil {
 			s.admitted = make(map[string]letter)
 		}
-		if _, ok := s.admitted[ticket]; ok || len(s.admitted) >= maxTickets {
+		if _, ok := s.admitted[ticket]; ok || len(s.admitted) >= s.lim.Tickets {
 			return errors.New("duplicate ticket or admission limit reached")
 		}
 		count := 0
@@ -177,7 +312,7 @@ func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) er
 				count++
 			}
 		}
-		if count >= mailboxSize {
+		if count >= s.lim.MailboxDepth {
 			return fmt.Errorf("mailbox full for %q", to)
 		}
 		l := letter{From: from, To: to, Ticket: ticket, Kind: kind, Tokens: slices.Clone(tokens)}
@@ -192,7 +327,34 @@ func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) er
 		return fmt.Errorf("send %s from %s to %s: %w", ticket, from, to, err)
 	}
 	s.started = true
+	s.seenTickets[ticket] = true
 	s.pending[ticket] = future
+	return nil
+}
+
+// SendGroup atomically submits one ticket per member of pool toPool.
+func (s *Script) SendGroup(from, toPool, ticket, kind, source string, tokens []uint16) error {
+	if !s.v1 {
+		return errors.New("group send requires v1 script")
+	}
+	if s.life != nil {
+		return errors.New("durable actor pools are not supported yet")
+	}
+	var err error
+	tokens, err = s.resolveSource(from, source, tokens)
+	if err != nil {
+		return err
+	}
+	if s.seenTickets[ticket] {
+		return fmt.Errorf("duplicate actor ticket %q", ticket)
+	}
+	gf, err := s.mesh.SendGroup(from, toPool, ticket, kind, tokens)
+	if err != nil {
+		return fmt.Errorf("send %s from %s to %s: %w", ticket, from, toPool, err)
+	}
+	s.started = true
+	s.seenTickets[ticket] = true
+	s.groupPending[ticket] = gf
 	return nil
 }
 
@@ -219,6 +381,85 @@ func (s *Script) Await(ticket string) ([]uint16, error) {
 	}
 	s.completed = append(s.completed, result)
 	return slices.Clone(result.Response.Tokens), nil
+}
+
+func (s *Script) takeGroup(ticket string) (*GroupFuture, error) {
+	gf, ok := s.groupPending[ticket]
+	if !ok {
+		return nil, fmt.Errorf("unknown or consumed group ticket %q", ticket)
+	}
+	delete(s.groupPending, ticket)
+	s.groupAwaited = true
+	return gf, nil
+}
+
+// AwaitGroupAll waits for all pool members to return identical verified tokens.
+func (s *Script) AwaitGroupAll(ticket string, within time.Duration) ([]uint16, error) {
+	gf, err := s.takeGroup(ticket)
+	if err != nil {
+		return nil, err
+	}
+	out, err := gf.AwaitAll(s.ctx, within)
+	s.groupStats[ticket] = GroupOutcome{Replied: out.Replied, Members: out.Members}
+	if err != nil {
+		return nil, err
+	}
+	s.completed = append(s.completed, out.Results...)
+	return slices.Clone(out.Results[0].Response.Tokens), nil
+}
+
+// AwaitGroupAny returns the first verified reply before within, or empty slice
+// if all failed or the deadline expired.
+func (s *Script) AwaitGroupAny(ticket string, within time.Duration) ([]uint16, error) {
+	gf, err := s.takeGroup(ticket)
+	if err != nil {
+		return nil, err
+	}
+	out, err := gf.AwaitAny(s.ctx, within)
+	s.groupStats[ticket] = GroupOutcome{Replied: out.Replied, Members: out.Members}
+	if err != nil {
+		return nil, err
+	}
+	s.completed = append(s.completed, out.Results...)
+	if len(out.Results) == 0 {
+		return []uint16{}, nil
+	}
+	return slices.Clone(out.Results[0].Response.Tokens), nil
+}
+
+// AwaitGroupCount collects verified replies before within, omits failed or
+// late members, and returns the count of replies matching target.
+func (s *Script) AwaitGroupCount(ticket string, target []uint16, within time.Duration) (int, error) {
+	gf, err := s.takeGroup(ticket)
+	if err != nil {
+		return 0, err
+	}
+	count, out, err := gf.AwaitCount(s.ctx, target, within)
+	s.groupStats[ticket] = GroupOutcome{Replied: out.Replied, Members: out.Members}
+	if err != nil {
+		return 0, err
+	}
+	s.completed = append(s.completed, out.Results...)
+	return count, nil
+}
+
+// Replied returns the count of verified replies recorded when group ticket was
+// awaited.
+func (s *Script) Replied(ticket string) (int, error) {
+	st, ok := s.groupStats[ticket]
+	if !ok {
+		return 0, fmt.Errorf("unknown or unawaited group ticket %q", ticket)
+	}
+	return st.Replied, nil
+}
+
+// Members returns the pool size N recorded when group ticket was awaited.
+func (s *Script) Members(ticket string) (int, error) {
+	st, ok := s.groupStats[ticket]
+	if !ok {
+		return 0, fmt.Errorf("unknown or unawaited group ticket %q", ticket)
+	}
+	return st.Members, nil
 }
 
 func (s *Script) snapshot(name string) (snapshot, error) {

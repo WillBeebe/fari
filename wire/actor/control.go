@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/supervise"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -123,7 +122,7 @@ func (s *Script) Control(op, name, arg string, limit int) error {
 	}
 	switch op {
 	case "supervisor", "watch":
-		if s.started || limit < 0 || limit > limits.V0.Restarts {
+		if s.started || limit < 0 || limit > s.lim.Restarts {
 			return errors.New("invalid supervision declaration")
 		}
 		if err := d.tree.Add(name, arg, limit); err != nil {

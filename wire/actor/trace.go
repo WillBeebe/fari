@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
@@ -66,22 +67,36 @@ func ParseOptions(args []string, stderr io.Writer) (Options, error) {
 
 var traceDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// checkResults checks the receipt relationships within a run. The handsets
+// checkResults checks the v0 receipt relationships within a run. The handsets
 // verify the cryptography before producing these receipts.
 func checkResults(results []Result) (int, error) {
-	if len(results) == 0 || len(results) > maxTickets {
-		return 0, fmt.Errorf("expected 1 to %d actor exchanges", maxTickets)
+	return checkResultsWithLimits(results, limits.V0, false, false)
+}
+
+func checkResultsWithLimits(results []Result, lim limits.Limits, v1, allowEmpty bool) (int, error) {
+	if (!allowEmpty && len(results) == 0) || len(results) > lim.Tickets {
+		return 0, fmt.Errorf("expected 1 to %d actor exchanges", lim.Tickets)
+	}
+	validActor := actorName.MatchString
+	if v1 {
+		validActor = validV1ActorName
 	}
 	actors, tickets := map[string]bool{}, map[string]bool{}
 	ids, roots := map[string]bool{}, map[string]bool{}
 	for i, r := range results {
-		if !actorName.MatchString(r.From) || !actorName.MatchString(r.To) || r.From == r.To ||
-			!actorName.MatchString(r.Ticket) || r.ReplyLine < 1 {
+		if !validActor(r.From) || !validActor(r.To) || r.From == r.To ||
+			!validActor(r.Ticket) || r.ReplyLine < 1 {
 			return 0, fmt.Errorf("invalid actor exchange %d", i+1)
 		}
+		if r.Group != "" && (!v1 || !actorName.MatchString(r.Group)) {
+			return 0, fmt.Errorf("invalid actor exchange group %d", i+1)
+		}
+		if r.Await != "" && (!v1 || r.Group == "" || (r.Await != "all" && r.Await != "any" && r.Await != "count" && r.Await != "tally")) {
+			return 0, fmt.Errorf("invalid actor exchange await mode %d", i+1)
+		}
 		actors[r.From], actors[r.To] = true, true
-		if len(actors) > maxActors {
-			return 0, fmt.Errorf("more than %d actors", maxActors)
+		if len(actors) > lim.Actors {
+			return 0, fmt.Errorf("more than %d actors", lim.Actors)
 		}
 		if tickets[r.Ticket] {
 			return 0, fmt.Errorf("duplicate ticket %q", r.Ticket)
@@ -97,7 +112,7 @@ func checkResults(results []Result) (int, error) {
 				return 0, fmt.Errorf("invalid or repeated receipt for ticket %q", r.Ticket)
 			}
 			ids[f.ID], roots[f.Root] = true, true
-			if f.Tokens == nil || !actorSymbols(f.Tokens) {
+			if f.Tokens == nil || !validSymbols(f.Tokens, lim.FrameSymbols) {
 				return 0, fmt.Errorf("invalid payload for ticket %q", r.Ticket)
 			}
 		}
@@ -105,14 +120,27 @@ func checkResults(results []Result) (int, error) {
 	return len(actors), nil
 }
 
-// DecodeResults accepts only the JSON lines emitted by Render. Requiring the
+// DecodeResults accepts only the v0 JSON lines emitted by Render. Requiring the
 // canonical encoding also rejects duplicate fields and null numeric elements.
 func DecodeResults(data []byte) ([]Result, error) {
+	return decodeResults(data, limits.V0, false, false)
+}
+
+// DecodeResultsV1 accepts Fari 2 (v1) JSON lines emitted by RenderV1, including
+// empty traces when a group await yielded zero verified replies.
+func DecodeResultsV1(data []byte) ([]Result, error) {
+	return decodeResults(data, limits.V1, true, true)
+}
+
+func decodeResults(data []byte, lim limits.Limits, v1, allowEmpty bool) ([]Result, error) {
 	scan := bufio.NewScanner(bytes.NewReader(data))
+	if v1 {
+		scan.Buffer(make([]byte, 64*1024), 256*1024)
+	}
 	var results []Result
 	for scan.Scan() {
 		var r Result
-		if len(results) >= maxTickets || json.Unmarshal(scan.Bytes(), &r) != nil {
+		if len(results) >= lim.Tickets || json.Unmarshal(scan.Bytes(), &r) != nil {
 			return nil, fmt.Errorf("invalid actor trace at exchange %d", len(results)+1)
 		}
 		encoded, err := json.Marshal(r)
@@ -124,16 +152,25 @@ func DecodeResults(data []byte) ([]Result, error) {
 	if err := scan.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := checkResults(results); err != nil {
+	if _, err := checkResultsWithLimits(results, lim, v1, allowEmpty); err != nil {
 		return nil, err
 	}
 	return results, nil
 }
 
-// Render presents completed exchanges in await order. The transcript is
+// Render presents completed v0 exchanges in await order. The transcript is
 // buffered so failed validation, text conversion or scoring emits no prefix.
 func Render(results []Result, opts Options, out io.Writer) error {
-	count, err := checkResults(results)
+	return renderResults(results, opts, out, limits.V0, false, false)
+}
+
+// RenderV1 presents completed v1 exchanges in await order.
+func RenderV1(results []Result, opts Options, out io.Writer) error {
+	return renderResults(results, opts, out, limits.V1, true, true)
+}
+
+func renderResults(results []Result, opts Options, out io.Writer, lim limits.Limits, v1, allowEmpty bool) error {
+	count, err := checkResultsWithLimits(results, lim, v1, allowEmpty)
 	if err != nil {
 		return err
 	}
@@ -142,7 +179,7 @@ func Render(results []Result, opts Options, out io.Writer) error {
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	var tape score.Tape
+	tape := score.NewTape(lim)
 	for i, r := range results {
 		if opts.JSON {
 			if err := enc.Encode(r); err != nil {
@@ -173,7 +210,7 @@ func Render(results []Result, opts Options, out io.Writer) error {
 		fmt.Fprintf(&buf, "%d actors  %d %s  %d verified frames\n", count, len(results), word, 2*len(results))
 	}
 	if opts.WAV != "" {
-		if err := publishScore(opts.WAV, &tape); err != nil {
+		if err := publishScore(opts.WAV, tape); err != nil {
 			return err
 		}
 	}
