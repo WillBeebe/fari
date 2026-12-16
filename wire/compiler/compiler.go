@@ -32,6 +32,7 @@ func (l line) err(f string, args ...any) error {
 type value struct {
 	id, kind   string
 	count      int
+	vkind      valKind
 	definition *instruction
 }
 
@@ -40,6 +41,9 @@ type compiler struct {
 	lim                   limits.Limits
 	exactPaths            bool
 	defaults              []uint16
+	namedInputs           []namedInput
+	sets                  map[string]wordSet
+	setOrder              []string
 	actorProgram          bool
 	ir                    []*instruction
 	lines                 []line
@@ -82,6 +86,9 @@ func generateWithExactPaths(src []byte, exactPaths bool) (*Sources, error) {
 	if c.actorProgram {
 		return c.actors(digest)
 	}
+	if c.version >= 2 && c.usesTier1() {
+		return emitFari2(c, digest)
+	}
 	return emit(c.version, digest, c.defaults, c.ir)
 }
 
@@ -95,7 +102,7 @@ func parseSourceWithOptions(src []byte, exactPaths bool) (*compiler, error) {
 	if len(src) > limits.V1.SourceBytes || !utf8.Valid(src) || bytes.IndexByte(src, 0) >= 0 {
 		return nil, fmt.Errorf("expected UTF-8 source up to %d MiB without NUL", limits.V1.SourceBytes>>20)
 	}
-	c := &compiler{names: map[string]value{}, parts: map[string]int{}, exactPaths: exactPaths}
+	c := &compiler{names: map[string]value{}, parts: map[string]int{}, sets: map[string]wordSet{}, exactPaths: exactPaths}
 	i := 0
 	for raw := range bytes.Lines(src) {
 		i++
@@ -127,31 +134,45 @@ func parseSourceWithOptions(src []byte, exactPaths bool) (*compiler, error) {
 		return nil, fmt.Errorf("expected 'fari 1' or 'fari 2' as the first instruction")
 	}
 	c.lines = c.lines[1:]
-	if len(c.lines) > 0 {
-		l := c.lines[0]
-		f := strings.Fields(l.text)
-		if f[0] == "input" {
-			if len(f) != 2 {
-				return nil, l.err("expected input followed by default symbols")
+	if c.version == 1 {
+		if len(c.lines) > 0 {
+			l := c.lines[0]
+			f := strings.Fields(l.text)
+			if f[0] == "input" {
+				if len(f) != 2 {
+					return nil, l.err("expected input followed by default symbols")
+				}
+				tokens, err := parseGlyphs(f[1], c.lim.InputSymbols)
+				if err != nil {
+					return nil, l.err("%v", err)
+				}
+				// Check every path against the longest possible replacement input.
+				c.names["input"] = value{count: c.lim.InputSymbols}
+				c.defaults = tokens
+				c.lines = c.lines[1:]
 			}
-			tokens, err := parseGlyphs(f[1], c.lim.InputSymbols)
-			if err != nil {
-				return nil, l.err("%v", err)
-			}
-			// Check every path against the longest possible replacement input.
-			c.names["input"] = value{count: c.lim.InputSymbols}
-			c.defaults = tokens
-			c.lines = c.lines[1:]
+		}
+	} else {
+		if err := c.parseInputs(); err != nil {
+			return nil, err
 		}
 	}
 	if err := c.declaration(); err != nil {
 		return nil, err
 	}
+	if c.version >= 2 {
+		if err := c.parseSets(); err != nil {
+			return nil, err
+		}
+	}
 	if len(c.lines) > 0 {
 		first := strings.Fields(c.lines[0].text)
 		if (first[0] == "when" || first[0] == "spawn" || first[0] == "supervisor") && (len(first) < 2 || first[1] != "=") {
-			if c.defaults != nil {
+			if c.defaults != nil || len(c.namedInputs) > 0 {
 				return nil, c.lines[0].err("actor programs use messages instead of input")
+			}
+			if len(c.sets) > 0 {
+				return nil, c.lines[0].err("set and phrases declarations are not yet supported in actor programs")
 			}
 			c.actorProgram = true
 			return c, nil
@@ -224,6 +245,15 @@ func (c *compiler) block() error {
 			}
 			c.ir = append(c.ir, &instruction{line: l, op: "break"})
 			continue
+		}
+		if c.version >= 2 {
+			handled, err := c.parseFari2Stmt(l)
+			if err != nil {
+				return err
+			}
+			if handled {
+				continue
+			}
 		}
 		if m := memoryOp.FindStringSubmatch(l.text); m != nil {
 			for _, name := range m[2:4] {
@@ -344,65 +374,50 @@ func (c *compiler) branch(l line) error {
 	}
 	c.lines = c.lines[1:]
 	c.ir = append(c.ir, &instruction{op: "end"})
-	if c.exactPaths {
-		c.paths = append(c.paths, other...)
-	} else {
-		liveIDs := make(map[string]bool, len(outer))
-		for _, v := range outer {
-			if v.id != "" {
-				liveIDs[v.id] = true
-			}
-		}
-		for i := range c.paths {
-			c.paths[i].Retain(liveIDs)
-		}
-		for i := range other {
-			other[i].Retain(liveIDs)
-		}
-		for i := 1; i < len(c.paths); i++ {
-			if err := c.paths[0].Join(c.paths[i]); err != nil {
-				return l.err("%v", err)
-			}
-		}
-		for i := range other {
-			if err := c.paths[0].Join(other[i]); err != nil {
-				return l.err("%v", err)
-			}
-		}
-		c.paths = c.paths[:1]
+	if err := c.mergePaths(append(c.paths, other...), outer, l); err != nil {
+		return err
 	}
 	c.names = outer
 	return nil
 }
 
 func (c *compiler) frame(l line, m []string) error {
+	ins, err := c.buildFrame(l, m)
+	if err != nil {
+		return err
+	}
+	c.ir = append(c.ir, ins)
+	return nil
+}
+
+func (c *compiler) buildFrame(l line, m []string) (*instruction, error) {
 	name, who, kind, glyphs, copyName, reply := m[1], m[2], m[3], m[4], m[5], m[6]
-	if _, ok := c.names[name]; ok || name == "input" {
-		return l.err("duplicate or reserved name %q", name)
+	if err := c.checkBindName(l, name); err != nil {
+		return nil, err
 	}
 	tokens, err := parseGlyphs(glyphs, c.lim.FrameSymbols)
 	if err != nil {
-		return l.err("%v", err)
+		return nil, l.err("%v", err)
 	}
 	n := len(tokens)
 	if copyName != "" {
 		if glyphs != "" {
-			return l.err("choose literal symbols or a $payload")
+			return nil, l.err("choose literal symbols or a $payload")
 		}
 		v, err := c.payload(l, copyName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		n = v.count
 	}
 	ref := ""
 	if reply != "" {
 		if _, outer := c.outside[reply]; outer && kind == "clarify" {
-			return l.err("a loop must answer only questions created in this iteration")
+			return nil, l.err("a loop must answer only questions created in this iteration")
 		}
 		prior, ok := c.names[reply]
 		if !ok || prior.id == "" {
-			return l.err("unknown receipt @%s", reply)
+			return nil, l.err("unknown receipt @%s", reply)
 		}
 		ref = prior.id
 		prior.definition.used = true
@@ -410,7 +425,7 @@ func (c *compiler) frame(l line, m []string) error {
 	id := fmt.Sprintf("%064x", l.num)
 	for i := range c.paths {
 		if err := c.paths[i].Accept(who, kind, n, ref, id); err != nil {
-			return l.err("%s: %v", name, err)
+			return nil, l.err("%s: %v", name, err)
 		}
 	}
 	switch kind {
@@ -423,10 +438,9 @@ func (c *compiler) frame(l line, m []string) error {
 		delete(c.parts, who)
 	}
 	ins := &instruction{line: l, op: "send", name: name, who: who, kind: kind, tokens: tokens, copyName: copyName, reply: reply}
-	c.ir = append(c.ir, ins)
-	c.names[name] = value{id, kind, n, ins}
+	c.names[name] = value{id: id, kind: kind, count: n, vkind: kindUntagged, definition: ins}
 	c.sends++
-	return nil
+	return ins, nil
 }
 
 func parseGlyphs(s string, maxSymbols int) ([]uint16, error) {

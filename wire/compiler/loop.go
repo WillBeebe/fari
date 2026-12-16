@@ -28,7 +28,7 @@ func (c *compiler) declaration() error {
 	if fields[0] != "memory" || len(fields) > 1 && fields[1] == "=" {
 		return nil
 	}
-	if len(fields) != 2 || !identifier.MatchString(fields[1]) || fields[1] == "input" {
+	if len(fields) != 2 || c.checkBindName(l, fields[1]) != nil {
 		return l.err("expected memory NAME")
 	}
 	c.memory = fields[1]
@@ -95,7 +95,7 @@ func (c *compiler) loop(l line, f []string) error {
 			return l.err("loop bindings must be distinct")
 		}
 		for _, name := range f[1:3] {
-			if _, ok := c.names[name]; ok || name == "input" || !identifier.MatchString(name) {
+			if err := c.checkBindName(l, name); err != nil {
 				return l.err("invalid or duplicate loop binding %q", name)
 			}
 		}

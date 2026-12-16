@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,6 +64,49 @@ func TestGoLibraryFlags(t *testing.T) {
 	for _, op := range []string{"check", "rust", "build", "run"} {
 		if err := command([]string{op, "-package", "policy", "policy.fari"}); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 			t.Errorf("%s accepted Go library flags: %v", op, err)
+		}
+	}
+}
+
+func TestFari2ExamplesCLI(t *testing.T) {
+	module, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FARI_WIRE", module)
+	dir := t.TempDir()
+	for _, name := range []string{"member_pin.fari", "task_tier.fari"} {
+		src := filepath.Join(module, "..", "examples", "fari2", name)
+		if err := command([]string{"check", src}); err != nil {
+			t.Fatalf("faric check %s: %v", name, err)
+		}
+		libOut := filepath.Join(dir, strings.TrimSuffix(name, ".fari")+"_lib.go")
+		if err := command([]string{"go", "-package", "policy", "-func", "Decide", "-o", libOut, src}); err != nil {
+			t.Fatalf("faric go -package %s: %v", name, err)
+		}
+		data, err := os.ReadFile(libOut)
+		if err != nil || !bytes.Contains(data, []byte("Fari source 2")) || !bytes.Contains(data, []byte("type DecideInput struct")) || !bytes.Contains(data, []byte("type DecideResult struct")) {
+			t.Fatalf("unexpected generated library for %s: %v", name, err)
+		}
+		if !testing.Short() {
+			exe := filepath.Join(dir, strings.TrimSuffix(name, ".fari"))
+			if err := command([]string{"build", "-target", "go", "-o", exe, src}); err != nil {
+				t.Fatalf("faric build -target go %s: %v", name, err)
+			}
+			out, err := exec.Command(exe, "-plan").CombinedOutput()
+			if err != nil {
+				t.Fatalf("run %s -plan: %v\n%s", name, err, out)
+			}
+		}
+	}
+	if !testing.Short() {
+		exe := filepath.Join(dir, "member_pin")
+		out, err := exec.Command(exe, "-plan", "-set", "strict=<01>", "-set", "explicit=<01>").CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("strict")) {
+			t.Fatalf("member_pin -set: %v\n%s", err, out)
+		}
+		if _, err := exec.Command(exe, "-plan", "-set", "strict=<01>", "-set", "spill=<01>").CombinedOutput(); err == nil {
+			t.Fatal("member_pin conflict should have failed")
 		}
 	}
 }

@@ -39,6 +39,9 @@ func CompileGoLibrary(src []byte, opt GoLibraryOptions) ([]byte, error) {
 	if c.actorProgram {
 		return nil, fmt.Errorf("actor programs require the executable target")
 	}
+	if c.version >= 2 {
+		return compileGoLibraryFari2(src, c, opt)
+	}
 
 	g := libraryEmitter{GoLibraryOptions: opt, routes: make(map[string]string)}
 	for _, i := range c.ir {
@@ -88,6 +91,8 @@ func returnsRoute(ir []*instruction, path string) bool {
 			switch i.op {
 			case "if", "repeat", "recent":
 				then = append(then, false)
+			case "fail", "match_stmt":
+				return false
 			case "serve":
 				if i.name != path {
 					return false

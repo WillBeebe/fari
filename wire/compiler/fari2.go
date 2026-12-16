@@ -1,0 +1,1469 @@
+package compiler
+
+import (
+	"maps"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
+)
+
+// valKind tracks the inferred compile-time kind of a Fari 2 value (docs/fari2.md §6.3).
+// Values still erase to canonical symbol slices on the wire with no tag bits.
+type valKind uint8
+
+const (
+	kindUntagged valKind = iota // glyph literal, wire receipt, memory loop binding
+	kindPlain                   // unsigned decimal integer literal (uint64)
+	kindText                    // string literal (including "")
+)
+
+func (k valKind) String() string {
+	switch k {
+	case kindPlain:
+		return "plain number"
+	case kindText:
+		return "text"
+	default:
+		return "untagged word"
+	}
+}
+
+func (k valKind) isNumeric() bool {
+	return k == kindPlain
+}
+
+type inputForm uint8
+
+const (
+	inputGlyph inputForm = iota
+	inputNum
+	inputString
+)
+
+type namedInput struct {
+	line       line
+	name       string
+	field      string
+	form       inputForm
+	vkind      valKind
+	tokens     []uint16 // glyph or encoded string/num default
+	numDefault uint64
+	strDefault string
+}
+
+type wordSet struct {
+	line      line
+	name      string
+	isPhrases bool
+	members   []string
+}
+
+type exprKind uint8
+
+const (
+	exprLit exprKind = iota
+	exprIdent
+)
+
+type expr struct {
+	kind   exprKind
+	vkind  valKind
+	count  int
+	name   string
+	tokens []uint16
+	isStr  bool
+	strVal string
+	isNum  bool
+	numVal uint64
+}
+
+type condKind uint8
+
+const (
+	condCmp   condKind = iota // left op right (== != < <= > >=)
+	condSet                   // left op setName (in, any_in, starts, contains)
+	condEmpty                 // empty left
+	condNot                   // not a
+	condAnd                   // a and b
+	condOr                    // a or b
+)
+
+type cond struct {
+	kind    condKind
+	op      string
+	left    *expr
+	right   *expr
+	setName string
+	a, b    *cond
+}
+
+type cellKind uint8
+
+const (
+	cellWild cellKind = iota
+	cellCmp
+	cellSet
+	cellEmpty
+)
+
+type matchCell struct {
+	kind    cellKind
+	neg     bool
+	op      string
+	right   *expr
+	setName string
+}
+
+type matchRow struct {
+	line     line
+	cells    []matchCell
+	valExpr  *expr        // match_bind value RHS
+	failExpr *expr        // match_bind fail RHS
+	stmt     *instruction // match_stmt single simple statement RHS
+}
+
+// fari2Reserved holds the 94 reserved keywords under "fari 2" (docs/fari2.md §5.1).
+var fari2Reserved = map[string]bool{
+	"fari": true, "input": true, "memory": true, "codec": true, "gorilla": true,
+	"retain": true, "page": true, "persist": true, "set": true, "phrases": true,
+	"refrain": true, "depth": true, "return": true, "encore": true, "repeat": true,
+	"for": true, "in": true, "last": true, "break": true, "if": true, "else": true,
+	"end": true, "expect": true, "match": true, "fail": true, "serve": true,
+	"remember": true, "recalled": true, "supervisor": true, "under": true,
+	"restarts": true, "spawn": true, "as": true, "when": true, "receives": true,
+	"reply": true, "confident": true, "pause": true, "resume": true, "migrate": true,
+	"to": true, "send": true, "await": true, "all": true, "any": true, "none": true,
+	"count": true, "of": true, "within": true, "replied": true, "members": true,
+	"index": true, "previous": true, "observation": true, "decision": true,
+	"starts": true, "ends": true, "contains": true, "empty": true, "after": true,
+	"and": true, "or": true, "not": true, "plus": true, "minus": true, "times": true,
+	"divided": true, "percent": true, "min": true, "max": true, "between": true,
+	"grant": true, "deny": true, "defer": true, "escalate": true, "unless": true,
+	"because": true, "recourse": true, "prefer": true, "over": true, "best": true,
+	"by": true, "highest": true, "lowest": true, "tiebreak": true, "first": true,
+	"lexical": true, "rest": true, "quorum": true, "majority": true,
+	"unanimous": true, "veto": true, "abstain": true, "tally": true,
+}
+
+var (
+	singleSegRoute = regexp.MustCompile(`^/([a-z][a-z0-9_]*)$`)
+	framePrefix    = regexp.MustCompile(`^[a-z][a-z0-9_]*\s*=\s*[ab]\s+<[a-z]+>`)
+)
+
+func (c *compiler) isReserved(name string) bool {
+	if c.version >= 2 {
+		return fari2Reserved[name]
+	}
+	return name == "input"
+}
+
+func (c *compiler) checkBindName(l line, name string) error {
+	if !identifier.MatchString(name) {
+		return l.err("invalid name %q", name)
+	}
+	if c.isReserved(name) {
+		return l.err("duplicate or reserved name %q", name)
+	}
+	if _, ok := c.names[name]; ok {
+		return l.err("duplicate or reserved name %q", name)
+	}
+	if _, ok := c.sets[name]; ok {
+		return l.err("duplicate or reserved name %q", name)
+	}
+	if c.memory != "" && c.memory == name {
+		return l.err("duplicate or reserved name %q", name)
+	}
+	return nil
+}
+
+func snakeToPascal(s string) string {
+	var b strings.Builder
+	for part := range strings.SplitSeq(s, "_") {
+		if part == "" {
+			continue
+		}
+		if part[0] >= 'a' && part[0] <= 'z' {
+			b.WriteByte(part[0] - 'a' + 'A')
+			b.WriteString(part[1:])
+		} else {
+			b.WriteString(part)
+		}
+	}
+	return b.String()
+}
+
+// encodeUint64 returns the canonical big-endian base-16 nibble encoding of n:
+// 0 -> [0], and n > 0 -> shortest 1..16-symbol slice with leading nibble 1..15.
+func encodeUint64(n uint64) []uint16 {
+	if n == 0 {
+		return []uint16{0}
+	}
+	var buf [16]uint16
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = uint16(n & 15)
+		n >>= 4
+	}
+	return append([]uint16(nil), buf[i:]...)
+}
+
+func parseDecimal(l line, raw string) (uint64, []uint16, error) {
+	if raw == "" {
+		return 0, nil, l.err("expected unsigned decimal integer")
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, nil, l.err("invalid decimal integer %q", raw)
+		}
+	}
+	if len(raw) > 1 && raw[0] == '0' {
+		return 0, nil, l.err("leading zeros are not allowed in decimal integer %q", raw)
+	}
+	n, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, nil, l.err("decimal integer %q exceeds uint64 range", raw)
+	}
+	return n, encodeUint64(n), nil
+}
+
+type tokKind uint8
+
+const (
+	tokWord tokKind = iota
+	tokNum
+	tokString
+	tokGlyph
+	tokOp
+	tokEOF
+)
+
+type tok struct {
+	kind tokKind
+	text string
+}
+
+func isWordStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+func isWordCont(b byte) bool {
+	return isWordStart(b) || (b >= '0' && b <= '9')
+}
+
+func isGlyphGroup(s string, i int) bool {
+	return i+3 < len(s) && s[i] == '<' && s[i+1] >= '0' && s[i+1] <= '9' && s[i+2] >= '0' && s[i+2] <= '9' && s[i+3] == '>'
+}
+
+func lexLine(l line, s string) ([]tok, error) {
+	var out []tok
+	i := 0
+	for i < len(s) {
+		ch := s[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' {
+			i++
+			continue
+		}
+		if ch == '"' {
+			j := i + 1
+			for j < len(s) && s[j] != '"' {
+				j++
+			}
+			if j >= len(s) {
+				return nil, l.err("unterminated string literal")
+			}
+			out = append(out, tok{kind: tokString, text: s[i+1 : j]})
+			i = j + 1
+			continue
+		}
+		if ch == '<' {
+			if i+1 < len(s) && s[i+1] == '=' {
+				out = append(out, tok{kind: tokOp, text: "<="})
+				i += 2
+				continue
+			}
+			if i+1 < len(s) && s[i+1] == '>' {
+				out = append(out, tok{kind: tokGlyph, text: "<>"})
+				i += 2
+				continue
+			}
+			if isGlyphGroup(s, i) {
+				j := i
+				for isGlyphGroup(s, j) {
+					j += 4
+				}
+				if j < len(s) && s[j] == '<' {
+					return nil, l.err("malformed glyph literal near %q", s[j:])
+				}
+				out = append(out, tok{kind: tokGlyph, text: s[i:j]})
+				i = j
+				continue
+			}
+			out = append(out, tok{kind: tokOp, text: "<"})
+			i++
+			continue
+		}
+		if i+1 < len(s) {
+			two := s[i : i+2]
+			if two == "==" || two == "!=" || two == ">=" || two == "->" {
+				out = append(out, tok{kind: tokOp, text: two})
+				i += 2
+				continue
+			}
+		}
+		if ch == '>' || ch == '=' || ch == '|' || ch == '(' || ch == ')' || ch == ',' || ch == '$' || ch == '@' || ch == '-' || ch == '+' {
+			out = append(out, tok{kind: tokOp, text: string(ch)})
+			i++
+			continue
+		}
+		if ch >= '0' && ch <= '9' {
+			j := i + 1
+			for j < len(s) && (isWordCont(s[j]) || s[j] == '.' || s[j] == '%') {
+				j++
+			}
+			out = append(out, tok{kind: tokNum, text: s[i:j]})
+			i = j
+			continue
+		}
+		if isWordStart(ch) {
+			j := i + 1
+			for j < len(s) && isWordCont(s[j]) {
+				j++
+			}
+			out = append(out, tok{kind: tokWord, text: s[i:j]})
+			i = j
+			continue
+		}
+		return nil, l.err("unexpected character %q", ch)
+	}
+	return out, nil
+}
+
+type exprParser struct {
+	c    *compiler
+	line line
+	toks []tok
+	pos  int
+}
+
+func (p *exprParser) peek() tok {
+	if p.pos >= len(p.toks) {
+		return tok{kind: tokEOF}
+	}
+	return p.toks[p.pos]
+}
+
+func (p *exprParser) next() tok {
+	t := p.peek()
+	if p.pos < len(p.toks) {
+		p.pos++
+	}
+	return t
+}
+
+func (p *exprParser) parseLiteral() (*expr, error) {
+	t := p.peek()
+	switch t.kind {
+	case tokGlyph:
+		p.pos++
+		tokens, err := parseGlyphs(t.text, p.c.lim.FrameSymbols)
+		if err != nil {
+			return nil, p.line.err("%v", err)
+		}
+		return &expr{kind: exprLit, vkind: kindUntagged, count: len(tokens), tokens: tokens}, nil
+	case tokString:
+		p.pos++
+		tokens, err := textSymbolsLimit(p.line, t.text, p.c.lim.LiteralBytes)
+		if err != nil {
+			return nil, err
+		}
+		return &expr{kind: exprLit, vkind: kindText, count: len(tokens), tokens: tokens, isStr: true, strVal: t.text}, nil
+	case tokNum:
+		p.pos++
+		n, tokens, err := parseDecimal(p.line, t.text)
+		if err != nil {
+			return nil, err
+		}
+		return &expr{kind: exprLit, vkind: kindPlain, count: len(tokens), tokens: tokens, isNum: true, numVal: n}, nil
+	case tokOp:
+		if t.text == "-" || t.text == "+" {
+			return nil, p.line.err("signed decimal literals are not supported")
+		}
+		return nil, p.line.err("expected literal, got %q", t.text)
+	default:
+		return nil, p.line.err("expected literal")
+	}
+}
+
+func (p *exprParser) parseValueExpr() (*expr, error) {
+	t := p.peek()
+	if t.kind == tokOp && t.text == "(" {
+		p.pos++
+		inner, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().kind != tokOp || p.peek().text != ")" {
+			return nil, p.line.err("missing closing ')' in expression")
+		}
+		p.pos++
+		return inner, nil
+	}
+	if t.kind == tokGlyph || t.kind == tokString || t.kind == tokNum || (t.kind == tokOp && (t.text == "-" || t.text == "+")) {
+		return p.parseLiteral()
+	}
+	if t.kind == tokWord {
+		if p.c.isReserved(t.text) {
+			return nil, p.line.err("unexpected keyword %q in expression", t.text)
+		}
+		if !identifier.MatchString(t.text) {
+			return nil, p.line.err("invalid name %q", t.text)
+		}
+		v, err := p.c.payload(p.line, t.text)
+		if err != nil {
+			return nil, err
+		}
+		p.pos++
+		return &expr{kind: exprIdent, vkind: v.vkind, count: v.count, name: t.text}, nil
+	}
+	if t.kind == tokEOF {
+		return nil, p.line.err("expected value expression")
+	}
+	return nil, p.line.err("unexpected %q in expression", t.text)
+}
+
+func isBinaryPredOp(t tok) bool {
+	if t.kind == tokOp {
+		switch t.text {
+		case "==", "!=", "<", "<=", ">", ">=":
+			return true
+		}
+	}
+	if t.kind == tokWord {
+		switch t.text {
+		case "in", "starts", "contains":
+			return true
+		}
+	}
+	return false
+}
+
+func (p *exprParser) checkCmpKinds(op string, lk, rk valKind) error {
+	ordered := op == "<" || op == "<=" || op == ">" || op == ">="
+	if ordered && (lk == kindText || rk == kindText) {
+		return p.line.err("operator %s cannot compare text", op)
+	}
+	if lk != kindUntagged && rk != kindUntagged && lk != rk {
+		return p.line.err("operator %s cannot compare %s and %s", op, lk, rk)
+	}
+	return nil
+}
+
+func (p *exprParser) lookupSet(op string, xk valKind, name string, requireWordSet bool) error {
+	if xk.isNumeric() {
+		return p.line.err("set test %s cannot inspect %s", op, xk)
+	}
+	ws, ok := p.c.sets[name]
+	if !ok {
+		return p.line.err("unknown set or phrases %q", name)
+	}
+	if requireWordSet && ws.isPhrases {
+		return p.line.err("any ... in requires a set, not phrases %q", name)
+	}
+	return nil
+}
+
+func (p *exprParser) parseCond() (*cond, error) {
+	left, err := p.parseAndCond()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokWord && p.peek().text == "or" {
+		p.pos++
+		right, err := p.parseAndCond()
+		if err != nil {
+			return nil, err
+		}
+		left = &cond{kind: condOr, a: left, b: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseAndCond() (*cond, error) {
+	left, err := p.parseNotCond()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokWord && p.peek().text == "and" {
+		p.pos++
+		right, err := p.parseNotCond()
+		if err != nil {
+			return nil, err
+		}
+		left = &cond{kind: condAnd, a: left, b: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseNotCond() (*cond, error) {
+	if p.peek().kind == tokWord && p.peek().text == "not" {
+		p.pos++
+		sub, err := p.parseNotCond()
+		if err != nil {
+			return nil, err
+		}
+		return &cond{kind: condNot, a: sub}, nil
+	}
+	return p.parsePrimaryCond()
+}
+
+func (p *exprParser) parsePrimaryCond() (*cond, error) {
+	t := p.peek()
+	if t.kind == tokOp && t.text == "(" {
+		saved := p.pos
+		if lhs, err := p.parseValueExpr(); err == nil && isBinaryPredOp(p.peek()) {
+			return p.parseBinaryPredRHS(lhs)
+		}
+		p.pos = saved + 1
+		sub, err := p.parseCond()
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().kind != tokOp || p.peek().text != ")" {
+			return nil, p.line.err("missing closing ')' in condition")
+		}
+		p.pos++
+		return sub, nil
+	}
+	if t.kind == tokWord && t.text == "empty" {
+		p.pos++
+		val, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		return &cond{kind: condEmpty, left: val}, nil
+	}
+	if t.kind == tokWord && t.text == "any" {
+		p.pos++
+		val, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().kind != tokWord || p.peek().text != "in" {
+			return nil, p.line.err("expected 'in' after 'any' expression")
+		}
+		p.pos++
+		nameTok := p.next()
+		if nameTok.kind != tokWord || !identifier.MatchString(nameTok.text) {
+			return nil, p.line.err("expected set name after 'in'")
+		}
+		if err := p.lookupSet("any ... in", val.vkind, nameTok.text, true); err != nil {
+			return nil, err
+		}
+		return &cond{kind: condSet, op: "any_in", left: val, setName: nameTok.text}, nil
+	}
+	lhs, err := p.parseValueExpr()
+	if err != nil {
+		return nil, err
+	}
+	return p.parseBinaryPredRHS(lhs)
+}
+
+func (p *exprParser) parseBinaryPredRHS(lhs *expr) (*cond, error) {
+	op := p.next()
+	if op.kind == tokOp && (op.text == "==" || op.text == "!=" || op.text == "<" || op.text == "<=" || op.text == ">" || op.text == ">=") {
+		rhs, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.checkCmpKinds(op.text, lhs.vkind, rhs.vkind); err != nil {
+			return nil, err
+		}
+		return &cond{kind: condCmp, op: op.text, left: lhs, right: rhs}, nil
+	}
+	if op.kind == tokWord && (op.text == "in" || op.text == "starts" || op.text == "contains") {
+		nameTok := p.next()
+		if nameTok.kind != tokWord || !identifier.MatchString(nameTok.text) {
+			return nil, p.line.err("expected set or phrases name after %q", op.text)
+		}
+		if err := p.lookupSet(op.text, lhs.vkind, nameTok.text, false); err != nil {
+			return nil, err
+		}
+		return &cond{kind: condSet, op: op.text, left: lhs, setName: nameTok.text}, nil
+	}
+	if op.kind == tokEOF {
+		return nil, p.line.err("expected comparison or set predicate")
+	}
+	return nil, p.line.err("unexpected %q in condition", op.text)
+}
+
+func (p *exprParser) parseCell(colKind valKind) (matchCell, error) {
+	t := p.peek()
+	if t.kind == tokWord && t.text == "_" {
+		p.pos++
+		return matchCell{kind: cellWild}, nil
+	}
+	if t.kind == tokWord && t.text == "any" {
+		p.pos++
+		if p.peek().kind != tokWord || p.peek().text != "in" {
+			return matchCell{}, p.line.err("expected 'in' after 'any' in match cell")
+		}
+		p.pos++
+		nameTok := p.next()
+		if nameTok.kind != tokWord || !identifier.MatchString(nameTok.text) {
+			return matchCell{}, p.line.err("expected set name after 'any in'")
+		}
+		if err := p.lookupSet("any ... in", colKind, nameTok.text, true); err != nil {
+			return matchCell{}, err
+		}
+		return matchCell{kind: cellSet, op: "any_in", setName: nameTok.text}, nil
+	}
+	neg := false
+	if t.kind == tokWord && t.text == "not" {
+		neg = true
+		p.pos++
+		t = p.peek()
+	}
+	if t.kind == tokWord && t.text == "empty" {
+		p.pos++
+		return matchCell{kind: cellEmpty, neg: neg}, nil
+	}
+	if t.kind == tokOp && (t.text == "==" || t.text == "!=" || t.text == "<" || t.text == "<=" || t.text == ">" || t.text == ">=") {
+		p.pos++
+		rhs, err := p.parseValueExpr()
+		if err != nil {
+			return matchCell{}, err
+		}
+		if err := p.checkCmpKinds(t.text, colKind, rhs.vkind); err != nil {
+			return matchCell{}, err
+		}
+		return matchCell{kind: cellCmp, neg: neg, op: t.text, right: rhs}, nil
+	}
+	if t.kind == tokWord && (t.text == "in" || t.text == "starts" || t.text == "contains") {
+		p.pos++
+		nameTok := p.next()
+		if nameTok.kind != tokWord || !identifier.MatchString(nameTok.text) {
+			return matchCell{}, p.line.err("expected set or phrases name after %q", t.text)
+		}
+		if err := p.lookupSet(t.text, colKind, nameTok.text, false); err != nil {
+			return matchCell{}, err
+		}
+		return matchCell{kind: cellSet, neg: neg, op: t.text, setName: nameTok.text}, nil
+	}
+	if neg {
+		return matchCell{}, p.line.err("unexpected %q after 'not' in match cell", t.text)
+	}
+	lit, err := p.parseLiteral()
+	if err != nil {
+		return matchCell{}, err
+	}
+	if err := p.checkCmpKinds("==", colKind, lit.vkind); err != nil {
+		return matchCell{}, err
+	}
+	return matchCell{kind: cellCmp, op: "==", right: lit}, nil
+}
+
+func splitTopLevel(l line, toks []tok, sep string) ([][]tok, error) {
+	var parts [][]tok
+	depth, start := 0, 0
+	for i, t := range toks {
+		if t.kind == tokOp {
+			switch t.text {
+			case "(":
+				depth++
+			case ")":
+				depth--
+				if depth < 0 {
+					return nil, l.err("unexpected ')'")
+				}
+			case sep:
+				if depth == 0 {
+					parts = append(parts, toks[start:i])
+					start = i + 1
+				}
+			}
+		}
+	}
+	if depth != 0 {
+		return nil, l.err("unclosed '('")
+	}
+	parts = append(parts, toks[start:])
+	return parts, nil
+}
+
+func (c *compiler) parseInputs() error {
+	seenFields := map[string]string{}
+	for len(c.lines) > 0 {
+		l := c.lines[0]
+		if l.text != "input" && !strings.HasPrefix(l.text, "input ") && !strings.HasPrefix(l.text, "input\t") {
+			break
+		}
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return err
+		}
+		if len(toks) == 1 {
+			return l.err("expected input followed by default symbols")
+		}
+		if c.version == 1 {
+			if len(toks) != 2 || toks[1].kind != tokGlyph {
+				return l.err("expected input followed by default symbols")
+			}
+			tokens, err := parseGlyphs(toks[1].text, c.lim.InputSymbols)
+			if err != nil {
+				return l.err("%v", err)
+			}
+			c.names["input"] = value{count: c.lim.InputSymbols}
+			c.defaults = tokens
+			c.lines = c.lines[1:]
+			break
+		}
+		// fari 2: either at most one legacy "input <glyphs>" or one or more named "input NAME DEFAULT".
+		if toks[1].kind == tokGlyph {
+			if len(c.namedInputs) > 0 {
+				return l.err("cannot mix named input declarations with unnamed input")
+			}
+			if c.defaults != nil {
+				return l.err("duplicate unnamed input declaration")
+			}
+			if len(toks) != 2 {
+				return l.err("expected input followed by default symbols")
+			}
+			tokens, err := parseGlyphs(toks[1].text, c.lim.InputSymbols)
+			if err != nil {
+				return l.err("%v", err)
+			}
+			c.names["input"] = value{count: c.lim.InputSymbols}
+			c.defaults = tokens
+			c.lines = c.lines[1:]
+			continue
+		}
+		if toks[1].kind != tokWord {
+			return l.err("expected input NAME DEFAULT or input <glyphs>")
+		}
+		if c.defaults != nil {
+			return l.err("cannot mix named input declarations with unnamed input")
+		}
+		name := toks[1].text
+		if err := c.checkBindName(l, name); err != nil {
+			return err
+		}
+		if len(toks) < 3 {
+			return l.err("input %q requires a default literal", name)
+		}
+		if len(toks) > 3 {
+			return l.err("unexpected trailing token %q in input %q", toks[3].text, name)
+		}
+		field := snakeToPascal(name)
+		if prev, ok := seenFields[field]; ok {
+			return l.err("input %q collides with %q on Go field %q", name, prev, field)
+		}
+		seenFields[field] = name
+		ni := namedInput{line: l, name: name, field: field}
+		switch def := toks[2]; def.kind {
+		case tokGlyph:
+			tokens, err := parseGlyphs(def.text, c.lim.InputSymbols)
+			if err != nil {
+				return l.err("%v", err)
+			}
+			ni.form, ni.vkind, ni.tokens = inputGlyph, kindUntagged, tokens
+			c.names[name] = value{count: c.lim.InputSymbols, vkind: kindUntagged}
+		case tokString:
+			tokens, err := textSymbolsLimit(l, def.text, c.lim.LiteralBytes)
+			if err != nil {
+				return err
+			}
+			ni.form, ni.vkind, ni.tokens, ni.strDefault = inputString, kindText, tokens, def.text
+			c.names[name] = value{count: c.lim.InputSymbols, vkind: kindText}
+		case tokNum:
+			n, tokens, err := parseDecimal(l, def.text)
+			if err != nil {
+				return err
+			}
+			ni.form, ni.vkind, ni.tokens, ni.numDefault = inputNum, kindPlain, tokens, n
+			c.names[name] = value{count: 16, vkind: kindPlain}
+		default:
+			return l.err("input %q default must be a glyph, string, or unsigned decimal literal", name)
+		}
+		c.namedInputs = append(c.namedInputs, ni)
+		c.lines = c.lines[1:]
+	}
+	return nil
+}
+
+func (c *compiler) parseSets() error {
+	for len(c.lines) > 0 {
+		l := c.lines[0]
+		isSet := l.text == "set" || strings.HasPrefix(l.text, "set ") || strings.HasPrefix(l.text, "set\t")
+		isPhrases := l.text == "phrases" || strings.HasPrefix(l.text, "phrases ") || strings.HasPrefix(l.text, "phrases\t")
+		if !isSet && !isPhrases {
+			break
+		}
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return err
+		}
+		if len(toks) != 3 || toks[1].kind != tokWord || toks[2].kind != tokString {
+			return l.err("expected %s NAME \"...\"", toks[0].text)
+		}
+		name := toks[1].text
+		if err := c.checkBindName(l, name); err != nil {
+			return err
+		}
+		raw := toks[2].text
+		if _, err := textSymbolsLimit(l, raw, c.lim.LiteralBytes); err != nil {
+			return err
+		}
+		var members []string
+		seen := map[string]bool{}
+		if isSet {
+			fields := strings.Fields(raw)
+			if len(fields) == 0 {
+				return l.err("set %q must contain at least one word", name)
+			}
+			for _, w := range fields {
+				if !seen[w] {
+					seen[w] = true
+					members = append(members, w)
+				}
+			}
+		} else {
+			if raw == "" {
+				return l.err("phrases %q must contain at least one phrase", name)
+			}
+			for item := range strings.SplitSeq(raw, ",") {
+				trimmed := strings.Trim(item, " ")
+				if trimmed == "" {
+					return l.err("phrases %q contains an empty entry", name)
+				}
+				if !seen[trimmed] {
+					seen[trimmed] = true
+					members = append(members, trimmed)
+				}
+			}
+		}
+		c.sets[name] = wordSet{line: l, name: name, isPhrases: isPhrases, members: members}
+		c.setOrder = append(c.setOrder, name)
+		c.lines = c.lines[1:]
+	}
+	return nil
+}
+
+func (c *compiler) mergePaths(candidates []link.Checker, outer map[string]value, l line) error {
+	if c.exactPaths {
+		c.paths = candidates
+		return nil
+	}
+	liveIDs := make(map[string]bool, len(outer))
+	for _, v := range outer {
+		if v.id != "" {
+			liveIDs[v.id] = true
+		}
+	}
+	for i := range candidates {
+		candidates[i].Retain(liveIDs)
+	}
+	for i := 1; i < len(candidates); i++ {
+		if err := candidates[0].Join(candidates[i]); err != nil {
+			return l.err("%v", err)
+		}
+	}
+	c.paths = candidates[:1]
+	return nil
+}
+
+func (c *compiler) parseCondLine(l line, toks []tok) (*cond, error) {
+	if len(toks) == 0 {
+		return nil, l.err("expected condition")
+	}
+	p := exprParser{c: c, line: l, toks: toks}
+	cd, err := p.parseCond()
+	if err != nil {
+		return nil, err
+	}
+	if p.pos != len(toks) {
+		return nil, l.err("unexpected %q in condition", toks[p.pos].text)
+	}
+	return cd, nil
+}
+
+func (c *compiler) parseExprLine(l line, toks []tok) (*expr, error) {
+	if len(toks) == 0 {
+		return nil, l.err("expected value expression")
+	}
+	p := exprParser{c: c, line: l, toks: toks}
+	e, err := p.parseValueExpr()
+	if err != nil {
+		return nil, err
+	}
+	if p.pos != len(toks) {
+		return nil, l.err("unexpected %q in expression", toks[p.pos].text)
+	}
+	return e, nil
+}
+
+func (c *compiler) parseFari2Simple(l line) (*instruction, error) {
+	if m := memoryOp.FindStringSubmatch(l.text); m != nil && m[1] == "remember" {
+		for _, name := range m[2:4] {
+			v, err := c.payload(l, name)
+			if err != nil {
+				return nil, err
+			}
+			if v.id == "" || v.count == 0 {
+				return nil, l.err("memory needs nonempty verified receipts")
+			}
+		}
+		return &instruction{line: l, op: "remember", left: m[2], right: m[3], threshold: m[4]}, nil
+	}
+	if m := serve.FindStringSubmatch(l.text); m != nil {
+		if c.outside != nil {
+			return nil, l.err("serve must be outside a loop")
+		}
+		v, err := c.payload(l, m[2])
+		if err != nil {
+			return nil, err
+		}
+		if v.id == "" || v.count == 0 {
+			return nil, l.err("serve needs a nonempty verified receipt")
+		}
+		return &instruction{line: l, op: "serve", name: m[1], copyName: m[2]}, nil
+	}
+	if framePrefix.MatchString(l.text) {
+		fl := l
+		if q := quoted.FindStringSubmatch(fl.text); q != nil {
+			tokens, err := textSymbolsLimit(fl, q[2], c.lim.LiteralBytes)
+			if err != nil {
+				return nil, err
+			}
+			fl.text = q[1] + notation.Spell(tokens) + q[3]
+		}
+		m := send.FindStringSubmatch(fl.text)
+		if m == nil {
+			return nil, l.err("invalid frame send")
+		}
+		return c.buildFrame(fl, m)
+	}
+	toks, err := lexLine(l, l.text)
+	if err != nil {
+		return nil, err
+	}
+	if len(toks) == 0 {
+		return nil, l.err("expected statement")
+	}
+	if toks[0].kind == tokWord && toks[0].text == "rest" {
+		if len(toks) != 1 {
+			return nil, l.err("rest takes no arguments")
+		}
+		return &instruction{line: l, op: "rest"}, nil
+	}
+	if toks[0].kind == tokWord && toks[0].text == "break" {
+		if len(toks) != 1 {
+			return nil, l.err("break takes no arguments")
+		}
+		if c.outside == nil {
+			return nil, l.err("break requires a loop")
+		}
+		if err := c.finish(); err != nil {
+			return nil, l.err("finish streams before break: %v", err)
+		}
+		return &instruction{line: l, op: "break"}, nil
+	}
+	if toks[0].kind == tokWord && toks[0].text == "fail" {
+		if len(toks) < 2 {
+			return nil, l.err("fail requires a message expression")
+		}
+		msg, err := c.parseExprLine(l, toks[1:])
+		if err != nil {
+			return nil, err
+		}
+		return &instruction{line: l, op: "fail", expr: msg}, nil
+	}
+	if toks[0].kind == tokWord && toks[0].text == "expect" {
+		return c.parseExpect(l, toks[1:])
+	}
+	if len(toks) >= 2 && toks[0].kind == tokWord && toks[1].kind == tokOp && toks[1].text == "=" {
+		name := toks[0].text
+		if err := c.checkBindName(l, name); err != nil {
+			return nil, err
+		}
+		rhs, err := c.parseExprLine(l, toks[2:])
+		if err != nil {
+			return nil, err
+		}
+		ins := &instruction{line: l, op: "bind", name: name, expr: rhs}
+		c.names[name] = value{count: rhs.count, vkind: rhs.vkind, definition: ins}
+		return ins, nil
+	}
+	return nil, l.err("expected a simple statement in match row")
+}
+
+func (c *compiler) parseExpect(l line, rest []tok) (*instruction, error) {
+	depth, becauseIdx := 0, -1
+	for i, t := range rest {
+		if t.kind == tokOp {
+			if t.text == "(" {
+				depth++
+			} else if t.text == ")" {
+				depth--
+			}
+		} else if depth == 0 && t.kind == tokWord && t.text == "because" {
+			if becauseIdx >= 0 {
+				return nil, l.err("duplicate 'because' in expect")
+			}
+			becauseIdx = i
+		}
+	}
+	var condToks []tok
+	var reason *expr
+	expectText := l.text
+	if becauseIdx >= 0 {
+		condToks = rest[:becauseIdx]
+		if becauseIdx+1 >= len(rest) {
+			return nil, l.err("expected message expression after 'because'")
+		}
+		var err error
+		reason, err = c.parseExprLine(l, rest[becauseIdx+1:])
+		if err != nil {
+			return nil, err
+		}
+		if idx := findTopLevelBecause(l.text); idx > 0 {
+			expectText = strings.TrimSpace(l.text[:idx])
+		}
+	} else {
+		condToks = rest
+	}
+	cd, err := c.parseCondLine(l, condToks)
+	if err != nil {
+		return nil, err
+	}
+	return &instruction{line: l, op: "expect", cond: cd, reason: reason, expectText: expectText}, nil
+}
+
+func findTopLevelBecause(s string) int {
+	inStr := false
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' {
+			inStr = !inStr
+			continue
+		}
+		if inStr {
+			continue
+		}
+		if s[i] == '(' {
+			depth++
+		} else if s[i] == ')' && depth > 0 {
+			depth--
+		} else if depth == 0 && strings.HasPrefix(s[i:], "because") {
+			beforeOK := i == 0 || !isWordCont(s[i-1])
+			afterOK := i+7 == len(s) || !isWordCont(s[i+7])
+			if beforeOK && afterOK {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// parseFari2Stmt handles fari 2 statements that go beyond fari 1 grammar.
+// It returns handled=false when the line should fall through to fari 1 send/memory/serve handling.
+func (c *compiler) parseFari2Stmt(l line) (bool, error) {
+	if l.text == "input" || strings.HasPrefix(l.text, "input ") || strings.HasPrefix(l.text, "input\t") {
+		return true, l.err("input declarations must appear immediately after 'fari 2'")
+	}
+	if l.text == "set" || strings.HasPrefix(l.text, "set ") || strings.HasPrefix(l.text, "set\t") ||
+		l.text == "phrases" || strings.HasPrefix(l.text, "phrases ") || strings.HasPrefix(l.text, "phrases\t") {
+		return true, l.err("set and phrases declarations must appear before body statements")
+	}
+	if l.text == "rest" || strings.HasPrefix(l.text, "rest ") || strings.HasPrefix(l.text, "rest\t") {
+		if l.text != "rest" {
+			return true, l.err("rest takes no arguments")
+		}
+		c.ir = append(c.ir, &instruction{line: l, op: "rest"})
+		return true, nil
+	}
+	if l.text == "fail" || strings.HasPrefix(l.text, "fail ") || strings.HasPrefix(l.text, "fail\t") {
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		if len(toks) < 2 {
+			return true, l.err("fail requires a message expression")
+		}
+		msg, err := c.parseExprLine(l, toks[1:])
+		if err != nil {
+			return true, err
+		}
+		c.ir = append(c.ir, &instruction{line: l, op: "fail", expr: msg})
+		return true, nil
+	}
+	if strings.HasPrefix(l.text, "if ") || strings.HasPrefix(l.text, "if\t") {
+		if strings.HasPrefix(l.text, "if recalled") {
+			return false, nil
+		}
+		// Keep legacy bare "if a == b" identical when no fari 2 expr/kind error applies.
+		if m := compare.FindStringSubmatch(l.text); m != nil && !c.isReserved(m[2]) && !c.isReserved(m[4]) {
+			lv, err := c.payload(l, m[2])
+			if err != nil {
+				return true, err
+			}
+			rv, err := c.payload(l, m[4])
+			if err != nil {
+				return true, err
+			}
+			if lv.vkind != kindUntagged && rv.vkind != kindUntagged && lv.vkind != rv.vkind {
+				return true, l.err("operator %s cannot compare %s and %s", m[3], lv.vkind, rv.vkind)
+			}
+			c.ir = append(c.ir, &instruction{line: l, op: "if", left: m[2], test: m[3], right: m[4]})
+			return true, c.branch(l)
+		}
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		cd, err := c.parseCondLine(l, toks[1:])
+		if err != nil {
+			return true, err
+		}
+		c.ir = append(c.ir, &instruction{line: l, op: "if", cond: cd})
+		return true, c.branch(l)
+	}
+	if l.text == "if" {
+		return true, l.err("expected condition after 'if'")
+	}
+	if strings.HasPrefix(l.text, "expect ") || strings.HasPrefix(l.text, "expect\t") {
+		if m := compare.FindStringSubmatch(l.text); m != nil && !c.isReserved(m[2]) && !c.isReserved(m[4]) {
+			lv, err := c.payload(l, m[2])
+			if err != nil {
+				return true, err
+			}
+			rv, err := c.payload(l, m[4])
+			if err != nil {
+				return true, err
+			}
+			if lv.vkind != kindUntagged && rv.vkind != kindUntagged && lv.vkind != rv.vkind {
+				return true, l.err("operator %s cannot compare %s and %s", m[3], lv.vkind, rv.vkind)
+			}
+			c.ir = append(c.ir, &instruction{line: l, op: "expect", left: m[2], test: m[3], right: m[4]})
+			return true, nil
+		}
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		ins, err := c.parseExpect(l, toks[1:])
+		if err != nil {
+			return true, err
+		}
+		c.ir = append(c.ir, ins)
+		return true, nil
+	}
+	if l.text == "expect" {
+		return true, l.err("expected condition after 'expect'")
+	}
+	if l.text == "match" || strings.HasPrefix(l.text, "match ") || strings.HasPrefix(l.text, "match\t") {
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		return true, c.parseMatch(l, "", toks[1:])
+	}
+	if framePrefix.MatchString(l.text) {
+		return false, nil
+	}
+	// Check for assignment: IDENT = match ... or IDENT = value_expr.
+	if eq := strings.IndexByte(l.text, '='); eq > 0 && (eq+1 >= len(l.text) || l.text[eq+1] != '=') {
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		if len(toks) >= 2 && toks[0].kind == tokWord && toks[1].kind == tokOp && toks[1].text == "=" {
+			name := toks[0].text
+			if err := c.checkBindName(l, name); err != nil {
+				return true, err
+			}
+			if len(toks) < 3 {
+				return true, l.err("expected expression after '='")
+			}
+			if toks[2].kind == tokWord && toks[2].text == "match" {
+				return true, c.parseMatch(l, name, toks[3:])
+			}
+			rhs, err := c.parseExprLine(l, toks[2:])
+			if err != nil {
+				return true, err
+			}
+			ins := &instruction{line: l, op: "bind", name: name, expr: rhs}
+			c.ir = append(c.ir, ins)
+			c.names[name] = value{count: rhs.count, vkind: rhs.vkind, definition: ins}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (c *compiler) parseMatch(l line, target string, colToks []tok) error {
+	c.branches++
+	if c.branches > c.lim.StreamIfs {
+		return l.err("at most %d if statements per program", c.lim.StreamIfs)
+	}
+	if len(colToks) == 0 {
+		return l.err("match requires at least one column expression")
+	}
+	colParts, err := splitTopLevel(l, colToks, "|")
+	if err != nil {
+		return err
+	}
+	cols := make([]*expr, len(colParts))
+	for i, cp := range colParts {
+		if len(cp) == 0 {
+			return l.err("empty column expression in match")
+		}
+		e, err := c.parseExprLine(l, cp)
+		if err != nil {
+			return err
+		}
+		cols[i] = e
+	}
+
+	isStmt := target == ""
+	var entryPaths []link.Checker
+	var exitPaths []link.Checker
+	outer := c.names
+	if isStmt {
+		if err := c.finish(); err != nil {
+			return l.err("finish streams before match: %v", err)
+		}
+		entryPaths = make([]link.Checker, len(c.paths))
+		for i := range c.paths {
+			entryPaths[i] = c.paths[i].Clone()
+		}
+	}
+
+	var rows []matchRow
+	sawAllWild := false
+	boundKind := kindUntagged
+	maxCount := 0
+	for len(c.lines) > 0 {
+		rl := c.lines[0]
+		if rl.text == "end" {
+			c.lines = c.lines[1:]
+			if len(rows) == 0 {
+				return l.err("match requires at least one row")
+			}
+			if !sawAllWild {
+				return l.err("last match row must be all wildcards (_)")
+			}
+			if isStmt {
+				if err := c.mergePaths(exitPaths, outer, l); err != nil {
+					return err
+				}
+				c.names = outer
+				c.ir = append(c.ir, &instruction{line: l, op: "match_stmt", matchCols: cols, matchRows: rows})
+			} else {
+				ins := &instruction{line: l, op: "match_bind", name: target, matchCols: cols, matchRows: rows}
+				c.ir = append(c.ir, ins)
+				c.names[target] = value{count: maxCount, vkind: boundKind, definition: ins}
+			}
+			return nil
+		}
+		c.lines = c.lines[1:]
+		c.work++
+		if c.work > c.lim.ExpandedWork {
+			return rl.err("expanded work exceeds %d instructions", c.lim.ExpandedWork)
+		}
+		if rl.text == "recourse" || strings.HasPrefix(rl.text, "recourse ") || strings.HasPrefix(rl.text, "recourse\t") {
+			return rl.err("recourse is not yet supported")
+		}
+		if sawAllWild {
+			return rl.err("unreachable match row after wildcard row")
+		}
+		lhsText, rhsText, err := splitMatchArrow(rl)
+		if err != nil {
+			return err
+		}
+		lhsToks, err := lexLine(rl, lhsText)
+		if err != nil {
+			return err
+		}
+		cellParts, err := splitTopLevel(rl, lhsToks, "|")
+		if err != nil {
+			return err
+		}
+		if len(cellParts) != len(cols) {
+			return rl.err("match row has %d cells, expected %d", len(cellParts), len(cols))
+		}
+		cells := make([]matchCell, len(cols))
+		allWild := true
+		for i, cp := range cellParts {
+			if len(cp) == 0 {
+				return rl.err("empty cell in match row")
+			}
+			p := exprParser{c: c, line: rl, toks: cp}
+			cell, err := p.parseCell(cols[i].vkind)
+			if err != nil {
+				return err
+			}
+			if p.pos != len(cp) {
+				return rl.err("unexpected %q in match cell", cp[p.pos].text)
+			}
+			if cell.kind != cellWild {
+				allWild = false
+			}
+			cells[i] = cell
+		}
+		if allWild {
+			sawAllWild = true
+		}
+		if rhsText == "" {
+			return rl.err("expected result after '->' in match row")
+		}
+		row := matchRow{line: rl, cells: cells}
+		if isStmt {
+			c.names = maps.Clone(outer)
+			c.paths = make([]link.Checker, len(entryPaths))
+			for i := range entryPaths {
+				c.paths[i] = entryPaths[i].Clone()
+			}
+			stmt, err := c.parseFari2Simple(line{num: rl.num, text: rhsText})
+			if err != nil {
+				c.names = outer
+				return err
+			}
+			if err := c.finish(); err != nil {
+				c.names = outer
+				return rl.err("finish streams inside match row: %v", err)
+			}
+			exitPaths = append(exitPaths, c.paths...)
+			c.names = outer
+			row.stmt = stmt
+		} else {
+			rhsToks, err := lexLine(rl, rhsText)
+			if err != nil {
+				return err
+			}
+			if len(rhsToks) == 0 {
+				return rl.err("expected result after '->' in match row")
+			}
+			if rhsToks[0].kind == tokWord && rhsToks[0].text == "rest" {
+				return rl.err("rest is not allowed on the right-hand side of a match binding")
+			}
+			if rhsToks[0].kind == tokWord && rhsToks[0].text == "fail" {
+				if len(rhsToks) < 2 {
+					return rl.err("fail requires a message expression")
+				}
+				fe, err := c.parseExprLine(rl, rhsToks[1:])
+				if err != nil {
+					return err
+				}
+				row.failExpr = fe
+			} else {
+				ve, err := c.parseExprLine(rl, rhsToks)
+				if err != nil {
+					return err
+				}
+				if ve.count > maxCount {
+					maxCount = ve.count
+				}
+				if ve.vkind != kindUntagged {
+					if boundKind != kindUntagged && boundKind != ve.vkind {
+						return rl.err("match rows return incompatible kinds %s and %s", boundKind, ve.vkind)
+					}
+					boundKind = ve.vkind
+				}
+				row.valExpr = ve
+			}
+		}
+		rows = append(rows, row)
+	}
+	return l.err("missing end for match")
+}
+
+func splitMatchArrow(l line) (string, string, error) {
+	s := l.text
+	inStr := false
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' {
+			inStr = !inStr
+			continue
+		}
+		if inStr {
+			continue
+		}
+		if s[i] == '(' {
+			depth++
+		} else if s[i] == ')' {
+			depth--
+			if depth < 0 {
+				return "", "", l.err("unexpected ')'")
+			}
+		} else if depth == 0 && i+1 < len(s) && s[i] == '-' && s[i+1] == '>' {
+			return s[:i], strings.TrimSpace(s[i+2:]), nil
+		}
+	}
+	if inStr {
+		return "", "", l.err("unterminated string literal")
+	}
+	return "", "", l.err("expected '->' in match row")
+}
+
+func collectExprRefs(e *expr, out *[]string) {
+	if e != nil && e.kind == exprIdent {
+		*out = append(*out, e.name)
+	}
+}
+
+func collectCondRefs(cd *cond, out *[]string) {
+	if cd == nil {
+		return
+	}
+	collectExprRefs(cd.left, out)
+	collectExprRefs(cd.right, out)
+	collectCondRefs(cd.a, out)
+	collectCondRefs(cd.b, out)
+}
+
+func (i *instruction) refs() []string {
+	var out []string
+	for _, name := range [4]string{i.left, i.right, i.copyName, i.reply} {
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	collectExprRefs(i.expr, &out)
+	collectExprRefs(i.reason, &out)
+	collectCondRefs(i.cond, &out)
+	for _, col := range i.matchCols {
+		collectExprRefs(col, &out)
+	}
+	for _, row := range i.matchRows {
+		for _, cell := range row.cells {
+			collectExprRefs(cell.right, &out)
+		}
+		collectExprRefs(row.valExpr, &out)
+		collectExprRefs(row.failExpr, &out)
+		if row.stmt != nil {
+			out = append(out, row.stmt.refs()...)
+		}
+	}
+	return out
+}
+
+func (c *compiler) usesTier1() bool {
+	if len(c.namedInputs) > 0 || len(c.sets) > 0 {
+		return true
+	}
+	for _, ins := range c.ir {
+		switch ins.op {
+		case "bind", "match_bind", "match_stmt", "fail", "rest":
+			return true
+		}
+		if ins.cond != nil || ins.reason != nil {
+			return true
+		}
+	}
+	return false
+}

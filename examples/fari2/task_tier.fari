@@ -1,0 +1,32 @@
+# Task cost-tier classifier using set, phrases, and all four Tier 1 set tests.
+fari 2
+input name      "task"
+input purpose   ""
+input paths     0
+input read_only <00>
+
+set critical_words "auth crypto security billing"
+set lite_words "scout explore inventory summarize lint index triage"
+set lite_prefixes "list_ check_ count_ read_"
+phrases risky_phrases "race condition, lock free, split brain, breaking change"
+
+expect not (empty name and empty purpose) because "task needs a name or purpose"
+
+if read_only == <01> or paths == 0
+    rest
+end
+
+base = "standard"
+chosen = match name | purpose | paths | read_only
+    in critical_words    | _                          | _    | _    -> "critical"
+    _                    | contains risky_phrases     | _    | _    -> "critical"
+    _                    | any in critical_words      | _    | _    -> "critical"
+    _                    | _                          | >= 10 | _   -> "complex"
+    _                    | _                          | >= 4 | <00> -> "complex"
+    in lite_words        | not contains risky_phrases | <= 3 | <01> -> "trivial"
+    starts lite_prefixes | any in lite_words          | <= 3 | <01> -> "trivial"
+    _                    | _                          | _    | _    -> base
+end
+
+answer = a <say> $chosen
+serve /tier $answer

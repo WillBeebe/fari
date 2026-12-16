@@ -27,6 +27,13 @@ type instruction struct {
 	tokens                           []uint16
 	used                             bool
 	count, page                      int
+	// Fari 2 Tier 1 fields (nil on fari 1 instructions).
+	expr       *expr
+	reason     *expr
+	expectText string
+	cond       *cond
+	matchCols  []*expr
+	matchRows  []matchRow
 }
 
 func numbers(tokens []uint16) string {
@@ -172,7 +179,7 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 func lastUses(ir []*instruction) map[int][]string {
 	result := make(map[int][]string)
 	for start, decl := range ir {
-		if !decl.used {
+		if decl.op != "send" || !decl.used {
 			continue
 		}
 		depth, last := 0, start
@@ -188,7 +195,14 @@ func lastUses(ir []*instruction) map[int][]string {
 			if i.op == "end" {
 				depth--
 			}
-			if i.left == name || i.right == name || i.copyName == name || i.reply == name {
+			usedHere := false
+			for _, ref := range i.refs() {
+				if ref == name {
+					usedHere = true
+					break
+				}
+			}
+			if usedHere {
 				last = j
 				if depth > 0 {
 					last = -1

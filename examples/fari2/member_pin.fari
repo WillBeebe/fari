@@ -1,0 +1,16 @@
+# Member model-pin truth table with named inputs (docs/fari2.md section 5.7).
+fari 2
+input strict   <00>
+input spill    <00>
+input explicit <00>
+
+pin = match strict | spill | explicit
+    <01> | <01> | _    -> fail "strict_model_pin and allow_spillover are mutually exclusive"
+    _    | _    | <00> -> "none"
+    <01> | _    | <01> -> "strict"
+    _    | <00> | <01> -> "strict"
+    _    | _    | _    -> "soft"
+end
+
+answer = a <say> $pin
+serve /pin $answer
