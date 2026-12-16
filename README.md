@@ -2,6 +2,10 @@
 
 A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
 
+**[Phase XI](docs/phase11.md)** streamed eight beats of vision and sound through Fari over Comlink. All 23 learners chose among three perception models using their own feedback. They recovered 274 of 506 complete briefs and scores against 160 for the best fixed model. A revised ear improved verdicts on a fresh rotation. The material workshop supplied anonymous compositions for a separate paired replay.
+
+[Play and verify the experiment](docs/phase11-run.md) · [Original design](docs/phase11-plan.md) · [Hearing revision](docs/phase11-harmonics-plan.md)
+
 **[Phase X](docs/phase10.md)** kept the same 23 listeners while changing the way sound reached their peers. In a noisy room, learned route choices raised scene retrieval from 25.36% to 72.02%. One fixed filter tied that result. Five mirror scenes and a local replay of 23 postcard choices tested the limits of recognition and the path from a signed event to a local selection.
 
 **Phase IX** removed the three semantic slots. In 966 of 1,104 new productions the learner stopped after two signs. Listeners recovered 97.97% of unseen experiences among eight choices and 72.71% among all 64. An extra sign made things worse at full weight. A quieter extra sign helped on fresh trials. In a separate free round, all 23 homes chose a peer and a musical postcard.
