@@ -7,6 +7,7 @@
 <style>
 :root{--ink:#123333;--muted:#506965;--line:#cdd9d1;--paper:#f8f8f1;--mint:#d3efdf;--accent:#ffca79}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:auto;padding:24px 4vw 50px;max-width:1170px;background:var(--paper);color:var(--ink);
  font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -23,7 +24,7 @@ button:hover{background:var(--mint);color:var(--ink)}
 :focus-visible{outline:3px solid #cc6020;outline-offset:2px}
 nav{justify-content:flex-start}
 nav{margin:22px 0;gap:16px}
-nav label{display:grid;gap:5px;font-size:12px}
+nav label{display:grid;gap:5px;font-size:12px;max-width:100%}
 nav select{font:600 16px/1.5 system-ui}
 nav>button{align-self:end}
 .grid{display:grid;grid-template-columns:1fr 1.16fr;gap:24px;margin-bottom:22px}
@@ -58,9 +59,12 @@ footer{margin-top:24px;color:var(--muted);font-size:13px}
 <p id="summary"></p>
 <nav aria-label="Choose a recording">
  <label>Mother<select id="seat"></select></label>
+ <label id="run-label" hidden>Experiment<select id="run"></select></label>
  <label>Wave<select id="wave"></select></label>
  <button id="highlight">Return to recording</button>
+ <button id="twin" hidden></button>
 </nav>
+<p id="context" hidden></p>
 <div class="grid">
  <section id="player" aria-label="Generated sensor feed">
   <div class="row"><small>Generated sensor feed</small><small id="beat"></small></div>
@@ -103,7 +107,7 @@ footer{margin-top:24px;color:var(--muted);font-size:13px}
   <p>Prior uses and cumulative reward in this light, before the decision. The chosen model is shaded.</p>
  </article>
 </div>
-<section class="ledger">
+<section class="ledger" id="shadow">
  <h2>Shadow ledger</h2>
  <p id="comparison"></p>
  <details><summary>How the shadow turns work</summary>
@@ -117,17 +121,26 @@ footer{margin-top:24px;color:var(--muted);font-size:13px}
  </table>
 </section>
 </main>
-<footer>Generated light and sound. Each Mother has one embedded recording. All other waves retain their eight decoded steps.
-Human-readable labels appear only in this local viewer. This page replays recorded decisions and cannot perform actions or change either ledger.</footer>
+<footer>Simulated light and sound. Waves without recordings retain their eight decoded steps.
+Human-readable labels are added locally. This page replays recorded decisions and cannot perform actions or change either ledger.</footer>
 <script id="data" type="application/json">__DATA__</script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const {rows, seats, media} = JSON.parse($('data').textContent);
+const data = JSON.parse($('data').textContent);
+const {seats, extras = []} = data;
+const runs = [data, ...extras];
+const titles = ['Original test', 'Revised hearing', 'Workshop transfer'];
+const contexts = [
+  '',
+  'Only the audio decoder in the fusion model changed. Only its reward history was cleared. Learning continued on fresh scores.',
+  'Play the score, then switch the brief and listen again. Waves 1–13 use one editor-assisted entry and 12 repairs, including repeats. Waves 14–26 change the visual instruction over identical sound. Learning is frozen. The Fari sender relays an anonymous score.'
+];
 const models = ['Spatial + fundamental', 'Color + octave', 'Fusion'];
 const fields = ['commissions','turns_lost','repair_attempts','verified_repairs','repairs_due','cost_due','confirmed_in_error'];
 const sound = $('sound'), play = $('play'), seat = $('seat'), wave = $('wave');
-let series, row, clip, beat, animation;
+const run = $('run'), twin = $('twin');
+let series, row, clip, beat, animation, media;
 function cells(parent, values, tag = 'td') {
   for (const value of values) {
     const cell = document.createElement(tag);
@@ -177,11 +190,21 @@ play.onclick = async () => {
     $('error').hidden = false;
   }
 };
+function pairedWave() {
+  return (row.wave + 13) % 26;
+}
+function recordingFor(item) {
+  const recording = media[item.seat];
+  if (recording.wave === item.wave) return recording;
+  return recording.pair?.wave === item.wave ? recording.pair : null;
+}
 function display() {
   stop();
   row = series[wave.selectedIndex];
-  const recording = media[row.seat];
-  clip = recording.wave === row.wave ? recording : null;
+  const transfer = run.selectedIndex === 2;
+  twin.hidden = !transfer;
+  if (transfer) twin.textContent = 'Switch brief · wave ' + (1 + pairedWave());
+  clip = recordingFor(row);
   $('highlight').hidden = !!clip;
   $('silent').hidden = !!clip;
   $('frame').hidden = !clip;
@@ -190,7 +213,7 @@ function display() {
   if (clip) sound.src = 'data:audio/wav;base64,' + clip.wav;
   else sound.removeAttribute('src');
   sound.load();
-  $('pair').textContent = row.seat + ' reviews ' + row.peer;
+  $('pair').textContent = row.seat + ' listens · Fari sender ' + row.peer;
   $('trace').replaceChildren();
   row.prefix.forEach((step, i) => {
     const button = document.createElement('button');
@@ -203,11 +226,14 @@ function display() {
   inspect(0);
   $('decision').replaceChildren();
   line('decision', ['Decoded', row.seen, row.heard, row.confirm ? 'Yes' : 'No']);
-  line('decision', ['Generated', row.brief, row.score, row.valid ? 'Yes' : 'No']);
-  $('outcome').textContent = (row.confirm ? 'Confirmed' : 'Declined') +
+  line('decision', [transfer ? 'Presented' : 'Generated', row.brief, row.score, row.valid ? 'Yes' : 'No']);
+  $('outcome').textContent = (row.confirm ? 'Confirmed' : 'Disputed') +
     (row.confirm === row.valid ? ' correctly' : ' in error') + ' · ' +
-    row.latency_ms.toFixed(2) + ' ms after the last sample. Shadow slot · ' +
-    row.slot + (row.settled ? ' (settled)' : ' (perception only)');
+    row.latency_ms.toFixed(2) + ' ms after the last sample.';
+  if (run.selectedIndex === 0) {
+    $('outcome').textContent += ' Shadow slot · ' + row.slot +
+      (row.settled ? ' (settled)' : ' (perception only)');
+  }
   $('event').textContent = row.event;
   $('root').textContent = row.root;
   $('choice').textContent = models[row.model] + ' · light ' + row.lamp;
@@ -221,14 +247,31 @@ function highlight() {
   wave.value = String(media[seat.value].wave);
   display();
 }
+function waveName(item) {
+  if (run.selectedIndex !== 2) return item.peer;
+  const j = item.wave % 13;
+  const source = j === 0 ? 'Assisted entry' : 'Repair ' + j;
+  return source + (item.wave >= 13 ? ' · mismatch' : '');
+}
 function selectMother() {
   const mother = seats[seat.selectedIndex];
-  series = rows.filter(item => item.seat === mother.name);
+  const index = run.selectedIndex;
+  const group = runs[index];
+  media = group.media;
+  series = group.rows.filter(item => item.seat === mother.name);
+  const recordings = media[mother.name].pair ? 'paired recordings' : 'one recording';
+  $('summary').textContent = seats.length + ' Mothers · ' + group.rows.length +
+    ' exchanges · ' + recordings + ' per Mother. Follow a signal from light and sound to a decision.';
+  $('context').hidden = index === 0;
+  $('context').textContent = contexts[index];
   wave.replaceChildren();
   for (const item of series) {
-    const recorded = media[mother.name].wave === item.wave;
-    wave.add(new Option((item.wave + 1) + ' · ' + item.peer + (recorded ? ' · recorded' : ''), item.wave));
+    const recorded = recordingFor(item);
+    wave.add(new Option((item.wave + 1) + ' · ' + waveName(item) + (recorded ? ' · recorded' : ''), item.wave));
   }
+  highlight();
+  $('shadow').hidden = index !== 0;
+  if (index !== 0) return;
   $('comparison').textContent = mother.name + ' · ' + series.length +
     ' shadow turns. The matched workshop counts come from a separate four-round experiment. Totals cover different amounts of play.';
   $('ledger').replaceChildren();
@@ -236,15 +279,20 @@ function selectMother() {
     const label = key[0].toUpperCase() + key.slice(1).replaceAll('_', ' ');
     line('ledger', [label, mother[key], mother.peer[key]]);
   }
-  highlight();
 }
-$('summary').textContent = seats.length + ' Mothers · ' + rows.length +
-  ' scored exchanges · one recording per Mother. Follow a signal from light and sound to a decision.';
+runs.forEach((group, index) => run.add(new Option(titles[index], index)));
+run.selectedIndex = runs.length - 1;
+$('run-label').hidden = runs.length === 1;
+run.onchange = selectMother;
 seats.forEach(({name}) => seat.add(new Option(name, name)));
 seat.selectedIndex = 0;
 seat.onchange = selectMother;
 wave.onchange = display;
 $('highlight').onclick = highlight;
+twin.onclick = () => {
+  wave.value = String(pairedWave());
+  display();
+};
 selectMother();
 </script>
 </html>

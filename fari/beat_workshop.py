@@ -73,7 +73,8 @@ def load_snapshot(handoff: Path, names: list[str]) -> dict:
         and meta.get("aggregate_sha256") == _SHA256
     ):
         raise ValueError("unexpected material workshop checkpoint")
-    raw = Path(meta["aggregate_path"]).read_bytes()
+    local = handoff.with_name("Score-balances-4.json")
+    raw = (local if local.exists() else Path(meta["aggregate_path"])).read_bytes()
     if hashlib.sha256(raw).hexdigest() != _SHA256:
         raise ValueError("material workshop digest mismatch")
     data = json.loads(raw)

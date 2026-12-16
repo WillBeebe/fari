@@ -223,24 +223,24 @@ def summary(bench, rows, groups, gaps, ledger):
     return report
 
 
-def media_for(names, rows):
-    media = {}
-
+def recording(i, scene, wave):
     def enc(x):
         return base64.b64encode(x).decode("ascii")
 
+    blocks = [capture(scene, i, k) for k in range(8)]
+    return {
+        "wave": wave,
+        "frames": [enc(png(rgb)) for rgb, _ in blocks],
+        "wav": enc(wav(np.concatenate([pcm for _, pcm in blocks]) / 32767)),
+    }
+
+
+def media_for(names, rows):
+    media = {}
     for i, name in enumerate(names):
-        item = next(
-            r for r in rows if r["seat"] == name and r["settled"] and "-" in r["score"]
-        )
+        item = next(r for r in rows if r["seat"] == name and r["settled"])
         wave = item["wave"]
-        scene = schedule(i)[22 + wave]
-        blocks = [capture(scene, i, k) for k in range(8)]
-        media[name] = {
-            "wave": wave,
-            "frames": [enc(png(rgb)) for rgb, _ in blocks],
-            "wav": enc(wav(np.concatenate([pcm for _, pcm in blocks]) / 32767)),
-        }
+        media[name] = recording(i, schedule(i)[22 + wave], wave)
     return media
 
 
@@ -250,16 +250,8 @@ def save(path, data):
         f.write("\n")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("archive", "handoff", "bridge", "run", "out"):
-        parser.add_argument("--" + key, type=Path, required=True)
-    args = parser.parse_args()
-    os.umask(0o077)
-    bench = Bench(args.archive, args.handoff, args.bridge, args.run)
-    rows = read_log(args.run / "calls.sqlite")
-    audit(rows, bench.names)
-    with np.load(args.run / "models.npz", allow_pickle=False) as z:
+def check_models(bench):
+    with np.load(bench.out / "models.npz", allow_pickle=False) as z:
         require(str(z["pin"]) == bench.pin)
         for i, b in enumerate(bench.banks):
             require(
@@ -272,6 +264,18 @@ def main():
                     np.array_equal(v, z[f"v{i}_{k}"])
                     and np.array_equal(a, z[f"a{i}_{k}"])
                 )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("archive", "handoff", "bridge", "run", "out"):
+        parser.add_argument("--" + key, type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    bench = Bench(args.archive, args.handoff, args.bridge, args.run)
+    rows = read_log(args.run / "calls.sqlite")
+    audit(rows, bench.names)
+    check_models(bench)
     groups, gaps = controls(bench, rows)
     compact = [
         {k: v for k, v in r.items() if k not in ("frames", "times_ms")}

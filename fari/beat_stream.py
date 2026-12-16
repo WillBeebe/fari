@@ -131,7 +131,7 @@ class Journal:
 
 
 class Bench:
-    def __init__(self, archive, handoff, bridge, out):
+    def __init__(self, archive, handoff, bridge, out, *, revised=False):
         names, _, artists, _, stamp = verified(archive)
         self.names = names
         self.snapshot = load_snapshot(handoff, names)
@@ -143,13 +143,13 @@ class Bench:
             + handoff.read_bytes()
             + bridge.read_bytes()
         ).hexdigest()
-        self.banks = [Bank(i, a) for i, a in enumerate(artists)]
+        self.banks = [Bank(i, a, revised=revised) for i, a in enumerate(artists)]
         self.scales = [alphabet(a) for a in artists]
         self.memories = [Memory() for _ in names]
         self.tok = tokenizer()
 
     def call(self, phase, wave, i, item):
-        j = (i + wave + 1) % len(self.names)
+        j = (i + wave % (len(self.names) - 1) + 1) % len(self.names)
         a, b = self.names[j], self.names[i]
         with circuit(self.pin, a, b, bridge=self.bridge) as ch:
             row = stream(
@@ -183,8 +183,7 @@ class Bench:
                 m.credit(r["lamp"], r["model"], r["frames"][-1]["tokens"])
         print(phase, wave + 1, "complete", flush=True)
 
-    def run(self, log):
-        plans = [schedule(i) for i in range(len(self.names))]
+    def save_models(self):
         arrays = {}
         for i, b in enumerate(self.banks):
             arrays[f"h{i}"] = b.hidden
@@ -193,6 +192,10 @@ class Bench:
             for k, (v, a) in enumerate(b.weights):
                 arrays[f"v{i}_{k}"], arrays[f"a{i}_{k}"] = v, a
         np.savez_compressed(self.out / "models.npz", pin=self.pin, **arrays)
+
+    def run(self, log):
+        plans = [schedule(i) for i in range(len(self.names))]
+        self.save_models()
         with ThreadPoolExecutor(max_workers=23) as pool:
             for n, items in enumerate(zip(*plans, strict=True)):
                 self.wave(pool, log, ("learn", "test")[n // 22], n % 22, items)

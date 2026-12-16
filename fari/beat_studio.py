@@ -6,6 +6,7 @@ from hashlib import sha256
 import numpy as np
 
 from .beat_choice import choose, fit
+from .beat_harmonics import augment, expand
 from .beat_senses import measure
 from .beat_workshop import BRIEFS, NOTES, _options, valid
 
@@ -29,12 +30,12 @@ class Scene:
     clip: int
 
 
-def schedule(seat):
+def schedule(seat, passes=2):
     """Same exact sound under opposing commissions, fresh pairs on each pass."""
     rng = np.random.default_rng([SEED, seat, 1])
     scores = {b: iter(rng.permutation(_options(b)).tolist()) for b in BRIEFS}
     plan = []
-    for block in range(2):
+    for block in range(passes):
         pairs = []
         for j in range(11):
             correct = (j + seat + block) % 3
@@ -136,7 +137,8 @@ def indices(arm, base):
 class Bank:
     """Three fitted decoders per listener. No optimizer sees scored events."""
 
-    def __init__(self, seat, artist):
+    def __init__(self, seat, artist, *, revised=False):
+        self.revised = revised
         self.hidden = basis(artist)
         rng = np.random.default_rng([SEED, seat, 4])
         self.priority = rng.permutation(3)
@@ -155,19 +157,31 @@ class Bank:
             heads = []
             for base, y, k in zip((0, 6), np.array(practice).T, (3, 4), strict=True):
                 cols = indices(arm, base)
-                heads.append(fit(design(x[:, cols], self.hidden[:, cols]), y, k))
+                if revised and base == 6 and arm == 2:
+                    richer, labels = augment(x[:, cols], y)
+                    heads.append(fit(self._hearing(richer), labels, k))
+                else:
+                    heads.append(fit(design(x[:, cols], self.hidden[:, cols]), y, k))
             self.weights.append(heads)
         self.ids = [
             sha256(self.hidden.tobytes() + v.tobytes() + a.tobytes()).hexdigest()
             for v, a in self.weights
         ]
 
+    def _hearing(self, richer):
+        return np.concatenate(
+            (design(richer[..., :6], self.hidden[:, 6:]), richer[..., 6:]), axis=-1
+        )
+
     def predict(self, arm, values):
         x = np.asarray(values, dtype=float) / 15
         heads = []
         for base, w in zip((0, 6), self.weights[arm], strict=True):
             cols = indices(arm, base)
-            h = design(x[..., cols], self.hidden[:, cols])
+            if self.revised and base == 6 and arm == 2:
+                h = self._hearing(expand(x[..., cols]))
+            else:
+                h = design(x[..., cols], self.hidden[:, cols])
             heads.append(h @ w[:-1] + w[-1])
         return heads
 
