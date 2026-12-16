@@ -3,6 +3,7 @@ package score
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -18,12 +19,17 @@ type Phrase struct {
 }
 
 const (
-	rate      = 32000
-	pulse     = rate * 3 / 10 // 300 ms
-	channels  = 2
-	stride    = channels * 2 // 16-bit PCM
-	ring      = 4            // including the attack pulse
-	maxPulses = 8192
+	rate             = 32000
+	pulse            = rate * 3 / 10 // 300 ms
+	channels         = 2
+	stride           = channels * 2 // 16-bit PCM
+	ring             = 4            // including the attack pulse
+	maxPulses        = 8192
+	riffHeaderBytes  = 44
+	rf64HeaderBytes  = 80
+	rf64DS64BodySize = 28
+	maxRIFFDataBytes = uint64(math.MaxUint32) - 36
+	shiftBufBytes    = 1 << 20
 )
 
 // Render writes a stereo PCM WAV. Zero rests and 01–15 ascend from D3 to D5
@@ -43,23 +49,72 @@ func Render(w io.Writer, phrases []Phrase) error {
 }
 
 // Tape stores completed speech with two symbols per byte, even across phrase
-// boundaries. The zero value is ready for use. Do not copy an active Tape.
+// boundaries. The zero value enforces v0 limits and is ready for use. Do not
+// copy an active Tape.
 type Tape struct {
 	payload               []byte
 	phrases               []span
-	symbols, pulses, seen int
+	symbols, pulses, seen uint64
+	unboundedPulses       bool
+}
+
+// NewTape returns a Tape configured for lim. When lim exceeds v0 stream/ticket
+// bounds (such as limits.V1), long recordings past maxPulses are permitted and
+// emit RF64 once audio data exceeds 32-bit RIFF size.
+func NewTape(lim limits.Limits) *Tape {
+	unbounded := lim.StreamSymbols > limits.V0.StreamSymbols ||
+		lim.Tickets > limits.V0.Tickets ||
+		lim.Actors > limits.V0.Actors
+	return &Tape{unboundedPulses: unbounded}
 }
 
 type span struct {
-	count uint16
+	count uint32
 	voice uint8
 }
 
 // PayloadBytes excludes phrase metadata, slice capacity and playback scratch.
 func (t *Tape) PayloadBytes() int { return len(t.payload) }
 
-// Reset releases the packed score and metadata for collection.
-func (t *Tape) Reset() { *t = Tape{} }
+// Reset releases the packed score and metadata for collection while keeping the
+// configured limit mode intact.
+func (t *Tape) Reset() {
+	*t = Tape{unboundedPulses: t.unboundedPulses}
+}
+
+func validatePhrase(seen uint64, p Phrase) (uint8, uint64, error) {
+	var voice uint8
+	if p.From == "b" {
+		voice = 1
+	} else if p.From != "a" {
+		return 0, 0, fmt.Errorf("phrase %d: unknown handset %q", seen+1, p.From)
+	}
+	if uint64(len(p.Tokens)) > math.MaxUint32 {
+		return 0, 0, fmt.Errorf("phrase %d: %d symbols exceeds 32-bit phrase length", seen+1, len(p.Tokens))
+	}
+	for _, symbol := range p.Tokens {
+		if symbol > 15 {
+			return 0, 0, fmt.Errorf("phrase %d: symbol %d outside 00–15", seen+1, symbol)
+		}
+	}
+	n := uint64(max(1, len(p.Tokens)))
+	return voice, n, nil
+}
+
+func totalDataBytes(pulses uint64) (uint64, error) {
+	if pulses == 0 {
+		return 0, nil
+	}
+	const beatBytes = uint64(pulse * stride)
+	if pulses > math.MaxUint64-uint64(ring-2) {
+		return 0, errors.New("score pulse count overflows uint64")
+	}
+	beats := pulses + uint64(ring-2)
+	if beats > (math.MaxUint64-uint64(rf64HeaderBytes-8))/beatBytes {
+		return 0, errors.New("score byte size overflows uint64")
+	}
+	return beats * beatBytes, nil
+}
 
 // Append copies one completed phrase. A rejected phrase leaves the tape intact.
 func (t *Tape) Append(p Phrase) error {
@@ -67,29 +122,33 @@ func (t *Tape) Append(p Phrase) error {
 		t.seen++
 		return nil
 	}
-	var voice uint8
-	if p.From == "b" {
-		voice = 1
-	} else if p.From != "a" {
-		return fmt.Errorf("phrase %d: unknown handset %q", t.seen+1, p.From)
+	voice, n, err := validatePhrase(t.seen, p)
+	if err != nil {
+		return err
 	}
-	n := max(1, len(p.Tokens))
-	if n > maxPulses-t.pulses-(ring-1) {
-		return fmt.Errorf("score exceeds %d pulses", maxPulses)
-	}
-	for _, symbol := range p.Tokens {
-		if symbol > 15 {
-			return fmt.Errorf("phrase %d: symbol %d outside 00–15", t.seen+1, symbol)
+	if !t.unboundedPulses {
+		if n > uint64(maxPulses)-t.pulses-uint64(ring-1) {
+			return fmt.Errorf("score exceeds %d pulses", maxPulses)
+		}
+	} else {
+		if n+1 > math.MaxUint64-t.pulses {
+			return errors.New("score pulse count overflows uint64")
+		}
+		if _, err := totalDataBytes(t.pulses + n + 1); err != nil {
+			return err
 		}
 	}
 
-	size := (t.symbols + len(p.Tokens) + 1) / 2
-	t.payload = append(t.payload, make([]byte, size-len(t.payload))...)
+	nextSymbols := t.symbols + uint64(len(p.Tokens))
+	size := int((nextSymbols + 1) / 2)
+	if size > len(t.payload) {
+		t.payload = append(t.payload, make([]byte, size-len(t.payload))...)
+	}
 	for _, symbol := range p.Tokens {
 		t.payload[t.symbols/2] |= byte(symbol) << (4 * (t.symbols % 2))
 		t.symbols++
 	}
-	t.phrases = append(t.phrases, span{uint16(len(p.Tokens)), voice})
+	t.phrases = append(t.phrases, span{uint32(len(p.Tokens)), voice})
 	t.pulses += n + 1 // at least one pulse plus a breath
 	t.seen++
 	return nil
@@ -97,15 +156,18 @@ func (t *Tape) Append(p Phrase) error {
 
 // Render streams one pulse at a time. Playback never consumes the tape.
 func (t *Tape) Render(w io.Writer) error {
-	if t.pulses == 0 {
-		return header(w, 0)
-	}
-	// The final note and its breath already count toward the release.
-	if err := header(w, (t.pulses+ring-2)*pulse*stride); err != nil {
+	dataBytes, err := totalDataBytes(t.pulses)
+	if err != nil {
 		return err
 	}
-	m := mixer{notes: make([][16][]float64, limits.V0.ScoreVoices), window: make([][channels]float64, ring*pulse), pcm: make([]byte, pulse*stride)}
-	i := 0
+	if err := header64(w, dataBytes); err != nil {
+		return err
+	}
+	if t.pulses == 0 {
+		return nil
+	}
+	m := newMixer()
+	var i uint64
 	for _, p := range t.phrases {
 		for range p.count {
 			symbol := (t.payload[i/2] >> (4 * (i % 2))) & 15
@@ -131,10 +193,227 @@ func (t *Tape) Render(w io.Writer) error {
 	return nil
 }
 
+// Stream writes completed phrases incrementally to a seekable output using
+// bounded memory, finalizing a RIFF (short) or RF64 (>4 GiB) header on Close.
+type Stream struct {
+	w               io.WriteSeeker
+	baseOffset      int64
+	rf64Placeholder bool
+	m               mixer
+	symbols         uint64
+	pulses          uint64
+	seen            uint64
+	closed          bool
+	err             error
+}
+
+// NewStream opens an incremental audio stream. Short scores (up to the 32-bit
+// RIFF limit) produce output byte-identical to Render. Scores crossing 4 GiB
+// upgrade to RF64 in-place when w also implements io.ReaderAt (or io.ReadSeeker);
+// otherwise Close rejects clearly instead of wrapping sizes. Use NewRF64Stream
+// for forward-only seekable writers that cannot be read back for header expansion.
+func NewStream(w io.WriteSeeker) (*Stream, error) {
+	return openStream(w, false)
+}
+
+// NewRF64Stream opens an incremental audio stream that reserves an 80-byte
+// RIFF+JUNK placeholder upfront so scores exceeding 4 GiB patch in-place to RF64
+// on Close using only io.WriteSeeker (no reads or data shifting required).
+func NewRF64Stream(w io.WriteSeeker) (*Stream, error) {
+	return openStream(w, true)
+}
+
+func openStream(w io.WriteSeeker, rf64Placeholder bool) (*Stream, error) {
+	if w == nil {
+		return nil, errors.New("missing score stream writer")
+	}
+	base, err := w.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	if rf64Placeholder {
+		var h [rf64HeaderBytes]byte
+		fillRIFFJunkHeader(&h, 0)
+		if err := write(w, h[:]); err != nil {
+			return nil, err
+		}
+	} else {
+		var h [riffHeaderBytes]byte
+		fillRIFFHeader(&h, 0)
+		if err := write(w, h[:]); err != nil {
+			return nil, err
+		}
+	}
+	return &Stream{
+		w:               w,
+		baseOffset:      base,
+		rf64Placeholder: rf64Placeholder,
+		m:               newMixer(),
+	}, nil
+}
+
+// Append validates and immediately mixes one completed phrase to the underlying
+// stream. A rejected phrase writes no audio bytes.
+func (s *Stream) Append(p Phrase) error {
+	if s.closed {
+		return errors.New("score stream is closed")
+	}
+	if s.err != nil {
+		return s.err
+	}
+	if p.Kind == "part" || p.Kind == "cancel" {
+		s.seen++
+		return nil
+	}
+	voice, n, err := validatePhrase(s.seen, p)
+	if err != nil {
+		return err
+	}
+	if n+1 > math.MaxUint64-s.pulses {
+		return errors.New("score pulse count overflows uint64")
+	}
+	if _, err := totalDataBytes(s.pulses + n + 1); err != nil {
+		return err
+	}
+
+	for _, symbol := range p.Tokens {
+		if err := s.m.beat(s.w, int(voice), symbol); err != nil {
+			s.err = err
+			return err
+		}
+	}
+	if len(p.Tokens) == 0 {
+		if err := s.m.beat(s.w, 0, 0); err != nil {
+			s.err = err
+			return err
+		}
+	}
+	if err := s.m.beat(s.w, 0, 0); err != nil {
+		s.err = err
+		return err
+	}
+	s.symbols += uint64(len(p.Tokens))
+	s.pulses += n + 1
+	s.seen++
+	return nil
+}
+
+// Close flushes trailing release beats and writes the final RIFF or RF64 header.
+func (s *Stream) Close() error {
+	if s.closed {
+		return s.err
+	}
+	s.closed = true
+	if s.err != nil {
+		return s.err
+	}
+	if s.pulses > 0 {
+		for range ring - 2 {
+			if err := s.m.beat(s.w, 0, 0); err != nil {
+				s.err = err
+				return err
+			}
+		}
+	}
+	dataBytes, err := totalDataBytes(s.pulses)
+	if err != nil {
+		s.err = err
+		return err
+	}
+
+	var hdrLen int64
+	if s.rf64Placeholder {
+		hdrLen = rf64HeaderBytes
+		if _, err := s.w.Seek(s.baseOffset, io.SeekStart); err != nil {
+			s.err = err
+			return err
+		}
+		var h [rf64HeaderBytes]byte
+		if dataBytes > uint64(math.MaxUint32)-uint64(rf64HeaderBytes-8) {
+			fillRF64Header(&h, dataBytes)
+		} else {
+			fillRIFFJunkHeader(&h, uint32(dataBytes))
+		}
+		if err := write(s.w, h[:]); err != nil {
+			s.err = err
+			return err
+		}
+	} else if dataBytes <= maxRIFFDataBytes {
+		hdrLen = riffHeaderBytes
+		if _, err := s.w.Seek(s.baseOffset, io.SeekStart); err != nil {
+			s.err = err
+			return err
+		}
+		var h [riffHeaderBytes]byte
+		fillRIFFHeader(&h, uint32(dataBytes))
+		if err := write(s.w, h[:]); err != nil {
+			s.err = err
+			return err
+		}
+	} else {
+		hdrLen = rf64HeaderBytes
+		if err := s.upgradeRIFFToRF64(dataBytes); err != nil {
+			s.err = err
+			return err
+		}
+	}
+
+	endOff := s.baseOffset + hdrLen + int64(dataBytes)
+	if _, err := s.w.Seek(endOff, io.SeekStart); err != nil {
+		s.err = err
+		return err
+	}
+	return nil
+}
+
+func (s *Stream) upgradeRIFFToRF64(dataBytes uint64) error {
+	rs, ok := s.w.(io.ReadSeeker)
+	if !ok {
+		return fmt.Errorf("score data (%d bytes) exceeds 32-bit RIFF limit (%d bytes); use NewRF64Stream or an io.ReadWriteSeeker", dataBytes, maxRIFFDataBytes)
+	}
+	const gap = int64(rf64HeaderBytes - riffHeaderBytes) // 36 bytes
+	buf := make([]byte, shiftBufBytes)
+	rem := dataBytes
+	for rem > 0 {
+		chunk := min(uint64(len(buf)), rem)
+		srcOff := s.baseOffset + riffHeaderBytes + int64(rem-chunk)
+		if _, err := rs.Seek(srcOff, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(rs, buf[:chunk]); err != nil {
+			return err
+		}
+		if _, err := s.w.Seek(srcOff+gap, io.SeekStart); err != nil {
+			return err
+		}
+		if err := write(s.w, buf[:chunk]); err != nil {
+			return err
+		}
+		rem -= chunk
+	}
+	if _, err := s.w.Seek(s.baseOffset, io.SeekStart); err != nil {
+		return err
+	}
+	var h [rf64HeaderBytes]byte
+	fillRF64Header(&h, dataBytes)
+	return write(s.w, h[:])
+}
+
 type mixer struct {
-	notes  [][16][]float64
-	window [][channels]float64
-	pcm    []byte
+	notes   [][16][]float64
+	window  [][channels]float64
+	pcm     []byte
+	zeroPCM []byte
+	active  int
+}
+
+func newMixer() mixer {
+	return mixer{
+		notes:   make([][16][]float64, limits.V0.ScoreVoices),
+		window:  make([][channels]float64, ring*pulse),
+		pcm:     make([]byte, pulse*stride),
+		zeroPCM: make([]byte, pulse*stride),
+	}
 }
 
 const reflection = rate * 67 / 1000
@@ -153,7 +432,15 @@ func (m *mixer) beat(w io.Writer, voice int, symbol uint16) error {
 			m.window[i][1-voice] += 0.62 * x
 			m.window[i+reflection][1-voice] += 0.13 * x
 		}
+		m.active = ring
 	}
+	if m.active == 0 {
+		if len(m.zeroPCM) == 0 {
+			m.zeroPCM = make([]byte, pulse*stride)
+		}
+		return write(w, m.zeroPCM)
+	}
+	m.active--
 
 	for i, sample := range m.window[:pulse] {
 		for ch, x := range sample {
@@ -191,21 +478,75 @@ func tone(voice int, symbol uint16) []float64 {
 	return buf
 }
 
-func header(w io.Writer, size int) error {
-	var h [44]byte
-	copy(h[:], "RIFF")
-	copy(h[8:], "WAVEfmt ")
-	copy(h[36:], "data")
+func fillFmtChunk(dst []byte) {
 	le := binary.LittleEndian
-	le.PutUint32(h[4:], uint32(size+36))
-	le.PutUint32(h[16:], 16)
-	le.PutUint16(h[20:], 1)
-	le.PutUint16(h[22:], channels)
-	le.PutUint32(h[24:], rate)
-	le.PutUint32(h[28:], rate*stride)
-	le.PutUint16(h[32:], stride)
-	le.PutUint16(h[34:], 16)
-	le.PutUint32(h[40:], uint32(size))
+	copy(dst[0:], "fmt ")
+	le.PutUint32(dst[4:], 16)
+	le.PutUint16(dst[8:], 1)
+	le.PutUint16(dst[10:], channels)
+	le.PutUint32(dst[12:], rate)
+	le.PutUint32(dst[16:], rate*stride)
+	le.PutUint16(dst[20:], stride)
+	le.PutUint16(dst[22:], 16)
+}
+
+func fillRIFFHeader(h *[riffHeaderBytes]byte, dataBytes uint32) {
+	le := binary.LittleEndian
+	copy(h[0:], "RIFF")
+	le.PutUint32(h[4:], dataBytes+36)
+	copy(h[8:], "WAVE")
+	fillFmtChunk(h[12:36])
+	copy(h[36:], "data")
+	le.PutUint32(h[40:], dataBytes)
+}
+
+func fillRIFFJunkHeader(h *[rf64HeaderBytes]byte, dataBytes uint32) {
+	le := binary.LittleEndian
+	copy(h[0:], "RIFF")
+	le.PutUint32(h[4:], dataBytes+uint32(rf64HeaderBytes-8))
+	copy(h[8:], "WAVE")
+	copy(h[12:], "JUNK")
+	le.PutUint32(h[16:], rf64DS64BodySize)
+	clear(h[20:48])
+	fillFmtChunk(h[48:72])
+	copy(h[72:], "data")
+	le.PutUint32(h[76:], dataBytes)
+}
+
+func fillRF64Header(h *[rf64HeaderBytes]byte, dataBytes uint64) {
+	le := binary.LittleEndian
+	copy(h[0:], "RF64")
+	le.PutUint32(h[4:], math.MaxUint32)
+	copy(h[8:], "WAVE")
+	copy(h[12:], "ds64")
+	le.PutUint32(h[16:], rf64DS64BodySize)
+	le.PutUint64(h[20:], dataBytes+uint64(rf64HeaderBytes-8))
+	le.PutUint64(h[28:], dataBytes)
+	le.PutUint64(h[36:], dataBytes/uint64(stride))
+	le.PutUint32(h[44:], 0)
+	fillFmtChunk(h[48:72])
+	copy(h[72:], "data")
+	le.PutUint32(h[76:], math.MaxUint32)
+}
+
+func header(w io.Writer, size int) error {
+	if size < 0 {
+		return errors.New("negative WAVE size")
+	}
+	return header64(w, uint64(size))
+}
+
+func header64(w io.Writer, dataBytes uint64) error {
+	if dataBytes <= maxRIFFDataBytes {
+		var h [riffHeaderBytes]byte
+		fillRIFFHeader(&h, uint32(dataBytes))
+		return write(w, h[:])
+	}
+	if dataBytes > math.MaxUint64-uint64(rf64HeaderBytes-8) {
+		return errors.New("score size overflows 64-bit RF64")
+	}
+	var h [rf64HeaderBytes]byte
+	fillRF64Header(&h, dataBytes)
 	return write(w, h[:])
 }
 
