@@ -1,0 +1,99 @@
+77c8a68f1b00ae9a2e3d1ed8798eca1e360b42485a2c6dd8a8b424edb540d50a  timeline/codec.go
+584b30dc223a52a183e3c8ac1176bf29622574b819ad388fb1f08cfd9c8c683e  timeline/store.go
+61edc9b99b54de56ba4e4fd9e6f2a382e952179fa653eb3c511f173ec6a0c5b2  timeline/store_bench_test.go
+202b271cdc0824cd720b49d1d455048fa80830a569234a74c1be59622e25b9dc  timeline/stream.go
+goos: linux
+goarch: amd64
+pkg: github.com/WillBeebe/comlink/experiments/fari/wire/timeline
+cpu: AMD Ryzen 7 5700X 8-Core Processor
+BenchmarkStore/736/Read         	      16	     57336 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     49760 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     41160 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     45295 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     39296 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     43755 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     37999 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     43180 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Read         	      16	     38480 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   33544 B/op	      12 allocs/op
+BenchmarkStore/736/Append8      	      16	   1039499 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1058295 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1029652 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1007924 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1008583 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1006327 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1009516 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1008316 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/Append8      	      16	   1008086 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   34536 B/op	      20 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1416505 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1636820 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1415417 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1365951 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1365775 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1325064 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1172929 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1390490 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/ReadAppend8  	      16	   1415356 ns/op	      7596 prefix-B	         1.000 prefix-blocks	   68112 B/op	      32 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1116985 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1261154 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1016732 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1010856 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1025147 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1005768 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1023993 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1006263 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Sync8        	      16	   1006446 ns/op	      7596 prefix-B	         1.000 prefix-blocks	  215048 B/op	      25 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1002963 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1001895 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1002783 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1002110 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1006451 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1002407 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1002339 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1017346 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/736/Stream8      	      16	   1001477 ns/op	      7596 prefix-B	         1.000 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Read       	      16	   3206019 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887588 B/op	      88 allocs/op
+BenchmarkStore/65536/Read       	      16	   3252390 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887571 B/op	      87 allocs/op
+BenchmarkStore/65536/Read       	      16	   3191873 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887571 B/op	      87 allocs/op
+BenchmarkStore/65536/Read       	      16	   3237872 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887555 B/op	      87 allocs/op
+BenchmarkStore/65536/Read       	      16	   3234253 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887571 B/op	      87 allocs/op
+BenchmarkStore/65536/Read       	      16	   3229352 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887571 B/op	      87 allocs/op
+BenchmarkStore/65536/Read       	      16	   3248694 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887571 B/op	      87 allocs/op
+BenchmarkStore/65536/Read       	      16	   3236610 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887571 B/op	      87 allocs/op
+BenchmarkStore/65536/Read       	      16	   3222683 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2887571 B/op	      87 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4384375 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888548 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4520682 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888557 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4464768 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888548 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4372341 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888557 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4451394 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888548 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4376634 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888557 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4466813 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888548 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4370994 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888557 B/op	      96 allocs/op
+BenchmarkStore/65536/Append8    	      16	   4467507 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 2888548 B/op	      96 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7758063 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776111 B/op	     183 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7913459 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776111 B/op	     183 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7820580 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776111 B/op	     183 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7704615 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776120 B/op	     184 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7779637 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776111 B/op	     183 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7799920 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776111 B/op	     183 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7745240 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776111 B/op	     183 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7743290 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776111 B/op	     183 allocs/op
+BenchmarkStore/65536/ReadAppend8         	      16	   7662182 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 5776120 B/op	     184 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4810517 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4763990 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4773035 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4766483 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4790545 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4817470 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4760883 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4765236 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Sync8               	      16	   4769231 ns/op	    664627 prefix-B	        16.00 prefix-blocks	 7214309 B/op	     132 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1012419 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1013861 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1014415 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1013925 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1013249 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1013890 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1013381 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1010029 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+BenchmarkStore/65536/Stream8             	      16	   1015688 ns/op	    664627 prefix-B	        16.00 prefix-blocks	     944 B/op	       7 allocs/op
+PASS

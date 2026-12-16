@@ -182,6 +182,7 @@ class Bench:
             for r, m in zip(rows, self.memories, strict=True):
                 m.credit(r["lamp"], r["model"], r["frames"][-1]["tokens"])
         print(phase, wave + 1, "complete", flush=True)
+        return rows
 
     def save_models(self):
         arrays = {}

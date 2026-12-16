@@ -14,6 +14,8 @@ serve / $heard
 
 The `faric` compiler builds native Go and Rust programs. The default runner compares their receipts and routes before serving a response. Both use the existing Comlink and Nexum runtime. The [listening edition](docs/source.md#listen-and-verify) rebuilds 24 submissions from the 23 Mothers and checks the sound of both targets.
 
+**[Sensory memory](docs/timeline.md)** lets a Fari program [remember a lesson](examples/remember.fari) across restarts. On 1,012 new exchanges the 23 listeners recovered the full visual brief and eight notes 83.1% of the time. The same packets yielded 66.5% from a fresh start and 53.4% on average with exchanged routing histories. [Go and Rust on Elora](bench/timeline) produced identical compressed blocks for all 16,928 archived beats.
+
 **[Phase XI](docs/phase11.md)** streamed eight beats of vision and sound through Fari over Comlink. All 23 learners chose among three perception models using their own feedback. They recovered 274 of 506 complete briefs and scores against 160 for the best fixed model. A revised ear improved verdicts on a fresh rotation. The material workshop supplied anonymous compositions for a separate paired replay.
 
 [Play and verify the experiment](docs/phase11-run.md) · [Original design](docs/phase11-plan.md) · [Hearing revision](docs/phase11-harmonics-plan.md)

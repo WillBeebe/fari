@@ -1,0 +1,22 @@
+Fari Store on Elora, Linux x86-64, Go 1.27.4, AMD Ryzen 7 5700X, pinned CPU 6, GOMAXPROCS=1.
+Disk-backed ext4 over LVM, warm cache, no competing writers. Synthetic PCG(42,23), roughly 10 ms spacing with jitter, changing IDs, uniform confidence. Histories seeded by Sync with 4096 rows per full frame.
+Median and interquartile range of 9 run means at 16 operations per run. B/op is allocated bytes, independent of peak memory. Fixed-history writes reset by truncating and fsyncing outside timing. Stream8 grows during each run. Raw measurements in durable-stream-raw.txt.
+
+history blocks file_B  operation      median_ms  Q1_ms    Q3_ms    B/op   allocs/op
+    736     1     7596  Read           0.04318  0.03930  0.04530    33544     12
+    736     1     7596  Append8        1.00858  1.00809  1.02965    34536     20
+    736     1     7596  ReadAppend8    1.39049  1.36577  1.41542    68112     32
+    736     1     7596  Sync8          1.01673  1.00645  1.02515   215048     25
+    736     1     7596  Stream8        1.00241  1.00211  1.00296      944      7
+  65536    16   664627  Read           3.23425  3.22268  3.23787  2887571     87
+  65536    16   664627  Append8        4.45139  4.37663  4.46681  2888548     96
+  65536    16   664627  ReadAppend8    7.75806  7.74329  7.79992  5776111    183
+  65536    16   664627  Sync8          4.76923  4.76524  4.79054  7214309    132
+  65536    16   664627  Stream8        1.01386  1.01325  1.01392      944      7
+
+Read opens with a shared lock and verifies all headers, hashes and decoded blocks. Append8 uses a known head, encodes 8 new rows, exclusively locks, rescans and verifies the chain, compares the head, writes one frame, fsyncs the file and closes it.
+ReadAppend8 starts with Read and then calls Append8 using that digest. It scans twice. Sync8 checks the full canonical in-memory replay against the existing prefix and appends the same 8 rows with fsync.
+Stream8 uses one exclusive lock and checks its starting head once, outside timing. Timing starts at that initial acknowledgement and stops at the sixteenth durable acknowledgement. Each batch adds eight rows and fsyncs once. A bounded synthetic reader advances timestamps. Closing and re-reading the final chain to verify the last head are outside timing.
+Existing files only. Initial directory sync, cold reads, lock contention, recovery and power loss were outside the trial. A fragmented history of many small blocks may cost more.
+Command from wire with TMPDIR on ext4
+GOMAXPROCS=1 taskset -c 6 go test -trimpath ./timeline -run '^$' -bench '^BenchmarkStore$' -benchmem -benchtime=16x -count=9

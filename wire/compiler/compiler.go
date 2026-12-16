@@ -44,10 +44,11 @@ type compiler struct {
 }
 
 var (
-	quoted  = regexp.MustCompile(`^([a-z][a-z0-9_]*\s*=\s*[ab]\s+<[a-z]+>)\s+"([^"]*)"(\s+@[a-z][a-z0-9_]*)?$`)
-	serve   = regexp.MustCompile(`^serve\s+(/[a-zA-Z0-9/_-]*)\s+\$([a-z][a-z0-9_]*)$`)
-	send    = regexp.MustCompile(`^([a-z][a-z0-9_]*)\s*=\s*([ab])\s+<([a-z]+)>([^\s]*)(?:\s+\$([a-z][a-z0-9_]*))?(?:\s+@([a-z][a-z0-9_]*))?$`)
-	compare = regexp.MustCompile(`^(if|expect)\s+([a-z][a-z0-9_]*)\s*(==|!=)\s*([a-z][a-z0-9_]*)$`)
+	memoryOp = regexp.MustCompile(`^(remember|if recalled)\s+\$([a-z][a-z0-9_]*)\s+\$([a-z][a-z0-9_]*)\s+(0(?:\.[0-9]{1,17})?|1(?:\.0{1,17})?)$`)
+	quoted   = regexp.MustCompile(`^([a-z][a-z0-9_]*\s*=\s*[ab]\s+<[a-z]+>)\s+"([^"]*)"(\s+@[a-z][a-z0-9_]*)?$`)
+	serve    = regexp.MustCompile(`^serve\s+(/[a-zA-Z0-9/_-]*)\s+\$([a-z][a-z0-9_]*)$`)
+	send     = regexp.MustCompile(`^([a-z][a-z0-9_]*)\s*=\s*([ab])\s+<([a-z]+)>([^\s]*)(?:\s+\$([a-z][a-z0-9_]*))?(?:\s+@([a-z][a-z0-9_]*))?$`)
+	compare  = regexp.MustCompile(`^(if|expect)\s+([a-z][a-z0-9_]*)\s*(==|!=)\s*([a-z][a-z0-9_]*)$`)
 )
 
 // Compile preserves the single-target API for callers interested in Go.
@@ -143,6 +144,26 @@ func (c *compiler) block() error {
 			return nil
 		}
 		c.lines = c.lines[1:]
+		if m := memoryOp.FindStringSubmatch(l.text); m != nil {
+			for _, name := range m[2:4] {
+				v, err := c.payload(l, name)
+				if err != nil {
+					return err
+				}
+				if v.id == "" || v.count == 0 {
+					return l.err("memory needs nonempty verified receipts")
+				}
+			}
+			ins := &instruction{line: l, op: "remember", left: m[2], right: m[3], threshold: m[4]}
+			c.ir = append(c.ir, ins)
+			if m[1] == "if recalled" {
+				ins.op = "if"
+				if err := c.branch(l); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if m := serve.FindStringSubmatch(l.text); m != nil {
 			value, err := c.payload(l, m[2])
 			if err != nil {
@@ -188,7 +209,7 @@ func (c *compiler) block() error {
 		}
 		m := send.FindStringSubmatch(l.text)
 		if m == nil {
-			return l.err("expected name = a|b <kind> with optional symbols and @reply, if, expect or serve")
+			return l.err("expected name = a|b <kind> with optional symbols and @reply, if, expect, remember or serve")
 		}
 		if err := c.frame(l, m); err != nil {
 			return err

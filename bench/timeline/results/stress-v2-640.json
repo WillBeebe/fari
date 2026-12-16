@@ -1,0 +1,145 @@
+{
+  "version": 2,
+  "cpu": 6,
+  "platform": "Linux-7.0.0-42-generic-x86_64-with-glibc2.43",
+  "python": "3.14.4",
+  "gomaxprocs": 1,
+  "gomemlimit": "640MiB",
+  "gogc": null,
+  "repeats": 4,
+  "pairs": 2,
+  "warmups_per_launch": 1,
+  "programs": {
+    "go": "18d36409cb6e70f2b106a54704fe87439a30bf88f923f529156bcbfcde2962d4",
+    "rust": "c3b52cdbaff25b80f474dbfdb43e905cebfe16771449977aed21cae850899e75"
+  },
+  "raw_sha256": {
+    "stress": "22c6fad7dad68fab9faa3e86caea0e1664adc025eb0f57c9f7af1ca6a10803e7"
+  },
+  "cases": [
+    {
+      "fixture": "stress",
+      "block": 4096,
+      "events": 8388608,
+      "raw_bytes": 268435456,
+      "bytes": 76419754,
+      "ratio": 3.512644858814908,
+      "cross": {
+        "checked": 6,
+        "total": 2048,
+        "compressed_bytes": 267623,
+        "encoded_sha256": "112a1880431ec78401f5b8e11733b1fd4993016c09ae7f6abb281bfac217c1e9"
+      },
+      "runs": [
+        {
+          "lang": "go",
+          "events": 8388608,
+          "bytes": 76419754,
+          "encode_ns": [
+            171862906,
+            161672553,
+            166150862,
+            167329217
+          ],
+          "decode_ns": [
+            278495055,
+            276300456,
+            276522917,
+            277518381
+          ],
+          "peak_kib": 677652,
+          "process_ns": 3143624331
+        },
+        {
+          "lang": "rust",
+          "events": 8388608,
+          "bytes": 76419754,
+          "encode_ns": [
+            124772207,
+            124817887,
+            124919728,
+            124943477
+          ],
+          "decode_ns": [
+            135414422,
+            135382231,
+            135517852,
+            135576623
+          ],
+          "peak_kib": 526412,
+          "process_ns": 1934287506
+        },
+        {
+          "lang": "rust",
+          "events": 8388608,
+          "bytes": 76419754,
+          "encode_ns": [
+            124810847,
+            124682697,
+            124646856,
+            124716586
+          ],
+          "decode_ns": [
+            135508682,
+            135253391,
+            135373382,
+            135337322
+          ],
+          "peak_kib": 526412,
+          "process_ns": 1933178642
+        },
+        {
+          "lang": "go",
+          "events": 8388608,
+          "bytes": 76419754,
+          "encode_ns": [
+            174918519,
+            166682643,
+            168822042,
+            170811702
+          ],
+          "decode_ns": [
+            277384031,
+            277696033,
+            277817193,
+            278003693
+          ],
+          "peak_kib": 677456,
+          "process_ns": 3150723192
+        }
+      ],
+      "summary": {
+        "go": {
+          "peak_kib": 677652,
+          "encode": {
+            "median_ns": 168075629.5,
+            "q1_ns": 166549697.75,
+            "q3_ns": 171074503.0,
+            "mev_s": 49.90972233722915
+          },
+          "decode": {
+            "median_ns": 277607207.0,
+            "q1_ns": 277168752.5,
+            "q3_ns": 277863818.0,
+            "mev_s": 30.217544027954578
+          }
+        },
+        "rust": {
+          "peak_kib": 526412,
+          "encode": {
+            "median_ns": 124791527.0,
+            "q1_ns": 124708113.75,
+            "q3_ns": 124843347.25,
+            "mev_s": 67.22097406501004
+          },
+          "decode": {
+            "median_ns": 135398326.5,
+            "q1_ns": 135364367.0,
+            "q3_ns": 135510974.5,
+            "mev_s": 61.95503457718142
+          }
+        }
+      }
+    }
+  ]
+}

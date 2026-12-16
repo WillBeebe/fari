@@ -18,6 +18,7 @@ import (
 )
 
 type Session struct {
+	history    *history
 	count      int
 	record     bool
 	routes     Routes
@@ -85,12 +86,13 @@ func ExitCode(stderr io.Writer, err error) int {
 func Execute(args []string, out, stderr io.Writer, digest string, defaults []uint16, program Program) error {
 	fs := flag.NewFlagSet("fari", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	store := MemoryFlags(fs)
 	var input string
 	if defaults != nil {
 		fs.StringVar(&input, "input", notation.Spell(defaults), "supply 1 to 256 glyphs from <00> through <15>")
 	}
 	port := fs.Int("port", 8080, "HTTP port on 127.0.0.1 (0 chooses an available port)")
-	plan := fs.Bool("plan", false, "print HTTP routes on stderr instead of listening")
+	plan := fs.Bool("plan", false, "preview routes and memory writes on stderr without listening or committing")
 	wav := fs.String("wav", "", "render verified speech to a new stereo WAV file")
 	text := fs.Bool("text", false, "read complete nonempty messages as pairs of printable ASCII nibbles")
 	stream := fs.Bool("json", false, "emit one verified receipt per line")
@@ -114,6 +116,9 @@ func Execute(args []string, out, stderr io.Writer, digest string, defaults []uin
 		return errors.New("expected at least one input symbol")
 	}
 	s := &Session{record: *wav != "", Input: tokens, out: out, json: *stream, text: *text}
+	if err := s.load(*store); err != nil {
+		return err
+	}
 	defer s.tape.Reset()
 	// Bind the exact source and invocation to this disposable pair.
 	binding := sha256.Sum256([]byte(strings.Join([]string{"fari/source/1", digest, input, "a", "b"}, "\x00")))
@@ -125,6 +130,11 @@ func Execute(args []string, out, stderr io.Writer, digest string, defaults []uin
 	if err != nil {
 		return err
 	}
+	proposal := Plan{Routes: s.routes}
+	if s.history != nil {
+		proposal.Head, proposal.Writes = s.history.head, s.history.writes
+		s.history = nil
+	}
 	if *wav != "" {
 		if err := renderNew(*wav, s.tape.Render); err != nil {
 			return err
@@ -134,11 +144,14 @@ func Execute(args []string, out, stderr io.Writer, digest string, defaults []uin
 	if !s.json && !s.text {
 		_, err = fmt.Fprintf(out, "%d verified frames  root %s\n", s.count, s.root)
 	}
-	if err != nil || len(s.routes) == 0 {
+	if err != nil {
 		return err
 	}
-	if *plan {
-		return json.NewEncoder(stderr).Encode(s.routes)
+	if err = proposal.Publish(*store, *plan, stderr); err != nil {
+		return err
+	}
+	if *plan || len(s.routes) == 0 {
+		return nil
 	}
 	return Listen(s.routes, *port, stderr)
 }

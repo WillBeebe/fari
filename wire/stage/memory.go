@@ -1,0 +1,140 @@
+package stage
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"time"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+)
+
+// Plan is a proposal until the whole program succeeds. The dual runner
+// checks both proposals before assigning a timestamp and appending once.
+type Plan struct {
+	Routes Routes
+	Head   string
+	Writes []timeline.Event
+}
+
+func MemoryFlags(fs *flag.FlagSet) *timeline.Store {
+	var s timeline.Store
+	fs.StringVar(&s.Dir, "memory", "", "private timeline directory")
+	fs.StringVar(&s.Seat, "seat", "", "timeline owner")
+	return &s
+}
+
+func (p Plan) Publish(store timeline.Store, preview bool, stderr io.Writer) error {
+	if preview {
+		if store.Dir != "" {
+			return json.NewEncoder(stderr).Encode(p)
+		}
+		if len(p.Routes) > 0 {
+			return json.NewEncoder(stderr).Encode(p.Routes)
+		}
+		return nil
+	}
+	if len(p.Writes) == 0 {
+		return nil
+	}
+	t := uint64(time.Now().UnixNano())
+	for i := range p.Writes {
+		p.Writes[i].Time = t + uint64(i)
+	}
+	_, err := store.Append(p.Head, p.Writes)
+	return err
+}
+
+// Recall is bounded independently of the durable history. These slots
+// contain verified complete words from previous commits, never provisional writes.
+type history struct {
+	head   string
+	recent []timeline.Event
+	next   int
+	writes []timeline.Event
+}
+
+func (s *Session) load(store timeline.Store) error {
+	if store.Dir == "" && store.Seat == "" {
+		return nil
+	}
+	h := new(history)
+	head, err := store.Read(func(events []timeline.Event) error {
+		for _, e := range events {
+			if len(h.recent) < timeline.MaxBlock {
+				h.recent = append(h.recent, e)
+			} else {
+				h.recent[h.next] = e
+			}
+			h.next = (h.next + 1) % timeline.MaxBlock
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	h.head = head.Digest
+	s.history = h
+	return nil
+}
+
+func word(tokens []uint16) (uint64, error) {
+	if len(tokens) == 0 || len(tokens) > 15 {
+		return 0, errors.New("memory words require 1 to 15 symbols")
+	}
+	v := uint64(1)
+	for _, t := range tokens {
+		if t > 15 {
+			return 0, errors.New("invalid symbol")
+		}
+		v = v<<4 | uint64(t)
+	}
+	return v, nil
+}
+
+func (s *Session) event(obs, decision []uint16, confidence float64) (timeline.Event, error) {
+	if s.history == nil {
+		return timeline.Event{}, errors.New("memory instructions require -memory DIR -seat NAME")
+	}
+	if math.IsNaN(confidence) || confidence < 0 || confidence > 1 {
+		return timeline.Event{}, errors.New("confidence outside [0,1]")
+	}
+	a, err := word(obs)
+	if err != nil {
+		return timeline.Event{}, err
+	}
+	b, err := word(decision)
+	if err != nil {
+		return timeline.Event{}, err
+	}
+	return timeline.Event{Observation: a, Decision: b, Confidence: confidence}, nil
+}
+
+func (s *Session) Remember(line int, obs, decision []uint16, confidence float64) error {
+	e, err := s.event(obs, decision, confidence)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", line, err)
+	}
+	s.history.writes = append(s.history.writes, e)
+	return nil
+}
+
+// Recalls uses only the newest prior decision for this observation.
+// A reversal overrides older confidence, even when the new confidence is lower.
+func (s *Session) Recalls(line int, obs, decision []uint16, minimum float64) (bool, error) {
+	e, err := s.event(obs, decision, minimum)
+	if err != nil {
+		return false, fmt.Errorf("line %d: %w", line, err)
+	}
+	h := s.history
+	for i := 1; i <= len(h.recent); i++ {
+		prior := h.recent[(h.next+len(h.recent)-i)%len(h.recent)]
+		if prior.Observation == e.Observation {
+			return prior.Decision == e.Decision && prior.Confidence >= minimum, nil
+		}
+	}
+	return false, nil
+}

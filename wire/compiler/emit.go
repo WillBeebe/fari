@@ -18,7 +18,7 @@ type Sources struct{ Go, Rust []byte }
 // Only checked names, symbols and operators enter the backends.
 type instruction struct {
 	line
-	op                               string
+	op, threshold                    string
 	left, test, right                string
 	name, who, kind, copyName, reply string
 	tokens                           []uint16
@@ -76,7 +76,16 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 		}
 		indent := strings.Repeat("    ", depth)
 		switch i.op {
+		case "remember":
+			fmt.Fprintf(&g, "if err:=s.Remember(%d,%s,%s,%s);err!=nil{return err}\n", i.num, goValue(i.left), goValue(i.right), i.threshold)
+			fmt.Fprintf(&r, "%ss.remember(%d, &%s, &%s, %sf64)?;\n", indent, i.num, rustValue(i.left), rustValue(i.right), i.threshold)
 		case "if", "expect":
+			if i.threshold != "" {
+				fmt.Fprintf(&g, "if ok,err:=s.Recalls(%d,%s,%s,%s);err!=nil{return err} else if ok {\n", i.num, goValue(i.left), goValue(i.right), i.threshold)
+				fmt.Fprintf(&r, "%sif s.recalls(%d, &%s, &%s, %sf64)? {\n", indent, i.num, rustValue(i.left), rustValue(i.right), i.threshold)
+				depth++
+				break
+			}
 			ge := fmt.Sprintf("stage.Equal(%s, %s)", goValue(i.left), goValue(i.right))
 			if i.test == "!=" {
 				ge = "!" + ge

@@ -1,0 +1,86 @@
+// Command faritime manages a private Fari timeline. Raw records use
+// little-endian timestamp, observation, decision and IEEE-754 confidence.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+)
+
+func main() {
+	if err := command(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "faritime:", err)
+		os.Exit(1)
+	}
+}
+
+const usage = "faritime encode[2] | decode[2] | bench[2] FILE BLOCK REPEATS | (inspect|export|sync|append -head DIGEST|stream -head DIGEST -batch N) -memory DIR -seat NAME"
+
+func command(args []string) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	switch args[0] {
+	case "encode", "decode", "bench", "encode2", "decode2", "bench2":
+		return codecCommand(args)
+	case "inspect", "export", "sync", "append", "stream":
+	default:
+		return errors.New(usage)
+	}
+	fs := flag.NewFlagSet("faritime", flag.ContinueOnError)
+	var store timeline.Store
+	fs.StringVar(&store.Dir, "memory", "", "private directory")
+	fs.StringVar(&store.Seat, "seat", "", "seat identity")
+	var expected string
+	var batch int
+	if args[0] == "stream" {
+		fs.IntVar(&batch, "batch", 8, "number of events per durable acknowledgement (1..4096)")
+	}
+	if args[0] == "append" || args[0] == "stream" {
+		fs.StringVar(&expected, "head", "", "expected previous digest")
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New(usage)
+	}
+	var head timeline.Head
+	var err error
+	switch args[0] {
+	case "stream":
+		out := json.NewEncoder(os.Stdout)
+		return store.Stream(expected, batch, os.Stdin, func(h timeline.Head) error { return out.Encode(h) })
+	case "append":
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32*timeline.MaxBlock+1))
+		if err != nil {
+			return err
+		}
+		rows, err := timeline.ParseRaw(raw)
+		if err != nil {
+			return err
+		}
+		result, err := store.Append(expected, rows)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	case "sync":
+		head, err = store.Sync(os.Stdin)
+	case "inspect":
+		head, err = store.Read(nil)
+	case "export":
+		_, err = store.Read(func(rows []timeline.Event) error { _, err := os.Stdout.Write(timeline.Raw(rows)); return err })
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(head)
+}

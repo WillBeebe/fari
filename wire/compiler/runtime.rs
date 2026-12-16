@@ -26,6 +26,14 @@ mod farirt {
         fn FariServe(
             handle: usize, line: c_int, path: *const c_char, payload: *const u16, count: c_int,
         ) -> c_int;
+        fn FariRemember(
+            handle: usize, line: c_int, observation: *const u16, observation_count: c_int,
+            decision: *const u16, decision_count: c_int, confidence: f64,
+        ) -> c_int;
+        fn FariRecalls(
+            handle: usize, line: c_int, observation: *const u16, observation_count: c_int,
+            decision: *const u16, decision_count: c_int, threshold: f64,
+        ) -> c_int;
         fn FariFailed(handle: usize, line: c_int, expect: *const c_char);
     }
 
@@ -58,6 +66,11 @@ mod farirt {
     pub(super) struct Receipt {
         pub(super) id: String,
         pub(super) tokens: Vec<u16>,
+    }
+
+    // Each timeline code fits in 15 nibbles plus one length nibble.
+    fn valid_code(symbols: &[u16]) -> bool {
+        (1..=15).contains(&symbols.len()) && symbols.iter().all(|&v| v <= 15)
     }
 
     impl Session {
@@ -105,6 +118,45 @@ mod farirt {
                 FariServe(self.0, line, path.as_ptr(), data(payload), payload.len() as c_int)
             };
             if status == 0 { Ok(()) } else { Err(()) }
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn remember(
+            &self, line: c_int, observation: &[u16], decision: &[u16], confidence: f64,
+        ) -> Result<(), ()> {
+            if !valid_code(observation) || !valid_code(decision) || !(0.0..=1.0).contains(&confidence) {
+                return Err(());
+            }
+            // SAFETY: both slices remain live for the synchronous call. The bridge
+            // copies the values it retains, and no foreign pointer escapes.
+            let status = unsafe {
+                FariRemember(
+                    self.0, line, data(observation), observation.len() as c_int,
+                    data(decision), decision.len() as c_int, confidence,
+                )
+            };
+            if status == 0 { Ok(()) } else { Err(()) }
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn recalls(
+            &self, line: c_int, observation: &[u16], decision: &[u16], threshold: f64,
+        ) -> Result<bool, ()> {
+            if !valid_code(observation) || !valid_code(decision) || !(0.0..=1.0).contains(&threshold) {
+                return Err(());
+            }
+            // SAFETY: FariRecalls reads both borrowed slices only during this call.
+            let status = unsafe {
+                FariRecalls(
+                    self.0, line, data(observation), observation.len() as c_int,
+                    data(decision), decision.len() as c_int, threshold,
+                )
+            };
+            match status {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(()),
+            }
         }
 
         #[allow(dead_code)]

@@ -89,13 +89,14 @@ func wavDigest(path string) (string, error) {
 func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.Writer, listen func(stage.Routes, int, io.Writer) error) error {
 	fs := flag.NewFlagSet("fari", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	store := stage.MemoryFlags(fs)
 	common := []string{"-json"}
 	fs.Func("input", "override default glyphs", func(v string) error {
 		common = []string{"-json", "-input", v}
 		return nil
 	})
 	port := fs.Int("port", 8080, "HTTP port on 127.0.0.1 (0 chooses an available port)")
-	plan := fs.Bool("plan", false, "print HTTP routes on stderr instead of listening")
+	plan := fs.Bool("plan", false, "preview routes and memory writes on stderr without listening or committing")
 	wav := fs.String("wav", "", "render verified speech to a new stereo WAV file")
 	stream := fs.Bool("json", false, "emit one verified receipt per line")
 	text := fs.Bool("text", false, "read printable ASCII from symbol pairs")
@@ -128,7 +129,10 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 
 	// Prepare both routing tables without competing for a listening port.
 	common = append(common, "-plan")
-	var routes [2]stage.Routes
+	var plans [2]stage.Plan
+	if store.Dir != "" || store.Seat != "" {
+		common = append(common, "-memory", store.Dir, "-seat", store.Seat)
+	}
 	var primary []byte
 	var traces [2][]traceFrame
 	var failures [2]error
@@ -143,7 +147,11 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 		if err == nil {
 			traces[i], err = decodeTrace(data)
 			if err == nil && diag.Len() != 0 {
-				err = json.Unmarshal(diag.Bytes(), &routes[i])
+				if store.Dir != "" {
+					err = json.Unmarshal(diag.Bytes(), &plans[i])
+				} else {
+					err = json.Unmarshal(diag.Bytes(), &plans[i].Routes)
+				}
 			}
 		}
 		if err != nil {
@@ -159,7 +167,10 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 	if err := matchTraces(traces[0], traces[1]); err != nil {
 		return err
 	}
-	if !maps.Equal(routes[0], routes[1]) {
+	if plans[0].Head != plans[1].Head || !slices.Equal(plans[0].Writes, plans[1].Writes) {
+		return errors.New("Go and Rust timeline proposals disagree")
+	}
+	if !maps.Equal(plans[0].Routes, plans[1].Routes) {
 		return errors.New("Go and Rust produced different HTTP routes")
 	}
 	if !*stream {
@@ -200,12 +211,13 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 	if _, err := stdout.Write(primary); err != nil {
 		return err
 	}
-	if len(routes[0]) == 0 {
+	if err := plans[0].Publish(*store, *plan, stderr); err != nil {
+		return err
+	}
+	if *plan || len(plans[0].Routes) == 0 {
 		return nil
 	}
-	if *plan {
-		return json.NewEncoder(stderr).Encode(routes[0])
-	}
+
 	if *wav != "" {
 		if err := os.RemoveAll(filepath.Dir(paths[0])); err != nil {
 			return err
@@ -214,5 +226,5 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 	if listen == nil {
 		return errors.New("listener unavailable")
 	}
-	return listen(routes[0], *port, stderr)
+	return listen(plans[0].Routes, *port, stderr)
 }

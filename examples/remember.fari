@@ -1,0 +1,13 @@
+fari 1
+# The same observation and proposal return on the next invocation.
+input <04><11><00>
+sound = a <say> $input
+proposal = b <echo><01><05><08> @sound
+if recalled $sound $proposal 0.75
+    reprise = a <say> $proposal @proposal
+else
+    question = b <which> @sound
+    lesson = a <clarify> $proposal @question
+    expect lesson == proposal
+    remember $sound $lesson 0.90
+end
