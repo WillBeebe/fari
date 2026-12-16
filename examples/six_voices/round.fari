@@ -1,0 +1,82 @@
+fari 1
+# Six voices, each listening to the neighbor on its left.
+spawn tide
+spawn stone
+spawn reed
+spawn rain
+spawn moss
+spawn river
+
+# The first time around the circle each listener echoes the phrase.
+# The second time each recognizes its neighbor and gives its own ending.
+when stone receives <say> as phrase
+    if phrase == previous
+        reply <refer><12><13><15>
+    else
+        reply <echo> $phrase
+    end
+end
+when reed receives <say> as phrase
+    if phrase == previous
+        reply <refer><08><05><03>
+    else
+        reply <echo> $phrase
+    end
+end
+when rain receives <say> as phrase
+    if phrase == previous
+        reply <refer><15><12><10>
+    else
+        reply <echo> $phrase
+    end
+end
+when moss receives <say> as phrase
+    if phrase == previous
+        reply <refer><14><12><09>
+    else
+        reply <echo> $phrase
+    end
+end
+when river receives <say> as phrase
+    if phrase == previous
+        reply <refer><11><09><05>
+    else
+        reply <echo> $phrase
+    end
+end
+when tide receives <say> as phrase
+    if phrase == previous
+        reply <refer><05><08><01>
+    else
+        reply <echo> $phrase
+    end
+end
+
+# Open with the three notes for a selective save in Nectere.
+one = send tide to stone <say><08><10><05>
+two = send stone to reed <say><05><08><03>
+three = send reed to rain <say><12><10><08>
+four = send rain to moss <say><11><09><07>
+five = send moss to river <say><09><07><05>
+six = send river to tide <say><07><05><08>
+
+first = await one
+second = await two
+third = await three
+fourth = await four
+fifth = await five
+sixth = await six
+
+# Pass each actual reply back to the actor who gave it.
+a = send tide to stone <say> $first
+b = send stone to reed <say> $second
+c = send reed to rain <say> $third
+d = send rain to moss <say> $fourth
+e = send moss to river <say> $fifth
+f = send river to tide <say> $sixth
+await a
+await b
+await c
+await d
+await e
+await f

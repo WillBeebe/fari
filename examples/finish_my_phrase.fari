@@ -1,0 +1,27 @@
+fari 1
+# Finish My Phrase
+# Play twice with the same memory and seat.
+memory sensory
+    codec gorilla
+    retain 2
+    persist
+end
+
+call = a <say><01><05><08><00><10><09><08>
+reply = b <echo><10><09><08> @call
+
+if recalled $call $reply 1.00
+    # B can finish the phrase from the previous performance.
+    for cue ending in sensory last 1
+        answer = b <say> $ending @call
+    end
+    high = b <say><08><12><15>
+    low = a <say><08><05><01> @high
+else
+    ask = b <which><05><06><09> @call
+    lesson = a <clarify><12><00><10><09><08><07><08> @ask
+    practice = b <echo> $lesson @lesson
+    expect practice == lesson
+    remember $call $reply 1.00
+    remember $reply $lesson 1.00
+end

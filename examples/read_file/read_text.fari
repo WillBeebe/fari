@@ -1,0 +1,8 @@
+fari 1
+# python3 examples/read_file/read_text.py runs/read_file/line.txt text.wav
+# One space is the default when run without a file.
+input <02><00>
+
+line = a <say> $input
+heard = b <echo> $line @line
+expect heard == input

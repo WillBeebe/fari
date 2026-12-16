@@ -1,0 +1,13 @@
+fari 1
+# bin/faric run examples/read_file/read_memory.fari -memory runs/read_file -seat duet -wav memory.wav
+# Read the last two pairs in sensory/duet.ftm without writing any new ones.
+memory sensory
+    codec gorilla
+    retain 2
+    persist
+end
+
+for cue answer in sensory last 2
+    call = a <say> $cue
+    reply = b <echo> $answer @call
+end
