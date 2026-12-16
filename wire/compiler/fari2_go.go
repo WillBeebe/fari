@@ -28,6 +28,7 @@ type tier1Go struct {
 	needErrors      bool
 	needSlices      bool
 	needStrings     bool
+	needMathBits    bool
 	needEncUint     bool
 	needDecUint     bool
 	needEncText     bool
@@ -86,6 +87,86 @@ func (g *tier1Go) exprCode(e *expr, lookup func(string) string) string {
 	return "[]uint16{" + numbers(e.tokens) + "}"
 }
 
+// emitExprUint64 emits code for a numeric expression and returns a uint64 Go expression or variable name.
+func (g *tier1Go) emitExprUint64(e *expr, lookup func(string) string) string {
+	switch e.kind {
+	case exprLit:
+		if e.isNum {
+			return fmt.Sprintf("uint64(%d)", e.numVal)
+		}
+		return g.decodeToUint64(g.exprCode(e, lookup))
+	case exprIdent:
+		return g.decodeToUint64(lookup(e.name))
+	case exprBin:
+		lv := g.emitExprUint64(e.left, lookup)
+		rv := g.emitExprUint64(e.right, lookup)
+		res := g.fresh("n")
+		switch e.op {
+		case "plus":
+			g.needMathBits = true
+			cry := g.fresh("cry")
+			g.linef("%s, %s := bits.Add64(%s, %s, 0)", res, cry, lv, rv)
+			g.linef("if %s != 0 { %s }", cry, g.fail("integer overflow"))
+		case "minus":
+			g.needMathBits = true
+			brw := g.fresh("brw")
+			g.linef("%s, %s := bits.Sub64(%s, %s, 0)", res, brw, lv, rv)
+			g.linef("if %s != 0 { %s }", brw, g.fail("integer underflow"))
+		case "times":
+			g.needMathBits = true
+			hi := g.fresh("hi")
+			g.linef("%s, %s := bits.Mul64(%s, %s)", hi, res, lv, rv)
+			g.linef("if %s != 0 { %s }", hi, g.fail("integer overflow"))
+		case "divided by":
+			g.linef("if %s == 0 { %s }", rv, g.fail("division by zero"))
+			g.linef("%s := %s / %s", res, lv, rv)
+		case "percent of":
+			g.needMathBits = true
+			hi, lo, rem := g.fresh("phi"), g.fresh("plo"), g.fresh("prem")
+			g.linef("%s, %s := bits.Mul64(%s, %s)", hi, lo, lv, rv)
+			g.linef("if %s >= 100 { %s }", hi, g.fail("integer overflow"))
+			g.linef("%s, %s := bits.Div64(%s, %s, 100)", res, rem, hi, lo)
+			g.linef("_ = %s", rem)
+		}
+		return res
+	case exprMinMax:
+		res := g.fresh("mm")
+		first := g.emitExprUint64(e.args[0], lookup)
+		g.linef("%s := %s", res, first)
+		cmpOp := "<"
+		if e.op == "max" {
+			cmpOp = ">"
+		}
+		for _, arg := range e.args[1:] {
+			av := g.emitExprUint64(arg, lookup)
+			g.linef("if %s %s %s { %s = %s }", av, cmpOp, res, res, av)
+		}
+		return res
+	}
+	return "uint64(0)"
+}
+
+func (g *tier1Go) decodeToUint64(wordCode string) string {
+	g.needDecUint = true
+	nv := g.fresh("nu")
+	ev := g.fresh("ne")
+	g.linef("%s, %s := %s(%s)", nv, ev, g.h("decodeUint64"), wordCode)
+	g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+	return nv
+}
+
+// emitExpr emits code for any expression and returns a []uint16 Go expression or variable name.
+func (g *tier1Go) emitExpr(e *expr, lookup func(string) string) string {
+	if e.kind == exprBin || e.kind == exprMinMax {
+		nv := g.emitExprUint64(e, lookup)
+		g.needEncUint = true
+		out := g.fresh("ev")
+		g.linef("%s := %s(%s)", out, g.h("encodeUint64"), nv)
+		return out
+	}
+	return g.exprCode(e, lookup)
+}
+
 // emitFail emits a runtime failure from a Fari 2 fail message expression.
 func (g *tier1Go) emitFail(msg *expr, lookup func(string) string) {
 	if msg.kind == exprLit && msg.isStr {
@@ -138,36 +219,51 @@ func (g *tier1Go) emitExpect(l line, cd *cond, legacyLeft, legacyOp, legacyRight
 	g.linef("}")
 }
 
-func (g *tier1Go) emitCmp(op, lhsCode string, lhsLitNum bool, lhsNum uint64, rhsCode string, rhsLitNum bool, rhsNum uint64) string {
+func (g *tier1Go) emitCmpExprs(op, lhsCode string, lhsExpr *expr, rhsCode string, rhsExpr *expr, lookup func(string) string) string {
 	out := g.fresh("cmp")
 	if op == "==" || op == "!=" {
+		lc, rc := lhsCode, rhsCode
+		if lhsExpr != nil {
+			lc = g.emitExpr(lhsExpr, lookup)
+		}
+		if rhsExpr != nil {
+			rc = g.emitExpr(rhsExpr, lookup)
+		}
 		g.needSlices = true
-		e := fmt.Sprintf("slices.Equal(%s, %s)", lhsCode, rhsCode)
+		e := fmt.Sprintf("slices.Equal(%s, %s)", lc, rc)
 		if op == "!=" {
 			e = "!" + e
 		}
 		g.linef("%s := %s", out, e)
 		return out
 	}
-	g.needDecUint = true
 	var lv, rv string
-	if lhsLitNum {
-		lv = fmt.Sprintf("uint64(%d)", lhsNum)
+	if lhsExpr != nil {
+		lv = g.emitExprUint64(lhsExpr, lookup)
 	} else {
-		lv = g.fresh("ln")
-		ev := g.fresh("le")
-		g.linef("%s, %s := %s(%s)", lv, ev, g.h("decodeUint64"), lhsCode)
-		g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+		lv = g.decodeToUint64(lhsCode)
 	}
-	if rhsLitNum {
-		rv = fmt.Sprintf("uint64(%d)", rhsNum)
+	if rhsExpr != nil {
+		rv = g.emitExprUint64(rhsExpr, lookup)
 	} else {
-		rv = g.fresh("rn")
-		ev := g.fresh("re")
-		g.linef("%s, %s := %s(%s)", rv, ev, g.h("decodeUint64"), rhsCode)
-		g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+		rv = g.decodeToUint64(rhsCode)
 	}
 	g.linef("%s := %s %s %s", out, lv, op, rv)
+	return out
+}
+
+func (g *tier1Go) emitBetween(lhsCode string, lhsExpr, lo, hi *expr, lookup func(string) string) string {
+	var lv string
+	if lhsExpr != nil {
+		lv = g.emitExprUint64(lhsExpr, lookup)
+	} else {
+		lv = g.decodeToUint64(lhsCode)
+	}
+	lov := g.emitExprUint64(lo, lookup)
+	hiv := g.emitExprUint64(hi, lookup)
+	g.linef("if %s > %s { %s }", lov, hiv, g.fail("invalid between range"))
+	out := g.fresh("btw")
+	g.linef("%s := %s >= %s && %s <= %s", out, lv, lov, lv, hiv)
 	return out
 }
 
@@ -219,11 +315,9 @@ func (g *tier1Go) emitCond(cd *cond, lookup func(string) string) string {
 		g.linef("%s := len(%s) == 0", out, g.exprCode(cd.left, lookup))
 		return out
 	case condCmp:
-		return g.emitCmp(
-			cd.op,
-			g.exprCode(cd.left, lookup), cd.left.kind == exprLit && cd.left.isNum, cd.left.numVal,
-			g.exprCode(cd.right, lookup), cd.right.kind == exprLit && cd.right.isNum, cd.right.numVal,
-		)
+		return g.emitCmpExprs(cd.op, "", cd.left, "", cd.right, lookup)
+	case condBetween:
+		return g.emitBetween("", cd.left, cd.lo, cd.hi, lookup)
 	case condSet:
 		return g.emitSetTest(cd.op, g.exprCode(cd.left, lookup), cd.left.kind == exprLit && cd.left.isStr, cd.left.strVal, cd.setName)
 	case condNot:
@@ -260,8 +354,9 @@ func (g *tier1Go) emitCond(cd *cond, lookup func(string) string) string {
 func (g *tier1Go) emitMatchCols(cols []*expr, lookup func(string) string) []string {
 	vars := make([]string, len(cols))
 	for i, col := range cols {
+		ev := g.emitExpr(col, lookup)
 		cv := g.fresh("mc")
-		g.linef("%s := %s", cv, g.exprCode(col, lookup))
+		g.linef("%s := %s", cv, ev)
 		g.linef("_ = %s", cv)
 		vars[i] = cv
 	}
@@ -293,7 +388,9 @@ func (g *tier1Go) emitRowGuard(colVars []string, cells []matchCell, lookup func(
 			res = g.fresh("ce")
 			g.linef("%s := len(%s) == 0", res, cv)
 		case cellCmp:
-			res = g.emitCmp(cell.op, cv, false, 0, g.exprCode(cell.right, lookup), cell.right.kind == exprLit && cell.right.isNum, cell.right.numVal)
+			res = g.emitCmpExprs(cell.op, cv, nil, "", cell.right, lookup)
+		case cellBetween:
+			res = g.emitBetween(cv, nil, cell.lo, cell.hi, lookup)
 		case cellSet:
 			res = g.emitSetTest(cell.op, cv, false, "", cell.setName)
 		}
@@ -431,6 +528,9 @@ func (g *tier1Go) imports(extra ...string) []string {
 	if g.needFmt {
 		list = append(list, "fmt")
 	}
+	if g.needMathBits {
+		list = append(list, "math/bits")
+	}
 	if g.needOS {
 		list = append(list, "os")
 	}
@@ -497,10 +597,50 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 			case inputNum:
 				g.needStrconv = true
 				g.needEncUint = true
-				g.linef("if len(v) == 0 || (len(v) > 1 && v[0] == '0') { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: invalid unsigned decimal %%q\", v))) }", ni.name)
-				g.linef("n, err := strconv.ParseUint(v, 10, 64)")
-				g.linef("if err != nil { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: %%w\", err))) }", ni.name)
-				g.linef("%s = %s(n)", vn, g.h("encodeUint64"))
+				if ni.vkind == kindPlain {
+					g.linef("if len(v) == 0 || (len(v) > 1 && v[0] == '0') { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: invalid unsigned decimal %%q\", v))) }", ni.name)
+					g.linef("n, err := strconv.ParseUint(v, 10, 64)")
+					g.linef("if err != nil { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: %%w\", err))) }", ni.name)
+					g.linef("%s = %s(n)", vn, g.h("encodeUint64"))
+				} else {
+					var suffixes []string
+					for suf, sp := range unitSpecs {
+						if sp.kind == ni.vkind {
+							suffixes = append(suffixes, suf)
+						}
+					}
+					// Sort longest suffix first so "ms" matches before "s".
+					for i := 0; i < len(suffixes); i++ {
+						for j := i + 1; j < len(suffixes); j++ {
+							if len(suffixes[j]) > len(suffixes[i]) || (len(suffixes[j]) == len(suffixes[i]) && suffixes[j] < suffixes[i]) {
+								suffixes[i], suffixes[j] = suffixes[j], suffixes[i]
+							}
+						}
+					}
+					g.linef("raw, mult := v, uint64(1)")
+					g.linef("switch {")
+					needMul := false
+					for _, suf := range suffixes {
+						sp := unitSpecs[suf]
+						if sp.mult > 1 {
+							needMul = true
+							g.needMathBits = true
+						}
+						g.linef("case strings.HasSuffix(v, %q): raw = v[:len(v)-%d]; mult = %d", suf, len(suf), sp.mult)
+					}
+					g.linef("}")
+					g.linef("if len(raw) == 0 || (len(raw) > 1 && raw[0] == '0') { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: invalid %s %%q\", v))) }", ni.name, ni.vkind)
+					g.linef("base, err := strconv.ParseUint(raw, 10, 64)")
+					g.linef("if err != nil { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: %%w\", err))) }", ni.name)
+					if needMul {
+						g.linef("var n uint64")
+						g.linef("if mult == 1 { n = base } else { hi, lo := bits.Mul64(base, mult); if hi != 0 { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: integer overflow %%q\", v))) }; n = lo }")
+						g.linef("%s = %s(n)", vn, g.h("encodeUint64"))
+					} else {
+						g.linef("_ = mult")
+						g.linef("%s = %s(base)", vn, g.h("encodeUint64"))
+					}
+				}
 			case inputString:
 				g.needEncText = true
 				g.linef("toks, err := %s(v)", g.h("encodeText"))
@@ -567,9 +707,10 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 		case "fail":
 			g.emitFail(i.expr, lookup)
 		case "bind":
+			ev := g.emitExpr(i.expr, lookup)
 			vn := g.fresh("l_" + i.name)
 			varVars[i.name] = vn
-			g.linef("%s := %s", vn, g.exprCode(i.expr, lookup))
+			g.linef("%s := %s", vn, ev)
 			g.linef("_ = %s", vn)
 		case "match_bind":
 			colVars := g.emitMatchCols(i.matchCols, lookup)
@@ -587,7 +728,8 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 				if row.failExpr != nil {
 					g.emitFail(row.failExpr, lookup)
 				} else {
-					g.linef("%s = %s", res, g.exprCode(row.valExpr, lookup))
+					ev := g.emitExpr(row.valExpr, lookup)
+					g.linef("%s = %s", res, ev)
 				}
 				if !allWild {
 					g.linef("}")
@@ -907,9 +1049,10 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 		case "fail":
 			g.emitFail(i.expr, lookup)
 		case "bind":
+			ev := g.emitExpr(i.expr, lookup)
 			vn := g.fresh("l_" + i.name)
 			varVars[i.name] = vn
-			g.linef("%s := %s", vn, g.exprCode(i.expr, lookup))
+			g.linef("%s := %s", vn, ev)
 			g.linef("_ = %s", vn)
 		case "match_bind":
 			colVars := g.emitMatchCols(i.matchCols, lookup)
@@ -927,7 +1070,8 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 				if row.failExpr != nil {
 					g.emitFail(row.failExpr, lookup)
 				} else {
-					g.linef("%s = %s", res, g.exprCode(row.valExpr, lookup))
+					ev := g.emitExpr(row.valExpr, lookup)
+					g.linef("%s = %s", res, ev)
 				}
 				if !allWild {
 					g.linef("}")

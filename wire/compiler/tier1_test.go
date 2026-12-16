@@ -138,8 +138,6 @@ func TestFari2Tier1Errors(t *testing.T) {
 		{"num_float", "fari 2\ninput x 3.5\n" + okFrame, "invalid decimal"},
 		{"num_underscore", "fari 2\ninput x 1_000\n" + okFrame, "invalid decimal"},
 		{"num_overflow", "fari 2\ninput x 18446744073709551616\n" + okFrame, "uint64"},
-		{"num_unit_duration_tier2", "fari 2\ninput x 90s\n" + okFrame, "invalid decimal"},
-		{"num_unit_percent_tier2", "fari 2\ninput x 4%\n" + okFrame, "invalid decimal"},
 
 		// Comparisons & compile-time kinds (§5.4).
 		{"cmp_undefined", "fari 2\nexpect nope == 1\n" + okFrame, "unknown payload"},
@@ -162,7 +160,6 @@ func TestFari2Tier1Errors(t *testing.T) {
 		{"bind_empty_say", "fari 2\nx = \"\"\ny = a <say> $x\n", "empty utterance"},
 		{"bind_collides_set", "fari 2\nset s \"a\"\ns = \"a\"\n" + okFrame, "duplicate"},
 		{"bind_missing_rhs", "fari 2\nx =\n" + okFrame, "expected expression"},
-		{"bind_tier2_plus", "fari 2\nx = 1 plus 2\n" + okFrame, "unexpected"},
 		{"bind_tier2_recourse", "fari 2\nx = \"a\" recourse \"b\"\n" + okFrame, "unexpected"},
 		{"bind_tier2_send", "fari 2\nx = send a to b <say> \"hi\"\n", "unexpected"},
 		{"bind_cond_rhs", "fari 2\ninput a 1\nx = a < 3\n" + okFrame, "unexpected"},
@@ -209,7 +206,6 @@ func TestFari2Tier1Errors(t *testing.T) {
 		{"match_stmt_scope_leak", "fari 2\ninput x 1\nmatch x\n_ -> local = a <say> \"hi\"\nend\nserve /l $local\n", "unknown payload"},
 		{"match_any_phrases", "fari 2\ninput s \"a\"\nphrases p \"a b\"\nr = match s\nany in p -> 1\n_ -> 2\nend\n" + okFrame, "requires a set"},
 		{"match_not_any", "fari 2\ninput s \"a\"\nset w \"a\"\nr = match s\nnot any in w -> 1\n_ -> 2\nend\n" + okFrame, "unexpected"},
-		{"match_tier2_between", "fari 2\ninput x 1\nr = match x\nbetween 1 and 2 -> 1\n_ -> 2\nend\n" + okFrame, "expected"},
 		{"match_tier2_recourse", "fari 2\ninput x 1\nr = match x\n_ -> 1\nrecourse -> 2\nend\n" + okFrame, "recourse"},
 		{"match_exceeds_branches", "fari 2\ninput x 1\n" + strings.Repeat("match x\n_ -> rest\nend\n", limits.V1.StreamIfs+1) + okFrame, "96 if"},
 		{"match_exceeds_work", "fari 2\ninput x 1\nrepeat 2000\nmatch x\n1 -> rest\n_ -> rest\nend\nend\n" + okFrame, "expanded work"},

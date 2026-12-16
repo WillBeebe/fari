@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"maps"
+	"math/bits"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,10 @@ type valKind uint8
 const (
 	kindUntagged valKind = iota // glyph literal, wire receipt, memory loop binding
 	kindPlain                   // unsigned decimal integer literal (uint64)
+	kindPercent                 // whole percent points (%)
+	kindDuration                // milliseconds (ms, s, m, h, d)
+	kindCount                   // decimal counts (k, M, G)
+	kindSize                    // binary sizes (KiB, MiB, GiB)
 	kindText                    // string literal (including "")
 )
 
@@ -24,6 +29,14 @@ func (k valKind) String() string {
 	switch k {
 	case kindPlain:
 		return "plain number"
+	case kindPercent:
+		return "percent"
+	case kindDuration:
+		return "duration"
+	case kindCount:
+		return "count"
+	case kindSize:
+		return "size"
 	case kindText:
 		return "text"
 	default:
@@ -32,7 +45,27 @@ func (k valKind) String() string {
 }
 
 func (k valKind) isNumeric() bool {
-	return k == kindPlain
+	return k >= kindPlain && k <= kindSize
+}
+
+type unitSpec struct {
+	kind valKind
+	mult uint64
+}
+
+var unitSpecs = map[string]unitSpec{
+	"%":   {kindPercent, 1},
+	"ms":  {kindDuration, 1},
+	"s":   {kindDuration, 1_000},
+	"m":   {kindDuration, 60_000},
+	"h":   {kindDuration, 3_600_000},
+	"d":   {kindDuration, 86_400_000},
+	"k":   {kindCount, 1_000},
+	"M":   {kindCount, 1_000_000},
+	"G":   {kindCount, 1_000_000_000},
+	"KiB": {kindSize, 1024},
+	"MiB": {kindSize, 1048576},
+	"GiB": {kindSize, 1073741824},
 }
 
 type inputForm uint8
@@ -66,6 +99,8 @@ type exprKind uint8
 const (
 	exprLit exprKind = iota
 	exprIdent
+	exprBin    // left op right: plus, minus, times, divided by, percent of
+	exprMinMax // min(args...) / max(args...)
 )
 
 type expr struct {
@@ -78,17 +113,22 @@ type expr struct {
 	strVal string
 	isNum  bool
 	numVal uint64
+	op     string
+	left   *expr
+	right  *expr
+	args   []*expr
 }
 
 type condKind uint8
 
 const (
-	condCmp   condKind = iota // left op right (== != < <= > >=)
-	condSet                   // left op setName (in, any_in, starts, contains)
-	condEmpty                 // empty left
-	condNot                   // not a
-	condAnd                   // a and b
-	condOr                    // a or b
+	condCmp     condKind = iota // left op right (== != < <= > >=)
+	condBetween                 // left between lo and hi
+	condSet                     // left op setName (in, any_in, starts, contains)
+	condEmpty                   // empty left
+	condNot                     // not a
+	condAnd                     // a and b
+	condOr                      // a or b
 )
 
 type cond struct {
@@ -96,6 +136,7 @@ type cond struct {
 	op      string
 	left    *expr
 	right   *expr
+	lo, hi  *expr
 	setName string
 	a, b    *cond
 }
@@ -105,6 +146,7 @@ type cellKind uint8
 const (
 	cellWild cellKind = iota
 	cellCmp
+	cellBetween
 	cellSet
 	cellEmpty
 )
@@ -114,6 +156,7 @@ type matchCell struct {
 	neg     bool
 	op      string
 	right   *expr
+	lo, hi  *expr
 	setName string
 }
 
@@ -209,6 +252,34 @@ func encodeUint64(n uint64) []uint16 {
 		n >>= 4
 	}
 	return append([]uint16(nil), buf[i:]...)
+}
+
+func parseNumberOrUnit(l line, raw string) (valKind, uint64, []uint16, error) {
+	i := 0
+	for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
+		i++
+	}
+	digits, suffix := raw[:i], raw[i:]
+	if suffix == "" {
+		n, toks, err := parseDecimal(l, digits)
+		return kindPlain, n, toks, err
+	}
+	if strings.ContainsAny(raw, "._") {
+		return kindUntagged, 0, nil, l.err("invalid decimal integer %q", raw)
+	}
+	n, _, err := parseDecimal(l, digits)
+	if err != nil {
+		return kindUntagged, 0, nil, err
+	}
+	us, ok := unitSpecs[suffix]
+	if !ok {
+		return kindUntagged, 0, nil, l.err("unknown unit suffix %q in %q", suffix, raw)
+	}
+	hi, scaled := bits.Mul64(n, us.mult)
+	if hi != 0 {
+		return kindUntagged, 0, nil, l.err("unit literal %q exceeds uint64 range", raw)
+	}
+	return us.kind, scaled, encodeUint64(scaled), nil
 }
 
 func parseDecimal(l line, raw string) (uint64, []uint16, error) {
@@ -383,11 +454,11 @@ func (p *exprParser) parseLiteral() (*expr, error) {
 		return &expr{kind: exprLit, vkind: kindText, count: len(tokens), tokens: tokens, isStr: true, strVal: t.text}, nil
 	case tokNum:
 		p.pos++
-		n, tokens, err := parseDecimal(p.line, t.text)
+		vk, n, tokens, err := parseNumberOrUnit(p.line, t.text)
 		if err != nil {
 			return nil, err
 		}
-		return &expr{kind: exprLit, vkind: kindPlain, count: len(tokens), tokens: tokens, isNum: true, numVal: n}, nil
+		return &expr{kind: exprLit, vkind: vk, count: len(tokens), tokens: tokens, isNum: true, numVal: n}, nil
 	case tokOp:
 		if t.text == "-" || t.text == "+" {
 			return nil, p.line.err("signed decimal literals are not supported")
@@ -398,7 +469,126 @@ func (p *exprParser) parseLiteral() (*expr, error) {
 	}
 }
 
+func (p *exprParser) unifyNumericKind(op string, kinds ...valKind) (valKind, error) {
+	unified := kindUntagged
+	for _, k := range kinds {
+		if k == kindText {
+			return kindUntagged, p.line.err("operator %s cannot use text", op)
+		}
+		if k == kindUntagged {
+			continue
+		}
+		if unified != kindUntagged && unified != k {
+			return kindUntagged, p.line.err("operator %s cannot combine %s and %s", op, unified, k)
+		}
+		unified = k
+	}
+	return unified, nil
+}
+
+func (p *exprParser) checkBinKind(op string, lk, rk valKind) (valKind, error) {
+	if lk == kindText || rk == kindText {
+		return kindUntagged, p.line.err("operator %s cannot use text", op)
+	}
+	switch op {
+	case "plus", "minus":
+		return p.unifyNumericKind(op, lk, rk)
+	case "times":
+		if lk == kindPlain {
+			return rk, nil
+		}
+		if rk == kindPlain {
+			return lk, nil
+		}
+		if lk == kindUntagged {
+			return rk, nil
+		}
+		if rk == kindUntagged {
+			return lk, nil
+		}
+		return kindUntagged, p.line.err("operator times cannot multiply %s and %s", lk, rk)
+	case "divided by":
+		if rk == kindPlain {
+			return lk, nil
+		}
+		if lk == kindUntagged || rk == kindUntagged {
+			return kindUntagged, nil
+		}
+		if lk == rk {
+			return kindPlain, nil
+		}
+		return kindUntagged, p.line.err("operator divided by cannot divide %s by %s", lk, rk)
+	case "percent of":
+		if lk != kindPercent && lk != kindPlain && lk != kindUntagged {
+			return kindUntagged, p.line.err("operator percent of requires percent or plain left operand, got %s", lk)
+		}
+		return rk, nil
+	}
+	return kindUntagged, nil
+}
+
 func (p *exprParser) parseValueExpr() (*expr, error) {
+	left, err := p.parseMulExpr()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokWord && (p.peek().text == "plus" || p.peek().text == "minus") {
+		op := p.next().text
+		right, err := p.parseMulExpr()
+		if err != nil {
+			return nil, err
+		}
+		vk, err := p.checkBinKind(op, left.vkind, right.vkind)
+		if err != nil {
+			return nil, err
+		}
+		left = &expr{kind: exprBin, op: op, vkind: vk, count: 16, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseMulExpr() (*expr, error) {
+	left, err := p.parsePrimaryExpr()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokWord {
+		op := ""
+		switch p.peek().text {
+		case "times":
+			p.pos++
+			op = "times"
+		case "divided":
+			p.pos++
+			if p.peek().kind != tokWord || p.peek().text != "by" {
+				return nil, p.line.err("expected 'by' after 'divided'")
+			}
+			p.pos++
+			op = "divided by"
+		case "percent":
+			p.pos++
+			if p.peek().kind != tokWord || p.peek().text != "of" {
+				return nil, p.line.err("expected 'of' after 'percent'")
+			}
+			p.pos++
+			op = "percent of"
+		default:
+			return left, nil
+		}
+		right, err := p.parsePrimaryExpr()
+		if err != nil {
+			return nil, err
+		}
+		vk, err := p.checkBinKind(op, left.vkind, right.vkind)
+		if err != nil {
+			return nil, err
+		}
+		left = &expr{kind: exprBin, op: op, vkind: vk, count: 16, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 	t := p.peek()
 	if t.kind == tokOp && t.text == "(" {
 		p.pos++
@@ -411,6 +601,40 @@ func (p *exprParser) parseValueExpr() (*expr, error) {
 		}
 		p.pos++
 		return inner, nil
+	}
+	if t.kind == tokWord && (t.text == "min" || t.text == "max") {
+		fn := p.next().text
+		if p.peek().kind != tokOp || p.peek().text != "(" {
+			return nil, p.line.err("expected '(' after %s", fn)
+		}
+		p.pos++
+		var args []*expr
+		var kinds []valKind
+		for {
+			arg, err := p.parseValueExpr()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, arg)
+			kinds = append(kinds, arg.vkind)
+			if p.peek().kind == tokOp && p.peek().text == "," {
+				p.pos++
+				continue
+			}
+			if p.peek().kind == tokOp && p.peek().text == ")" {
+				p.pos++
+				break
+			}
+			return nil, p.line.err("expected ',' or ')' in %s(...)", fn)
+		}
+		if len(args) < 2 {
+			return nil, p.line.err("%s requires at least 2 arguments", fn)
+		}
+		vk, err := p.unifyNumericKind(fn, kinds...)
+		if err != nil {
+			return nil, err
+		}
+		return &expr{kind: exprMinMax, op: fn, vkind: vk, count: 16, args: args}, nil
 	}
 	if t.kind == tokGlyph || t.kind == tokString || t.kind == tokNum || (t.kind == tokOp && (t.text == "-" || t.text == "+")) {
 		return p.parseLiteral()
@@ -444,7 +668,7 @@ func isBinaryPredOp(t tok) bool {
 	}
 	if t.kind == tokWord {
 		switch t.text {
-		case "in", "starts", "contains":
+		case "in", "starts", "contains", "between":
 			return true
 		}
 	}
@@ -584,6 +808,24 @@ func (p *exprParser) parseBinaryPredRHS(lhs *expr) (*cond, error) {
 		}
 		return &cond{kind: condCmp, op: op.text, left: lhs, right: rhs}, nil
 	}
+	if op.kind == tokWord && op.text == "between" {
+		lo, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().kind != tokWord || p.peek().text != "and" {
+			return nil, p.line.err("expected 'and' in between predicate")
+		}
+		p.pos++
+		hi, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.unifyNumericKind("between", lhs.vkind, lo.vkind, hi.vkind); err != nil {
+			return nil, err
+		}
+		return &cond{kind: condBetween, left: lhs, lo: lo, hi: hi}, nil
+	}
 	if op.kind == tokWord && (op.text == "in" || op.text == "starts" || op.text == "contains") {
 		nameTok := p.next()
 		if nameTok.kind != tokWord || !identifier.MatchString(nameTok.text) {
@@ -641,6 +883,25 @@ func (p *exprParser) parseCell(colKind valKind) (matchCell, error) {
 			return matchCell{}, err
 		}
 		return matchCell{kind: cellCmp, neg: neg, op: t.text, right: rhs}, nil
+	}
+	if t.kind == tokWord && t.text == "between" {
+		p.pos++
+		lo, err := p.parseValueExpr()
+		if err != nil {
+			return matchCell{}, err
+		}
+		if p.peek().kind != tokWord || p.peek().text != "and" {
+			return matchCell{}, p.line.err("expected 'and' in between match cell")
+		}
+		p.pos++
+		hi, err := p.parseValueExpr()
+		if err != nil {
+			return matchCell{}, err
+		}
+		if _, err := p.unifyNumericKind("between", colKind, lo.vkind, hi.vkind); err != nil {
+			return matchCell{}, err
+		}
+		return matchCell{kind: cellBetween, neg: neg, lo: lo, hi: hi}, nil
 	}
 	if t.kind == tokWord && (t.text == "in" || t.text == "starts" || t.text == "contains") {
 		p.pos++
@@ -779,12 +1040,12 @@ func (c *compiler) parseInputs() error {
 			ni.form, ni.vkind, ni.tokens, ni.strDefault = inputString, kindText, tokens, def.text
 			c.names[name] = value{count: c.lim.InputSymbols, vkind: kindText}
 		case tokNum:
-			n, tokens, err := parseDecimal(l, def.text)
+			vk, n, tokens, err := parseNumberOrUnit(l, def.text)
 			if err != nil {
 				return err
 			}
-			ni.form, ni.vkind, ni.tokens, ni.numDefault = inputNum, kindPlain, tokens, n
-			c.names[name] = value{count: 16, vkind: kindPlain}
+			ni.form, ni.vkind, ni.tokens, ni.numDefault = inputNum, vk, tokens, n
+			c.names[name] = value{count: 16, vkind: vk}
 		default:
 			return l.err("input %q default must be a glyph, string, or unsigned decimal literal", name)
 		}
@@ -1068,6 +1329,25 @@ func findTopLevelBecause(s string) int {
 	return -1
 }
 
+func (c *compiler) legacyCompareInstr(l line) (*instruction, bool, error) {
+	m := compare.FindStringSubmatch(l.text)
+	if m == nil || c.isReserved(m[2]) || c.isReserved(m[4]) {
+		return nil, false, nil
+	}
+	lv, err := c.payload(l, m[2])
+	if err != nil {
+		return nil, true, err
+	}
+	rv, err := c.payload(l, m[4])
+	if err != nil {
+		return nil, true, err
+	}
+	if lv.vkind != kindUntagged && rv.vkind != kindUntagged && lv.vkind != rv.vkind {
+		return nil, true, l.err("operator %s cannot compare %s and %s", m[3], lv.vkind, rv.vkind)
+	}
+	return &instruction{line: l, op: m[1], left: m[2], test: m[3], right: m[4]}, true, nil
+}
+
 // parseFari2Stmt handles fari 2 statements that go beyond fari 1 grammar.
 // It returns handled=false when the line should fall through to fari 1 send/memory/serve handling.
 func (c *compiler) parseFari2Stmt(l line) (bool, error) {
@@ -1104,20 +1384,11 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 		if strings.HasPrefix(l.text, "if recalled") {
 			return false, nil
 		}
-		// Keep legacy bare "if a == b" identical when no fari 2 expr/kind error applies.
-		if m := compare.FindStringSubmatch(l.text); m != nil && !c.isReserved(m[2]) && !c.isReserved(m[4]) {
-			lv, err := c.payload(l, m[2])
+		if ins, matched, err := c.legacyCompareInstr(l); matched {
 			if err != nil {
 				return true, err
 			}
-			rv, err := c.payload(l, m[4])
-			if err != nil {
-				return true, err
-			}
-			if lv.vkind != kindUntagged && rv.vkind != kindUntagged && lv.vkind != rv.vkind {
-				return true, l.err("operator %s cannot compare %s and %s", m[3], lv.vkind, rv.vkind)
-			}
-			c.ir = append(c.ir, &instruction{line: l, op: "if", left: m[2], test: m[3], right: m[4]})
+			c.ir = append(c.ir, ins)
 			return true, c.branch(l)
 		}
 		toks, err := lexLine(l, l.text)
@@ -1135,19 +1406,11 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 		return true, l.err("expected condition after 'if'")
 	}
 	if strings.HasPrefix(l.text, "expect ") || strings.HasPrefix(l.text, "expect\t") {
-		if m := compare.FindStringSubmatch(l.text); m != nil && !c.isReserved(m[2]) && !c.isReserved(m[4]) {
-			lv, err := c.payload(l, m[2])
+		if ins, matched, err := c.legacyCompareInstr(l); matched {
 			if err != nil {
 				return true, err
 			}
-			rv, err := c.payload(l, m[4])
-			if err != nil {
-				return true, err
-			}
-			if lv.vkind != kindUntagged && rv.vkind != kindUntagged && lv.vkind != rv.vkind {
-				return true, l.err("operator %s cannot compare %s and %s", m[3], lv.vkind, rv.vkind)
-			}
-			c.ir = append(c.ir, &instruction{line: l, op: "expect", left: m[2], test: m[3], right: m[4]})
+			c.ir = append(c.ir, ins)
 			return true, nil
 		}
 		toks, err := lexLine(l, l.text)
@@ -1411,8 +1674,16 @@ func splitMatchArrow(l line) (string, string, error) {
 }
 
 func collectExprRefs(e *expr, out *[]string) {
-	if e != nil && e.kind == exprIdent {
+	if e == nil {
+		return
+	}
+	if e.kind == exprIdent {
 		*out = append(*out, e.name)
+	}
+	collectExprRefs(e.left, out)
+	collectExprRefs(e.right, out)
+	for _, arg := range e.args {
+		collectExprRefs(arg, out)
 	}
 }
 
@@ -1422,6 +1693,8 @@ func collectCondRefs(cd *cond, out *[]string) {
 	}
 	collectExprRefs(cd.left, out)
 	collectExprRefs(cd.right, out)
+	collectExprRefs(cd.lo, out)
+	collectExprRefs(cd.hi, out)
 	collectCondRefs(cd.a, out)
 	collectCondRefs(cd.b, out)
 }
@@ -1442,6 +1715,8 @@ func (i *instruction) refs() []string {
 	for _, row := range i.matchRows {
 		for _, cell := range row.cells {
 			collectExprRefs(cell.right, &out)
+			collectExprRefs(cell.lo, &out)
+			collectExprRefs(cell.hi, &out)
 		}
 		collectExprRefs(row.valExpr, &out)
 		collectExprRefs(row.failExpr, &out)

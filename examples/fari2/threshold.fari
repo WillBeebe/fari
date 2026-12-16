@@ -1,0 +1,28 @@
+# Threshold gate with Fari 2 unit literals, arithmetic, min/max, and between.
+fari 2
+input elapsed     0ms
+input budget      30s
+input reserve     25%
+input items       2k
+input payload     1MiB
+input max_payload 64MiB
+input factor      1
+
+expect budget > 0s because "budget must be positive"
+expect (items plus 1k) divided by 1k between 1 and 100 because "item count out of range"
+
+headroom = max_payload minus payload
+burst_budget = budget times factor
+soft_cap = reserve percent of burst_budget
+floor_cap = min(budget, (100% minus reserve) percent of budget)
+used_cap = max(elapsed, 0ms)
+
+verdict = match used_cap | headroom | items
+    > burst_budget              | _      | _     -> "reject_timeout"
+    > floor_cap                 | < 4MiB | _     -> "throttle_memory"
+    between soft_cap and budget | _      | >= 5k -> "throttle_queue"
+    _                           | _      | _     -> "allow"
+end
+
+answer = a <say> $verdict
+serve /decision $answer
