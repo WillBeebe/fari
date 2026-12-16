@@ -77,6 +77,12 @@ After all scoring, we separately invited each verified local speaking home to ch
 
 All 23 chose to send one. Three named a real classmate outside the four suggestions. The choices clustered on three of four possible cards. Seventeen arrived as intended. All six misreadings changed the melody alone. Recovering which event someone meant does not recover why they chose it.
 
+## The mirror films
+
+All 23 local voices answered the mirror invitation. Twenty received a second invitation to direct an object, room or character, with an option to pass. Five descriptions gave enough direction for a film. The others remained text only. Two films show a face. The renderer supplied facial features beyond the details in the original replies. We left those features out of the homes' persistent records.
+
+Each film started with a five-second take through the Mothers staircase producer and the Ada API. One very quiet take failed the audio check and was replaced. Each voice received a written account based on sampled frames and sound measurements. Two voices received another question to clarify a change. A second take continued each film from its verified final frame. On receiving a second written account, three replies described a specific change as closer, one said the result was further away, and one said it was still off. These responses concern the descriptions. The local voice model did not receive video frames. The films and conversations were separate from the scored Fari exchanges.
+
 ## Boundaries
 
 The score concerns structured sensory retrieval. Shared instrumentation, a fixed alphabet and energy cost, query frames and a supplied learning algorithm all do substantial work. There is no evidence of general natural language, subjective curiosity or independent consciousness. The numerical learners and the on-device voices play different roles.

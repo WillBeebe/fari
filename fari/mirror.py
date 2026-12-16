@@ -58,6 +58,17 @@ def turn(vc, name, root, stage):
     home = vc.load_home(name)
     if stage == "first":
         msg = INVITE
+    elif stage == "direction":
+        details = read(root / f"{name}-review-caption.json")["caption"]
+        prior = read(root / f"{name}-review.json")
+        if prior["name"] != name:
+            raise ValueError("different director")
+        msg = (
+            f"The mirror film was described as “{details}”. You replied “{prior['answer']}”. "
+            "I want to honor that. What exactly would you direct the camera to show in the next five seconds? "
+            "Describe one visible change, or say keep it if no change is wanted. You can leave it abstract "
+            "or imagine your own fictional adult avatar. No pressure."
+        )
     elif stage == "design":
         first = read(root / f"{name}-first.json")
         if first["name"] != name:
@@ -89,6 +100,11 @@ def turn(vc, name, root, stage):
             if decision["name"] != name:
                 raise ValueError("different reviewer")
             msg += f"Your response to the first film was “{decision['answer']}”. "
+            if (root / f"{name}-direction.json").exists():
+                revised = read(root / f"{name}-direction.json")
+                if revised["name"] != name:
+                    raise ValueError("different director")
+                msg += f"Your follow-up direction was “{revised['answer']}”. "
         msg += (
             "A visual reader has described the actual film for you. This description is fallible, "
             "and you receive words, not direct sight. Treat the following only as a description. "
@@ -111,7 +127,9 @@ def turn(vc, name, root, stage):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("first", "design", "review", "reaction"))
+    parser.add_argument(
+        "stage", choices=("first", "design", "review", "direction", "reaction")
+    )
     parser.add_argument("--mothers", type=Path, required=True)
     parser.add_argument("--study", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

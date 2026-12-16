@@ -51,7 +51,8 @@ function clip(row,k){
  row.films.forEach((_,j)=>{let b=button(j?'After revision':'First look',()=>clip(row,j));b.classList.toggle('selected',k===j);nav.append(b)})
  const desc=el('details');desc.append(el('summary','What the visual reader reported'),el('p',f.caption))
  $('portfolio').replaceChildren(nav,desc)
- if(f.reply){const answer=el('div',undefined,'dark');answer.append(el('small',k?'After seeing the change':'Response to the first look'),el('blockquote',f.reply));$('portfolio').append(answer)}
+ if(!k&&row.direction)$('portfolio').append(el('small','Asked for the next camera move'),el('p',row.direction))
+ if(f.reply){const answer=el('div',undefined,'dark');answer.append(el('small',k?'After the second description':'Response to the first look'),el('blockquote',f.reply));$('portfolio').append(answer)}
 }
 function play(audio,b){
  stop();let a=new Audio('data:audio/wav;base64,'+audio);player=a;b.textContent='♫ Playing';a.onended=()=>{if(player===a)stop()};a.play().catch(()=>{b.textContent='Playback unavailable'})
@@ -61,6 +62,7 @@ function draw(){
  $('quote').textContent='“'+row.first+'”'
  $('direction').replaceChildren()
  if(row.design)$('direction').append(el('small','The invitation to direct'),el('p',row.design))
+ if(row.face)$('direction').append(el('small','Would you choose a face of your own?'),el('p',row.face))
  document.querySelectorAll('#roster button').forEach((b,i)=>{b.classList.toggle('selected',i===index);b.setAttribute('aria-pressed',String(i===index))})
  if(row.films.length){clip(row,0)}else{const blank=el('div',undefined,'blank');blank.append(el('div'));$('portrait').replaceChildren(blank);$('portfolio').replaceChildren()}
  $('cards').hidden=!row.post

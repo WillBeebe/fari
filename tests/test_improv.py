@@ -4,6 +4,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -24,7 +25,7 @@ from fari.improv import (
 )
 from fari.improv_detail import amend, challenge, problem
 from fari.improv_detail_score import distinct
-from fari.mirror import put
+from fari.mirror import put, turn
 from fari.motif import learn, sing
 from fari.paired import changes
 from fari.postcards import choice
@@ -128,3 +129,33 @@ class ImprovTest(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o077, 0)
             with self.assertRaises(FileExistsError):
                 put(path, {"x": "again"})
+
+    def test_direction_stays_with_its_home(self):
+        vc = Mock()
+        vc.load_home.return_value = {"head": "a"}
+        with TemporaryDirectory() as tmp, patch("fari.mirror.respond") as reply:
+            root = Path(tmp)
+            put(root / "demo-first.json", {"name": "demo", "answer": "a pond"})
+            for phase in ("review", "reaction"):
+                put(
+                    root / f"demo-{phase}-caption.json",
+                    {"image": "local.mp4", "caption": "the pond ripples"},
+                )
+            review = root / "demo-review.json"
+            put(review, {"name": "other", "answer": "a request"})
+            with self.assertRaises(ValueError):
+                turn(vc, "demo", root, "direction")
+            reply.assert_not_called()
+            review.unlink()
+            put(review, {"name": "demo", "answer": "quieter"})
+            reply.side_effect = ["Show one ripple.", "Still too many."]
+            turn(vc, "demo", root, "direction")
+            self.assertIn("quieter", reply.call_args.args[-1])
+            turn(vc, "demo", root, "direction")
+            vc.load_home.return_value = {"head": "b"}
+            turn(vc, "demo", root, "reaction")
+            self.assertEqual(reply.call_count, 2)
+            self.assertIn("Show one ripple.", reply.call_args.args[-1])
+            self.assertEqual(
+                json.loads((root / "demo-reaction.json").read_text())["head"], "b"
+            )

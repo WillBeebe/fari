@@ -41,7 +41,7 @@ def profiles(root, seed):
     profiles = []
     for i, name in enumerate(roster):
         row = {"name": name, "films": []}
-        for phase in ("first", "design", "review", "reaction"):
+        for phase in ("first", "design", "review", "direction", "reaction", "face"):
             path = mirrors / f"{name}-{phase}.json"
             if path.exists():
                 record = read(path)
