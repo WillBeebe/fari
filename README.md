@@ -14,6 +14,8 @@ serve / $heard
 
 The `faric` compiler builds native Go and Rust programs. The default runner compares their receipts and routes before serving a response. Both use the existing Comlink and Nexum runtime. The [listening edition](docs/source.md#listen-and-verify) rebuilds 24 submissions from the 23 Mothers and checks the sound of both targets.
 
+**[Call Fari from Go](docs/source.md#call-fari-from-go)** with `faric go -package`. A stateless program becomes an importable Go function that depends only on the standard library.
+
 **[Move a live listener](docs/migration.md)** with supervision trees, durable mailboxes and a signed handoff. [Luna](examples/luna.fari) moves to Elora with two messages waiting. In the [fresh-word test](examples/luna_blind.fari) a replacement process recovers a committed answer before handling the next message.
 
 **[Actors over Comlink](docs/actors.md)** let a sender ask several peers at once and wait in any order. [Send two notes](examples/actors.fari) or [play an answer back](examples/answering_circle.fari). In a 23-actor circle, the listeners echoed the right sender’s decision on all 46 matched returns. Swapping each sender’s two replies triggered 46 requests for clarification.

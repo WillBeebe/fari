@@ -17,6 +17,7 @@ import (
 
 const usage = `usage: faric check file.fari
        faric go [-o file.go] file.fari
+       faric go -package name [-func Run] [-route /path] [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
@@ -37,6 +38,12 @@ func command(args []string) error {
 	op := args[0]
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var output string
+	var library compiler.GoLibraryOptions
+	if op == "go" {
+		fs.StringVar(&library.Package, "package", "", "emit an importable Go package")
+		fs.StringVar(&library.Function, "func", "Run", "Go library function name")
+		fs.StringVar(&library.Route, "route", "", "Fari route to return from the Go function")
+	}
 	target := "both"
 	if op == "build" || op == "run" {
 		fs.StringVar(&target, "target", "both", "both, go or rust")
@@ -54,6 +61,16 @@ func command(args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
+	var libraryMode bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "package", "func", "route":
+			libraryMode = true
+		}
+	})
+	if libraryMode && library.Package == "" {
+		return errors.New("Go library output requires a nonempty -package")
+	}
 	if fs.NArg() == 0 || op != "run" && fs.NArg() != 1 || filepath.Ext(fs.Arg(0)) != ".fari" {
 		return errors.New(usage)
 	}
@@ -70,7 +87,13 @@ func command(args []string) error {
 	if err != nil {
 		return err
 	}
-	files, err := compiler.Generate(src)
+	var files *compiler.Sources
+	if libraryMode {
+		files = &compiler.Sources{}
+		files.Go, err = compiler.CompileGoLibrary(src, library)
+	} else {
+		files, err = compiler.Generate(src)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}

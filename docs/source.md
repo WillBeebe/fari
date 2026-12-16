@@ -33,6 +33,28 @@ The handler reads a snapshot of completed text. It cannot access the handsets, c
 
 [The same program in glyphs](../examples/server-glyphs.fari) shows the exact encoding. [The streaming version](../examples/hello.fari) splits the message into two frames. Run `bin/faric run examples/hello.fari -text` to see the assembled message and the returned echo.
 
+## Call Fari from Go
+
+Use `-package` to translate a stateless program into a Go source file in an existing module. For example, from the Fari checkout you can build a small package in a temporary module.
+
+```sh
+out=$(mktemp -d)
+mkdir "$out/greeting"
+go -C "$out" mod init example.org/demo
+bin/faric go -package greeting -func Hello -route / \
+  -o "$out/greeting/hello.go" examples/server.fari
+go -C "$out" test ./...
+```
+
+Import `example.org/demo/greeting` from the same module and call
+`text, err := greeting.Hello(nil)`. The result is `"Hello, world!"` without the HTTP newline. The generated file uses only the Go standard library. Omit `-o` to write it to stdout.
+
+* The function defaults to `Run`. Its argument is `[]uint16`. Pass `nil` for the default performance. A program declaring `input` also accepts a replacement of 1–256 symbols in the range 0–15.
+* With `-route /path` the function returns `(string, error)`. The route must be declared in the program and reached on the selected path. The entire program must succeed, including any later expectations or other route registrations.
+* Without `-route`, `Run` returns `(RunResult, error)`. The result contains `Last []uint16` for the last completed payload and `Routes map[string]string` for all served text. Renaming the function also renames its result type.
+
+The compiler checks the same frame references and control paths as the executable targets. The generated function evaluates payloads locally, without opening handsets, signing receipts, starting a server or playing audio. Actor and memory programs require an executable. Use `faric run` with `-wav` to hear the same source and input.
+
 ## From receipts to decisions
 
 * Start a UTF-8 file with `fari 1`. Write one instruction per line. Blank lines and comments beginning with `#` outside a literal are ignored. Names start with a lowercase ASCII letter and may contain lowercase letters, digits and underscores.

@@ -35,6 +35,8 @@ type value struct {
 }
 
 type compiler struct {
+	defaults              []uint16
+	actorProgram          bool
 	ir                    []*instruction
 	lines                 []line
 	paths                 []link.Checker
@@ -64,6 +66,20 @@ func Compile(src []byte) ([]byte, error) {
 
 // Generate validates all paths once and lowers the same instructions into both languages.
 func Generate(src []byte) (*Sources, error) {
+	c, err := parseSource(src)
+	if err != nil {
+		return nil, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(src))
+	if c.actorProgram {
+		return c.actors(digest)
+	}
+	return emit(digest, c.defaults, c.ir)
+}
+
+// parseSource checks all stream paths before any backend emits code. Actors
+// have their own grammar and are handed off after the common declarations.
+func parseSource(src []byte) (*compiler, error) {
 	if len(src) > MaxSource || !utf8.Valid(src) || bytes.IndexByte(src, 0) >= 0 {
 		return nil, fmt.Errorf("expected UTF-8 source up to 1 MiB without NUL")
 	}
@@ -83,7 +99,6 @@ func Generate(src []byte) (*Sources, error) {
 		return nil, fmt.Errorf("expected 'fari 1' as the first instruction")
 	}
 	c.lines = c.lines[1:]
-	var defaults []uint16
 	if len(c.lines) > 0 {
 		l := c.lines[0]
 		f := strings.Fields(l.text)
@@ -97,7 +112,7 @@ func Generate(src []byte) (*Sources, error) {
 			}
 			// Check every path against the longest possible replacement input.
 			c.names["input"] = value{count: 256}
-			defaults = tokens
+			c.defaults = tokens
 			c.lines = c.lines[1:]
 		}
 	}
@@ -107,10 +122,11 @@ func Generate(src []byte) (*Sources, error) {
 	if len(c.lines) > 0 {
 		first := strings.Fields(c.lines[0].text)
 		if (first[0] == "when" || first[0] == "spawn" || first[0] == "supervisor") && (len(first) < 2 || first[1] != "=") {
-			if defaults != nil {
+			if c.defaults != nil {
 				return nil, c.lines[0].err("actor programs use messages instead of input")
 			}
-			return c.actors(fmt.Sprintf("%x", sha256.Sum256(src)))
+			c.actorProgram = true
+			return c, nil
 		}
 	}
 	if err := c.block(); err != nil {
@@ -125,7 +141,7 @@ func Generate(src []byte) (*Sources, error) {
 	if c.sends == 0 {
 		return nil, fmt.Errorf("expected at least one frame")
 	}
-	return emit(fmt.Sprintf("%x", sha256.Sum256(src)), defaults, c.ir)
+	return c, nil
 }
 
 func (c *compiler) finish() error {
