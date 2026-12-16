@@ -1,0 +1,5 @@
+fari 1
+hello = a <say> "Hello, world!"
+heard = b <echo> $hello @hello
+expect heard == hello
+serve / $heard

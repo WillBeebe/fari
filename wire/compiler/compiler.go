@@ -1,0 +1,312 @@
+// Package compiler type checks Fari source and emits Go and Rust programs.
+// It never evaluates source as host code, shells out or opens a handset.
+package compiler
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
+)
+
+const MaxSource = 1 << 20
+
+type line struct {
+	num  int
+	text string
+}
+
+func (l line) err(f string, args ...any) error {
+	return fmt.Errorf("line %d: %s", l.num, fmt.Sprintf(f, args...))
+}
+
+// Synthetic IDs are used only by the static wire checker. At runtime each
+// reference comes from the signed receipt of that particular execution.
+type value struct {
+	id, kind   string
+	count      int
+	definition *instruction
+}
+
+type compiler struct {
+	ir              []*instruction
+	lines           []line
+	paths           []link.Checker
+	names           map[string]value
+	parts           map[string]int
+	branches, sends int
+}
+
+var (
+	quoted  = regexp.MustCompile(`^([a-z][a-z0-9_]*\s*=\s*[ab]\s+<[a-z]+>)\s+"([^"]*)"(\s+@[a-z][a-z0-9_]*)?$`)
+	serve   = regexp.MustCompile(`^serve\s+(/[a-zA-Z0-9/_-]*)\s+\$([a-z][a-z0-9_]*)$`)
+	send    = regexp.MustCompile(`^([a-z][a-z0-9_]*)\s*=\s*([ab])\s+<([a-z]+)>([^\s]*)(?:\s+\$([a-z][a-z0-9_]*))?(?:\s+@([a-z][a-z0-9_]*))?$`)
+	compare = regexp.MustCompile(`^(if|expect)\s+([a-z][a-z0-9_]*)\s*(==|!=)\s*([a-z][a-z0-9_]*)$`)
+)
+
+// Compile preserves the single-target API for callers interested in Go.
+func Compile(src []byte) ([]byte, error) {
+	files, err := Generate(src)
+	if err != nil {
+		return nil, err
+	}
+	return files.Go, nil
+}
+
+// Generate validates all paths once and lowers the same instructions into both languages.
+func Generate(src []byte) (*Sources, error) {
+	if len(src) > MaxSource || !utf8.Valid(src) || bytes.IndexByte(src, 0) >= 0 {
+		return nil, fmt.Errorf("expected UTF-8 source up to 1 MiB without NUL")
+	}
+	c := &compiler{names: map[string]value{}, parts: map[string]int{}, paths: []link.Checker{{}}}
+	i := 0
+	for raw := range bytes.Lines(src) {
+		i++
+		code := stripComment(string(raw))
+		if code = strings.TrimSpace(code); code != "" {
+			if len(c.lines) >= 256 {
+				return nil, line{i, code}.err("program exceeds 256 instructions")
+			}
+			c.lines = append(c.lines, line{i, code})
+		}
+	}
+	if len(c.lines) == 0 || c.lines[0].text != "fari 1" {
+		return nil, fmt.Errorf("expected 'fari 1' as the first instruction")
+	}
+	c.lines = c.lines[1:]
+	var defaults []uint16
+	if len(c.lines) > 0 {
+		l := c.lines[0]
+		f := strings.Fields(l.text)
+		if f[0] == "input" {
+			if len(f) != 2 {
+				return nil, l.err("expected input followed by default symbols")
+			}
+			tokens, err := notation.Parse(f[1])
+			if err != nil {
+				return nil, l.err("%v", err)
+			}
+			// Check every path against the longest possible replacement input.
+			c.names["input"] = value{count: 256}
+			defaults = tokens
+			c.lines = c.lines[1:]
+		}
+	}
+	if err := c.block(); err != nil {
+		return nil, err
+	}
+	if len(c.lines) > 0 {
+		return nil, c.lines[0].err("unexpected %s", c.lines[0].text)
+	}
+	if err := c.finish(); err != nil {
+		return nil, fmt.Errorf("at end of program: %w", err)
+	}
+	if c.sends == 0 {
+		return nil, fmt.Errorf("expected at least one frame")
+	}
+	return emit(fmt.Sprintf("%x", sha256.Sum256(src)), defaults, c.ir)
+}
+
+func (c *compiler) finish() error {
+	for i := range c.paths {
+		if err := c.paths[i].Finish(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *compiler) payload(l line, name string) (value, error) {
+	v, ok := c.names[name]
+	if !ok {
+		return v, l.err("unknown payload %q", name)
+	}
+	if v.kind == "part" || v.kind == "cancel" {
+		return v, l.err("cannot read provisional or cancelled payload %q", name)
+	}
+	if v.definition != nil {
+		v.definition.used = true
+	}
+	return v, nil
+}
+
+func (c *compiler) block() error {
+	for len(c.lines) > 0 {
+		l := c.lines[0]
+		if l.text == "else" || l.text == "end" {
+			return nil
+		}
+		c.lines = c.lines[1:]
+		if m := serve.FindStringSubmatch(l.text); m != nil {
+			value, err := c.payload(l, m[2])
+			if err != nil {
+				return err
+			}
+			if value.id == "" || value.count == 0 {
+				return l.err("serve needs a nonempty verified receipt")
+			}
+			c.ir = append(c.ir, &instruction{line: l, op: "serve", name: m[1], copyName: m[2]})
+			continue
+		}
+		if m := compare.FindStringSubmatch(l.text); m != nil {
+			_, err := c.payload(l, m[2])
+			if err != nil {
+				return err
+			}
+			_, err = c.payload(l, m[4])
+			if err != nil {
+				return err
+			}
+			c.ir = append(c.ir, &instruction{line: l, op: m[1], left: m[2], test: m[3], right: m[4]})
+			if m[1] == "if" {
+				if err := c.branch(l); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		// A literal is encoded exactly once. Its text can never introduce a
+		// frame kind, reference, comment or host-language instruction.
+		if q := quoted.FindStringSubmatch(l.text); q != nil {
+			if len(q[2]) > 128 {
+				return l.err("a text frame holds at most 128 ASCII bytes")
+			}
+			tokens := make([]uint16, 0, 2*len(q[2]))
+			for _, ch := range q[2] {
+				if ch < 32 || ch > 126 {
+					return l.err("expected printable ASCII in literal")
+				}
+				tokens = append(tokens, uint16(ch>>4), uint16(ch&15))
+			}
+			l.text = q[1] + notation.Spell(tokens) + q[3]
+		}
+		m := send.FindStringSubmatch(l.text)
+		if m == nil {
+			return l.err("expected name = a|b <kind> with optional symbols and @reply, if, expect or serve")
+		}
+		if err := c.frame(l, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A branch has local receipt names. Keep both wire histories after joining:
+// a later clarify must be legal even if the other path already answered.
+func (c *compiler) branch(l line) error {
+	c.branches++
+	if c.branches > 6 {
+		return l.err("at most six if statements per program")
+	}
+	if err := c.finish(); err != nil {
+		return l.err("finish streams before if: %v", err)
+	}
+	other := make([]link.Checker, len(c.paths))
+	for i := range c.paths {
+		other[i] = c.paths[i].Clone()
+	}
+	outer := c.names
+	arm := func() error {
+		c.names = maps.Clone(outer)
+		before := len(c.lines)
+		if err := c.block(); err != nil {
+			return err
+		}
+		if len(c.lines) == before {
+			return l.err("empty branch")
+		}
+		if err := c.finish(); err != nil {
+			return l.err("finish streams inside branch: %v", err)
+		}
+		return nil
+	}
+	if err := arm(); err != nil {
+		return err
+	}
+	if len(c.lines) > 0 && c.lines[0].text == "else" {
+		c.ir = append(c.ir, &instruction{op: "else"})
+		c.lines = c.lines[1:]
+		c.paths, other = other, c.paths
+		if err := arm(); err != nil {
+			return err
+		}
+	}
+	if len(c.lines) == 0 || c.lines[0].text != "end" {
+		return l.err("missing end for if")
+	}
+	c.lines = c.lines[1:]
+	c.ir = append(c.ir, &instruction{op: "end"})
+	c.paths = append(c.paths, other...)
+	c.names = outer
+	return nil
+}
+
+func (c *compiler) frame(l line, m []string) error {
+	name, who, kind, glyphs, copyName, reply := m[1], m[2], m[3], m[4], m[5], m[6]
+	if _, ok := c.names[name]; ok || name == "input" {
+		return l.err("duplicate or reserved name %q", name)
+	}
+	tokens, err := notation.Parse(glyphs)
+	if err != nil {
+		return l.err("%v", err)
+	}
+	n := len(tokens)
+	if copyName != "" {
+		if glyphs != "" {
+			return l.err("choose literal symbols or a $payload")
+		}
+		v, err := c.payload(l, copyName)
+		if err != nil {
+			return err
+		}
+		n = v.count
+	}
+	ref := ""
+	if reply != "" {
+		prior, ok := c.names[reply]
+		if !ok || prior.id == "" {
+			return l.err("unknown receipt @%s", reply)
+		}
+		ref = prior.id
+		prior.definition.used = true
+	}
+	id := fmt.Sprintf("%064x", l.num)
+	for i := range c.paths {
+		if err := c.paths[i].Accept(who, kind, n, ref, id); err != nil {
+			return l.err("%s: %v", name, err)
+		}
+	}
+	switch kind {
+	case "part":
+		c.parts[who] += n
+	case "end":
+		n += c.parts[who]
+		delete(c.parts, who)
+	case "cancel":
+		delete(c.parts, who)
+	}
+	ins := &instruction{line: l, op: "send", name: name, who: who, kind: kind, tokens: tokens, copyName: copyName, reply: reply}
+	c.ir = append(c.ir, ins)
+	c.names[name] = value{id, kind, n, ins}
+	c.sends++
+	return nil
+}
+
+func stripComment(s string) string {
+	inText := false
+	for i, r := range s {
+		if r == '"' {
+			inText = !inText
+		}
+		if r == '#' && !inText {
+			return s[:i]
+		}
+	}
+	return s
+}

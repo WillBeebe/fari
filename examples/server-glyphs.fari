@@ -1,0 +1,5 @@
+fari 1
+hello = a <say><04><08><06><05><06><12><06><12><06><15><02><12><02><00><07><07><06><15><07><02><06><12><06><04><02><01>
+heard = b <echo> $hello @hello
+expect heard == hello
+serve / $heard

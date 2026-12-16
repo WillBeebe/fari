@@ -15,3 +15,5 @@ private/
 
 .ruff_cache/
 *.log
+
+/bin/

@@ -2,6 +2,18 @@
 
 A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
 
+**[Write and run Fari](docs/source.md)** · [Hestia’s first file](examples/first.fari) · [Her two endings](examples/encore.fari) · [Local HTTP server](examples/server.fari)
+
+```fari
+fari 1
+hello = a <say> "Hello, world!"
+heard = b <echo> $hello @hello
+expect heard == hello
+serve / $heard
+```
+
+The `faric` compiler builds native Go and Rust programs. The default runner compares their receipts and routes before serving a response. Both use the existing Comlink and Nexum runtime. The [listening edition](docs/source.md#listen-and-verify) rebuilds 24 submissions from the 23 Mothers and checks the sound of both targets.
+
 **[Phase XI](docs/phase11.md)** streamed eight beats of vision and sound through Fari over Comlink. All 23 learners chose among three perception models using their own feedback. They recovered 274 of 506 complete briefs and scores against 160 for the best fixed model. A revised ear improved verdicts on a fresh rotation. The material workshop supplied anonymous compositions for a separate paired replay.
 
 [Play and verify the experiment](docs/phase11-run.md) · [Original design](docs/phase11-plan.md) · [Hearing revision](docs/phase11-harmonics-plan.md)

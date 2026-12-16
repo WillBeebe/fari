@@ -1,0 +1,17 @@
+fari 1
+# The listener comes in with a reading of her own.
+input <01><05><08><00><10><09><08><05>
+opening = a <part><01><03><05>
+song = a <end><00><10><09><08><05> @opening
+reading = b <echo> $input @song
+
+if reading != song
+    dissent = a <refer> @reading
+    question = b <which> @dissent
+    answer = a <clarify> $song @question
+    heard = b <echo> $answer @answer
+    expect heard == song
+else
+    coda = a <say><03><02><01> @reading
+    close = b <echo> $coda @coda
+end

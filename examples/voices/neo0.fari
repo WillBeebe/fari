@@ -1,0 +1,4 @@
+fari 1
+call = a <say><01><02><03><04><05><06><07><08>
+question = b <which> @call
+repair = a <clarify> $call @question

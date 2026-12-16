@@ -1,0 +1,9 @@
+fari 1
+call = a <say><01><05><08><12>
+answer = b <echo> $call @call
+if answer != call
+question = b <which> @call
+repair = a <clarify> $call @question
+else
+reprise = a <say> $call
+end

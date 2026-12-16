@@ -1,0 +1,7 @@
+fari 1
+# Hello,
+hello = a <part><04><08><06><05><06><12><06><12><06><15><02><12><02><00>
+# world!
+message = a <end><07><07><06><15><07><02><06><12><06><04><02><01> @hello
+heard = b <echo> $message @message
+expect heard == message

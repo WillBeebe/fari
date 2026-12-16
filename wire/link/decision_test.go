@@ -1,4 +1,4 @@
-package main
+package link
 
 import (
 	"bytes"
@@ -27,7 +27,7 @@ func TestLocalComlink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := run(bundle, &input, &output); err != nil {
+	if err := Bridge(bundle, &input, &output); err != nil {
 		t.Fatal(err)
 	}
 	d := json.NewDecoder(&output)
@@ -145,10 +145,10 @@ func TestInputBounds(t *testing.T) {
 	}
 	v := example(1, "a")
 	v.Salt = ""
-	if v.valid() {
+	if (&replica{}).check(v) == nil {
 		t.Fatal("salt required")
 	}
-	if run("bad", strings.NewReader(""), io.Discard) == nil {
+	if Bridge("bad", strings.NewReader(""), io.Discard) == nil {
 		t.Fatal("accepted invalid bundle")
 	}
 }

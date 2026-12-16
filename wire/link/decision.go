@@ -1,4 +1,4 @@
-package main
+package link
 
 import (
 	"bytes"
@@ -33,13 +33,11 @@ type turn struct {
 }
 
 func isHex(s string, size int) bool {
+	if len(s) != size {
+		return false
+	}
 	_, err := hex.DecodeString(s)
-	return len(s) == size && err == nil
-}
-
-func (t turn) valid() bool {
-	return (t.From == "a" || t.From == "b") && t.Tokens != nil && len(t.Tokens) <= 256 &&
-		(t.ReplyTo == "" || isHex(t.ReplyTo, 64)) && isHex(t.Salt, 32)
+	return err == nil
 }
 
 func decode(data []byte, dst any) error {
@@ -70,13 +68,12 @@ type receipt struct {
 }
 
 type replica struct {
-	graph   *decision.Graph
-	ledger  string
-	author  map[string]string
-	seq     int
-	last    string
-	seen    map[string]reference
-	pending map[string]fragment
+	graph  *decision.Graph
+	ledger string
+	author map[string]string
+	seq    int
+	last   string
+	Checker
 }
 
 func newReplica(call, bundle string, a, b nex.Public) (*replica, error) {
@@ -85,8 +82,7 @@ func newReplica(call, bundle string, a, b nex.Public) (*replica, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &replica{graph: g, ledger: ledger, author: map[string]string{"a": a.ID(), "b": b.ID()},
-		seen: make(map[string]reference), pending: make(map[string]fragment)}, nil
+	return &replica{graph: g, ledger: ledger, author: map[string]string{"a": a.ID(), "b": b.ID()}}, nil
 }
 
 func (r *replica) record(t turn) decision.Record {
@@ -118,7 +114,7 @@ func (r *replica) admit(n decision.Node, t turn) error {
 	}
 	r.seq++
 	r.last = n.ID()
-	r.advance(t)
+	r.advance(r.last, t.From, t.Kind, len(t.Tokens), t.ReplyTo)
 	return nil
 }
 

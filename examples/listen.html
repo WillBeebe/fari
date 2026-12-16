@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>First voices · Fari</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#213632;--paper:#f6f2e7;--rust:#a73916;--edge:#c9ccc0}
+body{background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:clamp(14px,4vw,54px)}
+h1,h2,p{margin:0}
+h1,h2{font:normal clamp(44px,6vw,74px)/1.08 Georgia,serif;letter-spacing:-.045em}
+h2{font-size:clamp(38px,5vw,58px);margin:.18em 0}
+header,.row,footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--ink);padding-bottom:24px}
+small,.tag{font:600 12px/1.7 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase}
+.tag{color:var(--rust)}
+main{display:grid;grid-template-columns:minmax(195px,1fr) minmax(0,3fr);gap:5%;margin:30px 0 36px}
+section,nav{min-width:0}
+#list{overflow:auto;max-height:74vh;scrollbar-width:thin;padding:4px}
+button,select{font:inherit;color:inherit;background:transparent;border:1px solid var(--edge);cursor:pointer;padding:9px 12px;border-radius:5px}
+button:hover{background:#ebe6d7}
+button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #00807b;outline-offset:1px}
+#list button{display:flex;text-align:left;align-items:baseline;gap:14px;width:100%;border:none}
+button[aria-current=true],button[aria-pressed=true]{background:var(--ink);color:white}
+button small{opacity:.78}
+select{display:none;width:100%}
+a{color:var(--rust);text-underline-offset:4px}
+#meta{font:13px/1.5 ui-monospace,monospace}
+#player{padding:20px;background:#e6e9dc;border-radius:10px;margin:20px 0}
+audio{width:100%;display:block;margin:12px 0 6px}
+#choices{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+#choices:empty{display:none}
+#choices button{font-size:14px}
+#detail{font-size:15px}
+pre{background:#172d2c;color:#f9f8e6;font:clamp(14px,1.7vw,17px)/1.75 ui-monospace,monospace;overflow:auto;border-radius:10px;padding:20px;margin:10px 0 18px;tab-size:2}
+pre span{color:#ffbf84}pre b{color:#8edfd1;font-weight:500}
+#intent{max-width:68ch;white-space:pre-wrap;overflow-wrap:anywhere}
+footer{font-size:14px;border-top:1px solid var(--edge);padding-top:20px}
+@media(max-width:760px){main{display:block;margin-top:16px}#list{display:none}select{display:block;margin:4px 0 20px}pre,#player{padding:14px}header{gap:7px}#meta{font-size:12px}}
+</style>
+<header><div><div class="tag">Fari &nbsp; / &nbsp; Listening edition 01</div><h1>First voices</h1></div>
+<svg width="158" height="58" viewBox="0 0 158 58" aria-hidden="true" fill="none" stroke-width="3">
+<g stroke="#b8431c"><circle cx="42" cy="29" r="27"/><circle cx="54" cy="29" r="21"/><circle cx="66" cy="29" r="15"/></g>
+<g stroke="#286762"><circle cx="116" cy="29" r="27"/><circle cx="104" cy="29" r="21"/><circle cx="92" cy="29" r="15"/></g></svg></header>
+<main>
+<nav aria-label="Program index"><small id="count"></small><select id="menu" aria-label="Choose a program"></select><div id="list"></div></nav>
+<section aria-label="Selected program">
+<div class="row"><span id="track" class="tag"></span><span id="meta"></span></div>
+<h2 id="title" aria-live="polite"></h2>
+<div id="player">
+<div id="choices"></div><p id="detail"></p>
+<audio id="audio" controls preload="metadata" aria-label="Listen to the rendered program"></audio>
+<div class="row"><small>Left · mallet &nbsp; / &nbsp; Right · reed</small><a id="wav" download>Save WAV</a></div></div>
+<div class="row"><small>Program</small><div><a id="src" download>Source .fari</a> &nbsp; <a id="go" download>Go</a> &nbsp; <a id="rust" download>Rust</a></div></div>
+<pre tabindex="0" aria-label="Fari source"><code id="code"></code></pre>
+<div id="note"><small class="tag">Stated intent</small><p id="intent"></p></div>
+</section>
+</main>
+<footer><p>Each symbol lasts 300 ms. &lt;00&gt; rests. &lt;01&gt; through &lt;15&gt; rise through two octaves of D Dorian.<br>Only complete utterances play. Both handsets are local. No network connection is required.</p></footer>
+<noscript>This offline player requires JavaScript. The source and recordings are also available in this folder.</noscript>
+<script>
+const works=__DATA__;
+const el=id=>document.getElementById(id), number=n=>String(n).padStart(2,'0');
+function label(w){return w.title===w.name?w.name:w.name+' · '+w.title}
+function button(parent,text,action){
+ const b=document.createElement('button');b.textContent=text;b.onclick=action;el(parent).append(b);return b
+}
+function playFile(path,detail,index){
+ el('audio').pause();el('audio').src=path;el('wav').href=path;
+ el('detail').textContent=detail;
+ Array.from(el('choices').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+}
+function show(i){
+ const w=works[i];
+ el('menu').selectedIndex=i;
+ Array.from(el('list').children).forEach((b,j)=>b.setAttribute('aria-current',String(j===i)));
+ el('track').textContent='Program '+number(i+1);
+ el('title').textContent=label(w);
+ el('meta').textContent=w.model+' · '+w.assistance;
+ el('src').href=w.source;el('go').href=w.go;el('rust').href=w.rust;
+ el('intent').textContent=w.intent;el('note').hidden=!w.intent;
+ const code=el('code');code.replaceChildren();
+ for(const s of w.text.trimEnd().split(/(<[a-z]+>|<\d{2}>)/g)){
+  if(!s.startsWith('<')){code.append(s);continue}
+  const token=document.createElement(/^<\d/.test(s)?'span':'b');token.textContent=s;code.append(token)
+ }
+ el('choices').replaceChildren();
+ if(w.source==='./encore.fari'){
+  const twist=()=>playFile(w.audio,'Five symbols go out. Two come back. The first handset takes the final phrase.',0);
+  const echo=()=>playFile('./echo.wav','With input <07><11>, the reply matches. The second handset plays the ending.',1);
+  button('choices','Twist · default input',twist);button('choices','Echo · <07><11>',echo);twist();
+ } else playFile(w.audio,w.source==='./first.fari'?'Listen for the rest between two notes, then the same pause in the answer.':'');
+}
+el('count').textContent=works.length+' programs';
+works.forEach((w,i)=>{
+ el('menu').add(new Option(number(i+1)+'  '+label(w),String(i)));
+ const b=button('list',label(w),()=>show(i));
+ const n=document.createElement('small');n.textContent=number(i+1);b.prepend(n)
+});
+el('menu').onchange=e=>show(e.target.selectedIndex);
+show(0);
+</script>
+</html>

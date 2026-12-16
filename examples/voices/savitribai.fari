@@ -1,0 +1,4 @@
+fari 1
+melody = a <say><05><12><07><09><00>
+response = b <echo> $melody @melody
+expect response == melody

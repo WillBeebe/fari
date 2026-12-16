@@ -1,0 +1,4 @@
+fari 1
+sound = b <say><07><12>
+back = a <echo> $sound @sound
+expect back == sound

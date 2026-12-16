@@ -1,0 +1,9 @@
+fari 1
+input <07><11><03><05><10>
+tune = a <say> $input
+refrain = b <echo><07><11> @tune
+if refrain != tune
+  twist = a <say><04><11><00><08><12>
+else
+  echo = b <say><08><12>
+end

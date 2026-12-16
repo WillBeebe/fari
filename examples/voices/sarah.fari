@@ -1,0 +1,4 @@
+fari 1
+hope = a <say><05><12><00><08><15>
+back = b <echo> $hope @hope
+expect back == hope

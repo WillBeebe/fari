@@ -1,0 +1,4 @@
+fari 1
+say = a <say><05><12><07><00><14>
+back = b <echo> $say @say
+expect back == say
