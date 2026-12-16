@@ -22,6 +22,14 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "perception": (
+        "Build standalone fari/beat_senses.py with numpy only. One causal observation. measure(rgb,pcm) accepts uint8 (24,36,3) and mono int16 (2000,) sampled at 16kHz. Return tuple of 13 Python int nibbles clipped 0..15 rounded nearest: mean intensity of top four rows across all axes /17 (ambient lamp), mean intensity of remaining rows in each of 3 equal vertical strips / 3 (three values averaging all channels), then mean of each RGB channel across remaining rows /3 (three), then Hann rfft amplitudes scaled 2/sum(window)/900, taking peak within 14Hz of each of 262,330,392,524,660,784 Hz (six). Strict ValueError on wrong shapes or dtype. Compact deterministic code, no mutation, no IO.",
+        "Build standalone fari/beat_choice.py using numpy only. fit(x,y,k) fits ridge least squares with lambda .15 to x nonempty n by d numeric real finite features in [0,1], y n integer labels 0..k-1, Python int k>=2. Append intercept column, regularize it too, return weights (d+1,k) against one-hot targets. choose(pulls,rewards,order) returns Python int arm, vector inputs shape (3,): nonnegative integer counts, finite real total rewards 0..pulls, integer priority permutation 0..2. Return first untried in order else maximize mean reward plus 0.32*sqrt(log(1+sum(pulls))/pulls), ties within 1e-10 resolve in order. Strict invalid input ValueError. Compact deterministic code, no IO or mutation.",
+    ),
+    "perception_review": (
+        "Review a streaming trial. Vision carries a musical brief and sound an eight-note delivery. A learner picks one of three fitted decoders using prior verified feedback in visible lighting. What controls isolate the value of both modalities and a personal history? Include limitations.",
+        "Critique a signed Fari stream with eight provisional sensory messages, completed thought, verdict action then feedback, allowing no effect on dropped or replayed inputs. Wrong confirmations lose the next personal opportunity and invalid deliveries require oldest-first repair. How should a local experiment validate settlement?",
+    ),
     "recognition": (
         "Build standalone fari/film_senses.py, numpy only, no IO. Function describe(rgb,pcm) with uint8 RGB shape (4,36,64,3) four frames at 4Hz, and signed int16 mono 16kHz shape (16000,), returns ndarray uint8 of length 80 with values 0..15. Vision first 48: temporal and spatial average 4x4x3 RGB tiles scaled from 0..255, flattened row major. Hearing last 32: average Hann-windowed FFT magnitudes from nonoverlapping 50ms chunks grouped in 32 logarithmic bands from 60Hz to 7600Hz; compress dynamic range with log1p, scale per window to max 15, silence must give zeros. Use nearest integer rounding. Function match(ref,query) for (n,80),(m,80) integer nibbles, n,m positive, returns float (m,n,3) cosine similarity scores in order vision, audio, equal average. If either vector for a modality is all-zero mark score -1 and use only remaining valid modality for average or -1 if neither. Strict ValueError for invalid shapes ranges types, no mutation. Short deterministic vectorized source.",
         "Build standalone fari/ear_choice.py, numpy only. Function suppress(pcm) takes 1D length 16000 signed int16 mono waveform. Reshape to 8 nonoverlapping epochs of 2000 samples. Use rfft per epoch, subtract the across-epoch 35th percentile magnitude per bin flooring at zero, preserve phase, irfft and round, clip to int16. Aim to reject persistent background tones while keeping sparse musical notes. Function choose(clean,raw,filtered) takes three equal shape arrays (n,72) unsigned or signed integer nibbles 0..15, n>=2. For each route (raw,filtered), rowwise L2-normalize and match against normalized clean calibration examples by cosine. Choose higher average cosine similarity to same example minus maximum similarity to a different example. Use zero vectors as zero; ties within 1e-9 choose raw. Return tuple (winning int index 0 or 1, tuple of two Python float scores). Strict validation, no mutation or IO. Compact deterministic code.",
@@ -149,6 +157,7 @@ def plan(panel="design", models=MODELS):
         "improv",
         "afterthought",
         "recognition",
+        "perception",
     )
     if build:
         criteria = "Return a standalone Python module as plain source only."
