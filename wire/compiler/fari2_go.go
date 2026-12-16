@@ -41,12 +41,17 @@ type tier1Go struct {
 	needFirstOf     bool
 	needAfter       bool
 	needCountOf     bool
+	needLower       bool
+	needTrim        bool
+	needDecBool     bool
+	rulingBool      bool
 	catchMode       bool
 	catchBreakVar   string
 	rulingVar       string
 	rulingValVar    string
 	rulingReasonVar string
 	recourseVar     string
+	setPrefix       map[string]string
 	usedSetMap      map[string]bool
 	usedSetSlice    map[string]bool
 }
@@ -113,6 +118,45 @@ func (g *tier1Go) breakStmt() string {
 
 func (g *tier1Go) h(name string) string {
 	return g.prefix + name
+}
+
+func (g *tier1Go) setVar(kind, name string) string {
+	if p := g.setPrefix[name]; p != "" {
+		return p + kind + name
+	}
+	return g.h(kind + name)
+}
+
+func (g *tier1Go) mergeFrom(other *tier1Go, sharedSets map[string]bool) {
+	g.needErrors = g.needErrors || other.needErrors
+	g.needSlices = g.needSlices || other.needSlices
+	g.needStrings = g.needStrings || other.needStrings
+	g.needMathBits = g.needMathBits || other.needMathBits
+	g.needEncUint = g.needEncUint || other.needEncUint
+	g.needDecUint = g.needDecUint || other.needDecUint
+	g.needEncText = g.needEncText || other.needEncText
+	g.needDecText = g.needDecText || other.needDecText
+	g.needParseGlyphs = g.needParseGlyphs || other.needParseGlyphs
+	g.needFmt = g.needFmt || other.needFmt
+	g.needOS = g.needOS || other.needOS
+	g.needStrconv = g.needStrconv || other.needStrconv
+	g.needRawASCII = g.needRawASCII || other.needRawASCII
+	g.needFirstOf = g.needFirstOf || other.needFirstOf
+	g.needAfter = g.needAfter || other.needAfter
+	g.needCountOf = g.needCountOf || other.needCountOf
+	g.needLower = g.needLower || other.needLower
+	g.needTrim = g.needTrim || other.needTrim
+	g.needDecBool = g.needDecBool || other.needDecBool
+	for k, v := range other.usedSetMap {
+		if v && sharedSets[k] {
+			g.usedSetMap[k] = true
+		}
+	}
+	for k, v := range other.usedSetSlice {
+		if v && sharedSets[k] {
+			g.usedSetSlice[k] = true
+		}
+	}
 }
 
 func (g *tier1Go) exprCode(e *expr, lookup func(string) string) string {
@@ -211,14 +255,21 @@ func (g *tier1Go) emitExpr(e *expr, lookup func(string) string) string {
 		out := g.fresh("ev")
 		g.linef("%s := %s(%s)", out, g.h("encodeUint64"), nv)
 		return out
-	case exprFirstOf, exprAfter:
+	case exprFirstOf, exprAfter, exprLower, exprTrim:
 		wv := g.emitExpr(e.left, lookup)
 		fn := "firstOf"
-		if e.kind == exprFirstOf {
+		switch e.kind {
+		case exprFirstOf:
 			g.needFirstOf = true
-		} else {
+		case exprAfter:
 			g.needAfter = true
 			fn = "after"
+		case exprLower:
+			g.needLower = true
+			fn = "lower"
+		case exprTrim:
+			g.needTrim = true
+			fn = "trim"
 		}
 		out, ev := g.fresh("lw"), g.fresh("le")
 		g.linef("%s, %s := %s(%s)", out, ev, g.h(fn), wv)
@@ -325,7 +376,33 @@ func (g *tier1Go) emitRuling(i *instruction, lookup func(string) string) {
 		g.linef("if !%s {", uc)
 	}
 	g.linef("if %s != \"\" { %s }", g.rulingVar, g.fail("duplicate ruling"))
-	vv := g.emitDecodeTextExpr(i.expr, limits.V1.StreamSymbols, "ruling value", lookup)
+	var vv string
+	if i.expr != nil && i.expr.vkind == kindBool {
+		if i.expr.kind == exprLit && i.expr.isBool {
+			if g.rulingBool {
+				vv = strconv.FormatBool(i.expr.boolVal)
+			} else {
+				vv = strconv.Quote(strconv.FormatBool(i.expr.boolVal))
+			}
+		} else {
+			wv := g.emitExpr(i.expr, lookup)
+			g.needDecBool = true
+			bv, ev := g.fresh("rb"), g.fresh("re")
+			g.linef("%s, %s := %s(%s)", bv, ev, g.h("decodeBool"), wv)
+			g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+			if g.rulingBool {
+				vv = bv
+			} else {
+				tv := g.fresh("rt")
+				g.linef("%s := \"false\"; if %s { %s = \"true\" }", tv, bv, tv)
+				vv = tv
+			}
+		}
+	} else if i.expr == nil && g.rulingBool {
+		vv = "false"
+	} else {
+		vv = g.emitDecodeTextExpr(i.expr, limits.V1.StreamSymbols, "ruling value", lookup)
+	}
 	rv := g.emitDecodeTextExpr(i.reason, 0, "ruling reason", lookup)
 	g.linef("%s, %s, %s = %q, %s, %s", g.rulingVar, g.rulingValVar, g.rulingReasonVar, i.kind, vv, rv)
 	if i.cond != nil {
@@ -497,49 +574,49 @@ func (g *tier1Go) emitSetTest(op, wordCode string, isLitStr bool, litStr string,
 	switch op {
 	case "in":
 		g.usedSetMap[setName] = true
-		g.linef("_, %s := %s[%s]", out, g.h("setm_"+setName), sv)
+		g.linef("_, %s := %s[%s]", out, g.setVar("setm_", setName), sv)
 	case "any_in":
 		g.usedSetMap[setName] = true
 		g.needStrings = true
 		wv := g.fresh("sw")
 		g.linef("%s := false", out)
 		g.linef("for _, %s := range strings.Fields(%s) { if _, ok := %s[%s]; ok { %s = true; break } }",
-			wv, sv, g.h("setm_"+setName), wv, out)
+			wv, sv, g.setVar("setm_", setName), wv, out)
 	case "all_in":
 		g.usedSetMap[setName] = true
 		g.needStrings = true
 		fs, wv := g.fresh("sf"), g.fresh("sw")
 		g.linef("%s := false", out)
 		g.linef("if %s := strings.Fields(%s); len(%s) > 0 { %s = true; for _, %s := range %s { if _, ok := %s[%s]; !ok { %s = false; break } } }",
-			fs, sv, fs, out, wv, fs, g.h("setm_"+setName), wv, out)
+			fs, sv, fs, out, wv, fs, g.setVar("setm_", setName), wv, out)
 	case "none_in":
 		g.usedSetMap[setName] = true
 		g.needStrings = true
 		wv := g.fresh("sw")
 		g.linef("%s := true", out)
 		g.linef("for _, %s := range strings.Fields(%s) { if _, ok := %s[%s]; ok { %s = false; break } }",
-			wv, sv, g.h("setm_"+setName), wv, out)
+			wv, sv, g.setVar("setm_", setName), wv, out)
 	case "starts":
 		g.usedSetSlice[setName] = true
 		g.needStrings = true
 		mv := g.fresh("sm")
 		g.linef("%s := false", out)
 		g.linef("for _, %s := range %s { if strings.HasPrefix(%s, %s) { %s = true; break } }",
-			mv, g.h("sets_"+setName), sv, mv, out)
+			mv, g.setVar("sets_", setName), sv, mv, out)
 	case "ends":
 		g.usedSetSlice[setName] = true
 		g.needStrings = true
 		mv := g.fresh("sm")
 		g.linef("%s := false", out)
 		g.linef("for _, %s := range %s { if strings.HasSuffix(%s, %s) { %s = true; break } }",
-			mv, g.h("sets_"+setName), sv, mv, out)
+			mv, g.setVar("sets_", setName), sv, mv, out)
 	case "contains":
 		g.usedSetSlice[setName] = true
 		g.needStrings = true
 		mv := g.fresh("sm")
 		g.linef("%s := false", out)
 		g.linef("for _, %s := range %s { if strings.Contains(%s, %s) { %s = true; break } }",
-			mv, g.h("sets_"+setName), sv, mv, out)
+			mv, g.setVar("sets_", setName), sv, mv, out)
 	}
 	return out
 }
@@ -640,24 +717,28 @@ func (g *tier1Go) emitRowGuard(colVars []string, cells []matchCell, lookup func(
 	return okVar, false
 }
 
-func (g *tier1Go) writeHelpers(out *bytes.Buffer) {
-	for _, name := range g.setOrd {
+func (g *tier1Go) writeSetVars(out *bytes.Buffer, names []string) {
+	for _, name := range names {
 		ws := g.sets[name]
 		if g.usedSetMap[name] {
-			fmt.Fprintf(out, "\nvar %s = map[string]struct{}{", g.h("setm_"+name))
+			fmt.Fprintf(out, "\nvar %s = map[string]struct{}{", g.setVar("setm_", name))
 			for _, m := range ws.members {
 				fmt.Fprintf(out, "%s: {}, ", strconv.Quote(m))
 			}
 			out.WriteString("}\n")
 		}
 		if g.usedSetSlice[name] {
-			fmt.Fprintf(out, "\nvar %s = []string{", g.h("sets_"+name))
+			fmt.Fprintf(out, "\nvar %s = []string{", g.setVar("sets_", name))
 			for _, m := range ws.members {
 				fmt.Fprintf(out, "%s, ", strconv.Quote(m))
 			}
 			out.WriteString("}\n")
 		}
 	}
+}
+
+func (g *tier1Go) writeHelpers(out *bytes.Buffer) {
+	g.writeSetVars(out, g.setOrd)
 	if g.needEncUint {
 		fmt.Fprintf(out, `
 func %s(n uint64) []uint16 {
@@ -710,9 +791,9 @@ func %s(s string) ([]uint16, error) {
 	}
 	return out, nil
 }
-`, g.h("encodeText"), limits.V1.LiteralBytes, limits.V1.LiteralBytes)
+`, g.h("encodeText"), limits.V1.InputTextBytes, limits.V1.InputTextBytes)
 	}
-	if g.needFirstOf || g.needAfter {
+	if g.needFirstOf || g.needAfter || g.needLower || g.needTrim {
 		g.needDecText = true
 		g.needStrings = true
 		g.needRawASCII = true
@@ -802,6 +883,39 @@ func %s(w []uint16) (uint64, error) {
 	return uint64(len(strings.Fields(s))), nil
 }
 `, g.h("countOf"), g.h("decodeText"))
+	}
+	if g.needLower {
+		fmt.Fprintf(out, `
+func %s(w []uint16) ([]uint16, error) {
+	s, err := %s(w)
+	if err != nil {
+		return nil, err
+	}
+	return %s(strings.ToLower(s)), nil
+}
+`, g.h("lower"), g.h("decodeText"), g.h("encodeASCII"))
+	}
+	if g.needTrim {
+		fmt.Fprintf(out, `
+func %s(w []uint16) ([]uint16, error) {
+	s, err := %s(w)
+	if err != nil {
+		return nil, err
+	}
+	return %s(strings.TrimSpace(s)), nil
+}
+`, g.h("trim"), g.h("decodeText"), g.h("encodeASCII"))
+	}
+	if g.needDecBool {
+		g.needErrors = true
+		fmt.Fprintf(out, `
+func %s(w []uint16) (bool, error) {
+	if len(w) != 1 || w[0] > 1 {
+		return false, errors.New("expected boolean")
+	}
+	return w[0] == 1, nil
+}
+`, g.h("decodeBool"))
 	}
 	if g.needParseGlyphs {
 		g.needErrors = true
@@ -910,7 +1024,12 @@ func hasActiveLoop(loopStack []bool) bool {
 func (g *tier1Go) emitTier2ResultVars(hasRuling, hasRecourse bool) {
 	if hasRuling {
 		g.rulingVar, g.rulingValVar, g.rulingReasonVar = "fariRuling", "fariRulingVal", "fariRulingReason"
-		g.linef("var fariRuling, fariRulingVal, fariRulingReason string")
+		if g.rulingBool {
+			g.linef("var fariRuling, fariRulingReason string")
+			g.linef("var fariRulingVal bool")
+		} else {
+			g.linef("var fariRuling, fariRulingVal, fariRulingReason string")
+		}
 	}
 	if hasRecourse {
 		g.recourseVar = "fariRecourse"
@@ -1081,12 +1200,227 @@ func (g *tier1Go) emitRecourseTail(i *instruction, varVars *map[string]string, e
 	return nil
 }
 
+func extractDecisions(ir []*instruction) ([]*decisionDecl, error) {
+	hasDec := false
+	for _, ins := range ir {
+		if ins.op == "decision" {
+			hasDec = true
+			break
+		}
+	}
+	if !hasDec {
+		return nil, nil
+	}
+	out := make([]*decisionDecl, 0, len(ir))
+	for _, ins := range ir {
+		if ins.op != "decision" {
+			return nil, ins.err("cannot mix decision blocks with top-level statements")
+		}
+		out = append(out, ins.matchRows[0].decision)
+	}
+	return out, nil
+}
+
+func scanRulingBool(ir []*instruction) (hasBool, hasNonBool bool) {
+	for _, i := range ir {
+		if i.op == "ruling" && i.expr != nil {
+			if i.expr.vkind == kindBool {
+				hasBool = true
+			} else {
+				hasNonBool = true
+			}
+		}
+		for _, row := range i.matchRows {
+			if row.stmt != nil {
+				hb, hn := scanRulingBool([]*instruction{row.stmt})
+				hasBool = hasBool || hb
+				hasNonBool = hasNonBool || hn
+			}
+			if len(row.body) > 0 {
+				hb, hn := scanRulingBool(row.body)
+				hasBool = hasBool || hb
+				hasNonBool = hasNonBool || hn
+			}
+		}
+	}
+	return
+}
+
+func checkRulingBool(ir []*instruction) (bool, error) {
+	hb, hn := scanRulingBool(ir)
+	if hb && hn {
+		return false, fmt.Errorf("ruling mixes boolean and non-boolean values")
+	}
+	return hb, nil
+}
+
 // emitFari2 emits an executable Go program (and a placeholder Rust compile_error
 // since Rust runtime/template files are untouched in Tier 1) for a fari 2 program
 // that uses Tier 1 forms.
 func emitFari2(c *compiler, digest string) (*Sources, error) {
-	hasRuling, hasRecourse, _ := scanTier2Features(c.ir)
+	decisions, err := extractDecisions(c.ir)
+	if err != nil {
+		return nil, err
+	}
+	if len(decisions) > 0 {
+		return emitFari2Decisions(c, decisions, digest)
+	}
+	if _, err := checkRulingBool(c.ir); err != nil {
+		return nil, err
+	}
+	if _, _, _, err := collectAndCheckRoutes(c.ir); err != nil {
+		return nil, err
+	}
 	g := newTier1Go("fari_", "", c.sets, c.setOrder)
+	g.linef("func main() {")
+	if err := emitFari2ExecBody(g, digest, c.defaults, c.namedInputs, c.ir, ""); err != nil {
+		return nil, err
+	}
+	return finalizeFari2Exec(g)
+}
+
+func resolveDecisionGoNames(decisions []*decisionDecl, fnOpt string) ([]string, error) {
+	goNames := make([]string, len(decisions))
+	usedSyms := make(map[string]string)
+	claim := func(sym, dec string) error {
+		if prev, ok := usedSyms[sym]; ok {
+			return fmt.Errorf("decision %q collides with %q on Go identifier %q", dec, prev, sym)
+		}
+		usedSyms[sym] = dec
+		return nil
+	}
+	for i, d := range decisions {
+		goName := snakeToPascal(d.name)
+		if fnOpt != "Run" {
+			goName = fnOpt + goName
+		}
+		goNames[i] = goName
+		for _, sym := range []string{goName, goName + "Result"} {
+			if err := claim(sym, d.name); err != nil {
+				return nil, err
+			}
+		}
+		if len(d.namedInputs) > 0 {
+			for _, sym := range []string{goName + "Input", "Default" + goName + "Input"} {
+				if err := claim(sym, d.name); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return goNames, nil
+}
+
+func newDecisionEmitter(sharedPrefix string, idx int, shared map[string]wordSet, d *decisionDecl) *tier1Go {
+	mergedSets := maps.Clone(shared)
+	if mergedSets == nil {
+		mergedSets = map[string]wordSet{}
+	}
+	setPrefix := map[string]string{}
+	for _, sn := range d.localSetOrder {
+		mergedSets[sn] = d.localSets[sn]
+		setPrefix[sn] = fmt.Sprintf("%sd%d_", sharedPrefix, idx)
+	}
+	dg := newTier1Go(sharedPrefix, "", mergedSets, nil)
+	dg.setPrefix = setPrefix
+	return dg
+}
+
+func emitFari2Decisions(c *compiler, decisions []*decisionDecl, digest string) (*Sources, error) {
+	if _, err := resolveDecisionGoNames(decisions, "Run"); err != nil {
+		return nil, err
+	}
+	sharedG := newTier1Go("fari_", "", c.sets, c.setOrder)
+	sharedSets := make(map[string]bool, len(c.sets))
+	for k := range c.sets {
+		sharedSets[k] = true
+	}
+	sharedG.needOS = true
+	sharedG.needStrings = true
+	sharedG.needFmt = true
+	sharedG.needErrors = true
+
+	names := make([]string, len(decisions))
+	for i, d := range decisions {
+		names[i] = d.name
+		if _, err := checkRulingBool(d.body); err != nil {
+			return nil, fmt.Errorf("decision %s: %w", d.name, err)
+		}
+		if _, _, _, err := collectAndCheckRoutes(d.body); err != nil {
+			return nil, fmt.Errorf("decision %s: %w", d.name, err)
+		}
+	}
+
+	sharedG.linef("func main() {")
+	sharedG.linef("var decName string")
+	sharedG.linef("var pass []string")
+	sharedG.linef("rawArgs := os.Args[1:]")
+	sharedG.linef("for idx := 0; idx < len(rawArgs); idx++ {")
+	sharedG.linef("arg := rawArgs[idx]")
+	sharedG.linef("if arg == \"-decision\" || arg == \"--decision\" {")
+	sharedG.linef("if idx+1 >= len(rawArgs) { os.Exit(stage.ExitCode(os.Stderr, errors.New(\"missing argument for -decision\"))) }")
+	sharedG.linef("idx++; decName = rawArgs[idx]")
+	sharedG.linef("} else if strings.HasPrefix(arg, \"-decision=\") { decName = arg[10:] } else if strings.HasPrefix(arg, \"--decision=\") { decName = arg[11:] } else { pass = append(pass, arg) }")
+	sharedG.linef("}")
+	if len(decisions) == 1 {
+		sharedG.linef("if decName == \"\" { decName = %q }", decisions[0].name)
+	} else {
+		sharedG.linef("if decName == \"\" { os.Exit(stage.ExitCode(os.Stderr, errors.New(%q))) }", "select a decision with -decision NAME (available: "+strings.Join(names, ", ")+")")
+	}
+	sharedG.linef("switch decName {")
+	for _, d := range decisions {
+		sharedG.linef("case %q: fari_dec_%s(pass)", d.name, d.name)
+	}
+	sharedG.linef("default: os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"unknown decision %%q\", decName)))")
+	sharedG.linef("}")
+	sharedG.linef("}")
+
+	var localHelpers bytes.Buffer
+	for idx, d := range decisions {
+		dg := newDecisionEmitter("fari_", idx, c.sets, d)
+		dg.linef("\nfunc fari_dec_%s(inArgs []string) {", d.name)
+		if err := emitFari2ExecBody(dg, digest, d.defaults, d.namedInputs, d.body, "inArgs"); err != nil {
+			return nil, err
+		}
+		sharedG.Write(dg.Bytes())
+		sharedG.mergeFrom(dg, sharedSets)
+		dg.writeSetVars(&localHelpers, d.localSetOrder)
+	}
+
+	var helpers bytes.Buffer
+	helpers.Write(localHelpers.Bytes())
+	sharedG.writeHelpers(&helpers)
+	return formatFari2Exec(sharedG, helpers.Bytes())
+}
+
+func finalizeFari2Exec(g *tier1Go) (*Sources, error) {
+	var helpers bytes.Buffer
+	g.writeHelpers(&helpers)
+	return formatFari2Exec(g, helpers.Bytes())
+}
+
+func formatFari2Exec(g *tier1Go, helpers []byte) (*Sources, error) {
+	var out bytes.Buffer
+	out.WriteString("// Code generated by faric from Fari source 2. DO NOT EDIT.\npackage main\n\n")
+	imps := g.imports("github.com/WillBeebe/comlink/experiments/fari/wire/stage")
+	out.WriteString("import (\n")
+	for _, imp := range imps {
+		fmt.Fprintf(&out, "\t%q\n", imp)
+	}
+	out.WriteString(")\n\n")
+	out.Write(g.Bytes())
+	out.Write(helpers)
+
+	formatted, err := format.Source(out.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("internal: format generated Go: %w", err)
+	}
+	rust := []byte("// Code generated by faric from Fari source 2. DO NOT EDIT.\ncompile_error!(\"fari 2 Tier 1 Rust codegen is not yet implemented\");\n")
+	return &Sources{Go: formatted, Rust: rust}, nil
+}
+
+func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs []namedInput, ir []*instruction, argsExpr string) error {
+	hasRuling, hasRecourse, _ := scanTier2Features(ir)
 	varVars := map[string]string{"input": "s.Input"}
 	var scopeStack []map[string]string
 	var loopStack []bool
@@ -1094,23 +1428,26 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 	lookup := func(name string) string { return varVars[name] }
 
 	goDefaults := "nil"
-	if c.defaults != nil {
-		goDefaults = "[]uint16{" + numbers(c.defaults) + "}"
+	if defaults != nil {
+		goDefaults = "[]uint16{" + numbers(defaults) + "}"
 	}
 
-	g.linef("func main() {")
-	if len(c.namedInputs) > 0 {
+	if len(namedInputs) > 0 {
 		g.needOS = true
 		g.needStrings = true
 		g.needFmt = true
 		g.needErrors = true
-		for _, ni := range c.namedInputs {
+		for _, ni := range namedInputs {
 			vn := g.fresh("in_" + ni.name)
 			varVars[ni.name] = vn
 			g.linef("%s := []uint16{%s}", vn, numbers(ni.tokens))
 		}
 		g.linef("var rest []string")
-		g.linef("args := os.Args[1:]")
+		if argsExpr != "" {
+			g.linef("args := %s", argsExpr)
+		} else {
+			g.linef("args := os.Args[1:]")
+		}
 		g.linef("for idx := 0; idx < len(args); idx++ {")
 		g.linef("arg := args[idx]")
 		g.linef("var kv string")
@@ -1121,7 +1458,7 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 		g.linef("k, v, ok := strings.Cut(kv, \"=\")")
 		g.linef("if !ok { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"expected -set name=value, got %%q\", kv))) }")
 		g.linef("switch k {")
-		for _, ni := range c.namedInputs {
+		for _, ni := range namedInputs {
 			vn := varVars[ni.name]
 			g.linef("case %q:", ni.name)
 			switch ni.form {
@@ -1182,16 +1519,25 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 				g.linef("toks, err := %s(v)", g.h("encodeText"))
 				g.linef("if err != nil { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: %%w\", err))) }", ni.name)
 				g.linef("%s = toks", vn)
+			case inputBool:
+				g.linef("switch v {")
+				g.linef("case \"true\": %s = []uint16{1}", vn)
+				g.linef("case \"false\": %s = []uint16{0}", vn)
+				g.linef("default: os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: expected true or false, got %%q\", v)))", ni.name)
+				g.linef("}")
 			}
 		}
 		g.linef("default:")
 		g.linef("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"unknown input %%q\", k)))")
 		g.linef("}")
 		g.linef("}")
-		for _, ni := range c.namedInputs {
+		for _, ni := range namedInputs {
 			g.linef("_ = %s", varVars[ni.name])
 		}
 		g.linef("err := stage.Execute(rest, os.Stdout, os.Stderr, %q, nil, func(s *stage.Session) error {", digest)
+	} else if argsExpr != "" {
+		g.needOS = true
+		g.linef("err := stage.Execute(%s, os.Stdout, os.Stderr, %q, %s, func(s *stage.Session) error {", argsExpr, digest, goDefaults)
 	} else {
 		g.linef("stage.Main(%q, %s, func(s *stage.Session) error {", digest, goDefaults)
 	}
@@ -1293,7 +1639,18 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 				uc := g.emitCond(i.cond, lookup)
 				g.linef("if !%s {", uc)
 			}
-			g.linef("if err := s.Serve(%d, %q, %s); err != nil { %s }", i.num, i.name, lookup(i.copyName), g.retFatal("err"))
+			if i.expr != nil && i.expr.vkind == kindBool {
+				g.needDecBool = true
+				g.needRawASCII = true
+				bv, ev := g.fresh("rb"), g.fresh("re")
+				g.linef("%s, %s := %s(%s)", bv, ev, g.h("decodeBool"), lookup(i.copyName))
+				g.linef("if %s != nil { %s }", ev, g.retFatal(ev))
+				tv := g.fresh("rt")
+				g.linef("%s := \"false\"; if %s { %s = \"true\" }", tv, bv, tv)
+				g.linef("if err := s.Serve(%d, %q, %s(%s)); err != nil { %s }", i.num, i.name, g.h("encodeASCII"), tv, g.retFatal("err"))
+			} else {
+				g.linef("if err := s.Serve(%d, %q, %s); err != nil { %s }", i.num, i.name, lookup(i.copyName), g.retFatal("err"))
+			}
 			if i.cond != nil {
 				g.linef("}")
 			}
@@ -1319,8 +1676,8 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 		return nil
 	}
 
-	if err := emitSeq(c.ir); err != nil {
-		return nil, err
+	if err := emitSeq(ir); err != nil {
+		return err
 	}
 	if hasRuling {
 		g.needFmt = true
@@ -1330,7 +1687,7 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 		g.needFmt = true
 		g.linef("if len(fariRecourse) > 0 { fmt.Printf(\"recourse: %%q\\n\", fariRecourse) }")
 	}
-	if len(c.namedInputs) > 0 {
+	if len(namedInputs) > 0 || argsExpr != "" {
 		g.linef("return nil")
 		g.linef("})")
 		g.linef("if code := stage.ExitCode(os.Stderr, err); code != 0 { os.Exit(code) }")
@@ -1340,31 +1697,12 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 		g.linef("})")
 		g.linef("}")
 	}
-
-	var helpers bytes.Buffer
-	g.writeHelpers(&helpers)
-
-	var out bytes.Buffer
-	out.WriteString("// Code generated by faric from Fari source 2. DO NOT EDIT.\npackage main\n\n")
-	imps := g.imports("github.com/WillBeebe/comlink/experiments/fari/wire/stage")
-	out.WriteString("import (\n")
-	for _, imp := range imps {
-		fmt.Fprintf(&out, "\t%q\n", imp)
-	}
-	out.WriteString(")\n\n")
-	out.Write(g.Bytes())
-	out.Write(helpers.Bytes())
-
-	formatted, err := format.Source(out.Bytes())
-	if err != nil {
-		return nil, fmt.Errorf("internal: format generated Go: %w", err)
-	}
-	rust := []byte("// Code generated by faric from Fari source 2. DO NOT EDIT.\ncompile_error!(\"fari 2 Tier 1 Rust codegen is not yet implemented\");\n")
-	return &Sources{Go: formatted, Rust: rust}, nil
+	return nil
 }
 
 type routeField struct {
 	path, varName, field string
+	isBool               bool
 }
 
 var reservedResultFields = map[string]bool{
@@ -1372,29 +1710,124 @@ var reservedResultFields = map[string]bool{
 	"Value": true, "Reason": true, "Recourse": true,
 }
 
-func collectRoutesFari2(ir []*instruction, routes map[string]string, paths *[]string) {
+func collectRoutesFari2(ir []*instruction, routes map[string]string, paths *[]string, boolRoutes, nonBoolRoutes map[string]bool) {
 	for _, i := range ir {
-		if i.op == "serve" && routes[i.name] == "" {
-			routes[i.name] = fmt.Sprintf("route%d", len(*paths))
-			*paths = append(*paths, i.name)
+		if i.op == "serve" {
+			if routes[i.name] == "" {
+				routes[i.name] = fmt.Sprintf("route%d", len(*paths))
+				*paths = append(*paths, i.name)
+			}
+			if i.expr != nil && i.expr.vkind == kindBool {
+				boolRoutes[i.name] = true
+			} else {
+				nonBoolRoutes[i.name] = true
+			}
 		}
 		for _, row := range i.matchRows {
 			if row.stmt != nil {
-				collectRoutesFari2([]*instruction{row.stmt}, routes, paths)
+				collectRoutesFari2([]*instruction{row.stmt}, routes, paths, boolRoutes, nonBoolRoutes)
 			}
 			if len(row.body) > 0 {
-				collectRoutesFari2(row.body, routes, paths)
+				collectRoutesFari2(row.body, routes, paths, boolRoutes, nonBoolRoutes)
 			}
 		}
 	}
 }
 
+func collectAndCheckRoutes(ir []*instruction) (routes map[string]string, paths []string, boolRoutes map[string]bool, err error) {
+	routes = make(map[string]string)
+	boolRoutes = make(map[string]bool)
+	nonBoolRoutes := make(map[string]bool)
+	collectRoutesFari2(ir, routes, &paths, boolRoutes, nonBoolRoutes)
+	for _, path := range paths {
+		if boolRoutes[path] && nonBoolRoutes[path] {
+			return nil, nil, nil, fmt.Errorf("route %q mixes boolean and non-boolean values", path)
+		}
+	}
+	return routes, paths, boolRoutes, nil
+}
+
 func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byte, error) {
-	routes := make(map[string]string)
-	var paths []string
-	collectRoutesFari2(c.ir, routes, &paths)
-	if opt.Route != "" && routes[opt.Route] == "" {
-		return nil, fmt.Errorf("no serve instruction for route %q", opt.Route)
+	decisions, err := extractDecisions(c.ir)
+	if err != nil {
+		return nil, err
+	}
+	if len(decisions) > 0 {
+		return compileGoLibraryDecisions(src, c, decisions, opt)
+	}
+	g := newTier1Go("fari_"+opt.Function+"_", "", c.sets, c.setOrder)
+	if err := emitGoLibraryUnit(g, opt.Function, opt.Route, c.defaults, c.namedInputs, c.ir); err != nil {
+		return nil, err
+	}
+	var helpers bytes.Buffer
+	g.writeHelpers(&helpers)
+	return formatGoLibraryFari2(src, opt.Package, g.imports(), g.Bytes(), helpers.Bytes())
+}
+
+func compileGoLibraryDecisions(src []byte, c *compiler, decisions []*decisionDecl, opt GoLibraryOptions) ([]byte, error) {
+	if opt.Route != "" {
+		return nil, fmt.Errorf("-route cannot be used with a file containing decision blocks")
+	}
+	goNames, err := resolveDecisionGoNames(decisions, opt.Function)
+	if err != nil {
+		return nil, err
+	}
+
+	sharedPrefix := "fari_" + goNames[0] + "_"
+	sharedG := newTier1Go(sharedPrefix, "", c.sets, c.setOrder)
+	sharedSets := make(map[string]bool, len(c.sets))
+	for k := range c.sets {
+		sharedSets[k] = true
+	}
+
+	var bodies, localHelpers bytes.Buffer
+	for idx, d := range decisions {
+		dg := newDecisionEmitter(sharedPrefix, idx, c.sets, d)
+		if err := emitGoLibraryUnit(dg, goNames[idx], "", d.defaults, d.namedInputs, d.body); err != nil {
+			return nil, fmt.Errorf("decision %s: %w", d.name, err)
+		}
+		if idx > 0 {
+			bodies.WriteByte('\n')
+		}
+		bodies.Write(dg.Bytes())
+		sharedG.mergeFrom(dg, sharedSets)
+		dg.writeSetVars(&localHelpers, d.localSetOrder)
+	}
+
+	var helpers bytes.Buffer
+	helpers.Write(localHelpers.Bytes())
+	sharedG.writeHelpers(&helpers)
+	return formatGoLibraryFari2(src, opt.Package, sharedG.imports(), bodies.Bytes(), helpers.Bytes())
+}
+
+func formatGoLibraryFari2(src []byte, pkg string, imps []string, body, helpers []byte) ([]byte, error) {
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "// Code generated by faric from Fari source 2. DO NOT EDIT.\n// Source SHA256: %x\n\npackage %s\n\n", sha256.Sum256(src), pkg)
+	if len(imps) == 1 {
+		fmt.Fprintf(&out, "import %q\n\n", imps[0])
+	} else if len(imps) > 1 {
+		out.WriteString("import (\n")
+		for _, imp := range imps {
+			fmt.Fprintf(&out, "\t%q\n", imp)
+		}
+		out.WriteString(")\n\n")
+	}
+	out.Write(body)
+	out.Write(helpers)
+	return format.Source(out.Bytes())
+}
+
+func emitGoLibraryUnit(g *tier1Go, fnName, route string, defaults []uint16, namedInputs []namedInput, ir []*instruction) error {
+	routes, paths, boolRoutes, err := collectAndCheckRoutes(ir)
+	if err != nil {
+		return err
+	}
+	if route != "" && routes[route] == "" {
+		return fmt.Errorf("no serve instruction for route %q", route)
+	}
+	rulingBool, err := checkRulingBool(ir)
+	if err != nil {
+		return err
 	}
 	var fields []routeField
 	seenFields := make(map[string]string)
@@ -1406,29 +1839,33 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 		}
 		field := snakeToPascal(m[1])
 		if reservedResultFields[field] {
-			return nil, fmt.Errorf("route %q collides with reserved result field %q", path, field)
+			return fmt.Errorf("route %q collides with reserved result field %q", path, field)
 		}
 		if prev, ok := seenFields[field]; ok {
-			return nil, fmt.Errorf("route %q collides with %q on result field %q", path, prev, field)
+			return fmt.Errorf("route %q collides with %q on result field %q", path, prev, field)
 		}
 		seenFields[field] = path
 		fieldByPath[path] = field
-		fields = append(fields, routeField{path: path, varName: routes[path], field: field})
+		fields = append(fields, routeField{path: path, varName: routes[path], field: field, isBool: boolRoutes[path]})
 	}
-	hasRuling, hasRecourse, hasTier2Ctrl := scanTier2Features(c.ir)
-	direct := opt.Route != "" && returnsRoute(c.ir, opt.Route) && !hasTier2Ctrl
+	hasRuling, hasRecourse, hasTier2Ctrl := scanTier2Features(ir)
+	direct := route != "" && returnsRoute(ir, route) && !hasTier2Ctrl
 
 	resultType := "string"
 	zero := `""`
-	if opt.Route == "" {
-		resultType = opt.Function + "Result"
+	if route == "" {
+		resultType = fnName + "Result"
 		zero = resultType + "{}"
+	} else if boolRoutes[route] {
+		resultType = "bool"
+		zero = "false"
 	}
-	g := newTier1Go("fari_"+opt.Function+"_", zero, c.sets, c.setOrder)
+	g.zero = zero
+	g.rulingBool = rulingBool
 
-	if len(c.namedInputs) > 0 {
-		g.linef("type %sInput struct {", opt.Function)
-		for _, ni := range c.namedInputs {
+	if len(namedInputs) > 0 {
+		g.linef("type %sInput struct {", fnName)
+		for _, ni := range namedInputs {
 			switch ni.form {
 			case inputGlyph:
 				g.linef("\t%s []uint16", ni.field)
@@ -1436,12 +1873,14 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 				g.linef("\t%s uint64", ni.field)
 			case inputString:
 				g.linef("\t%s string", ni.field)
+			case inputBool:
+				g.linef("\t%s bool", ni.field)
 			}
 		}
 		g.linef("}\n")
-		g.linef("func Default%sInput() %sInput {", opt.Function, opt.Function)
-		g.linef("\treturn %sInput{", opt.Function)
-		for _, ni := range c.namedInputs {
+		g.linef("func Default%sInput() %sInput {", fnName, fnName)
+		g.linef("\treturn %sInput{", fnName)
+		for _, ni := range namedInputs {
 			switch ni.form {
 			case inputGlyph:
 				g.linef("\t\t%s: []uint16{%s},", ni.field, numbers(ni.tokens))
@@ -1449,31 +1888,41 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 				g.linef("\t\t%s: %d,", ni.field, ni.numDefault)
 			case inputString:
 				g.linef("\t\t%s: %s,", ni.field, strconv.Quote(ni.strDefault))
+			case inputBool:
+				g.linef("\t\t%s: %t,", ni.field, ni.boolDefault)
 			}
 		}
 		g.linef("\t}")
 		g.linef("}\n")
 	}
 
-	if opt.Route == "" {
+	if route == "" {
 		g.linef("type %s struct {", resultType)
 		for _, rf := range fields {
-			g.linef("\t%s string", rf.field)
+			if rf.isBool {
+				g.linef("\t%s bool", rf.field)
+			} else {
+				g.linef("\t%s string", rf.field)
+			}
 		}
 		g.linef("\tLast []uint16")
 		g.linef("\tRoutes map[string]string")
 		g.linef("\tRuling string")
-		g.linef("\tValue string")
+		if rulingBool {
+			g.linef("\tValue bool")
+		} else {
+			g.linef("\tValue string")
+		}
 		g.linef("\tReason string")
 		g.linef("\tRecourse []string")
 		g.linef("}\n")
 	}
 
 	varVars := map[string]string{}
-	if len(c.namedInputs) > 0 {
-		g.linef("// %s evaluates a Fari 2 program locally.", opt.Function)
-		g.linef("func %s(in %sInput) (%s, error) {", opt.Function, opt.Function, resultType)
-		for _, ni := range c.namedInputs {
+	if len(namedInputs) > 0 {
+		g.linef("// %s evaluates a Fari 2 program locally.", fnName)
+		g.linef("func %s(in %sInput) (%s, error) {", fnName, fnName, resultType)
+		for _, ni := range namedInputs {
 			vn := g.fresh("in_" + ni.name)
 			varVars[ni.name] = vn
 			switch ni.form {
@@ -1492,17 +1941,20 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 				ev := g.fresh("ie")
 				g.linef("%s, %s := %s(in.%s)", vn, ev, g.h("encodeText"), ni.field)
 				g.linef("if %s != nil { %s }", ev, g.retErr("errors.New("+strconv.Quote("input "+ni.name+": ")+"+"+ev+".Error())"))
+			case inputBool:
+				g.linef("%s := []uint16{0}", vn)
+				g.linef("if in.%s { %s = []uint16{1} }", ni.field, vn)
 			}
 			g.linef("_ = %s", vn)
 		}
 	} else {
 		varVars["input"] = "input"
-		g.linef("// %s evaluates a Fari 2 program locally. A nil input uses the source default.", opt.Function)
-		g.linef("func %s(input []uint16) (%s, error) {", opt.Function, resultType)
-		if c.defaults == nil {
+		g.linef("// %s evaluates a Fari 2 program locally. A nil input uses the source default.", fnName)
+		g.linef("func %s(input []uint16) (%s, error) {", fnName, resultType)
+		if defaults == nil {
 			g.linef("if input != nil { %s }", g.fail("program does not declare input"))
 		} else {
-			g.linef("if input == nil { input = []uint16{%s} }", numbers(c.defaults))
+			g.linef("if input == nil { input = []uint16{%s} }", numbers(defaults))
 			g.linef("if len(input) == 0 || len(input) > %d { %s }", limits.V1.InputSymbols, g.fail(fmt.Sprintf("expected 1 to %d input symbols", limits.V1.InputSymbols)))
 			g.linef("for _, symbol := range input { if symbol > 15 { %s } }", g.fail("input symbol outside 00-15"))
 		}
@@ -1513,7 +1965,7 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 			g.linef("var %s string", routes[path])
 		}
 	}
-	if opt.Route == "" {
+	if route == "" {
 		g.linef("var last []uint16")
 	}
 	g.emitTier2ResultVars(hasRuling, hasRecourse)
@@ -1569,7 +2021,7 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 				wv = av
 			}
 			varVars[i.name] = wv
-			if opt.Route == "" {
+			if route == "" {
 				g.linef("last = %s", wv)
 			}
 		case "if":
@@ -1635,16 +2087,28 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 			if !direct {
 				g.linef("if %s != \"\" { %s }", rvar, g.fail(fmt.Sprintf("line %d: duplicate route %s", i.num, i.name)))
 			}
-			g.needDecText = true
 			wv := lookup(i.copyName)
-			g.linef("if len(%s) == 0 { %s }", wv, g.fail(fmt.Sprintf("line %d: serve requires nonempty payload at %s", i.num, i.name)))
-			tv, ev := g.fresh("rt"), g.fresh("re")
-			g.linef("%s, %s := %s(%s)", tv, ev, g.h("decodeText"), wv)
-			g.linef("if %s != nil { %s }", ev, g.fail(fmt.Sprintf("line %d: expected printable ASCII at %s", i.num, i.name)))
-			if direct {
-				g.linef("return %s, nil", tv)
+			if i.expr != nil && i.expr.vkind == kindBool {
+				g.needDecBool = true
+				bv, ev := g.fresh("rb"), g.fresh("re")
+				g.linef("%s, %s := %s(%s)", bv, ev, g.h("decodeBool"), wv)
+				g.linef("if %s != nil { %s }", ev, g.fail(fmt.Sprintf("line %d: expected boolean at %s", i.num, i.name)))
+				if direct {
+					g.linef("return %s, nil", bv)
+				} else {
+					g.linef("if %s { %s = \"true\" } else { %s = \"false\" }", bv, rvar, rvar)
+				}
 			} else {
-				g.linef("%s = %s", rvar, tv)
+				g.needDecText = true
+				g.linef("if len(%s) == 0 { %s }", wv, g.fail(fmt.Sprintf("line %d: serve requires nonempty payload at %s", i.num, i.name)))
+				tv, ev := g.fresh("rt"), g.fresh("re")
+				g.linef("%s, %s := %s(%s)", tv, ev, g.h("decodeText"), wv)
+				g.linef("if %s != nil { %s }", ev, g.fail(fmt.Sprintf("line %d: expected printable ASCII at %s", i.num, i.name)))
+				if direct {
+					g.linef("return %s, nil", tv)
+				} else {
+					g.linef("%s = %s", rvar, tv)
+				}
 			}
 			if i.cond != nil {
 				g.linef("}")
@@ -1655,11 +2119,11 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 		return nil
 	}
 
-	if err := emitSeq(c.ir); err != nil {
-		return nil, err
+	if err := emitSeq(ir); err != nil {
+		return err
 	}
 
-	if opt.Route == "" {
+	if route == "" {
 		g.needSlices = true
 		g.linef("result := %s{Last: slices.Clone(last), Routes: make(map[string]string)}", resultType)
 		if hasRuling {
@@ -1671,35 +2135,25 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 		for _, path := range paths {
 			rvar := routes[path]
 			if field, ok := fieldByPath[path]; ok {
-				g.linef("if %s != \"\" { result.Routes[%q] = %s; result.%s = %s }", rvar, path, rvar, field, rvar)
+				if boolRoutes[path] {
+					g.linef("if %s != \"\" { result.Routes[%q] = %s; result.%s = %s == \"true\" }", rvar, path, rvar, field, rvar)
+				} else {
+					g.linef("if %s != \"\" { result.Routes[%q] = %s; result.%s = %s }", rvar, path, rvar, field, rvar)
+				}
 			} else {
 				g.linef("if %s != \"\" { result.Routes[%q] = %s }", rvar, path, rvar)
 			}
 		}
 		g.linef("return result, nil")
 	} else if !direct {
-		rvar := routes[opt.Route]
-		g.linef("if %s == \"\" { %s }", rvar, g.fail("missing route "+opt.Route))
-		g.linef("return %s, nil", rvar)
+		rvar := routes[route]
+		g.linef("if %s == \"\" { %s }", rvar, g.fail("missing route "+route))
+		if boolRoutes[route] {
+			g.linef("return %s == \"true\", nil", rvar)
+		} else {
+			g.linef("return %s, nil", rvar)
+		}
 	}
 	g.linef("}")
-
-	var helpers bytes.Buffer
-	g.writeHelpers(&helpers)
-
-	var out bytes.Buffer
-	fmt.Fprintf(&out, "// Code generated by faric from Fari source 2. DO NOT EDIT.\n// Source SHA256: %x\n\npackage %s\n\n", sha256.Sum256(src), opt.Package)
-	imps := g.imports()
-	if len(imps) == 1 {
-		fmt.Fprintf(&out, "import %q\n\n", imps[0])
-	} else if len(imps) > 1 {
-		out.WriteString("import (\n")
-		for _, imp := range imps {
-			fmt.Fprintf(&out, "\t%q\n", imp)
-		}
-		out.WriteString(")\n\n")
-	}
-	out.Write(g.Bytes())
-	out.Write(helpers.Bytes())
-	return format.Source(out.Bytes())
+	return nil
 }

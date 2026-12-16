@@ -14,6 +14,7 @@ type Limits struct {
 	StreamIfs      int // Maximum if statements per stream program.
 	HandlerDepth   int // Maximum nested conditions in an actor handler.
 	LiteralBytes   int // Maximum printable ASCII bytes per quoted literal.
+	InputTextBytes int // Maximum printable ASCII bytes per named string input.
 	InputSymbols   int // Maximum symbols in program input.
 	FrameSymbols   int // Maximum symbols in a single frame.
 	StreamSymbols  int // Maximum symbols in an assembled stream.
@@ -37,6 +38,7 @@ var V0 = Limits{
 	StreamIfs:      6,
 	HandlerDepth:   6,
 	LiteralBytes:   128,
+	InputTextBytes: 128,
 	InputSymbols:   256,
 	FrameSymbols:   256,
 	StreamSymbols:  4096,
@@ -61,6 +63,7 @@ var V1 = Limits{
 	StreamIfs:      96,
 	HandlerDepth:   96,
 	LiteralBytes:   2048,
+	InputTextBytes: 64 << 10, // 65,536
 	InputSymbols:   4096,
 	FrameSymbols:   4096,
 	StreamSymbols:  65536,

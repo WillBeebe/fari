@@ -21,7 +21,7 @@ func TestFari2ReservedKeywordsMatchSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile("(?m)^- \\*\\*Reserved keywords \\(94, under `fari 2` only\\):\\*\\* (.+)$")
+	re := regexp.MustCompile("(?m)^- \\*\\*Reserved keywords \\(98, under `fari 2` only\\):\\*\\* (.+)$")
 	m := re.FindSubmatch(data)
 	if m == nil {
 		t.Fatal("could not locate reserved keywords line in docs/fari2.md")
@@ -32,7 +32,7 @@ func TestFari2ReservedKeywordsMatchSpec(t *testing.T) {
 	for _, sm := range matches {
 		specSet[string(sm[1])] = true
 	}
-	if len(specSet) != 94 || len(fari2Reserved) != 94 {
+	if len(specSet) != 98 || len(fari2Reserved) != 98 {
 		t.Fatalf("keyword count mismatch: spec=%d code=%d", len(specSet), len(fari2Reserved))
 	}
 	for k := range specSet {
@@ -599,12 +599,12 @@ func TestTaskTierExample(t *testing.T) {
 			t.Errorf("%+v: got %q (%v) / %q (%v), want %q", tc.in, got.Tier, err, rStr, rErr, tc.want)
 		}
 	}
-	// String input validation: > 2048 and non-printable ASCII rejected; 2048 accepted.
-	if _, err := policy.ClassifyTask(policy.ClassifyTaskInput{Name: strings.Repeat("a", 2049)}); err == nil {
-		t.Fatal("accepted 2049-byte string input")
+	// String input validation: > 65536 and non-printable ASCII rejected; 65536 accepted (Round 5).
+	if _, err := policy.ClassifyTask(policy.ClassifyTaskInput{Name: strings.Repeat("a", 65537)}); err == nil {
+		t.Fatal("accepted 65537-byte string input")
 	}
-	if _, err := policy.ClassifyTask(policy.ClassifyTaskInput{Name: strings.Repeat("a", 2048)}); err != nil {
-		t.Fatalf("rejected 2048-byte string input: %v", err)
+	if _, err := policy.ClassifyTask(policy.ClassifyTaskInput{Name: strings.Repeat("a", 65536)}); err != nil {
+		t.Fatalf("rejected 65536-byte string input: %v", err)
 	}
 	for _, bad := range []string{"a\tb", "a\nb", "a\x7fb", "☃"} {
 		if _, err := policy.ClassifyTask(policy.ClassifyTaskInput{Name: bad}); err == nil {

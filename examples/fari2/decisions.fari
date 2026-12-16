@@ -1,0 +1,47 @@
+# Multi-decision member pin policy without a `mode` input (docs/fari2.md section 6.8).
+# Demonstrates named decisions, bool inputs/results, shared sets, and lower/trim.
+fari 2
+
+set auto_tokens "auto default"
+phrases auto_prefixes "auto:"
+
+decision validate_pin
+    input strict_flag false
+    input allow_spill false
+    if strict_flag == true and allow_spill == true
+        fail "strict_model_pin and allow_spillover are mutually exclusive"
+    end
+    ans = a <say> true
+    serve /valid $ans
+end
+
+decision normalize_request
+    input raw_model ""
+    cleaned = lower trim raw_model
+    is_empty = match cleaned
+        empty -> true
+        _     -> false
+    end
+    is_auto = match cleaned
+        in auto_tokens        -> true
+        starts auto_prefixes  -> true
+        _                     -> false
+    end
+    f_empty = a <say> $is_empty
+    serve /was_empty $f_empty
+    f_auto = a <say> $is_auto
+    serve /is_auto $f_auto
+end
+
+decision persisted_spillover
+    input allow_spill false
+    input soft_worker_pin false
+    input codex_catalog false
+    allow = match allow_spill | soft_worker_pin | codex_catalog
+        true | _    | _     -> true
+        _    | true | false -> true
+        _    | _    | _     -> false
+    end
+    ans = a <say> $allow
+    serve /persisted $ans
+end

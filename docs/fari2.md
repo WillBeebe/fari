@@ -1,12 +1,12 @@
 # Fari 2 design note
 
-> **Status:** Approved specification (Gate 1 passed, 2026-12-16 20:27Z, incorporating Rounds 1–4). Baseline `wire/` source citations were checked against commit `553adac` on branch `fari-2` (subsequent implementation commits on `fari-2` shifted some line numbers, e.g. in `wire/score/score.go` and `wire/link/stream.go`, so baseline citations below refer to `553adac`).
+> **Status:** Approved specification (Gate 1 passed 2026-12-16 20:27Z, incorporating Rounds 1–4; amended for Round 5 / Gate 2 passed 2026-12-16 22:40Z). Baseline `wire/` source citations were checked against commit `553adac` on branch `fari-2` (subsequent implementation commits on `fari-2` shifted some line numbers, e.g. in `wire/score/score.go` and `wire/link/stream.go`, so baseline citations below refer to `553adac`).
 
 This note turns the approved Fari 2 plan and subsequent recorded user decisions into an exact specification grounded in the current `wire/` implementation.
 
 ## Recorded decisions and precedence
 
-This specification incorporates the approved plan plus four rounds of user decisions (2026-12-16):
+This specification incorporates the approved plan plus five rounds of user decisions (2026-12-16):
 
 - **Plan baseline:** 16× scale under `fari 2` and `fari/stream/v1` (16,384 actors, 65,536 tickets, 16 score voices); `fari 1` and `fari/stream/v0` remain unchanged and verifiable; JSON envelopes kept; pool spelling `spawn choir[10000] as singer`; group awaits `all`, `any`, and `count`; choir audio; Go-only verification on this host (Rust updated without compiling here).
 - **Round 1 (19:42Z):**
@@ -28,6 +28,12 @@ This specification incorporates the approved plan plus four rounds of user decis
   - **C — Voting denominator & required quorum:** `majority` and `unanimous` are over votes cast (replies minus abstentions), and the compiler **requires** a `quorum` to be stated with them; omitting it is a compile error.
   - **D — Time bar & shared sessions:** A 10,000-actor round must complete in **under 30 s** on this host with every reply verified. Sharing handset sessions across tickets is therefore **required work**.
   - **Coordinator rulings on [Section 11](#11-open-issues):** Take the note's proposed answer for every issue except: **(1) path merging** uses the OR-join of `answered` with no path cap, provided equivalence tests show it accepts and rejects the exact same programs as the current exact-path checker on every existing branch test plus a generated corpus (if any difference is found, fall back to exact dedup with the 4,096 cap and report it); **(5) general division** adds `divided by`, failing closed on a zero divisor; **(12) `any` comparison** compares Go and Rust traces of an `any` round **by membership** (the winner must be one of that round's verified replies), not by identity.
+- **Round 5 (22:40Z — Gate 2 passed; closes four pilot gaps in [Section 6.8](#68-pilot-wave-ergonomics-round-5)):**
+  - Add `true`/`false` boolean values so generated Go exposes `bool` results instead of `"yes"`/`"no"` strings (and `bool` fields for boolean `input` defaults).
+  - Add named `decision NAME ... end` blocks so one `.fari` file can generate multiple Go functions without a synthetic `mode` input.
+  - Raise named text inputs to `65,536` printable ASCII bytes (`limits.V1.InputTextBytes`); quoted source literals keep the `2,048`-byte cap (`limits.V1.LiteralBytes`).
+  - Add `lower` and `trim` unary text operators on printable ASCII.
+  - **Not approved:** empty-string results remain disallowed; keep the `"none"` stand-in on `serve` (see [Section 6.8.5](#685-empty-string-results-disallowed-unchanged)).
 
 **Still fixed:** Fari's own idiom (frames, payloads, plain words; **no user-written static type declarations**, with inferred compile-time unit-kind checking on numeric values per Round 4A), determinism, every construct bounded, `fari 1` programs unchanged, generated Go libraries import only the Go standard library, and Go-only verification on this host.
 
@@ -85,6 +91,7 @@ Taken verbatim from `wire/limits/limits.go` (added in commit `553adac`, tested b
 | `if` statements per stream program | `StreamIfs` | 6 | 96 | 16× |
 | Nested conditions in a handler | `HandlerDepth` | 6 | 96 | 16× |
 | ASCII bytes per literal | `LiteralBytes` | 128 | 2,048 | 16× |
+| ASCII bytes per named text input (Round 5) | `InputTextBytes` | 128 | `64 << 10` (65,536 B) | 512× |
 | Input symbols | `InputSymbols` | 256 | 4,096 | 16× |
 | Symbols per frame | `FrameSymbols` | 256 | 4,096 | 16× |
 | Symbols per assembled stream | `StreamSymbols` | 4,096 | 65,536 | 16× |
@@ -241,28 +248,28 @@ Suppose a `fari 2` program declares 13 (or 96) independent outer `which` frames 
 - **Comments:** `#` to end of line outside `"..."` (`wire/compiler/compiler.go:390`, unchanged).
 - **No escapes in strings:** `"..."` contains only printable ASCII `0x20..0x7E` excluding `"`, encoded as 2 symbols per byte, high nibble first (`textSymbols`, `wire/compiler/compiler.go:376`), up to `limits.V1.LiteralBytes` (2,048 bytes = 4,096 symbols). Empty `""` is 0 symbols.
 - **Line structure:** One instruction per line; blank lines ignored.
-- **Words (no user-written type declarations):** Every value is a sequence of 4-bit symbols `0..15` (0 to `V1.StreamSymbols = 65,536` symbols; single-frame payload up to `V1.FrameSymbols = 4,096`). Booleans use `<00>` (false) and `<01>` (true). Numeric values additionally carry an inferred compile-time unit kind checked by the compiler and erased before encoding (no tag bits on the wire; see [Section 6.3](#63-numbers-arithmetic-and-unit-literals)).
-- **Reserved keywords (94, under `fari 2` only):** `fari`, `input`, `memory`, `codec`, `gorilla`, `retain`, `page`, `persist`, `set`, `phrases`, `refrain`, `depth`, `return`, `encore`, `repeat`, `for`, `in`, `last`, `break`, `if`, `else`, `end`, `expect`, `match`, `fail`, `serve`, `remember`, `recalled`, `supervisor`, `under`, `restarts`, `spawn`, `as`, `when`, `receives`, `reply`, `confident`, `pause`, `resume`, `migrate`, `to`, `send`, `await`, `all`, `any`, `none`, `count`, `of`, `within`, `replied`, `members`, `index`, `previous`, `observation`, `decision`, `starts`, `ends`, `contains`, `empty`, `after`, `and`, `or`, `not`, `plus`, `minus`, `times`, `divided`, `percent`, `min`, `max`, `between`, `grant`, `deny`, `defer`, `escalate`, `unless`, `because`, `recourse`, `prefer`, `over`, `best`, `by`, `highest`, `lowest`, `tiebreak`, `first`, `lexical`, `rest`, `quorum`, `majority`, `unanimous`, `veto`, `abstain`, `tally`.
+- **Words (no user-written type declarations):** Every value is a sequence of 4-bit symbols `0..15` (0 to `V1.StreamSymbols = 65,536` symbols; single-frame payload up to `V1.FrameSymbols = 4,096`; named text inputs up to `V1.InputTextBytes = 65,536` ASCII bytes = 131,072 symbols locally per [Section 6.8.3](#683-larger-named-text-inputs-v1inputtextbytes--65536)). Booleans use `<00>` (`false`) and `<01>` (`true`). Numeric values additionally carry an inferred compile-time unit kind checked by the compiler and erased before encoding (no tag bits on the wire; see [Section 6.3](#63-numbers-arithmetic-and-unit-literals)); `bool` and `text` are likewise tracked at compile time and erased.
+- **Reserved keywords (98, under `fari 2` only):** `fari`, `input`, `memory`, `codec`, `gorilla`, `retain`, `page`, `persist`, `set`, `phrases`, `refrain`, `depth`, `return`, `encore`, `repeat`, `for`, `in`, `last`, `break`, `if`, `else`, `end`, `expect`, `match`, `fail`, `serve`, `remember`, `recalled`, `supervisor`, `under`, `restarts`, `spawn`, `as`, `when`, `receives`, `reply`, `confident`, `pause`, `resume`, `migrate`, `to`, `send`, `await`, `all`, `any`, `none`, `count`, `of`, `within`, `replied`, `members`, `index`, `previous`, `observation`, `decision`, `starts`, `ends`, `contains`, `empty`, `after`, `and`, `or`, `not`, `plus`, `minus`, `times`, `divided`, `percent`, `min`, `max`, `between`, `grant`, `deny`, `defer`, `escalate`, `unless`, `because`, `recourse`, `prefer`, `over`, `best`, `by`, `highest`, `lowest`, `tiebreak`, `first`, `lexical`, `rest`, `quorum`, `majority`, `unanimous`, `veto`, `abstain`, `tally`, `true`, `false`, `lower`, `trim`.
 - **Program declaration order (`fari 2`):**
   1. `fari 2`
   2. Zero or more `input` declarations (named `input NAME DEFAULT`; or at most one legacy `input <glyphs>`, never mixed).
-  3. Optional `memory NAME ... end` declaration.
+  3. Optional `memory NAME ... end` declaration (not allowed in files with `decision` blocks).
   4. Zero or more `set`, `phrases`, and `refrain` declarations (in any order, provided each referenced `set`/`phrases`/`refrain` is declared earlier).
-  5. Body: either stream/decision statements (with optional trailing `recourse [as IDENT] ... end`) **or** actor declarations (`supervisor`, `spawn`, `when`) followed by actor statements.
+  5. Body: stream/decision statements (with optional trailing `recourse [as IDENT] ... end`), **or** one or more named `decision NAME ... end` blocks ([Section 6.8.2](#682-named-decisions-decision)), **or** actor declarations (`supervisor`, `spawn`, `when`) followed by actor statements.
 
 ### 5.2 Named `input`
 
-- **Grammar:** `input_decl := "input" IDENT default_lit` where `default_lit := glyph_lit | string_lit | num_lit | unit_lit`.
-- **Semantics:** Declares a named read-only input binding (`id: ""`, not citable with `@name`, readable as `NAME` in expressions/conditions or `$NAME` in frame sends/statements) initialized to `default_lit`. Static payload bound `value.count` (`wire/compiler/compiler.go:32–36`) is `limits.V1.InputSymbols` (4,096) for glyph/string defaults (matching `compiler.go:115`) and `16` for numeric/unit defaults. The binding also inherits its compile-time kind from `default_lit`: `plain` for `num_lit`, the suffix's unit kind (`percent`, `duration`, `count`, or `size`) for `unit_lit` (use `0%`, `0ms`/`0s`, `0k`, `0KiB` for zero defaults), `text` for `string_lit` (including `""`), and `untagged` for `glyph_lit` (see [Section 6.3](#63-numbers-arithmetic-and-unit-literals)). Use `""` for an empty default; `<>` is rejected by `notation.Parse` (`wire/notation/notation.go:18`). In executable mode (`stage.ExecuteV1`), callers override named inputs with repeatable `-set name=value` CLI flags (glyph `<...>`, decimal/unit matching the declared unit kind, or raw printable ASCII depending on the default literal's form).
+- **Grammar:** `input_decl := "input" IDENT default_lit` where `default_lit := glyph_lit | string_lit | num_lit | unit_lit | bool_lit`.
+- **Semantics:** Declares a named read-only input binding (`id: ""`, not citable with `@name`, readable as `NAME` in expressions/conditions or `$NAME` in frame sends/statements) initialized to `default_lit`. Static payload bound `value.count` (`wire/compiler/compiler.go:32–36`) is `limits.V1.InputSymbols` (4,096) for glyph/string defaults (matching `compiler.go:115`), `16` for numeric/unit defaults, and `1` for boolean defaults. The binding also inherits its compile-time kind from `default_lit`: `plain` for `num_lit`, the suffix's unit kind (`percent`, `duration`, `count`, or `size`) for `unit_lit` (use `0%`, `0ms`/`0s`, `0k`, `0KiB` for zero defaults), `text` for `string_lit` (including `""`), `bool` for `bool_lit` (`true`/`false`), and `untagged` for `glyph_lit` (see [Section 6.3](#63-numbers-arithmetic-and-unit-literals) and [Section 6.8.1](#681-boolean-literals-and-results-true-false)). Use `""` for an empty default; `<>` is rejected by `notation.Parse` (`wire/notation/notation.go:18`). In executable mode (`stage.ExecuteV1`), callers override named inputs with repeatable `-set name=value` CLI flags (glyph `<...>`, decimal/unit matching the declared unit kind, `true`/`false`, or raw printable ASCII depending on the default literal's form).
 - **Example:**
   ```fari
   fari 2
-  input strict <00>
+  input strict false
   input spill  <00>
   input paths  3
   input name   "scout_repo"
   ```
-- **Error cases:** Duplicate input name; reserved name; missing default; mixing legacy unnamed `input <glyphs>` with named `input`; default exceeding `V1.LiteralBytes` (2,048 ASCII bytes) or `V1.InputSymbols` (4,096 glyphs); declared in an actor program; at runtime, caller-supplied value exceeding 4,096 symbols (2,048 ASCII bytes for string inputs) or containing non-printable ASCII / symbol `> 15`.
+- **Error cases:** Duplicate input name; reserved name; missing default; mixing legacy unnamed `input <glyphs>` with named `input`; default literal exceeding `V1.LiteralBytes` (2,048 ASCII bytes) or `V1.InputSymbols` (4,096 glyphs); declared in an actor program; at runtime, caller-supplied glyph input exceeding 4,096 symbols, string input exceeding `V1.InputTextBytes` (65,536 ASCII bytes), non-printable ASCII, symbol `> 15`, or `-set` boolean value other than `true`/`false`.
 
 ### 5.3 Decimal numbers and symbol encoding
 
@@ -312,7 +319,7 @@ Suppose a `fari 2` program declares 13 (or 96) independent outer `which` frames 
 - **Semantics:**
   - `set NAME "w1 w2 ..."` splits on ASCII whitespace (`strings.Fields`, matching `wordSet` in Nectere `internal/swarm/placement/task_tier.go:9–16`) and deduplicates members.
   - `phrases NAME "p1, p2, ..."` splits on `,`, trims leading/trailing ASCII space (`0x20`), and deduplicates members. (No escapes; a phrase cannot contain `,` or `"`.)
-  - All tests decode `value_expr` as printable ASCII (pairs of nibbles, `0x20..0x7E`; failing closed on odd nibble count or non-printable byte) and are **exact, case-sensitive** byte comparisons (the Go host normalizes/lowercases/tokenizes inputs before calling Fari). Passing an expression of a known numeric unit kind (`plain`, `percent`, `duration`, `count`, `size`) to a set or phrase test is a compile error.
+  - All tests decode `value_expr` as printable ASCII (pairs of nibbles, `0x20..0x7E`; failing closed on odd nibble count or non-printable byte) and are **exact, case-sensitive** byte comparisons (programs may normalize printable ASCII inline with `lower` and `trim` per [Section 6.8.4](#684-lower-and-trim); Unicode folding, control-whitespace trimming, and tokenization remain in Go). Passing an expression of a known numeric unit kind (`plain`, `percent`, `duration`, `count`, `size`) or `bool` to a set or phrase test is a compile error.
   - `x in NAME` (`set` or `phrases`): true iff the entire decoded string `x` equals some member of `NAME`.
   - `any x in SET` (`set` only): splits `x` on ASCII whitespace (`strings.Fields`); true iff at least one word is in `SET` (`false` if `x` has 0 words).
   - `all x in SET` (`set` only): splits `x` on ASCII whitespace; true iff `x` has **at least one word** and every word is in `SET` (`false` on empty/whitespace-only `x`, failing closed for allowlists; settled in [Section 11, item 6](#11-open-issues)).
@@ -399,15 +406,16 @@ When a `fari 2` program declares **named `input`s**, `CompileGoLibrary` emits (w
 1. **Input struct** `<Func>Input` and **`Default<Func>Input() <Func>Input`**, with one exported field per declared `input NAME DEFAULT` (converting `snake_case` to `PascalCase`, e.g. `max_paths` → `MaxPaths`). Field Go type matches the default literal's form (no extra type annotations in `.fari`; settled in [Section 11, item 9](#11-open-issues)):
    - `glyph_lit` (`<00>`) → `[]uint16` (`nil` treated as the declared default; otherwise validated `len <= 4096` and each symbol `<= 15`).
    - `num_lit` / `unit_lit` (`3`, `90s`, `4%`) → `uint64` in the unit kind's canonical base (`plain` integer, whole percent points, milliseconds for `duration`, integer count for `count`, bytes for `size`; unit-kind checking is purely compile-time inside `.fari`). No `nil` sentinel; callers start from `Default<Func>Input()` when overriding a subset so `0` is unambiguous.
-   - `string_lit` (`"scout_repo"`) → `string` (validated `len <= 2048` and printable ASCII `0x20..0x7E`; callers start from `Default<Func>Input()` so `""` is unambiguous).
+   - `string_lit` (`"scout_repo"`) → `string` (validated `len <= 65536` per `limits.V1.InputTextBytes` and printable ASCII `0x20..0x7E`; callers start from `Default<Func>Input()` so `""` is unambiguous).
+   - `bool_lit` (`true`, `false`) → `bool` (no `nil` sentinel; callers start from `Default<Func>Input()` so `false` is unambiguous).
 2. **Result struct** `<Func>Result` (when `-route` is omitted):
    ```go
    type DecideResult struct {
-       Pin      string            // one field per single-segment route `^/[a-z][a-z0-9_]*$`
+       Pin      string            // one field per single-segment route `^/[a-z][a-z0-9_]*$` (`bool` for boolean routes; §6.8.1)
        Last     []uint16          // last completed payload
-       Routes   map[string]string // all served routes (without HTTP trailing newline)
+       Routes   map[string]string // all served routes (without HTTP trailing newline; "true"/"false" for boolean routes)
        Ruling   string            // "grant", "deny", "defer", "escalate", or ""
-       Value    string            // optional ruling payload (printable ASCII), or ""
+       Value    string            // optional ruling payload (printable ASCII), or "" (`bool` when all explicit ruling values are bool; §6.8.1)
        Reason   string            // from `because`, or ""
        Recourse []string          // ordered fallback ladder from `recourse`, or nil
    }
@@ -415,7 +423,8 @@ When a `fari 2` program declares **named `input`s**, `CompileGoLibrary` emits (w
    Multi-segment routes (e.g. `/a/b`) or routes containing `-` appear only in `Routes`. A single-segment route whose `PascalCase` name collides with another route or with `Last`, `Routes`, `Ruling`, `Value`, `Reason`, or `Recourse` is a compile error.
 3. **Function signatures:**
    - Without `-route`: `func Decide(in DecideInput) (DecideResult, error)`
-   - With `-route /pin`: `func Decide(in DecideInput) (string, error)`
+   - With `-route /pin`: `func Decide(in DecideInput) (string, error)` (or `(bool, error)` when `/pin` is a boolean route; see [Section 6.8.1](#681-boolean-literals-and-results-true-false)).
+   - For files containing named `decision NAME ... end` blocks, one set of `<Name>` / `<Name>Input` / `Default<Name>Input` / `<Name>Result` declarations is emitted per decision in the same output file (see [Section 6.8.2](#682-named-decisions-decision)).
    - If a `fari 2` program declares **no** named inputs, the input parameter remains `input []uint16` (validated up to `4,096` symbols) and `<Func>Result` gains the same `Ruling`/`Value`/`Reason`/`Recourse` and single-segment route fields.
    - `fari 1` output is completely unchanged.
 
@@ -487,7 +496,7 @@ ruling_stmt := ("grant" | "deny" | "defer" | "escalate")
 
 All arithmetic uses bounded unsigned 64-bit integers (`uint64`, `0 .. math.MaxUint64`). No floats, no negatives, no wraparound, no saturation. All failures are catchable by `recourse`.
 
-**Precedence (highest to lowest):** `( ... )` → unary/call (`min`, `max`, `count of`, `first of`, `after`, `replied`, `members`, `refrain(...)`) → `times`, `divided by`, `percent of` (left-associative) → `plus`, `minus` (left-associative) → `prefer ... over`.
+**Precedence (highest to lowest):** `( ... )` → unary/call (`min`, `max`, `count of`, `first of`, `after`, `lower`, `trim`, `replied`, `members`, `refrain(...)`) → `times`, `divided by`, `percent of` (left-associative) → `plus`, `minus` (left-associative) → `prefer ... over`.
 
 | Word | Grammar | Meaning | Example | Error cases |
 | --- | --- | --- | --- | --- |
@@ -510,7 +519,7 @@ All arithmetic uses bounded unsigned 64-bit integers (`uint64`, `0 .. math.MaxUi
 | `KiB`, `MiB`, `GiB` | `size` | bytes: `1024`, `1048576`, `1073741824` | `32KiB` → `32768` |
 | *(none)* | `plain` | `1` (also `count of`, `replied`, `members`, `index`, `await ... count`) | `3` → `3` |
 
-**Compile-time checked unit kinds (Round 4A):** Units are **checked at compile time**, not untyped multipliers (settled in [Section 11, item 3](#11-open-issues)). The compiler tracks five numeric unit kinds—`percent`, `duration`, `count`, `size`, and `plain` (`count` for decimal `k`/`M`/`G` and `size` for binary `KiB`/`MiB`/`GiB` are kept distinct so decimal item counts cannot silently mix with binary byte sizes)—plus `text` (`string_lit` including `""`, `first of`, `after`) and `untagged` (glyph literals, wire frame receipts, `await` / `await ... all|any`, and `memory` recalls). Unit kinds are inferred solely from literals and operators (no user-written type declarations in `.fari`) and erased to canonical big-endian `uint64` on the wire (zero runtime tag bits). Declare a zero-default `input` with a suffix (`0%`, `0ms`/`0s`, `0k`, `0KiB`) to assign its unit kind.
+**Compile-time checked unit kinds (Round 4A):** Units are **checked at compile time**, not untyped multipliers (settled in [Section 11, item 3](#11-open-issues)). The compiler tracks five numeric unit kinds—`percent`, `duration`, `count`, `size`, and `plain` (`count` for decimal `k`/`M`/`G` and `size` for binary `KiB`/`MiB`/`GiB` are kept distinct so decimal item counts cannot silently mix with binary byte sizes)—plus `text` (`string_lit` including `""`, `first of`, `after`, `lower`, `trim`), `bool` (`true`, `false`), and `untagged` (glyph literals, wire frame receipts, `await` / `await ... all|any`, and `memory` recalls). Unit kinds are inferred solely from literals and operators (no user-written type declarations in `.fari`) and erased to canonical big-endian `uint64` on the wire (zero runtime tag bits). Declare a zero-default `input` with a suffix (`0%`, `0ms`/`0s`, `0k`, `0KiB`) to assign its unit kind.
 
 - **Compatibility rule:** `untagged` is compatible with any single kind `K` and adopts `K` in symmetric operators (`plus`, `minus`, `min`, `max`, `prefer`, `match_bind`); two `untagged` values yield `untagged`. `text` is rejected in all numeric operators and ordered comparisons. Any mismatch between two distinct known kinds is a **compile error**:
   - `plus`, `minus`, `min`, `max`, `between`: all operands must share the same numeric kind `U` → `U` (`bool` for `between`).
@@ -676,6 +685,96 @@ Checked against the three gate-2 pilots in the plan (`member_pin_policy.go` trut
   - Reuse & recursion: `refrain` (including `depth N` and `return`), `encore`.
   - Pool voting (depends on F4): `tally`, `abstain`, `quorum`, `majority` (requiring inline `quorum`), `unanimous` (requiring inline `quorum`), `veto`.
 - **Parallel track tasks (not Tier 1/2 vocabulary):** `fari/stream/v1` (F2), pooled actors `spawn choir[N]`, `choir[i]`, `index`, group `send`, `await all|any|count`, `replied`, `members` (F4), benchmark/session pooling (F5), choir audio & RF64 WAV (F6).
+- **Pilot-wave ergonomics (Round 5 — task `t2e_ergonomics`, [Section 6.8](#68-pilot-wave-ergonomics-round-5)):** `true`/`false` boolean literals and Go `bool` results, named `decision NAME ... end` blocks, `V1.InputTextBytes = 65,536`, and `lower` / `trim`.
+
+### 6.8 Pilot-wave ergonomics (Round 5)
+
+Added after Gate 2 (2026-12-16 22:40Z) to close the four expressiveness gaps observed in the `pilot_pin`, `pilot_tier`, and `pilot_threshold` ports while keeping `fari 1` and `fari/stream/v1` wire framing unchanged.
+
+#### 6.8.1 Boolean literals and results (`true`, `false`)
+
+- **Grammar:**
+  ```ebnf
+  bool_lit        := "true" | "false"
+  bool_frame_send := IDENT "=" ("a" | "b") "<" [a-z]+ ">" bool_lit ["@" IDENT]
+  ```
+  `bool_lit` is accepted as a `literal` (expressions, `match` cells and rows, `prefer`, `best of` candidates), as an `input` default (`default_lit`), and as the literal payload of a frame send.
+- **Meaning:** `false` encodes as `<00>` (1 symbol) and `true` encodes as `<01>` (1 symbol), matching [Section 5.1](#51-lexical-rules-and-reserved-keywords). Both carry inferred compile-time kind `bool` (`value.count = 1`), erased on the wire with no tag bits. The `bool` kind propagates through local bindings, `match_bind` rows, `prefer`, `best of` candidates, inline `recourse`, and non-streaming frame sends (`say`, `teach`, `echo`, `refer`, `clarify`); `part` and `end` produce `untagged`. Quoted `"true"` and `"false"` remain `text`. Equality (`==`, `!=`) compares exact symbol slices and accepts `bool` with `bool` or `untagged` (so `raw == true` compares `<01>`). Bare boolean identifiers are **not** conditions; write `flag == true` or `flag == false`.
+  - **Go library inputs:** `input flag false` generates field `Flag bool` (no `nil` sentinel; callers start from `Default<Func>Input()`). Executables accept `-set flag=true` or `-set flag=false`.
+  - **Go library routes:** A `serve /name $frame` whose receipt has kind `bool` makes `/name` a boolean route: `<Func>Result.Name` has type `bool` (for single-segment routes), and `Routes["/name"]` stores `"true"` or `"false"` so a served `false` stays distinct from an unserved route. With `-route /name`, the generated function returns `(bool, error)`. Unserved boolean routes leave `Name == false` and omit `/name` from `Routes` (or fail with `"missing route /name"` under `-route`). A second `serve` to the same boolean route fails as a duplicate even when the first value is `false`.
+  - **Go library rulings:** If a program (or `decision`) has at least one ruling with an explicit value expression and every explicit ruling value has kind `bool`, `<Func>Result.Value` has type `bool` (bare rulings leave `Value == false`).
+  - **Executable output and runtime decoding:** Before serving or printing a `bool` value, generated code verifies `len(w) == 1 && (w[0] == 0 || w[0] == 1)` (failing closed with `"expected boolean"` on any other word, e.g. from an `untagged` branch) and renders `"true"` or `"false"`.
+- **Example:**
+  ```fari
+  fari 2
+  input strict false
+  input spill  false
+  allow = match strict | spill
+      true | _ -> false
+      _    | true -> true
+      _    | _ -> false
+  end
+  ans = a <say> $allow
+  serve /allow $ans
+  ```
+- **Error cases:** Mixing `bool` with `text` or any numeric unit kind in `==`, `!=`, `match` cells, `match_bind` rows, `prefer`, `best of` candidates, or inline `recourse`; passing `bool` to `<`, `<=`, `>`, `>=`, arithmetic (`plus`, `minus`, `times`, `divided by`, `percent of`), `min`, `max`, `between`, `best of` scores, set/phrase tests, `first of`, `after`, `count of`, `lower`, `trim`, `fail`, `because`, or `recourse` ladders; serving both `bool` and non-`bool` receipts to the same route; mixing `bool` and non-`bool` explicit ruling values in the same program or `decision`; using a bare `bool` word as a condition (`if flag`); using `true`/`false` as identifiers or in `fari 1`; runtime word other than `<00>` or `<01>` decoded as `bool`; `-set flag=yes` in executable mode.
+
+#### 6.8.2 Named decisions (`decision`)
+
+- **Grammar:**
+  ```ebnf
+  decision_file := "fari 2" NEWLINE
+                   input_decl*
+                   set_or_phrases_decl*
+                   decision_decl+
+  decision_decl := "decision" IDENT NEWLINE
+                   input_decl*
+                   set_or_phrases_decl*
+                   stmt+
+                   ["recourse" ["as" IDENT] NEWLINE stmt+]
+                   "end"
+  ```
+  `decision` is already a reserved keyword under `fari 2` (`fari 1` continues to allow `decision` as a variable and loop binding).
+- **Meaning:** Each `decision NAME ... end` defines an independent decision body compiled into its own exported Go function in the same generated file, replacing a synthetic `mode` input. File-level `input`, `set`, and `phrases` declarations before the first `decision` are shared by every decision in the file; decision-local `input`, `set`, and `phrases` declarations are visible only inside that decision and cannot shadow shared names, though sibling decisions may declare the same local names with independent forms and kinds. Each decision begins with a fresh `link.Checker` (streams must finish before `end`) and its own `StreamIfs` (96) branch budget, while `Instructions` (4,096) and `ExpandedWork` (4,096) remain bounded across the entire file. Each decision must contain at least one frame send, ruling, or `recourse` ladder.
+  - **Go library output:** Let `GoName = PascalCase(NAME)`. When `-func` is omitted or `"Run"` (the default in `faric` and `CompileGoLibrary`), each decision emits `<GoName>`, `<GoName>Result`, and (when it has shared or local named inputs) `<GoName>Input` and `Default<GoName>Input()`. When a non-default `-func Prefix` is supplied, `Prefix` is prepended (`<Prefix><GoName>`, etc.) to namespace multiple multi-decision files in the same package. Shared runtime helpers and shared set tables are emitted once per file with prefix `fari_<firstGoName>_`; decision-local set tables use `fari_<firstGoName>_d<index>_` to prevent collisions across files and sibling decisions. `-route` is rejected on files containing `decision` blocks.
+  - **Executable output (`faric go` / `faric run -target go` / `faric check`):** Supports `-decision NAME` / `--decision NAME` (defaulting to the sole decision when there is only one; returning an error listing available decisions when omitted with two or more). `-set name=value` flags apply to the selected decision's inputs.
+- **Example:** See `examples/fari2/decisions.fari`.
+- **Error cases:** Mixing `decision` blocks with top-level statements or a top-level `recourse` block; declaring `memory` in a decision file; nesting `decision` inside `if`, `repeat`, `for`, `match`, `recourse`, or another `decision`; mixing `decision` with actor declarations; missing or extra tokens after `decision`; invalid, reserved, or duplicate `decision` name; colliding with a top-level `input`/`set`/`phrases` name or colliding on generated Go names (`<GoName>`, `<GoName>Input`, `<GoName>Result`, `Default<GoName>Input`); shadowing a shared `input`/`set` or colliding on a Go input field name inside a decision; `input` or `set`/`phrases` placed after body statements inside a decision; empty decision or decision with no frame send, ruling, or `recourse` ladder; missing `end`, stray `else`, or unclosed stream; passing `-route` with a decision file; using `decision` blocks in `fari 1`; unknown or omitted `-decision` (when `>= 2` decisions) at executable runtime.
+
+#### 6.8.3 Larger named text inputs (`V1.InputTextBytes = 65,536`)
+
+- **Grammar:** Unchanged (`input NAME string_lit`).
+- **Meaning:** Named string inputs accept up to `limits.V1.InputTextBytes` (`65,536`) printable ASCII bytes (`0x20..0x7E`, encoded as up to 131,072 4-bit symbols) at runtime in both Go libraries and `-set name=value` CLI flags. Quoted literals in source—including `input` defaults, `set`, `phrases`, `a <say> "..."`, and inline string literals—keep the `limits.V1.LiteralBytes` (`2,048` bytes) cap. Named and unnamed glyph inputs keep `limits.V1.InputSymbols` (`4,096` symbols). Wire protocol `fari/stream/v1` is unchanged (`FrameSymbols = 4,096` symbols = 2,048 bytes per frame; `StreamSymbols = 65,536` symbols = 32,768 bytes per assembled stream). In Go library mode (local evaluation with no wire frames), values up to 65,536 bytes work across `==`/`!=`, `empty`, set/phrase tests, `lower`, `trim`, `first of`, `after`, `count of`, `match`, `prefer`, `best of`, and `serve`; `ruling` `Value` retains the `V1.StreamSymbols` (65,536 symbols = 32,768 bytes) cap from [Section 6.1](#61-rulings). In executable mode, sending a payload longer than 4,096 symbols (2,048 bytes) in a single wire frame is rejected at runtime by `fari/stream/v1`.
+- **Example:** `input purpose ""` compiled to Go accepts `Purpose: strings.Repeat("a", 65536)` and rejects `len == 65537`.
+- **Error cases:** Runtime string input of 65,537 or more bytes; runtime string input containing a byte `< 0x20` or `>= 0x7F`; source literal, `input` default, `set`, or `phrases` literal exceeding 2,048 bytes; glyph input exceeding 4,096 symbols; sending `> 2,048` bytes in a single wire frame in executable mode; ruling `Value` exceeding 65,536 symbols.
+
+#### 6.8.4 `lower` and `trim`
+
+- **Grammar:**
+  ```ebnf
+  unary_text_expr := ("lower" | "trim") primary_expr
+  ```
+  Because `primary_expr` accepts parenthesized expressions and chains recursively, `lower x`, `lower(x)`, `lower trim x`, and `trim (first of x)` are all valid.
+- **Meaning:** Both operators decode their operand as printable ASCII (`0x20..0x7E`, two nibbles per byte, high nibble first) and return a value of inferred compile-time kind `text` with static `value.count` equal to the operand's `count`:
+  - `lower X`: converts ASCII uppercase bytes `'A'..'Z'` (`0x41..0x5A`) to `'a'..'z'` (`0x61..0x7A`), leaving all other bytes in `0x20..0x7E` unchanged (matching Go's `strings.ToLower` on ASCII).
+  - `trim X`: removes leading and trailing ASCII space bytes (`' '`, `0x20`), matching Go's `strings.TrimSpace` on ASCII space. Returns the empty word `""` (0 symbols) if `X` is empty or contains only spaces.
+  - **Non-ASCII and non-printable bytes:** Because Fari 2 text is strictly printable ASCII (`0x20..0x7E`), non-ASCII bytes (`0x80..0xFF`, e.g. `É`, `U+212A`, `U+0130`, `U+00A0`) and non-printable ASCII bytes (`0x00..0x1F` including `\t`, `\n`, `\v`, `\f`, `\r`, and `0x7F`) are **rejected (fail closed)** rather than folded, trimmed, or passed through. Named string inputs reject them at entry (`"expected printable ASCII in string input"`); untagged glyph or receipt words passed to `lower` or `trim` reject them (and odd nibble counts or nibbles `> 15`) at runtime (`"expected printable ASCII"`, catchable by `recourse`). Callers needing Unicode case folding or stripping of control whitespace (`\t`, `\n`, `\r`) must normalize in Go before calling Fari.
+- **Example:**
+  ```fari
+  fari 2
+  input raw "  AUTO  "
+  clean = lower trim raw
+  is_auto = match clean
+      "auto" -> true
+      _      -> false
+  end
+  grant is_auto
+  ```
+- **Error cases:** Missing operand; operand of a known numeric unit kind or `bool` (compile error); provisional or cancelled receipt; use of `lower`/`trim` in `fari 1`; runtime odd nibble count, nibble `> 15`, non-printable ASCII byte, or non-ASCII byte; passing an empty result (e.g. `trim "   "`) to `a <say>`, `serve`, or a `recourse` ladder.
+
+#### 6.8.5 Empty-string results (disallowed, unchanged)
+
+Per Round 5, empty-string served results remain disallowed. `serve`, nonempty wire sends (`say`, `teach`, `part`, `clarify`), and `recourse` ladders continue to reject empty payloads (`""`, 0 symbols)—including empty values produced dynamically by `trim "   "` or `lower ""`. Use an explicit sentinel such as `"none"` (as in `pilot_tier`). Bare rulings without a value expression (`grant`, `deny`, `defer`, `escalate`) and `grant ""` retain their [Section 6.1](#61-rulings) behaviour (`Value == ""` while `Ruling` is nonempty).
 
 ## 7. Pooled actors
 
@@ -827,6 +926,7 @@ Because `faric` compiles the Rust file and `libfarirt.a` from the same checkout 
      - Mirror `inputSize != C.sizeof_fari_actor_input || outputSize != C.sizeof_fari_actor_output` (`wire/cmd/farirt/actors.go:203`) in `FariActorsV2` for the `_v2` structs.
      - Add `FariActorSpawnPool`, `FariActorSendGroup`, `FariActorAwaitGroup`, `FariActorTally`, `FariActorReplied`, `FariActorMembers`, and add `FariActorWaitV2` with `dstCap C.int` (Rust uses `vec![0u16; frame_cap]`).
 3. **Timeline Rust reference (`wire/timeline/codec.rs:14`, `wire/timeline/seek.rs:14`):** Untouched until the separate timeline task (still `MAX_EVENTS = 4096`, `MAX_ROWS = 1 << 20`, `u16` count at `codec.rs:81,310`).
+4. **Fari 2 decision codegen (`wire/compiler/fari2_go.go` placeholder):** `runtime.rs`, `actors.rs`, and the Rust `compile_error!` stub remain untouched by Tier 1/Tier 2/Round 5 (`t2e_ergonomics`); Rust lowering of `true`/`false`, `decision`, 65,536-byte text inputs, and `lower`/`trim` is owed on a Rust host.
 
 ### Exact commands to run on a machine with Rust
 

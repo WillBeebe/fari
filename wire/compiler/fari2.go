@@ -23,6 +23,7 @@ const (
 	kindCount                   // decimal counts (k, M, G)
 	kindSize                    // binary sizes (KiB, MiB, GiB)
 	kindText                    // string literal (including "")
+	kindBool                    // boolean literal or result (<00> false, <01> true)
 )
 
 func (k valKind) String() string {
@@ -39,6 +40,8 @@ func (k valKind) String() string {
 		return "size"
 	case kindText:
 		return "text"
+	case kindBool:
+		return "bool"
 	default:
 		return "untagged word"
 	}
@@ -74,17 +77,19 @@ const (
 	inputGlyph inputForm = iota
 	inputNum
 	inputString
+	inputBool
 )
 
 type namedInput struct {
-	line       line
-	name       string
-	field      string
-	form       inputForm
-	vkind      valKind
-	tokens     []uint16 // glyph or encoded string/num default
-	numDefault uint64
-	strDefault string
+	line        line
+	name        string
+	field       string
+	form        inputForm
+	vkind       valKind
+	tokens      []uint16 // glyph or encoded string/num/bool default
+	numDefault  uint64
+	strDefault  string
+	boolDefault bool
 }
 
 type wordSet struct {
@@ -104,6 +109,8 @@ const (
 	exprFirstOf // first of left
 	exprAfter   // after left
 	exprCountOf // count of left
+	exprLower   // lower left
+	exprTrim    // trim left
 	exprPrefer  // prefer args[0] over args[1] ... [if|unless preferCond]
 	exprBestOf  // best of args[i] : scores[i], ... by op (highest|lowest) [tiebreak]
 )
@@ -118,6 +125,8 @@ type expr struct {
 	strVal       string
 	isNum        bool
 	numVal       uint64
+	isBool       bool
+	boolVal      bool
 	op           string
 	tiebreak     string
 	left         *expr
@@ -169,6 +178,16 @@ type matchCell struct {
 	setName string
 }
 
+type decisionDecl struct {
+	line          line
+	name          string
+	defaults      []uint16
+	namedInputs   []namedInput
+	localSets     map[string]wordSet
+	localSetOrder []string
+	body          []*instruction
+}
+
 type matchRow struct {
 	line       line
 	cells      []matchCell
@@ -178,9 +197,10 @@ type matchRow struct {
 	isRecourse bool           // trailing recourse clause on match_bind/match_stmt or recourse_tail
 	errVar     string         // optional `as IDENT` error binding on recourse handler
 	body       []*instruction // statement body for match_stmt recourse or recourse_tail
+	decision   *decisionDecl  // payload for op == "decision"
 }
 
-// fari2Reserved holds the 94 reserved keywords under "fari 2" (docs/fari2.md §5.1).
+// fari2Reserved holds the 98 reserved keywords under "fari 2" (docs/fari2.md §5.1).
 var fari2Reserved = map[string]bool{
 	"fari": true, "input": true, "memory": true, "codec": true, "gorilla": true,
 	"retain": true, "page": true, "persist": true, "set": true, "phrases": true,
@@ -201,11 +221,14 @@ var fari2Reserved = map[string]bool{
 	"by": true, "highest": true, "lowest": true, "tiebreak": true, "first": true,
 	"lexical": true, "rest": true, "quorum": true, "majority": true,
 	"unanimous": true, "veto": true, "abstain": true, "tally": true,
+	"true": true, "false": true, "lower": true, "trim": true,
 }
 
 var (
 	singleSegRoute = regexp.MustCompile(`^/([a-z][a-z0-9_]*)$`)
 	framePrefix    = regexp.MustCompile(`^[a-z][a-z0-9_]*\s*=\s*[ab]\s+<[a-z]+>`)
+	boolFrame      = regexp.MustCompile(`^([a-z][a-z0-9_]*\s*=\s*[ab]\s+<[a-z]+>)\s+(true|false)(\s+@[a-z][a-z0-9_]*)?$`)
+	boolExprMarker = &expr{vkind: kindBool}
 )
 
 func (c *compiler) isReserved(name string) bool {
@@ -471,6 +494,16 @@ func (p *exprParser) parseLiteral() (*expr, error) {
 			return nil, err
 		}
 		return &expr{kind: exprLit, vkind: vk, count: len(tokens), tokens: tokens, isNum: true, numVal: n}, nil
+	case tokWord:
+		if t.text == "true" {
+			p.pos++
+			return &expr{kind: exprLit, vkind: kindBool, count: 1, tokens: []uint16{1}, isBool: true, boolVal: true}, nil
+		}
+		if t.text == "false" {
+			p.pos++
+			return &expr{kind: exprLit, vkind: kindBool, count: 1, tokens: []uint16{0}, isBool: true, boolVal: false}, nil
+		}
+		return nil, p.line.err("expected literal")
 	case tokOp:
 		if t.text == "-" || t.text == "+" {
 			return nil, p.line.err("signed decimal literals are not supported")
@@ -498,8 +531,8 @@ func (p *exprParser) unifyAnyKind(op string, kinds ...valKind) (valKind, error) 
 func (p *exprParser) unifyNumericKind(op string, kinds ...valKind) (valKind, error) {
 	unified := kindUntagged
 	for _, k := range kinds {
-		if k == kindText {
-			return kindUntagged, p.line.err("operator %s cannot use text", op)
+		if k == kindText || k == kindBool {
+			return kindUntagged, p.line.err("operator %s cannot use %s", op, k)
 		}
 		if k == kindUntagged {
 			continue
@@ -513,8 +546,11 @@ func (p *exprParser) unifyNumericKind(op string, kinds ...valKind) (valKind, err
 }
 
 func (p *exprParser) checkBinKind(op string, lk, rk valKind) (valKind, error) {
-	if lk == kindText || rk == kindText {
-		return kindUntagged, p.line.err("operator %s cannot use text", op)
+	if lk == kindText || lk == kindBool {
+		return kindUntagged, p.line.err("operator %s cannot use %s", op, lk)
+	}
+	if rk == kindText || rk == kindBool {
+		return kindUntagged, p.line.err("operator %s cannot use %s", op, rk)
 	}
 	switch op {
 	case "plus", "minus":
@@ -759,7 +795,7 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		if arg.vkind.isNumeric() {
+		if arg.vkind.isNumeric() || arg.vkind == kindBool {
 			return nil, p.line.err("%s of cannot inspect %s", kw, arg.vkind)
 		}
 		if kw == "first" {
@@ -773,10 +809,25 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		if arg.vkind.isNumeric() {
+		if arg.vkind.isNumeric() || arg.vkind == kindBool {
 			return nil, p.line.err("after cannot inspect %s", arg.vkind)
 		}
 		return &expr{kind: exprAfter, vkind: kindText, count: arg.count, left: arg}, nil
+	}
+	if t.kind == tokWord && (t.text == "lower" || t.text == "trim") {
+		kw := p.next().text
+		arg, err := p.parsePrimaryExpr()
+		if err != nil {
+			return nil, err
+		}
+		if arg.vkind.isNumeric() || arg.vkind == kindBool {
+			return nil, p.line.err("%s cannot inspect %s", kw, arg.vkind)
+		}
+		ek := exprLower
+		if kw == "trim" {
+			ek = exprTrim
+		}
+		return &expr{kind: ek, vkind: kindText, count: arg.count, left: arg}, nil
 	}
 	if t.kind == tokWord && (t.text == "min" || t.text == "max") {
 		fn := p.next().text
@@ -812,7 +863,7 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		}
 		return &expr{kind: exprMinMax, op: fn, vkind: vk, count: 16, args: args}, nil
 	}
-	if t.kind == tokGlyph || t.kind == tokString || t.kind == tokNum || (t.kind == tokOp && (t.text == "-" || t.text == "+")) {
+	if t.kind == tokGlyph || t.kind == tokString || t.kind == tokNum || (t.kind == tokWord && (t.text == "true" || t.text == "false")) || (t.kind == tokOp && (t.text == "-" || t.text == "+")) {
 		return p.parseLiteral()
 	}
 	if t.kind == tokWord {
@@ -853,8 +904,13 @@ func isBinaryPredOp(t tok) bool {
 
 func (p *exprParser) checkCmpKinds(op string, lk, rk valKind) error {
 	ordered := op == "<" || op == "<=" || op == ">" || op == ">="
-	if ordered && (lk == kindText || rk == kindText) {
-		return p.line.err("operator %s cannot compare text", op)
+	if ordered {
+		if lk == kindText || rk == kindText {
+			return p.line.err("operator %s cannot compare text", op)
+		}
+		if lk == kindBool || rk == kindBool {
+			return p.line.err("operator %s cannot compare bool", op)
+		}
 	}
 	if lk != kindUntagged && rk != kindUntagged && lk != rk {
 		return p.line.err("operator %s cannot compare %s and %s", op, lk, rk)
@@ -863,7 +919,7 @@ func (p *exprParser) checkCmpKinds(op string, lk, rk valKind) error {
 }
 
 func (p *exprParser) lookupSet(op string, xk valKind, name string, requireWordSet bool) error {
-	if xk.isNumeric() {
+	if xk.isNumeric() || xk == kindBool {
 		return p.line.err("set test %s cannot inspect %s", op, xk)
 	}
 	ws, ok := p.c.sets[name]
@@ -1132,7 +1188,10 @@ func splitTopLevel(l line, toks []tok, sep string) ([][]tok, error) {
 }
 
 func (c *compiler) parseInputs() error {
-	seenFields := map[string]string{}
+	seenFields := make(map[string]string, len(c.namedInputs))
+	for _, prev := range c.namedInputs {
+		seenFields[prev.field] = prev.name
+	}
 	for len(c.lines) > 0 {
 		l := c.lines[0]
 		if l.text != "input" && !strings.HasPrefix(l.text, "input ") && !strings.HasPrefix(l.text, "input\t") {
@@ -1222,8 +1281,19 @@ func (c *compiler) parseInputs() error {
 			}
 			ni.form, ni.vkind, ni.tokens, ni.numDefault = inputNum, vk, tokens, n
 			c.names[name] = value{count: 16, vkind: vk}
+		case tokWord:
+			if def.text != "true" && def.text != "false" {
+				return l.err("input %q default must be a glyph, string, bool, or unsigned decimal literal", name)
+			}
+			bv := def.text == "true"
+			tokens := []uint16{0}
+			if bv {
+				tokens = []uint16{1}
+			}
+			ni.form, ni.vkind, ni.tokens, ni.boolDefault = inputBool, kindBool, tokens, bv
+			c.names[name] = value{count: 1, vkind: kindBool}
 		default:
-			return l.err("input %q default must be a glyph, string, or unsigned decimal literal", name)
+			return l.err("input %q default must be a glyph, string, bool, or unsigned decimal literal", name)
 		}
 		c.namedInputs = append(c.namedInputs, ni)
 		c.lines = c.lines[1:]
@@ -1342,6 +1412,48 @@ func (c *compiler) parseExprLine(l line, toks []tok) (*expr, error) {
 	return e, nil
 }
 
+func newServeInstr(l line, path, copyName string, v value, unless *cond) *instruction {
+	ins := &instruction{line: l, op: "serve", name: path, copyName: copyName, cond: unless}
+	if v.vkind == kindBool {
+		ins.expr = boolExprMarker
+	}
+	return ins
+}
+
+func (c *compiler) parseFari2Frame(l line, badMsg string) (*instruction, error) {
+	fl := l
+	boolLit := false
+	if q := quoted.FindStringSubmatch(fl.text); q != nil {
+		tokens, err := textSymbolsLimit(fl, q[2], c.lim.LiteralBytes)
+		if err != nil {
+			return nil, err
+		}
+		fl.text = q[1] + notation.Spell(tokens) + q[3]
+	} else if bf := boolFrame.FindStringSubmatch(fl.text); bf != nil {
+		glyph := "<00>"
+		if bf[2] == "true" {
+			glyph = "<01>"
+		}
+		fl.text = bf[1] + glyph + bf[3]
+		boolLit = true
+	}
+	m := send.FindStringSubmatch(fl.text)
+	if m == nil {
+		return nil, l.err("%s", badMsg)
+	}
+	copyBool := m[5] != "" && c.names[m[5]].vkind == kindBool
+	ins, err := c.buildFrame(fl, m)
+	if err != nil {
+		return nil, err
+	}
+	if (boolLit || copyBool) && ins.kind != "part" && ins.kind != "end" && ins.kind != "cancel" {
+		v := c.names[ins.name]
+		v.vkind = kindBool
+		c.names[ins.name] = v
+	}
+	return ins, nil
+}
+
 func (c *compiler) parseFari2Simple(l line) (*instruction, error) {
 	if m := memoryOp.FindStringSubmatch(l.text); m != nil && m[1] == "remember" {
 		for _, name := range m[2:4] {
@@ -1369,22 +1481,10 @@ func (c *compiler) parseFari2Simple(l line) (*instruction, error) {
 		if v.id == "" || v.count == 0 {
 			return nil, l.err("serve needs a nonempty verified receipt")
 		}
-		return &instruction{line: l, op: "serve", name: m[1], copyName: m[2]}, nil
+		return newServeInstr(l, m[1], m[2], v, nil), nil
 	}
 	if framePrefix.MatchString(l.text) {
-		fl := l
-		if q := quoted.FindStringSubmatch(fl.text); q != nil {
-			tokens, err := textSymbolsLimit(fl, q[2], c.lim.LiteralBytes)
-			if err != nil {
-				return nil, err
-			}
-			fl.text = q[1] + notation.Spell(tokens) + q[3]
-		}
-		m := send.FindStringSubmatch(fl.text)
-		if m == nil {
-			return nil, l.err("invalid frame send")
-		}
-		return c.buildFrame(fl, m)
+		return c.parseFari2Frame(l, "invalid frame send")
 	}
 	toks, err := lexLine(l, l.text)
 	if err != nil {
@@ -1486,6 +1586,9 @@ func (c *compiler) parseFailStmt(l line, rest []tok) (*instruction, error) {
 	if err != nil {
 		return nil, err
 	}
+	if msg.vkind == kindBool {
+		return nil, l.err("fail requires text, not bool")
+	}
 	return &instruction{line: l, op: "fail", expr: msg, cond: unless}, nil
 }
 
@@ -1527,7 +1630,7 @@ func (c *compiler) parseServeWithUnless(l line) (*instruction, bool, error) {
 	if err != nil {
 		return nil, true, err
 	}
-	return &instruction{line: l, op: "serve", name: m[1], copyName: m[2], cond: cd}, true, nil
+	return newServeInstr(l, m[1], m[2], v, cd), true, nil
 }
 
 func (c *compiler) parseRulingStmt(l line, kind string, rest []tok) (*instruction, error) {
@@ -1549,6 +1652,9 @@ func (c *compiler) parseRulingStmt(l line, kind string, rest []tok) (*instructio
 		reason, err = c.parseExprLine(l, beforeUnless[bIdx+1:])
 		if err != nil {
 			return nil, err
+		}
+		if reason.vkind == kindBool {
+			return nil, l.err("because requires text, not bool")
 		}
 	}
 	var val *expr
@@ -1585,6 +1691,9 @@ func (c *compiler) parseRecourseLadder(l line, rest []tok) (*instruction, error)
 		e, err := p.parseValueExpr()
 		if err != nil {
 			return nil, err
+		}
+		if e.vkind == kindBool {
+			return nil, l.err("recourse ladder cannot contain bool")
 		}
 		items = append(items, e)
 		if p.peek().kind == tokOp && p.peek().text == "," {
@@ -1661,6 +1770,19 @@ func inRecourseGuard(ir []*instruction) bool {
 	return len(ir) > 0 && ir[0].op == "_recourse_guard"
 }
 
+func inDecisionGuard(ir []*instruction) bool {
+	return len(ir) > 0 && ir[0].op == "_decision_guard"
+}
+
+func hasDecisionInIR(ir []*instruction) bool {
+	for _, ins := range ir {
+		if ins.op == "decision" {
+			return true
+		}
+	}
+	return false
+}
+
 func unclosedBlockDepth(ir []*instruction) int {
 	d := 0
 	for _, ins := range ir {
@@ -1734,7 +1856,13 @@ func (c *compiler) parseMatchBindRHS(rl line, rhsText string, isRecourse bool, b
 			return nil, nil, rl.err("fail requires a message expression")
 		}
 		fe, err := c.parseExprLine(rl, rhsToks[1:])
-		return nil, fe, err
+		if err != nil {
+			return nil, nil, err
+		}
+		if fe.vkind == kindBool {
+			return nil, nil, rl.err("fail requires text, not bool")
+		}
+		return nil, fe, nil
 	}
 	ve, err := c.parseExprLine(rl, rhsToks)
 	if err != nil {
@@ -1777,8 +1905,9 @@ func (c *compiler) parseTailRecourse(l line, toks []tok) error {
 			entryNames[k] = v
 		}
 	}
+	inDec := inDecisionGuard(c.ir)
 	split := 0
-	for split < len(c.ir) && c.ir[split].op == "memory" {
+	for split < len(c.ir) && (c.ir[split].op == "memory" || c.ir[split].op == "_decision_guard") {
 		split++
 	}
 	memIR := append([]*instruction(nil), c.ir[:split]...)
@@ -1789,12 +1918,14 @@ func (c *compiler) parseTailRecourse(l line, toks []tok) error {
 	if err != nil {
 		return err
 	}
-	c.lines = c.lines[1:]
-	if len(c.lines) > 0 {
-		if isWordHead(c.lines[0].text, "recourse") {
-			return c.lines[0].err("duplicate program-level recourse block")
+	if !inDec {
+		c.lines = c.lines[1:]
+		if len(c.lines) > 0 {
+			if isWordHead(c.lines[0].text, "recourse") {
+				return c.lines[0].err("duplicate program-level recourse block")
+			}
+			return c.lines[0].err("program-level recourse must be the final block in the program")
 		}
-		return c.lines[0].err("program-level recourse must be the final block in the program")
 	}
 	if err := c.mergePaths(append(savedPaths, handlerPaths...), entryNames, l); err != nil {
 		return err
@@ -1808,6 +1939,112 @@ func (c *compiler) parseTailRecourse(l line, toks []tok) error {
 			{line: l, isRecourse: true, errVar: errVar, body: handlerBody},
 		},
 	})
+	return nil
+}
+
+func (c *compiler) parseDecision(l line, toks []tok) error {
+	if inDecisionGuard(c.ir) {
+		return l.err("nested decision blocks are not allowed")
+	}
+	if inRecourseGuard(c.ir) || c.outside != nil || unclosedBlockDepth(c.ir) != 0 {
+		return l.err("decision blocks are only allowed at top level")
+	}
+	if c.memory != "" {
+		return l.err("memory declarations are not allowed with decision blocks")
+	}
+	for _, ins := range c.ir {
+		if ins.op != "decision" {
+			return l.err("cannot mix decision blocks with top-level statements")
+		}
+	}
+	if len(toks) != 2 || toks[1].kind != tokWord {
+		return l.err("expected decision NAME")
+	}
+	name := toks[1].text
+	if err := c.checkBindName(l, name); err != nil {
+		return err
+	}
+	pascal := snakeToPascal(name)
+	for _, ins := range c.ir {
+		if ins.op == "decision" && (ins.name == name || snakeToPascal(ins.name) == pascal) {
+			return l.err("decision %q collides with %q", name, ins.name)
+		}
+	}
+
+	savedNames, savedSets, savedSetOrder := c.names, c.sets, c.setOrder
+	savedNamedInputs, savedDefaults := c.namedInputs, c.defaults
+	savedIR, savedPaths := c.ir, c.paths
+	savedBranches, savedSends, savedParts := c.branches, c.sends, c.parts
+	restore := func() {
+		c.names, c.sets, c.setOrder = savedNames, savedSets, savedSetOrder
+		c.namedInputs, c.defaults = savedNamedInputs, savedDefaults
+		c.ir, c.paths = savedIR, savedPaths
+		c.branches, c.sends, c.parts = savedBranches, savedSends, savedParts
+	}
+	defer restore()
+
+	c.names = maps.Clone(savedNames)
+	c.sets = maps.Clone(savedSets)
+	c.setOrder = append([]string(nil), savedSetOrder...)
+	c.namedInputs = append([]namedInput(nil), savedNamedInputs...)
+	c.defaults = savedDefaults
+	c.ir = []*instruction{{op: "_decision_guard"}}
+	c.paths = []link.Checker{link.NewCheckerV1()}
+	c.branches, c.sends = 0, 0
+	c.parts = map[string]int{}
+
+	if err := c.parseInputs(); err != nil {
+		return err
+	}
+	sharedSetCount := len(savedSetOrder)
+	if err := c.parseSets(); err != nil {
+		return err
+	}
+	var localSets map[string]wordSet
+	var localSetOrder []string
+	if len(c.setOrder) > sharedSetCount {
+		localSetOrder = append([]string(nil), c.setOrder[sharedSetCount:]...)
+		localSets = make(map[string]wordSet, len(localSetOrder))
+		for _, sn := range localSetOrder {
+			localSets[sn] = c.sets[sn]
+		}
+	}
+	if err := c.block(); err != nil {
+		return err
+	}
+	if len(c.lines) == 0 {
+		return l.err("missing end for decision %q", name)
+	}
+	if c.lines[0].text != "end" {
+		return c.lines[0].err("unexpected %q in decision %q", c.lines[0].text, name)
+	}
+	c.lines = c.lines[1:]
+	body := append([]*instruction(nil), c.ir[1:]...)
+	if len(body) == 0 {
+		return l.err("empty decision %q", name)
+	}
+	if err := c.finish(); err != nil {
+		return l.err("finish streams inside decision %q: %v", name, err)
+	}
+	if c.sends == 0 {
+		return l.err("decision %q requires at least one frame or ruling", name)
+	}
+	decl := &decisionDecl{
+		line:          l,
+		name:          name,
+		defaults:      c.defaults,
+		namedInputs:   append([]namedInput(nil), c.namedInputs...),
+		localSets:     localSets,
+		localSetOrder: localSetOrder,
+		body:          body,
+	}
+	savedIR = append(savedIR, &instruction{
+		line:      l,
+		op:        "decision",
+		name:      name,
+		matchRows: []matchRow{{decision: decl}},
+	})
+	savedSends++
 	return nil
 }
 
@@ -1839,6 +2076,9 @@ func (c *compiler) parseExpect(l line, rest []tok) (*instruction, error) {
 		reason, err = c.parseExprLine(l, rest[becauseIdx+1:])
 		if err != nil {
 			return nil, err
+		}
+		if reason.vkind == kindBool {
+			return nil, l.err("because requires text, not bool")
 		}
 		if idx := findTopLevelBecause(l.text); idx > 0 {
 			expectText = strings.TrimSpace(l.text[:idx])
@@ -1905,7 +2145,23 @@ func (c *compiler) legacyCompareInstr(l line) (*instruction, bool, error) {
 // parseFari2Stmt handles fari 2 statements that go beyond fari 1 grammar.
 // It returns handled=false when the line should fall through to fari 1 send/memory/serve handling.
 func (c *compiler) parseFari2Stmt(l line) (bool, error) {
+	if isWordHead(l.text, "decision") {
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		return true, c.parseDecision(l, toks)
+	}
+	if hasDecisionInIR(c.ir) {
+		return true, l.err("cannot mix decision blocks with top-level statements")
+	}
+	if inDecisionGuard(c.ir) && isWordHead(l.text, "memory") {
+		return true, l.err("memory declarations are not allowed inside decision blocks")
+	}
 	if l.text == "input" || strings.HasPrefix(l.text, "input ") || strings.HasPrefix(l.text, "input\t") {
+		if inDecisionGuard(c.ir) {
+			return true, l.err("input declarations must appear at the start of the decision")
+		}
 		return true, l.err("input declarations must appear immediately after 'fari 2'")
 	}
 	if l.text == "set" || strings.HasPrefix(l.text, "set ") || strings.HasPrefix(l.text, "set\t") ||
@@ -1973,6 +2229,20 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 		c.ir = append(c.ir, ins)
 		return true, nil
 	}
+	if m := serve.FindStringSubmatch(l.text); m != nil {
+		if c.outside != nil {
+			return true, l.err("serve must be outside a loop")
+		}
+		v, err := c.payload(l, m[2])
+		if err != nil {
+			return true, err
+		}
+		if v.id == "" || v.count == 0 {
+			return true, l.err("serve needs a nonempty verified receipt")
+		}
+		c.ir = append(c.ir, newServeInstr(l, m[1], m[2], v, nil))
+		return true, nil
+	}
 	if strings.HasPrefix(l.text, "if ") || strings.HasPrefix(l.text, "if\t") {
 		if strings.HasPrefix(l.text, "if recalled") {
 			return false, nil
@@ -2028,7 +2298,12 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 		return true, c.parseMatch(l, "", toks[1:])
 	}
 	if framePrefix.MatchString(l.text) {
-		return false, nil
+		ins, err := c.parseFari2Frame(l, "expected name = a|b <kind> with optional symbols and @reply, if, expect, remember or serve")
+		if err != nil {
+			return true, err
+		}
+		c.ir = append(c.ir, ins)
+		return true, nil
 	}
 	// Check for assignment: IDENT = match ... or IDENT = value_expr.
 	if eq := strings.IndexByte(l.text, '='); eq > 0 && (eq+1 >= len(l.text) || l.text[eq+1] != '=') {
@@ -2348,10 +2623,10 @@ func (c *compiler) usesTier1() bool {
 	}
 	for _, ins := range c.ir {
 		switch ins.op {
-		case "bind", "match_bind", "match_stmt", "fail", "rest", "ruling", "recourse_ladder", "recourse_tail":
+		case "bind", "match_bind", "match_stmt", "fail", "rest", "ruling", "recourse_ladder", "recourse_tail", "decision":
 			return true
 		}
-		if ins.cond != nil || ins.reason != nil {
+		if ins.cond != nil || ins.reason != nil || ins.expr != nil {
 			return true
 		}
 	}
