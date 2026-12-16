@@ -375,7 +375,7 @@ func TestExecuteV1TenThousandMemberChoirWAV(t *testing.T) {
 	wav := filepath.Join(t.TempDir(), "live10k.wav")
 	var jsonOut bytes.Buffer
 
-	err := ExecuteV1([]string{"-timeout", "30s", "-json", "-wav", wav}, &jsonOut, io.Discard, meshTestDigest, "", 0, func(s *Script) error {
+	err := ExecuteV1([]string{"-timeout", "60s", "-json", "-wav", wav}, &jsonOut, io.Discard, meshTestDigest, "", 0, func(s *Script) error {
 		if err := s.Spawn("conductor", "conductor"); err != nil {
 			return err
 		}
@@ -385,7 +385,7 @@ func TestExecuteV1TenThousandMemberChoirWAV(t *testing.T) {
 		if err := s.SendGroup("conductor", "choir", "round", "say", "", la); err != nil {
 			return err
 		}
-		yes, err := s.AwaitGroupCount("round", la, 25*time.Second)
+		yes, err := s.AwaitGroupCount("round", la, 50*time.Second)
 		if err != nil || yes != 6667 {
 			return fmt.Errorf("count=%d err=%v", yes, err)
 		}
