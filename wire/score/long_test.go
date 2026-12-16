@@ -114,6 +114,28 @@ func (s *sparseReadWriteSeeker) Read(p []byte) (int, error) {
 	return avail, nil
 }
 
+type sparseWriteSeekerReaderAt struct {
+	headCaptureWriteSeeker
+}
+
+func (s *sparseWriteSeekerReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, errors.New("negative ReadAt offset")
+	}
+	if off >= s.size {
+		return 0, io.EOF
+	}
+	avail := int(min(int64(len(p)), s.size-off))
+	clear(p[:avail])
+	if off < int64(len(s.head)) {
+		copy(p[:avail], s.head[off:])
+	}
+	if avail < len(p) {
+		return avail, io.EOF
+	}
+	return avail, nil
+}
+
 func verifyRF64Header(t *testing.T, h []byte, wantDataBytes uint64) {
 	t.Helper()
 	if len(h) < rf64HeaderBytes {
@@ -146,6 +168,68 @@ func verifyRF64Header(t *testing.T, h []byte, wantDataBytes uint64) {
 	}
 	if string(h[72:76]) != "data" || le.Uint32(h[76:80]) != math.MaxUint32 {
 		t.Fatalf("bad RF64 data chunk: %q size=%#x", h[72:76], le.Uint32(h[76:80]))
+	}
+}
+
+func TestTapeV0PulseLimitNoUnderflow(t *testing.T) {
+	for _, mk := range []struct {
+		name string
+		fn   func() *Tape
+	}{
+		{"zero_value", func() *Tape { return new(Tape) }},
+		{"limits_v0", func() *Tape { return NewTape(limits.V0) }},
+	} {
+		t.Run(mk.name, func(t *testing.T) {
+			// Reach t.pulses == 8190 (maxPulses - 2): rendered beats == 8192 == maxPulses.
+			tape := mk.fn()
+			if err := tape.Append(Phrase{From: "a", Kind: "end", Tokens: make([]uint16, 8187)}); err != nil {
+				t.Fatalf("first phrase (8187): %v", err)
+			}
+			if tape.pulses != 8188 {
+				t.Fatalf("pulses after 8187 tokens = %d, want 8188", tape.pulses)
+			}
+			// Adding 2 tokens here would need n=2 > 8192-8188-3=1 -> must reject cleanly.
+			if err := tape.Append(Phrase{From: "b", Kind: "end", Tokens: []uint16{1, 2}}); err == nil {
+				t.Fatal("accepted phrase pushing v0 Tape past maxPulses=8192")
+			}
+			// Adding 1 token reaches exact maxPulses boundary (t.pulses=8190, beats=8192).
+			if err := tape.Append(Phrase{From: "b", Kind: "end", Tokens: []uint16{1}}); err != nil {
+				t.Fatalf("exact boundary phrase rejected: %v", err)
+			}
+			if tape.pulses != 8190 {
+				t.Fatalf("pulses at exact cap = %d, want 8190", tape.pulses)
+			}
+			// Any further phrase when t.pulses == 8190 (8192-8190-3 would underflow in uint64) must fail cleanly.
+			for _, extra := range []Phrase{
+				{From: "a", Kind: "end", Tokens: []uint16{1}},
+				{From: "b", Kind: "which", Tokens: nil},
+			} {
+				if err := tape.Append(extra); err == nil {
+					t.Fatalf("underflow bypass: accepted extra phrase %+v at pulses=%d", extra, tape.pulses)
+				}
+			}
+			if tape.pulses != 8190 || tape.seen != 2 || len(tape.phrases) != 2 {
+				t.Fatalf("rejected append mutated tape at cap: pulses=%d seen=%d phrases=%d", tape.pulses, tape.seen, len(tape.phrases))
+			}
+
+			// Also test exact t.pulses == 8189 boundary (8192-8189-3 == 0).
+			tape2 := mk.fn()
+			if err := tape2.Append(Phrase{From: "a", Kind: "end", Tokens: make([]uint16, 2)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tape2.Append(Phrase{From: "b", Kind: "end", Tokens: make([]uint16, 8185)}); err != nil {
+				t.Fatal(err)
+			}
+			if tape2.pulses != 8189 {
+				t.Fatalf("pulses = %d, want 8189", tape2.pulses)
+			}
+			if err := tape2.Append(Phrase{From: "a", Kind: "end", Tokens: []uint16{1}}); err == nil {
+				t.Fatal("accepted 1-token phrase at pulses=8189 exceeding maxPulses=8192")
+			}
+			if tape2.pulses != 8189 || tape2.seen != 2 || len(tape2.phrases) != 2 {
+				t.Fatalf("rejected append mutated tape2: pulses=%d seen=%d phrases=%d", tape2.pulses, tape2.seen, len(tape2.phrases))
+			}
+		})
 	}
 }
 
@@ -187,6 +271,23 @@ func TestPhraseLength32Bit(t *testing.T) {
 	}
 	if !nonZero {
 		t.Fatal("65536-symbol phrase rendered silence; length wrapped")
+	}
+
+	// Non-power-of-two phrase strictly past 65,536 (70,000 symbols).
+	tape2 := NewTape(limits.V1)
+	const len70k = 70000
+	if err := tape2.Append(Phrase{From: "b", Kind: "end", Tokens: make([]uint16, len70k)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tape2.phrases) != 1 || tape2.phrases[0].count != len70k || tape2.pulses != len70k+1 {
+		t.Fatalf("70000-symbol phrase recorded wrong span/pulses: phrases=%v pulses=%d", tape2.phrases, tape2.pulses)
+	}
+	var w2 headCaptureWriteSeeker
+	if err := tape2.Render(&w2); err != nil {
+		t.Fatal(err)
+	}
+	if wantTotal := uint64(riffHeaderBytes) + (uint64(len70k+1)+ring-2)*pulse*stride; uint64(w2.size) != wantTotal {
+		t.Fatalf("70000-symbol rendered size = %d, want %d", w2.size, wantTotal)
 	}
 }
 
@@ -265,6 +366,25 @@ func TestRF64HeaderBoundaryAndPaths(t *testing.T) {
 		t.Fatalf("upgraded NewStream total bytes = %d, want %d", upgradeOut.size, rf64HeaderBytes+wantData)
 	}
 	verifyRF64Header(t, upgradeOut.head[:], wantData)
+
+	// WriteSeeker + ReaderAt (without io.Reader) upgrade path via plain NewStream crossing 4 GiB.
+	var readerAtOut sparseWriteSeekerReaderAt
+	sr, err := NewStream(&readerAtOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if err := sr.Append(Phrase{From: "b", Kind: "end", Tokens: chunk}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if uint64(readerAtOut.size) != rf64HeaderBytes+wantData {
+		t.Fatalf("ReaderAt-upgraded NewStream total bytes = %d, want %d", readerAtOut.size, rf64HeaderBytes+wantData)
+	}
+	verifyRF64Header(t, readerAtOut.head[:], wantData)
 }
 
 func TestStreamRejectsOverflowWhenUnreadable(t *testing.T) {
@@ -402,5 +522,17 @@ func TestStreamValidationAndErrors(t *testing.T) {
 	}
 	if err := s.Append(Phrase{"a", "say", []uint16{1}}); err == nil {
 		t.Fatal("accepted Append after Close")
+	}
+
+	// Stream rejects appends that would overflow int64 seek offsets cleanly.
+	var overflowBuf headCaptureWriteSeeker
+	so, err := NewRF64Stream(&overflowBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const beatBytes = uint64(pulse * stride)
+	so.pulses = (uint64(math.MaxInt64) - rf64HeaderBytes) / beatBytes
+	if err := so.Append(Phrase{"a", "say", []uint16{1}}); err == nil {
+		t.Fatal("accepted Stream.Append past int64 seek offset bound")
 	}
 }

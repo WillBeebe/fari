@@ -127,7 +127,7 @@ func (t *Tape) Append(p Phrase) error {
 		return err
 	}
 	if !t.unboundedPulses {
-		if n > uint64(maxPulses)-t.pulses-uint64(ring-1) {
+		if t.pulses > uint64(maxPulses)-uint64(ring-1) || n > uint64(maxPulses)-uint64(ring-1)-t.pulses {
 			return fmt.Errorf("score exceeds %d pulses", maxPulses)
 		}
 	} else {
@@ -252,6 +252,14 @@ func openStream(w io.WriteSeeker, rf64Placeholder bool) (*Stream, error) {
 	}, nil
 }
 
+func streamEndOffset(base, hdrLen int64, dataBytes uint64) (int64, error) {
+	if base < 0 || hdrLen < 0 || uint64(base) > uint64(math.MaxInt64)-uint64(hdrLen) ||
+		dataBytes > uint64(math.MaxInt64)-uint64(hdrLen)-uint64(base) {
+		return 0, errors.New("score stream offset overflows int64")
+	}
+	return base + hdrLen + int64(dataBytes), nil
+}
+
 // Append validates and immediately mixes one completed phrase to the underlying
 // stream. A rejected phrase writes no audio bytes.
 func (s *Stream) Append(p Phrase) error {
@@ -272,7 +280,11 @@ func (s *Stream) Append(p Phrase) error {
 	if n+1 > math.MaxUint64-s.pulses {
 		return errors.New("score pulse count overflows uint64")
 	}
-	if _, err := totalDataBytes(s.pulses + n + 1); err != nil {
+	nextData, err := totalDataBytes(s.pulses + n + 1)
+	if err != nil {
+		return err
+	}
+	if _, err := streamEndOffset(s.baseOffset, rf64HeaderBytes, nextData); err != nil {
 		return err
 	}
 
@@ -324,6 +336,18 @@ func (s *Stream) Close() error {
 	var hdrLen int64
 	if s.rf64Placeholder {
 		hdrLen = rf64HeaderBytes
+	} else if dataBytes <= maxRIFFDataBytes {
+		hdrLen = riffHeaderBytes
+	} else {
+		hdrLen = rf64HeaderBytes
+	}
+	endOff, err := streamEndOffset(s.baseOffset, hdrLen, dataBytes)
+	if err != nil {
+		s.err = err
+		return err
+	}
+
+	if s.rf64Placeholder {
 		if _, err := s.w.Seek(s.baseOffset, io.SeekStart); err != nil {
 			s.err = err
 			return err
@@ -339,7 +363,6 @@ func (s *Stream) Close() error {
 			return err
 		}
 	} else if dataBytes <= maxRIFFDataBytes {
-		hdrLen = riffHeaderBytes
 		if _, err := s.w.Seek(s.baseOffset, io.SeekStart); err != nil {
 			s.err = err
 			return err
@@ -351,14 +374,12 @@ func (s *Stream) Close() error {
 			return err
 		}
 	} else {
-		hdrLen = rf64HeaderBytes
 		if err := s.upgradeRIFFToRF64(dataBytes); err != nil {
 			s.err = err
 			return err
 		}
 	}
 
-	endOff := s.baseOffset + hdrLen + int64(dataBytes)
 	if _, err := s.w.Seek(endOff, io.SeekStart); err != nil {
 		s.err = err
 		return err
@@ -367,8 +388,9 @@ func (s *Stream) Close() error {
 }
 
 func (s *Stream) upgradeRIFFToRF64(dataBytes uint64) error {
-	rs, ok := s.w.(io.ReadSeeker)
-	if !ok {
+	rs, hasRS := s.w.(io.ReadSeeker)
+	ra, hasRA := s.w.(io.ReaderAt)
+	if !hasRS && !hasRA {
 		return fmt.Errorf("score data (%d bytes) exceeds 32-bit RIFF limit (%d bytes); use NewRF64Stream or an io.ReadWriteSeeker", dataBytes, maxRIFFDataBytes)
 	}
 	const gap = int64(rf64HeaderBytes - riffHeaderBytes) // 36 bytes
@@ -377,11 +399,17 @@ func (s *Stream) upgradeRIFFToRF64(dataBytes uint64) error {
 	for rem > 0 {
 		chunk := min(uint64(len(buf)), rem)
 		srcOff := s.baseOffset + riffHeaderBytes + int64(rem-chunk)
-		if _, err := rs.Seek(srcOff, io.SeekStart); err != nil {
-			return err
-		}
-		if _, err := io.ReadFull(rs, buf[:chunk]); err != nil {
-			return err
+		if hasRS {
+			if _, err := rs.Seek(srcOff, io.SeekStart); err != nil {
+				return err
+			}
+			if _, err := io.ReadFull(rs, buf[:chunk]); err != nil {
+				return err
+			}
+		} else {
+			if err := readAtFull(ra, buf[:chunk], srcOff); err != nil {
+				return err
+			}
 		}
 		if _, err := s.w.Seek(srcOff+gap, io.SeekStart); err != nil {
 			return err
@@ -397,6 +425,23 @@ func (s *Stream) upgradeRIFFToRF64(dataBytes uint64) error {
 	var h [rf64HeaderBytes]byte
 	fillRF64Header(&h, dataBytes)
 	return write(s.w, h[:])
+}
+
+func readAtFull(ra io.ReaderAt, buf []byte, off int64) error {
+	for done := 0; done < len(buf); {
+		n, err := ra.ReadAt(buf[done:], off+int64(done))
+		done += n
+		if err != nil {
+			if err == io.EOF && done == len(buf) {
+				return nil
+			}
+			return err
+		}
+		if n == 0 {
+			return io.ErrUnexpectedEOF
+		}
+	}
+	return nil
 }
 
 type mixer struct {
