@@ -22,6 +22,14 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "recognition": (
+        "Build standalone fari/film_senses.py, numpy only, no IO. Function describe(rgb,pcm) with uint8 RGB shape (4,36,64,3) four frames at 4Hz, and signed int16 mono 16kHz shape (16000,), returns ndarray uint8 of length 80 with values 0..15. Vision first 48: temporal and spatial average 4x4x3 RGB tiles scaled from 0..255, flattened row major. Hearing last 32: average Hann-windowed FFT magnitudes from nonoverlapping 50ms chunks grouped in 32 logarithmic bands from 60Hz to 7600Hz; compress dynamic range with log1p, scale per window to max 15, silence must give zeros. Use nearest integer rounding. Function match(ref,query) for (n,80),(m,80) integer nibbles, n,m positive, returns float (m,n,3) cosine similarity scores in order vision, audio, equal average. If either vector for a modality is all-zero mark score -1 and use only remaining valid modality for average or -1 if neither. Strict ValueError for invalid shapes ranges types, no mutation. Short deterministic vectorized source.",
+        "Build standalone fari/ear_choice.py, numpy only. Function suppress(pcm) takes 1D length 16000 signed int16 mono waveform. Reshape to 8 nonoverlapping epochs of 2000 samples. Use rfft per epoch, subtract the across-epoch 35th percentile magnitude per bin flooring at zero, preserve phase, irfft and round, clip to int16. Aim to reject persistent background tones while keeping sparse musical notes. Function choose(clean,raw,filtered) takes three equal shape arrays (n,72) unsigned or signed integer nibbles 0..15, n>=2. For each route (raw,filtered), rowwise L2-normalize and match against normalized clean calibration examples by cosine. Choose higher average cosine similarity to same example minus maximum similarity to a different example. Use zero vectors as zero; ties within 1e-9 choose raw. Return tuple (winning int index 0 or 1, tuple of two Python float scores). Strict validation, no mutation or IO. Compact deterministic code.",
+    ),
+    "recognition_review": (
+        "Challenge a plan for scene recognition using five first takes to name audiovisual scenes, with newly filmed continuations as queries. Measured pixels and audio only. Include appropriate limits and exact null controls. Do not overclaim self recognition.",
+        "Critique a bounded event-driven shadow experiment. 23 Fari learners choose between raw and denoised sound using prior sensory performance, send short learned signs and react with a local card over signed Comlink. What tests distinguish portable identity, routing, delivery and action? Include simple failure injection.",
+    ),
     "afterthought": (
         "Build standalone fari/emphasis.py, numpy only. Inputs x float or int (n,16) nonnegative word counts with nonempty rows, y (n,d) nonnegative listener observations with nonempty rows, more length n integer additional glyphs 0..15, n>=3. Function weight(x,y,more) returns Python float. Fit a ridge listener on L2-normalized count rows X and normalized observations Y, lambda=0.15, no intercept. Use exact leave-one-out coefficient matrices (batched solve or Sherman Morrison) to score predicting each omitted Y from x[i] + alpha * onehot(more[i]) via that omitted-fit listener, normalizing each prediction and measuring mean cosine to Y. Choose alpha from [0.,0.0625,0.125,0.25,0.5,0.75,1.] with highest mean, ties within 1e-10 go smaller. Validate inputs, compact deterministic efficient code, no IO or dependencies beyond numpy.",
         "Build standalone fari/paired.py numpy only. Function changes(base, adjusted, mask) takes same-shape bool numpy arrays (directed_pairs,items) for correctness and subset mask. Return dict Python ints with keys n,before,after,fixed,lost,unchanged and improved_pairs,regressed_pairs,tied_pairs, ignore pairs with zero eligible entries in pair counts. Pairs are compared by net eligible correct. Validate inputs, no IO, short deterministic code.",
@@ -140,6 +148,7 @@ def plan(panel="design", models=MODELS):
         "rejoin",
         "improv",
         "afterthought",
+        "recognition",
     )
     if build:
         criteria = "Return a standalone Python module as plain source only."
