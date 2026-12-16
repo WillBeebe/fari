@@ -62,6 +62,19 @@ func newDialogue(proto, binding string, caller bool, self nex.Identity, peer nex
 	return &Dialogue{state: &dialogueState{caller: caller, self: key, next: replica}}, nil
 }
 
+// Close wipes any remaining private signing key material and retires the dialogue.
+func (d *Dialogue) close() {
+	if d == nil || d.state == nil {
+		return
+	}
+	s := d.state
+	s.mu.Lock()
+	clear(s.self.Signing)
+	clear(s.self.Encryption)
+	s.next = nil
+	s.mu.Unlock()
+}
+
 // Sign opens the request on side a or replies to the verified request on b.
 // The receipt records local admission. Delivery still requires peer verification.
 func (d *Dialogue) Sign(kind string, tokens []uint16) ([]byte, Receipt, error) {

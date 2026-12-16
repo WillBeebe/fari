@@ -1,0 +1,34 @@
+=== Host limits ===
+ulimit -n (soft): 131072
+ulimit -n (hard): 131072
+nproc: 24
+go version: go version go1.27.4 linux/amd64
+
+=== 10,000-actor 30s bar test ===
+$ FARI_SCALE_TEST=1 go -C wire test -mod=readonly -v -count=1 -timeout=5m ./actor -run TestMeshV1TenThousandActorBar
+=== RUN   TestMeshV1TenThousandActorBar
+    pool_session_test.go:174: 10,000-actor round (10,001 actors, 10,000 verified replies): elapsed=6.553986879s stats={MaxLanes:48 Dialed:48 Reused:19952 Retired:0 Exchanges:10000}
+--- PASS: TestMeshV1TenThousandActorBar (6.55s)
+PASS
+ok  	github.com/WillBeebe/comlink/experiments/fari/wire/actor	6.616s
+
+=== v1 Shared-Session Scale Benchmark (3 runs, -benchtime=1x) ===
+$ go -C wire test -mod=readonly -run xxx -bench BenchmarkActorScaleV1 -benchtime=1x -count=3 -timeout=10m ./actor
+goos: linux
+goarch: amd64
+pkg: github.com/WillBeebe/comlink/experiments/fari/wire/actor
+cpu: Intel(R) Xeon(R) CPU @ 2.20GHz
+BenchmarkActorScaleV1/actors=64/pool=63-24         	       1	 179010369 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	        78.00 lanes-reused	         2.841 ms/ticket	   2841434 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         0.1790 s/round
+BenchmarkActorScaleV1/actors=64/pool=63-24         	       1	 170891208 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	        78.00 lanes-reused	         2.713 ms/ticket	   2712559 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         0.1709 s/round
+BenchmarkActorScaleV1/actors=64/pool=63-24         	       1	 195877365 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	        78.00 lanes-reused	         3.109 ms/ticket	   3109165 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         0.1959 s/round
+BenchmarkActorScaleV1/actors=1024/pool=1023-24     	       1	 848652452 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	      1998 lanes-reused	         0.8296 ms/ticket	    829572 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         0.8487 s/round
+BenchmarkActorScaleV1/actors=1024/pool=1023-24     	       1	 902594070 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	      1998 lanes-reused	         0.8823 ms/ticket	    882301 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         0.9026 s/round
+BenchmarkActorScaleV1/actors=1024/pool=1023-24     	       1	 949729223 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	      1998 lanes-reused	         0.9284 ms/ticket	    928377 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         0.9497 s/round
+BenchmarkActorScaleV1/actors=10001/pool=10000-24   	       1	6798912608 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	     19952 lanes-reused	         0.6799 ms/ticket	    679891 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         6.799 s/round
+BenchmarkActorScaleV1/actors=10001/pool=10000-24   	       1	9292154353 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	     19952 lanes-reused	         0.9292 ms/ticket	    929215 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	         9.292 s/round
+BenchmarkActorScaleV1/actors=10001/pool=10000-24   	       1	10575342787 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	     19952 lanes-reused	         1.058 ms/ticket	   1057534 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	        10.58 s/round
+BenchmarkActorScaleV1/actors=16384/pool=16383-24   	       1	16520389852 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	     32718 lanes-reused	         1.008 ms/ticket	   1008386 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	        16.52 s/round
+BenchmarkActorScaleV1/actors=16384/pool=16383-24   	       1	17277755196 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	     32718 lanes-reused	         1.055 ms/ticket	   1054615 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	        17.28 s/round
+BenchmarkActorScaleV1/actors=16384/pool=16383-24   	       1	16589618991 ns/op	       288.0 delta-fds	        48.00 lanes-dialed	     32718 lanes-reused	         1.013 ms/ticket	   1012612 ns/ticket	       297.0 peak-fds	         1.000 peak-tmpdirs	        16.59 s/round
+PASS
+ok  	github.com/WillBeebe/comlink/experiments/fari/wire/actor	172.460s

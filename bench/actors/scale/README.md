@@ -59,3 +59,33 @@ Running `BenchmarkActorScale/actors=64/tickets=256` with `-benchtime=3s -cpuprof
 | **1,024 actors** | **EXTRAPOLATION** (`1,024` tickets x `4.083 ms/ticket`; `6 FDs` & `1 dir` / active actor) | **~4.18 s** | **~6,144 FDs** | **~1,024** (`2,048` sockets) | Exceeds default `ulimit -n = 1024`–`4096` |
 | **16,384 actors** | **EXTRAPOLATION** (`16,384` tickets x `4.083 ms/ticket`; `6 FDs` & `1 dir` / active actor) | **~66.9 s** | **~98,304 FDs** | **~16,384** (`32,768` sockets) | Exceeds default `30s` actor timeout and OS FD limits |
 | **16,384 actors @ 65,536 `v1` tickets** | **EXTRAPOLATION** (`65,536` tickets x `4.083 ms/ticket`) | **~267.6 s (~4.5 min)** | **~98,304 FDs** | **~16,384** (`65,536` dirs created total) | CPU-bound Ed25519/X25519 + handset/tmpdir churn |
+
+## Shared Handset Sessions (`v1`, Measured)
+
+`NewMeshV1` (`wire/actor/mesh.go`) shares a lazy, bounded `link.PairPool` (`wire/link/pool.go`) of `S = min(max(GOMAXPROCS*2, 8), 64)` (`48` on this 24-CPU host) independent local Comlink handset pairs across tickets while keeping `NewMesh` (`v0`) unchanged (disposable `link.WithPairContext` per ticket).
+
+- **Why multiple `MaxCalls=1` handset pairs instead of many calls on one handset:** Pinned `comlink/internal/handset` holds per-`Phone` `p.mu` during `circuit.Seal`, `circuit.Apply`, and `circuit.Unseal` (`handset.go:683–732, 864–990`) and enforces `handset.MaxCallsLimit = 128` (`handset.go:33`). Using `48` independent `MaxCalls=1` handset pairs eliminates `p.mu` contention without modifying Comlink, holds `48 * 6 = 288` delta FDs, and shares a single `/tmp/fari-pool-*` socket directory (removed on `Close`).
+- **Per-ticket cryptographic isolation & non-blocking handlers:** Every ticket still runs a fresh, independently signed `fari/stream/v1` two-turn `link.NewDialogueV1` bound to `sha256("fari/actor/2\x00" + digest + "\x00" + from + "\x00" + to + "\x00" + ticket)` (matching migrated listeners in `wire/actor/worker.go` and `migration.go`), with both signatures verified on both endpoints and unique 64-hex `Request`/`Response` IDs and roots. The handset lane is held only during the `Act("say")` + `receive` relay and released while the actor handler executes, so all pool handlers may block concurrently without deadlock.
+
+Raw outputs are saved in [`v1_raw.txt`](v1_raw.txt). Host FD limit: `ulimit -Sn = ulimit -Hn = 131072`.
+
+### Reproduce (`v1`)
+
+```sh
+FARI_SCALE_TEST=1 go -C wire test -mod=readonly -v -count=1 -timeout=5m ./actor -run TestMeshV1TenThousandActorBar
+go -C wire test -mod=readonly -run xxx -bench BenchmarkActorScaleV1 -benchtime=1x -count=3 -timeout=10m ./actor
+```
+
+### Measured End-to-End `v1` Pool Rounds (`-benchtime=1x -count=3`)
+
+Each iteration runs `NewMeshV1` -> `Spawn("conductor")` + `SpawnPool("choir", pool)` -> `SendGroup` -> `AwaitAll` (verifying count, ascending member index, ticket, payload, `Seq == 1/2`, `ReplyTo`, and unique 64-hex `Request`/`Response` IDs and roots for every reply) -> `Close`.
+
+| Total actors (pool size) | Run 1 (`s/round`) | Run 2 (`s/round`) | Run 3 (`s/round`) | Median (`s/round`) | Median (`ms/ticket`) | Lanes dialed / reused | Peak FDs (total / delta) | Peak `/tmp/fari-*` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **64** (`63` pool) | 0.1790 | 0.1709 | 0.1959 | **0.1790** | 2.841 | 48 / 78 | 297 / 288 | 1 |
+| **1,024** (`1,023` pool) | 0.8487 | 0.9026 | 0.9497 | **0.9026** | 0.8823 | 48 / 1,998 | 297 / 288 | 1 |
+| **10,001** (`10,000` pool) | 6.799 | 9.292 | 10.58 | **9.292** | 0.9292 | 48 / 19,952 | 297 / 288 | 1 |
+| **16,384** (`16,383` pool) | 16.52 | 17.28 | 16.59 | **16.59** | 1.013 | 48 / 32,718 | 297 / 288 | 1 |
+
+- **10,000-actor 30 s bar:** **PASS.** Standalone `TestMeshV1TenThousandActorBar` completed in **6.55 s** (8.81 s on an earlier run under concurrent swarm load); `BenchmarkActorScaleV1` completed in **6.80–10.58 s** (median **9.29 s**), ~3.2–4.6× faster than the 30 s bar, with all 10,000 replies verified.
+- **FD and temp-dir reduction at 16,384 actors:** Peak open files stay flat at **297 total / 288 delta** (0.23% of this host's `131,072` `ulimit -n`, and ~341× below the `v0` extrapolation of ~98,304 FDs), with **1** temporary socket directory (`0` left behind after `Close`).

@@ -11,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
 	"github.com/WillBeebe/comlink/internal/handset"
 	"github.com/WillBeebe/nexum/v3/circuit"
@@ -459,10 +461,13 @@ func BenchmarkActorScaleBreakdown(b *testing.B) {
 				rand.Read(salt[:])
 				t := benchTurn{From: from, Kind: kind, ReplyTo: replyTo, Salt: hex.EncodeToString(salt[:]), Tokens: scaleTokens}
 				rec := decision.Record{
-					Ledger:   ledger,
-					Author:   authors[from],
-					Scope:    nex.Hash([]string{"fari/stream/v0", from}),
-					Content:  nex.Hash(struct{ Seq int; Turn benchTurn }{seq, t}),
+					Ledger: ledger,
+					Author: authors[from],
+					Scope:  nex.Hash([]string{"fari/stream/v0", from}),
+					Content: nex.Hash(struct {
+						Seq  int
+						Turn benchTurn
+					}{seq, t}),
 					Previous: sG.Head(authors[from]),
 				}
 				if last != "" && rec.Previous != last {
@@ -490,10 +495,13 @@ func BenchmarkActorScaleBreakdown(b *testing.B) {
 					b.Fatal("noncanonical")
 				}
 				recR := decision.Record{
-					Ledger:   ledger,
-					Author:   authors[from],
-					Scope:    nex.Hash([]string{"fari/stream/v0", from}),
-					Content:  nex.Hash(struct{ Seq int; Turn benchTurn }{seq, env.benchTurn}),
+					Ledger: ledger,
+					Author: authors[from],
+					Scope:  nex.Hash([]string{"fari/stream/v0", from}),
+					Content: nex.Hash(struct {
+						Seq  int
+						Turn benchTurn
+					}{seq, env.benchTurn}),
 					Previous: rG.Head(authors[from]),
 				}
 				if last != "" && recR.Previous != last {
@@ -600,4 +608,145 @@ func BenchmarkActorScaleBreakdown(b *testing.B) {
 			}
 		}
 	})
+}
+
+func runScalePoolRoundV1(ctx context.Context, poolSize, runID int) (link.PairPoolStats, error) {
+	if poolSize < 1 || poolSize+1 > limits.V1.Actors {
+		return link.PairPoolStats{}, fmt.Errorf("pool size %d out of v1 bounds [1, %d]", poolSize, limits.V1.Actors-1)
+	}
+	m, err := NewMeshV1(ctx, scaleDigest)
+	if err != nil {
+		return link.PairPoolStats{}, err
+	}
+	defer m.Close()
+
+	if err := m.Spawn("conductor", scaleEchoHandler); err != nil {
+		return link.PairPoolStats{}, err
+	}
+	if err := m.SpawnPool("choir", poolSize, scaleEchoHandler); err != nil {
+		return link.PairPoolStats{}, err
+	}
+	gf, err := m.SendGroup("conductor", "choir", fmt.Sprintf("r%d", runID), "say", scaleTokens)
+	if err != nil {
+		return link.PairPoolStats{}, err
+	}
+	out, err := gf.AwaitAll(ctx, 0)
+	if err != nil {
+		return m.SessionStats(), err
+	}
+	if out.Replied != poolSize || len(out.Results) != poolSize {
+		return m.SessionStats(), fmt.Errorf("expected %d verified replies, got %d", poolSize, out.Replied)
+	}
+	seenIDs := make(map[string]struct{}, poolSize)
+	for i, r := range out.Results {
+		if r.From != "conductor" || r.To != fmt.Sprintf("choir[%d]", i) || r.Ticket != fmt.Sprintf("r%d[%d]", runID, i) ||
+			r.Request.Seq != 1 || r.Response.Seq != 2 || r.Response.ReplyTo != r.Request.ID ||
+			len(r.Request.ID) != 64 || len(r.Response.ID) != 64 || len(r.Response.Root) != 64 ||
+			r.Request.Root == r.Response.Root || !slices.Equal(r.Response.Tokens, scaleTokens) {
+			return m.SessionStats(), fmt.Errorf("unverified reply at index %d: %+v", i, r)
+		}
+		if _, dup := seenIDs[r.Response.ID]; dup {
+			return m.SessionStats(), fmt.Errorf("duplicate response ID at index %d", i)
+		}
+		seenIDs[r.Response.ID] = struct{}{}
+	}
+	st := m.SessionStats()
+	m.Close()
+	return st, nil
+}
+
+func measurePoolResourcesV1(b *testing.B, poolSize int) (peakTotalFDs, peakDeltaFDs, peakTmpDirs int, st link.PairPoolStats) {
+	b.Helper()
+	baseFDs := countOpenFDs()
+	baseTmp := countFariTmpDirs()
+	var maxFDs atomic.Int64
+	var maxTmp atomic.Int64
+	maxFDs.Store(int64(baseFDs))
+	maxTmp.Store(int64(baseTmp))
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		ticker := time.NewTicker(1 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if cur := int64(countOpenFDs()); cur > maxFDs.Load() {
+					maxFDs.Store(cur)
+				}
+				if cur := int64(countFariTmpDirs()); cur > maxTmp.Load() {
+					maxTmp.Store(cur)
+				}
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(b.Context(), 5*time.Minute)
+	var err error
+	st, err = runScalePoolRoundV1(ctx, poolSize, 999999)
+	cancel()
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		b.Fatalf("v1 resource probe (pool=%d) failed: %v", poolSize, err)
+	}
+	peakTotalFDs = int(maxFDs.Load())
+	if baseFDs >= 0 && peakTotalFDs >= baseFDs {
+		peakDeltaFDs = peakTotalFDs - baseFDs
+	}
+	tmpNow := int(maxTmp.Load())
+	if baseTmp >= 0 && tmpNow >= baseTmp {
+		peakTmpDirs = tmpNow - baseTmp
+	} else {
+		peakTmpDirs = tmpNow
+	}
+	return peakTotalFDs, peakDeltaFDs, peakTmpDirs, st
+}
+
+// BenchmarkActorScaleV1 measures end-to-end v1 pooled actor rounds (NewMeshV1
+// -> Spawn conductor + SpawnPool -> SendGroup -> AwaitAll -> Close) with every
+// reply verified over shared Comlink handset sessions at 64, 1,024, 10,000
+// (plus conductor = 10,001), and 16,384 total actors.
+func BenchmarkActorScaleV1(b *testing.B) {
+	cases := []struct {
+		name     string
+		poolSize int
+	}{
+		{"actors=64/pool=63", 63},
+		{"actors=1024/pool=1023", 1023},
+		{"actors=10001/pool=10000", 10000},
+		{"actors=16384/pool=16383", limits.V1.Actors - 1},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ResetTimer()
+			var lastStats link.PairPoolStats
+			for i := 0; i < b.N; i++ {
+				ctx, cancel := context.WithTimeout(b.Context(), 5*time.Minute)
+				st, err := runScalePoolRoundV1(ctx, tc.poolSize, i)
+				cancel()
+				if err != nil {
+					b.Fatalf("v1 pool round failed: %v", err)
+				}
+				lastStats = st
+			}
+			b.StopTimer()
+
+			elapsed := b.Elapsed()
+			totalTickets := float64(b.N * tc.poolSize)
+			b.ReportMetric(float64(elapsed.Nanoseconds())/totalTickets, "ns/ticket")
+			b.ReportMetric(float64(elapsed.Nanoseconds())/1e6/totalTickets, "ms/ticket")
+			b.ReportMetric(elapsed.Seconds()/float64(b.N), "s/round")
+			b.ReportMetric(float64(lastStats.Dialed), "lanes-dialed")
+			b.ReportMetric(float64(lastStats.Reused), "lanes-reused")
+
+			peakFDs, deltaFDs, peakTmp, _ := measurePoolResourcesV1(b, tc.poolSize)
+			b.ReportMetric(float64(peakFDs), "peak-fds")
+			b.ReportMetric(float64(deltaFDs), "delta-fds")
+			b.ReportMetric(float64(peakTmp), "peak-tmpdirs")
+		})
+	}
 }

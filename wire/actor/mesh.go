@@ -86,6 +86,7 @@ type Mesh struct {
 	domain  string
 	lim     limits.Limits
 	v1      bool
+	pool    *link.PairPool
 	mu      sync.Mutex
 	closed  bool
 	boxes   map[string]*actorBox
@@ -145,6 +146,15 @@ func newMesh(ctx context.Context, digest string, lim limits.Limits, v1 bool, dom
 		return nil, errors.New("invalid program digest")
 	}
 	run, cancel := context.WithCancel(ctx)
+	var pool *link.PairPool
+	if v1 {
+		var err error
+		pool, err = link.NewPairPoolV1(run, 0)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+	}
 	m := &Mesh{
 		ctx:     run,
 		cancel:  cancel,
@@ -152,6 +162,7 @@ func newMesh(ctx context.Context, digest string, lim limits.Limits, v1 bool, dom
 		domain:  domain,
 		lim:     lim,
 		v1:      v1,
+		pool:    pool,
 		boxes:   make(map[string]*actorBox),
 		pools:   make(map[string]int),
 		tickets: make(map[string]bool),
@@ -288,7 +299,7 @@ func (m *Mesh) drainBox(box *actorBox) {
 			box.head = 0
 		}
 		m.mu.Unlock()
-		req.run(m.digest, m.domain, m.lim.FrameSymbols, box.index, box.handler)
+		req.run(m.digest, m.domain, m.lim.FrameSymbols, box.index, box.handler, m.pool)
 	}
 }
 
@@ -655,6 +666,15 @@ func (f *Future) Await(ctx context.Context) (Result, error) {
 	}
 }
 
+// SessionStats returns shared Comlink handset session counters for v1 meshes
+// (zero values for v0 meshes, which open a disposable handset pair per ticket).
+func (m *Mesh) SessionStats() link.PairPoolStats {
+	if m == nil || m.pool == nil {
+		return link.PairPoolStats{}
+	}
+	return m.pool.Stats()
+}
+
 // Close cancels outstanding calls and joins all workers. It is idempotent.
 func (m *Mesh) Close() {
 	m.mu.Lock()
@@ -662,9 +682,12 @@ func (m *Mesh) Close() {
 	m.cancel()
 	m.mu.Unlock()
 	m.workers.Wait()
+	if m.pool != nil {
+		m.pool.Close()
+	}
 }
 
-func (r *request) run(digest, domain string, frameSymbols, index int, handler Handler) {
+func (r *request) run(digest, domain string, frameSymbols, index int, handler Handler, pool *link.PairPool) {
 	defer func() {
 		if recover() != nil {
 			r.err = errors.New("actor handler panicked")
@@ -683,41 +706,65 @@ func (r *request) run(digest, domain string, frameSymbols, index int, handler Ha
 		return
 	}
 	binding := sha256.Sum256([]byte(strings.Join([]string{domain, digest, r.from, r.to, r.ticket}, "\x00")))
+	bindingHex := hex.EncodeToString(binding[:])
 	var handlerErr error
-	r.err = link.WithPairContext(r.ctx, hex.EncodeToString(binding[:]), func(pair *link.Pair) error {
+	invoke := func(received link.Receipt) (Reply, error) {
 		if err := r.ctx.Err(); err != nil {
-			return err
-		}
-		received, err := pair.Send("a", r.kind, r.tokens, "")
-		if err != nil {
-			return err
-		}
-		if err := r.ctx.Err(); err != nil {
-			return err
+			return Reply{}, err
 		}
 		msg := Message{From: r.from, To: r.to, Ticket: r.ticket, Receipt: received, Index: index}
 		msg.Receipt.Tokens = slices.Clone(received.Tokens)
 		reply, err := handler(r.ctx, msg)
 		if err != nil {
 			handlerErr = err
-			return err
+			return Reply{}, err
 		}
 		if err := r.ctx.Err(); err != nil {
-			return err
+			return Reply{}, err
 		}
 		if reply.Kind != "echo" && reply.Kind != "refer" && reply.Kind != "which" {
-			return errors.New("expected echo, refer or which reply")
+			return Reply{}, errors.New("expected echo, refer or which reply")
 		}
 		if reply.Line < 1 || !validSymbols(reply.Tokens, frameSymbols) {
-			return fmt.Errorf("expected a positive reply line and up to %d Fari symbols", frameSymbols)
+			return Reply{}, fmt.Errorf("expected a positive reply line and up to %d Fari symbols", frameSymbols)
 		}
-		response, err := pair.Send("b", reply.Kind, reply.Tokens, received.ID)
-		if err != nil {
-			return err
+		return reply, nil
+	}
+	if pool != nil {
+		var replyLine int
+		var received, response link.Receipt
+		received, response, r.err = pool.Exchange(r.ctx, bindingHex, r.kind, r.tokens, func(rec link.Receipt) (string, []uint16, error) {
+			reply, err := invoke(rec)
+			if err != nil {
+				return "", nil, err
+			}
+			replyLine = reply.Line
+			return reply.Kind, reply.Tokens, nil
+		})
+		if r.err == nil {
+			r.result = Result{From: r.from, To: r.to, Ticket: r.ticket, Request: received, Response: response, ReplyLine: replyLine}
 		}
-		r.result = Result{From: r.from, To: r.to, Ticket: r.ticket, Request: received, Response: response, ReplyLine: reply.Line}
-		return r.ctx.Err()
-	})
+	} else {
+		r.err = link.WithPairContext(r.ctx, bindingHex, func(pair *link.Pair) error {
+			if err := r.ctx.Err(); err != nil {
+				return err
+			}
+			received, err := pair.Send("a", r.kind, r.tokens, "")
+			if err != nil {
+				return err
+			}
+			reply, err := invoke(received)
+			if err != nil {
+				return err
+			}
+			response, err := pair.Send("b", reply.Kind, reply.Tokens, received.ID)
+			if err != nil {
+				return err
+			}
+			r.result = Result{From: r.from, To: r.to, Ticket: r.ticket, Request: received, Response: response, ReplyLine: reply.Line}
+			return r.ctx.Err()
+		})
+	}
 	if r.err != nil && handlerErr == nil {
 		if ctxErr := r.ctx.Err(); ctxErr != nil {
 			r.err = ctxErr
