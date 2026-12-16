@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Fari XI · Eight beats</title>
+<style>
+:root{--ink:#123333;--muted:#506965;--line:#cdd9d1;--paper:#f8f8f1;--mint:#d3efdf;--accent:#ffca79}
+*{box-sizing:border-box}
+body{margin:auto;padding:24px 4vw 50px;max-width:1170px;background:var(--paper);color:var(--ink);
+ font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding-bottom:14px;border-bottom:1px solid var(--ink)}
+small,label,h3{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase}
+h1,h2{font:normal clamp(38px,6vw,68px)/1.05 Georgia,serif;letter-spacing:-.04em;margin:24px 0 6px}
+h2{font-size:28px;margin:0 0 10px}
+h3{margin:0 0 8px}
+p{margin:6px 0 14px;color:var(--muted)}
+button,select{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);
+ border-radius:7px;padding:8px 13px;cursor:pointer;max-width:100%}
+select{background:white;font-weight:600;letter-spacing:0;text-transform:none}
+button:hover{background:var(--mint);color:var(--ink)}
+:focus-visible{outline:3px solid #cc6020;outline-offset:2px}
+nav{justify-content:flex-start}
+nav{margin:22px 0;gap:16px}
+nav label{display:grid;gap:5px;font-size:12px}
+nav select{font:600 16px/1.5 system-ui}
+nav>button{align-self:end}
+.grid{display:grid;grid-template-columns:1fr 1.16fr;gap:24px;margin-bottom:22px}
+section{min-width:0}
+#player{background:var(--ink);color:white;padding:20px;border-radius:15px;display:flex;flex-direction:column;gap:13px}
+#screen{background:#092424;display:grid;place-items:center;border-radius:7px;min-height:210px;flex:1;overflow:hidden}
+#screen img{width:100%;height:clamp(200px,26vw,270px);object-fit:contain;image-rendering:pixelated}
+#screen p{color:#d3efdf;text-align:center;padding:10px}
+#play{background:var(--accent);color:var(--ink);border:none;font-weight:650}
+#beat{color:var(--accent)}
+#trace{display:grid;gap:3px}
+.step{display:grid;grid-template-columns:9% 20% 26% 45%;text-align:left;align-items:center;
+ font:14px/1.6 ui-monospace,monospace;padding:7px 9px;border:0}
+.step span{overflow-wrap:anywhere}
+.step[aria-pressed=true]{color:white;background:var(--ink)}
+.head{font:600 12px/1.4 system-ui;color:var(--muted);border-bottom:1px solid var(--line)}
+article,.ledger,footer{padding-top:15px;border-top:1px solid var(--line)}
+table{width:100%;font-size:14px;border-collapse:collapse;text-align:right}
+th,td{padding:7px 5px;border-bottom:1px solid var(--line)}
+th{font-weight:500}
+tr>:first-child{text-align:left}
+.selected{background:var(--mint)}
+code{font-size:14px;overflow-wrap:anywhere}
+summary{cursor:pointer;margin:9px 0}
+footer{margin-top:24px;color:var(--muted);font-size:13px}
+@media(max-width:790px){.grid{grid-template-columns:1fr}.step{font-size:clamp(11px,3.4vw,14px)}
+ .step.head{font-size:12px}nav{gap:8px}#screen img{height:220px}}
+</style>
+<header><small>Fari &nbsp; / &nbsp; Phase XI &nbsp; · &nbsp; Comlink</small><small>Private &nbsp; · &nbsp; Offline replay</small></header>
+<main>
+<h1>Eight beats</h1>
+<p id="summary"></p>
+<nav aria-label="Choose a recording">
+ <label>Mother<select id="seat"></select></label>
+ <label>Wave<select id="wave"></select></label>
+ <button id="highlight">Return to recording</button>
+</nav>
+<div class="grid">
+ <section id="player" aria-label="Generated sensor feed">
+  <div class="row"><small>Generated sensor feed</small><small id="beat"></small></div>
+  <div id="screen"><img id="frame" alt="Generated visual input for this beat"><p id="silent">Trace only. Return to the recorded wave to see and hear this Mother’s input.</p></div>
+  <audio id="sound" preload="auto"></audio>
+  <div class="row"><button id="play">▶ Play eight beats</button><span id="guess"></span></div>
+  <span role="status" id="error" hidden></span>
+ </section>
+ <section>
+  <h2 id="pair"></h2>
+  <p>Choose a beat to inspect what the reviewer had decoded by then.</p>
+  <div class="step head"><span>#</span><span>Seen</span><span>Heard</span><span>Fari word · hex</span></div>
+  <div id="trace"></div>
+ </section>
+</div>
+<div class="grid">
+ <article>
+  <h2>Decision</h2>
+  <table>
+   <thead><tr><th>Source</th><th>Brief</th><th>Score</th><th>Valid?</th></tr></thead>
+   <tbody id="decision"></tbody>
+  </table>
+  <p id="outcome"></p>
+  <details><summary>What makes the score valid?</summary>
+   <p>Every score needs C, E and G. A dash is a rest. Hush needs three rests and ends on C.
+   Echo needs two rests and repeats the first four beats. Climb needs one rest, the sequence CEG and a final G.</p>
+  </details>
+  <details><summary>Signed event and root</summary>
+   <h3>End ID</h3><code id="event"></code>
+   <h3>Root</h3><code id="root"></code>
+  </details>
+ </article>
+ <article>
+  <h2>Model choice</h2>
+  <p id="choice"></p>
+  <table>
+   <thead><tr><th>Model</th><th>Uses</th><th>Reward</th><th>Mean</th></tr></thead>
+   <tbody id="history"></tbody>
+  </table>
+  <p>Prior uses and cumulative reward in this light, before the decision. The chosen model is shaded.</p>
+ </article>
+</div>
+<section class="ledger">
+ <h2>Shadow ledger</h2>
+ <p id="comparison"></p>
+ <details><summary>How the shadow turns work</summary>
+  <p>On a commission, an invalid score leaves its helper a repair. Confirming it costs the reviewer a turn.
+  Rest takes priority over a mechanical repair. During either slot, the reviewer still decodes the incoming score,
+  but that trial creates no new obligations.</p>
+ </details>
+ <table>
+  <thead><tr><th>Measure</th><th>Phase XI</th><th>Workshop</th></tr></thead>
+  <tbody id="ledger"></tbody>
+ </table>
+</section>
+</main>
+<footer>Generated light and sound. Each Mother has one embedded recording. All other waves retain their eight decoded steps.
+Human-readable labels appear only in this local viewer. This page replays recorded decisions and cannot perform actions or change either ledger.</footer>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const {rows, seats, media} = JSON.parse($('data').textContent);
+const models = ['Spatial + fundamental', 'Color + octave', 'Fusion'];
+const fields = ['commissions','turns_lost','repair_attempts','verified_repairs','repairs_due','cost_due','confirmed_in_error'];
+const sound = $('sound'), play = $('play'), seat = $('seat'), wave = $('wave');
+let series, row, clip, beat, animation;
+function cells(parent, values, tag = 'td') {
+  for (const value of values) {
+    const cell = document.createElement(tag);
+    cell.textContent = value;
+    parent.append(cell);
+  }
+}
+function line(id, values, selected = false) {
+  const tr = $(id).insertRow();
+  if (selected) tr.className = 'selected';
+  cells(tr, values);
+}
+function inspect(index) {
+  if (index === beat) return;
+  beat = index;
+  const step = row.prefix[index];
+  $('beat').textContent = 'Beat ' + (index + 1) + ' / 8';
+  $('guess').textContent = step.seen + ' · ' + step.heard;
+  if (clip) $('frame').src = 'data:image/png;base64,' + clip.frames[index];
+  Array.from($('trace').children).forEach((button, i) =>
+    button.setAttribute('aria-pressed', String(i === index)));
+}
+function stop() {
+  cancelAnimationFrame(animation);
+  sound.pause();
+  play.textContent = '▶ Play eight beats';
+}
+function sync() {
+  if (sound.paused) return;
+  if (sound.duration > 0) inspect(Math.min(7, Math.floor(sound.currentTime / sound.duration * 8)));
+  animation = requestAnimationFrame(sync);
+}
+sound.onended = () => { stop(); inspect(7); };
+play.onclick = async () => {
+  if (!sound.paused) return stop();
+  $('error').hidden = true;
+  sound.currentTime = 0;
+  inspect(0);
+  play.textContent = '■ Stop';
+  try {
+    await sound.play();
+    sync();
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    stop();
+    $('error').textContent = 'Audio unavailable. Choose a beat to inspect its frame.';
+    $('error').hidden = false;
+  }
+};
+function display() {
+  stop();
+  row = series[wave.selectedIndex];
+  const recording = media[row.seat];
+  clip = recording.wave === row.wave ? recording : null;
+  $('highlight').hidden = !!clip;
+  $('silent').hidden = !!clip;
+  $('frame').hidden = !clip;
+  play.hidden = !clip;
+  $('error').hidden = true;
+  if (clip) sound.src = 'data:audio/wav;base64,' + clip.wav;
+  else sound.removeAttribute('src');
+  sound.load();
+  $('pair').textContent = row.seat + ' reviews ' + row.peer;
+  $('trace').replaceChildren();
+  row.prefix.forEach((step, i) => {
+    const button = document.createElement('button');
+    button.className = 'step';
+    button.onclick = () => { stop(); inspect(i); };
+    cells(button, [i + 1, step.seen, step.heard, step.word], 'span');
+    $('trace').append(button);
+  });
+  beat = -1;
+  inspect(0);
+  $('decision').replaceChildren();
+  line('decision', ['Decoded', row.seen, row.heard, row.confirm ? 'Yes' : 'No']);
+  line('decision', ['Generated', row.brief, row.score, row.valid ? 'Yes' : 'No']);
+  $('outcome').textContent = (row.confirm ? 'Confirmed' : 'Declined') +
+    (row.confirm === row.valid ? ' correctly' : ' in error') + ' · ' +
+    row.latency_ms.toFixed(2) + ' ms after the last sample. Shadow slot · ' +
+    row.slot + (row.settled ? ' (settled)' : ' (perception only)');
+  $('event').textContent = row.event;
+  $('root').textContent = row.root;
+  $('choice').textContent = models[row.model] + ' · light ' + row.lamp;
+  $('history').replaceChildren();
+  models.forEach((name, i) => {
+    const n = row.pulls[i], reward = row.rewards[i];
+    line('history', [name, n, reward.toFixed(2), n ? (reward / n).toFixed(2) : '—'], i === row.model);
+  });
+}
+function highlight() {
+  wave.value = String(media[seat.value].wave);
+  display();
+}
+function selectMother() {
+  const mother = seats[seat.selectedIndex];
+  series = rows.filter(item => item.seat === mother.name);
+  wave.replaceChildren();
+  for (const item of series) {
+    const recorded = media[mother.name].wave === item.wave;
+    wave.add(new Option((item.wave + 1) + ' · ' + item.peer + (recorded ? ' · recorded' : ''), item.wave));
+  }
+  $('comparison').textContent = mother.name + ' · ' + series.length +
+    ' shadow turns. The matched workshop counts come from a separate four-round experiment. Totals cover different amounts of play.';
+  $('ledger').replaceChildren();
+  for (const key of fields) {
+    const label = key[0].toUpperCase() + key.slice(1).replaceAll('_', ' ');
+    line('ledger', [label, mother[key], mother.peer[key]]);
+  }
+  highlight();
+}
+$('summary').textContent = seats.length + ' Mothers · ' + rows.length +
+  ' scored exchanges · one recording per Mother. Follow a signal from light and sound to a decision.';
+seats.forEach(({name}) => seat.add(new Option(name, name)));
+seat.selectedIndex = 0;
+seat.onchange = selectMother;
+wave.onchange = display;
+$('highlight').onclick = highlight;
+selectMother();
+</script>
+</html>
