@@ -683,6 +683,7 @@ func (r *request) run(digest, domain string, frameSymbols, index int, handler Ha
 		return
 	}
 	binding := sha256.Sum256([]byte(strings.Join([]string{domain, digest, r.from, r.to, r.ticket}, "\x00")))
+	var handlerErr error
 	r.err = link.WithPairContext(r.ctx, hex.EncodeToString(binding[:]), func(pair *link.Pair) error {
 		if err := r.ctx.Err(); err != nil {
 			return err
@@ -698,6 +699,7 @@ func (r *request) run(digest, domain string, frameSymbols, index int, handler Ha
 		msg.Receipt.Tokens = slices.Clone(received.Tokens)
 		reply, err := handler(r.ctx, msg)
 		if err != nil {
+			handlerErr = err
 			return err
 		}
 		if err := r.ctx.Err(); err != nil {
@@ -716,4 +718,9 @@ func (r *request) run(digest, domain string, frameSymbols, index int, handler Ha
 		r.result = Result{From: r.from, To: r.to, Ticket: r.ticket, Request: received, Response: response, ReplyLine: reply.Line}
 		return r.ctx.Err()
 	})
+	if r.err != nil && handlerErr == nil {
+		if ctxErr := r.ctx.Err(); ctxErr != nil {
+			r.err = ctxErr
+		}
+	}
 }
