@@ -25,17 +25,69 @@ var (
 	maxStream = limits.V0.StreamSymbols
 )
 
-// Checker applies the Fari v0 frame grammar without opening a circuit or
-// retaining payloads. The zero value represents an empty conversation.
-// Use Clone to fork the state before checking alternate control paths.
+// Checker applies the Fari frame grammar without opening a circuit or
+// retaining payloads. The zero value represents an empty v0 conversation.
+// Use NewCheckerV1 for Fari 2 / fari/stream/v1 limits, and Clone to fork the
+// state before checking alternate control paths.
 type Checker struct {
 	seen    map[string]reference
 	pending map[string]fragment
+	lim     limits.Limits
 }
 
-// Clone returns an independent snapshot.
+// NewCheckerV1 returns a Checker configured with Fari 2 / fari/stream/v1 limits.
+func NewCheckerV1() Checker {
+	return Checker{lim: limits.V1}
+}
+
+func (c Checker) bounds() limits.Limits {
+	if c.lim == (limits.Limits{}) {
+		return limits.V0
+	}
+	return c.lim
+}
+
+// Clone returns an independent snapshot preserving protocol limits.
 func (c Checker) Clone() Checker {
-	return Checker{seen: maps.Clone(c.seen), pending: maps.Clone(c.pending)}
+	return Checker{seen: maps.Clone(c.seen), pending: maps.Clone(c.pending), lim: c.lim}
+}
+
+// Retain deletes any recorded frame ID not present in keep.
+func (c *Checker) Retain(keep map[string]bool) {
+	for id := range c.seen {
+		if !keep[id] {
+			delete(c.seen, id)
+		}
+	}
+}
+
+// Join OR-joins other's answered state into c across matching frames and merges
+// disjoint frame records. Both checkers must have no unfinished streams and the
+// same protocol limits. On error, c is left unchanged.
+func (c *Checker) Join(other Checker) error {
+	if len(c.pending) != 0 || len(other.pending) != 0 {
+		return errors.New("cannot join checkers with unfinished streams")
+	}
+	if c.bounds() != other.bounds() {
+		return errors.New("cannot join checkers with mismatched limits")
+	}
+	for id, ref := range other.seen {
+		if cur, ok := c.seen[id]; ok && (cur.sender != ref.sender || cur.kind != ref.kind) {
+			return errors.New("cannot join checkers with conflicting frame history")
+		}
+	}
+	if len(other.seen) > 0 && c.seen == nil {
+		c.seen = make(map[string]reference, len(other.seen))
+	}
+	for id, ref := range other.seen {
+		if cur, ok := c.seen[id]; ok {
+			cur.answered = cur.answered || ref.answered
+			c.seen[id] = cur
+		} else {
+			c.seen[id] = ref
+		}
+	}
+	return nil
 }
 
 // Accept checks and records one frame. Each synthetic id must be a fresh
@@ -72,7 +124,8 @@ func (r *replica) check(t turn) error {
 }
 
 func (r *Checker) checkFrame(from, kind string, n int, replyTo string) error {
-	if (from != "a" && from != "b") || n < 0 || n > maxTokens || (replyTo != "" && !isHex(replyTo, 64)) {
+	lim := r.bounds()
+	if (from != "a" && from != "b") || n < 0 || n > lim.FrameSymbols || (replyTo != "" && !isHex(replyTo, 64)) {
 		return errors.New("invalid frame")
 	}
 	ref, found := r.seen[replyTo]
@@ -88,8 +141,8 @@ func (r *Checker) checkFrame(from, kind string, n int, replyTo string) error {
 		if open && replyTo != p.tail {
 			return errors.New("expected the latest part from this sender")
 		}
-		if p.size+n > maxStream {
-			return fmt.Errorf("stream exceeds %d tokens", maxStream)
+		if p.size+n > lim.StreamSymbols {
+			return fmt.Errorf("stream exceeds %d tokens", lim.StreamSymbols)
 		}
 		if kind == "cancel" && n > 0 {
 			return errors.New("cancel carries no tokens")
@@ -131,6 +184,8 @@ func (r *Checker) checkFrame(from, kind string, n int, replyTo string) error {
 func (r *Checker) advance(id, from, kind string, n int, replyTo string) {
 	if r.seen == nil {
 		r.seen = make(map[string]reference)
+	}
+	if r.pending == nil {
 		r.pending = make(map[string]fragment)
 	}
 	r.seen[id] = reference{sender: from, kind: kind}

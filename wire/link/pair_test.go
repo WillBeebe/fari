@@ -143,3 +143,109 @@ func TestCheckerStreamLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCheckerV1AndMergeAPI(t *testing.T) {
+	id := func(i int) string { return fmt.Sprintf("%064x", i) }
+	v1 := NewCheckerV1()
+	if err := v1.Accept("a", "say", 4096, "", id(1)); err != nil {
+		t.Fatalf("v1 rejected 4096 tokens: %v", err)
+	}
+	if err := v1.Accept("a", "say", 4097, "", id(2)); err == nil {
+		t.Fatal("v1 accepted 4097 tokens")
+	}
+	v1Clone := v1.Clone()
+	if err := v1Clone.Accept("a", "say", 4096, "", id(3)); err != nil {
+		t.Fatalf("cloned v1 checker lost v1 frame limit: %v", err)
+	}
+	var tail string
+	for i := 1; i <= 16; i++ {
+		fid := id(100 + i)
+		if err := v1.Accept("a", "part", 4096, tail, fid); err != nil {
+			t.Fatalf("v1 part %d failed: %v", i, err)
+		}
+		tail = fid
+	}
+	if err := v1.Accept("a", "end", 1, tail, id(200)); err == nil {
+		t.Fatal("v1 accepted 65537 assembled symbols")
+	}
+	if err := v1.Accept("a", "end", 0, tail, id(201)); err != nil {
+		t.Fatalf("v1 rejected 65536 assembled symbols: %v", err)
+	}
+
+	// Retain and Join OR-join answered state across branches.
+	var base Checker
+	base.Retain(map[string]bool{id(1): true}) // safe no-op on nil map
+	if err := base.Accept("a", "say", 1, "", id(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Accept("b", "which", 0, id(1), id(2)); err != nil {
+		t.Fatal(err)
+	}
+	thenArm := base.Clone()
+	elseArm := base.Clone()
+	if err := thenArm.Accept("a", "clarify", 1, id(2), id(3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := elseArm.Accept("b", "say", 1, "", id(4)); err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]bool{id(1): true, id(2): true}
+	thenArm.Retain(live)
+	elseArm.Retain(live)
+	if err := thenArm.Join(elseArm); err != nil {
+		t.Fatalf("Join failed: %v", err)
+	}
+	// id(2) was answered in thenArm, so OR-join keeps it answered.
+	if err := thenArm.Accept("a", "clarify", 1, id(2), id(5)); err == nil {
+		t.Fatal("OR-joined checker allowed re-clarifying answered question")
+	}
+	// Reverse direction (unanswered base joining answered other) also sets answered.
+	if err := elseArm.Join(thenArm); err != nil {
+		t.Fatalf("reverse Join failed: %v", err)
+	}
+	if err := elseArm.Accept("a", "clarify", 1, id(2), id(6)); err == nil {
+		t.Fatal("reverse OR-joined checker allowed re-clarifying answered question")
+	}
+	// Forgoten arm-local id(3)/id(4) can no longer be cited by Retain callers.
+	if err := thenArm.Accept("b", "echo", 0, id(4), id(7)); err == nil {
+		t.Fatal("retained forgotten arm-local frame")
+	}
+
+	// Join into zero Checker initializes maps safely for subsequent part frames.
+	var empty Checker
+	if err := empty.Join(thenArm); err != nil {
+		t.Fatalf("Join into zero Checker failed: %v", err)
+	}
+	if err := empty.Accept("a", "part", 1, "", id(8)); err != nil {
+		t.Fatalf("Accept part after Join into zero Checker failed: %v", err)
+	}
+
+	// Error cases leave receiver unchanged.
+	if err := empty.Join(elseArm); err == nil {
+		t.Fatal("Join succeeded with open pending stream on receiver")
+	}
+	var openOther Checker
+	_ = openOther.Accept("a", "part", 1, "", id(1))
+	if err := elseArm.Join(openOther); err == nil {
+		t.Fatal("Join succeeded with open pending stream on other")
+	}
+	if err := elseArm.Join(NewCheckerV1()); err == nil {
+		t.Fatal("Join succeeded with mismatched limits")
+	}
+	var conflict Checker
+	_ = conflict.Accept("b", "say", 1, "", id(1))
+	if err := elseArm.Join(conflict); err == nil {
+		t.Fatal("Join succeeded with conflicting sender")
+	}
+	// Conflict must not partially mutate receiver.
+	var partial, partialConflict Checker
+	_ = partial.Accept("a", "say", 1, "", id(1))
+	_ = partialConflict.Accept("a", "say", 1, "", id(10))
+	_ = partialConflict.Accept("b", "say", 1, "", id(1))
+	if err := partial.Join(partialConflict); err == nil {
+		t.Fatal("Join succeeded with conflicting frame")
+	}
+	if err := partial.Accept("b", "echo", 0, id(10), id(11)); err == nil {
+		t.Fatal("failed Join mutated receiver with disjoint frame")
+	}
+}
