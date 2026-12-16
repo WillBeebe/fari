@@ -20,11 +20,6 @@ type fragment struct {
 	size int
 }
 
-var (
-	maxTokens = limits.V0.FrameSymbols
-	maxStream = limits.V0.StreamSymbols
-)
-
 // Checker applies the Fari frame grammar without opening a circuit or
 // retaining payloads. The zero value represents an empty v0 conversation.
 // Use NewCheckerV1 for Fari 2 / fari/stream/v1 limits, and Clone to fork the

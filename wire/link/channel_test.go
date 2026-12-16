@@ -15,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
+
+var channelLimit = limits.V0.ChannelBytes
 
 // Observe the bytes a host transport would carry, between the Unix sockets.
 type channelWire struct {
@@ -228,5 +231,57 @@ func TestChannelCloseAndCancel(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("cancellation did not unblock Receive")
 		}
+	}
+}
+
+func TestChannelV1Limit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	left, right := net.Pipe()
+	binding := strings.Repeat("cd", 32)
+	var a, b *Channel
+	var errA error
+	done := make(chan struct{})
+	go func() {
+		a, errA = OpenChannelV1(ctx, left, true, binding)
+		close(done)
+	}()
+	b, errB := OpenChannelV1(ctx, right, false, binding)
+	<-done
+	for _, c := range []*Channel{a, b} {
+		if c != nil {
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}
+	if errA != nil || errB != nil {
+		t.Fatalf("OpenChannelV1 failed: %v, %v", errA, errB)
+	}
+	if err := a.Send(make([]byte, limits.V1.ChannelBytes+1)); err == nil {
+		t.Fatal("v1 channel accepted oversized message")
+	}
+	// Transfer exact 16 MiB v1 boundary (> 1 MiB v0 limit) concurrently so Send/Receive don't deadlock on pipe buffers.
+	payload := make([]byte, limits.V1.ChannelBytes)
+	payload[0], payload[len(payload)-1] = 0x5a, 0xa5
+	sendErr := make(chan error, 1)
+	go func() { sendErr <- a.Send(payload) }()
+	got, err := b.Receive()
+	if err != nil {
+		t.Fatalf("Receive %d bytes failed: %v", len(payload), err)
+	}
+	if err := <-sendErr; err != nil {
+		t.Fatalf("Send %d bytes failed: %v", len(payload), err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("payload mismatch at %d bytes", len(payload))
+	}
+	// Receiver rejects > 16 MiB header.
+	frame := make([]byte, channelHeader+1)
+	binary.BigEndian.PutUint32(frame, uint32(limits.V1.ChannelBytes+1))
+	binary.BigEndian.PutUint32(frame[4:], 0)
+	if err := a.phone.Act(ctx, a.call, "say", string(frame)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Receive(); err == nil {
+		t.Fatal("v1 channel accepted header exceeding 16 MiB")
 	}
 }

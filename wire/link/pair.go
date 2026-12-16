@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/internal/handset"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -75,7 +76,7 @@ func (p *peer) receive(ctx context.Context, call, kind, from string) (handset.Ev
 	}
 }
 
-func pair(parent context.Context, a, b *peer, bundle string) (string, error) {
+func pair(parent context.Context, proto string, a, b *peer, bundle string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	call, err := a.phone.Dial(ctx, number("b"))
@@ -100,7 +101,7 @@ func pair(parent context.Context, a, b *peer, bundle string) (string, error) {
 		return "", err
 	}
 	for _, p := range []*peer{a, b} {
-		p.replica, err = newReplica(call, bundle, ap, bp)
+		p.replica, err = newReplicaWithProtocol(proto, call, bundle, ap, bp)
 		if err != nil {
 			return "", err
 		}
@@ -147,6 +148,7 @@ type Pair struct{ s *session }
 
 type session struct {
 	ctx    context.Context
+	lim    limits.Limits
 	mu     sync.Mutex
 	closed bool
 	call   string
@@ -154,16 +156,34 @@ type session struct {
 	parts  map[string][]uint16
 }
 
-// WithPair binds a disposable conversation to a SHA-256 digest in hex.
-// It closes both handsets and removes their sockets when fn returns.
+// WithPair binds a disposable fari/stream/v0 conversation to a SHA-256 digest in
+// hex. It closes both handsets and removes their sockets when fn returns.
 func WithPair(bundle string, fn func(*Pair) error) error {
 	return WithPairContext(context.Background(), bundle, fn)
 }
 
+// WithPairV1 binds a disposable fari/stream/v1 conversation to a SHA-256 digest in hex.
+func WithPairV1(bundle string, fn func(*Pair) error) error {
+	return WithPairContextV1(context.Background(), bundle, fn)
+}
+
 // WithPairContext bounds the handshake and every transfer by ctx and the
-// existing per-operation timeout. The callback must honor ctx while working
-// between sends. Cancellation never retries an uncertain delivery.
+// existing per-operation timeout under fari/stream/v0. The callback must honor
+// ctx while working between sends. Cancellation never retries an uncertain delivery.
 func WithPairContext(ctx context.Context, bundle string, fn func(*Pair) error) error {
+	return withPairContext(ctx, ProtocolV0, bundle, fn)
+}
+
+// WithPairContextV1 is the Fari 2 / fari/stream/v1 variant of WithPairContext.
+func WithPairContextV1(ctx context.Context, bundle string, fn func(*Pair) error) error {
+	return withPairContext(ctx, ProtocolV1, bundle, fn)
+}
+
+func withPairContext(ctx context.Context, proto, bundle string, fn func(*Pair) error) error {
+	lim, err := limitsForProtocol(proto)
+	if err != nil {
+		return err
+	}
 	if ctx == nil {
 		return errors.New("missing pair context")
 	}
@@ -196,11 +216,11 @@ func WithPairContext(ctx context.Context, bundle string, fn func(*Pair) error) e
 		return err
 	}
 	defer b.phone.Close()
-	call, err := pair(ctx, a, b, bundle)
+	call, err := pair(ctx, proto, a, b, bundle)
 	if err != nil {
 		return err
 	}
-	s := &session{ctx: ctx, call: call, a: a, b: b, parts: make(map[string][]uint16)}
+	s := &session{ctx: ctx, lim: lim, call: call, a: a, b: b, parts: make(map[string][]uint16)}
 	defer func() {
 		s.mu.Lock()
 		s.closed = true
@@ -232,6 +252,10 @@ type Receipt struct {
 func (p *Pair) Send(from, kind string, tokens []uint16, replyTo string) (Receipt, error) {
 	if p == nil || p.s == nil {
 		return Receipt{}, errors.New("closed circuit")
+	}
+	maxTokens := p.s.lim.FrameSymbols
+	if maxTokens == 0 {
+		maxTokens = limits.V0.FrameSymbols
 	}
 	if len(tokens) > maxTokens {
 		return Receipt{}, errors.New("invalid frame")

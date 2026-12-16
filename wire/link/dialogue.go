@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -26,10 +25,20 @@ type dialogueState struct {
 	next   *replica
 }
 
-// NewDialogue pins both actors in caller/callee order. The application must
-// bind a fresh transfer ID, actor names and ticket into the shared digest.
-// This two-turn replica alone cannot detect reuse across separate restarts.
+// NewDialogue pins both actors in caller/callee order under fari/stream/v0.
+// The application must bind a fresh transfer ID, actor names and ticket into
+// the shared digest. This two-turn replica alone cannot detect reuse across
+// separate restarts.
 func NewDialogue(binding string, caller bool, self nex.Identity, peer nex.Public) (*Dialogue, error) {
+	return newDialogue(ProtocolV0, binding, caller, self, peer)
+}
+
+// NewDialogueV1 pins both actors in caller/callee order under fari/stream/v1.
+func NewDialogueV1(binding string, caller bool, self nex.Identity, peer nex.Public) (*Dialogue, error) {
+	return newDialogue(ProtocolV1, binding, caller, self, peer)
+}
+
+func newDialogue(proto, binding string, caller bool, self nex.Identity, peer nex.Public) (*Dialogue, error) {
 	if !isHex(binding, 64) || binding != strings.ToLower(binding) {
 		return nil, errors.New("expected a lowercase SHA-256 dialogue binding")
 	}
@@ -45,7 +54,7 @@ func NewDialogue(binding string, caller bool, self nex.Identity, peer nex.Public
 		a, b = b, a
 	}
 	call := nex.Hash([]string{"fari/dialogue/1", binding})
-	replica, err := newReplica(call, binding, a, b)
+	replica, err := newReplicaWithProtocol(proto, call, binding, a, b)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +74,7 @@ func (d *Dialogue) Receive(wire []byte) (Receipt, error) {
 	return r, err
 }
 
-func dialogueTurn(t turn, from, previous string) bool {
+func dialogueTurn(t turn, from, previous string, maxTokens int) bool {
 	if t.From != from || t.ReplyTo != previous || t.Tokens == nil || len(t.Tokens) > maxTokens {
 		return false
 	}
@@ -110,16 +119,17 @@ func (d *Dialogue) step(sign bool, kind string, tokens []uint16, wire []byte) ([
 	if !request {
 		from = "b"
 	}
+	lim := r.bounds()
 	var t turn
 	if sign {
-		if len(tokens) > maxTokens {
+		if len(tokens) > lim.FrameSymbols {
 			return nil, Receipt{}, errDialogue
 		}
 		t = turn{From: from, Kind: kind, ReplyTo: r.last, Tokens: make([]token, len(tokens))}
 		for i, symbol := range tokens {
 			t.Tokens[i] = token(symbol)
 		}
-		if !dialogueTurn(t, from, r.last) {
+		if !dialogueTurn(t, from, r.last, lim.FrameSymbols) {
 			return nil, Receipt{}, errDialogue
 		}
 		var salt [16]byte
@@ -131,13 +141,12 @@ func (d *Dialogue) step(sign bool, kind string, tokens []uint16, wire []byte) ([
 			return nil, Receipt{}, err
 		}
 	} else {
-		// A canonical envelope with 256 nibbles, one reference and an
-		// Ed25519 signature fits comfortably below this parsing bound.
-		if len(wire) > limits.V0.EnvelopeBytes {
+		// Reject oversized payloads before JSON parsing (2 KiB for v0, 32 KiB for v1).
+		if len(wire) > lim.EnvelopeBytes {
 			return nil, Receipt{}, errDialogue
 		}
 		var e envelope
-		if decode(wire, &e) != nil || !dialogueTurn(e.turn, from, r.last) {
+		if decode(wire, &e) != nil || !dialogueTurn(e.turn, from, r.last, lim.FrameSymbols) {
 			return nil, Receipt{}, errDialogue
 		}
 		received, err := r.open(from, wire)

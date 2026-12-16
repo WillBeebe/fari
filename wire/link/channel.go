@@ -22,8 +22,6 @@ import (
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
-var channelLimit = limits.V0.ChannelBytes
-
 const (
 	channelHeader = 8 // uint32 total and offset, both big endian
 	channelChunk  = circuit.MaxText - channelHeader
@@ -32,6 +30,7 @@ const (
 // Channel joins two disposable Comlink handsets over an authenticated
 // transport. The application owns turn order. A failed transfer is terminal.
 type Channel struct {
+	limit            int
 	ctx              context.Context
 	cancel           context.CancelFunc
 	dir, other, call string
@@ -50,8 +49,19 @@ type Channel struct {
 // must interrupt concurrent reads and writes. The caller and callee must run
 // concurrently with opposite roles and the same SHA-256 program digest.
 // Authentication of the remote host (e.g. by SSH) is required for enrollment.
-// The context bounds both enrollment and the lifetime of the call.
+// The context bounds both enrollment and the lifetime of the call under
+// fari/stream/v0 (1 MiB messages).
 func OpenChannel(ctx context.Context, transport io.ReadWriteCloser, caller bool, binding string) (*Channel, error) {
+	return openChannel(ctx, transport, caller, binding, limits.V0)
+}
+
+// OpenChannelV1 is the Fari 2 / fari/stream/v1 variant of OpenChannel
+// supporting messages up to 16 MiB.
+func OpenChannelV1(ctx context.Context, transport io.ReadWriteCloser, caller bool, binding string) (*Channel, error) {
+	return openChannel(ctx, transport, caller, binding, limits.V1)
+}
+
+func openChannel(ctx context.Context, transport io.ReadWriteCloser, caller bool, binding string, lim limits.Limits) (*Channel, error) {
 	if transport == nil {
 		return nil, errors.New("missing channel transport")
 	}
@@ -61,9 +71,10 @@ func OpenChannel(ctx context.Context, transport io.ReadWriteCloser, caller bool,
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Channel{
-		ctx: ctx, cancel: cancel, stopTransport: sync.OnceValue(transport.Close),
+		limit: lim.ChannelBytes,
+		ctx:   ctx, cancel: cancel, stopTransport: sync.OnceValue(transport.Close),
 		// One full message may arrive before the application calls Receive.
-		events:   make(chan handset.Event, channelLimit/channelChunk+3),
+		events:   make(chan handset.Event, (lim.ChannelBytes+channelChunk-1)/channelChunk+3),
 		draining: make(chan struct{}), closed: make(chan struct{}),
 	}
 	context.AfterFunc(ctx, func() { c.stopTransport() })
@@ -267,16 +278,18 @@ func (c *Channel) next(kind string) (handset.Event, error) {
 	}
 }
 
-// Send transfers one binary message of up to 1 MiB. Success means the remote
-// handset acknowledged all chunks. Application acceptance needs its own reply.
+// Send transfers one binary message up to the channel's limit (1 MiB for v0,
+// 16 MiB for v1). Success means the remote handset acknowledged all chunks.
+// Application acceptance needs its own reply.
 func (c *Channel) Send(data []byte) error {
 	c.op.Lock()
 	defer c.op.Unlock()
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	if len(data) > channelLimit {
-		return fmt.Errorf("channel message exceeds %d MiB", channelLimit>>20)
+	limit := c.maxBytes()
+	if len(data) > limit {
+		return fmt.Errorf("channel message exceeds %d MiB", limit>>20)
 	}
 	for offset := 0; ; {
 		n := min(channelChunk, len(data)-offset)
@@ -318,7 +331,7 @@ func (c *Channel) Receive() ([]byte, error) {
 			return nil, errors.New("short channel header")
 		}
 		total, offset := binary.BigEndian.Uint32(chunk), binary.BigEndian.Uint32(chunk[4:])
-		if total > uint32(channelLimit) || offset > total || offset != uint32(len(data)) || (data != nil && total != uint32(cap(data))) ||
+		if total > uint32(c.maxBytes()) || offset > total || offset != uint32(len(data)) || (data != nil && total != uint32(cap(data))) ||
 			len(chunk)-channelHeader != int(min(channelChunk, total-offset)) {
 			c.Close()
 			return nil, errors.New("invalid channel chunk")
@@ -331,6 +344,13 @@ func (c *Channel) Receive() ([]byte, error) {
 			return data, nil
 		}
 	}
+}
+
+func (c *Channel) maxBytes() int {
+	if c.limit > 0 {
+		return c.limit
+	}
+	return limits.V0.ChannelBytes
 }
 
 // Close retires the call and joins both forwarding goroutines. A normal

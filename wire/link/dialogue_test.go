@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -273,5 +274,70 @@ func TestDialogueCannotForkCopies(t *testing.T) {
 	first, second := <-done, <-done
 	if (first == nil) == (second == nil) {
 		t.Fatalf("expected one admitted turn, got %v, %v", first, second)
+	}
+}
+
+func TestDialogueV1BoundariesAndSeparation(t *testing.T) {
+	p := newDialoguePins(t)
+	endpointsV1 := func() (*Dialogue, *Dialogue) {
+		a, err := NewDialogueV1(p.binding, true, p.a, p.bp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := NewDialogueV1(p.binding, false, p.b, p.ap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a, b
+	}
+
+	// Cross-protocol rejection on 1-token frame.
+	a0, b0 := p.endpoints(t)
+	a1, b1 := endpointsV1()
+	wire0, _, err := a0.Sign("say", []uint16{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b1.Receive(wire0); err == nil {
+		t.Fatal("v1 dialogue accepted v0 envelope")
+	}
+	wire1, _, err := a1.Sign("say", []uint16{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b0.Receive(wire1); err == nil {
+		t.Fatal("v0 dialogue accepted v1 envelope")
+	}
+
+	// 4,096 symbols accepted in request and reply; > 2,048 B canonical wire.
+	a1, b1 = endpointsV1()
+	maxToks := slices.Repeat([]uint16{15}, limits.V1.FrameSymbols)
+	reqWire, reqReceipt, err := a1.Sign("say", maxToks)
+	if err != nil {
+		t.Fatalf("v1 dialogue Sign 4096 failed: %v", err)
+	}
+	if len(reqWire) <= limits.V0.EnvelopeBytes || len(reqWire) > limits.V1.EnvelopeBytes {
+		t.Fatalf("unexpected v1 dialogue envelope size %d", len(reqWire))
+	}
+	gotReq, err := b1.Receive(reqWire)
+	if err != nil || !reflect.DeepEqual(gotReq, reqReceipt) {
+		t.Fatalf("v1 dialogue Receive 4096 failed: %v", err)
+	}
+	repWire, repReceipt, err := b1.Sign("echo", maxToks)
+	if err != nil {
+		t.Fatalf("v1 dialogue reply 4096 failed: %v", err)
+	}
+	gotRep, err := a1.Receive(repWire)
+	if err != nil || !reflect.DeepEqual(gotRep, repReceipt) {
+		t.Fatalf("v1 dialogue Receive reply 4096 failed: %v", err)
+	}
+
+	// Reject 4,097 symbols in Sign and 32,769 bytes in Receive.
+	a1, b1 = endpointsV1()
+	if _, _, err := a1.Sign("say", make([]uint16, limits.V1.FrameSymbols+1)); err == nil {
+		t.Fatal("v1 dialogue accepted 4097 symbols")
+	}
+	if _, err := b1.Receive(make([]byte, limits.V1.EnvelopeBytes+1)); err == nil {
+		t.Fatal("v1 dialogue accepted 32769 bytes")
 	}
 }

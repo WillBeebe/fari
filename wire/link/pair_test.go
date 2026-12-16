@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -247,5 +248,52 @@ func TestCheckerV1AndMergeAPI(t *testing.T) {
 	}
 	if err := partial.Accept("b", "echo", 0, id(10), id(11)); err == nil {
 		t.Fatal("failed Join mutated receiver with disjoint frame")
+	}
+}
+
+func TestPairV1Limits(t *testing.T) {
+	if err := WithPair(nex.Hash("v0 rejects 257"), func(p *Pair) error {
+		if _, err := p.Send("a", "say", make([]uint16, limits.V0.FrameSymbols+1), ""); err == nil {
+			t.Fatal("v0 pair accepted 257 tokens")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := WithPairV1(nex.Hash("v1 full stream"), func(p *Pair) error {
+		maxToks := slices.Repeat([]uint16{65535}, limits.V1.FrameSymbols)
+		r, err := p.Send("a", "say", maxToks, "")
+		if err != nil {
+			return fmt.Errorf("v1 4096-token say: %w", err)
+		}
+		if len(r.Tokens) != limits.V1.FrameSymbols {
+			return fmt.Errorf("got %d tokens, want %d", len(r.Tokens), limits.V1.FrameSymbols)
+		}
+		if _, err := p.Send("a", "say", make([]uint16, limits.V1.FrameSymbols+1), ""); err == nil {
+			return fmt.Errorf("v1 pair accepted 4097 tokens")
+		}
+		var tail string
+		for i := range 16 {
+			part, err := p.Send("b", "part", maxToks, tail)
+			if err != nil {
+				return fmt.Errorf("v1 part %d: %w", i, err)
+			}
+			tail = part.ID
+		}
+		if _, err := p.Send("b", "end", []uint16{1}, tail); err == nil {
+			return fmt.Errorf("v1 pair accepted 65537 assembled tokens")
+		}
+		end, err := p.Send("b", "end", nil, tail)
+		if err != nil {
+			return fmt.Errorf("v1 65536 end: %w", err)
+		}
+		if len(end.Tokens) != limits.V1.StreamSymbols {
+			return fmt.Errorf("assembled %d tokens, want %d", len(end.Tokens), limits.V1.StreamSymbols)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

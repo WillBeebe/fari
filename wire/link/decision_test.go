@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -213,5 +215,303 @@ func TestReplyCitesOlderNode(t *testing.T) {
 		len(node.Record.Parents) != 2 || !slices.Contains(node.Record.Parents, ids[0]) ||
 		!slices.Contains(node.Record.Parents, ids[2]) {
 		t.Fatal("expected older reference and latest peer turn as parents")
+	}
+}
+
+func TestReferenceEnvelopesV0(t *testing.T) {
+	data, err := os.ReadFile("testdata/v0.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		A, B    nex.Public
+		Bundle  string
+		Packets []json.RawMessage
+		IDs     []string
+		Root    string
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	r, err := newReplica("test-call", fixture.Bundle, fixture.A, fixture.B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := newReplicaWithProtocol(ProtocolV1, "test-call", fixture.Bundle, fixture.A, fixture.B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, from := range []string{"a", "b", "b", "a"} {
+		var wire bytes.Buffer
+		if err := json.Compact(&wire, fixture.Packets[i]); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := v1.open(from, wire.Bytes()); err == nil {
+				t.Fatal("v1 replica accepted v0 fixture packet")
+			}
+		}
+		got, err := r.open(from, wire.Bytes())
+		if err != nil || got.ID != fixture.IDs[i] || got.Seq != i+1 || got.From != from {
+			t.Fatalf("v0 fixture turn %d: %+v, %v", i, got, err)
+		}
+	}
+	if r.graph.Root() != fixture.Root {
+		t.Fatalf("v0 fixture root %s, got %s", fixture.Root, r.graph.Root())
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("v0 fixture finish: %v", err)
+	}
+}
+
+func TestReferenceEnvelopesV1(t *testing.T) {
+	data, err := os.ReadFile("testdata/v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Protocol string
+		Call     string
+		A, B     nex.Public
+		Bundle   string
+		Packets  []json.RawMessage
+		IDs      []string
+		Root     string
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.Protocol != ProtocolV1 || fixture.Call != "test-call" || len(fixture.Packets) != 5 {
+		t.Fatalf("unexpected v1 fixture header: protocol=%q call=%q packets=%d", fixture.Protocol, fixture.Call, len(fixture.Packets))
+	}
+	r, err := newReplicaWithProtocol(fixture.Protocol, fixture.Call, fixture.Bundle, fixture.A, fixture.B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v0, err := newReplica(fixture.Call, fixture.Bundle, fixture.A, fixture.B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var assembled int
+	for i, from := range []string{"a", "b", "a", "b", "b"} {
+		var wire bytes.Buffer
+		if err := json.Compact(&wire, fixture.Packets[i]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v0.open(from, wire.Bytes()); err == nil {
+			t.Fatalf("v0 replica accepted v1 fixture turn %d", i+1)
+		}
+		got, err := r.open(from, wire.Bytes())
+		if err != nil || got.ID != fixture.IDs[i] || got.Seq != i+1 || got.From != from {
+			t.Fatalf("v1 fixture turn %d: %+v, %v", i+1, got, err)
+		}
+		switch i {
+		case 0:
+			if len(got.Tokens) != 257 || got.Kind != "say" {
+				t.Fatalf("turn 1 unexpected: kind=%s len=%d", got.Kind, len(got.Tokens))
+			}
+		case 1:
+			if len(got.Tokens) != 0 || got.Kind != "which" || got.ReplyTo != fixture.IDs[0] {
+				t.Fatalf("turn 2 unexpected: %+v", got)
+			}
+		case 2:
+			if len(got.Tokens) != 4096 || got.Kind != "clarify" || got.ReplyTo != fixture.IDs[1] ||
+				!slices.Contains(got.Tokens, token(65535)) || wire.Len() <= limits.V0.EnvelopeBytes || wire.Len() > limits.V1.EnvelopeBytes {
+				t.Fatalf("turn 3 unexpected: kind=%s len=%d wire=%d", got.Kind, len(got.Tokens), wire.Len())
+			}
+		case 3:
+			if len(got.Tokens) != 4096 || got.Kind != "part" {
+				t.Fatalf("turn 4 unexpected: kind=%s len=%d", got.Kind, len(got.Tokens))
+			}
+			assembled += len(got.Tokens)
+		case 4:
+			if len(got.Tokens) != 1 || got.Kind != "end" || got.ReplyTo != fixture.IDs[3] {
+				t.Fatalf("turn 5 unexpected: kind=%s len=%d", got.Kind, len(got.Tokens))
+			}
+			assembled += len(got.Tokens)
+		}
+	}
+	if assembled != 4097 {
+		t.Fatalf("expected 4097 assembled tokens in turns 4-5, got %d", assembled)
+	}
+	if r.graph.Root() != fixture.Root {
+		t.Fatalf("v1 fixture root %s, got %s", fixture.Root, r.graph.Root())
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("v1 fixture finish: %v", err)
+	}
+}
+
+func TestProtocolSeparationAndV1Boundaries(t *testing.T) {
+	key := func() (nex.Identity, nex.Public) {
+		k, err := nex.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := k.Public()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k, pub
+	}
+	ak, ap := key()
+	_, bp := key()
+	call, bundle := "sep-call", nex.Hash("separation bundle")
+
+	if _, err := newReplicaWithProtocol("fari/stream/v2", call, bundle, ap, bp); err == nil {
+		t.Fatal("accepted unknown protocol")
+	}
+
+	// Single-token frames must not verify across v0 and v1.
+	v0Tx, err := newReplica(call, bundle, ap, bp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Rx, err := newReplicaWithProtocol(ProtocolV1, call, bundle, ap, bp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v0Frame, err := v0Tx.sign(turn{From: "a", Kind: "say", Tokens: []token{7}, Salt: strings.Repeat("1", 32)}, ak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v1Rx.open("a", v0Frame); err == nil || v1Rx.seq != 0 || v1Rx.last != "" {
+		t.Fatal("v1 accepted v0 single-token frame")
+	}
+
+	v1Tx, err := newReplicaWithProtocol(ProtocolV1, call, bundle, ap, bp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v0Rx, err := newReplica(call, bundle, ap, bp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Frame, err := v1Tx.sign(turn{From: "a", Kind: "say", Tokens: []token{7}, Salt: strings.Repeat("2", 32)}, ak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v0Rx.open("a", v1Frame); err == nil || v0Rx.seq != 0 || v0Rx.last != "" {
+		t.Fatal("v0 accepted v1 single-token frame")
+	}
+
+	// Envelope cap before JSON decoding on both v0 (2048 B) and v1 (32768 B).
+	oversizedV0 := make([]byte, limits.V0.EnvelopeBytes+1)
+	if _, err := v0Rx.open("a", oversizedV0); err == nil || !strings.Contains(err.Error(), "oversized") {
+		t.Fatalf("v0 open did not reject 2049 bytes before JSON decode: %v", err)
+	}
+	oversizedV1 := make([]byte, limits.V1.EnvelopeBytes+1)
+	if _, err := v1Rx.open("a", oversizedV1); err == nil || !strings.Contains(err.Error(), "oversized") {
+		t.Fatalf("v1 open did not reject 32769 bytes before JSON decode: %v", err)
+	}
+	atLimitInvalidJSON := make([]byte, limits.V1.EnvelopeBytes)
+	if _, err := v1Rx.open("a", atLimitInvalidJSON); err == nil || strings.Contains(err.Error(), "oversized") {
+		t.Fatalf("v1 open rejected 32768 bytes as oversized instead of decoding: %v", err)
+	}
+
+	// v0 frame & stream boundaries (256/257 and 4096/4097).
+	v0A, _ := newReplica(call, bundle, ap, bp)
+	v0B, _ := newReplica(call, bundle, ap, bp)
+	if _, err := v0A.sign(turn{From: "a", Kind: "say", Tokens: make([]token, limits.V0.FrameSymbols+1), Salt: strings.Repeat("3", 32)}, ak); err == nil {
+		t.Fatal("v0 accepted 257 tokens")
+	}
+	var tail string
+	for i := range 16 {
+		raw, err := v0A.sign(turn{From: "a", Kind: "part", ReplyTo: tail, Tokens: make([]token, limits.V0.FrameSymbols), Salt: fmt.Sprintf("%032x", i+10)}, ak)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := v0B.open("a", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tail = rec.ID
+	}
+	if _, err := v0A.sign(turn{From: "a", Kind: "end", ReplyTo: tail, Tokens: []token{1}, Salt: strings.Repeat("4", 32)}, ak); err == nil {
+		t.Fatal("v0 accepted 4097 assembled tokens")
+	}
+	endV0, err := v0A.sign(turn{From: "a", Kind: "end", ReplyTo: tail, Tokens: []token{}, Salt: strings.Repeat("5", 32)}, ak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v0B.open("a", endV0); err != nil {
+		t.Fatal(err)
+	}
+
+	// v1 frame & stream boundaries (4096/4097 and 65536/65537).
+	v1A, _ := newReplicaWithProtocol(ProtocolV1, call, bundle, ap, bp)
+	v1B, _ := newReplicaWithProtocol(ProtocolV1, call, bundle, ap, bp)
+	maxToks := slices.Repeat([]token{65535}, limits.V1.FrameSymbols)
+	maxRaw, err := v1A.sign(turn{From: "a", Kind: "say", Tokens: maxToks, Salt: strings.Repeat("6", 32)}, ak)
+	if err != nil {
+		t.Fatalf("v1 sign 4096 tokens failed: %v", err)
+	}
+	if len(maxRaw) <= limits.V0.EnvelopeBytes || len(maxRaw) > limits.V1.EnvelopeBytes {
+		t.Fatalf("unexpected v1 max canonical envelope size %d", len(maxRaw))
+	}
+	if _, err := v1B.open("a", maxRaw); err != nil {
+		t.Fatalf("v1 open 4096 tokens failed: %v", err)
+	}
+	if _, err := v1A.sign(turn{From: "a", Kind: "say", Tokens: make([]token, limits.V1.FrameSymbols+1), Salt: strings.Repeat("7", 32)}, ak); err == nil {
+		t.Fatal("v1 accepted 4097 tokens")
+	}
+	if _, err := v1B.open("a", maxRaw); err == nil {
+		t.Fatal("v1 accepted replayed envelope")
+	}
+	tail = ""
+	for i := range 16 {
+		raw, err := v1A.sign(turn{From: "a", Kind: "part", ReplyTo: tail, Tokens: maxToks, Salt: fmt.Sprintf("%032x", i+100)}, ak)
+		if err != nil {
+			t.Fatalf("v1 part %d sign: %v", i, err)
+		}
+		rec, err := v1B.open("a", raw)
+		if err != nil {
+			t.Fatalf("v1 part %d open: %v", i, err)
+		}
+		tail = rec.ID
+	}
+	if _, err := v1A.sign(turn{From: "a", Kind: "end", ReplyTo: tail, Tokens: []token{1}, Salt: strings.Repeat("8", 32)}, ak); err == nil {
+		t.Fatal("v1 accepted 65537 assembled tokens")
+	}
+	endV1, err := v1A.sign(turn{From: "a", Kind: "end", ReplyTo: tail, Tokens: []token{}, Salt: strings.Repeat("9", 32)}, ak)
+	if err != nil {
+		t.Fatalf("v1 65536 end sign: %v", err)
+	}
+	if _, err := v1B.open("a", endV1); err != nil {
+		t.Fatalf("v1 65536 end open: %v", err)
+	}
+}
+
+func TestBridgeV0AndV1(t *testing.T) {
+	bundle := nex.Hash("bridge versions")
+
+	// v0 Bridge rejects 257 tokens.
+	var v0In, v0Out bytes.Buffer
+	_ = json.NewEncoder(&v0In).Encode(turn{From: "a", Kind: "say", Tokens: make([]token, limits.V0.FrameSymbols+1), Salt: strings.Repeat("a", 32)})
+	if err := Bridge(bundle, &v0In, &v0Out); err != nil {
+		t.Fatal(err)
+	}
+	var rej map[string]string
+	if err := json.NewDecoder(&v0Out).Decode(&rej); err != nil || rej["rejected"] == "" {
+		t.Fatalf("expected v0 bridge rejection for 257 tokens, got %+v (%v)", rej, err)
+	}
+
+	// v1 BridgeV1 accepts 4096 tokens and rejects 4097 tokens.
+	var v1In, v1Out bytes.Buffer
+	good := turn{From: "a", Kind: "say", Tokens: slices.Repeat([]token{65535}, limits.V1.FrameSymbols), Salt: strings.Repeat("b", 32)}
+	bad := turn{From: "a", Kind: "say", Tokens: make([]token, limits.V1.FrameSymbols+1), Salt: strings.Repeat("c", 32)}
+	_ = json.NewEncoder(&v1In).Encode(good)
+	_ = json.NewEncoder(&v1In).Encode(bad)
+	if err := BridgeV1(bundle, &v1In, &v1Out); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(&v1Out)
+	var okRec receipt
+	if err := dec.Decode(&okRec); err != nil || len(okRec.Tokens) != limits.V1.FrameSymbols {
+		t.Fatalf("expected 4096-token v1 bridge receipt, got len=%d err=%v", len(okRec.Tokens), err)
+	}
+	rej = nil
+	if err := dec.Decode(&rej); err != nil || rej["rejected"] == "" {
+		t.Fatalf("expected v1 bridge rejection for 4097 tokens, got %+v (%v)", rej, err)
 	}
 }

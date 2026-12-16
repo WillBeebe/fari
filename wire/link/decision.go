@@ -9,11 +9,28 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-const protocol = "fari/stream/v0"
+const (
+	// ProtocolV0 identifies the original Fari v0 signed stream format.
+	ProtocolV0 = "fari/stream/v0"
+	// ProtocolV1 identifies the scaled Fari 2 signed stream format.
+	ProtocolV1 = "fari/stream/v1"
+)
+
+func limitsForProtocol(proto string) (limits.Limits, error) {
+	switch proto {
+	case ProtocolV0:
+		return limits.V0, nil
+	case ProtocolV1:
+		return limits.V1, nil
+	default:
+		return limits.Limits{}, errors.New("unknown Fari stream protocol")
+	}
+}
 
 type token uint16
 
@@ -68,27 +85,49 @@ type receipt struct {
 }
 
 type replica struct {
-	graph  *decision.Graph
-	ledger string
-	author map[string]string
-	seq    int
-	last   string
+	protocol string
+	graph    *decision.Graph
+	ledger   string
+	author   map[string]string
+	seq      int
+	last     string
 	Checker
 }
 
 func newReplica(call, bundle string, a, b nex.Public) (*replica, error) {
-	ledger := nex.Hash([]string{protocol, call, bundle, a.ID(), b.ID()})
+	return newReplicaWithProtocol(ProtocolV0, call, bundle, a, b)
+}
+
+func newReplicaWithProtocol(proto, call, bundle string, a, b nex.Public) (*replica, error) {
+	lim, err := limitsForProtocol(proto)
+	if err != nil {
+		return nil, err
+	}
+	ledger := nex.Hash([]string{proto, call, bundle, a.ID(), b.ID()})
 	g, err := decision.New(ledger, []nex.Public{a, b})
 	if err != nil {
 		return nil, err
 	}
-	return &replica{graph: g, ledger: ledger, author: map[string]string{"a": a.ID(), "b": b.ID()}}, nil
+	return &replica{
+		protocol: proto,
+		graph:    g,
+		ledger:   ledger,
+		author:   map[string]string{"a": a.ID(), "b": b.ID()},
+		Checker:  Checker{lim: lim},
+	}, nil
+}
+
+func (r *replica) effectiveProtocol() string {
+	if r.protocol == "" {
+		return ProtocolV0
+	}
+	return r.protocol
 }
 
 func (r *replica) record(t turn) decision.Record {
 	author := r.author[t.From]
 	rec := decision.Record{
-		Ledger: r.ledger, Author: author, Scope: nex.Hash([]string{protocol, t.From}),
+		Ledger: r.ledger, Author: author, Scope: nex.Hash([]string{r.effectiveProtocol(), t.From}),
 		Content: nex.Hash(struct {
 			Seq  int
 			Turn turn
@@ -133,6 +172,9 @@ func (r *replica) sign(t turn, key nex.Identity) ([]byte, error) {
 }
 
 func (r *replica) open(from string, data []byte) (receipt, error) {
+	if len(data) > r.bounds().EnvelopeBytes {
+		return receipt{}, errors.New("oversized Fari envelope")
+	}
 	var e envelope
 	if err := decode(data, &e); err != nil {
 		return receipt{}, err
