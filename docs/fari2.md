@@ -1,12 +1,12 @@
 # Fari 2 design note
 
-> **Status:** Gate 1 review draft against commit `553adac` on branch `fari-2`. No compiler or runtime code changes until approved.
+> **Status:** Approved specification (Gate 1 passed, 2026-12-16 20:27Z, incorporating Rounds 1–4). Baseline `wire/` source citations were checked against commit `553adac` on branch `fari-2` (subsequent implementation commits on `fari-2` shifted some line numbers, e.g. in `wire/score/score.go` and `wire/link/stream.go`, so baseline citations below refer to `553adac`).
 
 This note turns the approved Fari 2 plan and subsequent recorded user decisions into an exact specification grounded in the current `wire/` implementation.
 
 ## Recorded decisions and precedence
 
-This specification incorporates the approved plan plus three rounds of user decisions (2026-12-16):
+This specification incorporates the approved plan plus four rounds of user decisions (2026-12-16):
 
 - **Plan baseline:** 16× scale under `fari 2` and `fari/stream/v1` (16,384 actors, 65,536 tickets, 16 score voices); `fari 1` and `fari/stream/v0` remain unchanged and verifiable; JSON envelopes kept; pool spelling `spawn choir[10000] as singer`; group awaits `all`, `any`, and `count`; choir audio; Go-only verification on this host (Rust updated without compiling here).
 - **Round 1 (19:42Z):**
@@ -22,8 +22,14 @@ This specification incorporates the approved plan plus three rounds of user deci
 - **Round 3 (19:58Z):**
   - **Recursion is confirmed** as a `refrain` calling itself with a compile-time-checkable depth limit, fail-closed on exhaustion, with every step charged to the work budget. It is **not** recursive actors (a pool member spawning a sub-pool is out of scope).
   - **`recourse` is confirmed** with both meanings: (a) a fallback ladder returned with the result for the Go host to walk, and (b) a handler that takes over when a rule hits `fail`.
+- **Round 4 (20:27Z — Gate 1 passed; overrides earlier draft text wherever they differ):**
+  - **A — Checked units:** Unit kinds (`percent`, `duration`, `count`, `size`, and `plain` number) are **checked at compile time**; comparing or adding different unit kinds is a compile error. Units are not untyped multipliers.
+  - **B — List head/tail (Tier 2):** Add `first of X` (first word of a payload) and `after X` (the payload without its first word) so a recursive `refrain` can walk a list.
+  - **C — Voting denominator & required quorum:** `majority` and `unanimous` are over votes cast (replies minus abstentions), and the compiler **requires** a `quorum` to be stated with them; omitting it is a compile error.
+  - **D — Time bar & shared sessions:** A 10,000-actor round must complete in **under 30 s** on this host with every reply verified. Sharing handset sessions across tickets is therefore **required work**.
+  - **Coordinator rulings on [Section 11](#11-open-issues):** Take the note's proposed answer for every issue except: **(1) path merging** uses the OR-join of `answered` with no path cap, provided equivalence tests show it accepts and rejects the exact same programs as the current exact-path checker on every existing branch test plus a generated corpus (if any difference is found, fall back to exact dedup with the 4,096 cap and report it); **(5) general division** adds `divided by`, failing closed on a zero divisor; **(12) `any` comparison** compares Go and Rust traces of an `any` round **by membership** (the winner must be one of that round's verified replies), not by identity.
 
-**Still fixed:** Fari's own idiom (frames, payloads, plain words; **no static type declarations**), determinism, every construct bounded, `fari 1` programs unchanged, generated Go libraries import only the Go standard library, and Go-only verification on this host.
+**Still fixed:** Fari's own idiom (frames, payloads, plain words; **no user-written static type declarations**, with inferred compile-time unit-kind checking on numeric values per Round 4A), determinism, every construct bounded, `fari 1` programs unchanged, generated Go libraries import only the Go standard library, and Go-only verification on this host.
 
 ## 1. The `fari 2` header and `fari 1` compatibility
 
@@ -64,7 +70,7 @@ header := "fari 1" | "fari 2"
 - Source larger than 1 MiB for `fari 1` or 16 MiB for `fari 2`.
 - More than 256 non-blank instructions for `fari 1` or 4,096 for `fari 2` (counting the header).
 - Any `fari 2` keyword/form in a `fari 1` file.
-- `input` declared in an actor program (`wire/compiler/compiler.go:127`; see [Open issue 10](#11-open-issues)).
+- `input` declared in an actor program (`wire/compiler/compiler.go:127`; settled in [Section 11, item 10](#11-open-issues)).
 
 ## 2. Limits
 
@@ -94,10 +100,10 @@ Taken verbatim from `wire/limits/limits.go` (added in commit `553adac`, tested b
 
 Additional compile-time / runtime bounds referenced in this note:
 
-- **Distinct branch histories at `end`:** 4,096 (new in Fari 2; see [Section 4](#4-path-merging-for-if)).
+- **Distinct branch histories at `end`:** **no cap** under the primary OR-join merge of `answered` (every `end` collapses to 1 `Checker`); **4,096** is retained only as the fallback cap under exact-history deduplication if equivalence tests find any discrepancy (see [Section 4](#4-path-merging-for-if)).
 - **`refrain` recursion `depth N`:** `1 <= N <= V1.LoopCount` (4,096), further constrained by `V1.ExpandedWork` (4,096).
 - **`encore N` retries:** `1 <= N <= V1.Restarts` (256), further constrained by `V1.ExpandedWork` (4,096) and `V1.Tickets` (65,536).
-- **Existing caps not in the plan table** (left unchanged in `553adac`, tracked in [Open issue 18](#11-open-issues)): `timeline.MaxIndexRows = 1 << 20` (`wire/timeline/seek.go:10`, also `wire/compiler/loop.go:61`), `timeline.maxFrame = 256 << 10` (`wire/timeline/store.go:31`), `score.maxPulses = 8,192` (`wire/score/score.go:26`, lifted for v1 in [Section 8](#8-choir-audio)), `bufio.NewReaderSize(t, 4096)` for channel enrollment (`wire/link/channel.go:103`), `http.Server.MaxHeaderBytes = 16 << 10` (`wire/stage/http.go:81`), and default 64 KiB `bufio.NewScanner` limits (`wire/link/bridge.go:13`, `wire/actor/trace.go:111`).
+- **Existing caps not in the plan table** (left unchanged in `553adac`, settled in [Section 11, item 18](#11-open-issues)): `timeline.MaxIndexRows = 1 << 20` (`wire/timeline/seek.go:10`, also `wire/compiler/loop.go:61`), `timeline.maxFrame = 256 << 10` (`wire/timeline/store.go:31`), `score.maxPulses = 8,192` (`wire/score/score.go:26`, lifted for v1 in [Section 8](#8-choir-audio)), `bufio.NewReaderSize(t, 4096)` for channel enrollment (`wire/link/channel.go:103`), `http.Server.MaxHeaderBytes = 16 << 10` (`wire/stage/http.go:81`), and default 64 KiB `bufio.NewScanner` limits (`wire/link/bridge.go:13`, `wire/actor/trace.go:111`).
 
 ## 3. Wire protocol `fari/stream/v1`
 
@@ -183,30 +189,31 @@ With 96 `if` statements (`limits.V1.StreamIfs`), step 5 would produce up to $2^{
 
 ### What survives `end` and the merge algorithm
 
-At `end`, replace step 5 with:
+Per the Round 4 coordinator ruling ([Section 11, item 1](#11-open-issues)), `fari 2` uses the **OR-join of `answered` with no path cap** at `end`, replacing step 5 with:
 
 1. **Precondition:** Because `c.finish()` succeeded before `if` and at exit of every arm, `len(p.pending) == 0` for every candidate `p` in `c.paths` and `other`. (Likewise, `c.parts` in `compiler.go:45,360–368` is empty because every `part` opened inside an arm was closed by `end` or `cancel`.)
 2. **Live outer receipts:** Compute `liveIDs = { v.id | v in outer, v.id != "" }`.
-3. **Project `seen`:** For each candidate `p` in `append(c.paths, other...)`, delete every key `id` from `p.seen` that is not in `liveIDs` (via a `Checker.Retain(liveIDs map[string]bool)` or `Retain` + `Key` method on `Checker`). `p.pending` is already empty.
-4. **Canonical key & deduplicate:** Sort `liveIDs` once; for each projected `p`, compute its canonical key over the sorted IDs encoding `(id, p.seen[id].sender, p.seen[id].kind, p.seen[id].answered)` (and `len(p.pending) == 0`). Keep the first `Checker` for each distinct key, preserving deterministic order.
-5. **Cap distinct histories:** If `len(merged) > 4096`, return compile error `"line N: branch paths exceed 4096 distinct histories"`.
-6. **Restore lexical scope:** Set `c.paths = merged` and `c.names = outer`.
+3. **Project and OR-join into one `Checker`:** Construct a single `Checker` `joined` with the same immutable `lim`, empty `pending`, and empty `seen`. Let `base` be the first candidate in `append(c.paths, other...)`. For each `id ∈ liveIDs` (in sorted order for determinism), take `ref := base.seen[id]` (`sender` and `kind` are invariant across all candidates because shadowing is forbidden) and set `ref.answered = true` iff `p.seen[id].answered` is `true` for **at least one** candidate `p` in `append(c.paths, other...)` (logical OR). Store `joined.seen[id] = ref`. Every arm-local key `id ∉ liveIDs` is dropped. (Exposed via `Retain`/`Join` helpers on `link.Checker` so the compiler never reaches into unexported fields.)
+4. **No path cap:** Set `c.paths = []link.Checker{joined}` (`wire/compiler/compiler.go:43`). Because every `end` collapses all arms to `1` path, `len(c.paths)` stays bounded without a distinct-history cap.
+5. **Restore lexical scope:** Set `c.names = outer`.
 
-`match` follows the same rule: `match` increments `c.branches` once (regardless of row count), runs each row against a clone of the entry paths with `c.finish()` on entry and exit, and applies steps 2–6 once across all rows at `end`. (Value-binding `match` sends no frames, so it does not multiply `c.paths` at all.)
+**Required equivalence-test gate and fallback:** The OR-join is retained **provided** automated tests demonstrate that it accepts and rejects the **exact same programs** as the current exact-path checker on **every existing branch test plus a generated corpus** (covering nested and sequential `if`/`else`, optional `clarify`, `part`/`end`/`cancel`, and loops within the exact checker's tractable budget). **If any difference is found**, implementations must **fall back** to exact-history deduplication—projecting `seen` to `liveIDs`, keeping the first `Checker` for each distinct canonical tuple `(id, sender, kind, answered)` over sorted `liveIDs`, and rejecting `len(merged) > 4096` with `"line N: branch paths exceed 4096 distinct histories"`—and report the discrepancy.
+
+`match` follows the same rule: `match` increments `c.branches` once (regardless of row count), runs each row against a clone of the entry paths with `c.finish()` on entry and exit, and applies steps 2–5 once across all rows at `end`. (Value-binding `match` sends no frames, so it does not multiply `c.paths` at all.)
 
 `refrain` / `encore` / `recourse` blocks (Section 6) likewise enforce `c.finish()` on entry and exit and merge at `end`.
 
-### Why forgetting arm-local receipts and deduplicating preserves accept/reject
+### Why forgetting arm-local receipts and OR-joining preserves accept/reject
 
 Inspect every read and write of `Checker.seen` and `Checker.pending` across `wire/link/stream.go` (`Accept` line 44, `Finish` line 60, `checkFrame` line 74, `advance` line 131):
 
 - **`pending` (`tail`, `size`):** Always empty at `end` on every path, so nothing in `pending` differs or is dropped.
-- **`seen[replyTo]` (`sender`, `kind`, `answered`):** After `end`, `c.names` is restored to `outer`. `frame()` (`wire/compiler/compiler.go:347–351`) obtains `replyTo` exclusively from `c.names[reply]`. Therefore no later frame can pass an `id ∉ liveIDs` as `replyTo`. Moreover, `frame()` rejects shadowing (`compiler.go:325`), so every outer name still maps to its original `v.id` with immutable `sender` and `kind`. Only `seen[id].answered` (for `id ∈ liveIDs` with `kind == "which"`) can change inside an arm—from `false` to `true` when `advance()` processes `clarify` (lines 142–145)—and that field is preserved by projection and included in the canonical key.
+- **`seen[replyTo]` (`sender`, `kind`, `answered`):** After `end`, `c.names` is restored to `outer`. `frame()` (`wire/compiler/compiler.go:347–351`) obtains `replyTo` exclusively from `c.names[reply]`. Therefore no later frame can pass an `id ∉ liveIDs` as `replyTo`. Moreover, `frame()` rejects shadowing (`compiler.go:325`), so every outer name still maps to its original `v.id` with immutable `sender` and `kind`. Only `seen[id].answered` (for `id ∈ liveIDs` with `kind == "which"`) can change inside an arm—from `false` to `true` when `advance()` processes `clarify` (lines 142–145).
 - **`seen[id]` (duplicate frame ID check, `Accept` line 48):** Forgetting an arm-local `id` is sound **if and only if** no subsequent `Accept` call ever passes that same `id` as the new frame's ID. Today, `frame()` sets `id := fmt.Sprintf("%064x", l.num)` (`compiler.go:354`), where `l.num` is the strictly increasing 1-based physical source line number, and `loop()` (`wire/compiler/loop.go:83`) checks its body only once—so no line after `end` can ever repeat an arm-local `l.num`. **Required Fari 2 invariant:** when `fari 2` introduces `encore` (or if frame-sending `refrain`s are ever added), synthetic IDs must switch to a strictly increasing monotonic counter `c.nextID++` (formatted `"%064x"`) so no re-checked body can reuse a dropped ID.
 - **`c.outside` in loops:** `frame()` (`compiler.go:344–346`) rejects `clarify` citing any key in `c.outside`, so inside a loop body only loop-local `which` IDs can flip `answered`; both remain in `liveIDs` for nested `if`s inside the loop.
-- **Deduplication and error strings:** Two `Checker`s with identical projected `seen`, empty `pending`, and the same `lim` have identical behaviour on every future sequence of `Accept`/`Finish` calls. Because `frame()` (`compiler.go:355–358`) requires every `p` in `c.paths` to succeed and returns the first error, removing duplicate `Checker`s cannot change acceptance, rejection, or which error string is returned (since all surviving paths share the exact same `liveIDs`, `sender`, and `kind`, the only error that can vary across paths is `"clarify must answer a pending peer question with tokens"` at `stream.go:121`).
+- **Anti-monotonicity of `answered` and error strings:** Across `wire/link/stream.go`, `reference.answered` is read in exactly one place: `checkFrame` (line 121), which rejects `clarify` when `!ok || ref.kind != "which" || ref.sender == from || ref.answered` with `"clarify must answer a pending peer question with tokens"`. No rule ever requires `ref.answered == true` to succeed, and `advance` (lines 142–145) only transitions `answered` monotonically from `false` to `true` (never back to `false`). Because `frame()` (`compiler.go:355–358`) requires every `p` in `c.paths` to succeed and returns the first error, `joined` accepts a future frame sequence iff **every** candidate `p` accepts it: if at least one `p` had `answered == true`, `joined` has `answered == true` and rejects a later `clarify @id` with the exact same error string; if all `p` had `answered == false`, `joined` has `answered == false` and accepts it, flipping `answered` to `true` just as every `p` would. (If any future grammar rule ever reads `answered` positively, the equivalence test catches it and triggers the exact-dedup fallback.)
 - **`lastUses` (`wire/compiler/emit.go:172`):** Operates strictly on `c.ir`, not `c.paths`, so `stage.Release` / Rust `drop` placement is unaffected.
-- **`fari 1` cap safety:** Because `limits.V0.StreamIfs = 6`, a `fari 1` program has at most $2^6 = 64 \le 4,096$ paths even before merging, so the 4,096 cap can never fire on `fari 1`.
+- **`fari 1` compatibility:** Because `c.paths` is not emitted into generated Go code, `fari 1` keeps exact path checking (at most $2^6 = 64$ paths under `limits.V0.StreamIfs = 6`) and byte-identical output; even under OR-join or the 4,096 exact-dedup fallback, accept/reject behaviour on `fari 1` is unchanged ($64 \le 4,096$).
 
 ### Checked against existing branch tests
 
@@ -215,16 +222,16 @@ Inspect every read and write of `Checker.seen` and `Checker.pending` across `wir
 | `TestCompile` | `wire/compiler/compiler_test.go:11–43` | Nested `if`/`else` creates arm-local `q`, `fixed`, `a2`, `q`. Outer `liveIDs = {type, reply}` (neither is `which`). All 3 arm exits project identically → merges 3 → 1 path. Accepted, identical output. |
 | `TestInvalidSource` (open stream) | `wire/compiler/compiler_test.go:63–64` | Rejected by `c.finish()` before entering/leaving arm, unchanged. |
 | `TestInvalidSource` (syntax/scope) | `wire/compiler/compiler_test.go:65–68` | Missing `end`, empty branch, arm-local `y` out of scope (`c.names = outer`), invalid `clarify` in `else`: all rejected identically. |
-| `TestInvalidSource` (optional `clarify`) | `wire/compiler/compiler_test.go:69` | `q = b <which> @x` is in `liveIDs`. `then` sets `seen[q].answered = true`; implicit `else` keeps `false`. Keys differ → 2 paths survive. Subsequent `z = a <clarify><04> @q` fails on the `answered = true` path with `"pending peer"`. Still rejected. |
+| `TestInvalidSource` (optional `clarify`) | `wire/compiler/compiler_test.go:69` | `q = b <which> @x` is in `liveIDs`. `then` sets `seen[q].answered = true`; implicit `else` keeps `false`. OR-join collapses 2 → 1 path with `seen[q].answered = true`. Subsequent `z = a <clarify><04> @q` fails immediately with `"pending peer"`. Still rejected. (Under the exact-dedup fallback, both paths survive and the same error is returned on the `true` path.) |
 | `TestInvalidSource` (7 `if`s) | `wire/compiler/compiler_test.go:79` | Rejected under `fari 1` (`StreamIfs = 6`); accepted under `fari 2` (`StreamIfs = 96`). |
 | `TestSharedLifetime` | `wire/compiler/compiler_test.go:98–123` | `else` creates/answers arm-local `q`, dropped at `end`. `call` untouched → merges 2 → 1. `lastUses` unchanged. |
 | `TestLoopChecks` (outer `clarify`) | `wire/compiler/loop_test.go:71` | Rejected by `c.outside` check inside loop, unchanged. |
-| `TestCheckerClonesAndRejections` | `wire/link/pair_test.go:90–126` | `Clone()` stays independent; `Retain` is only called by the compiler at `end`. |
+| `TestCheckerClonesAndRejections` | `wire/link/pair_test.go:90–126` | `Clone()` stays independent; the merge helper is only called by the compiler at `end`. |
 | `TestDualNative` | `wire/cmd/faric/dual_test.go:13–68` | `if input == reply` (`serve` vs arm-local `which`/`clarify`) → merges 2 → 1. Identical trace and WAV. |
 
-### Edge case where the 4,096 cap rejects an otherwise valid `fari 2` program
+### Many independent optional clarifies (why OR-join has no cap)
 
-If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) and then writes 13 sequential `if` statements where each `if` optionally executes `clarify ... @qi`, the exact projected histories track all $2^{13} = 8,192$ subsets of answered questions and exceed 4,096, so it is rejected with the cap error (even if none of `q1..q13` is ever clarified again). Note that in `wire/link/stream.go:121`, `answered` is purely anti-monotone (`true` is strictly more restrictive than `false`), so OR-joining `answered` across paths would collapse all 96 optional clarifies to 1 path without changing accept/reject. This spec retains exact-history deduplication + the 4,096 cap per the approved plan and tracks OR-join in [Open issue 1](#11-open-issues).
+Suppose a `fari 2` program declares 13 (or 96) independent outer `which` frames (`q1..q13`) and writes sequential `if` statements where each `if` optionally executes `clarify ... @qi`. Under **OR-join**, every `end` collapses to **1** path (setting `seen[qi].answered = true` if the optional `clarify` appeared in an arm), so all 96 compile cleanly with no path cap. Under exact-history deduplication, 13 independent optional clarifies would yield $2^{13} = 8,192 > 4,096$ distinct subsets and be rejected; that rejection applies **only** if the exact-dedup fallback is triggered by a discrepancy in the equivalence tests (settled in [Section 11, item 1](#11-open-issues)).
 
 ## 5. Core Fari 2 decision forms
 
@@ -234,8 +241,8 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
 - **Comments:** `#` to end of line outside `"..."` (`wire/compiler/compiler.go:390`, unchanged).
 - **No escapes in strings:** `"..."` contains only printable ASCII `0x20..0x7E` excluding `"`, encoded as 2 symbols per byte, high nibble first (`textSymbols`, `wire/compiler/compiler.go:376`), up to `limits.V1.LiteralBytes` (2,048 bytes = 4,096 symbols). Empty `""` is 0 symbols.
 - **Line structure:** One instruction per line; blank lines ignored.
-- **Words (no static type declarations):** Every value is a sequence of 4-bit symbols `0..15` (0 to `V1.StreamSymbols = 65,536` symbols; single-frame payload up to `V1.FrameSymbols = 4,096`). Booleans use `<00>` (false) and `<01>` (true).
-- **Reserved keywords (under `fari 2` only):** `fari`, `input`, `memory`, `codec`, `gorilla`, `retain`, `page`, `persist`, `set`, `phrases`, `refrain`, `depth`, `return`, `encore`, `repeat`, `for`, `in`, `last`, `break`, `if`, `else`, `end`, `expect`, `match`, `fail`, `serve`, `remember`, `recalled`, `supervisor`, `under`, `restarts`, `spawn`, `as`, `when`, `receives`, `reply`, `confident`, `pause`, `resume`, `migrate`, `to`, `send`, `await`, `all`, `any`, `none`, `count`, `of`, `within`, `replied`, `members`, `index`, `previous`, `observation`, `decision`, `starts`, `ends`, `contains`, `empty`, `and`, `or`, `not`, `plus`, `minus`, `times`, `percent`, `min`, `max`, `between`, `grant`, `deny`, `defer`, `escalate`, `unless`, `because`, `recourse`, `prefer`, `over`, `best`, `by`, `highest`, `lowest`, `tiebreak`, `first`, `lexical`, `rest`, `quorum`, `majority`, `unanimous`, `veto`, `abstain`, `tally`.
+- **Words (no user-written type declarations):** Every value is a sequence of 4-bit symbols `0..15` (0 to `V1.StreamSymbols = 65,536` symbols; single-frame payload up to `V1.FrameSymbols = 4,096`). Booleans use `<00>` (false) and `<01>` (true). Numeric values additionally carry an inferred compile-time unit kind checked by the compiler and erased before encoding (no tag bits on the wire; see [Section 6.3](#63-numbers-arithmetic-and-unit-literals)).
+- **Reserved keywords (94, under `fari 2` only):** `fari`, `input`, `memory`, `codec`, `gorilla`, `retain`, `page`, `persist`, `set`, `phrases`, `refrain`, `depth`, `return`, `encore`, `repeat`, `for`, `in`, `last`, `break`, `if`, `else`, `end`, `expect`, `match`, `fail`, `serve`, `remember`, `recalled`, `supervisor`, `under`, `restarts`, `spawn`, `as`, `when`, `receives`, `reply`, `confident`, `pause`, `resume`, `migrate`, `to`, `send`, `await`, `all`, `any`, `none`, `count`, `of`, `within`, `replied`, `members`, `index`, `previous`, `observation`, `decision`, `starts`, `ends`, `contains`, `empty`, `after`, `and`, `or`, `not`, `plus`, `minus`, `times`, `divided`, `percent`, `min`, `max`, `between`, `grant`, `deny`, `defer`, `escalate`, `unless`, `because`, `recourse`, `prefer`, `over`, `best`, `by`, `highest`, `lowest`, `tiebreak`, `first`, `lexical`, `rest`, `quorum`, `majority`, `unanimous`, `veto`, `abstain`, `tally`.
 - **Program declaration order (`fari 2`):**
   1. `fari 2`
   2. Zero or more `input` declarations (named `input NAME DEFAULT`; or at most one legacy `input <glyphs>`, never mixed).
@@ -246,7 +253,7 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
 ### 5.2 Named `input`
 
 - **Grammar:** `input_decl := "input" IDENT default_lit` where `default_lit := glyph_lit | string_lit | num_lit | unit_lit`.
-- **Semantics:** Declares a named read-only input binding (`id: ""`, not citable with `@name`, readable as `NAME` in expressions/conditions or `$NAME` in frame sends/statements) initialized to `default_lit`. Static payload bound `value.count` (`wire/compiler/compiler.go:32–36`) is `limits.V1.InputSymbols` (4,096) for glyph/string defaults (matching `compiler.go:115`) and `16` for numeric/unit defaults. Use `""` for an empty default; `<>` is rejected by `notation.Parse` (`wire/notation/notation.go:18`). In executable mode (`stage.ExecuteV1`), callers override named inputs with repeatable `-set name=value` CLI flags (glyph `<...>`, decimal/unit, or raw printable ASCII depending on the default literal's form).
+- **Semantics:** Declares a named read-only input binding (`id: ""`, not citable with `@name`, readable as `NAME` in expressions/conditions or `$NAME` in frame sends/statements) initialized to `default_lit`. Static payload bound `value.count` (`wire/compiler/compiler.go:32–36`) is `limits.V1.InputSymbols` (4,096) for glyph/string defaults (matching `compiler.go:115`) and `16` for numeric/unit defaults. The binding also inherits its compile-time kind from `default_lit`: `plain` for `num_lit`, the suffix's unit kind (`percent`, `duration`, `count`, or `size`) for `unit_lit` (use `0%`, `0ms`/`0s`, `0k`, `0KiB` for zero defaults), `text` for `string_lit` (including `""`), and `untagged` for `glyph_lit` (see [Section 6.3](#63-numbers-arithmetic-and-unit-literals)). Use `""` for an empty default; `<>` is rejected by `notation.Parse` (`wire/notation/notation.go:18`). In executable mode (`stage.ExecuteV1`), callers override named inputs with repeatable `-set name=value` CLI flags (glyph `<...>`, decimal/unit matching the declared unit kind, or raw printable ASCII depending on the default literal's form).
 - **Example:**
   ```fari
   fari 2
@@ -265,7 +272,7 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
   - `0` encodes as `<00>` (1 symbol).
   - Any `n > 0` encodes as its shortest big-endian sequence of base-16 nibbles (1 to 16 symbols, first symbol in `<01>..<15>`).
   - Examples: `3` → `<03>`, `15` → `<15>`, `16` → `<01><00>`, `255` → `<15><15>`, `6667` → `<01><10><00><11>` (`0x1A0B`), `10000` → `<02><07><01><00>` (`0x2710`).
-- **Decoding at numeric operations:** Any word passed to `<`, `<=`, `>`, `>=`, `between`, `best of` score, `quorum` threshold, or arithmetic (`plus`, `minus`, `times`, `percent of`, `min`, `max`) is decoded as a canonical 1..16-symbol big-endian `uint64`. Empty words (0 symbols), words longer than 16 symbols, and multi-symbol words starting with `<00>` (e.g. `<00><01>`) **fail closed** (see [Open issue 2](#11-open-issues)).
+- **Decoding at numeric operations:** Any word passed to `<`, `<=`, `>`, `>=`, `between`, `best of` score, `quorum` threshold, or arithmetic (`plus`, `minus`, `times`, `divided by`, `percent of`, `min`, `max`) is decoded as a canonical 1..16-symbol big-endian `uint64`. Empty words (0 symbols), words longer than 16 symbols, and multi-symbol words starting with `<00>` (e.g. `<00><01>`) **fail closed** (settled in [Section 11, item 2](#11-open-issues)).
 - **Example:**
   ```fari
   if paths >= 3
@@ -277,14 +284,14 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
 ### 5.4 Ordered comparisons (`<`, `<=`, `>`, `>=`) and equality (`==`, `!=`)
 
 - **Grammar:** `cmp_pred := value_expr ("==" | "!=" | "<" | "<=" | ">" | ">=") value_expr`
-- **Semantics:** `==` and `!=` compare exact symbol slices (`slices.Equal`, matching `wire/stage/stage.go:40` and `wire/compiler/library.go:205`). `<`, `<=`, `>`, `>=` decode both operands as canonical unsigned `uint64` ([Section 5.3](#53-decimal-numbers-and-symbol-encoding)) and compare numerically. `if` and `expect` accept any `cond` (not just two bare identifiers as in `wire/compiler/compiler.go:56`).
+- **Semantics:** `==` and `!=` compare exact symbol slices (`slices.Equal`, matching `wire/stage/stage.go:40` and `wire/compiler/library.go:205`). `<`, `<=`, `>`, `>=` decode both operands as canonical unsigned `uint64` ([Section 5.3](#53-decimal-numbers-and-symbol-encoding)) and compare numerically. When both operands have known compile-time kinds ([Section 6.3](#63-numbers-arithmetic-and-unit-literals)), all six operators require matching kinds: comparing different numeric unit kinds (e.g. `4% == 4`, `4% < 90s`, `80k != 32KiB`) or a known numeric kind with `text` is a **compile error**; `<`, `<=`, `>`, `>=` also reject `text` operands at compile time. `if` and `expect` accept any `cond` (not just two bare identifiers as in `wire/compiler/compiler.go:56`).
 - **Example:** `if paths >= 3 and name != "admin"`
-- **Error cases:** Undefined name; non-canonical/empty/`> 16`-symbol operand in an ordered comparison (fails closed); citing a provisional (`part`) or cancelled receipt.
+- **Error cases:** Undefined name; mismatched compile-time unit kinds or `text` in an ordered comparison (compile error); non-canonical/empty/`> 16`-symbol operand in an ordered comparison (fails closed); citing a provisional (`part`) or cancelled receipt.
 
 ### 5.5 Pure local bindings
 
 - **Grammar:** `bind_stmt := IDENT "=" value_expr ["recourse" value_expr]` (where `value_expr` does not start with `a|b <kind>`, `send`, `await`, `tally`, or `match`).
-- **Semantics:** Evaluates `value_expr` locally without sending a wire frame and binds `IDENT` (`id: ""`, usable as `IDENT` in expressions/conditions or `$IDENT` in sends/statements, not citable with `@IDENT`). Shadowing an existing name in scope is a compile error (matching `compiler.go:325`). Charges 1 line and 1 work unit.
+- **Semantics:** Evaluates `value_expr` locally without sending a wire frame and binds `IDENT` (`id: ""`, inheriting the inferred compile-time kind of `value_expr`, usable as `IDENT` in expressions/conditions or `$IDENT` in sends/statements, not citable with `@IDENT`). Shadowing an existing name in scope is a compile error (matching `compiler.go:325`). Charges 1 line and 1 work unit.
 - **Example:**
   ```fari
   limit = 67 percent of total
@@ -305,10 +312,10 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
 - **Semantics:**
   - `set NAME "w1 w2 ..."` splits on ASCII whitespace (`strings.Fields`, matching `wordSet` in Nectere `internal/swarm/placement/task_tier.go:9–16`) and deduplicates members.
   - `phrases NAME "p1, p2, ..."` splits on `,`, trims leading/trailing ASCII space (`0x20`), and deduplicates members. (No escapes; a phrase cannot contain `,` or `"`.)
-  - All tests decode `value_expr` as printable ASCII (pairs of nibbles, `0x20..0x7E`; failing closed on odd nibble count or non-printable byte) and are **exact, case-sensitive** byte comparisons (the Go host normalizes/lowercases/tokenizes inputs before calling Fari).
+  - All tests decode `value_expr` as printable ASCII (pairs of nibbles, `0x20..0x7E`; failing closed on odd nibble count or non-printable byte) and are **exact, case-sensitive** byte comparisons (the Go host normalizes/lowercases/tokenizes inputs before calling Fari). Passing an expression of a known numeric unit kind (`plain`, `percent`, `duration`, `count`, `size`) to a set or phrase test is a compile error.
   - `x in NAME` (`set` or `phrases`): true iff the entire decoded string `x` equals some member of `NAME`.
   - `any x in SET` (`set` only): splits `x` on ASCII whitespace (`strings.Fields`); true iff at least one word is in `SET` (`false` if `x` has 0 words).
-  - `all x in SET` (`set` only): splits `x` on ASCII whitespace; true iff `x` has **at least one word** and every word is in `SET` (`false` on empty/whitespace-only `x`, failing closed for allowlists; see [Open issue 6](#11-open-issues)).
+  - `all x in SET` (`set` only): splits `x` on ASCII whitespace; true iff `x` has **at least one word** and every word is in `SET` (`false` on empty/whitespace-only `x`, failing closed for allowlists; settled in [Section 11, item 6](#11-open-issues)).
   - `none x in SET` (`set` only): splits `x` on ASCII whitespace; true iff no word is in `SET` (`true` on empty/whitespace-only `x`).
   - `x starts NAME` (`set` or `phrases`): true iff `strings.HasPrefix(x, m)` for some member `m` of `NAME`.
   - `x ends NAME` (`set` or `phrases`): true iff `strings.HasSuffix(x, m)` for some member `m` of `NAME`.
@@ -354,7 +361,7 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
                  | ["not"] ("in" | "starts" | "ends" | "contains") IDENT
                  | ("any" | "all" | "none") "in" IDENT
   ```
-- **Semantics:** Evaluates each column expression in `col_list` once, left-to-right. Tests rows top-to-bottom; a row matches iff every cell matches its column (AND across columns). `_` matches any value without decoding it. The **first matching row wins** and executes only its right-hand side. The **last row must consist solely of `_` cells** (total coverage). A `match` counts as **1 instruction per row** (plus header/recourse) toward `Instructions` and `ExpandedWork`, and **1 branch point** toward `StreamIfs` (96) regardless of row count. In `match_bind`, the bound name's static `value.count` is the max across non-failing rows.
+- **Semantics:** Evaluates each column expression in `col_list` once, left-to-right. Tests rows top-to-bottom; a row matches iff every cell matches its column (AND across columns). `_` matches any value without decoding it. Each non-`_` cell is checked for compile-time unit-kind compatibility against its column's kind (matching [Section 6.3](#63-numbers-arithmetic-and-unit-literals)). The **first matching row wins** and executes only its right-hand side. The **last row must consist solely of `_` cells** (total coverage). A `match` counts as **1 instruction per row** (plus header/recourse) toward `Instructions` and `ExpandedWork`, and **1 branch point** toward `StreamIfs` (96) regardless of row count. In `match_bind`, the bound name's static `value.count` is the max across non-failing rows, and all non-failing row RHS expressions (plus any non-failing `recourse` RHS) must have compatible compile-time kinds (the bound name takes the unified known kind, or `untagged` if all are `untagged`).
 - **Example:**
   ```fari
   pin = match strict | spill | explicit
@@ -367,7 +374,7 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
   answer = a <say> $pin
   serve /pin $answer
   ```
-- **Error cases:** Missing `end`; zero rows; row cell count does not equal column count; last row is not all `_`; unreachable row after an earlier all-`_` row (compile error); `rest` on RHS of `match_bind`; duplicate/reserved target `IDENT` in `match_bind`; column count mismatch or exceeding `V1.StreamIfs` branch points; runtime error evaluating a column or the winning row's RHS (caught by optional `recourse` if catchable).
+- **Error cases:** Missing `end`; zero rows; row cell count does not equal column count; last row is not all `_`; unreachable row after an earlier all-`_` row (compile error); `rest` on RHS of `match_bind`; unit-kind mismatch between a cell and its column or across non-failing `match_bind` rows (compile error); duplicate/reserved target `IDENT` in `match_bind`; column count mismatch or exceeding `V1.StreamIfs` branch points; runtime error evaluating a column or the winning row's RHS (caught by optional `recourse` if catchable).
 
 ### 5.8 `fail`
 
@@ -389,9 +396,9 @@ If a `fari 2` program declares 13 independent outer `which` frames (`q1..q13`) a
 
 When a `fari 2` program declares **named `input`s**, `CompileGoLibrary` emits (with only Go standard library imports: `errors`, plus `math/bits`, `slices`, `strings` only when referenced):
 
-1. **Input struct** `<Func>Input` and **`Default<Func>Input() <Func>Input`**, with one exported field per declared `input NAME DEFAULT` (converting `snake_case` to `PascalCase`, e.g. `max_paths` → `MaxPaths`). Field Go type matches the default literal's form (no extra type annotations in `.fari`; see [Open issue 9](#11-open-issues)):
+1. **Input struct** `<Func>Input` and **`Default<Func>Input() <Func>Input`**, with one exported field per declared `input NAME DEFAULT` (converting `snake_case` to `PascalCase`, e.g. `max_paths` → `MaxPaths`). Field Go type matches the default literal's form (no extra type annotations in `.fari`; settled in [Section 11, item 9](#11-open-issues)):
    - `glyph_lit` (`<00>`) → `[]uint16` (`nil` treated as the declared default; otherwise validated `len <= 4096` and each symbol `<= 15`).
-   - `num_lit` / `unit_lit` (`3`, `90s`, `4%`) → `uint64` (no `nil` sentinel; callers start from `Default<Func>Input()` when overriding a subset so `0` is unambiguous).
+   - `num_lit` / `unit_lit` (`3`, `90s`, `4%`) → `uint64` in the unit kind's canonical base (`plain` integer, whole percent points, milliseconds for `duration`, integer count for `count`, bytes for `size`; unit-kind checking is purely compile-time inside `.fari`). No `nil` sentinel; callers start from `Default<Func>Input()` when overriding a subset so `0` is unambiguous.
    - `string_lit` (`"scout_repo"`) → `string` (validated `len <= 2048` and printable ASCII `0x20..0x7E`; callers start from `Default<Func>Input()` so `""` is unambiguous).
 2. **Result struct** `<Func>Result` (when `-route` is omitted):
    ```go
@@ -466,42 +473,78 @@ ruling_stmt := ("grant" | "deny" | "defer" | "escalate")
 
 ### 6.2 Recourse and preference
 
-`recourse` has two syntactically distinct, unambiguous forms (confirmed in Round 3). Catchable failures are `fail`, `expect` failure, arithmetic overflow/underflow/range errors, invalid numeric decoding, and `refrain` depth exhaustion. **Cryptographic, signature, wire-grammar, and transport errors are never caught by `recourse`** (preserving fail-closed transport security).
+`recourse` has two syntactically distinct, unambiguous forms (confirmed in Round 3). Catchable failures are `fail`, `expect` failure, arithmetic overflow/underflow/division-by-zero/range errors, invalid numeric decoding, invalid non-ASCII string decoding, `quorum 0` at runtime, and `refrain` depth exhaustion. **Cryptographic, signature, wire-grammar, and transport errors are never caught by `recourse`** (preserving fail-closed transport security).
 
 | Word | Grammar | Meaning | Example | Error cases |
 | --- | --- | --- | --- | --- |
 | `recourse` (a: ladder) | `recourse value_expr ("," value_expr)* ["unless" cond]` | Appends ordered printable-ASCII fallback choices to the result's `Recourse` slice for the Go host to walk. Preserves order; does not deduplicate. | `recourse "flash", "flash_lite"` | Empty item; missing expression; non-ASCII or empty string at runtime; using `as` as first expression (reserved). |
 | `recourse` (b: handler) | (1) `IDENT "=" rhs "recourse" value_expr`<br>(2) In `match_bind`: `recourse ["as" IDENT] "->" (value_expr \| fail_stmt)`<br>(3) In `match_stmt`, `encore`, `refrain`, or once at program tail: `recourse ["as" IDENT] NEWLINE stmt+` before `end` | Runs when the guarded RHS/block hits a catchable failure—or, for inline (1) on `await ... any`, when `any` returns an empty word. Optional `as IDENT` binds the failure reason (empty string for empty `await ... any`). A failure inside a `recourse` block is not caught by the same block. Streams must close before entry/exit (`c.finish()`). | `pin = match a \| b`<br>`    <01> \| <01> -> fail "conflict"`<br>`    _ \| _ -> "soft"`<br>`recourse as err -> "none"`<br>`end` | Duplicate `recourse` block on the same construct; attached to a wire send; unclosed stream; empty block (use `rest`); duplicate/reserved `as` name; missing `return`/`fail` inside a `refrain`'s `recourse`. |
-| `prefer ... over` | `prefer value_expr "over" value_expr ("over" value_expr)*` or 2-way `prefer value_expr "over" value_expr ("if" \| "unless") cond` | Multi-way: evaluates left-to-right and returns the first non-empty word (or `""` if all empty). 2-way with `if` (`unless`): returns first operand if `cond` is true (`false`) and first is non-empty, else second. | `pick = prefer primary over "flash" over "lite"`<br>`tier = prefer "flash" over "pro" unless strict == <01>` | Missing `over`; fewer than two operands; `if`/`unless` on a 3+ operand chain (use `match` or `if`). |
-| `best of ... by` | `best of cand ":" value_expr ("," cand ":" value_expr)* "by" ("highest" \| "lowest") [tiebreak_clause]` | Evaluates each candidate's score as a canonical `uint64` and returns the candidate `cand` (`value_expr`) with the highest or lowest score. | `pick = best of "pro" : p, "flash" : f by highest` | Zero candidates; missing `:` or `by`; order other than `highest`/`lowest`; non-`uint64` score at runtime (fails closed). |
+| `prefer ... over` | `prefer value_expr "over" value_expr ("over" value_expr)*` or 2-way `prefer value_expr "over" value_expr ("if" \| "unless") cond` | Multi-way: evaluates left-to-right and returns the first non-empty word (or `""` if all empty). 2-way with `if` (`unless`): returns first operand if `cond` is true (`false`) and first is non-empty, else second. All operands must have compatible compile-time kinds. | `pick = prefer primary over "flash" over "lite"`<br>`tier = prefer "flash" over "pro" unless strict == <01>` | Missing `over`; fewer than two operands; `if`/`unless` on a 3+ operand chain (use `match` or `if`); conflicting compile-time unit kinds across operands (compile error). |
+| `best of ... by` | `best of cand ":" value_expr ("," cand ":" value_expr)* "by" ("highest" \| "lowest") [tiebreak_clause]` | Evaluates each candidate's score as a canonical `uint64` and returns the candidate `cand` (`value_expr`) with the highest or lowest score. All score expressions must share one compatible numeric unit kind, and all candidate values must share one compatible kind. | `pick = best of "pro" : p, "flash" : f by highest` | Zero candidates; missing `:` or `by`; order other than `highest`/`lowest`; mismatched compile-time unit kinds across scores or candidates (compile error); non-`uint64` score at runtime (fails closed). |
 | `tiebreak` | `tiebreak ("first" \| "last" \| "lexical" \| "fail")` | Optional suffix on `best of ... by` selecting deterministic tie resolution: `first` (default, earliest listed), `last` (latest listed), `lexical` (smallest symbol slice via `slices.Compare`), or `fail` (catchable failure `"tie in best of"`). | `pick = best of "a" : s1, "b" : s2 by lowest tiebreak lexical` | Used outside `best of`; unknown mode; runtime tie under `tiebreak fail`. |
 
 ### 6.3 Numbers, arithmetic, and unit literals
 
 All arithmetic uses bounded unsigned 64-bit integers (`uint64`, `0 .. math.MaxUint64`). No floats, no negatives, no wraparound, no saturation. All failures are catchable by `recourse`.
 
-**Precedence (highest to lowest):** `( ... )` → unary/call (`min`, `max`, `count of`, `replied`, `members`, `refrain(...)`) → `times`, `percent of` (left-associative) → `plus`, `minus` (left-associative) → `prefer ... over`.
+**Precedence (highest to lowest):** `( ... )` → unary/call (`min`, `max`, `count of`, `first of`, `after`, `replied`, `members`, `refrain(...)`) → `times`, `divided by`, `percent of` (left-associative) → `plus`, `minus` (left-associative) → `prefer ... over`.
 
 | Word | Grammar | Meaning | Example | Error cases |
 | --- | --- | --- | --- | --- |
-| `plus` | `value_expr "plus" value_expr` | Unsigned addition (`bits.Add64`). | `total = base plus extra` | Overflow (`a + b > 2^64 - 1`) fails closed; non-`uint64` operand fails closed. |
-| `minus` | `value_expr "minus" value_expr` | Unsigned subtraction (`bits.Sub64`). | `left = quota minus used` | Underflow (`a < b`) fails closed; non-`uint64` operand fails closed. |
-| `times` | `value_expr "times" value_expr` | Unsigned multiplication (`bits.Mul64`). | `cost = units times rate` | Overflow (`hi != 0`) fails closed; non-`uint64` operand fails closed. |
-| `percent of` | `value_expr "percent of" value_expr` | Computes `floor((a * b) / 100)` using 128-bit intermediate `bits.Mul64(a, b)` followed by `bits.Div64(hi, lo, 100)`. Only division operator in Fari 2 (divisor is fixed at 100, so divide-by-zero cannot occur; if a general `divided by` is ever added, divisor `0` fails closed — see [Open issue 5](#11-open-issues)). | `need = 67 percent of members round` | Quotient overflow (`hi >= 100`, i.e. `floor(a*b/100) > 2^64 - 1`) fails closed; non-`uint64` operand fails closed. (Rounding choice tracked in [Open issue 4](#11-open-issues).) |
-| `min` | `min "(" value_expr ("," value_expr)+ ")"` | Returns the smallest of 2 or more canonical `uint64` operands. | `cap = min(requested, 80k)` | Fewer than 2 arguments; missing parentheses; non-`uint64` operand. |
-| `max` | `max "(" value_expr ("," value_expr)+ ")"` | Returns the largest of 2 or more canonical `uint64` operands. | `floor = max(bid, 4%)` | Fewer than 2 arguments; missing parentheses; non-`uint64` operand. |
-| `between` | `value_expr "between" value_expr "and" value_expr` | Inclusive numeric predicate: `lo <= x && x <= hi`. The `and` belongs to `between` (operands are value expressions, so `x between 1 and 10 and y == 2` is unambiguous). | `if elapsed between 90s and 6h` | Missing `and`; non-`uint64` operand; inverted range `lo > hi` fails closed (`"invalid between range"`, [Open issue 4](#11-open-issues)). |
+| `plus` | `value_expr "plus" value_expr` | Unsigned addition (`bits.Add64`). Operands must share one numeric unit kind `U` → `U`. | `total = base plus extra` | Mismatched unit kinds or `text` operand (compile error); overflow (`a + b > 2^64 - 1`) fails closed; non-`uint64` operand fails closed. |
+| `minus` | `value_expr "minus" value_expr` | Unsigned subtraction (`bits.Sub64`). Operands must share one numeric unit kind `U` → `U`. | `left = quota minus used` | Mismatched unit kinds or `text` operand (compile error); underflow (`a < b`) fails closed; non-`uint64` operand fails closed. |
+| `times` | `value_expr "times" value_expr` | Unsigned multiplication (`bits.Mul64`). `U times plain` → `U` and `plain times U` → `U` (no compound units). | `cost = units times rate` (at least one `plain`) | Both operands have non-`plain` unit kinds or either is `text` (compile error); overflow (`hi != 0`) fails closed; non-`uint64` operand fails closed. |
+| `divided by` | `value_expr "divided by" value_expr` | Unsigned integer floor division `floor(a / b)` (truncating toward zero). `U divided by plain` → `U`; `U divided by U` → `plain` (dimensionless ratio). *(Settled in [Section 11, item 5](#11-open-issues).)* | `share = total divided by workers`<br>`ticks = 6h divided by 90s` | **Divisor `0` fails closed** (`"division by zero"`, catchable by `recourse`); incompatible unit kinds (e.g. `90s divided by 4%` or `100 divided by 90s`) or `text` operand (compile error); non-`uint64` operand fails closed. |
+| `percent of` | `value_expr "percent of" value_expr` | Computes `floor((a * b) / 100)` using 128-bit intermediate `bits.Mul64(a, b)` followed by `bits.Div64(hi, lo, 100)`. Left operand must be `percent`, `plain`, or `untagged`; right operand has any numeric kind `U` (or `untagged`); result keeps kind `U`. (Divisor is fixed at 100, so divide-by-zero cannot occur.) | `need = 67 percent of members round` | Left operand is `duration`/`count`/`size` or either operand is `text` (compile error); quotient overflow (`hi >= 100`, i.e. `floor(a*b/100) > 2^64 - 1`) fails closed; non-`uint64` operand fails closed. (Floor rounding settled in [Section 11, item 4](#11-open-issues).) |
+| `min` | `min "(" value_expr ("," value_expr)+ ")"` | Returns the smallest of 2 or more canonical `uint64` operands sharing one numeric unit kind `U` → `U`. | `cap = min(requested, 80k)` (`requested` is `count`) | Fewer than 2 arguments; missing parentheses; mismatched unit kinds or `text` operand (compile error); non-`uint64` operand. |
+| `max` | `max "(" value_expr ("," value_expr)+ ")"` | Returns the largest of 2 or more canonical `uint64` operands sharing one numeric unit kind `U` → `U`. | `floor = max(rate, 4%)` (`rate` is `percent`) | Fewer than 2 arguments; missing parentheses; mismatched unit kinds or `text` operand (compile error); non-`uint64` operand. |
+| `between` | `value_expr "between" value_expr "and" value_expr` | Inclusive numeric predicate: `lo <= x && x <= hi`. All three operands must share one numeric unit kind. The `and` belongs to `between` (operands are value expressions, so `x between 1 and 10 and y == 2` is unambiguous). | `if elapsed between 90s and 6h` (`elapsed` is `duration`) | Missing `and`; mismatched unit kinds or `text` operand (compile error); non-`uint64` operand; inverted range `lo > hi` fails closed (`"invalid between range"`, settled in [Section 11, item 4](#11-open-issues)). |
 
 **Unit literals:** `unit_lit := num_lit unit_suffix` (no space between digits and suffix; converted at compile time to a canonical `uint64` word, failing at compile time if the scaled product overflows `uint64`).
 
-| Suffix | Kind | Multiplier | Example → `uint64` |
+| Suffix | Unit kind | Base / multiplier | Example → `uint64` |
 | --- | --- | ---: | --- |
-| `%` | Percent | 1 | `4%` → `4` |
-| `ms`, `s`, `m`, `h`, `d` | Duration (ms base) | `1`, `1_000`, `60_000`, `3_600_000`, `86_400_000` | `90s` → `90000`, `6h` → `21600000` |
-| `k`, `M`, `G` | Decimal scale | `1_000`, `1_000_000`, `1_000_000_000` | `80k` → `80000` |
-| `KiB`, `MiB`, `GiB` | Binary bytes | `1024`, `1048576`, `1073741824` | `32KiB` → `32768` |
+| `%` | `percent` | `1` (whole percent points) | `4%` → `4` |
+| `ms`, `s`, `m`, `h`, `d` | `duration` | ms: `1`, `1_000`, `60_000`, `3_600_000`, `86_400_000` | `90s` → `90000`, `6h` → `21600000` |
+| `k`, `M`, `G` | `count` | `1_000`, `1_000_000`, `1_000_000_000` | `80k` → `80000` |
+| `KiB`, `MiB`, `GiB` | `size` | bytes: `1024`, `1048576`, `1073741824` | `32KiB` → `32768` |
+| *(none)* | `plain` | `1` (also `count of`, `replied`, `members`, `index`, `await ... count`) | `3` → `3` |
 
-Error cases: unknown suffix (e.g. `4x`, `10KB`); space before suffix (`90 s`); scaled value `> 2^64 - 1`; leading zeros (`04%`). Because Fari has no static types, unit suffixes are compile-time multipliers (`4%` equals `4`; see [Open issue 3](#11-open-issues)).
+**Compile-time checked unit kinds (Round 4A):** Units are **checked at compile time**, not untyped multipliers (settled in [Section 11, item 3](#11-open-issues)). The compiler tracks five numeric unit kinds—`percent`, `duration`, `count`, `size`, and `plain` (`count` for decimal `k`/`M`/`G` and `size` for binary `KiB`/`MiB`/`GiB` are kept distinct so decimal item counts cannot silently mix with binary byte sizes)—plus `text` (`string_lit` including `""`, `first of`, `after`) and `untagged` (glyph literals, wire frame receipts, `await` / `await ... all|any`, and `memory` recalls). Unit kinds are inferred solely from literals and operators (no user-written type declarations in `.fari`) and erased to canonical big-endian `uint64` on the wire (zero runtime tag bits). Declare a zero-default `input` with a suffix (`0%`, `0ms`/`0s`, `0k`, `0KiB`) to assign its unit kind.
+
+- **Compatibility rule:** `untagged` is compatible with any single kind `K` and adopts `K` in symmetric operators (`plus`, `minus`, `min`, `max`, `prefer`, `match_bind`); two `untagged` values yield `untagged`. `text` is rejected in all numeric operators and ordered comparisons. Any mismatch between two distinct known kinds is a **compile error**:
+  - `plus`, `minus`, `min`, `max`, `between`: all operands must share the same numeric kind `U` → `U` (`bool` for `between`).
+  - `<`, `<=`, `>`, `>=`, `==`, `!=`: both operands must share the same kind (`90s == 90000ms` is valid and `true`; `4% == 4`, `4% == 4ms`, `90s < 80k`, `80k plus 32KiB`, and `90s == "90s"` are all **compile errors**).
+  - `times`: `U times plain` → `U`, `plain times U` → `U` (and `U` with `untagged` → `U`). Multiplying two non-`plain` kinds (e.g. `4% times 90s`, `2s times 3s`) is a **compile error** (no compound units; use `4% percent of 90s` for percentages of a unit).
+  - `divided by`: `U divided by plain` → `U`; `U divided by U` → `plain` (dimensionless ratio, e.g. `6h divided by 90s` → `240` of kind `plain`); `U divided by V` when both are known, `V != plain`, and `U != V` (including `100 divided by 90s`) is a **compile error** (no inverse units). If either operand is `untagged`, the result is `untagged`.
+  - `percent of`: left must be `percent`, `plain`, or `untagged` (`duration`/`count`/`size` is a **compile error**); right may be any numeric kind `U` (or `untagged`); result is `U` (or `untagged`).
+  - `match` / `prefer ... over` / `best of`: `match` cells must match their column's kind; non-failing `match_bind` rows and `prefer` operands must unify to one compatible kind; `best of` scores must share one numeric kind and candidates must share one compatible kind.
+  - `quorum` / `majority` / `unanimous` threshold `N`: must be `plain` (or `untagged`). `within`: must be a `duration` literal `> 0`.
+  - `refrain`: checked per call site by argument-kind tuple (see [Section 6.6](#66-reuse-music-and-bounded-recursion)).
+
+**Example (checked units and `divided by`):**
+
+```fari
+fari 2
+input elapsed 0s
+input budget  6h
+input share   0%
+input items   0k
+
+if elapsed between 90s and budget and share >= 4%
+    left = budget minus elapsed
+    ticks = left divided by 90s
+    cap = min(items, 80k)
+    expect ticks >= 1 and cap <= 80k
+    grant because "within window"
+else
+    deny because "out of window"
+end
+```
+
+*(Compile errors: `4% plus 90s`, `4% == 4`, `80k plus 32KiB`, `90s times 2s`, `100 divided by 90s`, `90s percent of 100`.)*
+
+Error cases: unknown suffix (e.g. `4x`, `10KB`); space before suffix (`90 s`); scaled value `> 2^64 - 1`; leading zeros (`04%`); any unit-kind mismatch above (compile error); `text` operand in a numeric operator (compile error).
 
 ### 6.4 Logic and lists
 
@@ -516,26 +559,28 @@ Error cases: unknown suffix (e.g. `4x`, `10KB`); space before suffix (`90 s`); s
 | `none ... in` | `"none" value_expr "in" IDENT` | True iff no whitespace-separated word of `value_expr` belongs to `set` `IDENT` (`true` on empty). | `if none labels in blocked` | Same as `all ... in`. |
 | `ends` | `value_expr "ends" IDENT` | True iff printable-ASCII `value_expr` ends with a member of `set` or `phrases` `IDENT`. | `if file ends ext_set` | Unknown `IDENT`; non-ASCII payload. |
 | `empty` | `"empty" value_expr` | True iff `len(value_expr) == 0` (0 symbols; whitespace `" "` has 2 symbols and is **not** empty). | `if empty heard` | Missing operand; provisional/cancelled receipt. |
-| `count of` | `"count of" value_expr` (words) or `"count of" IDENT [value_expr]` (tally) | On a word: canonical `uint64` count of whitespace-separated words in printable-ASCII `value_expr` (`len(strings.Fields(...))`). On a `tally` binding: total substantive votes `V`, or with `value_expr`, count of substantive votes matching that word. | `n = count of labels`<br>`yes = count of votes "yes"` | Non-ASCII word (for word form); unknown name; passing a second argument for a non-tally word. |
+| `first of` | `"first of" value_expr` | Splits printable-ASCII `value_expr` on ASCII whitespace (`strings.Fields`) and returns the first word (compile-time kind `text`, static `value.count` equal to the operand's `count`), or the empty word `""` (0 symbols) if `value_expr` has 0 words. *(Tier 2; Round 4B.)* | `head = first of labels` (`"scout lint triage"` → `"scout"`; `""` or `"   "` → `""`) | Missing operand; known numeric unit-kind operand (compile error); provisional/cancelled receipt; non-printable-ASCII payload at runtime (odd nibble count or byte outside `0x20..0x7E`, fails closed, catchable by `recourse`). |
+| `after` | `"after" value_expr` | Splits printable-ASCII `value_expr` on ASCII whitespace (`strings.Fields`) and returns all words after the first, joined by a single ASCII space `0x20` (`strings.Join(fields[1:], " ")`; compile-time kind `text`, static `value.count` equal to the operand's `count`), or `""` (0 symbols) if `value_expr` has 0 or 1 words. *(Tier 2; Round 4B.)* | `tail = after labels` (`"scout lint triage"` → `"lint triage"`; `"a   b  c"` → `"b c"`; `"scout"` → `""`) | Same as `first of`. |
+| `count of` | `"count of" value_expr` (words) or `"count of" IDENT [value_expr]` (tally) | On a word: canonical `uint64` (`plain`) count of whitespace-separated words in printable-ASCII `value_expr` (`len(strings.Fields(...))`). On a `tally` binding: total substantive votes `V`, or with `value_expr`, count of substantive votes matching that word. | `n = count of labels`<br>`yes = count of votes "yes"` | Known numeric unit-kind operand (compile error); non-ASCII word (for word form); unknown name; passing a second argument for a non-tally word. |
 
 ### 6.5 Voting for pools
 
-Valid in `fari 2` actor programs alongside [Section 7](#7-pooled-actors). Let `M = members round` (pool size), `R = replied round` (verified replies before deadline, including `abstain`), `A` = abstentions, and `V = R - A` = substantive votes.
+Valid in `fari 2` actor programs alongside [Section 7](#7-pooled-actors). Let `M = members round` (pool size), `R = replied round` (verified replies before deadline, including `abstain`), `A` = abstentions, and `V = R - A` = substantive votes (votes cast). Per Round 4C, `majority` and `unanimous` evaluate over votes cast `V` and **require** a `quorum` clause to be stated inline; omitting it is a compile error.
 
 | Word | Grammar | Meaning | Example | Error cases |
 | --- | --- | --- | --- | --- |
 | `abstain` | `"abstain"` (inside `when` handler) | Replies as an explicit abstention, encoded on the wire as a verified empty `<which>` (`Kind: "which", Tokens: nil`, `wire/link/dialogue.go:80`). Counts in `replied`, excluded from substantive votes `V`. | `when singer receives <say> as q`<br>`    if index == 0`<br>`        abstain`<br>`    else`<br>`        reply <echo> "yes"`<br>`    end`<br>`end` | Used outside a `when` handler; given arguments (`abstain "x"`). |
 | `tally` | `IDENT "=" "tally" IDENT ["within" unit_lit]` | Consumes group ticket once (alternative to `await ... all\|any\|count`). Waits until all members finish or deadline expires, canceling stragglers. Failed/late members are not errors. Records `replied` and `members` and binds an immutable vote-tally handle `IDENT` (inspectable by `quorum`, `majority`, `unanimous`, `veto`, `count of`). | `votes = tally round within 5s` | Unknown/consumed/singleton ticket; duplicate/reserved target `IDENT`; passing `$votes` as a wire word; non-duration `within` literal (must use `ms`/`s`/`m`/`h`/`d`, `> 0`). |
-| `quorum` | `"quorum" IDENT [atom] value_expr` | Predicate on `tally` binding `IDENT` (`atom` is a `literal` or `IDENT`). With 1 threshold `N`: true iff `V >= N`. With `WORD` and `N`: true iff `count(WORD) >= N` (excluding abstentions unless `WORD` is empty `""`). | `if quorum votes 6667`<br>`if quorum votes "yes" 6667` | Non-tally `IDENT`; non-`uint64` threshold `N`. |
-| `majority` | `"majority" IDENT value_expr` | Predicate: strict majority of substantive votes, `V > 0` and `2 * count(WORD) > V`. (Pair with `quorum` if minimum turnout is required; see [Open issue 14](#11-open-issues).) | `if majority votes "yes"` | Non-tally `IDENT`. |
-| `unanimous` | `"unanimous" IDENT value_expr` | Predicate: `V > 0` and `count(WORD) == V` (every substantive vote equals `WORD`; abstentions ignored; pair with `replied round == members round` for full attendance). | `if unanimous votes "ok"` | Non-tally `IDENT`. |
+| `quorum` | `"quorum" IDENT [atom] value_expr` | Predicate on `tally` binding `IDENT` (`atom` is a `literal` or `IDENT`). With 1 threshold `N` (`plain` or `untagged`): true iff `V >= N`. With `WORD` and `N`: true iff `count(WORD) >= N` (excluding abstentions unless `WORD` is empty `""`). | `if quorum votes 6667`<br>`if quorum votes "yes" 6667` | Non-tally `IDENT`; non-`plain` unit kind on `N` (compile error); non-`uint64` threshold `N`. |
+| `majority` | `"majority" IDENT atom "quorum" value_expr` | Predicate over votes cast `V = R - A` with mandatory quorum threshold `N` (`atom` is a `literal` or `IDENT`; `N` is `plain` or `untagged`): true iff `N >= 1`, `V >= N`, and `2 * count(WORD) > V` (checked without overflow as `count(WORD) > V / 2`). Abstentions are excluded from `V`. *(Round 4C; settled in [Section 11, item 14](#11-open-issues).)* | `if majority votes "yes" quorum 6667` | **Omitting `quorum value_expr` (compile error)**; literal `quorum 0` (compile error); non-tally `IDENT`; non-`plain` unit kind on `N` (compile error); non-atom `WORD` (bind to a local name first); runtime `N == 0` or non-`uint64` `N` (fails closed, catchable by `recourse`). |
+| `unanimous` | `"unanimous" IDENT atom "quorum" value_expr` | Predicate over votes cast `V = R - A` with mandatory quorum threshold `N`: true iff `N >= 1`, `V >= N`, and `count(WORD) == V` (every substantive vote equals `WORD`; abstentions ignored; pair with `replied round == members round` for full attendance). *(Round 4C; settled in [Section 11, item 14](#11-open-issues).)* | `if unanimous votes "ok" quorum 6667` | Same as `majority` (**omitting `quorum value_expr` is a compile error**; literal `quorum 0` is a compile error; non-tally `IDENT`; non-`plain` `N`; runtime `N == 0` or non-`uint64` `N` fails closed). |
 | `veto` | `"veto" IDENT value_expr` | Predicate: `count(WORD) >= 1` (at least one substantive reply equaled `WORD`). | `if not veto votes "block"` | Non-tally `IDENT`. |
 
 ### 6.6 Reuse, music, and bounded recursion
 
 | Word | Grammar | Meaning | Example | Error cases |
 | --- | --- | --- | --- | --- |
-| `refrain` | `refrain IDENT "(" [IDENT ("," IDENT)*] ")" ["depth" UINT] NEWLINE stmt+ ["recourse" ["as" IDENT] NEWLINE stmt+] "end"`<br>Return: `return value_expr`<br>Call: `IDENT "(" [value_expr ("," value_expr)*] ")"` | Pure, named, value-returning reusable block (no wire sends, `serve`, `memory`, rulings, or actor ops). Parameters are passed by value (immutable word copies). Declared at top level before statements; may call earlier `refrain`s and (with `depth N`) **itself**. Mutual recursion is forbidden. Callable in stream/decision programs, Go libraries, and actor handlers/scripts. | See recursion example below. | Duplicate/reserved name or parameter; duplicate parameter; wrong arity; missing `return`/`fail` on any control path; side-effecting op inside body; mutual recursion; self-call without `depth N`; `depth` `0` or `> 4,096` or non-literal; no static base-case path; work budget overflow; runtime depth `> N` fails closed (catchable). |
+| `refrain` | `refrain IDENT "(" [IDENT ("," IDENT)*] ")" ["depth" UINT] NEWLINE stmt+ ["recourse" ["as" IDENT] NEWLINE stmt+] "end"`<br>Return: `return value_expr`<br>Call: `IDENT "(" [value_expr ("," value_expr)*] ")"` | Pure, named, value-returning reusable block (no wire sends, `serve`, `memory`, rulings, or actor ops). Parameters are passed by value (immutable word copies); earlier `set` and `phrases` constants are readable. Declared at top level before statements; may call earlier `refrain`s and (with `depth N`) **itself**. Mutual recursion is forbidden. Callable in stream/decision programs, Go libraries, and actor handlers/scripts. | See recursion examples below. | Duplicate/reserved name or parameter; duplicate parameter; wrong arity; missing `return`/`fail` on any control path; side-effecting op inside body; mutual recursion; self-call without `depth N`; `depth` `0` or `> 4,096` or non-literal; no static base-case path; unit-kind mismatch at a call site, self-call, or across return paths (compile error); work budget overflow; runtime depth `> N` fails closed (catchable). |
 | `encore` | `encore UINT NEWLINE stmt+ ["recourse" ["as" IDENT] NEWLINE stmt+] "end"` | Bounded retry: runs body up to `1 + N` attempts (`1 <= N <= limits.V1.Restarts = 256`; 1 initial + up to `N` retries) on **catchable failures only** (never on wire/signature/transport errors, preserving `wire/link/pair.go:230–231`). Stops on first success; after `N + 1` failures runs optional `recourse` or propagates last error. Streams must close before entry/exit (`c.finish()`); no `clarify` citing outer questions; no `serve` or `spawn`. In actor programs, per-attempt runtime tickets get `__try<k>` suffix and reserve `N + 1` tickets per send against `V1.Tickets`. | `encore 2`<br>`    r = send a to choir <say> "go"`<br>`    yes = await r count "ok" within 2s`<br>`    expect yes >= 3`<br>`recourse as err`<br>`    deny because err`<br>`end` | `N < 1` or `N > 256` or non-literal; empty body; `(N + 1) * bodyWork` exceeds `V1.ExpandedWork`; ticket reservation exceeds `V1.Tickets`; unclosed stream; outer `clarify`; `serve`/`spawn` inside body. |
 | `rest` | `"rest"` | Explicit do-nothing statement. Succeeds, emits no frame and no code. Solves `"empty branch"` (`wire/compiler/compiler.go:294`) for intentionally blank `if`, `else`, `recourse`, or `match_stmt` arms. Charges 1 line and 1 work unit. | `if dry_run == <01>`<br>`    rest`<br>`else`<br>`    grant "go"`<br>`end` | Given arguments (`rest 1`); used inside an actor `when` handler (every handler branch must `reply` or `abstain`, `wire/compiler/actors.go:126`); used as RHS of `match_bind`. |
 
@@ -558,6 +603,7 @@ Valid in `fari 2` actor programs alongside [Section 7](#7-pooled-actors). Let `M
    - Computed with overflow-checked `uint64` arithmetic; if it overflows or exceeds `limits.V1.ExpandedWork` (4,096), compilation fails—even if `f` is never called.
    - Each call site adds `totalWork(f)` to the caller's `c.work` (and multiplies by loop count `M` inside `repeat M`, and by `N + 1` inside `encore N`).
    - `refrain` declarations also count their source lines toward `limits.V1.Instructions` (4,096).
+6. **Compile-time unit-kind checking:** Each call site checks the `refrain` body for its argument-kind tuple `(k_1, ..., k_m)` and memoizes the inferred return kind (so one `refrain` works across unit kinds without static type declarations, e.g. a parameterized `backoff(remaining, floor, left)` on `plain` or `duration` budgets). Every self-call must pass the same kind tuple `(k_1, ..., k_m)` as the enclosing instantiation (compile error on mismatch). The return kind is inferred from non-recursive `return` statements, and every return path (including those carrying a self-call result) must unify to one compatible kind. Every `refrain` is also checked once with all-`untagged` parameters so internal mismatches such as `4% plus 90s` are rejected even when the `refrain` is never called.
 
 **Example (bounded linear recursion):**
 
@@ -586,18 +632,49 @@ end
 
 (`bodyWork = 6`, `k = 1`, `N = 16` → `totalWork = 96 <= 4,096`.)
 
+**Example (bounded list walk with `first of` and `after`, Tier 2):**
+
+```fari
+fari 2
+input tags "scout lint triage"
+set allow "scout lint index triage"
+
+refrain count_allowed(items) depth 16
+    head = first of items
+    if empty head
+        return 0
+    end
+    tail = after items
+    sub = count_allowed(tail)
+    if head in allow
+        total = sub plus 1
+        return total
+    end
+    return sub
+end
+
+matched = count_allowed(tags)
+if matched >= 2
+    grant because "enough allowed tags"
+else
+    deny because "too few allowed tags"
+end
+```
+
+(`bodyWork = 9`, `k = 1`, `N = 16` → `totalWork = 144 <= 4,096`. Checking `empty head` rather than `empty items` terminates immediately on whitespace-only strings such as `"   "`.)
+
 ### 6.7 Build order (Tier 1 vs Tier 2)
 
 Checked against the three gate-2 pilots in the plan (`member_pin_policy.go` truth table, `task_tier.go` keyword/phrase classification, and one threshold decision):
 
-- **Tier 1 (three pilots — built in task F3):** `fari 2` header, path merging (4,096 cap), named `input`, decimal literals (canonical `uint64` big-endian nibble encoding), `==`, `!=`, `<`, `<=`, `>`, `>=`, pure local binding `name = expr`, `set`, `phrases`, `in`, `any ... in`, `starts`, `contains`, `empty`, `and`, `or`, `not`, `match` (`|`, `_`, `->`, `fail`, mandatory all-wildcard final row), standalone `fail`, `because` (on `expect`), `rest`, and the Go library named input/result structs.
+- **Tier 1 (three pilots — built in task F3):** `fari 2` header, path merging (OR-join of `answered` with no path cap, gated by equivalence tests; fallback to exact dedup + 4,096 cap), named `input`, decimal literals (canonical `uint64` big-endian nibble encoding), `==`, `!=`, `<`, `<=`, `>`, `>=`, pure local binding `name = expr`, `set`, `phrases`, `in`, `any ... in`, `starts`, `contains`, `empty`, `and`, `or`, `not`, `match` (`|`, `_`, `->`, `fail`, mandatory all-wildcard final row), standalone `fail`, `because` (on `expect`), `rest`, and the Go library named input/result structs.
 - **Tier 2 (remaining vocabulary — follows Tier 1 in a dedicated task or wave):**
   - Rulings: `grant`, `deny`, `defer`, `escalate`, `unless`, `because` (on rulings).
   - Recourse & preference: `recourse` (both ladder and handler forms), `prefer ... over`, `best of ... by`, `tiebreak`.
-  - Numbers & units: `plus`, `minus`, `times`, `percent of`, `min`, `max`, `between`, and unit literals (`%`, `ms/s/m/h/d`, `k/M/G`, `KiB/MiB/GiB`).
-  - Logic & lists: `all ... in`, `none ... in`, `ends`, `count of`.
+  - Numbers & units: `plus`, `minus`, `times`, `divided by` (fail closed on zero divisor), `percent of`, `min`, `max`, `between`, unit literals (`%`, `ms/s/m/h/d`, `k/M/G`, `KiB/MiB/GiB`), and compile-time checked unit kinds (enforced whenever unit literals and numeric ops are introduced).
+  - Logic & lists: `all ... in`, `none ... in`, `ends`, `first of`, `after`, `count of`.
   - Reuse & recursion: `refrain` (including `depth N` and `return`), `encore`.
-  - Pool voting (depends on F4): `tally`, `abstain`, `quorum`, `majority`, `unanimous`, `veto`.
+  - Pool voting (depends on F4): `tally`, `abstain`, `quorum`, `majority` (requiring inline `quorum`), `unanimous` (requiring inline `quorum`), `veto`.
 - **Parallel track tasks (not Tier 1/2 vocabulary):** `fari/stream/v1` (F2), pooled actors `spawn choir[N]`, `choir[i]`, `index`, group `send`, `await all|any|count`, `replied`, `members` (F4), benchmark/session pooling (F5), choir audio & RF64 WAV (F6).
 
 ## 7. Pooled actors
@@ -620,7 +697,7 @@ Checked against the three gate-2 pilots in the plan (`member_pin_policy.go` trut
 
 2. **Indexed member:** `member_ref := IDENT "[" UINT "]"` (e.g. `choir[7]`)
    - Allowed wherever a singleton actor name is allowed (`send` sender or recipient, `pause`, `resume`, `migrate`). `0 <= I < N` (canonical integer, no leading zeros except `0`).
-   - Errors: unknown pool; indexing a singleton actor; `I >= N`; negative or non-literal index. (Whole-pool `pause`/`resume`/`migrate` is rejected; see [Open issue 16](#11-open-issues).)
+   - Errors: unknown pool; indexing a singleton actor; `I >= N`; negative or non-literal index. (Whole-pool `pause`/`resume`/`migrate` is rejected; settled in [Section 11, item 16](#11-open-issues).)
 
 3. **Member `index` (inside `when` handler):** `index`
    - Added to `reservedWord` under `fari 2` alongside `observation`, `decision`, `previous`.
@@ -640,9 +717,9 @@ Checked against the three gate-2 pilots in the plan (`member_pin_policy.go` trut
    group_await := [IDENT "="] "await" IDENT ("all" | "any" | "count" value_expr) ["within" unit_lit]
    ```
    - Consumes the group ticket **once** (same single-consumption rule as singleton `await`). Decrements `queued[pool[i]]` by `1` for all `i` once completed. If `IDENT =` is given, only the original sender `FROM` may reuse `$IDENT`.
-   - `within unit_lit` (optional duration `ms/s/m/h/d`, `> 0`) sets a per-round deadline via a child `context.WithTimeout` capped by the remaining `-timeout` (`Script.ctx`). Note: because `Execute` checks `Script.ctx.Err()` before rendering (`wire/actor/script.go:93`), omitting `within` means a `-timeout` expiry ends the entire program; use `within` when stragglers should leave the program running (see [Open issue 15](#11-open-issues)).
-   - **`all`:** Waits for all `N` verified replies. If any member fails (error, panic, invalid reply, transport failure) or misses the deadline, cancels all remaining member futures and **fails the program**. If all `N` arrive, compares `Response.Tokens` via `slices.Equal`; if any differs, **fails the program** (see [Open issue 11](#11-open-issues) regarding `Response.Kind`). Otherwise returns that single word.
-   - **`any`:** Waits for the **first** verified reply before the deadline, immediately cancels all remaining `N - 1` member futures, and returns that word. Individual member failures/timeouts are ignored. If no verified reply arrives before the deadline (or all `N` fail), cancels remaining futures and returns the **empty word** (`[]uint16{}`), testable with `empty` or handled by inline `recourse`.
+   - `within unit_lit` (optional duration `ms/s/m/h/d`, `> 0`) sets a per-round deadline via a child `context.WithTimeout` capped by the remaining `-timeout` (`Script.ctx`). Note: because `Execute` checks `Script.ctx.Err()` before rendering (`wire/actor/script.go:93`), omitting `within` means a `-timeout` expiry ends the entire program; use `within` when stragglers should leave the program running (settled in [Section 11, item 15](#11-open-issues)).
+   - **`all`:** Waits for all `N` verified replies. If any member fails (error, panic, invalid reply, transport failure) or misses the deadline, cancels all remaining member futures and **fails the program**. If all `N` arrive, compares `Response.Tokens` via `slices.Equal`; if any differs, **fails the program** (`Response.Kind` is ignored; settled in [Section 11, item 11](#11-open-issues)). Otherwise returns that single word.
+   - **`any`:** Waits for the **first** verified reply before the deadline, immediately cancels all remaining `N - 1` member futures, and returns that word. Individual member failures/timeouts are ignored. If no verified reply arrives before the deadline (or all `N` fail), cancels remaining futures and returns the **empty word** (`[]uint16{}`), testable with `empty` or handled by inline `recourse`. In dual Go/Rust verification (`compareActors`, `wire/cmd/faric/actors.go:21,80–87`), an `any` round is compared **by membership** (the winning reply must be one of that round's verified replies, with matching `Group`, `From`, and `Request`, and matching outcome presence 0 vs 1), **not by identity**—`To`, `Ticket`, and `Response` need not be identical across the Go and Rust runs (settled in [Section 11, item 12](#11-open-issues)).
    - **`count WORD`:** Waits until every member finishes or the deadline expires (canceling any remaining stragglers). Individual failures/timeouts are ignored. Counts verified replies whose `Response.Tokens` equal `WORD` (abstentions only match empty `""`) and returns the count as a canonical `uint64` word.
    - **Errors:** Bare `await` on a group ticket; `all|any|count` on a singleton ticket; unknown, consumed, or unawaited ticket; non-duration or zero `within`; awaiting while any member is paused; duplicate/reserved bind name.
 
@@ -656,7 +733,7 @@ Checked against the three gate-2 pilots in the plan (`member_pin_policy.go` trut
 ### Naming on the wire, in traces, and cancellation
 
 - **Identifiers in v1 runtime:** `actorName` in `wire/actor/mesh.go:48` (and v1 checks in `trace.go`, `worker.go`, `durable.go`) accepts either `^[a-z][a-z0-9_]{0,63}$` or `^[a-z][a-z0-9_]*\[(0|[1-9][0-9]*)\]$` with total length `<= 64`. `fari 1` keeps the strict regex without brackets.
-- **Traces:** Pool members appear as `choir[7]` (both text and JSON `Result.From`/`Result.To`), and per-member tickets appear as `round[7]`. `actor.Result` gains an optional `Group string` (`json:",omitempty"`) set to `"round"` so traces and choir audio identify exchanges belonging to one group send.
+- **Traces:** Pool members appear as `choir[7]` (both text and JSON `Result.From`/`Result.To`), and per-member tickets appear as `round[7]`. `actor.Result` gains optional `Group string` (`json:",omitempty"`, set to `"round"`) and `Await string` (`json:",omitempty"`, set to `"all"`, `"any"`, `"count"`, or `"tally"`) so traces, `compareActors` (`any` membership checks), and choir audio identify exchanges belonging to one group send.
 - **Deterministic trace ordering:** Verified `Result`s collected by a group `await`/`tally` are appended to `Script.completed` in **ascending member index order** (`choir[0]`, `choir[1]`, ...). Failed/canceled/late members are omitted.
 - **Wire binding:** `sha256("fari/actor/2\x00" + digest + "\x00" + from + "\x00" + to + "\x00" + ticket)` with `to = "choir[7]"` and `ticket = "round[7]"`.
 - **Example:**
@@ -684,7 +761,7 @@ Checked against the three gate-2 pilots in the plan (`member_pin_policy.go` trut
   heard = await solo
   ```
 
-- **Benchmark & durable note:** `request.run` opens a fresh handset pair per ticket today (benchmarked at 64, 1,024, and 16,384 actors in F5; if pooled, note `comlink/internal/handset/handset.go:33` `MaxCallsLimit = 128`). Durable pools will share one append-only mailbox store in the separate pool-mailbox task (not 16,384 × 2 = 32,768 open files).
+- **Time bar, required session sharing, and durable note (Round 4D):** A **10,000-actor round must complete in under 30 s on this host with every reply verified**. Because `request.run` currently opens a fresh temp dir and two Comlink handsets per ticket (`wire/actor/mesh.go:216–267`), **sharing handset sessions across tickets is required work** in F5 (not optional). Coordinate around `comlink/internal/handset/handset.go:33` (`MaxCallsLimit = 128`) by reusing/closing calls within that cap per shared session (or changing it in its own reviewed task if the cap itself blocks the 30 s bar). F5 benchmarks 64, 1,024, 10,000 (the 30 s bar), and 16,384 actors. Durable pools will share one append-only mailbox store in the separate pool-mailbox task (not 16,384 × 2 = 32,768 open files).
 
 ## 8. Choir audio
 
@@ -704,7 +781,7 @@ In `wire/score/score.go`:
    - The conductor's group request plays **once** (not `N` times) as a single voice-0 phrase.
    - All verified replies sharing `Result.Group` are collected by `actor.Render` and appended as one `score.Chord` (a new `Tape.AppendChord` method).
    - Count singers per distinct `Tokens` slice; empty replies / abstentions are silence and do not consume a voice slot.
-   - Sort distinct words by **descending singer count**, breaking ties by **lexicographically smallest `Tokens`** (`slices.Compare`). Keep the top `min(len(distinct), limits.V1.ScoreVoices)` (`16`) words; words ranked beyond 16 are omitted from the mix (see [Open issue 17](#11-open-issues)).
+   - Sort distinct words by **descending singer count**, breaking ties by **lexicographically smallest `Tokens`** (`slices.Compare`). Keep the top `min(len(distinct), limits.V1.ScoreVoices)` (`16`) words; words ranked beyond 16 are omitted from the mix (settled in [Section 11, item 17](#11-open-issues)).
    - All kept voices start **simultaneously on the same beat** and step symbol-by-symbol for `max(1, max_v len(tokens_v))` pulses (shorter words rest once finished), followed by one breath pulse (matching `Append`). If all kept replies are empty, emit one silent beat plus breath.
 2. **Loudness scaling & stereo panning (16 voices):**
    - For kept voice `v` with singer count `c_v` and total kept singers `C = sum(c_v)`: weight `w_v = sqrt(c_v)`, master gain `master = 0.60 + 0.35 * min(1, log2(C)/14)` (since `log2(16384) = 14`), per-voice gain `gain_v = (w_v / sum(w_k)) * master`. A word sung by more singers is strictly louder (e.g. 6,667 vs 3,333 is ~+3 dB), and a 16,384-singer unison choir reaches `0.95` headroom vs `0.60` for 1 singer. Final clamp `max(-1, min(1, x))` stays in place.
@@ -727,7 +804,7 @@ Per the plan, the following do **not** scale in Fari 2:
 - **64-character names / identifiers:** `wire/compiler/loop.go:12`, `wire/compiler/actors.go:55–57`, `wire/actor/mesh.go:48`, `wire/actor/worker.go:16` (`lifeID` `{16,64}`), `wire/mailbox/store.go:34`, `wire/stage/gorilla.go:22`, `wire/supervise/supervise.go:25`, `wire/timeline/store.go:28` (and formatted `pool[N-1]` / `ticket[N-1]` must stay `<= 64` bytes).
 - **Cryptographic sizes:** SHA-256 digests (32 B / 64 hex), 16-byte salts (32 hex), Ed25519 keys/signatures (32/64 B), AEAD nonce+tag (12+16 B, `wire/link/pair.go:135`).
 - **10-second handshake and transfer timeout:** `wire/link/pair.go:79,112`.
-- **External dependency caps:** Nectere swarm-member caps; Nexum `decision.MaxAuthors = 4,096` and `decision.MaxNodes = 65,536` (pinned `nexum/v3/decision/graph.go:18–19`); Comlink `handset.MaxCallsLimit = 128` (pinned `comlink/internal/handset/handset.go:33`, untouched unless F5 proves pooling needs it).
+- **External dependency caps:** Nectere swarm-member caps; Nexum `decision.MaxAuthors = 4,096` and `decision.MaxNodes = 65,536` (pinned `nexum/v3/decision/graph.go:18–19`); Comlink `handset.MaxCallsLimit = 128` (pinned `comlink/internal/handset/handset.go:33`; because handset session sharing is **required** by the 30 s / 10,000-actor bar in [Section 7](#7-pooled-actors), F5 must reuse/close calls within this cap per shared session, or raise it in its own reviewed task if the cap blocks the bar).
 - **15-nibble `uint64`-packed sensory timeline word:** `wire/stage/memory.go:95`, `wire/stage/gorilla.go:57`, `wire/actor/worker.go:25`, `wire/cmd/farirt/memory.go:12`, `wire/cmd/farirt/gorilla.go:51–55`.
 - **Stereo PCM output layout:** `channels = 2`, 32 kHz, 16-bit (`wire/score/score.go:20–24`).
 
@@ -741,14 +818,14 @@ Because `faric` compiles the Rust file and `libfarirt.a` from the same checkout 
 
 1. **Stream ABI (`wire/cmd/farirt/main.go`, `wire/compiler/runtime.rs`):**
    - Today: `runtime.rs` hardcodes `FRAME = 256` (line 11), `STREAM = 4096` (line 12), `!(1..=256)` in `recent` (line 88, check at line 89), and stack array `let mut tokens = [0u16; STREAM]` (line 118 — would be 128 KiB on the stack at 65,536). `farirt/main.go` uses `limits.V0` (`run` line 35, `FariRun` line 72, `FariSend` line 96, `FariServe` line 138) and assumes caller buffer size without an explicit capacity parameter.
-   - Change: pass `version` (`0` or `1`) in `FariRunV2` and pass explicit output capacity `outCap C.int` in `FariSendV2` (keeping `FariRun`/`FariSend` for `fari 1` / `testdata/host.c`, or updating `host.c` in lockstep; see [Open issue 19](#11-open-issues)). In `runtime.rs`, select `(frame_cap, stream_cap, loop_cap)` from `version` and allocate `let mut tokens = vec![0u16; stream_cap]` on the heap (pointer + `stream_cap`).
+   - Change: pass `version` (`0` or `1`) in `FariRunV2` and pass explicit output capacity `outCap C.int` in `FariSendV2`, keeping v0 `FariRun`/`FariSend`/`FariActors` intact for `fari 1` and `wire/cmd/farirt/testdata/host.c` alongside the `*V2` entrypoints (settled in [Section 11, item 19](#11-open-issues)). In `runtime.rs`, select `(frame_cap, stream_cap, loop_cap)` from `version` and allocate `let mut tokens = vec![0u16; stream_cap]` on the heap (pointer + `stream_cap`).
 2. **Actor ABI (`wire/cmd/farirt/actors.go`, cgo block lines 10–21, and `wire/compiler/actors.rs`):**
    - Today: `fari_actor_input` (lines 10–15) embeds `uint16_t tokens[256], previous[256]` (line 13; `actors.rs:35–49`), `fari_actor_output` (lines 17–21) embeds `uint16_t tokens[256]` (line 19; `actors.rs:52–57`), and `actors.rs:232` stack-allocates `[0u16; FRAME]` (`FRAME = 256`, line 30).
-   - Change: replace `tokens[256]` and `previous[256]` in `fari_actor_input` and `tokens[256]` in `fari_actor_output` with **pointer and length/capacity**:
-     - `fari_actor_input`: add `int index;`, replace `tokens`/`previous` arrays with `const uint16_t *tokens; const uint16_t *previous;` (keep unscaled fixed fields `observation[15]`, `decision[15]`, `role[65]`, `kind[6]`, `from[65]`, `to[65]`).
-     - `fari_actor_output`: replace `tokens[256]` with `uint16_t *tokens; int cap;` (Go provides a `C.uint16_t` buffer of length `lim.FrameSymbols` allocated via `C.malloc`/`defer C.free` or pinned with `runtime.Pinner` to satisfy cgo's rule against passing a Go pointer inside a Go struct to C).
-     - Keep `inputSize != C.sizeof_fari_actor_input || outputSize != C.sizeof_fari_actor_output` in `FariActors` (`wire/cmd/farirt/actors.go:203`).
-     - Add `FariActorSpawnPool`, `FariActorSendGroup`, `FariActorAwaitGroup`, `FariActorTally`, `FariActorReplied`, `FariActorMembers`, and add `dstCap C.int` to `FariActorWait` (Rust uses `vec![0u16; frame_cap]`).
+   - Change: keep v0 `fari_actor_input`, `fari_actor_output`, and `FariActors` intact for `fari 1`, and add `fari_actor_input_v2`, `fari_actor_output_v2`, and `FariActorsV2` using **pointer and length/capacity** instead of fixed `[256]` arrays:
+     - `fari_actor_input_v2`: add `int index;`, replace `tokens`/`previous` arrays with `const uint16_t *tokens; const uint16_t *previous;` (keep unscaled fixed fields `observation[15]`, `decision[15]`, `role[65]`, `kind[6]`, `from[65]`, `to[65]`).
+     - `fari_actor_output_v2`: replace `tokens[256]` with `uint16_t *tokens; int cap;` (Go provides a `C.uint16_t` buffer of length `lim.FrameSymbols` allocated via `C.malloc`/`defer C.free` or pinned with `runtime.Pinner` to satisfy cgo's rule against passing a Go pointer inside a Go struct to C).
+     - Mirror `inputSize != C.sizeof_fari_actor_input || outputSize != C.sizeof_fari_actor_output` (`wire/cmd/farirt/actors.go:203`) in `FariActorsV2` for the `_v2` structs.
+     - Add `FariActorSpawnPool`, `FariActorSendGroup`, `FariActorAwaitGroup`, `FariActorTally`, `FariActorReplied`, `FariActorMembers`, and add `FariActorWaitV2` with `dstCap C.int` (Rust uses `vec![0u16; frame_cap]`).
 3. **Timeline Rust reference (`wire/timeline/codec.rs:14`, `wire/timeline/seek.rs:14`):** Untouched until the separate timeline task (still `MAX_EVENTS = 4096`, `MAX_ROWS = 1 << 20`, `u16` count at `codec.rs:81,310`).
 
 ### Exact commands to run on a machine with Rust
@@ -763,6 +840,8 @@ go -C wire vet ./...
 # Run all six rustc-gated tests (confirm none print SKIP):
 #   TestNativeActorABI (cmd/farirt), TestDualNative, TestNativeActors,
 #   TestNativeMigration, TestNativeMemoryLoops, TestDualMemory (cmd/faric)
+# Note: compareActors (wire/cmd/faric/actors.go:21,80-87) compares `await ... any`
+# rounds by membership (winner in that round's verified replies), not by identity.
 go -C wire test -mod=readonly -race -v ./cmd/farirt ./cmd/faric
 go -C wire test -mod=readonly -race ./...
 
@@ -780,25 +859,25 @@ rm -rf "$out"
 
 ## 11. Open issues
 
-Every point where the source forces a choice not explicitly settled by the plan or Rounds 1–3:
+> **Status:** All 20 issues below are **settled** by Round 4 (Gate 1 passed, 2026-12-16 20:27Z). Items marked **(coordinator ruling)** or **(Round 4A–C)** record explicit overrides or additions; all other items adopt the note's proposed answer. (Round 4D—the **< 30 s** time bar for a verified 10,000-actor round and **required** handset session sharing—is recorded in [Section 7](#7-pooled-actors) and [Section 9](#9-what-stays-unscaled).)
 
-1. **Path merging: exact dedup (4,096 cap) vs OR-join of `answered`:** In `wire/link/stream.go:121`, `reference.answered` is strictly anti-monotone. Exact dedup (specified above per the plan) rejects 13+ independent optional `clarify`s on outer `which`es ($2^{13} = 8,192 > 4,096$); OR-joining `answered` would collapse all paths to 1 with identical accept/reject semantics. Keep exact dedup + 4,096 cap, or adopt OR-join?
-2. **Numeric decoding: leading `<00>` nibbles and width:** Spec enforces canonical 1..16-symbol big-endian `uint64` (rejecting empty, `> 16`-symbol, and multi-symbol leading-`<00>` words). Should leading `<00>`s be stripped instead?
-3. **Time unit base (`ms` vs `s`) and untyped unit erasure:** Spec normalizes durations to milliseconds (`90s` → `90000`, `6h` → `21600000`) and erases unit tags (`4%` == `4` == `4ms`). Confirm `ms` (vs `s`, dropping `ms`) and confirm untyped multipliers vs compile-time unit dimensions.
-4. **`percent of` rounding and inverted `between`:** Spec defines `a percent of b` as `floor((a*b)/100)` (via 128-bit arithmetic) and fails closed when `lo > hi` in `between lo and hi`. Confirm `floor` (vs half-up/ceil/fail-on-remainder) and fail-closed on `lo > hi` (vs `false`).
-5. **General division operator:** Board Round 2 listed `plus`, `minus`, `times`, `percent of`, `min`, `max`, `between` and required division to fail closed. Spec includes only `percent of` (fixed divisor 100); add `divided by` (fail closed on divisor `0`) if Nectere sites need it?
-6. **`all x in SET` on empty input:** Spec returns `false` when `x` has 0 words (fail-closed for allowlists), while `none x in SET` returns `true`. Confirm `false` vs vacuous `true`.
-7. **List/structure destructuring for recursive `refrain`s:** `refrain` + `count of` + arithmetic can walk numeric ladders, and `set`/`phrases` test membership, but Fari 2 has no item-indexing or head/tail operator for walking arbitrary lists or nested records (note `rest` is already used for the do-nothing arm). Add e.g. `first of` / `after` or defer until a port requires it?
-8. **Frame-sending `refrain`s and mutual recursion:** Spec restricts `refrain` to pure value-returning blocks with self-recursion only. Note that even without frame-sending `refrain`s, `encore` in stream programs requires replacing `fmt.Sprintf("%064x", l.num)` (`wire/compiler/compiler.go:354`) with a monotonic counter `c.nextID++`. Confirm pure-only `refrain`s for Fari 2.
-9. **Generated Go `<Func>Input` field types:** Spec maps default literals to `[]uint16` (glyph), `uint64` (number/unit), and `string` (text) with `Default<Func>Input()`. Alternatives: `[]uint16` for every field (`nil` = default, matching `fari 1`), or `bool` for `<00>`/`<01>` defaults. Also confirm `serve` cannot emit an empty string `""` when passed through `a <say>` (`wire/link/stream.go:108–110` rejects `n == 0`; Nectere's `SuggestAutoTaskCostTier` in `task_tier.go:150` returns `""` and would use `grant ""` or a sentinel like `"none"`).
-10. **Named `input`s in actor programs:** `wire/compiler/compiler.go:127` forbids `input` in actor programs. Spec preserves that restriction; confirm whether parameterized actor programs are needed.
-11. **`await ... all` reply `Kind` equality:** Spec compares `Response.Tokens` only (ignoring `<echo>` vs `<refer>`). Confirm whether `Response.Kind` must also match.
-12. **`await ... any` non-determinism in dual Go/Rust `compareActors`:** `wire/cmd/faric/actors.go:80–87` requires identical traces from Go and Rust. When pool members return different words at different speeds, `any` can pick different winners. Confirm how `compareActors` should compare `any` rounds.
-13. **Zero-reply program in `actor.checkResults`:** `wire/actor/trace.go:71–74` rejects `len(results) == 0`. Spec allows `len(results) == 0` in v1 when at least one group await (`any`/`count`/`tally`) received zero verified replies.
-14. **Voting denominator and `abstain` wire encoding:** Spec uses `V = replied - abstain` (requiring `V > 0` for `majority`/`unanimous`) and encodes `abstain` as verified empty `<which>` (`wire/link/dialogue.go:80`). Confirm `V` vs `replied` vs `members`, and confirm empty `<which>` does not collide with any clarification-question use in a voting round.
-15. **Per-round deadline (`within DURATION`) vs `Script.ctx` (`-timeout`):** `wire/actor/script.go:93` fails `Execute` if `ctx.Err() != nil`. Spec adds optional `within DURATION` (child context capped by `-timeout`) so a round deadline lets `any`/`count`/`tally` continue; confirm spelling and behaviour when `within` is omitted.
-16. **Whole-pool `pause`/`resume`/`migrate`:** Spec allows only individual members (`pause choir[7]`), rejecting `pause choir`.
-17. **Choir multi-symbol chord length and `> 16` distinct words:** Spec steps all kept voices together for `max(1, max len)` pulses (rather than truncating to 1 beat) and drops words beyond the top 16. Confirm vs truncating or folding excess voices.
-18. **Unlisted limits & on-disk timeline format:** From `f0_baseline_limits`: `wire/timeline/codec.go:271` encodes block row count as `uint16(len(events))` (so `65,536` wraps to `0` until the timeline task adds a new format version); `wire/timeline/store.go:31` caps frames at `256 << 10`; `wire/timeline/seek.go:10` / `wire/compiler/loop.go:61` cap `retain` at `1 << 20`; `wire/link/bridge.go:13` and `wire/actor/trace.go:111` use default 64 KiB `bufio.NewScanner` (fits v1 canonical 32 KiB envelopes and ~25.5 KiB 4,096-nibble `Result` lines, though two 4,096-`uint16` `65535` slices would be ~50 KiB and arbitrary whitespace could exceed 64 KiB). Also `phrases` cannot hold literal `,` or `"`.
-19. **C ABI versioning (`FariRunV2` vs replacing `FariRun`):** Confirm whether to keep v0 `FariRun`/`FariSend`/`FariActors` symbols alongside `*V2` or update them and `wire/cmd/farirt/testdata/host.c` in lockstep.
-20. **Wire framing prefix on `Pair` vs `SendData`:** `wire/link/pair.go:118` sends raw JSON inside `phone.Act(..., "say", ...)` while Nectere (`fari/comlink.go:77`) prepends `fari/stream/v0\n` on `SendData`. Confirm keeping raw JSON on `Pair` (version pinned at `WithPairContextV1`) and `fari/stream/v1\n` prefix on `SendData`. Also confirm adding `"Call": "test-call"` and `"Protocol": "fari/stream/v1"` inside `v1.json` (while leaving `v0.json` untouched).
+1. **Path merging: exact dedup (4,096 cap) vs OR-join of `answered` — Settled (coordinator ruling):** Use the **OR-join of `answered` with no path cap** (collapsing every `end` to 1 `Checker`), **provided** tests show it accepts and rejects the exact same programs as the current exact-path checker on every existing branch test plus a generated corpus. If any difference is found, fall back to exact-history deduplication with the **4,096** distinct-history cap and report the discrepancy. (See [Section 4](#4-path-merging-for-if); `wire/link/stream.go:121`.)
+2. **Numeric decoding: leading `<00>` nibbles and width — Settled (note's proposal):** Enforce canonical 1..16-symbol big-endian `uint64`; fail closed on empty, `> 16`-symbol, and multi-symbol leading-`<00>` words. Do **not** strip leading `<00>`s.
+3. **Time unit base (`ms` vs `s`) and untyped unit erasure — Settled (note's proposal for base; Round 4A for checking):** Duration base stays milliseconds (`ms`: `90s` → `90000`, `6h` → `21600000`). **Units are checked at compile time** (not untyped multipliers): comparing or adding different unit kinds (`percent`, `duration`, `count`, `size`, `plain`) is a compile error, while values erase to canonical `uint64` on the wire with no tag bits. (See [Section 6.3](#63-numbers-arithmetic-and-unit-literals).)
+4. **`percent of` rounding and inverted `between` — Settled (note's proposal):** `a percent of b` computes `floor((a * b) / 100)` via 128-bit arithmetic (not half-up, ceil, or fail-on-remainder), and `between lo and hi` fails closed when `lo > hi` (not `false`).
+5. **General division operator — Settled (coordinator ruling):** Add **`divided by`** (unsigned floor division `floor(a / b)`), **failing closed on a zero divisor** (`"division by zero"`, catchable by `recourse`), subject to the checked unit rules in [Section 6.3](#63-numbers-arithmetic-and-unit-literals).
+6. **`all x in SET` on empty input — Settled (note's proposal):** `all x in SET` returns `false` when `x` has 0 words (fail-closed for allowlists, not vacuous `true`); `none x in SET` returns `true` on empty/whitespace-only `x`.
+7. **List/structure destructuring for recursive `refrain`s — Settled (Round 4B):** Add **`first of X`** (first whitespace-separated word of a printable-ASCII payload, or `""`) and **`after X`** (the payload without its first word, remaining words joined by a single ASCII space, or `""`) in **Tier 2** so a recursive `refrain` can walk a list. (Arbitrary nested-record indexing remains deferred.) (See [Section 6.4](#64-logic-and-lists).)
+8. **Frame-sending `refrain`s and mutual recursion — Settled (note's proposal):** `refrain` stays pure, value-returning, and self-recursive only (no frame-sending `refrain`s, no mutual recursion). For `encore` in stream programs, replace `fmt.Sprintf("%064x", l.num)` (`wire/compiler/compiler.go:354`) with a strictly increasing monotonic counter `c.nextID++`.
+9. **Generated Go `<Func>Input` field types — Settled (note's proposal):** Map default literals to `[]uint16` (glyph), `uint64` (number/unit, in canonical base units), and `string` (text), accompanied by `Default<Func>Input()`. `serve` cannot emit an empty string `""` through `a <say>` (`wire/link/stream.go:108–110` rejects `n == 0`); callers needing `""` (such as Nectere's `SuggestAutoTaskCostTier`, `task_tier.go:150`) use `grant ""` or a sentinel such as `"none"`.
+10. **Named `input`s in actor programs — Settled (note's proposal):** Named `input`s remain disallowed in actor programs (preserving `wire/compiler/compiler.go:127`).
+11. **`await ... all` reply `Kind` equality — Settled (note's proposal):** Compare `Response.Tokens` only (via `slices.Equal`), ignoring `Response.Kind` (`<echo>` vs `<refer>`).
+12. **`await ... any` non-determinism in dual Go/Rust `compareActors` — Settled (coordinator ruling):** In `compareActors` (`wire/cmd/faric/actors.go:21,80–87`), Go and Rust traces of an `any` round are compared **by membership** (the winning reply must be one of that round's verified replies, with matching `Group`, `From`, `Request`, and outcome presence), **not by identity**. (See [Section 7](#7-pooled-actors).)
+13. **Zero-reply program in `actor.checkResults` — Settled (note's proposal):** Allow `len(results) == 0` in v1 (`wire/actor/trace.go:71–74`) when at least one group await (`any`/`count`/`tally`) received zero verified replies.
+14. **Voting denominator and `abstain` wire encoding — Settled (note's proposal + Round 4C):** `majority` and `unanimous` evaluate over votes cast `V = replied - abstain` (not `replied` or `members`), and **the compiler requires a `quorum` clause to be stated inline with them** (omitting it is a compile error; `quorum 0` is rejected). `abstain` encodes as a verified empty `<which>` (`wire/link/dialogue.go:80`; a voting round's handler reply slot is not shared with clarification questions). (See [Section 6.5](#65-voting-for-pools).)
+15. **Per-round deadline (`within DURATION`) vs `Script.ctx` (`-timeout`) — Settled (note's proposal):** Support optional `within DURATION` (child context capped by `-timeout`) so a round deadline lets `any`/`count`/`tally` continue; omitting `within` keeps `wire/actor/script.go:93` behaviour where `-timeout` expiry ends the entire program.
+16. **Whole-pool `pause`/`resume`/`migrate` — Settled (note's proposal):** Allow only individual members (`pause choir[7]`, `resume choir[7]`, `migrate choir[7]`); reject whole-pool `pause`/`resume`/`migrate`.
+17. **Choir multi-symbol chord length and `> 16` distinct words — Settled (note's proposal):** Step all kept voices together for `max(1, max len)` pulses (shorter words rest once finished; do not truncate to 1 beat) and omit words ranked past the top 16 (do not fold excess voices).
+18. **Unlisted limits & on-disk timeline format — Settled (note's proposal):** Keep the unlisted caps as documented for now: `wire/timeline/codec.go:271` (`uint16(len(events))` wrap at `65,536`) is deferred to the separate timeline task (new format version); `wire/timeline/store.go:31` (`256 << 10`), `wire/timeline/seek.go:10` / `wire/compiler/loop.go:61` (`1 << 20`), and default 64 KiB `bufio.NewScanner` (`wire/link/bridge.go:13`, `wire/actor/trace.go:111`) stay as documented; `phrases` cannot hold literal `,` or `"`.
+19. **C ABI versioning (`FariRunV2` vs replacing `FariRun`) — Settled (note's proposal):** Keep v0 `FariRun`/`FariSend`/`FariActors` symbols (and v0 `fari_actor_input`/`fari_actor_output`) intact alongside the new `*V2` entrypoints (`FariRunV2`, `FariSendV2`, `FariActorsV2`, `FariActorWaitV2`) so `fari 1` and `wire/cmd/farirt/testdata/host.c` remain unchanged. (See [Section 10](#10-rust-template-c-interface-and-verification-on-a-rust-host).)
+20. **Wire framing prefix on `Pair` vs `SendData` — Settled (note's proposal):** Keep raw JSON on `Pair` (`wire/link/pair.go:118`, version pinned at `WithPairContextV1`) and the `fari/stream/v1\n` framing prefix on `SendData` (`fari/comlink.go:77`). Add `"Call": "test-call"` and `"Protocol": "fari/stream/v1"` inside `v1.json`, and leave `v0.json` byte-untouched.
