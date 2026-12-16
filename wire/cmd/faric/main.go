@@ -106,6 +106,9 @@ func command(args []string) error {
 		return err
 	}
 	if op == "run" && twin != "" {
+		if files.Actors {
+			return compareActors(exe, twin, fs.Args()[1:], os.Stdout, os.Stderr)
+		}
 		return compareBinaries(exe, twin, fs.Args()[1:], os.Stdout, os.Stderr, func(routes stage.Routes, port int, stderr io.Writer) error {
 			// No compiled artifact needs to outlive the two completed executions.
 			if err := os.RemoveAll(tmp); err != nil {

@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"syscall"
+	"time"
 )
 
 // Store owns a private, append-only log per seat. Each frame contains a
@@ -36,6 +38,10 @@ func (s Store) path() (string, error) {
 }
 
 func (s Store) open(write bool) (*os.File, error) {
+	return s.openContext(context.Background(), write)
+}
+
+func (s Store) openContext(ctx context.Context, write bool) (*os.File, error) {
 	file, err := s.path()
 	if err != nil {
 		return nil, err
@@ -56,13 +62,43 @@ func (s Store) open(write bool) (*os.File, error) {
 		err = errors.New("expected a private regular timeline file")
 	}
 	if err == nil {
-		err = syscall.Flock(int(f.Fd()), lock)
+		err = lockContext(ctx, f, lock)
 	}
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
+}
+
+// Blocking flock cannot be canceled. Try the lock directly and wait only
+// on contention, keeping the descriptor and every retry on the caller.
+func lockContext(ctx context.Context, f *os.File, lock int) error {
+	if ctx.Done() == nil {
+		return syscall.Flock(int(f.Fd()), lock)
+	}
+	var retry *time.Ticker
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := syscall.Flock(int(f.Fd()), lock|syscall.LOCK_NB)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != syscall.EWOULDBLOCK {
+			return err
+		}
+		if retry == nil {
+			retry = time.NewTicker(5 * time.Millisecond)
+			defer retry.Stop()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-retry.C:
+		}
+	}
 }
 
 // Read validates the whole chain, visiting at most one block at a time.
@@ -82,16 +118,19 @@ func (s Store) Read(visit func([]Event) error) (Head, error) {
 func (s Store) identity() [32]byte { return sha256.Sum256([]byte("fari/timeline/1\x00" + s.Seat)) }
 
 func (s Store) scan(f *os.File, visit func([]Event) error) (Head, error) {
-	return s.walk(f, visit, nil)
+	return s.walk(context.Background(), f, visit, nil)
 }
 
 // The selective path checks each frame digest and directory but never
 // decodes an indexed payload here. The normal read path audits all rows.
-func (s Store) walk(f *os.File, visit func([]Event) error, window *Window) (Head, error) {
+func (s Store) walk(ctx context.Context, f *os.File, visit func([]Event) error, window *Window) (Head, error) {
 	var head Head
 	var prev [32]byte
 	owner := s.identity()
 	for {
+		if err := ctx.Err(); err != nil {
+			return Head{}, err
+		}
 		var h [headerSize]byte
 		if _, err := io.ReadFull(f, h[:]); err != nil {
 			if err == io.EOF {

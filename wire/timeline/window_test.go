@@ -2,9 +2,12 @@ package timeline
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"slices"
 	"testing"
+	"time"
 )
 
 func windowEvents(n int) []Event {
@@ -221,5 +224,78 @@ func TestWindowEmptyStaleAndCorrupt(t *testing.T) {
 	}
 	if _, err := s.AppendIndexed(head.Digest, rows[16:], 4); err == nil {
 		t.Fatal("appended past damaged history")
+	}
+}
+
+func TestWindowContextDeadlineWhileWriterHoldsLock(t *testing.T) {
+	s := Store{Dir: t.TempDir(), Seat: "reader"}
+	head, err := s.AppendIndexed("", windowEvents(8), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := s.open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	type result struct {
+		w   *Window
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		w, err := s.WindowContext(ctx, 4)
+		done <- result{w, err}
+	}()
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(2 * time.Second):
+		writer.Close()
+		t.Fatal("window still waiting on writer after deadline")
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r.w != nil || !errors.Is(r.err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline with no window, got %v, %v", r.w, r.err)
+	}
+	w, err := s.WindowContext(t.Context(), 4)
+	if err != nil || w.Head != head || w.Decoded != 0 {
+		t.Fatalf("fresh reader after deadline: %v, %v", w, err)
+	}
+}
+
+func TestWindowContextCancellationBetweenFrames(t *testing.T) {
+	s := Store{Dir: t.TempDir(), Seat: "reader"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if w, err := s.WindowContext(ctx, 1); w != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled open on missing file: %v, %v", w, err)
+	}
+	rows := windowEvents(2)
+	head, err := s.Append("", rows[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(head.Digest, rows[1:]); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.open(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	visits := 0
+	partial, err := s.walk(ctx, f, func([]Event) error {
+		visits++
+		cancel()
+		return nil
+	}, nil)
+	if !errors.Is(err, context.Canceled) || visits != 1 || partial != (Head{}) {
+		t.Fatalf("canceled scan exposed partial state: %v, %v, visits %d", partial, err, visits)
 	}
 }

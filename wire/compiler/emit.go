@@ -13,7 +13,10 @@ import (
 var rustRuntime string
 
 // Sources holds the two translations of one checked program.
-type Sources struct{ Go, Rust []byte }
+type Sources struct {
+	Go, Rust []byte
+	Actors   bool
+}
 
 // Only checked names, symbols and operators enter the backends.
 type instruction struct {

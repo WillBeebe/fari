@@ -29,6 +29,9 @@ type peer struct {
 func number(name string) string { return "mother00" + strings.Repeat(name, 120) }
 
 func connect(ctx context.Context, dir string, issuer circuit.Identity, self, other string) (*peer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	id, err := circuit.NewIdentity()
 	if err != nil {
 		return nil, err
@@ -51,7 +54,12 @@ func connect(ctx context.Context, dir string, issuer circuit.Identity, self, oth
 		return nil, err
 	}
 	p := &peer{key: key, events: make(chan handset.Event, 8)}
-	p.phone, err = handset.Connect(ctx, cfg, "", "", "", func(e handset.Event) { p.events <- e })
+	p.phone, err = handset.Connect(ctx, cfg, "", "", "", func(e handset.Event) {
+		select {
+		case p.events <- e:
+		case <-ctx.Done():
+		}
+	})
 	return p, err
 }
 
@@ -67,8 +75,8 @@ func (p *peer) receive(ctx context.Context, call, kind, from string) (handset.Ev
 	}
 }
 
-func pair(a, b *peer, bundle string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func pair(parent context.Context, a, b *peer, bundle string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	call, err := a.phone.Dial(ctx, number("b"))
 	if err != nil {
@@ -100,8 +108,8 @@ func pair(a, b *peer, bundle string) (string, error) {
 	return call, nil
 }
 
-func transfer(call string, sender, receiver *peer, t turn) (receipt, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func transfer(parent context.Context, call string, sender, receiver *peer, t turn) (receipt, error) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	raw, err := sender.sign(t, sender.key)
 	if err != nil {
@@ -138,6 +146,7 @@ func transfer(call string, sender, receiver *peer, t turn) (receipt, error) {
 type Pair struct{ s *session }
 
 type session struct {
+	ctx    context.Context
 	mu     sync.Mutex
 	closed bool
 	call   string
@@ -148,6 +157,19 @@ type session struct {
 // WithPair binds a disposable conversation to a SHA-256 digest in hex.
 // It closes both handsets and removes their sockets when fn returns.
 func WithPair(bundle string, fn func(*Pair) error) error {
+	return WithPairContext(context.Background(), bundle, fn)
+}
+
+// WithPairContext bounds the handshake and every transfer by ctx and the
+// existing per-operation timeout. The callback must honor ctx while working
+// between sends. Cancellation never retries an uncertain delivery.
+func WithPairContext(ctx context.Context, bundle string, fn func(*Pair) error) error {
+	if ctx == nil {
+		return errors.New("missing pair context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if fn == nil {
 		return errors.New("missing pair callback")
 	}
@@ -164,29 +186,36 @@ func WithPair(bundle string, fn func(*Pair) error) error {
 	if err != nil {
 		return err
 	}
-	a, err := connect(context.Background(), dir, issuer, "a", "b")
+	a, err := connect(ctx, dir, issuer, "a", "b")
 	if err != nil {
 		return err
 	}
 	defer a.phone.Close()
-	b, err := connect(context.Background(), dir, issuer, "b", "a")
+	b, err := connect(ctx, dir, issuer, "b", "a")
 	if err != nil {
 		return err
 	}
 	defer b.phone.Close()
-	call, err := pair(a, b, bundle)
+	call, err := pair(ctx, a, b, bundle)
 	if err != nil {
 		return err
 	}
-	s := &session{call: call, a: a, b: b, parts: make(map[string][]uint16)}
+	s := &session{ctx: ctx, call: call, a: a, b: b, parts: make(map[string][]uint16)}
 	defer func() {
 		s.mu.Lock()
 		s.closed = true
 		s.a, s.b = nil, nil
+		s.ctx = nil
 		s.parts = nil
 		s.mu.Unlock()
 	}()
-	return fn(&Pair{s})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := fn(&Pair{s}); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // Receipt is the receiver's verified view. Part tokens are provisional.
@@ -248,6 +277,9 @@ func (s *session) deliver(t turn) (receipt, error) {
 	if s.closed {
 		return receipt{}, errors.New("closed circuit")
 	}
+	if err := s.ctx.Err(); err != nil {
+		return receipt{}, err
+	}
 	sender, receiver := s.a, s.b
 	if t.From == "b" {
 		sender, receiver = s.b, s.a
@@ -255,7 +287,11 @@ func (s *session) deliver(t turn) (receipt, error) {
 	if err := sender.check(t); err != nil {
 		return receipt{}, err
 	}
-	r, err := transfer(s.call, sender, receiver, t)
+	r, err := transfer(s.ctx, s.call, sender, receiver, t)
+	if stopped := s.ctx.Err(); stopped != nil {
+		s.closed = true
+		return receipt{}, stopped
+	}
 	if err != nil {
 		s.closed = true
 	}

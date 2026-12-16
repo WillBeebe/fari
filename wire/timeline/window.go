@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -48,11 +49,24 @@ func (w *Window) legacy(events []Event) error {
 }
 
 func (s Store) Window(retain int) (*Window, error) {
+	return s.WindowContext(context.Background(), retain)
+}
+
+// WindowContext builds a retained snapshot. Cancellation interrupts a wait
+// for a writer's lock and is checked between frames. It never exposes a
+// partial window or binds a completed snapshot to the caller's context.
+func (s Store) WindowContext(ctx context.Context, retain int) (*Window, error) {
+	if ctx == nil {
+		return nil, errors.New("missing timeline context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if retain < 1 || retain > MaxIndexRows {
 		return nil, errSize
 	}
 	w := &Window{keep: retain}
-	f, err := s.open(false)
+	f, err := s.openContext(ctx, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return w, nil
 	}
@@ -60,7 +74,7 @@ func (s Store) Window(retain int) (*Window, error) {
 		return nil, err
 	}
 	defer f.Close()
-	w.Head, err = s.walk(f, nil, w)
+	w.Head, err = s.walk(ctx, f, nil, w)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +163,7 @@ func (s Store) AppendIndexed(expected string, events []Event, page int) (Head, e
 		return Head{}, err
 	}
 	defer f.Close()
-	head, err := s.walk(f, nil, &Window{})
+	head, err := s.walk(context.Background(), f, nil, &Window{})
 	if err != nil {
 		return Head{}, err
 	}

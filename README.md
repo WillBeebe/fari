@@ -14,6 +14,8 @@ serve / $heard
 
 The `faric` compiler builds native Go and Rust programs. The default runner compares their receipts and routes before serving a response. Both use the existing Comlink and Nexum runtime. The [listening edition](docs/source.md#listen-and-verify) rebuilds 24 submissions from the 23 Mothers and checks the sound of both targets.
 
+**[Actors over Comlink](docs/actors.md)** let a sender ask several peers at once and wait in any order. [Send two notes](examples/actors.fari) or [play an answer back](examples/answering_circle.fari). In a 23-actor circle, the listeners echoed the right sender’s decision on all 46 matched returns. Swapping each sender’s two replies triggered 46 requests for clarification.
+
 **[Gorilla memory and loops](docs/gorilla.md)** bring bounded repetition and selective recall into the language. [Learn a phrase](examples/afterimage.fari), [revisit eight beats](examples/listen_back.fari) or [stop on the first uncertain choice](examples/first_doubt.fari). Replaying 23 private histories checked 184 decisions after decoding one 16-event page per listener.
 
 **[Sensory memory](docs/timeline.md)** lets a Fari program [remember a lesson](examples/remember.fari) across restarts. On 1,012 new exchanges the 23 listeners recovered the full visual brief and eight notes 83.1% of the time. The same packets yielded 66.5% from a fresh start and 53.4% on average with exchanged routing histories. [Go and Rust on Elora](bench/timeline) produced identical compressed blocks for all 16,928 archived beats.

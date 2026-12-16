@@ -104,6 +104,15 @@ func Generate(src []byte) (*Sources, error) {
 	if err := c.declaration(); err != nil {
 		return nil, err
 	}
+	if len(c.lines) > 0 {
+		first := strings.Fields(c.lines[0].text)
+		if (first[0] == "when" || first[0] == "spawn") && (len(first) < 2 || first[1] != "=") {
+			if defaults != nil {
+				return nil, c.lines[0].err("actor programs use messages instead of input")
+			}
+			return c.actors(fmt.Sprintf("%x", sha256.Sum256(src)))
+		}
+	}
 	if err := c.block(); err != nil {
 		return nil, err
 	}
@@ -226,15 +235,9 @@ func (c *compiler) block() error {
 		// A literal is encoded exactly once. Its text can never introduce a
 		// frame kind, reference, comment or host-language instruction.
 		if q := quoted.FindStringSubmatch(l.text); q != nil {
-			if len(q[2]) > 128 {
-				return l.err("a text frame holds at most 128 ASCII bytes")
-			}
-			tokens := make([]uint16, 0, 2*len(q[2]))
-			for _, ch := range q[2] {
-				if ch < 32 || ch > 126 {
-					return l.err("expected printable ASCII in literal")
-				}
-				tokens = append(tokens, uint16(ch>>4), uint16(ch&15))
+			tokens, err := textSymbols(l, q[2])
+			if err != nil {
+				return err
 			}
 			l.text = q[1] + notation.Spell(tokens) + q[3]
 		}
@@ -351,6 +354,20 @@ func (c *compiler) frame(l line, m []string) error {
 	c.names[name] = value{id, kind, n, ins}
 	c.sends++
 	return nil
+}
+
+func textSymbols(l line, text string) ([]uint16, error) {
+	if len(text) > 128 {
+		return nil, l.err("a text frame holds at most 128 ASCII bytes")
+	}
+	tokens := make([]uint16, 0, 2*len(text))
+	for _, ch := range text {
+		if ch < 32 || ch > 126 || ch == '"' {
+			return nil, l.err("expected printable ASCII in literal")
+		}
+		tokens = append(tokens, uint16(ch>>4), uint16(ch&15))
+	}
+	return tokens, nil
 }
 
 func stripComment(s string) string {

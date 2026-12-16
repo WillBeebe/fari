@@ -1,6 +1,6 @@
 # Fari source 1
 
-A Fari program sends signed frames between two disposable local handsets, names the receipts and makes decisions about what arrived. The compiler emits ordinary Go and Rust from one checked instruction sequence. Comlink carries encrypted frames and Nexum verifies their history. The handsets run in one process and close when the conversation ends.
+A Fari program can run one conversation between two disposable local handsets or [spawn named actors](actors.md) with independent mailboxes. Actor programs use a fresh handset pair per request and reply. The compiler emits ordinary Go and Rust from one checked instruction sequence. Comlink carries encrypted frames and Nexum verifies their history. The handsets run in one process and close when the conversation ends.
 
 ## Five lines to a server
 

@@ -1,0 +1,21 @@
+fari 1
+# Both questions are in flight before Ada listens for either answer.
+spawn ada
+spawn luna as singer
+spawn somerville as singer
+
+when singer receives <say> as note
+    if note == previous
+        reply <refer> "again"
+    else
+        reply <echo> $note
+    end
+end
+
+low = send ada to luna <say> "low"
+high = send ada to somerville <say> "high"
+await high
+heard = await low
+
+encore = send ada to luna <say> $heard
+await encore

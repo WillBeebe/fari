@@ -52,7 +52,8 @@ func (s *Session) Gorilla(name string, retain, page int) error {
 // either word can be cited by ID in this conversation.
 type Lesson struct{ Observation, Decision link.Receipt }
 
-func unword(v uint64) ([]uint16, error) {
+// DecodeWord restores the exact symbols of a sentinel-prefixed timeline word.
+func DecodeWord(v uint64) ([]uint16, error) {
 	n := (bits.Len64(v) - 1) / 4
 	if n < 1 || v>>(4*n) != 1 {
 		return nil, errors.New("expected a 1..15 symbol memory word")
@@ -81,10 +82,10 @@ func (s *Session) Recent(count, step int) (Lesson, bool, error) {
 	if err != nil {
 		return lesson, false, err
 	}
-	lesson.Observation.Tokens, err = unword(row.Observation)
+	lesson.Observation.Tokens, err = DecodeWord(row.Observation)
 	if err != nil {
 		return lesson, false, err
 	}
-	lesson.Decision.Tokens, err = unword(row.Decision)
+	lesson.Decision.Tokens, err = DecodeWord(row.Decision)
 	return lesson, err == nil, err
 }

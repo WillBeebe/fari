@@ -1,0 +1,44 @@
+fari 1
+memory sensory
+    codec gorilla
+    retain 1
+    persist
+end
+
+spawn ada
+spawn luna as listener
+spawn somerville as listener
+
+when listener receives <say> as phrase
+    if confident 0.75
+        reply <refer> $decision
+    else
+        reply <which> $observation
+    end
+end
+
+when listener receives <teach> as phrase
+    if confident 0.75
+        if phrase == decision
+            reply <echo> $previous
+        else
+            reply <which>
+        end
+    else
+        if phrase == observation
+            reply <echo> $previous
+        else
+            reply <which>
+        end
+    end
+end
+
+moon = send ada to luna <say> $decision
+river = send ada to somerville <say> $decision
+from_river = await river
+from_moon = await moon
+
+to_moon = send ada to luna <teach> $from_moon
+to_river = send ada to somerville <teach> $from_river
+await to_river
+await to_moon
