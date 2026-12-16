@@ -160,7 +160,6 @@ func TestFari2Tier1Errors(t *testing.T) {
 		{"bind_empty_say", "fari 2\nx = \"\"\ny = a <say> $x\n", "empty utterance"},
 		{"bind_collides_set", "fari 2\nset s \"a\"\ns = \"a\"\n" + okFrame, "duplicate"},
 		{"bind_missing_rhs", "fari 2\nx =\n" + okFrame, "expected expression"},
-		{"bind_tier2_recourse", "fari 2\nx = \"a\" recourse \"b\"\n" + okFrame, "unexpected"},
 		{"bind_tier2_send", "fari 2\nx = send a to b <say> \"hi\"\n", "unexpected"},
 		{"bind_cond_rhs", "fari 2\ninput a 1\nx = a < 3\n" + okFrame, "unexpected"},
 
@@ -180,9 +179,6 @@ func TestFari2Tier1Errors(t *testing.T) {
 		{"any_test_numeric", "fari 2\ninput n 3\nset s \"3\"\nexpect any n in s\n" + okFrame, "cannot inspect"},
 		{"starts_test_numeric", "fari 2\ninput n 3\nset s \"3\"\nexpect n starts s\n" + okFrame, "cannot inspect"},
 		{"contains_test_numeric", "fari 2\ninput n 3\nset s \"3\"\nexpect n contains s\n" + okFrame, "cannot inspect"},
-		{"set_tier2_all", "fari 2\ninput s \"a\"\nset w \"a\"\nexpect all s in w\n" + okFrame, "unexpected"},
-		{"set_tier2_none", "fari 2\ninput s \"a\"\nset w \"a\"\nexpect none s in w\n" + okFrame, "unexpected"},
-		{"set_tier2_ends", "fari 2\ninput s \"a\"\nset w \"a\"\nexpect s ends w\n" + okFrame, "unexpected"},
 
 		// match (§5.7).
 		{"match_missing_end", "fari 2\ninput x 1\ny = match x\n_ -> 1\n", "missing end"},
@@ -206,13 +202,11 @@ func TestFari2Tier1Errors(t *testing.T) {
 		{"match_stmt_scope_leak", "fari 2\ninput x 1\nmatch x\n_ -> local = a <say> \"hi\"\nend\nserve /l $local\n", "unknown payload"},
 		{"match_any_phrases", "fari 2\ninput s \"a\"\nphrases p \"a b\"\nr = match s\nany in p -> 1\n_ -> 2\nend\n" + okFrame, "requires a set"},
 		{"match_not_any", "fari 2\ninput s \"a\"\nset w \"a\"\nr = match s\nnot any in w -> 1\n_ -> 2\nend\n" + okFrame, "unexpected"},
-		{"match_tier2_recourse", "fari 2\ninput x 1\nr = match x\n_ -> 1\nrecourse -> 2\nend\n" + okFrame, "recourse"},
 		{"match_exceeds_branches", "fari 2\ninput x 1\n" + strings.Repeat("match x\n_ -> rest\nend\n", limits.V1.StreamIfs+1) + okFrame, "96 if"},
 		{"match_exceeds_work", "fari 2\ninput x 1\nrepeat 2000\nmatch x\n1 -> rest\n_ -> rest\nend\nend\n" + okFrame, "expanded work"},
 
 		// fail, because, rest (§5.8, §6.1, §6.6).
 		{"fail_missing_msg", "fari 2\nfail\n" + okFrame, "message"},
-		{"fail_tier2_unless", "fari 2\ninput x 1\nfail \"no\" unless x == 1\n" + okFrame, "unexpected"},
 		{"expect_because_missing", "fari 2\ninput x 1\nexpect x == 1 because\n" + okFrame, "because"},
 		{"expect_because_dup", "fari 2\ninput x 1\nexpect x == 1 because \"a\" because \"b\"\n" + okFrame, "duplicate"},
 		{"if_because_rejected", "fari 2\ninput x 1\nif x == 1 because \"a\"\nrest\nend\n" + okFrame, "unexpected"},

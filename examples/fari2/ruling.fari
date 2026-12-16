@@ -1,0 +1,42 @@
+# Eligibility ruling with a reason and a three-step recourse ladder (§6.1, §6.2, §6.4).
+fari 2
+input role      "worker"
+input tags      "scout lint"
+input path      "internal/policy.go"
+input primary   ""
+input secondary "flash-next"
+input budget    50%
+input score_a   10
+input score_b   20
+input override  0
+
+set allow "scout lint triage index read"
+set deny_tags "secret prod"
+set code_exts ".go .fari"
+phrases blocked_roles "guest, anonymous"
+
+picked = prefer primary over secondary
+winner = best of picked : score_a, "flash-lite" : score_b by highest tiebreak lexical
+head = first of tags
+tail = after tags
+tag_count = count of tags
+
+if role in blocked_roles
+    deny because "role is not eligible"
+else
+    if not none tags in deny_tags
+        escalate "security-review" because "restricted tag present" unless override == 1
+        grant "override-run" because "explicit override granted" unless override != 1
+    else
+        if budget < 20%
+            defer "queue-later" because "insufficient budget"
+        else
+            if tag_count >= 1 and all tags in allow and path ends code_exts and head in allow and (empty tail or all tail in allow)
+                recourse winner, "standard-pool", "human-review"
+                grant winner because "eligible task matched all checks"
+            else
+                deny because "tags or file extension outside allowlist"
+            end
+        end
+    end
+end

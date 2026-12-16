@@ -37,6 +37,16 @@ type tier1Go struct {
 	needFmt         bool
 	needOS          bool
 	needStrconv     bool
+	needRawASCII    bool
+	needFirstOf     bool
+	needAfter       bool
+	needCountOf     bool
+	catchMode       bool
+	catchBreakVar   string
+	rulingVar       string
+	rulingValVar    string
+	rulingReasonVar string
+	recourseVar     string
 	usedSetMap      map[string]bool
 	usedSetSlice    map[string]bool
 }
@@ -61,7 +71,25 @@ func (g *tier1Go) linef(f string, a ...any) {
 	fmt.Fprintf(&g.Buffer, f+"\n", a...)
 }
 
+func (g *tier1Go) retFatal(errExpr string) string {
+	if g.catchMode {
+		return `return "", false, ` + errExpr
+	}
+	if g.zero == "" {
+		return "return " + errExpr
+	}
+	return "return " + g.zero + ", " + errExpr
+}
+
+func (g *tier1Go) failFatal(msg string) string {
+	g.needErrors = true
+	return g.retFatal("errors.New(" + strconv.Quote(msg) + ")")
+}
+
 func (g *tier1Go) retErr(errExpr string) string {
+	if g.catchMode {
+		return "return (" + errExpr + ").Error(), true, nil"
+	}
 	if g.zero == "" {
 		return "return " + errExpr
 	}
@@ -69,8 +97,18 @@ func (g *tier1Go) retErr(errExpr string) string {
 }
 
 func (g *tier1Go) fail(msg string) string {
+	if g.catchMode {
+		return "return " + strconv.Quote(msg) + ", true, nil"
+	}
 	g.needErrors = true
 	return g.retErr("errors.New(" + strconv.Quote(msg) + ")")
+}
+
+func (g *tier1Go) breakStmt() string {
+	if g.catchBreakVar != "" {
+		return g.catchBreakVar + ` = true; return "", false, nil`
+	}
+	return "break"
 }
 
 func (g *tier1Go) h(name string) string {
@@ -142,6 +180,15 @@ func (g *tier1Go) emitExprUint64(e *expr, lookup func(string) string) string {
 			g.linef("if %s %s %s { %s = %s }", av, cmpOp, res, res, av)
 		}
 		return res
+	case exprCountOf:
+		wv := g.emitExpr(e.left, lookup)
+		g.needCountOf = true
+		res, ev := g.fresh("cnt"), g.fresh("ce")
+		g.linef("%s, %s := %s(%s)", res, ev, g.h("countOf"), wv)
+		g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+		return res
+	case exprPrefer, exprBestOf:
+		return g.decodeToUint64(g.emitExpr(e, lookup))
 	}
 	return "uint64(0)"
 }
@@ -157,14 +204,182 @@ func (g *tier1Go) decodeToUint64(wordCode string) string {
 
 // emitExpr emits code for any expression and returns a []uint16 Go expression or variable name.
 func (g *tier1Go) emitExpr(e *expr, lookup func(string) string) string {
-	if e.kind == exprBin || e.kind == exprMinMax {
+	switch e.kind {
+	case exprBin, exprMinMax, exprCountOf:
 		nv := g.emitExprUint64(e, lookup)
 		g.needEncUint = true
 		out := g.fresh("ev")
 		g.linef("%s := %s(%s)", out, g.h("encodeUint64"), nv)
 		return out
+	case exprFirstOf, exprAfter:
+		wv := g.emitExpr(e.left, lookup)
+		fn := "firstOf"
+		if e.kind == exprFirstOf {
+			g.needFirstOf = true
+		} else {
+			g.needAfter = true
+			fn = "after"
+		}
+		out, ev := g.fresh("lw"), g.fresh("le")
+		g.linef("%s, %s := %s(%s)", out, ev, g.h(fn), wv)
+		g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+		return out
+	case exprPrefer:
+		out := g.fresh("pf")
+		g.linef("var %s []uint16", out)
+		if e.preferCond != nil {
+			used := g.fresh("pfu")
+			g.linef("%s := false", used)
+			cv := g.emitCond(e.preferCond, lookup)
+			guard := cv
+			if e.preferUnless {
+				guard = "!" + cv
+			}
+			g.linef("if %s {", guard)
+			v0 := g.emitExpr(e.args[0], lookup)
+			g.linef("if len(%s) > 0 { %s = %s; %s = true }", v0, out, v0, used)
+			g.linef("}")
+			g.linef("if !%s {", used)
+			v1 := g.emitExpr(e.args[1], lookup)
+			g.linef("%s = %s", out, v1)
+			g.linef("}")
+		} else {
+			for idx, arg := range e.args {
+				if idx == 0 {
+					v := g.emitExpr(arg, lookup)
+					g.linef("%s = %s", out, v)
+				} else {
+					g.linef("if len(%s) == 0 {", out)
+					v := g.emitExpr(arg, lookup)
+					g.linef("%s = %s", out, v)
+					g.linef("}")
+				}
+			}
+		}
+		g.linef("if %s == nil { %s = []uint16{} }", out, out)
+		return out
+	case exprBestOf:
+		c0 := g.emitExpr(e.args[0], lookup)
+		s0 := g.emitExprUint64(e.scores[0], lookup)
+		bc, bs := g.fresh("bc"), g.fresh("bs")
+		g.linef("%s, %s := %s, %s", bc, bs, c0, s0)
+		var tied string
+		if e.tiebreak == "fail" {
+			tied = g.fresh("bt")
+			g.linef("%s := false", tied)
+		}
+		cmp := ">"
+		if e.op == "lowest" {
+			cmp = "<"
+		}
+		for k := 1; k < len(e.args); k++ {
+			ck := g.emitExpr(e.args[k], lookup)
+			sk := g.emitExprUint64(e.scores[k], lookup)
+			g.linef("if %s %s %s {", sk, cmp, bs)
+			g.linef("%s, %s = %s, %s", bc, bs, ck, sk)
+			if tied != "" {
+				g.linef("%s = false", tied)
+			}
+			g.linef("} else if %s == %s {", sk, bs)
+			switch e.tiebreak {
+			case "last":
+				g.linef("%s = %s", bc, ck)
+			case "lexical":
+				g.needSlices = true
+				g.linef("if slices.Compare(%s, %s) < 0 { %s = %s }", ck, bc, bc, ck)
+			case "fail":
+				g.linef("%s = true", tied)
+			}
+			g.linef("}")
+		}
+		if tied != "" {
+			g.linef("if %s { %s }", tied, g.fail("tie in best of"))
+		}
+		g.linef("_ = %s", bs)
+		return bc
 	}
 	return g.exprCode(e, lookup)
+}
+
+func (g *tier1Go) emitDecodeTextExpr(e *expr, maxSymbols int, label string, lookup func(string) string) string {
+	if e == nil {
+		return `""`
+	}
+	if e.kind == exprLit && e.isStr {
+		return strconv.Quote(e.strVal)
+	}
+	wv := g.emitExpr(e, lookup)
+	if maxSymbols > 0 {
+		g.linef("if len(%s) > %d { %s }", wv, maxSymbols, g.fail(fmt.Sprintf("%s exceeds %d symbols", label, maxSymbols)))
+	}
+	g.needDecText = true
+	tv, ev := g.fresh("dt"), g.fresh("de")
+	g.linef("%s, %s := %s(%s)", tv, ev, g.h("decodeText"), wv)
+	g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+	return tv
+}
+
+func (g *tier1Go) emitRuling(i *instruction, lookup func(string) string) {
+	if i.cond != nil {
+		uc := g.emitCond(i.cond, lookup)
+		g.linef("if !%s {", uc)
+	}
+	g.linef("if %s != \"\" { %s }", g.rulingVar, g.fail("duplicate ruling"))
+	vv := g.emitDecodeTextExpr(i.expr, limits.V1.StreamSymbols, "ruling value", lookup)
+	rv := g.emitDecodeTextExpr(i.reason, 0, "ruling reason", lookup)
+	g.linef("%s, %s, %s = %q, %s, %s", g.rulingVar, g.rulingValVar, g.rulingReasonVar, i.kind, vv, rv)
+	if i.cond != nil {
+		g.linef("}")
+	}
+}
+
+func (g *tier1Go) emitRecourseLadder(i *instruction, lookup func(string) string) {
+	if i.cond != nil {
+		uc := g.emitCond(i.cond, lookup)
+		g.linef("if !%s {", uc)
+	}
+	vals := make([]string, len(i.matchCols))
+	for k, item := range i.matchCols {
+		tv := g.emitDecodeTextExpr(item, 0, "recourse item", lookup)
+		g.linef("if %s == \"\" { %s }", tv, g.fail("empty item in recourse ladder"))
+		vals[k] = tv
+	}
+	g.linef("%s = append(%s, %s)", g.recourseVar, g.recourseVar, strings.Join(vals, ", "))
+	if i.cond != nil {
+		g.linef("}")
+	}
+}
+
+func (g *tier1Go) emitCatch(canBreak bool, guarded func() error) (cm, ok, broke string, err error) {
+	if canBreak {
+		broke = g.fresh("rk")
+		g.linef("%s := false", broke)
+	}
+	cm, ok, fe := g.fresh("rcm"), g.fresh("rcok"), g.fresh("rcfe")
+	g.linef("%s, %s, %s := func() (string, bool, error) {", cm, ok, fe)
+	prevCatch, prevBreak := g.catchMode, g.catchBreakVar
+	g.catchMode, g.catchBreakVar = true, broke
+	err = guarded()
+	g.catchMode, g.catchBreakVar = prevCatch, prevBreak
+	if err != nil {
+		return "", "", "", err
+	}
+	g.linef(`return "", false, nil`)
+	g.linef("}()")
+	g.linef("if %s != nil { %s }", fe, g.retFatal(fe))
+	return cm, ok, broke, nil
+}
+
+func (g *tier1Go) emitBindErrVar(errVar, cm string, varVars map[string]string) {
+	if errVar == "" {
+		g.linef("_ = %s", cm)
+		return
+	}
+	g.needRawASCII = true
+	ev := g.fresh("l_" + errVar)
+	g.linef("%s := %s(%s)", ev, g.h("encodeASCII"), cm)
+	g.linef("_ = %s", ev)
+	varVars[errVar] = ev
 }
 
 // emitFail emits a runtime failure from a Fari 2 fail message expression.
@@ -176,7 +391,7 @@ func (g *tier1Go) emitFail(msg *expr, lookup func(string) string) {
 	g.needDecText = true
 	tv, ev := g.fresh("fm"), g.fresh("fe")
 	g.linef("if %s, %s := %s(%s); %s != nil { %s } else { %s }",
-		tv, ev, g.h("decodeText"), g.exprCode(msg, lookup), ev,
+		tv, ev, g.h("decodeText"), g.emitExpr(msg, lookup), ev,
 		g.fail("invalid failure message"),
 		g.retErr("errors.New("+tv+")"))
 	g.needErrors = true
@@ -213,7 +428,7 @@ func (g *tier1Go) emitExpect(l line, cd *cond, legacyLeft, legacyOp, legacyRight
 	tv, ev := g.fresh("rm"), g.fresh("re")
 	g.linef("if !%s {", okVar)
 	g.linef("if %s, %s := %s(%s); %s != nil { %s } else { %s }",
-		tv, ev, g.h("decodeText"), g.exprCode(reason, lookup), ev,
+		tv, ev, g.h("decodeText"), g.emitExpr(reason, lookup), ev,
 		g.fail(base+": invalid failure message"),
 		g.retErr("errors.New("+strconv.Quote(base+": ")+"+"+tv+")"))
 	g.linef("}")
@@ -290,12 +505,33 @@ func (g *tier1Go) emitSetTest(op, wordCode string, isLitStr bool, litStr string,
 		g.linef("%s := false", out)
 		g.linef("for _, %s := range strings.Fields(%s) { if _, ok := %s[%s]; ok { %s = true; break } }",
 			wv, sv, g.h("setm_"+setName), wv, out)
+	case "all_in":
+		g.usedSetMap[setName] = true
+		g.needStrings = true
+		fs, wv := g.fresh("sf"), g.fresh("sw")
+		g.linef("%s := false", out)
+		g.linef("if %s := strings.Fields(%s); len(%s) > 0 { %s = true; for _, %s := range %s { if _, ok := %s[%s]; !ok { %s = false; break } } }",
+			fs, sv, fs, out, wv, fs, g.h("setm_"+setName), wv, out)
+	case "none_in":
+		g.usedSetMap[setName] = true
+		g.needStrings = true
+		wv := g.fresh("sw")
+		g.linef("%s := true", out)
+		g.linef("for _, %s := range strings.Fields(%s) { if _, ok := %s[%s]; ok { %s = false; break } }",
+			wv, sv, g.h("setm_"+setName), wv, out)
 	case "starts":
 		g.usedSetSlice[setName] = true
 		g.needStrings = true
 		mv := g.fresh("sm")
 		g.linef("%s := false", out)
 		g.linef("for _, %s := range %s { if strings.HasPrefix(%s, %s) { %s = true; break } }",
+			mv, g.h("sets_"+setName), sv, mv, out)
+	case "ends":
+		g.usedSetSlice[setName] = true
+		g.needStrings = true
+		mv := g.fresh("sm")
+		g.linef("%s := false", out)
+		g.linef("for _, %s := range %s { if strings.HasSuffix(%s, %s) { %s = true; break } }",
 			mv, g.h("sets_"+setName), sv, mv, out)
 	case "contains":
 		g.usedSetSlice[setName] = true
@@ -312,14 +548,14 @@ func (g *tier1Go) emitCond(cd *cond, lookup func(string) string) string {
 	switch cd.kind {
 	case condEmpty:
 		out := g.fresh("emp")
-		g.linef("%s := len(%s) == 0", out, g.exprCode(cd.left, lookup))
+		g.linef("%s := len(%s) == 0", out, g.emitExpr(cd.left, lookup))
 		return out
 	case condCmp:
 		return g.emitCmpExprs(cd.op, "", cd.left, "", cd.right, lookup)
 	case condBetween:
 		return g.emitBetween("", cd.left, cd.lo, cd.hi, lookup)
 	case condSet:
-		return g.emitSetTest(cd.op, g.exprCode(cd.left, lookup), cd.left.kind == exprLit && cd.left.isStr, cd.left.strVal, cd.setName)
+		return g.emitSetTest(cd.op, g.emitExpr(cd.left, lookup), cd.left.kind == exprLit && cd.left.isStr, cd.left.strVal, cd.setName)
 	case condNot:
 		sub := g.emitCond(cd.a, lookup)
 		out := g.fresh("not")
@@ -476,6 +712,15 @@ func %s(s string) ([]uint16, error) {
 }
 `, g.h("encodeText"), limits.V1.LiteralBytes, limits.V1.LiteralBytes)
 	}
+	if g.needFirstOf || g.needAfter {
+		g.needDecText = true
+		g.needStrings = true
+		g.needRawASCII = true
+	}
+	if g.needCountOf {
+		g.needDecText = true
+		g.needStrings = true
+	}
 	if g.needDecText {
 		g.needErrors = true
 		fmt.Fprintf(out, `
@@ -498,6 +743,65 @@ func %s(w []uint16) (string, error) {
 	return string(b), nil
 }
 `, g.h("decodeText"))
+	}
+	if g.needRawASCII {
+		fmt.Fprintf(out, `
+func %s(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
+	}
+	out := make([]uint16, 0, 2*len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch < 32 || ch > 126 {
+			ch = '?'
+		}
+		out = append(out, uint16(ch>>4), uint16(ch&15))
+	}
+	return out
+}
+`, g.h("encodeASCII"))
+	}
+	if g.needFirstOf {
+		fmt.Fprintf(out, `
+func %s(w []uint16) ([]uint16, error) {
+	s, err := %s(w)
+	if err != nil {
+		return nil, err
+	}
+	fs := strings.Fields(s)
+	if len(fs) == 0 {
+		return []uint16{}, nil
+	}
+	return %s(fs[0]), nil
+}
+`, g.h("firstOf"), g.h("decodeText"), g.h("encodeASCII"))
+	}
+	if g.needAfter {
+		fmt.Fprintf(out, `
+func %s(w []uint16) ([]uint16, error) {
+	s, err := %s(w)
+	if err != nil {
+		return nil, err
+	}
+	fs := strings.Fields(s)
+	if len(fs) <= 1 {
+		return []uint16{}, nil
+	}
+	return %s(strings.Join(fs[1:], " ")), nil
+}
+`, g.h("after"), g.h("decodeText"), g.h("encodeASCII"))
+	}
+	if g.needCountOf {
+		fmt.Fprintf(out, `
+func %s(w []uint16) (uint64, error) {
+	s, err := %s(w)
+	if err != nil {
+		return 0, err
+	}
+	return uint64(len(strings.Fields(s))), nil
+}
+`, g.h("countOf"), g.h("decodeText"))
 	}
 	if g.needParseGlyphs {
 		g.needErrors = true
@@ -548,13 +852,245 @@ func (g *tier1Go) imports(extra ...string) []string {
 	return list
 }
 
+func scanTier2Features(ir []*instruction) (hasRuling, hasRecourse, hasTier2Ctrl bool) {
+	for _, i := range ir {
+		switch i.op {
+		case "ruling":
+			hasRuling, hasTier2Ctrl = true, true
+		case "recourse_ladder":
+			hasRecourse, hasTier2Ctrl = true, true
+		case "recourse_tail":
+			hasTier2Ctrl = true
+		case "serve":
+			if i.cond != nil {
+				hasTier2Ctrl = true
+			}
+		case "bind":
+			if i.reason != nil {
+				hasTier2Ctrl = true
+			}
+		}
+		for _, row := range i.matchRows {
+			if row.isRecourse {
+				hasTier2Ctrl = true
+			}
+			if row.stmt != nil {
+				r, rc, tc := scanTier2Features([]*instruction{row.stmt})
+				hasRuling = hasRuling || r
+				hasRecourse = hasRecourse || rc
+				hasTier2Ctrl = hasTier2Ctrl || tc
+			}
+			if len(row.body) > 0 {
+				r, rc, tc := scanTier2Features(row.body)
+				hasRuling = hasRuling || r
+				hasRecourse = hasRecourse || rc
+				hasTier2Ctrl = hasTier2Ctrl || tc
+			}
+		}
+	}
+	return
+}
+
+func splitMatchRecourse(rows []matchRow) ([]matchRow, *matchRow) {
+	if len(rows) > 0 && rows[len(rows)-1].isRecourse {
+		return rows[:len(rows)-1], &rows[len(rows)-1]
+	}
+	return rows, nil
+}
+
+func hasActiveLoop(loopStack []bool) bool {
+	for _, b := range loopStack {
+		if b {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *tier1Go) emitTier2ResultVars(hasRuling, hasRecourse bool) {
+	if hasRuling {
+		g.rulingVar, g.rulingValVar, g.rulingReasonVar = "fariRuling", "fariRulingVal", "fariRulingReason"
+		g.linef("var fariRuling, fariRulingVal, fariRulingReason string")
+	}
+	if hasRecourse {
+		g.recourseVar = "fariRecourse"
+		g.linef("var fariRecourse []string")
+	}
+}
+
+func (g *tier1Go) emitFailStmt(i *instruction, lookup func(string) string) {
+	if i.cond != nil {
+		uc := g.emitCond(i.cond, lookup)
+		g.linef("if !%s {", uc)
+		g.emitFail(i.expr, lookup)
+		g.linef("}")
+		return
+	}
+	g.emitFail(i.expr, lookup)
+}
+
+func (g *tier1Go) emitBind(i *instruction, varVars map[string]string, lookup func(string) string) {
+	if i.reason != nil {
+		vn := g.fresh("l_" + i.name)
+		g.linef("var %s []uint16", vn)
+		cm, ok, _, _ := g.emitCatch(false, func() error {
+			ev := g.emitExpr(i.expr, lookup)
+			g.linef("%s = %s", vn, ev)
+			return nil
+		})
+		g.linef("_ = %s", cm)
+		g.linef("if %s {", ok)
+		fv := g.emitExpr(i.reason, lookup)
+		g.linef("%s = %s", vn, fv)
+		g.linef("}")
+		g.linef("_ = %s", vn)
+		varVars[i.name] = vn
+		return
+	}
+	ev := g.emitExpr(i.expr, lookup)
+	vn := g.fresh("l_" + i.name)
+	varVars[i.name] = vn
+	g.linef("%s := %s", vn, ev)
+	g.linef("_ = %s", vn)
+}
+
+func (g *tier1Go) emitMatchBind(i *instruction, varVars *map[string]string, lookup func(string) string) {
+	rows, rec := splitMatchRecourse(i.matchRows)
+	emitRows := func(colVars []string, done, res string) {
+		for _, row := range rows {
+			g.linef("if !%s {", done)
+			okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
+			if !allWild {
+				g.linef("if %s {", okVar)
+			}
+			g.linef("%s = true", done)
+			if row.failExpr != nil {
+				g.emitFail(row.failExpr, lookup)
+			} else {
+				ev := g.emitExpr(row.valExpr, lookup)
+				g.linef("%s = %s", res, ev)
+			}
+			if !allWild {
+				g.linef("}")
+			}
+			g.linef("}")
+		}
+		g.linef("_ = %s", done)
+	}
+	if rec == nil {
+		// Preserve colVars -> md -> l_<name> fresh() order for existing Tier 1/2a output (#314).
+		colVars := g.emitMatchCols(i.matchCols, lookup)
+		done := g.fresh("md")
+		res := g.fresh("l_" + i.name)
+		g.linef("%s := false", done)
+		g.linef("var %s []uint16", res)
+		emitRows(colVars, done, res)
+		g.linef("_ = %s", res)
+		(*varVars)[i.name] = res
+		return
+	}
+	res := g.fresh("l_" + i.name)
+	g.linef("var %s []uint16", res)
+	cm, ok, _, _ := g.emitCatch(false, func() error {
+		colVars := g.emitMatchCols(i.matchCols, lookup)
+		done := g.fresh("md")
+		g.linef("%s := false", done)
+		emitRows(colVars, done, res)
+		return nil
+	})
+	g.linef("if %s {", ok)
+	saved := maps.Clone(*varVars)
+	g.emitBindErrVar(rec.errVar, cm, *varVars)
+	if rec.failExpr != nil {
+		g.emitFail(rec.failExpr, lookup)
+	} else {
+		fv := g.emitExpr(rec.valExpr, lookup)
+		g.linef("%s = %s", res, fv)
+	}
+	*varVars = saved
+	g.linef("}")
+	g.linef("_ = %s", res)
+	(*varVars)[i.name] = res
+}
+
+func (g *tier1Go) emitMatchStmt(i *instruction, varVars *map[string]string, lookup func(string) string, loopStack []bool, emitOne func(*instruction) error, emitSeq func([]*instruction) error) error {
+	rows, rec := splitMatchRecourse(i.matchRows)
+	emitBody := func() error {
+		colVars := g.emitMatchCols(i.matchCols, lookup)
+		done := g.fresh("md")
+		g.linef("%s := false", done)
+		for _, row := range rows {
+			g.linef("if !%s {", done)
+			okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
+			if !allWild {
+				g.linef("if %s {", okVar)
+			}
+			g.linef("%s = true", done)
+			saved := maps.Clone(*varVars)
+			if err := emitOne(row.stmt); err != nil {
+				return err
+			}
+			*varVars = saved
+			if !allWild {
+				g.linef("}")
+			}
+			g.linef("}")
+		}
+		g.linef("_ = %s", done)
+		return nil
+	}
+	if rec == nil {
+		return emitBody()
+	}
+	canBreak := hasActiveLoop(loopStack) || g.catchBreakVar != ""
+	cm, ok, broke, err := g.emitCatch(canBreak, emitBody)
+	if err != nil {
+		return err
+	}
+	g.linef("if %s {", ok)
+	saved := maps.Clone(*varVars)
+	g.emitBindErrVar(rec.errVar, cm, *varVars)
+	if err := emitSeq(rec.body); err != nil {
+		return err
+	}
+	*varVars = saved
+	g.linef("}")
+	if broke != "" {
+		g.linef("if %s { %s }", broke, g.breakStmt())
+	}
+	return nil
+}
+
+func (g *tier1Go) emitRecourseTail(i *instruction, varVars *map[string]string, emitSeq func([]*instruction) error) error {
+	entryVars := maps.Clone(*varVars)
+	cm, ok, _, err := g.emitCatch(false, func() error {
+		return emitSeq(i.matchRows[0].body)
+	})
+	if err != nil {
+		return err
+	}
+	rec := i.matchRows[1]
+	g.linef("if %s {", ok)
+	*varVars = maps.Clone(entryVars)
+	g.emitBindErrVar(rec.errVar, cm, *varVars)
+	if err := emitSeq(rec.body); err != nil {
+		return err
+	}
+	g.linef("}")
+	*varVars = entryVars
+	return nil
+}
+
 // emitFari2 emits an executable Go program (and a placeholder Rust compile_error
 // since Rust runtime/template files are untouched in Tier 1) for a fari 2 program
 // that uses Tier 1 forms.
 func emitFari2(c *compiler, digest string) (*Sources, error) {
+	hasRuling, hasRecourse, _ := scanTier2Features(c.ir)
 	g := newTier1Go("fari_", "", c.sets, c.setOrder)
 	varVars := map[string]string{"input": "s.Input"}
 	var scopeStack []map[string]string
+	var loopStack []bool
+	var breakStack []string
 	lookup := func(name string) string { return varVars[name] }
 
 	goDefaults := "nil"
@@ -659,35 +1195,57 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 	} else {
 		g.linef("stage.Main(%q, %s, func(s *stage.Session) error {", digest, goDefaults)
 	}
+	g.emitTier2ResultVars(hasRuling, hasRecourse)
 
-	var emitOne func(i *instruction)
-	emitOne = func(i *instruction) {
+	var emitOne func(i *instruction) error
+	var emitSeq func(ir []*instruction) error
+	emitSeq = func(ir []*instruction) error {
+		releases := lastUses(ir)
+		for index, i := range ir {
+			if err := emitOne(i); err != nil {
+				return err
+			}
+			for _, name := range releases[index] {
+				g.linef("stage.Release(&v_%s)", name)
+			}
+		}
+		return nil
+	}
+	emitOne = func(i *instruction) error {
 		switch i.op {
 		case "rest":
 		case "memory":
-			g.linef("if err := s.Gorilla(%q, %d, %d); err != nil { return err }", i.name, i.count, i.page)
+			g.linef("if err := s.Gorilla(%q, %d, %d); err != nil { %s }", i.name, i.count, i.page, g.retFatal("err"))
 		case "repeat":
 			scopeStack = append(scopeStack, maps.Clone(varVars))
+			loopStack = append(loopStack, true)
+			breakStack = append(breakStack, g.catchBreakVar)
+			g.catchBreakVar = ""
 			g.linef("for range %d {", i.count)
 		case "break":
-			g.linef("break")
+			g.linef("%s", g.breakStmt())
 		case "recent":
 			scopeStack = append(scopeStack, maps.Clone(varVars))
+			loopStack = append(loopStack, true)
+			breakStack = append(breakStack, g.catchBreakVar)
+			g.catchBreakVar = ""
 			g.linef("for step := range %d {", i.count)
 			g.linef("lesson, ok, err := s.Recent(%d, step)", i.count)
-			g.linef("if err != nil { return err }")
+			g.linef("if err != nil { %s }", g.retFatal("err"))
 			g.linef("if !ok { break }")
 			lv, rv := g.fresh("l_"+i.left), g.fresh("l_"+i.right)
 			varVars[i.left], varVars[i.right] = lv, rv
 			g.linef("%s, %s := lesson.Observation.Tokens, lesson.Decision.Tokens", lv, rv)
 			g.linef("_, _ = %s, %s", lv, rv)
 		case "remember":
-			g.linef("if err := s.Remember(%d, %s, %s, %s); err != nil { return err }", i.num, lookup(i.left), lookup(i.right), i.threshold)
+			g.linef("if err := s.Remember(%d, %s, %s, %s); err != nil { %s }", i.num, lookup(i.left), lookup(i.right), i.threshold, g.retFatal("err"))
 		case "if":
 			if i.threshold != "" {
 				scopeStack = append(scopeStack, maps.Clone(varVars))
-				g.linef("if ok, err := s.Recalls(%d, %s, %s, %s); err != nil { return err } else if ok {", i.num, lookup(i.left), lookup(i.right), i.threshold)
-				return
+				loopStack = append(loopStack, false)
+				breakStack = append(breakStack, g.catchBreakVar)
+				g.linef("if ok, err := s.Recalls(%d, %s, %s, %s); err != nil { %s } else if ok {", i.num, lookup(i.left), lookup(i.right), i.threshold, g.retFatal("err"))
+				return nil
 			}
 			var okVar string
 			if i.cond != nil {
@@ -701,73 +1259,44 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 				g.linef("%s := %s", okVar, e)
 			}
 			scopeStack = append(scopeStack, maps.Clone(varVars))
+			loopStack = append(loopStack, false)
+			breakStack = append(breakStack, g.catchBreakVar)
 			g.linef("if %s {", okVar)
 		case "expect":
 			g.emitExpect(i.line, i.cond, i.left, i.test, i.right, i.reason, i.expectText, lookup)
 		case "fail":
-			g.emitFail(i.expr, lookup)
+			g.emitFailStmt(i, lookup)
+		case "ruling":
+			g.emitRuling(i, lookup)
+		case "recourse_ladder":
+			g.emitRecourseLadder(i, lookup)
+		case "recourse_tail":
+			return g.emitRecourseTail(i, &varVars, emitSeq)
 		case "bind":
-			ev := g.emitExpr(i.expr, lookup)
-			vn := g.fresh("l_" + i.name)
-			varVars[i.name] = vn
-			g.linef("%s := %s", vn, ev)
-			g.linef("_ = %s", vn)
+			g.emitBind(i, varVars, lookup)
 		case "match_bind":
-			colVars := g.emitMatchCols(i.matchCols, lookup)
-			done := g.fresh("md")
-			res := g.fresh("l_" + i.name)
-			g.linef("%s := false", done)
-			g.linef("var %s []uint16", res)
-			for _, row := range i.matchRows {
-				g.linef("if !%s {", done)
-				okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
-				if !allWild {
-					g.linef("if %s {", okVar)
-				}
-				g.linef("%s = true", done)
-				if row.failExpr != nil {
-					g.emitFail(row.failExpr, lookup)
-				} else {
-					ev := g.emitExpr(row.valExpr, lookup)
-					g.linef("%s = %s", res, ev)
-				}
-				if !allWild {
-					g.linef("}")
-				}
-				g.linef("}")
-			}
-			g.linef("_ = %s", done)
-			g.linef("_ = %s", res)
-			varVars[i.name] = res
+			g.emitMatchBind(i, &varVars, lookup)
 		case "match_stmt":
-			colVars := g.emitMatchCols(i.matchCols, lookup)
-			done := g.fresh("md")
-			g.linef("%s := false", done)
-			for _, row := range i.matchRows {
-				g.linef("if !%s {", done)
-				okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
-				if !allWild {
-					g.linef("if %s {", okVar)
-				}
-				g.linef("%s = true", done)
-				saved := maps.Clone(varVars)
-				emitOne(row.stmt)
-				varVars = saved
-				if !allWild {
-					g.linef("}")
-				}
-				g.linef("}")
-			}
-			g.linef("_ = %s", done)
+			return g.emitMatchStmt(i, &varVars, lookup, loopStack, emitOne, emitSeq)
 		case "else":
 			varVars = maps.Clone(scopeStack[len(scopeStack)-1])
 			g.linef("} else {")
 		case "end":
 			varVars = scopeStack[len(scopeStack)-1]
 			scopeStack = scopeStack[:len(scopeStack)-1]
+			loopStack = loopStack[:len(loopStack)-1]
+			g.catchBreakVar = breakStack[len(breakStack)-1]
+			breakStack = breakStack[:len(breakStack)-1]
 			g.linef("}")
 		case "serve":
-			g.linef("if err := s.Serve(%d, %q, %s); err != nil { return err }", i.num, i.name, lookup(i.copyName))
+			if i.cond != nil {
+				uc := g.emitCond(i.cond, lookup)
+				g.linef("if !%s {", uc)
+			}
+			g.linef("if err := s.Serve(%d, %q, %s); err != nil { %s }", i.num, i.name, lookup(i.copyName), g.retFatal("err"))
+			if i.cond != nil {
+				g.linef("}")
+			}
 		case "send":
 			prefix := fmt.Sprintf("%d, %q, %q, %q", i.num, i.name, i.who, i.kind)
 			gp := "[]uint16{" + numbers(i.tokens) + "}"
@@ -781,20 +1310,25 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 			gc := fmt.Sprintf("s.Send(%s, %s, %s)", prefix, gp, gr)
 			if i.used {
 				g.linef("v_%s, err := %s", i.name, gc)
-				g.linef("if err != nil { return err }")
+				g.linef("if err != nil { %s }", g.retFatal("err"))
 				varVars[i.name] = "v_" + i.name + ".Tokens"
 			} else {
-				g.linef("if _, err := %s; err != nil { return err }", gc)
+				g.linef("if _, err := %s; err != nil { %s }", gc, g.retFatal("err"))
 			}
 		}
+		return nil
 	}
 
-	releases := lastUses(c.ir)
-	for index, i := range c.ir {
-		emitOne(i)
-		for _, name := range releases[index] {
-			g.linef("stage.Release(&v_%s)", name)
-		}
+	if err := emitSeq(c.ir); err != nil {
+		return nil, err
+	}
+	if hasRuling {
+		g.needFmt = true
+		g.linef("if fariRuling != \"\" { fmt.Printf(\"ruling: %%s value=%%q reason=%%q\\n\", fariRuling, fariRulingVal, fariRulingReason) }")
+	}
+	if hasRecourse {
+		g.needFmt = true
+		g.linef("if len(fariRecourse) > 0 { fmt.Printf(\"recourse: %%q\\n\", fariRecourse) }")
 	}
 	if len(c.namedInputs) > 0 {
 		g.linef("return nil")
@@ -844,12 +1378,12 @@ func collectRoutesFari2(ir []*instruction, routes map[string]string, paths *[]st
 			routes[i.name] = fmt.Sprintf("route%d", len(*paths))
 			*paths = append(*paths, i.name)
 		}
-		if i.op == "match_stmt" {
-			for _, row := range i.matchRows {
-				if row.stmt != nil && row.stmt.op == "serve" && routes[row.stmt.name] == "" {
-					routes[row.stmt.name] = fmt.Sprintf("route%d", len(*paths))
-					*paths = append(*paths, row.stmt.name)
-				}
+		for _, row := range i.matchRows {
+			if row.stmt != nil {
+				collectRoutesFari2([]*instruction{row.stmt}, routes, paths)
+			}
+			if len(row.body) > 0 {
+				collectRoutesFari2(row.body, routes, paths)
 			}
 		}
 	}
@@ -881,7 +1415,8 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 		fieldByPath[path] = field
 		fields = append(fields, routeField{path: path, varName: routes[path], field: field})
 	}
-	direct := opt.Route != "" && returnsRoute(c.ir, opt.Route)
+	hasRuling, hasRecourse, hasTier2Ctrl := scanTier2Features(c.ir)
+	direct := opt.Route != "" && returnsRoute(c.ir, opt.Route) && !hasTier2Ctrl
 
 	resultType := "string"
 	zero := `""`
@@ -981,12 +1516,23 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 	if opt.Route == "" {
 		g.linef("var last []uint16")
 	}
+	g.emitTier2ResultVars(hasRuling, hasRecourse)
 
 	var scopeStack []map[string]string
+	var loopStack []bool
+	var breakStack []string
 	streams := make(map[string][]string)
 	lookup := func(name string) string { return varVars[name] }
 
 	var emitOne func(i *instruction) error
+	emitSeq := func(ir []*instruction) error {
+		for _, i := range ir {
+			if err := emitOne(i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	emitOne = func(i *instruction) error {
 		switch i.op {
 		case "rest":
@@ -1004,7 +1550,7 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 			g.linef("%s := %s", wv, exprStr)
 			g.linef("_ = %s", wv)
 			if i.copyName != "" && (i.kind == "say" || i.kind == "teach" || i.kind == "part" || i.kind == "clarify") {
-				g.linef("if len(%s) == 0 { %s }", wv, g.fail(fmt.Sprintf("line %d: %s: empty utterance", i.num, i.name)))
+				g.linef("if len(%s) == 0 { %s }", wv, g.failFatal(fmt.Sprintf("line %d: %s: empty utterance", i.num, i.name)))
 			}
 			switch i.kind {
 			case "part":
@@ -1043,79 +1589,48 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 				g.linef("%s := %s", okVar, cmp)
 			}
 			scopeStack = append(scopeStack, maps.Clone(varVars))
+			loopStack = append(loopStack, false)
+			breakStack = append(breakStack, g.catchBreakVar)
 			g.linef("if %s {", okVar)
 		case "expect":
 			g.emitExpect(i.line, i.cond, i.left, i.test, i.right, i.reason, i.expectText, lookup)
 		case "fail":
-			g.emitFail(i.expr, lookup)
+			g.emitFailStmt(i, lookup)
+		case "ruling":
+			g.emitRuling(i, lookup)
+		case "recourse_ladder":
+			g.emitRecourseLadder(i, lookup)
+		case "recourse_tail":
+			return g.emitRecourseTail(i, &varVars, emitSeq)
 		case "bind":
-			ev := g.emitExpr(i.expr, lookup)
-			vn := g.fresh("l_" + i.name)
-			varVars[i.name] = vn
-			g.linef("%s := %s", vn, ev)
-			g.linef("_ = %s", vn)
+			g.emitBind(i, varVars, lookup)
 		case "match_bind":
-			colVars := g.emitMatchCols(i.matchCols, lookup)
-			done := g.fresh("md")
-			res := g.fresh("l_" + i.name)
-			g.linef("%s := false", done)
-			g.linef("var %s []uint16", res)
-			for _, row := range i.matchRows {
-				g.linef("if !%s {", done)
-				okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
-				if !allWild {
-					g.linef("if %s {", okVar)
-				}
-				g.linef("%s = true", done)
-				if row.failExpr != nil {
-					g.emitFail(row.failExpr, lookup)
-				} else {
-					ev := g.emitExpr(row.valExpr, lookup)
-					g.linef("%s = %s", res, ev)
-				}
-				if !allWild {
-					g.linef("}")
-				}
-				g.linef("}")
-			}
-			g.linef("_ = %s", done)
-			g.linef("_ = %s", res)
-			varVars[i.name] = res
+			g.emitMatchBind(i, &varVars, lookup)
 		case "match_stmt":
-			colVars := g.emitMatchCols(i.matchCols, lookup)
-			done := g.fresh("md")
-			g.linef("%s := false", done)
-			for _, row := range i.matchRows {
-				g.linef("if !%s {", done)
-				okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
-				if !allWild {
-					g.linef("if %s {", okVar)
-				}
-				g.linef("%s = true", done)
-				saved := maps.Clone(varVars)
-				if err := emitOne(row.stmt); err != nil {
-					return err
-				}
-				varVars = saved
-				if !allWild {
-					g.linef("}")
-				}
-				g.linef("}")
-			}
-			g.linef("_ = %s", done)
+			return g.emitMatchStmt(i, &varVars, lookup, loopStack, emitOne, emitSeq)
 		case "repeat":
 			scopeStack = append(scopeStack, maps.Clone(varVars))
+			loopStack = append(loopStack, true)
+			breakStack = append(breakStack, g.catchBreakVar)
+			g.catchBreakVar = ""
 			g.linef("for range %d {", i.count)
 		case "break":
-			g.linef("break")
+			g.linef("%s", g.breakStmt())
 		case "else":
 			varVars = maps.Clone(scopeStack[len(scopeStack)-1])
 			g.linef("} else {")
 		case "end":
 			varVars = scopeStack[len(scopeStack)-1]
 			scopeStack = scopeStack[:len(scopeStack)-1]
+			loopStack = loopStack[:len(loopStack)-1]
+			g.catchBreakVar = breakStack[len(breakStack)-1]
+			breakStack = breakStack[:len(breakStack)-1]
 			g.linef("}")
 		case "serve":
+			if i.cond != nil {
+				uc := g.emitCond(i.cond, lookup)
+				g.linef("if !%s {", uc)
+			}
 			rvar := routes[i.name]
 			if !direct {
 				g.linef("if %s != \"\" { %s }", rvar, g.fail(fmt.Sprintf("line %d: duplicate route %s", i.num, i.name)))
@@ -1131,21 +1646,28 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 			} else {
 				g.linef("%s = %s", rvar, tv)
 			}
+			if i.cond != nil {
+				g.linef("}")
+			}
 		default:
 			return i.err("Go libraries require stateless streams, unsupported operation %q", i.op)
 		}
 		return nil
 	}
 
-	for _, i := range c.ir {
-		if err := emitOne(i); err != nil {
-			return nil, err
-		}
+	if err := emitSeq(c.ir); err != nil {
+		return nil, err
 	}
 
 	if opt.Route == "" {
 		g.needSlices = true
 		g.linef("result := %s{Last: slices.Clone(last), Routes: make(map[string]string)}", resultType)
+		if hasRuling {
+			g.linef("result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason")
+		}
+		if hasRecourse {
+			g.linef("result.Recourse = fariRecourse")
+		}
 		for _, path := range paths {
 			rvar := routes[path]
 			if field, ok := fieldByPath[path]; ok {
