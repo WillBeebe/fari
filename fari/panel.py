@@ -22,6 +22,10 @@ from pathlib import Path
 MODELS = ("gpt-6.3-astra", "gpt-6.2-astra")
 PREFIX = "No tools or external actions. Reply in 130 words or less. "
 QUESTIONS = {
+    "harmonics": (
+        "Build standalone fari/beat_harmonics.py using only numpy. augment(x,y) takes measured real numeric finite normalized amplitudes shape (n,6) in [0,1] with fundamental C E G then overtone C E G, and integer note/rest labels (n,) from 0..3, n positive. Return (new_x,new_y) where the rows are 3 stacked copies: unchanged, fundamentals masked to zero, overtones masked to zero. Include rests in all three. Map all rows to nine features: six unchanged or masked amplitudes then three per-pitch maxima across the two octaves. Expose the same transform as expand(x) for arbitrary unmasked input shape (6,) or (n,6) preserving rank. Strict ValueError for invalid data. Compact deterministic no mutation or IO.",
+        "Build standalone fari/beat_pairs.py using numpy only. Function contrast(new,old) accepts two nonempty equal shape bool or 0/1 integer success matrices (23,n) of paired trials, with listeners as rows. Return dict of Python numbers with keys gains (old misses new gets right), losses (old gets right new misses), delta (mean new minus old), lower and upper (2.5 and 97.5 percentiles of mean delta from resampling listeners as clusters, numpy default_rng(110003).integers(23,size=(10000,23))). Strict ValueError for invalid data, no IO, no mutation, compact deterministic code.",
+    ),
     "perception": (
         "Build standalone fari/beat_senses.py with numpy only. One causal observation. measure(rgb,pcm) accepts uint8 (24,36,3) and mono int16 (2000,) sampled at 16kHz. Return tuple of 13 Python int nibbles clipped 0..15 rounded nearest: mean intensity of top four rows across all axes /17 (ambient lamp), mean intensity of remaining rows in each of 3 equal vertical strips / 3 (three values averaging all channels), then mean of each RGB channel across remaining rows /3 (three), then Hann rfft amplitudes scaled 2/sum(window)/900, taking peak within 14Hz of each of 262,330,392,524,660,784 Hz (six). Strict ValueError on wrong shapes or dtype. Compact deterministic code, no mutation, no IO.",
         "Build standalone fari/beat_choice.py using numpy only. fit(x,y,k) fits ridge least squares with lambda .15 to x nonempty n by d numeric real finite features in [0,1], y n integer labels 0..k-1, Python int k>=2. Append intercept column, regularize it too, return weights (d+1,k) against one-hot targets. choose(pulls,rewards,order) returns Python int arm, vector inputs shape (3,): nonnegative integer counts, finite real total rewards 0..pulls, integer priority permutation 0..2. Return first untried in order else maximize mean reward plus 0.32*sqrt(log(1+sum(pulls))/pulls), ties within 1e-10 resolve in order. Strict invalid input ValueError. Compact deterministic code, no IO or mutation.",
@@ -158,6 +162,7 @@ def plan(panel="design", models=MODELS):
         "afterthought",
         "recognition",
         "perception",
+        "harmonics",
     )
     if build:
         criteria = "Return a standalone Python module as plain source only."

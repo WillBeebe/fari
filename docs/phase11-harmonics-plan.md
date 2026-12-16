@@ -1,0 +1,7 @@
+# Phase XI · Missing harmonics
+
+Exploratory follow-up. In the first scored pass, 75 of 110 false disputes occurred with harmonic dropout. All 311 wrong notes in that setting were mistaken for rests. Freeze those results. Change only the fusion hearing head by augmenting independent local practice beats with each octave masked in turn and adding per-pitch maxima. Keep the original two specialist models and visual heads.
+
+Use another balanced 22-wave rotation, with new scores per listener, fresh noise and the same lamp assignments. Retain specialist histories. Clear only the replaced arm’s counts in each lamp so that it gets one new audition. In parallel, evaluate the old bank on identical received glyphs with the same reset and its own counterfactual feedback. Also replay the old bank continuing without a reset. Use paired listener-cluster intervals. Show both gains and regressions. Do not combine this pass with the first test.
+
+Then freeze selection and play each supplied, mechanically valid anonymous workshop entry and repair to every seat. Pair each with an identical audio negative under another visual brief. Keep the editor-assisted entry and repairs separate, including repeated compositions. The four-round baseline contributed no playable passing example. This checks transfer of workshop scores through simulated sensors. It cannot evaluate the authors or workshop reasoning. Report overlaps with earlier local scores. Do not feed any of these verdicts into training or settlement.
