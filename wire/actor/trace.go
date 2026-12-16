@@ -21,10 +21,12 @@ import (
 
 // Options are shared by generated executables and the dual-backend runner.
 type Options struct {
-	Memory     string
-	Timeout    time.Duration
-	JSON, Text bool
-	WAV        string
+	Memory                           string
+	Timeout                          time.Duration
+	JSON, Text                       bool
+	WAV                              string
+	Mailbox, Peer, Events, Interrupt string
+	Worker                           bool
 }
 
 // ParseOptions accepts arguments without the executable name.
@@ -37,10 +39,21 @@ func ParseOptions(args []string, stderr io.Writer) (Options, error) {
 	fs.BoolVar(&o.JSON, "json", false, "emit one verified exchange per line in await order")
 	fs.BoolVar(&o.Text, "text", false, "read printable ASCII from symbol pairs")
 	fs.StringVar(&o.WAV, "wav", "", "render requests and replies to a new stereo WAV")
+	fs.StringVar(&o.Mailbox, "mailbox", "", "private durable actor directory")
+	fs.StringVar(&o.Peer, "peer", "", "destination SSH alias=/absolute/worker or local=loopback")
+	fs.StringVar(&o.Events, "events", "", "write a new metadata-only migration log")
+	fs.StringVar(&o.Interrupt, "interrupt-after", "", "exercise recovery by ending the isolated worker after this ticket commits, before reply")
+	fs.BoolVar(&o.Worker, "worker", false, "serve the actor on a private Comlink stdio stream")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
 	switch {
+	case (o.Worker || o.Peer != "" || o.Events != "" || o.Interrupt != "") && o.Mailbox == "":
+		return o, errors.New("durable options require -mailbox DIR")
+	case o.Interrupt != "" && (!actorName.MatchString(o.Interrupt) || o.Peer == ""):
+		return o, errors.New("interruption requires a remote ticket and -peer")
+	case o.Worker && (o.Peer != "" || o.Memory != "" || o.Events != "" || o.JSON || o.Text || o.WAV != ""):
+		return o, errors.New("worker accepts only a mailbox and timeout")
 	case fs.NArg() != 0:
 		return o, errors.New("unexpected argument")
 	case o.Timeout <= 0:

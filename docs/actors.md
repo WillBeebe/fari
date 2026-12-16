@@ -1,5 +1,7 @@
 # Actors over Comlink
 
+For durable actors, bounded supervision and remote ownership, see [Moving a live listener](migration.md).
+
 Give each actor a name and a mailbox. Give a role one handler per message kind. Send to several peers, then choose which answer to wait for first.
 
 ```fari
@@ -55,7 +57,7 @@ The text output is `high`, `high`, `low`, `low`, `low`, `again`, one line per ve
 
 The top level declares all actors and handlers before sending. It owns the schedule and tickets. Handlers can decide how to answer but cannot wait on another mailbox. This keeps circular conversations possible without allowing a handler to block its own mailbox. Sending to yourself, an unknown recipient or a role without a handler fails compilation. Every send needs exactly one await. A runtime error stops the program and cancels pending work. There is no automatic retry after uncertain delivery.
 
-Within one mailbox, `previous` is the preceding verified **request from this sender**, initially empty. It advances after the handler returns successfully. A different sender cannot overwrite it. Actors can use the same role without sharing this table. A new process starts with empty mailboxes and empty previous-message tables.
+Within one mailbox, `previous` is the preceding verified **request from this sender**, initially empty. It advances after the handler returns successfully. A different sender cannot overwrite it. Actors can use the same role without sharing this table. By default a new process starts with empty mailboxes and empty previous-message tables. With `-mailbox DIR`, the schedule resumes from its saved tickets and replies.
 
 A request has 1–256 symbols, or up to 128 printable ASCII bytes. Using an empty reply as a request fails at runtime. Actor names, roles, parameter names, tickets and bindings start with a lowercase ASCII letter and continue with lowercase letters, digits or underscores, up to 64 characters. `observation`, `decision` and `previous` are reserved word bindings.
 
@@ -63,11 +65,11 @@ Programs are bounded to 64 actors, 32 outstanding requests per recipient and 256
 
 ## What crosses the wire
 
-Each ticket opens a fresh encrypted Comlink conversation between two disposable local handsets. The circuit binding covers the source digest, actor names and ticket. The recipient verifies the signed Nexum request before calling the handler. The response cites that exact request. Only a verified response reaches `await`. The trace carries IDs and roots for inspection. Offline inspection of a trace alone cannot verify signatures.
+Each local ticket opens a fresh encrypted Comlink conversation between two disposable local handsets. A migrated listener uses a shared Comlink channel with a separate signed Nexum exchange per ticket. The circuit binding covers the source digest, actor names and ticket. The recipient verifies the signed Nexum request before calling the handler. The response cites that exact request. Only a verified response reaches `await`. The trace carries IDs and roots for inspection. Offline inspection of a trace alone cannot verify signatures.
 
 The Go and Rust executables each compile the schedule, handlers and decisions. Both use the same Go mailbox, Comlink, Nexum and timeline runtime. Rust invokes it through a checked C interface. The default `faric run` executes both, validates each trace independently, compares routes, tickets, symbols, kinds and reply source lines in await order, then publishes the Go trace. Fresh signing identities give different IDs and roots on every run. The optional WAV plays request and reply parts in that same order using [Fari’s score](source.md#listen-and-verify). It is a sonification of symbols.
 
-The actor runtime currently stays inside one process per target. The actor names identify local roles in this run. They do not grant authority over a Mother’s home. There are no remote deployments, durable mailbox writes or model calls. Actor programs use a separate top-level form from the two-handset stream, loop and HTTP programs.
+The default actor runtime stays inside one process per target. [Supervised actors](migration.md) can persist mailboxes and move a listener to an explicitly configured peer. Neither mode grants authority over a Mother’s home or invokes a model. Actor programs use a separate top-level form from the two-handset stream, loop and HTTP programs.
 
 ## Sensory memory
 

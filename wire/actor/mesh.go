@@ -1,5 +1,5 @@
-// Package actor runs named Fari actors in one process. Each exchange opens
-// its own local Comlink circuit and returns the two verified Nexum receipts.
+// Package actor schedules named Fari actors on local or migrated mailboxes.
+// Each exchange returns a verified pair of Nexum receipts.
 package actor
 
 import (
@@ -61,6 +61,7 @@ type request struct {
 	cancel                 context.CancelFunc
 	from, to, ticket, kind string
 	tokens                 []uint16
+	dispatch               func(context.Context) (Result, error)
 	taken                  atomic.Bool
 	ready                  chan struct{}
 	result                 Result
@@ -139,6 +140,11 @@ func actorSymbols(tokens []uint16) bool {
 // Send takes ownership of a copy of the symbols and never waits for space.
 // Only accepted submissions consume a ticket.
 func (m *Mesh) Send(from, to, ticket, kind string, tokens []uint16) (*Future, error) {
+	return m.send(from, to, ticket, kind, tokens, nil)
+}
+
+// The same FIFO, deadline and single-consumption rules apply after migration.
+func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch func(context.Context) (Result, error)) (*Future, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.ctx.Err(); err != nil {
@@ -157,7 +163,7 @@ func (m *Mesh) Send(from, to, ticket, kind string, tokens []uint16) (*Future, er
 		return nil, errors.New("expected say or teach with 1..256 symbols")
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	req := &request{ctx: ctx, cancel: cancel, from: from, to: to, ticket: ticket, kind: kind, tokens: slices.Clone(tokens), ready: make(chan struct{})}
+	req := &request{dispatch: dispatch, ctx: ctx, cancel: cancel, from: from, to: to, ticket: ticket, kind: kind, tokens: slices.Clone(tokens), ready: make(chan struct{})}
 	select {
 	case m.boxes[to] <- req:
 		m.tickets[ticket] = true
@@ -218,6 +224,10 @@ func (r *request) run(digest string, handler Handler) {
 		r.cancel()
 	}()
 	if r.err = r.ctx.Err(); r.err != nil {
+		return
+	}
+	if r.dispatch != nil {
+		r.result, r.err = r.dispatch(r.ctx)
 		return
 	}
 	binding := sha256.Sum256([]byte(strings.Join([]string{"fari/actor/1", digest, r.from, r.to, r.ticket}, "\x00")))

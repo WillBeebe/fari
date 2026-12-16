@@ -70,6 +70,13 @@ mod actor_runtime {
             input_size: usize,
             output_size: usize,
         ) -> c_int;
+        fn FariActorControl(
+            handle: usize,
+            op: *const c_char,
+            name: *const c_char,
+            arg: *const c_char,
+            limit: c_int,
+        ) -> c_int;
         fn FariActorSpawn(handle: usize, name: *const c_char, role: *const c_char) -> c_int;
         fn FariActorSend(
             handle: usize,
@@ -149,6 +156,28 @@ mod actor_runtime {
 
     #[allow(dead_code)]
     impl Script {
+        pub(super) fn control(
+            &self,
+            op: &str,
+            name: &str,
+            arg: &str,
+            limit: i32,
+        ) -> Result<(), ()> {
+            let op = string(op)?;
+            let name = string(name)?;
+            let arg = string(arg)?;
+            // SAFETY: control is confined to startup. Go copies every
+            // string before storing a rule or changing actor state.
+            let status = unsafe {
+                FariActorControl(self.0, op.as_ptr(), name.as_ptr(), arg.as_ptr(), limit)
+            };
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+
         pub(super) fn spawn(&self, name: &str, role: &str) -> Result<(), ()> {
             let name = string(name)?;
             let role = string(role)?;

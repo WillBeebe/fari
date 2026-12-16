@@ -68,6 +68,18 @@ func actorHandle(h C.uintptr_t) (e *actorExecution) {
 	return e
 }
 
+//export FariActorControl
+func FariActorControl(h C.uintptr_t, op, name, arg *C.char, limit C.int) C.int {
+	e := actorHandle(h)
+	if e == nil {
+		return -1
+	}
+	if op == nil || name == nil || arg == nil {
+		return e.status(errors.New("missing native actor control"))
+	}
+	return e.status(e.script.Control(C.GoString(op), C.GoString(name), C.GoString(arg), int(limit)))
+}
+
 //export FariActorSpawn
 func FariActorSpawn(h C.uintptr_t, name, role *C.char) C.int {
 	e := actorHandle(h)

@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
@@ -11,14 +12,20 @@ import (
 // Actor programs have a checked setup phase, a sequence of nonblocking
 // submissions and joins, and pure, total per-message reply handlers.
 type actorProgram struct {
-	memory   string
-	retain   int
-	spawns   []actorSpawn
-	handlers []actorHandler
-	ops      []actorOp
+	memory      string
+	retain      int
+	supervisors []actorControl
+	spawns      []actorSpawn
+	handlers    []actorHandler
+	ops         []actorOp
 }
 
-type actorSpawn struct{ name, role string }
+type actorControl struct {
+	op, name, arg string
+	limit         int
+}
+
+type actorSpawn struct{ name, role, supervisor string }
 type actorHandler struct {
 	role, kind, param string
 	body              *reaction
@@ -26,6 +33,7 @@ type actorHandler struct {
 
 type actorOp struct {
 	line
+	control                      actorControl
 	ticket, from, to, kind, bind string
 	payload                      actorValue
 }
@@ -129,12 +137,47 @@ func (c *compiler) reaction(param string, depth int, owner line) (*reaction, err
 	return r, nil
 }
 
+func parseSupervisor(l line, f []string) (actorControl, error) {
+	var ctl actorControl
+	if (len(f) != 4 && (len(f) != 6 || f[2] != "under" || !identifier.MatchString(f[3]))) ||
+		!identifier.MatchString(f[1]) || f[len(f)-2] != "restarts" {
+		return ctl, l.err("expected supervisor NAME [under PARENT] restarts LIMIT")
+	}
+	raw := f[len(f)-1]
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > 16 || strconv.Itoa(n) != raw {
+		return ctl, l.err("expected a restart limit from 0 to 16")
+	}
+	ctl = actorControl{op: "supervisor", name: f[1], limit: n}
+	if len(f) == 6 {
+		ctl.arg = f[3]
+	}
+	return ctl, nil
+}
+
+func parseSpawn(l line, f []string) (actorSpawn, error) {
+	var a actorSpawn
+	if len(f) >= 4 && f[len(f)-2] == "under" {
+		a.supervisor = f[len(f)-1]
+		f = f[:len(f)-2]
+	}
+	if (len(f) != 2 && (len(f) != 4 || f[2] != "as")) || !identifier.MatchString(f[1]) ||
+		!identifier.MatchString(f[len(f)-1]) || a.supervisor != "" && !identifier.MatchString(a.supervisor) {
+		return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
+	}
+	a.name, a.role = f[1], f[len(f)-1]
+	return a, nil
+}
+
 func (c *compiler) actors(digest string) (*Sources, error) {
 	p := actorProgram{memory: c.memory}
 	if p.memory != "" {
 		p.retain = c.ir[0].count
 	}
-	roles := map[string]string{}
+	supervisors := map[string]bool{}
+	actors := map[string]actorSpawn{}
+	paused := map[string]line{}
+	migrated := map[string]bool{}
 	handlers := map[string]bool{}
 	submitted := map[string]actorOp{}
 	pending := map[string]bool{}
@@ -145,22 +188,44 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 		c.lines = c.lines[1:]
 		f := strings.Fields(l.text)
 		switch {
+		case f[0] == "supervisor" && (len(f) < 2 || f[1] != "="):
+			if len(p.spawns) != 0 {
+				return nil, l.err("declare supervisors before spawning actors")
+			}
+			ctl, err := parseSupervisor(l, f)
+			if err != nil {
+				return nil, err
+			}
+			if supervisors[ctl.name] {
+				return nil, l.err("duplicate supervisor %q", ctl.name)
+			}
+			if ctl.arg != "" && !supervisors[ctl.arg] {
+				return nil, l.err("unknown supervisor parent %q", ctl.arg)
+			}
+			supervisors[ctl.name] = true
+			p.supervisors = append(p.supervisors, ctl)
 		case len(f) > 1 && f[0] == "spawn" && f[1] != "=":
 			if len(p.ops) != 0 {
-				return nil, l.err("spawn actors before sending")
+				return nil, l.err("spawn actors before sending or changing actor state")
 			}
-			if (len(f) != 2 && (len(f) != 4 || f[2] != "as")) || !identifier.MatchString(f[1]) || !identifier.MatchString(f[len(f)-1]) {
-				return nil, l.err("expected spawn NAME or spawn NAME as ROLE")
+			a, err := parseSpawn(l, f)
+			if err != nil {
+				return nil, err
 			}
-			name, role := f[1], f[len(f)-1]
-			if roles[name] != "" {
-				return nil, l.err("duplicate actor %q", name)
+			if actors[a.name].name != "" {
+				return nil, l.err("duplicate actor %q", a.name)
 			}
-			if len(roles) >= 64 {
+			if supervisors[a.name] {
+				return nil, l.err("actor %q conflicts with supervisor", a.name)
+			}
+			if a.supervisor != "" && !supervisors[a.supervisor] {
+				return nil, l.err("unknown supervisor %q", a.supervisor)
+			}
+			if len(actors) >= 64 {
 				return nil, l.err("at most 64 actors")
 			}
-			roles[name] = role
-			p.spawns = append(p.spawns, actorSpawn{name, role})
+			actors[a.name] = a
+			p.spawns = append(p.spawns, a)
 		case len(f) > 1 && f[0] == "when" && f[1] != "=":
 			if len(p.ops) != 0 {
 				return nil, l.err("define handlers before sending")
@@ -183,16 +248,57 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 			}
 			c.lines = c.lines[1:]
 			p.handlers = append(p.handlers, actorHandler{role, kind, param, body})
+		case (f[0] == "pause" || f[0] == "resume" || f[0] == "migrate") && (len(f) < 2 || f[1] != "="):
+			move := f[0] == "migrate"
+			if (!move && len(f) != 2) || (move && (len(f) != 4 || f[2] != "to" || !identifier.MatchString(f[3]))) {
+				return nil, l.err("expected pause NAME, resume NAME or migrate NAME to DESTINATION")
+			}
+			ctl := actorControl{op: f[0], name: f[1]}
+			name := ctl.name
+			if actors[name].supervisor == "" {
+				return nil, l.err("%s requires a spawned, supervised actor", ctl.op)
+			}
+			if migrated[name] {
+				return nil, l.err("actor %q already migrated", name)
+			}
+			_, stopped := paused[name]
+			if ctl.op == "pause" {
+				if stopped {
+					return nil, l.err("actor %q already paused", name)
+				}
+				// The cut must be clear in both directions. An unawaited
+				// ticket counts even if its handler may have finished.
+				for ticket := range pending {
+					call := submitted[ticket]
+					if call.from == name || call.to == name {
+						return nil, l.err("cannot pause %s with outstanding tickets", name)
+					}
+				}
+				paused[name] = l
+			} else {
+				if !stopped {
+					return nil, l.err("%s requires a paused actor", ctl.op)
+				}
+				delete(paused, name)
+				if move {
+					ctl.arg = f[3]
+					migrated[name] = true
+				}
+			}
+			p.ops = append(p.ops, actorOp{line: l, control: ctl})
 		case actorSend.MatchString(l.text):
 			m := actorSend.FindStringSubmatch(l.text)
 			op := actorOp{line: l, ticket: m[1], from: m[2], to: m[3], kind: m[4]}
 			if _, ok := submitted[op.ticket]; ok || bindings[op.ticket] != "" || reservedWord(op.ticket) {
 				return nil, l.err("duplicate or reserved ticket %q", op.ticket)
 			}
-			if roles[op.from] == "" || roles[op.to] == "" || op.from == op.to {
+			if actors[op.from].name == "" || actors[op.to].name == "" || op.from == op.to {
 				return nil, l.err("send requires distinct spawned actors")
 			}
-			if !handlers[roles[op.to]+"/"+op.kind] {
+			if _, ok := paused[op.from]; ok || migrated[op.from] {
+				return nil, l.err("cannot send from paused or migrated actor %q", op.from)
+			}
+			if !handlers[actors[op.to].role+"/"+op.kind] {
 				return nil, l.err("no %s handler for %s", op.kind, op.to)
 			}
 			v, err := actorPayload(l, m[5])
@@ -225,6 +331,9 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 				return nil, l.err("unknown or consumed ticket %q", ticket)
 			}
 			call := submitted[ticket]
+			if _, ok := paused[call.to]; ok {
+				return nil, l.err("cannot await a reply from paused actor %q", call.to)
+			}
 			if bind != "" {
 				if _, ok := submitted[bind]; ok || bindings[bind] != "" || reservedWord(bind) {
 					return nil, l.err("duplicate or reserved reply name %q", bind)
@@ -235,7 +344,12 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 			delete(pending, ticket)
 			p.ops = append(p.ops, actorOp{line: l, ticket: ticket, bind: bind})
 		default:
-			return nil, l.err("expected spawn, when, a named send or await")
+			return nil, l.err("expected spawn, supervisor, when, pause, resume, migrate, a named send or await")
+		}
+	}
+	for _, a := range p.spawns {
+		if l, ok := paused[a.name]; ok {
+			return nil, l.err("actor %q still paused at end of program", a.name)
 		}
 	}
 	if len(submitted) == 0 {

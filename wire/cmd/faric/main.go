@@ -123,6 +123,10 @@ func command(args []string) error {
 		if err := run.Start(); err != nil {
 			return err
 		}
+		// A local supervised actor can launch another instance of its own binary.
+		if files.Actors {
+			return run.Wait()
+		}
 		// Unix keeps the running executable alive even after unlinking its path.
 		cleanupErr := os.RemoveAll(tmp)
 		return errors.Join(cleanupErr, run.Wait())

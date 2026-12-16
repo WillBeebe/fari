@@ -106,7 +106,7 @@ func Generate(src []byte) (*Sources, error) {
 	}
 	if len(c.lines) > 0 {
 		first := strings.Fields(c.lines[0].text)
-		if (first[0] == "when" || first[0] == "spawn") && (len(first) < 2 || first[1] != "=") {
+		if (first[0] == "when" || first[0] == "spawn" || first[0] == "supervisor") && (len(first) < 2 || first[1] != "=") {
 			if defaults != nil {
 				return nil, c.lines[0].err("actor programs use messages instead of input")
 			}

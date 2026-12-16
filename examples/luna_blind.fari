@@ -1,0 +1,56 @@
+fari 1
+# Select fresh sensory words after both binaries have been compiled.
+memory sensory
+    codec gorilla
+    retain 1
+    persist
+end
+
+supervisor house restarts 1
+supervisor voices under house restarts 2
+spawn ada under house
+spawn somerville under house
+spawn luna as listener under voices
+
+when listener receives <teach> as phrase
+    reply <refer> $decision
+end
+
+when listener receives <say> as cue
+    if cue == observation
+        reply <refer> $decision
+    else
+        reply <echo> $previous
+    end
+end
+
+when somerville receives <say> as note
+    reply <echo> $note
+end
+
+# Both messages reach Luna before her mailbox pauses.
+first = send ada to luna <teach> $decision
+second = send somerville to luna <teach> $decision
+await second
+await first
+
+# These two requests must wait for the new owner.
+pause luna
+east = send ada to luna <say> $observation
+west = send somerville to luna <say> $observation
+aside = send ada to somerville <say> "still here"
+await aside
+migrate luna to elora
+
+await west
+await east
+
+# New traffic has to reach that same owner and see the newer state.
+morning = send ada to luna <say> "again"
+evening = send somerville to luna <say> "again"
+await morning
+await evening
+
+# Does she remember her own choice as well as the other two?
+home = send ada to luna <say> "home"
+await home

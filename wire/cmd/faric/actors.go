@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,15 @@ func compareActors(goPath, rustPath string, args []string, stdout, stderr io.Wri
 		return err
 	}
 	common := []string{"-json", "-timeout", opts.Timeout.String()}
+	if opts.Worker {
+		return errors.New("run the deployed native binary in worker mode")
+	}
+	if opts.Peer != "" {
+		common = append(common, "-peer", opts.Peer)
+	}
+	if opts.Interrupt != "" {
+		common = append(common, "-interrupt-after", opts.Interrupt)
+	}
 	if opts.Memory != "" {
 		common = append(common, "-memory", opts.Memory)
 	}
@@ -35,7 +45,15 @@ func compareActors(goPath, rustPath string, args []string, stdout, stderr io.Wri
 		// and socket cleanup to finish before the outer process watchdog.
 		deadline := time.Now().Add(opts.Timeout).Add(250 * time.Millisecond)
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
-		cmd := exec.CommandContext(ctx, path, common...)
+		flags := slices.Clone(common)
+		name := []string{"go", "rust"}[i]
+		if opts.Mailbox != "" {
+			flags = append(flags, "-mailbox", filepath.Join(opts.Mailbox, name))
+		}
+		if opts.Events != "" {
+			flags = append(flags, "-events", opts.Events+"."+name)
+		}
+		cmd := exec.CommandContext(ctx, path, flags...)
 		cmd.WaitDelay = time.Second
 		data, err := cmd.Output()
 		expired := ctx.Err()

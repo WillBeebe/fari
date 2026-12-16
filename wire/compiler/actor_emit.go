@@ -33,12 +33,24 @@ func program(s *actor.Script)error{
 `, digest, p.memory, p.retain)
 	r.WriteString(actorsRust)
 	fmt.Fprintf(&r, "\nfn main(){run(%q,%q,%d);}\n#[allow(unused_variables)]\nfn program(s:&Script)->Result<(),()>{\n", digest, p.memory, p.retain)
+	control := func(c actorControl) {
+		fmt.Fprintf(&g, "if err:=s.Control(%q,%q,%q,%d);err!=nil{return err}\n", c.op, c.name, c.arg, c.limit)
+		fmt.Fprintf(&r, "s.control(%q,%q,%q,%d)?;\n", c.op, c.name, c.arg, c.limit)
+	}
+	for _, c := range p.supervisors {
+		control(c)
+	}
 	for _, a := range p.spawns {
+		if a.supervisor != "" {
+			control(actorControl{op: "watch", name: a.name, arg: a.supervisor})
+		}
 		fmt.Fprintf(&g, "if err:=s.Spawn(%q,%q);err!=nil{return err}\n", a.name, a.role)
 		fmt.Fprintf(&r, "s.spawn(%q,%q)?;\n", a.name, a.role)
 	}
 	for _, op := range p.ops {
 		switch {
+		case op.control.op != "":
+			control(op.control)
 		case op.from != "":
 			source, gv, rv := "", "nil", "&[]"
 			switch v := op.payload; {
