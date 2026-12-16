@@ -206,19 +206,25 @@ func withPairContext(ctx context.Context, proto, bundle string, fn func(*Pair) e
 	if err != nil {
 		return err
 	}
+	pairErr := func(err error) error {
+		if stopped := ctx.Err(); stopped != nil {
+			return stopped
+		}
+		return err
+	}
 	a, err := connect(ctx, dir, issuer, "a", "b")
 	if err != nil {
-		return err
+		return pairErr(err)
 	}
 	defer a.phone.Close()
 	b, err := connect(ctx, dir, issuer, "b", "a")
 	if err != nil {
-		return err
+		return pairErr(err)
 	}
 	defer b.phone.Close()
 	call, err := pair(ctx, proto, a, b, bundle)
 	if err != nil {
-		return err
+		return pairErr(err)
 	}
 	s := &session{ctx: ctx, lim: lim, call: call, a: a, b: b, parts: make(map[string][]uint16)}
 	defer func() {
