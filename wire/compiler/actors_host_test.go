@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"bytes"
-	"go/format"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,17 +36,6 @@ chk = send conductor to echoer <say> $res
 got = await chk
 expect got == res
 `
-
-func assertGofmtCanonical(t *testing.T, label string, src []byte) {
-	t.Helper()
-	formatted, err := format.Source(src)
-	if err != nil {
-		t.Fatalf("%s: format.Source failed: %v\n%s", label, err, src)
-	}
-	if !bytes.Equal(src, formatted) {
-		t.Fatalf("%s: generated Go is not gofmt-canonical", label)
-	}
-}
 
 func TestActorHostRolesLoweringAndGofmtParity(t *testing.T) {
 	files, err := Generate([]byte(hostRoundProgram))

@@ -3,15 +3,28 @@ package compiler
 import (
 	"maps"
 	"regexp"
-	"strconv"
-	"strings"
 )
 
+// Retained until Stage 1B migrates fari2.go, actors.go, and thread_pool.go to isIdent.
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 func bound(l line, raw string, max int) (int, error) {
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 || n > max || strconv.Itoa(n) != raw {
+	if len(raw) == 0 || raw[0] < '1' || raw[0] > '9' {
+		return 0, l.err("expected an integer from 1 to %d", max)
+	}
+	n := int(raw[0] - '0')
+	for i := 1; i < len(raw); i++ {
+		c := raw[i]
+		if c < '0' || c > '9' {
+			return 0, l.err("expected an integer from 1 to %d", max)
+		}
+		d := int(c - '0')
+		if n > (max-d)/10 {
+			return 0, l.err("expected an integer from 1 to %d", max)
+		}
+		n = n*10 + d
+	}
+	if n > max {
 		return 0, l.err("expected an integer from 1 to %d", max)
 	}
 	return n, nil
@@ -24,49 +37,76 @@ func (c *compiler) declaration() error {
 		return nil
 	}
 	l := c.lines[0]
-	fields := strings.Fields(l.text)
-	if fields[0] != "memory" || len(fields) > 1 && fields[1] == "=" {
+	w1, rest := splitFirstField(l.text)
+	if w1 != "memory" {
 		return nil
 	}
-	if len(fields) != 2 || c.checkBindName(l, fields[1]) != nil {
+	w2, tail := splitFirstField(rest)
+	if w2 == "=" {
+		return nil
+	}
+	if w2 == "" || tail != "" || !isIdent(w2) || c.checkBindName(l, w2) != nil {
 		return l.err("expected memory NAME")
 	}
-	c.memory = fields[1]
+	c.memory = w2
 	ins := &instruction{line: l, op: "memory", name: c.memory, page: 16}
-	seen := map[string]bool{}
+	var seenCodec, seenPersist, seenRetain, seenPage bool
 	c.lines = c.lines[1:]
 	for len(c.lines) > 0 {
 		option := c.lines[0]
 		c.lines = c.lines[1:]
-		f := strings.Fields(option.text)
 		if option.text == "end" {
-			if !seen["codec"] || !seen["persist"] || !seen["retain"] {
+			if !seenCodec || !seenPersist || !seenRetain {
 				return l.err("memory requires codec gorilla, retain N and persist")
 			}
 			c.ir = append(c.ir, ins)
 			return nil
 		}
-		if seen[f[0]] {
-			return option.err("duplicate memory option %s", f[0])
-		}
-		seen[f[0]] = true
-		switch {
-		case len(f) == 2 && f[0] == "codec" && f[1] == "gorilla":
-		case option.text == "persist":
-		case len(f) == 2 && (f[0] == "retain" || f[0] == "page"):
-			limit := c.lim.MemoryPageRows
-			if f[0] == "retain" {
-				limit = 1 << 20
+		k, orest := splitFirstField(option.text)
+		v, otail := splitFirstField(orest)
+		switch k {
+		case "codec":
+			if seenCodec {
+				return option.err("duplicate memory option %s", k)
 			}
-			n, err := bound(option, f[1], limit)
+			seenCodec = true
+			if v != "gorilla" || otail != "" {
+				return option.err("expected codec gorilla, retain N, page N or persist")
+			}
+		case "persist":
+			if seenPersist {
+				return option.err("duplicate memory option %s", k)
+			}
+			seenPersist = true
+			if option.text != "persist" {
+				return option.err("expected codec gorilla, retain N, page N or persist")
+			}
+		case "retain":
+			if seenRetain {
+				return option.err("duplicate memory option %s", k)
+			}
+			seenRetain = true
+			if v == "" || otail != "" {
+				return option.err("expected codec gorilla, retain N, page N or persist")
+			}
+			n, err := bound(option, v, 1<<20)
 			if err != nil {
 				return err
 			}
-			if f[0] == "retain" {
-				ins.count = n
-			} else {
-				ins.page = n
+			ins.count = n
+		case "page":
+			if seenPage {
+				return option.err("duplicate memory option %s", k)
 			}
+			seenPage = true
+			if v == "" || otail != "" {
+				return option.err("expected codec gorilla, retain N, page N or persist")
+			}
+			n, err := bound(option, v, c.lim.MemoryPageRows)
+			if err != nil {
+				return err
+			}
+			ins.page = n
 		default:
 			return option.err("expected codec gorilla, retain N, page N or persist")
 		}
@@ -78,31 +118,44 @@ func (c *compiler) declaration() error {
 // rights refer to local frames, and it cannot consume an outer question.
 // Checking the body once therefore covers every iteration, including nested
 // loops. The runtime creates fresh frame IDs on each trip through the body.
-func (c *compiler) loop(l line, f []string) error {
+func (c *compiler) loop(l line) error {
 	if err := c.finish(); err != nil {
 		return l.err("finish streams before loop: %v", err)
 	}
 	ins := &instruction{line: l}
+	f0, rest := splitFirstField(l.text)
+	f1, rest := splitFirstField(rest)
+	var countRaw string
 	switch {
-	case f[0] == "repeat" && len(f) == 2:
+	case f0 == "repeat" && f1 != "" && rest == "":
 		ins.op = "repeat"
-	case f[0] == "for" && len(f) == 7 && f[3] == "in" && f[5] == "last":
-		if c.memory == "" || f[4] != c.memory {
-			return l.err("unknown memory %q", f[4])
+		countRaw = f1
+	case f0 == "for":
+		f2, r2 := splitFirstField(rest)
+		f3, r3 := splitFirstField(r2)
+		f4, r4 := splitFirstField(r3)
+		f5, r5 := splitFirstField(r4)
+		f6, tail := splitFirstField(r5)
+		if f6 == "" || tail != "" || f3 != "in" || f5 != "last" {
+			return l.err("expected repeat N or for observation decision in NAME last N")
 		}
-		ins.op, ins.left, ins.right = "recent", f[1], f[2]
-		if f[1] == f[2] {
+		if c.memory == "" || f4 != c.memory {
+			return l.err("unknown memory %q", f4)
+		}
+		ins.op, ins.left, ins.right = "recent", f1, f2
+		if f1 == f2 {
 			return l.err("loop bindings must be distinct")
 		}
-		for _, name := range f[1:3] {
-			if err := c.checkBindName(l, name); err != nil {
+		for _, name := range [2]string{f1, f2} {
+			if !isIdent(name) || c.checkBindName(l, name) != nil {
 				return l.err("invalid or duplicate loop binding %q", name)
 			}
 		}
+		countRaw = f6
 	default:
 		return l.err("expected repeat N or for observation decision in NAME last N")
 	}
-	n, err := bound(l, f[len(f)-1], c.lim.LoopCount)
+	n, err := bound(l, countRaw, c.lim.LoopCount)
 	if err != nil {
 		return err
 	}
@@ -118,7 +171,12 @@ func (c *compiler) loop(l line, f []string) error {
 		c.names[ins.right] = value{count: 15}
 	}
 	start := c.work
-	if err := c.block(); err != nil {
+	c.blockDepth++
+	c.loopDepth++
+	err = c.block()
+	c.loopDepth--
+	c.blockDepth--
+	if err != nil {
 		return err
 	}
 	if len(c.lines) == 0 || c.lines[0].text != "end" {

@@ -4,7 +4,6 @@ package compare
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/WillBeebe/fari/wire/internal/output"
 	"github.com/WillBeebe/fari/wire/link"
@@ -29,6 +29,19 @@ type traceFrame struct {
 	link.Receipt
 	StreamVersion stage.StreamVersion `json:",omitempty"`
 	parent        int
+}
+
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // Each execution has fresh signing keys. Compare edges by frame number,
@@ -50,10 +63,8 @@ func decodeTrace(data []byte) ([]traceFrame, error) {
 		if f.StreamVersion > stage.StreamV1 || len(frames) > 0 && f.StreamVersion != frames[0].StreamVersion {
 			return nil, fmt.Errorf("invalid or mixed stream version at frame %d", len(frames)+1)
 		}
-		_, idErr := hex.DecodeString(f.ID)
-		_, rootErr := hex.DecodeString(f.Root)
 		if f.Seq != len(frames)+1 || f.Line < 1 || f.Name == "" || f.Kind == "" || (f.From != "a" && f.From != "b") ||
-			len(f.ID) != 64 || len(f.Root) != 64 || idErr != nil || rootErr != nil || seen[f.ID] != 0 {
+			!isHex64(f.ID) || !isHex64(f.Root) || seen[f.ID] != 0 {
 			return nil, fmt.Errorf("invalid receipt at frame %d", len(frames)+1)
 		}
 		f.parent = seen[f.ReplyTo]
@@ -144,31 +155,39 @@ func Streams(goPath, rustPath string, args []string, stdout, stderr io.Writer, l
 	var primary []byte
 	var traces [2][]traceFrame
 	var failures [2]error
-	for i, path := range []string{goPath, rustPath} {
-		cmd := exec.Command(path, common...)
-		if *wav != "" {
-			cmd.Args = append(cmd.Args, "-wav", paths[i])
-		}
-		var diag bytes.Buffer
-		cmd.Stderr = &diag
-		data, err := cmd.Output()
-		if err == nil {
-			traces[i], err = decodeTrace(data)
-			if err == nil && diag.Len() != 0 {
-				if store.Dir != "" {
-					err = json.Unmarshal(diag.Bytes(), &plans[i])
-				} else {
-					err = json.Unmarshal(diag.Bytes(), &plans[i].Routes)
+	var wg sync.WaitGroup
+	for i, path := range [2]string{goPath, rustPath} {
+		wg.Add(1)
+		go func(i int, path string) {
+			defer wg.Done()
+			cmdArgs := make([]string, len(common), len(common)+2)
+			copy(cmdArgs, common)
+			if *wav != "" {
+				cmdArgs = append(cmdArgs, "-wav", paths[i])
+			}
+			cmd := exec.Command(path, cmdArgs...)
+			var diag bytes.Buffer
+			cmd.Stderr = &diag
+			data, err := cmd.Output()
+			if err == nil {
+				traces[i], err = decodeTrace(data)
+				if err == nil && diag.Len() != 0 {
+					if store.Dir != "" {
+						err = json.Unmarshal(diag.Bytes(), &plans[i])
+					} else {
+						err = json.Unmarshal(diag.Bytes(), &plans[i].Routes)
+					}
 				}
 			}
-		}
-		if err != nil {
-			failures[i] = fmt.Errorf("%s: %w %s", []string{"Go", "Rust"}[i], err, strings.TrimSpace(diag.String()))
-		}
-		if i == 0 {
-			primary = data
-		}
+			if err != nil {
+				failures[i] = fmt.Errorf("%s: %w %s", [2]string{"Go", "Rust"}[i], err, strings.TrimSpace(diag.String()))
+			}
+			if i == 0 {
+				primary = data
+			}
+		}(i, path)
 	}
+	wg.Wait()
 	if err := errors.Join(failures[:]...); err != nil {
 		return err
 	}
@@ -204,15 +223,24 @@ func Streams(goPath, rustPath string, args []string, stdout, stderr io.Writer, l
 		primary = rendered.Bytes()
 	}
 	if *wav != "" {
-		a, err := wavDigest(paths[0])
-		if err != nil {
-			return err
+		var digests [2]string
+		var wavErrs [2]error
+		var wavWG sync.WaitGroup
+		for i := range 2 {
+			wavWG.Add(1)
+			go func(i int) {
+				defer wavWG.Done()
+				digests[i], wavErrs[i] = wavDigest(paths[i])
+			}(i)
 		}
-		b, err := wavDigest(paths[1])
-		if err != nil {
-			return err
+		wavWG.Wait()
+		if wavErrs[0] != nil {
+			return wavErrs[0]
 		}
-		if a != b {
+		if wavErrs[1] != nil {
+			return wavErrs[1]
+		}
+		if digests[0] != digests[1] {
 			return errors.New("Go and Rust produced different WAV audio")
 		}
 		// Match the temporary file's identity before publishing its link.

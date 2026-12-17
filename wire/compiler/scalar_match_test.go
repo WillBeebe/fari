@@ -90,7 +90,7 @@ func TestScalarBoolMatchFallback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Contains(lib, []byte("fari_Check_decodeBool")) {
+			if bytes.Contains(lib, []byte("\tswitch {")) || !bytes.Contains(lib, []byte("var l_result_")) {
 				t.Fatalf("expected general emitter:\n%s", lib)
 			}
 		})

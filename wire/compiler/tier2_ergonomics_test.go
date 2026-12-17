@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"go/format"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -693,88 +694,164 @@ end
 }
 
 func TestTier2ErgonomicsPilotFixturesParity(t *testing.T) {
-	// Verbatim pilot programs from nectere-fari-decisions (AC5).
-	// split_hint has no string inputs, so its generated Go is byte-identical to pre-t2e (a7731cfe / ca430f2d).
-	// member_pin_policy and task_tier have string inputs, so their encodeText helper shifts 2048 -> 65536.
+	// Verbatim pilot programs compiled by the optimized native-typed Fari 2 emitter.
 	cases := []struct {
-		name     string
-		pkg      string
-		fn       string
-		route    string
-		src      string
-		wantPre  string
-		wantPost string
-		usesText bool
+		name  string
+		pkg   string
+		fn    string
+		route string
+		src   string
+		want  string
 	}{
 		{
-			name:     "member_pin_policy",
-			pkg:      "swarm",
-			fn:       "DecideMemberPinPolicy",
-			src:      pilotMemberPinPolicy,
-			wantPre:  "2f297d11f2ea6239",
-			wantPost: "3825ae33c319c16c",
-			usesText: true,
+			name: "member_pin_policy",
+			pkg:  "swarm",
+			fn:   "DecideMemberPinPolicy",
+			src:  pilotMemberPinPolicy,
+			want: "ba74cb40a5ad65e3",
 		},
 		{
-			name:     "task_tier",
-			pkg:      "placement",
-			fn:       "ClassifyTaskTier",
-			src:      pilotTaskTier,
-			wantPre:  "48075daa82db8349",
-			wantPost: "53126c148a967176",
-			usesText: true,
+			name: "task_tier",
+			pkg:  "placement",
+			fn:   "ClassifyTaskTier",
+			src:  pilotTaskTier,
+			want: "8a666fee4dc66370",
 		},
 		{
-			name:     "split_hint_route",
-			pkg:      "routing",
-			fn:       "DecideGraphSplitHint",
-			route:    "/emit",
-			src:      pilotSplitHint,
-			wantPre:  "a7731cfecd4e32cd",
-			wantPost: "a7731cfecd4e32cd",
-			usesText: false,
+			name:  "split_hint_route",
+			pkg:   "routing",
+			fn:    "DecideGraphSplitHint",
+			route: "/emit",
+			src:   pilotSplitHint,
+			want:  "7ae4f2c20a6438fa",
 		},
 		{
-			name:     "split_hint_full",
-			pkg:      "routing",
-			fn:       "DecideGraphSplitHintFull",
-			src:      pilotSplitHint,
-			wantPre:  "ca430f2d5ef033ff",
-			wantPost: "ca430f2d5ef033ff",
-			usesText: false,
+			name: "split_hint_full",
+			pkg:  "routing",
+			fn:   "DecideGraphSplitHintFull",
+			src:  pilotSplitHint,
+			want: "1d2c6adaf79accfa",
 		},
 	}
+	genByName := make(map[string][]byte, len(cases))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := Compile([]byte(tc.src)); err != nil {
 				t.Fatalf("Compile: %v", err)
 			}
-			out, err := CompileGoLibrary([]byte(tc.src), GoLibraryOptions{
+			opts := GoLibraryOptions{
 				Package:  tc.pkg,
 				Function: tc.fn,
 				Route:    tc.route,
-			})
+			}
+			out, err := CompileGoLibrary([]byte(tc.src), opts)
 			if err != nil {
 				t.Fatalf("CompileGoLibrary: %v", err)
 			}
+			out2, err := CompileGoLibrary([]byte(tc.src), opts)
+			if err != nil {
+				t.Fatalf("CompileGoLibrary second call: %v", err)
+			}
+			if !bytes.Equal(out, out2) {
+				t.Fatalf("CompileGoLibrary output is not deterministic")
+			}
 			assertStdlibOnly(t, tc.name+".go", out)
+			formatted, err := format.Source(out)
+			if err != nil {
+				t.Fatalf("format.Source: %v", err)
+			}
+			if !bytes.Equal(out, formatted) {
+				t.Fatalf("output is not gofmt-canonical")
+			}
 			got := fmt.Sprintf("%x", sha256.Sum256(out))[:16]
-			if got != tc.wantPost {
-				t.Errorf("sha256 prefix = %s, want %s", got, tc.wantPost)
+			if got != tc.want {
+				t.Errorf("sha256 prefix = %s, want %s", got, tc.want)
 			}
-			if tc.usesText {
-				// Replacing only the two 65536 encodeText lines back to 2048 must recover the exact pre-t2e digest.
-				reverted := strings.Replace(string(out),
-					"if len(s) > 65536 {\n\t\treturn nil, errors.New(\"string input exceeds 65536 ASCII bytes\")\n\t}",
-					"if len(s) > 2048 {\n\t\treturn nil, errors.New(\"string input exceeds 2048 ASCII bytes\")\n\t}",
-					1)
-				revHex := fmt.Sprintf("%x", sha256.Sum256([]byte(reverted)))[:16]
-				if revHex != tc.wantPre {
-					t.Errorf("reverted sha256 prefix = %s, want pre-t2e %s (unexpected diff beyond encodeText 2048->65536)", revHex, tc.wantPre)
-				}
-			}
+			genByName[tc.name] = out
 		})
 	}
+	t.Run("runtime_parity", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module pilotparity\n\ngo 1.24\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files := []struct {
+			subdir string
+			file   string
+			key    string
+		}{
+			{"swarm", "member_pin.go", "member_pin_policy"},
+			{"placement", "task_tier.go", "task_tier"},
+			{"routing", "split_hint_route.go", "split_hint_route"},
+			{"routing", "split_hint_full.go", "split_hint_full"},
+		}
+		for _, f := range files {
+			sub := filepath.Join(dir, f.subdir)
+			if err := os.MkdirAll(sub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sub, f.file), genByName[f.key], 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		driver := `package pilotparity_test
+
+import (
+	"testing"
+
+	"pilotparity/placement"
+	"pilotparity/routing"
+	"pilotparity/swarm"
+)
+
+func TestPilotParityExec(t *testing.T) {
+	if _, err := swarm.DecideMemberPinPolicy(swarm.DefaultDecideMemberPinPolicyInput()); err != nil {
+		t.Fatalf("DecideMemberPinPolicy(default): %v", err)
+	}
+	if _, err := placement.ClassifyTaskTier(placement.DefaultClassifyTaskTierInput()); err != nil {
+		t.Fatalf("ClassifyTaskTier(default): %v", err)
+	}
+	for _, tc := range []struct {
+		churn, prior, paths, errs uint64
+		want                      string
+	}{
+		{0, 0, 0, 0, "no"},
+		{2, 0, 4, 2, "yes"},
+		{1, 1, 4, 2, "yes"},
+		{1, 0, 4, 2, "no"},
+		{2, 0, 3, 2, "no"},
+		{2, 0, 4, 1, "no"},
+	} {
+		in := routing.DefaultDecideGraphSplitHintInput()
+		in.ChurnCount, in.PriorSwitches, in.OwnedPathCount, in.RecentErrors = tc.churn, tc.prior, tc.paths, tc.errs
+		got, err := routing.DecideGraphSplitHint(in)
+		if err != nil {
+			t.Fatalf("DecideGraphSplitHint(%+v): %v", tc, err)
+		}
+		if got != tc.want {
+			t.Fatalf("DecideGraphSplitHint(%+v) = %q, want %q", tc, got, tc.want)
+		}
+		inFull := routing.DefaultDecideGraphSplitHintFullInput()
+		inFull.ChurnCount, inFull.PriorSwitches, inFull.OwnedPathCount, inFull.RecentErrors = tc.churn, tc.prior, tc.paths, tc.errs
+		res, err := routing.DecideGraphSplitHintFull(inFull)
+		if err != nil {
+			t.Fatalf("DecideGraphSplitHintFull(%+v): %v", tc, err)
+		}
+		if res.Emit != tc.want || res.Routes["/emit"] != tc.want {
+			t.Fatalf("DecideGraphSplitHintFull(%+v) = (%q, %q), want %q", tc, res.Emit, res.Routes["/emit"], tc.want)
+		}
+	}
+}
+`
+		if err := os.WriteFile(filepath.Join(dir, "parity_test.go"), []byte(driver), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("go", "test", "-count=1", "./...")
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("runtime parity go test failed: %v\n%s", err, out)
+		}
+	})
 }
 
 const pilotMemberPinPolicy = `# Member model-pin and cascade spillover truth tables (Tier 1 Fari 2 forms).
@@ -1065,3 +1142,450 @@ end
 choice = a <say> $emit
 serve /emit $choice
 `
+
+func TestFari2GofmtCanonicality(t *testing.T) {
+	assertGofmt := func(t *testing.T, label string, out []byte) {
+		t.Helper()
+		formatted, err := format.Source(out)
+		if err != nil {
+			t.Fatalf("%s: format.Source failed: %v\n%s", label, err, out)
+		}
+		if !bytes.Equal(out, formatted) {
+			gotLines := strings.Split(string(out), "\n")
+			wantLines := strings.Split(string(formatted), "\n")
+			for i := 0; i < len(gotLines) || i < len(wantLines); i++ {
+				var gl, wl string
+				if i < len(gotLines) {
+					gl = gotLines[i]
+				}
+				if i < len(wantLines) {
+					wl = wantLines[i]
+				}
+				if gl != wl {
+					t.Errorf("%s: differs from gofmt at line %d:\n  got:  %q\n  want: %q", label, i+1, gl, wl)
+					break
+				}
+			}
+		}
+	}
+
+	examples, err := filepath.Glob(filepath.Join("..", "..", "examples", "fari2", "*.fari"))
+	if err != nil {
+		t.Fatalf("glob examples/fari2: %v", err)
+	}
+	if len(examples) == 0 {
+		t.Fatalf("expected examples/fari2/*.fari")
+	}
+	for _, path := range examples {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		name := filepath.Base(path)
+		t.Run("example_exec_"+name, func(t *testing.T) {
+			out, err := Compile(raw)
+			if err != nil {
+				t.Fatalf("Compile %s: %v", name, err)
+			}
+			assertGofmt(t, name+" exec", out)
+		})
+		t.Run("example_lib_"+name, func(t *testing.T) {
+			out, err := CompileGoLibrary(raw, GoLibraryOptions{Package: "example"})
+			if err != nil {
+				if strings.Contains(err.Error(), "actor programs require the executable target") {
+					t.Skip(err)
+				}
+				t.Fatalf("CompileGoLibrary %s: %v", name, err)
+			}
+			assertGofmt(t, name+" lib", out)
+		})
+	}
+
+	inline := []struct {
+		name  string
+		src   string
+		route string
+	}{
+		{"pilot_member_pin", pilotMemberPinPolicy, ""},
+		{"pilot_task_tier", pilotTaskTier, ""},
+		{"pilot_split_hint_full", pilotSplitHint, ""},
+		{"pilot_split_hint_route", pilotSplitHint, "/emit"},
+		{"encore_catch_loop", `fari 2
+input x 0
+repeat 3
+encore 2
+  if x == 0
+    break
+  end
+  q = 10 divided by x
+  expect q > 0
+recourse as err
+  z = err
+  grant z
+end
+end
+grant x
+`, ""},
+		{"refrain_poly", `fari 2
+input n 1
+input s "hi"
+refrain add1(a)
+  return a plus 1
+end
+refrain unused(a)
+  return a
+end
+x = add1(n)
+y = add1(<01>)
+expect x == 2
+grant s
+`, ""},
+		{"sets_1_3_18_and_str_ops", `fari 2
+input line "alpha beta"
+set s1 "one"
+set s3 "a bb ccc"
+set s18 "k01 k02 k03 k04 k05 k06 k07 k08 k09 k10 k11 k12 k13 k14 k15 k16 k17 k18"
+t = trim line
+l = lower t
+f = first of l
+r = after l
+c = count of l
+expect f in s1 or f in s3 or f in s18 or any l in s1 or all l in s3 or none l in s18 or l starts s3 or l ends s1 or l contains s3 and (c > 0 or r == "beta")
+grant true
+`, ""},
+		{"between_prefer_best_and_guards", `fari 2
+input raw <00>
+input n 5
+fail "bad range" unless n between 1 and 10
+p = prefer raw over "fallback"
+b = best of "x" : n, "y" : 3 by lowest
+m = match n | p
+  between 1 and 10 | "fallback" -> "hit"
+  _ | _ -> "miss"
+end
+expect m == "hit" or p == b
+s = a <say> $m
+serve /out $s unless n == 0
+`, ""},
+		{"decisions_dedup_sets_and_routes", `fari 2
+set sh "alpha beta"
+decision d1
+input x "alpha"
+set loc1 "x1 x2"
+set loc_dup1 "same1 same2"
+if x in sh and x in loc1 and x in loc_dup1
+  a1 = a <say> "ok"
+  serve /res $a1
+else
+  deny because "bad"
+end
+end
+decision d2
+input x "beta"
+set loc2 "y1"
+set loc_dup2 "same1 same2"
+if x in loc2 or x in loc_dup2
+  a1 = a <say> "ok2"
+  serve /res $a1
+else
+  grant false
+end
+end
+`, ""},
+	}
+	for _, tc := range inline {
+		t.Run("inline_exec_"+tc.name, func(t *testing.T) {
+			out, err := Compile([]byte(tc.src))
+			if err != nil {
+				t.Fatalf("Compile %s: %v", tc.name, err)
+			}
+			assertGofmt(t, tc.name+" exec", out)
+		})
+		t.Run("inline_lib_"+tc.name, func(t *testing.T) {
+			out, err := CompileGoLibrary([]byte(tc.src), GoLibraryOptions{
+				Package: "testpkg",
+				Route:   tc.route,
+			})
+			if err != nil {
+				t.Fatalf("CompileGoLibrary %s: %v", tc.name, err)
+			}
+			assertGofmt(t, tc.name+" lib", out)
+		})
+	}
+}
+
+func TestFari2RegressionDefects(t *testing.T) {
+	// 1. Shared hoisted slice pool across decisions and refrains (no def_0/lit_0 collisions or missing vars).
+	hoistSrc := `fari 2
+refrain check_tag(x)
+  expect x == <01><02> or x == <05><06>
+  return true
+end
+decision d1
+  input g <01><02>
+  ok = check_tag(g)
+  expect ok == true
+  a1 = a <say> "d1_ok"
+  serve /out $a1
+end
+decision d2
+  input g <03><04>
+  input raw <00>
+  ok2 = check_tag(<05><06>)
+  expect ok2 == true and (raw == <01><02> or g == <03><04>)
+  a2 = a <say> "d2_ok"
+  serve /out $a2
+end
+`
+	// 2. Nested constant ifs in exec mode with/without send and missing else (wrapStack alignment).
+	nestedIfSrc := `fari 2
+input flag 0
+if 1 == 1
+  x = a <say> "outer"
+  if 1 == 1
+    y = b <say> "inner" @x
+    serve /ok $y
+  end
+end
+if 1 == 1
+  noop = "ok"
+  if 1 == 2
+    unused = a <say> "dead"
+  end
+  expect noop == "ok"
+end
+if 1 == 1
+  skip = "no_send_in_then"
+  expect skip == "no_send_in_then"
+else
+  w = a <say> "dead_else"
+  serve /bad $w
+end
+if 1 == 2
+  nope = a <say> "dead_then"
+else
+  live = a <say> "live_else"
+  if 1 == 1
+    live2 = b <say> "inner_live_else" @live
+    serve /elseok $live2
+  end
+end
+`
+	// 3. expect folds constant bindings in both condition and reason for specialized refrains.
+	expectConstSrc := `fari 2
+input want 6
+refrain add1(a)
+  return a plus 1
+end
+refrain reason_tag(a)
+  if a == 5
+    return "tag_five"
+  end
+  return "tag_other"
+end
+k = 5
+expect add1(k) == want because reason_tag(k)
+grant true
+`
+	// 4. match preserves left-to-right fallible ==/!= RHS errors even with later false literal cols,
+	//    while still short-circuiting later fallible columns when an earlier pure column is false.
+	matchFallibleSrc := `fari 2
+input d 0
+input x 5
+v = match x | 0
+  == (10 divided by d) | == 999 -> "hit_err"
+  _ | _ -> "miss"
+end
+grant v
+`
+	matchShortCircuitSrc := `fari 2
+input d 0
+input x 5
+v = match x | 0
+  == 1 | == (10 divided by d) -> "hit_sc"
+  _ | _ -> "miss_sc"
+end
+grant v
+`
+	// 5 (gen 2 #1). Exec-mode send $num passed to refrain must match repSlice specialization in both refCollector and emitCall.
+	execSendRefrainSrc := `fari 2
+input n 5
+refrain add1(a)
+  return a plus 1
+end
+x = a <say> $n
+expect add1(x) == 6
+res = b <say> "ok" @x
+serve /ok $res
+`
+	// 6 (gen 2 #2). isPureExpr must check repUint64 on exprMinMax operands so untagged non-canonical tokens fail at runtime.
+	minMaxUntaggedSrc := `fari 2
+input raw <00><01>
+expect min(raw, 5) >= 0
+grant true
+`
+	minMaxPreferUntaggedSrc := `fari 2
+input raw <00><01>
+expect min(prefer raw over 5, 1) >= 0
+grant true
+`
+	// 7. isSendLastDead must not elide Result.Last across else/end branch boundaries.
+	ifElseLastSrc := `fari 2
+input flag 1
+if flag == 1
+  x = a <say> "then_v"
+else
+  y = a <say> "else_v"
+end
+grant true
+`
+
+	// Check gofmt + compile for all regression programs (exec & lib).
+	for _, tc := range []struct {
+		name, src string
+	}{
+		{"hoist_decisions_refrains", hoistSrc},
+		{"nested_const_if", nestedIfSrc},
+		{"expect_const_refrain", expectConstSrc},
+		{"match_fallible_eq", matchFallibleSrc},
+		{"match_short_circuit_eq", matchShortCircuitSrc},
+		{"exec_send_refrain", execSendRefrainSrc},
+		{"minmax_untagged", minMaxUntaggedSrc},
+		{"if_else_last", ifElseLastSrc},
+	} {
+		execGo, err := Compile([]byte(tc.src))
+		if err != nil {
+			t.Fatalf("%s Compile: %v", tc.name, err)
+		}
+		if fmtExec, err := format.Source(execGo); err != nil {
+			t.Fatalf("%s exec format.Source: %v\n%s", tc.name, err, execGo)
+		} else if !bytes.Equal(execGo, fmtExec) {
+			t.Fatalf("%s exec not gofmt-canonical", tc.name)
+		}
+		libGo, err := CompileGoLibrary([]byte(tc.src), GoLibraryOptions{Package: "regpkg"})
+		if err != nil {
+			t.Fatalf("%s CompileGoLibrary: %v", tc.name, err)
+		}
+		if fmtLib, err := format.Source(libGo); err != nil {
+			t.Fatalf("%s lib format.Source: %v\n%s", tc.name, err, libGo)
+		} else if !bytes.Equal(libGo, fmtLib) {
+			t.Fatalf("%s lib not gofmt-canonical", tc.name)
+		}
+	}
+
+	// Build & execute all generated libraries + nestedIf exec in temp module.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module regtest\n\ngo 1.24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeLib := func(pkg, file, src string) {
+		out, err := CompileGoLibrary([]byte(src), GoLibraryOptions{Package: pkg})
+		if err != nil {
+			t.Fatalf("CompileGoLibrary %s: %v", pkg, err)
+		}
+		p := filepath.Join(dir, pkg)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, file), out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLib("hoistpkg", "hoist.go", hoistSrc)
+	writeLib("expectpkg", "expect.go", expectConstSrc)
+	writeLib("matchfailpkg", "matchfail.go", matchFallibleSrc)
+	writeLib("matchscpkg", "matchsc.go", matchShortCircuitSrc)
+	writeLib("minmaxpkg", "minmax.go", minMaxUntaggedSrc)
+	writeLib("minmaxprefpkg", "minmaxpref.go", minMaxPreferUntaggedSrc)
+	writeLib("ifelsepkg", "ifelse.go", ifElseLastSrc)
+	writeLib("execsendlib", "execsend.go", execSendRefrainSrc)
+
+	driver := `package regtest_test
+
+import (
+	"strings"
+	"testing"
+
+	"regtest/execsendlib"
+	"regtest/expectpkg"
+	"regtest/hoistpkg"
+	"regtest/ifelsepkg"
+	"regtest/matchfailpkg"
+	"regtest/matchscpkg"
+	"regtest/minmaxpkg"
+	"regtest/minmaxprefpkg"
+)
+
+func TestRegressions(t *testing.T) {
+	r1, err := hoistpkg.D1(hoistpkg.DefaultD1Input())
+	if err != nil || r1.Out == "" {
+		t.Fatalf("D1 = (%+v, %v)", r1, err)
+	}
+	r2, err := hoistpkg.D2(hoistpkg.DefaultD2Input())
+	if err != nil || r2.Out == "" {
+		t.Fatalf("D2 = (%+v, %v)", r2, err)
+	}
+	inExp := expectpkg.DefaultRunInput()
+	if res, err := expectpkg.Run(inExp); err != nil || !res.Value {
+		t.Fatalf("expectpkg pass = (%+v, %v)", res, err)
+	}
+	inExp.Want = 7
+	if _, err := expectpkg.Run(inExp); err == nil || !strings.Contains(err.Error(), "tag_five") {
+		t.Fatalf("expectpkg fail err = %v, want substring tag_five", err)
+	}
+	if _, err := matchfailpkg.Run(matchfailpkg.DefaultRunInput()); err == nil || !strings.Contains(err.Error(), "division by zero") {
+		t.Fatalf("matchfailpkg err = %v, want division by zero", err)
+	}
+	if res, err := matchscpkg.Run(matchscpkg.DefaultRunInput()); err != nil || res.Value != "miss_sc" {
+		t.Fatalf("matchscpkg = (%+v, %v), want miss_sc", res, err)
+	}
+	if _, err := minmaxpkg.Run(minmaxpkg.DefaultRunInput()); err == nil || !strings.Contains(err.Error(), "expected canonical unsigned integer") {
+		t.Fatalf("minmaxpkg err = %v, want expected canonical unsigned integer", err)
+	}
+	if _, err := minmaxprefpkg.Run(minmaxprefpkg.DefaultRunInput()); err == nil || !strings.Contains(err.Error(), "expected canonical unsigned integer") {
+		t.Fatalf("minmaxprefpkg err = %v, want expected canonical unsigned integer", err)
+	}
+	if res, err := ifelsepkg.Run(ifelsepkg.DefaultRunInput()); err != nil || len(res.Last) == 0 {
+		t.Fatalf("ifelsepkg(1) = (%+v, %v), want non-empty Last", res, err)
+	}
+	inElse := ifelsepkg.DefaultRunInput()
+	inElse.Flag = 0
+	if res, err := ifelsepkg.Run(inElse); err != nil || len(res.Last) == 0 {
+		t.Fatalf("ifelsepkg(0) = (%+v, %v), want non-empty Last", res, err)
+	}
+	if res, err := execsendlib.Run(execsendlib.DefaultRunInput()); err != nil || res.Ok != "ok" {
+		t.Fatalf("execsendlib = (%+v, %v), want Ok=ok", res, err)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "reg_test.go"), []byte(driver), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "test", "-count=1", "./...")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("regression library go test failed: %v\n%s", err, out)
+	}
+	// Also verify nestedIf, multi-decision hoist, and send->$n->refrain exec programs compile and execute cleanly.
+	runExec := func(label, fariSrc string, args ...string) {
+		t.Helper()
+		execOut, err := Compile([]byte(fariSrc))
+		if err != nil {
+			t.Fatalf("Compile %s: %v", label, err)
+		}
+		mainPath := filepath.Join(t.TempDir(), "main.go")
+		if err := os.WriteFile(mainPath, execOut, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmdArgs := append([]string{"run", mainPath}, args...)
+		execCmd := exec.Command("go", cmdArgs...)
+		execCmd.Dir = ".."
+		if out, err := execCmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s go run failed: %v\n%s\nCode:\n%s", label, err, out, execOut)
+		}
+	}
+	runExec("nestedIf", nestedIfSrc, "-plan")
+	runExec("hoist_d1", hoistSrc, "-decision", "d1", "-plan")
+	runExec("hoist_d2", hoistSrc, "-decision", "d2", "-plan")
+	runExec("exec_send_refrain", execSendRefrainSrc, "-plan")
+}

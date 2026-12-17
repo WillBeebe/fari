@@ -2,7 +2,6 @@
 package grammar
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -29,25 +28,40 @@ type fragment struct {
 type Checker struct {
 	seen    map[string]reference
 	pending map[string]fragment
-	lim     limits.Limits
+	lim     *limits.Limits
 }
 
 // NewCheckerV1 returns a Checker configured with Fari 2 / fari/stream/v1 limits.
 func NewCheckerV1() Checker {
-	return Checker{lim: limits.V1}
+	return Checker{lim: &limits.V1}
 }
 
-// Limits returns a copy of the profile that was selected when the checker was created.
-func (c Checker) Limits() limits.Limits {
-	if c.lim == (limits.Limits{}) {
-		return limits.V0
+func (c *Checker) bounds() *limits.Limits {
+	if c.lim == nil {
+		return &limits.V0
 	}
 	return c.lim
 }
 
+// Limits returns a copy of the profile that was selected when the checker was created.
+func (c Checker) Limits() limits.Limits {
+	if c.lim == nil {
+		return limits.V0
+	}
+	return *c.lim
+}
+
 // Clone returns an independent snapshot preserving protocol limits.
 func (c Checker) Clone() Checker {
-	return Checker{seen: maps.Clone(c.seen), pending: maps.Clone(c.pending), lim: c.lim}
+	var seen map[string]reference
+	if len(c.seen) > 0 {
+		seen = maps.Clone(c.seen)
+	}
+	var pending map[string]fragment
+	if len(c.pending) > 0 {
+		pending = maps.Clone(c.pending)
+	}
+	return Checker{seen: seen, pending: pending, lim: c.lim}
 }
 
 // Retain deletes any recorded frame ID not present in keep.
@@ -59,6 +73,11 @@ func (c *Checker) Retain(keep map[string]bool) {
 	}
 }
 
+type joinUndo struct {
+	id    string
+	added bool
+}
+
 // Join OR-joins other's answered state into c across matching frames and merges
 // disjoint frame records. Both checkers must have no unfinished streams and the
 // same protocol limits. On error, c is left unchanged.
@@ -66,23 +85,41 @@ func (c *Checker) Join(other Checker) error {
 	if len(c.pending) != 0 || len(other.pending) != 0 {
 		return errors.New("cannot join checkers with unfinished streams")
 	}
-	if c.Limits() != other.Limits() {
+	bc, bo := c.bounds(), other.bounds()
+	if bc != bo && *bc != *bo {
 		return errors.New("cannot join checkers with mismatched limits")
 	}
-	for id, ref := range other.seen {
-		if cur, ok := c.seen[id]; ok && (cur.sender != ref.sender || cur.kind != ref.kind) {
-			return errors.New("cannot join checkers with conflicting frame history")
-		}
+	if len(other.seen) == 0 {
+		return nil
 	}
-	if len(other.seen) > 0 && c.seen == nil {
-		c.seen = make(map[string]reference, len(other.seen))
+	if len(c.seen) == 0 {
+		c.seen = maps.Clone(other.seen)
+		return nil
 	}
+	var undoBuf [16]joinUndo
+	undo := undoBuf[:0]
 	for id, ref := range other.seen {
 		if cur, ok := c.seen[id]; ok {
-			cur.answered = cur.answered || ref.answered
-			c.seen[id] = cur
+			if cur.sender != ref.sender || cur.kind != ref.kind {
+				for _, u := range undo {
+					if u.added {
+						delete(c.seen, u.id)
+					} else {
+						prev := c.seen[u.id]
+						prev.answered = false
+						c.seen[u.id] = prev
+					}
+				}
+				return errors.New("cannot join checkers with conflicting frame history")
+			}
+			if !cur.answered && ref.answered {
+				cur.answered = true
+				c.seen[id] = cur
+				undo = append(undo, joinUndo{id: id})
+			}
 		} else {
 			c.seen[id] = ref
+			undo = append(undo, joinUndo{id: id, added: true})
 		}
 	}
 	return nil
@@ -127,15 +164,26 @@ func (c *Checker) Finish() error {
 
 // Check validates a pending frame without advancing the conversation.
 func (r *Checker) Check(from, kind string, n int, replyTo string) error {
-	lim := r.Limits()
-	if (from != "a" && from != "b") || n < 0 || n > lim.FrameSymbols || (replyTo != "" && !isHex(replyTo, 64)) {
+	lim := r.bounds()
+	if (from != "a" && from != "b") || n < 0 || n > lim.FrameSymbols {
 		return errors.New("invalid frame")
 	}
-	ref, found := r.seen[replyTo]
-	if replyTo != "" && !found {
-		return errors.New("unknown reference in this circuit")
+	var ref reference
+	var found bool
+	if replyTo != "" {
+		if !isHex(replyTo, 64) {
+			return errors.New("invalid frame")
+		}
+		ref, found = r.seen[replyTo]
+		if !found {
+			return errors.New("unknown reference in this circuit")
+		}
 	}
-	p, open := r.pending[from]
+	var p fragment
+	var open bool
+	if len(r.pending) > 0 {
+		p, open = r.pending[from]
+	}
 
 	if kind == "part" || kind == "end" || kind == "cancel" {
 		if !open && kind != "part" {
@@ -188,12 +236,12 @@ func (r *Checker) advance(id, from, kind string, n int, replyTo string) {
 	if r.seen == nil {
 		r.seen = make(map[string]reference)
 	}
-	if r.pending == nil {
-		r.pending = make(map[string]fragment)
-	}
 	r.seen[id] = reference{sender: from, kind: kind}
 	switch kind {
 	case "part":
+		if r.pending == nil {
+			r.pending = make(map[string]fragment)
+		}
 		r.pending[from] = fragment{id, r.pending[from].size + n}
 	case "end", "cancel":
 		delete(r.pending, from)
@@ -205,9 +253,14 @@ func (r *Checker) advance(id, from, kind string, n int, replyTo string) {
 }
 
 func isHex(s string, size int) bool {
-	if len(s) != size {
+	if len(s) != size || size&1 != 0 {
 		return false
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c-'0' > 9 && (c|0x20)-'a' > 5 {
+			return false
+		}
+	}
+	return true
 }

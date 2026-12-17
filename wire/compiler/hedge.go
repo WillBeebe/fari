@@ -76,7 +76,7 @@ func (st *actorState) parseLadder(inBranch bool, l line, rest string) error {
 	if err != nil {
 		return err
 	}
-	if len(toks) < 2 || toks[0].kind != tokWord || !identifier.MatchString(toks[0].text) {
+	if len(toks) < 2 || toks[0].kind != tokWord || !isIdent(toks[0].text) {
 		return l.err("expected ladder NAME POOL1[, POOL2, ...]")
 	}
 	name := toks[0].text
@@ -94,7 +94,7 @@ func (st *actorState) parseLadder(inBranch bool, l line, rest string) error {
 	var maxArms uint64
 	seen := make(map[string]bool)
 	for pos := 1; pos < len(toks); {
-		if toks[pos].kind != tokWord || !identifier.MatchString(toks[pos].text) {
+		if toks[pos].kind != tokWord || !isIdent(toks[pos].text) {
 			return l.err("expected pool name in ladder %q", name)
 		}
 		pn := toks[pos].text
@@ -149,9 +149,9 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 		return err
 	}
 	const usage = "expected hedge NAME(PARAM) [keep K] depth D"
-	if len(toks) < 6 || toks[0].kind != tokWord || !identifier.MatchString(toks[0].text) ||
+	if len(toks) < 6 || toks[0].kind != tokWord || !isIdent(toks[0].text) ||
 		toks[1].kind != tokOp || toks[1].text != "(" ||
-		toks[2].kind != tokWord || !identifier.MatchString(toks[2].text) ||
+		toks[2].kind != tokWord || !isIdent(toks[2].text) ||
 		toks[3].kind != tokOp || toks[3].text != ")" {
 		return l.err(usage)
 	}
@@ -172,7 +172,7 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 		if pos+1 >= len(toks) || toks[pos+1].kind != tokNum {
 			return l.err("expected positive integer after keep")
 		}
-		k, _, err := parseDecimal(l, toks[pos+1].text)
+		k, err := parseDecimalUint64(l, toks[pos+1].text)
 		if err != nil {
 			return err
 		}
@@ -185,7 +185,7 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 	if pos+1 >= len(toks) || toks[pos].kind != tokWord || toks[pos].text != "depth" || toks[pos+1].kind != tokNum {
 		return l.err(usage)
 	}
-	depth, _, err := parseDecimal(l, toks[pos+1].text)
+	depth, err := parseDecimalUint64(l, toks[pos+1].text)
 	if err != nil {
 		return err
 	}
@@ -211,12 +211,11 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 	if err != nil {
 		return err
 	}
-	sm := actorSendV2.FindStringSubmatch(sl.text)
-	if sm == nil {
+	ticket, fromRef, toRef, kind, payloadRaw, ok := parseActorSend(sl.text, true)
+	if !ok {
 		return sl.err("expected ROUND = send CONDUCTOR to LADDER <say> $%s", param)
 	}
-	ticket, fromRef, toRef, kind, payloadRaw := sm[1], sm[2], sm[3], sm[4], sm[5]
-	if !identifier.MatchString(ticket) || st.c.actorReserved(ticket) || ticket == param {
+	if !isIdent(ticket) || st.c.actorReserved(ticket) || ticket == param {
 		return sl.err("invalid or reserved hedge ticket %q", ticket)
 	}
 	if kind != "say" {
@@ -251,7 +250,7 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 	if err != nil {
 		return err
 	}
-	if len(tToks) < 4 || tToks[0].kind != tokWord || !identifier.MatchString(tToks[0].text) ||
+	if len(tToks) < 4 || tToks[0].kind != tokWord || !isIdent(tToks[0].text) ||
 		tToks[1].kind != tokOp || tToks[1].text != "=" ||
 		tToks[2].kind != tokWord || tToks[2].text != "tally" ||
 		tToks[3].kind != tokWord || tToks[3].text != ticket {
@@ -278,7 +277,7 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 	if err != nil {
 		return err
 	}
-	if len(jToks) < 4 || jToks[0].kind != tokWord || !identifier.MatchString(jToks[0].text) ||
+	if len(jToks) < 4 || jToks[0].kind != tokWord || !isIdent(jToks[0].text) ||
 		jToks[1].kind != tokOp || jToks[1].text != "=" ||
 		jToks[2].kind != tokWord || jToks[2].text != "judge" {
 		return jl.err("expected MARKS = judge [by ACTOR] %s [floor PCT]", tallyBind)
@@ -290,7 +289,7 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 	jPos := 3
 	judgeActor := "judge"
 	if jPos < len(jToks) && jToks[jPos].kind == tokWord && jToks[jPos].text == "by" {
-		if jPos+1 >= len(jToks) || jToks[jPos+1].kind != tokWord || !identifier.MatchString(jToks[jPos+1].text) {
+		if jPos+1 >= len(jToks) || jToks[jPos+1].kind != tokWord || !isIdent(jToks[jPos+1].text) {
 			return jl.err("expected judge actor name after 'by'")
 		}
 		judgeActor = jToks[jPos+1].text
@@ -358,7 +357,7 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 			return err
 		}
 		if errVar != "" {
-			if !identifier.MatchString(errVar) || st.c.actorReserved(errVar) || errVar == param {
+			if !isIdent(errVar) || st.c.actorReserved(errVar) || errVar == param {
 				return cl.err("invalid or reserved recourse error name %q", errVar)
 			}
 		}
@@ -707,16 +706,16 @@ func (st *actorState) parseActorRuling(l line, kind, restStr string) error {
 
 func (st *actorState) tryParseHedgeCall(l line, bind, raw string) (bool, error) {
 	raw = strings.TrimSpace(raw)
-	openIdx := strings.IndexByte(raw, '(')
-	if openIdx <= 0 {
-		return false, nil
-	}
-	fn := strings.TrimSpace(raw[:openIdx])
-	if !identifier.MatchString(fn) {
+	fn, pos, ok := scanIdent64(raw, 0)
+	if !ok {
 		return false, nil
 	}
 	h := st.hedges[fn]
 	if h == nil {
+		return false, nil
+	}
+	pos, _ = skipRegexSpaces(raw, pos)
+	if pos >= len(raw) || raw[pos] != '(' {
 		return false, nil
 	}
 	if st.inRecourse {
@@ -785,7 +784,7 @@ func (st *actorState) tryParseHedgeCall(l line, bind, raw string) (bool, error) 
 	}
 	h.called = true
 	if bind != "" {
-		st.bindings[bind] = actorBinding{owner: h.conductor, vkind: kindUntagged}
+		st.setBinding(bind, actorBinding{owner: h.conductor, vkind: kindUntagged})
 	}
 	st.p.ops = append(st.p.ops, actorOp{
 		line:      l,

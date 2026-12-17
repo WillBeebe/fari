@@ -115,33 +115,18 @@ func command(args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	var files *compiler.Sources
-	if libraryMode {
-		files = &compiler.Sources{}
-		files.Go, err = compiler.CompileGoLibrary(src, library)
-	} else if trace {
-		files, err = compiler.GenerateTraced(src)
-	} else {
-		files, err = compiler.Generate(src)
-	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", file, err)
-	}
-	if files.RustUnsupported != "" && (op == "rust" || (op == "run" || op == "build") && target != "go") {
-		return fmt.Errorf("Rust output is unavailable for %s. Use faric go, faric build -target go or faric run -target go", files.RustUnsupported)
-	}
-	if wav != "" {
-		if op == "go" && output != "" && output != "-" && filepath.Ext(output) != ".go" {
-			return errors.New("expected a .go output file")
-		}
-		info, errWrite := writeSourceAudio(wav, src)
-		if errWrite != nil {
-			return errWrite
-		}
-		defer artifacts.RemoveOnError(wav, info, &err)
-	}
 	switch op {
 	case "check":
+		if err := compiler.Check(src); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if wav != "" {
+			info, errWrite := writeSourceAudio(wav, src)
+			if errWrite != nil {
+				return errWrite
+			}
+			defer artifacts.RemoveOnError(wav, info, &err)
+		}
 		if output != "" {
 			if err := writeNew(output, src, 0600); err != nil {
 				return err
@@ -149,30 +134,79 @@ func command(args []string) (err error) {
 		}
 		fmt.Println(file, "OK")
 		return nil
-	case "go", "rust":
-		generated, ext := files.Go, ".go"
-		if op == "rust" {
-			generated, ext = files.Rust, ".rs"
+	case "go":
+		var generated []byte
+		if libraryMode {
+			generated, err = compiler.CompileGoLibrary(src, library)
+		} else {
+			var files *compiler.Sources
+			files, err = compiler.GenerateWithOptions(src, compiler.EmitOptions{Go: true, Format: true, Trace: trace})
+			if err == nil {
+				generated = files.Go
+			}
 		}
-		if output == "" || output == "-" {
-			_, err = os.Stdout.Write(generated)
-			return err
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
 		}
-		if filepath.Ext(output) != ext {
-			return fmt.Errorf("expected a %s output file", ext)
+		if wav != "" {
+			if output != "" && output != "-" && filepath.Ext(output) != ".go" {
+				return errors.New("expected a .go output file")
+			}
+			info, errWrite := writeSourceAudio(wav, src)
+			if errWrite != nil {
+				return errWrite
+			}
+			defer artifacts.RemoveOnError(wav, info, &err)
 		}
 		// Standalone targets carry the exact source, including comments.
 		mode := os.FileMode(0600)
 		if libraryMode {
 			mode = 0644
 		}
-		return writeNew(output, generated, mode)
+		return writeCodeOutput(output, ".go", generated, mode)
+	case "rust":
+		files, err := compiler.GenerateWithOptions(src, compiler.EmitOptions{Rust: true})
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if files.RustUnsupported != "" {
+			return fmt.Errorf("Rust output is unavailable for %s. Use faric go, faric build -target go or faric run -target go", files.RustUnsupported)
+		}
+		return writeCodeOutput(output, ".rs", files.Rust, 0600)
+	}
+	files, err := compiler.GenerateWithOptions(src, compiler.EmitOptions{
+		Go:    target != "rust",
+		Rust:  target != "go",
+		Trace: trace,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	if files.RustUnsupported != "" && target != "go" {
+		return fmt.Errorf("Rust output is unavailable for %s. Use faric go, faric build -target go or faric run -target go", files.RustUnsupported)
 	}
 	module, err := findModule()
 	if err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp("", "faric-")
+	if op == "build" {
+		if output == "" {
+			output = strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
+		}
+		if output == "" || filepath.Ext(output) == ".fari" || filepath.Ext(output) == ".wav" {
+			return fmt.Errorf("choose an executable path with -o")
+		}
+	}
+	var tmp string
+	if op == "build" {
+		// Create build staging beside output so publish uses O(1) os.Link when on the same filesystem.
+		tmp, err = os.MkdirTemp(filepath.Dir(output), ".faric-")
+		if err != nil {
+			tmp, err = os.MkdirTemp("", "faric-")
+		}
+	} else {
+		tmp, err = os.MkdirTemp("", "faric-")
+	}
 	if err != nil {
 		return err
 	}
@@ -197,13 +231,18 @@ func command(args []string) (err error) {
 		// Start, and a supervised actor can relaunch its own binary.
 		return run.Run()
 	}
-	if output == "" {
-		output = strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
-	}
-	if output == "" || filepath.Ext(output) == ".fari" || filepath.Ext(output) == ".wav" {
-		return fmt.Errorf("choose an executable path with -o")
-	}
 	return publish(exe, twin, output)
+}
+
+func writeCodeOutput(output, ext string, generated []byte, mode os.FileMode) error {
+	if output == "" || output == "-" {
+		_, err := os.Stdout.Write(generated)
+		return err
+	}
+	if filepath.Ext(output) != ext {
+		return fmt.Errorf("expected a %s output file", ext)
+	}
+	return writeNew(output, generated, mode)
 }
 
 func writeSourceAudio(path string, src []byte) (os.FileInfo, error) {

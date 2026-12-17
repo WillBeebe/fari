@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/fari/wire/actor"
@@ -61,13 +62,15 @@ func ActorsWithSource(goPath, rustPath, source string, v1 bool, args []string, s
 		common = append(common, "-memory", opts.Memory)
 	}
 	var traces [2][]actor.Result
-	for i, path := range [...]string{goPath, rustPath} {
+	var errs [2]error
+	runBackend := func(i int) {
+		path := [2]string{goPath, rustPath}[i]
 		// The child enforces -timeout. Allow its deferred handset shutdown
 		// and socket cleanup to finish before the outer process watchdog.
 		deadline := time.Now().Add(opts.Timeout).Add(250 * time.Millisecond)
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		flags := slices.Clone(common)
-		name := []string{"go", "rust"}[i]
+		name := [2]string{"go", "rust"}[i]
 		if opts.Mailbox != "" {
 			flags = append(flags, "-mailbox", filepath.Join(opts.Mailbox, name))
 		}
@@ -79,16 +82,19 @@ func ActorsWithSource(goPath, rustPath, source string, v1 bool, args []string, s
 		data, err := cmd.Output()
 		expired := ctx.Err()
 		cancel()
-		backend := [...]string{"Go", "Rust"}[i]
+		backend := [2]string{"Go", "Rust"}[i]
 		if err != nil {
 			if expired != nil {
-				return fmt.Errorf("%s actors: %w", backend, expired)
+				errs[i] = fmt.Errorf("%s actors: %w", backend, expired)
+				return
 			}
 			var status *exec.ExitError
 			if errors.As(err, &status) && len(status.Stderr) > 0 {
-				return fmt.Errorf("%s actors: %w: %s", backend, err, strings.TrimSpace(string(status.Stderr)))
+				errs[i] = fmt.Errorf("%s actors: %w: %s", backend, err, strings.TrimSpace(string(status.Stderr)))
+				return
 			}
-			return fmt.Errorf("%s actors: %w", backend, err)
+			errs[i] = fmt.Errorf("%s actors: %w", backend, err)
+			return
 		}
 		if v1 {
 			traces[i], err = actor.DecodeResultsV1(data)
@@ -96,8 +102,30 @@ func ActorsWithSource(goPath, rustPath, source string, v1 bool, args []string, s
 			traces[i], err = actor.DecodeResults(data)
 		}
 		if err != nil {
-			return fmt.Errorf("%s actors: %w", backend, err)
+			errs[i] = fmt.Errorf("%s actors: %w", backend, err)
 		}
+	}
+	if opts.Peer == "" || opts.Peer == "local=loopback" {
+		var wg sync.WaitGroup
+		for i := range 2 {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				runBackend(i)
+			}(i)
+		}
+		wg.Wait()
+	} else {
+		runBackend(0)
+		if errs[0] == nil {
+			runBackend(1)
+		}
+	}
+	if errs[0] != nil {
+		return errs[0]
+	}
+	if errs[1] != nil {
+		return errs[1]
 	}
 	if len(traces[0]) != len(traces[1]) {
 		return fmt.Errorf("different exchange counts (Go %d, Rust %d)", len(traces[0]), len(traces[1]))

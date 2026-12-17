@@ -2,7 +2,6 @@ package link
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,15 +20,23 @@ const (
 	ProtocolV1 = limits.ProtocolV1
 )
 
-func limitsForProtocol(proto string) (limits.Limits, error) {
+func limitsPtrForProtocol(proto string) (*limits.Limits, error) {
 	switch proto {
 	case ProtocolV0:
-		return limits.V0, nil
+		return &limits.V0, nil
 	case ProtocolV1:
-		return limits.V1, nil
+		return &limits.V1, nil
 	default:
-		return limits.Limits{}, errors.New("unknown Fari stream protocol")
+		return nil, errors.New("unknown Fari stream protocol")
 	}
+}
+
+func limitsForProtocol(proto string) (limits.Limits, error) {
+	lim, err := limitsPtrForProtocol(proto)
+	if err != nil {
+		return limits.Limits{}, err
+	}
+	return *lim, nil
 }
 
 type token uint16
@@ -44,11 +51,16 @@ func (t *token) UnmarshalJSON(b []byte) error {
 type turn = transcript.Turn[token]
 
 func isHex(s string, size int) bool {
-	if len(s) != size {
+	if len(s) != size || size&1 != 0 {
 		return false
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c-'0' > 9 && (c|0x20)-'a' > 5 {
+			return false
+		}
+	}
+	return true
 }
 
 func decode(data []byte, dst any) error {
@@ -93,8 +105,7 @@ func newReplica(call, bundle string, a, b nex.Public) (*replica, error) {
 }
 
 func newReplicaWithProtocol(proto, call, bundle string, a, b nex.Public) (*replica, error) {
-	_, err := limitsForProtocol(proto)
-	if err != nil {
+	if _, err := limitsPtrForProtocol(proto); err != nil {
 		return nil, err
 	}
 	var checker Checker

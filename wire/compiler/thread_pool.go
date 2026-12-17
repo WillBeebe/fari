@@ -1,10 +1,6 @@
 package compiler
 
-import (
-	"slices"
-
-	"github.com/WillBeebe/fari/wire/limits"
-)
+import "github.com/WillBeebe/fari/wire/limits"
 
 type threadPool struct {
 	line    int
@@ -13,7 +9,7 @@ type threadPool struct {
 }
 
 func (c *compiler) parseThreadPool(l line, f []string) (threadPool, error) {
-	if len(f) != 4 || !identifier.MatchString(f[1]) || f[2] != "threads" {
+	if len(f) != 4 || !isIdent(f[1]) || f[2] != "threads" {
 		return threadPool{}, l.err("expected pool NAME threads N")
 	}
 	if c.version >= 2 && c.actorReserved(f[1]) {
@@ -26,9 +22,9 @@ func (c *compiler) parseThreadPool(l line, f []string) (threadPool, error) {
 	return threadPool{line: l.num, name: f[1], threads: n}, nil
 }
 
-func (c *compiler) parseSpawnOptions(l line, rest []string, usage string, lim limits.Limits, a *actorSpawn) error {
+func (c *compiler) parseSpawnOptions(l line, rest []string, usage string, lim *limits.Limits, a *actorSpawn) error {
 	if len(rest) >= 2 && rest[0] == "as" {
-		if !identifier.MatchString(rest[1]) {
+		if !isIdent(rest[1]) {
 			return l.err("%s", usage)
 		}
 		a.role = rest[1]
@@ -43,14 +39,14 @@ func (c *compiler) parseSpawnOptions(l line, rest []string, usage string, lim li
 		rest = rest[2:]
 	}
 	if len(rest) >= 2 && rest[0] == "in" {
-		if !identifier.MatchString(rest[1]) || (c.version >= 2 && c.actorReserved(rest[1])) {
+		if !isIdent(rest[1]) || (c.version >= 2 && c.actorReserved(rest[1])) {
 			return l.err("%s", usage)
 		}
 		a.threadPool = rest[1]
 		rest = rest[2:]
 	}
 	if len(rest) >= 2 && rest[0] == "under" {
-		if !identifier.MatchString(rest[1]) || (c.version >= 2 && c.actorReserved(rest[1])) {
+		if !isIdent(rest[1]) || (c.version >= 2 && c.actorReserved(rest[1])) {
 			return l.err("%s", usage)
 		}
 		a.supervisor = rest[1]
@@ -79,6 +75,9 @@ func (st *actorState) addThreadPool(inBranch bool, l line, f []string) error {
 	if tp.threads > st.lim.Actors-st.totalThreads {
 		return l.err("at most %d worker threads", st.lim.Actors)
 	}
+	if st.threadPools == nil {
+		st.threadPools = map[string]int{}
+	}
 	st.threadPools[tp.name] = tp.threads
 	st.totalThreads += tp.threads
 	st.p.threadPools = append(st.p.threadPools, tp)
@@ -105,6 +104,9 @@ func (st *actorState) checkSpawnThreads(l line, a actorSpawn) error {
 		st.totalThreads += count * a.threads
 	}
 	if a.threads > 1 && st.threadedRole[a.role] == "" {
+		if st.threadedRole == nil {
+			st.threadedRole = map[string]string{}
+		}
 		st.threadedRole[a.role] = a.name
 	}
 	return nil
@@ -117,12 +119,43 @@ func usesPrevious(r *reaction) bool {
 	if r.value.ref == "previous" || r.left == "previous" || r.right == "previous" {
 		return true
 	}
-	if r.cond != nil {
-		var refs []string
-		collectCondRefs(r.cond, &refs)
-		if slices.Contains(refs, "previous") {
+	if condUsesIdent(r.cond, "previous") {
+		return true
+	}
+	return usesPrevious(r.yes) || usesPrevious(r.no)
+}
+
+func condUsesIdent(cd *cond, target string) bool {
+	if cd == nil {
+		return false
+	}
+	return exprUsesIdent(cd.left, target) ||
+		exprUsesIdent(cd.right, target) ||
+		exprUsesIdent(cd.lo, target) ||
+		exprUsesIdent(cd.hi, target) ||
+		condUsesIdent(cd.a, target) ||
+		condUsesIdent(cd.b, target)
+}
+
+func exprUsesIdent(e *expr, target string) bool {
+	if e == nil {
+		return false
+	}
+	if e.kind == exprIdent && e.name == target {
+		return true
+	}
+	if exprUsesIdent(e.left, target) || exprUsesIdent(e.right, target) {
+		return true
+	}
+	for _, arg := range e.args {
+		if exprUsesIdent(arg, target) {
 			return true
 		}
 	}
-	return usesPrevious(r.yes) || usesPrevious(r.no)
+	for _, sc := range e.scores {
+		if exprUsesIdent(sc, target) {
+			return true
+		}
+	}
+	return condUsesIdent(e.preferCond, target)
 }

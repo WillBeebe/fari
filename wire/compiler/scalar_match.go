@@ -33,8 +33,9 @@ func (g *tier1Go) emitScalarBoolMatch(inputs []namedInput, ir []*instruction) bo
 			return false
 		}
 	}
+	indent := strings.Repeat("\t", g.indent)
 	var body strings.Builder
-	body.WriteString("switch {\n")
+	body.WriteString(indent + "switch {\n")
 	for _, row := range match.matchRows {
 		if row.isRecourse || row.valExpr == nil || row.valExpr.kind != exprLit || !row.valExpr.isBool {
 			return false
@@ -51,13 +52,13 @@ func (g *tier1Go) emitScalarBoolMatch(inputs []namedInput, ir []*instruction) bo
 			tests = append(tests, test)
 		}
 		if len(tests) == 0 { // the frontend requires a final wildcard row
-			body.WriteString("default:\n")
+			body.WriteString(indent + "default:\n")
 		} else {
-			fmt.Fprintf(&body, "case %s:\n", strings.Join(tests, " && "))
+			fmt.Fprintf(&body, "%scase %s:\n", indent, strings.Join(tests, " && "))
 		}
-		fmt.Fprintf(&body, "return %t, nil\n", row.valExpr.boolVal)
+		fmt.Fprintf(&body, "%s\treturn %t, nil\n", indent, row.valExpr.boolVal)
 	}
-	body.WriteString("}\n")
+	body.WriteString(indent + "}\n")
 	g.WriteString(body.String())
 	return true
 }
