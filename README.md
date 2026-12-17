@@ -35,7 +35,7 @@
 Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames. A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose.
 
 > [!NOTE]
-> **Status:** Experimental · **[Apache-2.0](LICENSE)** · Go 1.26+. The companion `faric` compiler lives in `WillBeebe/faric` (kept private while undergoing safety and cryptographic review) and will be open-sourced under Apache-2.0 once cleared. For `fari/stream/v0` in Go today, import [`github.com/WillBeebe/nectere/fari`](https://github.com/WillBeebe/nectere/tree/main/fari).
+> **Status:** Experimental · **[Apache-2.0](LICENSE)** · Go 1.26+. Both Fari and the `faric` compiler ([wire/cmd/faric](wire/cmd/faric)) live in this repository. For `fari/stream/v0` and `v1` in Go today, import [`github.com/WillBeebe/nectere/fari`](https://github.com/WillBeebe/nectere/tree/main/fari).
 
 ```fari
 fari 1
@@ -125,17 +125,18 @@ with circuit(pin, "speaker", "listener") as call:
 - [examples/fari2/task_tier.fari](examples/fari2/task_tier.fari) — Exhaustive multi-column `match` with `set` and `phrases` (`fari 2`)
 - [examples/fari2/ladder.fari](examples/fari2/ladder.fari) — Depth-bounded recursive `refrain` and `recourse` fallback ladder (`fari 2`)
 
-## Companion Compiler: `faric`
+## Compiler: `faric`
 
-`faric` (`WillBeebe/faric`, private while undergoing safety and cryptographic review) compiles `.fari` source into:
+`faric` lives in this repository at [wire/cmd/faric](wire/cmd/faric) (experimental, licensed under [Apache-2.0](LICENSE), not yet independently audited). Build it from a checkout (note `wire/go.mod` currently keeps the module path `github.com/WillBeebe/comlink/experiments/fari/wire` until Comlink exports a public handset package) to compile `.fari` source into:
 
 - **Native Go executables** (`faric build -target go`) — requires no Rust toolchain.
 - **Native Rust executables** (`faric build -target rust`) — compiles control flow, receipt handling, and drops natively; links the shared `farirt` Go runtime archive via a checked C ABI.
 - **Importable stdlib-only Go packages** (`faric go -package name [-func Run] [-route /path]`) — turns stateless rules into plain Go functions with zero external dependencies. Downstream projects (including Nectere) check in the generated `.go` file alongside its `.fari` source so builds work without `faric` installed.
 
-By default, `faric run` executes **both** Go and Rust binaries, normalizes fresh per-run reply IDs to frame numbers, compares order, source line, sender, kind, payload, reply edges, memory heads, proposed writes, HTTP routes, and optional WAV digests, and publishes one result only after both agree.
+By default, `faric run` executes **both** Go and Rust binaries, normalizes fresh per-run reply IDs to frame numbers, compares order, source line, sender, kind, payload, reply edges, memory heads, proposed writes, HTTP routes, and optional WAV digests, and publishes one result only after both agree. For `fari 2` programs (or hosts without `rustc`), pass `-target go` — `fari 2` actor and decision Rust codegen still emit `compile_error!` stubs, and the V2 Rust templates await verification on a Rust host (see [docs/fari2.md](docs/fari2.md#10-rust-template-c-interface-and-verification-on-a-rust-host)).
 
 ```sh
+mkdir -p bin && go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
 faric check file.fari
 faric go [-o file.go] file.fari
 faric go -package name [-func Run] [-route /path] [-o file.go] file.fari
@@ -173,12 +174,13 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
 
 ## Boundaries & Honest Limits
 
-- **Experimental:** Fari has not received an independent third-party cryptographic audit.
+- **Experimental:** Fari and `faric` have not received an independent third-party cryptographic audit or fuzzing campaign against the Fari 2 parser, emitter, `farirt` C ABI, or storage codecs.
+- **Untrusted `.fari` source:** `faric run` compiles and executes generated Go/Rust binaries unsandboxed as the invoking user. Do not compile or run untrusted `.fari` files without an external sandbox.
 - **Proof scope:** A verified receipt authenticates bytes, signer identity, sequence order, and causal links. It does not prove semantic agreement, authorize a task, or create a durable obligation.
 - **Plaintext at rest:** Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext with checksum-linked snapshots. Keep state directories private.
 - **Host visibility:** The host OS can inspect local keys and memory.
 - **Migration:** Cooperative one-way ownership transfer between two trusted machines over Comlink-on-SSH; no automatic failback or consensus protocol.
-- **Dual-target parity:** Go and Rust share the `farirt` Go runtime archive. Agreement catches code-generation drift, not shared runtime bugs.
+- **Dual-target parity:** Go and Rust share the `farirt` Go runtime archive. Agreement catches code-generation drift, not shared runtime bugs. `fari 2` Rust actor/decision lowering emits `compile_error!` stubs, the V2 Rust templates are not yet verified with `rustc`, `wire/stage` still enforces the 256-symbol v0 cap on `FariRunV2` stream runs, and `ACTIVE_VERSION` in `actors.rs` is process-wide (do not mix concurrent v0 and v1 actor sessions in one host process).
 
 ## Tests & Website
 

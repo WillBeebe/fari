@@ -7,7 +7,7 @@
 | Wire protocol (`fari/stream/v0`, `v1`) | Usable (experimental) | Nine canonical frame kinds over Comlink and Nexum decision graphs. `fari/stream/v0` stays frozen and byte-compatible alongside domain-separated `v1` ([docs/fari2.md](fari2.md)). |
 | `github.com/WillBeebe/nectere/fari` | Available in Nectere | Public Go package implementing signed `fari/stream/v0` and `fari/stream/v1` streams, a Comlink binary-data adapter, and a bounded keyed-FIFO worker pool. |
 | [Fari Notation `1.0.0-rc.1`](../tokenizer/README.md) | Preview | Reproducibly built 512-entry BPE tokenizer trained strictly on 4,096 synthetic examples. No model weights. Keep `LiteralNotes` separate from frame parsing. |
-| `faric` compiler & dual runner | Private (in review) | Kept in `WillBeebe/faric` while undergoing safety and cryptographic review; planned for open-source release under Apache-2.0 once cleared. |
+| `faric` compiler & dual runner | Usable (experimental) | Lives in this repository at [wire/cmd/faric](../wire/cmd/faric) under Apache-2.0. Go target tested; `fari 2` Rust templates/V2 ABI are unverified without `rustc` and `fari 2` Rust actor/decision lowering emits `compile_error!` stubs. |
 | Timelines (`.ftm`) & durable mailboxes | Experimental | Plaintext at rest with checksum-linked SHA-256 chains and exclusive locks. Keep state directories private. |
 
 ## Check the notation preview archive
@@ -21,16 +21,19 @@ python3 -B -m unittest discover -s tests -p test_tokenizer_preview.py -v
 
 Rebuilding from the extracted archive offline reproduces identical bytes. The archive excludes model weights, the Comlink bridge, and compiler artifacts.
 
-## Open-source readiness gates for `faric`
+## Hardening gates for `faric`
 
-1. **Safety and cryptographic review.** Audit compiler checks, the `farirt` C ABI boundary, signing/ledger scoping, and fail-closed dual-runner invariants before publishing compiler source.
-2. **Public Comlink endpoint boundary.** The local wire bridge currently imports a pinned internal handset package via the `comlink` module path. Replace it with a public, tagged endpoint adapter (and remove internal legacy root identifiers) so the protocol stays decoupled from internal package layout.
-3. **Repeatable install and CI.** Align Python and Go packaging, wire CI across the synthetic test suites, and publish tagged module pins with checksums.
+`faric` source is shipped directly in `WillBeebe/fari` as experimental software. The four gates below track readiness beyond experimental status:
+
+1. **Independent security audit & fuzzing.** Audit and fuzz the Fari 1/2 parser and emitter, the `farirt` C ABI boundary, Go-to-Rust string escaping, signing/ledger scoping, storage codecs, and fail-closed dual-runner invariants.
+2. **Public Comlink endpoint boundary.** The local wire bridge currently imports `github.com/WillBeebe/comlink/internal/handset` (keeping `wire/go.mod` under `github.com/WillBeebe/comlink/experiments/fari/wire`). Replace it with a public, tagged endpoint adapter so the module path can move to `github.com/WillBeebe/fari/wire`.
+3. **Rust target verification, `wire/stage` v1, and CI.** Verify the V2 Rust templates on a `rustc` host, implement full `fari 2` Rust actor/decision lowering, add `stage.ExecuteV1` (lifting the 256-symbol v0 cap on `FariRunV2`), wire CI across the synthetic test suites, and publish tagged module pins with checksums.
 4. **Independent multi-process operation and refusal.** Exercise separate processes and operators with independently pinned identities, mismatched vocabularies, interrupted streams, and lost receipts. Require explicit local authorization and a separately verified Nexum agreement for any consequential action; a clarification, echo, or matching graph root establishes no authority to act.
 
 ## Honest limits
 
-- **No third-party audit:** Fari has not received an independent third-party cryptographic audit.
+- **No third-party audit:** Fari and `faric` have not received an independent third-party cryptographic audit or fuzzing campaign.
+- **Untrusted `.fari` source:** `faric run` compiles and executes generated binaries unsandboxed as the invoking user; sandbox untrusted `.fari` inputs externally.
 - **Proof scope:** A matching graph root authenticates bytes, signer identity, sequence order, and causal references—not semantic agreement or real-world truth.
 - **Plaintext at rest:** Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext.
 - **Host visibility:** The host OS can inspect local keys and memory.

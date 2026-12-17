@@ -51,7 +51,7 @@
     <nav class="primary" aria-label="Fari">
       <a href="#dialogue" data-nav="dialogue">Dialogue</a>
       <a href="#inspector" data-nav="inspector">Inspector</a>
-      <a href="#faric" data-nav="faric" class="mono-tab">faric <span class="review-chip">review</span></a>
+      <a href="#faric" data-nav="faric" class="mono-tab">faric</a>
       <a href="#guide" data-nav="guide">Guide</a>
     </nav>
     <nav class="network" aria-label="Ecosystem">
@@ -114,22 +114,30 @@ This opens two disposable handsets on one machine over a private temporary
 Unix socket, runs a six-frame clarification exchange, and checks that both
 replicas reach the same Nexum graph root.
 
-## Compiler status (`faric`)
+## Compiler (`faric`)
 
-The `faric` compiler and dual-target runner (`https://github.com/WillBeebe/faric`)
-compile `.fari` source into native Go, native Rust (linked against the shared
-`farirt` Go runtime archive via a C ABI), and importable stdlib-only Go
-packages (`faric go -package`).
+The `faric` compiler and dual-target runner live in this repository at
+`wire/cmd/faric` (`https://github.com/WillBeebe/fari`, Apache-2.0,
+experimental). They compile `.fari` source into native Go, native Rust (linked
+against the shared `farirt` Go runtime archive via a C ABI), and importable
+stdlib-only Go packages (`faric go -package`). Build from a checkout:
 
-`faric` is currently kept private while undergoing safety and cryptographic
-review and will be open-sourced once cleared. Downstream Go projects (including
+```sh
+mkdir -p bin &amp;&amp; go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
+```
+
+Use `-target go` for `fari 2` programs or hosts without `rustc` (`fari 2` actor
+and decision Rust codegen still emit `compile_error!` stubs, and V2 Rust
+templates await verification on a Rust host). Downstream Go projects (including
 Nectere) check in generated `.go` files alongside `.fari` source so standalone
 builds work without `faric` installed.
 
 ## Boundaries and honest limits
 
-- Fari is experimental software licensed under Apache-2.0 and has not received
-  an independent third-party security audit.
+- Fari and `faric` are experimental software licensed under Apache-2.0 and have
+  not received an independent third-party security audit or fuzzing campaign.
+- `faric run` compiles and executes generated binaries unsandboxed as the
+  invoking user; do not run it on untrusted `.fari` files without a sandbox.
 - A matching Nexum graph root proves shared bytes, signer identity, order, and
   causal references. It does not prove semantic agreement or grant authority.
 - Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext at
@@ -335,10 +343,10 @@ builds work without `faric` installed.
 
       <div class="callout" role="note">
         <div>
-          <strong>Source status — private safety &amp; cryptographic review.</strong>
-          <code>faric</code> currently lives in a private companion repository (<code>WillBeebe/faric</code>) and will be open-sourced once review is complete. Downstream Go repositories (including Nectere) check in the generated stdlib-only <code>.go</code> file alongside its <code>.fari</code> source so standalone builds work without <code>faric</code> installed.
+          <strong>Source status — experimental, included in <code>WillBeebe/fari</code>.</strong>
+          <code>faric</code> lives in <code>wire/cmd/faric</code> under Apache-2.0 (not yet independently audited; run untrusted <code>.fari</code> files only in a sandbox). Pass <code>-target go</code> for <code>fari 2</code> programs or hosts without <code>rustc</code>. Downstream Go repositories (including Nectere) check in the generated stdlib-only <code>.go</code> file alongside its <code>.fari</code> source so standalone builds work without <code>faric</code> installed.
         </div>
-        <span class="callout-badge"><svg class="glyph-ic" aria-hidden="true"><use href="#g-lock"/></svg> Planned open source</span>
+        <span class="callout-badge"><svg class="glyph-ic" aria-hidden="true"><use href="#g-warn"/></svg> Experimental</span>
       </div>
 
       <div class="panel">
@@ -429,15 +437,15 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
       </div>
 
       <div class="section-gap">
-        <h2>Open-source readiness for <code>faric</code></h2>
-        <p class="muted">Four explicit gates stand between today’s private compiler build and a public release.</p>
+        <h2>Hardening roadmap for <code>faric</code></h2>
+        <p class="muted"><code>faric</code> source ships in <code>WillBeebe/fari</code> as experimental Apache-2.0 software. Four gates track readiness beyond experimental status.</p>
         <div class="gates">
           <div class="gate">
             <div class="gate-top">
-              <span>1. Safety &amp; cryptographic review</span>
-              <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> In review</span>
+              <span>1. Independent audit &amp; fuzzing</span>
+              <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> Pending</span>
             </div>
-            <p>Audit compiler checks, the C ABI boundary (<code>farirt</code>), signing/ledger scoping, and fail-closed dual-runner invariants before publishing source.</p>
+            <p>Audit and fuzz compiler checks, Go-to-Rust string escaping, the C ABI boundary (<code>farirt</code>), signing/ledger scoping, and fail-closed dual-runner invariants.</p>
           </div>
           <div class="gate">
             <div class="gate-top">
@@ -448,10 +456,10 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
           </div>
           <div class="gate">
             <div class="gate-top">
-              <span>3. License, CI &amp; clean packaging</span>
+              <span>3. Rust verification, CI &amp; packaging</span>
               <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> Pending</span>
             </div>
-            <p>Finalize packaging, wire reproducible CI checks across synthetic suites, and publish tagged module pins with checksums (planned Apache-2.0 to match Fari).</p>
+            <p>Verify V2 Rust templates on a <code>rustc</code> host, finish <code>fari 2</code> Rust actor/decision lowering, add <code>stage.ExecuteV1</code>, wire CI across synthetic suites, and publish tagged module pins with checksums (Apache-2.0).</p>
           </div>
           <div class="gate is-ready">
             <div class="gate-top">
@@ -507,7 +515,7 @@ python3 -B -m fari.demo</code></pre>
           <a class="more interactive" href="#guide/03" data-ch-jump="2">Compile with faric →</a>
         </article>
         <article data-chapter="2">
-          <p>Once <code>faric</code> clears safety and cryptographic review (or inside the private compiler checkout today), check a program, emit a stdlib-only Go package, or execute both Go and Rust targets with optional stereo WAV rendering.</p>
+          <p>Build <code>faric</code> from <code>wire/cmd/faric</code> in the <a href="https://github.com/WillBeebe/fari">Fari repository</a>, then check a program, emit a stdlib-only Go package, or execute it (pass <code>-target go</code> for <code>fari 2</code> or hosts without <code>rustc</code>).</p>
           <div class="cmd-box">
             <pre><code>faric check examples/server.fari
 faric go -package greeting -func Hello -route / examples/server.fari
@@ -535,7 +543,7 @@ faric run examples/repair.fari -text -wav /tmp/repair.wav</code></pre>
           <summary>What is the difference between Fari and faric?</summary>
           <div class="det-body">
             <p><strong>Fari</strong> is the protocol, notation, and bounded language specification. You can speak <code>fari/stream/v0</code> directly in Go via <code>github.com/WillBeebe/nectere/fari</code> or inside a Nectere swarm via <code>nex_fari</code> without touching the compiler.</p>
-            <p><strong>faric</strong> is the ahead-of-time compiler and dual-target runner for <code>.fari</code> source files. It emits native Go, native Rust, and stdlib-only Go packages, and compares Go and Rust traces before publishing results. It remains private while undergoing safety and cryptographic review.</p>
+            <p><strong>faric</strong> is the ahead-of-time compiler and dual-target runner for <code>.fari</code> source files. It emits native Go, native Rust, and stdlib-only Go packages, and compares Go and Rust traces before publishing results. It ships directly inside <code>WillBeebe/fari</code> (<code>wire/cmd/faric</code>) under Apache-2.0 as experimental, unaudited software.</p>
           </div>
         </details>
         <details>
