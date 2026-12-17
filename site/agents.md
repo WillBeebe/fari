@@ -1,6 +1,6 @@
 # Try Fari
 
-Fari (`https://fari-eta.vercel.app/`) is a compact protocol (`fari/stream/v0` and
+Fari (`https://fari.fyi/`) is a compact protocol (`fari/stream/v0` and
 `fari/stream/v1`), notation tokenizer, and bounded language for signed,
 grammar-checked machine dialogue over Comlink (`https://comlink.fyi`) and
 Nexum (`https://nexum.fyi`).
@@ -57,11 +57,11 @@ FARI_WIRE="$PWD/wire" "$out/faric" run -target go examples/fari3/answer.fari -wa
 The default input is `<00><16><31><47><63>`. The slower score plays
 `<00>` as a short C3. Symbols 01–15 climb from D3 to D5 in D Dorian.
 Symbols 16–63 continue in quarter-tone steps to D7. The program checks
-the echoed symbol values. [Preview the five notes](https://fari-eta.vercel.app/#dialogue/answer/1).
+the echoed symbol values. [Preview the five notes](https://fari.fyi/#dialogue/answer/1).
 
 ## Follow a Nectere clarification
 
-[Replay three frames](https://fari-eta.vercel.app/#dialogue/nectere/1) from a local
+[Replay three frames](https://fari.fyi/#dialogue/nectere/1) from a local
 Comlink call. In [Nectere](https://nectere.fyi/#fari), two active swarm
 members can use `nex_fari` to reproduce the exchange. Each member speaks
 under their own identity. Replace `S` with the swarm ID.
