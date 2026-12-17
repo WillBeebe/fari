@@ -10,7 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/notation"
 )
 
 // tier1Go emits Go statements for Fari 2 Tier 1 expressions, conditions, sets,
@@ -19,11 +20,12 @@ import (
 // generated library functions live in one package) and error-return syntax.
 type tier1Go struct {
 	bytes.Buffer
-	prefix string // e.g. "fari_Decide_" or "fari_"
-	zero   string // e.g. "DecideResult{}" or "" (when returning only error)
-	sets   map[string]wordSet
-	setOrd []string
-	tmp    int
+	version int    // Source language version, independent of the wire protocol.
+	prefix  string // e.g. "fari_Decide_" or "fari_"
+	zero    string // e.g. "DecideResult{}" or "" (when returning only error)
+	sets    map[string]wordSet
+	setOrd  []string
+	tmp     int
 
 	needErrors      bool
 	needSlices      bool
@@ -68,6 +70,21 @@ func newTier1Go(prefix, zero string, sets map[string]wordSet, setOrd []string) *
 		usedSetMap:   map[string]bool{},
 		usedSetSlice: map[string]bool{},
 	}
+}
+
+func (c *compiler) newGoEmitter(prefix string) *tier1Go {
+	g := newTier1Go(prefix, "", c.sets, c.setOrder)
+	g.version = c.version
+	return g
+}
+
+// Only raw glyphs use the expanded alphabet. Numeric and text values keep
+// their canonical nibble encodings and their checked decoders below.
+func (g *tier1Go) maxGlyph() int {
+	if g.version == 3 {
+		return notation.MaxSymbol64
+	}
+	return notation.MaxSymbol
 }
 
 func (g *tier1Go) fresh(base string) string {
@@ -210,6 +227,13 @@ func (g *tier1Go) emitExprUint64(e *expr, lookup func(string) string) string {
 			g.linef("%s, %s := bits.Mul64(%s, %s)", hi, res, lv, rv)
 			g.linef("if %s != 0 { %s }", hi, g.fail("integer overflow"))
 		case "divided by":
+			// Even unreachable Go code cannot divide by a constant zero.
+			// Keep the error in Fari control flow so recourse can catch it.
+			if e.right.kind == exprLit && e.right.isNum && e.right.numVal == 0 {
+				divisor := g.fresh("divisor")
+				g.linef("%s := %s", divisor, rv)
+				rv = divisor
+			}
 			g.linef("if %s == 0 { %s }", rv, g.fail("division by zero"))
 			g.linef("%s := %s / %s", res, lv, rv)
 		case "percent of":
@@ -994,7 +1018,7 @@ func %s(w []uint16) (bool, error) {
 }
 `, g.h("decodeBool"))
 	}
-	if g.needParseGlyphs {
+	if g.needParseGlyphs && g.version != 3 {
 		g.needErrors = true
 		fmt.Fprintf(out, `
 func %s(s string) ([]uint16, error) {
@@ -1408,6 +1432,7 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, refrains []*refrainDecl) 
 	}
 	for _, d := range refrains {
 		rg := newTier1Go(sharedG.prefix, "nil", sharedG.sets, nil)
+		rg.version = sharedG.version
 		rg.inRefrain = true
 		params := make([]string, 0, len(d.params)+1)
 		if d.recursive {
@@ -1566,16 +1591,15 @@ func checkRulingBool(ir []*instruction) (bool, error) {
 	return hb, nil
 }
 
-// emitFari2 emits an executable Go program (and a placeholder Rust compile_error
-// since Rust runtime/template files are untouched in Tier 1) for a fari 2 program
-// that uses Tier 1 forms.
-func emitFari2(c *compiler, digest string) (*Sources, error) {
+// emitFari2 emits Go executables for Fari 2 and Fari 3 decisions.
+// These programs do not yet have a Rust lowering.
+func emitFari2(c *compiler, digest, source string) (*Sources, error) {
 	decisions, err := extractDecisions(c.ir)
 	if err != nil {
 		return nil, err
 	}
 	if len(decisions) > 0 {
-		return emitFari2Decisions(c, decisions, digest)
+		return emitFari2Decisions(c, decisions, digest, source)
 	}
 	if _, err := checkRulingBool(c.ir); err != nil {
 		return nil, err
@@ -1583,12 +1607,12 @@ func emitFari2(c *compiler, digest string) (*Sources, error) {
 	if _, _, _, err := collectAndCheckRoutes(c.ir); err != nil {
 		return nil, err
 	}
-	g := newTier1Go("fari_", "", c.sets, c.setOrder)
+	g := c.newGoEmitter("fari_")
 	g.linef("func main() {")
 	if err := emitFari2ExecBody(g, digest, c.defaults, c.namedInputs, c.ir, ""); err != nil {
 		return nil, err
 	}
-	return finalizeFari2Exec(g, extractRefrains(c.ir))
+	return finalizeFari2Exec(g, extractRefrains(c.ir), source)
 }
 
 func resolveDecisionGoNames(decisions []*decisionDecl, fnOpt string) ([]string, error) {
@@ -1623,26 +1647,27 @@ func resolveDecisionGoNames(decisions []*decisionDecl, fnOpt string) ([]string, 
 	return goNames, nil
 }
 
-func newDecisionEmitter(sharedPrefix string, idx int, shared map[string]wordSet, d *decisionDecl) *tier1Go {
-	mergedSets := maps.Clone(shared)
+func (g *tier1Go) newDecisionEmitter(idx int, d *decisionDecl) *tier1Go {
+	mergedSets := maps.Clone(g.sets)
 	if mergedSets == nil {
 		mergedSets = map[string]wordSet{}
 	}
 	setPrefix := map[string]string{}
 	for _, sn := range d.localSetOrder {
 		mergedSets[sn] = d.localSets[sn]
-		setPrefix[sn] = fmt.Sprintf("%sd%d_", sharedPrefix, idx)
+		setPrefix[sn] = fmt.Sprintf("%sd%d_", g.prefix, idx)
 	}
-	dg := newTier1Go(sharedPrefix, "", mergedSets, nil)
+	dg := newTier1Go(g.prefix, "", mergedSets, nil)
+	dg.version = g.version
 	dg.setPrefix = setPrefix
 	return dg
 }
 
-func emitFari2Decisions(c *compiler, decisions []*decisionDecl, digest string) (*Sources, error) {
+func emitFari2Decisions(c *compiler, decisions []*decisionDecl, digest, source string) (*Sources, error) {
 	if _, err := resolveDecisionGoNames(decisions, "Run"); err != nil {
 		return nil, err
 	}
-	sharedG := newTier1Go("fari_", "", c.sets, c.setOrder)
+	sharedG := c.newGoEmitter("fari_")
 	sharedSets := make(map[string]bool, len(c.sets))
 	for k := range c.sets {
 		sharedSets[k] = true
@@ -1689,9 +1714,9 @@ func emitFari2Decisions(c *compiler, decisions []*decisionDecl, digest string) (
 
 	var localHelpers bytes.Buffer
 	for idx, d := range decisions {
-		dg := newDecisionEmitter("fari_", idx, c.sets, d)
+		dg := sharedG.newDecisionEmitter(idx, d)
 		dg.linef("\nfunc fari_dec_%s(inArgs []string) {", d.name)
-		if err := emitFari2ExecBody(dg, digest, d.defaults, d.namedInputs, d.body, "inArgs"); err != nil {
+		if err := emitFari2ExecBody(dg, digest, d.defaults, d.namedInputs, d.body, d.name); err != nil {
 			return nil, err
 		}
 		sharedG.Write(dg.Bytes())
@@ -1705,27 +1730,32 @@ func emitFari2Decisions(c *compiler, decisions []*decisionDecl, digest string) (
 		return nil, err
 	}
 	sharedG.writeHelpers(&helpers)
-	return formatFari2Exec(sharedG, helpers.Bytes())
+	return formatFari2Exec(sharedG, helpers.Bytes(), source)
 }
 
-func finalizeFari2Exec(g *tier1Go, refrains []*refrainDecl) (*Sources, error) {
+func finalizeFari2Exec(g *tier1Go, refrains []*refrainDecl, source string) (*Sources, error) {
 	var helpers bytes.Buffer
 	if err := emitRefrains(g, &helpers, refrains); err != nil {
 		return nil, err
 	}
 	g.writeHelpers(&helpers)
-	return formatFari2Exec(g, helpers.Bytes())
+	return formatFari2Exec(g, helpers.Bytes(), source)
 }
 
-func formatFari2Exec(g *tier1Go, helpers []byte) (*Sources, error) {
+func formatFari2Exec(g *tier1Go, helpers []byte, source string) (*Sources, error) {
 	var out bytes.Buffer
-	out.WriteString("// Code generated by faric from Fari source 2. DO NOT EDIT.\npackage main\n\n")
-	imps := g.imports("github.com/WillBeebe/comlink/experiments/fari/wire/stage")
+	fmt.Fprintf(&out, "// Code generated by faric from Fari source %d. DO NOT EDIT.\npackage main\n\n", g.version)
+	extra := []string{"github.com/WillBeebe/fari/wire/stage"}
+	if g.version == 3 && g.needParseGlyphs {
+		extra = append(extra, "github.com/WillBeebe/fari/wire/notation")
+	}
+	imps := g.imports(extra...)
 	out.WriteString("import (\n")
 	for _, imp := range imps {
 		fmt.Fprintf(&out, "\t%q\n", imp)
 	}
 	out.WriteString(")\n\n")
+	fmt.Fprintf(&out, "const fariSource = %s\n\n", sourceLiteral(source))
 	out.Write(g.Bytes())
 	out.Write(helpers)
 
@@ -1733,12 +1763,16 @@ func formatFari2Exec(g *tier1Go, helpers []byte) (*Sources, error) {
 	if err != nil {
 		return nil, fmt.Errorf("internal: format generated Go: %w", err)
 	}
-	rust := []byte("// Code generated by faric from Fari source 2. DO NOT EDIT.\ncompile_error!(\"fari 2 Tier 1 Rust codegen is not yet implemented\");\n")
-	return &Sources{Go: formatted, Rust: rust}, nil
+	rust := fmt.Appendf(nil, "// Code generated by faric from Fari source %d. DO NOT EDIT.\ncompile_error!(\"fari %d Tier 1 Rust codegen is not yet implemented\");\n", g.version, g.version)
+	return &Sources{Go: formatted, Rust: rust, SourceVersion: g.version, RustUnsupported: fmt.Sprintf("Fari %d decision programs", g.version)}, nil
 }
 
-func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs []namedInput, ir []*instruction, argsExpr string) error {
+func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs []namedInput, ir []*instruction, decision string) error {
 	hasRuling, hasRecourse, _ := scanTier2Features(ir)
+	runMain, execute, decisionDigest := "MainV1", "ExecuteV1", "DecisionDigest"
+	if g.version == 3 {
+		runMain, execute, decisionDigest = "Main64", "Execute64", "DecisionDigest64"
+	}
 	varVars := map[string]string{"input": "s.Input"}
 	var scopeStack []map[string]string
 	var loopStack []bool
@@ -1761,8 +1795,8 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 			g.linef("%s := []uint16{%s}", vn, numbers(ni.tokens))
 		}
 		g.linef("var rest []string")
-		if argsExpr != "" {
-			g.linef("args := %s", argsExpr)
+		if decision != "" {
+			g.linef("args := inArgs")
 		} else {
 			g.linef("args := os.Args[1:]")
 		}
@@ -1782,7 +1816,11 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 			switch ni.form {
 			case inputGlyph:
 				g.needParseGlyphs = true
-				g.linef("toks, err := %s(v)", g.h("parseGlyphs"))
+				if g.version == 3 {
+					g.linef("toks, err := notation.Parse64(v, %d)", limits.V1.InputSymbols)
+				} else {
+					g.linef("toks, err := %s(v)", g.h("parseGlyphs"))
+				}
 				g.linef("if err != nil { os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input %s: %%w\", err))) }", ni.name)
 				g.linef("%s = toks", vn)
 			case inputNum:
@@ -1849,15 +1887,24 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 		g.linef("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"unknown input %%q\", k)))")
 		g.linef("}")
 		g.linef("}")
-		for _, ni := range namedInputs {
-			g.linef("_ = %s", varVars[ni.name])
+		words := make([]string, len(namedInputs))
+		for i, ni := range namedInputs {
+			words[i] = varVars[ni.name]
 		}
-		g.linef("err := stage.Execute(rest, os.Stdout, os.Stderr, %q, nil, func(s *stage.Session) error {", digest)
-	} else if argsExpr != "" {
+		g.linef("digest := stage.%s(%q, %q, %s)", decisionDigest, digest, decision, strings.Join(words, ", "))
+		g.linef("err := stage.%s(rest, os.Stdout, os.Stderr, digest, nil, stage.WithSource(fariSource, func(s *stage.Session) error {", execute)
+	} else if decision != "" {
 		g.needOS = true
-		g.linef("err := stage.Execute(%s, os.Stdout, os.Stderr, %q, %s, func(s *stage.Session) error {", argsExpr, digest, goDefaults)
+		g.linef("digest := stage.%s(%q, %q)", decisionDigest, digest, decision)
+		g.linef("err := stage.%s(inArgs, os.Stdout, os.Stderr, digest, %s, stage.WithSource(fariSource, func(s *stage.Session) error {", execute, goDefaults)
 	} else {
-		g.linef("stage.Main(%q, %s, func(s *stage.Session) error {", digest, goDefaults)
+		g.linef("stage.%s(%q, %s, stage.WithSource(fariSource, func(s *stage.Session) error {", runMain, digest, goDefaults)
+	}
+	if decision != "" {
+		g.linef("s.Decision(%q)", decision)
+	}
+	for _, ni := range namedInputs {
+		g.linef("s.NamedInput(%q, %s)", ni.name, varVars[ni.name])
 	}
 	g.emitTier2ResultVars(hasRuling, hasRecourse)
 
@@ -2007,16 +2054,21 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 		g.needFmt = true
 		g.linef("if len(fariRecourse) > 0 { fmt.Printf(\"recourse: %%q\\n\", fariRecourse) }")
 	}
-	if len(namedInputs) > 0 || argsExpr != "" {
-		g.linef("return nil")
-		g.linef("})")
-		g.linef("if code := stage.ExitCode(os.Stderr, err); code != 0 { os.Exit(code) }")
-		g.linef("}")
-	} else {
-		g.linef("return nil")
-		g.linef("})")
-		g.linef("}")
+	if hasRuling {
+		ladder := "nil"
+		if hasRecourse {
+			ladder = "fariRecourse"
+		}
+		g.linef("s.Ruling(fariRuling, fariRulingVal, fariRulingReason, %s)", ladder)
+	} else if hasRecourse {
+		g.linef("s.Ruling(\"\", nil, \"\", fariRecourse)")
 	}
+	g.linef("return nil")
+	g.linef("}))")
+	if len(namedInputs) > 0 || decision != "" {
+		g.linef("if code := stage.ExitCode(os.Stderr, err); code != 0 { os.Exit(code) }")
+	}
+	g.linef("}")
 	return nil
 }
 
@@ -2027,7 +2079,7 @@ type routeField struct {
 
 var reservedResultFields = map[string]bool{
 	"Last": true, "Routes": true, "Ruling": true,
-	"Value": true, "Reason": true, "Recourse": true,
+	"Value": true, "Reason": true, "Recourse": true, "SourceSHA256": true,
 }
 
 func collectRoutesFari2(ir []*instruction, routes map[string]string, paths *[]string, boolRoutes, nonBoolRoutes map[string]bool) {
@@ -2075,7 +2127,7 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 	if len(decisions) > 0 {
 		return compileGoLibraryDecisions(src, c, decisions, opt)
 	}
-	g := newTier1Go("fari_"+opt.Function+"_", "", c.sets, c.setOrder)
+	g := c.newGoEmitter("fari_" + opt.Function + "_")
 	if err := emitGoLibraryUnit(g, opt.Function, opt.Route, c.defaults, c.namedInputs, c.ir); err != nil {
 		return nil, err
 	}
@@ -2084,7 +2136,7 @@ func compileGoLibraryFari2(src []byte, c *compiler, opt GoLibraryOptions) ([]byt
 		return nil, err
 	}
 	g.writeHelpers(&helpers)
-	return formatGoLibraryFari2(src, opt.Package, g.imports(), g.Bytes(), helpers.Bytes())
+	return formatGoLibraryFari2(src, c.version, opt.Package, g.imports(), g.Bytes(), helpers.Bytes())
 }
 
 func compileGoLibraryDecisions(src []byte, c *compiler, decisions []*decisionDecl, opt GoLibraryOptions) ([]byte, error) {
@@ -2097,15 +2149,16 @@ func compileGoLibraryDecisions(src []byte, c *compiler, decisions []*decisionDec
 	}
 
 	sharedPrefix := "fari_" + goNames[0] + "_"
-	sharedG := newTier1Go(sharedPrefix, "", c.sets, c.setOrder)
+	sharedG := c.newGoEmitter(sharedPrefix)
 	sharedSets := make(map[string]bool, len(c.sets))
 	for k := range c.sets {
 		sharedSets[k] = true
 	}
 
 	var bodies, localHelpers bytes.Buffer
+	sourceSHA := sha256.Sum256(src)
 	for idx, d := range decisions {
-		dg := newDecisionEmitter(sharedPrefix, idx, c.sets, d)
+		dg := sharedG.newDecisionEmitter(idx, d)
 		if err := emitGoLibraryUnit(dg, goNames[idx], "", d.defaults, d.namedInputs, d.body); err != nil {
 			return nil, fmt.Errorf("decision %s: %w", d.name, err)
 		}
@@ -2113,6 +2166,9 @@ func compileGoLibraryDecisions(src []byte, c *compiler, decisions []*decisionDec
 			bodies.WriteByte('\n')
 		}
 		bodies.Write(dg.Bytes())
+		// Bind replay metadata to the source used for code generation, even
+		// when the .fari file is absent or has since changed on disk.
+		fmt.Fprintf(&bodies, "\n// SourceSHA256 identifies the Fari source compiled into this decision.\nfunc (%sResult) SourceSHA256() string { return \"%x\" }\n", goNames[idx], sourceSHA)
 		sharedG.mergeFrom(dg, sharedSets)
 		dg.writeSetVars(&localHelpers, d.localSetOrder)
 	}
@@ -2123,12 +2179,12 @@ func compileGoLibraryDecisions(src []byte, c *compiler, decisions []*decisionDec
 		return nil, err
 	}
 	sharedG.writeHelpers(&helpers)
-	return formatGoLibraryFari2(src, opt.Package, sharedG.imports(), bodies.Bytes(), helpers.Bytes())
+	return formatGoLibraryFari2(src, c.version, opt.Package, sharedG.imports(), bodies.Bytes(), helpers.Bytes())
 }
 
-func formatGoLibraryFari2(src []byte, pkg string, imps []string, body, helpers []byte) ([]byte, error) {
+func formatGoLibraryFari2(src []byte, version int, pkg string, imps []string, body, helpers []byte) ([]byte, error) {
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "// Code generated by faric from Fari source 2. DO NOT EDIT.\n// Source SHA256: %x\n\npackage %s\n\n", sha256.Sum256(src), pkg)
+	fmt.Fprintf(&out, "// Code generated by faric from Fari source %d. DO NOT EDIT.\n// Source SHA256: %x\n\npackage %s\n\n", version, sha256.Sum256(src), pkg)
 	if len(imps) == 1 {
 		fmt.Fprintf(&out, "import %q\n\n", imps[0])
 	} else if len(imps) > 1 {
@@ -2246,8 +2302,12 @@ func emitGoLibraryUnit(g *tier1Go, fnName, route string, defaults []uint16, name
 
 	varVars := map[string]string{}
 	if len(namedInputs) > 0 {
-		g.linef("// %s evaluates a Fari 2 program locally.", fnName)
+		g.linef("// %s evaluates a Fari %d program locally.", fnName, g.version)
 		g.linef("func %s(in %sInput) (%s, error) {", fnName, fnName, resultType)
+		if direct && boolRoutes[route] && g.emitScalarBoolMatch(namedInputs, ir) {
+			g.linef("}")
+			return nil
+		}
 		for _, ni := range namedInputs {
 			vn := g.fresh("in_" + ni.name)
 			varVars[ni.name] = vn
@@ -2257,7 +2317,7 @@ func emitGoLibraryUnit(g *tier1Go, fnName, route string, defaults []uint16, name
 				g.linef("if %s == nil { %s = []uint16{%s} }", vn, vn, numbers(ni.tokens))
 				g.linef("if len(%s) > %d { %s }", vn, limits.V1.InputSymbols, g.fail(fmt.Sprintf("input %s exceeds %d symbols", ni.name, limits.V1.InputSymbols)))
 				sv := g.fresh("sym")
-				g.linef("for _, %s := range %s { if %s > 15 { %s } }", sv, vn, sv, g.fail(fmt.Sprintf("input %s symbol outside 00-15", ni.name)))
+				g.linef("for _, %s := range %s { if %s > %d { %s } }", sv, vn, sv, g.maxGlyph(), g.fail(fmt.Sprintf("input %s symbol outside 00-%d", ni.name, g.maxGlyph())))
 			case inputNum:
 				g.needEncUint = true
 				g.linef("%s := %s(in.%s)", vn, g.h("encodeUint64"), ni.field)
@@ -2275,14 +2335,14 @@ func emitGoLibraryUnit(g *tier1Go, fnName, route string, defaults []uint16, name
 		}
 	} else {
 		varVars["input"] = "input"
-		g.linef("// %s evaluates a Fari 2 program locally. A nil input uses the source default.", fnName)
+		g.linef("// %s evaluates a Fari %d program locally. A nil input uses the source default.", fnName, g.version)
 		g.linef("func %s(input []uint16) (%s, error) {", fnName, resultType)
 		if defaults == nil {
 			g.linef("if input != nil { %s }", g.fail("program does not declare input"))
 		} else {
 			g.linef("if input == nil { input = []uint16{%s} }", numbers(defaults))
 			g.linef("if len(input) == 0 || len(input) > %d { %s }", limits.V1.InputSymbols, g.fail(fmt.Sprintf("expected 1 to %d input symbols", limits.V1.InputSymbols)))
-			g.linef("for _, symbol := range input { if symbol > 15 { %s } }", g.fail("input symbol outside 00-15"))
+			g.linef("for _, symbol := range input { if symbol > %d { %s } }", g.maxGlyph(), g.fail(fmt.Sprintf("input symbol outside 00-%d", g.maxGlyph())))
 		}
 	}
 

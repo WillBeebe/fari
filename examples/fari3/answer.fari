@@ -1,0 +1,6 @@
+fari 3
+# Five symbols, 64 choices each. Override with -input to try a different phrase.
+input <00><16><31><47><63>
+call = a <say> $input
+answer = b <echo> $call @call
+expect answer == call

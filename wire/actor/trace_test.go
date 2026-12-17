@@ -3,6 +3,7 @@ package actor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -17,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/score"
 )
 
 func TestActorTraceOptions(t *testing.T) {
@@ -300,6 +301,72 @@ func TestGroupChoirScoreEventsAndRenderV1(t *testing.T) {
 	}
 	// 2 (req 1+1) + 2 (empty chord 1+1) + 2 (release) = 6 pulses.
 	assertValidRIFFHeader(t, absBytes, 6)
+}
+
+func TestActorSourceBinding(t *testing.T) {
+	const source = "fari 1\n# source\n"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+	s := &Script{mesh: &Mesh{digest: digest}, lim: limits.V0}
+	if err := s.SetSource(source + " "); err == nil {
+		t.Fatal("accepted source from another program")
+	}
+	if err := s.SetSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSource(source); err == nil {
+		t.Fatal("accepted a second source")
+	}
+}
+
+func TestActorPerformancePreservesVotesBeyondChord(t *testing.T) {
+	const source = "fari 2\n# choir\n"
+	hexID := func(n int) string { return fmt.Sprintf("%064x", n) }
+	results := make([]Result, 17)
+	for i := range results {
+		id := hexID(2*i + 1)
+		results[i] = Result{
+			From: "conductor", To: fmt.Sprintf("choir[%d]", i), Ticket: fmt.Sprintf("round[%d]", i),
+			Group: "round", Await: "tally", ReplyLine: 8,
+			Request: link.Receipt{ID: id, Root: hexID(100 + 2*i), From: "a", Seq: 1, Kind: "say", Tokens: []uint16{4, 1}},
+			Response: link.Receipt{ID: hexID(2*i + 2), Root: hexID(101 + 2*i), From: "b", Seq: 2, Kind: "echo", ReplyTo: id,
+				Tokens: []uint16{4 + uint16(i/16), uint16(i % 16)}},
+		}
+	}
+	render := func(program string) []byte {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "choir.wav")
+		if err := RenderV1(results, Options{Source: program, WAV: path}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	bare, first := render(""), render(source)
+	// New signatures give the very same conversation a different receipt chain.
+	last := &results[16]
+	last.Request.ID, last.Request.Root = hexID(200), hexID(201)
+	last.Response.ReplyTo = last.Request.ID
+	last.Response.ID, last.Response.Root = hexID(202), hexID(203)
+	if !bytes.Equal(first, render(source)) {
+		t.Fatal("receipt identities changed the actor performance")
+	}
+	// Only the 17th word changes. Both words rank below the 16 audible voices.
+	last.Response.Tokens = []uint16{5, 1}
+	second := render(source)
+	if !bytes.Equal(bare, render("")) || !bytes.Contains(second[44:], bare[44:]) {
+		t.Fatal("unexpected change to the collapsed chord")
+	}
+	if bytes.Equal(first, second) {
+		t.Fatal("changed vote outside the chord was lost")
+	}
+	src, events, err := score.ReadPerformance(bytes.NewReader(second))
+	if err != nil || string(src) != source || len(events) != len(results) ||
+		len(events[16].Fields) != 10 || events[16].Fields[2] != "round[16]" || events[16].Fields[9] != "<05><01>" {
+		t.Fatalf("could not recover final vote: events=%v err=%v", events, err)
+	}
 }
 
 func TestRenderV1TenThousandMemberChoirWAV(t *testing.T) {

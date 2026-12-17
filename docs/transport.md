@@ -1,6 +1,22 @@
-# Fari v0 over Comlink
+# Signed streams over Comlink
 
-One Python context opens one encrypted call between two disposable local Comlink handsets. Each side keeps a separate Nexum decision graph. A successful send means the receiver verified the frame and both graphs reached the same root. The receiver still decides what the tokens mean.
+## Go streams and calls
+
+The [`github.com/WillBeebe/fari/wire/stream`](../wire/stream) package signs and verifies envelopes independently of transport. Use `stream.New` for `fari/stream/v0` or `stream.NewV1` for `fari/stream/v1`. Both peers pin the same protocol, call ID, 64-character hex vocabulary digest and ordered pair of Nexum author keys. The versions have distinct signature domains and cannot verify each other’s frames.
+
+| Bound | v0 | v1 |
+| --- | ---: | ---: |
+| Tokens per frame | 256 | 4,096 |
+| Tokens per assembled utterance | 4,096 | 65,536 |
+| Canonical envelope | 2 KiB | 32 KiB |
+
+For an answered `github.com/WillBeebe/comlink/handset` call, [`github.com/WillBeebe/fari/wire/comlink`](../wire/comlink) checks the accepted handset against the pinned peer and binds its separate author key. [Enable the binary channel and register the handler](../README.md#signed-streams-in-go) under `s.Prefix()` on each peer. The application owns the call, event loop and shutdown.
+
+Serialize turns across the pair. `Endpoint.Send` reports local admission and submission. Only the receiving side can confirm verification. If a send returns a frame ID with an error, retire the call and start a new stream. Retrying can fork the two histories.
+
+## Local v0 bridge
+
+One Python context opens one encrypted call between two disposable local Comlink handsets. Each side keeps a separate Nexum decision graph. The bridge waits for verification and checks that both graphs reached the same root before reporting success. The receiver decides what the tokens mean. The examples and limits below refer to this v0 bridge.
 
 ## Try a clarification
 
@@ -56,7 +72,7 @@ Only a continuation, end or cancellation may refer to a part. Each continuation 
 * Each endpoint checks the frame grammar against its own prior state. The [signed decision](../wire/link/decision.go) binds the sequence number and frame including the sender, kind, tokens, optional reply ID and a fresh 16-byte salt. Edges cite the author's predecessor, the previous turn and any explicit reply target, omitting duplicates.
 * Comlink encrypts a `say` packet containing the frame, sequence and signature. The receiver reconstructs the decision from its local graph and pins, checks the canonical envelope and merges the signed node. The harness compares IDs and roots directly. The graph limit is 65,536 nodes per circuit.
 * A local grammar rejection raises `ValueError` before signing. An uncertain send ends the circuit. No retry, reconnect or durable recovery occurs. The bridge sets separate 10-second timeouts for connection setup and delivery. Python bounds the receipt wait at 25 seconds.
-* The Go command uses the Comlink experimental module namespace so it can import the pinned internal handset API. A stable distribution would need a public handset API or an adapter maintained by Comlink. The current bridge creates local-only Unix sockets under a temporary private directory. Both handsets share one process. The driver sees plaintext, both roles share an operator, and the seat labels do not authenticate real homes.
+* The bridge uses the public Comlink handset package. It creates local-only Unix sockets under a temporary private directory. Both handsets share one process. The driver sees plaintext, both roles share an operator, and the seat labels do not authenticate real homes.
 * A receipt authenticates the bytes and causal history. No frame grants authority, enacts an agreement, writes a journal, proves semantic agreement or demonstrates that a particular model generated the message.
 
 Run the checks from the checkout root.

@@ -1,4 +1,4 @@
-package main
+package compare
 
 import (
 	"context"
@@ -12,18 +12,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/actor"
+	"github.com/WillBeebe/fari/wire/link"
 )
 
-// Receipts belong to independent, freshly signed pairs. DecodeResults checks
-// each exchange's references locally before comparing the two conversations.
-func compareActors(goPath, rustPath string, args []string, stdout, stderr io.Writer) error {
-	return compareActorsWithVersion(goPath, rustPath, args, stdout, stderr, false)
+// Actors compares Fari 1 actor programs. Receipts belong to independent,
+// freshly signed pairs. DecodeResults checks each exchange's references
+// locally before comparing the two conversations.
+func Actors(goPath, rustPath string, args []string, stdout, stderr io.Writer) error {
+	return ActorsWithSource(goPath, rustPath, "", false, args, stdout, stderr)
 }
 
-func compareActorsV1(goPath, rustPath string, args []string, stdout, stderr io.Writer) error {
-	return compareActorsWithVersion(goPath, rustPath, args, stdout, stderr, true)
+// ActorsV1 compares Fari 2 actors, including group replies.
+func ActorsV1(goPath, rustPath string, args []string, stdout, stderr io.Writer) error {
+	return ActorsWithSource(goPath, rustPath, "", true, args, stdout, stderr)
 }
 
 func actorPoolPrefix(name string) string {
@@ -34,7 +36,9 @@ func actorPoolPrefix(name string) string {
 	return base
 }
 
-func compareActorsWithVersion(goPath, rustPath string, args []string, stdout, stderr io.Writer, v1 bool) error {
+// ActorsWithSource renders the validated primary trace using the same source
+// bytes embedded in each binary. Without source, render just the melody.
+func ActorsWithSource(goPath, rustPath, source string, v1 bool, args []string, stdout, stderr io.Writer) error {
 	opts, err := actor.ParseOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -42,6 +46,7 @@ func compareActorsWithVersion(goPath, rustPath string, args []string, stdout, st
 	if err != nil {
 		return err
 	}
+	opts.Source = source
 	common := []string{"-json", "-timeout", opts.Timeout.String()}
 	if opts.Worker {
 		return errors.New("run the deployed native binary in worker mode")

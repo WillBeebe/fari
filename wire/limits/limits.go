@@ -29,6 +29,16 @@ type Limits struct {
 	ScoreVoices    int // Maximum score voices.
 }
 
+// These bounds are also exported by the stream API.
+const (
+	ProtocolV0 = "fari/stream/v0"
+	ProtocolV1 = "fari/stream/v1"
+	FrameV0    = 256
+	FrameV1    = 4096
+	StreamV0   = 4096
+	StreamV1   = 65536
+)
+
 // V0 holds the Fari 1 / fari/stream/v0 limits. Treat as read-only.
 var V0 = Limits{
 	SourceBytes:    1 << 20, // 1 MiB
@@ -40,8 +50,8 @@ var V0 = Limits{
 	LiteralBytes:   128,
 	InputTextBytes: 128,
 	InputSymbols:   256,
-	FrameSymbols:   256,
-	StreamSymbols:  4096,
+	FrameSymbols:   FrameV0,
+	StreamSymbols:  StreamV0,
 	EnvelopeBytes:  2 << 10, // 2 KiB
 	MailboxDepth:   32,
 	Restarts:       16,
@@ -54,7 +64,6 @@ var V0 = Limits{
 }
 
 // V1 holds the Fari 2 / fari/stream/v1 limits. Treat as read-only.
-// Not selectable yet; callers continue to use V0 until Fari 2 support lands.
 var V1 = Limits{
 	SourceBytes:    16 << 20, // 16 MiB
 	Instructions:   4096,
@@ -65,8 +74,8 @@ var V1 = Limits{
 	LiteralBytes:   2048,
 	InputTextBytes: 64 << 10, // 65,536
 	InputSymbols:   4096,
-	FrameSymbols:   4096,
-	StreamSymbols:  65536,
+	FrameSymbols:   FrameV1,
+	StreamSymbols:  StreamV1,
 	EnvelopeBytes:  32 << 10, // 32 KiB
 	MailboxDepth:   512,
 	Restarts:       256,

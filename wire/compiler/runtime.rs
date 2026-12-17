@@ -1,8 +1,7 @@
 
 // Safe surface for the generated program. The shared Fari runtime owns each
 // handset and keeps the signing keys and the session itself behind a handle.
-#[allow(unused_imports)]
-use farirt::{run, run_v2, Session};
+use farirt::{run, Session};
 
 mod farirt {
     use std::ffi::{c_char, c_int, CString};
@@ -43,6 +42,7 @@ mod farirt {
         const fn for_version(version: c_int) -> Self {
             match version {
                 1 => Self::v1(),
+                2 => Self { version: 2, ..Self::v1() },
                 _ => Self::v0(),
             }
         }
@@ -68,13 +68,10 @@ mod farirt {
     #[cfg_attr(target_os = "macos", link(name = "Security", kind = "framework"))]
     #[allow(dead_code)]
     extern "C" {
-        fn FariRun(
-            argc: c_int, argv: *const *const c_char, digest: *const c_char,
-            defaults: *const u16, default_count: c_int,
-        ) -> c_int;
-        fn FariRunV2(
+        fn FariRunSource(
             argc: c_int, argv: *const *const c_char, digest: *const c_char,
             defaults: *const u16, default_count: c_int, version: c_int,
+            source: *const c_char, source_len: c_int,
         ) -> c_int;
         fn FariSend(
             handle: usize, line: c_int, name: *const c_char, from: *const c_char,
@@ -106,8 +103,8 @@ mod farirt {
         if slice.is_empty() { ptr::null() } else { slice.as_ptr() }
     }
 
-    #[allow(dead_code)]
-    pub(super) fn run(digest: &str, defaults: &[u16]) {
+    pub(super) fn run(digest: &str, defaults: &[u16], version: c_int, source: &[u8]) {
+        assert!((0..=2).contains(&version), "unsupported ABI version");
         let args: Vec<_> = std::env::args_os().skip(1)
             .map(|arg| CString::new(arg.as_encoded_bytes()).expect("NUL in argument"))
             .collect();
@@ -115,32 +112,13 @@ mod farirt {
         let digest = CString::new(digest).expect("invalid source digest");
         let argc = c_int::try_from(argv.len()).expect("too many arguments");
         let count = c_int::try_from(defaults.len()).expect("too many defaults");
-        let _guard = VersionGuard::enter(0);
-        // SAFETY: FariRun only reads these buffers and returns synchronously.
-        // The CString owners, argument vector and defaults live through the call.
-        let status = unsafe {
-            FariRun(argc, data(&argv), digest.as_ptr(), data(defaults), count)
-        };
-        if status != 0 {
-            std::process::exit(1);
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn run_v2(digest: &str, defaults: &[u16], version: c_int) {
-        assert!(version == 0 || version == 1, "unsupported ABI version");
-        let args: Vec<_> = std::env::args_os().skip(1)
-            .map(|arg| CString::new(arg.as_encoded_bytes()).expect("NUL in argument"))
-            .collect();
-        let argv: Vec<_> = args.iter().map(|arg| arg.as_ptr()).collect();
-        let digest = CString::new(digest).expect("invalid source digest");
-        let argc = c_int::try_from(argv.len()).expect("too many arguments");
-        let count = c_int::try_from(defaults.len()).expect("too many defaults");
+        let source_len = c_int::try_from(source.len()).expect("source too long");
         let _guard = VersionGuard::enter(version);
-        // SAFETY: FariRunV2 only reads these buffers and returns synchronously.
-        // The CString owners, argument vector and defaults live through the call.
+        // SAFETY: All buffers live through this synchronous call. The source is
+        // length-delimited, so it needs no extra copy or NUL terminator.
         let status = unsafe {
-            FariRunV2(argc, data(&argv), digest.as_ptr(), data(defaults), count, version)
+            FariRunSource(argc, data(&argv), digest.as_ptr(), data(defaults), count, version,
+                          source.as_ptr().cast(), source_len)
         };
         if status != 0 {
             std::process::exit(1);
@@ -292,7 +270,7 @@ mod farirt {
         }
     }
 
-    // SAFETY: called once by FariRun / FariRunV2 with a live handle and an
+    // SAFETY: called once by FariRunSource with a live handle and an
     // immutable, aligned array of count symbols valid until the callback returns.
     #[no_mangle]
     pub unsafe extern "C" fn fari_program(handle: usize, input: *const u16, count: c_int) -> c_int {

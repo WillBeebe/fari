@@ -11,7 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
+	"github.com/WillBeebe/fari/wire/actor"
+	"github.com/WillBeebe/fari/wire/internal/compare"
 )
 
 // Run the actual native coordinators and worker subprocesses. Only the
@@ -52,7 +53,7 @@ func TestNativeMigration(t *testing.T) {
 	run := func(events string, extra ...string) ([]byte, error) {
 		var out bytes.Buffer
 		args := []string{"-json", "-timeout", "30s", "-peer", "local=loopback", "-mailbox", boxes, "-events", events}
-		err := compareActors(bin, bin+"-rust", append(args, extra...), &out, io.Discard)
+		err := compare.Actors(bin, bin+"-rust", append(args, extra...), &out, io.Discard)
 		return out.Bytes(), err
 	}
 	first, replay := filepath.Join(dir, "first"), filepath.Join(dir, "replay")

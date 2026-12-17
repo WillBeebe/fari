@@ -2,7 +2,7 @@
 
 > **Status:** Approved specification (Gate 1 passed 2026-12-16 20:27Z, incorporating Rounds 1–4; amended for Round 5 / Gate 2 passed 2026-12-16 22:40Z). Baseline `wire/` source citations were checked against commit `553adac` on branch `fari-2` (subsequent implementation commits on `fari-2` shifted some line numbers, e.g. in `wire/score/score.go` and `wire/link/stream.go`, so baseline citations below refer to `553adac`).
 
-This note turns the approved Fari 2 plan and subsequent recorded user decisions into an exact specification grounded in the current `wire/` implementation.
+The baseline sections record the original design. For the implementation today, see [native target support](../README.md#compiler-and-native-execution), [Go stream and Comlink APIs](transport.md#go-streams-and-calls), [thread pools](threads.md) and [Boolean routes](source.md#boolean-routes-in-fari-2). The current Go module is `github.com/WillBeebe/fari/wire`.
 
 ## Recorded decisions and precedence
 
@@ -91,7 +91,7 @@ Taken verbatim from `wire/limits/limits.go` (added in commit `553adac`, tested b
 | `if` statements per stream program | `StreamIfs` | 6 | 96 | 16× |
 | Nested conditions in a handler | `HandlerDepth` | 6 | 96 | 16× |
 | ASCII bytes per literal | `LiteralBytes` | 128 | 2,048 | 16× |
-| ASCII bytes per named text input (Round 5) | `InputTextBytes` | 128 | `64 << 10` (65,536 B) | 512× |
+| ASCII bytes per named text input (Round 5) | `InputTextBytes` | 128 (reserved, no named text in Fari 1) | `64 << 10` (65,536 B) | 512× |
 | Input symbols | `InputSymbols` | 256 | 4,096 | 16× |
 | Symbols per frame | `FrameSymbols` | 256 | 4,096 | 16× |
 | Symbols per assembled stream | `StreamSymbols` | 4,096 | 65,536 | 16× |
@@ -123,7 +123,7 @@ Additional compile-time / runtime bounds referenced in this note:
 - `wire/link/stream.go` (`Checker`, line 31; `maxTokens`, `maxStream`, lines 24–25) enforces 256 tokens/frame and 4,096 tokens/assembled stream.
 - `wire/link/pair.go` (`transfer`, line 118) sends `string(raw)` directly as a Comlink `say` packet (no prefix).
 - `wire/link/channel.go` (`channelLimit`, line 25; `OpenChannel`, line 66; `Send`, line 272; `Receive`, line 299) chunks messages up to 1 MiB over `circuit.MaxText - 8` (`65,536 - 8 = 65,528` bytes; `circuit.MaxText` is `64 * 1024` in pinned `nexum/v3/circuit/circuit.go:46`).
-- In Nectere (`~/repos/nectere-fari-decisions/fari/stream.go:24–33`, `comlink.go:77,93`), envelopes travel on Comlink binary data channels prefixed with `Prefix = Protocol + "\n"` (`"fari/stream/v0\n"`). Pinned `comlink/internal/handset/local.go:189` sizes its Unix-socket `bufio.Scanner` at `256 << 10` (256 KiB).
+- The [Go Comlink adapter](../wire/comlink) prefixes binary data with the [stream](../wire/stream) protocol and a newline (`"fari/stream/v0\n"` or `"fari/stream/v1\n"`). Both ends pin the same version before handling any frames.
 
 ### Envelope format and size budget
 
@@ -400,6 +400,8 @@ Suppose a `fari 2` program declares 13 (or 96) independent outer `which` frames 
 - `-func Name` renames both `Run` and `RunResult`.
 
 #### Fari 2 signature
+
+Each generated named decision result exposes `SourceSHA256() string`. It returns the hex SHA-256 of the entire source file, including comments and whitespace. Decisions from one file share that digest. Invocation inputs and results are separate.
 
 When a `fari 2` program declares **named `input`s**, `CompileGoLibrary` emits (with only Go standard library imports: `errors`, plus `math/bits`, `slices`, `strings` only when referenced):
 
@@ -818,7 +820,7 @@ Per Round 5, empty-string served results remain disallowed. `serve`, nonempty wi
    - Consumes the group ticket **once** (same single-consumption rule as singleton `await`). Decrements `queued[pool[i]]` by `1` for all `i` once completed. If `IDENT =` is given, only the original sender `FROM` may reuse `$IDENT`.
    - `within unit_lit` (optional duration `ms/s/m/h/d`, `> 0`) sets a per-round deadline via a child `context.WithTimeout` capped by the remaining `-timeout` (`Script.ctx`). Note: because `Execute` checks `Script.ctx.Err()` before rendering (`wire/actor/script.go:93`), omitting `within` means a `-timeout` expiry ends the entire program; use `within` when stragglers should leave the program running (settled in [Section 11, item 15](#11-open-issues)).
    - **`all`:** Waits for all `N` verified replies. If any member fails (error, panic, invalid reply, transport failure) or misses the deadline, cancels all remaining member futures and **fails the program**. If all `N` arrive, compares `Response.Tokens` via `slices.Equal`; if any differs, **fails the program** (`Response.Kind` is ignored; settled in [Section 11, item 11](#11-open-issues)). Otherwise returns that single word.
-   - **`any`:** Waits for the **first** verified reply before the deadline, immediately cancels all remaining `N - 1` member futures, and returns that word. Individual member failures/timeouts are ignored. If no verified reply arrives before the deadline (or all `N` fail), cancels remaining futures and returns the **empty word** (`[]uint16{}`), testable with `empty` or handled by inline `recourse`. In dual Go/Rust verification (`compareActors`, `wire/cmd/faric/actors.go:21,80–87`), an `any` round is compared **by membership** (the winning reply must be one of that round's verified replies, with matching `Group`, `From`, and `Request`, and matching outcome presence 0 vs 1), **not by identity**—`To`, `Ticket`, and `Response` need not be identical across the Go and Rust runs (settled in [Section 11, item 12](#11-open-issues)).
+   - **`any`:** Waits for the **first** verified reply before the deadline, immediately cancels all remaining `N - 1` member futures, and returns that word. Individual member failures/timeouts are ignored. If no verified reply arrives before the deadline (or all `N` fail), cancels remaining futures and returns the **empty word** (`[]uint16{}`), testable with `empty` or handled by inline `recourse`. In dual Go/Rust verification (`compare.ActorsV1`, [`wire/internal/compare/actors.go`](../wire/internal/compare/actors.go)), an `any` round is compared **by membership** (the winning reply must be one of that round's verified replies, with matching `Group`, `From`, and `Request`, and matching outcome presence 0 vs 1), **not by identity**—`To`, `Ticket`, and `Response` need not be identical across the Go and Rust runs (settled in [Section 11, item 12](#11-open-issues)).
    - **`count WORD`:** Waits until every member finishes or the deadline expires (canceling any remaining stragglers). Individual failures/timeouts are ignored. Counts verified replies whose `Response.Tokens` equal `WORD` (abstentions only match empty `""`) and returns the count as a canonical `uint64` word.
    - **Errors:** Bare `await` on a group ticket; `all|any|count` on a singleton ticket; unknown, consumed, or unawaited ticket; non-duration or zero `within`; awaiting while any member is paused; duplicate/reserved bind name.
 
@@ -832,7 +834,7 @@ Per Round 5, empty-string served results remain disallowed. `serve`, nonempty wi
 ### Naming on the wire, in traces, and cancellation
 
 - **Identifiers in v1 runtime:** `actorName` in `wire/actor/mesh.go:48` (and v1 checks in `trace.go`, `worker.go`, `durable.go`) accepts either `^[a-z][a-z0-9_]{0,63}$` or `^[a-z][a-z0-9_]*\[(0|[1-9][0-9]*)\]$` with total length `<= 64`. `fari 1` keeps the strict regex without brackets.
-- **Traces:** Pool members appear as `choir[7]` (both text and JSON `Result.From`/`Result.To`), and per-member tickets appear as `round[7]`. `actor.Result` gains optional `Group string` (`json:",omitempty"`, set to `"round"`) and `Await string` (`json:",omitempty"`, set to `"all"`, `"any"`, `"count"`, or `"tally"`) so traces, `compareActors` (`any` membership checks), and choir audio identify exchanges belonging to one group send.
+- **Traces:** Pool members appear as `choir[7]` (both text and JSON `Result.From`/`Result.To`), and per-member tickets appear as `round[7]`. `actor.Result` gains optional `Group string` (`json:",omitempty"`, set to `"round"`) and `Await string` (`json:",omitempty"`, set to `"all"`, `"any"`, `"count"`, or `"tally"`) so traces, `compare.ActorsV1` (`any` membership checks), and choir audio identify exchanges belonging to one group send.
 - **Deterministic trace ordering:** Verified `Result`s collected by a group `await`/`tally` are appended to `Script.completed` in **ascending member index order** (`choir[0]`, `choir[1]`, ...). Failed/canceled/late members are omitted.
 - **Wire binding:** `sha256("fari/actor/2\x00" + digest + "\x00" + from + "\x00" + to + "\x00" + ticket)` with `to = "choir[7]"` and `ticket = "round[7]"`.
 - **Example:**
@@ -860,9 +862,11 @@ Per Round 5, empty-string served results remain disallowed. `serve`, nonempty wi
   heard = await solo
   ```
 
-- **Time bar, required session sharing, and durable note (Round 4D):** A **10,000-actor round must complete in under 30 s on this host with every reply verified**. Because `request.run` currently opens a fresh temp dir and two Comlink handsets per ticket (`wire/actor/mesh.go:216–267`), **sharing handset sessions across tickets is required work** in F5 (not optional). Coordinate around `comlink/internal/handset/handset.go:33` (`MaxCallsLimit = 128`) by reusing/closing calls within that cap per shared session (or changing it in its own reviewed task if the cap itself blocks the 30 s bar). F5 benchmarks 64, 1,024, 10,000 (the 30 s bar), and 16,384 actors. Durable pools will share one append-only mailbox store in the separate pool-mailbox task (not 16,384 × 2 = 32,768 open files).
+- **Session sharing (Round 4D).** The original target was a 10,000-actor round in under 30 seconds on the reference host, with every reply verified. [`link.PairPool`](../wire/link/pool.go) lazily opens a bounded number of local Comlink handset pairs and reuses their sessions. Each pair uses `MaxCalls=1`. Each exchange still has an independent signed dialogue. Handler concurrency is controlled separately by [thread pools](threads.md).
 
 ## 8. Choir audio
+
+> **Current implementation.** This section records the Fari 2 design baseline. [Fari 3 and sound](fari3.md) supersedes the historical WAV byte-compatibility goal for all source versions. Recordings now begin with recoverable source and events. Zero has a pitch. The 16-voice cap applies to the sustained mix. The wire formats and Fari 1 and 2 literal alphabets remain unchanged.
 
 ### Current behaviour
 
@@ -903,13 +907,13 @@ Per the plan, the following do **not** scale in Fari 2:
 - **64-character names / identifiers:** `wire/compiler/loop.go:12`, `wire/compiler/actors.go:55–57`, `wire/actor/mesh.go:48`, `wire/actor/worker.go:16` (`lifeID` `{16,64}`), `wire/mailbox/store.go:34`, `wire/stage/gorilla.go:22`, `wire/supervise/supervise.go:25`, `wire/timeline/store.go:28` (and formatted `pool[N-1]` / `ticket[N-1]` must stay `<= 64` bytes).
 - **Cryptographic sizes:** SHA-256 digests (32 B / 64 hex), 16-byte salts (32 hex), Ed25519 keys/signatures (32/64 B), AEAD nonce+tag (12+16 B, `wire/link/pair.go:135`).
 - **10-second handshake and transfer timeout:** `wire/link/pair.go:79,112`.
-- **External dependency caps:** Nectere swarm-member caps; Nexum `decision.MaxAuthors = 4,096` and `decision.MaxNodes = 65,536` (pinned `nexum/v3/decision/graph.go:18–19`); Comlink `handset.MaxCallsLimit = 128` (pinned `comlink/internal/handset/handset.go:33`; because handset session sharing is **required** by the 30 s / 10,000-actor bar in [Section 7](#7-pooled-actors), F5 must reuse/close calls within this cap per shared session, or raise it in its own reviewed task if the cap blocks the bar).
+- **External dependency caps.** Nectere limits its own swarm membership. Nexum limits each graph to 4,096 authors and 65,536 nodes. A Comlink handset allows up to 128 calls. The Fari 2 session pool uses one call per handset.
 - **15-nibble `uint64`-packed sensory timeline word:** `wire/stage/memory.go:95`, `wire/stage/gorilla.go:57`, `wire/actor/worker.go:25`, `wire/cmd/farirt/memory.go:12`, `wire/cmd/farirt/gorilla.go:51–55`.
 - **Stereo PCM output layout:** `channels = 2`, 32 kHz, 16-bit (`wire/score/score.go:20–24`).
 
 ## 10. Rust template, C interface, and verification on a Rust host
 
-> **Warning:** `rustc` is **not** installed on this host. Every Rust template and Rust codegen change is left **unverified** here; only the Go side of `wire/cmd/farirt`, C archive tests (`TestCArchive` and `TestCArchiveV2` via `cc`), and `faric ... -target go` are built and tested here.
+Fari 1 streams and actors support both native targets. Fari 2 streams using the original stream instructions also support Rust via the V2 ABI. For Fari 2 actors, named inputs and decisions use `-target go`. The native runner builds the [comparison helper](../wire/internal/compare) only for dual execution. The Rust templates select the active version process-wide. Keep concurrent v0 and v1 sessions in separate processes.
 
 ### Fixed sizes today and implemented V2 ABI changes
 
@@ -918,43 +922,31 @@ Because `faric` compiles the Rust file and `libfarirt.a` from the same checkout 
 1. **Stream ABI (`wire/cmd/farirt/main.go`, `wire/compiler/runtime.rs`, `wire/compiler/emit.go`):**
    - `fari 1` (v0) preserves `FariRun`, `FariSend`, `FariServe` (under v0 bounds when opened via `FariRun`), and `wire/cmd/farirt/testdata/host.c`.
    - V2 adds `FariRunV2(argc, argv, digest, defaults, defaultCount, version)` (`version` `0` -> `limits.V0`, `1` -> `limits.V1`; rejects other versions) and `FariSendV2(..., outCap C.int)` (explicit output capacity check returning `-1` on overflow or exceeding `lim.StreamSymbols`). `FariServe` uses the active execution's `lim.StreamSymbols` (`4096` for v0, `65536` for v1).
-   - `wire/compiler/runtime.rs` adds `Limits::v0()` / `Limits::v1()`, process-wide atomic `ACTIVE_VERSION` (`AtomicI32`, matching `actors.rs` and staying compatible with Rust 1.74+), `FariRunV2` / `FariSendV2` externs, `run_v2(..., version: c_int)`, and heap-allocated `vec![0u16; lim.stream]` in `Session::send`, while preserving `run` and `FariRun`/`FariSend` for `fari 1`. `wire/compiler/emit.go` emits `run_v2("...", &[...], 1);` for `version >= 2` Rust stream programs and leaves `fari 1` and Go codegen unchanged.
-   - **Stage wire limitation:** `wire/stage` (`stage.go:95,114,126`, `http.go:32`, `gorilla.go:74`) is unchanged by F8 and still calls `notation.Parse` (`256` input symbols) and v0 `link.WithPair` (`256` frame tokens / `4096` stream tokens), so `FariRunV2` enforces `V1` bounds at the `farirt` bridge (`4096` input / `4096` frame / `65536` stream) while `stage.Execute` continues to reject `> 256` input/frame symbols on stream programs until `wire/stage` adds `ExecuteV1` / `WithPairV1`. By contrast, `FariActorsV2(..., version=1)` calls `actor.ExecuteV1` directly and supports `> 256` tokens (verified with 300-token payloads and 4096-token output capacity via `TestCArchiveV2`).
+   - Generated Rust programs pass the source digest, version and length-delimited source bytes to `FariRunSource`. The C bridge validates the source against the digest. `FariRun` and `FariRunV2` remain available for callers without source. The [Rust template](../wire/compiler/runtime.rs) selects the version for the duration of the call and allocates a heap buffer sized to the assembled stream limit.
+   - **Version binding.** For Fari 2, generated Go uses `stage.MainV1` or `stage.ExecuteV1`. `FariRunSource` and `FariRunV2` with version 1 call `stage.ExecuteV1` too. This selects `fari/source/2` and `link.WithPairV1`, allowing 4,096 input symbols, 4,096 per frame and 65,536 per assembled stream. V1 JSON receipts and memory plans include `StreamVersion: 1`. The v0 trace format stays unchanged. [`TestDualNativeV1`](../wire/cmd/faric/stream_version_test.go) exercises the Go and Rust paths together.
 2. **Actor ABI (`wire/cmd/farirt/{actors.go,actors.c}`, `wire/compiler/actors.rs`):**
    - `fari 1` (v0) preserves `fari_actor_input`, `fari_actor_output`, `FariActors`, `FariActorSpawn`, `FariActorSend`, `FariActorWait`, `FariActorControl`, and `TestNativeActorABI`.
    - V2 adds `fari_actor_input_v2` (adds `int index;` and pointer fields `const uint16_t *tokens, *previous;` while keeping unscaled `observation[15]`, `decision[15]`, `role[65]`, `kind[6]`, `from[65]`, `to[65]`), `fari_actor_output_v2` (`int line, count, cap; uint16_t *tokens; uint8_t kind[6];` backed by `C.malloc`/`C.calloc`+`defer C.free` on the Go side so no Go pointers enter C structs), and `FariActorsV2(..., version, start, receive, inputSize, outputSize)` checking `C.sizeof_fari_actor_input_v2` and `C.sizeof_fari_actor_output_v2` and dispatching to `actor.Execute` (`version=0`) or `actor.ExecuteV1` (`version=1`).
    - V2 actor control and pool entrypoints: `FariActorSpawnPool`, `FariActorSendGroup`, `FariActorAwaitGroup` (`mode` in `{"all","any","count"}`, explicit `dstCap`), `FariActorTally`, `FariActorTallyQuery` (`"cast"`, `"replied"`, `"members"`, `"count_word"`, `"quorum"`, `"quorum_word"`, `"majority"`, `"unanimous"`, `"veto"`), `FariActorReplied`, `FariActorMembers`, and `FariActorWaitV2(..., dstCap C.int)`.
    - `wire/compiler/actors.rs` mirrors `InputV2`, `OutputV2`, `Incoming.index`, `Limits`, process-wide atomic `ACTIVE_VERSION` (`AtomicI32`, safe when Go worker goroutines invoke `dispatch_v2` on arbitrary OS threads), V2 externs, `run_v2`, `vec![0u16; lim.frame]` in `Script::wait` / `await_group_all` / `await_group_any`, `Script::{spawn_pool,send_group,await_group_all,await_group_any,await_group_count,tally,tally_query,replied,members}`, and `dispatch_v2`, while keeping v0 `run`/`dispatch`/`FariActorWait` intact.
 3. **Timeline Rust reference (`wire/timeline/codec.rs`, `wire/timeline/seek.rs`):** Governed by the timeline scale track (`f9_timeline_scale`), not modified in F8.
-4. **Fari 2 actor/decision Rust codegen (`wire/compiler/actor_emit.go`):** `emitActorsV2` still emits a Rust `compile_error!` stub for `fari 2` actor programs; full Rust lowering of pools/voting/tier-2 expressions remains owed on a Rust host.
+4. **Fari 2 actor and decision code generation.** The compiler reports unsupported Rust output through `Sources.RustUnsupported`. The CLI rejects `rust` and dual or Rust-only builds and runs before compiling native code. The V2 actor ABI is available to C callers and covered by `TestCArchiveV2`.
 
 ### Exact commands to run on a machine with Rust
 
-Requires Go 1.26+, cgo, a C compiler, Rust 1.74+ (2021 edition), and Python 3.11+. From `~/repos/fari` on branch `fari-2`:
+Run from the checkout root with Go 1.26+, the pinned modules, cgo, a C compiler and Rust 1.74+ (2021 edition). Check the verbose test output for skipped native tests.
 
 ```sh
 mkdir -p bin
 go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
 go -C wire vet ./...
-
-# Run all six rustc-gated tests (confirm none print SKIP):
-#   TestNativeActorABI (cmd/farirt), TestDualNative, TestNativeActors,
-#   TestNativeMigration, TestNativeMemoryLoops, TestDualMemory (cmd/faric)
-# Note: compareActors (wire/cmd/faric/actors.go:21,80-87) compares `await ... any`
-# rounds by membership (winner in that round's verified replies), not by identity.
-go -C wire test -mod=readonly -race -v ./cmd/farirt ./cmd/faric
+go -C wire test -mod=readonly -race -v ./cmd/farirt ./cmd/faric ./internal/compare
 go -C wire test -mod=readonly -race ./...
 
 out=$(mktemp -d)
-bin/faric run examples/choir.fari -text
-bin/faric run examples/quorum.fari -wav "$out/quorum.wav"
-python3 examples/listen.py "$out/first-voices"
-
-# If wire/timeline/{codec,seek}.rs are modified in the timeline task:
-rustc --edition=2021 --test wire/timeline/codec.rs -o "$out/test-codec" && "$out/test-codec"
-rustc --edition=2021 -O wire/timeline/codec.rs -o "$out/faritime-rs"
-
-rm -rf "$out"
+bin/faric run examples/hello.fari -plan
+bin/faric run -target go examples/choir.fari -text
+bin/faric run -target go examples/quorum.fari -wav "$out/quorum.wav"
 ```
 
 ## 11. Open issues
@@ -972,7 +964,7 @@ rm -rf "$out"
 9. **Generated Go `<Func>Input` field types — Settled (note's proposal):** Map default literals to `[]uint16` (glyph), `uint64` (number/unit, in canonical base units), and `string` (text), accompanied by `Default<Func>Input()`. `serve` cannot emit an empty string `""` through `a <say>` (`wire/link/stream.go:108–110` rejects `n == 0`); callers needing `""` (such as Nectere's `SuggestAutoTaskCostTier`, `task_tier.go:150`) use `grant ""` or a sentinel such as `"none"`.
 10. **Named `input`s in actor programs — Settled (note's proposal):** Named `input`s remain disallowed in actor programs (preserving `wire/compiler/compiler.go:127`).
 11. **`await ... all` reply `Kind` equality — Settled (note's proposal):** Compare `Response.Tokens` only (via `slices.Equal`), ignoring `Response.Kind` (`<echo>` vs `<refer>`).
-12. **`await ... any` non-determinism in dual Go/Rust `compareActors` — Settled (coordinator ruling):** In `compareActors` (`wire/cmd/faric/actors.go:21,80–87`), Go and Rust traces of an `any` round are compared **by membership** (the winning reply must be one of that round's verified replies, with matching `Group`, `From`, `Request`, and outcome presence), **not by identity**. (See [Section 7](#7-pooled-actors).)
+12. **`await ... any` non-determinism in dual Go/Rust `compare.ActorsV1` — Settled (coordinator ruling):** In `compare.ActorsV1` ([`wire/internal/compare/actors.go`](../wire/internal/compare/actors.go)), Go and Rust traces of an `any` round are compared **by membership** (the winning reply must be one of that round's verified replies, with matching `Group`, `From`, `Request`, and outcome presence), **not by identity**. (See [Section 7](#7-pooled-actors).)
 13. **Zero-reply program in `actor.checkResults` — Settled (note's proposal):** Allow `len(results) == 0` in v1 (`wire/actor/trace.go:71–74`) when at least one group await (`any`/`count`/`tally`) received zero verified replies.
 14. **Voting denominator and `abstain` wire encoding — Settled (note's proposal + Round 4C):** `majority` and `unanimous` evaluate over votes cast `V = replied - abstain` (not `replied` or `members`), and **the compiler requires a `quorum` clause to be stated inline with them** (omitting it is a compile error; `quorum 0` is rejected). `abstain` encodes as a verified empty `<which>` (`wire/link/dialogue.go:80`; a voting round's handler reply slot is not shared with clarification questions). (See [Section 6.5](#65-voting-for-pools).)
 15. **Per-round deadline (`within DURATION`) vs `Script.ctx` (`-timeout`) — Settled (note's proposal):** Support optional `within DURATION` (child context capped by `-timeout`) so a round deadline lets `any`/`count`/`tally` continue; omitting `within` keeps `wire/actor/script.go:93` behaviour where `-timeout` expiry ends the entire program.

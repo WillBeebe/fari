@@ -10,7 +10,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 func main() {

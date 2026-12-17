@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/supervise"
+	"github.com/WillBeebe/fari/wire/supervise"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -264,7 +264,7 @@ func (s *Script) Control(op, name, arg string, limit int) error {
 func (s *Script) submit(l letter) (*Future, error) {
 	d := s.life
 	from, to := d.boxes[l.From], d.boxes[l.To]
-	if !l.valid() || from == nil || to == nil || from.paused || from.remote != nil {
+	if !l.valid(s.mesh.domain.deliveryVersion()) || from == nil || to == nil || from.paused || from.remote != nil {
 		return nil, errors.New("invalid local sender or request")
 	}
 	if from.retired && from.outbound[l.Ticket] != nex.Hash(l) {

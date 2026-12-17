@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 func pulseRMS(wav []byte, headerBytes, pulseIdx int) (left, right float64) {
@@ -119,6 +119,44 @@ func TestChoirRankingTop16TieBreakAndAbstentions(t *testing.T) {
 	}
 }
 
+func TestChoirZeroHasOnePulseAndRespectsGain(t *testing.T) {
+	const beat = pulse * stride
+	var prev float64
+	var stream seekBuffer
+	s, err := NewStream(&stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tape := NewTape(limits.V1)
+	for _, count := range []int{1, 10000} {
+		chord := Chord{Voices: []Voice{{Tokens: []uint16{0, 0, 0}, Count: count}}}
+		wav := renderChordWAV(t, limits.V1, chord)
+		left, right := pulseRMS(wav, riffHeaderBytes, 0)
+		if left <= prev || math.Abs(left-right) > 1e-4 {
+			t.Fatalf("%d singers: expected audible centered 00, L=%v R=%v", count, left, right)
+		}
+		prev = left
+		pcm := wav[riffHeaderBytes:]
+		if !bytes.Equal(pcm[:beat], pcm[beat:2*beat]) || !bytes.Equal(pcm[:beat], pcm[2*beat:3*beat]) ||
+			len(bytes.Trim(pcm[3*beat:], "\x00")) != 0 {
+			t.Fatal("expected three identical zero pulses followed by silence")
+		}
+		if err := tape.AppendChord(chord); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendChord(chord); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var rendered bytes.Buffer
+	if err := tape.Render(&rendered); err != nil || !bytes.Equal(stream.buf, rendered.Bytes()) {
+		t.Fatalf("stream/tape mismatch for repeated zeros: %v", err)
+	}
+}
+
 func TestChoirLoudnessAndStereoPanning(t *testing.T) {
 	// 1-voice unison: pan=0.5 (equal L and R), strictly louder with more singers, capped at 16,384 (master=0.95).
 	w1 := renderChordWAV(t, limits.V1, Chord{Voices: []Voice{{Tokens: []uint16{5}, Count: 1}}})
@@ -156,14 +194,14 @@ func TestChoirLoudnessAndStereoPanning(t *testing.T) {
 	// Verify pan=0 and pan=1 isolate channels when only one of the two voices sings on pulse 1.
 	wIso := renderChordWAV(t, limits.V1, Chord{Voices: []Voice{
 		{Tokens: []uint16{0, 5}, Count: 100},
-		{Tokens: []uint16{0, 0}, Count: 50},
+		{Tokens: []uint16{0}, Count: 50},
 	}})
 	lIso, rIso := pulseRMS(wIso, riffHeaderBytes, 1)
 	if lIso == 0 || rIso != 0 {
 		t.Fatalf("voice 0 pan=0 leaked into right channel: L=%v R=%v", lIso, rIso)
 	}
 	wIsoR := renderChordWAV(t, limits.V1, Chord{Voices: []Voice{
-		{Tokens: []uint16{0, 0}, Count: 100},
+		{Tokens: []uint16{0}, Count: 100},
 		{Tokens: []uint16{0, 5}, Count: 50},
 	}})
 	lIsoR, rIsoR := pulseRMS(wIsoR, riffHeaderBytes, 1)
@@ -295,9 +333,9 @@ func TestChoirValidationAtomicityAndCallerIsolation(t *testing.T) {
 }
 
 func TestChoirRF64AndStreamErrors(t *testing.T) {
-	// 5 silent chords of 22,369 rests (+1 breath each = 111,850 pulses) cross 4 GiB RIFF limit.
-	rests := make([]uint16, 22369)
-	chord := Chord{Voices: []Voice{{Tokens: rests, Count: 10000}}}
+	// 5 chords of 22,369 zero symbols (+1 breath each = 111,850 pulses) cross 4 GiB RIFF limit.
+	zeros := make([]uint16, 22369)
+	chord := Chord{Voices: []Voice{{Tokens: zeros, Count: 10000}}}
 
 	tape := NewTape(limits.V1)
 	for range 5 {

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/internal/handset"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/link"
+	"github.com/WillBeebe/comlink/handset"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"

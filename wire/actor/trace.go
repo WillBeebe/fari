@@ -11,13 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
+	"github.com/WillBeebe/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/score"
+	"github.com/WillBeebe/fari/wire/stage"
 )
 
 // Options are shared by generated executables and the dual-backend runner.
@@ -28,6 +28,9 @@ type Options struct {
 	WAV                              string
 	Mailbox, Peer, Events, Interrupt string
 	Worker                           bool
+	// Source is the exact compiled program, never a command-line flag.
+	// Leave empty to render a standalone trace as the original melody.
+	Source string
 }
 
 // ParseOptions accepts arguments without the executable name.
@@ -39,7 +42,7 @@ func ParseOptions(args []string, stderr io.Writer) (Options, error) {
 	fs.DurationVar(&o.Timeout, "timeout", 30*time.Second, "deadline for each actor execution")
 	fs.BoolVar(&o.JSON, "json", false, "emit one verified exchange per line in await order")
 	fs.BoolVar(&o.Text, "text", false, "read printable ASCII from symbol pairs")
-	fs.StringVar(&o.WAV, "wav", "", "render requests and replies to a new stereo WAV")
+	fs.StringVar(&o.WAV, "wav", "", "record source, requests and replies in a new stereo WAV")
 	fs.StringVar(&o.Mailbox, "mailbox", "", "private durable actor directory")
 	fs.StringVar(&o.Peer, "peer", "", "destination SSH alias=/absolute/worker or local=loopback")
 	fs.StringVar(&o.Events, "events", "", "write a new metadata-only migration log")
@@ -70,10 +73,12 @@ var traceDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // checkResults checks the v0 receipt relationships within a run. The handsets
 // verify the cryptography before producing these receipts.
 func checkResults(results []Result) (int, error) {
-	return checkResultsWithLimits(results, limits.V0, false, false)
+	return checkResultsWithLimits(results, actorV0, false)
 }
 
-func checkResultsWithLimits(results []Result, lim limits.Limits, v1, allowEmpty bool) (int, error) {
+func checkResultsWithLimits(results []Result, version actorVersion, allowEmpty bool) (int, error) {
+	lim := version.limits()
+	v1 := version != actorV0
 	if (!allowEmpty && len(results) == 0) || len(results) > lim.Tickets {
 		return 0, fmt.Errorf("expected 1 to %d actor exchanges", lim.Tickets)
 	}
@@ -112,7 +117,7 @@ func checkResultsWithLimits(results []Result, lim limits.Limits, v1, allowEmpty 
 				return 0, fmt.Errorf("invalid or repeated receipt for ticket %q", r.Ticket)
 			}
 			ids[f.ID], roots[f.Root] = true, true
-			if f.Tokens == nil || !validSymbols(f.Tokens, lim.FrameSymbols) {
+			if f.Tokens == nil || !version.validSymbols(f.Tokens, lim.FrameSymbols) {
 				return 0, fmt.Errorf("invalid payload for ticket %q", r.Ticket)
 			}
 		}
@@ -123,18 +128,24 @@ func checkResultsWithLimits(results []Result, lim limits.Limits, v1, allowEmpty 
 // DecodeResults accepts only the v0 JSON lines emitted by Render. Requiring the
 // canonical encoding also rejects duplicate fields and null numeric elements.
 func DecodeResults(data []byte) ([]Result, error) {
-	return decodeResults(data, limits.V0, false, false)
+	return decodeResults(data, actorV0, false)
 }
 
 // DecodeResultsV1 accepts Fari 2 (v1) JSON lines emitted by RenderV1, including
 // empty traces when a group await yielded zero verified replies.
 func DecodeResultsV1(data []byte) ([]Result, error) {
-	return decodeResults(data, limits.V1, true, true)
+	return decodeResults(data, actorV1, true)
 }
 
-func decodeResults(data []byte, lim limits.Limits, v1, allowEmpty bool) ([]Result, error) {
+// DecodeResults64 validates a Fari 3 trace, including symbols through <63>.
+func DecodeResults64(data []byte) ([]Result, error) {
+	return decodeResults(data, actor64, true)
+}
+
+func decodeResults(data []byte, version actorVersion, allowEmpty bool) ([]Result, error) {
+	lim := version.limits()
 	scan := bufio.NewScanner(bytes.NewReader(data))
-	if v1 {
+	if version != actorV0 {
 		scan.Buffer(make([]byte, 64*1024), 256*1024)
 	}
 	var results []Result
@@ -152,7 +163,7 @@ func decodeResults(data []byte, lim limits.Limits, v1, allowEmpty bool) ([]Resul
 	if err := scan.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := checkResultsWithLimits(results, lim, v1, allowEmpty); err != nil {
+	if _, err := checkResultsWithLimits(results, version, allowEmpty); err != nil {
 		return nil, err
 	}
 	return results, nil
@@ -161,12 +172,17 @@ func decodeResults(data []byte, lim limits.Limits, v1, allowEmpty bool) ([]Resul
 // Render presents completed v0 exchanges in await order. The transcript is
 // buffered so failed validation, text conversion or scoring emits no prefix.
 func Render(results []Result, opts Options, out io.Writer) error {
-	return renderResults(results, opts, out, limits.V0, false, false)
+	return renderResults(results, opts, out, actorV0, false)
 }
 
 // RenderV1 presents completed v1 exchanges in await order.
 func RenderV1(results []Result, opts Options, out io.Writer) error {
-	return renderResults(results, opts, out, limits.V1, true, true)
+	return renderResults(results, opts, out, actorV1, true)
+}
+
+// Render64 presents completed Fari 3 exchanges in await order.
+func Render64(results []Result, opts Options, out io.Writer) error {
+	return renderResults(results, opts, out, actor64, true)
 }
 
 // ScoreEvent describes one phrase or group chord rendered into a WAV score.
@@ -213,8 +229,8 @@ func ScoreEvents(results []Result) []ScoreEvent {
 	return events
 }
 
-func renderResults(results []Result, opts Options, out io.Writer, lim limits.Limits, v1, allowEmpty bool) error {
-	count, err := checkResultsWithLimits(results, lim, v1, allowEmpty)
+func renderResults(results []Result, opts Options, out io.Writer, version actorVersion, allowEmpty bool) error {
+	count, err := checkResultsWithLimits(results, version, allowEmpty)
 	if err != nil {
 		return err
 	}
@@ -248,7 +264,12 @@ func renderResults(results []Result, opts Options, out io.Writer, lim limits.Lim
 		fmt.Fprintf(&buf, "%d actors  %d %s  %d verified frames\n", count, len(results), word, 2*len(results))
 	}
 	if opts.WAV != "" {
-		tape := score.NewTape(lim)
+		var tape *score.Tape
+		if version == actor64 {
+			tape = score.NewTape64()
+		} else {
+			tape = score.NewTape(version.limits())
+		}
 		defer tape.Reset()
 		for _, ev := range ScoreEvents(results) {
 			if ev.Chord != nil {
@@ -261,7 +282,7 @@ func renderResults(results []Result, opts Options, out io.Writer, lim limits.Lim
 				return fmt.Errorf("ticket %q: %w", ev.Ticket, err)
 			}
 		}
-		if err := publishScore(opts.WAV, tape); err != nil {
+		if err := publishScore(opts.WAV, opts.Source, results, tape); err != nil {
 			return err
 		}
 	}
@@ -269,13 +290,25 @@ func renderResults(results []Result, opts Options, out io.Writer, lim limits.Lim
 	return err
 }
 
-func publishScore(path string, tape *score.Tape) error {
+func publishScore(path, source string, results []Result, tape *score.Tape) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".fari-actor-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err := errors.Join(tape.Render(f), f.Close()); err != nil {
+	if source == "" {
+		err = tape.Render(f)
+	} else {
+		perf := score.NewPerformance(source)
+		// Bind the entire verified trace in await order, even for votes beyond
+		// the chord's 16 audible voices. IDs and roots vary with each run.
+		for _, r := range results {
+			perf.Event("actor", r.From, r.To, r.Ticket, r.Group, r.Await, strconv.Itoa(r.ReplyLine),
+				r.Request.Kind, notation.Spell(r.Request.Tokens), r.Response.Kind, notation.Spell(r.Response.Tokens))
+		}
+		err = perf.Render(f, tape)
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	return os.Link(f.Name(), path)

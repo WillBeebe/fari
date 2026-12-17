@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/mailbox"
+	"github.com/WillBeebe/fari/wire/mailbox"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -321,7 +321,7 @@ func TestDurableSignedImportAndDuplicateDelivery(t *testing.T) {
 	}
 	reject := func(o offer, peer nex.Public) {
 		t.Helper()
-		if b, _, err := acceptOffer(dir, meshTestDigest, o, peer); err == nil || b != nil {
+		if b, _, err := acceptOffer(dir, meshTestDigest, o, peer, actorV0); err == nil || b != nil {
 			t.Fatal("accepted invalid transfer")
 		}
 	}
@@ -344,7 +344,7 @@ func TestDurableSignedImportAndDuplicateDelivery(t *testing.T) {
 	}
 	reject(sign(loc, retired.Transfer, true), worker)
 	reject(sign(img, retired.Transfer, true), worker)
-	owner, status, err := acceptOffer(dir, meshTestDigest, full, worker)
+	owner, status, err := acceptOffer(dir, meshTestDigest, full, worker, actorV0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestDurableSignedImportAndDuplicateDelivery(t *testing.T) {
 			_, worker = identity()
 			o = sign(loc, retired.Transfer, true)
 		}
-		b, st, err := acceptOffer(dir, meshTestDigest, o, worker)
+		b, st, err := acceptOffer(dir, meshTestDigest, o, worker, actorV0)
 		if err != nil {
 			t.Fatal(err)
 		}

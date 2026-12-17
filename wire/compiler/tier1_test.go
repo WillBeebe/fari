@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 func TestFari2ReservedKeywordsMatchSpec(t *testing.T) {

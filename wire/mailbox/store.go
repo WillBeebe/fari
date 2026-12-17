@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 var MaxBytes = limits.V0.MailboxBytes

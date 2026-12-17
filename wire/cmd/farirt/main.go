@@ -1,7 +1,7 @@
 //go:build cgo
 
 // Command farirt builds the C archive for native Fari backends. A generated
-// program exports fari_program and calls FariRun or FariRunV2, passing
+// program exports fari_program and calls FariRunSource, passing
 // arguments without argv[0]. All pointers are borrowed for one synchronous
 // call. No Go pointer escapes.
 package main
@@ -14,15 +14,19 @@ int call_fari_program(uintptr_t handle, uint16_t *input, int inputCount);
 import "C"
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"runtime/cgo"
 	"slices"
+	"unicode/utf8"
 	"unsafe"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/stage"
 )
 
 func main() {}
@@ -30,6 +34,7 @@ func main() {}
 type execution struct {
 	session *stage.Session
 	lim     limits.Limits
+	wide    bool
 	err     error
 }
 
@@ -46,9 +51,9 @@ func versionLimits(version C.int) (limits.Limits, error) {
 
 // The caller must keep the handle on this callback's thread and discard it
 // when the callback returns. Never let a later failure mask an earlier one.
-func runWithLimits(lim limits.Limits) stage.Program {
+func runWithLimits(lim limits.Limits, wide bool) stage.Program {
 	return func(s *stage.Session) error {
-		e := &execution{session: s, lim: lim}
+		e := &execution{session: s, lim: lim, wide: wide}
 		handle := cgo.NewHandle(e)
 		defer handle.Delete()
 		// Supply an aligned non-null pointer even to programs without input.
@@ -72,6 +77,10 @@ func runWithLimits(lim limits.Limits) stage.Program {
 
 // symbols borrows one foreign input or payload. Slices are never retained.
 func symbols(p *C.uint16_t, count, limit C.int) ([]uint16, error) {
+	return frameSymbols(p, count, limit, false)
+}
+
+func frameSymbols(p *C.uint16_t, count, limit C.int, wide bool) ([]uint16, error) {
 	if count == 0 {
 		return nil, nil
 	}
@@ -79,9 +88,13 @@ func symbols(p *C.uint16_t, count, limit C.int) ([]uint16, error) {
 		return nil, errors.New("invalid native payload")
 	}
 	values := unsafe.Slice((*uint16)(unsafe.Pointer(p)), count)
+	maxSymbol := uint16(notation.MaxSymbol)
+	if wide {
+		maxSymbol = notation.MaxSymbol64
+	}
 	for _, v := range values {
-		if v > 15 {
-			return nil, errors.New("expected <00> through <15>")
+		if v > maxSymbol {
+			return nil, fmt.Errorf("expected <00> through <%02d>", maxSymbol)
 		}
 	}
 	return values, nil
@@ -101,7 +114,21 @@ func cArgs(argc C.int, argv **C.char) ([]string, error) {
 	return args, nil
 }
 
-func fariRun(argc C.int, argv **C.char, digest *C.char, defaults *C.uint16_t, defaultCount C.int, lim limits.Limits) C.int {
+func nativeSource(p *C.char, n C.int, digest *C.char, lim limits.Limits) (string, error) {
+	if p == nil || n <= 0 || int(n) > lim.SourceBytes || digest == nil {
+		return "", errors.New("invalid native source buffer")
+	}
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(p)), n)
+	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+		return "", errors.New("expected UTF-8 source without NUL")
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != C.GoString(digest) {
+		return "", errors.New("native source digest mismatch")
+	}
+	return string(raw), nil
+}
+
+func fariRun(argc C.int, argv **C.char, digest *C.char, defaults *C.uint16_t, defaultCount C.int, lim limits.Limits, source string, wide bool) C.int {
 	status := func(err error) C.int { return C.int(stage.ExitCode(os.Stderr, err)) }
 	if digest == nil {
 		return status(errors.New("invalid native invocation"))
@@ -110,16 +137,26 @@ func fariRun(argc C.int, argv **C.char, digest *C.char, defaults *C.uint16_t, de
 	if err != nil {
 		return status(err)
 	}
-	initial, err := symbols(defaults, defaultCount, C.int(lim.InputSymbols))
+	initial, err := frameSymbols(defaults, defaultCount, C.int(lim.InputSymbols), wide)
 	if err != nil {
 		return status(err)
 	}
-	return status(stage.Execute(args, os.Stdout, os.Stderr, C.GoString(digest), initial, runWithLimits(lim)))
+	execute := stage.Execute
+	if wide {
+		execute = stage.Execute64
+	} else if lim == limits.V1 {
+		execute = stage.ExecuteV1
+	}
+	program := runWithLimits(lim, wide)
+	if source != "" {
+		program = stage.WithSource(source, program)
+	}
+	return status(execute(args, os.Stdout, os.Stderr, C.GoString(digest), initial, program))
 }
 
 //export FariRun
 func FariRun(argc C.int, argv **C.char, digest *C.char, defaults *C.uint16_t, defaultCount C.int) C.int {
-	return fariRun(argc, argv, digest, defaults, defaultCount, limits.V0)
+	return fariRun(argc, argv, digest, defaults, defaultCount, limits.V0, "", false)
 }
 
 // FariRunV2 runs one native program with ABI version 0 (v0 limits) or 1 (v1 limits).
@@ -130,7 +167,28 @@ func FariRunV2(argc C.int, argv **C.char, digest *C.char, defaults *C.uint16_t, 
 	if err != nil {
 		return C.int(stage.ExitCode(os.Stderr, err))
 	}
-	return fariRun(argc, argv, digest, defaults, defaultCount, lim)
+	return fariRun(argc, argv, digest, defaults, defaultCount, lim, "", false)
+}
+
+// FariRunSource extends FariRunV2 with the source bytes for audio. sourceLen
+// excludes any terminator. digest remains a NUL-terminated SHA-256 hex string.
+//
+//export FariRunSource
+func FariRunSource(argc C.int, argv **C.char, digest *C.char, defaults *C.uint16_t, defaultCount, version C.int, source *C.char, sourceLen C.int) C.int {
+	// ABI version 2 is the six-bit source profile. The signed wire stays v1.
+	wide := version == 2
+	if wide {
+		version = 1
+	}
+	lim, err := versionLimits(version)
+	if err != nil {
+		return C.int(stage.ExitCode(os.Stderr, err))
+	}
+	text, err := nativeSource(source, sourceLen, digest, lim)
+	if err != nil {
+		return C.int(stage.ExitCode(os.Stderr, err))
+	}
+	return fariRun(argc, argv, digest, defaults, defaultCount, lim, text, wide)
 }
 
 func executionHandle(handle C.uintptr_t) (e *execution) {
@@ -158,7 +216,7 @@ func fariSend(handle C.uintptr_t, line C.int, name, from, kind *C.char, payload 
 		e.err = fmt.Errorf("line %d: missing native frame or output buffer", line)
 		return -1
 	}
-	values, err := symbols(payload, count, C.int(lim.FrameSymbols))
+	values, err := frameSymbols(payload, count, C.int(lim.FrameSymbols), e.wide && hasCap)
 	if err != nil {
 		e.err = fmt.Errorf("line %d: %w", line, err)
 		return -1

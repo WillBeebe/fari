@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/internal/handset"
+	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -101,6 +101,7 @@ type PairPool struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	maxLanes  int
+	wide      bool
 	tokens    chan struct{}
 	idle      chan *pairLane
 	nextSeq   atomic.Uint64
@@ -153,6 +154,16 @@ func NewPairPoolV1(ctx context.Context, maxLanes int) (*PairPool, error) {
 	for range maxLanes {
 		p.tokens <- struct{}{}
 	}
+	return p, nil
+}
+
+// NewPairPool64 creates a v1 transport pool for Fari 3 dialogues.
+func NewPairPool64(ctx context.Context, maxLanes int) (*PairPool, error) {
+	p, err := NewPairPoolV1(ctx, maxLanes)
+	if err != nil {
+		return nil, err
+	}
+	p.wide = true
 	return p, nil
 }
 
@@ -448,12 +459,16 @@ func (p *PairPool) Exchange(
 	if err := p.ensureInit(); err != nil {
 		return Receipt{}, Receipt{}, mapPoolErr(ctx, err)
 	}
-	caller, err := NewDialogueV1(binding, true, p.keyA, p.pubB)
+	dialogue := NewDialogueV1
+	if p.wide {
+		dialogue = NewDialogue64
+	}
+	caller, err := dialogue(binding, true, p.keyA, p.pubB)
 	if err != nil {
 		return Receipt{}, Receipt{}, err
 	}
 	defer caller.close()
-	callee, err := NewDialogueV1(binding, false, p.keyB, p.pubA)
+	callee, err := dialogue(binding, false, p.keyB, p.pubA)
 	if err != nil {
 		return Receipt{}, Receipt{}, err
 	}

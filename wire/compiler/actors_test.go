@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"testing"
@@ -28,7 +29,11 @@ func TestActorLowering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if files.Source != actorExample || files.SourceSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(actorExample))) {
+		t.Fatal("missing or incorrect source metadata")
+	}
 	for _, pair := range [][2]string{
+		{"s.SetSource(", "s.set_source("},
 		{"s.Spawn(", "s.spawn("}, {"s.Send(", "s.send("}, {"s.Await(", "s.wait("},
 		{"!slices.Equal(m.Tokens, m.Previous)", "m.tokens != m.previous"},
 		{"v_heard", "v_heard"}, {"2, 0, 2, 3, 3, 1", "2, 0, 2, 3, 3, 1"},
@@ -358,5 +363,34 @@ heard = await solo
 	}
 	if _, err := Generate([]byte(mb.String())); err == nil || !strings.Contains(err.Error(), "512 outstanding") {
 		t.Fatalf("expected 512 mailbox depth rejection, got %v", err)
+	}
+}
+
+func TestActor64GlyphAdmission(t *testing.T) {
+	const source = `fari 3
+spawn caller
+spawn relay
+when relay receives <say> as note
+    if note == <62>
+        reply <echo> <63>
+    else
+        reply <which>
+    end
+end
+ping = send caller to relay <say> <61>
+answer = await ping
+expect answer == <60>
+`
+	files, err := Generate([]byte(source))
+	if err != nil || files.SourceVersion != 3 || !strings.Contains(string(files.Go), "actor.Execute64(") || files.RustUnsupported != "Fari 3 actor programs" {
+		t.Fatalf("Fari 3 actor lowering failed: %v", err)
+	}
+	for _, glyph := range []string{"<60>", "<61>", "<62>", "<63>"} {
+		if _, err := Generate([]byte(strings.Replace(source, glyph, "<64>", 1))); err == nil {
+			t.Errorf("accepted <64> instead of %s", glyph)
+		}
+	}
+	if _, err := Generate([]byte(strings.Replace(source, "fari 3", "fari 2", 1))); err == nil {
+		t.Fatal("accepted extended symbols in Fari 2")
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/link"
 )
 
 func main() {

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 func TestMeshV1SharedSessionsReuseAndIsolation(t *testing.T) {

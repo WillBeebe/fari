@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 func scriptSeats(s *Script, names ...string) error {

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 func TestCArchive(t *testing.T) {

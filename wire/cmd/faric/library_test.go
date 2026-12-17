@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/compiler"
+	"github.com/WillBeebe/fari/wire/compiler"
 )
 
 func TestGoLibraryOutput(t *testing.T) {

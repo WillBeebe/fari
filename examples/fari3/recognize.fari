@@ -1,0 +1,10 @@
+fari 3
+decision recognize
+    input motif <00><16><31><47><63>
+    if motif == <00><16><31><47><63>
+        grant true because "The five notes match."
+    else
+        recourse "ask again"
+        deny because "The phrase changed."
+    end
+end

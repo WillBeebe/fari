@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/actor"
+	"github.com/WillBeebe/fari/wire/internal/compare"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 func TestNativeActors(t *testing.T) {
@@ -42,7 +43,7 @@ func TestNativeActors(t *testing.T) {
 	run := func(bin string, args ...string) error {
 		out.Reset()
 		diag.Reset()
-		return compareActors(bin, bin+"-rust", args, &out, &diag)
+		return compare.Actors(bin, bin+"-rust", args, &out, &diag)
 	}
 	plain := build("actors")
 	if err := run(plain, "-text"); err != nil || out.String() != "high\nhigh\nlow\nlow\nlow\nagain\n" {

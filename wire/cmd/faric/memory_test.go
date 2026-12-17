@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/internal/compare"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 func TestDualMemory(t *testing.T) {
@@ -36,7 +37,7 @@ func TestDualMemory(t *testing.T) {
 	args := []string{"-memory", dir, "-seat", "demo"}
 	run := func(extra ...string) string {
 		var out bytes.Buffer
-		if err := compareBinaries(exe, exe+"-rust", append(args, extra...), &out, io.Discard, nil); err != nil {
+		if err := compare.Streams(exe, exe+"-rust", append(args, extra...), &out, io.Discard, nil); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()

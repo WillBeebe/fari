@@ -56,7 +56,7 @@ footer{font-size:14px;border-top:1px solid var(--edge);padding-top:20px}
 <div id="note"><small class="tag">Stated intent</small><p id="intent"></p></div>
 </section>
 </main>
-<footer><p>Each symbol lasts 300 ms. &lt;00&gt; rests. &lt;01&gt; through &lt;15&gt; rise through two octaves of D Dorian.<br>Only complete utterances play. Both handsets are local. No network connection is required.</p></footer>
+<footer><p>The fast opening spells the source and each turn. You can recover the code from the WAV.<br>Then each symbol gets a 300 ms beat. &lt;00&gt; sounds a short C3. &lt;01&gt; through &lt;15&gt; span two octaves of D Dorian.</p></footer>
 <noscript>This offline player requires JavaScript. The source and recordings are also available in this folder.</noscript>
 <script>
 const works=__DATA__;
@@ -89,7 +89,7 @@ function show(i){
   const twist=()=>playFile(w.audio,'Five symbols go out. Two come back. The first handset takes the final phrase.',0);
   const echo=()=>playFile('./echo.wav','With input <07><11>, the reply matches. The second handset plays the ending.',1);
   button('choices','Twist · default input',twist);button('choices','Echo · <07><11>',echo);twist();
- } else playFile(w.audio,w.source==='./first.fari'?'Listen for the rest between two notes, then the same pause in the answer.':'');
+ } else playFile(w.audio,w.source==='./first.fari'?'Listen for the low middle note, then its echo on the right.':'');
 }
 el('count').textContent=works.length+' programs';
 works.forEach((w,i)=>{

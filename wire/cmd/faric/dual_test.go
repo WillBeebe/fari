@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/fari/wire/internal/compare"
 )
 
 // Exercise real code generators, both compilers, the Rust C ABI and live pairs.
@@ -50,7 +52,7 @@ expect check == reply`
 	}
 	var out, diag bytes.Buffer
 	wav := filepath.Join(dir, "test.wav")
-	if err := compareBinaries(exe, exe+"-rust", []string{"-text", "-plan", "-wav", wav}, &out, &diag, nil); err != nil {
+	if err := compare.Streams(exe, exe+"-rust", []string{"-text", "-plan", "-wav", wav}, &out, &diag, nil); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "Hi\nHi\nH\nH\n" || diag.String() != "{\"/\":\"Hi\\n\"}\n" {
@@ -58,7 +60,7 @@ expect check == reply`
 	}
 	out.Reset()
 	diag.Reset()
-	err = compareBinaries(exe, exe+"-rust", []string{"-input", "<04><09>", "-plan", "-wav", wav + ".bad"}, &out, &diag, nil)
+	err = compare.Streams(exe, exe+"-rust", []string{"-input", "<04><09>", "-plan", "-wav", wav + ".bad"}, &out, &diag, nil)
 	if err == nil || strings.Count(err.Error(), "expect check == reply failed") != 2 || out.Len() != 0 || diag.Len() != 0 {
 		t.Fatalf("expected two failed checks, got %v", err)
 	}

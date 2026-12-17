@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/internal/compare"
+	"github.com/WillBeebe/fari/wire/stage"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 func TestNativeMemoryLoops(t *testing.T) {
@@ -35,7 +36,7 @@ func TestNativeMemoryLoops(t *testing.T) {
 	run := func(exe string, extra ...string) (string, stage.Plan) {
 		t.Helper()
 		var out, diag bytes.Buffer
-		if err := compareBinaries(exe, exe+"-rust", append(args, extra...), &out, &diag, nil); err != nil {
+		if err := compare.Streams(exe, exe+"-rust", append(args, extra...), &out, &diag, nil); err != nil {
 			t.Fatal(err)
 		}
 		var p stage.Plan
@@ -105,7 +106,7 @@ end`), 0600); err != nil {
 	if strings.Count(out, "<say><01>") != 2 || strings.Count(out, "<echo><00>") != 2 || plan.Memory.Decoded != 2 || plan.Head != head.Digest {
 		t.Fatal(out, plan)
 	}
-	if err := compareBinaries(exe, exe+"-rust", nil, io.Discard, io.Discard, nil); err == nil {
+	if err := compare.Streams(exe, exe+"-rust", nil, io.Discard, io.Discard, nil); err == nil {
 		t.Fatal("persistent memory ran without a root")
 	}
 }

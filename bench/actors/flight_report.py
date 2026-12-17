@@ -218,6 +218,16 @@ def score(folder, prefix, records):
             == (2, 2, 32000),
             "Expected Fari stereo WAV",
         )
+        # Legacy recordings start on the first beat. New recordings start
+        # with 4 ms cells spelling the source and the verified exchanges.
+        beats = 2 + sum(
+            len(r[side]["Tokens"]) + 1
+            for r in records.values()
+            for side in ("Request", "Response")
+        )
+        opening = wav.getnframes() - beats * 9600
+        check(opening >= 0 and opening % 128 == 0, "Invalid score opening")
+        wav.setpos(opening)
         paths = []
         for k, r in records.items():
             pulses = sum(len(r[f]["Tokens"]) + 1 for f in ("Request", "Response"))
@@ -230,7 +240,7 @@ def score(folder, prefix, records):
                 body.byteswap()
             stop = wav.tell() / 32000
             r["at"] = f"{int(t // 60)}:{t % 60:04.1f}"
-            r["clip"] = f"{prefix}.wav#t={t:.1f},{stop:.1f}"
+            r["clip"] = f"{prefix}.wav#t={t:.3f},{stop:.3f}"
             # Actual peak envelope. Show left above the line and right below.
             shape = []
             for j in range(pulses * 2):

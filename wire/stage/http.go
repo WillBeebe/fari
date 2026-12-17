@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
 // Routes contains complete, already rendered responses. HTTP requests never
@@ -29,8 +27,8 @@ func (s *Session) Serve(line int, path string, payload []uint16) error {
 	if _, exists := s.routes[path]; exists {
 		return fmt.Errorf("line %d: duplicate route %q", line, path)
 	}
-	if len(payload) == 0 || len(payload) > limits.V0.StreamSymbols {
-		return fmt.Errorf("line %d: serve requires 2 to %d symbols", line, limits.V0.StreamSymbols)
+	if maxSymbols := s.version.bounds().StreamSymbols; len(payload) == 0 || len(payload) > maxSymbols {
+		return fmt.Errorf("line %d: serve requires 2 to %d symbols", line, maxSymbols)
 	}
 	var buf strings.Builder
 	if err := WriteText(&buf, "say", payload); err != nil {
@@ -40,6 +38,10 @@ func (s *Session) Serve(line int, path string, payload []uint16) error {
 		s.routes = make(Routes)
 	}
 	s.routes[path] = buf.String()
+	if s.performance != nil {
+		// Serve is called in instruction order, independent of map iteration.
+		s.performance.Event("serve", strconv.Itoa(line), path, s.routes[path])
+	}
 	return nil
 }
 

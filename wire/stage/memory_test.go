@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 func TestFailedConversationDoesNotWriteMemory(t *testing.T) {

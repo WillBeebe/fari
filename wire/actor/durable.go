@@ -11,9 +11,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/mailbox"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/supervise"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/mailbox"
+	"github.com/WillBeebe/fari/wire/supervise"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -24,8 +24,9 @@ type letter struct {
 	Tokens                 []uint16
 }
 
-func (l letter) valid() bool {
-	return actorName.MatchString(l.From) && actorName.MatchString(l.To) && l.From != l.To && actorName.MatchString(l.Ticket) && (l.Kind == "say" || l.Kind == "teach") && len(l.Tokens) > 0 && actorSymbols(l.Tokens)
+func (l letter) valid(version actorVersion) bool {
+	return actorName.MatchString(l.From) && actorName.MatchString(l.To) && l.From != l.To && actorName.MatchString(l.Ticket) &&
+		(l.Kind == "say" || l.Kind == "teach") && len(l.Tokens) > 0 && version.validSymbols(l.Tokens, version.limits().FrameSymbols)
 }
 func (l letter) matches(r letter) bool {
 	return l.From == r.From && l.To == r.To && l.Ticket == r.Ticket && l.Kind == r.Kind && slices.Equal(l.Tokens, r.Tokens)
@@ -105,6 +106,7 @@ type inbox struct {
 	store         mailboxStore
 	program, name string
 	v1            bool
+	version       actorVersion
 	lim           limits.Limits
 	index         int
 	// Bound to the source tombstone so replay can never originate fresh
@@ -119,11 +121,11 @@ func (b *inbox) limits() limits.Limits {
 
 func (b *inbox) validLetter(l letter) bool {
 	if !b.v1 {
-		return l.valid()
+		return l.valid(actorV0)
 	}
 	return validV1ActorName(l.From) && validV1ActorName(l.To) && l.From != l.To &&
 		validV1ActorName(l.Ticket) && (l.Kind == "say" || l.Kind == "teach") &&
-		len(l.Tokens) > 0 && validSymbols(l.Tokens, b.limits().FrameSymbols)
+		len(l.Tokens) > 0 && b.version.validSymbols(l.Tokens, b.limits().FrameSymbols)
 }
 
 func canonical(data []byte, v any) error {
@@ -180,7 +182,7 @@ func (s *Script) spawnDurable(name, role, pool string) error {
 	if err != nil {
 		return err
 	}
-	box := &inbox{store: st, name: name, program: d.program, v1: s.v1, lim: s.lim}
+	box := &inbox{store: st, name: name, program: d.program, v1: s.v1, lim: s.lim, version: s.mesh.domain}
 	home := &resident{inbox: box}
 	d.boxes[name] = home
 	r, head, err := box.read()
@@ -527,7 +529,7 @@ func (b *inbox) apply(ctx context.Context, l letter, handle func(Incoming) (Repl
 	if err != nil {
 		return Reply{}, false, err
 	}
-	if reply.Line <= 0 || (reply.Kind != "refer" && reply.Kind != "echo" && reply.Kind != "which") || !validSymbols(reply.Tokens, b.limits().FrameSymbols) {
+	if reply.Line <= 0 || (reply.Kind != "refer" && reply.Kind != "echo" && reply.Kind != "which") || !b.version.validSymbols(reply.Tokens, b.limits().FrameSymbols) {
 		return Reply{}, false, errors.New("invalid durable reply")
 	}
 	if err := ctx.Err(); err != nil {

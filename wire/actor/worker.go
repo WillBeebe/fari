@@ -8,17 +8,17 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/mailbox"
+	"github.com/WillBeebe/fari/wire/mailbox"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 var lifeID = regexp.MustCompile(`^[a-zA-Z0-9]{16,64}$`)
 
-func validateImage(i image, digest string) error {
+func validateImage(i image, digest string, version actorVersion) error {
+	lim := version.limits()
 	if i.Version != mailboxVersion || i.Program != digest || !actorName.MatchString(i.Name) || !actorName.MatchString(i.Role) ||
-		!lifeID.MatchString(i.Life) || i.Previous == nil || len(i.Previous) >= maxActors ||
-		len(i.Pending) > mailboxSize || len(i.Spent)+len(i.Pending) > maxTickets {
+		!lifeID.MatchString(i.Life) || i.Previous == nil || len(i.Previous) >= lim.Actors ||
+		len(i.Pending) > lim.MailboxDepth || len(i.Spent)+len(i.Pending) > lim.Tickets {
 		return errors.New("invalid actor checkpoint")
 	}
 	w := i.Memory
@@ -26,7 +26,7 @@ func validateImage(i image, digest string) error {
 		return errors.New("invalid actor memory")
 	}
 	for peer, v := range i.Previous {
-		if !actorName.MatchString(peer) || peer == i.Name || len(v) == 0 || !actorSymbols(v) {
+		if !actorName.MatchString(peer) || peer == i.Name || len(v) == 0 || !version.validSymbols(v, lim.FrameSymbols) {
 			return errors.New("invalid sender memory")
 		}
 	}
@@ -38,7 +38,7 @@ func validateImage(i image, digest string) error {
 		seen[t] = true
 	}
 	for _, l := range i.Pending {
-		if l.To != i.Name || !l.valid() || seen[l.Ticket] {
+		if l.To != i.Name || !l.valid(version) || seen[l.Ticket] {
 			return errors.New("invalid migrated request")
 		}
 		seen[l.Ticket] = true
@@ -46,7 +46,7 @@ func validateImage(i image, digest string) error {
 	return nil
 }
 
-func acceptOffer(dir, digest string, o offer, remote nex.Public) (*inbox, status, error) {
+func acceptOffer(dir, digest string, o offer, remote nex.Public, version actorVersion) (*inbox, status, error) {
 	i := o.Image
 	if !actorName.MatchString(o.Target) || !traceDigest.MatchString(o.Transfer) || nex.Verify(o.Public, "fari/move/1", o.proof(remote), o.Signature) != nil {
 		return nil, status{}, errors.New("unverified actor transfer")
@@ -56,18 +56,22 @@ func acceptOffer(dir, digest string, o offer, remote nex.Public) (*inbox, status
 			return nil, status{}, errors.New("invalid mailbox locator")
 		}
 	} else {
-		if err := validateImage(i, digest); err != nil {
+		if err := validateImage(i, digest, version); err != nil {
 			return nil, status{}, err
 		}
 		if o.Transfer != transferID(o.Target, i) {
 			return nil, status{}, errors.New("checkpoint digest mismatch")
 		}
 	}
-	store, err := mailbox.Open(filepath.Join(dir, i.Life), i.Name)
+	open := mailbox.Open
+	if version == actor64 {
+		open = mailbox.OpenV1
+	}
+	store, err := open(filepath.Join(dir, i.Life), i.Name)
 	if err != nil {
 		return nil, status{}, err
 	}
-	b := &inbox{store: store, program: digest, name: i.Name}
+	b := &inbox{store: store, program: digest, name: i.Name, version: version, v1: version == actor64}
 	success := false
 	defer func() {
 		if !success {
@@ -100,12 +104,12 @@ func acceptOffer(dir, digest string, o offer, remote nex.Public) (*inbox, status
 
 // The worker never runs the coordinator or reads the source's memory tree.
 // It receives one signed checkpoint over Comlink and owns one actor.
-func serveActor(ctx context.Context, opts Options, digest string, handle func(Incoming) (Reply, error)) error {
+func serveActor(ctx context.Context, opts Options, digest string, version actorVersion, handle func(Incoming) (Reply, error)) error {
 	stream, err := workerPipes()
 	if err != nil {
 		return err
 	}
-	c, err := link.OpenChannel(ctx, stream, false, digest)
+	c, err := version.channel(ctx, stream, false, digest)
 	if err != nil {
 		return err
 	}
@@ -129,7 +133,7 @@ func serveActor(ctx context.Context, opts Options, digest string, handle func(In
 	if err := receivePacket(c, &o); err != nil {
 		return err
 	}
-	b, st, err := acceptOffer(opts.Mailbox, digest, o, pub)
+	b, st, err := acceptOffer(opts.Mailbox, digest, o, pub, version.deliveryVersion())
 	if err != nil {
 		return err
 	}
@@ -148,7 +152,7 @@ func serveActor(ctx context.Context, opts Options, digest string, handle func(In
 		if !actorName.MatchString(q.Ticket) || !actorName.MatchString(q.From) {
 			return errors.New("invalid remote address")
 		}
-		dialect, err := link.NewDialogue(binding(o.Transfer, q.From, b.name, q.Ticket), false, key, o.Public)
+		dialect, err := version.dialogue(binding(o.Transfer, q.From, b.name, q.Ticket), false, key, o.Public)
 		if err != nil {
 			return err
 		}

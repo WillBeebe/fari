@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,18 +11,21 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/compiler"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
+	"github.com/WillBeebe/fari/wire/compiler"
+	artifacts "github.com/WillBeebe/fari/wire/internal/output"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/score"
 )
 
-const usage = `usage: faric check file.fari
+const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric go [-o file.go] file.fari
-       faric go -package name [-func Run] [-route /path] [-o file.go] file.fari
+       faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
 
+Every command also accepts a Fari WAV as source. Treat it as code.
+-wav contains recoverable source, including comments. Run audio also records inputs and results.
 Default build writes executable and executable-rust. Default run compares both.`
 
 func main() {
@@ -33,13 +35,16 @@ func main() {
 	}
 }
 
-func command(args []string) error {
+func command(args []string) (err error) {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	op := args[0]
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
-	var output string
+	var output, wav string
+	if op == "check" || op == "go" {
+		fs.StringVar(&wav, "wav", "", "write recoverable source audio without executing the program")
+	}
 	var library compiler.GoLibraryOptions
 	if op == "go" {
 		fs.StringVar(&library.Package, "package", "", "emit an importable Go package")
@@ -56,7 +61,9 @@ func command(args []string) error {
 		return nil
 	case "build", "go", "rust":
 		fs.StringVar(&output, "o", "", "output path")
-	case "check", "run":
+	case "check":
+		fs.StringVar(&output, "o", "", "write the checked source bytes to a new .fari file")
+	case "run":
 	default:
 		return errors.New(usage)
 	}
@@ -73,11 +80,17 @@ func command(args []string) error {
 	if libraryMode && library.Package == "" {
 		return errors.New("Go library output requires a nonempty -package")
 	}
-	if fs.NArg() == 0 || op != "run" && fs.NArg() != 1 || filepath.Ext(fs.Arg(0)) != ".fari" {
+	if fs.NArg() == 0 || op != "run" && fs.NArg() != 1 || (filepath.Ext(fs.Arg(0)) != ".fari" && filepath.Ext(fs.Arg(0)) != ".wav") {
 		return errors.New(usage)
 	}
 	if target != "both" && target != "go" && target != "rust" {
 		return errors.New(usage)
+	}
+	if wav != "" && filepath.Ext(wav) != ".wav" {
+		return errors.New("expected a .wav output file")
+	}
+	if op == "check" && output != "" && (wav != "" || filepath.Ext(output) != ".fari") {
+		return errors.New("choose -o source.fari or -wav source.wav")
 	}
 	file := fs.Arg(0)
 	f, err := os.Open(file)
@@ -85,7 +98,12 @@ func command(args []string) error {
 		return err
 	}
 	defer f.Close()
-	src, err := io.ReadAll(io.LimitReader(f, int64(limits.V1.SourceBytes)+1))
+	var src []byte
+	if filepath.Ext(file) == ".wav" {
+		src, err = score.ReadSource(f)
+	} else {
+		src, err = io.ReadAll(io.LimitReader(f, int64(limits.V1.SourceBytes)+1))
+	}
 	if err != nil {
 		return err
 	}
@@ -99,8 +117,26 @@ func command(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
+	if files.RustUnsupported != "" && (op == "rust" || (op == "run" || op == "build") && target != "go") {
+		return fmt.Errorf("Rust output is unavailable for %s. Use faric go, faric build -target go or faric run -target go", files.RustUnsupported)
+	}
+	if wav != "" {
+		if op == "go" && output != "" && output != "-" && filepath.Ext(output) != ".go" {
+			return errors.New("expected a .go output file")
+		}
+		info, errWrite := writeSourceAudio(wav, src)
+		if errWrite != nil {
+			return errWrite
+		}
+		defer artifacts.RemoveOnError(wav, info, &err)
+	}
 	switch op {
 	case "check":
+		if output != "" {
+			if err := writeNew(output, src, 0600); err != nil {
+				return err
+			}
+		}
 		fmt.Println(file, "OK")
 		return nil
 	case "go", "rust":
@@ -115,7 +151,12 @@ func command(args []string) error {
 		if filepath.Ext(output) != ext {
 			return fmt.Errorf("expected a %s output file", ext)
 		}
-		return writeNew(output, generated, 0644)
+		// Standalone targets carry the exact source, including comments.
+		mode := os.FileMode(0600)
+		if libraryMode {
+			mode = 0644
+		}
+		return writeNew(output, generated, mode)
 	}
 	module, err := findModule()
 	if err != nil {
@@ -126,60 +167,47 @@ func command(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	// Build tools run in the wire checkout. The executables run from the
+	// caller's directory, even when TMPDIR is relative.
+	tmp, err = filepath.Abs(tmp)
+	if err != nil {
+		return err
+	}
 	exe, twin, err := native(files, target, tmp, module)
 	if err != nil {
 		return err
 	}
 	if op == "run" && twin != "" {
-		if files.Actors {
-			if bytes.HasPrefix(files.Go, []byte("// Code generated by faric from Fari source 2.")) {
-				return compareActorsV1(exe, twin, fs.Args()[1:], os.Stdout, os.Stderr)
-			}
-			return compareActors(exe, twin, fs.Args()[1:], os.Stdout, os.Stderr)
-		}
-		return compareBinaries(exe, twin, fs.Args()[1:], os.Stdout, os.Stderr, func(routes stage.Routes, port int, stderr io.Writer) error {
-			// No compiled artifact needs to outlive the two completed executions.
-			if err := os.RemoveAll(tmp); err != nil {
-				return err
-			}
-			return stage.Listen(routes, port, stderr)
-		})
+		return compareNative(files, module, tmp, exe, twin, fs.Args()[1:])
 	}
 	if op == "run" {
 		run := exec.Command(exe, fs.Args()[1:]...)
 		run.Stdin, run.Stdout, run.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if err := run.Start(); err != nil {
-			return err
-		}
-		// A local supervised actor can launch another instance of its own binary.
-		if files.Actors {
-			return run.Wait()
-		}
-		// Unix keeps the running executable alive even after unlinking its path.
-		cleanupErr := os.RemoveAll(tmp)
-		return errors.Join(cleanupErr, run.Wait())
+		// Keep the executable until exit. macOS may still be loading it after
+		// Start, and a supervised actor can relaunch its own binary.
+		return run.Run()
 	}
 	if output == "" {
-		output = strings.TrimSuffix(filepath.Base(file), ".fari")
+		output = strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
 	}
-	if output == "" || filepath.Ext(output) == ".fari" {
+	if output == "" || filepath.Ext(output) == ".fari" || filepath.Ext(output) == ".wav" {
 		return fmt.Errorf("choose an executable path with -o")
 	}
 	return publish(exe, twin, output)
 }
 
+func writeSourceAudio(path string, src []byte) (os.FileInfo, error) {
+	return artifacts.Create(path, 0600, func(w io.Writer) error {
+		return score.NewPerformance(string(src)).Render(w, nil)
+	})
+}
+
 func writeNew(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-	if err != nil {
+	_, err := artifacts.Create(path, mode, func(w io.Writer) error {
+		_, err := w.Write(data)
 		return err
-	}
-	_, err = f.Write(data)
-	closeErr := f.Close()
-	if err != nil || closeErr != nil {
-		os.Remove(path)
-		return errors.Join(err, closeErr)
-	}
-	return nil
+	})
+	return err
 }
 
 // Use the compiler's own checkout, even when invoked with an unrelated cwd.
@@ -196,7 +224,7 @@ func findModule() (string, error) {
 	for _, root := range roots {
 		for _, d := range []string{root, filepath.Join(root, "wire"), filepath.Join(root, "..", "wire")} {
 			mod, err := os.ReadFile(filepath.Join(d, "go.mod"))
-			if err == nil && strings.HasPrefix(string(mod), "module github.com/WillBeebe/comlink/experiments/fari/wire\n") {
+			if err == nil && strings.HasPrefix(string(mod), "module github.com/WillBeebe/fari/wire\n") {
 				return filepath.Abs(d)
 			}
 		}

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/notation"
 )
 
 // Actor programs have a checked setup phase, a sequence of nonblocking
@@ -124,7 +124,7 @@ func actorPayload(l line, v string, version int, lim limits.Limits) (actorValue,
 		return actorValue{tokens: tokens}, err
 	}
 	if version >= 2 {
-		digits, err := parseGlyphs(v, lim.FrameSymbols)
+		digits, err := parseGlyphsVersion(v, lim.FrameSymbols, version)
 		if err != nil {
 			return actorValue{}, l.err("%v", err)
 		}
@@ -378,7 +378,7 @@ func (p *actorEP) parsePrimaryExpr() (*expr, error) {
 		return nil, p.line.err("unexpected %q in expression", t.text)
 	case tokGlyph:
 		p.pos++
-		tokens, err := parseGlyphs(t.text, lim.FrameSymbols)
+		tokens, err := p.c.parseGlyphs(t.text, lim.FrameSymbols)
 		if err != nil {
 			return nil, p.line.err("%v", err)
 		}
@@ -1628,7 +1628,7 @@ func sameKeys[K comparable, V any](a, b map[K]V) bool {
 	return true
 }
 
-func (c *compiler) actors(digest string) (*Sources, error) {
+func (c *compiler) actors(digest, source string) (*Sources, error) {
 	st := &actorState{
 		c:            c,
 		lim:          c.actorLimits(),
@@ -1675,5 +1675,5 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 			return nil, op.err("missing await for %s", op.ticket)
 		}
 	}
-	return emitActors(digest, st.p)
+	return emitActors(digest, source, st.p)
 }

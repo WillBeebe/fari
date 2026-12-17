@@ -47,6 +47,9 @@ DISALLOWED = (
     "staircase",
     "google3",
     "shadow identit",
+    "github.com/WillBeebe/nectere/fari",
+    "github.com/WillBeebe/comlink/internal/handset",
+    "github.com/WillBeebe/comlink/experiments/fari",
 )
 
 BRIEF_RE = re.compile(

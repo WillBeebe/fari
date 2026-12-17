@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 // seekBuffer is an in-memory io.ReadWriteSeeker for exact short-stream tests.
@@ -307,7 +307,7 @@ func TestRF64HeaderBoundaryAndPaths(t *testing.T) {
 	}
 	verifyRF64Header(t, longBuf.Bytes(), overBytes)
 
-	// Render >4 GiB via NewTape(limits.V1) using silent rests (111,850 pulses -> 4,295,040,000 bytes).
+	// Render >4 GiB via NewTape(limits.V1) using repeated zero symbols (111,850 pulses -> 4,295,040,000 bytes).
 	tape := NewTape(limits.V1)
 	chunk := make([]uint16, 22369) // +1 breath = 22370 pulses per phrase; 5 phrases = 111850 pulses
 	for range 5 {
@@ -409,6 +409,7 @@ func TestStreamByteIdenticalShort(t *testing.T) {
 		nil,
 		{{"b", "which", nil}},
 		{{"a", "say", []uint16{0}}},
+		{{"a", "say", []uint16{0, 0, 1, 0, 0, 0, 0}}, {"b", "echo", []uint16{0, 0}}},
 		{
 			{"b", "part", []uint16{7}},
 			{"b", "cancel", nil},
@@ -453,9 +454,9 @@ func TestStreamBoundedMemory(t *testing.T) {
 			t.Fatal(err)
 		}
 		voiced := Phrase{From: "a", Kind: "end", Tokens: []uint16{1, 3, 5, 7}}
-		rest := Phrase{From: "b", Kind: "say", Tokens: []uint16{0}}
+		zero := Phrase{From: "b", Kind: "say", Tokens: []uint16{0}}
 		for i := range phrases {
-			p := rest
+			p := zero
 			if i%50 == 0 {
 				p = voiced
 			}

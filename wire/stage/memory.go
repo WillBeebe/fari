@@ -7,18 +7,21 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 // Plan is a proposal until the whole program succeeds. The dual runner
 // checks both proposals before assigning a timestamp and appending once.
 type Plan struct {
-	Routes Routes
-	Memory MemoryPlan
-	Head   string
-	Writes []timeline.Event
+	StreamVersion StreamVersion `json:",omitempty"`
+	Routes        Routes
+	Memory        MemoryPlan
+	Head          string
+	Writes        []timeline.Event
 }
 
 func MemoryFlags(fs *flag.FlagSet) *timeline.Store {
@@ -29,6 +32,9 @@ func MemoryFlags(fs *flag.FlagSet) *timeline.Store {
 }
 
 func (p Plan) Publish(store timeline.Store, preview bool, stderr io.Writer) error {
+	if p.StreamVersion != StreamV0 && p.StreamVersion != StreamV1 {
+		return fmt.Errorf("unsupported stream version %d", p.StreamVersion)
+	}
 	if preview {
 		if store.Dir != "" {
 			return json.NewEncoder(stderr).Encode(p)
@@ -46,14 +52,22 @@ func (p Plan) Publish(store timeline.Store, preview bool, stderr io.Writer) erro
 		p.Writes[i].Time = t + uint64(i)
 	}
 	if p.Memory.Name != "" {
-		named, err := p.Memory.store(store)
+		named, err := p.Memory.store(store, p.StreamVersion)
 		if err != nil {
 			return err
 		}
-		_, err = named.AppendIndexed(p.Head, p.Writes, p.Memory.Page)
+		appendIndexed := named.AppendIndexed
+		if p.StreamVersion == StreamV1 {
+			appendIndexed = named.AppendIndexedV1
+		}
+		_, err = appendIndexed(p.Head, p.Writes, p.Memory.Page)
 		return err
 	}
-	_, err := store.Append(p.Head, p.Writes)
+	appendBlock := store.Append
+	if p.StreamVersion == StreamV1 {
+		appendBlock = store.AppendV1
+	}
+	_, err := appendBlock(p.Head, p.Writes)
 	return err
 }
 
@@ -73,14 +87,15 @@ func (s *Session) load(store timeline.Store) error {
 		return nil
 	}
 	h := new(history)
+	capacity := s.version.bounds().MemoryPageRows
 	head, err := store.Read(func(events []timeline.Event) error {
 		for _, e := range events {
-			if len(h.recent) < timeline.MaxBlock {
+			if len(h.recent) < capacity {
 				h.recent = append(h.recent, e)
 			} else {
 				h.recent[h.next] = e
 			}
-			h.next = (h.next + 1) % timeline.MaxBlock
+			h.next = (h.next + 1) % capacity
 		}
 		return nil
 	})
@@ -135,6 +150,10 @@ func (s *Session) Remember(line int, obs, decision []uint16, confidence float64)
 		return fmt.Errorf("line %d: %w", line, err)
 	}
 	s.history.writes = append(s.history.writes, e)
+	if s.performance != nil {
+		s.performance.Event("remember", strconv.Itoa(line), notation.Spell(obs), notation.Spell(decision),
+			strconv.FormatFloat(confidence, 'g', -1, 64))
+	}
 	return nil
 }
 
@@ -145,18 +164,26 @@ func (s *Session) Recalls(line int, obs, decision []uint16, minimum float64) (bo
 	if err != nil {
 		return false, fmt.Errorf("line %d: %w", line, err)
 	}
-	h := s.history
+	found, err := s.history.recalls(e)
+	if s.performance != nil && err == nil {
+		s.performance.Event("recalls", strconv.Itoa(line), notation.Spell(obs), notation.Spell(decision),
+			strconv.FormatFloat(minimum, 'g', -1, 64), strconv.FormatBool(found))
+	}
+	if err != nil {
+		return false, fmt.Errorf("line %d: %w", line, err)
+	}
+	return found, nil
+}
+
+func (h *history) recalls(e timeline.Event) (bool, error) {
 	if h.window != nil {
 		prior, ok, err := h.window.Latest(e.Observation)
-		if err != nil {
-			return false, fmt.Errorf("line %d: %w", line, err)
-		}
-		return ok && prior.Decision == e.Decision && prior.Confidence >= minimum, nil
+		return ok && prior.Decision == e.Decision && prior.Confidence >= e.Confidence, err
 	}
 	for i := 1; i <= len(h.recent); i++ {
 		prior := h.recent[(h.next+len(h.recent)-i)%len(h.recent)]
 		if prior.Observation == e.Observation {
-			return prior.Decision == e.Decision && prior.Confidence >= minimum, nil
+			return prior.Decision == e.Decision && prior.Confidence >= e.Confidence, nil
 		}
 	}
 	return false, nil

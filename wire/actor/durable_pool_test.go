@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/mailbox"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/mailbox"
 )
 
 func closeInboxes(t *testing.T, boxes []*inbox) {

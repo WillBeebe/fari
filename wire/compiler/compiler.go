@@ -11,9 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/grammar"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/notation"
 )
 
 var MaxSource = limits.V0.SourceBytes
@@ -47,7 +47,7 @@ type compiler struct {
 	actorProgram          bool
 	ir                    []*instruction
 	lines                 []line
-	paths                 []link.Checker
+	paths                 []grammar.Checker
 	names                 map[string]value
 	parts                 map[string]int
 	branches, sends, work int
@@ -83,13 +83,21 @@ func generateWithExactPaths(src []byte, exactPaths bool) (*Sources, error) {
 		return nil, err
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(src))
-	if c.actorProgram {
-		return c.actors(digest)
+	source := string(src)
+	var files *Sources
+	switch {
+	case c.actorProgram:
+		files, err = c.actors(digest, source)
+	case c.version >= 2 && c.usesTier1():
+		files, err = emitFari2(c, digest, source)
+	default:
+		files, err = emit(c.version, digest, c.defaults, c.ir, source)
 	}
-	if c.version >= 2 && c.usesTier1() {
-		return emitFari2(c, digest)
+	if err != nil {
+		return nil, err
 	}
-	return emit(c.version, digest, c.defaults, c.ir)
+	files.Source, files.SourceSHA256 = source, digest
+	return files, nil
 }
 
 // parseSource checks all stream paths before any backend emits code. Actors
@@ -113,13 +121,13 @@ func parseSourceWithOptions(src []byte, exactPaths bool) (*compiler, error) {
 				case "fari 1":
 					c.version = 1
 					c.lim = limits.V0
-					c.paths = []link.Checker{{}}
-				case "fari 2":
-					c.version = 2
+					c.paths = []grammar.Checker{{}}
+				case "fari 2", "fari 3":
+					c.version = int(code[5] - '0')
 					c.lim = limits.V1
-					c.paths = []link.Checker{link.NewCheckerV1()}
+					c.paths = []grammar.Checker{grammar.NewCheckerV1()}
 				default:
-					return nil, fmt.Errorf("expected 'fari 1' or 'fari 2' as the first instruction")
+					return nil, fmt.Errorf("expected 'fari 1', 'fari 2' or 'fari 3' as the first instruction")
 				}
 				if len(src) > c.lim.SourceBytes {
 					return nil, fmt.Errorf("expected UTF-8 source up to %d MiB without NUL", c.lim.SourceBytes>>20)
@@ -131,7 +139,7 @@ func parseSourceWithOptions(src []byte, exactPaths bool) (*compiler, error) {
 		}
 	}
 	if len(c.lines) == 0 {
-		return nil, fmt.Errorf("expected 'fari 1' or 'fari 2' as the first instruction")
+		return nil, fmt.Errorf("expected 'fari 1', 'fari 2' or 'fari 3' as the first instruction")
 	}
 	c.lines = c.lines[1:]
 	if c.version == 1 {
@@ -142,7 +150,7 @@ func parseSourceWithOptions(src []byte, exactPaths bool) (*compiler, error) {
 				if len(f) != 2 {
 					return nil, l.err("expected input followed by default symbols")
 				}
-				tokens, err := parseGlyphs(f[1], c.lim.InputSymbols)
+				tokens, err := c.parseGlyphs(f[1], c.lim.InputSymbols)
 				if err != nil {
 					return nil, l.err("%v", err)
 				}
@@ -339,7 +347,7 @@ func (c *compiler) branch(l line) error {
 	if err := c.finish(); err != nil {
 		return l.err("finish streams before if: %v", err)
 	}
-	other := make([]link.Checker, len(c.paths))
+	other := make([]grammar.Checker, len(c.paths))
 	for i := range c.paths {
 		other[i] = c.paths[i].Clone()
 	}
@@ -395,7 +403,7 @@ func (c *compiler) buildFrame(l line, m []string) (*instruction, error) {
 	if err := c.checkBindName(l, name); err != nil {
 		return nil, err
 	}
-	tokens, err := parseGlyphs(glyphs, c.lim.FrameSymbols)
+	tokens, err := c.parseGlyphs(glyphs, c.lim.FrameSymbols)
 	if err != nil {
 		return nil, l.err("%v", err)
 	}
@@ -443,22 +451,16 @@ func (c *compiler) buildFrame(l line, m []string) (*instruction, error) {
 	return ins, nil
 }
 
-func parseGlyphs(s string, maxSymbols int) ([]uint16, error) {
-	if maxSymbols == limits.V0.FrameSymbols {
-		return notation.Parse(s)
+func (c *compiler) parseGlyphs(s string, maxSymbols int) ([]uint16, error) {
+	return parseGlyphsVersion(s, maxSymbols, c.version)
+}
+
+func parseGlyphsVersion(s string, maxSymbols, version int) ([]uint16, error) {
+	if version == 3 {
+		return notation.Parse64(s, maxSymbols)
 	}
-	if len(s) > 4*maxSymbols {
-		return nil, fmt.Errorf("payload exceeds %d symbols", maxSymbols)
-	}
-	out := make([]uint16, 0, len(s)/4)
-	for len(s) > 0 {
-		if len(s) < 4 || s[0] != '<' || s[3] != '>' || s[1] < '0' || s[1] > '1' || s[2] < '0' || s[2] > '9' || s[1:3] > "15" {
-			return nil, fmt.Errorf("expected <00> through <15> at symbol %d", len(out)+1)
-		}
-		out = append(out, uint16(10*(s[1]-'0')+s[2]-'0'))
-		s = s[4:]
-	}
-	return out, nil
+
+	return notation.ParseBounded(s, maxSymbols)
 }
 
 func textSymbols(l line, text string) ([]uint16, error) {
@@ -474,7 +476,8 @@ func textSymbolsLimit(l line, text string, limit int) ([]uint16, error) {
 		if ch < 32 || ch > 126 || ch == '"' {
 			return nil, l.err("expected printable ASCII in literal")
 		}
-		tokens = append(tokens, uint16(ch>>4), uint16(ch&15))
+		hi, lo := notation.ByteSymbols(byte(ch))
+		tokens = append(tokens, hi, lo)
 	}
 	return tokens, nil
 }

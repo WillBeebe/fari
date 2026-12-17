@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/grammar"
+	"github.com/WillBeebe/fari/wire/notation"
 )
 
 // valKind tracks the inferred compile-time kind of a Fari 2 value (docs/fari2.md §6.3).
@@ -213,11 +213,11 @@ type blockScope struct {
 	inEncore    bool
 	hdrLine     line
 	entryNames  map[string]value
-	entryPaths  []link.Checker
+	entryPaths  []grammar.Checker
 	prevOutside map[string]value
 	recRow      *matchRow
-	bodyPaths   []link.Checker
-	recPaths    []link.Checker
+	bodyPaths   []grammar.Checker
+	recPaths    []grammar.Checker
 	recWork     int
 }
 
@@ -513,7 +513,7 @@ func (p *exprParser) parseLiteral() (*expr, error) {
 	switch t.kind {
 	case tokGlyph:
 		p.pos++
-		tokens, err := parseGlyphs(t.text, p.c.lim.FrameSymbols)
+		tokens, err := p.c.parseGlyphs(t.text, p.c.lim.FrameSymbols)
 		if err != nil {
 			return nil, p.line.err("%v", err)
 		}
@@ -1251,7 +1251,7 @@ func (c *compiler) parseInputs() error {
 			if len(toks) != 2 || toks[1].kind != tokGlyph {
 				return l.err("expected input followed by default symbols")
 			}
-			tokens, err := parseGlyphs(toks[1].text, c.lim.InputSymbols)
+			tokens, err := c.parseGlyphs(toks[1].text, c.lim.InputSymbols)
 			if err != nil {
 				return l.err("%v", err)
 			}
@@ -1271,7 +1271,7 @@ func (c *compiler) parseInputs() error {
 			if len(toks) != 2 {
 				return l.err("expected input followed by default symbols")
 			}
-			tokens, err := parseGlyphs(toks[1].text, c.lim.InputSymbols)
+			tokens, err := c.parseGlyphs(toks[1].text, c.lim.InputSymbols)
 			if err != nil {
 				return l.err("%v", err)
 			}
@@ -1304,7 +1304,7 @@ func (c *compiler) parseInputs() error {
 		ni := namedInput{line: l, name: name, field: field}
 		switch def := toks[2]; def.kind {
 		case tokGlyph:
-			tokens, err := parseGlyphs(def.text, c.lim.InputSymbols)
+			tokens, err := c.parseGlyphs(def.text, c.lim.InputSymbols)
 			if err != nil {
 				return l.err("%v", err)
 			}
@@ -1421,7 +1421,7 @@ func (c *compiler) parseSets() error {
 	return nil
 }
 
-func (c *compiler) mergePaths(candidates []link.Checker, outer map[string]value, l line) error {
+func (c *compiler) mergePaths(candidates []grammar.Checker, outer map[string]value, l line) error {
 	if c.exactPaths {
 		c.paths = candidates
 		return nil
@@ -1981,15 +1981,15 @@ func unclosedBlockDepth(ir []*instruction) int {
 	return d
 }
 
-func clonePaths(paths []link.Checker) []link.Checker {
-	out := make([]link.Checker, len(paths))
+func clonePaths(paths []grammar.Checker) []grammar.Checker {
+	out := make([]grammar.Checker, len(paths))
 	for i := range paths {
 		out[i] = paths[i].Clone()
 	}
 	return out
 }
 
-func (c *compiler) parseRecourseBlock(l line, errVar string, outer map[string]value, paths []link.Checker, endLine line, endCtx, label string) ([]*instruction, []link.Checker, error) {
+func (c *compiler) parseRecourseBlock(l line, errVar string, outer map[string]value, paths []grammar.Checker, endLine line, endCtx, label string) ([]*instruction, []grammar.Checker, error) {
 	childScope := &blockScope{
 		refrains: c.visibleRefrains(),
 		current:  c.currentRefrain(),
@@ -2109,7 +2109,7 @@ func (c *compiler) parseTailRecourse(l line, toks []tok) error {
 	guardedBody := append([]*instruction(nil), c.ir[split:]...)
 	savedPaths := c.paths
 
-	handlerBody, handlerPaths, err := c.parseRecourseBlock(l, errVar, entryNames, []link.Checker{link.NewCheckerV1()}, l, "recourse", "recourse block")
+	handlerBody, handlerPaths, err := c.parseRecourseBlock(l, errVar, entryNames, []grammar.Checker{grammar.NewCheckerV1()}, l, "recourse", "recourse block")
 	if err != nil {
 		return err
 	}
@@ -2185,7 +2185,7 @@ func (c *compiler) parseDecision(l line, toks []tok) error {
 	c.namedInputs = append([]namedInput(nil), savedNamedInputs...)
 	c.defaults = savedDefaults
 	c.ir = []*instruction{newScopeGuard("_decision_guard", &blockScope{refrains: decRefrains})}
-	c.paths = []link.Checker{link.NewCheckerV1()}
+	c.paths = []grammar.Checker{grammar.NewCheckerV1()}
 	c.branches, c.sends = 0, 0
 	c.parts = map[string]int{}
 
@@ -2388,7 +2388,7 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 		if inDecisionGuard(c.ir) {
 			return true, l.err("input declarations must appear at the start of the decision")
 		}
-		return true, l.err("input declarations must appear immediately after 'fari 2'")
+		return true, l.err("input declarations must appear immediately after 'fari %d'", c.version)
 	}
 	if l.text == "set" || strings.HasPrefix(l.text, "set ") || strings.HasPrefix(l.text, "set\t") ||
 		l.text == "phrases" || strings.HasPrefix(l.text, "phrases ") || strings.HasPrefix(l.text, "phrases\t") {
@@ -2587,8 +2587,8 @@ func (c *compiler) parseMatch(l line, target string, colToks []tok) error {
 	}
 
 	isStmt := target == ""
-	var entryPaths []link.Checker
-	var exitPaths []link.Checker
+	var entryPaths []grammar.Checker
+	var exitPaths []grammar.Checker
 	outer := c.names
 	if isStmt {
 		if err := c.finish(); err != nil {
@@ -2992,7 +2992,7 @@ func (c *compiler) parseBlockRecourse(l line, toks []tok) error {
 		return err
 	}
 	beforeRec := c.work - 1
-	var recPathsIn []link.Checker
+	var recPathsIn []grammar.Checker
 	ctx, label := "refrain", "refrain recourse"
 	if isEncore {
 		ctx, label = "encore", "encore recourse"
@@ -3002,7 +3002,7 @@ func (c *compiler) parseBlockRecourse(l line, toks []tok) error {
 		sc.bodyPaths = c.paths
 		recPathsIn = clonePaths(sc.entryPaths)
 	} else {
-		recPathsIn = []link.Checker{link.NewCheckerV1()}
+		recPathsIn = []grammar.Checker{grammar.NewCheckerV1()}
 	}
 	savedOutside, savedInEncore := c.outside, sc.inEncore
 	if isEncore {
@@ -3090,7 +3090,7 @@ func (c *compiler) parseRefrain(l line, toks []tok) error {
 		c.names[pn] = value{count: c.lim.InputSymbols, vkind: kindUntagged}
 	}
 	sc.entryNames = maps.Clone(c.names)
-	c.paths = []link.Checker{link.NewCheckerV1()}
+	c.paths = []grammar.Checker{grammar.NewCheckerV1()}
 	c.branches, c.sends, c.work = 0, 0, 0
 	c.parts = map[string]int{}
 	c.outside = nil

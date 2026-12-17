@@ -16,7 +16,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
+	"github.com/WillBeebe/fari/wire/score"
 )
 
 func main() {

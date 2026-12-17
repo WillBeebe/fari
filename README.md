@@ -17,6 +17,7 @@
   <a href="docs/threads.md">Threads</a> ·
   <a href="docs/migration.md">Migration</a> ·
   <a href="docs/gorilla.md">Gorilla Memory</a> ·
+  <a href="docs/fari3.md">Fari 3 and Sound</a> ·
   <a href="docs/fari2.md">Fari 2 Spec</a> ·
   <a href="tokenizer/README.md">Tokenizer</a> ·
   <a href="docs/ship.md">Boundaries</a> ·
@@ -36,7 +37,7 @@
 Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames. A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose.
 
 > [!NOTE]
-> **Status:** Experimental · **[Apache-2.0](LICENSE)** · Go 1.26+. Both Fari and the `faric` compiler ([wire/cmd/faric](wire/cmd/faric)) live in this repository. For `fari/stream/v0` and `v1` in Go today, import [`github.com/WillBeebe/nectere/fari`](https://github.com/WillBeebe/nectere/tree/main/fari).
+> **Experimental** · [Apache-2.0](LICENSE) · Go 1.26+. The compiler and runtime live in [`github.com/WillBeebe/fari/wire`](wire). You can build the compiler and generate a Go package offline.
 
 ```fari
 fari 1
@@ -51,9 +52,10 @@ serve / $heard
 - **Bytes, meaning, and authority stay separate.** A matching Nexum graph root proves who signed a frame, in what order, and which earlier frames it cites. It says nothing about semantic agreement and grants no permission to act.
 - **Nine grammar-checked frame kinds.** Streaming, cancellation, back-references, and single-answer clarification are enforced before signing by the same state machine in the compiler and both peers.
 - **Bounded and deterministic.** Fixed compile-time ceilings govern source size, instructions, tokens per frame, assembled streams, loops, recursion depth, actors, and mailboxes. No shell escapes, ambient I/O, or model keys are required.
-- **Opt-in continuity and audio.** Persistent Gorilla-compressed timelines (`.ftm`), supervised actors with durable FIFO mailboxes and cooperative one-way migration, and optional D Dorian stereo WAV rendering (`-wav`, 300 ms beats, `<01>`–`<15>` from D3 to D5; purely a local listening convention that assigns no wire meaning).
+- **Sound is a spelling of the program.** Every glyph has a waveform. A Fari WAV can be decoded back to the exact source, including comments. Fari 3 extends the literal alphabet to 64 sounds. Wire payloads have a separate spelling for all 65,536 token values.
+- **Opt-in continuity.** Gorilla-compressed timelines (`.ftm`), supervised actors with durable FIFO mailboxes and cooperative one-way migration keep state across runs.
 
-## Nine Frame Kinds (`fari/stream/v0`)
+## Nine Frame Kinds (`fari/stream/v0` and `v1`)
 
 | Kind | Category | Rule enforced before signing |
 | :--- | :--- | :--- |
@@ -70,26 +72,54 @@ See [docs/transport.md](docs/transport.md) for the canonical JSON envelope, caus
 
 ## Try It Today
 
-### In Go (via Nectere)
+### Compile a decision offline
 
-Import `github.com/WillBeebe/nectere/fari` to open a verified `fari/stream/v0` stream over an answered Comlink call. Keep Nexum decision keys separate from Comlink handset keys:
+With Go 1.26+ installed, run these commands from the checkout root. They check a rule and generate an importable Go function using only the standard library and this checkout.
+
+```sh
+out=$(mktemp -d)
+GOPROXY=off go -C wire build -mod=readonly -trimpath -o "$out/faric" ./cmd/faric
+"$out/faric" check examples/fari2/task_tier.fari
+"$out/faric" go -package policy -func ClassifyTier -route /tier -o "$out/tier.go" examples/fari2/task_tier.fari
+GOPROXY=off go build "$out/tier.go"
+```
+
+The generated file can travel with your Go project. [Call Fari from Go](docs/source.md#call-fari-from-go) covers inputs, results and the [direct Boolean route](docs/source.md#boolean-routes-in-fari-2) optimization.
+
+### Hear and read the same program
+
+```sh
+"$out/faric" check -wav "$out/source.wav" examples/fari3/answer.fari
+"$out/faric" check -o "$out/back.fari" "$out/source.wav"
+cmp examples/fari3/answer.fari "$out/back.fari"
+FARI_WIRE="$PWD/wire" "$out/faric" run -target go "$out/source.wav" -plan -wav "$out/echo.wav"
+```
+
+The first three commands work offline. The last one needs the native runtime. Change one symbol of the [five-note phrase](examples/fari3/answer.fari) and the samples change. Five positions give **1,073,741,824** distinct ordered patterns. See [Fari 3 and sound](docs/fari3.md) for the [64-note scale](examples/fari3/alphabet.fari), [a decision with no sends](examples/fari3/recognize.fari) and [eight actors on two workers](examples/fari3/choir.fari).
+
+Keep WAVs and generated executables private. They contain recoverable source. Run recordings may also contain inputs, memory and results. Inspect unfamiliar recordings with `check -o` before execution.
+
+### Signed streams in Go
+
+Use [`github.com/WillBeebe/fari/wire/stream`](wire/stream) for signed frames and [`github.com/WillBeebe/fari/wire/comlink`](wire/comlink) to carry them over an answered [Comlink](https://github.com/WillBeebe/comlink) call. Your application owns the `github.com/WillBeebe/comlink/handset` phone and event loop. Pin the vocabulary digest and ordered author keys on both peers. Pin the remote handset key separately.
 
 ```go
-stream, err := fari.New(callID, bundle, authorA, authorB)
+s, err := stream.NewV1(callID, bundle, authorA, authorB)
 if err != nil {
     return err
 }
 phone.EnableBinaryDataChannel(callID, true)
-endpoint, err := stream.Bind(phone, phoneB, authorB)
+endpoint, err := comlink.Bind(s, phone, phoneB, authorB)
 if err != nil {
     return err
 }
-phone.HandleData(fari.Prefix, endpoint.Handler(receive))
+phone.HandleData(s.Prefix(), endpoint.Handler(receive))
 
+// After both peers have installed their handlers, send from A.
 sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")
 ```
 
-Inside a [Nectere](https://nectere.fyi) swarm, use `nex_fari` for private signed peer clarifications without adding external dependencies.
+Use `stream.New` for v0. Serialize turns across the pair. A successful send records local submission. If `err != nil` and `sent.ID != ""`, start a fresh call and stream because delivery is uncertain. See the [two-phone test](wire/comlink/comlink_test.go) for setup and cleanup.
 
 ### Local Clarification Demo (From Source)
 
@@ -127,25 +157,30 @@ with circuit(pin, "speaker", "listener") as call:
 - [examples/fari2/task_tier.fari](examples/fari2/task_tier.fari) — Exhaustive multi-column `match` with `set` and `phrases` (`fari 2`)
 - [examples/fari2/ladder.fari](examples/fari2/ladder.fari) — Depth-bounded recursive `refrain` and `recourse` fallback ladder (`fari 2`)
 
-## Compiler: `faric`
+## Compiler and native execution
 
-`faric` lives in this repository at [wire/cmd/faric](wire/cmd/faric) (experimental, licensed under [Apache-2.0](LICENSE), not yet independently audited). Build it from a checkout (note `wire/go.mod` currently keeps the module path `github.com/WillBeebe/comlink/experiments/fari/wire` until Comlink exports a public handset package) to compile `.fari` source into:
+[`faric`](wire/cmd/faric) can check source and emit Go or supported Rust source with no runtime modules installed. `faric go -package` produces local stateless rules without signing or transport.
 
-- **Native Go executables** (`faric build -target go`) — requires no Rust toolchain.
-- **Native Rust executables** (`faric build -target rust`) — compiles control flow, receipt handling, and drops natively; links the shared `farirt` Go runtime archive via a checked C ABI.
-- **Importable stdlib-only Go packages** (`faric go -package name [-func Run] [-route /path]`) — turns stateless rules into plain Go functions with zero external dependencies. Downstream projects (including Nectere) check in the generated `.go` file alongside its `.fari` source so builds work without `faric` installed.
+`faric build` and `faric run` need a trusted checkout of [`wire`](wire) and its pinned modules. Build the compiler under `bin/` as below or set `FARI_WIRE` to the absolute path of your checkout’s `wire` directory. The Rust target also requires `rustc`, cgo and a C compiler to link the [Go runtime archive](wire/cmd/farirt).
 
-By default, `faric run` executes **both** Go and Rust binaries, normalizes fresh per-run reply IDs to frame numbers, compares order, source line, sender, kind, payload, reply edges, memory heads, proposed writes, HTTP routes, and optional WAV digests, and publishes one result only after both agree. For `fari 2` programs (or hosts without `rustc`), pass `-target go` — `fari 2` actor and decision Rust codegen still emit `compile_error!` stubs, and the V2 Rust templates await verification on a Rust host (see [docs/fari2.md](docs/fari2.md#10-rust-template-c-interface-and-verification-on-a-rust-host)).
+| Program | Go | Rust and dual execution |
+| --- | --- | --- |
+| Fari 1 streams and actors | Yes | Yes |
+| Fari 2 and 3 streams using the original stream instructions | Yes | Yes |
+| Fari 2 and 3 actors and decision syntax, including named inputs | Yes | Use `-target go` |
 
 ```sh
-mkdir -p bin && go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
-faric check file.fari
-faric go [-o file.go] file.fari
-faric go -package name [-func Run] [-route /path] [-o file.go] file.fari
-faric rust [-o file.rs] file.fari
-faric build [-target both|go|rust] [-o executable] file.fari
-faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav]
+mkdir -p bin
+go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
+bin/faric run -target go examples/fari2/task_tier.fari -plan
+bin/faric run examples/hello.fari -plan
 ```
+
+The default `build` produces both binaries. The default `run` builds a separate [comparison runner](wire/internal/compare) on demand. It normalizes per-run IDs, compares traces and publishes one result after both executions agree. Use `-target go` for a single Go execution without Rust.
+
+## Scheduling
+
+Actors process their mailboxes serially by default. `pool stage threads 2` shares two handler slots across actors placed `in stage`. `threads N` on a spawn permits up to `N` stateless handlers for that recipient. The actor runtime and the public [Go worker pool](wire/threadpool) use the same [lazy scheduler](wire/internal/schedule) with separate queues and concurrency budgets. See [Threads and thread pools](docs/threads.md).
 
 ## Fari 2 (`fari/stream/v1`)
 
@@ -158,7 +193,8 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
 | Symbols per frame | 256 | 4,096 | 16× |
 | Symbols per assembled stream | 4,096 | 65,536 | 16× |
 | Canonical envelope size | 2 KiB | 32 KiB | 16× |
-| Named text input bytes | 128 B | 64 KiB | 512× |
+| ASCII bytes per literal | 128 | 2,048 | 16× |
+| Named text input bytes | — | 64 KiB | — |
 | Actors per program | 64 | 16,384 | 256× |
 | Tickets per mesh | 256 | 65,536 | 256× |
 | Memory page rows (Gorilla) | 4,096 | 65,536 | 16× |
@@ -182,7 +218,7 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
 - **Plaintext at rest:** Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext with checksum-linked snapshots. Keep state directories private.
 - **Host visibility:** The host OS can inspect local keys and memory.
 - **Migration:** Cooperative one-way ownership transfer between two trusted machines over Comlink-on-SSH; no automatic failback or consensus protocol.
-- **Dual-target parity:** Go and Rust share the `farirt` Go runtime archive. Agreement catches code-generation drift, not shared runtime bugs. `fari 2` Rust actor/decision lowering emits `compile_error!` stubs, the V2 Rust templates are not yet verified with `rustc`, `wire/stage` still enforces the 256-symbol v0 cap on `FariRunV2` stream runs, and `ACTIVE_VERSION` in `actors.rs` is process-wide (do not mix concurrent v0 and v1 actor sessions in one host process).
+- **Dual execution** catches differences in generated control flow. Both targets use the same Go runtime implementation, so shared faults can escape comparison. The Rust templates select the protocol version process-wide. Keep concurrent v0 and v1 sessions in separate processes.
 
 ## Tests & Website
 

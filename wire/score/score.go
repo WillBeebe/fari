@@ -1,14 +1,17 @@
-// Package score turns verified Fari speech into a duet for two handsets.
+// Package score spells source and run events in reversible Fari audio and
+// renders the slower duet or choir of verified speech.
 package score
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/notation"
 )
 
 // Phrase holds one received frame. End must carry the entire assembled stream.
@@ -19,7 +22,7 @@ type Phrase struct {
 }
 
 const (
-	rate             = 32000
+	rate             = notation.SampleRate
 	pulse            = rate * 3 / 10 // 300 ms
 	channels         = 2
 	stride           = channels * 2 // 16-bit PCM
@@ -33,9 +36,9 @@ const (
 	chordVoice       = 255
 )
 
-// Render writes a stereo PCM WAV. Zero rests and 01–15 ascend from D3 to D5
-// in D Dorian. The left handset plucks, the right sings. These are local
-// listening conventions. They assign no meanings to symbols on the wire.
+// Render writes a stereo PCM WAV. 00 sounds a damped C3 and 01–15 ascend
+// from D3 to D5 in D Dorian. The left handset plucks, the right sings.
+// These listening conventions assign no meanings to symbols on the wire.
 //
 // Each utterance gets a breath before the next. An empty question has its
 // own silent beat. Provisional and cancelled speech never enters the mix.
@@ -49,9 +52,9 @@ func Render(w io.Writer, phrases []Phrase) error {
 	return t.Render(w)
 }
 
-// Tape stores completed speech with two symbols per byte, even across phrase
-// boundaries. The zero value enforces v0 limits and is ready for use. Do not
-// copy an active Tape.
+// Tape stores completed speech. Fari 1 and 2 pack two symbols per byte,
+// even across phrase boundaries. Fari 3 stores one symbol per byte. The
+// zero value enforces v0 limits and is ready for use. Do not copy an active Tape.
 type Tape struct {
 	payload               []byte
 	phrases               []span
@@ -59,9 +62,10 @@ type Tape struct {
 	chordBytes            int
 	symbols, pulses, seen uint64
 	unboundedPulses       bool
+	alphabet              tapeAlphabet
 }
 
-// NewTape returns a Tape configured for lim. When lim exceeds v0 stream/ticket
+// NewTape returns a 16-symbol tape. When lim exceeds v0 stream/ticket
 // bounds (such as limits.V1), long recordings past maxPulses are permitted and
 // emit RF64 once audio data exceeds 32-bit RIFF size.
 func NewTape(lim limits.Limits) *Tape {
@@ -70,6 +74,42 @@ func NewTape(lim limits.Limits) *Tape {
 		lim.Actors > limits.V0.Actors ||
 		lim.ScoreVoices > limits.V0.ScoreVoices
 	return &Tape{unboundedPulses: unbounded}
+}
+
+// NewTape64 records Fari 3 symbols 00–63 with the v1 score bounds.
+// Symbols 16–63 continue above the original scale in quarter-tone steps.
+func NewTape64() *Tape {
+	t := NewTape(limits.V1)
+	t.alphabet = alphabet64
+	return t
+}
+
+type tapeAlphabet uint8
+
+const (
+	alphabet16 tapeAlphabet = iota
+	alphabet64
+)
+
+func (a tapeAlphabet) maxSymbol() uint16 {
+	if a == alphabet64 {
+		return notation.MaxSymbol64
+	}
+	return notation.MaxSymbol
+}
+
+func (a tapeAlphabet) packedSize(n uint64) uint64 {
+	if a == alphabet64 {
+		return n
+	}
+	return (n + 1) / 2
+}
+
+func (a tapeAlphabet) symbol(data []byte, i uint64) uint16 {
+	if a == alphabet64 {
+		return uint16(data[i])
+	}
+	return uint16(data[i/2] >> (4 * (i % 2)) & 15)
 }
 
 type span struct {
@@ -81,12 +121,12 @@ type span struct {
 func (t *Tape) PayloadBytes() int { return len(t.payload) + t.chordBytes }
 
 // Reset releases the packed score and metadata for collection while keeping the
-// configured limit mode intact.
+// configured alphabet and limit mode intact.
 func (t *Tape) Reset() {
-	*t = Tape{unboundedPulses: t.unboundedPulses}
+	*t = Tape{unboundedPulses: t.unboundedPulses, alphabet: t.alphabet}
 }
 
-func validatePhrase(seen uint64, p Phrase) (uint8, uint64, error) {
+func validatePhrase(seen uint64, p Phrase, a tapeAlphabet) (uint8, uint64, error) {
 	var voice uint8
 	if p.From == "b" {
 		voice = 1
@@ -97,8 +137,8 @@ func validatePhrase(seen uint64, p Phrase) (uint8, uint64, error) {
 		return 0, 0, fmt.Errorf("phrase %d: %d symbols exceeds 32-bit phrase length", seen+1, len(p.Tokens))
 	}
 	for _, symbol := range p.Tokens {
-		if symbol > 15 {
-			return 0, 0, fmt.Errorf("phrase %d: symbol %d outside 00–15", seen+1, symbol)
+		if symbol > a.maxSymbol() {
+			return 0, 0, fmt.Errorf("phrase %d: symbol %d outside 00–%d", seen+1, symbol, a.maxSymbol())
 		}
 	}
 	n := uint64(max(1, len(p.Tokens)))
@@ -139,7 +179,7 @@ func (t *Tape) Append(p Phrase) error {
 		t.seen++
 		return nil
 	}
-	voice, n, err := validatePhrase(t.seen, p)
+	voice, n, err := validatePhrase(t.seen, p, t.alphabet)
 	if err != nil {
 		return err
 	}
@@ -148,17 +188,25 @@ func (t *Tape) Append(p Phrase) error {
 	}
 
 	nextSymbols := t.symbols + uint64(len(p.Tokens))
-	if (nextSymbols+1)/2 > uint64(math.MaxInt-t.chordBytes) {
+	packed := t.alphabet.packedSize(nextSymbols)
+	if packed > uint64(math.MaxInt-t.chordBytes) {
 		return errors.New("score payload size overflows int")
 	}
-	size := int((nextSymbols + 1) / 2)
+	size := int(packed)
 	if size > len(t.payload) {
 		t.payload = append(t.payload, make([]byte, size-len(t.payload))...)
 	}
-	for _, symbol := range p.Tokens {
-		t.payload[t.symbols/2] |= byte(symbol) << (4 * (t.symbols % 2))
-		t.symbols++
+	if t.alphabet == alphabet64 {
+		for i, symbol := range p.Tokens {
+			t.payload[int(t.symbols)+i] = byte(symbol)
+		}
+	} else {
+		for i, symbol := range p.Tokens {
+			pos := t.symbols + uint64(i)
+			t.payload[pos/2] |= byte(symbol) << (4 * (pos % 2))
+		}
 	}
+	t.symbols = nextSymbols
 	t.phrases = append(t.phrases, span{uint32(len(p.Tokens)), voice})
 	t.pulses += n + 1 // at least one pulse plus a breath
 	t.seen++
@@ -174,6 +222,10 @@ func (t *Tape) Render(w io.Writer) error {
 	if err := header64(w, dataBytes); err != nil {
 		return err
 	}
+	return t.renderPCM(w)
+}
+
+func (t *Tape) renderPCM(w io.Writer) error {
 	if t.pulses == 0 {
 		return nil
 	}
@@ -181,29 +233,28 @@ func (t *Tape) Render(w io.Writer) error {
 	var i uint64
 	for _, p := range t.phrases {
 		if p.voice == chordVoice {
-			if err := m.renderChord(w, t.chords[p.count]); err != nil {
+			if err := m.renderChord(w, t.chords[p.count], t.alphabet); err != nil {
 				return err
 			}
 			continue
 		}
 		for range p.count {
-			symbol := (t.payload[i/2] >> (4 * (i % 2))) & 15
-			if err := m.beat(w, int(p.voice), uint16(symbol)); err != nil {
+			if err := m.beat(w, int(p.voice), t.alphabet.symbol(t.payload, i)); err != nil {
 				return err
 			}
 			i++
 		}
 		if p.count == 0 {
-			if err := m.beat(w, 0, 0); err != nil {
+			if err := m.flush(w); err != nil {
 				return err
 			}
 		}
-		if err := m.beat(w, 0, 0); err != nil {
+		if err := m.flush(w); err != nil {
 			return err
 		}
 	}
 	for range ring - 2 {
-		if err := m.beat(w, 0, 0); err != nil {
+		if err := m.flush(w); err != nil {
 			return err
 		}
 	}
@@ -290,7 +341,7 @@ func (s *Stream) Append(p Phrase) error {
 		s.seen++
 		return nil
 	}
-	voice, n, err := validatePhrase(s.seen, p)
+	voice, n, err := validatePhrase(s.seen, p, alphabet16)
 	if err != nil {
 		return err
 	}
@@ -312,12 +363,12 @@ func (s *Stream) Append(p Phrase) error {
 		}
 	}
 	if len(p.Tokens) == 0 {
-		if err := s.m.beat(s.w, 0, 0); err != nil {
+		if err := s.m.flush(s.w); err != nil {
 			s.err = err
 			return err
 		}
 	}
-	if err := s.m.beat(s.w, 0, 0); err != nil {
+	if err := s.m.flush(s.w); err != nil {
 		s.err = err
 		return err
 	}
@@ -338,7 +389,7 @@ func (s *Stream) Close() error {
 	}
 	if s.pulses > 0 {
 		for range ring - 2 {
-			if err := s.m.beat(s.w, 0, 0); err != nil {
+			if err := s.m.flush(s.w); err != nil {
 				s.err = err
 				return err
 			}
@@ -462,27 +513,31 @@ func readAtFull(ra io.ReaderAt, buf []byte, off int64) error {
 }
 
 type mixer struct {
-	notes   [][16][]float64
-	window  [][channels]float64
-	pcm     []byte
-	zeroPCM []byte
-	active  int
+	// Only two timbres are synthesized. Choir voices share the reed,
+	// and a waveform is allocated only on first use.
+	notes    [channels][notation.MaxSymbol64 + 1][]float64
+	window   [][channels]float64
+	pcm      []byte
+	silence  []byte
+	soloZero [channels][]byte
+	active   int
 }
 
 func newMixer() mixer {
 	return mixer{
-		notes:   make([][16][]float64, limits.V1.ScoreVoices),
 		window:  make([][channels]float64, ring*pulse),
 		pcm:     make([]byte, pulse*stride),
-		zeroPCM: make([]byte, pulse*stride),
+		silence: make([]byte, pulse*stride),
 	}
 }
 
 const reflection = rate * 67 / 1000
 
-func (m *mixer) note(voice int, symbol uint16) []float64 {
-	if m.notes == nil {
-		m.notes = make([][16][]float64, limits.V1.ScoreVoices)
+func (m *mixer) startNote(voice int, symbol uint16) []float64 {
+	if symbol == 0 {
+		m.active = max(m.active, 1) // never cut off a previous note's release
+	} else {
+		m.active = ring
 	}
 	n := &m.notes[voice][symbol]
 	if *n == nil {
@@ -492,23 +547,32 @@ func (m *mixer) note(voice int, symbol uint16) []float64 {
 }
 
 func (m *mixer) beat(w io.Writer, voice int, symbol uint16) error {
-	if symbol != 0 {
-		for i, x := range m.note(voice, symbol) {
-			m.window[i][voice] += x
-			m.window[i][1-voice] += 0.62 * x
-			m.window[i+reflection][1-voice] += 0.13 * x
-		}
-		m.active = ring
+	// A zero and its reflection fit in one pulse. Reuse the mixed samples
+	// only when there is no earlier note ringing through this beat.
+	isolated := symbol == 0 && m.active == 0
+	if isolated && m.soloZero[voice] != nil {
+		return write(w, m.soloZero[voice])
 	}
-	return m.flush(w)
+	for i, x := range m.startNote(voice, symbol) {
+		m.window[i][voice] += x
+		m.window[i][1-voice] += 0.62 * x
+		m.window[i+reflection][1-voice] += 0.13 * x
+	}
+	if err := m.flush(w); err != nil {
+		return err
+	}
+	if isolated {
+		m.soloZero[voice] = bytes.Clone(m.pcm)
+	}
+	return nil
 }
 
 func (m *mixer) flush(w io.Writer) error {
 	if m.active == 0 {
-		if len(m.zeroPCM) == 0 {
-			m.zeroPCM = make([]byte, pulse*stride)
+		if len(m.silence) == 0 {
+			m.silence = make([]byte, pulse*stride)
 		}
-		return write(w, m.zeroPCM)
+		return write(w, m.silence)
 	}
 	m.active--
 
@@ -524,15 +588,19 @@ func (m *mixer) flush(w io.Writer) error {
 }
 
 func tone(voice int, symbol uint16) []float64 {
-	steps := [...]int{0, 2, 3, 5, 7, 9, 10}
-	i := int(symbol) - 1
-	midi := 50 + 12*(i/7) + steps[i%7]
-	hz := 440 * math.Exp2(float64(midi-69)/12)
-	buf := make([]float64, ring*pulse-reflection)
+	hz, _ := notation.Frequency(symbol) // mixer input has already been validated
+	length := ring*pulse - reflection
+	if symbol == 0 {
+		length = pulse - reflection
+	}
+	buf := make([]float64, length)
 	for j := range buf {
 		t := float64(j) / rate
 		p := 2 * math.Pi * hz * t
 		fade := min(1, float64(len(buf)-1-j)/(rate*0.08))
+		if symbol == 0 {
+			fade *= math.Exp(-10 * t)
+		}
 		if voice == 0 {
 			// Soft mallet with upper partials that decay first.
 			env := (1 - math.Exp(-230*t)) * math.Exp(-4.3*t)

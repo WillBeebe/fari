@@ -15,8 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/internal/schedule"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/link"
 )
 
 type Message struct {
@@ -60,7 +61,7 @@ var (
 )
 
 // SpawnOptions configures an actor's thread pool and handler concurrency.
-// Zero values assign a dedicated single-thread worker with a serial FIFO mailbox.
+// Zero values reserve a serial FIFO lane with one handler at a time.
 type SpawnOptions struct {
 	Pool    string
 	Threads int
@@ -75,90 +76,53 @@ func validV1ActorName(s string) bool {
 	return len(s) <= 64 && (actorName.MatchString(s) || indexedActorName.MatchString(s))
 }
 
-type workerPool struct {
-	size    int
-	spawned int
-	busy    int
-	ready   []*actorBox
-	head    int
-	cond    *sync.Cond
-}
-
-func (p *workerPool) readyLen() int {
-	return len(p.ready) - p.head
-}
-
-func (p *workerPool) popLocked() *actorBox {
-	box := p.ready[p.head]
-	p.ready[p.head] = nil
-	p.head++
-	if p.head == len(p.ready) {
-		p.ready = p.ready[:0]
-		p.head = 0
-	} else if p.head >= 64 && p.head*2 >= len(p.ready) {
-		remaining := len(p.ready) - p.head
-		copy(p.ready, p.ready[p.head:])
-		clear(p.ready[remaining:])
-		p.ready = p.ready[:remaining]
-		p.head = 0
-	}
-	return box
-}
+type workerPool = schedule.Pool[*request]
 
 type actorBox struct {
-	pool     string
-	index    int
-	handler  Handler
-	tp       *workerPool
-	limit    int
-	active   int
-	enqueued bool
-	q        []*request
-	head     int
-	running  bool
+	name, pool string
+	index      int
+	handler    Handler
+	tp         *workerPool
+	limit      int
 }
 
-func (b *actorBox) queued() int {
-	return len(b.q) - b.head
-}
+func (b *actorBox) queued() int { return b.tp.Pending(b.name) }
 
-func (b *actorBox) popLocked() *request {
-	req := b.q[b.head]
-	b.q[b.head] = nil
-	b.head++
-	if b.head == len(b.q) {
-		b.q = b.q[:0]
-		b.head = 0
-	} else if b.head >= 64 && b.head*2 >= len(b.q) {
-		remaining := len(b.q) - b.head
-		copy(b.q, b.q[b.head:])
-		clear(b.q[remaining:])
-		b.q = b.q[:remaining]
-		b.head = 0
+// The actor domain commits to the program's alphabet independently of the
+// transport version. Fari 2 and 3 share the same capacity limits.
+type actorVersion string
+
+const (
+	actorV0 actorVersion = "fari/actor/1"
+	actorV1 actorVersion = "fari/actor/2"
+	actor64 actorVersion = "fari/actor/3"
+)
+
+func (v actorVersion) limits() limits.Limits {
+	if v == actorV1 || v == actor64 {
+		return limits.V1
 	}
-	return req
+	return limits.V0
 }
 
 type Mesh struct {
-	ctx            context.Context
-	cancel         context.CancelFunc
-	stopAfter      func() bool
-	stopOnce       sync.Once
-	digest         string
-	domain         string
-	lim            limits.Limits
-	v1             bool
-	pool           *link.PairPool
-	mu             sync.Mutex
-	closed         bool
-	boxes          map[string]*actorBox
-	pools          map[string]int
-	threadPools    map[string]*workerPool
-	allThreadPools []*workerPool
-	threads        int
-	tickets        map[string]bool
-	groups         map[string]bool
-	workers        sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
+	stopAfter   func() bool
+	stopOnce    sync.Once
+	digest      string
+	domain      actorVersion
+	lim         limits.Limits
+	pool        *link.PairPool
+	mu          sync.Mutex
+	closed      bool
+	boxes       map[string]*actorBox
+	pools       map[string]int
+	threadPools map[string]*workerPool
+	unpooled    *workerPool
+	threads     int
+	tickets     map[string]bool
+	groups      map[string]bool
 }
 
 type request struct {
@@ -166,6 +130,7 @@ type request struct {
 	cancel                 context.CancelFunc
 	from, to, ticket, kind string
 	tokens                 []uint16
+	box                    *actorBox
 	dispatch               func(context.Context) (Result, error)
 	taken                  atomic.Bool
 	ready                  chan struct{}
@@ -188,16 +153,22 @@ type GroupFuture struct {
 
 // NewMesh binds a v0 run to the program digest and the caller's lifetime.
 func NewMesh(ctx context.Context, digest string) (*Mesh, error) {
-	return newMesh(ctx, digest, limits.V0, false, "fari/actor/1")
+	return newMesh(ctx, digest, actorV0)
 }
 
 // NewMeshV1 binds a v1 run (Fari 2 / fari/actor/2) to the program digest and
 // the caller's lifetime.
 func NewMeshV1(ctx context.Context, digest string) (*Mesh, error) {
-	return newMesh(ctx, digest, limits.V1, true, "fari/actor/2")
+	return newMesh(ctx, digest, actorV1)
 }
 
-func newMesh(ctx context.Context, digest string, lim limits.Limits, v1 bool, domain string) (*Mesh, error) {
+// NewMesh64 binds a Fari 3 run to a 64-symbol dialogue and the caller's lifetime.
+func NewMesh64(ctx context.Context, digest string) (*Mesh, error) {
+	return newMesh(ctx, digest, actor64)
+}
+
+func newMesh(ctx context.Context, digest string, version actorVersion) (*Mesh, error) {
+	lim := version.limits()
 	if ctx == nil {
 		return nil, errors.New("missing mesh context")
 	}
@@ -212,9 +183,13 @@ func newMesh(ctx context.Context, digest string, lim limits.Limits, v1 bool, dom
 	}
 	run, cancel := context.WithCancel(ctx)
 	var pool *link.PairPool
-	if v1 {
+	if version != actorV0 {
+		open := link.NewPairPoolV1
+		if version == actor64 {
+			open = link.NewPairPool64
+		}
 		var err error
-		pool, err = link.NewPairPoolV1(run, 0)
+		pool, err = open(run, 0)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -224,9 +199,8 @@ func newMesh(ctx context.Context, digest string, lim limits.Limits, v1 bool, dom
 		ctx:         run,
 		cancel:      cancel,
 		digest:      digest,
-		domain:      domain,
+		domain:      version,
 		lim:         lim,
-		v1:          v1,
 		pool:        pool,
 		boxes:       make(map[string]*actorBox),
 		pools:       make(map[string]int),
@@ -234,6 +208,9 @@ func newMesh(ctx context.Context, digest string, lim limits.Limits, v1 bool, dom
 		tickets:     make(map[string]bool),
 		groups:      make(map[string]bool),
 	}
+	// Each private actor reserves its full width, so every unpooled
+	// actor can run at once without allocating thousands of idle pools.
+	m.unpooled = schedule.New(&m.mu, lim.Actors, m.runRequest)
 	m.stopAfter = context.AfterFunc(run, m.stop)
 	return m, nil
 }
@@ -248,58 +225,8 @@ func (m *Mesh) closedErrLocked() error {
 	return nil
 }
 
-func (m *Mesh) newThreadPoolLocked(size int) *workerPool {
-	p := &workerPool{size: size, cond: sync.NewCond(&m.mu)}
-	m.allThreadPools = append(m.allThreadPools, p)
-	m.threads += size
-	return p
-}
-
-func (m *Mesh) scheduleLocked(box *actorBox) {
-	if m.closed || box.enqueued || box.head >= len(box.q) || box.active >= box.limit {
-		return
-	}
-	p := box.tp
-	box.enqueued = true
-	p.ready = append(p.ready, box)
-	if p.spawned < p.size && p.spawned < p.busy+p.readyLen() {
-		p.spawned++
-		m.workers.Go(func() { m.servePool(p) })
-	} else {
-		p.cond.Signal()
-	}
-}
-
-func (m *Mesh) servePool(p *workerPool) {
-	for {
-		m.mu.Lock()
-		for p.head >= len(p.ready) && !m.closed {
-			p.cond.Wait()
-		}
-		if p.head >= len(p.ready) && m.closed {
-			m.mu.Unlock()
-			return
-		}
-		box := p.popLocked()
-		box.enqueued = false
-		if box.head >= len(box.q) || box.active >= box.limit {
-			m.mu.Unlock()
-			continue
-		}
-		req := box.popLocked()
-		box.active++
-		p.busy++
-		m.scheduleLocked(box)
-		m.mu.Unlock()
-
-		req.run(m.digest, m.domain, m.lim.FrameSymbols, box.index, box.handler, m.pool)
-
-		m.mu.Lock()
-		p.busy--
-		box.active--
-		m.scheduleLocked(box)
-		m.mu.Unlock()
-	}
+func (m *Mesh) runRequest(req *request) {
+	req.run(m.digest, m.domain, m.lim.FrameSymbols, req.box.index, req.box.handler, m.pool)
 }
 
 // AddPool creates a named fixed-size thread pool (1..lim.Actors workers) shared
@@ -330,7 +257,8 @@ func (m *Mesh) AddPool(name string, size int) error {
 	if size > m.lim.Actors-m.threads {
 		return errors.New("worker thread limit exceeded")
 	}
-	m.threadPools[name] = m.newThreadPoolLocked(size)
+	m.threadPools[name] = schedule.New(&m.mu, size, m.runRequest)
+	m.threads += size
 	return nil
 }
 
@@ -367,34 +295,39 @@ func (m *Mesh) SpawnWith(name string, opts SpawnOptions, handler Handler) error 
 	if len(m.boxes) >= m.lim.Actors {
 		return errors.New("actor limit exceeded")
 	}
+	tp, threads, err := m.assignThreads(name, 1, opts)
+	if err != nil {
+		return err
+	}
+	m.boxes[name] = &actorBox{name: name, handler: handler, tp: tp, limit: threads}
+	return nil
+}
+
+// assignThreads charges private widths once. Named pools reserve their
+// budget at declaration, regardless of the number of actors that share it.
+func (m *Mesh) assignThreads(name string, count int, opts SpawnOptions) (*workerPool, int, error) {
 	threads := opts.Threads
 	if threads == 0 {
 		threads = 1
 	}
 	if threads < 1 || threads > m.lim.Actors {
-		return fmt.Errorf("expected actor threads from 1 to %d", m.lim.Actors)
+		return nil, 0, fmt.Errorf("expected actor threads from 1 to %d", m.lim.Actors)
 	}
-	var tp *workerPool
 	if opts.Pool != "" {
-		tp = m.threadPools[opts.Pool]
+		tp := m.threadPools[opts.Pool]
 		if tp == nil {
-			return fmt.Errorf("unknown thread pool %q", opts.Pool)
+			return nil, 0, fmt.Errorf("unknown thread pool %q", opts.Pool)
 		}
-		if threads > tp.size {
-			return fmt.Errorf("actor %q threads (%d) exceed pool %q size (%d)", name, threads, opts.Pool, tp.size)
+		if threads > tp.Size() {
+			return nil, 0, fmt.Errorf("actor %q threads (%d) exceed pool %q size (%d)", name, threads, opts.Pool, tp.Size())
 		}
-	} else {
-		if threads > m.lim.Actors-m.threads {
-			return errors.New("worker thread limit exceeded")
-		}
-		if threads == 1 {
-			m.threads++
-		} else {
-			tp = m.newThreadPoolLocked(threads)
-		}
+		return tp, threads, nil
 	}
-	m.boxes[name] = &actorBox{handler: handler, tp: tp, limit: threads}
-	return nil
+	if threads > (m.lim.Actors-m.threads)/count {
+		return nil, 0, errors.New("worker thread limit exceeded")
+	}
+	m.threads += count * threads
+	return m.unpooled, threads, nil
 }
 
 // SpawnPool registers N independent pool members named name[0] .. name[N-1],
@@ -406,14 +339,14 @@ func (m *Mesh) SpawnPool(name string, count int, handler Handler) error {
 // SpawnPoolWith registers N independent pool members configured with opts.
 // When opts.Pool is set, all members share that named thread pool (each up to
 // opts.Threads concurrent handlers). When opts.Pool is empty, each member gets
-// a lazy serial worker (Threads <= 1) or its own private workerPool (Threads > 1).
+// its own reserved width on the mesh scheduler.
 func (m *Mesh) SpawnPoolWith(name string, count int, opts SpawnOptions, handler Handler) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.closedErrLocked(); err != nil {
 		return err
 	}
-	if !m.v1 {
+	if m.domain == actorV0 {
 		return errors.New("actor pools require v1 mesh")
 	}
 	if !actorName.MatchString(name) || handler == nil {
@@ -440,52 +373,32 @@ func (m *Mesh) SpawnPoolWith(name string, count int, opts SpawnOptions, handler 
 			return fmt.Errorf("duplicate actor %q", member)
 		}
 	}
-	threads := opts.Threads
-	if threads == 0 {
-		threads = 1
-	}
-	if threads < 1 || threads > m.lim.Actors {
-		return fmt.Errorf("expected actor threads from 1 to %d", m.lim.Actors)
-	}
-	var shared *workerPool
-	if opts.Pool != "" {
-		shared = m.threadPools[opts.Pool]
-		if shared == nil {
-			return fmt.Errorf("unknown thread pool %q", opts.Pool)
-		}
-		if threads > shared.size {
-			return fmt.Errorf("actor %q threads (%d) exceed pool %q size (%d)", name, threads, opts.Pool, shared.size)
-		}
-	} else {
-		if threads > (m.lim.Actors-m.threads)/count {
-			return errors.New("worker thread limit exceeded")
-		}
-		if threads == 1 {
-			m.threads += count
-		}
+	tp, threads, err := m.assignThreads(name, count, opts)
+	if err != nil {
+		return err
 	}
 	m.pools[name] = count
 	for i := range count {
 		member := fmt.Sprintf("%s[%d]", name, i)
-		tp := shared
-		if tp == nil && threads > 1 {
-			tp = m.newThreadPoolLocked(threads)
-		}
-		m.boxes[member] = &actorBox{pool: name, index: i, handler: handler, tp: tp, limit: threads}
+		m.boxes[member] = &actorBox{name: member, pool: name, index: i, handler: handler, tp: tp, limit: threads}
 	}
 	return nil
 }
 
 func actorSymbols(tokens []uint16) bool {
-	return validSymbols(tokens, limits.V0.FrameSymbols)
+	return actorV0.validSymbols(tokens, limits.V0.FrameSymbols)
 }
 
-func validSymbols(tokens []uint16, maxFrame int) bool {
+func (v actorVersion) validSymbols(tokens []uint16, maxFrame int) bool {
 	if len(tokens) > maxFrame {
 		return false
 	}
-	for _, v := range tokens {
-		if v > 15 {
+	maxSymbol := uint16(15)
+	if v == actor64 {
+		maxSymbol = 63
+	}
+	for _, symbol := range tokens {
+		if symbol > maxSymbol {
 			return false
 		}
 	}
@@ -493,40 +406,15 @@ func validSymbols(tokens []uint16, maxFrame int) bool {
 }
 
 func (m *Mesh) validName(s string) bool {
-	if m.v1 {
+	if m.domain != actorV0 {
 		return validV1ActorName(s)
 	}
 	return actorName.MatchString(s)
 }
 
 func (m *Mesh) enqueueLocked(box *actorBox, req *request) {
-	box.q = append(box.q, req)
-	if box.tp != nil {
-		m.scheduleLocked(box)
-		return
-	}
-	if !box.running {
-		box.running = true
-		m.workers.Go(func() {
-			m.drainBox(box)
-		})
-	}
-}
-
-func (m *Mesh) drainBox(box *actorBox) {
-	for {
-		m.mu.Lock()
-		if box.head >= len(box.q) {
-			box.q = box.q[:0]
-			box.head = 0
-			box.running = false
-			m.mu.Unlock()
-			return
-		}
-		req := box.popLocked()
-		m.mu.Unlock()
-		req.run(m.digest, m.domain, m.lim.FrameSymbols, box.index, box.handler, m.pool)
-	}
+	req.box = box
+	box.tp.Push(box.name, box.limit, req)
 }
 
 // Send takes ownership of a copy of the symbols and never waits for space.
@@ -551,7 +439,7 @@ func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch fun
 	if !m.validName(ticket) || m.tickets[ticket] || m.groups[ticket] {
 		return nil, errors.New("invalid or duplicate actor ticket")
 	}
-	if m.v1 {
+	if m.domain != actorV0 {
 		if base, _, ok := strings.Cut(ticket, "["); ok && m.groups[base] {
 			return nil, errors.New("invalid or duplicate actor ticket")
 		}
@@ -559,7 +447,7 @@ func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch fun
 	if len(m.tickets) >= m.lim.Tickets {
 		return nil, errors.New("actor submission limit exceeded")
 	}
-	if (kind != "say" && kind != "teach") || len(tokens) < 1 || !validSymbols(tokens, m.lim.FrameSymbols) {
+	if (kind != "say" && kind != "teach") || len(tokens) < 1 || !m.domain.validSymbols(tokens, m.lim.FrameSymbols) {
 		return nil, fmt.Errorf("expected say or teach with 1..%d symbols", m.lim.FrameSymbols)
 	}
 	box := m.boxes[to]
@@ -584,7 +472,7 @@ func (m *Mesh) SendGroup(from, toPool, ticket, kind string, tokens []uint16) (*G
 	if m.closed {
 		return nil, context.Canceled
 	}
-	if !m.v1 {
+	if m.domain == actorV0 {
 		return nil, errors.New("group send requires v1 mesh")
 	}
 	fromBox := m.boxes[from]
@@ -604,7 +492,7 @@ func (m *Mesh) SendGroup(from, toPool, ticket, kind string, tokens []uint16) (*G
 	if len(m.tickets)+n > m.lim.Tickets {
 		return nil, errors.New("actor submission limit exceeded")
 	}
-	if (kind != "say" && kind != "teach") || len(tokens) < 1 || !validSymbols(tokens, m.lim.FrameSymbols) {
+	if (kind != "say" && kind != "teach") || len(tokens) < 1 || !m.domain.validSymbols(tokens, m.lim.FrameSymbols) {
 		return nil, fmt.Errorf("expected say or teach with 1..%d symbols", m.lim.FrameSymbols)
 	}
 	memberNames := make([]string, n)
@@ -906,19 +794,9 @@ func (m *Mesh) stop() {
 		m.mu.Lock()
 		m.cancel()
 		m.closed = true
-		var drained []*request
-		for _, box := range m.boxes {
-			if box.head < len(box.q) {
-				drained = append(drained, box.q[box.head:]...)
-			}
-			box.q = nil
-			box.head = 0
-			box.enqueued = false
-		}
-		for _, p := range m.allThreadPools {
-			p.ready = nil
-			p.head = 0
-			p.cond.Broadcast()
+		drained := m.unpooled.Drain()
+		for _, p := range m.threadPools {
+			drained = append(drained, p.Drain()...)
 		}
 		err := m.ctx.Err()
 		m.mu.Unlock()
@@ -935,16 +813,21 @@ func (m *Mesh) stop() {
 func (m *Mesh) Close() {
 	m.stop()
 	m.stopAfter()
-	m.workers.Wait()
+	m.unpooled.Wait()
+	for _, p := range m.threadPools {
+		p.Wait()
+	}
 	if m.pool != nil {
 		m.pool.Close()
 	}
 }
 
-func (r *request) run(digest, domain string, frameSymbols, index int, handler Handler, pool *link.PairPool) {
+var errHandlerPanicked = errors.New("actor handler panicked")
+
+func (r *request) run(digest string, version actorVersion, frameSymbols, index int, handler Handler, pool *link.PairPool) {
 	defer func() {
 		if recover() != nil {
-			r.err = errors.New("actor handler panicked")
+			r.err = errHandlerPanicked
 		}
 		if r.err != nil {
 			r.result = Result{}
@@ -955,11 +838,14 @@ func (r *request) run(digest, domain string, frameSymbols, index int, handler Ha
 	if r.err = r.ctx.Err(); r.err != nil {
 		return
 	}
+	// A callback can terminate its goroutine via runtime.Goexit. In that
+	// case the deferred cleanup still needs to resolve a failed future.
+	r.err = errHandlerPanicked
 	if r.dispatch != nil {
 		r.result, r.err = r.dispatch(r.ctx)
 		return
 	}
-	binding := sha256.Sum256([]byte(strings.Join([]string{domain, digest, r.from, r.to, r.ticket}, "\x00")))
+	binding := sha256.Sum256([]byte(strings.Join([]string{string(version), digest, r.from, r.to, r.ticket}, "\x00")))
 	bindingHex := hex.EncodeToString(binding[:])
 	var handlerErr error
 	invoke := func(received link.Receipt) (Reply, error) {
@@ -979,7 +865,7 @@ func (r *request) run(digest, domain string, frameSymbols, index int, handler Ha
 		if reply.Kind != "echo" && reply.Kind != "refer" && reply.Kind != "which" {
 			return Reply{}, errors.New("expected echo, refer or which reply")
 		}
-		if reply.Line < 1 || !validSymbols(reply.Tokens, frameSymbols) {
+		if reply.Line < 1 || !version.validSymbols(reply.Tokens, frameSymbols) {
 			return Reply{}, fmt.Errorf("expected a positive reply line and up to %d Fari symbols", frameSymbols)
 		}
 		return reply, nil

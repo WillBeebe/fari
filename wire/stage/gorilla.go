@@ -5,10 +5,11 @@ import (
 	"math/bits"
 	"path/filepath"
 	"regexp"
+	"strconv"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 // MemoryPlan is comparable so the two native targets can agree on the
@@ -21,11 +22,11 @@ type MemoryPlan struct {
 
 var namespace = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-func (p MemoryPlan) store(base timeline.Store) (timeline.Store, error) {
+func (p MemoryPlan) store(base timeline.Store, version StreamVersion) (timeline.Store, error) {
 	if base.Dir == "" || base.Seat == "" {
 		return base, errors.New("memory requires -memory DIR -seat NAME")
 	}
-	if !namespace.MatchString(p.Name) || p.Page < 1 || p.Page > timeline.MaxBlock || p.Retain < 1 || p.Retain > timeline.MaxIndexRows {
+	if !namespace.MatchString(p.Name) || p.Page < 1 || p.Page > version.bounds().MemoryPageRows || p.Retain < 1 || p.Retain > timeline.MaxIndexRows {
 		return base, errors.New("invalid memory declaration")
 	}
 	base.Dir = filepath.Join(base.Dir, p.Name)
@@ -37,7 +38,7 @@ func (s *Session) Gorilla(name string, retain, page int) error {
 		return errors.New("memory already configured")
 	}
 	plan := MemoryPlan{Name: name, Retain: retain, Page: page}
-	store, err := plan.store(s.store)
+	store, err := plan.store(s.store, s.version)
 	if err != nil {
 		return err
 	}
@@ -46,6 +47,9 @@ func (s *Session) Gorilla(name string, retain, page int) error {
 		return err
 	}
 	s.history = &history{head: w.Head.Digest, plan: plan, window: w}
+	if s.performance != nil {
+		s.performance.Event("memory", name, strconv.Itoa(retain), strconv.Itoa(page))
+	}
 	return nil
 }
 
@@ -71,7 +75,7 @@ func DecodeWord(v uint64) ([]uint16, error) {
 // without decoding any later pages. Uncommitted writes remain invisible.
 func (s *Session) Recent(count, step int) (Lesson, bool, error) {
 	var lesson Lesson
-	if s.history == nil || s.history.window == nil || count < 1 || count > limits.V0.LoopCount || step < 0 || step >= count {
+	if s.history == nil || s.history.window == nil || count < 1 || count > s.version.bounds().LoopCount || step < 0 || step >= count {
 		return lesson, false, errors.New("invalid memory iteration")
 	}
 	h := s.history
@@ -88,5 +92,9 @@ func (s *Session) Recent(count, step int) (Lesson, bool, error) {
 		return lesson, false, err
 	}
 	lesson.Decision.Tokens, err = DecodeWord(row.Decision)
+	if s.performance != nil && err == nil {
+		s.performance.Event("recent", strconv.Itoa(step), notation.Spell(lesson.Observation.Tokens),
+			notation.Spell(lesson.Decision.Tokens), strconv.FormatFloat(row.Confidence, 'g', -1, 64))
+	}
 	return lesson, err == nil, err
 }

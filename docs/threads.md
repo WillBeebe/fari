@@ -1,11 +1,11 @@
 # Threads and thread pools
 
-By default, every `spawn` in an [actor program](actors.md) has its own serial worker and processes its FIFO mailbox one message at a time. Two declarations add explicit concurrency control without adding locks, shared mutable memory or new C ABI entry points:
+Each `spawn` in an [actor program](actors.md) processes its mailbox in FIFO order, one request at a time by default. Only runnable work needs a worker. Two declarations control concurrency.
 
 - **Named thread pools** (`pool NAME threads N`) cap concurrency across a group of actors (or an entire `fari 2` indexed actor pool). Each serial actor placed `in POOL` still keeps its strict FIFO mailbox and private `previous` word.
 - **Multithreaded actors** (`spawn NAME [as ROLE] threads N`) dispatch up to `N` concurrent handlers for requests sent to one recipient from its shared bounded queue.
 
-See [examples/pool.fari](../examples/pool.fari) for a runnable example combining both.
+See [examples/pool.fari](../examples/pool.fari) for a runnable example combining both. All Fari 2 scheduling rules and bounds below also apply to [Fari 3](fari3.md). Try [eight actors on two workers](../examples/fari3/choir.fari) with six-bit replies.
 
 ```fari
 fari 1
@@ -31,9 +31,9 @@ spawn choir[1000] as singer in stage
 
 | Form | Meaning |
 | --- | --- |
-| `pool stage threads 2` | Create a fixed-size worker pool (`1–64` in `fari 1`; `1–16,384` in `fari 2`). Declare pools before any `spawn` (in either order with `supervisor`). |
+| `pool stage threads 2` | Set a shared concurrency limit (`1–64` in `fari 1`; `1–16,384` in `fari 2`). Declare pools before any `spawn` (in either order with `supervisor`). |
 | `spawn worker_a as singer in stage` | Run `worker_a` on the `stage` pool while keeping serial FIFO execution (`threads 1`). |
-| `spawn echoes as mirror threads 4` | Run `echoes` with 4 concurrent worker threads in its own pool. |
+| `spawn echoes as mirror threads 4` | Allow up to 4 concurrent handlers for `echoes` without a named pool. |
 | `spawn chorus as mirror threads 2 in stage` | Allow up to 2 concurrent `chorus` requests sharing `stage`'s threads. |
 | `spawn choir[100] as singer in stage` | (`fari 2`) Run 100 indexed serial actors sharing `stage`'s threads. Add `threads N` (before `in stage`) to allow up to `N` concurrent handlers per member. |
 
@@ -48,13 +48,19 @@ Optional clauses on `spawn` follow the order `spawn NAME [as ROLE] [threads N] [
 
 * **No shared mutable state.** If any actor (or actor pool) with `threads > 1` uses role `R`, `faric` rejects any handler for `R` that reads `previous` (including inside `fari 2` compound handler conditions). The runtime also leaves `Incoming.Previous` empty for `threads > 1`. Immutable sensory snapshots (`$observation`, `$decision`, `if confident`) and `fari 2` `index` remain allowed and race-free.
 * **No pool-induced deadlock.** Because handlers cannot send or `await` other actors, and every top-level `send` is nonblocking into a statically checked mailbox (32 slots per recipient in `fari 1`; 512 in `fari 2`), even a 1-thread pool cannot deadlock across the maximum actor count.
-* **Dual-target parity.** Each ticket still carries a signed Nexum exchange over Comlink, and `Script.Await` records results in explicit `await` order. In `fari 1`, Go and Rust continue to match exchange for exchange. (`fari 2` actor programs currently target Go via `-target go`; the Rust actor target still emits a `compile_error!` stub.)
+* **Trace order.** Each ticket carries a signed Nexum exchange over Comlink. `Script.Await` records results in explicit `await` order. The default runner compares Go and Rust traces for Fari 1 actors. Fari 2 actors require `-target go`.
 * **Supervision and durability.** Serial actors (`threads 1`) placed `in POOL` work with `under SUPERVISOR`, `-mailbox DIR`, `pause`, `resume` and `migrate`. Multithreaded actors (`threads > 1`) cannot be supervised (compile error) and cannot run with `-mailbox DIR` (runtime error), because supervision and durable mailboxes assume single-writer head-of-line ownership.
 
 ## Runtime mapping
 
-`faric` emits existing `Control` calls (`pool`, `assign`, `threads`) prior to `Spawn` (or `SpawnPool` in `fari 2`), so the checked `FariActorControl` C ABI in `wire/cmd/farirt` and `wire/compiler/actors.rs` remain unchanged. Programs that do not declare a thread pool or `threads > 1` emit identical code to before.
+`faric` emits `Control` calls (`pool`, `assign`, `threads`) before `Spawn` or `SpawnPool`. The [actor mesh](../wire/actor/mesh.go) and [Go worker pool](../wire/threadpool) use the same [scheduler implementation](../wire/internal/schedule), each with its own admission rules, queue and cancellation scope.
 
-In `wire/actor`, unpooled serial actors run on on-demand goroutines so large `fari 2` actor pools do not hold idle workers. Each named pool (and each unpooled actor with `threads > 1`) spawns worker goroutines lazily up to its configured `size` as runnable work arrives, pulling runnable actors from a FIFO ready queue (round-robin fairness across actors, strict FIFO per actor when `threads == 1`, and immediate wake-up or worker launch when `threads > 1` and more requests are queued). On the Go runtime, worker goroutines are multiplexed onto OS threads by Go's scheduler (`GOMAXPROCS`) rather than pinned with `runtime.LockOSThread`, giving multi-core execution without holding idle OS threads. `Mesh.Close()` cancels in-flight exchanges, synchronously drains queued futures with the mesh cancellation error, and joins every worker before returning.
+Unpooled actors share a scheduler within the mesh. Each recipient has a FIFO queue and a concurrency limit. A named pool adds its own shared cap. The scheduler takes a job from the next ready queue and puts the queue back at the end if it has more work and a free slot. Serial handlers finish before their next request starts. With `threads N`, completion order can vary.
 
-Stateless Go library output (`faric go -package`) still accepts stream programs only and rejects actor programs (including pooled ones).
+Go starts worker goroutines on demand. They exit when no queues are ready. A `threads` declaration sets a concurrency budget without pinning OS threads. `Mesh.Close` cancels exchanges, drains pending requests and waits for workers. Stateless `faric go -package` output excludes actors.
+
+## Using a pool from Go
+
+Import `github.com/WillBeebe/fari/wire/threadpool`. `threadpool.NewPool(ctx, workers, queueSize)` accepts 1–64 workers and 1–4,096 waiting jobs. `Submit` allows parallel execution. `SubmitKey(key, fn)` serializes tasks with the same nonempty key in submission order, useful for preserving a stream’s turn order. Different keys may run concurrently. Admission returns `ErrPoolFull` when the waiting queue is full.
+
+Each future supports one `Await(ctx)`. Canceling that wait cancels the task’s context. `Close` stops admission, cancels running jobs, resolves queued futures and waits for workers to exit. Tasks should honor context cancellation promptly.

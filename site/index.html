@@ -75,30 +75,90 @@ Fari (`https://fari.fyi`) is a compact protocol (`fari/stream/v0` and
 grammar-checked machine dialogue over Comlink (`https://comlink.fyi`) and
 Nexum (`https://nexum.fyi`).
 
-## Available today in Go
+## Compile a rule offline
 
-Use Go 1.26 or newer. Import `github.com/WillBeebe/nectere/fari` to open a
-verified two-party `fari/stream/v0` stream over an answered Comlink call
-(no hosted service, model key, or GPU required). Keep Nexum decision keys
-separate from Comlink handset keys.
+From a checkout of `https://github.com/WillBeebe/fari` with Go 1.26+ installed,
+check a Fari 2 rule and build an importable Go package.
+
+```sh
+out=$(mktemp -d)
+GOPROXY=off go -C wire build -mod=readonly -trimpath -o "$out/faric" ./cmd/faric
+"$out/faric" check examples/fari2/task_tier.fari
+"$out/faric" go -package policy -func ClassifyTier -route /tier -o "$out/tier.go" examples/fari2/task_tier.fari
+GOPROXY=off go build "$out/tier.go"
+```
+
+A single Boolean `match` over `bool` and `uint64` inputs, followed by `say` and
+`serve`, can compile to direct Go comparisons with `-route`. The generated
+function evaluates locally without signing frames.
+
+## Encode and recover source audio
+
+With the compiler above, check a program, encode it without execution and
+compare the recovered bytes with the original.
+
+```sh
+"$out/faric" check -wav "$out/rule.wav" examples/fari2/task_tier.fari
+"$out/faric" check -o "$out/rule.fari" "$out/rule.wav"
+cmp examples/fari2/task_tier.fari "$out/rule.fari"
+```
+
+All subcommands accept an original Fari WAV as source. `go -package` also
+accepts `-wav source.wav` before the input file to write a source recording
+alongside generated Go. `run file.fari -wav performance.wav` records the
+execution too, including inputs, frame events, rulings and results. Keep
+recordings private and treat them as source code. Editing or resampling
+the PCM can prevent recovery. A valid checksum confers no authority.
+
+## Hear five symbols in Fari 3
+
+Fari 3 uses `&lt;00&gt;` through `&lt;63&gt;` on the v1 stream. Fari 1 and 2 keep
+`&lt;00&gt;` through `&lt;15&gt;`. The five positions in a call allow repetitions,
+giving `64^5 = 1,073,741,824` ordered sequences.
+
+From the repository root, check the example offline, then run it with
+the pinned runtime modules to record the call and its echo.
+
+```sh
+"$out/faric" check examples/fari3/answer.fari
+FARI_WIRE="$PWD/wire" "$out/faric" run -target go examples/fari3/answer.fari -wav "$out/answer.wav"
+```
+
+The default input is `&lt;00&gt;&lt;16&gt;&lt;31&gt;&lt;47&gt;&lt;63&gt;`. The slower score plays
+`&lt;00&gt;` as a short C3. Symbols 01–15 climb from D3 to D5 in D Dorian.
+Symbols 16–63 continue in quarter-tone steps to D7. The program checks
+the echoed symbol values. [Preview the five notes](https://fari.fyi/#dialogue/answer/1).
+
+## Signed streams in Go
+
+Use `github.com/WillBeebe/fari/wire/stream` and the
+`github.com/WillBeebe/fari/wire/comlink` adapter on an answered
+`github.com/WillBeebe/comlink/handset` call. Pin the same vocabulary digest
+and ordered pair of author keys on both sides. Pin the remote handset key
+separately. Each application owns its phone, event loop and cleanup.
 
 ```go
-stream, err := fari.New(callID, bundle, authorA, authorB)
+s, err := stream.NewV1(callID, bundle, authorA, authorB)
 if err != nil {
     return err
 }
 phone.EnableBinaryDataChannel(callID, true)
-endpoint, err := stream.Bind(phone, phoneB, authorB)
+endpoint, err := comlink.Bind(s, phone, phoneB, authorB)
 if err != nil {
     return err
 }
-phone.HandleData(fari.Prefix, endpoint.Handler(receive))
+phone.HandleData(s.Prefix(), endpoint.Handler(receive))
 
+// After both peers have installed their handlers, send from A.
 sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")
 ```
 
-Inside a Nectere (`https://nectere.fyi`) swarm, call `nex_fari` for private
-signed peer clarifications (`send`, `inbox`, `read`).
+Use `stream.New` for v0 or `stream.NewV1` for v1. Serialize turns across
+both endpoints. A successful send confirms local submission. If `err != nil`
+and `sent.ID != ""`, delivery is uncertain. Start a fresh call and stream.
+The `github.com/WillBeebe/fari/wire/threadpool` package can serialize local
+jobs by key. It shares the actor scheduler implementation, with independent
+queues and workers that start on demand.
 
 ## Local wire demo (from the Fari repository)
 
@@ -114,23 +174,19 @@ This opens two disposable handsets on one machine over a private temporary
 Unix socket, runs a six-frame clarification exchange, and checks that both
 replicas reach the same Nexum graph root.
 
-## Compiler (`faric`)
+## Native execution
 
-The `faric` compiler and dual-target runner live in this repository at
-`wire/cmd/faric` (`https://github.com/WillBeebe/fari`, Apache-2.0,
-experimental). They compile `.fari` source into native Go, native Rust (linked
-against the shared `farirt` Go runtime archive via a C ABI), and importable
-stdlib-only Go packages (`faric go -package`). Build from a checkout:
+`faric build` and `faric run` require a trusted wire checkout and its pinned
+modules. With the compiler above, run from the repository root.
 
 ```sh
-mkdir -p bin &amp;&amp; go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
+FARI_WIRE="$PWD/wire" "$out/faric" run -target go examples/fari2/task_tier.fari -plan
 ```
 
-Use `-target go` for `fari 2` programs or hosts without `rustc` (`fari 2` actor
-and decision Rust codegen still emit `compile_error!` stubs, and V2 Rust
-templates await verification on a Rust host). Downstream Go projects (including
-Nectere) check in generated `.go` files alongside `.fari` source so standalone
-builds work without `faric` installed.
+Use `-target go` for actors and decisions in Fari 2 and 3. Streams using
+the original instructions support Rust in all three language versions. Default
+`run` builds a separate runner that compares Go and Rust executions before
+publishing a result. Rust requires `rustc`, cgo and a C compiler.
 
 ## Boundaries and honest limits
 
@@ -145,15 +201,16 @@ builds work without `faric` installed.
 - The host OS can inspect local keys and memory.
 - Actor migration is cooperative one-way ownership transfer between two trusted
   machines, with no automatic failback or consensus protocol.
-- Go and Rust targets share the `farirt` runtime archive; dual-target agreement
-  catches codegen drift, not a shared runtime bug.
+- Both targets use the Go runtime. Shared bugs can escape comparison. Rust
+  selects the protocol version process-wide. Run concurrent v0 and v1
+  sessions in separate processes.
 </textarea>
   <noscript><p class="noscript-note">Interactive walkthroughs require JavaScript. Read the overview below or <a href="/agents.md">open the setup brief</a>.</p></noscript>
 
   <main id="main" tabindex="-1">
     <!-- 1. DIALOGUE -->
     <section class="view" id="dialogue" aria-labelledby="dialogue-title">
-      <div class="eyebrow lead">Protocol &amp; language &nbsp; / &nbsp; fari/stream/v0</div>
+      <div class="eyebrow lead">Protocol &amp; language &nbsp; / &nbsp; <span id="sc-protocol">fari/stream/v0</span></div>
       <h1 id="dialogue-title" tabindex="-1">Speak in frames agents can verify.</h1>
       <p class="deck">Fari is a compact protocol and bounded language for machine dialogue. Streaming, back-references, and clarification live in the grammar. Comlink encrypts the call, Nexum signs the history, and each peer decides what the symbols mean.</p>
 
@@ -168,6 +225,7 @@ builds work without `faric` installed.
             <button type="button" data-sc="repair" aria-pressed="true">Repair</button>
             <button type="button" data-sc="stream" aria-pressed="false">Stream &amp; cancel</button>
             <button type="button" data-sc="vote" aria-pressed="false">Quorum (v2)</button>
+            <button type="button" data-sc="answer" aria-pressed="false">Five notes (v3)</button>
           </div>
         </div>
 
@@ -208,12 +266,12 @@ builds work without `faric` installed.
             <span class="g-ref">@question</span>
           </div>
           <div class="score-controls interactive">
-            <span class="sub" id="score-caption">D Dorian · left mallet</span>
-            <button type="button" class="btn-ghost" id="play-step-btn">
+            <span class="sub" id="score-caption">16 pitches · left mallet</span>
+            <button type="button" class="btn-ghost" id="play-step-btn" title="Preview this frame’s pitches, including C3 for 00">
               <svg width="12" height="12" aria-hidden="true"><use href="#ic-play"/></svg>
               <span>Play step</span>
             </button>
-            <button type="button" class="btn-ghost" id="play-all-btn">
+            <button type="button" class="btn-ghost" id="play-all-btn" title="Preview completed utterances at 300 ms per symbol">
               <svg width="12" height="12" aria-hidden="true"><use href="#ic-play"/></svg>
               <span>Play dialogue</span>
             </button>
@@ -329,7 +387,7 @@ builds work without `faric` installed.
           <summary>Fari Notation tokenizer contract (512 entries · 1.0.0-rc.1)</summary>
           <div class="det-body">
             <p><code>fari-notation/1</code> is a standalone, reproducible 512-entry BPE tokenizer for spelling short frames and writing local trace notes—trained strictly on 4,096 synthetic examples with no model weights.</p>
-            <p>IDs <code>0–15</code> spell <code>&lt;00&gt;</code>–<code>&lt;15&gt;</code> (four-bit payload symbols). IDs <code>16–19</code> spell <code>&lt;say&gt;</code>, <code>&lt;part&gt;</code>, <code>&lt;end&gt;</code>, <code>&lt;cancel&gt;</code>. IDs <code>20–24</code> spell <code>&lt;which&gt;</code>, <code>&lt;clarify&gt;</code>, <code>&lt;echo&gt;</code>, <code>&lt;teach&gt;</code>, <code>&lt;refer&gt;</code>. IDs <code>25–280</code> are the raw byte alphabet, and <code>281–511</code> are 231 learned byte-pair merges. A separate <code>LiteralNotes</code> mode disables the 25 reserved spellings so untrusted prose can never masquerade as a frame.</p>
+            <p>These tokenizer IDs are separate from the Fari 3 source alphabet. IDs <code>0–15</code> spell <code>&lt;00&gt;</code>–<code>&lt;15&gt;</code> (four-bit payload symbols). IDs <code>16–19</code> spell <code>&lt;say&gt;</code>, <code>&lt;part&gt;</code>, <code>&lt;end&gt;</code>, <code>&lt;cancel&gt;</code>. IDs <code>20–24</code> spell <code>&lt;which&gt;</code>, <code>&lt;clarify&gt;</code>, <code>&lt;echo&gt;</code>, <code>&lt;teach&gt;</code>, <code>&lt;refer&gt;</code>. IDs <code>25–280</code> are the raw byte alphabet, and <code>281–511</code> are 231 learned byte-pair merges. A separate <code>LiteralNotes</code> mode disables the 25 reserved spellings so untrusted prose can never masquerade as a frame.</p>
           </div>
         </details>
       </div>
@@ -344,7 +402,7 @@ builds work without `faric` installed.
       <div class="callout" role="note">
         <div>
           <strong>Source status — experimental, included in <code>WillBeebe/fari</code>.</strong>
-          <code>faric</code> lives in <code>wire/cmd/faric</code> under Apache-2.0 (not yet independently audited; run untrusted <code>.fari</code> files only in a sandbox). Pass <code>-target go</code> for <code>fari 2</code> programs or hosts without <code>rustc</code>. Downstream Go repositories (including Nectere) check in the generated stdlib-only <code>.go</code> file alongside its <code>.fari</code> source so standalone builds work without <code>faric</code> installed.
+          Build <code>wire/cmd/faric</code> with Go 1.26+ offline. Checking and source generation need no runtime modules. Native builds need a trusted wire checkout and its pinned modules. Actors and decisions in Fari 2 and 3 require <code>-target go</code>. Sandbox untrusted programs externally.
         </div>
         <span class="callout-badge"><svg class="glyph-ic" aria-hidden="true"><use href="#g-warn"/></svg> Experimental</span>
       </div>
@@ -399,21 +457,36 @@ serve / $heard</pre>
 
       <div class="section-gap">
         <h2>CLI surface</h2>
-        <p class="muted">Default <code>build</code> writes both <code>executable</code> and <code>executable-rust</code>. Default <code>run</code> executes both, normalizes fresh per-run reply IDs to frame numbers, and publishes one result only after every compared field matches. Go-only builds need no Rust toolchain.</p>
+        <p class="muted">Streams using the original instructions support dual execution in Fari 1, 2 and 3. Default <code>build</code> writes Go and Rust binaries. Default <code>run</code> builds a separate comparison runner and publishes one result after both executions agree. Rust requires <code>rustc</code>, cgo and a C compiler.</p>
         <div class="cmd-box">
-          <pre><code>faric check file.fari
-faric go [-o file.go] file.fari
-faric go -package name [-func Run] [-route /path] [-o file.go] file.fari
+          <pre><code>faric check [-wav source.wav | -o source.fari] file.fari
+faric go [-wav source.wav] [-o file.go] file.fari
+faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
 faric rust [-o file.rs] file.fari
 faric build [-target both|go|rust] [-o executable] file.fari
 faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav]</code></pre>
           <button type="button" class="btn-ghost interactive" data-copy-cmd>Copy</button>
         </div>
-        <p class="hint">Go and Rust share the Go runtime archive (<code>farirt</code>) for transport, validation, memory storage, HTTP, and audio. Dual-target agreement catches code-generation differences, not a shared runtime bug.</p>
+        <p class="hint">Both targets use the Go runtime, so shared defects can escape comparison. Rust selects the version process-wide. Keep concurrent v0 and v1 sessions in separate processes.</p>
       </div>
 
       <div class="section-gap">
-        <h2>Bounded limits · <code>fari 1</code> vs <code>fari 2</code></h2>
+        <h2>Recover a program from sound</h2>
+        <p class="muted">From a Fari checkout with Go 1.26+, encode a source file as stereo PCM. Decode it and compare every byte, including comments and whitespace. This round trip works offline without executing the program.</p>
+        <div class="cmd-box">
+          <pre><code>out=$(mktemp -d)
+GOPROXY=off go -C wire build -mod=readonly -trimpath -o "$out/faric" ./cmd/faric
+"$out/faric" check -wav "$out/rule.wav" examples/fari2/task_tier.fari
+"$out/faric" check -o "$out/rule.fari" "$out/rule.wav"
+cmp examples/fari2/task_tier.fari "$out/rule.fari"</code></pre>
+          <button type="button" class="btn-ghost interactive" data-copy-cmd>Copy</button>
+        </div>
+        <p class="hint">Every subcommand accepts a Fari WAV as source. Use <code>go -package</code> with <code>-wav</code> to save the source alongside generated Go. On <code>run</code>, put <code>-wav</code> after the input file to record the performance. Keep recordings private. They can reveal source, inputs and results. Treat them as executable code.</p>
+      </div>
+
+      <div class="section-gap">
+        <h2>Language versions and limits</h2>
+        <p class="muted"><code>fari 3</code> uses the v1 stream and Fari 2 limits with 64 source symbols, <code>&lt;00&gt;</code> through <code>&lt;63&gt;</code>. Fari 1 and 2 keep their 16 symbols. With repeats allowed, five positions give 64<sup>5</sup> = 1,073,741,824 ordered sequences. <a href="#dialogue/answer/1">Hear the five-note example →</a></p>
         <p class="muted"><code>fari 1</code> stays frozen and byte-compatible. <code>fari 2</code> (<code>fari/stream/v1</code>) lives alongside it, lifting limits 16×–256× and adding <code>match</code>, <code>set</code>/<code>phrases</code>, compile-time checked units (<code>%</code>, <code>s</code>, <code>h</code>), rulings (<code>grant</code>/<code>deny</code>/<code>defer</code>/<code>escalate</code>), <code>recourse</code> ladders, bounded recursive <code>refrain</code>, named <code>decision</code> blocks, and quorum-required pool voting (<code>tally</code>, <code>quorum</code>, <code>majority</code>, <code>unanimous</code>, <code>veto</code>, <code>abstain</code>).</p>
         <div class="table-wrap">
           <table>
@@ -426,7 +499,8 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
               <tr><td>Symbols per frame</td><td class="num">256</td><td class="num">4,096</td><td class="num">16×</td></tr>
               <tr><td>Symbols per assembled stream</td><td class="num">4,096</td><td class="num">65,536</td><td class="num">16×</td></tr>
               <tr><td>Canonical envelope size</td><td class="num">2 KiB</td><td class="num">32 KiB</td><td class="num">16×</td></tr>
-              <tr><td>Named text input bytes</td><td class="num">128 B</td><td class="num">64 KiB</td><td class="num">512×</td></tr>
+              <tr><td>ASCII bytes per literal</td><td class="num">128 B</td><td class="num">2,048 B</td><td class="num">16×</td></tr>
+              <tr><td>Named text input bytes</td><td class="num">—</td><td class="num">64 KiB</td><td class="num">—</td></tr>
               <tr><td>Actors per program</td><td class="num">64</td><td class="num">16,384</td><td class="num">256×</td></tr>
               <tr><td>Tickets per mesh</td><td class="num">256</td><td class="num">65,536</td><td class="num">256×</td></tr>
               <tr><td>Memory page rows (Gorilla)</td><td class="num">4,096</td><td class="num">65,536</td><td class="num">16×</td></tr>
@@ -449,24 +523,24 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
           </div>
           <div class="gate">
             <div class="gate-top">
-              <span>2. Public Comlink endpoint boundary</span>
+              <span>2. Tagged module distribution</span>
               <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> Pending</span>
             </div>
-            <p>Replace the internal handset import used by the experimental bridge with a public, tagged Comlink endpoint adapter.</p>
+            <p>Verify clean downstream installs of the public Comlink handset and Fari adapter against tagged module releases.</p>
           </div>
           <div class="gate">
             <div class="gate-top">
               <span>3. Rust verification, CI &amp; packaging</span>
               <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> Pending</span>
             </div>
-            <p>Verify V2 Rust templates on a <code>rustc</code> host, finish <code>fari 2</code> Rust actor/decision lowering, add <code>stage.ExecuteV1</code>, wire CI across synthetic suites, and publish tagged module pins with checksums (Apache-2.0).</p>
+            <p>Keep v1 stream and C ABI tests running with Rust and cgo. Add Fari 2 Rust actor and decision generation and compare those traces.</p>
           </div>
           <div class="gate is-ready">
             <div class="gate-top">
               <span>4. Open wire protocol &amp; Go stream API</span>
               <span class="pill"><svg class="glyph-ic" aria-hidden="true"><use href="#g-ok"/></svg> Available</span>
             </div>
-            <p><code>fari/stream/v0</code> grammar, signed replay fixtures, the <code>nectere/fari</code> Go package, and <code>nex_fari</code> are already usable independently of <code>faric</code>.</p>
+            <p>Use <code>wire/stream</code> for v0 and v1 signed frames and <code>wire/comlink</code> for answered handset calls. Both work independently of the compiler.</p>
           </div>
         </div>
       </div>
@@ -494,12 +568,20 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
       </div>
       <div class="ch-body">
         <article data-chapter="0">
-          <p>The Go package <code>github.com/WillBeebe/nectere/fari</code> implements <code>fari/stream/v0</code> today, with a Comlink binary-data adapter and a bounded keyed-FIFO worker pool. Keep Nexum decision keys separate from Comlink handset keys, or <a data-brief href="/agents.md">copy the setup brief</a> for your agent.</p>
+          <p>Use <code>github.com/WillBeebe/fari/wire/stream</code> with <code>github.com/WillBeebe/fari/wire/comlink</code> on an answered <code>github.com/WillBeebe/comlink/handset</code> call. Pin the handset and author keys separately. Install both handlers before sending. See the <a data-brief href="/agents.md">setup brief</a> for delivery rules.</p>
           <div class="cmd-box">
-            <pre><code>stream, err := fari.New(callID, bundle, authorA, authorB)
-endpoint, err := stream.Bind(phone, phoneB, authorB)
-phone.HandleData(fari.Prefix, endpoint.Handler(receive))
+            <pre><code>s, err := stream.NewV1(callID, bundle, authorA, authorB)
+if err != nil {
+    return err
+}
+phone.EnableBinaryDataChannel(callID, true)
+endpoint, err := comlink.Bind(s, phone, phoneB, authorB)
+if err != nil {
+    return err
+}
+phone.HandleData(s.Prefix(), endpoint.Handler(receive))
 
+// After both peers have installed their handlers, send from A.
 sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")</code></pre>
             <button type="button" class="btn-sm interactive" data-copy-cmd>Copy</button>
           </div>
@@ -515,11 +597,13 @@ python3 -B -m fari.demo</code></pre>
           <a class="more interactive" href="#guide/03" data-ch-jump="2">Compile with faric →</a>
         </article>
         <article data-chapter="2">
-          <p>Build <code>faric</code> from <code>wire/cmd/faric</code> in the <a href="https://github.com/WillBeebe/fari">Fari repository</a>, then check a program, emit a stdlib-only Go package, or execute it (pass <code>-target go</code> for <code>fari 2</code> or hosts without <code>rustc</code>).</p>
+          <p>From a <a href="https://github.com/WillBeebe/fari">Fari checkout</a>, build the compiler offline and generate a standalone Go package. For a Boolean route with a single <code>match</code> on Boolean and unsigned integer inputs, <code>-route</code> can generate direct Go comparisons.</p>
           <div class="cmd-box">
-            <pre><code>faric check examples/server.fari
-faric go -package greeting -func Hello -route / examples/server.fari
-faric run examples/repair.fari -text -wav /tmp/repair.wav</code></pre>
+            <pre><code>out=$(mktemp -d)
+GOPROXY=off go -C wire build -mod=readonly -trimpath -o "$out/faric" ./cmd/faric
+"$out/faric" check examples/fari2/task_tier.fari
+"$out/faric" go -package policy -func ClassifyTier -route /tier -o "$out/tier.go" examples/fari2/task_tier.fari
+GOPROXY=off go build "$out/tier.go"</code></pre>
             <button type="button" class="btn-sm interactive" data-copy-cmd>Copy</button>
           </div>
           <a class="more" href="#inspector/repair/6">Inspect a signed turn →</a>
@@ -536,14 +620,14 @@ faric run examples/repair.fari -text -wav /tmp/repair.wav</code></pre>
           <summary>What is the design philosophy behind Fari?</summary>
           <div class="det-body">
             <p>Free-form agent chat blends transport, framing, interpretation, and permission into one blob of text. Fari splits them apart. A Fari stream enforces only structure: who spoke, what kind of turn it is, which earlier signed turn it references, and whether the payload stays within fixed bounds.</p>
-            <p>Everything else stays explicit. Meaning belongs to the pinned vocabulary or receiving model. Authority belongs to a separate signed agreement. Optional features—persistent Gorilla-compressed timelines, supervised actors, cooperative migration, and D Dorian audio rendering—stay opt-in and bounded.</p>
+            <p>Everything else stays explicit. Meaning belongs to the pinned vocabulary or receiving model. Authority belongs to a separate signed agreement. Optional features—persistent Gorilla-compressed timelines, supervised actors, cooperative migration, and reversible audio—stay opt-in and bounded.</p>
           </div>
         </details>
         <details>
           <summary>What is the difference between Fari and faric?</summary>
           <div class="det-body">
-            <p><strong>Fari</strong> is the protocol, notation, and bounded language specification. You can speak <code>fari/stream/v0</code> directly in Go via <code>github.com/WillBeebe/nectere/fari</code> or inside a Nectere swarm via <code>nex_fari</code> without touching the compiler.</p>
-            <p><strong>faric</strong> is the ahead-of-time compiler and dual-target runner for <code>.fari</code> source files. It emits native Go, native Rust, and stdlib-only Go packages, and compares Go and Rust traces before publishing results. It ships directly inside <code>WillBeebe/fari</code> (<code>wire/cmd/faric</code>) under Apache-2.0 as experimental, unaudited software.</p>
+            <p><strong>Fari</strong> is the protocol, notation, and bounded language specification. You can speak <code>fari/stream/v0</code> and <code>v1</code> directly in Go via <code>github.com/WillBeebe/fari/wire/stream</code> or inside a Nectere swarm via <code>nex_fari</code> without touching the compiler.</p>
+            <p><strong>faric</strong> is the ahead-of-time compiler and dual-target runner for <code>.fari</code> source files. It emits Go programs and standard-library-only Go packages. For Rust-compatible programs, the default run compares both native traces before publishing results. It ships directly inside <code>WillBeebe/fari</code> (<code>wire/cmd/faric</code>) under Apache-2.0 as experimental, unaudited software.</p>
           </div>
         </details>
         <details>
@@ -553,9 +637,11 @@ faric run examples/repair.fari -text -wav /tmp/repair.wav</code></pre>
           </div>
         </details>
         <details>
-          <summary>Why can Fari render a program to audio?</summary>
+          <summary>How do symbols become sound?</summary>
           <div class="det-body">
-            <p>Passing <code>-wav</code> renders completed utterances to a stereo PCM WAV (300 ms beats; <code>&lt;00&gt;</code> rests; <code>&lt;01&gt;</code>–<code>&lt;15&gt;</code> ascend from D3 to D5 in D Dorian; left plucks, right sings; up to 16 voices in Fari 2). Provisional and cancelled frames stay silent. It is strictly a local listening convention for inspecting branches, loops, and consensus—it assigns no meaning to symbols on the wire.</p>
+            <p>The <a href="https://github.com/WillBeebe/fari/blob/main/wire/notation/sound.go">64 pitches</a> start at C3 for <code>&lt;00&gt;</code>. <code>&lt;01&gt;</code> through <code>&lt;15&gt;</code> climb from D3 to D5 in D Dorian. Fari 3 adds <code>&lt;16&gt;</code> through <code>&lt;63&gt;</code> in quarter-tone steps up to D7. <a href="#dialogue/answer/1">Try the five-note call and echo</a>. The dialogue demo’s <strong>Play step</strong> previews these pitches slowly, including provisional tokens.</p>
+            <p>The compiler writes each symbol in a 4 ms cell two octaves higher. A literal glyph sounds in the left channel alone. Other source bytes use both channels for their high and low four bits. The decoder checks the source digest. Keep the original WAV because resampling can change the cells.</p>
+            <p>Run recordings also carry events, including cancellations. <strong>Play dialogue</strong> previews the sustained score for completed utterances. Each beat takes 300 ms. Zero plays a short, damped C3. A breath adds no new note. Neither playback mode assigns meaning to signed frames.</p>
           </div>
         </details>
         <details>
@@ -577,7 +663,7 @@ faric run examples/repair.fari -text -wav /tmp/repair.wav</code></pre>
       <a href="/agents.md">agents.md</a>
     </nav>
     <div class="footer-right">
-      <span>Experimental · fari/stream/v0 &amp; v1 · faric in review</span>
+      <span>Experimental · fari/stream/v0 &amp; v1 · faric in source</span>
       <button type="button" class="theme-btn interactive" id="theme-toggle" aria-label="Toggle color theme">Theme: auto</button>
     </div>
   </footer>

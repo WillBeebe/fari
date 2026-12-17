@@ -2,17 +2,20 @@ package actor
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/stage"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 // Incoming is a single delivery. The role's handler can inspect its own
@@ -34,6 +37,7 @@ type snapshot struct {
 type Script struct {
 	ctx          context.Context
 	mesh         *Mesh
+	source       string
 	dir          string
 	retain       int
 	lim          limits.Limits
@@ -57,15 +61,20 @@ type Script struct {
 
 // Execute runs one bounded v0 program. No partial transcript is published on failure.
 func Execute(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
-	return execute(args, out, stderr, digest, memory, retain, limits.V0, false, program, handle)
+	return execute(args, out, stderr, digest, memory, retain, actorV0, program, handle)
 }
 
 // ExecuteV1 runs one bounded Fari 2 (v1 / fari/actor/2) program.
 func ExecuteV1(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
-	return execute(args, out, stderr, digest, memory, retain, limits.V1, true, program, handle)
+	return execute(args, out, stderr, digest, memory, retain, actorV1, program, handle)
 }
 
-func execute(args []string, out, stderr io.Writer, digest, memory string, retain int, lim limits.Limits, v1 bool, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
+// Execute64 runs a Fari 3 program with the 64-symbol alphabet.
+func Execute64(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
+	return execute(args, out, stderr, digest, memory, retain, actor64, program, handle)
+}
+
+func execute(args []string, out, stderr io.Writer, digest, memory string, retain int, version actorVersion, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
 	opts, err := ParseOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -79,7 +88,7 @@ func execute(args []string, out, stderr io.Writer, digest, memory string, retain
 	ctx, cancel := context.WithTimeout(context.Background(), opts.Timeout)
 	defer cancel()
 	if opts.Worker {
-		return serveActor(ctx, opts, digest, handle)
+		return serveActor(ctx, opts, digest, version, handle)
 	}
 	dir := ""
 	if memory != "" {
@@ -91,7 +100,7 @@ func execute(args []string, out, stderr io.Writer, digest, memory string, retain
 		return errors.New("this program has no actor memory")
 	}
 
-	mesh, err := newMesh(ctx, digest, lim, v1, map[bool]string{false: "fari/actor/1", true: "fari/actor/2"}[v1])
+	mesh, err := newMesh(ctx, digest, version)
 	if err != nil {
 		return err
 	}
@@ -111,8 +120,8 @@ func execute(args []string, out, stderr io.Writer, digest, memory string, retain
 		mesh:         mesh,
 		dir:          dir,
 		retain:       retain,
-		lim:          lim,
-		v1:           v1,
+		lim:          mesh.lim,
+		v1:           version != actorV0,
 		handle:       handle,
 		seats:        make(map[string]snapshot),
 		pools:        make(map[string]int),
@@ -135,7 +144,24 @@ func execute(args []string, out, stderr io.Writer, digest, memory string, retain
 			return err
 		}
 	}
-	return renderResults(s.completed, opts, out, lim, v1, s.groupAwaited)
+	opts.Source = s.source
+	return renderResults(s.completed, opts, out, version, s.groupAwaited)
+}
+
+// SetSource supplies the original program for audio before the first send.
+// Generated programs bind these bytes to the same digest as their messages.
+func (s *Script) SetSource(source string) error {
+	if s.started || s.source != "" {
+		return errors.New("set actor source once before sending")
+	}
+	if source == "" || len(source) > s.lim.SourceBytes || !utf8.ValidString(source) || strings.IndexByte(source, 0) >= 0 {
+		return errors.New("invalid actor source")
+	}
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(source))) != s.mesh.digest {
+		return errors.New("actor source does not match the program digest")
+	}
+	s.source = source
+	return nil
 }
 
 func (s *Script) Spawn(name, role string) error {

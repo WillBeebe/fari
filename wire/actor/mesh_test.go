@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/link"
 )
 
 var meshTestDigest = strings.Repeat("ac", 32)

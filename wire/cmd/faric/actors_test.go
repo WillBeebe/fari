@@ -2,159 +2,39 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
-	"encoding/json"
-	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/score"
+	"github.com/WillBeebe/fari/wire/actor"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/score"
 )
 
-func TestCompareActorPrograms(t *testing.T) {
-	dir := t.TempDir()
-	stub := func(name, body string) string {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body+"\n"), 0700); err != nil {
-			t.Fatal(err)
+func checkActorPerformance(t *testing.T, wav, source, melody []byte, results []actor.Result) {
+	t.Helper()
+	if len(wav) <= len(melody) || string(wav[:4]) != "RIFF" ||
+		int(binary.LittleEndian.Uint32(wav[40:44])) != len(wav)-44 ||
+		!bytes.Contains(wav[44:], melody[44:]) {
+		t.Fatalf("missing or invalid actor melody: got %d bytes, bare tape %d", len(wav), len(melody))
+	}
+	gotSource, events, err := score.ReadPerformance(bytes.NewReader(wav))
+	if err != nil || !bytes.Equal(gotSource, source) || len(events) != len(results) {
+		t.Fatalf("recovered source match=%v events=%d want=%d err=%v", bytes.Equal(gotSource, source), len(events), len(results), err)
+	}
+	for i, r := range results {
+		want := []string{r.From, r.To, r.Ticket, r.Group, r.Await, strconv.Itoa(r.ReplyLine),
+			r.Request.Kind, notation.Spell(r.Request.Tokens), r.Response.Kind, notation.Spell(r.Response.Tokens)}
+		if events[i].Kind != "actor" || !slices.Equal(events[i].Fields, want) {
+			t.Fatalf("event %d: got %+v want %v", i, events[i], want)
 		}
-		return path
-	}
-	fixture := func(seed string) actor.Result {
-		id := func(n int) string { return strings.Repeat(seed[n:n+1], 64) }
-		return actor.Result{
-			From: "ada", To: "luna", Ticket: "knock", ReplyLine: 8,
-			Request:  link.Receipt{ID: id(0), Root: id(1), From: "a", Seq: 1, Kind: "say", Tokens: []uint16{4, 1}},
-			Response: link.Receipt{ID: id(2), Root: id(3), From: "b", Seq: 2, Kind: "echo", Tokens: []uint16{4, 2}, ReplyTo: id(0)},
-		}
-	}
-	lines := func(rows ...actor.Result) string {
-		var b bytes.Buffer
-		for _, r := range rows {
-			if err := json.NewEncoder(&b).Encode(r); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return b.String()
-	}
-	program := func(name string, rows ...actor.Result) string {
-		return stub(name, "[ \"$#\" = 5 ]\n[ \"$1\" = -json ]\n[ \"$2\" = -timeout ]\n[ \"$3\" = 2s ]\n[ \"$4\" = -memory ]\n[ \"$5\" = 'test store' ]\nprintf '%s' '"+lines(rows...)+"'")
-	}
-	a, b := fixture("1234"), fixture("abcd")
-	goPath := program("go", a)
-	var out bytes.Buffer
-	wav := filepath.Join(dir, "output.wav")
-	compare := func(peer string, format string) error {
-		out.Reset()
-		return compareActors(goPath, peer, []string{"-timeout", "2s", "-memory", "test store", format, "-wav", wav}, &out, io.Discard)
-	}
-	for _, change := range []func(*actor.Result){
-		func(r *actor.Result) { r.From = "other" },
-		func(r *actor.Result) { r.To = "other" },
-		func(r *actor.Result) { r.Ticket = "other" },
-		func(r *actor.Result) { r.ReplyLine++ },
-		func(r *actor.Result) { r.Request.Kind = "teach" },
-		func(r *actor.Result) { r.Response.Kind = "refer" },
-		func(r *actor.Result) { r.Request.Tokens = []uint16{4, 2} },
-		func(r *actor.Result) { r.Response.Tokens = []uint16{4, 1} },
-		func(r *actor.Result) { r.Response.ReplyTo = a.Request.ID },
-	} {
-		bad := b
-		change(&bad)
-		if err := compare(program("rust", bad), "-text"); err == nil || out.Len() != 0 {
-			t.Fatal("accepted mismatch", bad)
-		}
-	}
-	extra := fixture("5678")
-	extra.Ticket = "more"
-	for _, peer := range []string{program("extra", b, extra), program("empty"), stub("failed", "echo 'actor failed' >&2; exit 1")} {
-		if err := compare(peer, "-json"); err == nil || out.Len() != 0 {
-			t.Fatal("accepted invalid peer")
-		}
-	}
-	if _, err := os.Stat(wav); !os.IsNotExist(err) {
-		t.Fatal("published a rejected score")
-	}
-	if err := compare(program("rust", b), "-json"); err != nil || out.String() != lines(a) {
-		t.Fatal("expected primary trace", out.String(), err)
-	}
-	if data, err := os.ReadFile(wav); err != nil || len(data) <= 44 || string(data[:4]) != "RIFF" {
-		t.Fatal(err)
-	}
-	if err := compareActors("", "", []string{"-help"}, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	sleepy := stub("slow", "exec sleep 3")
-	if err := compareActors(sleepy, sleepy, []string{"-timeout", "10ms"}, io.Discard, io.Discard); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal("timeout", err)
-	}
-}
-
-func TestCompareActorProgramsV1AnyMembership(t *testing.T) {
-	dir := t.TempDir()
-	stub := func(name string, rows ...actor.Result) string {
-		t.Helper()
-		var b bytes.Buffer
-		for _, r := range rows {
-			if err := json.NewEncoder(&b).Encode(r); err != nil {
-				t.Fatal(err)
-			}
-		}
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\nprintf '%s' '"+b.String()+"'\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	mk := func(seed, to, ticket, group, await string, resp []uint16) actor.Result {
-		id := func(n int) string { return strings.Repeat(seed[n:n+1], 64) }
-		return actor.Result{
-			From: "conductor", To: to, Ticket: ticket, Group: group, Await: await, ReplyLine: 6,
-			Request:  link.Receipt{ID: id(0), Root: id(1), From: "a", Seq: 1, Kind: "say", Tokens: []uint16{1, 2}},
-			Response: link.Receipt{ID: id(2), Root: id(3), From: "b", Seq: 2, Kind: "echo", Tokens: resp, ReplyTo: id(0)},
-		}
-	}
-	// Empty v1 trace allowed (e.g. `await ... any` timed out with 0 replies).
-	emptyGo, emptyRust := stub("empty-go"), stub("empty-rust")
-	if err := compareActorsV1(emptyGo, emptyRust, []string{"-json"}, io.Discard, io.Discard); err != nil {
-		t.Fatalf("empty v1 trace rejected: %v", err)
-	}
-	// `any` winners from different members of the same pool match by membership.
-	goAny := stub("go-any", mk("1234", "choir[1]", "round[1]", "round", "any", []uint16{1}))
-	rustAny := stub("rust-any", mk("abcd", "choir[5]", "round[5]", "round", "any", []uint16{5}))
-	if err := compareActorsV1(goAny, rustAny, []string{"-json"}, io.Discard, io.Discard); err != nil {
-		t.Fatalf("any membership match rejected: %v", err)
-	}
-	// Different request or different pool or outcome presence (0 vs 1) rejected.
-	badPool := stub("rust-badpool", mk("abcd", "other[5]", "round[5]", "round", "any", []uint16{5}))
-	if err := compareActorsV1(goAny, badPool, []string{"-json"}, io.Discard, io.Discard); err == nil {
-		t.Fatal("accepted any winner from different pool")
-	}
-	if err := compareActorsV1(goAny, emptyRust, []string{"-json"}, io.Discard, io.Discard); err == nil {
-		t.Fatal("accepted mismatched any outcome presence")
-	}
-	badIdxRow := mk("abcd", "choir[5]", "round[6]", "round", "any", []uint16{5})
-	if err := compareActorsV1(goAny, stub("rust-badidx", badIdxRow), []string{"-json"}, io.Discard, io.Discard); err == nil {
-		t.Fatal("accepted any winner with mismatched ticket/member index")
-	}
-	badReqRow := mk("abcd", "choir[5]", "round[5]", "round", "any", []uint16{5})
-	badReqRow.Request.Tokens = []uint16{9}
-	if err := compareActorsV1(goAny, stub("rust-badreq2", badReqRow), []string{"-json"}, io.Discard, io.Discard); err == nil {
-		t.Fatal("accepted any winner with mismatched request")
-	}
-	// `all` / `count` still require exact identity and response.
-	goAll := stub("go-all", mk("1234", "choir[0]", "round[0]", "round", "all", []uint16{1}))
-	rustAllDiff := stub("rust-all-diff", mk("abcd", "choir[0]", "round[0]", "round", "all", []uint16{2}))
-	if err := compareActorsV1(goAll, rustAllDiff, []string{"-json"}, io.Discard, io.Discard); err == nil {
-		t.Fatal("accepted mismatched all response")
 	}
 }
 
@@ -169,10 +49,9 @@ func TestQuorumChoirWAVAndNonPoolParity(t *testing.T) {
 	t.Setenv("FARI_WIRE", module)
 	tmp := t.TempDir()
 
-	runGo := func(example string, extraArgs ...string) ([]byte, error) {
+	runActor := func(t *testing.T, target, src string, extraArgs ...string) ([]byte, error) {
 		t.Helper()
-		src := filepath.Join(module, "..", "examples", example)
-		args := append([]string{"run", "-target", "go", src}, extraArgs...)
+		args := append([]string{"run", "-target", target, src}, extraArgs...)
 		origStdout := os.Stdout
 		r, w, err := os.Pipe()
 		if err != nil {
@@ -195,14 +74,22 @@ func TestQuorumChoirWAVAndNonPoolParity(t *testing.T) {
 		return out.Bytes(), cmdErr
 	}
 
-	// AC1: `faric run -target go examples/quorum.fari -wav FILE` renders the
-	// 12-member group round as a single chord (verified against score events).
+	read := func(t *testing.T, path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	// The 12-member group round collapses to one chord in the melody.
+	quorum := filepath.Join(module, "..", "examples", "quorum.fari")
 	wavDefault := filepath.Join(tmp, "quorum.wav")
-	if _, err := runGo("quorum.fari", "-wav", wavDefault); err != nil {
+	if _, err := runActor(t, "go", quorum, "-wav", wavDefault); err != nil {
 		t.Fatalf("faric run quorum.fari -wav failed: %v", err)
 	}
 	wavJSON := filepath.Join(tmp, "quorum-json.wav")
-	jsonTrace, err := runGo("quorum.fari", "-json", "-wav", wavJSON)
+	jsonTrace, err := runActor(t, "go", quorum, "-json", "-wav", wavJSON)
 	if err != nil {
 		t.Fatalf("faric run quorum.fari -json -wav failed: %v", err)
 	}
@@ -233,28 +120,25 @@ func TestQuorumChoirWAVAndNonPoolParity(t *testing.T) {
 	if err := ref.Render(&wantWAV); err != nil {
 		t.Fatal(err)
 	}
-	gotDefault, err := os.ReadFile(wavDefault)
-	if err != nil {
-		t.Fatal(err)
+	gotDefault := read(t, wavDefault)
+	if !bytes.Equal(gotDefault, read(t, wavJSON)) {
+		t.Fatal("quorum.fari WAV changed with -json or random receipt metadata")
 	}
-	gotJSON, err := os.ReadFile(wavJSON)
-	if err != nil {
-		t.Fatal(err)
+	// 5 round request + 9 chord + 5 solo request + 5 solo response + 2 release.
+	if wantWAV.Len() != 44+26*9600*4 {
+		t.Fatalf("unexpected bare quorum score size: %d", wantWAV.Len())
 	}
-	if !bytes.Equal(gotDefault, wantWAV.Bytes()) || !bytes.Equal(gotJSON, wantWAV.Bytes()) {
-		t.Fatal("quorum.fari WAV differed from reference ScoreEvents chord tape")
-	}
-	// Validate 26-pulse RIFF header (5 round req + 9 chord + 5 solo req + 5 solo resp + 2 release).
-	const wantData = uint32(26 * 9600 * 4)
-	if len(gotDefault) != 44+int(wantData) || string(gotDefault[:4]) != "RIFF" ||
-		binary.LittleEndian.Uint32(gotDefault[40:44]) != wantData {
-		t.Fatalf("unexpected quorum WAV header/size: len=%d want=%d", len(gotDefault), 44+int(wantData))
-	}
+	checkActorPerformance(t, gotDefault, read(t, quorum), wantWAV.Bytes(), results)
 
-	// AC3: Non-pool actor program (`examples/actors.fari`) emits only Phrase
-	// score events and produces byte-identical WAV to score.Render.
+	// The same non-pool conversation has byte-identical audio on all backends.
+	actors := filepath.Join(tmp, "actors.fari")
+	src := read(t, filepath.Join(module, "..", "examples", "actors.fari"))
+	src = bytes.ReplaceAll(append(src, []byte("# \"quote\" \\ Δ 🌙 <15>\n")...), []byte("\n"), []byte("\r\n"))
+	if err := os.WriteFile(actors, src, 0600); err != nil {
+		t.Fatal(err)
+	}
 	actorsWav := filepath.Join(tmp, "actors.wav")
-	actorsTrace, err := runGo("actors.fari", "-json", "-wav", actorsWav)
+	actorsTrace, err := runActor(t, "go", actors, "-json", "-wav", actorsWav)
 	if err != nil {
 		t.Fatalf("faric run actors.fari failed: %v", err)
 	}
@@ -274,8 +158,38 @@ func TestQuorumChoirWAVAndNonPoolParity(t *testing.T) {
 	if err := score.Render(&wantActorsWAV, phrases); err != nil {
 		t.Fatal(err)
 	}
-	gotActorsWAV, err := os.ReadFile(actorsWav)
-	if err != nil || !bytes.Equal(gotActorsWAV, wantActorsWAV.Bytes()) {
-		t.Fatalf("non-pool actors.fari WAV mismatch: err=%v", err)
+	gotActorsWAV := read(t, actorsWav)
+	checkActorPerformance(t, gotActorsWAV, src, wantActorsWAV.Bytes(), actorsResults)
+	const text = "high\nhigh\nlow\nlow\nlow\nagain\n"
+	t.Run("rust_and_dual", func(t *testing.T) {
+		if _, err := exec.LookPath("rustc"); err != nil {
+			t.Skip("needs rustc")
+		}
+		if b, _ := exec.Command("go", "env", "CGO_ENABLED").Output(); strings.TrimSpace(string(b)) != "1" {
+			t.Skip("needs cgo")
+		}
+		for _, target := range []string{"rust", "both"} {
+			wav := filepath.Join(tmp, target+".wav")
+			out, err := runActor(t, target, actors, "-text", "-wav", wav)
+			if err != nil || string(out) != text || !bytes.Equal(gotActorsWAV, read(t, wav)) {
+				t.Fatalf("%s actor performance differs: %v, output %q", target, err, out)
+			}
+		}
+	})
+
+	// Only a comment changes. Every exchange and melody note stays the same.
+	changed := bytes.Replace(src, []byte("<15>"), []byte("<14>"), 1)
+	if err := os.WriteFile(actors, changed, 0600); err != nil {
+		t.Fatal(err)
 	}
+	alt := filepath.Join(tmp, "changed.wav")
+	out, err := runActor(t, "go", actors, "-text", "-wav", alt)
+	if err != nil || string(out) != text {
+		t.Fatalf("comment changed the actor transcript: %v, output %q", err, out)
+	}
+	changedWAV := read(t, alt)
+	if bytes.Equal(gotActorsWAV, changedWAV) {
+		t.Fatal("comment change failed to distinguish actor performances")
+	}
+	checkActorPerformance(t, changedWAV, changed, wantActorsWAV.Bytes(), actorsResults)
 }

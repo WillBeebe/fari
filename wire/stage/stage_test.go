@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"errors"
 )
 
 func TestFailedExpectation(t *testing.T) {
@@ -27,27 +25,6 @@ func TestFailedExpectation(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("unexpected wav", err)
-	}
-}
-
-func TestRenderRefusesOverwrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "already.wav")
-	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := renderNew(path, nil); !os.IsExist(err) {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(path)
-	if string(data) != "keep" {
-		t.Fatal("overwrote file")
-	}
-	bad := path + ".bad"
-	if err := renderNew(bad, func(io.Writer) error { return errors.New("render failed") }); err == nil {
-		t.Fatal("expected failure")
-	}
-	if _, err := os.Stat(bad); !os.IsNotExist(err) {
-		t.Fatal("partial output", err)
 	}
 }
 

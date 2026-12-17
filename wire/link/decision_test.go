@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -6,19 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"slices"
 	"strconv"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/internal/transcript"
+	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
 	// ProtocolV0 identifies the original Fari v0 signed stream format.
-	ProtocolV0 = "fari/stream/v0"
+	ProtocolV0 = limits.ProtocolV0
 	// ProtocolV1 identifies the scaled Fari 2 signed stream format.
-	ProtocolV1 = "fari/stream/v1"
+	ProtocolV1 = limits.ProtocolV1
 )
 
 func limitsForProtocol(proto string) (limits.Limits, error) {
@@ -41,13 +41,7 @@ func (t *token) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-type turn struct {
-	From    string  `json:"from"`
-	Tokens  []token `json:"tokens"`
-	Kind    string  `json:"kind"`
-	ReplyTo string  `json:"reply_to,omitempty"`
-	Salt    string  `json:"salt"`
-}
+type turn = transcript.Turn[token]
 
 func isHex(s string, size int) bool {
 	if len(s) != size {
@@ -99,9 +93,13 @@ func newReplica(call, bundle string, a, b nex.Public) (*replica, error) {
 }
 
 func newReplicaWithProtocol(proto, call, bundle string, a, b nex.Public) (*replica, error) {
-	lim, err := limitsForProtocol(proto)
+	_, err := limitsForProtocol(proto)
 	if err != nil {
 		return nil, err
+	}
+	var checker Checker
+	if proto == ProtocolV1 {
+		checker = NewCheckerV1()
 	}
 	ledger := nex.Hash([]string{proto, call, bundle, a.ID(), b.ID()})
 	g, err := decision.New(ledger, []nex.Public{a, b})
@@ -113,7 +111,7 @@ func newReplicaWithProtocol(proto, call, bundle string, a, b nex.Public) (*repli
 		graph:    g,
 		ledger:   ledger,
 		author:   map[string]string{"a": a.ID(), "b": b.ID()},
-		Checker:  Checker{lim: lim},
+		Checker:  checker,
 	}, nil
 }
 
@@ -126,34 +124,16 @@ func (r *replica) effectiveProtocol() string {
 
 func (r *replica) record(t turn) decision.Record {
 	author := r.author[t.From]
-	rec := decision.Record{
-		Ledger: r.ledger, Author: author, Scope: nex.Hash([]string{r.effectiveProtocol(), t.From}),
-		Content: nex.Hash(struct {
-			Seq  int
-			Turn turn
-		}{r.seq + 1, t}),
-		Previous: r.graph.Head(author),
-	}
-	// On consecutive turns by the same author, Previous already cites last.
-	if r.last != "" && rec.Previous != r.last {
-		rec.Parents = []string{r.last}
-	}
-	// A reply can cite an older turn. Bind it in the graph in addition to
-	// the signed body, avoiding duplicate edges. Both ends sort identically.
-	if t.ReplyTo != "" && t.ReplyTo != r.last && t.ReplyTo != rec.Previous {
-		rec.Parents = append(rec.Parents, t.ReplyTo)
-		slices.Sort(rec.Parents)
-	}
-	return rec
+	return t.Record(r.effectiveProtocol(), r.ledger, author, r.graph.Head(author), r.last, r.seq+1)
 }
 
 func (r *replica) admit(n decision.Node, t turn) error {
-	if err := r.graph.Merge([]decision.Node{n}); err != nil {
+	id, err := t.Admit(&r.Checker, r.graph, n)
+	if err != nil {
 		return err
 	}
 	r.seq++
-	r.last = n.ID()
-	r.advance(r.last, t.From, t.Kind, len(t.Tokens), t.ReplyTo)
+	r.last = id
 	return nil
 }
 
@@ -165,14 +145,21 @@ func (r *replica) sign(t turn, key nex.Identity) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	raw, err := json.Marshal(envelope{t, r.seq + 1, n.Signature})
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > r.Limits().EnvelopeBytes {
+		return nil, errors.New("oversized Fari envelope")
+	}
 	if err := r.admit(n, t); err != nil {
 		return nil, err
 	}
-	return json.Marshal(envelope{t, r.seq, n.Signature})
+	return raw, nil
 }
 
 func (r *replica) open(from string, data []byte) (receipt, error) {
-	if len(data) > r.bounds().EnvelopeBytes {
+	if len(data) > r.Limits().EnvelopeBytes {
 		return receipt{}, errors.New("oversized Fari envelope")
 	}
 	var e envelope

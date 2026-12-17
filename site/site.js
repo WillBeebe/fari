@@ -6,27 +6,40 @@
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
   const ROUTES = ["dialogue", "inspector", "faric", "guide"];
-  const DORIAN_STEPS = [0, 2, 3, 5, 7, 9, 10];
-  const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  // Concert pitches from wire/notation/sound.go. The reversible PCM uses
+  // four-millisecond cells two octaves higher than this listening preview.
+  const MILLI_HZ = [
+    130813, 146832, 164814, 174614, 195998, 220000, 246942, 261626,
+    293665, 329628, 349228, 391995, 440000, 493883, 523251, 587330,
+    604540, 622254, 640487, 659255, 678573, 698456, 718923, 739989,
+    761672, 783991, 806964, 830609, 854948, 880000, 905786, 932328,
+    959647, 987767, 1016710, 1046502, 1077167, 1108731, 1141219, 1174659,
+    1209079, 1244508, 1280975, 1318510, 1357146, 1396913, 1437846, 1479978,
+    1523344, 1567982, 1613927, 1661219, 1709896, 1760000, 1811572, 1864655,
+    1919294, 1975533, 2033421, 2093005, 2154334, 2217461, 2282438, 2349318
+  ];
+  const NOTE_NAMES = [
+    "C3", "D3", "E3", "F3", "G3", "A3", "B3", "C4",
+    "D4", "E4", "F4", "G4", "A4", "B4", "C5", "D5"
+  ];
+  const BEAT_MS = 300;
 
   function symToHz(sym) {
-    if (sym <= 0 || sym > 15) return 0;
-    const i = sym - 1;
-    const midi = 50 + 12 * Math.floor(i / 7) + DORIAN_STEPS[i % 7];
-    return 440 * Math.pow(2, (midi - 69) / 12);
+    return (MILLI_HZ[sym] || 0) / 1000;
   }
 
   function symToName(sym) {
-    if (sym === 0) return "rest";
-    if (sym < 0 || sym > 15) return String(sym);
-    const i = sym - 1;
-    const midi = 50 + 12 * Math.floor(i / 7) + DORIAN_STEPS[i % 7];
-    return NOTE_NAMES[midi % 12] + (Math.floor(midi / 12) - 1);
+    const note = NOTE_NAMES[sym];
+    const hz = symToHz(sym).toFixed(3) + " Hz";
+    return note ? note + " · " + hz : hz;
   }
 
   let audioCtx = null;
   let playTimers = [];
+  const scheduled = new Set();
   function stopAudio() {
+    for (const osc of scheduled) osc.stop();
+    scheduled.clear();
     playTimers.forEach(clearTimeout);
     playTimers = [];
     $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
@@ -59,7 +72,13 @@
     osc.frequency.setValueAtTime(hz, when);
     osc2.frequency.setValueAtTime(hz * (voice === 0 ? 2 : 3), when);
     gain.gain.setValueAtTime(0.0001, when);
-    if (voice === 0) {
+    if (sym === 0) {
+      // A damped C3 fits inside one beat, leaving the breath silent.
+      gain.gain.linearRampToValueAtTime(0.15, when + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.23);
+      g2.gain.setValueAtTime(0.04, when);
+      g2.gain.exponentialRampToValueAtTime(0.0005, when + 0.12);
+    } else if (voice === 0) {
       gain.gain.linearRampToValueAtTime(0.16, when + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0008, when + 0.42);
       g2.gain.setValueAtTime(0.05, when);
@@ -81,10 +100,12 @@
     } else {
       gain.connect(audioCtx.destination);
     }
-    osc.start(when);
-    osc2.start(when);
-    osc.stop(when + 0.5);
-    osc2.stop(when + 0.5);
+    for (const node of [osc, osc2]) {
+      scheduled.add(node);
+      node.onended = () => scheduled.delete(node);
+      node.start(when);
+      node.stop(when + (sym === 0 ? 0.24 : 0.5));
+    }
   }
 
   let notifyTimer = null;
@@ -105,7 +126,39 @@
     return null;
   }
 
+  // Default input and receipt prefixes from a run of examples/fari3/answer.fari.
+  const ANSWER = [0, 16, 31, 47, 63];
   const SCENARIOS = {
+    answer: {
+      title: "Five notes, one echo",
+      file: "/ examples/fari3/answer.fari",
+      protocol: "fari/stream/v1 (fari 3)",
+      pitches: 64,
+      left: ["Peer A", "speaker · keyA"],
+      right: ["Peer B", "listener · keyB"],
+      panel: false,
+      defaultStep: 0,
+      steps: [
+        {
+          short: "Call", seq: 1, from: "a", to: "b", kind: "say",
+          tokens: ANSWER, replyTo: "", refLabel: "",
+          status: ["ok", "Five symbols"], root: "abc985",
+          title: "Peer A plays five notes",
+          desc: "The input in answer.fari starts with a short C3 and ends on D7. Each of the five positions can hold any of 64 symbols, including repeats.",
+          outcome: "<strong>64⁵ = 1,073,741,824 possible sequences.</strong> Play the dialogue to hear the five notes on the left, then the same five on the right.",
+          rule: "say carries the five input symbols in order.", parents: "ledger root"
+        },
+        {
+          short: "Answer", seq: 2, from: "b", to: "a", kind: "echo",
+          tokens: ANSWER, replyTo: "87243a54c49c50a6b49108fb2b9e593e8b854cd68e13f515fa25e59940650a28", refLabel: "@call",
+          status: ["ok", "expect answer == call"], root: "e0a3ed",
+          title: "Peer B echoes the call",
+          desc: "The echo cites the first frame. The program checks all five symbol values in order. The two voices use different timbres.",
+          outcome: "<strong>Five symbols match.</strong> The assertion <code>expect answer == call</code> checks the values. <a href='https://github.com/WillBeebe/fari/blob/main/examples/fari3/answer.fari'>Read the program ↗</a>",
+          rule: "echo cites a peer’s completed utterance.", parents: "seq 1 (call)"
+        }
+      ]
+    },
     repair: {
       title: "Clarify a mismatch",
       file: "/ examples/repair.fari",
@@ -228,7 +281,7 @@
           tokens: [], replyTo: "38b1c791…", refLabel: "@other",
           status: ["muted", "Abandoned · uncitable"], root: "7a02f5",
           title: "Seat 2 cancels its provisional stream",
-          desc: "An empty cancel frame abandons assembly and frees Seat 2’s stream slot. Cancelled frames stay readable as history, never enter the audio score, and cannot be cited later.",
+          desc: "An empty cancel frame abandons assembly and frees Seat 2’s stream slot. The audio event log retains the cancellation. The abandoned stream stays out of the sustained score and cannot be cited later.",
           outcome: "<strong>Stream abandoned.</strong> Any later frame attempting to cite @other or @drop is rejected before signing.",
           rule: "cancel: empty payload; cites latest open part; uncitable.", parents: "seq 2 (other), seq 3"
         },
@@ -238,7 +291,7 @@
           status: ["ok", "Assembled · [1,2,3,4]"], root: "9c55d1",
           title: "Seat 1 finishes cleanly",
           desc: "Seat 1 closes its stream with final token [4]. Calling read(final) returns the full assembled tuple (1, 2, 3, 4).",
-          outcome: "<strong>Complete utterance.</strong> Only Seat 1’s finished stream enters downstream consumption or optional WAV audio.",
+          outcome: "<strong>Complete utterance.</strong> Seat 1’s completed stream enters the sustained score. The acoustic event log keeps both speakers’ frame history.",
           rule: "end: cites latest open part; returns assembled payload.", parents: "seq 3 (more), seq 4"
         }
       ]
@@ -415,7 +468,7 @@
     tier: {
       name: "examples/fari2/task_tier.fari",
       meta: "fari 2 · match + set + phrases",
-      cmd: "faric go -package routing -func ClassifyTier task_tier.fari",
+      cmd: "faric go -package routing -func ClassifyTier -route /tier examples/fari2/task_tier.fari",
       src: [
         '<span class="tok-kw">fari 2</span>',
         '<span class="tok-kw">input</span> name      <span class="tok-str">"task"</span>',
@@ -455,34 +508,12 @@
         '    <span class="tok-kw">return</span> <span class="tok-str">"standard"</span>, nil',
         "}"
       ].join("\n"),
-      rust: [
-        '<span class="tok-cmt">// Code generated by faric from Fari source 2. DO NOT EDIT.</span>',
-        '<span class="tok-cmt">// Omitting the trailing wildcard row is a compile error.</span>',
-        '<span class="tok-kw">let</span> chosen = <span class="tok-kw">if</span> in_set(&amp;name, CRITICAL_WORDS) {',
-        '    <span class="tok-str">"critical"</span>',
-        '} <span class="tok-kw">else if</span> contains_phrase(&amp;purpose, RISKY) {',
-        '    <span class="tok-str">"critical"</span>',
-        '} <span class="tok-kw">else if</span> paths &gt;= <span class="tok-num">10</span> {',
-        '    <span class="tok-str">"complex"</span>',
-        '} <span class="tok-kw">else if</span> in_set(&amp;name, LITE_WORDS) &amp;&amp; paths &lt;= <span class="tok-num">3</span> &amp;&amp; ro {',
-        '    <span class="tok-str">"trivial"</span>',
-        '} <span class="tok-kw">else</span> {',
-        '    <span class="tok-str">"standard"</span>',
-        "};"
-      ].join("\n"),
-      parity: [
-        ["Protocol", "fari/stream/v1", "fari/stream/v1"],
-        ["Match row", "row 5 (wildcard)", "row 5 (wildcard)"],
-        ["Exhaustiveness", "verified static", "verified static"],
-        ["Route /tier", '"standard\\n"', '"standard\\n"']
-      ],
-      outcomeOk: "<strong>Zero user-written static type declarations.</strong> Unit kinds (<code>%</code>, <code>s</code>, <code>h</code>) are inferred and checked at compile time; omitting the wildcard fallback row fails compilation.",
-      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Both targets evaluated the same inputs and returned different rows; publication halted."
+      outcomeOk: "<strong>Go decision.</strong> The first matching row wins. Use <code>-target go</code> for native execution. Rust and dual execution are unavailable for this program."
     },
     ladder: {
       name: "examples/fari2/ladder.fari",
       meta: "fari 2 · bounded refrain + recourse",
-      cmd: "faric check examples/fari2/ladder.fari",
+      cmd: "faric go -package routing -func Pick examples/fari2/ladder.fari",
       src: [
         '<span class="tok-kw">fari 2</span>',
         '<span class="tok-kw">input</span> ladder <span class="tok-str">"broken-a degraded-b tier-b tier-c"</span>',
@@ -507,37 +538,20 @@
         '<span class="tok-kw">grant</span> chosen <span class="tok-kw">because</span> <span class="tok-str">"first eligible candidate"</span>'
       ].join("\n"),
       gopkg: [
-        '<span class="tok-cmt">// Every recursive refrain carries a compile-time depth cap</span>',
-        '<span class="tok-cmt">// and charges every call to the 4,096-step work budget.</span>',
-        '<span class="tok-kw">type</span> Ruling <span class="tok-kw">struct</span> {',
-        '    Kind     string   <span class="tok-cmt">// grant | deny | defer | escalate</span>',
+        '<span class="tok-kw">type</span> PickResult <span class="tok-kw">struct</span> {',
+        "    Last     []uint16",
+        "    Routes   map[string]string",
+        "    Ruling   string",
         "    Value    string",
         "    Reason   string",
-        '    Recourse []string <span class="tok-cmt">// ordered fallback ladder for host</span>',
+        "    Recourse []string",
         "}",
         "",
-        '<span class="tok-cmt">// Exhausting depth 16 fails closed with ErrDepthExceeded.</span>'
+        '<span class="tok-cmt">// In a calling package</span>',
+        "in := routing.DefaultPickInput()",
+        "result, err := routing.Pick(in)"
       ].join("\n"),
-      rust: [
-        '<span class="tok-cmt">// Depth counter is decremented before every recursive call.</span>',
-        '<span class="tok-kw">fn</span> pick_first(rem: &amp;str, depth: usize) -&gt; Result&lt;String, Err&gt; {',
-        '    <span class="tok-kw">if</span> depth == <span class="tok-num">0</span> { <span class="tok-kw">return</span> Err(Err::DepthExceeded); }',
-        '    <span class="tok-kw">let</span> head = first_word(rem);',
-        '    <span class="tok-kw">if</span> head.is_empty() { <span class="tok-kw">return</span> Ok(String::new()); }',
-        '    <span class="tok-kw">if</span> in_set(head, ALLOWED) &amp;&amp; !in_set(head, UNAVAIL) {',
-        '        <span class="tok-kw">return</span> Ok(head.into());',
-        "    }",
-        '    pick_first(after_word(rem), depth - <span class="tok-num">1</span>)',
-        "}"
-      ].join("\n"),
-      parity: [
-        ["Ruling", "grant tier-b", "grant tier-b"],
-        ["Reason", '"first eligible candidate"', '"first eligible candidate"'],
-        ["Depth used", "3 / 16", "3 / 16"],
-        ["Recourse", "tier-b, human-review", "tier-b, human-review"]
-      ],
-      outcomeOk: "<strong>Terminating by construction.</strong> <code>refrain</code> supports self-recursion only with an explicit <code>depth N</code> cap, failing closed on exhaustion and charging every step to the work budget.",
-      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Ruling outcome diverged between targets; no grant emitted."
+      outcomeOk: "<strong>Go decision.</strong> The depth cap bounds recursion. Use <code>-target go</code> for native execution. Rust and dual execution are unavailable for this program."
     },
     migrate: {
       name: "migrate.fari (example)",
@@ -550,6 +564,13 @@
         '<span class="tok-kw">spawn</span> caller_a <span class="tok-kw">under</span> root',
         '<span class="tok-kw">spawn</span> caller_b <span class="tok-kw">under</span> root',
         '<span class="tok-kw">spawn</span> relay <span class="tok-kw">as</span> listener <span class="tok-kw">under</span> workers',
+        "",
+        '<span class="tok-kw">when</span> listener receives <span class="tok-kind">&lt;say&gt;</span> as cue',
+        '    <span class="tok-kw">reply</span> <span class="tok-kind">&lt;echo&gt;</span> <span class="tok-ref">$cue</span>',
+        '<span class="tok-kw">end</span>',
+        '<span class="tok-kw">when</span> caller_b receives <span class="tok-kind">&lt;say&gt;</span> as note',
+        '    <span class="tok-kw">reply</span> <span class="tok-kind">&lt;echo&gt;</span> <span class="tok-ref">$note</span>',
+        '<span class="tok-kw">end</span>',
         "",
         '<span class="tok-kw">pause</span> relay',
         'east  = <span class="tok-kw">send</span> caller_a <span class="tok-kw">to</span> relay <span class="tok-kind">&lt;say&gt;</span> <span class="tok-str">"dawn"</span>',
@@ -643,6 +664,7 @@
     if (state.step < 0 || state.step >= sc.steps.length) state.step = 0;
     const st = sc.steps[state.step];
 
+    $("#sc-protocol").textContent = sc.protocol;
     $("#sc-title").textContent = sc.title;
     $("#sc-file").textContent = sc.file;
     $$("#sc-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sc === state.sc)));
@@ -689,10 +711,10 @@
     if (st.refLabel) ghtml += `<span class="g-ref">${st.refLabel}</span>`;
     g.innerHTML = ghtml;
 
-    const hasNotes = st.tokens.some(t => t >= 1 && t <= 15) && !st.textPreview;
-    $("#score-caption").textContent = (st.kind === "cancel" || st.kind === "part")
-      ? "Silent until completed (end)"
-      : (hasNotes ? `D Dorian · ${st.from === "a" ? "left mallet" : "right reed"}` : "300 ms beat · nibble score");
+    $("#score-caption").textContent = st.tokens.length === 0
+      ? "Empty payload"
+      : st.kind === "part" ? "Provisional pitches"
+      : `${sc.pitches || 16} pitches · ${st.from === "a" ? "left mallet" : "right reed"}`;
 
     $("#trail").innerHTML = sc.steps.map((s, i) =>
       `<button type="button" class="step" data-step="${i}" aria-pressed="${i === state.step}"><i>0${i + 1}</i><span>${s.short}</span></button>`
@@ -777,11 +799,15 @@
     $("#fc-src-meta").textContent = p.meta;
     $("#fc-src-code").innerHTML = p.src;
     $$("#fc-prog-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.prog === state.prog)));
-    $$("#fc-out-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.out === state.out)));
+    const output = p[state.out] ? state.out : "gopkg";
+    $$("#fc-out-seg button").forEach(b => {
+      b.hidden = !p[b.dataset.out];
+      b.setAttribute("aria-pressed", String(b.dataset.out === output));
+    });
 
     const area = $("#fc-out-area");
     const mBtn = $("#fc-mismatch-btn");
-    if (state.out === "parity") {
+    if (output === "parity") {
       mBtn.hidden = false;
       mBtn.textContent = state.mismatch ? "Restore match" : "Simulate mismatch";
       const diffIdx = Math.min(3, p.parity.length - 1);
@@ -803,7 +829,7 @@
       $("#fc-outcome-text").innerHTML = state.mismatch ? p.outcomeDiff : p.outcomeOk;
     } else {
       mBtn.hidden = true;
-      area.innerHTML = `<pre class="code-pre">${state.out === "gopkg" ? p.gopkg : p.rust}</pre>`;
+      area.innerHTML = `<pre class="code-pre">${p[output]}</pre>`;
       $("#fc-outcome-text").innerHTML = p.outcomeOk;
     }
   }
@@ -981,22 +1007,22 @@
     stopAudio();
     if (!ensureAudio()) return;
     const st = SCENARIOS[state.sc].steps[state.step];
-    if (st.tokens.length === 0 || st.kind === "cancel" || st.kind === "part") {
-      notify("Silent turn (empty, provisional, or cancelled frame).");
+    if (st.tokens.length === 0) {
+      notify("This frame has no payload symbols to preview.");
       return;
     }
     const voice = st.from === "a" ? 0 : 1;
     $("#play-step-btn span").textContent = "Stop";
     const now = audioCtx.currentTime + 0.04;
     st.tokens.forEach((sym, i) => {
-      playTone(sym, voice, now + i * 0.24);
+      playTone(sym, voice, now + i * BEAT_MS / 1000);
       playTimers.push(setTimeout(() => {
         $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
         const el = $(`.g-tok[data-tidx="${i}"]`);
         if (el) el.classList.add("is-playing");
-      }, i * 240));
+      }, 40 + i * BEAT_MS));
     });
-    playTimers.push(setTimeout(stopAudio, st.tokens.length * 240 + 260));
+    playTimers.push(setTimeout(stopAudio, st.tokens.length * BEAT_MS + 260));
   });
 
   $("#play-all-btn").addEventListener("click", () => {
@@ -1019,14 +1045,14 @@
         offsetMs += 520;
       } else {
         playToks.forEach((sym, tIdx) => {
-          playTone(sym, voice, base + (offsetMs + tIdx * 190) / 1000);
+          playTone(sym, voice, base + (offsetMs + tIdx * BEAT_MS) / 1000);
           playTimers.push(setTimeout(() => {
             $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
             const el = $(`.g-tok[data-tidx="${tIdx}"]`);
             if (el) el.classList.add("is-playing");
-          }, offsetMs + tIdx * 190));
+          }, 50 + offsetMs + tIdx * BEAT_MS));
         });
-        offsetMs += playToks.length * 190 + 340;
+        offsetMs += (playToks.length + 1) * BEAT_MS;
       }
     });
     playTimers.push(setTimeout(stopAudio, offsetMs + 150));

@@ -1,6 +1,6 @@
-# Fari source 1
+# Fari source
 
-A Fari program can run one conversation between two disposable local handsets or [spawn named actors](actors.md) with independent mailboxes. Actor programs use a fresh handset pair per request and reply. The compiler emits ordinary Go and Rust from one checked instruction sequence. Comlink carries encrypted frames and Nexum verifies their history. The handsets run in one process and close when the conversation ends.
+This guide starts with Fari 1. A program runs one conversation between two local handsets or [spawns named actors](actors.md) with independent mailboxes. Comlink carries encrypted frames and Nexum verifies their history. For typed inputs and results see [Boolean routes in Fari 2](#boolean-routes-in-fari-2). For the expanded alphabet and reversible WAVs see [Fari 3 and sound](fari3.md).
 
 ## Five lines to a server
 
@@ -12,11 +12,11 @@ expect heard == hello
 serve / $heard
 ```
 
-Build from the Fari checkout with Go 1.26+, access to the pinned wire modules, a C compiler, cgo and Rust 1.74+ with the 2021 edition. No Cargo packages, Python interpreter, model service or external daemon is needed to run a binary. Output files must be new. These commands use a temporary directory.
+With Go 1.26+ installed, the compiler builds offline. Checking and emitting source require only the compiler. Native `build` and `run` also need the [wire checkout](../wire) and its pinned modules. For dual execution, install a C compiler, cgo and Rust 1.74+ with the 2021 edition. The CLI writes new output files only.
 
 ```sh
 mkdir -p bin
-go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
+GOPROXY=off go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
 out=$(mktemp -d)
 bin/faric check examples/server.fari
 bin/faric go -o "$out/server.go" examples/server.fari
@@ -31,7 +31,7 @@ In another terminal run `curl http://127.0.0.1:8080/`. Stop the foreground serve
 
 The handler reads a snapshot of completed text. It cannot access the handsets, compiler, filesystem or a model through the request. An error or failed expectation prevents the listener from starting. There are no request-dependent computations yet.
 
-[The same program in glyphs](../examples/server-glyphs.fari) shows the exact encoding. [The streaming version](../examples/hello.fari) splits the message into two frames. Run `bin/faric run examples/hello.fari -text` to see the assembled message and the returned echo.
+[The same program in glyphs](../examples/server-glyphs.fari) shows the exact encoding. [The streaming version](../examples/hello.fari) splits the message into two frames. Run `bin/faric run examples/hello.fari -text -plan` to see the assembled message and the returned echo.
 
 ## Call Fari from Go
 
@@ -49,17 +49,51 @@ go -C "$out" test ./...
 Import `example.org/demo/greeting` from the same module and call
 `text, err := greeting.Hello(nil)`. The result is `"Hello, world!"` without the HTTP newline. The generated file uses only the Go standard library. Omit `-o` to write it to stdout.
 
+For Fari 1 programs, the generated API follows these rules.
+
 * The function defaults to `Run`. Its argument is `[]uint16`. Pass `nil` for the default performance. A program declaring `input` also accepts a replacement of 1–256 symbols in the range 0–15.
 * With `-route /path` the function returns `(string, error)`. The route must be declared in the program and reached on the selected path. The entire program must succeed, including any later expectations or other route registrations.
 * Without `-route`, `Run` returns `(RunResult, error)`. The result contains `Last []uint16` for the last completed payload and `Routes map[string]string` for all served text. Renaming the function also renames its result type.
 
-The compiler checks the same frame references and control paths as the executable targets. The generated function evaluates payloads locally, without opening handsets, signing receipts, starting a server or playing audio. Actor and memory programs require an executable. Use `faric run` with `-wav` to hear the same source and input.
+The compiler checks the same frame references and control paths as the executable targets. The generated function evaluates payloads locally, without opening handsets, signing receipts, starting a server or playing audio. Actor and memory programs require an executable. Use `go -package` with `-wav source.wav` for a recoverable source sidecar. Named decisions expose the source digest through the result’s `SourceSHA256()` method.
+
+## Boolean routes in Fari 2
+
+For a Fari 2 rule with named inputs, `-func Busy` generates `BusyInput` and `DefaultBusyInput()`. Supply `-route /busy` to return a single `(bool, error)`. Save this rule as `busy.fari`.
+
+```fari
+fari 2
+input disabled false
+input active 0
+input capacity 4
+busy = match disabled | active
+    true | _           -> true
+    _    | >= capacity -> true
+    _    | _           -> false
+end
+answer = a <say> $busy
+serve /busy $answer
+```
+
+```sh
+bin/faric go -package policy -func Busy -route /busy -o busy.go busy.fari
+```
+
+```go
+in := policy.DefaultBusyInput()
+in.Active = 4
+busy, err := policy.Busy(in) // true, nil
+```
+
+The [Go emitter](../wire/compiler/scalar_match.go) generates a `switch` on the Go fields directly, skipping symbol conversion. This requires a single `match` followed by `say` and `serve`, only `bool` or `uint64` inputs, and literal Boolean answers. Columns must name inputs. Rows may contain wildcards or comparisons to literals or input fields of the same kind.
+
+Omit `-route` for the full result, including `Last` and `Routes`. Full results, text or glyph inputs, computed operands, dynamic answers and `recourse` use the general evaluator, which preserves validation and failure handling. Both forms are local Go functions. Native decision execution uses `faric run -target go`.
 
 ## From receipts to decisions
 
-* Start a UTF-8 file with `fari 1`. Write one instruction per line. Blank lines and comments beginning with `#` outside a literal are ignored. Names start with a lowercase ASCII letter and may contain lowercase letters, digits and underscores.
+* Start a UTF-8 file with `fari 1`, `fari 2` for decisions, or [`fari 3`](fari3.md) for 64 glyphs. Write one instruction per line. Blank lines and comments beginning with `#` outside a literal are ignored. Names start with a lowercase ASCII letter and may contain lowercase letters, digits and underscores.
 * The optional second instruction `input <07><11>` defines a default. The caller may pass `-input '<04><07><11>'` with any 1–256 symbols. Only programs declaring input accept the flag.
-* `name = a <say><03><09>` gives the verified receipt a local name. The sender is `a` or `b`. The [nine wire kinds](transport.md) and [four-bit alphabet](../tokenizer/README.md) keep their existing rules. The compiler and both peers use the same [wire checker](../wire/link/stream.go).
+* `name = a <say><03><09>` gives the verified receipt a local name. The sender is `a` or `b`. The [nine wire kinds](transport.md) keep their existing rules. Versions 1 and 2 accept `<00>` through `<15>`. Version 3 accepts `<00>` through `<63>`. The compiler and both peers use the same [wire checker](../wire/grammar/checker.go).
 * `$name` copies a complete received payload. `@name` cites a prior signed receipt by ID. Use either, both or neither as the frame allows. `$input` supplies caller data. It has no ID. `<part>` is provisional, `<end>` returns the assembled utterance and `<cancel>` abandons it. Neither a part nor a cancellation can supply a payload.
 * A literal like `"Hi"` supplies printable ASCII as two symbols per byte, high nibble first. There are no escapes or embedded double quotes. Even `"<say>"` is inert text. The output flag `-text` decodes complete nonempty utterances using that convention. The default output shows glyphs. `-json` emits the primary run's receipt summaries, one per line.
 * `expect heard == hello` compares payloads. A mismatch fails the program. Use `if heard != hello`, an optional `else` and `end` to choose a response. Both comparisons support equality and inequality. Names created inside an arm stay in that arm. Finish streams before entering or leaving a branch. All paths must obey the wire grammar, even a path that the default input misses.
@@ -71,11 +105,13 @@ The compiler checks the same frame references and control paths as the executabl
 
 ## The two targets
 
-`faric build` produces a Go executable at the requested path and a Rust executable with `-rust` appended. `faric run` builds both, executes them separately and compares order, source line, sender, kind, payload, reply edges, memory heads, proposed writes and HTTP routes. With `-wav` it also checks audio digests. The dual runner publishes one result only after both agree. It starts one HTTP listener. Standalone binaries each run their own listener.
+For Fari 1 and supported Fari 2 and 3 streams, `faric build` produces a Go executable at the requested path and a Rust executable with `-rust` appended. `faric run` builds both and a separate [comparison runner](../wire/internal/compare). The runner executes the programs separately and compares order, source line, sender, kind, payload, reply edges, memory heads, proposed writes and HTTP routes. With `-wav` it also checks audio digests. The dual runner publishes one result only after both agree. It starts one HTTP listener. Standalone binaries each run their own listener.
 
 Use `-target go` or `-target rust` before the filename for a single build or run. Go-only builds need no Rust installation. Put the compiler in the checkout's `bin` directory or point `FARI_WIRE` at a trusted checkout's `wire` directory. The emitted Go imports `stage`. Rust compiles control flow, receipt handling, comparisons and drops natively. It links [the Go runtime archive](../wire/cmd/farirt) through a small [C ABI](../wire/compiler/runtime.rs). The two targets share transport, validation, memory storage, HTTP and audio. Agreement can find code generation differences but cannot rule out a shared bug.
 
-The source SHA-256 and invocation bind the disposable pair. Each run creates fresh keys and salts. IDs and graph roots therefore differ. Comparisons normalize reply IDs to earlier frame numbers and leave the primary output intact. A JSON trace summarizes receipts verified during execution. It lacks the signed graph needed for independent verification later. Neither a trace nor an echo grants standing authority or creates a durable obligation.
+Both the Go executable and Rust’s C interface select the stream version from the source header. `fari 1` uses `fari/source/1` and v0. `fari 2` uses `fari/source/2` and v1, with 4,096 symbols per input or frame and 65,536 per assembled stream. V1 JSON receipts and memory plans include `StreamVersion: 1`. This field is absent in v0. `fari 3` uses `fari/source/3` and v1 with the same length limits. Fari 2 and 3 actors and decision syntax require `-target go`. The Rust templates select their version process-wide, so use a separate process for each concurrent version.
+
+The source SHA-256 and invocation bind the disposable pair. The [decision digest](../wire/stage/stage.go) also binds the decision name and effective input words in declaration order. Each run creates fresh keys and salts. IDs and graph roots therefore differ. Comparisons normalize reply IDs to earlier frame numbers and leave the primary output intact. A JSON trace summarizes receipts verified during execution. It lacks the signed graph needed for independent verification later. Neither a trace nor an echo grants standing authority or creates a durable obligation.
 
 ## What can outlive a conversation?
 
@@ -83,11 +119,16 @@ A [remembered lesson](../examples/remember.fari) can outlive the process. Memory
 
 The compiler computes a safe last use for each receipt. A use in an inner branch can extend the lifetime through its matching `end`. Go drops the reference through `stage.Release`. Rust emits `drop`. The verification graph remains intact until the conversation closes. Dropping a reference does not promise secure erasure.
 
-Without `-wav`, a program keeps no audio score. When requested, the [tape](../wire/score/score.go) stores two symbols per byte across phrase boundaries. A full 4,096-symbol phrase occupies 2,048 payload bytes instead of 8,192 bytes of uint16 values. This excludes metadata, spare allocation capacity, signing state and playback buffers. The renderer consumes packed pulses directly, then releases the tape. An HTTP listener retains the declared responses. No runtime heap or keys are persisted.
+Generated executables embed the source. A run without `-wav` keeps no audio score. With `-wav`, the [tape](../wire/score/score.go) packs two symbols per byte for versions 1 and 2, or one symbol per byte for version 3. The runtime also records events for the acoustic encoding. Keep the source, binaries and WAV files private.
 
 ## Listen and verify
 
 ```sh
+out=$(mktemp -d)
+bin/faric check -wav "$out/source.wav" examples/fari3/answer.fari
+bin/faric check -o "$out/back.fari" "$out/source.wav"
+cmp examples/fari3/answer.fari "$out/back.fari"
+bin/faric run "$out/source.wav" -plan -wav "$out/answer.wav"
 bin/faric run examples/encore.fari -wav "$out/twist.wav"
 bin/faric run examples/encore.fari -input '<07><11>' -wav "$out/echo.wav"
 bin/faric run examples/repair.fari
@@ -95,4 +136,4 @@ go -C wire test -mod=readonly -race ./...
 go -C wire vet ./...
 ```
 
-The optional `-wav` renderer plays completed utterances as two stereo instruments at 300 ms per beat, with a breath between phrases. `<00>` rests, and `<01>` through `<15>` span D3 to D5 in D Dorian. This mapping belongs to the player and assigns no meaning to symbols on the wire. See [examples/first.fari](../examples/first.fari) for a minimal two-turn echo, [examples/encore.fari](../examples/encore.fari) for variable-length input branching (`-input '<07><11>'` hands the closing phrase from handset `a` to handset `b`), and [examples/repair.fari](../examples/repair.fari) for mismatch detection and clarification.
+[Fari 3 and sound](fari3.md) describes the exact PCM spelling, wire token API and recovery limits. Every source version can be recorded without execution. A successful run adds events, sustained notes for completed utterances and distinct closing phrases for rulings. Zero has a pitch. Only pauses and absent channels are silent. Changing the input to [encore](../examples/encore.fari) hands the closing phrase from handset `a` to handset `b`.

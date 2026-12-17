@@ -22,21 +22,27 @@ func TestTapeRetainsOnlyCompletedSpeech(t *testing.T) {
 	if tape.PayloadBytes() != 4 || !bytes.Equal(tape.payload, []byte{0x01, 0x8f, 0x4c, 0x05}) {
 		t.Fatalf("wrong nibble packing: %x", tape.payload)
 	}
-	// Compare with the original unpacked pulse sequence, including rests,
+	// Compare with the original unpacked pulse sequence, including symbol 00,
 	// empty questions, breaths and final release.
-	beats := [][2]int{
-		{0, 1}, {0, 0}, {0, 15}, {},
-		{}, {}, {0, 8}, {},
-		{1, 12}, {1, 4}, {1, 5}, {},
-		{}, {},
+	beats := [][]int{
+		{0, 1}, {0, 0}, {0, 15}, nil,
+		nil, nil, {0, 8}, nil,
+		{1, 12}, {1, 4}, {1, 5}, nil,
+		nil, nil,
 	}
 	var want bytes.Buffer
 	if err := header(&want, len(beats)*pulse*stride); err != nil {
 		t.Fatal(err)
 	}
-	m := mixer{window: make([][channels]float64, ring*pulse), pcm: make([]byte, pulse*stride)}
+	m := newMixer()
 	for _, b := range beats {
-		if err := m.beat(&want, b[0], uint16(b[1])); err != nil {
+		var err error
+		if b == nil {
+			err = m.flush(&want)
+		} else {
+			err = m.beat(&want, b[0], uint16(b[1]))
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

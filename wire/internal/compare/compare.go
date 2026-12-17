@@ -1,4 +1,5 @@
-package main
+// Package compare verifies independent Go and Rust performances before publication.
+package compare
 
 import (
 	"bytes"
@@ -16,16 +17,18 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/notation"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
+	"github.com/WillBeebe/fari/wire/internal/output"
+	"github.com/WillBeebe/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/stage"
 )
 
 type traceFrame struct {
 	Line int
 	Name string
 	link.Receipt
-	parent int
+	StreamVersion stage.StreamVersion `json:",omitempty"`
+	parent        int
 }
 
 // Each execution has fresh signing keys. Compare edges by frame number,
@@ -43,6 +46,9 @@ func decodeTrace(data []byte) ([]traceFrame, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if f.StreamVersion > stage.StreamV1 || len(frames) > 0 && f.StreamVersion != frames[0].StreamVersion {
+			return nil, fmt.Errorf("invalid or mixed stream version at frame %d", len(frames)+1)
 		}
 		_, idErr := hex.DecodeString(f.ID)
 		_, rootErr := hex.DecodeString(f.Root)
@@ -65,7 +71,7 @@ func matchTraces(a, b []traceFrame) error {
 	}
 	for i, x := range a {
 		y := b[i]
-		if x.Seq != y.Seq || x.Line != y.Line || x.Name != y.Name || x.From != y.From || x.Kind != y.Kind ||
+		if x.StreamVersion != y.StreamVersion || x.Seq != y.Seq || x.Line != y.Line || x.Name != y.Name || x.From != y.From || x.Kind != y.Kind ||
 			x.parent != y.parent || !slices.Equal(x.Tokens, y.Tokens) {
 			return fmt.Errorf("Go and Rust disagree at frame %d (Go line %d, Rust line %d)", i+1, x.Line, y.Line)
 		}
@@ -86,7 +92,9 @@ func wavDigest(path string) (string, error) {
 	return string(h.Sum(nil)), nil
 }
 
-func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.Writer, listen func(stage.Routes, int, io.Writer) error) error {
+// Streams compares receipts, timeline proposals and optional audio before
+// serving a common set of routes through listen.
+func Streams(goPath, rustPath string, args []string, stdout, stderr io.Writer, listen func(stage.Routes, int, io.Writer) error) (result error) {
 	fs := flag.NewFlagSet("fari", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	store := stage.MemoryFlags(fs)
@@ -97,7 +105,7 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 	})
 	port := fs.Int("port", 8080, "HTTP port on 127.0.0.1 (0 chooses an available port)")
 	plan := fs.Bool("plan", false, "preview routes and memory writes on stderr without listening or committing")
-	wav := fs.String("wav", "", "render verified speech to a new stereo WAV file")
+	wav := fs.String("wav", "", "record source, inputs and results in a new stereo WAV file")
 	stream := fs.Bool("json", false, "emit one verified receipt per line")
 	text := fs.Bool("text", false, "read printable ASCII from symbol pairs")
 	if err := fs.Parse(args); err != nil {
@@ -167,6 +175,10 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 	if err := matchTraces(traces[0], traces[1]); err != nil {
 		return err
 	}
+	if plans[0].StreamVersion != plans[1].StreamVersion ||
+		(store.Dir != "" && len(traces[0]) > 0 && traces[0][0].StreamVersion != plans[0].StreamVersion) {
+		return errors.New("Go and Rust stream versions disagree with the timeline proposals")
+	}
 	if plans[0].Memory != plans[1].Memory || plans[0].Head != plans[1].Head || !slices.Equal(plans[0].Writes, plans[1].Writes) {
 		return errors.New("Go and Rust timeline proposals disagree")
 	}
@@ -187,7 +199,7 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 			root = f.Root
 		}
 		if !*text {
-			fmt.Fprintf(&rendered, "%d verified frames  root %s\n", len(traces[0]), root)
+			_ = stage.WriteSummary(&rendered, len(traces[0]), root)
 		}
 		primary = rendered.Bytes()
 	}
@@ -203,10 +215,15 @@ func compareBinaries(goPath, rustPath string, args []string, stdout, stderr io.W
 		if a != b {
 			return errors.New("Go and Rust produced different WAV audio")
 		}
-		// Same directory tree, atomic publication, never replace a destination.
+		// Match the temporary file's identity before publishing its link.
+		info, err := os.Lstat(paths[0])
+		if err != nil {
+			return err
+		}
 		if err := os.Link(paths[0], *wav); err != nil {
 			return err
 		}
+		defer output.RemoveOnError(*wav, info, &result)
 	}
 	if _, err := stdout.Write(primary); err != nil {
 		return err

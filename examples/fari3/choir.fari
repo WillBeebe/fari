@@ -1,0 +1,25 @@
+fari 3
+# Eight actors share two workers. Each pair answers on a different pitch.
+pool stage threads 2
+spawn conductor
+spawn choir[8] as singer in stage
+
+when singer receives <say> as note
+    if index < 2
+        reply <echo> $note
+    else
+        if index < 4
+            reply <refer> <23>
+        else
+            if index < 6
+                reply <refer> <39>
+            else
+                reply <refer> <63>
+            end
+        end
+    end
+end
+
+round = send conductor to choir <say> <00>
+high = await round count <63> within 10s
+expect high == 2

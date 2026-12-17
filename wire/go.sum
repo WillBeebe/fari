@@ -1,7 +1,7 @@
-github.com/WillBeebe/comlink v1.2.1-0.20261215044643-aaae7c71d99c h1:8OED5y16BjarNzXm3F2BgNyk/mixd5eaFQNza2aQNRQ=
-github.com/WillBeebe/comlink v1.2.1-0.20261215044643-aaae7c71d99c/go.mod h1:rCWj4zNbaeTAxY0SO/jxHu2W43escVGBY9su33wNBBY=
-github.com/WillBeebe/nexum/v3 v3.4.1-0.20261215140057-6b6d1d734615 h1:F0O3mAnZaySofJdOYxMM4SwaNugQrR8OIjTd33yHM60=
-github.com/WillBeebe/nexum/v3 v3.4.1-0.20261215140057-6b6d1d734615/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
+github.com/WillBeebe/comlink v1.4.1-0.20261216071417-94cd099bd120 h1:jqmDIsFETdb+swdADSn4wklYA2bQDo+7/dOJf7zu0U8=
+github.com/WillBeebe/comlink v1.4.1-0.20261216071417-94cd099bd120/go.mod h1:Wt6bAehzypyUAAMtT9otdDbJisMVqR01h8CyFbOzQgM=
+github.com/WillBeebe/nexum/v3 v3.5.1-0.20261216071147-af947ecbe996 h1:+w9W5jkq6p8iLkEyqL7COUCR/kGsBrI5JdqxGrYWyGI=
+github.com/WillBeebe/nexum/v3 v3.5.1-0.20261216071147-af947ecbe996/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
 github.com/golang-jwt/jwt/v5 v5.3.0 h1:pv4AsKCKKZuqlgs5sUmn4x8UlGa0kEVt/puTpKx9vvo=
@@ -28,8 +28,8 @@ github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zI
 github.com/yosida95/uritemplate/v3 v3.0.2/go.mod h1:ILOh0sOhIJR3+L/8afwt/kE++YT040gmv5BQTMR2HP4=
 golang.org/x/oauth2 v0.34.0 h1:hqK/t4AKgbqWkdkcAeI8XLmbK+4m4G5YeQRrmiotGlw=
 golang.org/x/oauth2 v0.34.0/go.mod h1:lzm5WQJQwKZ3nwavOZ3IS5Aulzxi68dUSgRHujetwEA=
-golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
-golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
+golang.org/x/sys v0.49.0 h1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=
+golang.org/x/sys v0.49.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/tools v0.41.0 h1:a9b8iMweWG+S0OBnlU36rzLp20z1Rp10w+IY2czHTQc=
 golang.org/x/tools v0.41.0/go.mod h1:XSY6eDqxVNiYgezAVqqCeihT4j1U2CCsqvH3WhQpnlg=
 modernc.org/libc v1.75.6 h1:yKk8qo+Di4gkmvRboK8ocCqH22FiUCR6jRy2OwtCRus=

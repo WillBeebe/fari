@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/link"
 )
 
 // SSH authenticates the machine and transports a private byte stream. The
@@ -74,7 +74,14 @@ func validatePeer(spec, target string) error {
 	return nil
 }
 
-func launch(ctx context.Context, opts Options, target, digest string) (*link.Channel, *exec.Cmd, error) {
+func (v actorVersion) channel(ctx context.Context, stream pipes, caller bool, digest string) (*link.Channel, error) {
+	if v == actor64 {
+		return link.OpenChannelV1(ctx, stream, caller, digest)
+	}
+	return link.OpenChannel(ctx, stream, caller, digest)
+}
+
+func launch(ctx context.Context, opts Options, target, digest string, version actorVersion) (*link.Channel, *exec.Cmd, error) {
 	if err := validatePeer(opts.Peer, target); err != nil {
 		return nil, nil, err
 	}
@@ -106,7 +113,7 @@ func launch(ctx context.Context, opts Options, target, digest string) (*link.Cha
 		stream.Close()
 		return nil, nil, err
 	}
-	channel, err := link.OpenChannel(ctx, stream, true, digest)
+	channel, err := version.channel(ctx, stream, true, digest)
 	if err != nil {
 		cmd.Wait()
 		return nil, nil, err

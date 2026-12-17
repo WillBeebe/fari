@@ -1,8 +1,9 @@
-package main
+package compare
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/link"
 )
 
 func sampleTrace(seed string) []byte {
@@ -38,6 +39,11 @@ func TestCompareTraces(t *testing.T) {
 	if err := matchTraces(a, b); err != nil {
 		t.Fatal(err)
 	}
+	b[0].StreamVersion = 1
+	if matchTraces(a, b) == nil {
+		t.Fatal("accepted different stream versions")
+	}
+	b[0].StreamVersion = 0
 	b[2].parent = 2
 	if matchTraces(a, b) == nil {
 		t.Fatal("different prior receipt")
@@ -46,6 +52,7 @@ func TestCompareTraces(t *testing.T) {
 		t.Fatal("dropped frame")
 	}
 	for _, data := range [][]byte{
+		bytes.Replace(sampleTrace("def"), []byte("{"), []byte(`{"StreamVersion":1,`), 1),
 		sampleTrace("ddf"), sampleTrace("def")[:65],
 		bytes.Replace(sampleTrace("def"), []byte(strings.Repeat("d", 64)), []byte(strings.Repeat("a", 64)), 1),
 		bytes.Replace(sampleTrace("def"), []byte("\"Seq\":1"), []byte("\"Seq\":2"), 1),
@@ -55,6 +62,10 @@ func TestCompareTraces(t *testing.T) {
 		}
 	}
 }
+
+type failedOutput struct{}
+
+func (failedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 func TestCompareBinaries(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -77,7 +88,7 @@ func TestCompareBinaries(t *testing.T) {
 	var out bytes.Buffer
 	compare := func(x, y string, args ...string) error {
 		out.Reset()
-		return compareBinaries(x, y, args, &out, io.Discard, nil)
+		return Streams(x, y, args, &out, io.Discard, nil)
 	}
 	if err := compare(a, b); err != nil || !strings.Contains(out.String(), "3 verified frames  root "+strings.Repeat("3", 64)) {
 		t.Fatal(out.String(), err)
@@ -96,6 +107,12 @@ func TestCompareBinaries(t *testing.T) {
 	args := []string{"-input=<04>", "-json", "-wav", wav}
 	if err := compare(a, fixture("c", "abc", "different"), args...); err == nil || out.Len() > 0 {
 		t.Fatal("published mismatched WAV")
+	}
+	if err := Streams(a, b, args, failedOutput{}, io.Discard, nil); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected failure after comparison: %v", err)
+	}
+	if _, err := os.Stat(wav); !os.IsNotExist(err) {
+		t.Fatal("failed dual output left a recording", err)
 	}
 	if err := compare(a, b, args...); err != nil || !bytes.Equal(out.Bytes(), sampleTrace("123")) {
 		t.Fatal(out.String(), err)

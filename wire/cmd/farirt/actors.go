@@ -55,9 +55,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/stage"
+	"github.com/WillBeebe/fari/wire/actor"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/stage"
 )
 
 // Only the synchronous start callback can invoke spawn, send, await, and tally.
@@ -96,6 +96,18 @@ func (e *actorExecution) frameLimit() int {
 		return e.lim.FrameSymbols
 	}
 	return limits.V0.FrameSymbols
+}
+
+//export FariActorSetSource
+func FariActorSetSource(h C.uintptr_t, data *C.char, size C.size_t) C.int {
+	e := actorHandle(h)
+	if e == nil {
+		return -1
+	}
+	if data == nil || size == 0 || size > C.size_t(e.lim.SourceBytes) {
+		return e.status(errors.New("invalid native actor source length"))
+	}
+	return e.status(e.script.SetSource(C.GoStringN(data, C.int(size))))
 }
 
 //export FariActorControl

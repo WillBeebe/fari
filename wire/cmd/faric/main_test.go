@@ -3,13 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 func TestNativeConversation(t *testing.T) {

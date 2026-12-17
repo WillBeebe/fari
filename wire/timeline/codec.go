@@ -8,7 +8,7 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 // MaxBlock bounds the allocation an untrusted v0 (Fari 1) count can request.

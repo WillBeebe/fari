@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 func TestCompile(t *testing.T) {
@@ -85,7 +85,7 @@ func TestInvalidSource(t *testing.T) {
 		{start + strings.Repeat("#", MaxSource+1), "1 MiB"},
 		{strings.Repeat("#", MaxSource+1) + "\n" + start, "1 MiB"},
 		{strings.Repeat("#", MaxSource+1), "fari 1"},
-		{"fari 3\nx = a <say><00>\n", "fari 2"},
+		{"fari 4\nx = a <say><00>\n", "fari 3"},
 		{"fari 2 extra\nx = a <say><00>\n", "fari 2"},
 		{"fari  2\nx = a <say><00>\n", "fari 2"},
 		{"fari 2\nx = a <say><00>\n" + strings.Repeat("#", limits.V1.SourceBytes+1), "16 MiB"},

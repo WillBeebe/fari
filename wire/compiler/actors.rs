@@ -157,6 +157,7 @@ mod actor_runtime {
             input_size: usize,
             output_size: usize,
         ) -> c_int;
+        fn FariActorSetSource(handle: usize, data: *const c_char, size: usize) -> c_int;
         fn FariActorControl(
             handle: usize,
             op: *const c_char,
@@ -338,6 +339,18 @@ mod actor_runtime {
 
     #[allow(dead_code)]
     impl Script {
+        pub(super) fn set_source(&self, source: &[u8]) -> Result<(), ()> {
+            // SAFETY: the bridge copies the entire slice during this call.
+            let status = unsafe {
+                FariActorSetSource(self.0, source.as_ptr().cast(), source.len())
+            };
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+
         pub(super) fn control(
             &self,
             op: &str,

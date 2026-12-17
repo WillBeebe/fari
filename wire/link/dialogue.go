@@ -19,10 +19,11 @@ import (
 type Dialogue struct{ state *dialogueState }
 
 type dialogueState struct {
-	mu     sync.Mutex
-	caller bool
-	self   nex.Identity
-	next   *replica
+	mu       sync.Mutex
+	caller   bool
+	self     nex.Identity
+	next     *replica
+	alphabet token
 }
 
 // NewDialogue pins both actors in caller/callee order under fari/stream/v0.
@@ -30,15 +31,21 @@ type dialogueState struct {
 // the shared digest. This two-turn replica alone cannot detect reuse across
 // separate restarts.
 func NewDialogue(binding string, caller bool, self nex.Identity, peer nex.Public) (*Dialogue, error) {
-	return newDialogue(ProtocolV0, binding, caller, self, peer)
+	return newDialogue(ProtocolV0, binding, caller, self, peer, 16)
 }
 
 // NewDialogueV1 pins both actors in caller/callee order under fari/stream/v1.
 func NewDialogueV1(binding string, caller bool, self nex.Identity, peer nex.Public) (*Dialogue, error) {
-	return newDialogue(ProtocolV1, binding, caller, self, peer)
+	return newDialogue(ProtocolV1, binding, caller, self, peer, 16)
 }
 
-func newDialogue(proto, binding string, caller bool, self nex.Identity, peer nex.Public) (*Dialogue, error) {
+// NewDialogue64 uses the Fari 3 alphabet over the scaled v1 transport.
+// Its independent dialogue domain keeps even narrow turns version-bound.
+func NewDialogue64(binding string, caller bool, self nex.Identity, peer nex.Public) (*Dialogue, error) {
+	return newDialogue(ProtocolV1, binding, caller, self, peer, 64)
+}
+
+func newDialogue(proto, binding string, caller bool, self nex.Identity, peer nex.Public, alphabet token) (*Dialogue, error) {
 	if !isHex(binding, 64) || binding != strings.ToLower(binding) {
 		return nil, errors.New("expected a lowercase SHA-256 dialogue binding")
 	}
@@ -53,13 +60,17 @@ func newDialogue(proto, binding string, caller bool, self nex.Identity, peer nex
 	if !caller {
 		a, b = b, a
 	}
-	call := nex.Hash([]string{"fari/dialogue/1", binding})
+	domain := "fari/dialogue/1"
+	if alphabet == 64 {
+		domain = "fari/dialogue/64"
+	}
+	call := nex.Hash([]string{domain, binding})
 	replica, err := newReplicaWithProtocol(proto, call, binding, a, b)
 	if err != nil {
 		return nil, err
 	}
 	key := nex.Identity{Signing: slices.Clone(self.Signing), Encryption: slices.Clone(self.Encryption)}
-	return &Dialogue{state: &dialogueState{caller: caller, self: key, next: replica}}, nil
+	return &Dialogue{state: &dialogueState{caller: caller, self: key, next: replica, alphabet: alphabet}}, nil
 }
 
 // Close wipes any remaining private signing key material and retires the dialogue.
@@ -87,12 +98,12 @@ func (d *Dialogue) Receive(wire []byte) (Receipt, error) {
 	return r, err
 }
 
-func dialogueTurn(t turn, from, previous string, maxTokens int) bool {
+func dialogueTurn(t turn, from, previous string, maxTokens int, alphabet token) bool {
 	if t.From != from || t.ReplyTo != previous || t.Tokens == nil || len(t.Tokens) > maxTokens {
 		return false
 	}
 	for _, symbol := range t.Tokens {
-		if symbol > 15 {
+		if symbol >= alphabet {
 			return false
 		}
 	}
@@ -132,7 +143,7 @@ func (d *Dialogue) step(sign bool, kind string, tokens []uint16, wire []byte) ([
 	if !request {
 		from = "b"
 	}
-	lim := r.bounds()
+	lim := r.Limits()
 	var t turn
 	if sign {
 		if len(tokens) > lim.FrameSymbols {
@@ -142,7 +153,7 @@ func (d *Dialogue) step(sign bool, kind string, tokens []uint16, wire []byte) ([
 		for i, symbol := range tokens {
 			t.Tokens[i] = token(symbol)
 		}
-		if !dialogueTurn(t, from, r.last, lim.FrameSymbols) {
+		if !dialogueTurn(t, from, r.last, lim.FrameSymbols, s.alphabet) {
 			return nil, Receipt{}, errDialogue
 		}
 		var salt [16]byte
@@ -159,7 +170,7 @@ func (d *Dialogue) step(sign bool, kind string, tokens []uint16, wire []byte) ([
 			return nil, Receipt{}, errDialogue
 		}
 		var e envelope
-		if decode(wire, &e) != nil || !dialogueTurn(e.turn, from, r.last, lim.FrameSymbols) {
+		if decode(wire, &e) != nil || !dialogueTurn(e.turn, from, r.last, lim.FrameSymbols, s.alphabet) {
 			return nil, Receipt{}, errDialogue
 		}
 		received, err := r.open(from, wire)

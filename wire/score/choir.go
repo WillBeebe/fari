@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/limits"
 )
 
 // Voice is one verified reply word in a choir chord together with the number of
@@ -41,9 +41,9 @@ type chordSpan struct {
 
 const choirMaxLog2Singers = 14 // log2(limits.V1.Actors) = log2(16384) = 14
 
-func prepareChord(seen uint64, c Chord) (chordSpan, error) {
+func prepareChord(seen uint64, c Chord, a tapeAlphabet) (chordSpan, error) {
 	type entry struct {
-		key   []byte // one symbol (0..15) per byte
+		key   []byte // one symbol per byte
 		count uint64
 	}
 	index := make(map[string]int, min(len(c.Voices), limits.V1.ScoreVoices))
@@ -63,8 +63,8 @@ func prepareChord(seen uint64, c Chord) (chordSpan, error) {
 			scratch = scratch[:len(v.Tokens)]
 		}
 		for i, symbol := range v.Tokens {
-			if symbol > 15 {
-				return chordSpan{}, fmt.Errorf("chord %d: symbol %d outside 00–15", seen+1, symbol)
+			if symbol > a.maxSymbol() {
+				return chordSpan{}, fmt.Errorf("chord %d: symbol %d outside 00–%d", seen+1, symbol, a.maxSymbol())
 			}
 			scratch[i] = byte(symbol)
 		}
@@ -127,9 +127,13 @@ func prepareChord(seen uint64, c Chord) (chordSpan, error) {
 		if len(entries) > 1 && i == len(entries)-1 {
 			left = 0 // avoid 6.12e-17 cos(pi/2) residual
 		}
-		packed := make([]byte, (len(e.key)+1)/2)
-		for j, sym := range e.key {
-			packed[j/2] |= sym << (4 * (j % 2))
+		// The owned ranking key is already in the Fari 3 layout.
+		packed := e.key
+		if a == alphabet16 {
+			packed = make([]byte, a.packedSize(uint64(len(e.key))))
+			for j, sym := range e.key {
+				packed[j/2] |= sym << (4 * (j % 2))
+			}
 		}
 		if uint64(len(e.key)) > steps {
 			steps = uint64(len(e.key))
@@ -154,7 +158,7 @@ func prepareChord(seen uint64, c Chord) (chordSpan, error) {
 // symbol-by-symbol for max(1, max_v len(tokens_v)) pulses followed by one
 // breath pulse. A rejected chord leaves the tape intact.
 func (t *Tape) AppendChord(c Chord) error {
-	cs, err := prepareChord(t.seen, c)
+	cs, err := prepareChord(t.seen, c, t.alphabet)
 	if err != nil {
 		return err
 	}
@@ -184,7 +188,7 @@ func (s *Stream) AppendChord(c Chord) error {
 	if s.err != nil {
 		return s.err
 	}
-	cs, err := prepareChord(s.seen, c)
+	cs, err := prepareChord(s.seen, c, alphabet16)
 	if err != nil {
 		return err
 	}
@@ -195,7 +199,7 @@ func (s *Stream) AppendChord(c Chord) error {
 	if _, err := streamEndOffset(s.baseOffset, rf64HeaderBytes, nextData); err != nil {
 		return err
 	}
-	if err := s.m.renderChord(s.w, cs); err != nil {
+	if err := s.m.renderChord(s.w, cs, alphabet16); err != nil {
 		s.err = err
 		return err
 	}
@@ -204,24 +208,30 @@ func (s *Stream) AppendChord(c Chord) error {
 	return nil
 }
 
-func (m *mixer) renderChord(w io.Writer, cs chordSpan) error {
+func (m *mixer) renderChord(w io.Writer, cs chordSpan, a tapeAlphabet) error {
+	var previousSoloZero bool
 	for step := uint64(0); step < cs.steps; step++ {
+		// A repeated unison zero has the same gain, pan and samples
+		// throughout this chord once the previous notes have faded.
+		soloZero := len(cs.voices) == 1 && m.active == 0 && a.symbol(cs.voices[0].packed, step) == 0
+		if previousSoloZero && soloZero {
+			if err := write(w, m.pcm); err != nil {
+				return err
+			}
+			continue
+		}
+		previousSoloZero = soloZero
 		for _, v := range cs.voices {
 			if step >= uint64(v.length) {
-				continue
-			}
-			sym := uint16((v.packed[step/2] >> (4 * (step % 2))) & 15)
-			if sym == 0 {
 				continue
 			}
 			// All choir voices share the singing reed timbre (slot 1) so
 			// loudness scaling and constant-power stereo panning stay exact
 			// across voices without duet-bleed or timbre RMS skew.
-			for i, x := range m.note(1, sym) {
+			for i, x := range m.startNote(1, a.symbol(v.packed, step)) {
 				m.window[i][0] += v.leftGain * x
 				m.window[i][1] += v.rightGain * x
 			}
-			m.active = ring
 		}
 		if err := m.flush(w); err != nil {
 			return err

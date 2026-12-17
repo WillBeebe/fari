@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/link"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/supervise"
+	"github.com/WillBeebe/fari/wire/link"
+	"github.com/WillBeebe/fari/wire/supervise"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -57,6 +57,23 @@ type answer struct {
 func binding(transfer, from, to, ticket string) string {
 	return nex.Hash([]string{"fari/delivery/1", transfer, from, to, ticket})
 }
+
+// Fari 1 and 2 share the original migration protocol. Fari 3 uses scaled
+// channels and a separate dialogue domain for its wider symbol alphabet.
+func (v actorVersion) deliveryVersion() actorVersion {
+	if v == actor64 {
+		return actor64
+	}
+	return actorV0
+}
+
+func (v actorVersion) dialogue(id string, caller bool, self nex.Identity, peer nex.Public) (*link.Dialogue, error) {
+	if v == actor64 {
+		return link.NewDialogue64(id, caller, self, peer)
+	}
+	return link.NewDialogue(id, caller, self, peer)
+}
+
 func sendPacket(c *link.Channel, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -106,7 +123,7 @@ func (p *destination) close() {
 
 func (p *destination) connect() error {
 	d := p.owner
-	channel, child, err := launch(p.ctx, d.opts, p.target, d.program)
+	channel, child, err := launch(p.ctx, d.opts, p.target, d.program, p.actor.version)
 	if err != nil {
 		return err
 	}
@@ -185,7 +202,7 @@ func (p *destination) deliver(ctx context.Context, l letter) (Result, error) {
 }
 
 func (p *destination) exchange(l letter) (Result, error) {
-	dial, err := link.NewDialogue(binding(p.transfer, l.From, l.To, l.Ticket), true, p.signer, p.station.Public)
+	dial, err := p.actor.version.dialogue(binding(p.transfer, l.From, l.To, l.Ticket), true, p.signer, p.station.Public)
 	if err != nil {
 		return Result{}, err
 	}

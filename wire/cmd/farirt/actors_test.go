@@ -13,9 +13,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/WillBeebe/comlink/experiments/fari/wire/actor"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
-	"github.com/WillBeebe/comlink/experiments/fari/wire/timeline"
+	"github.com/WillBeebe/fari/wire/actor"
+	"github.com/WillBeebe/fari/wire/limits"
+	"github.com/WillBeebe/fari/wire/timeline"
 )
 
 // Exercise the real Rust callback ABI independently of the source compiler.
