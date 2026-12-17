@@ -27,8 +27,26 @@ type Head struct {
 
 var seatName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
-const headerSize = 72
-const maxFrame = 256 << 10
+const (
+	headerSize = 72
+	maxFrame   = 256 << 10     // v0 (Fari 1): 256 KiB payload cap (MaxBlock = 4,096).
+	maxFrameV1 = maxFrame * 16 // v1 (Fari 2): 4 MiB payload cap (MaxBlockV1 = 65,536).
+)
+
+func frameBounds(version string) (minSize, limitSize uint32, ok bool) {
+	switch version {
+	case "FTG1", "FTM1", "FTM2", "FTR1":
+		return 32, maxFrame, true
+	case "FTM3":
+		return 4, maxFrameV1, true
+	case "FTR2":
+		return 32, maxFrameV1, true
+	case "FTG2":
+		return 36, maxFrameV1, true
+	default:
+		return 0, 0, false
+	}
+}
 
 func (s Store) path() (string, error) {
 	if s.Dir == "" || !seatName.MatchString(s.Seat) {
@@ -140,7 +158,8 @@ func (s Store) walk(ctx context.Context, f *os.File, visit func([]Event) error, 
 		}
 		size := binary.BigEndian.Uint32(h[4:8])
 		version := string(h[:4])
-		if (version != "FTG1" && version != "FTM1" && version != "FTM2" && version != "FTR1") || size > maxFrame || size < 32 || !bytes.Equal(h[8:40], owner[:]) || !bytes.Equal(h[40:], prev[:]) {
+		minSize, limitSize, ok := frameBounds(version)
+		if !ok || size > limitSize || size < minSize || !bytes.Equal(h[8:40], owner[:]) || !bytes.Equal(h[40:], prev[:]) {
 			return Head{}, fmt.Errorf("invalid block or chain at byte %d", head.FileBytes)
 		}
 		frame := make([]byte, headerSize+int(size)+32)
@@ -156,10 +175,31 @@ func (s Store) walk(ctx context.Context, f *os.File, visit func([]Event) error, 
 		var err error
 		payload := frame[headerSize : len(frame)-32]
 		switch version {
-		case "FTG1":
+		case "FTG1", "FTG2":
+			wantV2 := version == "FTG2"
+			maxRows := MaxBlock
+			if wantV2 {
+				maxRows = MaxBlockV1
+			}
 			first, last := binary.LittleEndian.Uint64(payload), binary.LittleEndian.Uint64(payload[8:])
 			index, e := OpenIndex(payload[16:])
-			if e != nil || index.Len() > MaxBlock || first < head.Last || last < first || last > 1<<63-1 {
+			if e != nil || index.v2 != wantV2 || index.Len() > maxRows {
+				return Head{}, errIndex
+			}
+			if index.Len() == 0 {
+				if first != 0 || last != 0 {
+					return Head{}, errIndex
+				}
+				prev = sum
+				head.advanceCount(0, head.Last, len(frame), sum)
+				if visit != nil {
+					if err := visit([]Event{}); err != nil {
+						return Head{}, err
+					}
+				}
+				continue
+			}
+			if first < head.Last || last < first || last > 1<<63-1 {
 				return Head{}, errIndex
 			}
 			if window != nil {
@@ -189,9 +229,15 @@ func (s Store) walk(ctx context.Context, f *os.File, visit func([]Event) error, 
 			events, err = Decode(payload)
 		case "FTM2":
 			events, err = DecodeV2(payload)
-		case "FTR1":
-			if len(payload) > 32*MaxBlock {
-				return Head{}, errSize
+		case "FTM3":
+			events, err = DecodeV3(payload)
+		case "FTR1", "FTR2":
+			maxRows, sizeErr := MaxBlock, errSize
+			if version == "FTR2" {
+				maxRows, sizeErr = MaxBlockV1, errSizeV1
+			}
+			if len(payload) > 32*maxRows {
+				return Head{}, sizeErr
 			}
 			events, err = ParseRaw(payload)
 			for i := 1; i < len(events); i++ {
@@ -202,6 +248,16 @@ func (s Store) walk(ctx context.Context, f *os.File, visit func([]Event) error, 
 		}
 		if err != nil {
 			return Head{}, err
+		}
+		if len(events) == 0 {
+			prev = sum
+			head.advanceCount(0, head.Last, len(frame), sum)
+			if visit != nil {
+				if err := visit(events); err != nil {
+					return Head{}, err
+				}
+			}
+			continue
 		}
 		if events[0].Time < head.Last {
 			return Head{}, errors.New("time moved backwards between blocks")
@@ -225,6 +281,10 @@ func (s Store) walk(ctx context.Context, f *os.File, visit func([]Event) error, 
 }
 
 func (h *Head) advance(events []Event, size int, sum [32]byte) {
+	if len(events) == 0 {
+		h.advanceCount(0, h.Last, size, sum)
+		return
+	}
 	h.advanceCount(len(events), events[len(events)-1].Time, size, sum)
 }
 
@@ -240,7 +300,17 @@ func (h *Head) advanceCount(n int, last uint64, size int, sum [32]byte) {
 // Append rejects stale writers. An incomplete last block is never ignored
 // or automatically rewritten. Keep the original journal for reconstruction.
 func (s Store) Append(expected string, events []Event) (Head, error) {
-	blob, err := EncodeV2(events)
+	return s.append(expected, events, false)
+}
+
+// AppendV1 commits a Fari 2 block of 0..MaxBlockV1 events using FTM3 (EncodeV3)
+// or FTR2 raw fallback when raw is no larger.
+func (s Store) AppendV1(expected string, events []Event) (Head, error) {
+	return s.append(expected, events, true)
+}
+
+func (s Store) append(expected string, events []Event, v1 bool) (Head, error) {
+	blob, err := encode(events, true, v1)
 	if err != nil {
 		return Head{}, err
 	}
@@ -256,22 +326,29 @@ func (s Store) Append(expected string, events []Event) (Head, error) {
 	if head.Digest != expected {
 		return Head{}, errors.New("timeline advanced since recall")
 	}
-	return s.write(f, head, events, blob)
+	return s.write(f, head, events, blob, v1)
 }
-func (s Store) write(f *os.File, head Head, events []Event, blob []byte) (Head, error) {
-	if events[0].Time < head.Last {
+func (s Store) write(f *os.File, head Head, events []Event, blob []byte, v1 bool) (Head, error) {
+	if len(events) > 0 && events[0].Time < head.Last {
 		return Head{}, errors.New("time moved backwards")
 	}
-	version := "FTM2"
-	if len(blob) >= 32*len(events) {
-		version = "FTR1"
+	version, rawVersion := "FTM2", "FTR1"
+	if v1 {
+		version, rawVersion = "FTM3", "FTR2"
+	}
+	if len(events) > 0 && len(blob) >= 32*len(events) {
+		version = rawVersion
 		blob = Raw(events)
 	}
 	return s.writeFrame(f, head, events, version, blob)
 }
 
 func (s Store) writeFrame(f *os.File, head Head, events []Event, version string, blob []byte) (Head, error) {
-	if len(blob) > maxFrame {
+	minSize, limitSize, ok := frameBounds(version)
+	if !ok || uint64(len(blob)) < uint64(minSize) || uint64(len(blob)) > uint64(limitSize) {
+		if version == "FTM3" || version == "FTR2" || version == "FTG2" {
+			return Head{}, errSizeV1
+		}
 		return Head{}, errSize
 	}
 	frame := make([]byte, headerSize+len(blob), headerSize+len(blob)+32)
@@ -306,7 +383,13 @@ func (s Store) writeFrame(f *os.File, head Head, events []Event, version string,
 
 // Sync consumes a complete canonical replay. It checks the existing prefix
 // byte-for-byte, then appends only missing blocks. Interrupted replays resume.
-func (s Store) Sync(r io.Reader) (Head, error) {
+func (s Store) Sync(r io.Reader) (Head, error) { return s.sync(r, false) }
+
+// SyncV1 behaves like Sync, appending missing blocks of up to MaxBlockV1 events
+// as FTM3/FTR2 frames.
+func (s Store) SyncV1(r io.Reader) (Head, error) { return s.sync(r, true) }
+
+func (s Store) sync(r io.Reader, v1 bool) (Head, error) {
 	f, err := s.open(true)
 	if err != nil {
 		return Head{}, err
@@ -323,7 +406,11 @@ func (s Store) Sync(r io.Reader) (Head, error) {
 	if err != nil {
 		return Head{}, err
 	}
-	buf := make([]byte, 32*MaxBlock)
+	limit := MaxBlock
+	if v1 {
+		limit = MaxBlockV1
+	}
+	buf := make([]byte, 32*limit)
 	for {
 		n, e := io.ReadFull(r, buf)
 		if e == io.EOF {
@@ -336,11 +423,11 @@ func (s Store) Sync(r io.Reader) (Head, error) {
 		if err != nil {
 			return Head{}, err
 		}
-		blob, err := EncodeV2(events)
+		blob, err := encode(events, true, v1)
 		if err != nil {
 			return Head{}, err
 		}
-		head, err = s.write(f, head, events, blob)
+		head, err = s.write(f, head, events, blob, v1)
 		if err != nil {
 			return Head{}, err
 		}

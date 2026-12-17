@@ -20,7 +20,7 @@ type Window struct {
 }
 
 func (w *Window) push(x *Index) {
-	if w.keep == 0 {
+	if w.keep == 0 || x.Len() == 0 {
 		return
 	}
 	w.frames = append(w.frames, x)
@@ -142,7 +142,21 @@ func (w *Window) Recent(n int) ([]Event, error) {
 // AppendIndexed commits an immutable directory and its independent Gorilla
 // pages in the same hash-chained write. No separately mutable index exists.
 func (s Store) AppendIndexed(expected string, events []Event, page int) (Head, error) {
-	if len(events) == 0 || len(events) > MaxBlock {
+	return s.appendIndexed(expected, events, page, false)
+}
+
+// AppendIndexedV1 commits an FTG2 frame carrying an FGI2 directory over V3
+// pages, supporting 0..MaxBlockV1 events and 1..MaxBlockV1 rows per page.
+func (s Store) AppendIndexedV1(expected string, events []Event, page int) (Head, error) {
+	return s.appendIndexed(expected, events, page, true)
+}
+
+func (s Store) appendIndexed(expected string, events []Event, page int, v1 bool) (Head, error) {
+	if v1 {
+		if len(events) > MaxBlockV1 {
+			return Head{}, errSizeV1
+		}
+	} else if len(events) == 0 || len(events) > MaxBlock {
 		return Head{}, errSize
 	}
 	for i := 1; i < len(events); i++ {
@@ -150,13 +164,15 @@ func (s Store) AppendIndexed(expected string, events []Event, page int) (Head, e
 			return Head{}, errEvent
 		}
 	}
-	data, err := Pack(events, page)
+	data, err := pack(events, page, v1)
 	if err != nil {
 		return Head{}, err
 	}
 	blob := make([]byte, 16, 16+len(data))
-	binary.LittleEndian.PutUint64(blob, events[0].Time)
-	binary.LittleEndian.PutUint64(blob[8:], events[len(events)-1].Time)
+	if len(events) > 0 {
+		binary.LittleEndian.PutUint64(blob, events[0].Time)
+		binary.LittleEndian.PutUint64(blob[8:], events[len(events)-1].Time)
+	}
 	blob = append(blob, data...)
 	f, err := s.open(true)
 	if err != nil {
@@ -170,8 +186,12 @@ func (s Store) AppendIndexed(expected string, events []Event, page int) (Head, e
 	if head.Digest != expected {
 		return Head{}, errors.New("timeline advanced since recall")
 	}
-	if events[0].Time < head.Last {
+	if len(events) > 0 && events[0].Time < head.Last {
 		return Head{}, errors.New("time moved backwards")
 	}
-	return s.writeFrame(f, head, events, "FTG1", blob)
+	version := "FTG1"
+	if v1 {
+		version = "FTG2"
+	}
+	return s.writeFrame(f, head, events, version, blob)
 }

@@ -2,8 +2,11 @@ package timeline
 
 import (
 	"errors"
+	"fmt"
 	"io"
 )
+
+var errBatchV1 = fmt.Errorf("expected 1 to %d events", MaxBlockV1)
 
 // Stream verifies the existing chain once and holds the exclusive seat lock
 // through EOF. The first acknowledgement is the verified starting head.
@@ -11,7 +14,24 @@ import (
 // If delivery of an acknowledgement fails, inspect the head before retrying.
 // Callbacks must not re-enter the same store while its lock is held.
 func (s Store) Stream(expected string, batch int, r io.Reader, ack func(Head) error) error {
-	if batch < 1 || batch > MaxBlock {
+	return s.stream(expected, batch, r, ack, false)
+}
+
+// StreamV1 behaves like Stream, accepting batch sizes of 1..MaxBlockV1 and
+// committing FTM3/FTR2 frames.
+func (s Store) StreamV1(expected string, batch int, r io.Reader, ack func(Head) error) error {
+	return s.stream(expected, batch, r, ack, true)
+}
+
+func (s Store) stream(expected string, batch int, r io.Reader, ack func(Head) error, v1 bool) error {
+	limit := MaxBlock
+	if v1 {
+		limit = MaxBlockV1
+	}
+	if batch < 1 || batch > limit {
+		if v1 {
+			return errBatchV1
+		}
 		return errSize
 	}
 	if r == nil || ack == nil {
@@ -44,11 +64,11 @@ func (s Store) Stream(expected string, batch int, r io.Reader, ack func(Head) er
 		if err != nil {
 			return err
 		}
-		encoded, err := EncodeV2(rows)
+		encoded, err := encode(rows, true, v1)
 		if err != nil {
 			return err
 		}
-		head, err = s.write(f, head, rows, encoded)
+		head, err = s.write(f, head, rows, encoded, v1)
 		if err != nil {
 			return err
 		}

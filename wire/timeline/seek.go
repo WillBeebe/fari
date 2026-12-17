@@ -18,16 +18,31 @@ func fingerprint(observation uint64) uint32 {
 // Pack writes an FGI1 lookup table and independent V2 pages in insertion
 // order. Timestamps may reset between pages, never inside one page.
 func Pack(events []Event, page int) ([]byte, error) {
+	return pack(events, page, false)
+}
+
+// PackV2 writes an FGI2 lookup table and independent V3 pages in insertion
+// order, supporting 0..MaxIndexRows events and 1..MaxBlockV1 rows per page
+// (Fari 2 / limits.V1.MemoryPageRows).
+func PackV2(events []Event, page int) ([]byte, error) {
+	return pack(events, page, true)
+}
+
+func pack(events []Event, page int, v2 bool) ([]byte, error) {
 	n := len(events)
-	if n < 1 || n > MaxIndexRows || page < 1 || page > MaxBlock {
+	maxPage, minRows, magic, hdr := MaxBlock, 1, "FGI1", 34
+	if v2 {
+		maxPage, minRows, magic, hdr = MaxBlockV1, 0, "FGI2", 36
+	}
+	if n < minRows || n > MaxIndexRows || page < 1 || page > maxPage {
 		return nil, errIndex
 	}
 	pages := (n + page - 1) / page
 	offsets := 16 + 8*n
 	start := offsets + 4*(pages+1)
-	data := make([]byte, start, start+8*n+34*pages)
+	data := make([]byte, start, start+8*n+hdr*pages)
 	le := binary.LittleEndian
-	copy(data, "FGI1")
+	copy(data, magic)
 	le.PutUint32(data[4:], uint32(n))
 	le.PutUint32(data[8:], uint32(page))
 	le.PutUint32(data[12:], uint32(pages))
@@ -45,7 +60,13 @@ func Pack(events []Event, page int) ([]byte, error) {
 	}
 	for p := range pages {
 		lo := p * page
-		chunk, err := EncodeV2(events[lo:min(lo+page, n)])
+		var chunk []byte
+		var err error
+		if v2 {
+			chunk, err = EncodeV3(events[lo:min(lo+page, n)])
+		} else {
+			chunk, err = EncodeV2(events[lo:min(lo+page, n)])
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -61,18 +82,31 @@ func Pack(events []Event, page int) ([]byte, error) {
 type Index struct {
 	data, pairs, offsets []byte
 	n, page              int
+	v2                   bool
 }
 
 // OpenIndex checks metadata and the row permutation, without decoding any
-// events. FGI1 relies on its enclosing storage for integrity. A damaged
-// payload may remain undetected until a query reaches the affected page.
+// events. Both FGI1 (v0, up to MaxBlock rows/page) and FGI2 (v1, up to
+// MaxBlockV1 rows/page) are supported; FGI1/FGI2 rely on their enclosing
+// storage for integrity. A damaged payload may remain undetected until a query
+// reaches the affected page.
 func OpenIndex(data []byte) (*Index, error) {
-	if len(data) < 16 || string(data[:4]) != "FGI1" {
+	if len(data) < 16 {
+		return nil, errIndex
+	}
+	var v2 bool
+	var maxPage, minRows, hdr int
+	switch string(data[:4]) {
+	case "FGI1":
+		v2, maxPage, minRows, hdr = false, MaxBlock, 1, 34
+	case "FGI2":
+		v2, maxPage, minRows, hdr = true, MaxBlockV1, 0, 36
+	default:
 		return nil, errIndex
 	}
 	le := binary.LittleEndian
 	n, page, pages := int(le.Uint32(data[4:])), int(le.Uint32(data[8:])), int(le.Uint32(data[12:]))
-	if n < 1 || n > MaxIndexRows || page < 1 || page > MaxBlock || pages != (n+page-1)/page {
+	if n < minRows || n > MaxIndexRows || page < 1 || page > maxPage || pages != (n+page-1)/page {
 		return nil, errIndex
 	}
 	base := 16 + 8*n
@@ -80,7 +114,7 @@ func OpenIndex(data []byte) (*Index, error) {
 	if len(data) < start {
 		return nil, errIndex
 	}
-	idx := &Index{data: data, pairs: data[16:base], offsets: data[base:start], n: n, page: page}
+	idx := &Index{data: data, pairs: data[16:base], offsets: data[base:start], n: n, page: page, v2: v2}
 	if int(le.Uint32(idx.offsets)) != start {
 		return nil, errIndex
 	}
@@ -88,7 +122,16 @@ func OpenIndex(data []byte) (*Index, error) {
 	for p := range pages {
 		next := int(le.Uint32(idx.offsets[4*(p+1):]))
 		count := min(n-p*page, page)
-		if next < prev+34 || next > len(data) || next > prev+34+39*(count-1) || int(binary.BigEndian.Uint16(data[prev:])) != count {
+		if next < prev+hdr || next > len(data) || next > prev+hdr+39*(count-1) {
+			return nil, errIndex
+		}
+		var pageCount uint32
+		if v2 {
+			pageCount = binary.BigEndian.Uint32(data[prev:])
+		} else {
+			pageCount = uint32(binary.BigEndian.Uint16(data[prev:]))
+		}
+		if pageCount != uint32(count) {
 			return nil, errIndex
 		}
 		prev = next
@@ -125,6 +168,9 @@ func (x *Index) decodePage(page int) ([]Event, error) {
 	offsets := x.offsets[page*4:][:8]
 	lo := int(binary.LittleEndian.Uint32(offsets))
 	hi := int(binary.LittleEndian.Uint32(offsets[4:]))
+	if x.v2 {
+		return DecodeV3(x.data[lo:hi])
+	}
 	return DecodeV2(x.data[lo:hi])
 }
 

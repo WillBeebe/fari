@@ -11,8 +11,11 @@ import (
 	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 )
 
-// MaxBlock bounds the allocation an untrusted count can request.
+// MaxBlock bounds the allocation an untrusted v0 (Fari 1) count can request.
 var MaxBlock = limits.V0.MemoryPageRows
+
+// MaxBlockV1 bounds the allocation an untrusted v1 (Fari 2) count can request.
+var MaxBlockV1 = limits.V1.MemoryPageRows
 
 // Event records a nanosecond timestamp, two application-defined symbols, and
 // a finite confidence between zero and one. Even the sign of zero is preserved.
@@ -22,9 +25,10 @@ type Event struct {
 }
 
 var (
-	errEvent = errors.New("invalid timeline timestamp or confidence")
-	errSize  = fmt.Errorf("expected 1 to %d events", MaxBlock)
-	errBlock = errors.New("invalid or noncanonical timeline block")
+	errEvent  = errors.New("invalid timeline timestamp or confidence")
+	errSize   = fmt.Errorf("expected 1 to %d events", MaxBlock)
+	errSizeV1 = fmt.Errorf("expected 0 to %d events", MaxBlockV1)
+	errBlock  = errors.New("invalid or noncanonical timeline block")
 )
 
 func (e Event) valid() bool {
@@ -254,25 +258,45 @@ func (r *bitReader) xor(prev *window) uint64 {
 
 // Encode applies delta-of-delta time coding and three independent XOR
 // windows. Each block begins with a verbatim event and resets the windows.
-func Encode(events []Event) ([]byte, error) { return encode(events, false) }
+func Encode(events []Event) ([]byte, error) { return encode(events, false, false) }
 
 // EncodeV2 changes only the time escape, storing its exact zigzag width.
-func EncodeV2(events []Event) ([]byte, error) { return encode(events, true) }
+func EncodeV2(events []Event) ([]byte, error) { return encode(events, true, false) }
 
-func encode(events []Event, v2 bool) ([]byte, error) {
-	if len(events) == 0 || len(events) > MaxBlock {
+// EncodeV3 encodes a Fari 2 (limits.V1.MemoryPageRows) block using a big-endian
+// uint32 row count (0..MaxBlockV1) to avoid uint16 overflow at 65,536, followed
+// by the same verbatim first event and V2 zigzag time-escape bitstream when
+// non-empty. An empty block is encoded as four zero bytes.
+func EncodeV3(events []Event) ([]byte, error) { return encode(events, true, true) }
+
+func encode(events []Event, v2, wide bool) ([]byte, error) {
+	countSize := 2
+	if wide {
+		if len(events) > MaxBlockV1 {
+			return nil, errSizeV1
+		}
+		if len(events) == 0 {
+			return make([]byte, 4), nil
+		}
+		countSize = 4
+	} else if len(events) == 0 || len(events) > MaxBlock {
 		return nil, errSize
 	}
 	prev := events[0]
 	if !prev.valid() {
 		return nil, errEvent
 	}
-	buf := make([]byte, 34, 34+(len(events)-1)*8)
-	binary.BigEndian.PutUint16(buf, uint16(len(events)))
-	binary.BigEndian.PutUint64(buf[2:], prev.Time)
-	binary.BigEndian.PutUint64(buf[10:], prev.Observation)
-	binary.BigEndian.PutUint64(buf[18:], prev.Decision)
-	binary.BigEndian.PutUint64(buf[26:], math.Float64bits(prev.Confidence))
+	hdr := countSize + 32
+	buf := make([]byte, hdr, hdr+(len(events)-1)*8)
+	if wide {
+		binary.BigEndian.PutUint32(buf, uint32(len(events)))
+	} else {
+		binary.BigEndian.PutUint16(buf, uint16(len(events)))
+	}
+	binary.BigEndian.PutUint64(buf[countSize:], prev.Time)
+	binary.BigEndian.PutUint64(buf[countSize+8:], prev.Observation)
+	binary.BigEndian.PutUint64(buf[countSize+16:], prev.Decision)
+	binary.BigEndian.PutUint64(buf[countSize+24:], math.Float64bits(prev.Confidence))
 	w := bitWriter{dst: buf}
 	var obs, decision, confidence window
 	var lastDelta int64
@@ -297,31 +321,59 @@ func encode(events []Event, v2 bool) ([]byte, error) {
 }
 
 // Decode accepts exactly one complete canonical block with zero padding.
-func Decode(buf []byte) ([]Event, error) { return decode(buf, false) }
+func Decode(buf []byte) ([]Event, error) { return decode(buf, false, false) }
 
 // DecodeV2 decodes the variable-width time escape. The caller must know
 // the block version: the outer container carries the version marker.
-func DecodeV2(buf []byte) ([]Event, error) { return decode(buf, true) }
+func DecodeV2(buf []byte) ([]Event, error) { return decode(buf, true, false) }
 
-func decode(buf []byte, v2 bool) ([]Event, error) {
-	if len(buf) < 34 {
-		return nil, errBlock
+// DecodeV3 decodes a canonical Fari 2 block written by EncodeV3 (0..MaxBlockV1
+// rows with a big-endian uint32 count and V2 zigzag time escape).
+func DecodeV3(buf []byte) ([]Event, error) { return decode(buf, true, true) }
+
+func decode(buf []byte, v2, wide bool) ([]Event, error) {
+	var n, countSize int
+	if wide {
+		if len(buf) < 4 {
+			return nil, errBlock
+		}
+		raw := binary.BigEndian.Uint32(buf)
+		if raw > uint32(MaxBlockV1) {
+			return nil, errSizeV1
+		}
+		n = int(raw)
+		if n == 0 {
+			if len(buf) != 4 {
+				return nil, errBlock
+			}
+			return []Event{}, nil
+		}
+		countSize = 4
+	} else {
+		if len(buf) < 34 {
+			return nil, errBlock
+		}
+		n = int(binary.BigEndian.Uint16(buf))
+		if n == 0 || n > MaxBlock {
+			return nil, errSize
+		}
+		countSize = 2
 	}
-	n := int(binary.BigEndian.Uint16(buf))
-	if n == 0 || n > MaxBlock {
-		return nil, errSize
+	hdr := countSize + 32
+	if len(buf) < hdr {
+		return nil, errBlock
 	}
 	// Beyond the first two rows, even an unchanged sample needs four bits.
-	if n >= 2 && (len(buf)-34)*8 < 66+(n-2)*4 {
+	if n >= 2 && (len(buf)-hdr)*8 < 66+(n-2)*4 {
 		return nil, errBlock
 	}
-	prev := Event{binary.BigEndian.Uint64(buf[2:]), binary.BigEndian.Uint64(buf[10:]), binary.BigEndian.Uint64(buf[18:]), math.Float64frombits(binary.BigEndian.Uint64(buf[26:]))}
+	prev := Event{binary.BigEndian.Uint64(buf[countSize:]), binary.BigEndian.Uint64(buf[countSize+8:]), binary.BigEndian.Uint64(buf[countSize+16:]), math.Float64frombits(binary.BigEndian.Uint64(buf[countSize+24:]))}
 	if !prev.valid() {
 		return nil, errEvent
 	}
 	events := make([]Event, n)
 	events[0] = prev
-	r := bitReader{src: buf[34:]}
+	r := bitReader{src: buf[hdr:]}
 	var obs, decision, confidence window
 	var delta int64
 	for i := 1; i < n; i++ {
