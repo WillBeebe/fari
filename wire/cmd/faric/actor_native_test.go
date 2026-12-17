@@ -58,9 +58,9 @@ func TestNativeActors(t *testing.T) {
 		t.Fatal("failed program wrote audio")
 	}
 	for name, e := range map[string]timeline.Event{
-		"ada":        {Observation: 0x110, Decision: 0x101, Confidence: 1},
-		"luna":       {Observation: 0x120, Decision: 0x102, Confidence: 0.75},
-		"somerville": {Observation: 0x130, Decision: 0x103, Confidence: 0.74},
+		"caller":   {Observation: 0x110, Decision: 0x101, Confidence: 1},
+		"worker_a": {Observation: 0x120, Decision: 0x102, Confidence: 0.75},
+		"worker_b": {Observation: 0x130, Decision: 0x103, Confidence: 0.74},
 	} {
 		store := timeline.Store{Dir: filepath.Join(dir, "sensory"), Seat: name}
 		if _, err := store.AppendIndexed("", []timeline.Event{e}, 16); err != nil {
@@ -78,10 +78,10 @@ func TestNativeActors(t *testing.T) {
 		ticket, kind string
 		req, res     []uint16
 	}{
-		{"river", "which", []uint16{0, 1}, []uint16{3, 0}},
-		{"moon", "refer", []uint16{0, 1}, []uint16{0, 2}},
-		{"to_river", "echo", []uint16{3, 0}, []uint16{0, 1}},
-		{"to_moon", "echo", []uint16{0, 2}, []uint16{0, 1}},
+		{"right", "which", []uint16{0, 1}, []uint16{3, 0}},
+		{"left", "refer", []uint16{0, 1}, []uint16{0, 2}},
+		{"to_right", "echo", []uint16{3, 0}, []uint16{0, 1}},
+		{"to_left", "echo", []uint16{0, 2}, []uint16{0, 1}},
 	} {
 		got := results[i]
 		if got.Ticket != want.ticket || got.Response.Kind != want.kind || !slices.Equal(got.Request.Tokens, want.req) || !slices.Equal(got.Response.Tokens, want.res) {

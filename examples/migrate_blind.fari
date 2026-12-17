@@ -1,0 +1,56 @@
+fari 1
+# Select fresh memory words after both binaries have been compiled.
+memory sensory
+    codec gorilla
+    retain 1
+    persist
+end
+
+supervisor root restarts 1
+supervisor workers under root restarts 2
+spawn caller_a under root
+spawn caller_b under root
+spawn relay as listener under workers
+
+when listener receives <teach> as phrase
+    reply <refer> $decision
+end
+
+when listener receives <say> as cue
+    if cue == observation
+        reply <refer> $decision
+    else
+        reply <echo> $previous
+    end
+end
+
+when caller_b receives <say> as note
+    reply <echo> $note
+end
+
+# Both messages reach relay before its mailbox pauses.
+first = send caller_a to relay <teach> $decision
+second = send caller_b to relay <teach> $decision
+await second
+await first
+
+# These two requests must wait for the new owner.
+pause relay
+east = send caller_a to relay <say> $observation
+west = send caller_b to relay <say> $observation
+aside = send caller_a to caller_b <say> "still here"
+await aside
+migrate relay to node_b
+
+await west
+await east
+
+# New traffic has to reach that same owner and see the newer state.
+morning = send caller_a to relay <say> "again"
+evening = send caller_b to relay <say> "again"
+await morning
+await evening
+
+# Verify relay retains its own saved decision alongside both senders.
+self_check = send caller_a to relay <say> "home"
+await self_check

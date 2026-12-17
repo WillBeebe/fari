@@ -58,8 +58,8 @@ builds work without `faric` installed.
 
 ## Boundaries and honest limits
 
-- Fari is experimental software and has not received an independent third-party
-  security audit. Redistribution license selection for `fari` is pending.
+- Fari is experimental software licensed under Apache-2.0 and has not received
+  an independent third-party security audit.
 - A matching Nexum graph root proves shared bytes, signer identity, order, and
   causal references. It does not prove semantic agreement or grant authority.
 - Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext at

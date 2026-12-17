@@ -31,15 +31,15 @@ func TestNativeMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("FARI_WIRE", module)
-	src, err := os.ReadFile(filepath.Join(module, "..", "examples", "luna.fari"))
+	src, err := os.ReadFile(filepath.Join(module, "..", "examples", "migrate.fari"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	file, bin := filepath.Join(dir, "luna.fari"), filepath.Join(dir, "luna")
-	local := bytes.Replace(src, []byte("migrate luna to elora"), []byte("migrate luna to local"), 1)
+	file, bin := filepath.Join(dir, "migrate.fari"), filepath.Join(dir, "migrate")
+	local := bytes.Replace(src, []byte("migrate relay to node_b"), []byte("migrate relay to local"), 1)
 	if bytes.Equal(src, local) {
-		t.Fatal("missing migration in Luna example")
+		t.Fatal("missing migration in migrate example")
 	}
 	if err := os.WriteFile(file, local, 0600); err != nil {
 		t.Fatal(err)
@@ -91,13 +91,13 @@ func checkMigrationSong(t *testing.T, data []byte) {
 	t.Helper()
 	// Transcript order follows await. Remote execution follows mailbox order.
 	want := []struct{ ticket, from, to, request, kind, reply string }{
-		{"second", "somerville", "luna", "indigo", "refer", "kept"},
-		{"first", "ada", "luna", "amber", "refer", "kept"},
-		{"aside", "ada", "somerville", "still here", "echo", "still here"},
-		{"west", "somerville", "luna", "dusk", "echo", "indigo"},
-		{"east", "ada", "luna", "dawn", "echo", "amber"},
-		{"morning", "ada", "luna", "again", "echo", "dawn"},
-		{"evening", "somerville", "luna", "again", "echo", "dusk"},
+		{"second", "caller_b", "relay", "indigo", "refer", "kept"},
+		{"first", "caller_a", "relay", "amber", "refer", "kept"},
+		{"aside", "caller_a", "caller_b", "still here", "echo", "still here"},
+		{"west", "caller_b", "relay", "dusk", "echo", "indigo"},
+		{"east", "caller_a", "relay", "dawn", "echo", "amber"},
+		{"morning", "caller_a", "relay", "again", "echo", "dawn"},
+		{"evening", "caller_b", "relay", "again", "echo", "dusk"},
 	}
 	symbols := func(s string) []uint16 {
 		var words []uint16
@@ -147,7 +147,7 @@ func readMigrationEvents(t *testing.T, path string) map[string][]migrationEvent 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e.Actor == "luna" {
+		if e.Actor == "relay" {
 			byAction[e.Action] = append(byAction[e.Action], e)
 		}
 	}
@@ -157,7 +157,7 @@ func checkMigrationRecovery(t *testing.T, first, replay string) {
 	t.Helper()
 	events := readMigrationEvents(t, first)
 	owners, stops, restarts, remote := events["owner"], events["interrupted"], events["restart"], events["remote"]
-	if len(owners) != 2 || len(stops) != 1 || len(restarts) != 1 || restarts[0].Supervisor != "voices" || len(remote) != 4 {
+	if len(owners) != 2 || len(stops) != 1 || len(restarts) != 1 || restarts[0].Supervisor != "workers" || len(remote) != 4 {
 		t.Fatalf("unexpected recovery sequence in %s: %+v", first, events)
 	}
 	before, stop, after := owners[0], stops[0], owners[1]

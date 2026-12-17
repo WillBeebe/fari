@@ -5,9 +5,9 @@ memory sensory
     persist
 end
 
-spawn ada
-spawn luna as listener
-spawn somerville as listener
+spawn caller
+spawn worker_a as listener
+spawn worker_b as listener
 
 when listener receives <say> as phrase
     if confident 0.75
@@ -33,12 +33,12 @@ when listener receives <teach> as phrase
     end
 end
 
-moon = send ada to luna <say> $decision
-river = send ada to somerville <say> $decision
-from_river = await river
-from_moon = await moon
+left = send caller to worker_a <say> $decision
+right = send caller to worker_b <say> $decision
+from_right = await right
+from_left = await left
 
-to_moon = send ada to luna <teach> $from_moon
-to_river = send ada to somerville <teach> $from_river
-await to_river
-await to_moon
+to_left = send caller to worker_a <teach> $from_left
+to_right = send caller to worker_b <teach> $from_right
+await to_right
+await to_left

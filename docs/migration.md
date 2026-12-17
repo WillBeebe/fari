@@ -1,43 +1,43 @@
 # Moving a live listener
 
-Ada and Somerville send different words to Luna on one machine. Her supervisor pauses her mailbox, accepts another word from each sender, then moves her to a second machine. A replacement process on that machine has to recover a saved answer and deliver it before the next turn.
+`caller_a` and `caller_b` send different words to `relay` on one machine. Its supervisor pauses `relay`'s mailbox, accepts another word from each sender, then moves `relay` to a second machine. A replacement process on that machine recovers a saved answer and delivers it before the next turn.
 
-[Read the complete conversation](../examples/luna.fari) · [Use words chosen after compilation](../examples/luna_blind.fari) · [Actor reference](actors.md)
+[Read the complete conversation](../examples/migrate.fari) · [Use words chosen after compilation](../examples/migrate_blind.fari) · [Actor reference](actors.md)
 
 ```fari
-supervisor house restarts 1
-supervisor voices under house restarts 2
-spawn ada under house
-spawn somerville under house
-spawn luna as listener under voices
+supervisor root restarts 1
+supervisor workers under root restarts 2
+spawn caller_a under root
+spawn caller_b under root
+spawn relay as listener under workers
 ```
 
-Here is the handoff from the first example. Older calls to or from Luna have already been awaited.
+Here is the handoff from the first example. Older calls to or from `relay` have already been awaited.
 
 ```fari
-pause luna
-east = send ada to luna <say> "dawn"
-west = send somerville to luna <say> "dusk"
-aside = send ada to somerville <say> "still here"
+pause relay
+east = send caller_a to relay <say> "dawn"
+west = send caller_b to relay <say> "dusk"
+aside = send caller_a to caller_b <say> "still here"
 await aside
-migrate luna to elora
+migrate relay to node_b
 
 await west
 await east
 ```
 
-The local conversation continues while Luna is paused. Her mailbox processes `east` before `west`, even though the coordinator consumes `west` first.
+The local conversation continues while `relay` is paused. Its mailbox processes `east` before `west`, even though the coordinator consumes `west` first.
 
 ## What survives
 
 * **Supervision.** Declare parents before children. A supervisor can authorize 0–16 one-for-one restarts per controller lifetime. A failed activation draws from the nearest available budget, then its ancestors. A successful turn does not replenish a budget. Healthy siblings continue. A panicking local handler restarts from durable state. A failed remote delivery can restart its worker and retry the same ticket. Application rejections, exhaustion or a failed reconnect stop the run.
 * **Mailbox.** A submitted local request enters a bounded persistent FIFO. On the owning machine, consuming the head, changing the sender’s previous word and caching the reply are one file commit. A later matching attempt retrieves the cached reply. Reusing a ticket with a different payload or sender fails. This protects the committed application step. Pure handler code may execute again after a crash before commit. Keep external side effects outside handlers.
-* **Migration.** Only a supervised actor at a clean turn boundary may pause. Use `resume luna` for local delivery or `migrate luna to elora` for a one-way move. While paused, new requests queue without invoking a handler. New post-move requests go to the destination. The actor can answer there. This version allows one move per listener and one configured destination per invocation. The coordinator cannot originate new sends under a paused or departed actor’s name.
+* **Migration.** Only a supervised actor at a clean turn boundary may pause. Use `resume relay` for local delivery or `migrate relay to node_b` for a one-way move. While paused, new requests queue without invoking a handler. New post-move requests go to the destination. The actor can answer there. This version allows one move per listener and one configured destination per invocation. The coordinator cannot originate new sends under a paused or departed actor’s name.
 * **Replay.** The same executable and directory identify a bounded conversation. Restarting the program replays its schedule against saved tickets. A new private directory starts an independent conversation. Changes to the source digest require a new mailbox. Restart budgets reset with the controller process.
 
 ## Ownership and trust
 
-The operator supplies an SSH alias and an absolute binary path with `-peer elora=/path/to/worker`. The program can name the destination. It cannot supply a shell command. Use a trusted peer, a known SSH host key and the same Fari source and runtime revision at both ends. SSH authenticates the host and carries a bidirectional byte stream. Two Comlink handsets join across it and establish an encrypted call. No public service, listening TCP port or forwarded SSH agent is required.
+The operator supplies an SSH alias and an absolute binary path with `-peer node_b=/path/to/worker`. The program can name the destination. It cannot supply a shell command. Use a trusted peer, a known SSH host key and the same Fari source and runtime revision at both ends. SSH authenticates the host and carries a bidirectional byte stream. Two Comlink handsets join across it and establish an encrypted call. No public service, listening TCP port or forwarded SSH agent is required.
 
 1. Before moving state, the old owner persists a retirement record bound to the endpoint and transfer digest. Subsequent local activation is refused. Previously completed work is replayable.
 2. A signed checkpoint carries the role, actor and program identity, latest sensory words and confidence if present, per-sender history, pending requests and spent ticket IDs. Raw timelines, unrelated mailboxes and signing keys stay on the origin.
@@ -47,7 +47,7 @@ The operator supplies an SSH alias and an absolute binary path with `-peer elora
 
 This is cooperative ownership transfer between two trusted machines. A partition can stall the conversation. There is no automatic failback, consensus protocol, arbitrary process-memory transfer or defense against an administrator rolling files back. The controller schedules an isolated worker over stdio and joins it at exit. Its mailbox remains on disk. It can resume on a later invocation.
 
-Keep both directories private. Each mailbox uses a separate exclusive lock, checksum-linked snapshots, file sync, atomic replacement and directory sync. The store checks file ownership and permissions. Data at rest is **plaintext**. The event file contains metadata and hashes. Receipts, mailboxes and WAVs reveal the symbols. Neither the test nor the actor runtime grants access to a permanent Mother identity.
+Keep both directories private. Each mailbox uses a separate exclusive lock, checksum-linked snapshots, file sync, atomic replacement and directory sync. The store checks file ownership and permissions. Data at rest is **plaintext**. The event file contains metadata and hashes. Receipts, mailboxes and WAVs reveal the symbols. Neither the test nor the actor runtime grants access to a permanent signing identity outside the run.
 
 ## Local rehearsal
 
@@ -55,7 +55,7 @@ Build [faric](source.md#five-lines-to-a-server) first. Run these commands from t
 
 ```sh
 out=$(mktemp -d)
-sed 's/migrate luna to elora/migrate luna to local/' examples/luna.fari > "$out/local.fari"
+sed 's/migrate relay to node_b/migrate relay to local/' examples/migrate.fari > "$out/local.fari"
 bin/faric run "$out/local.fari" -mailbox "$out/state" -peer local=loopback \
   -interrupt-after east -events "$out/events" -text
 bin/faric run "$out/local.fari" -mailbox "$out/state" -peer local=loopback \
@@ -66,44 +66,41 @@ Default dual execution uses separate `go` and `rust` mailbox subdirectories and 
 
 `-interrupt-after east` is an optional controlled exit. The worker commits that ticket, reports only the commit metadata, then exits before sending its signed answer. The supervisor starts a new process, which must recover the cached answer. Omit the option for ordinary operation and replay.
 
-## Two-machine experiment
+## Two-machine run
 
-The [harness](../bench/actors/migrate.py) requires Python 3.11+, a Mac with both target toolchains and an authorized Linux x86-64 SSH peer named `elora`. Use a new private remote directory for each build. Keep the path stable for subsequent replay.
+Build the controller locally and cross-compile the worker for your authorized SSH peer (for example `node_b`, Linux x86-64). Use a fresh private remote directory for each build, and keep the path stable for subsequent replay.
 
 ```sh
 set -eu
 umask 077
 out=$(mktemp -d)
 go -C wire build -mod=readonly -trimpath -o ../bin/faric ./cmd/faric
-go -C wire build -mod=readonly -trimpath -o ../bin/faritime ./cmd/faritime
-bin/faric build -o "$out/luna" examples/luna_blind.fari
-bin/faric go -o "$out/worker.go" examples/luna_blind.fari
+bin/faric build -o "$out/migrate" examples/migrate_blind.fari
+bin/faric go -o "$out/worker.go" examples/migrate_blind.fari
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C wire build -mod=readonly \
   -trimpath -buildvcs=false -o "$out/worker" "$out/worker.go"
 
-remote=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes elora \
-  'umask 077; mkdir -p "$HOME/.local/share/fari"; mktemp -d "$HOME/.local/share/fari/luna-XXXXXXXX"')
+remote=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes node_b \
+  'umask 077; mkdir -p "$HOME/.local/share/fari"; mktemp -d "$HOME/.local/share/fari/relay-XXXXXXXX"')
 digest=$(shasum -a 256 "$out/worker" | awk '{print $1}')
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes elora \
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes node_b \
   "set -eu; umask 077; cd '$remote'; set -C; cat > worker; echo '$digest  worker' | sha256sum -c -; chmod 700 worker" < "$out/worker"
 
-python3 bench/actors/migrate.py "$out/luna" "elora=$remote/worker" "$out/run"
-python3 bench/actors/flight_report.py "$out/run" blind
+"$out/migrate" -mailbox "$out/mailboxes" -memory "$MEMORY" \
+  -peer "node_b=$remote/worker" -interrupt-after east -events "$out/first" -text
+"$out/migrate" -mailbox "$out/mailboxes" -memory "$out/absent" \
+  -peer "node_b=$remote/worker" -events "$out/replay" -text
 ```
 
-Open `$out/run/index.html`. The harness samples five distinct test words after compilation, creates three isolated Gorilla timelines and runs both controllers against a Linux Go worker. It starts both controllers again with the same mailboxes and an absent input directory. It checks both senders’ previous words, Luna’s own saved decision, the original and replacement process IDs, the recovered digest, reply links, ordering and application counts. The two controllers use separate actor lifetimes. The remote worker stores its state under `worker.mailboxes/LIFE/luna.fmb`.
+The first run populates per-sender history, pauses `relay`, migrates its mailbox to `node_b` (stored under `worker.mailboxes/LIFE/relay.fmb`), interrupts after committing `east`, and restarts the remote worker to recover the cached reply. The second run replays against the saved mailboxes with an absent input directory and leaves the final mailbox digest unchanged. If the destination is missing, preserve the source retirement record and recover the matching destination from its authoritative storage. Creating a new directory starts a different actor.
 
-To inspect a saved run again, keep the executable, endpoint and state paths unchanged. For example, replay the Go controller with `"$out/luna" -mailbox "$out/run/mailboxes/go" -memory "$out/run/absent" -peer "elora=$remote/worker" -text`. If the destination is missing, preserve the source retirement record and recover the matching destination from its authoritative storage. Creating a new directory starts a different actor.
+## Sample fresh-word trace
 
-## December 16, 2026
+In a verified fresh-word run (rows follow the logical conversation; transcripts and audio follow await order), both Go and Rust controllers recorded:
 
-In the first fresh-word run, both controllers produced these exchanges. Rows follow the logical conversation. The report and audio follow await order.
-
-| Sender | Before migration | Queued during pause | Answer from Elora | Answer to “again” |
+| Sender | Before migration | Queued during pause | Answer from `node_b` | Answer to “again” |
 | --- | --- | --- | --- | --- |
-| Ada | moss | velvet | moss | velvet |
-| Somerville | dusk | willow | dusk | willow |
+| `caller_a` | moss | velvet | moss | velvet |
+| `caller_b` | dusk | willow | dusk | willow |
 
-Luna answered “home” with her own earlier decision, “ember”. In both executions the first process on Elora stopped after committing Ada’s queued message. The replacement returned the cached answer from the same mailbox digest. Five remote turns had committed by the end. Replaying all eight exchanges left that digest unchanged. A repeat with fresh inputs produced “marble” for Ada and “ribbon” for Somerville on the shared cue.
-
-These results test programmed continuity across a machine change and process failures. They do not establish autonomous personality or model-independent judgment.
+`relay` answered `self_check` (`"home"`) with its own earlier decision (`"ember"`). The replacement worker returned the cached answer from the same mailbox digest after the controlled interruption, and replaying all eight exchanges left that digest unchanged.

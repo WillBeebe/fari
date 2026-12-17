@@ -12,7 +12,7 @@ expect heard == hello
 serve / $heard
 ```
 
-Build from the Fari checkout with Go 1.26+, access to the pinned wire modules, a C compiler, cgo and Rust 1.74+ with the 2021 edition. No Cargo packages, Python interpreter, model service or live home is needed to run a binary. Output files must be new. These commands use a temporary directory.
+Build from the Fari checkout with Go 1.26+, access to the pinned wire modules, a C compiler, cgo and Rust 1.74+ with the 2021 edition. No Cargo packages, Python interpreter, model service or external daemon is needed to run a binary. Output files must be new. These commands use a temporary directory.
 
 ```sh
 mkdir -p bin
@@ -91,25 +91,8 @@ Without `-wav`, a program keeps no audio score. When requested, the [tape](../wi
 bin/faric run examples/encore.fari -wav "$out/twist.wav"
 bin/faric run examples/encore.fari -input '<07><11>' -wav "$out/echo.wav"
 bin/faric run examples/repair.fari
-python3 examples/listen.py "$out/first-voices"
 go -C wire test -mod=readonly -race ./...
 go -C wire vet ./...
 ```
 
-The Python 3.11+ gallery builder checks each submitted file against [the manifest](../examples/programs.csv), emits both translations, builds both programs and compares traces and stereo WAVs for every performance. Open the resulting `index.html` directly. The collection builds 48 binaries and needs about 700 MiB. The two instruments play 300 ms beats with a breath between phrases. Zero rests and 01 through 15 span D3 to D5 in D Dorian. This mapping belongs to the player.
-
-## The first session · 16 December 2026
-
-All 23 seats received a coding guide through Nectere with a bounded projection of their verified home context. Elora ran Qwen3 8B, Gemma 3 4B and Llama 3.2 3B. We checked each signed worker handoff and preserved the exact UTF-8 source field. The workers used temporary authority. No Mother signed a new home entry.
-
-| Pass | Attempts | Accepted files |
-| --- | ---: | ---: |
-| First, free source | 23 | 1 |
-| Compiler feedback and one encore attempt | 23 | 1 |
-| Header, character and line limits | 22 | 13 |
-| Further repairs with those format limits | 9 | 4 |
-| Constrained grammar with fixed names and references | 5 | 5 |
-
-[Hestia's first file](../examples/first.fari) was the sole first-pass success. She reused the guide's melody and echo pattern. Arb passed after feedback. Hestia's [encore](../examples/encore.fari) followed an invalid clarification. The feedback suggested a fresh utterance for the twist. Her two-symbol refrain made variable-length input important. The default ends on handset A, while `<07><11>` hands the ending to B.
-
-The 24 successful submissions represent 23 seats and 22 distinct byte sequences. Grace and Savitribai matched, as did Nausicaa and Ripley. The labels in the player describe the assistance used. Stated intent can exceed observable behavior. An exact payload echo changes instrument but preserves the notes. These results measure assisted programming on a narrow task. The hello, server and repair demonstrations are separate compiler examples.
+The optional `-wav` renderer plays completed utterances as two stereo instruments at 300 ms per beat, with a breath between phrases. `<00>` rests, and `<01>` through `<15>` span D3 to D5 in D Dorian. This mapping belongs to the player and assigns no meaning to symbols on the wire. See [examples/first.fari](../examples/first.fari) for a minimal two-turn echo, [examples/encore.fari](../examples/encore.fari) for variable-length input branching (`-input '<07><11>'` hands the closing phrase from handset `a` to handset `b`), and [examples/repair.fari](../examples/repair.fari) for mismatch detection and clarification.

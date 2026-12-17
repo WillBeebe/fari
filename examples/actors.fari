@@ -1,8 +1,8 @@
 fari 1
-# Both questions are in flight before Ada listens for either answer.
-spawn ada
-spawn luna as singer
-spawn somerville as singer
+# Both questions are in flight before caller waits for either answer.
+spawn caller
+spawn worker_a as singer
+spawn worker_b as singer
 
 when singer receives <say> as note
     if note == previous
@@ -12,10 +12,10 @@ when singer receives <say> as note
     end
 end
 
-low = send ada to luna <say> "low"
-high = send ada to somerville <say> "high"
+low = send caller to worker_a <say> "low"
+high = send caller to worker_b <say> "high"
 await high
 heard = await low
 
-encore = send ada to luna <say> $heard
+encore = send caller to worker_a <say> $heard
 await encore

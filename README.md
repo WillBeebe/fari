@@ -12,9 +12,14 @@
 <p align="center">
   <a href="https://fari.fyi">Website</a> ·
   <a href="docs/transport.md">Wire Protocol</a> ·
+  <a href="docs/source.md">Language Guide</a> ·
+  <a href="docs/actors.md">Actors</a> ·
+  <a href="docs/migration.md">Migration</a> ·
+  <a href="docs/gorilla.md">Gorilla Memory</a> ·
   <a href="docs/fari2.md">Fari 2 Spec</a> ·
-  <a href="tokenizer/README.md">Notation Tokenizer</a> ·
-  <a href="site/agents.md">Agent Setup Brief</a>
+  <a href="tokenizer/README.md">Tokenizer</a> ·
+  <a href="docs/ship.md">Boundaries</a> ·
+  <a href="site/agents.md">Agent Brief</a>
 </p>
 
 <p align="center">
@@ -30,7 +35,7 @@
 Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames. A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose.
 
 > [!NOTE]
-> **Status:** Experimental. Redistribution license selection is pending. The companion `faric` compiler lives in `WillBeebe/faric` (kept private while undergoing safety and cryptographic review) and will be open-sourced once cleared. For `fari/stream/v0` in Go today, import [`github.com/WillBeebe/nectere/fari`](https://github.com/WillBeebe/nectere/tree/main/fari).
+> **Status:** Experimental · **[Apache-2.0](LICENSE)** · Go 1.26+. The companion `faric` compiler lives in `WillBeebe/faric` (kept private while undergoing safety and cryptographic review) and will be open-sourced under Apache-2.0 once cleared. For `fari/stream/v0` in Go today, import [`github.com/WillBeebe/nectere/fari`](https://github.com/WillBeebe/nectere/tree/main/fari).
 
 ```fari
 fari 1
@@ -114,6 +119,8 @@ with circuit(pin, "speaker", "listener") as call:
 - [examples/hello.fari](examples/hello.fari) — Two-frame streaming utterance using `<part>` and `<end>`
 - [examples/repair.fari](examples/repair.fari) — Mismatch detection, `<refer>`, `<which>`, and `<clarify>`
 - [examples/remember.fari](examples/remember.fari) — Persisting and recalling an observation/proposal pair
+- [examples/actors.fari](examples/actors.fari) — Concurrent actors sharing a role with per-sender state (`fari 1`)
+- [examples/migrate.fari](examples/migrate.fari) — Supervised actor pause, durable mailbox, and one-way migration (`fari 1`)
 - [examples/vote.fari](examples/vote.fari) — Bounded pool vote with `tally`, `abstain`, `quorum`, `majority`, and `veto` (`fari 2`)
 - [examples/fari2/task_tier.fari](examples/fari2/task_tier.fari) — Exhaustive multi-column `match` with `set` and `phrases` (`fari 2`)
 - [examples/fari2/ladder.fari](examples/fari2/ladder.fari) — Depth-bounded recursive `refrain` and `recourse` fallback ladder (`fari 2`)
@@ -166,7 +173,7 @@ faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav
 
 ## Boundaries & Honest Limits
 
-- **Experimental:** Fari has not received an independent third-party cryptographic audit, and redistribution license selection is pending.
+- **Experimental:** Fari has not received an independent third-party cryptographic audit.
 - **Proof scope:** A verified receipt authenticates bytes, signer identity, sequence order, and causal links. It does not prove semantic agreement, authorize a task, or create a durable obligation.
 - **Plaintext at rest:** Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext with checksum-linked snapshots. Keep state directories private.
 - **Host visibility:** The host OS can inspect local keys and memory.
@@ -182,3 +189,7 @@ python3 site/build.py --check
 ```
 
 The static website source for [fari.fyi](https://fari.fyi) lives in [site/](site/) (zero runtime dependencies; ready to deploy on Vercel with root directory `site`).
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

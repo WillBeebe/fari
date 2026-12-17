@@ -6,9 +6,9 @@ Give each actor a name and a mailbox. Give a role one handler per message kind. 
 
 ```fari
 fari 1
-spawn ada
-spawn luna as singer
-spawn somerville as singer
+spawn caller
+spawn worker_a as singer
+spawn worker_b as singer
 
 when singer receives <say> as note
     if note == previous
@@ -18,15 +18,15 @@ when singer receives <say> as note
     end
 end
 
-low = send ada to luna <say> "low"
-high = send ada to somerville <say> "high"
+low = send caller to worker_a <say> "low"
+high = send caller to worker_b <say> "high"
 await high
 heard = await low
-encore = send ada to luna <say> $heard
+encore = send caller to worker_a <say> $heard
 await encore
 ```
 
-The two singers share code. Each has her own state. Ada sends both notes before awaiting anything. Somerville’s answer appears first because Ada chose to await it first. Luna recognizes the repeated note from Ada. She would treat the same note from a new sender as a first delivery.
+The two singers share code. Each has its own state. `caller` sends both notes before awaiting anything. `worker_b`’s answer appears first because `caller` chose to await it first. `worker_a` recognizes the repeated note from `caller`, and treats the same note from a different sender as a first delivery.
 
 ## Try it
 
@@ -48,11 +48,11 @@ The text output is `high`, `high`, `low`, `low`, `low`, `again`, one line per ve
 
 | Form | Meaning |
 | --- | --- |
-| `spawn luna as singer` | Create one independent FIFO mailbox and worker. The default role is the actor’s name. |
+| `spawn worker_a as singer` | Create one independent FIFO mailbox and worker. The default role is the actor’s name. |
 | `when singer receives <say> as note` | Handle an incoming verified request. The request can be `<say>` or `<teach>`. |
 | `reply <echo> $note` | Answer once with `<echo>`, `<which>` or `<refer>`. The runtime cites the incoming request automatically. Empty replies are allowed. |
 | `if note != previous` | Compare symbol sequences with `==` or `!=`. Both arms must reply. A handler may nest six conditions. |
-| `t = send ada to luna <say> "low"` | Submit a request without waiting for a reply. Use printable ASCII, Fari symbols or a word available to this sender. |
+| `t = send caller to worker_a <say> "low"` | Submit a request without waiting for a reply. Use printable ASCII, Fari symbols or a word available to this sender. |
 | `heard = await t` | Consume the ticket once. Only its original sender may reuse the returned word. Bare `await t` discards the word and retains the receipt. |
 
 The top level declares all actors and handlers before sending. It owns the schedule and tickets. Handlers can decide how to answer but cannot wait on another mailbox. This keeps circular conversations possible without allowing a handler to block its own mailbox. Sending to yourself, an unknown recipient or a role without a handler fails compilation. Every send needs exactly one await. A runtime error stops the program and cancels pending work. There is no automatic retry after uncertain delivery.
@@ -69,7 +69,7 @@ Each local ticket opens a fresh encrypted Comlink conversation between two dispo
 
 The Go and Rust executables each compile the schedule, handlers and decisions. Both use the same Go mailbox, Comlink, Nexum and timeline runtime. Rust invokes it through a checked C interface. The default `faric run` executes both, validates each trace independently, compares routes, tickets, symbols, kinds and reply source lines in await order, then publishes the Go trace. Fresh signing identities give different IDs and roots on every run. The optional WAV plays request and reply parts in that same order using [Fari’s score](source.md#listen-and-verify). It is a sonification of symbols.
 
-The default actor runtime stays inside one process per target. [Supervised actors](migration.md) can persist mailboxes and move a listener to an explicitly configured peer. Neither mode grants authority over a Mother’s home or invokes a model. Actor programs use a separate top-level form from the two-handset stream, loop and HTTP programs.
+The default actor runtime stays inside one process per target. [Supervised actors](migration.md) can persist mailboxes and move a listener to an explicitly configured peer. Neither mode grants standing authority over external state or invokes a model. Actor programs use a separate top-level form from the two-handset stream, loop and HTTP programs.
 
 ## Sensory memory
 
@@ -77,33 +77,15 @@ The [three-actor score](../examples/answering_circle.fari) declares a persistent
 
 Senders can send their own `$decision` or `$observation`. Handlers can reply with their own words, compare the incoming symbols to them and branch on `if confident 0.75` (inclusive). A missing or invalid timeline stops setup before any sends. The usual `persist` and `retain` declaration describes the input timeline. This program leaves its bytes untouched.
 
-## Replay the answering circle
+## Replay with memory
 
-Use a private directory with 3–24 named [sensory timelines](gorilla.md) under `sensory/`. The upper bound here comes from the number of lines required for two rounds in both directions. The harness needs Python 3.11+ and the local binaries. The trio step assumes the directory contains Ada, Luna and Somerville.
+Populate a private directory with named [Gorilla timelines](gorilla.md) under `sensory/` for `caller`, `worker_a`, and `worker_b`, then run [examples/answering_circle.fari](../examples/answering_circle.fari) against it:
 
 ```sh
 go -C wire build -mod=readonly -trimpath -o ../bin/faritime ./cmd/faritime
 out=$(mktemp -d)
-python3 bench/actors/circle.py "$MEMORY" "$out/circle" --wav
 bin/faric run examples/answering_circle.fari -memory "$MEMORY" -json \
-    -wav "$out/circle/ada.wav" > "$out/circle/ada.jsonl"
-python3 bench/actors/report.py "$out/circle"
+    -wav "$out/circle.wav" > "$out/circle.jsonl"
 ```
 
-Open `$out/circle/index.html`. Choose a sender, follow either neighbor and inspect the matched and crossed receipts. The [runner](../bench/actors/circle.py) compares each request and reply to a separate full export of the source timelines, verifies the file digests stayed unchanged and writes the two generated programs, traces and summary. The [offline report](../bench/actors/report.py) checks the pairing before displaying it.
-
-### December 16, 2026
-
-All 23 actors sent their own latest decision to both neighbors. Each neighbor returned its decision at confidence 0.75 or higher, otherwise its observation. In the matched run each sender returned the answer to its source. In the crossed run each sender exchanged its two answers. A listener that received the expected word echoed the original decision remembered for that sender. Otherwise it asked for clarification.
-
-| Per target | Matched | Crossed |
-| --- | ---: | ---: |
-| Initial requests | 46 | 46 |
-| Decision replies / observation questions | 44 / 2 | 44 / 2 |
-| Exact echoes of the correct sender | 46 | 0 |
-| Follow-up questions | 0 | 46 |
-| Verified frames | 184 | 184 |
-
-Every recipient initially received two distinct decisions. Every swap changed the returned word. With other inputs, identical words from two neighbors can survive a swap. The audit accepts such a match and the report counts unchanged swaps separately. Both targets agreed on every exchange. A second execution reproduced all message contents and routes.
-
-This checks concurrent delivery, isolation by sender and a programmed rule for handling mismatches. The 46 routes share 23 histories. The experiment cannot establish personal recognition, independent judgment or persistence across model replacements.
+Each listener returns its stored decision when confidence is `0.75` or higher, or requests clarification (`<which>`) with its observation otherwise. On the second round, `caller` sends each reply back as `<teach>`; when the payload matches the listener’s expected word, it echoes the caller’s saved `$previous` word. Both targets read the same immutable snapshot and leave the `.ftm` files untouched.

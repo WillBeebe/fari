@@ -101,7 +101,7 @@ func TestGoOutput(t *testing.T) {
 	}
 }
 
-func TestHestiaEncore(t *testing.T) {
+func TestEncoreInput(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs native encore")
 	}
