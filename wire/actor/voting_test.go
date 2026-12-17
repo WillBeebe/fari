@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -21,7 +22,7 @@ func asciiWord(s string) []uint16 {
 func TestScriptTallyVotingMixedOutcomes(t *testing.T) {
 	// Pool of 6:
 	//   0: abstains (<which>, Tokens: nil)
-	//   1: late (blocks past 40ms within deadline)
+	//   1: late (blocks until released after TallyGroup's within deadline)
 	//   2: fails (returns handler error)
 	//   3, 4: vote "yes"
 	//   5: votes "no"
@@ -29,10 +30,14 @@ func TestScriptTallyVotingMixedOutcomes(t *testing.T) {
 	yes := asciiWord("yes")
 	no := asciiWord("no")
 	block := asciiWord("block")
+	releaseLate := make(chan struct{})
+	var releaseOnce sync.Once
+	unblockLate := func() { releaseOnce.Do(func() { close(releaseLate) }) }
+	defer unblockLate()
 
 	var out bytes.Buffer
 	var tally Tally
-	err := ExecuteV1([]string{"-timeout", "5s"}, &out, &bytes.Buffer{}, meshTestDigest, "", 0,
+	err := ExecuteV1([]string{"-timeout", "10s"}, &out, &bytes.Buffer{}, meshTestDigest, "", 0,
 		func(s *Script) error {
 			if err := s.Spawn("conductor", "conductor"); err != nil {
 				return err
@@ -44,7 +49,8 @@ func TestScriptTallyVotingMixedOutcomes(t *testing.T) {
 				return err
 			}
 			var err error
-			tally, err = s.TallyGroup("round", 250*time.Millisecond)
+			tally, err = s.TallyGroup("round", 1500*time.Millisecond)
+			unblockLate()
 			if err != nil {
 				return err
 			}
@@ -71,7 +77,10 @@ func TestScriptTallyVotingMixedOutcomes(t *testing.T) {
 			case 0:
 				return Reply{Kind: "which", Tokens: nil, Line: 10}, nil
 			case 1:
-				time.Sleep(600 * time.Millisecond)
+				select {
+				case <-releaseLate:
+				case <-time.After(5 * time.Second):
+				}
 				return Reply{Kind: "echo", Tokens: yes, Line: 11}, nil
 			case 2:
 				return Reply{}, errors.New("member crash")
@@ -135,8 +144,12 @@ func TestScriptTallyUnanimousWithAbstainLateFailAndOverflowSafeMajority(t *testi
 	var jsonBuf bytes.Buffer
 	wavPath := filepath.Join(t.TempDir(), "vote.wav")
 	var tally Tally
+	releaseLate := make(chan struct{})
+	var releaseOnce sync.Once
+	unblockLate := func() { releaseOnce.Do(func() { close(releaseLate) }) }
+	defer unblockLate()
 
-	err := ExecuteV1([]string{"-json", "-wav", wavPath}, &jsonBuf, &bytes.Buffer{}, meshTestDigest, "", 0,
+	err := ExecuteV1([]string{"-timeout", "10s", "-json", "-wav", wavPath}, &jsonBuf, &bytes.Buffer{}, meshTestDigest, "", 0,
 		func(s *Script) error {
 			if err := s.Spawn("conductor", "conductor"); err != nil {
 				return err
@@ -148,7 +161,8 @@ func TestScriptTallyUnanimousWithAbstainLateFailAndOverflowSafeMajority(t *testi
 				return err
 			}
 			var err error
-			tally, err = s.TallyGroup("g", 250*time.Millisecond)
+			tally, err = s.TallyGroup("g", 1500*time.Millisecond)
+			unblockLate()
 			return err
 		},
 		func(in Incoming) (Reply, error) {
@@ -156,7 +170,10 @@ func TestScriptTallyUnanimousWithAbstainLateFailAndOverflowSafeMajority(t *testi
 			case 0:
 				return Reply{Kind: "which", Tokens: nil, Line: 5}, nil // abstain
 			case 1:
-				time.Sleep(600 * time.Millisecond) // late
+				select {
+				case <-releaseLate:
+				case <-time.After(5 * time.Second):
+				}
 				return Reply{Kind: "echo", Tokens: asciiWord("bad"), Line: 6}, nil
 			case 2:
 				return Reply{}, errors.New("failed") // fail
