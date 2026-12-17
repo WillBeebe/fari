@@ -105,30 +105,80 @@ func (v actorVersion) limits() limits.Limits {
 	return limits.V0
 }
 
+// HandlerError wraps an error returned directly by an actor's message handler.
+type HandlerError struct {
+	Err error
+}
+
+func (e *HandlerError) Error() string { return e.Err.Error() }
+func (e *HandlerError) Unwrap() error { return e.Err }
+
+// IsHandlerError reports whether err originated from an actor handler callback.
+func IsHandlerError(err error) bool {
+	var he *HandlerError
+	return errors.As(err, &he)
+}
+
+// WireError wraps an uncatchable wire, signature, frame-integrity, or transport error.
+type WireError struct {
+	Err error
+}
+
+func (e *WireError) Error() string { return e.Err.Error() }
+func (e *WireError) Unwrap() error { return e.Err }
+
+// IsWireError reports whether err originated from wire, signature, or transport handling.
+func IsWireError(err error) bool {
+	var we *WireError
+	return errors.As(err, &we)
+}
+
+type exchangeFn func(
+	ctx context.Context,
+	binding, reqKind string,
+	reqTokens []uint16,
+	handle func(link.Receipt) (replyKind string, replyTokens []uint16, err error),
+) (link.Receipt, link.Receipt, error)
+
+// BindingDigest returns the lowercase SHA-256 hex exchange binding for one
+// actor ticket. When parent is non-empty, "parent="+parent is bound between
+// digest and from so child exchanges commit to their parent receipt digest.
+func BindingDigest(domain, digest, parent, from, to, ticket string) string {
+	var sum [sha256.Size]byte
+	if parent != "" {
+		sum = sha256.Sum256([]byte(strings.Join([]string{domain, digest, "parent=" + parent, from, to, ticket}, "\x00")))
+	} else {
+		sum = sha256.Sum256([]byte(strings.Join([]string{domain, digest, from, to, ticket}, "\x00")))
+	}
+	return hex.EncodeToString(sum[:])
+}
+
 type Mesh struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	stopAfter   func() bool
-	stopOnce    sync.Once
-	digest      string
-	domain      actorVersion
-	lim         limits.Limits
-	pool        *link.PairPool
-	mu          sync.Mutex
-	closed      bool
-	boxes       map[string]*actorBox
-	pools       map[string]int
-	threadPools map[string]*workerPool
-	unpooled    *workerPool
-	threads     int
-	tickets     map[string]bool
-	groups      map[string]bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	stopAfter    func() bool
+	stopOnce     sync.Once
+	digest       string
+	domain       actorVersion
+	lim          limits.Limits
+	pool         *link.PairPool
+	testExchange exchangeFn
+	mu           sync.Mutex
+	closed       bool
+	boxes        map[string]*actorBox
+	pools        map[string]int
+	threadPools  map[string]*workerPool
+	unpooled     *workerPool
+	threads      int
+	tickets      map[string]bool
+	groups       map[string]bool
 }
 
 type request struct {
 	ctx                    context.Context
 	cancel                 context.CancelFunc
 	from, to, ticket, kind string
+	parent                 string
 	tokens                 []uint16
 	box                    *actorBox
 	dispatch               func(context.Context) (Result, error)
@@ -226,7 +276,7 @@ func (m *Mesh) closedErrLocked() error {
 }
 
 func (m *Mesh) runRequest(req *request) {
-	req.run(m.digest, m.domain, m.lim.FrameSymbols, req.box.index, req.box.handler, m.pool)
+	req.run(m.digest, m.domain, m.lim.FrameSymbols, req.box.index, req.box.handler, m.pool, m.testExchange)
 }
 
 // AddPool creates a named fixed-size thread pool (1..lim.Actors workers) shared
@@ -420,11 +470,21 @@ func (m *Mesh) enqueueLocked(box *actorBox, req *request) {
 // Send takes ownership of a copy of the symbols and never waits for space.
 // Only accepted submissions consume a ticket.
 func (m *Mesh) Send(from, to, ticket, kind string, tokens []uint16) (*Future, error) {
-	return m.send(from, to, ticket, kind, tokens, nil)
+	return m.sendWithParent(from, to, ticket, kind, tokens, "", nil)
+}
+
+// SendWithParent submits a v1/Fari 3 ticket whose exchange binding commits to
+// parent when parent is non-empty.
+func (m *Mesh) SendWithParent(from, to, ticket, kind string, tokens []uint16, parent string) (*Future, error) {
+	return m.sendWithParent(from, to, ticket, kind, tokens, parent, nil)
 }
 
 // The same FIFO, deadline and single-consumption rules apply after migration.
 func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch func(context.Context) (Result, error)) (*Future, error) {
+	return m.sendWithParent(from, to, ticket, kind, tokens, "", dispatch)
+}
+
+func (m *Mesh) sendWithParent(from, to, ticket, kind string, tokens []uint16, parent string, dispatch func(context.Context) (Result, error)) (*Future, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.ctx.Err(); err != nil {
@@ -432,6 +492,14 @@ func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch fun
 	}
 	if m.closed {
 		return nil, context.Canceled
+	}
+	if parent != "" {
+		if m.domain == actorV0 {
+			return nil, errors.New("parent binding requires v1 mesh")
+		}
+		if strings.ContainsRune(parent, '\x00') {
+			return nil, errors.New("invalid parent binding")
+		}
 	}
 	if from == to || !m.validName(from) || !m.validName(to) || m.boxes[from] == nil || m.boxes[to] == nil {
 		return nil, errors.New("expected two distinct spawned actors")
@@ -455,7 +523,7 @@ func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch fun
 		return nil, fmt.Errorf("mailbox full for %q", to)
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	req := &request{dispatch: dispatch, ctx: ctx, cancel: cancel, from: from, to: to, ticket: ticket, kind: kind, tokens: slices.Clone(tokens), ready: make(chan struct{})}
+	req := &request{dispatch: dispatch, ctx: ctx, cancel: cancel, from: from, to: to, ticket: ticket, kind: kind, parent: parent, tokens: slices.Clone(tokens), ready: make(chan struct{})}
 	m.tickets[ticket] = true
 	m.enqueueLocked(box, req)
 	return &Future{req}, nil
@@ -464,6 +532,12 @@ func (m *Mesh) send(from, to, ticket, kind string, tokens []uint16, dispatch fun
 // SendGroup atomically admits one ticket per member of pool toPool, charged
 // against the mesh ticket cap and each member's mailbox depth.
 func (m *Mesh) SendGroup(from, toPool, ticket, kind string, tokens []uint16) (*GroupFuture, error) {
+	return m.SendGroupWithParent(from, toPool, ticket, kind, tokens, "")
+}
+
+// SendGroupWithParent atomically admits one v1/Fari 3 ticket per member of
+// pool toPool, binding each member exchange to parent when parent is non-empty.
+func (m *Mesh) SendGroupWithParent(from, toPool, ticket, kind string, tokens []uint16, parent string) (*GroupFuture, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.ctx.Err(); err != nil {
@@ -474,6 +548,9 @@ func (m *Mesh) SendGroup(from, toPool, ticket, kind string, tokens []uint16) (*G
 	}
 	if m.domain == actorV0 {
 		return nil, errors.New("group send requires v1 mesh")
+	}
+	if parent != "" && strings.ContainsRune(parent, '\x00') {
+		return nil, errors.New("invalid parent binding")
 	}
 	fromBox := m.boxes[from]
 	n := m.pools[toPool]
@@ -527,6 +604,7 @@ func (m *Mesh) SendGroup(from, toPool, ticket, kind string, tokens []uint16) (*G
 			to:     memberNames[i],
 			ticket: memberTickets[i],
 			kind:   kind,
+			parent: parent,
 			tokens: sharedTokens,
 			ready:  make(chan struct{}),
 		}
@@ -724,12 +802,16 @@ func (g *GroupFuture) awaitSettled(ctx context.Context, within time.Duration, mo
 	}
 	verified := make([]Result, 0, n)
 	for i := range n {
-		if errs[i] == nil {
-			r := results[i]
-			r.Group = g.ticket
-			r.Await = mode
-			verified = append(verified, r)
+		if errs[i] != nil {
+			if mode == "tally" && IsWireError(errs[i]) {
+				return GroupOutcome{Members: n}, errs[i]
+			}
+			continue
 		}
+		r := results[i]
+		r.Group = g.ticket
+		r.Await = mode
+		verified = append(verified, r)
 	}
 	return GroupOutcome{Results: verified, Replied: len(verified), Members: n}, nil
 }
@@ -824,7 +906,7 @@ func (m *Mesh) Close() {
 
 var errHandlerPanicked = errors.New("actor handler panicked")
 
-func (r *request) run(digest string, version actorVersion, frameSymbols, index int, handler Handler, pool *link.PairPool) {
+func (r *request) run(digest string, version actorVersion, frameSymbols, index int, handler Handler, pool *link.PairPool, testExchange exchangeFn) {
 	defer func() {
 		if recover() != nil {
 			r.err = errHandlerPanicked
@@ -845,9 +927,9 @@ func (r *request) run(digest string, version actorVersion, frameSymbols, index i
 		r.result, r.err = r.dispatch(r.ctx)
 		return
 	}
-	binding := sha256.Sum256([]byte(strings.Join([]string{string(version), digest, r.from, r.to, r.ticket}, "\x00")))
-	bindingHex := hex.EncodeToString(binding[:])
+	bindingHex := BindingDigest(string(version), digest, r.parent, r.from, r.to, r.ticket)
 	var handlerErr error
+	var handlerFault bool
 	invoke := func(received link.Receipt) (Reply, error) {
 		if err := r.ctx.Err(); err != nil {
 			return Reply{}, err
@@ -863,17 +945,23 @@ func (r *request) run(digest string, version actorVersion, frameSymbols, index i
 			return Reply{}, err
 		}
 		if reply.Kind != "echo" && reply.Kind != "refer" && reply.Kind != "which" {
+			handlerFault = true
 			return Reply{}, errors.New("expected echo, refer or which reply")
 		}
 		if reply.Line < 1 || !version.validSymbols(reply.Tokens, frameSymbols) {
+			handlerFault = true
 			return Reply{}, fmt.Errorf("expected a positive reply line and up to %d Fari symbols", frameSymbols)
 		}
 		return reply, nil
 	}
-	if pool != nil {
+	if testExchange != nil || pool != nil {
 		var replyLine int
 		var received, response link.Receipt
-		received, response, r.err = pool.Exchange(r.ctx, bindingHex, r.kind, r.tokens, func(rec link.Receipt) (string, []uint16, error) {
+		ex := testExchange
+		if ex == nil {
+			ex = pool.Exchange
+		}
+		received, response, r.err = ex(r.ctx, bindingHex, r.kind, r.tokens, func(rec link.Receipt) (string, []uint16, error) {
 			reply, err := invoke(rec)
 			if err != nil {
 				return "", nil, err
@@ -905,9 +993,19 @@ func (r *request) run(digest string, version actorVersion, frameSymbols, index i
 			return r.ctx.Err()
 		})
 	}
-	if r.err != nil && handlerErr == nil {
-		if ctxErr := r.ctx.Err(); ctxErr != nil {
-			r.err = ctxErr
+	if r.err != nil {
+		switch {
+		case handlerErr != nil:
+			if !IsWireError(r.err) && !IsHandlerError(r.err) {
+				r.err = &HandlerError{Err: r.err}
+			}
+		case handlerFault:
+		case r.ctx.Err() != nil:
+			r.err = r.ctx.Err()
+		default:
+			if !IsWireError(r.err) && !IsHandlerError(r.err) {
+				r.err = &WireError{Err: r.err}
+			}
 		}
 	}
 }

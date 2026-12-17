@@ -2,6 +2,7 @@ package actor
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -12,6 +13,24 @@ type Tally struct {
 	replied int
 	cast    int // substantive votes V = replied - abstain
 	votes   map[string]int
+	takes   []Result
+}
+
+func cloneResult(r Result) Result {
+	r.Request.Tokens = slices.Clone(r.Request.Tokens)
+	r.Response.Tokens = slices.Clone(r.Response.Tokens)
+	return r
+}
+
+func cloneResults(rs []Result) []Result {
+	if len(rs) == 0 {
+		return nil
+	}
+	out := make([]Result, len(rs))
+	for i, r := range rs {
+		out[i] = cloneResult(r)
+	}
+	return out
 }
 
 func isAbstention(r Result) bool {
@@ -46,6 +65,7 @@ func (s *Script) TallyGroup(ticket string, within time.Duration) (Tally, error) 
 		members: out.Members,
 		replied: out.Replied,
 		votes:   make(map[string]int, len(out.Results)),
+		takes:   cloneResults(out.Results),
 	}
 	for _, r := range out.Results {
 		if isAbstention(r) {
@@ -56,6 +76,10 @@ func (s *Script) TallyGroup(ticket string, within time.Duration) (Tally, error) 
 	}
 	return t, nil
 }
+
+// Takes returns a cloned slice of all verified replies collected by TallyGroup
+// in ascending member index order.
+func (t Tally) Takes() []Result { return cloneResults(t.takes) }
 
 // Replied returns the count of all verified replies R (including abstentions).
 func (t Tally) Replied() int { return t.replied }

@@ -1,0 +1,32 @@
+# Fari 2 host-answered hedge example (docs/hedges.md).
+# Declares a two-rung ladder with host-answered voice and judge roles, a
+# per-take 40% soundness floor, keep-2 depth-3 beam search, and caller recourse.
+# Standalone CLI execution fails closed until Go host handlers are wired via
+# actor.ExecuteV1WithHosts or runWithHosts.
+fari 2
+spawn conductor
+spawn judge
+spawn voices[3] as voice
+spawn elders[3] as voice
+
+when voice receives <say> host
+when judge receives <say> host
+
+ladder choir voices, elders
+
+hedge solve(question) keep 2 depth 3
+    round = send conductor to choir <say> $question
+    takes = tally round within 5s
+    marks = judge takes floor 40%
+    match survivors marks | nobody marks | done marks | lead marks
+        0 | _      | _      | _      -> escalate
+        _ | >= 50% | _      | _      -> escalate
+        _ | _      | >= 80% | _      -> grant top marks
+        _ | _      | _      | >= 25% -> defer top marks
+        _ | _      | _      | _      -> defer leaders marks
+    end
+recourse as why
+    escalate "caller" because why
+end
+
+answer = solve("Draft a bounded rollout plan")

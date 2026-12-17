@@ -1,0 +1,47 @@
+# Self-contained scripted Fari 2 hedge example (docs/hedges.md).
+# Runs directly via `faric run -target go examples/fari2/hedge_scripted.fari`
+# with no external host handlers: voices return distinct candidate drafts and
+# the scripted judge returns a framed 0x00 HedgeJudgeReply JSON payload.
+fari 2
+spawn conductor
+spawn judge
+spawn voices[3] as voice
+spawn elders[3] as voice
+
+when voice receives <say> as prompt
+    if index == 0
+        reply <echo> "candidate_0"
+    else
+        if index == 1
+            reply <echo> "candidate_1"
+        else
+            reply <echo> "weak_draft"
+        end
+    end
+end
+
+when judge receives <say> as req
+    # Inline 0x00 frame tag (<00><00>) + {"sound":[92,68,25],"done":[88,52,15],"nobody":5,"lead":38}
+    # Take 2 (sound 25% < floor 40%) is denied at runtime; take 0 (sound 92%, done 88%) grants.
+    reply <echo> <00><00><07><11><02><02><07><03><06><15><07><05><06><14><06><04><02><02><03><10><05><11><03><09><03><02><02><12><03><06><03><08><02><12><03><02><03><05><05><13><02><12><02><02><06><04><06><15><06><14><06><05><02><02><03><10><05><11><03><08><03><08><02><12><03><05><03><02><02><12><03><01><03><05><05><13><02><12><02><02><06><14><06><15><06><02><06><15><06><04><07><09><02><02><03><10><03><05><02><12><02><02><06><12><06><05><06><01><06><04><02><02><03><10><03><03><03><08><07><13>
+end
+
+ladder choir voices, elders
+
+hedge solve(question) keep 2 depth 3
+    round = send conductor to choir <say> $question
+    takes = tally round within 5s
+    marks = judge takes floor 40%
+    match survivors marks | nobody marks | done marks | lead marks
+        0 | _      | _      | _      -> escalate
+        _ | >= 50% | _      | _      -> escalate
+        _ | _      | >= 80% | _      -> grant top marks
+        _ | _      | _      | >= 25% -> defer top marks
+        _ | _      | _      | _      -> defer leaders marks
+    end
+recourse as why
+    escalate "caller" because why
+end
+
+answer = solve("Explain bounded hedges")
+expect answer == "candidate_0"

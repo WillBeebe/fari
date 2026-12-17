@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,13 @@ import (
 	"github.com/WillBeebe/fari/wire/stage"
 	"github.com/WillBeebe/fari/wire/timeline"
 )
+
+// HostFunc handles one verified request for a host-answered actor role.
+type HostFunc func(context.Context, Incoming) (Reply, error)
+
+// HostHandlers maps "<role>/<kind>" (for example "voice/say" or "judge/teach")
+// to the host callback answering requests for that declared host slot.
+type HostHandlers map[string]HostFunc
 
 // Incoming is a single delivery. The role's handler can inspect its own
 // snapshot and its previous verified request from this sender only.
@@ -43,6 +51,8 @@ type Script struct {
 	lim          limits.Limits
 	v1           bool
 	handle       func(Incoming) (Reply, error)
+	hosts        HostHandlers
+	hostSlots    map[string]bool
 	seats        map[string]snapshot
 	pools        map[string]int
 	pending      map[string]*Future
@@ -61,20 +71,38 @@ type Script struct {
 
 // Execute runs one bounded v0 program. No partial transcript is published on failure.
 func Execute(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
-	return execute(args, out, stderr, digest, memory, retain, actorV0, program, handle)
+	return execute(context.Background(), args, out, stderr, digest, memory, retain, actorV0, program, handle, nil, false)
 }
 
 // ExecuteV1 runs one bounded Fari 2 (v1 / fari/actor/2) program.
 func ExecuteV1(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
-	return execute(args, out, stderr, digest, memory, retain, actorV1, program, handle)
+	return execute(context.Background(), args, out, stderr, digest, memory, retain, actorV1, program, handle, nil, false)
 }
 
 // Execute64 runs a Fari 3 program with the 64-symbol alphabet.
 func Execute64(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
-	return execute(args, out, stderr, digest, memory, retain, actor64, program, handle)
+	return execute(context.Background(), args, out, stderr, digest, memory, retain, actor64, program, handle, nil, false)
 }
 
-func execute(args []string, out, stderr io.Writer, digest, memory string, retain int, version actorVersion, program func(*Script) error, handle func(Incoming) (Reply, error)) error {
+// ExecuteV1WithHosts runs one bounded Fari 2 (v1 / fari/actor/2) program with
+// host-answered actor role handlers keyed by "<role>/<kind>".
+func ExecuteV1WithHosts(args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error), hosts HostHandlers) error {
+	return ExecuteV1WithHostsContext(context.Background(), args, out, stderr, digest, memory, retain, program, handle, hosts)
+}
+
+// ExecuteV1WithHostsContext runs ExecuteV1WithHosts bounded by ctx in addition
+// to the -timeout flag.
+func ExecuteV1WithHostsContext(ctx context.Context, args []string, out, stderr io.Writer, digest, memory string, retain int, program func(*Script) error, handle func(Incoming) (Reply, error), hosts HostHandlers) error {
+	if ctx == nil {
+		return errors.New("missing execute context")
+	}
+	return execute(ctx, args, out, stderr, digest, memory, retain, actorV1, program, handle, hosts, true)
+}
+
+func execute(parentCtx context.Context, args []string, out, stderr io.Writer, digest, memory string, retain int, version actorVersion, program func(*Script) error, handle func(Incoming) (Reply, error), hosts HostHandlers, withHosts bool) error {
+	if err := parentCtx.Err(); err != nil {
+		return err
+	}
 	opts, err := ParseOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -82,12 +110,15 @@ func execute(args []string, out, stderr io.Writer, digest, memory string, retain
 	if err != nil {
 		return err
 	}
-	if program == nil || handle == nil {
+	if program == nil || (handle == nil && (!withHosts || len(hosts) == 0)) {
 		return errors.New("missing actor program or message handler")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), opts.Timeout)
+	ctx, cancel := context.WithTimeout(parentCtx, opts.Timeout)
 	defer cancel()
 	if opts.Worker {
+		if withHosts {
+			return errors.New("host-answered actor roles do not support -worker mode")
+		}
 		return serveActor(ctx, opts, digest, version, handle)
 	}
 	dir := ""
@@ -123,6 +154,7 @@ func execute(args []string, out, stderr io.Writer, digest, memory string, retain
 		lim:          mesh.lim,
 		v1:           version != actorV0,
 		handle:       handle,
+		hosts:        maps.Clone(hosts),
 		seats:        make(map[string]snapshot),
 		pools:        make(map[string]int),
 		pending:      make(map[string]*Future),
@@ -131,6 +163,9 @@ func execute(args []string, out, stderr io.Writer, digest, memory string, retain
 		seenTickets:  make(map[string]bool),
 	}
 	if err := program(s); err != nil {
+		return err
+	}
+	if err := s.validateHostHandlers(); err != nil {
 		return err
 	}
 	if unawaited := len(s.pending) + len(s.groupPending); unawaited != 0 {
@@ -180,6 +215,9 @@ func (s *Script) Spawn(name, role string) error {
 		threads = 1
 	}
 	if s.life != nil {
+		if s.hasHostRole(role) {
+			return fmt.Errorf("spawn %s: host-answered role %q does not support -mailbox DIR", name, role)
+		}
 		if threads > 1 {
 			return fmt.Errorf("spawn %s: multithreaded actors do not support -mailbox DIR", name)
 		}
@@ -200,7 +238,6 @@ func (s *Script) Spawn(name, role string) error {
 	if threads == 1 {
 		previous = make(map[string][]uint16)
 	}
-	handle := s.handle
 	err = s.mesh.SpawnWith(name, SpawnOptions{Pool: pool, Threads: threads}, func(ctx context.Context, msg Message) (Reply, error) {
 		if err := ctx.Err(); err != nil {
 			return Reply{}, err
@@ -215,7 +252,7 @@ func (s *Script) Spawn(name, role string) error {
 		in := Incoming{Role: role, Kind: msg.Receipt.Kind, From: msg.From, To: name,
 			Tokens: slices.Clone(msg.Receipt.Tokens), Observation: slices.Clone(local.observation),
 			Decision: slices.Clone(local.decision), Confidence: local.confidence, Previous: prev}
-		reply, err := handle(in)
+		reply, err := s.dispatch(ctx, role, msg.Receipt.Kind, in)
 		if err != nil {
 			return Reply{}, err
 		}
@@ -280,7 +317,6 @@ func (s *Script) SpawnPool(name string, count int, role string) error {
 	if threads == 1 {
 		perMemberPrev = make([]map[string][]uint16, count)
 	}
-	handle := s.handle
 	err := s.mesh.SpawnPoolWith(name, count, SpawnOptions{Pool: pool, Threads: threads}, func(ctx context.Context, msg Message) (Reply, error) {
 		if err := ctx.Err(); err != nil {
 			return Reply{}, err
@@ -311,7 +347,7 @@ func (s *Script) SpawnPool(name string, count int, role string) error {
 			Previous:    prev,
 			Index:       idx,
 		}
-		reply, err := handle(in)
+		reply, err := s.dispatch(ctx, role, msg.Receipt.Kind, in)
 		if err != nil {
 			return Reply{}, err
 		}
@@ -338,6 +374,48 @@ func (s *Script) SpawnPool(name string, count int, role string) error {
 	return nil
 }
 
+func (s *Script) hasHostRole(role string) bool {
+	prefix := role + "/"
+	for k := range s.hostSlots {
+		if strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Script) validateHostHandlers() error {
+	if len(s.hostSlots) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(s.hostSlots))
+	for k := range s.hostSlots {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if s.hosts[k] == nil {
+			return fmt.Errorf("missing host handler for %s", k)
+		}
+	}
+	return nil
+}
+
+func (s *Script) dispatch(ctx context.Context, role, kind string, in Incoming) (Reply, error) {
+	key := role + "/" + kind
+	if s.hostSlots[key] {
+		fn := s.hosts[key]
+		if fn == nil {
+			return Reply{}, fmt.Errorf("missing host handler for %s", key)
+		}
+		return fn(ctx, in)
+	}
+	if s.handle == nil {
+		return Reply{}, fmt.Errorf("unhandled %s for %s", kind, role)
+	}
+	return s.handle(in)
+}
+
 func (s *Script) resolveSource(from, source string, tokens []uint16) ([]uint16, error) {
 	if source == "" {
 		return tokens, nil
@@ -355,9 +433,31 @@ func (s *Script) resolveSource(from, source string, tokens []uint16) ([]uint16, 
 	}
 }
 
+// Context returns the script's bounded execution context.
+func (s *Script) Context() context.Context {
+	return s.ctx
+}
+
 func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) error {
+	return s.SendWithParent(from, to, ticket, kind, source, tokens, "")
+}
+
+// SendWithParent submits a ticket whose v1/Fari 3 exchange binding commits to
+// parent when parent is non-empty.
+func (s *Script) SendWithParent(from, to, ticket, kind, source string, tokens []uint16, parent string) error {
+	if parent != "" {
+		if !s.v1 {
+			return errors.New("parent binding requires v1 script")
+		}
+		if s.life != nil {
+			return errors.New("parent binding is not supported with -mailbox DIR")
+		}
+	}
 	if !s.started && (len(s.assignPool) != 0 || len(s.actorThreads) != 0) {
 		return errors.New("spawn every actor configured with a pool or thread count before sending")
+	}
+	if err := s.validateHostHandlers(); err != nil {
+		return err
 	}
 	var err error
 	tokens, err = s.resolveSource(from, source, tokens)
@@ -393,7 +493,7 @@ func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) er
 			s.admitted[ticket] = l
 		}
 	} else {
-		future, err = s.mesh.Send(from, to, ticket, kind, tokens)
+		future, err = s.mesh.SendWithParent(from, to, ticket, kind, tokens, parent)
 	}
 	if err != nil {
 		return fmt.Errorf("send %s from %s to %s: %w", ticket, from, to, err)
@@ -406,6 +506,12 @@ func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) er
 
 // SendGroup atomically submits one ticket per member of pool toPool.
 func (s *Script) SendGroup(from, toPool, ticket, kind, source string, tokens []uint16) error {
+	return s.SendGroupWithParent(from, toPool, ticket, kind, source, tokens, "")
+}
+
+// SendGroupWithParent atomically submits one v1/Fari 3 ticket per member of
+// pool toPool, binding each exchange to parent when parent is non-empty.
+func (s *Script) SendGroupWithParent(from, toPool, ticket, kind, source string, tokens []uint16, parent string) error {
 	if !s.v1 {
 		return errors.New("group send requires v1 script")
 	}
@@ -415,6 +521,9 @@ func (s *Script) SendGroup(from, toPool, ticket, kind, source string, tokens []u
 	if !s.started && (len(s.assignPool) != 0 || len(s.actorThreads) != 0) {
 		return errors.New("spawn every actor configured with a pool or thread count before sending")
 	}
+	if err := s.validateHostHandlers(); err != nil {
+		return err
+	}
 	var err error
 	tokens, err = s.resolveSource(from, source, tokens)
 	if err != nil {
@@ -423,7 +532,7 @@ func (s *Script) SendGroup(from, toPool, ticket, kind, source string, tokens []u
 	if s.seenTickets[ticket] {
 		return fmt.Errorf("duplicate actor ticket %q", ticket)
 	}
-	gf, err := s.mesh.SendGroup(from, toPool, ticket, kind, tokens)
+	gf, err := s.mesh.SendGroupWithParent(from, toPool, ticket, kind, tokens, parent)
 	if err != nil {
 		return fmt.Errorf("send %s from %s to %s: %w", ticket, from, toPool, err)
 	}
@@ -434,28 +543,37 @@ func (s *Script) SendGroup(from, toPool, ticket, kind, source string, tokens []u
 }
 
 func (s *Script) Await(ticket string) ([]uint16, error) {
+	result, err := s.AwaitResult(ticket)
+	if err != nil {
+		return nil, err
+	}
+	return result.Response.Tokens, nil
+}
+
+// AwaitResult consumes a singleton ticket and returns a cloned verified Result.
+func (s *Script) AwaitResult(ticket string) (Result, error) {
 	future, ok := s.pending[ticket]
 	if !ok {
-		return nil, fmt.Errorf("unknown or consumed ticket %q", ticket)
+		return Result{}, fmt.Errorf("unknown or consumed ticket %q", ticket)
 	}
 	if future == nil {
-		return nil, fmt.Errorf("resume the mailbox before awaiting %s", ticket)
+		return Result{}, fmt.Errorf("resume the mailbox before awaiting %s", ticket)
 	}
 	delete(s.pending, ticket)
 	result, err := future.Await(s.ctx)
 	if err != nil {
-		return nil, fmt.Errorf("await %s: %w", ticket, err)
+		return Result{}, fmt.Errorf("await %s: %w", ticket, err)
 	}
 	if result.Ticket != ticket {
-		return nil, errors.New("misdirected response")
+		return Result{}, errors.New("misdirected response")
 	}
 	if s.life != nil {
 		if err := s.life.received(result); err != nil {
-			return nil, err
+			return Result{}, err
 		}
 	}
 	s.completed = append(s.completed, result)
-	return slices.Clone(result.Response.Tokens), nil
+	return cloneResult(result), nil
 }
 
 func (s *Script) takeGroup(ticket string) (*GroupFuture, error) {

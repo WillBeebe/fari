@@ -1,6 +1,6 @@
 # Actors over Comlink
 
-For durable actors, bounded supervision and remote ownership, see [Moving a live listener](migration.md). For bounded worker pools and multithreaded stateless actors, see [Threads and thread pools](threads.md).
+For durable actors, bounded supervision and remote ownership, see [Moving a live listener](migration.md). For bounded worker pools and multithreaded stateless actors, see [Threads and thread pools](threads.md). For Fari 2 host-answered roles (`when ... host`), escalation ladders, and bounded `hedge` trees, see [Fari 2 hedges](hedges.md).
 
 Give each actor a name and a mailbox. Give a role one handler per message kind. Send to several peers, then choose which answer to wait for first.
 
@@ -90,3 +90,5 @@ bin/faric run examples/answering_circle.fari -memory "$MEMORY" -json \
 ```
 
 Each listener returns its stored decision when confidence is `0.75` or higher, or requests clarification (`<which>`) with its observation otherwise. On the second round, `caller` sends each reply back as `<teach>`; when the payload matches the listener’s expected word, it echoes the caller’s saved `$previous` word. Both targets read the same immutable snapshot and leave the `.ftm` files untouched.
+
+See [examples/fari2/hedge_scripted.fari](../examples/fari2/hedge_scripted.fari) and [examples/fari2/hedge_host.fari](../examples/fari2/hedge_host.fari) (with [Fari 2 hedges](hedges.md)) for `fari 2` pool actors using `when ... host` (`actor.ExecuteV1WithHosts`), `ladder`, and `hedge` over `-target go`.

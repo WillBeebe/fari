@@ -864,6 +864,10 @@ Per Round 5, empty-string served results remain disallowed. `serve`, nonempty wi
 
 - **Session sharing (Round 4D).** The original target was a 10,000-actor round in under 30 seconds on the reference host, with every reply verified. [`link.PairPool`](../wire/link/pool.go) lazily opens a bounded number of local Comlink handset pairs and reuses their sessions. Each pair uses `MaxCalls=1`. Each exchange still has an independent signed dialogue. Handler concurrency is controlled separately by [thread pools](threads.md).
 
+### 7.1 Host-answered roles, ladders, and bounded hedges
+
+See [Fari 2 hedges](hedges.md) for the implemented `fari 2` hedge stack built atop pooled actors (`when ROLE receives <say|teach> host`, `ladder`, `hedge ... [keep K] depth D`, `judge [by ACTOR] ... [floor PCT]`, `wire/hedge`, and the contextual keyword guarantees preserving the 98-keyword `fari2Reserved` set above).
+
 ## 8. Choir audio
 
 > **Current implementation.** This section records the Fari 2 design baseline. [Fari 3 and sound](fari3.md) supersedes the historical WAV byte-compatibility goal for all source versions. Recordings now begin with recoverable source and events. Zero has a pitch. The 16-voice cap applies to the sustained mix. The wire formats and Fari 1 and 2 literal alphabets remain unchanged.

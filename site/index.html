@@ -212,6 +212,15 @@ the original instructions support Rust in all three language versions. Default
 `run` builds a separate runner that compares Go and Rust executions before
 publishing a result. Rust requires `rustc`, cgo and a C compiler.
 
+For bounded multi-voice hedges under `fari 2` (compiled `screen`/`triage`
+policies in `examples/fari2/hedge_policy.fari`, the `wire/hedge` Go driver over
+`link.PairPool.Exchange`, host-answered `when ROLE receives &lt;say|teach&gt; host`
+roles, and `ladder`/`hedge` actor programs in
+`examples/fari2/hedge_scripted.fari` and `examples/fari2/hedge_host.fari`), see
+`docs/hedges.md`. Run `faric check` on any `.fari` file and
+`FARI_WIRE="$PWD/wire" "$out/faric" run -target go` for scripted `fari 2`
+actor/hedge programs.
+
 ## Boundaries and honest limits
 
 - Fari and `faric` are experimental software licensed under Apache-2.0 and have

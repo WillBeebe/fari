@@ -175,6 +175,25 @@ func (s *Script) Control(op, name, arg string, limit int) error {
 		}
 		s.actorThreads[name] = limit
 		return nil
+	case "host":
+		if !s.v1 {
+			return errors.New("host-answered actor roles require v1 script")
+		}
+		if s.started {
+			return errors.New("declare host handlers before sending")
+		}
+		if limit != 0 || !actorName.MatchString(name) || (arg != "say" && arg != "teach") {
+			return errors.New("invalid host handler declaration")
+		}
+		if s.hostSlots == nil {
+			s.hostSlots = make(map[string]bool)
+		}
+		key := name + "/" + arg
+		if s.hostSlots[key] {
+			return fmt.Errorf("duplicate host handler for %s", key)
+		}
+		s.hostSlots[key] = true
+		return nil
 	}
 	d := s.life
 	if d == nil {

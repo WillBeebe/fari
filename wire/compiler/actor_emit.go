@@ -72,6 +72,11 @@ func program(s *actor.Script)error{
 		fmt.Fprintf(&g, "if err:=s.Spawn(%q,%q);err!=nil{return err}\n", a.name, a.role)
 		fmt.Fprintf(&r, "s.spawn(%q,%q)?;\n", a.name, a.role)
 	}
+	if p.hasActorRuling {
+		g.needErrors = true
+		g.linef("var fariRuling, fariRulingErr string")
+		g.linef("_ = fariRuling")
+	}
 	for _, op := range p.ops {
 		g.traceStep(op.num)
 		switch {
@@ -222,6 +227,10 @@ func emitActorsV2(digest, source string, p actorProgram) (*Sources, error) {
 		g.traceStep(c.line)
 		g.linef("if err := s.Control(%q, %q, %q, %d); err != nil { return err }", c.op, c.name, c.arg, c.limit)
 	}
+	for _, h := range p.hostHandlers {
+		g.traceStep(h.line)
+		g.linef("if err := s.Control(\"host\", %q, %q, 0); err != nil { return err }", h.role, h.kind)
+	}
 	for _, a := range p.spawns {
 		g.traceStep(a.line)
 		if a.threadPool != "" {
@@ -257,6 +266,11 @@ func emitActorsV2(digest, source string, p actorProgram) (*Sources, error) {
 		}
 	}
 
+	if p.hasActorRuling {
+		g.needErrors = true
+		g.linef("var fariRuling, fariRulingErr string")
+		g.linef("_ = fariRuling")
+	}
 	for _, op := range p.ops {
 		switch op.opKind {
 		case actorOpElse, actorOpEnd, actorOpIf, actorOpExpect:
@@ -356,7 +370,40 @@ func emitActorsV2(digest, source string, p actorProgram) (*Sources, error) {
 			g.linef("} else {")
 		case actorOpEnd:
 			g.linef("}")
+		case actorOpHedgeCall:
+			hc := op.hedgeCall
+			var refs []string
+			collectExprRefs(hc.arg, &refs)
+			stats := prepareStats(refs)
+			argCode := g.emitExpr(hc.arg, lookupWith(stats))
+			call := fmt.Sprintf("fari_hedge_%s(s, %s, %d)", hc.hedge.name, argCode, hc.baseRound)
+			if hc.hedge.usesRuling {
+				call = fmt.Sprintf("fari_hedge_%s(s, %s, %d, &fariRuling, &fariRulingErr)", hc.hedge.name, argCode, hc.baseRound)
+			}
+			if op.bind != "" {
+				g.linef("v_%s, err := %s", op.bind, call)
+				g.linef("if err != nil { return err }")
+				g.linef("_ = v_%s", op.bind)
+			} else {
+				g.linef("if _, err := %s; err != nil { return err }", call)
+			}
+		case actorOpRuling:
+			var refs []string
+			if op.ruling.val != nil {
+				collectExprRefs(op.ruling.val, &refs)
+			}
+			if op.ruling.reason != nil {
+				collectExprRefs(op.ruling.reason, &refs)
+			}
+			if op.ruling.unless != nil {
+				collectCondRefs(op.ruling.unless, &refs)
+			}
+			stats := prepareStats(refs)
+			emitActorRuling(g, op.num, op.ruling, "fariRuling", "fariRulingErr", false, lookupWith(stats))
 		}
+	}
+	if p.hasActorRuling {
+		g.linef(`if fariRulingErr != "" { return errors.New(fariRulingErr) }`)
 	}
 	progBody := g.String()
 	g.Reset()
@@ -369,6 +416,10 @@ func emitActorsV2(digest, source string, p actorProgram) (*Sources, error) {
 		g.linef("}")
 	}
 	recvBody := g.String()
+
+	g.Reset()
+	emitHedgeFunctions(g, p.hedges, &needTime)
+	hedgeBody := g.String()
 
 	var helpers bytes.Buffer
 	g.writeHelpers(&helpers)
@@ -386,11 +437,35 @@ func emitActorsV2(digest, source string, p actorProgram) (*Sources, error) {
 		fmt.Fprintf(&out, "\t%s\n", strconv.Quote(imp))
 	}
 	out.WriteString(")\n\n")
-	execute := "ExecuteV1"
-	if p.version == 3 {
-		execute = "Execute64"
+	if len(p.hostHandlers) > 0 {
+		fmt.Fprintf(&out, `var hostHandlers actor.HostHandlers
+
+func main() {
+	if err := runWithHosts(hostHandlers); err != nil {
+		fmt.Fprintln(os.Stderr, "fari:", err)
+		os.Exit(1)
 	}
-	fmt.Fprintf(&out, `func main() {
+}
+
+func runWithHosts(hosts actor.HostHandlers) error {
+	return actor.ExecuteV1WithHosts(os.Args[1:], os.Stdout, os.Stderr, %q, %q, %d, program, receive, hosts)
+}
+
+func program(s *actor.Script) error {
+	if err := s.SetSource(%s); err != nil { return err }
+%s	return nil
+}
+
+func receive(m actor.Incoming) (actor.Reply, error) {
+%s	return actor.Reply{}, fmt.Errorf("unhandled %%s for %%s", m.Kind, m.Role)
+}
+`, digest, p.memory, p.retain, sourceLiteral(source), progBody, recvBody)
+	} else {
+		execute := "ExecuteV1"
+		if p.version == 3 {
+			execute = "Execute64"
+		}
+		fmt.Fprintf(&out, `func main() {
 	if err := actor.%s(os.Args[1:], os.Stdout, os.Stderr, %q, %q, %d, program, receive); err != nil {
 		fmt.Fprintln(os.Stderr, "fari:", err)
 		os.Exit(1)
@@ -406,6 +481,8 @@ func receive(m actor.Incoming) (actor.Reply, error) {
 %s	return actor.Reply{}, fmt.Errorf("unhandled %%s for %%s", m.Kind, m.Role)
 }
 `, execute, digest, p.memory, p.retain, sourceLiteral(source), progBody, recvBody)
+	}
+	out.WriteString(hedgeBody)
 	out.Write(helpers.Bytes())
 
 	formatted, err := format.Source(out.Bytes())

@@ -31,6 +31,15 @@ func (p *player) playActors(c *compiler) error {
 	if prog.memory != "" {
 		return fmt.Errorf("line %d: actor memory requires a native Fari run", prog.memoryLine)
 	}
+	if len(prog.hostHandlers) > 0 {
+		return fmt.Errorf("line %d: host-answered actor roles require a native Fari run", prog.hostHandlers[0].line)
+	}
+	if len(prog.hedges) > 0 {
+		return fmt.Errorf("line %d: hedges require a native Fari run", prog.hedges[0].num)
+	}
+	if len(prog.ladders) > 0 {
+		return fmt.Errorf("line %d: ladders require a native Fari run", prog.ladders[0].num)
+	}
 	p.tallies = make(map[string]*playTally)
 	a := actorPlayer{
 		player:   p,

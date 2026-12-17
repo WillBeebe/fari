@@ -17,16 +17,25 @@ import (
 // Actor programs have a checked setup phase, a sequence of nonblocking
 // submissions and joins, and pure, total per-message reply handlers.
 type actorProgram struct {
-	trace       bool
-	version     int
-	memory      string
-	memoryLine  int
-	retain      int
-	threadPools []threadPool
-	supervisors []actorControl
-	spawns      []actorSpawn
-	handlers    []actorHandler
-	ops         []actorOp
+	trace          bool
+	version        int
+	memory         string
+	memoryLine     int
+	retain         int
+	threadPools    []threadPool
+	supervisors    []actorControl
+	spawns         []actorSpawn
+	handlers       []actorHandler
+	hostHandlers   []actorHostHandler
+	ladders        []actorLadder
+	hedges         []*actorHedge
+	hasActorRuling bool
+	ops            []actorOp
+}
+
+type actorHostHandler struct {
+	line       int
+	role, kind string
 }
 
 type actorControl struct {
@@ -62,6 +71,8 @@ const (
 	actorOpIf
 	actorOpElse
 	actorOpEnd
+	actorOpHedgeCall
+	actorOpRuling
 )
 
 type actorOp struct {
@@ -78,6 +89,8 @@ type actorOp struct {
 	cond       *cond
 	reason     *expr
 	expectText string
+	hedgeCall  *actorHedgeCall
+	ruling     *actorRuling
 }
 
 type actorValue struct {
@@ -791,26 +804,34 @@ func (c *compiler) parseSpawn(l line, f []string) (actorSpawn, error) {
 }
 
 type actorState struct {
-	c            *compiler
-	lim          limits.Limits
-	p            actorProgram
-	threadPools  map[string]int
-	threadedRole map[string]string
-	totalThreads int
-	supervisors  map[string]bool
-	actors       map[string]actorSpawn
-	totalActors  int
-	totalTickets int
-	paused       map[string]line
-	migrated     map[string]bool
-	handlers     map[string]bool
-	submitted    map[string]actorOp
-	pending      map[string]bool
-	awaitedGroup map[string]bool
-	bindings     map[string]actorBinding
-	tallies      map[string]bool
-	queued       map[string]int
-	poolQueued   map[string]int
+	c                 *compiler
+	lim               limits.Limits
+	p                 actorProgram
+	threadPools       map[string]int
+	threadedRole      map[string]string
+	totalThreads      int
+	supervisors       map[string]bool
+	actors            map[string]actorSpawn
+	totalActors       int
+	totalTickets      int
+	paused            map[string]line
+	migrated          map[string]bool
+	handlers          map[string]bool
+	hostHandlers      map[string]bool
+	submitted         map[string]actorOp
+	pending           map[string]bool
+	awaitedGroup      map[string]bool
+	bindings          map[string]actorBinding
+	tallies           map[string]bool
+	queued            map[string]int
+	poolQueued        map[string]int
+	ladders           map[string]actorLadder
+	hedges            map[string]*actorHedge
+	hedgeTicketOffset map[string]int
+	hedgeCalls        int
+	totalWork         uint64
+	inRecourse        bool
+	recourseRuling    bool
 }
 
 func (st *actorState) isGroupTicket(ticket string) bool {
@@ -942,6 +963,9 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 		f := strings.Fields(l.text)
 		switch {
 		case f[0] == "pool" && (len(f) < 2 || f[1] != "="):
+			if st.inRecourse {
+				return "", l.err("pool is not allowed inside hedge recourse")
+			}
 			if err := st.addThreadPool(inBranch, l, f); err != nil {
 				return "", err
 			}
@@ -981,6 +1005,9 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			if st.threadPools[a.name] > 0 {
 				return "", l.err("actor %q conflicts with thread pool", a.name)
 			}
+			if st.ladders[a.name].name != "" || st.hedges[a.name] != nil {
+				return "", l.err("actor %q conflicts with ladder or hedge", a.name)
+			}
 			if a.supervisor != "" && !st.supervisors[a.supervisor] {
 				return "", l.err("unknown supervisor %q", a.supervisor)
 			}
@@ -1001,21 +1028,38 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			st.actors[a.name] = a
 			st.p.spawns = append(st.p.spawns, a)
 		case len(f) > 1 && f[0] == "when" && f[1] != "=":
+			if st.inRecourse {
+				return "", l.err("when is not allowed inside hedge recourse")
+			}
 			if inBranch || len(st.p.ops) != 0 {
 				return "", l.err("define handlers before sending")
 			}
-			if len(f) != 6 || !identifier.MatchString(f[1]) || f[2] != "receives" || (f[3] != "<say>" && f[3] != "<teach>") || f[4] != "as" || !identifier.MatchString(f[5]) || c.actorReserved(f[5]) {
+			isHost := c.version == 2 && len(f) == 5 && f[4] == "host"
+			if c.version == 3 && len(f) == 5 && f[4] == "host" {
+				return "", l.err("host-answered actor roles require fari 2")
+			}
+			if isHost {
+				if !identifier.MatchString(f[1]) || f[2] != "receives" || (f[3] != "<say>" && f[3] != "<teach>") {
+					return "", l.err("expected when ROLE receives <say> or <teach> as NAME")
+				}
+			} else if len(f) != 6 || !identifier.MatchString(f[1]) || f[2] != "receives" || (f[3] != "<say>" && f[3] != "<teach>") || f[4] != "as" || !identifier.MatchString(f[5]) || c.actorReserved(f[5]) {
 				return "", l.err("expected when ROLE receives <say> or <teach> as NAME")
 			}
 			if c.version >= 2 && c.actorReserved(f[1]) {
 				return "", l.err("reserved role name %q", f[1])
 			}
-			role, kind, param := f[1], strings.Trim(f[3], "<>"), f[5]
+			role, kind := f[1], strings.Trim(f[3], "<>")
 			key := role + "/" + kind
 			if st.handlers[key] {
 				return "", l.err("duplicate handler for %s", key)
 			}
 			st.handlers[key] = true
+			if isHost {
+				st.hostHandlers[key] = true
+				st.p.hostHandlers = append(st.p.hostHandlers, actorHostHandler{line: l.num, role: role, kind: kind})
+				continue
+			}
+			param := f[5]
 			body, err := c.reaction(param, 0, l)
 			if err != nil {
 				return "", err
@@ -1025,11 +1069,31 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			}
 			c.lines = c.lines[1:]
 			st.p.handlers = append(st.p.handlers, actorHandler{line: l.num, role: role, kind: kind, param: param, body: body})
+		case len(f) > 1 && f[0] == "ladder" && !strings.HasPrefix(f[1], "="):
+			if c.version != 2 {
+				return "", l.err("ladder requires fari 2")
+			}
+			if err := st.parseLadder(inBranch, l, strings.TrimSpace(l.text[len("ladder"):])); err != nil {
+				return "", err
+			}
+		case len(f) > 1 && f[0] == "hedge" && !strings.HasPrefix(f[1], "="):
+			if c.version != 2 {
+				return "", l.err("hedge requires fari 2")
+			}
+			if err := st.parseHedge(inBranch, l, strings.TrimSpace(l.text[len("hedge"):])); err != nil {
+				return "", err
+			}
 		case (f[0] == "pause" || f[0] == "resume" || f[0] == "migrate") && (len(f) < 2 || f[1] != "="):
+			if st.inRecourse {
+				return "", l.err("%s is not allowed inside hedge recourse", f[0])
+			}
 			if err := st.parseControl(l, f); err != nil {
 				return "", err
 			}
 		case c.version >= 2 && actorSendV2.MatchString(l.text):
+			if st.inRecourse {
+				return "", l.err("send is not allowed inside hedge recourse")
+			}
 			if err := st.parseSend(l, actorSendV2.FindStringSubmatch(l.text)); err != nil {
 				return "", err
 			}
@@ -1038,16 +1102,25 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 				return "", err
 			}
 		case c.version >= 2 && actorAwaitV2.MatchString(l.text):
+			if st.inRecourse {
+				return "", l.err("await is not allowed inside hedge recourse")
+			}
 			if err := st.parseAwaitV2(l); err != nil {
 				return "", err
 			}
 		case c.version >= 2 && actorTallyV2.MatchString(l.text):
+			if st.inRecourse {
+				return "", l.err("tally is not allowed inside hedge recourse")
+			}
 			if err := st.parseTally(l); err != nil {
 				return "", err
 			}
 		case c.version >= 2 && (l.text == "abstain" || strings.HasPrefix(l.text, "abstain ") || strings.HasPrefix(l.text, "abstain\t") || strings.HasPrefix(l.text, "abstain(")):
 			return "", l.err("abstain is only valid inside a when handler")
 		case actorAwait.MatchString(l.text):
+			if st.inRecourse {
+				return "", l.err("await is not allowed inside hedge recourse")
+			}
 			if err := st.parseAwaitV1(l, actorAwait.FindStringSubmatch(l.text)); err != nil {
 				return "", err
 			}
@@ -1063,13 +1136,32 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			if err := st.parseFail(l); err != nil {
 				return "", err
 			}
+		case c.version >= 2 && (f[0] == "grant" || f[0] == "deny" || f[0] == "defer" || f[0] == "escalate"):
+			if err := st.parseActorRuling(l, f[0], l.text[len(f[0]):]); err != nil {
+				return "", err
+			}
 		case c.version >= 2 && l.text == "rest":
 			st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpRest})
 		case c.version >= 2 && actorAssign.MatchString(l.text):
-			if err := st.parseBind(l, actorAssign.FindStringSubmatch(l.text)); err != nil {
+			m := actorAssign.FindStringSubmatch(l.text)
+			if isCall, err := st.tryParseHedgeCall(l, m[1], m[2]); isCall {
+				if err != nil {
+					return "", err
+				}
+				continue
+			}
+			if err := st.parseBind(l, m); err != nil {
 				return "", err
 			}
 		default:
+			if c.version >= 2 {
+				if isCall, err := st.tryParseHedgeCall(l, "", l.text); isCall {
+					if err != nil {
+						return "", err
+					}
+					continue
+				}
+			}
 			return "", l.err("expected spawn, pool, supervisor, when, pause, resume, migrate, a named send or await")
 		}
 	}
@@ -1129,7 +1221,7 @@ func (st *actorState) parseControl(l line, f []string) error {
 
 func (st *actorState) parseSend(l line, m []string) error {
 	op := actorOp{line: l, ticket: m[1], kind: m[4]}
-	if !st.checkFreshName(l, op.ticket) {
+	if !st.checkFreshName(l, op.ticket) || st.conflictsWithHedgeTicket(op.ticket) {
 		return l.err("duplicate or reserved ticket %q", op.ticket)
 	}
 	fromName, fromBase, _, fromPool, err := st.resolveRef(l, m[2])
@@ -1653,6 +1745,7 @@ func (c *compiler) checkedActors() (*actorProgram, error) {
 		paused:       map[string]line{},
 		migrated:     map[string]bool{},
 		handlers:     map[string]bool{},
+		hostHandlers: map[string]bool{},
 		submitted:    map[string]actorOp{},
 		pending:      map[string]bool{},
 		awaitedGroup: map[string]bool{},
@@ -1668,6 +1761,9 @@ func (c *compiler) checkedActors() (*actorProgram, error) {
 	if _, err := st.parseBlock(false); err != nil {
 		return nil, err
 	}
+	if err := st.validateHedges(); err != nil {
+		return nil, err
+	}
 	for _, h := range st.p.handlers {
 		if owner := st.threadedRole[h.role]; owner != "" && usesPrevious(h.body) {
 			return nil, h.body.err("handler for %s cannot read previous when used by multithreaded actor %q", h.role, owner)
@@ -1681,7 +1777,7 @@ func (c *compiler) checkedActors() (*actorProgram, error) {
 	for _, name := range slices.Sorted(maps.Keys(st.paused)) {
 		return nil, st.paused[name].err("actor %q still paused at end of program", name)
 	}
-	if len(st.submitted) == 0 {
+	if len(st.submitted) == 0 && st.hedgeCalls == 0 {
 		return nil, fmt.Errorf("actor program requires at least one send")
 	}
 	for _, op := range st.p.ops {

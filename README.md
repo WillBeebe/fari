@@ -15,6 +15,7 @@
   <a href="docs/transport.md">Wire Protocol</a> ·
   <a href="docs/source.md">Language Guide</a> ·
   <a href="docs/actors.md">Actors</a> ·
+  <a href="docs/hedges.md">Hedges</a> ·
   <a href="docs/threads.md">Threads</a> ·
   <a href="docs/migration.md">Migration</a> ·
   <a href="docs/gorilla.md">Gorilla Memory</a> ·
@@ -157,6 +158,9 @@ with circuit(pin, "speaker", "listener") as call:
 - [examples/vote.fari](examples/vote.fari) — Bounded pool vote with `tally`, `abstain`, `quorum`, `majority`, and `veto` (`fari 2`)
 - [examples/fari2/task_tier.fari](examples/fari2/task_tier.fari) — Exhaustive multi-column `match` with `set` and `phrases` (`fari 2`)
 - [examples/fari2/ladder.fari](examples/fari2/ladder.fari) — Depth-bounded recursive `refrain` and `recourse` fallback ladder (`fari 2`)
+- [examples/fari2/hedge_policy.fari](examples/fari2/hedge_policy.fari) — Compiled `screen` and `triage` hedge policy (`fari 2`, stdlib-only Go via `faric go -package`)
+- [examples/fari2/hedge_scripted.fari](examples/fari2/hedge_scripted.fari) — Self-contained scripted `ladder` and `hedge` beam search (`fari 2`, `faric run -target go`)
+- [examples/fari2/hedge_host.fari](examples/fari2/hedge_host.fari) — Host-answered `voice` and `judge` roles with `ladder` and `hedge` (`fari 2`; see [docs/hedges.md](docs/hedges.md))
 
 ## Compiler and native execution
 
@@ -185,7 +189,7 @@ Actors process their mailboxes serially by default. `pool stage threads 2` share
 
 ## Fari 2 (`fari/stream/v1`)
 
-`fari 1` (`fari/stream/v0`) stays frozen and byte-compatible. `fari 2` (`fari/stream/v1`, cryptographically domain-separated so v0 and v1 envelopes can never verify on each other's replicas) adds `match`, `set`/`phrases`, compile-time checked units (`%`, `s`, `h`), rulings (`grant`/`deny`/`defer`/`escalate`), `recourse` ladders, bounded recursive `refrain`, `bool` values, named `decision` blocks, and quorum-required pool voting. Full details live in [docs/fari2.md](docs/fari2.md).
+`fari 1` (`fari/stream/v0`) stays frozen and byte-compatible. `fari 2` (`fari/stream/v1`, cryptographically domain-separated so v0 and v1 envelopes can never verify on each other's replicas) adds `match`, `set`/`phrases`, compile-time checked units (`%`, `s`, `h`), rulings (`grant`/`deny`/`defer`/`escalate`), `recourse` ladders, bounded recursive `refrain`, `bool` values, named `decision` blocks, quorum-required pool voting, host-answered actor roles (`when ... host`), and bounded `ladder` + `hedge` beam trees (with the Go driver in [wire/hedge](wire/hedge)). Full details live in [docs/fari2.md](docs/fari2.md) and [docs/hedges.md](docs/hedges.md).
 
 | Bound | `fari 1` (v0) | `fari 2` (v1) | Scale |
 | :--- | ---: | ---: | ---: |
