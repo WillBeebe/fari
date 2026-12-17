@@ -42,10 +42,19 @@ func program(s *actor.Script)error{
 		fmt.Fprintf(&g, "if err:=s.Control(%q,%q,%q,%d);err!=nil{return err}\n", c.op, c.name, c.arg, c.limit)
 		fmt.Fprintf(&r, "s.control(%q,%q,%q,%d)?;\n", c.op, c.name, c.arg, c.limit)
 	}
+	for _, tp := range p.threadPools {
+		control(actorControl{op: "pool", name: tp.name, limit: tp.threads})
+	}
 	for _, c := range p.supervisors {
 		control(c)
 	}
 	for _, a := range p.spawns {
+		if a.threadPool != "" {
+			control(actorControl{op: "assign", name: a.name, arg: a.threadPool})
+		}
+		if a.threads > 1 {
+			control(actorControl{op: "threads", name: a.name, limit: a.threads})
+		}
 		if a.supervisor != "" {
 			control(actorControl{op: "watch", name: a.name, arg: a.supervisor})
 		}
@@ -186,10 +195,19 @@ func emitActorsV2(digest string, p actorProgram) (*Sources, error) {
 		}
 	}
 
+	for _, tp := range p.threadPools {
+		g.linef("if err := s.Control(\"pool\", %q, \"\", %d); err != nil { return err }", tp.name, tp.threads)
+	}
 	for _, c := range p.supervisors {
 		g.linef("if err := s.Control(%q, %q, %q, %d); err != nil { return err }", c.op, c.name, c.arg, c.limit)
 	}
 	for _, a := range p.spawns {
+		if a.threadPool != "" {
+			g.linef("if err := s.Control(\"assign\", %q, %q, 0); err != nil { return err }", a.name, a.threadPool)
+		}
+		if a.threads > 1 {
+			g.linef("if err := s.Control(\"threads\", %q, \"\", %d); err != nil { return err }", a.name, a.threads)
+		}
 		if a.poolSize > 0 {
 			if a.supervisor != "" {
 				iv := g.fresh("i")

@@ -53,9 +53,18 @@ type Handler func(context.Context, Message) (Reply, error)
 
 var (
 	maxActors   = limits.V0.Actors
+	maxPools    = limits.V0.Actors
+	maxThreads  = limits.V0.Actors
 	maxTickets  = limits.V0.Tickets
 	mailboxSize = limits.V0.MailboxDepth
 )
+
+// SpawnOptions configures an actor's thread pool and handler concurrency.
+// Zero values assign a dedicated single-thread worker with a serial FIFO mailbox.
+type SpawnOptions struct {
+	Pool    string
+	Threads int
+}
 
 var (
 	actorName        = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -66,34 +75,90 @@ func validV1ActorName(s string) bool {
 	return len(s) <= 64 && (actorName.MatchString(s) || indexedActorName.MatchString(s))
 }
 
-type actorBox struct {
-	pool    string
-	index   int
-	handler Handler
-	q       []*request
+type workerPool struct {
+	size    int
+	spawned int
+	busy    int
+	ready   []*actorBox
 	head    int
-	running bool
+	cond    *sync.Cond
+}
+
+func (p *workerPool) readyLen() int {
+	return len(p.ready) - p.head
+}
+
+func (p *workerPool) popLocked() *actorBox {
+	box := p.ready[p.head]
+	p.ready[p.head] = nil
+	p.head++
+	if p.head == len(p.ready) {
+		p.ready = p.ready[:0]
+		p.head = 0
+	} else if p.head >= 64 && p.head*2 >= len(p.ready) {
+		remaining := len(p.ready) - p.head
+		copy(p.ready, p.ready[p.head:])
+		clear(p.ready[remaining:])
+		p.ready = p.ready[:remaining]
+		p.head = 0
+	}
+	return box
+}
+
+type actorBox struct {
+	pool     string
+	index    int
+	handler  Handler
+	tp       *workerPool
+	limit    int
+	active   int
+	enqueued bool
+	q        []*request
+	head     int
+	running  bool
 }
 
 func (b *actorBox) queued() int {
 	return len(b.q) - b.head
 }
 
+func (b *actorBox) popLocked() *request {
+	req := b.q[b.head]
+	b.q[b.head] = nil
+	b.head++
+	if b.head == len(b.q) {
+		b.q = b.q[:0]
+		b.head = 0
+	} else if b.head >= 64 && b.head*2 >= len(b.q) {
+		remaining := len(b.q) - b.head
+		copy(b.q, b.q[b.head:])
+		clear(b.q[remaining:])
+		b.q = b.q[:remaining]
+		b.head = 0
+	}
+	return req
+}
+
 type Mesh struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	digest  string
-	domain  string
-	lim     limits.Limits
-	v1      bool
-	pool    *link.PairPool
-	mu      sync.Mutex
-	closed  bool
-	boxes   map[string]*actorBox
-	pools   map[string]int
-	tickets map[string]bool
-	groups  map[string]bool
-	workers sync.WaitGroup
+	ctx            context.Context
+	cancel         context.CancelFunc
+	stopAfter      func() bool
+	stopOnce       sync.Once
+	digest         string
+	domain         string
+	lim            limits.Limits
+	v1             bool
+	pool           *link.PairPool
+	mu             sync.Mutex
+	closed         bool
+	boxes          map[string]*actorBox
+	pools          map[string]int
+	threadPools    map[string]*workerPool
+	allThreadPools []*workerPool
+	threads        int
+	tickets        map[string]bool
+	groups         map[string]bool
+	workers        sync.WaitGroup
 }
 
 type request struct {
@@ -156,35 +221,139 @@ func newMesh(ctx context.Context, digest string, lim limits.Limits, v1 bool, dom
 		}
 	}
 	m := &Mesh{
-		ctx:     run,
-		cancel:  cancel,
-		digest:  digest,
-		domain:  domain,
-		lim:     lim,
-		v1:      v1,
-		pool:    pool,
-		boxes:   make(map[string]*actorBox),
-		pools:   make(map[string]int),
-		tickets: make(map[string]bool),
-		groups:  make(map[string]bool),
+		ctx:         run,
+		cancel:      cancel,
+		digest:      digest,
+		domain:      domain,
+		lim:         lim,
+		v1:          v1,
+		pool:        pool,
+		boxes:       make(map[string]*actorBox),
+		pools:       make(map[string]int),
+		threadPools: make(map[string]*workerPool),
+		tickets:     make(map[string]bool),
+		groups:      make(map[string]bool),
 	}
-	context.AfterFunc(run, func() {
-		m.mu.Lock()
-		m.closed = true
-		m.mu.Unlock()
-	})
+	m.stopAfter = context.AfterFunc(run, m.stop)
 	return m, nil
 }
 
-// Spawn starts one serial worker. Other actors may run concurrently.
-func (m *Mesh) Spawn(name string, handler Handler) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *Mesh) closedErrLocked() error {
 	if err := m.ctx.Err(); err != nil {
 		return err
 	}
 	if m.closed {
 		return context.Canceled
+	}
+	return nil
+}
+
+func (m *Mesh) newThreadPoolLocked(size int) *workerPool {
+	p := &workerPool{size: size, cond: sync.NewCond(&m.mu)}
+	m.allThreadPools = append(m.allThreadPools, p)
+	m.threads += size
+	return p
+}
+
+func (m *Mesh) scheduleLocked(box *actorBox) {
+	if m.closed || box.enqueued || box.head >= len(box.q) || box.active >= box.limit {
+		return
+	}
+	p := box.tp
+	box.enqueued = true
+	p.ready = append(p.ready, box)
+	if p.spawned < p.size && p.spawned < p.busy+p.readyLen() {
+		p.spawned++
+		m.workers.Go(func() { m.servePool(p) })
+	} else {
+		p.cond.Signal()
+	}
+}
+
+func (m *Mesh) servePool(p *workerPool) {
+	for {
+		m.mu.Lock()
+		for p.head >= len(p.ready) && !m.closed {
+			p.cond.Wait()
+		}
+		if p.head >= len(p.ready) && m.closed {
+			m.mu.Unlock()
+			return
+		}
+		box := p.popLocked()
+		box.enqueued = false
+		if box.head >= len(box.q) || box.active >= box.limit {
+			m.mu.Unlock()
+			continue
+		}
+		req := box.popLocked()
+		box.active++
+		p.busy++
+		m.scheduleLocked(box)
+		m.mu.Unlock()
+
+		req.run(m.digest, m.domain, m.lim.FrameSymbols, box.index, box.handler, m.pool)
+
+		m.mu.Lock()
+		p.busy--
+		box.active--
+		m.scheduleLocked(box)
+		m.mu.Unlock()
+	}
+}
+
+// AddPool creates a named fixed-size thread pool (1..lim.Actors workers) shared
+// by actors spawned with SpawnOptions.Pool. Total threads across all named
+// pools and unpooled actors are bounded to lim.Actors (64 for v0, 16384 for v1).
+// Pool workers are spawned lazily up to size as runnable work arrives.
+func (m *Mesh) AddPool(name string, size int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.closedErrLocked(); err != nil {
+		return err
+	}
+	if !actorName.MatchString(name) {
+		return errors.New("invalid thread pool name")
+	}
+	if size < 1 || size > m.lim.Actors {
+		return fmt.Errorf("expected pool size from 1 to %d", m.lim.Actors)
+	}
+	if m.threadPools[name] != nil {
+		return fmt.Errorf("duplicate thread pool %q", name)
+	}
+	if m.boxes[name] != nil || m.pools[name] > 0 {
+		return fmt.Errorf("thread pool %q conflicts with actor", name)
+	}
+	if len(m.threadPools) >= m.lim.Actors {
+		return errors.New("thread pool limit exceeded")
+	}
+	if size > m.lim.Actors-m.threads {
+		return errors.New("worker thread limit exceeded")
+	}
+	m.threadPools[name] = m.newThreadPoolLocked(size)
+	return nil
+}
+
+// HasPool reports whether a named thread pool exists in this mesh.
+func (m *Mesh) HasPool(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.threadPools[name] != nil
+}
+
+// Spawn starts one serial worker. Other actors may run concurrently.
+func (m *Mesh) Spawn(name string, handler Handler) error {
+	return m.SpawnWith(name, SpawnOptions{}, handler)
+}
+
+// SpawnWith registers an actor on a named thread pool or a private worker pool
+// sized to opts.Threads (default 1). Actors with Threads > 1 may invoke handler
+// concurrently and must be safe for concurrent use without mutable per-sender state.
+func (m *Mesh) SpawnWith(name string, opts SpawnOptions, handler Handler) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.closedErrLocked(); err != nil {
+		return err
 	}
 	if !actorName.MatchString(name) || handler == nil {
 		return errors.New("invalid actor name or handler")
@@ -192,23 +361,57 @@ func (m *Mesh) Spawn(name string, handler Handler) error {
 	if m.boxes[name] != nil || m.pools[name] > 0 {
 		return fmt.Errorf("duplicate actor %q", name)
 	}
+	if m.threadPools[name] != nil {
+		return fmt.Errorf("actor %q conflicts with thread pool", name)
+	}
 	if len(m.boxes) >= m.lim.Actors {
 		return errors.New("actor limit exceeded")
 	}
-	m.boxes[name] = &actorBox{handler: handler}
+	threads := opts.Threads
+	if threads == 0 {
+		threads = 1
+	}
+	if threads < 1 || threads > m.lim.Actors {
+		return fmt.Errorf("expected actor threads from 1 to %d", m.lim.Actors)
+	}
+	var tp *workerPool
+	if opts.Pool != "" {
+		tp = m.threadPools[opts.Pool]
+		if tp == nil {
+			return fmt.Errorf("unknown thread pool %q", opts.Pool)
+		}
+		if threads > tp.size {
+			return fmt.Errorf("actor %q threads (%d) exceed pool %q size (%d)", name, threads, opts.Pool, tp.size)
+		}
+	} else {
+		if threads > m.lim.Actors-m.threads {
+			return errors.New("worker thread limit exceeded")
+		}
+		if threads == 1 {
+			m.threads++
+		} else {
+			tp = m.newThreadPoolLocked(threads)
+		}
+	}
+	m.boxes[name] = &actorBox{handler: handler, tp: tp, limit: threads}
 	return nil
 }
 
 // SpawnPool registers N independent pool members named name[0] .. name[N-1],
 // sharing handler and receiving their 0-based index in Message.Index.
 func (m *Mesh) SpawnPool(name string, count int, handler Handler) error {
+	return m.SpawnPoolWith(name, count, SpawnOptions{}, handler)
+}
+
+// SpawnPoolWith registers N independent pool members configured with opts.
+// When opts.Pool is set, all members share that named thread pool (each up to
+// opts.Threads concurrent handlers). When opts.Pool is empty, each member gets
+// a lazy serial worker (Threads <= 1) or its own private workerPool (Threads > 1).
+func (m *Mesh) SpawnPoolWith(name string, count int, opts SpawnOptions, handler Handler) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.ctx.Err(); err != nil {
+	if err := m.closedErrLocked(); err != nil {
 		return err
-	}
-	if m.closed {
-		return context.Canceled
 	}
 	if !m.v1 {
 		return errors.New("actor pools require v1 mesh")
@@ -225,6 +428,9 @@ func (m *Mesh) SpawnPool(name string, count int, handler Handler) error {
 	if m.boxes[name] != nil || m.pools[name] > 0 {
 		return fmt.Errorf("duplicate actor or pool %q", name)
 	}
+	if m.threadPools[name] != nil {
+		return fmt.Errorf("actor pool %q conflicts with thread pool", name)
+	}
 	if len(m.boxes)+count > m.lim.Actors {
 		return errors.New("actor limit exceeded")
 	}
@@ -234,10 +440,38 @@ func (m *Mesh) SpawnPool(name string, count int, handler Handler) error {
 			return fmt.Errorf("duplicate actor %q", member)
 		}
 	}
+	threads := opts.Threads
+	if threads == 0 {
+		threads = 1
+	}
+	if threads < 1 || threads > m.lim.Actors {
+		return fmt.Errorf("expected actor threads from 1 to %d", m.lim.Actors)
+	}
+	var shared *workerPool
+	if opts.Pool != "" {
+		shared = m.threadPools[opts.Pool]
+		if shared == nil {
+			return fmt.Errorf("unknown thread pool %q", opts.Pool)
+		}
+		if threads > shared.size {
+			return fmt.Errorf("actor %q threads (%d) exceed pool %q size (%d)", name, threads, opts.Pool, shared.size)
+		}
+	} else {
+		if threads > (m.lim.Actors-m.threads)/count {
+			return errors.New("worker thread limit exceeded")
+		}
+		if threads == 1 {
+			m.threads += count
+		}
+	}
 	m.pools[name] = count
 	for i := range count {
 		member := fmt.Sprintf("%s[%d]", name, i)
-		m.boxes[member] = &actorBox{pool: name, index: i, handler: handler}
+		tp := shared
+		if tp == nil && threads > 1 {
+			tp = m.newThreadPoolLocked(threads)
+		}
+		m.boxes[member] = &actorBox{pool: name, index: i, handler: handler, tp: tp, limit: threads}
 	}
 	return nil
 }
@@ -267,6 +501,10 @@ func (m *Mesh) validName(s string) bool {
 
 func (m *Mesh) enqueueLocked(box *actorBox, req *request) {
 	box.q = append(box.q, req)
+	if box.tp != nil {
+		m.scheduleLocked(box)
+		return
+	}
 	if !box.running {
 		box.running = true
 		m.workers.Go(func() {
@@ -285,19 +523,7 @@ func (m *Mesh) drainBox(box *actorBox) {
 			m.mu.Unlock()
 			return
 		}
-		req := box.q[box.head]
-		box.q[box.head] = nil
-		box.head++
-		if box.head == len(box.q) {
-			box.q = box.q[:0]
-			box.head = 0
-		} else if box.head >= 64 && box.head*2 >= len(box.q) {
-			remaining := len(box.q) - box.head
-			copy(box.q, box.q[box.head:])
-			clear(box.q[remaining:])
-			box.q = box.q[:remaining]
-			box.head = 0
-		}
+		req := box.popLocked()
 		m.mu.Unlock()
 		req.run(m.digest, m.domain, m.lim.FrameSymbols, box.index, box.handler, m.pool)
 	}
@@ -675,12 +901,40 @@ func (m *Mesh) SessionStats() link.PairPoolStats {
 	return m.pool.Stats()
 }
 
-// Close cancels outstanding calls and joins all workers. It is idempotent.
+func (m *Mesh) stop() {
+	m.stopOnce.Do(func() {
+		m.mu.Lock()
+		m.cancel()
+		m.closed = true
+		var drained []*request
+		for _, box := range m.boxes {
+			if box.head < len(box.q) {
+				drained = append(drained, box.q[box.head:]...)
+			}
+			box.q = nil
+			box.head = 0
+			box.enqueued = false
+		}
+		for _, p := range m.allThreadPools {
+			p.ready = nil
+			p.head = 0
+			p.cond.Broadcast()
+		}
+		err := m.ctx.Err()
+		m.mu.Unlock()
+		for _, req := range drained {
+			req.err = err
+			close(req.ready)
+			req.cancel()
+		}
+	})
+}
+
+// Close cancels outstanding calls, drains queued futures and joins all workers.
+// It is idempotent.
 func (m *Mesh) Close() {
-	m.mu.Lock()
-	m.closed = true
-	m.cancel()
-	m.mu.Unlock()
+	m.stop()
+	m.stopAfter()
 	m.workers.Wait()
 	if m.pool != nil {
 		m.pool.Close()

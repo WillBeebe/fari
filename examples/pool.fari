@@ -1,0 +1,36 @@
+fari 1
+# Two shared threads run the stateful singers (each keeps its own FIFO mailbox
+# and per-sender `previous` word). Four concurrent threads serve stateless echoes.
+pool stage threads 2
+
+spawn caller in stage
+spawn worker_a as singer in stage
+spawn worker_b as singer in stage
+spawn echoes as mirror threads 4
+
+when singer receives <say> as note
+    if note == previous
+        reply <refer> "again"
+    else
+        reply <echo> $note
+    end
+end
+
+when mirror receives <say> as note
+    reply <echo> $note
+end
+
+first = send caller to echoes <say> "one"
+second = send caller to echoes <say> "two"
+third = send caller to echoes <say> "three"
+low = send caller to worker_a <say> "low"
+high = send caller to worker_b <say> "high"
+
+await third
+await second
+await first
+await high
+heard = await low
+
+encore = send caller to worker_a <say> $heard
+await encore

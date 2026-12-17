@@ -20,6 +20,7 @@ type actorProgram struct {
 	version     int
 	memory      string
 	retain      int
+	threadPools []threadPool
 	supervisors []actorControl
 	spawns      []actorSpawn
 	handlers    []actorHandler
@@ -32,8 +33,9 @@ type actorControl struct {
 }
 
 type actorSpawn struct {
-	name, role, supervisor string
-	poolSize               int // 0 for singleton, >= 1 for pool spawn NAME[N]
+	name, role, threadPool, supervisor string
+	threads                            int
+	poolSize                           int // 0 for singleton, >= 1 for pool spawn NAME[N]
 }
 
 type actorHandler struct {
@@ -742,26 +744,22 @@ func (c *compiler) parseSupervisor(l line, f []string) (actorControl, error) {
 }
 
 func (c *compiler) parseSpawn(l line, f []string) (actorSpawn, error) {
+	const usage = "expected spawn NAME [as ROLE] [threads N] [in POOL] [under SUPERVISOR]"
 	lim := c.actorLimits()
-	var a actorSpawn
-	if len(f) >= 4 && f[len(f)-2] == "under" {
-		a.supervisor = f[len(f)-1]
-		f = f[:len(f)-2]
+	if len(f) < 2 {
+		return actorSpawn{}, l.err(usage)
 	}
-	if len(f) != 2 && (len(f) != 4 || f[2] != "as") {
-		return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
-	}
-	if a.supervisor != "" && (!identifier.MatchString(a.supervisor) || (c.version >= 2 && c.actorReserved(a.supervisor))) {
-		return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
-	}
+	a := actorSpawn{threads: 1}
+	errUsage := usage
 	target := f[1]
 	if strings.ContainsAny(target, "[]") {
 		if c.version < 2 {
 			return a, l.err("actor pools require fari 2")
 		}
+		errUsage = "expected spawn NAME[COUNT] [as ROLE] [threads N] [in POOL] [under SUPERVISOR]"
 		m := indexedIdent.FindStringSubmatch(target)
 		if m == nil || !identifier.MatchString(m[1]) {
-			return a, l.err("expected spawn NAME[COUNT] [as ROLE] [under SUPERVISOR]")
+			return a, l.err("%s", errUsage)
 		}
 		n, err := strconv.Atoi(m[2])
 		if err != nil || n < 1 || n > lim.Actors {
@@ -773,16 +771,13 @@ func (c *compiler) parseSpawn(l line, f []string) (actorSpawn, error) {
 		a.name, a.poolSize = m[1], n
 	} else {
 		if !identifier.MatchString(target) {
-			return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
+			return a, l.err(usage)
 		}
 		a.name = target
 	}
 	a.role = a.name
-	if len(f) == 4 {
-		if !identifier.MatchString(f[3]) {
-			return a, l.err("expected spawn NAME [as ROLE] [under SUPERVISOR]")
-		}
-		a.role = f[3]
+	if err := c.parseSpawnOptions(l, f[2:], errUsage, lim, &a); err != nil {
+		return actorSpawn{}, err
 	}
 	if c.version >= 2 && (c.actorReserved(a.name) || c.actorReserved(a.role)) {
 		return a, l.err("reserved actor or role name")
@@ -794,6 +789,9 @@ type actorState struct {
 	c            *compiler
 	lim          limits.Limits
 	p            actorProgram
+	threadPools  map[string]int
+	threadedRole map[string]string
+	totalThreads int
 	supervisors  map[string]bool
 	actors       map[string]actorSpawn
 	totalActors  int
@@ -938,6 +936,10 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 		c.lines = c.lines[1:]
 		f := strings.Fields(l.text)
 		switch {
+		case f[0] == "pool" && (len(f) < 2 || f[1] != "="):
+			if err := st.addThreadPool(inBranch, l, f); err != nil {
+				return "", err
+			}
 		case f[0] == "supervisor" && (len(f) < 2 || f[1] != "="):
 			if inBranch || len(st.p.spawns) != 0 {
 				return "", l.err("declare supervisors before spawning actors")
@@ -948,6 +950,9 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			}
 			if st.supervisors[ctl.name] {
 				return "", l.err("duplicate supervisor %q", ctl.name)
+			}
+			if st.threadPools[ctl.name] > 0 {
+				return "", l.err("supervisor %q conflicts with thread pool", ctl.name)
 			}
 			if ctl.arg != "" && !st.supervisors[ctl.arg] {
 				return "", l.err("unknown supervisor parent %q", ctl.arg)
@@ -968,8 +973,14 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			if st.supervisors[a.name] {
 				return "", l.err("actor %q conflicts with supervisor", a.name)
 			}
+			if st.threadPools[a.name] > 0 {
+				return "", l.err("actor %q conflicts with thread pool", a.name)
+			}
 			if a.supervisor != "" && !st.supervisors[a.supervisor] {
 				return "", l.err("unknown supervisor %q", a.supervisor)
+			}
+			if a.threads > 1 && a.supervisor != "" {
+				return "", l.err("multithreaded actor %q cannot be supervised", a.name)
 			}
 			add := 1
 			if a.poolSize > 0 {
@@ -977,6 +988,9 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			}
 			if st.totalActors+add > st.lim.Actors {
 				return "", l.err("at most %d actors", st.lim.Actors)
+			}
+			if err := st.checkSpawnThreads(l, a); err != nil {
+				return "", err
 			}
 			st.totalActors += add
 			st.actors[a.name] = a
@@ -1051,7 +1065,7 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 				return "", err
 			}
 		default:
-			return "", l.err("expected spawn, supervisor, when, pause, resume, migrate, a named send or await")
+			return "", l.err("expected spawn, pool, supervisor, when, pause, resume, migrate, a named send or await")
 		}
 	}
 	return "", nil
@@ -1619,6 +1633,8 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 		c:            c,
 		lim:          c.actorLimits(),
 		p:            actorProgram{version: c.version, memory: c.memory},
+		threadPools:  map[string]int{},
+		threadedRole: map[string]string{},
 		supervisors:  map[string]bool{},
 		actors:       map[string]actorSpawn{},
 		paused:       map[string]line{},
@@ -1637,6 +1653,11 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 	}
 	if _, err := st.parseBlock(false); err != nil {
 		return nil, err
+	}
+	for _, h := range st.p.handlers {
+		if owner := st.threadedRole[h.role]; owner != "" && usesPrevious(h.body) {
+			return nil, h.body.err("handler for %s cannot read previous when used by multithreaded actor %q", h.role, owner)
+		}
 	}
 	for _, a := range st.p.spawns {
 		if l, ok := st.paused[a.name]; ok {

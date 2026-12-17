@@ -1,6 +1,6 @@
 # Actors over Comlink
 
-For durable actors, bounded supervision and remote ownership, see [Moving a live listener](migration.md).
+For durable actors, bounded supervision and remote ownership, see [Moving a live listener](migration.md). For bounded worker pools and multithreaded stateless actors, see [Threads and thread pools](threads.md).
 
 Give each actor a name and a mailbox. Give a role one handler per message kind. Send to several peers, then choose which answer to wait for first.
 
@@ -48,7 +48,8 @@ The text output is `high`, `high`, `low`, `low`, `low`, `again`, one line per ve
 
 | Form | Meaning |
 | --- | --- |
-| `spawn worker_a as singer` | Create one independent FIFO mailbox and worker. The default role is the actor’s name. |
+| `pool stage threads 2` | Create a fixed-size worker pool of 1–64 threads (1–16,384 in `fari 2`) before spawning actors. |
+| `spawn worker_a as singer [threads N] [in stage]` | Create one bounded FIFO mailbox. Defaults to a dedicated serial worker; `in stage` shares a pool and `threads N` runs stateless handlers concurrently. |
 | `when singer receives <say> as note` | Handle an incoming verified request. The request can be `<say>` or `<teach>`. |
 | `reply <echo> $note` | Answer once with `<echo>`, `<which>` or `<refer>`. The runtime cites the incoming request automatically. Empty replies are allowed. |
 | `if note != previous` | Compare symbol sequences with `==` or `!=`. Both arms must reply. A handler may nest six conditions. |
@@ -61,7 +62,7 @@ Within one mailbox, `previous` is the preceding verified **request from this sen
 
 A request has 1–256 symbols, or up to 128 printable ASCII bytes. Using an empty reply as a request fails at runtime. Actor names, roles, parameter names, tickets and bindings start with a lowercase ASCII letter and continue with lowercase letters, digits or underscores, up to 64 characters. `observation`, `decision` and `previous` are reserved word bindings.
 
-Programs are bounded to 64 actors, 32 outstanding requests per recipient and 256 nonblank instructions including the header. The mesh also caps admission at 256 total requests. The default deadline is 30 seconds per executable. Set `-timeout 5s` to change it. The deadline covers snapshot lock contention, mailbox waits and transport. The handset handshake and individual transfers retain their own 10-second maximum.
+Programs are bounded to 64 actors, 64 total worker threads (across named pools and unpooled actors), 32 outstanding requests per recipient and 256 nonblank instructions including the header. The mesh also caps admission at 256 total requests. The default deadline is 30 seconds per executable. Set `-timeout 5s` to change it. The deadline covers snapshot lock contention, mailbox waits and transport. The handset handshake and individual transfers retain their own 10-second maximum.
 
 ## What crosses the wire
 

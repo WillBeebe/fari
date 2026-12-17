@@ -14,6 +14,7 @@
   <a href="docs/transport.md">Wire Protocol</a> ·
   <a href="docs/source.md">Language Guide</a> ·
   <a href="docs/actors.md">Actors</a> ·
+  <a href="docs/threads.md">Threads</a> ·
   <a href="docs/migration.md">Migration</a> ·
   <a href="docs/gorilla.md">Gorilla Memory</a> ·
   <a href="docs/fari2.md">Fari 2 Spec</a> ·
@@ -120,6 +121,7 @@ with circuit(pin, "speaker", "listener") as call:
 - [examples/repair.fari](examples/repair.fari) — Mismatch detection, `<refer>`, `<which>`, and `<clarify>`
 - [examples/remember.fari](examples/remember.fari) — Persisting and recalling an observation/proposal pair
 - [examples/actors.fari](examples/actors.fari) — Concurrent actors sharing a role with per-sender state (`fari 1`)
+- [examples/pool.fari](examples/pool.fari) — Bounded shared thread pool and multithreaded stateless actor (`fari 1`)
 - [examples/migrate.fari](examples/migrate.fari) — Supervised actor pause, durable mailbox, and one-way migration (`fari 1`)
 - [examples/vote.fari](examples/vote.fari) — Bounded pool vote with `tally`, `abstain`, `quorum`, `majority`, and `veto` (`fari 2`)
 - [examples/fari2/task_tier.fari](examples/fari2/task_tier.fari) — Exhaustive multi-column `match` with `set` and `phrases` (`fari 2`)

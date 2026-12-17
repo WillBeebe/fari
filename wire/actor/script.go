@@ -50,6 +50,9 @@ type Script struct {
 	groupAwaited bool
 	life         *lifetime
 	admitted     map[string]letter
+	assignPool   map[string]string
+	actorThreads map[string]int
+	supervisors  map[string]bool
 }
 
 // Execute runs one bounded v0 program. No partial transcript is published on failure.
@@ -145,26 +148,47 @@ func (s *Script) Spawn(name, role string) error {
 	if s.pools[name] > 0 {
 		return fmt.Errorf("duplicate actor or pool %q", name)
 	}
+	pool := s.assignPool[name]
+	threads := s.actorThreads[name]
+	if threads == 0 {
+		threads = 1
+	}
 	if s.life != nil {
-		return s.spawnDurable(name, role)
+		if threads > 1 {
+			return fmt.Errorf("spawn %s: multithreaded actors do not support -mailbox DIR", name)
+		}
+		if err := s.spawnDurable(name, role, pool); err != nil {
+			return err
+		}
+		delete(s.assignPool, name)
+		delete(s.actorThreads, name)
+		return nil
 	}
 	local, err := s.snapshot(name)
 	if err != nil {
 		return err
 	}
-	// Single writer: only this actor's mailbox goroutine touches these words.
-	previous := make(map[string][]uint16)
+	// Single writer when threads == 1; multithreaded actors omit previous so
+	// concurrent invocations remain race-free and deterministic across targets.
+	var previous map[string][]uint16
+	if threads == 1 {
+		previous = make(map[string][]uint16)
+	}
 	handle := s.handle
-	err = s.mesh.Spawn(name, func(ctx context.Context, msg Message) (Reply, error) {
+	err = s.mesh.SpawnWith(name, SpawnOptions{Pool: pool, Threads: threads}, func(ctx context.Context, msg Message) (Reply, error) {
 		if err := ctx.Err(); err != nil {
 			return Reply{}, err
 		}
 		if msg.To != name {
 			return Reply{}, errors.New("misdirected request")
 		}
+		var prev []uint16
+		if previous != nil {
+			prev = slices.Clone(previous[msg.From])
+		}
 		in := Incoming{Role: role, Kind: msg.Receipt.Kind, From: msg.From, To: name,
 			Tokens: slices.Clone(msg.Receipt.Tokens), Observation: slices.Clone(local.observation),
-			Decision: slices.Clone(local.decision), Confidence: local.confidence, Previous: slices.Clone(previous[msg.From])}
+			Decision: slices.Clone(local.decision), Confidence: local.confidence, Previous: prev}
 		reply, err := handle(in)
 		if err != nil {
 			return Reply{}, err
@@ -172,12 +196,16 @@ func (s *Script) Spawn(name, role string) error {
 		if err := ctx.Err(); err != nil {
 			return Reply{}, err
 		}
-		previous[msg.From] = msg.Receipt.Tokens
+		if previous != nil {
+			previous[msg.From] = msg.Receipt.Tokens
+		}
 		return reply, nil
 	})
 	if err != nil {
 		return fmt.Errorf("spawn %s: %w", name, err)
 	}
+	delete(s.assignPool, name)
+	delete(s.actorThreads, name)
 	s.seats[name] = local
 	return nil
 }
@@ -215,10 +243,19 @@ func (s *Script) SpawnPool(name string, count int, role string) error {
 			localSnaps[i] = snap
 		}
 	}
-	// Each member slot is owned exclusively by that member's serial worker.
-	perMemberPrev := make([]map[string][]uint16, count)
+	pool := s.assignPool[name]
+	threads := s.actorThreads[name]
+	if threads == 0 {
+		threads = 1
+	}
+	// Each member slot is owned exclusively by that member's serial worker
+	// when threads == 1; multithreaded pool members omit previous.
+	var perMemberPrev []map[string][]uint16
+	if threads == 1 {
+		perMemberPrev = make([]map[string][]uint16, count)
+	}
 	handle := s.handle
-	err := s.mesh.SpawnPool(name, count, func(ctx context.Context, msg Message) (Reply, error) {
+	err := s.mesh.SpawnPoolWith(name, count, SpawnOptions{Pool: pool, Threads: threads}, func(ctx context.Context, msg Message) (Reply, error) {
 		if err := ctx.Err(); err != nil {
 			return Reply{}, err
 		}
@@ -231,8 +268,10 @@ func (s *Script) SpawnPool(name string, count int, role string) error {
 			snap = localSnaps[idx]
 		}
 		var prev []uint16
-		if m := perMemberPrev[idx]; m != nil {
-			prev = slices.Clone(m[msg.From])
+		if perMemberPrev != nil {
+			if m := perMemberPrev[idx]; m != nil {
+				prev = slices.Clone(m[msg.From])
+			}
 		}
 		in := Incoming{
 			Role:        role,
@@ -253,15 +292,19 @@ func (s *Script) SpawnPool(name string, count int, role string) error {
 		if err := ctx.Err(); err != nil {
 			return Reply{}, err
 		}
-		if perMemberPrev[idx] == nil {
-			perMemberPrev[idx] = make(map[string][]uint16)
+		if perMemberPrev != nil {
+			if perMemberPrev[idx] == nil {
+				perMemberPrev[idx] = make(map[string][]uint16)
+			}
+			perMemberPrev[idx][msg.From] = msg.Receipt.Tokens
 		}
-		perMemberPrev[idx][msg.From] = msg.Receipt.Tokens
 		return reply, nil
 	})
 	if err != nil {
 		return fmt.Errorf("spawn pool %s: %w", name, err)
 	}
+	delete(s.assignPool, name)
+	delete(s.actorThreads, name)
 	s.pools[name] = count
 	for i, snap := range localSnaps {
 		s.seats[fmt.Sprintf("%s[%d]", name, i)] = snap
@@ -287,6 +330,9 @@ func (s *Script) resolveSource(from, source string, tokens []uint16) ([]uint16, 
 }
 
 func (s *Script) Send(from, to, ticket, kind, source string, tokens []uint16) error {
+	if !s.started && (len(s.assignPool) != 0 || len(s.actorThreads) != 0) {
+		return errors.New("spawn every actor configured with a pool or thread count before sending")
+	}
 	var err error
 	tokens, err = s.resolveSource(from, source, tokens)
 	if err != nil {
@@ -339,6 +385,9 @@ func (s *Script) SendGroup(from, toPool, ticket, kind, source string, tokens []u
 	}
 	if s.life != nil {
 		return errors.New("durable actor pools are not supported yet")
+	}
+	if !s.started && (len(s.assignPool) != 0 || len(s.actorThreads) != 0) {
+		return errors.New("spawn every actor configured with a pool or thread count before sending")
 	}
 	var err error
 	tokens, err = s.resolveSource(from, source, tokens)

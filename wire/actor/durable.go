@@ -160,7 +160,7 @@ func (b *inbox) save(head string, r record) (string, error) {
 	return b.store.Commit(head, data)
 }
 
-func (s *Script) spawnDurable(name, role string) error {
+func (s *Script) spawnDurable(name, role, pool string) error {
 	d := s.life
 	if _, ok := d.boxes[name]; ok {
 		return errors.New("duplicate durable actor")
@@ -204,7 +204,7 @@ func (s *Script) spawnDurable(name, role string) error {
 	box.outbound = r.Outbound
 	w := r.Image.Memory
 	s.seats[name] = snapshot{w.Observation, w.Decision, w.Confidence}
-	return s.mesh.Spawn(name, func(ctx context.Context, m Message) (Reply, error) {
+	return s.mesh.SpawnWith(name, SpawnOptions{Pool: pool, Threads: 1}, func(ctx context.Context, m Message) (Reply, error) {
 		l := letter{m.From, m.To, m.Ticket, m.Receipt.Kind, m.Receipt.Tokens}
 		var reply Reply
 		var cached bool
@@ -379,6 +379,14 @@ func (s *Script) spawnDurablePool(name string, count int, role string) error {
 			return fmt.Errorf("duplicate durable actor %q", member)
 		}
 	}
+	pool := s.assignPool[name]
+	threads := s.actorThreads[name]
+	if threads == 0 {
+		threads = 1
+	}
+	if threads > 1 {
+		return fmt.Errorf("spawn pool %s: multithreaded actors do not support -mailbox DIR", name)
+	}
 	var localSnaps []snapshot
 	if s.dir != "" {
 		localSnaps = make([]snapshot, count)
@@ -401,7 +409,7 @@ func (s *Script) spawnDurablePool(name string, count int, role string) error {
 		}
 	}
 	handle := s.handle
-	if err := s.mesh.SpawnPool(name, count, func(ctx context.Context, m Message) (Reply, error) {
+	if err := s.mesh.SpawnPoolWith(name, count, SpawnOptions{Pool: pool, Threads: 1}, func(ctx context.Context, m Message) (Reply, error) {
 		idx := m.Index
 		if idx < 0 || idx >= count {
 			return Reply{}, errors.New("invalid pool member index")
@@ -433,6 +441,8 @@ func (s *Script) spawnDurablePool(name string, count int, role string) error {
 		d.boxes[box.name] = &resident{inbox: box}
 		s.seats[box.name] = mem[i]
 	}
+	delete(s.assignPool, name)
+	delete(s.actorThreads, name)
 	s.pools[name] = count
 	return nil
 }

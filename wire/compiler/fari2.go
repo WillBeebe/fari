@@ -1414,7 +1414,7 @@ func (c *compiler) parseSets() error {
 	}
 	if allowRefrain && hasRefrainInIR(c.ir) && len(c.lines) > 0 {
 		first := strings.Fields(c.lines[0].text)
-		if (first[0] == "when" || first[0] == "spawn" || first[0] == "supervisor") && (len(first) < 2 || first[1] != "=") {
+		if (first[0] == "when" || first[0] == "spawn" || first[0] == "supervisor" || first[0] == "pool") && (len(first) < 2 || first[1] != "=") {
 			return c.lines[0].err("refrain declarations are not yet supported in actor programs")
 		}
 	}
