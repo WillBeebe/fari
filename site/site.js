@@ -1,0 +1,1094 @@
+(() => {
+  "use strict";
+  document.body.classList.add("ready");
+
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+  const ROUTES = ["dialogue", "inspector", "faric", "guide"];
+  const DORIAN_STEPS = [0, 2, 3, 5, 7, 9, 10];
+  const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+  function symToHz(sym) {
+    if (sym <= 0 || sym > 15) return 0;
+    const i = sym - 1;
+    const midi = 50 + 12 * Math.floor(i / 7) + DORIAN_STEPS[i % 7];
+    return 440 * Math.pow(2, (midi - 69) / 12);
+  }
+
+  function symToName(sym) {
+    if (sym === 0) return "rest";
+    if (sym < 0 || sym > 15) return String(sym);
+    const i = sym - 1;
+    const midi = 50 + 12 * Math.floor(i / 7) + DORIAN_STEPS[i % 7];
+    return NOTE_NAMES[midi % 12] + (Math.floor(midi / 12) - 1);
+  }
+
+  let audioCtx = null;
+  let playTimers = [];
+  function stopAudio() {
+    playTimers.forEach(clearTimeout);
+    playTimers = [];
+    $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
+    const ps = $("#play-step-btn span");
+    const pa = $("#play-all-btn span");
+    if (ps) ps.textContent = "Play step";
+    if (pa) pa.textContent = "Play dialogue";
+  }
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { notify("Web Audio is unavailable in this browser."); return false; }
+      audioCtx = new AC();
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    return true;
+  }
+
+  function playTone(sym, voice, when) {
+    const hz = symToHz(sym);
+    if (!hz || !audioCtx) return;
+    const osc = audioCtx.createOscillator();
+    const osc2 = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    const g2 = audioCtx.createGain();
+    const pan = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+    osc.type = voice === 0 ? "triangle" : "sine";
+    osc2.type = "sine";
+    osc.frequency.setValueAtTime(hz, when);
+    osc2.frequency.setValueAtTime(hz * (voice === 0 ? 2 : 3), when);
+    gain.gain.setValueAtTime(0.0001, when);
+    if (voice === 0) {
+      gain.gain.linearRampToValueAtTime(0.16, when + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0008, when + 0.42);
+      g2.gain.setValueAtTime(0.05, when);
+      g2.gain.exponentialRampToValueAtTime(0.0005, when + 0.16);
+    } else {
+      gain.gain.linearRampToValueAtTime(0.11, when + 0.045);
+      gain.gain.setValueAtTime(0.10, when + 0.2);
+      gain.gain.exponentialRampToValueAtTime(0.0008, when + 0.46);
+      g2.gain.setValueAtTime(0.028, when);
+      g2.gain.exponentialRampToValueAtTime(0.0005, when + 0.34);
+    }
+    osc.connect(gain);
+    osc2.connect(g2);
+    g2.connect(gain);
+    if (pan) {
+      pan.pan.setValueAtTime(voice === 0 ? -0.35 : 0.35, when);
+      gain.connect(pan);
+      pan.connect(audioCtx.destination);
+    } else {
+      gain.connect(audioCtx.destination);
+    }
+    osc.start(when);
+    osc2.start(when);
+    osc.stop(when + 0.5);
+    osc2.stop(when + 0.5);
+  }
+
+  let notifyTimer = null;
+  function notify(msg) {
+    const el = $("#copy-status");
+    if (!el) return;
+    el.textContent = msg;
+    clearTimeout(notifyTimer);
+    notifyTimer = setTimeout(() => { el.textContent = ""; }, 2600);
+  }
+
+  async function sha256Hex(str) {
+    const data = new TextEncoder().encode(str);
+    if (window.crypto && window.crypto.subtle) {
+      const buf = await window.crypto.subtle.digest("SHA-256", data);
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+    return null;
+  }
+
+  const SCENARIOS = {
+    repair: {
+      title: "Clarify a mismatch",
+      file: "/ examples/repair.fari",
+      protocol: "fari/stream/v0",
+      left: ["Peer A", "speaker · keyA"],
+      right: ["Peer B", "listener · keyB"],
+      panel: false,
+      defaultStep: 5,
+      steps: [
+        {
+          short: "Part", seq: 1, from: "a", to: "b", kind: "part",
+          tokens: [1, 3, 5], replyTo: "", refLabel: "",
+          status: ["ok", "Provisional · signed"], root: "4a91c8",
+          title: "Peer A opens a provisional stream",
+          desc: "Instead of sending the whole phrase at once, Peer A emits a three-symbol part. Parts remain provisional until an explicit end frame closes the stream.",
+          outcome: "<strong>Stream opened.</strong> Peer A starts with three symbols. Other frames cannot cite a provisional part except its own continuation, end, or cancel.",
+          rule: "part: nonempty; at most one open stream per speaker.",
+          parents: "ledger root"
+        },
+        {
+          short: "End", seq: 2, from: "a", to: "b", kind: "end",
+          tokens: [0, 10, 9, 8, 5], replyTo: "4a91c80f…", refLabel: "@opening",
+          status: ["ok", "Assembled · 8 tokens"], root: "71d0e4",
+          title: "Peer A completes the utterance",
+          desc: "The end frame cites A’s most recent open part and appends the final five symbols. Reading this ID returns all eight assembled tokens; the open stream closes.",
+          outcome: "<strong>Utterance complete.</strong> Both replicas assemble the eight-symbol payload [1,3,5,0,10,9,8,5] and reach the same graph root 71d0e4.",
+          rule: "end: must cite sender’s latest open part; optional final chunk.",
+          parents: "seq 1 (opening)"
+        },
+        {
+          short: "Echo ≠", seq: 3, from: "b", to: "a", kind: "echo",
+          tokens: [1, 5, 8, 0, 10, 9, 8, 5], replyTo: "71d0e42b…", refLabel: "@song",
+          status: ["warn", "Verified bytes · mismatch"], root: "b38f12",
+          title: "Peer B echoes a different reading",
+          desc: "Peer B replies with a proposed reading citing @song. The second and third symbols differ (05, 08 instead of 03, 05). The wire verifies cleanly—a matching root proves delivery, not agreement.",
+          outcome: "<strong>Mismatch caught by the program.</strong> The signature is valid, yet reading != song. Delivery and semantic agreement stay strictly separate.",
+          rule: "echo: cites an earlier complete frame; payload optional.",
+          parents: "seq 2 (song)"
+        },
+        {
+          short: "Refer", seq: 4, from: "a", to: "b", kind: "refer",
+          tokens: [], replyTo: "b38f129a…", refLabel: "@reading",
+          status: ["warn", "Dispute flagged"], root: "c904ab",
+          title: "Peer A points back to the mismatched reading",
+          desc: "Taking the mismatch branch, Peer A emits an empty refer frame citing @reading. No ambiguous prose is needed to mark the exact turn in dispute.",
+          outcome: "<strong>Exact turn cited.</strong> Peer A points straight at @reading with an empty payload, leaving a signed causal edge in the graph.",
+          rule: "refer: cites an earlier non-cancelled frame; payload optional.",
+          parents: "seq 2 (author prev), seq 3 (reading)"
+        },
+        {
+          short: "Which?", seq: 5, from: "b", to: "a", kind: "which",
+          tokens: [], replyTo: "c904ab5e…", refLabel: "@dissent",
+          status: ["ok", "Open question"], root: "d55e71",
+          title: "Peer B asks for clarification",
+          desc: "Peer B asks which? citing A’s reference. The grammar marks seq 5 as an open, unanswered question. A peer may not ask which? of another which?.",
+          outcome: "<strong>Clarification requested.</strong> Seq 5 enters the state machine as an unanswered question; it can be answered at most once.",
+          rule: "which: cites peer frame (never another which); optional hint.",
+          parents: "seq 3 (author prev), seq 4 (dissent)"
+        },
+        {
+          short: "Clarify", seq: 6, from: "a", to: "b", kind: "clarify",
+          tokens: [1, 3, 5, 0, 10, 9, 8, 5], replyTo: "d55e711c…", refLabel: "@question",
+          status: ["ok", "Question answered"], root: "e8120c",
+          title: "Peer A answers once, citing the question",
+          desc: "Peer A sends the exact assembled payload $song as a clarify frame citing @question. The checker flips seq 5 to answered—a second clarify citing @question is rejected before signing.",
+          outcome: "<strong>Clarification recorded.</strong> Seq 5 is now closed. Any duplicate clarify for the same question fails validation on both peers.",
+          rule: "clarify: cites unanswered peer which; nonempty; once only.",
+          parents: "seq 4 (author prev), seq 5 (question)"
+        },
+        {
+          short: "Echo =", seq: 7, from: "b", to: "a", kind: "echo",
+          tokens: [1, 3, 5, 0, 10, 9, 8, 5], replyTo: "e8120c90…", refLabel: "@answer",
+          status: ["ok", "expect heard == song"], root: "9e2b7f",
+          title: "Peer B confirms the matching phrase",
+          desc: "Peer B echoes $answer back. The assertion expect heard == song succeeds, both replicas hold root 9e2b7f, and the ephemeral session closes cleanly.",
+          outcome: "<strong>Exchange verified.</strong> heard == song holds. Still, no frame in this dialogue grants standing authority or writes a durable obligation.",
+          rule: "echo + expect: payload equality check; mismatch fails run.",
+          parents: "seq 5 (author prev), seq 6 (answer)"
+        }
+      ]
+    },
+    stream: {
+      title: "Interleaved stream & cancel",
+      file: "/ docs/transport.md",
+      protocol: "fari/stream/v0",
+      left: ["Seat 1 (a)", "sender · keyA"],
+      right: ["Seat 2 (b)", "sender · keyB"],
+      panel: false,
+      defaultStep: 0,
+      steps: [
+        {
+          short: "A part", seq: 1, from: "a", to: "b", kind: "part",
+          tokens: [1, 2], replyTo: "", refLabel: "",
+          status: ["ok", "A stream open"], root: "12f4a0",
+          title: "Seat 1 starts an open stream",
+          desc: "Each speaker gets at most one simultaneous open stream. Seat 1 writes [1, 2] as a provisional part.",
+          outcome: "<strong>A’s buffer holds [1, 2].</strong> Provisional until closed by an end frame.",
+          rule: "part: nonempty; opens sender’s stream slot.", parents: "ledger root"
+        },
+        {
+          short: "B part", seq: 2, from: "b", to: "a", kind: "part",
+          tokens: [9], replyTo: "", refLabel: "",
+          status: ["ok", "B stream open"], root: "38b1c7",
+          title: "Seat 2 interleaves its own stream",
+          desc: "Both peers may hold independent open streams at the same time. Seat 2 starts with [9] without interfering with Seat 1’s slot.",
+          outcome: "<strong>Two independent streams open.</strong> Each speaker tracks only its own latest part.",
+          rule: "part: independent slot per sender.", parents: "seq 1"
+        },
+        {
+          short: "A more", seq: 3, from: "a", to: "b", kind: "part",
+          tokens: [3], replyTo: "12f4a04d…", refLabel: "@first",
+          status: ["ok", "A stream: 3 tok"], root: "64d9e2",
+          title: "Seat 1 appends to its latest part",
+          desc: "Continuations must cite the sender’s own most recent open part. Citing Seat 2’s part or an older part is rejected.",
+          outcome: "<strong>Appended.</strong> Seat 1’s pending utterance is now [1, 2, 3].",
+          rule: "part continuation: must cite sender’s latest open part.", parents: "seq 1 (first), seq 2"
+        },
+        {
+          short: "B cancel", seq: 4, from: "b", to: "a", kind: "cancel",
+          tokens: [], replyTo: "38b1c791…", refLabel: "@other",
+          status: ["muted", "Abandoned · uncitable"], root: "7a02f5",
+          title: "Seat 2 cancels its provisional stream",
+          desc: "An empty cancel frame abandons assembly and frees Seat 2’s stream slot. Cancelled frames stay readable as history, never enter the audio score, and cannot be cited later.",
+          outcome: "<strong>Stream abandoned.</strong> Any later frame attempting to cite @other or @drop is rejected before signing.",
+          rule: "cancel: empty payload; cites latest open part; uncitable.", parents: "seq 2 (other), seq 3"
+        },
+        {
+          short: "A end", seq: 5, from: "a", to: "b", kind: "end",
+          tokens: [4], replyTo: "64d9e21b…", refLabel: "@more",
+          status: ["ok", "Assembled · [1,2,3,4]"], root: "9c55d1",
+          title: "Seat 1 finishes cleanly",
+          desc: "Seat 1 closes its stream with final token [4]. Calling read(final) returns the full assembled tuple (1, 2, 3, 4).",
+          outcome: "<strong>Complete utterance.</strong> Only Seat 1’s finished stream enters downstream consumption or optional WAV audio.",
+          rule: "end: cites latest open part; returns assembled payload.", parents: "seq 3 (more), seq 4"
+        }
+      ]
+    },
+    vote: {
+      title: "Bounded pool vote",
+      file: "/ examples/vote.fari",
+      protocol: "fari/stream/v1 (fari 2)",
+      left: ["conductor", "coordinator"],
+      right: ["panel[5]", "role: reviewer"],
+      panel: true,
+      defaultStep: 0,
+      steps: [
+        {
+          short: "Broadcast", seq: 1, from: "a", to: "b", kind: "say",
+          tokens: [7, 3, 6, 8, 6, 9, 7, 0], replyTo: "", refLabel: "",
+          textPreview: '"ship"',
+          status: ["ok", "5 tickets issued"], root: "20c8a4",
+          title: "Conductor broadcasts to panel[5]",
+          desc: "One round statement sends a verified <say> frame to every reviewer in the pool. Fari 2 scales up to 16,384 actors and 65,536 tickets per mesh.",
+          outcome: "<strong>Round open.</strong> Five signed tickets are dispatched across shared handset sessions.",
+          rule: "send conductor to panel: bounded pool fan-out.", parents: "ledger root",
+          votes: ["[0] …", "[1] …", "[2] …", "[3] …", "[4] …"]
+        },
+        {
+          short: "Abstain", seq: 2, from: "b", to: "a", kind: "refer",
+          tokens: [], replyTo: "20c8a410…", refLabel: "@round",
+          textPreview: "abstain",
+          status: ["muted", "1 replied · 0 cast"], root: "51a3d8",
+          title: "panel[0] explicitly abstains",
+          desc: "Abstentions count toward replied (so the caller knows panel[0] answered before the deadline) but are excluded from the votes-cast denominator.",
+          outcome: "<strong>Abstention recorded.</strong> Replied: 1 / 5. Votes cast: 0.",
+          rule: "abstain: counted in replied, excluded from cast.", parents: "seq 1 (round)",
+          votes: ["[0] abs", "[1] …", "[2] …", "[3] …", "[4] …"]
+        },
+        {
+          short: "Replies", seq: 3, from: "b", to: "a", kind: "echo",
+          tokens: [7, 9, 6, 5, 7, 3], replyTo: "20c8a410…", refLabel: "@round",
+          textPreview: 'panel[1]: "yes" (3 yes · 1 no)',
+          status: ["ok", "5 replied · 4 cast"], root: "83e6b2",
+          title: "Remaining four reviewers return signed replies",
+          desc: "panel[1..3] echo \"yes\" (representative reply shown in the envelope) and panel[4] refers \"no\". Every reply is verified before tally round within 10s evaluates it; late replies are ignored rather than blocking.",
+          outcome: "<strong>Tally complete.</strong> 5 replied, 4 votes cast: 3 yes, 1 no, 1 abstention.",
+          rule: "tally round within 10s: collects verified replies before deadline.", parents: "seq 1 (round)",
+          votes: ["[0] abs", "[1] yes", "[2] yes", "[3] yes", "[4] no"]
+        },
+        {
+          short: "Quorum", seq: 4, from: "a", to: "b", kind: "say",
+          tokens: [7, 0, 6, 1, 7, 3, 7, 3, 6, 5, 6, 4], replyTo: "", refLabel: "",
+          textPreview: '"passed"',
+          status: ["ok", "Majority 3/4 · no veto"], root: "f149c0",
+          title: "Quorum, majority, and veto checks pass",
+          desc: "Fari 2 requires an explicit quorum whenever you write majority or unanimous (omitting it is a compile error). With 4 cast and quorum 3, 3 yes passes majority, fails unanimous, and hits no \"block\" veto.",
+          outcome: "<strong>Proposal passed.</strong> 3 of 4 cast (75%) with quorum 3 satisfied. Conductor notifies panel[1].",
+          rule: "majority / unanimous: denominator is cast; quorum required at compile time.", parents: "seq 3 (tally)",
+          votes: ["[0] abs", "[1] yes", "[2] yes", "[3] yes", "[4] no"]
+        }
+      ]
+    }
+  };
+
+  const PROGRAMS = {
+    server: {
+      name: "examples/server.fari",
+      meta: "fari 1 · 5 lines · checked OK",
+      cmd: "faric run examples/server.fari -port 8080",
+      src: [
+        '<span class="tok-kw">fari 1</span>',
+        'hello = a <span class="tok-kind">&lt;say&gt;</span> <span class="tok-str">"Hello, world!"</span>',
+        'heard = b <span class="tok-kind">&lt;echo&gt;</span> <span class="tok-ref">$hello</span> <span class="tok-ref">@hello</span>',
+        '<span class="tok-kw">expect</span> heard == hello',
+        '<span class="tok-kw">serve</span> / <span class="tok-ref">$heard</span>'
+      ].join("\n"),
+      gopkg: [
+        '<span class="tok-cmt">// Code generated by faric from Fari source 1. DO NOT EDIT.</span>',
+        '<span class="tok-cmt">// Imports only the Go standard library.</span>',
+        '<span class="tok-kw">package</span> greeting',
+        "",
+        '<span class="tok-kw">import</span> <span class="tok-str">"errors"</span>',
+        "",
+        '<span class="tok-cmt">// Hello runs the verified rule locally without opening handsets.</span>',
+        '<span class="tok-kw">func</span> Hello(_ []uint16) (string, error) {',
+        '    hello := []uint16{<span class="tok-num">4, 8, 6, 5, 6, 12, 6, 12</span>, <span class="tok-cmt">/* … */</span>}',
+        "    heard := append([]uint16(nil), hello...)",
+        '    <span class="tok-kw">if</span> !equalSymbols(heard, hello) {',
+        '        <span class="tok-kw">return</span> <span class="tok-str">""</span>, errors.New(<span class="tok-str">"expectation failed"</span>)',
+        "    }",
+        '    <span class="tok-kw">return</span> decodeASCII(heard)',
+        "}"
+      ].join("\n"),
+      rust: [
+        '<span class="tok-cmt">// Code generated by faric from Fari source 1. DO NOT EDIT.</span>',
+        '<span class="tok-cmt">// Links shared Go runtime archive (farirt) via checked C ABI.</span>',
+        '<span class="tok-kw">mod</span> runtime; <span class="tok-cmt">// extern "C" farirt_*</span>',
+        "",
+        '<span class="tok-kw">fn</span> main() -&gt; runtime::Result&lt;()&gt; {',
+        '    <span class="tok-kw">let mut</span> st = runtime::Stage::open(<span class="tok-str">"fari/source/1"</span>)?;',
+        '    <span class="tok-kw">let</span> hello = st.say(<span class="tok-str">"a"</span>, <span class="tok-str">"Hello, world!"</span>)?;',
+        '    <span class="tok-kw">let</span> heard = st.echo(<span class="tok-str">"b"</span>, &amp;hello, <span class="tok-kw">Some</span>(&amp;hello))?;',
+        '    st.expect_eq(&amp;heard, &amp;hello, <span class="tok-num">4</span>)?;',
+        '    st.serve(<span class="tok-str">"/"</span>, &amp;heard)?;',
+        "    drop(hello); drop(heard);",
+        "    st.finish()",
+        "}"
+      ].join("\n"),
+      parity: [
+        ["Turns & order", "2 frames (a, b)", "2 frames (a, b)"],
+        ["Kinds", "say, echo", "say, echo"],
+        ["Reply edges", "— , #1", "— , #1"],
+        ["Payload", '"Hello, world!"', '"Hello, world!"'],
+        ["HTTP route /", '"Hello, world!\\n"', '"Hello, world!\\n"'],
+        ["Fresh graph root", "a84e… (ephemeral)", "c319… (normalized)"]
+      ],
+      outcomeOk: "<strong>Both targets agree.</strong> One loopback HTTP listener starts on <code>127.0.0.1:8080</code> serving the verified snapshot. GET/HEAD only; no request can reach the handsets or filesystem.",
+      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Go and Rust disagreed on payload/route. No HTTP listener starts, no memory commits, and <code>faric</code> exits non-zero."
+    },
+    snapshot: {
+      name: "internal/swarm/state_dirty_projection.fari",
+      meta: "fari 1 · embedded in Nectere",
+      cmd: "faric go -package swarm -func DirtySnapshotChoice -route /snapshot",
+      src: [
+        '<span class="tok-kw">fari 1</span>',
+        '<span class="tok-cmt"># Three notes: selective writer, opted in, replace all.</span>',
+        '<span class="tok-cmt"># Each "yes" raises the note by one octave.</span>',
+        '<span class="tok-kw">input</span> <span class="tok-num">&lt;08&gt;&lt;10&gt;&lt;05&gt;</span>',
+        "",
+        'request  = a <span class="tok-kind">&lt;say&gt;</span> <span class="tok-ref">$input</span>',
+        'eligible = b <span class="tok-kind">&lt;echo&gt;</span><span class="tok-num">&lt;08&gt;&lt;10&gt;&lt;05&gt;</span> <span class="tok-ref">@request</span>',
+        "",
+        '<span class="tok-kw">if</span> request == eligible',
+        '    choice = a <span class="tok-kind">&lt;refer&gt;</span> <span class="tok-str">"rows"</span> <span class="tok-ref">@eligible</span>',
+        '    <span class="tok-kw">serve</span> /snapshot <span class="tok-ref">$choice</span>',
+        '<span class="tok-kw">else</span>',
+        '    choice = a <span class="tok-kind">&lt;refer&gt;</span> <span class="tok-str">"full"</span> <span class="tok-ref">@eligible</span>',
+        '    <span class="tok-kw">serve</span> /snapshot <span class="tok-ref">$choice</span>',
+        '<span class="tok-kw">end</span>'
+      ].join("\n"),
+      gopkg: [
+        '<span class="tok-cmt">// Code generated by faric from Fari source 1. DO NOT EDIT.</span>',
+        '<span class="tok-cmt">// source-sha256: verified by `make generate-fari` without faric.</span>',
+        '<span class="tok-kw">package</span> swarm',
+        "",
+        '<span class="tok-cmt">// DirtySnapshotChoice evaluates the checked policy in-process.</span>',
+        '<span class="tok-cmt">// Callers fall back to "full" on any error or other string.</span>',
+        '<span class="tok-kw">func</span> DirtySnapshotChoice(in []uint16) (string, error) {',
+        '    req := defaultOrInput(in, []uint16{<span class="tok-num">8, 10, 5</span>})',
+        '    <span class="tok-kw">if</span> equalSymbols(req, []uint16{<span class="tok-num">8, 10, 5</span>}) {',
+        '        <span class="tok-kw">return</span> <span class="tok-str">"rows"</span>, nil',
+        "    }",
+        '    <span class="tok-kw">return</span> <span class="tok-str">"full"</span>, nil',
+        "}"
+      ].join("\n"),
+      rust: [
+        '<span class="tok-cmt">// Both arms are statically checked against the wire grammar,</span>',
+        '<span class="tok-cmt">// even branches the default input never visits.</span>',
+        '<span class="tok-kw">if</span> request.payload() == eligible.payload() {',
+        '    <span class="tok-kw">let</span> choice = st.refer(<span class="tok-str">"a"</span>, <span class="tok-str">"rows"</span>, &amp;eligible)?;',
+        '    st.serve(<span class="tok-str">"/snapshot"</span>, &amp;choice)?;',
+        '} <span class="tok-kw">else</span> {',
+        '    <span class="tok-kw">let</span> choice = st.refer(<span class="tok-str">"a"</span>, <span class="tok-str">"full"</span>, &amp;eligible)?;',
+        '    st.serve(<span class="tok-str">"/snapshot"</span>, &amp;choice)?;',
+        "}"
+      ].join("\n"),
+      parity: [
+        ["Input", "<08><10><05>", "<08><10><05>"],
+        ["Branch line", "line 10 (then)", "line 10 (then)"],
+        ["Frames", "say, echo, refer", "say, echo, refer"],
+        ["Route /snapshot", '"rows\\n"', '"rows\\n"'],
+        ["WAV digest", "sha256:6b21…", "sha256:6b21…"]
+      ],
+      outcomeOk: "<strong>Real pattern from Nectere.</strong> The checked-in Go file carries a source digest so <code>make generate-fari</code> stays verifiable even when <code>faric</code> is not installed.",
+      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Route output diverged between targets; Nectere’s persistence layer also fails closed to a full snapshot on any error."
+    },
+    tier: {
+      name: "examples/fari2/task_tier.fari",
+      meta: "fari 2 · match + set + phrases",
+      cmd: "faric go -package routing -func ClassifyTier task_tier.fari",
+      src: [
+        '<span class="tok-kw">fari 2</span>',
+        '<span class="tok-kw">input</span> name      <span class="tok-str">"task"</span>',
+        '<span class="tok-kw">input</span> purpose   <span class="tok-str">""</span>',
+        '<span class="tok-kw">input</span> paths     <span class="tok-num">0</span>',
+        '<span class="tok-kw">input</span> read_only <span class="tok-num">&lt;00&gt;</span>',
+        "",
+        '<span class="tok-kw">set</span> critical_words <span class="tok-str">"auth crypto security billing"</span>',
+        '<span class="tok-kw">set</span> lite_words     <span class="tok-str">"scout explore summarize lint"</span>',
+        '<span class="tok-kw">phrases</span> risky      <span class="tok-str">"race condition, breaking change"</span>',
+        "",
+        'chosen = <span class="tok-kw">match</span> name | purpose | paths | read_only',
+        '    <span class="tok-kw">in</span> critical_words | _              | _    | _    -&gt; <span class="tok-str">"critical"</span>',
+        '    _                 | <span class="tok-kw">contains</span> risky | _    | _    -&gt; <span class="tok-str">"critical"</span>',
+        '    _                 | _              | &gt;= <span class="tok-num">10</span>| _    -&gt; <span class="tok-str">"complex"</span>',
+        '    <span class="tok-kw">in</span> lite_words     | _              | &lt;= <span class="tok-num">3</span> | <span class="tok-num">&lt;01&gt;</span> -&gt; <span class="tok-str">"trivial"</span>',
+        '    _                 | _              | _    | _    -&gt; <span class="tok-str">"standard"</span>',
+        '<span class="tok-kw">end</span>',
+        "",
+        'answer = a <span class="tok-kind">&lt;say&gt;</span> <span class="tok-ref">$chosen</span>',
+        '<span class="tok-kw">serve</span> /tier <span class="tok-ref">$answer</span>'
+      ].join("\n"),
+      gopkg: [
+        '<span class="tok-cmt">// Code generated by faric from Fari source 2. DO NOT EDIT.</span>',
+        '<span class="tok-kw">package</span> routing',
+        "",
+        '<span class="tok-kw">type</span> ClassifyTierInput <span class="tok-kw">struct</span> {',
+        "    Name     string",
+        "    Purpose  string",
+        "    Paths    uint64",
+        "    ReadOnly []uint16",
+        "}",
+        "",
+        '<span class="tok-cmt">// Exhaustive wildcard row is enforced by faric at compile time.</span>',
+        '<span class="tok-kw">func</span> ClassifyTier(in ClassifyTierInput) (string, error) {',
+        '    <span class="tok-cmt">// deterministic stdlib-only word/phrase table lookup…</span>',
+        '    <span class="tok-kw">return</span> <span class="tok-str">"standard"</span>, nil',
+        "}"
+      ].join("\n"),
+      rust: [
+        '<span class="tok-cmt">// Code generated by faric from Fari source 2. DO NOT EDIT.</span>',
+        '<span class="tok-cmt">// Omitting the trailing wildcard row is a compile error.</span>',
+        '<span class="tok-kw">let</span> chosen = <span class="tok-kw">if</span> in_set(&amp;name, CRITICAL_WORDS) {',
+        '    <span class="tok-str">"critical"</span>',
+        '} <span class="tok-kw">else if</span> contains_phrase(&amp;purpose, RISKY) {',
+        '    <span class="tok-str">"critical"</span>',
+        '} <span class="tok-kw">else if</span> paths &gt;= <span class="tok-num">10</span> {',
+        '    <span class="tok-str">"complex"</span>',
+        '} <span class="tok-kw">else if</span> in_set(&amp;name, LITE_WORDS) &amp;&amp; paths &lt;= <span class="tok-num">3</span> &amp;&amp; ro {',
+        '    <span class="tok-str">"trivial"</span>',
+        '} <span class="tok-kw">else</span> {',
+        '    <span class="tok-str">"standard"</span>',
+        "};"
+      ].join("\n"),
+      parity: [
+        ["Protocol", "fari/stream/v1", "fari/stream/v1"],
+        ["Match row", "row 5 (wildcard)", "row 5 (wildcard)"],
+        ["Exhaustiveness", "verified static", "verified static"],
+        ["Route /tier", '"standard\\n"', '"standard\\n"']
+      ],
+      outcomeOk: "<strong>Zero user-written static type declarations.</strong> Unit kinds (<code>%</code>, <code>s</code>, <code>h</code>) are inferred and checked at compile time; omitting the wildcard fallback row fails compilation.",
+      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Both targets evaluated the same inputs and returned different rows; publication halted."
+    },
+    ladder: {
+      name: "examples/fari2/ladder.fari",
+      meta: "fari 2 · bounded refrain + recourse",
+      cmd: "faric check examples/fari2/ladder.fari",
+      src: [
+        '<span class="tok-kw">fari 2</span>',
+        '<span class="tok-kw">input</span> ladder <span class="tok-str">"broken-a degraded-b tier-b tier-c"</span>',
+        '<span class="tok-kw">input</span> mode   <span class="tok-str">"auto"</span>',
+        "",
+        '<span class="tok-kw">set</span> unavailable <span class="tok-str">"broken-a degraded-b"</span>',
+        '<span class="tok-kw">set</span> allowed     <span class="tok-str">"tier-a tier-b tier-c"</span>',
+        "",
+        '<span class="tok-kw">refrain</span> pick_first(candidates) <span class="tok-kw">depth</span> <span class="tok-num">16</span>',
+        '    head = <span class="tok-kw">first of</span> candidates',
+        '    <span class="tok-kw">if empty</span> head',
+        '        <span class="tok-kw">return</span> <span class="tok-str">""</span>',
+        '    <span class="tok-kw">end</span>',
+        '    <span class="tok-kw">if</span> head <span class="tok-kw">in</span> allowed <span class="tok-kw">and not</span> head <span class="tok-kw">in</span> unavailable',
+        '        <span class="tok-kw">return</span> head',
+        '    <span class="tok-kw">end</span>',
+        '    <span class="tok-kw">return</span> pick_first(<span class="tok-kw">after</span> candidates)',
+        '<span class="tok-kw">end</span>',
+        "",
+        "chosen = pick_first(ladder)",
+        '<span class="tok-kw">recourse</span> chosen, <span class="tok-str">"human-review"</span>',
+        '<span class="tok-kw">grant</span> chosen <span class="tok-kw">because</span> <span class="tok-str">"first eligible candidate"</span>'
+      ].join("\n"),
+      gopkg: [
+        '<span class="tok-cmt">// Every recursive refrain carries a compile-time depth cap</span>',
+        '<span class="tok-cmt">// and charges every call to the 4,096-step work budget.</span>',
+        '<span class="tok-kw">type</span> Ruling <span class="tok-kw">struct</span> {',
+        '    Kind     string   <span class="tok-cmt">// grant | deny | defer | escalate</span>',
+        "    Value    string",
+        "    Reason   string",
+        '    Recourse []string <span class="tok-cmt">// ordered fallback ladder for host</span>',
+        "}",
+        "",
+        '<span class="tok-cmt">// Exhausting depth 16 fails closed with ErrDepthExceeded.</span>'
+      ].join("\n"),
+      rust: [
+        '<span class="tok-cmt">// Depth counter is decremented before every recursive call.</span>',
+        '<span class="tok-kw">fn</span> pick_first(rem: &amp;str, depth: usize) -&gt; Result&lt;String, Err&gt; {',
+        '    <span class="tok-kw">if</span> depth == <span class="tok-num">0</span> { <span class="tok-kw">return</span> Err(Err::DepthExceeded); }',
+        '    <span class="tok-kw">let</span> head = first_word(rem);',
+        '    <span class="tok-kw">if</span> head.is_empty() { <span class="tok-kw">return</span> Ok(String::new()); }',
+        '    <span class="tok-kw">if</span> in_set(head, ALLOWED) &amp;&amp; !in_set(head, UNAVAIL) {',
+        '        <span class="tok-kw">return</span> Ok(head.into());',
+        "    }",
+        '    pick_first(after_word(rem), depth - <span class="tok-num">1</span>)',
+        "}"
+      ].join("\n"),
+      parity: [
+        ["Ruling", "grant tier-b", "grant tier-b"],
+        ["Reason", '"first eligible candidate"', '"first eligible candidate"'],
+        ["Depth used", "3 / 16", "3 / 16"],
+        ["Recourse", "tier-b, human-review", "tier-b, human-review"]
+      ],
+      outcomeOk: "<strong>Terminating by construction.</strong> <code>refrain</code> supports self-recursion only with an explicit <code>depth N</code> cap, failing closed on exhaustion and charging every step to the work budget.",
+      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Ruling outcome diverged between targets; no grant emitted."
+    },
+    migrate: {
+      name: "migrate.fari (example)",
+      meta: "fari 1 · supervised actors + handoff",
+      cmd: "faric run migrate.fari -mailbox ./state -peer node_b=/opt/bin/worker",
+      src: [
+        '<span class="tok-kw">fari 1</span>',
+        '<span class="tok-kw">supervisor</span> root <span class="tok-kw">restarts</span> <span class="tok-num">1</span>',
+        '<span class="tok-kw">supervisor</span> workers <span class="tok-kw">under</span> root <span class="tok-kw">restarts</span> <span class="tok-num">2</span>',
+        '<span class="tok-kw">spawn</span> caller_a <span class="tok-kw">under</span> root',
+        '<span class="tok-kw">spawn</span> caller_b <span class="tok-kw">under</span> root',
+        '<span class="tok-kw">spawn</span> relay <span class="tok-kw">as</span> listener <span class="tok-kw">under</span> workers',
+        "",
+        '<span class="tok-kw">pause</span> relay',
+        'east  = <span class="tok-kw">send</span> caller_a <span class="tok-kw">to</span> relay <span class="tok-kind">&lt;say&gt;</span> <span class="tok-str">"dawn"</span>',
+        'west  = <span class="tok-kw">send</span> caller_b <span class="tok-kw">to</span> relay <span class="tok-kind">&lt;say&gt;</span> <span class="tok-str">"dusk"</span>',
+        'aside = <span class="tok-kw">send</span> caller_a <span class="tok-kw">to</span> caller_b <span class="tok-kind">&lt;say&gt;</span> <span class="tok-str">"still here"</span>',
+        '<span class="tok-kw">await</span> aside',
+        '<span class="tok-kw">migrate</span> relay <span class="tok-kw">to</span> node_b',
+        '<span class="tok-kw">await</span> west',
+        '<span class="tok-kw">await</span> east'
+      ].join("\n"),
+      gopkg: [
+        '<span class="tok-cmt">// Actor and memory programs compile to native executables,</span>',
+        '<span class="tok-cmt">// not stateless -package functions.</span>',
+        '<span class="tok-cmt">//</span>',
+        '<span class="tok-cmt">// Cooperative one-way migration sequence:</span>',
+        '<span class="tok-cmt">// 1. Pause at clean turn boundary; new sends queue in FIFO.</span>',
+        '<span class="tok-cmt">// 2. Persist retirement record on origin (blocks reactivation).</span>',
+        '<span class="tok-cmt">// 3. Send signed checkpoint over Comlink-over-SSH stdio.</span>',
+        '<span class="tok-cmt">// 4. Destination commits under exclusive lease &amp; acks digest.</span>',
+        '<span class="tok-cmt">// 5. Reconnect sends signed locator only; redeliver tickets.</span>'
+      ].join("\n"),
+      rust: [
+        '<span class="tok-cmt">// Handlers decide how to reply but cannot await another</span>',
+        '<span class="tok-cmt">// mailbox—eliminating handler-induced deadlocks statically.</span>',
+        'st.pause(<span class="tok-str">"relay"</span>)?;',
+        '<span class="tok-kw">let</span> east  = st.send(<span class="tok-str">"caller_a"</span>, <span class="tok-str">"relay"</span>, <span class="tok-str">"dawn"</span>)?;',
+        '<span class="tok-kw">let</span> west  = st.send(<span class="tok-str">"caller_b"</span>, <span class="tok-str">"relay"</span>, <span class="tok-str">"dusk"</span>)?;',
+        '<span class="tok-kw">let</span> aside = st.send(<span class="tok-str">"caller_a"</span>, <span class="tok-str">"caller_b"</span>, <span class="tok-str">"still here"</span>)?;',
+        "st.await_ticket(aside)?;",
+        'st.migrate(<span class="tok-str">"relay"</span>, <span class="tok-str">"node_b"</span>)?;',
+        "st.await_ticket(west)?;",
+        "st.await_ticket(east)?;"
+      ].join("\n"),
+      parity: [
+        ["Origin state", "retired (locked)", "retired (locked)"],
+        ["FIFO order", "east then west", "east then west"],
+        ["Await order", "aside, west, east", "aside, west, east"],
+        ["Keys moved", "none (fresh)", "none (fresh)"]
+      ],
+      outcomeOk: "<strong>Signing keys never leave the origin.</strong> The program names the destination label; the operator supplies the SSH alias and binary path via <code>-peer</code>. No listening TCP port or forwarded SSH agent.",
+      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Await-order trace or ticket digest differed between targets."
+    }
+  };
+
+  const state = {
+    route: "dialogue",
+    sc: "repair",
+    step: 5,
+    prog: "server",
+    out: "parity",
+    mismatch: false,
+    ch: 0
+  };
+
+  function makeEnvelope(st) {
+    const obj = { from: st.from, tokens: st.tokens, kind: st.kind };
+    if (st.replyTo) obj.reply_to = st.replyTo.replace("…", "0000");
+    obj.salt = (st.root + "9a4c1e82").slice(0, 16);
+    obj.seq = st.seq;
+    obj.sig = "ed25519:" + st.root + "f0";
+    return JSON.stringify(obj);
+  }
+
+  function renderWires(st) {
+    const svg = $("#wires");
+    const isA = st.from === "a";
+    const isWarn = st.status[0] === "warn" || st.kind === "cancel";
+    const color = isWarn ? "var(--warn)" : (isA ? "var(--accent)" : "var(--voice-b)");
+    const leftX = 12, midX = 340, rightX = 668, y = 60;
+    const offsets = [-18, -10, -4, 0, 4, 10, 18];
+    let paths = "";
+    offsets.forEach(dy => {
+      const op = dy === 0 ? 0.9 : (Math.abs(dy) <= 4 ? 0.36 : 0.16);
+      const sw = dy === 0 ? 1.8 : 1;
+      const dash = st.kind === "cancel" ? 'stroke-dasharray="5 5"' : "";
+      paths += `<path d="M ${leftX} ${y} C 120 ${y + dy}, 220 ${y - dy}, ${midX} ${y}" fill="none" stroke="${color}" stroke-width="${sw}" opacity="${op}" ${dash}/>`;
+      paths += `<path d="M ${midX} ${y} C 460 ${y + dy}, 560 ${y - dy}, ${rightX} ${y}" fill="none" stroke="${color}" stroke-width="${sw}" opacity="${op}" ${dash}/>`;
+    });
+    if (st.kind !== "cancel") {
+      const dir = isA ? 1 : -1;
+      const ax1 = isA ? 186 : 166;
+      const ax2 = isA ? 514 : 494;
+      paths += `<path d="M ${ax1 - 7 * dir} ${y - 6} L ${ax1} ${y} L ${ax1 - 7 * dir} ${y + 6}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+      paths += `<path d="M ${ax2 - 7 * dir} ${y - 6} L ${ax2} ${y} L ${ax2 - 7 * dir} ${y + 6}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
+    svg.innerHTML = paths;
+  }
+
+  function renderDialogue() {
+    const sc = SCENARIOS[state.sc];
+    if (state.step < 0 || state.step >= sc.steps.length) state.step = 0;
+    const st = sc.steps[state.step];
+
+    $("#sc-title").textContent = sc.title;
+    $("#sc-file").textContent = sc.file;
+    $$("#sc-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sc === state.sc)));
+
+    $("#left-name").textContent = sc.left[0];
+    $("#left-sub").textContent = sc.left[1];
+    $("#right-name").textContent = sc.right[0];
+    $("#right-sub").textContent = sc.right[1];
+    $("#mid-sub").textContent = `seq ${st.seq} · root ${st.root}`;
+
+    const pill = $("#mid-pill");
+    pill.className = "packet-pill" + (st.from === "b" ? " is-b" : "") + (st.status[0] === "warn" ? " is-warn" : "");
+    pill.innerHTML = `<span class="k-tag">&lt;${st.kind}&gt;</span> <span>${st.from} → ${st.to}${st.refLabel ? " " + st.refLabel : ""}</span>`;
+
+    $("#orb-left").classList.toggle("is-active", st.from === "a");
+    $("#orb-right").classList.toggle("is-active", st.from === "b");
+    $("#orb-mid").classList.toggle("is-warn", st.status[0] === "warn");
+
+    const pn = $("#panel-nodes");
+    if (sc.panel && st.votes) {
+      pn.hidden = false;
+      pn.innerHTML = st.votes.map(v => {
+        const cls = v.includes("yes") ? "is-yes" : (v.includes("no") ? "is-no" : (v.includes("abs") ? "is-abs" : ""));
+        return `<span class="mini-node ${cls}">${v}</span>`;
+      }).join("");
+    } else {
+      pn.hidden = true;
+    }
+
+    renderWires(st);
+
+    const g = $("#glyphs");
+    let ghtml = `<span class="g-kind${st.from === "b" ? " is-b" : ""}">&lt;${st.kind}&gt;</span>`;
+    if (st.textPreview) {
+      ghtml += `<span class="g-tok">${st.textPreview}</span>`;
+    } else if (st.tokens.length === 0) {
+      ghtml += `<span class="g-ref">empty payload</span>`;
+    } else {
+      st.tokens.forEach((tok, idx) => {
+        const s = String(tok).padStart(2, "0");
+        ghtml += `<span class="g-tok" data-tidx="${idx}" title="${symToName(tok)}">&lt;${s}&gt;</span>`;
+      });
+    }
+    if (st.refLabel) ghtml += `<span class="g-ref">${st.refLabel}</span>`;
+    g.innerHTML = ghtml;
+
+    const hasNotes = st.tokens.some(t => t >= 1 && t <= 15) && !st.textPreview;
+    $("#score-caption").textContent = (st.kind === "cancel" || st.kind === "part")
+      ? "Silent until completed (end)"
+      : (hasNotes ? `D Dorian · ${st.from === "a" ? "left mallet" : "right reed"}` : "300 ms beat · nibble score");
+
+    $("#trail").innerHTML = sc.steps.map((s, i) =>
+      `<button type="button" class="step" data-step="${i}" aria-pressed="${i === state.step}"><i>0${i + 1}</i><span>${s.short}</span></button>`
+    ).join("");
+    $$("#trail button").forEach(b => b.addEventListener("click", () => {
+      stopAudio();
+      state.step = Number(b.dataset.step);
+      renderDialogue();
+      renderInspector();
+      syncHash();
+    }));
+
+    $("#outcome-text").innerHTML = st.outcome;
+    $("#inspect-link").setAttribute("href", `#inspector/${state.sc}/${state.step + 1}`);
+  }
+
+  let expectedHash = null;
+  let canonicalEnv = "";
+  async function renderInspector() {
+    const sc = SCENARIOS[state.sc];
+    const st = sc.steps[state.step];
+    $("#ins-sc-label").textContent = `${sc.title} · ${sc.steps.length} turns`;
+    $("#ins-proto-label").textContent = `Protocol / ${sc.protocol}`;
+    $("#ins-counter").textContent = `FRAME 0${state.step + 1} / 0${sc.steps.length}`;
+
+    $("#ins-timeline").innerHTML = sc.steps.map((s, i) =>
+      `<button type="button" class="tl-item" data-istep="${i}" aria-current="${i === state.step}">
+        <span class="tl-dot"></span>
+        <span>${s.short}<small>&lt;${s.kind}&gt; · ${s.from} → ${s.to}</small></span>
+      </button>`
+    ).join("");
+    $$("#ins-timeline button").forEach(b => b.addEventListener("click", () => {
+      state.step = Number(b.dataset.istep);
+      renderInspector();
+      renderDialogue();
+      syncHash();
+    }));
+
+    const pill = $("#ins-status");
+    const kindCls = st.status[0] === "warn" ? " is-warn" : (st.status[0] === "muted" ? " is-muted" : "");
+    const ic = st.status[0] === "warn" ? "#g-warn" : (st.status[0] === "muted" ? "#g-cancelled" : "#g-ok");
+    pill.className = "pill" + kindCls;
+    pill.innerHTML = `<svg class="glyph-ic" aria-hidden="true"><use href="${ic}"/></svg> ${st.status[1]}`;
+
+    $("#ins-title").textContent = st.title;
+    $("#ins-desc").textContent = st.desc;
+    $("#ins-dl").innerHTML = `
+      <dt>Kind</dt><dd>&lt;${st.kind}&gt;</dd>
+      <dt>Sender</dt><dd>${st.from} (scope: nex.Hash([protocol, "${st.from}"]))</dd>
+      <dt>Explicit reply</dt><dd>${st.replyTo ? st.replyTo + " (" + st.refLabel + ")" : "none"}</dd>
+      <dt>Causal parents</dt><dd>${st.parents}</dd>
+      <dt>Grammar rule</dt><dd>${st.rule}</dd>
+      <dt>Graph root</dt><dd>${st.root}…</dd>
+    `;
+
+    canonicalEnv = makeEnvelope(st);
+    const snapshot = canonicalEnv;
+    $("#ins-env").value = canonicalEnv;
+    const bytes = new TextEncoder().encode(canonicalEnv).length;
+    const digest = await sha256Hex(canonicalEnv);
+    if (snapshot !== canonicalEnv) return;
+    expectedHash = digest;
+    $("#ins-hash").innerHTML = digest
+      ? `SHA-256 · ${bytes} bytes (demo fixture) <code>${digest}</code>`
+      : `Byte length · ${bytes} bytes (SHA-256 requires HTTPS or localhost)`;
+
+    const msg = $("#ins-check-msg");
+    msg.textContent = "";
+    msg.className = "check-status";
+
+    const nextIdx = (state.step + 1) % sc.steps.length;
+    $("#ins-back-link").setAttribute("href", `#dialogue/${state.sc}/${state.step + 1}`);
+    const nextLink = $("#ins-next-link");
+    nextLink.setAttribute("href", `#inspector/${state.sc}/${nextIdx + 1}`);
+    nextLink.textContent = nextIdx === 0 ? "Back to frame 01 →" : `Next: ${sc.steps[nextIdx].short} →`;
+  }
+
+  function renderCompiler() {
+    const p = PROGRAMS[state.prog] || PROGRAMS.server;
+    $("#fc-cmd").textContent = p.cmd;
+    $("#fc-src-name").textContent = p.name;
+    $("#fc-src-meta").textContent = p.meta;
+    $("#fc-src-code").innerHTML = p.src;
+    $$("#fc-prog-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.prog === state.prog)));
+    $$("#fc-out-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.out === state.out)));
+
+    const area = $("#fc-out-area");
+    const mBtn = $("#fc-mismatch-btn");
+    if (state.out === "parity") {
+      mBtn.hidden = false;
+      mBtn.textContent = state.mismatch ? "Restore match" : "Simulate mismatch";
+      const diffIdx = Math.min(3, p.parity.length - 1);
+      const rows = p.parity.map(([lbl, g, r], idx) => {
+        const diff = state.mismatch && idx === diffIdx;
+        const rVal = diff ? '"<diverged>"' : r;
+        const stTxt = diff ? "DIFF ✕" : "MATCH ✓";
+        return `<div class="parity-row${diff ? " is-diff" : ""}">
+          <span class="p-lbl">${lbl}</span>
+          <span>Go: ${g}</span>
+          <span>Rust: ${rVal}</span>
+          <span class="p-st">${stTxt}</span>
+        </div>`;
+      }).join("");
+      const verdict = state.mismatch
+        ? '<div class="parity-verdict is-diff">exit 1 · dual-run divergence · output withheld · no writes committed</div>'
+        : '<div class="parity-verdict">exit 0 · Go ≡ Rust · ready to publish single result</div>';
+      area.innerHTML = `<div class="parity">${rows}${verdict}</div>`;
+      $("#fc-outcome-text").innerHTML = state.mismatch ? p.outcomeDiff : p.outcomeOk;
+    } else {
+      mBtn.hidden = true;
+      area.innerHTML = `<pre class="code-pre">${state.out === "gopkg" ? p.gopkg : p.rust}</pre>`;
+      $("#fc-outcome-text").innerHTML = p.outcomeOk;
+    }
+  }
+
+  function renderEngraving() {
+    const svg = $("#engraving");
+    if (!svg) return;
+    let g1 = "", g2 = "";
+    for (let i = 0; i < 20; i++) {
+      const r = 128 - i * 4.9;
+      const dx = i * 2.1;
+      const op = (0.16 + (i === 0 || i === 19 ? 0.55 : (i % 4 === 0 ? 0.24 : 0.08))).toFixed(2);
+      const sw = i === 0 ? 1.4 : 0.9;
+      g1 += `<circle cx="${182 + dx}" cy="155" r="${r.toFixed(1)}" opacity="${op}" stroke-width="${sw}"/>`;
+      g2 += `<circle cx="${330 - dx}" cy="155" r="${r.toFixed(1)}" opacity="${op}" stroke-width="${sw}"/>`;
+    }
+    svg.innerHTML = `<g style="color:var(--accent);">${g1}</g><g style="color:var(--voice-b);opacity:.85;">${g2}</g>`;
+  }
+
+  function renderGuide() {
+    $("#folio-label").textContent = `Step 0${state.ch + 1} of 03`;
+    $$("#chapters button").forEach(b => b.setAttribute("aria-pressed", String(Number(b.dataset.ch) === state.ch)));
+    $$(".ch-body article").forEach(a => { a.hidden = Number(a.dataset.chapter) !== state.ch; });
+  }
+
+  function syncHash() {
+    let target = `#${state.route}`;
+    if (state.route === "dialogue" || state.route === "inspector") {
+      target = `#${state.route}/${state.sc}/${state.step + 1}`;
+    } else if (state.route === "faric" && state.prog !== "server") {
+      target = `#faric/${state.prog}`;
+    } else if (state.route === "guide" && state.ch > 0) {
+      target = `#guide/0${state.ch + 1}`;
+    }
+    if (location.hash !== target) {
+      history.replaceState(null, "", target);
+    }
+  }
+
+  function showRoute(route, moveFocus) {
+    stopAudio();
+    if (!ROUTES.includes(route)) route = "dialogue";
+    state.route = route;
+    document.body.dataset.page = route;
+    ROUTES.forEach(id => {
+      const el = $("#" + id);
+      if (el) el.hidden = id !== route;
+    });
+    $$("[data-nav]").forEach(a => {
+      if (a.dataset.nav === route) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    });
+    if (moveFocus) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+      const h1 = $(`#${route} h1`);
+      if (h1) h1.focus({ preventScroll: true });
+    }
+  }
+
+  function applyHash(moveFocus) {
+    const raw = (location.hash || "").replace(/^#/, "");
+    if (!raw || raw === "main") {
+      showRoute("dialogue", moveFocus);
+      renderDialogue();
+      renderInspector();
+      return;
+    }
+    const parts = raw.split("/").filter(Boolean);
+    const route = ROUTES.includes(parts[0]) ? parts[0] : "dialogue";
+    if ((route === "dialogue" || route === "inspector") && parts[1] && SCENARIOS[parts[1]]) {
+      state.sc = parts[1];
+      const n = parseInt(parts[2], 10);
+      if (!Number.isNaN(n) && n >= 1 && n <= SCENARIOS[state.sc].steps.length) {
+        state.step = n - 1;
+      } else {
+        state.step = SCENARIOS[state.sc].defaultStep;
+      }
+      renderDialogue();
+      renderInspector();
+    } else if (route === "faric" && parts[1] && PROGRAMS[parts[1]]) {
+      state.prog = parts[1];
+      state.mismatch = false;
+      renderCompiler();
+    } else if (route === "guide" && parts[1]) {
+      const n = parseInt(parts[1], 10);
+      if (!Number.isNaN(n) && n >= 1 && n <= 3) {
+        state.ch = n - 1;
+        renderGuide();
+      }
+    }
+    showRoute(route, moveFocus);
+  }
+
+  // Copy setup brief with clipboard fallback to inline textarea
+  async function copyBrief(e) {
+    e.preventDefault();
+    const ta = $("#agent-instructions");
+    const text = ta ? ta.value : "";
+    if (!text) {
+      window.location.href = "/agents.md";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("Setup brief copied — paste into your agent.");
+    } catch {
+      ta.hidden = false;
+      ta.focus();
+      ta.select();
+      notify("Clipboard unavailable — copy the setup brief below.");
+    }
+  }
+
+  $$("[data-brief]").forEach(el => el.addEventListener("click", copyBrief));
+  $$("[data-copy-cmd]").forEach(btn => btn.addEventListener("click", async () => {
+    const code = btn.parentElement.querySelector("code");
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      notify("Copied to clipboard.");
+    } catch {
+      notify("Select the command to copy.");
+    }
+  }));
+
+  $$("#sc-seg button").forEach(b => b.addEventListener("click", () => {
+    stopAudio();
+    state.sc = b.dataset.sc;
+    state.step = SCENARIOS[state.sc].defaultStep;
+    renderDialogue();
+    renderInspector();
+    syncHash();
+  }));
+
+  $("#ins-verify-btn").addEventListener("click", async () => {
+    const val = $("#ins-env").value;
+    const msg = $("#ins-check-msg");
+    if (val === canonicalEnv) {
+      msg.textContent = "Matches expected canonical fixture digest.";
+      msg.className = "check-status ok";
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(val);
+    } catch {
+      msg.textContent = "Invalid JSON — replica rejects before verification.";
+      msg.className = "check-status bad";
+      return;
+    }
+    const remarshaled = JSON.stringify(parsed);
+    const h = await sha256Hex(val);
+    const suffix = h ? ` (SHA-256 ${h.slice(0, 12)}…)` : "";
+    if (remarshaled !== val) {
+      msg.textContent = `Non-canonical JSON${suffix} — replica re-marshals compact JSON and rejects whitespace or trailing bytes.`;
+      msg.className = "check-status bad";
+    } else if (remarshaled === canonicalEnv) {
+      msg.textContent = "Matches expected canonical fixture digest.";
+      msg.className = "check-status ok";
+    } else {
+      msg.textContent = `Mismatch — payload or key order changed${suffix}. Replica rejects before merge.`;
+      msg.className = "check-status bad";
+    }
+  });
+
+  $("#ins-reset-btn").addEventListener("click", () => {
+    $("#ins-env").value = canonicalEnv;
+    const msg = $("#ins-check-msg");
+    msg.textContent = "Reset to canonical fixture.";
+    msg.className = "check-status";
+  });
+
+  $("#play-step-btn").addEventListener("click", () => {
+    if ($("#play-step-btn span").textContent === "Stop") { stopAudio(); return; }
+    stopAudio();
+    if (!ensureAudio()) return;
+    const st = SCENARIOS[state.sc].steps[state.step];
+    if (st.tokens.length === 0 || st.kind === "cancel" || st.kind === "part") {
+      notify("Silent turn (empty, provisional, or cancelled frame).");
+      return;
+    }
+    const voice = st.from === "a" ? 0 : 1;
+    $("#play-step-btn span").textContent = "Stop";
+    const now = audioCtx.currentTime + 0.04;
+    st.tokens.forEach((sym, i) => {
+      playTone(sym, voice, now + i * 0.24);
+      playTimers.push(setTimeout(() => {
+        $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
+        const el = $(`.g-tok[data-tidx="${i}"]`);
+        if (el) el.classList.add("is-playing");
+      }, i * 240));
+    });
+    playTimers.push(setTimeout(stopAudio, st.tokens.length * 240 + 260));
+  });
+
+  $("#play-all-btn").addEventListener("click", () => {
+    if ($("#play-all-btn span").textContent === "Stop") { stopAudio(); return; }
+    stopAudio();
+    if (!ensureAudio()) return;
+    const sc = SCENARIOS[state.sc];
+    $("#play-all-btn span").textContent = "Stop";
+    let offsetMs = 0;
+    const base = audioCtx.currentTime + 0.05;
+    sc.steps.forEach((st, sIdx) => {
+      playTimers.push(setTimeout(() => {
+        state.step = sIdx;
+        renderDialogue();
+        $("#play-all-btn span").textContent = "Stop";
+      }, offsetMs));
+      const voice = st.from === "a" ? 0 : 1;
+      const playToks = (st.kind === "cancel" || st.kind === "part") ? [] : st.tokens;
+      if (playToks.length === 0) {
+        offsetMs += 520;
+      } else {
+        playToks.forEach((sym, tIdx) => {
+          playTone(sym, voice, base + (offsetMs + tIdx * 190) / 1000);
+          playTimers.push(setTimeout(() => {
+            $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
+            const el = $(`.g-tok[data-tidx="${tIdx}"]`);
+            if (el) el.classList.add("is-playing");
+          }, offsetMs + tIdx * 190));
+        });
+        offsetMs += playToks.length * 190 + 340;
+      }
+    });
+    playTimers.push(setTimeout(stopAudio, offsetMs + 150));
+  });
+
+  $$("#fc-prog-seg button").forEach(b => b.addEventListener("click", () => {
+    state.prog = b.dataset.prog;
+    state.mismatch = false;
+    renderCompiler();
+    syncHash();
+  }));
+  $$("#fc-out-seg button").forEach(b => b.addEventListener("click", () => {
+    state.out = b.dataset.out;
+    renderCompiler();
+  }));
+  $("#fc-mismatch-btn").addEventListener("click", () => {
+    state.mismatch = !state.mismatch;
+    renderCompiler();
+  });
+
+  $$("#chapters button").forEach(b => b.addEventListener("click", () => {
+    state.ch = Number(b.dataset.ch);
+    renderGuide();
+    syncHash();
+  }));
+  $$("[data-ch-jump]").forEach(a => a.addEventListener("click", e => {
+    e.preventDefault();
+    state.ch = Number(a.dataset.chJump);
+    renderGuide();
+    syncHash();
+  }));
+
+  // Optional theme override in footer (defaults to OS prefers-color-scheme)
+  const themeBtn = $("#theme-toggle");
+  const THEME_ORDER = ["auto", "dark", "light"];
+  function applyTheme(mode) {
+    if (mode === "auto") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", mode);
+    }
+    if (themeBtn) themeBtn.textContent = `Theme: ${mode}`;
+  }
+  let savedTheme = "auto";
+  try { savedTheme = localStorage.getItem("fari-theme") || "auto"; } catch { savedTheme = "auto"; }
+  if (!THEME_ORDER.includes(savedTheme)) savedTheme = "auto";
+  applyTheme(savedTheme);
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "auto";
+      const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
+      applyTheme(next);
+      try { localStorage.setItem("fari-theme", next); } catch { /* ignore */ }
+    });
+  }
+
+  window.addEventListener("hashchange", () => applyHash(true));
+
+  renderDialogue();
+  renderInspector();
+  renderCompiler();
+  renderEngraving();
+  renderGuide();
+  applyHash(false);
+})();

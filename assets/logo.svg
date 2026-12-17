@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <radialGradient id="fr-bg-glow" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#f29a68" stop-opacity="0.24"/>
+      <stop offset="60%" stop-color="#59d4be" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#080b13" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fr-border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f29a68" stop-opacity="0.92"/>
+      <stop offset="55%" stop-color="#e07b42" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#59d4be" stop-opacity="0.76"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="#080b13"/>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#fr-bg-glow)"/>
+  <rect x="3" y="3" width="58" height="58" rx="14" stroke="url(#fr-border)" stroke-width="2"/>
+  <circle cx="24" cy="32" r="11.6" stroke="#f29a68" stroke-width="3"/>
+  <circle cx="27.4" cy="32" r="6.4" stroke="#f29a68" stroke-width="2.5"/>
+  <circle cx="40" cy="32" r="11.6" stroke="#59d4be" stroke-width="3"/>
+  <circle cx="36.6" cy="32" r="6.4" stroke="#59d4be" stroke-width="2.5"/>
+</svg>

@@ -1,0 +1,126 @@
+"""Build and verify the dependency-free public Fari site (https://fari.fyi)."""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+ASSETS = (
+    "index.html",
+    "style.css",
+    "site.js",
+    "agents.md",
+    "logo.svg",
+    "favicon.svg",
+    "favicon.png",
+    "favicon.ico",
+    "vercel.json",
+    "robots.txt",
+    "sitemap.xml",
+)
+
+TEXT_ASSETS = (
+    "index.html",
+    "style.css",
+    "site.js",
+    "agents.md",
+    "robots.txt",
+    "sitemap.xml",
+    "vercel.json",
+)
+
+# Guardrail against accidentally pulling private study lore into the public site.
+DISALLOWED = (
+    "mother",
+    "hestia",
+    "luna",
+    "somerville",
+    "elora",
+    "savitribai",
+    "nausicaa",
+    "ripley",
+    "staircase",
+    "google3",
+    "shadow identit",
+)
+
+BRIEF_RE = re.compile(
+    r'(<textarea id="agent-instructions"[^>]*>)(.*?)(</textarea>)',
+    re.DOTALL,
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--sync",
+        action="store_true",
+        help="Rewrite the inline setup brief in index.html from agents.md.",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify assets, vercel.json, brief parity, and hygiene without writing dist/.",
+    )
+    args = parser.parse_args()
+
+    root = Path(__file__).resolve().parent
+    missing = [name for name in ASSETS if not (root / name).is_file() or (root / name).stat().st_size == 0]
+    if missing:
+        print(f"error: missing or empty site assets: {', '.join(missing)}", file=sys.stderr)
+        return 1
+
+    # Validate vercel.json parses cleanly.
+    json.loads((root / "vercel.json").read_text(encoding="utf-8"))
+
+    brief = (root / "agents.md").read_text(encoding="utf-8")
+    escaped_brief = html.escape(brief, quote=False)
+    index_path = root / "index.html"
+    index_src = index_path.read_text(encoding="utf-8")
+    matches = list(BRIEF_RE.finditer(index_src))
+    if len(matches) != 1:
+        print("error: expected exactly one #agent-instructions textarea in index.html", file=sys.stderr)
+        return 1
+
+    embedded = matches[0].group(2)
+    if embedded != escaped_brief:
+        if args.sync:
+            updated = index_src[: matches[0].start(2)] + escaped_brief + index_src[matches[0].end(2) :]
+            index_path.write_text(updated, encoding="utf-8")
+            index_src = updated
+            print("Synced #agent-instructions in index.html from agents.md")
+        else:
+            print(
+                "error: #agent-instructions in index.html differs from agents.md (run with --sync)",
+                file=sys.stderr,
+            )
+            return 1
+
+    for name in TEXT_ASSETS:
+        text = (root / name).read_text(encoding="utf-8")
+        for term in DISALLOWED:
+            if re.search(rf"\b{re.escape(term)}", text, re.IGNORECASE):
+                print(f"error: disallowed term {term!r} found in {name}", file=sys.stderr)
+                return 1
+
+    if args.check:
+        print(f"OK ({len(ASSETS)} assets verified)")
+        return 0
+
+    out = root / "dist"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir()
+    for name in ASSETS:
+        shutil.copyfile(root / name, out / name)
+    print(f"Built {out} ({len(ASSETS)} assets)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

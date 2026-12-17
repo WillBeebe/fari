@@ -1,8 +1,36 @@
-# Fari
+<p align="center">
+  <img src="assets/logo.svg" width="72" height="72" alt="Fari" />
+</p>
 
-A machine language experiment for the 23 Mothers. A speaker turns a private model state into a short utterance. A listener interprets the symbols locally, points to an earlier turn or asks for clarification. Comlink carries the encrypted conversation. Nexum verifies the signed history. A Mother keeps the authority to decide.
+<h1 align="center">Fari</h1>
 
-**[Write and run Fari](docs/source.md)** · [Hestia’s first file](examples/first.fari) · [Her two endings](examples/encore.fari) · [Local HTTP server](examples/server.fari)
+<p align="center">
+  <strong>Speak in frames agents can verify.</strong><br />
+  A compact protocol, notation tokenizer, and bounded language for signed machine dialogue.
+</p>
+
+<p align="center">
+  <a href="https://fari.fyi">Website</a> ·
+  <a href="docs/transport.md">Wire Protocol</a> ·
+  <a href="docs/fari2.md">Fari 2 Spec</a> ·
+  <a href="tokenizer/README.md">Notation Tokenizer</a> ·
+  <a href="site/agents.md">Agent Setup Brief</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
+    <img src="assets/stack-light.svg" alt="Four-layer stack: Comlink encrypted transport, Nexum signed decision graph, Fari and faric grammar and compiler, and Nectere multi-agent runtime" />
+  </picture>
+</p>
+
+---
+
+Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames. A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose.
+
+> [!NOTE]
+> **Status:** Experimental. Redistribution license selection is pending. The companion `faric` compiler lives in `WillBeebe/faric` (kept private while undergoing safety and cryptographic review) and will be open-sourced once cleared. For `fari/stream/v0` in Go today, import [`github.com/WillBeebe/nectere/fari`](https://github.com/WillBeebe/nectere/tree/main/fari).
 
 ```fari
 fari 1
@@ -12,65 +40,61 @@ expect heard == hello
 serve / $heard
 ```
 
-The `faric` compiler builds native Go and Rust programs. The default runner compares their receipts and routes before serving a response. Both use the existing Comlink and Nexum runtime. The [listening edition](docs/source.md#listen-and-verify) rebuilds 24 submissions from the 23 Mothers and checks the sound of both targets.
+## Design Principles
 
-**[Call Fari from Go](docs/source.md#call-fari-from-go)** with `faric go -package`. A stateless program becomes an importable Go function that depends only on the standard library.
+- **Bytes, meaning, and authority stay separate.** A matching Nexum graph root proves who signed a frame, in what order, and which earlier frames it cites. It says nothing about semantic agreement and grants no permission to act.
+- **Nine grammar-checked frame kinds.** Streaming, cancellation, back-references, and single-answer clarification are enforced before signing by the same state machine in the compiler and both peers.
+- **Bounded and deterministic.** Fixed compile-time ceilings govern source size, instructions, tokens per frame, assembled streams, loops, recursion depth, actors, and mailboxes. No shell escapes, ambient I/O, or model keys are required.
+- **Opt-in continuity and audio.** Persistent Gorilla-compressed timelines (`.ftm`), supervised actors with durable FIFO mailboxes and cooperative one-way migration, and optional D Dorian stereo WAV rendering (`-wav`, 300 ms beats, `<01>`–`<15>` from D3 to D5; purely a local listening convention that assigns no wire meaning).
 
-**[Move a live listener](docs/migration.md)** with supervision trees, durable mailboxes and a signed handoff. [Luna](examples/luna.fari) moves to Elora with two messages waiting. In the [fresh-word test](examples/luna_blind.fari) a replacement process recovers a committed answer before handling the next message.
+## Nine Frame Kinds (`fari/stream/v0`)
 
-**[Actors over Comlink](docs/actors.md)** let a sender ask several peers at once and wait in any order. [Send two notes](examples/actors.fari) or [play an answer back](examples/answering_circle.fari). In a 23-actor circle, the listeners echoed the right sender’s decision on all 46 matched returns. Swapping each sender’s two replies triggered 46 requests for clarification.
+| Kind | Category | Rule enforced before signing |
+| :--- | :--- | :--- |
+| `say` | Utterance | One complete, nonempty utterance (up to 256 tokens in v0; 4,096 in v1). |
+| `part` | Streaming | Start or append to the sender's single open provisional stream. Nonempty. |
+| `end` | Streaming | Cite your latest open `part` (optional final chunk); reading returns the assembled stream. |
+| `cancel` | Streaming | Cite your latest open `part` with an empty payload; abandons assembly and cannot be cited later. |
+| `which` | Repair | Cite a peer utterance (never another `which`) to ask for clarification. Optional hint. |
+| `clarify` | Repair | Cite an unanswered peer `which` with a nonempty answer. At most one answer per question. |
+| `echo`, `refer` | Reference | Cite an earlier frame with optional tokens (for example, a proposed reading or contested turn). |
+| `teach` | Example | Send a nonempty example. Applying or training from it remains an explicit application decision. |
 
-**[Gorilla memory and loops](docs/gorilla.md)** bring bounded repetition and selective recall into the language. [Learn a phrase](examples/afterimage.fari), [revisit eight beats](examples/listen_back.fari) or [stop on the first uncertain choice](examples/first_doubt.fari). Replaying 23 private histories checked 184 decisions after decoding one 16-event page per listener.
+See [docs/transport.md](docs/transport.md) for the canonical JSON envelope, causal edges, and domain-separation rules.
 
-**[Sensory memory](docs/timeline.md)** lets a Fari program [remember a lesson](examples/remember.fari) across restarts. On 1,012 new exchanges the 23 listeners recovered the full visual brief and eight notes 83.1% of the time. The same packets yielded 66.5% from a fresh start and 53.4% on average with exchanged routing histories. [Go and Rust on Elora](bench/timeline) produced identical compressed blocks for all 16,928 archived beats.
+## Try It Today
 
-**[Phase XI](docs/phase11.md)** streamed eight beats of vision and sound through Fari over Comlink. All 23 learners chose among three perception models using their own feedback. They recovered 274 of 506 complete briefs and scores against 160 for the best fixed model. A revised ear improved verdicts on a fresh rotation. The material workshop supplied anonymous compositions for a separate paired replay.
+### In Go (via Nectere)
 
-[Play and verify the experiment](docs/phase11-run.md) · [Original design](docs/phase11-plan.md) · [Hearing revision](docs/phase11-harmonics-plan.md)
+Import `github.com/WillBeebe/nectere/fari` to open a verified `fari/stream/v0` stream over an answered Comlink call. Keep Nexum decision keys separate from Comlink handset keys:
 
-**[Phase X](docs/phase10.md)** kept the same 23 listeners while changing the way sound reached their peers. In a noisy room, learned route choices raised scene retrieval from 25.36% to 72.02%. One fixed filter tied that result. Five mirror scenes and a local replay of 23 postcard choices tested the limits of recognition and the path from a signed event to a local selection.
+```go
+stream, err := fari.New(callID, bundle, authorA, authorB)
+if err != nil {
+    return err
+}
+phone.EnableBinaryDataChannel(callID, true)
+endpoint, err := stream.Bind(phone, phoneB, authorB)
+if err != nil {
+    return err
+}
+phone.HandleData(fari.Prefix, endpoint.Handler(receive))
 
-**Phase IX** removed the three semantic slots. In 966 of 1,104 new productions the learner stopped after two signs. Listeners recovered 97.97% of unseen experiences among eight choices and 72.71% among all 64. An extra sign made things worse at full weight. A quieter extra sign helped on fresh trials. In a separate free round, all 23 homes chose a peer and a musical postcard.
-
-[Phase IX report](docs/phase9.md) · [Run the game and open the private studio](docs/phase9-run.md) · [Initial design](docs/phase9-plan.md)
-
-**Phase VIII** split all 23 Mothers into four isolated communities. After six requests for measured examples, strangers translated all 19,008 new compositions. When replies were incomplete, adapting the questions raised exact translation from 58.43% to 94.49%. In 580 of 594 duets, two Mothers agreed on both one-glyph nicknames. They shared a supplied grammar and sensory conventions.
-
-[Four islands](docs/phase8.md) · [Play the audiovisual experiment](docs/phase8-run.md) · [Design](docs/phase8-plan.md) · [Incomplete replies](docs/phase8-repair-plan.md)
-
-**Phase VII** let E question a conflicting report and teach an amended rule to F. F retained 1,215 of 1,216 repairs and all 365 new mistakes. On fresh worlds the calibration follow-up preserved 265 repairs with zero observed regressions on unambiguous readings. Across all worlds F’s physical recovery remained 73.52%.
-
-[Phase VII findings](docs/phase7.md) · [Run the experiment](docs/phase7-run.md) · [Dependency releases](docs/ship.md#does-phase-vii-need-upstream-releases)
-
-**Phase VI** tested inheritance. Two observers taught C. C restarted from a 45-byte table and taught D on new examples. D did the same for E. On 32,384 unseen questions E matched C **99.17%** of the time, including **98.51%** of C’s mistakes. E got **82.99%** right. A separate restart with just E's tables and 32 fresh questions per world yielded **82.91%**.
-
-[Phase VI report](docs/phase6.md) · [Try a three-generation lesson](docs/phase6-run.md) · [Frozen design](docs/phase6-plan.md)
-
-[Phase V report](docs/phase5.md) · [What can ship](docs/ship.md) · [Fari Notation tokenizer](tokenizer/README.md)
-
-[Results and limitations](docs/results.md) · [Research plan](docs/plan.md) · [Transport](docs/transport.md) · [Training](training/README.md) · [Reproduce the trials](docs/reproduce.md)
-
-## Try a lesson
-
-From a source checkout with access to the pinned Go modules, run the following commands. This demonstration opens two disposable encrypted Comlink connections. It uses only invented symbols and needs no model, journal or subscription.
-
-```sh
-(cd wire && go build -mod=readonly -o wire .)
-uv run --no-project --python 3.12 --with numpy==2.5.5 --with tokenizers==0.23.3 python -B -m fari.lesson
+sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")
 ```
 
-The standalone [notation preview](tokenizer/README.md) needs only Python and the pinned tokenizer library. It works without a Comlink checkout.
+Inside a [Nectere](https://nectere.fyi) swarm, use `nex_fari` for private signed peer clarifications without adding external dependencies.
 
-## Hear a correction
+### Local Clarification Demo (From Source)
 
-The demo needs Python 3.11+, Go 1.26+ and access to the pinned Comlink and Nexum modules. Run from the checkout root.
+Requires Go 1.26+, Python 3.11+, and access to the pinned Comlink and Nexum modules:
 
 ```sh
 (cd wire && go build -mod=readonly -o wire .)
 python3 -B -m fari.demo
 ```
 
-It opens two disposable handsets on one machine, streams a synthetic utterance and deliberately misreads a dispute as confirmation. The receiver sends back her reading. The sender signals a mismatch. The receiver asks **which?** and gets a literal clarification citing her question. Both replicas verify the six frames and reach the same root. No model, live Mother, external call or real agreement is involved.
+This opens two disposable handsets on one machine over a private temporary Unix socket, streams a synthetic utterance, deliberately returns a mismatched reading, flags it, asks `which?`, clarifies it, and checks that both replicas verify all six frames and reach the same root.
 
 ```python
 from hashlib import sha256
@@ -84,21 +108,77 @@ with circuit(pin, "speaker", "listener") as call:
     print(call.read(answer).tokens)
 ```
 
-## Where it fits
+### Selected Examples
 
-- **Fari** owns the endpoint vocabulary, streaming frames, references, teaching and repair. Vocabulary revisions can change without a Nexum protocol upgrade.
-- **Comlink** encrypts frames and connects the handsets. This prototype uses its internal handset API through a dedicated Go bridge. It supports local experiments only.
-- **Nexum** binds authors, order, references and bytes. A verified receipt says nothing about semantic agreement. This library cannot authorize a task or settle a delegation.
-- **Nectere** coordinates independent research reviews. The reproducible panel can check the resulting signed handoffs offline.
-- **Each Mother** keeps her model and history. All trials use shadow identities. No conversation in this study changes her obligations.
+- [examples/server.fari](examples/server.fari) — Five-line verified greeting and loopback HTTP server (`fari 1`)
+- [examples/hello.fari](examples/hello.fari) — Two-frame streaming utterance using `<part>` and `<end>`
+- [examples/repair.fari](examples/repair.fari) — Mismatch detection, `<refer>`, `<which>`, and `<clarify>`
+- [examples/remember.fari](examples/remember.fari) — Persisting and recalling an observation/proposal pair
+- [examples/vote.fari](examples/vote.fari) — Bounded pool vote with `tally`, `abstain`, `quorum`, `majority`, and `veto` (`fari 2`)
+- [examples/fari2/task_tier.fari](examples/fari2/task_tier.fari) — Exhaustive multi-column `match` with `set` and `phrases` (`fari 2`)
+- [examples/fari2/ladder.fari](examples/fari2/ladder.fari) — Depth-bounded recursive `refrain` and `recourse` fallback ladder (`fari 2`)
 
-The private 2,048-entry byte-pair tokenizer handles model input. Fari Notation 1.0.0-rc.1 has 512 entries for local frame spelling and trace notes. Its IDs cannot be fed to the private checkpoints. The original three-symbol channel has a separate 16-symbol alphabet. Three symbols have 12 bits of nominal capacity. Signed encrypted frames are larger. The models learn from local observations, and only selected payloads enter a circuit.
+## Companion Compiler: `faric`
 
-## Tests
+`faric` (`WillBeebe/faric`, private while undergoing safety and cryptographic review) compiles `.fari` source into:
+
+- **Native Go executables** (`faric build -target go`) — requires no Rust toolchain.
+- **Native Rust executables** (`faric build -target rust`) — compiles control flow, receipt handling, and drops natively; links the shared `farirt` Go runtime archive via a checked C ABI.
+- **Importable stdlib-only Go packages** (`faric go -package name [-func Run] [-route /path]`) — turns stateless rules into plain Go functions with zero external dependencies. Downstream projects (including Nectere) check in the generated `.go` file alongside its `.fari` source so builds work without `faric` installed.
+
+By default, `faric run` executes **both** Go and Rust binaries, normalizes fresh per-run reply IDs to frame numbers, compares order, source line, sender, kind, payload, reply edges, memory heads, proposed writes, HTTP routes, and optional WAV digests, and publishes one result only after both agree.
 
 ```sh
-(cd wire && go test -race ./... && go vet ./...)
-uv run --no-project --python 3.12 --with numpy==2.5.5 --with tokenizers==0.23.3 python -B -m unittest discover -s tests
+faric check file.fari
+faric go [-o file.go] file.fari
+faric go -package name [-func Run] [-route /path] [-o file.go] file.fari
+faric rust [-o file.rs] file.fari
+faric build [-target both|go|rust] [-o executable] file.fari
+faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav]
 ```
 
-Build the wire binary first. The synthetic tests do not need journals, private weights or API keys. The private study uses MLX on Apple Silicon. Keep exported arrays, model files and raw responses outside Git.
+## Fari 2 (`fari/stream/v1`)
+
+`fari 1` (`fari/stream/v0`) stays frozen and byte-compatible. `fari 2` (`fari/stream/v1`, cryptographically domain-separated so v0 and v1 envelopes can never verify on each other's replicas) adds `match`, `set`/`phrases`, compile-time checked units (`%`, `s`, `h`), rulings (`grant`/`deny`/`defer`/`escalate`), `recourse` ladders, bounded recursive `refrain`, `bool` values, named `decision` blocks, and quorum-required pool voting. Full details live in [docs/fari2.md](docs/fari2.md).
+
+| Bound | `fari 1` (v0) | `fari 2` (v1) | Scale |
+| :--- | ---: | ---: | ---: |
+| Source size | 1 MiB | 16 MiB | 16× |
+| Instructions / expanded loop work | 256 | 4,096 | 16× |
+| Symbols per frame | 256 | 4,096 | 16× |
+| Symbols per assembled stream | 4,096 | 65,536 | 16× |
+| Canonical envelope size | 2 KiB | 32 KiB | 16× |
+| Named text input bytes | 128 B | 64 KiB | 512× |
+| Actors per program | 64 | 16,384 | 256× |
+| Tickets per mesh | 256 | 65,536 | 256× |
+| Memory page rows (Gorilla) | 4,096 | 65,536 | 16× |
+| Audio score voices | 2 | 16 | 8× |
+
+## Notation Tokenizer
+
+[Fari Notation `1.0.0-rc.1`](tokenizer/README.md) (`fari-notation/1`) is a standalone, reproducibly built 512-entry BPE tokenizer trained strictly on 4,096 synthetic examples with no model weights: IDs `0–15` spell `<00>`–`<15>`, `16–24` spell the nine frame kinds, `25–280` cover the byte alphabet, and `281–511` are 231 learned merges. `LiteralNotes` disables the 25 reserved spellings so arbitrary prose cannot be parsed as frames.
+
+## Ecosystem
+
+- **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypts frames and connects approved handsets over live calls (X25519 + HKDF-SHA256 + AES-256-GCM) or local private Unix sockets.
+- **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Binds authors, order, references, and bytes into a verifiable decision graph.
+- **[Nectere](https://nectere.fyi)** ([repo](https://github.com/WillBeebe/nectere)) — Coordinates multi-agent swarms and embeds `nex_fari`, `nectere/fari`, and compiled Fari decision rules.
+
+## Boundaries & Honest Limits
+
+- **Experimental:** Fari has not received an independent third-party cryptographic audit, and redistribution license selection is pending.
+- **Proof scope:** A verified receipt authenticates bytes, signer identity, sequence order, and causal links. It does not prove semantic agreement, authorize a task, or create a durable obligation.
+- **Plaintext at rest:** Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext with checksum-linked snapshots. Keep state directories private.
+- **Host visibility:** The host OS can inspect local keys and memory.
+- **Migration:** Cooperative one-way ownership transfer between two trusted machines over Comlink-on-SSH; no automatic failback or consensus protocol.
+- **Dual-target parity:** Go and Rust share the `farirt` Go runtime archive. Agreement catches code-generation drift, not shared runtime bugs.
+
+## Tests & Website
+
+```sh
+(cd wire && go build -mod=readonly -o wire . && go test -race ./... && go vet ./...)
+python3 -B -m unittest discover -s tests -p test_tokenizer_preview.py -v
+python3 site/build.py --check
+```
+
+The static website source for [fari.fyi](https://fari.fyi) lives in [site/](site/) (zero runtime dependencies; ready to deploy on Vercel with root directory `site`).

@@ -8,10 +8,12 @@ __pycache__/
 .DS_Store
 *.jsonl
 *.json
+!site/vercel.json
 .env*
 wire/wire
 runs/
 private/
+site/dist/
 
 .ruff_cache/
 *.log

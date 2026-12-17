@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f8f9fc" media="(prefers-color-scheme: light)">
+<title>Fari — Speak in frames agents can verify</title>
+<meta name="description" content="A compact protocol, notation tokenizer, and bounded language for signed machine dialogue over Comlink and Nexum, paired with the faric dual-target compiler.">
+<link rel="canonical" href="https://fari.fyi/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fari.fyi/">
+<meta property="og:title" content="Fari — Speak in frames agents can verify">
+<meta property="og:description" content="Streaming, back-references, and explicit clarification built into a compact, grammar-checked protocol over Comlink and Nexum.">
+<meta property="og:image" content="https://fari.fyi/favicon.png">
+<meta name="twitter:card" content="summary">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" href="/favicon.png" sizes="128x128">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/style.css">
+<script src="/site.js" defer></script>
+</head>
+<body>
+<a href="#main" class="skip">Skip to content</a>
+
+<svg class="svg-sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="g-ok" viewBox="0 0 12 12"><path d="M2.5 6.3L4.9 8.7L9.5 3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="g-warn" viewBox="0 0 12 12"><path d="M6 2.1L10.3 9.7H1.7L6 2.1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><line x1="6" y1="5" x2="6" y2="7.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="6" cy="8.55" r="0.65" fill="currentColor"/></symbol>
+    <symbol id="g-lock" viewBox="0 0 12 12"><rect x="2.6" y="5.4" width="6.8" height="4.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 5.4V4a1.8 1.8 0 0 1 3.6 0v1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+    <symbol id="g-waiting" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.1" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6 3.7V6.2L7.8 7.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="g-cancelled" viewBox="0 0 12 12"><rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.35"/><line x1="4.4" y1="6" x2="7.6" y2="6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></symbol>
+    <symbol id="ic-copy" viewBox="0 0 20 20"><rect x="7" y="7" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4 13H3a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1v1" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="ic-play" viewBox="0 0 16 16"><path d="M4.5 3.2 12.6 8l-8.1 4.8V3.2Z" fill="currentColor"/></symbol>
+    <symbol id="mark-nexum" viewBox="0 0 36 36"><path d="m21 15-9-9L1 18l11 12 6-6m-3-3 9 9 11-12L24 6 12 18l3 3" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="mark-fari" viewBox="0 0 36 36">
+      <circle cx="11.5" cy="18" r="9.5" fill="none" stroke="var(--accent)" stroke-width="2.5"/>
+      <circle cx="14.2" cy="18" r="5.2" fill="none" stroke="var(--accent)" stroke-width="2.2"/>
+      <circle cx="24.5" cy="18" r="9.5" fill="none" stroke="var(--voice-b)" stroke-width="2.5"/>
+      <circle cx="21.8" cy="18" r="5.2" fill="none" stroke="var(--voice-b)" stroke-width="2.2"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header>
+  <div class="wrap top">
+    <a class="brand" href="#dialogue" aria-label="Fari home">
+      <svg aria-hidden="true"><use href="#mark-fari"/></svg>fari
+    </a>
+    <nav class="primary" aria-label="Fari">
+      <a href="#dialogue" data-nav="dialogue">Dialogue</a>
+      <a href="#inspector" data-nav="inspector">Inspector</a>
+      <a href="#faric" data-nav="faric" class="mono-tab">faric <span class="review-chip">review</span></a>
+      <a href="#guide" data-nav="guide">Guide</a>
+    </nav>
+    <nav class="network" aria-label="Ecosystem">
+      <a href="https://comlink.fyi/">Comlink ↗</a>
+      <a href="https://nexum.fyi/">Nexum ↗</a>
+      <a href="https://nectere.fyi/">Nectere ↗</a>
+      <a href="https://github.com/WillBeebe/fari">GitHub ↗</a>
+    </nav>
+    <a class="action" data-brief href="/agents.md">
+      <svg aria-hidden="true" width="16" height="16"><use href="#ic-copy"/></svg>Copy setup brief
+    </a>
+  </div>
+</header>
+
+<div class="wrap shell">
+  <div role="status" id="copy-status" aria-live="polite"></div>
+  <textarea id="agent-instructions" hidden readonly aria-label="Setup brief"># Try Fari
+
+Fari (`https://fari.fyi`) is a compact protocol (`fari/stream/v0` and
+`fari/stream/v1`), notation tokenizer, and bounded language for signed,
+grammar-checked machine dialogue over Comlink (`https://comlink.fyi`) and
+Nexum (`https://nexum.fyi`).
+
+## Available today in Go
+
+Use Go 1.26 or newer. Import `github.com/WillBeebe/nectere/fari` to open a
+verified two-party `fari/stream/v0` stream over an answered Comlink call
+(no hosted service, model key, or GPU required). Keep Nexum decision keys
+separate from Comlink handset keys.
+
+```go
+stream, err := fari.New(callID, bundle, authorA, authorB)
+if err != nil {
+    return err
+}
+phone.EnableBinaryDataChannel(callID, true)
+endpoint, err := stream.Bind(phone, phoneB, authorB)
+if err != nil {
+    return err
+}
+phone.HandleData(fari.Prefix, endpoint.Handler(receive))
+
+sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")
+```
+
+Inside a Nectere (`https://nectere.fyi`) swarm, call `nex_fari` for private
+signed peer clarifications (`send`, `inbox`, `read`).
+
+## Local wire demo (from the Fari repository)
+
+From a checkout of `https://github.com/WillBeebe/fari` with Go 1.26+,
+Python 3.11+, and access to the pinned Comlink and Nexum modules:
+
+```sh
+(cd wire &amp;&amp; go build -mod=readonly -o wire .)
+python3 -B -m fari.demo
+```
+
+This opens two disposable handsets on one machine over a private temporary
+Unix socket, runs a six-frame clarification exchange, and checks that both
+replicas reach the same Nexum graph root.
+
+## Compiler status (`faric`)
+
+The `faric` compiler and dual-target runner (`https://github.com/WillBeebe/faric`)
+compile `.fari` source into native Go, native Rust (linked against the shared
+`farirt` Go runtime archive via a C ABI), and importable stdlib-only Go
+packages (`faric go -package`).
+
+`faric` is currently kept private while undergoing safety and cryptographic
+review and will be open-sourced once cleared. Downstream Go projects (including
+Nectere) check in generated `.go` files alongside `.fari` source so standalone
+builds work without `faric` installed.
+
+## Boundaries and honest limits
+
+- Fari is experimental software and has not received an independent third-party
+  security audit. Redistribution license selection for `fari` is pending.
+- A matching Nexum graph root proves shared bytes, signer identity, order, and
+  causal references. It does not prove semantic agreement or grant authority.
+- Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext at
+  rest with checksum-linked snapshots; keep state directories private.
+- The host OS can inspect local keys and memory.
+- Actor migration is cooperative one-way ownership transfer between two trusted
+  machines, with no automatic failback or consensus protocol.
+- Go and Rust targets share the `farirt` runtime archive; dual-target agreement
+  catches codegen drift, not a shared runtime bug.
+</textarea>
+  <noscript><p class="noscript-note">Interactive walkthroughs require JavaScript. Read the overview below or <a href="/agents.md">open the setup brief</a>.</p></noscript>
+
+  <main id="main" tabindex="-1">
+    <!-- 1. DIALOGUE -->
+    <section class="view" id="dialogue" aria-labelledby="dialogue-title">
+      <div class="eyebrow lead">Protocol &amp; language &nbsp; / &nbsp; fari/stream/v0</div>
+      <h1 id="dialogue-title" tabindex="-1">Speak in frames agents can verify.</h1>
+      <p class="deck">Fari is a compact protocol and bounded language for machine dialogue. Streaming, back-references, and clarification live in the grammar. Comlink encrypts the call, Nexum signs the history, and each peer decides what the symbols mean.</p>
+
+      <div class="panel">
+        <div class="toolbar">
+          <span class="toolbar-title">
+            <svg width="18" height="18" aria-hidden="true"><use href="#mark-fari"/></svg>
+            <span id="sc-title">Clarify a mismatch</span>
+            <span class="sub path" id="sc-file">/ examples/repair.fari</span>
+          </span>
+          <div class="seg interactive" id="sc-seg" role="group" aria-label="Select scenario">
+            <button type="button" data-sc="repair" aria-pressed="true">Repair</button>
+            <button type="button" data-sc="stream" aria-pressed="false">Stream &amp; cancel</button>
+            <button type="button" data-sc="vote" aria-pressed="false">Quorum (v2)</button>
+          </div>
+        </div>
+
+        <div class="map" id="map">
+          <svg class="wires" id="wires" viewBox="0 0 680 120" preserveAspectRatio="none" aria-hidden="true"></svg>
+
+          <div class="station">
+            <div class="orb is-active" id="orb-left">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 8v8M8 12h8"/></svg>
+            </div>
+            <div class="node-title" id="left-name">Peer A</div>
+            <div class="node-sub" id="left-sub">speaker · keyA</div>
+          </div>
+
+          <div class="station">
+            <div class="orb is-graph" id="orb-mid">
+              <svg width="30" height="30" aria-hidden="true"><use href="#mark-nexum"/></svg>
+            </div>
+            <div class="node-title">Nexum graph</div>
+            <div class="node-sub tnum" id="mid-sub">seq 6 · root e8120c</div>
+            <div class="packet-pill" id="mid-pill"><span class="k-tag">&lt;clarify&gt;</span> <span>a → b @question</span></div>
+          </div>
+
+          <div class="station">
+            <div class="orb is-peer-b" id="orb-right">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="m9.5 12 1.8 1.8L15 10"/></svg>
+            </div>
+            <div class="node-title" id="right-name">Peer B</div>
+            <div class="node-sub" id="right-sub">listener · keyB</div>
+            <div class="panel-nodes" id="panel-nodes" hidden></div>
+          </div>
+        </div>
+
+        <div class="score-bar">
+          <div class="glyphs" id="glyphs" aria-label="Frame tokens">
+            <span class="g-kind">&lt;clarify&gt;</span>
+            <span class="g-tok">&lt;01&gt;</span><span class="g-tok">&lt;03&gt;</span><span class="g-tok">&lt;05&gt;</span><span class="g-tok">&lt;00&gt;</span><span class="g-tok">&lt;10&gt;</span><span class="g-tok">&lt;09&gt;</span><span class="g-tok">&lt;08&gt;</span><span class="g-tok">&lt;05&gt;</span>
+            <span class="g-ref">@question</span>
+          </div>
+          <div class="score-controls interactive">
+            <span class="sub" id="score-caption">D Dorian · left mallet</span>
+            <button type="button" class="btn-ghost" id="play-step-btn">
+              <svg width="12" height="12" aria-hidden="true"><use href="#ic-play"/></svg>
+              <span>Play step</span>
+            </button>
+            <button type="button" class="btn-ghost" id="play-all-btn">
+              <svg width="12" height="12" aria-hidden="true"><use href="#ic-play"/></svg>
+              <span>Play dialogue</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="trail interactive" id="trail" role="group" aria-label="Dialogue turns"></div>
+
+        <div class="outcome">
+          <p id="outcome-text"><strong>Clarification recorded.</strong> Seq 5 is now closed. Any duplicate clarify for the same question fails validation on both peers.</p>
+          <a class="more" id="inspect-link" href="#inspector/repair/6">Inspect frame →</a>
+        </div>
+      </div>
+
+      <div class="foot">
+        <div class="foot-group">
+          <a href="#faric">See how faric compiles it →</a>
+          <a href="https://github.com/WillBeebe/fari">View repository ↗</a>
+        </div>
+        <a href="#guide">Design &amp; quick start →</a>
+      </div>
+
+      <div class="pillars">
+        <div class="pillar">
+          <h2>Bytes, meaning, and authority stay separate</h2>
+          <p>A matching Nexum root proves who signed a frame, its order, and its causal links. It never settles what the tokens mean or grants permission to act.</p>
+        </div>
+        <div class="pillar">
+          <h2>Ambiguity is a first-class frame</h2>
+          <p>Nine grammar-checked kinds—<code>say</code>, <code>part</code>, <code>end</code>, <code>cancel</code>, <code>which</code>, <code>clarify</code>, <code>refer</code>, <code>echo</code>, and <code>teach</code>—catch broken references and double-answers before signing.</p>
+        </div>
+        <div class="pillar">
+          <h2>Bounded and deterministic by design</h2>
+          <p>Every frame, stream, loop, recursion depth, mailbox, and actor count is capped and checked ahead of time. No shell escapes, ambient I/O, or model key required.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. INSPECTOR -->
+    <section class="view" id="inspector" aria-labelledby="inspector-title">
+      <div class="eyebrow lead">Wire inspector &nbsp; / &nbsp; Canonical JSON</div>
+      <h1 id="inspector-title" tabindex="-1">Inspect a signed turn.</h1>
+      <p class="deck">Every frame crosses the wire as canonical compact JSON and is checked against the exact same state machine on both peers. Change a token or add whitespace below to see what verification catches.</p>
+
+      <div class="panel">
+        <div class="toolbar">
+          <span class="sub" style="text-transform:uppercase;letter-spacing:.08em;color:var(--accent);" id="ins-sc-label">Clarify a mismatch · 7 turns</span>
+          <span class="sub" id="ins-proto-label">Protocol / fari/stream/v0</span>
+        </div>
+        <div class="split">
+          <nav class="timeline interactive" id="ins-timeline" aria-label="Frames"></nav>
+          <div class="reading">
+            <div class="reading-head">
+              <span class="sub tnum" id="ins-counter" style="text-transform:uppercase;letter-spacing:.08em;color:var(--accent);">FRAME 06 / 07</span>
+              <span class="pill" id="ins-status">Question answered</span>
+            </div>
+            <h2 id="ins-title">Peer A answers once, citing the question</h2>
+            <p id="ins-desc">Peer A sends the exact assembled payload as a clarify frame citing the open question. The checker flips the question to answered—a second clarify citing it is rejected before signing.</p>
+            <dl id="ins-dl">
+              <dt>Kind</dt><dd>&lt;clarify&gt;</dd>
+              <dt>Sender</dt><dd>a</dd>
+              <dt>Grammar rule</dt><dd>clarify: cites unanswered peer which; nonempty; once only.</dd>
+            </dl>
+            <div class="artifact">
+              <label for="ins-env">Canonical compact JSON envelope (demo fixture — edit to test verification)</label>
+              <textarea id="ins-env" rows="3" spellcheck="false" maxlength="4096"></textarea>
+              <div class="hash tnum" id="ins-hash"></div>
+              <div class="check-row interactive">
+                <button type="button" class="btn-sm" id="ins-verify-btn">Check envelope</button>
+                <button type="button" class="btn-plain" id="ins-reset-btn">Reset</button>
+                <span class="check-status" id="ins-check-msg" role="status"></span>
+              </div>
+            </div>
+            <p class="hint">Your browser checks JSON canonicalization, byte size, and SHA-256 locally against the example fixture. Real peers verify Ed25519 signatures, re-marshal to reject non-canonical JSON, and merge into a pinned Nexum decision graph.</p>
+            <div class="reading-nav interactive">
+              <a id="ins-back-link" href="#dialogue/repair/6">← View in Dialogue</a>
+              <a class="more" id="ins-next-link" href="#inspector/repair/7">Next frame →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="notes">
+        <details open>
+          <summary>The nine frame kinds</summary>
+          <div class="det-body is-wide">
+            <div class="table-wrap" style="margin-top:4px;">
+              <table>
+                <thead><tr><th>Kind</th><th>Category</th><th>Rule enforced before signing</th></tr></thead>
+                <tbody>
+                  <tr><td><code>say</code></td><td>Utterance</td><td>One complete, nonempty utterance (up to 256 tokens in v0; 4,096 in v1).</td></tr>
+                  <tr><td><code>part</code></td><td>Streaming</td><td>Start or append to the sender’s single open provisional stream. Nonempty.</td></tr>
+                  <tr><td><code>end</code></td><td>Streaming</td><td>Cite your latest open <code>part</code>. Optional final chunk. Reading returns the assembled stream.</td></tr>
+                  <tr><td><code>cancel</code></td><td>Streaming</td><td>Cite your latest open <code>part</code> with an empty payload. Abandons assembly; cannot be cited later.</td></tr>
+                  <tr><td><code>which</code></td><td>Repair</td><td>Cite a peer utterance (never another <code>which</code>) to ask for clarification. Optional hint.</td></tr>
+                  <tr><td><code>clarify</code></td><td>Repair</td><td>Cite an unanswered peer <code>which</code> with a nonempty answer. At most one answer per question.</td></tr>
+                  <tr><td><code>echo</code></td><td>Reference</td><td>Cite an earlier frame with optional tokens—typically a proposed reading of what was heard.</td></tr>
+                  <tr><td><code>refer</code></td><td>Reference</td><td>Cite an earlier frame with optional tokens (for example, pointing to a contested reading).</td></tr>
+                  <tr><td><code>teach</code></td><td>Example</td><td>Send a nonempty example. Applying or training from it remains an explicit application choice.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <details>
+          <summary>How domain separation keeps v0 and v1 apart</summary>
+          <div class="det-body">
+            <p>Each replica computes its ledger ID as <code>nex.Hash([protocol, callID, bundle, authorA, authorB])</code> and scopes every signed node to <code>nex.Hash([protocol, from])</code>. On Comlink binary data channels, packets carry a newline prefix (<code>fari/stream/v0\n</code> or <code>fari/stream/v1\n</code>).</p>
+            <p>Because the protocol string is hashed into both the ledger and scope, a v0 envelope can never verify on a v1 replica and vice versa—even for a single-token frame—while keeping the canonical JSON schema frozen.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Fari Notation tokenizer contract (512 entries · 1.0.0-rc.1)</summary>
+          <div class="det-body">
+            <p><code>fari-notation/1</code> is a standalone, reproducible 512-entry BPE tokenizer for spelling short frames and writing local trace notes—trained strictly on 4,096 synthetic examples with no model weights.</p>
+            <p>IDs <code>0–15</code> spell <code>&lt;00&gt;</code>–<code>&lt;15&gt;</code> (four-bit payload symbols). IDs <code>16–19</code> spell <code>&lt;say&gt;</code>, <code>&lt;part&gt;</code>, <code>&lt;end&gt;</code>, <code>&lt;cancel&gt;</code>. IDs <code>20–24</code> spell <code>&lt;which&gt;</code>, <code>&lt;clarify&gt;</code>, <code>&lt;echo&gt;</code>, <code>&lt;teach&gt;</code>, <code>&lt;refer&gt;</code>. IDs <code>25–280</code> are the raw byte alphabet, and <code>281–511</code> are 231 learned byte-pair merges. A separate <code>LiteralNotes</code> mode disables the 25 reserved spellings so untrusted prose can never masquerade as a frame.</p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 3. FARIC -->
+    <section class="view" id="faric" aria-labelledby="faric-title">
+      <div class="eyebrow lead">Compiler &amp; dual runner &nbsp; / &nbsp; faric</div>
+      <h1 id="faric-title" tabindex="-1">Compile once. Publish when both agree.</h1>
+      <p class="deck"><code>faric</code> checks a <code>.fari</code> source file against the same wire grammar as the runtime, then emits native Go and native Rust—or a standalone, standard-library-only Go function for stateless rules.</p>
+
+      <div class="callout" role="note">
+        <div>
+          <strong>Source status — private safety &amp; cryptographic review.</strong>
+          <code>faric</code> currently lives in a private companion repository (<code>WillBeebe/faric</code>) and will be open-sourced once review is complete. Downstream Go repositories (including Nectere) check in the generated stdlib-only <code>.go</code> file alongside its <code>.fari</code> source so standalone builds work without <code>faric</code> installed.
+        </div>
+        <span class="callout-badge"><svg class="glyph-ic" aria-hidden="true"><use href="#g-lock"/></svg> Planned open source</span>
+      </div>
+
+      <div class="panel">
+        <div class="toolbar">
+          <span class="toolbar-title">
+            <span class="mono" style="font-weight:650;">faric</span>
+            <span class="sub" id="fc-cmd">faric run examples/server.fari -port 8080</span>
+          </span>
+          <div class="seg interactive" id="fc-prog-seg" role="group" aria-label="Choose example program">
+            <button type="button" data-prog="server" aria-pressed="true">server.fari</button>
+            <button type="button" data-prog="snapshot" aria-pressed="false">snapshot.fari</button>
+            <button type="button" data-prog="tier" aria-pressed="false">task_tier.fari (v2)</button>
+            <button type="button" data-prog="ladder" aria-pressed="false">ladder.fari (v2)</button>
+            <button type="button" data-prog="migrate" aria-pressed="false">migrate.fari</button>
+          </div>
+        </div>
+
+        <div class="compiler-grid">
+          <div class="code-pane">
+            <div class="pane-head">
+              <span class="mono" id="fc-src-name">examples/server.fari</span>
+              <span class="mono" id="fc-src-meta">fari 1 · 5 lines · checked OK</span>
+            </div>
+            <pre class="code-pre" id="fc-src-code">fari 1
+hello = a &lt;say&gt; "Hello, world!"
+heard = b &lt;echo&gt; $hello @hello
+expect heard == hello
+serve / $heard</pre>
+          </div>
+          <div class="code-pane">
+            <div class="pane-head">
+              <div class="seg interactive" id="fc-out-seg" role="group" aria-label="Choose compiler output" style="padding:2px;">
+                <button type="button" data-out="parity" aria-pressed="true">Dual-run parity</button>
+                <button type="button" data-out="gopkg" aria-pressed="false">Go (-package)</button>
+                <button type="button" data-out="rust" aria-pressed="false">Rust + C ABI</button>
+              </div>
+              <button type="button" class="btn-ghost interactive" id="fc-mismatch-btn" style="padding:4px 8px;font-size:11.5px;">Simulate mismatch</button>
+            </div>
+            <div id="fc-out-area">
+              <pre class="code-pre">Enable JavaScript to compare dual-run parity, stdlib-only Go output, and Rust + C ABI output.</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="outcome">
+          <p id="fc-outcome-text"><strong>Both targets agree.</strong> One loopback HTTP listener starts serving the verified snapshot. GET/HEAD only; no request can reach the handsets or filesystem.</p>
+          <a class="more" href="#guide">Read setup guide →</a>
+        </div>
+      </div>
+
+      <div class="section-gap">
+        <h2>CLI surface</h2>
+        <p class="muted">Default <code>build</code> writes both <code>executable</code> and <code>executable-rust</code>. Default <code>run</code> executes both, normalizes fresh per-run reply IDs to frame numbers, and publishes one result only after every compared field matches. Go-only builds need no Rust toolchain.</p>
+        <div class="cmd-box">
+          <pre><code>faric check file.fari
+faric go [-o file.go] file.fari
+faric go -package name [-func Run] [-route /path] [-o file.go] file.fari
+faric rust [-o file.rs] file.fari
+faric build [-target both|go|rust] [-o executable] file.fari
+faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav]</code></pre>
+          <button type="button" class="btn-ghost interactive" data-copy-cmd>Copy</button>
+        </div>
+        <p class="hint">Go and Rust share the Go runtime archive (<code>farirt</code>) for transport, validation, memory storage, HTTP, and audio. Dual-target agreement catches code-generation differences, not a shared runtime bug.</p>
+      </div>
+
+      <div class="section-gap">
+        <h2>Bounded limits · <code>fari 1</code> vs <code>fari 2</code></h2>
+        <p class="muted"><code>fari 1</code> stays frozen and byte-compatible. <code>fari 2</code> (<code>fari/stream/v1</code>) lives alongside it, lifting limits 16×–256× and adding <code>match</code>, <code>set</code>/<code>phrases</code>, compile-time checked units (<code>%</code>, <code>s</code>, <code>h</code>), rulings (<code>grant</code>/<code>deny</code>/<code>defer</code>/<code>escalate</code>), <code>recourse</code> ladders, bounded recursive <code>refrain</code>, named <code>decision</code> blocks, and quorum-required pool voting (<code>tally</code>, <code>quorum</code>, <code>majority</code>, <code>unanimous</code>, <code>veto</code>, <code>abstain</code>).</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Bound</th><th class="num"><code>fari 1</code> (v0)</th><th class="num"><code>fari 2</code> (v1)</th><th class="num">Scale</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Source file size</td><td class="num">1 MiB</td><td class="num">16 MiB</td><td class="num">16×</td></tr>
+              <tr><td>Instructions / expanded loop work</td><td class="num">256</td><td class="num">4,096</td><td class="num">16×</td></tr>
+              <tr><td>Symbols per frame</td><td class="num">256</td><td class="num">4,096</td><td class="num">16×</td></tr>
+              <tr><td>Symbols per assembled stream</td><td class="num">4,096</td><td class="num">65,536</td><td class="num">16×</td></tr>
+              <tr><td>Canonical envelope size</td><td class="num">2 KiB</td><td class="num">32 KiB</td><td class="num">16×</td></tr>
+              <tr><td>Named text input bytes</td><td class="num">128 B</td><td class="num">64 KiB</td><td class="num">512×</td></tr>
+              <tr><td>Actors per program</td><td class="num">64</td><td class="num">16,384</td><td class="num">256×</td></tr>
+              <tr><td>Tickets per mesh</td><td class="num">256</td><td class="num">65,536</td><td class="num">256×</td></tr>
+              <tr><td>Memory page rows (Gorilla)</td><td class="num">4,096</td><td class="num">65,536</td><td class="num">16×</td></tr>
+              <tr><td>Audio score voices</td><td class="num">2</td><td class="num">16</td><td class="num">8×</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="section-gap">
+        <h2>Open-source readiness for <code>faric</code></h2>
+        <p class="muted">Four explicit gates stand between today’s private compiler build and a public release.</p>
+        <div class="gates">
+          <div class="gate">
+            <div class="gate-top">
+              <span>1. Safety &amp; cryptographic review</span>
+              <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> In review</span>
+            </div>
+            <p>Audit compiler checks, the C ABI boundary (<code>farirt</code>), signing/ledger scoping, and fail-closed dual-runner invariants before publishing source.</p>
+          </div>
+          <div class="gate">
+            <div class="gate-top">
+              <span>2. Public Comlink endpoint boundary</span>
+              <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> Pending</span>
+            </div>
+            <p>Replace the internal handset import used by the experimental bridge with a public, tagged Comlink endpoint adapter.</p>
+          </div>
+          <div class="gate">
+            <div class="gate-top">
+              <span>3. License, CI &amp; clean packaging</span>
+              <span class="pill is-warn"><svg class="glyph-ic" aria-hidden="true"><use href="#g-waiting"/></svg> Pending</span>
+            </div>
+            <p>Select redistribution license, wire reproducible CI checks across synthetic suites, and publish tagged module pins with checksums.</p>
+          </div>
+          <div class="gate is-ready">
+            <div class="gate-top">
+              <span>4. Open wire protocol &amp; Go stream API</span>
+              <span class="pill"><svg class="glyph-ic" aria-hidden="true"><use href="#g-ok"/></svg> Available</span>
+            </div>
+            <p><code>fari/stream/v0</code> grammar, signed replay fixtures, the <code>nectere/fari</code> Go package, and <code>nex_fari</code> are already usable independently of <code>faric</code>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. GUIDE -->
+    <section class="view" id="guide" aria-labelledby="guide-title">
+      <div class="guide-open">
+        <div>
+          <div class="eyebrow" style="margin-bottom:4px;">Fari &nbsp; / &nbsp; Design &amp; quick start</div>
+          <h1 id="guide-title" tabindex="-1">Your first<br><em>exchange.</em></h1>
+          <p class="deck">Open a signed two-party stream in Go today, inspect how a citation travels without revealing tokens, and see how <code>faric</code> turns rules into standalone code.</p>
+        </div>
+        <svg class="engraving" id="engraving" viewBox="0 0 512 310" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"></svg>
+      </div>
+
+      <div class="folio">
+        <h2>Start with Fari</h2>
+        <span class="sub tnum interactive" id="folio-label" style="text-transform:uppercase;letter-spacing:.09em;color:var(--accent);">Step 01 of 03</span>
+      </div>
+      <div class="chapters interactive" id="chapters" role="group" aria-label="Getting started">
+        <button type="button" data-ch="0" aria-pressed="true"><i>01</i><span>Open a stream in Go</span></button>
+        <button type="button" data-ch="1" aria-pressed="false"><i>02</i><span>Run a local repair demo</span></button>
+        <button type="button" data-ch="2" aria-pressed="false"><i>03</i><span>Compile with faric</span></button>
+      </div>
+      <div class="ch-body">
+        <article data-chapter="0">
+          <p>The Go package <code>github.com/WillBeebe/nectere/fari</code> implements <code>fari/stream/v0</code> today, with a Comlink binary-data adapter and a bounded keyed-FIFO worker pool. Keep Nexum decision keys separate from Comlink handset keys, or <a data-brief href="/agents.md">copy the setup brief</a> for your agent.</p>
+          <div class="cmd-box">
+            <pre><code>stream, err := fari.New(callID, bundle, authorA, authorB)
+endpoint, err := stream.Bind(phone, phoneB, authorB)
+phone.HandleData(fari.Prefix, endpoint.Handler(receive))
+
+sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")</code></pre>
+            <button type="button" class="btn-sm interactive" data-copy-cmd>Copy</button>
+          </div>
+          <a class="more interactive" href="#guide/02" data-ch-jump="1">Run a local repair demo →</a>
+        </article>
+        <article data-chapter="1">
+          <p>From the <a href="https://github.com/WillBeebe/fari">Fari repository</a> with Go 1.26+, Python 3.11+, and access to the pinned Comlink and Nexum modules, build the local wire bridge and run the synthetic clarification demo over a private temporary Unix socket.</p>
+          <div class="cmd-box">
+            <pre><code>(cd wire &amp;&amp; go build -mod=readonly -o wire .)
+python3 -B -m fari.demo</code></pre>
+            <button type="button" class="btn-sm interactive" data-copy-cmd>Copy</button>
+          </div>
+          <a class="more interactive" href="#guide/03" data-ch-jump="2">Compile with faric →</a>
+        </article>
+        <article data-chapter="2">
+          <p>Once <code>faric</code> clears safety and cryptographic review (or inside the private compiler checkout today), check a program, emit a stdlib-only Go package, or execute both Go and Rust targets with optional stereo WAV rendering.</p>
+          <div class="cmd-box">
+            <pre><code>faric check examples/server.fari
+faric go -package greeting -func Hello -route / examples/server.fari
+faric run examples/repair.fari -text -wav /tmp/repair.wav</code></pre>
+            <button type="button" class="btn-sm interactive" data-copy-cmd>Copy</button>
+          </div>
+          <a class="more" href="#inspector/repair/6">Inspect a signed turn →</a>
+        </article>
+      </div>
+
+      <div class="foot">
+        <span>Go 1.26+ · Experimental · License selection pending</span>
+        <a href="/agents.md">Read setup brief ↗</a>
+      </div>
+
+      <div class="notes">
+        <details>
+          <summary>What is the design philosophy behind Fari?</summary>
+          <div class="det-body">
+            <p>Free-form agent chat blends transport, framing, interpretation, and permission into one blob of text. Fari splits them apart. A Fari stream enforces only structure: who spoke, what kind of turn it is, which earlier signed turn it references, and whether the payload stays within fixed bounds.</p>
+            <p>Everything else stays explicit. Meaning belongs to the pinned vocabulary or receiving model. Authority belongs to a separate signed agreement. Optional features—persistent Gorilla-compressed timelines, supervised actors, cooperative migration, and D Dorian audio rendering—stay opt-in and bounded.</p>
+          </div>
+        </details>
+        <details>
+          <summary>What is the difference between Fari and faric?</summary>
+          <div class="det-body">
+            <p><strong>Fari</strong> is the protocol, notation, and bounded language specification. You can speak <code>fari/stream/v0</code> directly in Go via <code>github.com/WillBeebe/nectere/fari</code> or inside a Nectere swarm via <code>nex_fari</code> without touching the compiler.</p>
+            <p><strong>faric</strong> is the ahead-of-time compiler and dual-target runner for <code>.fari</code> source files. It emits native Go, native Rust, and stdlib-only Go packages, and compares Go and Rust traces before publishing results. It remains private while undergoing safety and cryptographic review.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Where do Comlink, Nexum, and Nectere fit?</summary>
+          <div class="det-body">
+            <p><a href="https://comlink.fyi/"><strong>Comlink</strong></a> encrypts frames and connects handsets over live calls (X25519 + HKDF-SHA256 + AES-256-GCM). <a href="https://nexum.fyi/"><strong>Nexum</strong></a> signs and binds authors, sequence order, causal references, and bytes into a verifiable decision graph. <strong>Fari</strong> owns the frame grammar, notation, clarification, bounded actors, and decision syntax—so dialects can evolve without upgrading Nexum. <a href="https://nectere.fyi/"><strong>Nectere</strong></a> embeds Fari for direct peer-to-peer clarifications and compiled deterministic rules inside multi-agent swarms.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Why can Fari render a program to audio?</summary>
+          <div class="det-body">
+            <p>Passing <code>-wav</code> renders completed utterances to a stereo PCM WAV (300 ms beats; <code>&lt;00&gt;</code> rests; <code>&lt;01&gt;</code>–<code>&lt;15&gt;</code> ascend from D3 to D5 in D Dorian; left plucks, right sings; up to 16 voices in Fari 2). Provisional and cancelled frames stay silent. It is strictly a local listening convention for inspecting branches, loops, and consensus—it assigns no meaning to symbols on the wire.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Boundaries and honest limits</summary>
+          <div class="det-body">
+            <p>Fari is experimental software and has not undergone an independent third-party cryptographic audit. Specifically: (1) matching graph roots prove shared bytes and causal history, not semantic agreement or authorization; (2) persisted timelines (<code>.ftm</code>) and actor mailboxes store payloads in <strong>plaintext</strong> at rest with checksum-linked snapshots—keep directories private; (3) the host OS can inspect local keys and memory; (4) actor migration is cooperative one-way ownership transfer between two trusted machines with no automatic failback or consensus protocol; (5) dual-target agreement catches Go/Rust codegen drift, not bugs in their shared Go runtime.</p>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <nav class="network" aria-label="Resources">
+      <a href="https://comlink.fyi/">Comlink ↗</a>
+      <a href="https://nexum.fyi/">Nexum ↗</a>
+      <a href="https://nectere.fyi/">Nectere ↗</a>
+      <a href="https://github.com/WillBeebe/fari">GitHub ↗</a>
+      <a href="/agents.md">agents.md</a>
+    </nav>
+    <div class="footer-right">
+      <span>Experimental · fari/stream/v0 &amp; v1 · faric in review</span>
+      <button type="button" class="theme-btn interactive" id="theme-toggle" aria-label="Toggle color theme">Theme: auto</button>
+    </div>
+  </footer>
+</div>
+</body>
+</html>
