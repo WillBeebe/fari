@@ -241,6 +241,13 @@ func (g *tier1Go) emitExprUint64(e *expr, lookup func(string) string) string {
 		g.linef("%s, %s := %s(%s)", res, ev, g.h("countOf"), wv)
 		g.linef("if %s != nil { %s }", ev, g.retErr(ev))
 		return res
+	case exprCountTally:
+		tv := lookup("@tally:" + e.name)
+		if e.left == nil {
+			return tv + ".Cast()"
+		}
+		wv := g.emitExpr(e.left, lookup)
+		return fmt.Sprintf("%s.CountWord(%s)", tv, wv)
 	case exprPrefer, exprBestOf, exprCall:
 		return g.decodeToUint64(g.emitExpr(e, lookup))
 	}
@@ -259,7 +266,7 @@ func (g *tier1Go) decodeToUint64(wordCode string) string {
 // emitExpr emits code for any expression and returns a []uint16 Go expression or variable name.
 func (g *tier1Go) emitExpr(e *expr, lookup func(string) string) string {
 	switch e.kind {
-	case exprBin, exprMinMax, exprCountOf:
+	case exprBin, exprMinMax, exprCountOf, exprCountTally:
 		nv := g.emitExprUint64(e, lookup)
 		g.needEncUint = true
 		out := g.fresh("ev")
@@ -669,6 +676,33 @@ func (g *tier1Go) emitCond(cd *cond, lookup func(string) string) string {
 	case condEmpty:
 		out := g.fresh("emp")
 		g.linef("%s := len(%s) == 0", out, g.emitExpr(cd.left, lookup))
+		return out
+	case condVote:
+		tv := lookup("@tally:" + cd.setName)
+		out := g.fresh("vt")
+		switch cd.op {
+		case "quorum":
+			nv := g.emitExprUint64(cd.right, lookup)
+			if cd.left == nil {
+				g.linef("%s := %s.Quorum(%s)", out, tv, nv)
+			} else {
+				wv := g.emitExpr(cd.left, lookup)
+				g.linef("%s := %s.QuorumWord(%s, %s)", out, tv, wv, nv)
+			}
+		case "majority", "unanimous":
+			wv := g.emitExpr(cd.left, lookup)
+			nv := g.emitExprUint64(cd.right, lookup)
+			ev := g.fresh("ve")
+			fn := "Majority"
+			if cd.op == "unanimous" {
+				fn = "Unanimous"
+			}
+			g.linef("%s, %s := %s.%s(%s, %s)", out, ev, tv, fn, wv, nv)
+			g.linef("if %s != nil { %s }", ev, g.retErr(ev))
+		case "veto":
+			wv := g.emitExpr(cd.left, lookup)
+			g.linef("%s := %s.Veto(%s)", out, tv, wv)
+		}
 		return out
 	case condCmp:
 		return g.emitCmpExprs(cd.op, "", cd.left, "", cd.right, lookup)

@@ -1,0 +1,38 @@
+fari 2
+# Five panel reviewers vote on a proposal: panel[0] abstains, panel[1..3] vote
+# "yes", and panel[4] votes "no". Abstentions count toward replied (5/5) but
+# are excluded from votes cast (4), so 3 "yes" wins a majority (3 > 4/2).
+spawn conductor
+spawn panel[5] as reviewer
+
+when reviewer receives <say> as prompt
+    if prompt != "ship"
+        reply <echo> $prompt
+    else
+        if index == 0
+            abstain
+        else
+            if index < 4
+                reply <echo> "yes"
+            else
+                reply <refer> "no"
+            end
+        end
+    end
+end
+
+round = send conductor to panel <say> "ship"
+votes = tally round within 10s
+yes   = count of votes "yes"
+cast  = count of votes
+expect replied round == 5 and members round == 5
+expect cast == 4 and yes == 3
+expect quorum votes 3
+expect quorum votes "yes" 3
+expect majority votes "yes" quorum 3
+expect not unanimous votes "yes" quorum 3
+expect not veto votes "block"
+
+done  = send conductor to panel[1] <say> "passed"
+heard = await done
+expect heard == "passed"

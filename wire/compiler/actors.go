@@ -47,6 +47,7 @@ const (
 	actorOpLegacy actorOpKind = iota // control, send, or singleton await
 	actorOpGroupSend
 	actorOpGroupAwait
+	actorOpGroupTally
 	actorOpBind
 	actorOpExpect
 	actorOpFail
@@ -80,6 +81,7 @@ type actorValue struct {
 type reaction struct {
 	line
 	kind                       string
+	abstain                    bool
 	value                      actorValue
 	left, op, right, threshold string
 	cond                       *cond // Fari 2 handler condition (nil for fari 1)
@@ -97,6 +99,7 @@ var (
 	actorReply     = regexp.MustCompile(`^reply\s+<(echo|which|refer)>\s*(.*)$`)
 	actorAwait     = regexp.MustCompile(`^(?:([a-z][a-z0-9_]{0,63})\s*=\s*)?await\s+([a-z][a-z0-9_]{0,63})$`)
 	actorAwaitV2   = regexp.MustCompile(`^(?:[a-z][a-z0-9_]{0,63}\s*=\s*)?await(?:\s|$)`)
+	actorTallyV2   = regexp.MustCompile(`^(?:[a-z][a-z0-9_]{0,63}\s*=\s*)?tally(?:\s|$)`)
 	actorThreshold = regexp.MustCompile(`^if\s+confident\s+(0(?:\.[0-9]{1,17})?|1(?:\.0{1,17})?)$`)
 	indexedIdent   = regexp.MustCompile(`^([a-z][a-z0-9_]*)\[(0|[1-9][0-9]*)\]$`)
 	actorAssign    = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63})\s*=\s*(.+)$`)
@@ -211,7 +214,7 @@ func checkActorCmpKinds(l line, op string, lk, rk valKind) error {
 		}
 		return nil
 	}
-	if lk == kindText || rk == kindText {
+	if lk == kindText || rk == kindText || lk == kindBool || rk == kindBool {
 		return l.err("ordered comparison %s requires numeric operands", op)
 	}
 	if lk != kindUntagged && rk != kindUntagged && lk != rk {
@@ -221,12 +224,14 @@ func checkActorCmpKinds(l line, op string, lk, rk valKind) error {
 }
 
 type actorEP struct {
-	c       *compiler
-	line    line
-	toks    []tok
-	pos     int
-	resolve func(name string) (*expr, error)
-	stat    func(kind, ticket string) (*expr, error)
+	c        *compiler
+	line     line
+	toks     []tok
+	pos      int
+	resolve  func(name string) (*expr, error)
+	stat     func(kind, ticket string) (*expr, error)
+	isTally  func(name string) bool
+	isTicket func(name string) bool
 }
 
 func (p *actorEP) peek() tok {
@@ -236,7 +241,119 @@ func (p *actorEP) peek() tok {
 	return p.toks[p.pos]
 }
 
+func (p *actorEP) startsValueExpr(t tok) bool {
+	switch t.kind {
+	case tokGlyph, tokString, tokNum:
+		return true
+	case tokOp:
+		return t.text == "(" || t.text == "-" || t.text == "+"
+	case tokWord:
+		switch t.text {
+		case "replied", "members":
+			return p.stat != nil
+		case "count":
+			return p.c.version >= 2
+		case "true", "false":
+			return p.c.version >= 2
+		}
+		return !fari2Reserved[t.text] && identifier.MatchString(t.text)
+	}
+	return false
+}
+
+func (p *actorEP) canBeAtom(t tok) bool {
+	switch t.kind {
+	case tokGlyph, tokString, tokNum:
+		return true
+	case tokWord:
+		if p.c.version >= 2 && (t.text == "true" || t.text == "false") {
+			return true
+		}
+		return !fari2Reserved[t.text] && identifier.MatchString(t.text)
+	}
+	return false
+}
+
+func (p *actorEP) parseAtom(ctxWord string) (*expr, error) {
+	if !p.canBeAtom(p.peek()) {
+		return nil, p.line.err("%s word must be a literal or name", ctxWord)
+	}
+	return p.parsePrimaryExpr()
+}
+
+func isLiteralZeroExpr(e *expr) bool {
+	return e.kind == exprLit && !e.isStr && !e.isBool && len(e.tokens) == 1 && e.tokens[0] == 0
+}
+
 func (p *actorEP) parseValueExpr() (*expr, error) {
+	return p.parseAddExpr()
+}
+
+func (p *actorEP) parseAddExpr() (*expr, error) {
+	left, err := p.parseMulExpr()
+	if err != nil {
+		return nil, err
+	}
+	ep := exprParser{c: p.c, line: p.line}
+	for p.c.version >= 2 && p.peek().kind == tokWord && (p.peek().text == "plus" || p.peek().text == "minus") {
+		op := p.peek().text
+		p.pos++
+		right, err := p.parseMulExpr()
+		if err != nil {
+			return nil, err
+		}
+		vk, err := ep.checkBinKind(op, left.vkind, right.vkind)
+		if err != nil {
+			return nil, err
+		}
+		left = &expr{kind: exprBin, op: op, vkind: vk, count: 16, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *actorEP) parseMulExpr() (*expr, error) {
+	left, err := p.parsePrimaryExpr()
+	if err != nil {
+		return nil, err
+	}
+	ep := exprParser{c: p.c, line: p.line}
+	for p.c.version >= 2 && p.peek().kind == tokWord {
+		op := ""
+		switch p.peek().text {
+		case "times":
+			p.pos++
+			op = "times"
+		case "divided":
+			p.pos++
+			if p.peek().kind != tokWord || p.peek().text != "by" {
+				return nil, p.line.err("expected 'by' after 'divided'")
+			}
+			p.pos++
+			op = "divided by"
+		case "percent":
+			p.pos++
+			if p.peek().kind != tokWord || p.peek().text != "of" {
+				return nil, p.line.err("expected 'of' after 'percent'")
+			}
+			p.pos++
+			op = "percent of"
+		default:
+			return left, nil
+		}
+		right, err := p.parsePrimaryExpr()
+		if err != nil {
+			return nil, err
+		}
+		vk, err := ep.checkBinKind(op, left.vkind, right.vkind)
+		if err != nil {
+			return nil, err
+		}
+		left = &expr{kind: exprBin, op: op, vkind: vk, count: 16, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *actorEP) parsePrimaryExpr() (*expr, error) {
 	t := p.peek()
 	lim := p.c.actorLimits()
 	switch t.kind {
@@ -273,12 +390,24 @@ func (p *actorEP) parseValueExpr() (*expr, error) {
 		return &expr{kind: exprLit, vkind: kindText, count: len(tokens), tokens: tokens, isStr: true, strVal: t.text}, nil
 	case tokNum:
 		p.pos++
-		n, tokens, err := parseDecimal(p.line, t.text)
+		vk, n, tokens, err := parseNumberOrUnit(p.line, t.text)
 		if err != nil {
 			return nil, err
 		}
-		return &expr{kind: exprLit, vkind: kindPlain, count: len(tokens), tokens: tokens, isNum: true, numVal: n}, nil
+		return &expr{kind: exprLit, vkind: vk, count: len(tokens), tokens: tokens, isNum: true, numVal: n}, nil
 	case tokWord:
+		if p.c.version >= 2 && (t.text == "true" || t.text == "false") {
+			p.pos++
+			bv := t.text == "true"
+			tok := []uint16{0}
+			if bv {
+				tok = []uint16{1}
+			}
+			return &expr{kind: exprLit, vkind: kindBool, count: 1, tokens: tok, isBool: true, boolVal: bv}, nil
+		}
+		if p.c.version >= 2 && t.text == "count" {
+			return p.parseCountExpr()
+		}
 		if (t.text == "replied" || t.text == "members") && p.stat != nil {
 			p.pos++
 			nt := p.peek()
@@ -297,6 +426,38 @@ func (p *actorEP) parseValueExpr() (*expr, error) {
 	default:
 		return nil, p.line.err("expected value expression")
 	}
+}
+
+func (p *actorEP) parseCountExpr() (*expr, error) {
+	p.pos++ // consume "count"
+	if p.peek().kind != tokWord || p.peek().text != "of" {
+		return nil, p.line.err("expected 'of' after \"count\"")
+	}
+	p.pos++
+	if p.isTally != nil && p.peek().kind == tokWord && p.isTally(p.peek().text) {
+		tName := p.peek().text
+		p.pos++
+		var wordExpr *expr
+		if p.startsValueExpr(p.peek()) {
+			var err error
+			wordExpr, err = p.parsePrimaryExpr()
+			if err != nil {
+				return nil, err
+			}
+		}
+		return &expr{kind: exprCountTally, vkind: kindPlain, count: 16, name: tName, left: wordExpr}, nil
+	}
+	if p.isTicket != nil && p.peek().kind == tokWord && p.isTicket(p.peek().text) {
+		return nil, p.line.err("count of requires a tally or word binding, not ticket %q", p.peek().text)
+	}
+	arg, err := p.parsePrimaryExpr()
+	if err != nil {
+		return nil, err
+	}
+	if arg.vkind.isNumeric() || arg.vkind == kindBool {
+		return nil, p.line.err("count of cannot inspect %s", arg.vkind)
+	}
+	return &expr{kind: exprCountOf, vkind: kindPlain, count: 16, left: arg}, nil
 }
 
 func (p *actorEP) parseCond() (*cond, error) {
@@ -364,6 +525,10 @@ func (p *actorEP) parsePrimary() (*cond, error) {
 		}
 		return &cond{kind: condEmpty, left: v}, nil
 	}
+	if p.c.version >= 2 && t.kind == tokWord && (t.text == "quorum" || t.text == "majority" || t.text == "unanimous" || t.text == "veto") {
+		p.pos++
+		return p.parseVoteCond(t.text)
+	}
 	lhs, err := p.parseValueExpr()
 	if err != nil {
 		return nil, err
@@ -381,6 +546,78 @@ func (p *actorEP) parsePrimary() (*cond, error) {
 		return nil, err
 	}
 	return &cond{kind: condCmp, op: op.text, left: lhs, right: rhs}, nil
+}
+
+func (p *actorEP) parseVoteCond(kw string) (*cond, error) {
+	if p.isTally == nil {
+		return nil, p.line.err("%s is not valid inside a when handler", kw)
+	}
+	tt := p.peek()
+	if tt.kind != tokWord || !identifier.MatchString(tt.text) {
+		return nil, p.line.err("expected tally name after %s", kw)
+	}
+	if !p.isTally(tt.text) {
+		return nil, p.line.err("%s requires a tally binding, got %q", kw, tt.text)
+	}
+	p.pos++
+	switch kw {
+	case "quorum":
+		if p.peek().kind == tokEOF {
+			return nil, p.line.err("quorum requires a threshold")
+		}
+		var wordExpr, thresh *expr
+		var err error
+		if p.canBeAtom(p.peek()) {
+			saved := p.pos
+			atom, aerr := p.parseAtom(kw)
+			if aerr != nil {
+				return nil, aerr
+			}
+			if p.startsValueExpr(p.peek()) {
+				wordExpr = atom
+				thresh, err = p.parseValueExpr()
+			} else {
+				p.pos = saved
+				thresh, err = p.parseValueExpr()
+			}
+		} else {
+			thresh, err = p.parseValueExpr()
+		}
+		if err != nil {
+			return nil, err
+		}
+		if thresh.vkind != kindPlain && thresh.vkind != kindUntagged {
+			return nil, p.line.err("quorum threshold requires plain number, got %s", thresh.vkind)
+		}
+		return &cond{kind: condVote, op: "quorum", setName: tt.text, left: wordExpr, right: thresh}, nil
+	case "majority", "unanimous":
+		wordExpr, err := p.parseAtom(kw)
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().kind != tokWord || p.peek().text != "quorum" {
+			return nil, p.line.err("%s requires a quorum clause", kw)
+		}
+		p.pos++
+		thresh, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		if thresh.vkind != kindPlain && thresh.vkind != kindUntagged {
+			return nil, p.line.err("%s quorum threshold requires plain number, got %s", kw, thresh.vkind)
+		}
+		if isLiteralZeroExpr(thresh) {
+			return nil, p.line.err("%s quorum must be at least 1", kw)
+		}
+		return &cond{kind: condVote, op: kw, setName: tt.text, left: wordExpr, right: thresh}, nil
+	case "veto":
+		wordExpr, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		return &cond{kind: condVote, op: "veto", setName: tt.text, left: wordExpr}, nil
+	}
+	return nil, p.line.err("unknown voting predicate %q", kw)
 }
 
 func (c *compiler) reaction(param string, depth int, owner line) (*reaction, error) {
@@ -411,6 +648,11 @@ func (c *compiler) reaction(param string, depth int, owner line) (*reaction, err
 		return &expr{kind: exprIdent, vkind: vk, name: word}, nil
 	}
 	switch {
+	case c.version >= 2 && l.text == "abstain":
+		r.kind, r.abstain = "which", true
+		return r, nil
+	case c.version >= 2 && (strings.HasPrefix(l.text, "abstain ") || strings.HasPrefix(l.text, "abstain\t") || strings.HasPrefix(l.text, "abstain(")):
+		return nil, l.err("abstain takes no arguments")
 	case actorReply.MatchString(l.text):
 		m := actorReply.FindStringSubmatch(l.text)
 		v, err := actorPayload(l, m[2], c.version, lim)
@@ -563,6 +805,7 @@ type actorState struct {
 	pending      map[string]bool
 	awaitedGroup map[string]bool
 	bindings     map[string]actorBinding
+	tallies      map[string]bool
 	queued       map[string]int
 	poolQueued   map[string]int
 }
@@ -574,6 +817,9 @@ func (st *actorState) isGroupTicket(ticket string) bool {
 func (st *actorState) resolveTopExpr(l line, word string) (*expr, error) {
 	if word == "index" {
 		return nil, l.err("index is only valid inside a when handler")
+	}
+	if st.tallies[word] {
+		return nil, l.err("vote tally %q can only be used with quorum, majority, unanimous, veto, or count of", word)
 	}
 	if b, ok := st.bindings[word]; ok {
 		return &expr{kind: exprIdent, vkind: b.vkind, name: word}, nil
@@ -608,6 +854,13 @@ func (st *actorState) newEP(l line, toks []tok) *actorEP {
 		},
 		stat: func(kind, ticket string) (*expr, error) {
 			return st.resolveGroupStat(l, kind, ticket)
+		},
+		isTally: func(name string) bool {
+			return st.tallies[name]
+		},
+		isTicket: func(name string) bool {
+			_, ok := st.submitted[name]
+			return ok
 		},
 	}
 }
@@ -666,6 +919,9 @@ func (st *actorState) checkFreshName(l line, name string) bool {
 		return false
 	}
 	if _, ok := st.bindings[name]; ok {
+		return false
+	}
+	if st.tallies[name] {
 		return false
 	}
 	return !st.c.actorReserved(name)
@@ -766,6 +1022,12 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 			if err := st.parseAwaitV2(l); err != nil {
 				return "", err
 			}
+		case c.version >= 2 && actorTallyV2.MatchString(l.text):
+			if err := st.parseTally(l); err != nil {
+				return "", err
+			}
+		case c.version >= 2 && (l.text == "abstain" || strings.HasPrefix(l.text, "abstain ") || strings.HasPrefix(l.text, "abstain\t") || strings.HasPrefix(l.text, "abstain(")):
+			return "", l.err("abstain is only valid inside a when handler")
 		case actorAwait.MatchString(l.text):
 			if err := st.parseAwaitV1(l, actorAwait.FindStringSubmatch(l.text)); err != nil {
 				return "", err
@@ -900,6 +1162,9 @@ func (st *actorState) parseSend(l line, m []string) error {
 			return l.err("declare actor memory before sending a sensory word")
 		}
 	case v.ref != "":
+		if st.tallies[v.ref] {
+			return l.err("cannot pass vote tally %q as a wire word", v.ref)
+		}
 		b, ok := st.bindings[v.ref]
 		if !ok || (b.owner != "" && b.owner != op.from) {
 			return l.err("reply %q must have been awaited by %s", v.ref, op.from)
@@ -1034,21 +1299,11 @@ func (st *actorState) parseAwaitV2(l line) error {
 	default:
 		return l.err("group ticket %q requires await mode all, any or count, got %q", ticket, mode)
 	}
-	var within time.Duration
-	if pos < len(toks) {
-		if toks[pos].kind != tokWord || toks[pos].text != "within" || pos+1 >= len(toks) {
-			return l.err("expected optional 'within DURATION' after group await")
-		}
-		if toks[pos+1].kind != tokNum {
-			return l.err("expected duration after within")
-		}
-		dur, err := parseDuration(l, toks[pos+1].text)
-		if err != nil {
-			return err
-		}
-		within = dur
-		pos += 2
+	dur, pos, err := parseOptionalWithin(l, toks, pos, "group await")
+	if err != nil {
+		return err
 	}
+	within := dur
 	if pos != len(toks) {
 		return l.err("unexpected %q after group await", toks[pos].text)
 	}
@@ -1074,6 +1329,79 @@ func (st *actorState) parseAwaitV2(l line) error {
 		within:    within,
 	})
 	return nil
+}
+
+func (st *actorState) parseTally(l line) error {
+	toks, err := lexLine(l, l.text)
+	if err != nil {
+		return err
+	}
+	if len(toks) < 2 || toks[1].kind != tokOp || toks[1].text != "=" {
+		return l.err("tally must bind a name: IDENT = tally TICKET [within DURATION]")
+	}
+	if toks[0].kind != tokWord || !identifier.MatchString(toks[0].text) {
+		return l.err("expected tally name before '='")
+	}
+	bind := toks[0].text
+	if !st.checkFreshName(l, bind) {
+		return l.err("duplicate or reserved tally name %q", bind)
+	}
+	pos := 2
+	if pos >= len(toks) || toks[pos].kind != tokWord || toks[pos].text != "tally" {
+		return l.err("expected tally")
+	}
+	pos++
+	if pos >= len(toks) || toks[pos].kind != tokWord || !identifier.MatchString(toks[pos].text) {
+		return l.err("expected ticket name after tally")
+	}
+	ticket := toks[pos].text
+	pos++
+	if !st.pending[ticket] {
+		return l.err("unknown or consumed ticket %q", ticket)
+	}
+	call := st.submitted[ticket]
+	if call.opKind != actorOpGroupSend {
+		return l.err("tally requires a group ticket, got singleton %q", ticket)
+	}
+	within, pos, err := parseOptionalWithin(l, toks, pos, "tally")
+	if err != nil {
+		return err
+	}
+	if pos != len(toks) {
+		return l.err("unexpected %q after tally", toks[pos].text)
+	}
+	if m, ok := st.hasPausedMember(call.to); ok {
+		return l.err("cannot await group %q while member %s is paused", ticket, m)
+	}
+	st.poolQueued[call.to]--
+	delete(st.pending, ticket)
+	st.awaitedGroup[ticket] = true
+	st.tallies[bind] = true
+	st.p.ops = append(st.p.ops, actorOp{
+		line:   l,
+		opKind: actorOpGroupTally,
+		ticket: ticket,
+		bind:   bind,
+		within: within,
+	})
+	return nil
+}
+
+func parseOptionalWithin(l line, toks []tok, pos int, what string) (time.Duration, int, error) {
+	if pos >= len(toks) {
+		return 0, pos, nil
+	}
+	if toks[pos].kind != tokWord || toks[pos].text != "within" || pos+1 >= len(toks) {
+		return 0, pos, l.err("expected optional 'within DURATION' after %s", what)
+	}
+	if toks[pos+1].kind != tokNum {
+		return 0, pos, l.err("expected duration after within")
+	}
+	dur, err := parseDuration(l, toks[pos+1].text)
+	if err != nil {
+		return 0, pos, err
+	}
+	return dur, pos + 2, nil
 }
 
 func (st *actorState) parseExpect(l line) error {
@@ -1201,6 +1529,7 @@ func (st *actorState) parseIf(l line) error {
 	preQueued := maps.Clone(st.queued)
 	prePoolQueued := maps.Clone(st.poolQueued)
 	preBindings := maps.Clone(st.bindings)
+	preTallies := maps.Clone(st.tallies)
 
 	checkNoLocalPending := func() error {
 		for _, ticket := range slices.Sorted(maps.Keys(st.pending)) {
@@ -1235,6 +1564,7 @@ func (st *actorState) parseIf(l line) error {
 		st.queued = maps.Clone(preQueued)
 		st.poolQueued = maps.Clone(prePoolQueued)
 		st.bindings = maps.Clone(preBindings)
+		st.tallies = maps.Clone(preTallies)
 
 		stop2, err := st.parseBlock(true)
 		if err != nil {
@@ -1267,6 +1597,7 @@ func (st *actorState) parseIf(l line) error {
 		st.awaitedGroup = preAwaited
 	}
 	st.bindings = preBindings
+	st.tallies = preTallies
 	st.p.ops = append(st.p.ops, actorOp{line: l, opKind: actorOpEnd})
 	return nil
 }
@@ -1297,6 +1628,7 @@ func (c *compiler) actors(digest string) (*Sources, error) {
 		pending:      map[string]bool{},
 		awaitedGroup: map[string]bool{},
 		bindings:     map[string]actorBinding{},
+		tallies:      map[string]bool{},
 		queued:       map[string]int{},
 		poolQueued:   map[string]int{},
 	}

@@ -179,6 +179,9 @@ func emitActorsV2(digest string, p actorProgram) (*Sources, error) {
 			if v, ok := stats[name]; ok {
 				return v
 			}
+			if tn, ok := strings.CutPrefix(name, "@tally:"); ok {
+				return "t_" + tn
+			}
 			return "v_" + name
 		}
 	}
@@ -256,7 +259,7 @@ func emitActorsV2(digest string, p actorProgram) (*Sources, error) {
 				var refs []string
 				collectExprRefs(op.countExpr, &refs)
 				stats := prepareStats(refs)
-				target := g.exprCode(op.countExpr, lookupWith(stats))
+				target := g.emitExpr(op.countExpr, lookupWith(stats))
 				if op.bind != "" {
 					cv := g.fresh("cnt")
 					g.linef("%s, err := s.AwaitGroupCount(%q, %s, %s)", cv, op.ticket, target, dur)
@@ -268,11 +271,20 @@ func emitActorsV2(digest string, p actorProgram) (*Sources, error) {
 					g.linef("if _, err := s.AwaitGroupCount(%q, %s, %s); err != nil { return err }", op.ticket, target, dur)
 				}
 			}
+		case actorOpGroupTally:
+			dur := "0"
+			if op.within > 0 {
+				needTime = true
+				dur = fmt.Sprintf("time.Duration(%d)", int64(op.within))
+			}
+			g.linef("t_%s, err := s.TallyGroup(%q, %s)", op.bind, op.ticket, dur)
+			g.linef("if err != nil { return err }")
+			g.linef("_ = t_%s", op.bind)
 		case actorOpBind:
 			var refs []string
 			collectExprRefs(op.bindExpr, &refs)
 			stats := prepareStats(refs)
-			g.linef("v_%s := %s", op.bind, g.exprCode(op.bindExpr, lookupWith(stats)))
+			g.linef("v_%s := %s", op.bind, g.emitExpr(op.bindExpr, lookupWith(stats)))
 			g.linef("_ = v_%s", op.bind)
 		case actorOpExpect:
 			var refs []string
@@ -364,6 +376,9 @@ func emitReactionV2(g *tier1Go, param string, b *reaction) {
 		return "m." + strings.ToUpper(ref[:1]) + ref[1:]
 	}
 	switch {
+	case b.abstain:
+		g.linef("return actor.Reply{Kind: \"which\", Tokens: nil, Line: %d}, nil", b.num)
+		return
 	case b.kind != "":
 		gv := "[]uint16{" + numbers(b.value.tokens) + "}"
 		if b.value.ref != "" {

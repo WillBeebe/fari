@@ -104,16 +104,17 @@ type exprKind uint8
 const (
 	exprLit exprKind = iota
 	exprIdent
-	exprBin     // left op right: plus, minus, times, divided by, percent of
-	exprMinMax  // min(args...) / max(args...)
-	exprFirstOf // first of left
-	exprAfter   // after left
-	exprCountOf // count of left
-	exprLower   // lower left
-	exprTrim    // trim left
-	exprPrefer  // prefer args[0] over args[1] ... [if|unless preferCond]
-	exprBestOf  // best of args[i] : scores[i], ... by op (highest|lowest) [tiebreak]
-	exprCall    // refrain call: name(args...)
+	exprBin        // left op right: plus, minus, times, divided by, percent of
+	exprMinMax     // min(args...) / max(args...)
+	exprFirstOf    // first of left
+	exprAfter      // after left
+	exprCountOf    // count of left
+	exprCountTally // count of tally [word]
+	exprLower      // lower left
+	exprTrim       // trim left
+	exprPrefer     // prefer args[0] over args[1] ... [if|unless preferCond]
+	exprBestOf     // best of args[i] : scores[i], ... by op (highest|lowest) [tiebreak]
+	exprCall       // refrain call: name(args...)
 )
 
 type expr struct {
@@ -148,6 +149,7 @@ const (
 	condBetween                 // left between lo and hi
 	condSet                     // left op setName (in, any_in, all_in, none_in, starts, ends, contains)
 	condEmpty                   // empty left
+	condVote                    // quorum / majority / unanimous / veto over tally
 	condNot                     // not a
 	condAnd                     // a and b
 	condOr                      // a or b
