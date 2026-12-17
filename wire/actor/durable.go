@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 
+	"github.com/WillBeebe/comlink/experiments/fari/wire/limits"
 	"github.com/WillBeebe/comlink/experiments/fari/wire/mailbox"
+	"github.com/WillBeebe/comlink/experiments/fari/wire/supervise"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -61,16 +64,66 @@ type record struct {
 	Outbound map[string]string `json:",omitempty"`
 }
 
+type mailboxStore interface {
+	Load() ([]byte, string, error)
+	Commit(expected string, data []byte) (string, error)
+	Close() error
+}
+
+// sharedPoolHandle binds one pool member inbox to a shared mailbox.PoolStore
+// and closes the underlying store once every member handle has closed.
+type sharedPoolHandle struct {
+	pool   *mailbox.PoolStore
+	member *mailbox.PoolMember
+	refs   *atomic.Int64
+	closed atomic.Bool
+}
+
+func (h *sharedPoolHandle) Load() ([]byte, string, error) {
+	return h.member.Load()
+}
+
+func (h *sharedPoolHandle) Commit(expected string, data []byte) (string, error) {
+	return h.member.Commit(expected, data)
+}
+
+func (h *sharedPoolHandle) Close() error {
+	if !h.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	err := h.member.Close()
+	if h.refs.Add(-1) == 0 {
+		err = errors.Join(err, h.pool.Close())
+	}
+	return err
+}
+
 // All updates use Load under the same mutex. A failed or panicking activation
 // cannot leave mutated state in memory for the next attempt.
 type inbox struct {
 	mu            sync.Mutex
-	store         *mailbox.Store
+	store         mailboxStore
 	program, name string
+	v1            bool
+	lim           limits.Limits
+	index         int
 	// Bound to the source tombstone so replay can never originate fresh
 	// outbound work under the name of a retired actor.
 	outbound map[string]string
 	retired  bool
+}
+
+func (b *inbox) limits() limits.Limits {
+	return effectivePoolLimits(b.v1, b.lim)
+}
+
+func (b *inbox) validLetter(l letter) bool {
+	if !b.v1 {
+		return l.valid()
+	}
+	return validV1ActorName(l.From) && validV1ActorName(l.To) && l.From != l.To &&
+		validV1ActorName(l.Ticket) && (l.Kind == "say" || l.Kind == "teach") &&
+		len(l.Tokens) > 0 && validSymbols(l.Tokens, b.limits().FrameSymbols)
 }
 
 func canonical(data []byte, v any) error {
@@ -117,11 +170,17 @@ func (s *Script) spawnDurable(name, role string) error {
 			return err
 		}
 	}
-	st, err := mailbox.Open(d.opts.Mailbox, name)
+	var st *mailbox.Store
+	var err error
+	if s.v1 {
+		st, err = mailbox.OpenV1(d.opts.Mailbox, name)
+	} else {
+		st, err = mailbox.Open(d.opts.Mailbox, name)
+	}
 	if err != nil {
 		return err
 	}
-	box := &inbox{store: st, name: name, program: d.program}
+	box := &inbox{store: st, name: name, program: d.program, v1: s.v1, lim: s.lim}
 	home := &resident{inbox: box}
 	d.boxes[name] = home
 	r, head, err := box.read()
@@ -161,12 +220,229 @@ func (s *Script) spawnDurable(name, role string) error {
 	})
 }
 
+func openPoolMailbox(dir, name string, v1 bool, lim limits.Limits) (*mailbox.PoolStore, error) {
+	if v1 {
+		if lim.MailboxBytes > 0 && lim.MailboxBytes != limits.V1.MailboxBytes {
+			return mailbox.OpenPoolWithLimit(dir, name, lim.MailboxBytes)
+		}
+		return mailbox.OpenPoolV1(dir, name)
+	}
+	if lim.MailboxBytes > 0 && lim.MailboxBytes != limits.V0.MailboxBytes {
+		return mailbox.OpenPoolWithLimit(dir, name, lim.MailboxBytes)
+	}
+	return mailbox.OpenPool(dir, name)
+}
+
+func effectivePoolLimits(v1 bool, lim limits.Limits) limits.Limits {
+	base := limits.V0
+	if v1 {
+		base = limits.V1
+	}
+	if lim.Actors > 0 {
+		base.Actors = lim.Actors
+	}
+	if lim.MailboxDepth > 0 {
+		base.MailboxDepth = lim.MailboxDepth
+	}
+	if lim.MailboxBytes > 0 {
+		base.MailboxBytes = lim.MailboxBytes
+	}
+	if lim.Tickets > 0 {
+		base.Tickets = lim.Tickets
+	}
+	if lim.FrameSymbols > 0 {
+		base.FrameSymbols = lim.FrameSymbols
+	}
+	return base
+}
+
+// openDurablePool opens one shared append-only pool mailbox store and returns
+// count member inboxes backed by it. Closing all returned inboxes closes the
+// underlying PoolStore and releases its exclusive lease.
+func openDurablePool(dir, program, name string, count int, role string, v1 bool, lim limits.Limits, snaps []snapshot) ([]*inbox, []snapshot, error) {
+	if !actorName.MatchString(name) || !actorName.MatchString(role) {
+		return nil, nil, errors.New("invalid actor pool name or role")
+	}
+	eff := effectivePoolLimits(v1, lim)
+	if count < 1 || count > eff.Actors {
+		return nil, nil, fmt.Errorf("pool size %d out of range [1, %d]", count, eff.Actors)
+	}
+	if len(fmt.Sprintf("%s[%d]", name, count-1)) > 64 {
+		return nil, nil, fmt.Errorf("pool member name %s[%d] exceeds 64 characters", name, count-1)
+	}
+	if len(snaps) != 0 && len(snaps) != count {
+		return nil, nil, errors.New("pool snapshot count mismatch")
+	}
+	pool, err := openPoolMailbox(dir, name, v1, lim)
+	if err != nil {
+		return nil, nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			pool.Close()
+		}
+	}()
+	refs := new(atomic.Int64)
+	refs.Store(int64(count))
+	boxes := make([]*inbox, count)
+	mem := make([]snapshot, count)
+	var seeds []mailbox.PoolEntry
+	for i := range count {
+		member := fmt.Sprintf("%s[%d]", name, i)
+		h := &sharedPoolHandle{pool: pool, member: pool.Member(member), refs: refs}
+		box := &inbox{store: h, program: program, name: member, v1: v1, lim: eff, index: i}
+		r, head, err := box.read()
+		if err != nil {
+			return nil, nil, err
+		}
+		if head == "" {
+			var snap snapshot
+			if len(snaps) > 0 {
+				snap = snaps[i]
+			}
+			r = record{
+				Image: image{
+					Version:  mailboxVersion,
+					Program:  program,
+					Name:     member,
+					Role:     role,
+					Life:     rand.Text(),
+					Memory:   words{snap.observation, snap.decision, snap.confidence},
+					Previous: map[string][]uint16{},
+				},
+				Done: map[string]completion{},
+			}
+			data, err := json.Marshal(r)
+			if err != nil {
+				return nil, nil, err
+			}
+			seeds = append(seeds, mailbox.PoolEntry{Member: member, Expected: "", Data: data})
+		} else if r.Image.Role != role || r.Imported != "" {
+			return nil, nil, errors.New("incompatible actor role or directly opened migration")
+		}
+		box.retired = r.Retired != nil
+		box.outbound = r.Outbound
+		w := r.Image.Memory
+		mem[i] = snapshot{w.Observation, w.Decision, w.Confidence}
+		boxes[i] = box
+	}
+	if len(seeds) > 0 {
+		if _, err := pool.CommitBatch(seeds); err != nil {
+			return nil, nil, err
+		}
+	}
+	ok = true
+	return boxes, mem, nil
+}
+
+func runIsolated(ctx context.Context, attempt func() error) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	defer func() {
+		if recover() != nil {
+			err = supervise.ErrPanic
+		}
+	}()
+	return attempt()
+}
+
+// spawnDurablePool registers count durable pool members backed by a single
+// shared append-only pool mailbox store instead of one file per member.
+func (s *Script) spawnDurablePool(name string, count int, role string) error {
+	d := s.life
+	if d == nil {
+		return errors.New("durable actor pools require -mailbox DIR")
+	}
+	if !s.v1 {
+		return errors.New("actor pools require v1 script")
+	}
+	if !actorName.MatchString(name) || !actorName.MatchString(role) {
+		return errors.New("invalid actor pool name or role")
+	}
+	if s.started {
+		return errors.New("spawn all actors before sending")
+	}
+	if _, ok := s.seats[name]; ok || s.pools[name] > 0 || d.boxes[name] != nil {
+		return fmt.Errorf("duplicate actor or pool %q", name)
+	}
+	if count < 1 || count > s.lim.Actors {
+		return fmt.Errorf("pool size %d out of range [1, %d]", count, s.lim.Actors)
+	}
+	if len(fmt.Sprintf("%s[%d]", name, count-1)) > 64 {
+		return fmt.Errorf("pool member name %s[%d] exceeds 64 characters", name, count-1)
+	}
+	for i := range count {
+		member := fmt.Sprintf("%s[%d]", name, i)
+		if _, ok := d.boxes[member]; ok {
+			return fmt.Errorf("duplicate durable actor %q", member)
+		}
+	}
+	var localSnaps []snapshot
+	if s.dir != "" {
+		localSnaps = make([]snapshot, count)
+		for i := range count {
+			member := fmt.Sprintf("%s[%d]", name, i)
+			snap, err := s.snapshot(member)
+			if err != nil {
+				return err
+			}
+			localSnaps[i] = snap
+		}
+	}
+	boxes, mem, err := openDurablePool(d.opts.Mailbox, d.program, name, count, role, s.v1, s.lim, localSnaps)
+	if err != nil {
+		return err
+	}
+	closeBoxes := func() {
+		for _, b := range boxes {
+			b.store.Close()
+		}
+	}
+	handle := s.handle
+	if err := s.mesh.SpawnPool(name, count, func(ctx context.Context, m Message) (Reply, error) {
+		idx := m.Index
+		if idx < 0 || idx >= count {
+			return Reply{}, errors.New("invalid pool member index")
+		}
+		box := boxes[idx]
+		l := letter{m.From, m.To, m.Ticket, m.Receipt.Kind, m.Receipt.Tokens}
+		var reply Reply
+		var cached bool
+		attempt := func() error {
+			var err error
+			reply, cached, err = box.apply(ctx, l, handle)
+			return err
+		}
+		var err error
+		if d.watched[box.name] {
+			err = d.tree.Run(ctx, box.name, attempt)
+		} else {
+			err = runIsolated(ctx, attempt)
+		}
+		if err == nil {
+			err = d.log(event{Action: "local", Actor: box.name, Ticket: l.Ticket, Cached: cached})
+		}
+		return reply, err
+	}); err != nil {
+		closeBoxes()
+		return fmt.Errorf("spawn pool %s: %w", name, err)
+	}
+	for i, box := range boxes {
+		d.boxes[box.name] = &resident{inbox: box}
+		s.seats[box.name] = mem[i]
+	}
+	s.pools[name] = count
+	return nil
+}
+
 // Acknowledge admission only after the queue is durable. A repeated ticket
 // must match every byte of the original request, including both endpoints.
 func (b *inbox) admit(l letter) (*Result, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !l.valid() || l.To != b.name {
+	if !b.validLetter(l) || l.To != b.name {
 		return nil, errors.New("invalid durable request")
 	}
 	r, head, err := b.read()
@@ -199,7 +475,12 @@ func (b *inbox) admit(l letter) (*Result, error) {
 	if slices.Contains(r.Image.Spent, l.Ticket) {
 		return nil, errors.New("request predates migration")
 	}
-	if len(r.Image.Pending) >= mailboxSize || len(r.Image.Spent)+len(r.Image.Pending) >= maxTickets {
+	depth, tickets := mailboxSize, maxTickets
+	if b.v1 {
+		lim := b.limits()
+		depth, tickets = lim.MailboxDepth, lim.Tickets
+	}
+	if len(r.Image.Pending) >= depth || len(r.Image.Spent)+len(r.Image.Pending) >= tickets {
 		return nil, errors.New("durable mailbox full")
 	}
 	r.Image.Pending = append(r.Image.Pending, l)
@@ -231,12 +512,12 @@ func (b *inbox) apply(ctx context.Context, l letter, handle func(Incoming) (Repl
 	}
 	w := i.Memory
 	in := Incoming{Role: i.Role, Kind: l.Kind, From: l.From, To: l.To, Tokens: slices.Clone(l.Tokens),
-		Observation: slices.Clone(w.Observation), Decision: slices.Clone(w.Decision), Confidence: w.Confidence, Previous: slices.Clone(i.Previous[l.From])}
+		Observation: slices.Clone(w.Observation), Decision: slices.Clone(w.Decision), Confidence: w.Confidence, Previous: slices.Clone(i.Previous[l.From]), Index: b.index}
 	reply, err := handle(in)
 	if err != nil {
 		return Reply{}, false, err
 	}
-	if reply.Line <= 0 || (reply.Kind != "refer" && reply.Kind != "echo" && reply.Kind != "which") || !actorSymbols(reply.Tokens) {
+	if reply.Line <= 0 || (reply.Kind != "refer" && reply.Kind != "echo" && reply.Kind != "which") || !validSymbols(reply.Tokens, b.limits().FrameSymbols) {
 		return Reply{}, false, errors.New("invalid durable reply")
 	}
 	if err := ctx.Err(); err != nil {
