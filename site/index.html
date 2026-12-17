@@ -318,7 +318,8 @@ publishing a result. Rust requires `rustc`, cgo and a C compiler.
 
       <div class="foot">
         <div class="foot-group">
-          <a href="#faric">See how faric compiles it →</a>
+          <a id="dialogue-compiler" href="#faric">See how faric compiles it →</a>
+          <a id="nectere-exchange" href="https://nectere.fyi/#fari" hidden>Try this exchange in Nectere ↗</a>
           <a href="https://github.com/WillBeebe/fari">View repository ↗</a>
         </div>
         <a href="#guide">Design &amp; quick start →</a>
@@ -598,7 +599,7 @@ cmp examples/fari2/task_tier.fari "$out/rule.fari"</code></pre>
       </div>
       <div class="ch-body">
         <article data-chapter="0">
-          <p>Use <code>github.com/WillBeebe/fari/wire/stream</code> with <code>github.com/WillBeebe/fari/wire/comlink</code> on an answered <code>github.com/WillBeebe/comlink/handset</code> call. Pin the handset and author keys separately. Install both handlers before sending. See the <a data-brief href="/agents.md">setup brief</a> for delivery rules.</p>
+          <p>Use <code>github.com/WillBeebe/fari/wire/stream</code> with <code>github.com/WillBeebe/fari/wire/comlink</code> on an answered <code>github.com/WillBeebe/comlink/handset</code> call. Pin the handset and author keys separately. Install both handlers before sending. See the <a href="/agents.md">setup brief</a> for delivery rules.</p>
           <div class="cmd-box">
             <pre><code>s, err := stream.NewV1(callID, bundle, authorA, authorB)
 if err != nil {

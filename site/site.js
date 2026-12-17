@@ -751,6 +751,8 @@
     $("#dialogue-intro").hidden = !!st.request;
     $("#nectere-intro").hidden = !st.request;
     $("#nectere-call").hidden = !st.request;
+    $("#dialogue-compiler").hidden = !!st.request;
+    $("#nectere-exchange").hidden = !st.request;
     if (st.request) {
       $("#nectere-speaker").textContent = `nex_fari · ${st.from === "a" ? "coordinator" : "worker"}`;
       $("#nectere-args").textContent = JSON.stringify(st.request);
@@ -993,9 +995,25 @@
     }
   }
 
+  function focusMain() {
+    const main = $("#main");
+    main.focus({ preventScroll: true });
+    main.scrollIntoView({ block: "start" });
+  }
+
+  $(".skip").addEventListener("click", e => {
+    e.preventDefault();
+    focusMain();
+  });
+
   function applyHash(moveFocus) {
     const raw = (location.hash || "").replace(/^#/, "");
-    if (!raw || raw === "main") {
+    if (raw === "main") {
+      showRoute(state.route, false);
+      focusMain();
+      return;
+    }
+    if (!raw) {
       showRoute("dialogue", moveFocus);
       renderDialogue();
       renderInspector();
