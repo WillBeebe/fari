@@ -1,27 +1,97 @@
 
 // Safe surface for the generated program. The shared Fari runtime owns each
 // handset and keeps the signing keys and the session itself behind a handle.
-use farirt::{run, Session};
+#[allow(unused_imports)]
+use farirt::{run, run_v2, Session};
 
 mod farirt {
+    use std::cell::Cell;
     use std::ffi::{c_char, c_int, CString};
     use std::marker::PhantomData;
     use std::ptr;
 
-    const FRAME: usize = 256;
-    const STREAM: usize = 4096;
+    #[derive(Clone, Copy)]
+    struct Limits {
+        version: c_int,
+        input: usize,
+        frame: usize,
+        stream: usize,
+        loop_cap: usize,
+    }
+
+    impl Limits {
+        const fn v0() -> Self {
+            Self {
+                version: 0,
+                input: 256,
+                frame: 256,
+                stream: 4096,
+                loop_cap: 256,
+            }
+        }
+
+        const fn v1() -> Self {
+            Self {
+                version: 1,
+                input: 4096,
+                frame: 4096,
+                stream: 65536,
+                loop_cap: 4096,
+            }
+        }
+
+        const fn for_version(version: c_int) -> Self {
+            match version {
+                1 => Self::v1(),
+                _ => Self::v0(),
+            }
+        }
+    }
+
+    thread_local! {
+        static ACTIVE_VERSION: Cell<c_int> = const { Cell::new(0) };
+    }
+
+    struct VersionGuard(c_int);
+
+    impl VersionGuard {
+        fn enter(version: c_int) -> Self {
+            let prev = ACTIVE_VERSION.with(|v| {
+                let old = v.get();
+                v.set(version);
+                old
+            });
+            Self(prev)
+        }
+    }
+
+    impl Drop for VersionGuard {
+        fn drop(&mut self) {
+            ACTIVE_VERSION.with(|v| v.set(self.0));
+        }
+    }
 
     #[cfg_attr(target_os = "macos", link(name = "CoreFoundation", kind = "framework"))]
     #[cfg_attr(target_os = "macos", link(name = "Security", kind = "framework"))]
+    #[allow(dead_code)]
     extern "C" {
         fn FariRun(
             argc: c_int, argv: *const *const c_char, digest: *const c_char,
             defaults: *const u16, default_count: c_int,
         ) -> c_int;
+        fn FariRunV2(
+            argc: c_int, argv: *const *const c_char, digest: *const c_char,
+            defaults: *const u16, default_count: c_int, version: c_int,
+        ) -> c_int;
         fn FariSend(
             handle: usize, line: c_int, name: *const c_char, from: *const c_char,
             kind: *const c_char, payload: *const u16, count: c_int, reply: *const c_char,
             id: *mut c_char, tokens: *mut u16,
+        ) -> c_int;
+        fn FariSendV2(
+            handle: usize, line: c_int, name: *const c_char, from: *const c_char,
+            kind: *const c_char, payload: *const u16, count: c_int, reply: *const c_char,
+            id: *mut c_char, tokens: *mut u16, out_cap: c_int,
         ) -> c_int;
         fn FariServe(
             handle: usize, line: c_int, path: *const c_char, payload: *const u16, count: c_int,
@@ -43,6 +113,7 @@ mod farirt {
         if slice.is_empty() { ptr::null() } else { slice.as_ptr() }
     }
 
+    #[allow(dead_code)]
     pub(super) fn run(digest: &str, defaults: &[u16]) {
         let args: Vec<_> = std::env::args_os().skip(1)
             .map(|arg| CString::new(arg.as_encoded_bytes()).expect("NUL in argument"))
@@ -51,6 +122,7 @@ mod farirt {
         let digest = CString::new(digest).expect("invalid source digest");
         let argc = c_int::try_from(argv.len()).expect("too many arguments");
         let count = c_int::try_from(defaults.len()).expect("too many defaults");
+        let _guard = VersionGuard::enter(0);
         // SAFETY: FariRun only reads these buffers and returns synchronously.
         // The CString owners, argument vector and defaults live through the call.
         let status = unsafe {
@@ -61,8 +133,29 @@ mod farirt {
         }
     }
 
+    #[allow(dead_code)]
+    pub(super) fn run_v2(digest: &str, defaults: &[u16], version: c_int) {
+        assert!(version == 0 || version == 1, "unsupported ABI version");
+        let args: Vec<_> = std::env::args_os().skip(1)
+            .map(|arg| CString::new(arg.as_encoded_bytes()).expect("NUL in argument"))
+            .collect();
+        let argv: Vec<_> = args.iter().map(|arg| arg.as_ptr()).collect();
+        let digest = CString::new(digest).expect("invalid source digest");
+        let argc = c_int::try_from(argv.len()).expect("too many arguments");
+        let count = c_int::try_from(defaults.len()).expect("too many defaults");
+        let _guard = VersionGuard::enter(version);
+        // SAFETY: FariRunV2 only reads these buffers and returns synchronously.
+        // The CString owners, argument vector and defaults live through the call.
+        let status = unsafe {
+            FariRunV2(argc, data(&argv), digest.as_ptr(), data(defaults), count, version)
+        };
+        if status != 0 {
+            std::process::exit(1);
+        }
+    }
+
     // Neither Send nor Sync. A program can only borrow this for the callback.
-    pub(super) struct Session(usize, PhantomData<*mut ()>);
+    pub(super) struct Session(usize, Limits, PhantomData<*mut ()>);
 
     #[allow(dead_code)]
     pub(super) struct Receipt {
@@ -86,7 +179,7 @@ mod farirt {
 
         #[allow(dead_code)]
         pub(super) fn recent(&self, count: usize, step: usize) -> Result<Option<(Receipt, Receipt)>, ()> {
-            if !(1..=256).contains(&count) || step >= count { return Err(()); }
+            if !(1..=self.1.loop_cap).contains(&count) || step >= count { return Err(()); }
             let mut words = [0u16; 32];
             // SAFETY: the bridge fills one pair of 16 u16 values. The owned
             // buffer stays live for the synchronous call and no pointer escapes.
@@ -107,7 +200,7 @@ mod farirt {
             &self, line: c_int, name: &str, from: &str, kind: &str,
             payload: &[u16], reply: &str,
         ) -> Result<Receipt, ()> {
-            if payload.len() > FRAME {
+            if payload.len() > self.1.frame {
                 return Err(());
             }
             let name = CString::new(name).map_err(|_| ())?;
@@ -115,29 +208,37 @@ mod farirt {
             let kind = CString::new(kind).map_err(|_| ())?;
             let reply = CString::new(reply).map_err(|_| ())?;
             let mut id = [0u8; 65];
-            let mut tokens = [0u16; STREAM];
+            let mut tokens = vec![0u16; self.1.stream];
             // SAFETY: the callback owns a live handle. The bridge reads the
             // arguments during this call and writes at most 65 bytes for the
-            // hex ID with terminator and 4096 symbols for an assembled stream.
+            // hex ID with terminator and `tokens.len()` symbols on the heap.
             let count = unsafe {
-                FariSend(
-                    self.0, line, name.as_ptr(), from.as_ptr(), kind.as_ptr(),
-                    data(payload), payload.len() as c_int, reply.as_ptr(),
-                    id.as_mut_ptr().cast(), tokens.as_mut_ptr(),
-                )
+                if self.1.version == 0 {
+                    FariSend(
+                        self.0, line, name.as_ptr(), from.as_ptr(), kind.as_ptr(),
+                        data(payload), payload.len() as c_int, reply.as_ptr(),
+                        id.as_mut_ptr().cast(), tokens.as_mut_ptr(),
+                    )
+                } else {
+                    FariSendV2(
+                        self.0, line, name.as_ptr(), from.as_ptr(), kind.as_ptr(),
+                        data(payload), payload.len() as c_int, reply.as_ptr(),
+                        id.as_mut_ptr().cast(), tokens.as_mut_ptr(), tokens.len() as c_int,
+                    )
+                }
             };
             let count = usize::try_from(count).map_err(|_| ())?;
-            if count > STREAM || id[64] != 0 || !id[..64].iter().all(u8::is_ascii_hexdigit) {
+            if count > tokens.len() || id[64] != 0 || !id[..64].iter().all(u8::is_ascii_hexdigit) {
                 return Err(());
             }
-            let tokens = tokens[..count].to_vec();
+            tokens.truncate(count);
             let id = String::from_utf8(id[..64].to_vec()).map_err(|_| ())?;
             Ok(Receipt { id, tokens })
         }
 
         #[allow(dead_code)]
         pub(super) fn serve(&self, line: c_int, path: &str, payload: &[u16]) -> Result<(), ()> {
-            if payload.len() > STREAM || payload.iter().any(|&v| v > 15) {
+            if payload.len() > self.1.stream || payload.iter().any(|&v| v > 15) {
                 return Err(());
             }
             let path = CString::new(path).map_err(|_| ())?;
@@ -198,20 +299,21 @@ mod farirt {
         }
     }
 
-    // SAFETY: called once by FariRun with a live handle and an immutable,
-    // aligned array of count symbols valid until the callback returns.
+    // SAFETY: called once by FariRun / FariRunV2 with a live handle and an
+    // immutable, aligned array of count symbols valid until the callback returns.
     #[no_mangle]
     pub unsafe extern "C" fn fari_program(handle: usize, input: *const u16, count: c_int) -> c_int {
+        let lim = Limits::for_version(ACTIVE_VERSION.with(|v| v.get()));
         let outcome = std::panic::catch_unwind(|| {
             let input = match count {
                 0 => &[][..],
-                n if n > 0 && n as usize <= FRAME && !input.is_null() => {
+                n if n > 0 && n as usize <= lim.input && !input.is_null() => {
                     // SAFETY: the runtime guarantees the buffer above.
                     unsafe { std::slice::from_raw_parts(input, n as usize) }
                 }
                 _ => return Err(()),
             };
-            super::program(&Session(handle, PhantomData), input)
+            super::program(&Session(handle, lim, PhantomData), input)
         });
         match outcome {
             Ok(Ok(())) => 0,
