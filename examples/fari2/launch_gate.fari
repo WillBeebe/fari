@@ -1,0 +1,107 @@
+# Production launch gate — a full-vocabulary Fari 2 decision program.
+# Pure, deterministic, bounded: zero I/O, checked units, explicit recourse.
+fari 2
+
+set     open_lanes     "canary-west canary-east stable-west stable-east"
+set     frozen_lanes   "stable-east"
+set     allowed_tags   "backend api docs ui edge"
+set     sensitive_tags "auth billing crypto prod-data"
+phrases blocked_actors "intern-bot, guest, anonymous"
+
+# Walk a failover ladder recursively under a hard depth bound.
+# If the ladder runs past depth 8, fall back cleanly instead of crashing.
+refrain first_open(lanes) depth 8
+    head = first of lanes
+    if empty head
+        return ""
+    end
+    if head in open_lanes and not head in frozen_lanes
+        return head
+    end
+    tail = after lanes
+    return first_open(tail)
+recourse
+    return ""
+end
+
+decision release_gate
+    input actor        "release-bot"
+    input day          "tuesday"
+    input tags         "backend api"
+    input preferred    ""
+    input ladder       "stable-east stable-west canary-east"
+    input error_budget 62%
+    input reserve      20%
+    input p99_latency  180ms
+    input max_latency  500ms
+    input artifact     18MiB
+    input max_artifact 64MiB
+    input score_west   92
+    input score_east   88
+    input dry_run      false
+    input vp_override  false
+
+    # Catchable invariants — violations (and uint underflow) jump to recourse below.
+    expect max_latency > 0ms because "max_latency must be positive"
+    expect max_artifact > 0MiB because "max_artifact must be positive"
+    expect error_budget between 0% and 100% because "error_budget must be 0% to 100%"
+    expect reserve between 0% and 100% because "reserve must be 0% to 100%"
+
+    who      = lower trim actor
+    weekday  = lower trim day
+    floor    = reserve percent of 100%
+    headroom = max_artifact minus artifact
+
+    # Rank canary regions; on an exact tie, inline recourse breaks to canary-east.
+    leader   = best of "canary-west" : score_west, "canary-east" : score_east by highest tiebreak fail recourse "canary-east"
+    wanted   = prefer preferred over leader unless dry_run == true
+    direct   = first_open(wanted)
+    fallback = first_open(ladder)
+    lane     = prefer direct over fallback over "manual-queue"
+    next_up  = prefer fallback over "manual-queue"
+
+    risk = match who | weekday | p99_latency | headroom
+        in blocked_actors | _        | _             | _      -> "blocked"
+        _                 | "friday" | _             | _      -> "freeze"
+        _                 | _        | > max_latency | _      -> "slow"
+        _                 | _        | _             | < 4MiB -> "bloated"
+        _                 | _        | _             | _      -> "clear"
+    end
+
+    match risk
+        "blocked" -> deny because "actor is not authorized to ship"
+        "freeze"  -> deny because "friday deploy freeze is active" unless vp_override == true
+        "slow"    -> defer "perf-check" because "p99 latency exceeds slo"
+        "bloated" -> defer "shrink-build" because "artifact leaves under 4MiB headroom"
+        _         -> rest
+    end
+
+    if risk == "clear" or (risk == "freeze" and vp_override == true)
+        if not none tags in sensitive_tags and vp_override == false
+            recourse "security-review", "release-captain"
+            escalate "security-review" because "sensitive tag requires sign-off"
+        else
+            if not all tags in allowed_tags and vp_override == false
+                deny because "unknown release tag outside allowlist"
+            else
+                if error_budget < floor
+                    recourse "burn-down-queue", "release-captain"
+                    defer "burn-down-queue" because "error budget below reserve floor"
+                else
+                    recourse lane
+                    recourse next_up unless next_up == lane
+                    recourse "release-captain"
+                    if lane == "manual-queue"
+                        defer "manual-queue" because "no open lane remained on ladder"
+                    else
+                        grant lane because "all release gates passed" unless dry_run == true
+                        defer lane because "dry-run passed; ready to ship" unless dry_run == false
+                    end
+                end
+            end
+        end
+    end
+recourse as err
+    recourse "release-captain"
+    defer "release-captain" because err
+end
