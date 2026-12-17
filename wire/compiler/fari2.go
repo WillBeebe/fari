@@ -113,6 +113,7 @@ const (
 	exprTrim    // trim left
 	exprPrefer  // prefer args[0] over args[1] ... [if|unless preferCond]
 	exprBestOf  // best of args[i] : scores[i], ... by op (highest|lowest) [tiebreak]
+	exprCall    // refrain call: name(args...)
 )
 
 type expr struct {
@@ -127,6 +128,9 @@ type expr struct {
 	numVal       uint64
 	isBool       bool
 	boolVal      bool
+	isSelfCall   bool
+	isRecCall    bool
+	callTarget   *refrainDecl
 	op           string
 	tiebreak     string
 	left         *expr
@@ -188,6 +192,33 @@ type decisionDecl struct {
 	body          []*instruction
 }
 
+type refrainDecl struct {
+	line      line
+	name      string
+	params    []string
+	depth     int
+	recursive bool
+	totalWork int
+	body      []*instruction
+	recourse  *matchRow
+	kindCache map[string]valKind
+}
+
+type blockScope struct {
+	refrains    []*refrainDecl
+	current     *refrainDecl
+	inLoop      bool
+	inEncore    bool
+	hdrLine     line
+	entryNames  map[string]value
+	entryPaths  []link.Checker
+	prevOutside map[string]value
+	recRow      *matchRow
+	bodyPaths   []link.Checker
+	recPaths    []link.Checker
+	recWork     int
+}
+
 type matchRow struct {
 	line       line
 	cells      []matchCell
@@ -198,6 +229,8 @@ type matchRow struct {
 	errVar     string         // optional `as IDENT` error binding on recourse handler
 	body       []*instruction // statement body for match_stmt recourse or recourse_tail
 	decision   *decisionDecl  // payload for op == "decision"
+	refrain    *refrainDecl   // payload for op == "refrain"
+	scope      *blockScope    // payload on sentinel ir[0] (_recourse/_decision/_refrain/_encore_guard)
 }
 
 // fari2Reserved holds the 98 reserved keywords under "fari 2" (docs/fari2.md §5.1).
@@ -252,6 +285,9 @@ func (c *compiler) checkBindName(l line, name string) error {
 		return l.err("duplicate or reserved name %q", name)
 	}
 	if c.memory != "" && c.memory == name {
+		return l.err("duplicate or reserved name %q", name)
+	}
+	if c.lookupRefrain(name) != nil {
 		return l.err("duplicate or reserved name %q", name)
 	}
 	return nil
@@ -873,6 +909,9 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		if !identifier.MatchString(t.text) {
 			return nil, p.line.err("invalid name %q", t.text)
 		}
+		if p.pos+1 < len(p.toks) && p.toks[p.pos+1].kind == tokOp && p.toks[p.pos+1].text == "(" {
+			return p.parseCallExpr(t.text)
+		}
 		v, err := p.c.payload(p.line, t.text)
 		if err != nil {
 			return nil, err
@@ -980,10 +1019,12 @@ func (p *exprParser) parsePrimaryCond() (*cond, error) {
 	t := p.peek()
 	if t.kind == tokOp && t.text == "(" {
 		saved := p.pos
+		savedWork := p.c.work
 		if lhs, err := p.parseValueExpr(); err == nil && isBinaryPredOp(p.peek()) {
 			return p.parseBinaryPredRHS(lhs)
 		}
 		p.pos = saved + 1
+		p.c.work = savedWork
 		sub, err := p.parseCond()
 		if err != nil {
 			return nil, err
@@ -1302,12 +1343,25 @@ func (c *compiler) parseInputs() error {
 }
 
 func (c *compiler) parseSets() error {
+	allowRefrain := !inDecisionGuard(c.ir)
 	for len(c.lines) > 0 {
 		l := c.lines[0]
-		isSet := l.text == "set" || strings.HasPrefix(l.text, "set ") || strings.HasPrefix(l.text, "set\t")
-		isPhrases := l.text == "phrases" || strings.HasPrefix(l.text, "phrases ") || strings.HasPrefix(l.text, "phrases\t")
-		if !isSet && !isPhrases {
+		isSet := isWordHead(l.text, "set")
+		isPhrases := isWordHead(l.text, "phrases")
+		isRefrain := allowRefrain && isWordHead(l.text, "refrain")
+		if !isSet && !isPhrases && !isRefrain {
 			break
+		}
+		if isRefrain {
+			c.lines = c.lines[1:]
+			toks, err := lexLine(l, l.text)
+			if err != nil {
+				return err
+			}
+			if err := c.parseRefrain(l, toks); err != nil {
+				return err
+			}
+			continue
 		}
 		toks, err := lexLine(l, l.text)
 		if err != nil {
@@ -1355,6 +1409,12 @@ func (c *compiler) parseSets() error {
 		c.sets[name] = wordSet{line: l, name: name, isPhrases: isPhrases, members: members}
 		c.setOrder = append(c.setOrder, name)
 		c.lines = c.lines[1:]
+	}
+	if allowRefrain && hasRefrainInIR(c.ir) && len(c.lines) > 0 {
+		first := strings.Fields(c.lines[0].text)
+		if (first[0] == "when" || first[0] == "spawn" || first[0] == "supervisor") && (len(first) < 2 || first[1] != "=") {
+			return c.lines[0].err("refrain declarations are not yet supported in actor programs")
+		}
 	}
 	return nil
 }
@@ -1455,6 +1515,11 @@ func (c *compiler) parseFari2Frame(l line, badMsg string) (*instruction, error) 
 }
 
 func (c *compiler) parseFari2Simple(l line) (*instruction, error) {
+	if c.currentRefrain() != nil {
+		if err := rejectRefrainImpureHead(l); err != nil {
+			return nil, err
+		}
+	}
 	if m := memoryOp.FindStringSubmatch(l.text); m != nil && m[1] == "remember" {
 		for _, name := range m[2:4] {
 			v, err := c.payload(l, name)
@@ -1472,6 +1537,9 @@ func (c *compiler) parseFari2Simple(l line) (*instruction, error) {
 	}
 	if m := serve.FindStringSubmatch(l.text); m != nil {
 		if c.outside != nil {
+			if c.inEncore() {
+				return nil, l.err("serve is not allowed inside encore")
+			}
 			return nil, l.err("serve must be outside a loop")
 		}
 		v, err := c.payload(l, m[2])
@@ -1503,13 +1571,16 @@ func (c *compiler) parseFari2Simple(l line) (*instruction, error) {
 		if len(toks) != 1 {
 			return nil, l.err("break takes no arguments")
 		}
-		if c.outside == nil {
+		if c.outside == nil || !c.inActualLoop() {
 			return nil, l.err("break requires a loop")
 		}
 		if err := c.finish(); err != nil {
 			return nil, l.err("finish streams before break: %v", err)
 		}
 		return &instruction{line: l, op: "break"}, nil
+	}
+	if toks[0].kind == tokWord && toks[0].text == "return" {
+		return c.parseReturnStmt(l, toks[1:])
 	}
 	if toks[0].kind == tokWord && toks[0].text == "fail" {
 		return c.parseFailStmt(l, toks[1:])
@@ -1603,6 +1674,9 @@ func (c *compiler) parseServeWithUnless(l line) (*instruction, bool, error) {
 	head := strings.TrimSpace(l.text[:idx])
 	tail := strings.TrimSpace(l.text[idx+len("unless"):])
 	if c.outside != nil {
+		if c.inEncore() {
+			return nil, true, l.err("serve is not allowed inside encore")
+		}
 		return nil, true, l.err("serve must be outside a loop")
 	}
 	m := serve.FindStringSubmatch(head)
@@ -1774,6 +1848,115 @@ func inDecisionGuard(ir []*instruction) bool {
 	return len(ir) > 0 && ir[0].op == "_decision_guard"
 }
 
+func inRefrainGuard(ir []*instruction) bool {
+	return len(ir) > 0 && ir[0].op == "_refrain_guard"
+}
+
+func inEncoreGuard(ir []*instruction) bool {
+	return len(ir) > 0 && ir[0].op == "_encore_guard"
+}
+
+func newScopeGuard(op string, sc *blockScope) *instruction {
+	return &instruction{op: op, matchRows: []matchRow{{scope: sc}}}
+}
+
+func (c *compiler) currentScope() *blockScope {
+	if len(c.ir) > 0 && len(c.ir[0].matchRows) > 0 {
+		return c.ir[0].matchRows[0].scope
+	}
+	return nil
+}
+
+func (c *compiler) visibleRefrains() []*refrainDecl {
+	if sc := c.currentScope(); sc != nil {
+		return sc.refrains
+	}
+	var out []*refrainDecl
+	for _, ins := range c.ir {
+		if ins.op == "refrain" && len(ins.matchRows) > 0 && ins.matchRows[0].refrain != nil {
+			out = append(out, ins.matchRows[0].refrain)
+		}
+	}
+	return out
+}
+
+func (c *compiler) currentRefrain() *refrainDecl {
+	if sc := c.currentScope(); sc != nil {
+		return sc.current
+	}
+	return nil
+}
+
+func (c *compiler) inEncore() bool {
+	if sc := c.currentScope(); sc != nil {
+		return sc.inEncore
+	}
+	return false
+}
+
+func (c *compiler) lookupRefrain(name string) *refrainDecl {
+	if cur := c.currentRefrain(); cur != nil && cur.name == name {
+		return cur
+	}
+	for _, r := range c.visibleRefrains() {
+		if r.name == name {
+			return r
+		}
+	}
+	return nil
+}
+
+func (c *compiler) hasLaterRefrain(name string) bool {
+	for _, l := range c.lines {
+		if !isWordHead(l.text, "refrain") {
+			continue
+		}
+		toks, err := lexLine(l, l.text)
+		if err == nil && len(toks) >= 2 && toks[1].kind == tokWord && toks[1].text == name {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRefrainInIR(ir []*instruction) bool {
+	for _, ins := range ir {
+		if ins.op == "refrain" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnclosedLoop(ir []*instruction) bool {
+	var stack []bool
+	for _, ins := range ir {
+		switch ins.op {
+		case "repeat", "recent":
+			stack = append(stack, true)
+		case "if":
+			stack = append(stack, false)
+		case "end":
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	for _, isLoop := range stack {
+		if isLoop {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *compiler) inActualLoop() bool {
+	if sc := c.currentScope(); sc != nil && sc.inLoop {
+		return true
+	}
+	return hasUnclosedLoop(c.ir)
+}
+
 func hasDecisionInIR(ir []*instruction) bool {
 	for _, ins := range ir {
 		if ins.op == "decision" {
@@ -1805,19 +1988,24 @@ func clonePaths(paths []link.Checker) []link.Checker {
 }
 
 func (c *compiler) parseRecourseBlock(l line, errVar string, outer map[string]value, paths []link.Checker, endLine line, endCtx, label string) ([]*instruction, []link.Checker, error) {
+	childScope := &blockScope{
+		refrains: c.visibleRefrains(),
+		current:  c.currentRefrain(),
+		inLoop:   c.inActualLoop(),
+	}
 	savedIR, savedNames := c.ir, c.names
 	defer func() {
 		c.ir, c.names = savedIR, savedNames
 	}()
 	c.names = maps.Clone(outer)
+	c.paths = paths
+	c.ir = []*instruction{newScopeGuard("_recourse_guard", childScope)}
 	if errVar != "" {
 		if err := c.checkBindName(l, errVar); err != nil {
 			return nil, nil, err
 		}
 		c.names[errVar] = value{count: c.lim.InputSymbols, vkind: kindText}
 	}
-	c.paths = paths
-	c.ir = []*instruction{{op: "_recourse_guard"}}
 	if err := c.block(); err != nil {
 		return nil, nil, err
 	}
@@ -1830,6 +2018,11 @@ func (c *compiler) parseRecourseBlock(l line, errVar string, outer map[string]va
 	body := c.ir[1:]
 	if len(body) == 0 {
 		return nil, nil, l.err("empty recourse block; use rest")
+	}
+	if childScope.current != nil {
+		if err := checkRefrainPure(body); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := c.finish(); err != nil {
 		return nil, nil, l.err("finish streams inside %s: %v", endCtx, err)
@@ -1907,7 +2100,7 @@ func (c *compiler) parseTailRecourse(l line, toks []tok) error {
 	}
 	inDec := inDecisionGuard(c.ir)
 	split := 0
-	for split < len(c.ir) && (c.ir[split].op == "memory" || c.ir[split].op == "_decision_guard") {
+	for split < len(c.ir) && (c.ir[split].op == "memory" || c.ir[split].op == "refrain" || c.ir[split].op == "_decision_guard") {
 		split++
 	}
 	memIR := append([]*instruction(nil), c.ir[:split]...)
@@ -1946,14 +2139,14 @@ func (c *compiler) parseDecision(l line, toks []tok) error {
 	if inDecisionGuard(c.ir) {
 		return l.err("nested decision blocks are not allowed")
 	}
-	if inRecourseGuard(c.ir) || c.outside != nil || unclosedBlockDepth(c.ir) != 0 {
+	if inRecourseGuard(c.ir) || inRefrainGuard(c.ir) || inEncoreGuard(c.ir) || c.outside != nil || unclosedBlockDepth(c.ir) != 0 {
 		return l.err("decision blocks are only allowed at top level")
 	}
 	if c.memory != "" {
 		return l.err("memory declarations are not allowed with decision blocks")
 	}
 	for _, ins := range c.ir {
-		if ins.op != "decision" {
+		if ins.op != "decision" && ins.op != "refrain" {
 			return l.err("cannot mix decision blocks with top-level statements")
 		}
 	}
@@ -1983,12 +2176,13 @@ func (c *compiler) parseDecision(l line, toks []tok) error {
 	}
 	defer restore()
 
+	decRefrains := c.visibleRefrains()
 	c.names = maps.Clone(savedNames)
 	c.sets = maps.Clone(savedSets)
 	c.setOrder = append([]string(nil), savedSetOrder...)
 	c.namedInputs = append([]namedInput(nil), savedNamedInputs...)
 	c.defaults = savedDefaults
-	c.ir = []*instruction{{op: "_decision_guard"}}
+	c.ir = []*instruction{newScopeGuard("_decision_guard", &blockScope{refrains: decRefrains})}
 	c.paths = []link.Checker{link.NewCheckerV1()}
 	c.branches, c.sends = 0, 0
 	c.parts = map[string]int{}
@@ -2145,6 +2339,12 @@ func (c *compiler) legacyCompareInstr(l line) (*instruction, bool, error) {
 // parseFari2Stmt handles fari 2 statements that go beyond fari 1 grammar.
 // It returns handled=false when the line should fall through to fari 1 send/memory/serve handling.
 func (c *compiler) parseFari2Stmt(l line) (bool, error) {
+	if isWordHead(l.text, "refrain") {
+		if c.currentRefrain() != nil {
+			return true, l.err("nested refrain declarations are not allowed")
+		}
+		return true, l.err("refrain declarations must appear at top level before body statements")
+	}
 	if isWordHead(l.text, "decision") {
 		toks, err := lexLine(l, l.text)
 		if err != nil {
@@ -2155,8 +2355,32 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 	if hasDecisionInIR(c.ir) {
 		return true, l.err("cannot mix decision blocks with top-level statements")
 	}
+	if c.currentRefrain() != nil {
+		if err := rejectRefrainImpureHead(l); err != nil {
+			return true, err
+		}
+	}
 	if inDecisionGuard(c.ir) && isWordHead(l.text, "memory") {
 		return true, l.err("memory declarations are not allowed inside decision blocks")
+	}
+	if isWordHead(l.text, "return") {
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		ins, err := c.parseReturnStmt(l, toks[1:])
+		if err != nil {
+			return true, err
+		}
+		c.ir = append(c.ir, ins)
+		return true, nil
+	}
+	if isWordHead(l.text, "encore") {
+		toks, err := lexLine(l, l.text)
+		if err != nil {
+			return true, err
+		}
+		return true, c.parseEncore(l, toks)
 	}
 	if l.text == "input" || strings.HasPrefix(l.text, "input ") || strings.HasPrefix(l.text, "input\t") {
 		if inDecisionGuard(c.ir) {
@@ -2207,6 +2431,9 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 			return true, err
 		}
 		if len(toks) == 1 || (len(toks) >= 2 && toks[1].kind == tokWord && toks[1].text == "as") {
+			if (inRefrainGuard(c.ir) || inEncoreGuard(c.ir)) && unclosedBlockDepth(c.ir) == 0 {
+				return true, c.parseBlockRecourse(l, toks)
+			}
 			return true, c.parseTailRecourse(l, toks)
 		}
 		ins, err := c.parseRecourseLadder(l, toks[1:])
@@ -2231,6 +2458,9 @@ func (c *compiler) parseFari2Stmt(l line) (bool, error) {
 	}
 	if m := serve.FindStringSubmatch(l.text); m != nil {
 		if c.outside != nil {
+			if c.inEncore() {
+				return true, l.err("serve is not allowed inside encore")
+			}
 			return true, l.err("serve must be outside a loop")
 		}
 		v, err := c.payload(l, m[2])
@@ -2623,7 +2853,7 @@ func (c *compiler) usesTier1() bool {
 	}
 	for _, ins := range c.ir {
 		switch ins.op {
-		case "bind", "match_bind", "match_stmt", "fail", "rest", "ruling", "recourse_ladder", "recourse_tail", "decision":
+		case "bind", "match_bind", "match_stmt", "fail", "rest", "ruling", "recourse_ladder", "recourse_tail", "decision", "refrain", "encore", "return":
 			return true
 		}
 		if ins.cond != nil || ins.reason != nil || ins.expr != nil {
@@ -2631,4 +2861,1359 @@ func (c *compiler) usesTier1() bool {
 		}
 	}
 	return false
+}
+
+const maxRefrainParams = 16
+
+func (c *compiler) addWork(l line, delta uint64) error {
+	total, cry := bits.Add64(uint64(c.work), delta, 0)
+	if cry != 0 || total > uint64(c.lim.ExpandedWork) {
+		return l.err("expanded work exceeds %d instructions", c.lim.ExpandedWork)
+	}
+	c.work = int(total)
+	return nil
+}
+
+func (c *compiler) valueCountForKind(vk valKind) int {
+	if vk == kindBool {
+		return 1
+	}
+	if vk.isNumeric() {
+		return 16
+	}
+	return c.lim.InputSymbols
+}
+
+func (p *exprParser) parseCallExpr(name string) (*expr, error) {
+	p.pos += 2 // consume IDENT and '('
+	var args []*expr
+	if !(p.peek().kind == tokOp && p.peek().text == ")") {
+		for {
+			arg, err := p.parseValueExpr()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, arg)
+			if p.peek().kind == tokOp && p.peek().text == "," {
+				p.pos++
+				continue
+			}
+			if p.peek().kind == tokOp && p.peek().text == ")" {
+				break
+			}
+			return nil, p.line.err("expected ',' or ')' in %s(...)", name)
+		}
+	}
+	p.pos++ // consume ')'
+
+	cur := p.c.currentRefrain()
+	if cur != nil && cur.name == name {
+		if len(args) != len(cur.params) {
+			return nil, p.line.err("refrain %q expects %d argument(s), got %d", name, len(cur.params), len(args))
+		}
+		return &expr{
+			kind:       exprCall,
+			vkind:      kindUntagged,
+			count:      p.c.lim.InputSymbols,
+			name:       name,
+			args:       args,
+			isSelfCall: true,
+			isRecCall:  true,
+		}, nil
+	}
+	var target *refrainDecl
+	for _, r := range p.c.visibleRefrains() {
+		if r.name == name {
+			target = r
+			break
+		}
+	}
+	if target == nil {
+		if p.c.hasLaterRefrain(name) {
+			return nil, p.line.err("refrain %q cannot be called before it is declared (mutual recursion is not allowed)", name)
+		}
+		return nil, p.line.err("unknown refrain %q", name)
+	}
+	if len(args) != len(target.params) {
+		return nil, p.line.err("refrain %q expects %d argument(s), got %d", name, len(target.params), len(args))
+	}
+	argKinds := make([]valKind, len(args))
+	for i, a := range args {
+		argKinds[i] = a.vkind
+	}
+	retKind, err := p.c.checkRefrainKinds(p.line, target, argKinds)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.c.addWork(p.line, uint64(target.totalWork)); err != nil {
+		return nil, err
+	}
+	return &expr{
+		kind:       exprCall,
+		vkind:      retKind,
+		count:      p.c.valueCountForKind(retKind),
+		name:       name,
+		args:       args,
+		isRecCall:  target.recursive,
+		callTarget: target,
+	}, nil
+}
+
+func (c *compiler) parseReturnStmt(l line, rest []tok) (*instruction, error) {
+	if c.currentRefrain() == nil {
+		return nil, l.err("return is only allowed inside a refrain")
+	}
+	if len(rest) == 0 {
+		return nil, l.err("return requires a value expression")
+	}
+	val, err := c.parseExprLine(l, rest)
+	if err != nil {
+		return nil, err
+	}
+	return &instruction{line: l, op: "return", expr: val}, nil
+}
+
+func (c *compiler) parseBlockRecourse(l line, toks []tok) error {
+	sc := c.currentScope()
+	if sc.recRow != nil {
+		return l.err("duplicate recourse block")
+	}
+	isEncore := inEncoreGuard(c.ir)
+	if len(c.ir) <= 1 {
+		if isEncore {
+			return sc.hdrLine.err("empty encore block")
+		}
+		return sc.hdrLine.err("empty refrain %q", sc.current.name)
+	}
+	errVar, err := parseRecourseHeader(l, toks)
+	if err != nil {
+		return err
+	}
+	beforeRec := c.work - 1
+	var recPathsIn []link.Checker
+	ctx, label := "refrain", "refrain recourse"
+	if isEncore {
+		ctx, label = "encore", "encore recourse"
+		if err := c.finish(); err != nil {
+			return l.err("finish streams inside encore: %v", err)
+		}
+		sc.bodyPaths = c.paths
+		recPathsIn = clonePaths(sc.entryPaths)
+	} else {
+		recPathsIn = []link.Checker{link.NewCheckerV1()}
+	}
+	savedOutside, savedInEncore := c.outside, sc.inEncore
+	if isEncore {
+		c.outside, sc.inEncore = sc.prevOutside, false
+	}
+	body, recPaths, err := c.parseRecourseBlock(l, errVar, sc.entryNames, recPathsIn, sc.hdrLine, ctx, label)
+	c.outside, sc.inEncore = savedOutside, savedInEncore
+	if err != nil {
+		return err
+	}
+	sc.recRow = &matchRow{line: l, isRecourse: true, errVar: errVar, body: body}
+	sc.recPaths = recPaths
+	sc.recWork = c.work - beforeRec
+	return nil
+}
+
+func (c *compiler) parseRefrain(l line, toks []tok) error {
+	if len(toks) < 4 || toks[1].kind != tokWord || toks[2].kind != tokOp || toks[2].text != "(" {
+		return l.err("expected refrain NAME(params) [depth N]")
+	}
+	name := toks[1].text
+	if err := c.checkBindName(l, name); err != nil {
+		return err
+	}
+	idx := 3
+	var params []string
+	if !(idx < len(toks) && toks[idx].kind == tokOp && toks[idx].text == ")") {
+		for {
+			if idx >= len(toks) || toks[idx].kind != tokWord {
+				return l.err("expected parameter name in refrain %q", name)
+			}
+			params = append(params, toks[idx].text)
+			if len(params) > maxRefrainParams {
+				return l.err("refrain %q may declare at most %d parameters", name, maxRefrainParams)
+			}
+			idx++
+			if idx < len(toks) && toks[idx].kind == tokOp && toks[idx].text == "," {
+				idx++
+				continue
+			}
+			if idx < len(toks) && toks[idx].kind == tokOp && toks[idx].text == ")" {
+				break
+			}
+			return l.err("expected ',' or ')' in refrain %q parameter list", name)
+		}
+	}
+	idx++ // consume ')'
+	depth, hasDepth := 1, false
+	if idx < len(toks) {
+		if idx+2 != len(toks) || toks[idx].kind != tokWord || toks[idx].text != "depth" || toks[idx+1].kind != tokNum {
+			return l.err("expected 'depth N' (1 to %d) in refrain %q", c.lim.LoopCount, name)
+		}
+		n, err := bound(l, toks[idx+1].text, c.lim.LoopCount)
+		if err != nil {
+			return err
+		}
+		depth, hasDepth = n, true
+	}
+
+	priorRefrains := c.visibleRefrains()
+	d := &refrainDecl{
+		line:      l,
+		name:      name,
+		params:    params,
+		depth:     depth,
+		kindCache: make(map[string]valKind),
+	}
+
+	savedNames, savedIR, savedPaths := c.names, c.ir, c.paths
+	savedBranches, savedSends, savedParts := c.branches, c.sends, c.parts
+	savedWork, savedOutside := c.work, c.outside
+	defer func() {
+		c.names, c.ir, c.paths = savedNames, savedIR, savedPaths
+		c.branches, c.sends, c.parts = savedBranches, savedSends, savedParts
+		c.work, c.outside = savedWork, savedOutside
+	}()
+
+	sc := &blockScope{refrains: priorRefrains, current: d, hdrLine: l}
+	c.names = make(map[string]value, len(params))
+	c.ir = []*instruction{newScopeGuard("_refrain_guard", sc)}
+	for _, pn := range params {
+		if err := c.checkBindName(l, pn); err != nil {
+			return err
+		}
+		c.names[pn] = value{count: c.lim.InputSymbols, vkind: kindUntagged}
+	}
+	sc.entryNames = maps.Clone(c.names)
+	c.paths = []link.Checker{link.NewCheckerV1()}
+	c.branches, c.sends, c.work = 0, 0, 0
+	c.parts = map[string]int{}
+	c.outside = nil
+
+	if err := c.block(); err != nil {
+		return err
+	}
+	if len(c.lines) == 0 {
+		return l.err("missing end for refrain %q", name)
+	}
+	if c.lines[0].text != "end" {
+		return c.lines[0].err("unexpected %q in refrain %q", c.lines[0].text, name)
+	}
+	c.lines = c.lines[1:]
+	body := append([]*instruction(nil), c.ir[1:]...)
+	if len(body) == 0 {
+		return l.err("empty refrain %q", name)
+	}
+	if err := checkRefrainPure(body); err != nil {
+		return err
+	}
+	if sc.recRow != nil {
+		if err := checkRefrainPure(sc.recRow.body); err != nil {
+			return err
+		}
+	}
+	if err := c.finish(); err != nil {
+		return l.err("finish streams inside refrain %q: %v", name, err)
+	}
+	if term, _ := mustTerminateIR(body); !term {
+		return l.err("refrain %q may exit without returning a value", name)
+	}
+	if sc.recRow != nil {
+		if rterm, _ := mustTerminateIR(sc.recRow.body); !rterm {
+			return sc.recRow.line.err("refrain %q recourse block may exit without returning a value", name)
+		}
+	}
+
+	k, kOver := maxSelfCallsIR(body)
+	if sc.recRow != nil {
+		rk, rkOver := maxSelfCallsIR(sc.recRow.body)
+		var cry uint64
+		k, cry = bits.Add64(k, rk, 0)
+		kOver = kOver || rkOver || cry != 0
+	}
+	hasSelf := kOver || k > 0
+	if hasSelf && !hasDepth {
+		return l.err("recursive refrain %q requires depth N", name)
+	}
+	if !hasSelf && hasDepth {
+		return l.err("depth is only valid on a recursive refrain")
+	}
+	if hasSelf {
+		if base, _, _ := hasBaseCaseIR(body); !base {
+			return l.err("recursive refrain %q has no base-case path", name)
+		}
+	}
+	d.recursive = hasSelf
+	d.body = body
+	d.recourse = sc.recRow
+
+	extra, eOver := extraSelfCallsIR(body)
+	if sc.recRow != nil {
+		re, reOver := extraSelfCallsIR(sc.recRow.body)
+		var cry uint64
+		extra, cry = bits.Add64(extra, re, 0)
+		eOver = eOver || reOver || cry != 0
+	}
+	bodyWork, bCry := bits.Add64(uint64(c.work), extra, 0)
+	if kOver || eOver || bCry != 0 {
+		return l.err("refrain %q expanded work exceeds %d instructions", name, c.lim.ExpandedWork)
+	}
+	totalWork, ok := computeRefrainTotalWork(bodyWork, k, uint64(depth))
+	if !ok || totalWork > uint64(c.lim.ExpandedWork) {
+		return l.err("refrain %q expanded work exceeds %d instructions", name, c.lim.ExpandedWork)
+	}
+	d.totalWork = int(totalWork)
+
+	if _, err := c.checkRefrainKinds(l, d, make([]valKind, len(params))); err != nil {
+		return err
+	}
+	savedIR = append(savedIR, &instruction{
+		line:      l,
+		op:        "refrain",
+		name:      name,
+		matchRows: []matchRow{{refrain: d}},
+	})
+	return nil
+}
+
+func (c *compiler) parseEncore(l line, toks []tok) error {
+	if len(toks) != 2 || toks[1].kind != tokNum {
+		return l.err("expected encore N (1 to %d)", c.lim.Restarts)
+	}
+	n, err := bound(l, toks[1].text, c.lim.Restarts)
+	if err != nil {
+		return err
+	}
+	if err := c.finish(); err != nil {
+		return l.err("finish streams before encore: %v", err)
+	}
+	outer, prevOutside, savedIR := c.names, c.outside, c.ir
+	parentInLoop := c.inActualLoop()
+	entryPaths := clonePaths(c.paths)
+	startWork := c.work
+	sc := &blockScope{
+		refrains:    c.visibleRefrains(),
+		current:     c.currentRefrain(),
+		inLoop:      parentInLoop,
+		inEncore:    true,
+		hdrLine:     l,
+		entryNames:  outer,
+		entryPaths:  entryPaths,
+		prevOutside: prevOutside,
+	}
+	c.names = maps.Clone(outer)
+	c.outside = outer
+	c.ir = []*instruction{newScopeGuard("_encore_guard", sc)}
+	defer func() {
+		c.names, c.outside, c.ir = outer, prevOutside, savedIR
+	}()
+
+	if err := c.block(); err != nil {
+		return err
+	}
+	if len(c.lines) == 0 {
+		return l.err("missing end for encore")
+	}
+	if c.lines[0].text != "end" {
+		return c.lines[0].err("unexpected %q in encore", c.lines[0].text)
+	}
+	c.lines = c.lines[1:]
+	body := append([]*instruction(nil), c.ir[1:]...)
+	if len(body) == 0 {
+		return l.err("empty encore block")
+	}
+	if !parentInLoop {
+		if err := checkNoStrayBreak(body); err != nil {
+			return err
+		}
+		if sc.recRow != nil {
+			if err := checkNoStrayBreak(sc.recRow.body); err != nil {
+				return err
+			}
+		}
+	}
+	if sc.recRow != nil {
+		if err := c.mergePaths(append(sc.bodyPaths, sc.recPaths...), outer, l); err != nil {
+			return err
+		}
+	} else {
+		if err := c.finish(); err != nil {
+			return l.err("finish streams inside encore: %v", err)
+		}
+		if err := c.mergePaths(c.paths, outer, l); err != nil {
+			return err
+		}
+	}
+	bodyWork := c.work - startWork - sc.recWork
+	hi, scaled := bits.Mul64(uint64(bodyWork), uint64(n+1))
+	total, cry1 := bits.Add64(uint64(startWork), scaled, 0)
+	total, cry2 := bits.Add64(total, uint64(sc.recWork), 0)
+	if hi != 0 || cry1 != 0 || cry2 != 0 || total > uint64(c.lim.ExpandedWork) {
+		return l.err("expanded work exceeds %d instructions", c.lim.ExpandedWork)
+	}
+	c.work = int(total)
+
+	rows := []matchRow{{body: body}}
+	if sc.recRow != nil {
+		rows = append(rows, *sc.recRow)
+	}
+	savedIR = append(savedIR, &instruction{
+		line:      l,
+		op:        "encore",
+		count:     n,
+		matchRows: rows,
+	})
+	return nil
+}
+
+func findBlockBounds(ir []*instruction, start int) (elseIdx, endIdx int) {
+	depth, elseIdx := 0, -1
+	for k := start + 1; k < len(ir); k++ {
+		switch ir[k].op {
+		case "if", "repeat", "recent":
+			depth++
+		case "else":
+			if depth == 0 {
+				elseIdx = k
+			}
+		case "end":
+			if depth == 0 {
+				return elseIdx, k
+			}
+			depth--
+		}
+	}
+	return elseIdx, len(ir) - 1
+}
+
+func rejectRefrainImpureHead(l line) error {
+	switch {
+	case isWordHead(l.text, "memory"):
+		return l.err("memory declarations are not allowed inside a refrain")
+	case isWordHead(l.text, "serve"):
+		return l.err("serve is not allowed inside a refrain")
+	case isWordHead(l.text, "remember"):
+		return l.err("remember is not allowed inside a refrain")
+	case strings.HasPrefix(l.text, "if recalled") && (len(l.text) == len("if recalled") || l.text[len("if recalled")] == ' ' || l.text[len("if recalled")] == '\t'):
+		return l.err("if recalled is not allowed inside a refrain")
+	}
+	for _, aw := range []string{"when", "spawn", "supervisor", "send", "await", "reply", "abstain", "tally", "pause", "resume", "migrate"} {
+		if isWordHead(l.text, aw) {
+			return l.err("actor operation %q is not allowed inside a refrain", aw)
+		}
+	}
+	return nil
+}
+
+func checkRefrainPure(ir []*instruction) error {
+	for _, ins := range ir {
+		switch ins.op {
+		case "rest", "bind", "match_bind", "match_stmt", "else", "end", "repeat", "break", "expect", "fail", "encore", "return":
+		case "if":
+			if ins.threshold != "" {
+				return ins.err("if recalled is not allowed inside a refrain")
+			}
+		case "send":
+			return ins.err("frame sends are not allowed inside a refrain")
+		case "serve":
+			return ins.err("serve is not allowed inside a refrain")
+		case "memory":
+			return ins.err("memory declarations are not allowed inside a refrain")
+		case "remember":
+			return ins.err("remember is not allowed inside a refrain")
+		case "recent":
+			return ins.err("for ... in last is not allowed inside a refrain")
+		case "ruling":
+			return ins.err("rulings are not allowed inside a refrain")
+		case "recourse_ladder":
+			return ins.err("recourse ladders are not allowed inside a refrain")
+		case "decision":
+			return ins.err("decision blocks are not allowed inside a refrain")
+		case "refrain":
+			return ins.err("nested refrain declarations are not allowed")
+		default:
+			return ins.err("operation %q is not allowed inside a refrain", ins.op)
+		}
+		for _, row := range ins.matchRows {
+			if row.stmt != nil {
+				if err := checkRefrainPure([]*instruction{row.stmt}); err != nil {
+					return err
+				}
+			}
+			if len(row.body) > 0 {
+				if err := checkRefrainPure(row.body); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func checkNoStrayBreak(ir []*instruction) error {
+	for k := 0; k < len(ir); k++ {
+		ins := ir[k]
+		switch ins.op {
+		case "break":
+			return ins.err("break requires a loop")
+		case "repeat", "recent":
+			_, endIdx := findBlockBounds(ir, k)
+			k = endIdx
+		case "match_stmt", "encore":
+			for _, row := range ins.matchRows {
+				if row.stmt != nil {
+					if err := checkNoStrayBreak([]*instruction{row.stmt}); err != nil {
+						return err
+					}
+				}
+				if len(row.body) > 0 {
+					if err := checkNoStrayBreak(row.body); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func mustTerminateIR(ir []*instruction) (terminates, mayBreak bool) {
+	for k := 0; k < len(ir); k++ {
+		ins := ir[k]
+		switch ins.op {
+		case "return":
+			return true, mayBreak
+		case "fail":
+			if ins.cond == nil {
+				return true, mayBreak
+			}
+		case "break":
+			return false, true
+		case "if":
+			elseIdx, endIdx := findBlockBounds(ir, k)
+			if elseIdx < 0 {
+				_, tb := mustTerminateIR(ir[k+1 : endIdx])
+				mayBreak = mayBreak || tb
+			} else {
+				tt, tb := mustTerminateIR(ir[k+1 : elseIdx])
+				et, eb := mustTerminateIR(ir[elseIdx+1 : endIdx])
+				mayBreak = mayBreak || tb || eb
+				if tt && et {
+					return true, mayBreak
+				}
+			}
+			k = endIdx
+		case "repeat":
+			_, endIdx := findBlockBounds(ir, k)
+			bt, bb := mustTerminateIR(ir[k+1 : endIdx])
+			if bt && !bb {
+				return true, mayBreak
+			}
+			k = endIdx
+		case "match_stmt":
+			rows, rec := splitMatchRecourse(ins.matchRows)
+			allTerm := true
+			for _, row := range rows {
+				rt, rb := mustTerminateIR([]*instruction{row.stmt})
+				allTerm = allTerm && rt
+				mayBreak = mayBreak || rb
+			}
+			if rec != nil {
+				rct, rcb := mustTerminateIR(rec.body)
+				mayBreak = mayBreak || rcb
+				if allTerm && rct {
+					return true, mayBreak
+				}
+			} else if allTerm {
+				return true, mayBreak
+			}
+		case "encore":
+			rows, rec := splitMatchRecourse(ins.matchRows)
+			bt, bb := mustTerminateIR(rows[0].body)
+			mayBreak = mayBreak || bb
+			if rec != nil {
+				rct, rcb := mustTerminateIR(rec.body)
+				mayBreak = mayBreak || rcb
+				if bt && rct {
+					return true, mayBreak
+				}
+			} else if bt {
+				return true, mayBreak
+			}
+		}
+	}
+	return false, mayBreak
+}
+
+func exprSelfCalls(e *expr) uint64 {
+	if e == nil {
+		return 0
+	}
+	var n uint64
+	if e.kind == exprCall && e.isSelfCall {
+		n = 1
+	}
+	n += exprSelfCalls(e.left) + exprSelfCalls(e.right)
+	for _, a := range e.args {
+		n += exprSelfCalls(a)
+	}
+	for _, s := range e.scores {
+		n += exprSelfCalls(s)
+	}
+	n += condSelfCalls(e.preferCond)
+	return n
+}
+
+func condSelfCalls(cd *cond) uint64 {
+	if cd == nil {
+		return 0
+	}
+	return exprSelfCalls(cd.left) + exprSelfCalls(cd.right) +
+		exprSelfCalls(cd.lo) + exprSelfCalls(cd.hi) +
+		condSelfCalls(cd.a) + condSelfCalls(cd.b)
+}
+
+func rowCellsSelfCalls(row matchRow) uint64 {
+	var n uint64
+	for _, cell := range row.cells {
+		n += exprSelfCalls(cell.right) + exprSelfCalls(cell.lo) + exprSelfCalls(cell.hi)
+	}
+	return n
+}
+
+func addU64(a, b uint64, ov bool) (uint64, bool) {
+	if ov {
+		return 0, true
+	}
+	s, c := bits.Add64(a, b, 0)
+	return s, c != 0
+}
+
+func mulU64(a, b uint64, ov bool) (uint64, bool) {
+	if ov {
+		return 0, true
+	}
+	hi, lo := bits.Mul64(a, b)
+	return lo, hi != 0
+}
+
+func maxSelfCallsIR(ir []*instruction) (uint64, bool) {
+	var total uint64
+	var ov bool
+	for k := 0; k < len(ir); k++ {
+		ins := ir[k]
+		switch ins.op {
+		case "if":
+			total, ov = addU64(total, condSelfCalls(ins.cond), ov)
+			elseIdx, endIdx := findBlockBounds(ir, k)
+			var branch uint64
+			if elseIdx < 0 {
+				tb, tov := maxSelfCallsIR(ir[k+1 : endIdx])
+				branch, ov = tb, ov || tov
+			} else {
+				tb, tov := maxSelfCallsIR(ir[k+1 : elseIdx])
+				eb, eov := maxSelfCallsIR(ir[elseIdx+1 : endIdx])
+				ov = ov || tov || eov
+				branch = max(tb, eb)
+			}
+			total, ov = addU64(total, branch, ov)
+			k = endIdx
+		case "repeat":
+			_, endIdx := findBlockBounds(ir, k)
+			bc, bov := maxSelfCallsIR(ir[k+1 : endIdx])
+			sc, sov := mulU64(bc, uint64(ins.count), bov)
+			total, ov = addU64(total, sc, ov || sov)
+			k = endIdx
+		case "match_stmt", "match_bind":
+			for _, col := range ins.matchCols {
+				total, ov = addU64(total, exprSelfCalls(col), ov)
+			}
+			rows, rec := splitMatchRecourse(ins.matchRows)
+			var prefix, best uint64
+			for _, row := range rows {
+				prefix, ov = addU64(prefix, rowCellsSelfCalls(row), ov)
+				var rc uint64
+				if row.stmt != nil {
+					var rov bool
+					rc, rov = maxSelfCallsIR([]*instruction{row.stmt})
+					ov = ov || rov
+				} else {
+					rc = exprSelfCalls(row.valExpr) + exprSelfCalls(row.failExpr)
+				}
+				cand, cov := addU64(prefix, rc, ov)
+				ov = ov || cov
+				if cand > best {
+					best = cand
+				}
+			}
+			total, ov = addU64(total, best, ov)
+			if rec != nil {
+				if len(rec.body) > 0 {
+					rc, rov := maxSelfCallsIR(rec.body)
+					total, ov = addU64(total, rc, ov || rov)
+				} else {
+					total, ov = addU64(total, exprSelfCalls(rec.valExpr)+exprSelfCalls(rec.failExpr), ov)
+				}
+			}
+		case "encore":
+			rows, rec := splitMatchRecourse(ins.matchRows)
+			bc, bov := maxSelfCallsIR(rows[0].body)
+			sc, sov := mulU64(bc, uint64(ins.count+1), bov)
+			total, ov = addU64(total, sc, ov || sov)
+			if rec != nil {
+				rc, rov := maxSelfCallsIR(rec.body)
+				total, ov = addU64(total, rc, ov || rov)
+			}
+		default:
+			own := exprSelfCalls(ins.expr) + exprSelfCalls(ins.reason) + condSelfCalls(ins.cond)
+			total, ov = addU64(total, own, ov)
+		}
+	}
+	return total, ov
+}
+
+// extraSelfCallsIR adds (count - 1) for statements that perform multiple self-calls
+// on a single line, while leaving single-self-call statements at their baseline cost of 1.
+func extraSelfCallsIR(ir []*instruction) (uint64, bool) {
+	var total uint64
+	var ov bool
+	addExtra := func(n uint64) {
+		if n > 1 {
+			total, ov = addU64(total, n-1, ov)
+		}
+	}
+	for k := 0; k < len(ir); k++ {
+		ins := ir[k]
+		switch ins.op {
+		case "if":
+			addExtra(condSelfCalls(ins.cond))
+			elseIdx, endIdx := findBlockBounds(ir, k)
+			if elseIdx < 0 {
+				e, eov := extraSelfCallsIR(ir[k+1 : endIdx])
+				total, ov = addU64(total, e, ov || eov)
+			} else {
+				e1, ov1 := extraSelfCallsIR(ir[k+1 : elseIdx])
+				e2, ov2 := extraSelfCallsIR(ir[elseIdx+1 : endIdx])
+				total, ov = addU64(total, e1, ov || ov1 || ov2)
+				total, ov = addU64(total, e2, ov)
+			}
+			k = endIdx
+		case "repeat":
+			_, endIdx := findBlockBounds(ir, k)
+			e, eov := extraSelfCallsIR(ir[k+1 : endIdx])
+			sc, sov := mulU64(e, uint64(ins.count), eov)
+			total, ov = addU64(total, sc, ov || sov)
+			k = endIdx
+		case "encore":
+			rows, rec := splitMatchRecourse(ins.matchRows)
+			e, eov := extraSelfCallsIR(rows[0].body)
+			sc, sov := mulU64(e, uint64(ins.count+1), eov)
+			total, ov = addU64(total, sc, ov || sov)
+			if rec != nil {
+				re, rov := extraSelfCallsIR(rec.body)
+				total, ov = addU64(total, re, ov || rov)
+			}
+		case "match_stmt", "match_bind":
+			var cols uint64
+			for _, col := range ins.matchCols {
+				cols += exprSelfCalls(col)
+			}
+			addExtra(cols)
+			for _, row := range ins.matchRows {
+				if row.isRecourse && len(row.body) > 0 {
+					re, rov := extraSelfCallsIR(row.body)
+					total, ov = addU64(total, re, ov || rov)
+					continue
+				}
+				rc := rowCellsSelfCalls(row)
+				if row.stmt != nil {
+					rc += exprSelfCalls(row.stmt.expr) + exprSelfCalls(row.stmt.reason) + condSelfCalls(row.stmt.cond)
+				} else {
+					rc += exprSelfCalls(row.valExpr) + exprSelfCalls(row.failExpr)
+				}
+				addExtra(rc)
+			}
+		default:
+			addExtra(exprSelfCalls(ins.expr) + exprSelfCalls(ins.reason) + condSelfCalls(ins.cond))
+		}
+	}
+	return total, ov
+}
+
+func computeRefrainTotalWork(bodyWork, k, depth uint64) (uint64, bool) {
+	if k == 0 {
+		return bodyWork, true
+	}
+	if k == 1 {
+		hi, prod := bits.Mul64(depth, bodyWork)
+		return prod, hi == 0
+	}
+	var calls, term uint64 = 1, 1
+	for i := uint64(1); i < depth; i++ {
+		hi, next := bits.Mul64(term, k)
+		if hi != 0 {
+			return 0, false
+		}
+		var cry uint64
+		calls, cry = bits.Add64(calls, next, 0)
+		if cry != 0 {
+			return 0, false
+		}
+		term = next
+	}
+	hi, prod := bits.Mul64(calls, bodyWork)
+	return prod, hi == 0
+}
+
+func hasBaseCaseIR(ir []*instruction) (baseCase, mayFall, mayBreak bool) {
+	for k := 0; k < len(ir); k++ {
+		ins := ir[k]
+		switch ins.op {
+		case "return":
+			return exprSelfCalls(ins.expr) == 0, false, mayBreak
+		case "fail":
+			if condSelfCalls(ins.cond) > 0 {
+				return false, false, mayBreak
+			}
+			if exprSelfCalls(ins.expr) == 0 {
+				return true, ins.cond != nil, mayBreak
+			}
+			if ins.cond == nil {
+				return false, false, mayBreak
+			}
+		case "break":
+			return false, false, true
+		case "if":
+			if condSelfCalls(ins.cond) > 0 {
+				return false, false, mayBreak
+			}
+			elseIdx, endIdx := findBlockBounds(ir, k)
+			if elseIdx < 0 {
+				tb, _, tbrk := hasBaseCaseIR(ir[k+1 : endIdx])
+				if tb {
+					return true, false, false
+				}
+				mayBreak = mayBreak || tbrk
+			} else {
+				tb, tf, tbrk := hasBaseCaseIR(ir[k+1 : elseIdx])
+				if tb {
+					return true, false, false
+				}
+				eb, ef, ebrk := hasBaseCaseIR(ir[elseIdx+1 : endIdx])
+				if eb {
+					return true, false, false
+				}
+				mayBreak = mayBreak || tbrk || ebrk
+				if !tf && !ef {
+					return false, false, mayBreak
+				}
+			}
+			k = endIdx
+		case "repeat":
+			_, endIdx := findBlockBounds(ir, k)
+			bb, bf, bbrk := hasBaseCaseIR(ir[k+1 : endIdx])
+			if bb {
+				return true, false, false
+			}
+			if !bf && !bbrk {
+				return false, false, mayBreak
+			}
+			k = endIdx
+		case "match_stmt":
+			for _, col := range ins.matchCols {
+				if exprSelfCalls(col) > 0 {
+					return false, false, mayBreak
+				}
+			}
+			rows, _ := splitMatchRecourse(ins.matchRows)
+			anyFall := false
+			for _, row := range rows {
+				if rowCellsSelfCalls(row) > 0 {
+					break
+				}
+				rb, rf, rbrk := hasBaseCaseIR([]*instruction{row.stmt})
+				if rb {
+					return true, false, false
+				}
+				anyFall = anyFall || rf
+				mayBreak = mayBreak || rbrk
+			}
+			if !anyFall {
+				return false, false, mayBreak
+			}
+		case "match_bind":
+			for _, col := range ins.matchCols {
+				if exprSelfCalls(col) > 0 {
+					return false, false, mayBreak
+				}
+			}
+			rows, _ := splitMatchRecourse(ins.matchRows)
+			anyClean := false
+			for _, row := range rows {
+				if rowCellsSelfCalls(row) > 0 {
+					break
+				}
+				if row.failExpr != nil {
+					if exprSelfCalls(row.failExpr) == 0 {
+						return true, false, false
+					}
+					continue
+				}
+				if exprSelfCalls(row.valExpr) == 0 {
+					anyClean = true
+				}
+			}
+			if !anyClean {
+				return false, false, mayBreak
+			}
+		case "encore":
+			rows, _ := splitMatchRecourse(ins.matchRows)
+			bb, bf, bbrk := hasBaseCaseIR(rows[0].body)
+			if bb {
+				return true, false, false
+			}
+			mayBreak = mayBreak || bbrk
+			if !bf {
+				return false, false, mayBreak
+			}
+		default:
+			if exprSelfCalls(ins.expr) > 0 || exprSelfCalls(ins.reason) > 0 || condSelfCalls(ins.cond) > 0 {
+				return false, false, mayBreak
+			}
+		}
+	}
+	return false, true, mayBreak
+}
+
+type refrainCheckState struct {
+	d                *refrainDecl
+	argKinds         []valKind
+	inferredSelfArgs []valKind
+	selfRet          valKind
+	retKind          valKind
+}
+
+func kindTupleKey(ks []valKind) string {
+	b := make([]byte, len(ks))
+	for i, k := range ks {
+		b[i] = byte(k)
+	}
+	return string(b)
+}
+
+func (c *compiler) checkRefrainKinds(callLine line, d *refrainDecl, argKinds []valKind) (valKind, error) {
+	key := kindTupleKey(argKinds)
+	if rk, ok := d.kindCache[key]; ok {
+		return rk, nil
+	}
+	wrap := func(err error) error {
+		if callLine == d.line {
+			return err
+		}
+		return callLine.err("in call to refrain %q: %v", d.name, err)
+	}
+	rk1, err := c.checkRefrainPass(d, argKinds, kindUntagged)
+	if err != nil {
+		return kindUntagged, wrap(err)
+	}
+	if d.recursive && rk1 != kindUntagged {
+		rk2, err := c.checkRefrainPass(d, argKinds, rk1)
+		if err != nil {
+			return kindUntagged, wrap(err)
+		}
+		if rk2 != kindUntagged && rk2 != rk1 {
+			return kindUntagged, wrap(d.line.err("refrain %q returns incompatible kinds %s and %s", d.name, rk1, rk2))
+		}
+	}
+	d.kindCache[key] = rk1
+	return rk1, nil
+}
+
+func (c *compiler) checkRefrainPass(d *refrainDecl, argKinds []valKind, selfRet valKind) (valKind, error) {
+	st := &refrainCheckState{
+		d:                d,
+		argKinds:         argKinds,
+		inferredSelfArgs: make([]valKind, len(argKinds)),
+		selfRet:          selfRet,
+	}
+	env := make(map[string]valKind, len(d.params))
+	for i, pn := range d.params {
+		env[pn] = argKinds[i]
+	}
+	if err := c.checkRefrainStmts(st, env, d.body); err != nil {
+		return kindUntagged, err
+	}
+	if d.recourse != nil {
+		recEnv := make(map[string]valKind, len(d.params)+1)
+		for i, pn := range d.params {
+			recEnv[pn] = argKinds[i]
+		}
+		if d.recourse.errVar != "" {
+			recEnv[d.recourse.errVar] = kindText
+		}
+		if err := c.checkRefrainStmts(st, recEnv, d.recourse.body); err != nil {
+			return kindUntagged, err
+		}
+	}
+	return st.retKind, nil
+}
+
+func (c *compiler) checkRefrainExprs(st *refrainCheckState, l line, env map[string]valKind, exprs []*expr) ([]valKind, error) {
+	ks := make([]valKind, len(exprs))
+	for i, e := range exprs {
+		k, err := c.checkRefrainExpr(st, l, env, e)
+		if err != nil {
+			return nil, err
+		}
+		ks[i] = k
+	}
+	return ks, nil
+}
+
+func (c *compiler) checkRefrainGuard(st *refrainCheckState, ins *instruction, env map[string]valKind) error {
+	if ins.cond != nil {
+		return c.checkRefrainCond(st, ins.line, env, ins.cond)
+	}
+	ep := exprParser{c: c, line: ins.line}
+	return ep.checkCmpKinds(ins.test, env[ins.left], env[ins.right])
+}
+
+func (c *compiler) checkRefrainExpr(st *refrainCheckState, l line, env map[string]valKind, e *expr) (valKind, error) {
+	ep := exprParser{c: c, line: l}
+	switch e.kind {
+	case exprLit:
+		return e.vkind, nil
+	case exprIdent:
+		return env[e.name], nil
+	case exprBin:
+		lk, err := c.checkRefrainExpr(st, l, env, e.left)
+		if err != nil {
+			return kindUntagged, err
+		}
+		rk, err := c.checkRefrainExpr(st, l, env, e.right)
+		if err != nil {
+			return kindUntagged, err
+		}
+		return ep.checkBinKind(e.op, lk, rk)
+	case exprMinMax:
+		ks, err := c.checkRefrainExprs(st, l, env, e.args)
+		if err != nil {
+			return kindUntagged, err
+		}
+		return ep.unifyNumericKind(e.op, ks...)
+	case exprFirstOf, exprAfter, exprLower, exprTrim, exprCountOf:
+		k, err := c.checkRefrainExpr(st, l, env, e.left)
+		if err != nil {
+			return kindUntagged, err
+		}
+		if k.isNumeric() || k == kindBool {
+			return kindUntagged, l.err("text operator cannot inspect %s", k)
+		}
+		if e.kind == exprCountOf {
+			return kindPlain, nil
+		}
+		return kindText, nil
+	case exprPrefer:
+		ks, err := c.checkRefrainExprs(st, l, env, e.args)
+		if err != nil {
+			return kindUntagged, err
+		}
+		if e.preferCond != nil {
+			if err := c.checkRefrainCond(st, l, env, e.preferCond); err != nil {
+				return kindUntagged, err
+			}
+		}
+		return ep.unifyAnyKind("prefer", ks...)
+	case exprBestOf:
+		cks, err := c.checkRefrainExprs(st, l, env, e.args)
+		if err != nil {
+			return kindUntagged, err
+		}
+		sks, err := c.checkRefrainExprs(st, l, env, e.scores)
+		if err != nil {
+			return kindUntagged, err
+		}
+		if _, err := ep.unifyNumericKind("best of", sks...); err != nil {
+			return kindUntagged, err
+		}
+		return ep.unifyAnyKind("best of", cks...)
+	case exprCall:
+		aks, err := c.checkRefrainExprs(st, l, env, e.args)
+		if err != nil {
+			return kindUntagged, err
+		}
+		if e.isSelfCall {
+			for i, ak := range aks {
+				want := st.argKinds[i]
+				if want != kindUntagged {
+					if ak != kindUntagged && ak != want {
+						return kindUntagged, l.err("recursive call to refrain %q argument %d has kind %s, expected %s", st.d.name, i+1, ak, want)
+					}
+				} else if ak != kindUntagged {
+					if prev := st.inferredSelfArgs[i]; prev != kindUntagged && prev != ak {
+						return kindUntagged, l.err("recursive call to refrain %q argument %d mixes kinds %s and %s", st.d.name, i+1, prev, ak)
+					}
+					st.inferredSelfArgs[i] = ak
+				}
+			}
+			return st.selfRet, nil
+		}
+		return c.checkRefrainKinds(l, e.callTarget, aks)
+	}
+	return kindUntagged, nil
+}
+
+func (c *compiler) checkRefrainCond(st *refrainCheckState, l line, env map[string]valKind, cd *cond) error {
+	ep := exprParser{c: c, line: l}
+	switch cd.kind {
+	case condEmpty:
+		_, err := c.checkRefrainExpr(st, l, env, cd.left)
+		return err
+	case condCmp:
+		lk, err := c.checkRefrainExpr(st, l, env, cd.left)
+		if err != nil {
+			return err
+		}
+		rk, err := c.checkRefrainExpr(st, l, env, cd.right)
+		if err != nil {
+			return err
+		}
+		return ep.checkCmpKinds(cd.op, lk, rk)
+	case condBetween:
+		lk, err := c.checkRefrainExpr(st, l, env, cd.left)
+		if err != nil {
+			return err
+		}
+		lok, err := c.checkRefrainExpr(st, l, env, cd.lo)
+		if err != nil {
+			return err
+		}
+		hik, err := c.checkRefrainExpr(st, l, env, cd.hi)
+		if err != nil {
+			return err
+		}
+		_, err = ep.unifyNumericKind("between", lk, lok, hik)
+		return err
+	case condSet:
+		xk, err := c.checkRefrainExpr(st, l, env, cd.left)
+		if err != nil {
+			return err
+		}
+		if xk.isNumeric() || xk == kindBool {
+			return l.err("set test %s cannot inspect %s", cd.op, xk)
+		}
+		return nil
+	case condNot:
+		return c.checkRefrainCond(st, l, env, cd.a)
+	case condAnd, condOr:
+		if err := c.checkRefrainCond(st, l, env, cd.a); err != nil {
+			return err
+		}
+		return c.checkRefrainCond(st, l, env, cd.b)
+	}
+	return nil
+}
+
+func (c *compiler) checkRefrainCells(st *refrainCheckState, l line, env map[string]valKind, colKinds []valKind, cells []matchCell) error {
+	ep := exprParser{c: c, line: l}
+	for i, cell := range cells {
+		ck := colKinds[i]
+		switch cell.kind {
+		case cellCmp:
+			rk, err := c.checkRefrainExpr(st, l, env, cell.right)
+			if err != nil {
+				return err
+			}
+			if err := ep.checkCmpKinds(cell.op, ck, rk); err != nil {
+				return err
+			}
+		case cellBetween:
+			lok, err := c.checkRefrainExpr(st, l, env, cell.lo)
+			if err != nil {
+				return err
+			}
+			hik, err := c.checkRefrainExpr(st, l, env, cell.hi)
+			if err != nil {
+				return err
+			}
+			if _, err := ep.unifyNumericKind("between", ck, lok, hik); err != nil {
+				return err
+			}
+		case cellSet:
+			if ck.isNumeric() || ck == kindBool {
+				return l.err("set test %s cannot inspect %s", cell.op, ck)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *compiler) checkRefrainStmts(st *refrainCheckState, env map[string]valKind, ir []*instruction) error {
+	for k := 0; k < len(ir); k++ {
+		ins := ir[k]
+		ep := exprParser{c: c, line: ins.line}
+		switch ins.op {
+		case "rest", "break":
+		case "bind":
+			vk, err := c.checkRefrainExpr(st, ins.line, env, ins.expr)
+			if err != nil {
+				return err
+			}
+			if ins.reason != nil {
+				fk, err := c.checkRefrainExpr(st, ins.line, env, ins.reason)
+				if err != nil {
+					return err
+				}
+				vk, err = ep.unifyAnyKind("recourse", vk, fk)
+				if err != nil {
+					return err
+				}
+			}
+			env[ins.name] = vk
+		case "return":
+			vk, err := c.checkRefrainExpr(st, ins.line, env, ins.expr)
+			if err != nil {
+				return err
+			}
+			if vk != kindUntagged {
+				if st.retKind != kindUntagged && st.retKind != vk {
+					return ins.line.err("refrain %q returns incompatible kinds %s and %s", st.d.name, st.retKind, vk)
+				}
+				st.retKind = vk
+			}
+		case "fail":
+			if ins.cond != nil {
+				if err := c.checkRefrainCond(st, ins.line, env, ins.cond); err != nil {
+					return err
+				}
+			}
+			mk, err := c.checkRefrainExpr(st, ins.line, env, ins.expr)
+			if err != nil {
+				return err
+			}
+			if mk == kindBool {
+				return ins.line.err("fail requires text, not bool")
+			}
+		case "expect":
+			if err := c.checkRefrainGuard(st, ins, env); err != nil {
+				return err
+			}
+			if ins.reason != nil {
+				rk, err := c.checkRefrainExpr(st, ins.line, env, ins.reason)
+				if err != nil {
+					return err
+				}
+				if rk == kindBool {
+					return ins.line.err("because requires text, not bool")
+				}
+			}
+		case "if":
+			if err := c.checkRefrainGuard(st, ins, env); err != nil {
+				return err
+			}
+			elseIdx, endIdx := findBlockBounds(ir, k)
+			if elseIdx < 0 {
+				if err := c.checkRefrainStmts(st, maps.Clone(env), ir[k+1:endIdx]); err != nil {
+					return err
+				}
+			} else {
+				if err := c.checkRefrainStmts(st, maps.Clone(env), ir[k+1:elseIdx]); err != nil {
+					return err
+				}
+				if err := c.checkRefrainStmts(st, maps.Clone(env), ir[elseIdx+1:endIdx]); err != nil {
+					return err
+				}
+			}
+			k = endIdx
+		case "repeat":
+			_, endIdx := findBlockBounds(ir, k)
+			if err := c.checkRefrainStmts(st, maps.Clone(env), ir[k+1:endIdx]); err != nil {
+				return err
+			}
+			k = endIdx
+		case "match_bind":
+			colKinds, err := c.checkRefrainExprs(st, ins.line, env, ins.matchCols)
+			if err != nil {
+				return err
+			}
+			boundKind := kindUntagged
+			for _, row := range ins.matchRows {
+				rowEnv := env
+				if row.isRecourse && row.errVar != "" {
+					rowEnv = maps.Clone(env)
+					rowEnv[row.errVar] = kindText
+				}
+				if !row.isRecourse {
+					if err := c.checkRefrainCells(st, row.line, env, colKinds, row.cells); err != nil {
+						return err
+					}
+				}
+				if row.failExpr != nil {
+					fk, err := c.checkRefrainExpr(st, row.line, rowEnv, row.failExpr)
+					if err != nil {
+						return err
+					}
+					if fk == kindBool {
+						return row.line.err("fail requires text, not bool")
+					}
+					continue
+				}
+				vk, err := c.checkRefrainExpr(st, row.line, rowEnv, row.valExpr)
+				if err != nil {
+					return err
+				}
+				if vk != kindUntagged {
+					if boundKind != kindUntagged && boundKind != vk {
+						if row.isRecourse {
+							return row.line.err("match recourse returns incompatible kind %s (expected %s)", vk, boundKind)
+						}
+						return row.line.err("match rows return incompatible kinds %s and %s", boundKind, vk)
+					}
+					boundKind = vk
+				}
+			}
+			env[ins.name] = boundKind
+		case "match_stmt":
+			colKinds, err := c.checkRefrainExprs(st, ins.line, env, ins.matchCols)
+			if err != nil {
+				return err
+			}
+			for _, row := range ins.matchRows {
+				rowEnv := maps.Clone(env)
+				if !row.isRecourse {
+					if err := c.checkRefrainCells(st, row.line, env, colKinds, row.cells); err != nil {
+						return err
+					}
+					if err := c.checkRefrainStmts(st, rowEnv, []*instruction{row.stmt}); err != nil {
+						return err
+					}
+				} else {
+					if row.errVar != "" {
+						rowEnv[row.errVar] = kindText
+					}
+					if err := c.checkRefrainStmts(st, rowEnv, row.body); err != nil {
+						return err
+					}
+				}
+			}
+		case "encore":
+			rows, rec := splitMatchRecourse(ins.matchRows)
+			if err := c.checkRefrainStmts(st, maps.Clone(env), rows[0].body); err != nil {
+				return err
+			}
+			if rec != nil {
+				recEnv := maps.Clone(env)
+				if rec.errVar != "" {
+					recEnv[rec.errVar] = kindText
+				}
+				if err := c.checkRefrainStmts(st, recEnv, rec.body); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }

@@ -1,0 +1,29 @@
+# Recursive fallback-ladder walk using refrain, depth, first of, and after (docs/fari2.md section 6.6).
+fari 2
+input ladder "broken-a degraded-b flash-next standard-pool"
+input mode   "auto"
+
+set unavailable "broken-a degraded-b"
+set allowed     "flash-lite flash-next standard-pool pro-next"
+
+refrain pick_first(candidates) depth 16
+    head = first of candidates
+    if empty head
+        return ""
+    end
+    if head in allowed and not head in unavailable
+        return head
+    end
+    tail = after candidates
+    return pick_first(tail)
+end
+
+chosen = pick_first(ladder)
+if empty chosen
+    recourse "human-review"
+    deny because "no eligible candidate remained on ladder"
+else
+    recourse chosen, "human-review"
+    grant chosen because "selected first eligible candidate on ladder" unless mode == "dry"
+    defer chosen because "dry-run selected first eligible candidate" unless mode != "dry"
+end
