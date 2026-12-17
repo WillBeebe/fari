@@ -25,10 +25,10 @@ struct Reply {
 
 mod actor_runtime {
     use super::Incoming;
-    use std::cell::Cell;
     use std::ffi::{c_char, c_int, CString};
     use std::marker::PhantomData;
     use std::mem::size_of;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
     const V0_FRAME: usize = 256;
     const V1_FRAME: usize = 4096;
@@ -56,32 +56,26 @@ mod actor_runtime {
         }
     }
 
-    thread_local! {
-        static ACTIVE_VERSION: Cell<c_int> = const { Cell::new(0) };
-    }
+    static ACTIVE_VERSION: AtomicI32 = AtomicI32::new(0);
 
-    struct VersionGuard(c_int);
+    struct VersionGuard(i32);
 
     impl VersionGuard {
         fn enter(version: c_int) -> Self {
-            let prev = ACTIVE_VERSION.with(|v| {
-                let old = v.get();
-                v.set(version);
-                old
-            });
-            Self(prev)
+            Self(ACTIVE_VERSION.swap(version as i32, Ordering::SeqCst))
         }
     }
 
     impl Drop for VersionGuard {
         fn drop(&mut self) {
-            ACTIVE_VERSION.with(|v| v.set(self.0));
+            ACTIVE_VERSION.store(self.0, Ordering::SeqCst);
         }
     }
 
     // Mirror the pointer-free v0 records and pointer+length v2 records in
     // cmd/farirt/actors.go. The bridge checks struct sizes before callbacks.
     #[repr(C)]
+    #[allow(dead_code)]
     struct Input {
         confidence: f64,
         count: c_int,
@@ -99,6 +93,7 @@ mod actor_runtime {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct Output {
         line: c_int,
         count: c_int,
@@ -107,6 +102,7 @@ mod actor_runtime {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct InputV2 {
         confidence: f64,
         count: c_int,
@@ -125,6 +121,7 @@ mod actor_runtime {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct OutputV2 {
         line: c_int,
         count: c_int,
@@ -311,6 +308,7 @@ mod actor_runtime {
         Ok(values.to_vec())
     }
 
+    #[allow(dead_code)]
     unsafe fn raw_words(ptr: *const u16, count: c_int, max_count: usize) -> Result<Vec<u16>, ()> {
         let n = usize::try_from(count).map_err(|_| ())?;
         if n == 0 {
@@ -320,7 +318,7 @@ mod actor_runtime {
             return Err(());
         }
         // SAFETY: Go bridge guarantees `n` initialized elements while synchronous dispatch runs.
-        let values = unsafe { std::slice::from_raw_parts(ptr, n) };
+        let values = std::slice::from_raw_parts(ptr, n);
         if values.iter().any(|&v| v > 15) {
             return Err(());
         }
@@ -556,7 +554,7 @@ mod actor_runtime {
 
     // SAFETY: the bridge issues a live, callback-scoped startup handle.
     unsafe extern "C" fn start(handle: usize) -> c_int {
-        let lim = Limits::for_version(ACTIVE_VERSION.with(|v| v.get()));
+        let lim = Limits::for_version(ACTIVE_VERSION.load(Ordering::SeqCst) as c_int);
         match std::panic::catch_unwind(|| super::program(&Script(handle, lim, PhantomData))) {
             Ok(Ok(())) => 0,
             _ => 1,
@@ -565,6 +563,7 @@ mod actor_runtime {
 
     // SAFETY: every call owns a distinct initialized output and borrows an
     // immutable aligned input, both valid only for this synchronous callback.
+    #[allow(dead_code)]
     unsafe extern "C" fn dispatch(input: *const Input, output: *mut Output) -> c_int {
         let result = std::panic::catch_unwind(|| {
             // SAFETY: pointers have the lifetimes and exclusivity above.
@@ -606,8 +605,9 @@ mod actor_runtime {
 
     // SAFETY: every call borrows valid C-heap input slices and writes into the
     // caller's distinct C-heap output buffer up to dst.cap elements.
+    #[allow(dead_code)]
     unsafe extern "C" fn dispatch_v2(input: *const InputV2, output: *mut OutputV2) -> c_int {
-        let lim = Limits::for_version(ACTIVE_VERSION.with(|v| v.get()));
+        let lim = Limits::for_version(ACTIVE_VERSION.load(Ordering::SeqCst) as c_int);
         let result = std::panic::catch_unwind(|| {
             // SAFETY: pointers are valid for the duration of this synchronous callback.
             let src = unsafe { input.as_ref() }.ok_or(())?;

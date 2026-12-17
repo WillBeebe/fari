@@ -5,10 +5,10 @@
 use farirt::{run, run_v2, Session};
 
 mod farirt {
-    use std::cell::Cell;
     use std::ffi::{c_char, c_int, CString};
     use std::marker::PhantomData;
     use std::ptr;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
     #[derive(Clone, Copy)]
     struct Limits {
@@ -48,26 +48,19 @@ mod farirt {
         }
     }
 
-    thread_local! {
-        static ACTIVE_VERSION: Cell<c_int> = const { Cell::new(0) };
-    }
+    static ACTIVE_VERSION: AtomicI32 = AtomicI32::new(0);
 
-    struct VersionGuard(c_int);
+    struct VersionGuard(i32);
 
     impl VersionGuard {
         fn enter(version: c_int) -> Self {
-            let prev = ACTIVE_VERSION.with(|v| {
-                let old = v.get();
-                v.set(version);
-                old
-            });
-            Self(prev)
+            Self(ACTIVE_VERSION.swap(version as i32, Ordering::SeqCst))
         }
     }
 
     impl Drop for VersionGuard {
         fn drop(&mut self) {
-            ACTIVE_VERSION.with(|v| v.set(self.0));
+            ACTIVE_VERSION.store(self.0, Ordering::SeqCst);
         }
     }
 
@@ -303,7 +296,7 @@ mod farirt {
     // immutable, aligned array of count symbols valid until the callback returns.
     #[no_mangle]
     pub unsafe extern "C" fn fari_program(handle: usize, input: *const u16, count: c_int) -> c_int {
-        let lim = Limits::for_version(ACTIVE_VERSION.with(|v| v.get()));
+        let lim = Limits::for_version(ACTIVE_VERSION.load(Ordering::SeqCst) as c_int);
         let outcome = std::panic::catch_unwind(|| {
             let input = match count {
                 0 => &[][..],
