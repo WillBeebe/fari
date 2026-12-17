@@ -57,7 +57,7 @@
     <nav class="network" aria-label="Ecosystem">
       <a href="https://comlink.fyi/">Comlink ↗</a>
       <a href="https://nexum.fyi/">Nexum ↗</a>
-      <a href="https://nectere.fyi/">Nectere ↗</a>
+      <a href="https://nectere.fyi/#fari">Nectere ↗</a>
       <a href="https://github.com/WillBeebe/fari">GitHub ↗</a>
     </nav>
     <a class="action" data-brief href="/agents.md">
@@ -70,7 +70,7 @@
   <div role="status" id="copy-status" aria-live="polite"></div>
   <textarea id="agent-instructions" hidden readonly aria-label="Setup brief"># Try Fari
 
-Fari (`https://fari.fyi`) is a compact protocol (`fari/stream/v0` and
+Fari (`https://fari-eta.vercel.app/`) is a compact protocol (`fari/stream/v0` and
 `fari/stream/v1`), notation tokenizer, and bounded language for signed,
 grammar-checked machine dialogue over Comlink (`https://comlink.fyi`) and
 Nexum (`https://nexum.fyi`).
@@ -127,7 +127,26 @@ FARI_WIRE="$PWD/wire" "$out/faric" run -target go examples/fari3/answer.fari -wa
 The default input is `&lt;00&gt;&lt;16&gt;&lt;31&gt;&lt;47&gt;&lt;63&gt;`. The slower score plays
 `&lt;00&gt;` as a short C3. Symbols 01–15 climb from D3 to D5 in D Dorian.
 Symbols 16–63 continue in quarter-tone steps to D7. The program checks
-the echoed symbol values. [Preview the five notes](https://fari.fyi/#dialogue/answer/1).
+the echoed symbol values. [Preview the five notes](https://fari-eta.vercel.app/#dialogue/answer/1).
+
+## Follow a Nectere clarification
+
+[Replay three frames](https://fari-eta.vercel.app/#dialogue/nectere/1) from a local
+Comlink call. In [Nectere](https://nectere.fyi/#fari), two active swarm
+members can use `nex_fari` to reproduce the exchange. Each member speaks
+under their own identity. Replace `S` with the swarm ID.
+
+1. The coordinator sends `{"swarm_id":"S","action":"send","peer":"worker","kind":"say","text":"Retry in 250."}`.
+2. The worker reads `{"swarm_id":"S","action":"read","peer":"coordinator"}`
+   and sends `{"swarm_id":"S","action":"send","peer":"coordinator","kind":"which","reply_to":"F1","text":"ms or seconds?"}`.
+3. The coordinator reads the question from `worker` and sends
+   `{"swarm_id":"S","action":"send","peer":"worker","kind":"clarify","reply_to":"F2","text":"250 ms."}`.
+
+Replace `F1` and `F2` with the statement and question frame IDs from your
+thread. Each send returns its ID in `frames[0].id`. Nectere encodes each
+UTF-8 byte as `0xFD00 + byte`. The wire has 65,536 token IDs. The Fari 3
+source alphabet has 64 symbols. The browser previews each wire token as
+two slow stereo chords. Use `score.WriteTokens` for the 8 ms recording.
 
 ## Signed streams in Go
 
@@ -212,7 +231,8 @@ publishing a result. Rust requires `rustc`, cgo and a C compiler.
     <section class="view" id="dialogue" aria-labelledby="dialogue-title">
       <div class="eyebrow lead">Protocol &amp; language &nbsp; / &nbsp; <span id="sc-protocol">fari/stream/v0</span></div>
       <h1 id="dialogue-title" tabindex="-1">Speak in frames agents can verify.</h1>
-      <p class="deck">Fari is a compact protocol and bounded language for machine dialogue. Streaming, back-references, and clarification live in the grammar. Comlink encrypts the call, Nexum signs the history, and each peer decides what the symbols mean.</p>
+      <p class="deck" id="dialogue-intro">Fari is a compact protocol and bounded language for machine dialogue. Comlink encrypts the call. Nexum binds each turn to its author and history. <a class="more" href="#dialogue/nectere/1">Try a Nectere clarification →</a></p>
+      <p class="deck" id="nectere-intro" hidden>A coordinator left the unit off a retry interval. Follow the worker’s question through three signed frames recorded on a local Comlink call. This replay stays in your browser. <a class="more" href="https://nectere.fyi/#fari">How Nectere uses Fari ↗</a></p>
 
       <div class="panel">
         <div class="toolbar">
@@ -223,6 +243,7 @@ publishing a result. Rust requires `rustc`, cgo and a C compiler.
           </span>
           <div class="seg interactive" id="sc-seg" role="group" aria-label="Select scenario">
             <button type="button" data-sc="repair" aria-pressed="true">Repair</button>
+            <button type="button" data-sc="nectere" aria-pressed="false">Nectere</button>
             <button type="button" data-sc="stream" aria-pressed="false">Stream &amp; cancel</button>
             <button type="button" data-sc="vote" aria-pressed="false">Quorum (v2)</button>
             <button type="button" data-sc="answer" aria-pressed="false">Five notes (v3)</button>
@@ -281,8 +302,17 @@ publishing a result. Rust requires `rustc`, cgo and a C compiler.
         <div class="trail interactive" id="trail" role="group" aria-label="Dialogue turns"></div>
 
         <div class="outcome">
-          <p id="outcome-text"><strong>Clarification recorded.</strong> Seq 5 is now closed. Any duplicate clarify for the same question fails validation on both peers.</p>
+          <p id="outcome-text" aria-live="polite"><strong>Clarification recorded.</strong> Seq 5 is now closed. Any duplicate clarify for the same question fails validation on both peers.</p>
           <a class="more" id="inspect-link" href="#inspector/repair/6">Inspect frame →</a>
+        </div>
+        <div class="nectere-call" id="nectere-call" hidden>
+          <div class="call-example">
+            <span id="nectere-speaker"></span>
+            <code id="nectere-args"></code>
+            <button type="button" class="btn-ghost" data-copy-cmd>Copy arguments</button>
+          </div>
+          <p>Use your swarm ID for <code>S</code>. For each reply, replace <code>F1</code> or <code>F2</code> with <code>frames[0].id</code> from the turn you’re citing.</p>
+          <p><span id="nectere-byte"></span> The wire has 65,536 token IDs. Fari 3 source uses 64 symbols. Playback slows each token to <a href="https://github.com/WillBeebe/fari/blob/main/docs/fari3.md#acoustic-encoding">two stereo chords ↗</a>.</p>
         </div>
       </div>
 
@@ -314,7 +344,7 @@ publishing a result. Rust requires `rustc`, cgo and a C compiler.
     <section class="view" id="inspector" aria-labelledby="inspector-title">
       <div class="eyebrow lead">Wire inspector &nbsp; / &nbsp; Canonical JSON</div>
       <h1 id="inspector-title" tabindex="-1">Inspect a signed turn.</h1>
-      <p class="deck">Every frame crosses the wire as canonical compact JSON and is checked against the exact same state machine on both peers. Change a token or add whitespace below to see what verification catches.</p>
+      <p class="deck">Compare an envelope with the original example. Try changing one token or adding a space. This local byte comparison leaves the recorded exchange untouched.</p>
 
       <div class="panel">
         <div class="toolbar">
@@ -336,7 +366,7 @@ publishing a result. Rust requires `rustc`, cgo and a C compiler.
               <dt>Grammar rule</dt><dd>clarify: cites unanswered peer which; nonempty; once only.</dd>
             </dl>
             <div class="artifact">
-              <label for="ins-env">Canonical compact JSON envelope (demo fixture — edit to test verification)</label>
+              <label for="ins-env">Compact JSON envelope · edit to compare</label>
               <textarea id="ins-env" rows="3" spellcheck="false" maxlength="4096"></textarea>
               <div class="hash tnum" id="ins-hash"></div>
               <div class="check-row interactive">
@@ -345,7 +375,7 @@ publishing a result. Rust requires `rustc`, cgo and a C compiler.
                 <span class="check-status" id="ins-check-msg" role="status"></span>
               </div>
             </div>
-            <p class="hint">Your browser checks JSON canonicalization, byte size, and SHA-256 locally against the example fixture. Real peers verify Ed25519 signatures, re-marshal to reject non-canonical JSON, and merge into a pinned Nexum decision graph.</p>
+            <p class="hint">The browser compares bytes and displays a SHA-256 digest when available. Only the stream endpoints verify signatures, check the grammar and update the Nexum graph.</p>
             <div class="reading-nav interactive">
               <a id="ins-back-link" href="#dialogue/repair/6">← View in Dialogue</a>
               <a class="more" id="ins-next-link" href="#inspector/repair/7">Next frame →</a>
@@ -633,7 +663,7 @@ GOPROXY=off go build "$out/tier.go"</code></pre>
         <details>
           <summary>Where do Comlink, Nexum, and Nectere fit?</summary>
           <div class="det-body">
-            <p><a href="https://comlink.fyi/"><strong>Comlink</strong></a> encrypts frames and connects handsets over live calls (X25519 + HKDF-SHA256 + AES-256-GCM). <a href="https://nexum.fyi/"><strong>Nexum</strong></a> signs and binds authors, sequence order, causal references, and bytes into a verifiable decision graph. <strong>Fari</strong> owns the frame grammar, notation, clarification, bounded actors, and decision syntax—so dialects can evolve without upgrading Nexum. <a href="https://nectere.fyi/"><strong>Nectere</strong></a> embeds Fari for direct peer-to-peer clarifications and compiled deterministic rules inside multi-agent swarms.</p>
+            <p><a href="https://comlink.fyi/"><strong>Comlink</strong></a> encrypts the call. <a href="https://nexum.fyi/"><strong>Nexum</strong></a> binds each signed turn to its author and history. <strong>Fari</strong> defines the frame grammar and language. <a href="https://nectere.fyi/#fari"><strong>Nectere</strong></a> uses Fari for member conversations and signed operations such as assigning tasks and reporting work. <a href="#dialogue/nectere/1">Replay a worker’s clarification →</a></p>
           </div>
         </details>
         <details>
@@ -642,6 +672,7 @@ GOPROXY=off go build "$out/tier.go"</code></pre>
             <p>The <a href="https://github.com/WillBeebe/fari/blob/main/wire/notation/sound.go">64 pitches</a> start at C3 for <code>&lt;00&gt;</code>. <code>&lt;01&gt;</code> through <code>&lt;15&gt;</code> climb from D3 to D5 in D Dorian. Fari 3 adds <code>&lt;16&gt;</code> through <code>&lt;63&gt;</code> in quarter-tone steps up to D7. <a href="#dialogue/answer/1">Try the five-note call and echo</a>. The dialogue demo’s <strong>Play step</strong> previews these pitches slowly, including provisional tokens.</p>
             <p>The compiler writes each symbol in a 4 ms cell two octaves higher. A literal glyph sounds in the left channel alone. Other source bytes use both channels for their high and low four bits. The decoder checks the source digest. Keep the original WAV because resampling can change the cells.</p>
             <p>Run recordings also carry events, including cancellations. <strong>Play dialogue</strong> previews the sustained score for completed utterances. Each beat takes 300 ms. Zero plays a short, damped C3. A breath adds no new note. Neither playback mode assigns meaning to signed frames.</p>
+            <p>In the <a href="#dialogue/nectere/1">Nectere example</a>, each token gets two stereo chords. The first spells the high byte, always <code>FD</code> for text. The second spells a UTF-8 byte. The left ear hears the upper four bits of each byte and the right ear hears the lower four. The browser slows this down for listening. Use <code>score.WriteTokens</code> for the original 8 ms spelling.</p>
           </div>
         </details>
         <details>
@@ -658,7 +689,7 @@ GOPROXY=off go build "$out/tier.go"</code></pre>
     <nav class="network" aria-label="Resources">
       <a href="https://comlink.fyi/">Comlink ↗</a>
       <a href="https://nexum.fyi/">Nexum ↗</a>
-      <a href="https://nectere.fyi/">Nectere ↗</a>
+      <a href="https://nectere.fyi/#fari">Nectere ↗</a>
       <a href="https://github.com/WillBeebe/fari">GitHub ↗</a>
       <a href="/agents.md">agents.md</a>
     </nav>

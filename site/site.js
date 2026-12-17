@@ -108,6 +108,35 @@
     }
   }
 
+  // Slow preview of score.WriteTokens. Each byte splits across the ears.
+  // Keep the high byte even when every token shares Nectere’s FD prefix.
+  function playToken(token, st, when) {
+    if (!st.request) return playTone(token, st.from === "a" ? 0 : 1, when);
+    for (const [i, shift] of [12, 8, 4, 0].entries()) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      const at = when + (i >= 2 ? BEAT_MS / 2000 : 0);
+      osc.type = st.from === "a" ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(symToHz((token >> shift) & 15), at);
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(i < 2 ? 0.055 : 0.12, at + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.145);
+      osc.connect(gain);
+      if (audioCtx.createStereoPanner) {
+        const pan = audioCtx.createStereoPanner();
+        pan.pan.setValueAtTime(i % 2 ? 1 : -1, at);
+        gain.connect(pan);
+        pan.connect(audioCtx.destination);
+      } else {
+        gain.connect(audioCtx.destination);
+      }
+      scheduled.add(osc);
+      osc.onended = () => scheduled.delete(osc);
+      osc.start(at);
+      osc.stop(at + 0.15);
+    }
+  }
+
   let notifyTimer = null;
   function notify(msg) {
     const el = $("#copy-status");
@@ -126,9 +155,62 @@
     return null;
   }
 
+  // Captured after decryption on two disposable local Comlink handsets.
+  // nectere_test.go replays the public example against the pinned stream.
+  const NECTERE_CAPTURE = [
+    {"id":"c797f905189558e479e8abf51a281b3d5d8b9b3b64ebcdb27dad01b3992465bf","root":"e0fec206449123e1ed3598ed55963dc1423fe4fa881c1879b8bcbbae798866bf","envelope":{"from":"a","tokens":[64850,64869,64884,64882,64889,64800,64873,64878,64800,64818,64821,64816,64814],"kind":"say","salt":"1ff9b1dae1e70401802762b8e1728e13","seq":1,"sig":"juHqeypiyp+rJoHA9vDyDzbNwZPcs8WcYZcV0WSmO6SROgiMMk/3OPkD7n4LG7QhKROJ8R+iW6xCY7tK1zSCAQ=="}},
+    {"id":"d1cec5aa9eb5572628f73b1835cd5fd67fd3900a3275e9a80b29fe4abd5856f0","root":"b2e09e3e6172d7a31b912db4a01f57a98e9a238f8bc7063dc5d5b6e7e99d8be6","envelope":{"from":"b","tokens":[64877,64883,64800,64879,64882,64800,64883,64869,64867,64879,64878,64868,64883,64831],"kind":"which","reply_to":"c797f905189558e479e8abf51a281b3d5d8b9b3b64ebcdb27dad01b3992465bf","salt":"74a8d837e288f0fa252f20fccadde82a","seq":2,"sig":"jAlu8EvWP0qJhLrLwFmUSD/Hn6WQa33nx9XHB2ZS7xfV34roMMq2n0a2q3lQp32A8u+qCcgQaHuQluESSA1BCA=="}},
+    {"id":"626bf0df1d812363ec0c017a3c80bfb0432180409ca61e495f22f62c72be1634","root":"622738c0e243fb82e1df19bee19b9124c9f48c73dcac044d77f68a2eb6d9aa81","envelope":{"from":"a","tokens":[64818,64821,64816,64800,64877,64883,64814],"kind":"clarify","reply_to":"d1cec5aa9eb5572628f73b1835cd5fd67fd3900a3275e9a80b29fe4abd5856f0","salt":"1c14b00438778a23f016b1abaa315407","seq":3,"sig":"1d0to6jwSoPdT1gGaFB2OxuuMm1hflH1gg30LfjqjHXb5BQSHXTtoaSOKBaqT6oLYn0n5rBaVNRidPTjMnDcCw=="}}
+  ];
+
+  function nectereTurn(copy, i) {
+    const { id, root, envelope } = NECTERE_CAPTURE[i];
+    const { from, kind, tokens, seq, reply_to: replyTo } = envelope;
+    const to = from === "a" ? "b" : "a";
+    const text = new TextDecoder().decode(Uint8Array.from(tokens, t => t & 255));
+    const request = { swarm_id: "S", action: "send", peer: to === "a" ? "coordinator" : "worker", kind };
+    if (replyTo) request.reply_to = "F" + i;
+    request.text = text;
+    return {
+      ...copy, from, to, kind, tokens, seq, replyTo, text, request, envelope, id,
+      root: root.slice(0, 6), refLabel: replyTo ? "@F" + i : ""
+    };
+  }
+
   // Default input and receipt prefixes from a run of examples/fari3/answer.fari.
   const ANSWER = [0, 16, 31, 47, 63];
   const SCENARIOS = {
+    nectere: {
+      title: "The missing unit",
+      file: "/ nex_fari · replay",
+      protocol: "fari/stream/v1",
+      left: ["Coordinator", "seat a"],
+      right: ["Worker", "seat b"],
+      defaultStep: 0,
+      steps: [
+        {
+          short: "Say", status: ["ok", "F1 · Statement"],
+          title: "The coordinator sets a delay",
+          desc: "The worker receives a number without a unit. The first frame ID gives the worker an exact message to ask about.",
+          outcome: "The coordinator left out the unit. Select <b>Which?</b> to ask about frame F1.",
+          rule: "say carries one complete message.", parents: "first turn"
+        },
+        {
+          short: "Which?", status: ["ok", "F2 · Question"],
+          title: "The worker asks about frame F1",
+          desc: "The worker reads the thread with nex_fari and uses the statement’s ID as reply_to. The question gets its own ID, F2.",
+          outcome: "The worker cites F1. Select <b>Clarify</b> to see which frame the answer cites.",
+          rule: "which asks about a previous peer turn.", parents: "F1 (statement)"
+        },
+        {
+          short: "Clarify", status: ["ok", "F3 · Answer"],
+          title: "The coordinator answers frame F2",
+          desc: "The answer closes the worker’s question. The interval is a quarter of a second. This conversation does not change a task or grant permission to run it.",
+          outcome: "The coordinator answers F2. The stream allows one answer to that question.",
+          rule: "clarify answers an open peer question once.", parents: "F1 (author’s last turn), F2 (question)"
+        }
+      ].map(nectereTurn)
+    },
     answer: {
       title: "Five notes, one echo",
       file: "/ examples/fari3/answer.fari",
@@ -626,6 +708,7 @@
   };
 
   function makeEnvelope(st) {
+    if (st.envelope) return JSON.stringify(st.envelope);
     const obj = { from: st.from, tokens: st.tokens, kind: st.kind };
     if (st.replyTo) obj.reply_to = st.replyTo.replace("…", "0000");
     obj.salt = (st.root + "9a4c1e82").slice(0, 16);
@@ -664,6 +747,17 @@
     if (state.step < 0 || state.step >= sc.steps.length) state.step = 0;
     const st = sc.steps[state.step];
 
+    $("#dialogue-title").textContent = st.request ? "Milliseconds or seconds?" : "Speak in frames agents can verify.";
+    $("#dialogue-intro").hidden = !!st.request;
+    $("#nectere-intro").hidden = !st.request;
+    $("#nectere-call").hidden = !st.request;
+    if (st.request) {
+      $("#nectere-speaker").textContent = `nex_fari · ${st.from === "a" ? "coordinator" : "worker"}`;
+      $("#nectere-args").textContent = JSON.stringify(st.request);
+      const first = st.tokens[0];
+      const hex = (first & 255).toString(16).toUpperCase().padStart(2, "0");
+      $("#nectere-byte").textContent = `Nectere adds 0xFD00 to each UTF-8 byte. “${st.text[0]}” becomes 0xFD${hex} (${first}).`;
+    }
     $("#sc-protocol").textContent = sc.protocol;
     $("#sc-title").textContent = sc.title;
     $("#sc-file").textContent = sc.file;
@@ -673,11 +767,12 @@
     $("#left-sub").textContent = sc.left[1];
     $("#right-name").textContent = sc.right[0];
     $("#right-sub").textContent = sc.right[1];
-    $("#mid-sub").textContent = `seq ${st.seq} · root ${st.root}`;
+    $("#mid-sub").textContent = `${st.request ? "F" : "seq "}${st.seq} · root ${st.root}`;
 
     const pill = $("#mid-pill");
     pill.className = "packet-pill" + (st.from === "b" ? " is-b" : "") + (st.status[0] === "warn" ? " is-warn" : "");
     pill.innerHTML = `<span class="k-tag">&lt;${st.kind}&gt;</span> <span>${st.from} → ${st.to}${st.refLabel ? " " + st.refLabel : ""}</span>`;
+    if (st.request) pill.lastElementChild.textContent = `“${st.text}”`;
 
     $("#orb-left").classList.toggle("is-active", st.from === "a");
     $("#orb-right").classList.toggle("is-active", st.from === "b");
@@ -698,7 +793,15 @@
 
     const g = $("#glyphs");
     let ghtml = `<span class="g-kind${st.from === "b" ? " is-b" : ""}">&lt;${st.kind}&gt;</span>`;
-    if (st.textPreview) {
+    if (st.request) {
+      // These recorded phrases are ASCII. Keep each byte above its wire ID.
+      st.tokens.forEach((tok, idx) => {
+        const byte = tok & 255;
+        const char = byte === 32 ? "␣" : `&#${byte};`;
+        const hex = tok.toString(16).toUpperCase();
+        ghtml += `<span class="g-tok g-byte" data-tidx="${idx}" title="0x${hex} · ${tok}">${char}<small>${tok}</small></span>`;
+      });
+    } else if (st.textPreview) {
       ghtml += `<span class="g-tok">${st.textPreview}</span>`;
     } else if (st.tokens.length === 0) {
       ghtml += `<span class="g-ref">empty payload</span>`;
@@ -713,6 +816,7 @@
 
     $("#score-caption").textContent = st.tokens.length === 0
       ? "Empty payload"
+      : st.request ? `${st.tokens.length} tokens · stereo`
       : st.kind === "part" ? "Provisional pitches"
       : `${sc.pitches || 16} pitches · ${st.from === "a" ? "left mallet" : "right reed"}`;
 
@@ -731,7 +835,6 @@
     $("#inspect-link").setAttribute("href", `#inspector/${state.sc}/${state.step + 1}`);
   }
 
-  let expectedHash = null;
   let canonicalEnv = "";
   async function renderInspector() {
     const sc = SCENARIOS[state.sc];
@@ -760,10 +863,11 @@
     pill.innerHTML = `<svg class="glyph-ic" aria-hidden="true"><use href="${ic}"/></svg> ${st.status[1]}`;
 
     $("#ins-title").textContent = st.title;
-    $("#ins-desc").textContent = st.desc;
+    $("#ins-desc").textContent = st.request ? `“${st.text}” ${st.desc}` : st.desc;
     $("#ins-dl").innerHTML = `
       <dt>Kind</dt><dd>&lt;${st.kind}&gt;</dd>
-      <dt>Sender</dt><dd>${st.from} (scope: nex.Hash([protocol, "${st.from}"]))</dd>
+      <dt>Sender</dt><dd>${st.request ? (st.from === "a" ? sc.left[0] : sc.right[0]) + " · " : ""}${st.from} (scope: nex.Hash([protocol, "${st.from}"]))</dd>
+      ${st.request ? `<dt>Frame F${st.seq}</dt><dd>${st.id}</dd><dt>Text tokens</dt><dd>${st.tokens.length} UTF-8 bytes · 0xFD00 + byte</dd>` : ""}
       <dt>Explicit reply</dt><dd>${st.replyTo ? st.replyTo + " (" + st.refLabel + ")" : "none"}</dd>
       <dt>Causal parents</dt><dd>${st.parents}</dd>
       <dt>Grammar rule</dt><dd>${st.rule}</dd>
@@ -773,10 +877,10 @@
     canonicalEnv = makeEnvelope(st);
     const snapshot = canonicalEnv;
     $("#ins-env").value = canonicalEnv;
+    $("#ins-env").rows = st.request ? 6 : 3;
     const bytes = new TextEncoder().encode(canonicalEnv).length;
     const digest = await sha256Hex(canonicalEnv);
     if (snapshot !== canonicalEnv) return;
-    expectedHash = digest;
     $("#ins-hash").innerHTML = digest
       ? `SHA-256 · ${bytes} bytes (demo fixture) <code>${digest}</code>`
       : `Byte length · ${bytes} bytes (SHA-256 requires HTTPS or localhost)`;
@@ -968,7 +1072,7 @@
     const val = $("#ins-env").value;
     const msg = $("#ins-check-msg");
     if (val === canonicalEnv) {
-      msg.textContent = "Matches expected canonical fixture digest.";
+      msg.textContent = "Exact byte match with the example.";
       msg.className = "check-status ok";
       return;
     }
@@ -976,21 +1080,20 @@
     try {
       parsed = JSON.parse(val);
     } catch {
-      msg.textContent = "Invalid JSON — replica rejects before verification.";
+      msg.textContent = "Invalid JSON. Check quotes and punctuation.";
       msg.className = "check-status bad";
       return;
     }
     const remarshaled = JSON.stringify(parsed);
+    const snapshot = canonicalEnv;
     const h = await sha256Hex(val);
+    if (snapshot !== canonicalEnv || val !== $("#ins-env").value) return;
     const suffix = h ? ` (SHA-256 ${h.slice(0, 12)}…)` : "";
     if (remarshaled !== val) {
-      msg.textContent = `Non-canonical JSON${suffix} — replica re-marshals compact JSON and rejects whitespace or trailing bytes.`;
+      msg.textContent = `Different JSON spelling${suffix}. Check whitespace and escaping.`;
       msg.className = "check-status bad";
-    } else if (remarshaled === canonicalEnv) {
-      msg.textContent = "Matches expected canonical fixture digest.";
-      msg.className = "check-status ok";
     } else {
-      msg.textContent = `Mismatch — payload or key order changed${suffix}. Replica rejects before merge.`;
+      msg.textContent = `The content or key order changed${suffix}.`;
       msg.className = "check-status bad";
     }
   });
@@ -998,7 +1101,7 @@
   $("#ins-reset-btn").addEventListener("click", () => {
     $("#ins-env").value = canonicalEnv;
     const msg = $("#ins-check-msg");
-    msg.textContent = "Reset to canonical fixture.";
+    msg.textContent = "Original example restored.";
     msg.className = "check-status";
   });
 
@@ -1011,11 +1114,10 @@
       notify("This frame has no payload symbols to preview.");
       return;
     }
-    const voice = st.from === "a" ? 0 : 1;
     $("#play-step-btn span").textContent = "Stop";
     const now = audioCtx.currentTime + 0.04;
     st.tokens.forEach((sym, i) => {
-      playTone(sym, voice, now + i * BEAT_MS / 1000);
+      playToken(sym, st, now + i * BEAT_MS / 1000);
       playTimers.push(setTimeout(() => {
         $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
         const el = $(`.g-tok[data-tidx="${i}"]`);
@@ -1037,15 +1139,16 @@
       playTimers.push(setTimeout(() => {
         state.step = sIdx;
         renderDialogue();
+        renderInspector();
+        syncHash();
         $("#play-all-btn span").textContent = "Stop";
       }, offsetMs));
-      const voice = st.from === "a" ? 0 : 1;
       const playToks = (st.kind === "cancel" || st.kind === "part") ? [] : st.tokens;
       if (playToks.length === 0) {
         offsetMs += 520;
       } else {
         playToks.forEach((sym, tIdx) => {
-          playTone(sym, voice, base + (offsetMs + tIdx * BEAT_MS) / 1000);
+          playToken(sym, st, base + (offsetMs + tIdx * BEAT_MS) / 1000);
           playTimers.push(setTimeout(() => {
             $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
             const el = $(`.g-tok[data-tidx="${tIdx}"]`);
