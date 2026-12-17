@@ -78,7 +78,8 @@ func rustValue(name string) string {
 	return "v_" + name + ".tokens"
 }
 
-func emit(version int, digest string, defaults []uint16, ir []*instruction, source string) (*Sources, error) {
+func (c *compiler) emitStream(digest, source string) (*Sources, error) {
+	version, defaults, ir := c.version, c.defaults, c.ir
 	var g, r bytes.Buffer
 	goDefaults := "nil"
 	if defaults != nil {
@@ -106,6 +107,9 @@ fn main() {
 #[allow(unused_variables)]
 fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 `, version, digest, numbers(defaults), version-1)
+	if c.trace && c.inputLine > 0 {
+		fmt.Fprintf(&g, "stage.TraceStep(%d)\n", c.inputLine)
+	}
 	releases := lastUses(ir)
 	depth := 1
 	for index, i := range ir {
@@ -113,12 +117,15 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 			depth--
 		}
 		indent := strings.Repeat("    ", depth)
+		if c.trace && plainStep(i) {
+			fmt.Fprintf(&g, "stage.TraceStep(%d)\n", i.num)
+		}
 		switch i.op {
 		case "memory":
 			fmt.Fprintf(&g, "if err:=s.Gorilla(%q,%d,%d);err!=nil{return err}\n", i.name, i.count, i.page)
 			fmt.Fprintf(&r, "%ss.gorilla(%q, %d, %d)?;\n", indent, i.name, i.count, i.page)
 		case "repeat":
-			fmt.Fprintf(&g, "for range %d {\n", i.count)
+			emitRepeat(&g, i, c.trace)
 			fmt.Fprintf(&r, "%sfor _ in 0..%d {\n", indent, i.count)
 			depth++
 		case "break":
@@ -126,6 +133,9 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 			r.WriteString(indent + "break;\n")
 		case "recent":
 			fmt.Fprintf(&g, "for step:=range %d {\nlesson,ok,err:=s.Recent(%d,step)\nif err!=nil{return err}\nif !ok{break}\n", i.count, i.count)
+			if c.trace {
+				fmt.Fprintf(&g, "stage.TraceLoop(%d, step+1)\n", i.num)
+			}
 			fmt.Fprintf(&g, "v_%s,v_%s:=lesson.Observation,lesson.Decision\n_,_=v_%s,v_%s\n", i.left, i.right, i.left, i.right)
 			fmt.Fprintf(&r, "%sfor step in 0..%d {\n%s    let Some((v_%s,v_%s)) = s.recent(%d, step)? else { break; };\n", indent, i.count, indent, i.left, i.right, i.count)
 			depth++
@@ -134,7 +144,7 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 			fmt.Fprintf(&r, "%ss.remember(%d, &%s, &%s, %sf64)?;\n", indent, i.num, rustValue(i.left), rustValue(i.right), i.threshold)
 		case "if", "expect":
 			if i.threshold != "" {
-				fmt.Fprintf(&g, "if ok,err:=s.Recalls(%d,%s,%s,%s);err!=nil{return err} else if ok {\n", i.num, goValue(i.left), goValue(i.right), i.threshold)
+				fmt.Fprintf(&g, "if ok,err:=s.Recalls(%d,%s,%s,%s);err!=nil{return err} else if %s {\n", i.num, goValue(i.left), goValue(i.right), i.threshold, streamTest(c.trace, i.num, "ok"))
 				fmt.Fprintf(&r, "%sif s.recalls(%d, &%s, &%s, %sf64)? {\n", indent, i.num, rustValue(i.left), rustValue(i.right), i.threshold)
 				depth++
 				break
@@ -143,6 +153,7 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 			if i.test == "!=" {
 				ge = "!" + ge
 			}
+			ge = streamTest(c.trace, i.num, ge)
 			re := rustValue(i.left) + " " + i.test + " " + rustValue(i.right)
 			if i.op == "if" {
 				fmt.Fprintf(&g, "if %s {\n", ge)
@@ -207,6 +218,31 @@ fn program(s: &Session, input: &[u16]) -> Result<(), ()> {
 	r.WriteString(literal)
 	r.WriteString(";\n")
 	return &Sources{Go: src, Rust: r.Bytes(), SourceVersion: version}, nil
+}
+
+// Block delimiters aren't executed. Conditions and loops have richer events
+// emitted at the actual test or iteration, including nested and repeated runs.
+func plainStep(i *instruction) bool {
+	switch i.op {
+	case "else", "end", "if", "expect", "repeat", "recent", "refrain", "encore", "recourse_tail":
+		return false
+	}
+	return i.num > 0 && i.cond == nil
+}
+
+func streamTest(trace bool, line int, test string) string {
+	if trace {
+		return fmt.Sprintf("stage.TraceTest(%d, %s)", line, test)
+	}
+	return test
+}
+
+func emitRepeat(g *bytes.Buffer, i *instruction, trace bool) {
+	if trace {
+		fmt.Fprintf(g, "for iteration := range %d {\nstage.TraceLoop(%d, iteration+1)\n", i.count, i.num)
+	} else {
+		fmt.Fprintf(g, "for range %d {\n", i.count)
+	}
 }
 
 // lastUses finds a safe release point in the defining scope of each receipt.

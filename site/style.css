@@ -1368,8 +1368,6 @@ footer {
 
 /* Responsive */
 @media (max-width: 970px) {
-  .top .network { display: none; }
-  .top .action { margin-left: auto; }
   .compiler-grid,
   .gates,
   .pillars { grid-template-columns: 1fr; }
@@ -1438,6 +1436,7 @@ footer {
   .brand svg { width: 28px; height: 28px; }
   .action { font-size: 12px; padding: 9px 12px; }
   .action svg,
+  #fc-cmd,
   .toolbar .path,
   .step i { display: none; }
   .map { padding: 32px 8px 22px; min-height: 196px; }
@@ -1464,4 +1463,54 @@ footer {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
+}
+
+/* Runnable source. Keep the literal newlines for copying into another editor. */
+.primary .player-link { color: var(--voice-b); }
+#faric .toolbar-title > .mono { flex-shrink: 0; }
+.sample-controls { justify-content: flex-start; }
+.sample-controls .mono { overflow-wrap: anywhere; }
+.sample-controls .more { margin-left: auto; }
+.sample-controls .error { color: var(--err); }
+.sample-controls .btn-ghost { padding-block: 5px; }
+#sc-player { border-top: 1px solid var(--line); }
+.sample {
+  position: relative;
+  min-height: 0;
+  max-height: min(48svh, 480px);
+  overflow: auto;
+  letter-spacing: 0;
+}
+#fc-src-code { flex: 1 1 auto; min-height: 220px; }
+.sample .row {
+  display: inline-block;
+  min-width: 100%;
+  min-height: 1lh;
+  vertical-align: top;
+}
+.sample .current {
+  background: color-mix(in srgb, var(--voice-b) 10%, transparent);
+  box-shadow: -3px 0 var(--voice-b);
+}
+.sample-cursor {
+  position: absolute;
+  height: 1lh;
+  border-left: 2px solid var(--voice-b);
+  background: color-mix(in srgb, var(--voice-b) 22%, transparent);
+  pointer-events: none;
+}
+.sample :is(.keyword, .reference) { color: var(--accent); }
+.sample :is(.kind, .string) { color: var(--voice-b); }
+.sample :is(.number, .symbol) { color: var(--warn); }
+.sample .comment { color: var(--dim); font-style: italic; }
+@media (max-width: 1100px) {
+  .top .network { display: none; }
+  .top .action { margin-left: auto; }
+}
+@media (max-width: 550px) {
+  .primary a { font-size: 13px; padding-inline: 4px; }
+  .primary .player-link svg { display: none; }
+  .sample-controls { padding-inline: 10px; }
+  .sample-controls .mono { order: 3; width: 100%; }
+  .sample-controls .mono:empty { display: none; }
 }

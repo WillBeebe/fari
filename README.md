@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://fari.fyi">Website</a> ·
+  <a href="https://fari.fyi/player/">Player</a> ·
   <a href="docs/transport.md">Wire Protocol</a> ·
   <a href="docs/source.md">Language Guide</a> ·
   <a href="docs/actors.md">Actors</a> ·
@@ -226,9 +227,15 @@ Actors process their mailboxes serially by default. `pool stage threads 2` share
 (cd wire && go build -mod=readonly -o wire . && go test -race ./... && go vet ./...)
 python3 -B -m unittest discover -s tests -p test_tokenizer_preview.py -v
 python3 site/build.py --check
+python3 site/build.py
+node --test site/player_test.cjs
 ```
 
-The static website source for [fari.fyi](https://fari.fyi) lives in [site/](site/) (zero runtime dependencies; ready to deploy on Vercel with root directory `site`).
+The static website source for [fari.fyi](https://fari.fyi) lives in [site/](site/). Serve `site/dist` locally after building, or deploy with the Vercel root directory set to `site`.
+
+The [player](https://fari.fyi/player/) and the inline examples use the same Fari checker and interpreter in a WebAssembly worker. Code stays in the browser. The player computes a bounded trace, then follows the executed lines at the selected speed. Actors use deterministic local scheduling. Routes show their response bodies. Signing, live transport and persistent memory require native Fari.
+
+After changing the interpreter or compiler, run `python3 site/build.py --wasm` from the repository root. This refreshes the compressed module, Go JavaScript bridge and Go license in `site/player/`. The ordinary site build unpacks the module without a Go toolchain. The browser fetches it on the first run.
 
 ## License
 

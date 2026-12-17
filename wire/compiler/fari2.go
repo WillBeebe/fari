@@ -186,6 +186,7 @@ type matchCell struct {
 
 type decisionDecl struct {
 	line          line
+	inputLine     int
 	name          string
 	defaults      []uint16
 	namedInputs   []namedInput
@@ -1257,6 +1258,7 @@ func (c *compiler) parseInputs() error {
 			}
 			c.names["input"] = value{count: c.lim.InputSymbols}
 			c.defaults = tokens
+			c.inputLine = l.num
 			c.lines = c.lines[1:]
 			break
 		}
@@ -1277,6 +1279,7 @@ func (c *compiler) parseInputs() error {
 			}
 			c.names["input"] = value{count: c.lim.InputSymbols}
 			c.defaults = tokens
+			c.inputLine = l.num
 			c.lines = c.lines[1:]
 			continue
 		}
@@ -2168,11 +2171,13 @@ func (c *compiler) parseDecision(l line, toks []tok) error {
 
 	savedNames, savedSets, savedSetOrder := c.names, c.sets, c.setOrder
 	savedNamedInputs, savedDefaults := c.namedInputs, c.defaults
+	savedInputLine := c.inputLine
 	savedIR, savedPaths := c.ir, c.paths
 	savedBranches, savedSends, savedParts := c.branches, c.sends, c.parts
 	restore := func() {
 		c.names, c.sets, c.setOrder = savedNames, savedSets, savedSetOrder
 		c.namedInputs, c.defaults = savedNamedInputs, savedDefaults
+		c.inputLine = savedInputLine
 		c.ir, c.paths = savedIR, savedPaths
 		c.branches, c.sends, c.parts = savedBranches, savedSends, savedParts
 	}
@@ -2227,6 +2232,7 @@ func (c *compiler) parseDecision(l line, toks []tok) error {
 	}
 	decl := &decisionDecl{
 		line:          l,
+		inputLine:     c.inputLine,
 		name:          name,
 		defaults:      c.defaults,
 		namedInputs:   append([]namedInput(nil), c.namedInputs...),

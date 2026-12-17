@@ -40,6 +40,8 @@ type compiler struct {
 	version               int
 	lim                   limits.Limits
 	exactPaths            bool
+	trace                 bool
+	inputLine             int
 	defaults              []uint16
 	namedInputs           []namedInput
 	sets                  map[string]wordSet
@@ -74,14 +76,25 @@ func Compile(src []byte) ([]byte, error) {
 
 // Generate validates all paths once and lowers the same instructions into both languages.
 func Generate(src []byte) (*Sources, error) {
-	return generateWithExactPaths(src, false)
+	return generate(src, false, false)
+}
+
+// GenerateTraced adds source-level execution events to the Go executable.
+// Checking and source identity are identical to Generate.
+func GenerateTraced(src []byte) (*Sources, error) {
+	return generate(src, false, true)
 }
 
 func generateWithExactPaths(src []byte, exactPaths bool) (*Sources, error) {
+	return generate(src, exactPaths, false)
+}
+
+func generate(src []byte, exactPaths, trace bool) (*Sources, error) {
 	c, err := parseSourceWithOptions(src, exactPaths)
 	if err != nil {
 		return nil, err
 	}
+	c.trace = trace
 	digest := fmt.Sprintf("%x", sha256.Sum256(src))
 	source := string(src)
 	var files *Sources
@@ -91,7 +104,7 @@ func generateWithExactPaths(src []byte, exactPaths bool) (*Sources, error) {
 	case c.version >= 2 && c.usesTier1():
 		files, err = emitFari2(c, digest, source)
 	default:
-		files, err = emit(c.version, digest, c.defaults, c.ir, source)
+		files, err = c.emitStream(digest, source)
 	}
 	if err != nil {
 		return nil, err
@@ -157,6 +170,7 @@ func parseSourceWithOptions(src []byte, exactPaths bool) (*compiler, error) {
 				// Check every path against the longest possible replacement input.
 				c.names["input"] = value{count: c.lim.InputSymbols}
 				c.defaults = tokens
+				c.inputLine = l.num
 				c.lines = c.lines[1:]
 			}
 		}

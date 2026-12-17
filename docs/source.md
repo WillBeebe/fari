@@ -113,6 +113,26 @@ Both the Go executable and Rust’s C interface select the stream version from t
 
 The source SHA-256 and invocation bind the disposable pair. The [decision digest](../wire/stage/stage.go) also binds the decision name and effective input words in declaration order. Each run creates fresh keys and salts. IDs and graph roots therefore differ. Comparisons normalize reply IDs to earlier frame numbers and leave the primary output intact. A JSON trace summarizes receipts verified during execution. It lacks the signed graph needed for independent verification later. Neither a trace nor an echo grants standing authority or creates a durable obligation.
 
+## Trace a Go program
+
+Use `-trace` to follow a Go executable through the source. For example, run
+
+```sh
+bin/faric run -target go -trace examples/fari3/answer.fari -json -plan
+```
+
+The program writes one JSON object per step to stderr. The one-based source
+line is `step`. A comparison includes its Boolean `test` result. A loop
+reports the one-based `iteration` at the start of each pass, followed by
+the executed body. A branch that the program skips produces no body events.
+Verified receipts stay on stdout. Diagnostics and route plans also use stderr.
+
+`faric go -trace` and `faric build -target go -trace` generate the same
+hooks. To single-step a stream or decision, run the traced executable with
+`FARI_STEP=1` and write one byte to stdin to continue after each event.
+Closing stdin while it waits ends the run. Actors always continue without
+waiting for input so their deadlines remain independent of the player.
+
 ## What can outlive a conversation?
 
 A [remembered lesson](../examples/remember.fari) can outlive the process. Memory is opt-in. A successful dual invocation commits the agreed writes once. Keep distinct applications in separate directories, even if they share a seat name.

@@ -20,12 +20,13 @@ import (
 // generated library functions live in one package) and error-return syntax.
 type tier1Go struct {
 	bytes.Buffer
-	version int    // Source language version, independent of the wire protocol.
-	prefix  string // e.g. "fari_Decide_" or "fari_"
-	zero    string // e.g. "DecideResult{}" or "" (when returning only error)
-	sets    map[string]wordSet
-	setOrd  []string
-	tmp     int
+	tracePkg string // empty for normal code and all library builds
+	version  int    // Source language version, independent of the wire protocol.
+	prefix   string // e.g. "fari_Decide_" or "fari_"
+	zero     string // e.g. "DecideResult{}" or "" (when returning only error)
+	sets     map[string]wordSet
+	setOrd   []string
+	tmp      int
 
 	needErrors      bool
 	needSlices      bool
@@ -75,7 +76,23 @@ func newTier1Go(prefix, zero string, sets map[string]wordSet, setOrd []string) *
 func (c *compiler) newGoEmitter(prefix string) *tier1Go {
 	g := newTier1Go(prefix, "", c.sets, c.setOrder)
 	g.version = c.version
+	if c.trace {
+		g.tracePkg = "stage"
+	}
 	return g
+}
+
+func (g *tier1Go) traceStep(line int) {
+	if g.tracePkg != "" && line > 0 {
+		g.linef("%s.TraceStep(%d)", g.tracePkg, line)
+	}
+}
+
+func (g *tier1Go) traceTest(line int, test string) string {
+	if g.tracePkg != "" {
+		return fmt.Sprintf("%s.TraceTest(%d, %s)", g.tracePkg, line, test)
+	}
+	return test
 }
 
 // Only raw glyphs use the expanded alphabet. Numeric and text values keep
@@ -429,7 +446,7 @@ func (g *tier1Go) emitDecodeTextExpr(e *expr, maxSymbols int, label string, look
 
 func (g *tier1Go) emitRuling(i *instruction, lookup func(string) string) {
 	if i.cond != nil {
-		uc := g.emitCond(i.cond, lookup)
+		uc := g.traceTest(i.num, g.emitCond(i.cond, lookup))
 		g.linef("if !%s {", uc)
 	}
 	g.linef("if %s != \"\" { %s }", g.rulingVar, g.fail("duplicate ruling"))
@@ -469,7 +486,7 @@ func (g *tier1Go) emitRuling(i *instruction, lookup func(string) string) {
 
 func (g *tier1Go) emitRecourseLadder(i *instruction, lookup func(string) string) {
 	if i.cond != nil {
-		uc := g.emitCond(i.cond, lookup)
+		uc := g.traceTest(i.num, g.emitCond(i.cond, lookup))
 		g.linef("if !%s {", uc)
 	}
 	vals := make([]string, len(i.matchCols))
@@ -562,6 +579,7 @@ func (g *tier1Go) emitExpect(l line, cd *cond, legacyLeft, legacyOp, legacyRight
 		}
 		g.linef("%s := %s", okVar, cmp)
 	}
+	okVar = g.traceTest(l.num, okVar)
 	base := fmt.Sprintf("line %d: %s failed", l.num, l.text)
 	if expectText != "" {
 		base = fmt.Sprintf("line %d: %s failed", l.num, expectText)
@@ -1140,7 +1158,7 @@ func (g *tier1Go) emitTier2ResultVars(hasRuling, hasRecourse bool) {
 
 func (g *tier1Go) emitFailStmt(i *instruction, lookup func(string) string) {
 	if i.cond != nil {
-		uc := g.emitCond(i.cond, lookup)
+		uc := g.traceTest(i.num, g.emitCond(i.cond, lookup))
 		g.linef("if !%s {", uc)
 		g.emitFail(i.expr, lookup)
 		g.linef("}")
@@ -1181,7 +1199,9 @@ func (g *tier1Go) emitMatchBind(i *instruction, varVars *map[string]string, look
 			g.linef("if !%s {", done)
 			okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
 			if !allWild {
-				g.linef("if %s {", okVar)
+				g.linef("if %s {", g.traceTest(row.line.num, okVar))
+			} else {
+				g.traceStep(row.line.num)
 			}
 			g.linef("%s = true", done)
 			if row.failExpr != nil {
@@ -1220,6 +1240,7 @@ func (g *tier1Go) emitMatchBind(i *instruction, varVars *map[string]string, look
 	})
 	g.linef("if %s {", ok)
 	saved := maps.Clone(*varVars)
+	g.traceStep(rec.line.num)
 	g.emitBindErrVar(rec.errVar, cm, *varVars)
 	if rec.failExpr != nil {
 		g.emitFail(rec.failExpr, lookup)
@@ -1243,7 +1264,7 @@ func (g *tier1Go) emitMatchStmt(i *instruction, varVars *map[string]string, look
 			g.linef("if !%s {", done)
 			okVar, allWild := g.emitRowGuard(colVars, row.cells, lookup)
 			if !allWild {
-				g.linef("if %s {", okVar)
+				g.linef("if %s {", g.traceTest(row.line.num, okVar))
 			}
 			g.linef("%s = true", done)
 			saved := maps.Clone(*varVars)
@@ -1382,6 +1403,9 @@ func (g *tier1Go) emitEncore(i *instruction, varVars *map[string]string, loopSta
 		g.linef("%s := false", encoreBroke)
 	}
 	g.linef("for %s := 0; %s < %d; %s++ {", attempt, attempt, i.count+1, attempt)
+	if g.tracePkg != "" {
+		g.linef("stage.TraceLoop(%d, %s+1)", i.num, attempt)
+	}
 	saved := maps.Clone(*varVars)
 	cm, ok, broke, rv, rf, err := g.emitCatchEx(canBreak, canRet, goTerminates(attemptBody, true), func() error {
 		*varVars = maps.Clone(saved)
@@ -1432,6 +1456,7 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, refrains []*refrainDecl) 
 	}
 	for _, d := range refrains {
 		rg := newTier1Go(sharedG.prefix, "nil", sharedG.sets, nil)
+		rg.tracePkg = sharedG.tracePkg
 		rg.version = sharedG.version
 		rg.inRefrain = true
 		params := make([]string, 0, len(d.params)+1)
@@ -1445,6 +1470,7 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, refrains []*refrainDecl) 
 			varVars[pn] = gv
 		}
 		rg.linef("\nfunc %s(%s) ([]uint16, error) {", rg.h("ref_"+d.name), strings.Join(params, ", "))
+		rg.traceStep(d.line.num)
 		if d.recursive {
 			rg.needErrors = true
 			rg.linef("if depth > %d { return nil, errors.New(%q) }", d.depth, fmt.Sprintf("refrain %s exceeded depth %d", d.name, d.depth))
@@ -1463,6 +1489,9 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, refrains []*refrainDecl) 
 			return nil
 		}
 		emitOne = func(i *instruction) error {
+			if plainStep(i) {
+				rg.traceStep(i.num)
+			}
 			switch i.op {
 			case "rest":
 			case "return":
@@ -1483,7 +1512,7 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, refrains []*refrainDecl) 
 				scopeStack = append(scopeStack, maps.Clone(varVars))
 				loopStack = append(loopStack, false)
 				breakStack = append(breakStack, rg.catchBreakVar)
-				rg.linef("if %s {", okVar)
+				rg.linef("if %s {", rg.traceTest(i.num, okVar))
 			case "expect":
 				rg.emitExpect(i.line, i.cond, i.left, i.test, i.right, i.reason, i.expectText, lookup)
 			case "fail":
@@ -1501,7 +1530,7 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, refrains []*refrainDecl) 
 				loopStack = append(loopStack, true)
 				breakStack = append(breakStack, rg.catchBreakVar)
 				rg.catchBreakVar = ""
-				rg.linef("for range %d {", i.count)
+				emitRepeat(&rg.Buffer, i, rg.tracePkg != "")
 			case "break":
 				rg.linef("%s", rg.breakStmt())
 			case "else":
@@ -1609,7 +1638,7 @@ func emitFari2(c *compiler, digest, source string) (*Sources, error) {
 	}
 	g := c.newGoEmitter("fari_")
 	g.linef("func main() {")
-	if err := emitFari2ExecBody(g, digest, c.defaults, c.namedInputs, c.ir, ""); err != nil {
+	if err := emitFari2ExecBody(g, digest, c.defaults, c.inputLine, c.namedInputs, c.ir, ""); err != nil {
 		return nil, err
 	}
 	return finalizeFari2Exec(g, extractRefrains(c.ir), source)
@@ -1659,6 +1688,7 @@ func (g *tier1Go) newDecisionEmitter(idx int, d *decisionDecl) *tier1Go {
 	}
 	dg := newTier1Go(g.prefix, "", mergedSets, nil)
 	dg.version = g.version
+	dg.tracePkg = g.tracePkg
 	dg.setPrefix = setPrefix
 	return dg
 }
@@ -1716,7 +1746,8 @@ func emitFari2Decisions(c *compiler, decisions []*decisionDecl, digest, source s
 	for idx, d := range decisions {
 		dg := sharedG.newDecisionEmitter(idx, d)
 		dg.linef("\nfunc fari_dec_%s(inArgs []string) {", d.name)
-		if err := emitFari2ExecBody(dg, digest, d.defaults, d.namedInputs, d.body, d.name); err != nil {
+		dg.traceStep(d.line.num)
+		if err := emitFari2ExecBody(dg, digest, d.defaults, d.inputLine, d.namedInputs, d.body, d.name); err != nil {
 			return nil, err
 		}
 		sharedG.Write(dg.Bytes())
@@ -1767,7 +1798,7 @@ func formatFari2Exec(g *tier1Go, helpers []byte, source string) (*Sources, error
 	return &Sources{Go: formatted, Rust: rust, SourceVersion: g.version, RustUnsupported: fmt.Sprintf("Fari %d decision programs", g.version)}, nil
 }
 
-func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs []namedInput, ir []*instruction, decision string) error {
+func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine int, namedInputs []namedInput, ir []*instruction, decision string) error {
 	hasRuling, hasRecourse, _ := scanTier2Features(ir)
 	runMain, execute, decisionDigest := "MainV1", "ExecuteV1", "DecisionDigest"
 	if g.version == 3 {
@@ -1903,7 +1934,9 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 	if decision != "" {
 		g.linef("s.Decision(%q)", decision)
 	}
+	g.traceStep(inputLine)
 	for _, ni := range namedInputs {
+		g.traceStep(ni.line.num)
 		g.linef("s.NamedInput(%q, %s)", ni.name, varVars[ni.name])
 	}
 	g.emitTier2ResultVars(hasRuling, hasRecourse)
@@ -1923,6 +1956,9 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 		return nil
 	}
 	emitOne = func(i *instruction) error {
+		if plainStep(i) {
+			g.traceStep(i.num)
+		}
 		switch i.op {
 		case "rest", "refrain":
 		case "memory":
@@ -1932,7 +1968,7 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 			loopStack = append(loopStack, true)
 			breakStack = append(breakStack, g.catchBreakVar)
 			g.catchBreakVar = ""
-			g.linef("for range %d {", i.count)
+			emitRepeat(&g.Buffer, i, g.tracePkg != "")
 		case "break":
 			g.linef("%s", g.breakStmt())
 		case "recent":
@@ -1944,6 +1980,9 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 			g.linef("lesson, ok, err := s.Recent(%d, step)", i.count)
 			g.linef("if err != nil { %s }", g.retFatal("err"))
 			g.linef("if !ok { break }")
+			if g.tracePkg != "" {
+				g.linef("stage.TraceLoop(%d, step+1)", i.num)
+			}
 			lv, rv := g.fresh("l_"+i.left), g.fresh("l_"+i.right)
 			varVars[i.left], varVars[i.right] = lv, rv
 			g.linef("%s, %s := lesson.Observation.Tokens, lesson.Decision.Tokens", lv, rv)
@@ -1955,7 +1994,7 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 				scopeStack = append(scopeStack, maps.Clone(varVars))
 				loopStack = append(loopStack, false)
 				breakStack = append(breakStack, g.catchBreakVar)
-				g.linef("if ok, err := s.Recalls(%d, %s, %s, %s); err != nil { %s } else if ok {", i.num, lookup(i.left), lookup(i.right), i.threshold, g.retFatal("err"))
+				g.linef("if ok, err := s.Recalls(%d, %s, %s, %s); err != nil { %s } else if %s {", i.num, lookup(i.left), lookup(i.right), i.threshold, g.retFatal("err"), g.traceTest(i.num, "ok"))
 				return nil
 			}
 			var okVar string
@@ -1972,7 +2011,7 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 			scopeStack = append(scopeStack, maps.Clone(varVars))
 			loopStack = append(loopStack, false)
 			breakStack = append(breakStack, g.catchBreakVar)
-			g.linef("if %s {", okVar)
+			g.linef("if %s {", g.traceTest(i.num, okVar))
 		case "expect":
 			g.emitExpect(i.line, i.cond, i.left, i.test, i.right, i.reason, i.expectText, lookup)
 		case "fail":
@@ -2003,7 +2042,7 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, namedInputs
 			g.linef("}")
 		case "serve":
 			if i.cond != nil {
-				uc := g.emitCond(i.cond, lookup)
+				uc := g.traceTest(i.num, g.emitCond(i.cond, lookup))
 				g.linef("if !%s {", uc)
 			}
 			if i.expr != nil && i.expr.vkind == kindBool {
@@ -2468,7 +2507,7 @@ func emitGoLibraryUnit(g *tier1Go, fnName, route string, defaults []uint16, name
 			g.linef("}")
 		case "serve":
 			if i.cond != nil {
-				uc := g.emitCond(i.cond, lookup)
+				uc := g.traceTest(i.num, g.emitCond(i.cond, lookup))
 				g.linef("if !%s {", uc)
 			}
 			rvar := routes[i.name]

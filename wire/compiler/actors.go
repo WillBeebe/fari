@@ -17,8 +17,10 @@ import (
 // Actor programs have a checked setup phase, a sequence of nonblocking
 // submissions and joins, and pure, total per-message reply handlers.
 type actorProgram struct {
+	trace       bool
 	version     int
 	memory      string
+	memoryLine  int
 	retain      int
 	threadPools []threadPool
 	supervisors []actorControl
@@ -28,17 +30,20 @@ type actorProgram struct {
 }
 
 type actorControl struct {
+	line          int
 	op, name, arg string
 	limit         int
 }
 
 type actorSpawn struct {
+	line                               int
 	name, role, threadPool, supervisor string
 	threads                            int
 	poolSize                           int // 0 for singleton, >= 1 for pool spawn NAME[N]
 }
 
 type actorHandler struct {
+	line              int
 	role, kind, param string
 	body              *reaction
 }
@@ -736,7 +741,7 @@ func (c *compiler) parseSupervisor(l line, f []string) (actorControl, error) {
 	if err != nil || n < 0 || n > lim.Restarts || strconv.Itoa(n) != raw {
 		return ctl, l.err("expected a restart limit from 0 to %d", lim.Restarts)
 	}
-	ctl = actorControl{op: "supervisor", name: f[1], limit: n}
+	ctl = actorControl{line: l.num, op: "supervisor", name: f[1], limit: n}
 	if len(f) == 6 {
 		ctl.arg = f[3]
 	}
@@ -749,7 +754,7 @@ func (c *compiler) parseSpawn(l line, f []string) (actorSpawn, error) {
 	if len(f) < 2 {
 		return actorSpawn{}, l.err(usage)
 	}
-	a := actorSpawn{threads: 1}
+	a := actorSpawn{line: l.num, threads: 1}
 	errUsage := usage
 	target := f[1]
 	if strings.ContainsAny(target, "[]") {
@@ -1019,7 +1024,7 @@ func (st *actorState) parseBlock(inBranch bool) (stop string, err error) {
 				return "", l.err("missing end for when")
 			}
 			c.lines = c.lines[1:]
-			st.p.handlers = append(st.p.handlers, actorHandler{role, kind, param, body})
+			st.p.handlers = append(st.p.handlers, actorHandler{line: l.num, role: role, kind: kind, param: param, body: body})
 		case (f[0] == "pause" || f[0] == "resume" || f[0] == "migrate") && (len(f) < 2 || f[1] != "="):
 			if err := st.parseControl(l, f); err != nil {
 				return "", err
@@ -1629,10 +1634,18 @@ func sameKeys[K comparable, V any](a, b map[K]V) bool {
 }
 
 func (c *compiler) actors(digest, source string) (*Sources, error) {
+	p, err := c.checkedActors()
+	if err != nil {
+		return nil, err
+	}
+	return emitActors(digest, source, *p)
+}
+
+func (c *compiler) checkedActors() (*actorProgram, error) {
 	st := &actorState{
 		c:            c,
 		lim:          c.actorLimits(),
-		p:            actorProgram{version: c.version, memory: c.memory},
+		p:            actorProgram{version: c.version, memory: c.memory, trace: c.trace},
 		threadPools:  map[string]int{},
 		threadedRole: map[string]string{},
 		supervisors:  map[string]bool{},
@@ -1649,6 +1662,7 @@ func (c *compiler) actors(digest, source string) (*Sources, error) {
 		poolQueued:   map[string]int{},
 	}
 	if st.p.memory != "" {
+		st.p.memoryLine = c.ir[0].num
 		st.p.retain = c.ir[0].count
 	}
 	if _, err := st.parseBlock(false); err != nil {
@@ -1675,5 +1689,5 @@ func (c *compiler) actors(digest, source string) (*Sources, error) {
 			return nil, op.err("missing await for %s", op.ticket)
 		}
 	}
-	return emitActors(digest, source, st.p)
+	return &st.p, nil
 }

@@ -18,7 +18,7 @@ import (
 )
 
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
-       faric go [-o file.go] file.fari
+       faric go [-trace] [-o file.go] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
@@ -26,7 +26,8 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
 
 Every command also accepts a Fari WAV as source. Treat it as code.
 -wav contains recoverable source, including comments. Run audio also records inputs and results.
-Default build writes executable and executable-rust. Default run compares both.`
+Default build writes executable and executable-rust. Default run compares both.
+Use -trace with go, build -target go or run -target go for JSON steps on stderr.`
 
 func main() {
 	if err := command(os.Args[1:]); err != nil {
@@ -42,6 +43,10 @@ func command(args []string) (err error) {
 	op := args[0]
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var output, wav string
+	var trace bool
+	if op == "go" || op == "run" || op == "build" {
+		fs.BoolVar(&trace, "trace", false, "emit source steps in the Go executable")
+	}
 	if op == "check" || op == "go" {
 		fs.StringVar(&wav, "wav", "", "write recoverable source audio without executing the program")
 	}
@@ -80,6 +85,9 @@ func command(args []string) (err error) {
 	if libraryMode && library.Package == "" {
 		return errors.New("Go library output requires a nonempty -package")
 	}
+	if trace && (libraryMode || op != "go" && target != "go") {
+		return errors.New("-trace requires a standalone Go target (use -target go for build or run)")
+	}
 	if fs.NArg() == 0 || op != "run" && fs.NArg() != 1 || (filepath.Ext(fs.Arg(0)) != ".fari" && filepath.Ext(fs.Arg(0)) != ".wav") {
 		return errors.New(usage)
 	}
@@ -111,6 +119,8 @@ func command(args []string) (err error) {
 	if libraryMode {
 		files = &compiler.Sources{}
 		files.Go, err = compiler.CompileGoLibrary(src, library)
+	} else if trace {
+		files, err = compiler.GenerateTraced(src)
 	} else {
 		files, err = compiler.Generate(src)
 	}

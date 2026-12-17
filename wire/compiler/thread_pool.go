@@ -7,6 +7,7 @@ import (
 )
 
 type threadPool struct {
+	line    int
 	name    string
 	threads int
 }
@@ -22,7 +23,7 @@ func (c *compiler) parseThreadPool(l line, f []string) (threadPool, error) {
 	if err != nil {
 		return threadPool{}, err
 	}
-	return threadPool{name: f[1], threads: n}, nil
+	return threadPool{line: l.num, name: f[1], threads: n}, nil
 }
 
 func (c *compiler) parseSpawnOptions(l line, rest []string, usage string, lim limits.Limits, a *actorSpawn) error {

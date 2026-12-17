@@ -3,14 +3,33 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import html
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+PLAYER = (
+    "player/index.html",
+    "player/player.css",
+    "player/player.js",
+    "player/sound.js",
+    "player/examples.js",
+    "player/execution.js",
+    "player/worker.js",
+    "player/syntax.js",
+)
+
 ASSETS = (
+    *PLAYER,
+    "player/wasm_exec.js",
+    "player/LICENSE",
+    "player/fari.wasm.gz",
     "index.html",
     "style.css",
     "site.js",
@@ -25,6 +44,7 @@ ASSETS = (
 )
 
 TEXT_ASSETS = (
+    *PLAYER,
     "index.html",
     "style.css",
     "site.js",
@@ -58,8 +78,32 @@ BRIEF_RE = re.compile(
 )
 
 
+def build_player(root: Path) -> None:
+    """Refresh the portable bundle. Hosting a site-only checkout needs no Go."""
+    env = dict(os.environ, GOOS="js", GOARCH="wasm", GOPROXY="off", GOWORK="off")
+    wire = root.parent / "wire"
+    player = root / "player"
+    goroot = Path(subprocess.check_output(["go", "env", "GOROOT"], cwd=wire, env=env, text=True).strip())
+    with tempfile.TemporaryDirectory() as tmp:
+        wasm = Path(tmp) / "fari.wasm"
+        subprocess.run(
+            ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
+             "-o", str(wasm), "./cmd/fariplay"], check=True, cwd=wire, env=env,
+        )
+        (player / "fari.wasm.gz").write_bytes(gzip.compress(wasm.read_bytes(), compresslevel=9, mtime=0))
+    shutil.copyfile(goroot / "lib/wasm/wasm_exec.js", player / "wasm_exec.js")
+    license_path = goroot / "LICENSE"
+    if not license_path.exists():  # Homebrew stores the license outside libexec.
+        license_path = goroot.parent / "LICENSE"
+    shutil.copyfile(license_path, player / "LICENSE")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--wasm", action="store_true",
+        help="Rebuild the checked-in player and Go bridge from wire/ before building.",
+    )
     parser.add_argument(
         "--sync",
         action="store_true",
@@ -73,6 +117,8 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent
+    if args.wasm:
+        build_player(root)
     missing = [name for name in ASSETS if not (root / name).is_file() or (root / name).stat().st_size == 0]
     if missing:
         print(f"error: missing or empty site assets: {', '.join(missing)}", file=sys.stderr)
@@ -111,6 +157,10 @@ def main() -> int:
                 print(f"error: disallowed term {term!r} found in {name}", file=sys.stderr)
                 return 1
 
+    wasm = gzip.decompress((root / "player/fari.wasm.gz").read_bytes())
+    if not wasm.startswith(b"\0asm"):
+        raise ValueError("Invalid player module. Rebuild with --wasm.")
+
     if args.check:
         print(f"OK ({len(ASSETS)} assets verified)")
         return 0
@@ -119,8 +169,12 @@ def main() -> int:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir()
+    (out / "player").mkdir()
     for name in ASSETS:
-        shutil.copyfile(root / name, out / name)
+        if name == "player/fari.wasm.gz":
+            (out / "player/fari.wasm").write_bytes(wasm)
+        else:
+            shutil.copyfile(root / name, out / name)
     print(f"Built {out} ({len(ASSETS)} assets)")
     return 0
 
