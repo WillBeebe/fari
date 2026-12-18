@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://fari.fyi">Website</a> ·
   <a href="https://fari.fyi/player/">Player</a> ·
+  <a href="https://fari.fyi/memoria/">Memoria</a> ·
   <a href="docs/transport.md">Wire Protocol</a> ·
   <a href="docs/source.md">Language Guide</a> ·
   <a href="docs/actors.md">Actors</a> ·
@@ -221,6 +222,7 @@ The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `716
 
 - **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypts frames and connects approved handsets over live calls (X25519 + HKDF-SHA256 + AES-256-GCM) or local private Unix sockets.
 - **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Binds authors, order, references, and bytes into a verifiable decision graph.
+- **[Memoria](https://fari.fyi/memoria/)** ([repo](https://github.com/WillBeebe/memoria)) lets a new agent read versioned outcome counts and make a first forecast. [Try the replay](https://fari.fyi/memoria/replay.html) or [publish a snapshot](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md).
 - **[Nectere](https://nectere.fyi)** ([repo](https://github.com/WillBeebe/nectere)) — Coordinates multi-agent swarms and embeds `nex_fari`, `nectere/fari`, and compiled Fari decision rules.
 - **[Cogitamus](https://cogitamus.fyi/)** — In this research experiment, two teachers send four signed Fari `teach` frames to a frozen listener before it sees the questions. [Cogito](https://cogitamus.fyi/#cogito) is the individual model that chooses what to ask before selecting a patch.
 

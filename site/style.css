@@ -1503,7 +1503,10 @@ footer {
 .sample :is(.kind, .string) { color: var(--voice-b); }
 .sample :is(.number, .symbol) { color: var(--warn); }
 .sample .comment { color: var(--dim); font-style: italic; }
-@media (max-width: 1220px) {
+@media (min-width: 741px) {
+  .primary { gap: clamp(10px, 1.2vw, 18px); }
+}
+@media (max-width: 1280px) {
   .top .network { display: none; }
   .top .action { margin-left: auto; }
 }

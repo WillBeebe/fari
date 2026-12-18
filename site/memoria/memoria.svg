@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none" role="img" aria-label="Memoria">
+  <rect width="108" height="108" rx="26" fill="#112827"/>
+  <g stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 72V40L37 29L54 40L71 29L88 40V72" stroke="#90e4ce"/>
+    <path d="M37 70V49L54 60L71 49V70L54 81Z" stroke="#F5C480"/>
+    <path d="M54 60V81" stroke="#F5C480"/>
+  </g>
+</svg>

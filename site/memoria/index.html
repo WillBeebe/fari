@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memoria · Shared predictive memory for Fari</title>
+<meta name="description" content="Learn from shared observations, try an interactive forecast and see how small models use a versioned Fari memory.">
+<link rel="canonical" href="https://fari.fyi/memoria/">
+<link rel="icon" href="./memoria.svg" type="image/svg+xml">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 system-ui,sans-serif;background:#faf8f1;color:#17342f}
+.wrap{width:min(1100px,90%);margin:auto}
+header{color:#faf8f1;background:radial-gradient(ellipse at 95% 65%,#174541,transparent 63%),#0e2523}
+nav,footer,.links,.mark,.top,.end{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
+nav{min-height:82px;padding:14px 0;border-bottom:1px solid #ffffff29;font-size:14px}
+.mark{font-weight:700;gap:10px;font-size:18px;letter-spacing:-.04em}
+a{color:inherit;text-underline-offset:4px}
+nav a,.cta{text-decoration:none}
+a:hover{text-decoration:underline}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:clamp(30px,6vw,85px);align-items:center;padding:clamp(42px,7vw,92px) 0}
+h1,h2,p{margin:0}
+h1,h2{font:normal clamp(64px,9vw,116px)/1 Georgia,serif;letter-spacing:-.06em}
+h1{margin:12px 0 20px}
+h2{font-size:clamp(36px,4.2vw,56px);line-height:1.05;margin:12px 0 20px}
+.intro{font-size:clamp(17px,1.6vw,20px);max-width:43ch;color:#d4e0da}
+.actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px;margin-top:32px;font-size:15px}
+.cta{background:#98e9cc;color:#10332a;font-weight:650;padding:13px 20px;border-radius:8px}
+.tag,.top,.end,legend{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.11em;text-transform:uppercase}
+.tag{color:#206555}
+header .tag,.end b{color:#9aeaca}
+.panel{background:#0e211fe3;border:1px solid #b6dfce40;border-radius:20px;padding:clamp(18px,3vw,34px);box-shadow:0 16px 48px #041d192b}
+.top,.end{color:#b9cfc7;gap:5px}
+.top b{color:#f8c887;letter-spacing:.18em;font-size:15px}
+fieldset{position:relative;border:0;margin:26px 0 0;padding:0;min-width:0}
+legend{padding:0 0 10px;color:#b9cfc7}
+.options{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+input{position:absolute;opacity:0;width:1px;height:1px}
+label{background:#ffffff0c;border:1px solid #ffffff22;border-radius:7px;cursor:pointer;text-align:center;padding:9px 0;font-weight:600}
+label:hover{border-color:#9aeaca}
+.rates{display:none;grid-template-columns:1em 5ch 1fr 10ch;align-items:center;gap:16px 12px;font:15px/1.4 ui-monospace,monospace;margin:25px 0;color:#c6d6d1}
+.rates strong,.rates span{text-align:right}
+.rates strong{color:white}
+.rates b,.rates i{color:#93e5c9}
+.rates :nth-child(n+5){--shade:#f8c887}
+.rates :nth-child(n+9){--shade:#b6b6ef}
+.rates b,.rates i{color:var(--shade,#93e5c9)}
+.rates i{height:8px;background:linear-gradient(to right,currentColor var(--n),#ffffff1a var(--n));border-radius:10px}
+.end{border-top:1px solid #ffffff26;padding-top:18px}
+main .grid{border-bottom:1px solid #18322b38}
+main p{color:#445850}
+main p+p{margin-top:12px}
+table{font-variant-numeric:tabular-nums;border-collapse:collapse;font-size:15px;width:100%;text-align:right}
+td,th{border-bottom:1px solid #1e3d3328;padding:8px 4px}
+th:first-child{text-align:left}
+thead{font-size:12px}
+caption{text-align:left;padding:0 0 12px;font-weight:600}
+small{display:block;margin-top:10px;color:#435d55}
+footer{padding:24px 0 40px;font-size:14px}
+#p0:checked~.options [for=p0]{color:#102824;background:#9aeaca}#p0:checked~.readings .d0{display:grid}#p0:focus-visible~.options [for=p0]{outline:3px solid #ffc577}
+#p1:checked~.options [for=p1]{color:#102824;background:#9aeaca}#p1:checked~.readings .d1{display:grid}#p1:focus-visible~.options [for=p1]{outline:3px solid #ffc577}
+#p2:checked~.options [for=p2]{color:#102824;background:#9aeaca}#p2:checked~.readings .d2{display:grid}#p2:focus-visible~.options [for=p2]{outline:3px solid #ffc577}
+#p3:checked~.options [for=p3]{color:#102824;background:#9aeaca}#p3:checked~.readings .d3{display:grid}#p3:focus-visible~.options [for=p3]{outline:3px solid #ffc577}
+#p4:checked~.options [for=p4]{color:#102824;background:#9aeaca}#p4:checked~.readings .d4{display:grid}#p4:focus-visible~.options [for=p4]{outline:3px solid #ffc577}
+#p5:checked~.options [for=p5]{color:#102824;background:#9aeaca}#p5:checked~.readings .d5{display:grid}#p5:focus-visible~.options [for=p5]{outline:3px solid #ffc577}
+@media(max-width:840px){.grid{grid-template-columns:1fr;gap:32px}.wrap{width:min(90%,590px)}.links{gap:15px}.rates{font-size:14px}.mark{font-size:16px}}
+@media(max-width:420px){.rates{gap:16px 6px;font-size:13px}nav{gap:10px}.links{gap:12px;font-size:13px}td,th{padding:8px 2px}thead{font-size:11px}.actions{gap:14px}.end,.top{letter-spacing:.04em}}
+</style>
+</head>
+<body>
+<header>
+<div class="wrap">
+<nav aria-label="Project"><a class="mark" href="./"><img width="40" height="40" src="./memoria.svg" alt="">Memoria</a>
+<div class="links"><a href="https://fari.fyi/">Fari</a><a href="#study">Study</a><a href="https://github.com/WillBeebe/memoria">GitHub ↗</a></div></nav>
+<div class="grid">
+<div>
+<p class="tag">Shared predictive memory for Fari</p>
+<h1>Memoria</h1>
+<p class="intro">What can a new agent predict on its first turn? Give it the outcomes other agents observed, then switch rooms and watch its forecast change.</p>
+<div class="actions"><a class="cta" href="./replay.html">Try the replay →</a><a href="https://github.com/WillBeebe/memoria#try-it-in-a-minute">Run locally</a></div>
+</div>
+<section class="panel" aria-label="Forecast for the sequence CABBAC">
+<div class="top">After the last pair <b>CABB<em>AC</em></b></div>
+<fieldset><legend>Decimal places</legend>
+<input id="p0" name="places" type="radio">
+<input id="p1" name="places" type="radio">
+<input id="p2" name="places" type="radio" checked>
+<input id="p3" name="places" type="radio">
+<input id="p4" name="places" type="radio">
+<input id="p5" name="places" type="radio">
+<div class="options"><label for="p0">0</label>
+<label for="p1">1</label>
+<label for="p2">2</label>
+<label for="p3">3</label>
+<label for="p4">4</label>
+<label for="p5">5</label></div>
+<div class="readings" aria-live="polite"><div class="rates d0"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>76%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>12%</strong></div>
+<div class="rates d1"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>76.0%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.2%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.8%</strong></div>
+<div class="rates d2"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.96%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.19%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.85%</strong></div>
+<div class="rates d3"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.960%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.194%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.846%</strong></div>
+<div class="rates d4"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.9598%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.1938%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.8464%</strong></div>
+<div class="rates d5"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.95978%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.19378%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.84644%</strong></div></div>
+</fieldset>
+<div class="end"><span>5,470 observations</span><b>Forecast A</b></div>
+</section>
+</div>
+</div>
+</header>
+<main class="wrap">
+<section class="grid" id="study">
+<div>
+<p class="tag">01 / The precision study</p>
+<h2>Do more digits help?</h2>
+<p>Change the decimal places above. The percentages change. The three stored counts stay exactly the same.</p>
+<p>We asked two frozen models to predict the next symbol. At five places, the 8B got 169 right. It matched that score when we rounded to whole numbers and filled the extra places with zeros.</p>
+<p><a href="https://github.com/WillBeebe/memoria/blob/main/docs/precision.md">Read the methods and results →</a></p>
+</div>
+<div><table>
+<caption>Correct predictions out of 256</caption>
+<thead><tr><th>Places</th><th>Tokens</th><th>8B</th><th>8B<br>padded</th><th>14B</th><th>14B<br>padded</th></tr></thead>
+<tbody><tr><th scope="row">0</th><td>65</td><td>156</td><td>156</td><td>170</td><td>170</td></tr>
+<tr><th scope="row">1</th><td>71</td><td>163</td><td>166</td><td>169</td><td>168</td></tr>
+<tr><th scope="row">2</th><td>74</td><td>170</td><td>168</td><td>171</td><td>171</td></tr>
+<tr><th scope="row">3</th><td>77</td><td>171</td><td>166</td><td>170</td><td>166</td></tr>
+<tr><th scope="row">4</th><td>80</td><td>171</td><td>168</td><td>175</td><td>177</td></tr>
+<tr><th scope="row">5</th><td>83</td><td>169</td><td>169</td><td>176</td><td>175</td></tr></tbody></table>
+<small>Qwen3 BF16 · One A100 · Synthetic data. Fari’s direct forecast got 191 right.</small></div>
+</section>
+<section class="grid">
+<div><p class="tag">02 / The memory bank</p><h2>One room, nine contexts.</h2></div>
+<div><p>Each pair of letters selects three counters. When an agent sees what follows, it adds one to the corresponding counter. A publisher combines contributions and gives the snapshot a permanent identifier.</p>
+<p>Readers can check the version and reuse the evidence without downloading a model. When the rules change, check the forecast again. Old evidence can make it worse.</p>
+<p><a href="https://github.com/WillBeebe/memoria/blob/main/docs/usage.md">Read the operating guide →</a></p></div>
+</section>
+</main>
+<footer class="wrap"><span>Memoria · A Fari project</span><div class="links"><a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">Agent guide</a><a href="https://nectere.fyi/">Nectere ↗</a></div></footer>
+</body></html>

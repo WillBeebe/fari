@@ -78,6 +78,15 @@ UTF-8 byte as `0xFD00 + byte`. The wire has 65,536 token IDs. The Fari 3
 source alphabet has 64 symbols. The browser previews each wire token as
 two slow stereo chords. Use `score.WriteTokens` for the 8 ms recording.
 
+## Share predictive memory with Memoria
+
+[Memoria](https://fari.fyi/memoria/) lets a fresh Fari agent forecast from
+versioned counts in one room. Try the [replay](https://fari.fyi/memoria/replay.html)
+or follow the [Memoria quick start](https://github.com/WillBeebe/memoria#try-it-in-a-minute)
+with Node 22+. The [operating guide](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md)
+covers contribution IDs, pinned reads and per-reader precision. Keep teacher
+predictions separate from verified observations.
+
 ## Research on teaching through Fari
 
 In [Cogitamus](https://cogitamus.fyi/), two teachers each send two signed

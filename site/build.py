@@ -33,9 +33,12 @@ LISTEN = (
     "listen/timeline.js",
 )
 
+MEMORIA = ("memoria/index.html", "memoria/memoria.svg", "memoria/replay.html")
+
 ASSETS = (
     *PLAYER,
     *LISTEN,
+    *MEMORIA,
     "listen/classic.m4a",
     "listen/symphony.m4a",
     "listen/voices.m4a",
@@ -62,6 +65,7 @@ ASSETS = (
 TEXT_ASSETS = (
     *PLAYER,
     *LISTEN,
+    *MEMORIA,
     "index.html",
     "style.css",
     "site.js",
@@ -218,6 +222,7 @@ def main() -> int:
     out.mkdir()
     (out / "player").mkdir()
     (out / "listen").mkdir()
+    (out / "memoria").mkdir()
     for name in ASSETS:
         if name == "player/fari.wasm.gz":
             (out / "player/fari.wasm").write_bytes(wasm)
