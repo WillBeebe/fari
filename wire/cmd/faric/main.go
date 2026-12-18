@@ -23,6 +23,8 @@ import (
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
        faric css [-o file.css] file.fari
+       faric canvas [-o file.js] file.fari
+       faric animation [-o file.js] file.fari
        faric go [-trace] [-o file.go] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
        faric go -html -package name [-o file.go] file.fari
@@ -74,7 +76,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "build", "go", "rust", "css":
+	case "build", "go", "rust", "css", "canvas", "animation":
 		fs.StringVar(&output, "o", "", "output path")
 	case "check":
 		fs.StringVar(&output, "o", "", "write the checked source bytes to a new .fari file")
@@ -132,10 +134,22 @@ func command(args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	motionTarget := compiler.DetectMotionTarget(src)
+	if motionTarget != "" && op != "check" && op != "explain" && op != motionTarget {
+		return fmt.Errorf("Fari motion target is %s; use faric %s", motionTarget, motionTarget)
+	}
 	switch op {
 	case "check":
-		if err := compiler.Check(src); err != nil {
-			return fmt.Errorf("%s: %w", file, err)
+		var checkErr error
+		if motionTarget == "canvas" {
+			_, checkErr = compiler.CompileCanvas(src)
+		} else if motionTarget == "animation" {
+			_, checkErr = compiler.CompileAnimation(src)
+		} else {
+			checkErr = compiler.Check(src)
+		}
+		if checkErr != nil {
+			return fmt.Errorf("%s: %w", file, checkErr)
 		}
 		if wav != "" {
 			info, errWrite := writeSourceAudio(wav, src)
@@ -151,6 +165,17 @@ func command(args []string) (err error) {
 		}
 		fmt.Println(file, "OK")
 		return nil
+	case "canvas", "animation":
+		var generated []byte
+		if op == "canvas" {
+			generated, err = compiler.CompileCanvas(src)
+		} else {
+			generated, err = compiler.CompileAnimation(src)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		return writeCodeOutput(output, ".js", generated, 0600)
 	case "explain":
 		var rep spec.ExplainReport
 		if syntax.IsFari4(src) {

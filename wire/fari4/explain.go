@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/motion"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
 	"github.com/WillBeebe/fari/wire/fari4/stylesheet"
@@ -19,6 +20,30 @@ import (
 // deterministic ExplainReport exposing erased dimensions, inferred effects,
 // ownership transfers, coverage summaries, cost contributors, and proof count.
 func Explain(src []byte, name string, prof spec.Profile) (spec.ExplainReport, error) {
+	if target := motion.Detect(src); target != "" {
+		p, err := motion.Compile(src, target)
+		if err != nil {
+			return spec.ExplainReport{}, err
+		}
+		sourceDigest := sha256.Sum256(src)
+		jsDigest := sha256.Sum256(p.JS)
+		module := name
+		if module == "" {
+			module = p.Entry
+		}
+		return spec.ExplainReport{
+			Module:          module,
+			SourceDigest:    hex.EncodeToString(sourceDigest[:]),
+			InterfaceDigest: hex.EncodeToString(jsDigest[:]),
+			Dimensions: map[string]string{
+				"motion_target": p.Target,
+				"inputs":        strings.Join(p.Inputs, ","),
+				"outputs":       strings.Join(p.Outputs, ","),
+			},
+			InferredEffects:  map[string]string{p.Entry: "emit<javascript>"},
+			CostContributors: map[string]string{p.Entry: fmt.Sprintf("target=%s statements=%d max_cells=%d output_bytes=%d output_sha256=%s", p.Target, p.Statements, p.MaxCells, len(p.JS), hex.EncodeToString(jsDigest[:]))},
+		}, nil
+	}
 	if stylesheet.IsStylesheet(src) {
 		p, err := stylesheet.Compile(src)
 		if err != nil {

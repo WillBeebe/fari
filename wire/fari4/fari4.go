@@ -15,6 +15,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/core"
 	"github.com/WillBeebe/fari/wire/fari4/cost"
 	"github.com/WillBeebe/fari/wire/fari4/interp"
+	"github.com/WillBeebe/fari/wire/fari4/motion"
 	"github.com/WillBeebe/fari/wire/fari4/sessions"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
@@ -39,6 +40,10 @@ func DefaultDeps() spec.CheckerDeps {
 // Check parses, type-checks, elaborates, and independently rechecks a Fari 4
 // source buffer under the default reference-v1 profile.
 func Check(src []byte) error {
+	if target := motion.Detect(src); target != "" {
+		_, err := motion.Compile(src, target)
+		return err
+	}
 	if stylesheet.IsStylesheet(src) {
 		_, err := stylesheet.Compile(src)
 		return err
@@ -58,6 +63,24 @@ func CompileCSS(src []byte) ([]byte, error) {
 		return nil, err
 	}
 	return p.CSS, nil
+}
+
+// CompileCanvas compiles a Fari motion canvas program to a static JavaScript function.
+func CompileCanvas(src []byte) ([]byte, error) {
+	p, err := motion.Compile(src, string(spec.TargetCanvas))
+	if err != nil {
+		return nil, err
+	}
+	return p.JS, nil
+}
+
+// CompileAnimation compiles a Fari motion animation program to a static JavaScript function.
+func CompileAnimation(src []byte) ([]byte, error) {
+	p, err := motion.Compile(src, string(spec.TargetAnimation))
+	if err != nil {
+		return nil, err
+	}
+	return p.JS, nil
 }
 
 // CheckWithProfile runs the full Fari 4 front-end pipeline on src under prof:

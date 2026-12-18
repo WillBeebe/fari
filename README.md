@@ -165,7 +165,7 @@ with circuit(pin, "speaker", "listener") as call:
 
 ## Compiler and native execution
 
-[`faric`](wire/cmd/faric) can check source and emit Go, supported Rust source or [CSS](docs/fari4/css.md) with no runtime modules installed. `faric go -package` produces local stateless rules without signing or transport.
+[`faric`](wire/cmd/faric) can check source and emit Go, supported Rust source, [CSS](docs/fari4/css.md) or [animation and canvas functions](docs/fari4/motion.md) with no runtime modules installed. `faric go -package` produces local stateless rules without signing or transport.
 
 `faric build` and `faric run` need a trusted checkout of [`wire`](wire) and its pinned modules. Build the compiler under `bin/` as below or set `FARI_WIRE` to the absolute path of your checkout’s `wire` directory. The Rust target also requires `rustc`, cgo and a C compiler to link the [Go runtime archive](wire/cmd/farirt).
 
@@ -209,7 +209,7 @@ Actors process their mailboxes serially by default. `pool stage threads 2` share
 
 ## Fari 4 types and HTML surfaces
 
-The [Fari 4 compiler](wire/fari4) is opt-in. Start a file with `fari 4` to use checked records, choices and bounded data. [Compile a surface to HTML](docs/fari4/html.md) to produce a standalone Go renderer, typed action bindings and a browser plan. Compile an [exported stylesheet](docs/fari4/css.md) with `faric css dashboard.fari` to produce plain CSS for the browser. The [language design](docs/fari4/README.md), [compiler contract](docs/fari4/09-compiler.md), [conformance cases](docs/fari4/conformance/cases.json) and [offline reader](docs/fari4/Fari-Types.html) describe the wider proposal. Support varies by target.
+The [Fari 4 compiler](wire/fari4) is opt-in. Start a file with `fari 4` to use checked records, choices and bounded data. [Compile a surface to HTML](docs/fari4/html.md) to produce a standalone Go renderer, typed action bindings and a browser plan. Compile an [exported stylesheet](docs/fari4/css.md) with `faric css dashboard.fari` to produce plain CSS for the browser. Use [animation and canvas](docs/fari4/motion.md) to compile frame updates and bounded drawing commands with `faric animation` and `faric canvas`. The [language design](docs/fari4/README.md), [compiler contract](docs/fari4/09-compiler.md), [conformance cases](docs/fari4/conformance/cases.json) and [offline reader](docs/fari4/Fari-Types.html) describe the wider proposal. Support varies by target.
 
 The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `7164515`. With the three new [hedge examples](docs/hedges.md), the same check passed all 58 at `520c51e`. See the [compiler file map](wire/compiler/doc.go) for the split Fari 2 frontend and Go emitters, and [ReserveBudget](wire/hedge/budget.go) for the ticket bounds in [chapter 8](docs/fari4/08-programs.md#a-search-that-spends-tickets).
 

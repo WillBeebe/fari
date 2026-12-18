@@ -9,6 +9,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4"
 	"github.com/WillBeebe/fari/wire/fari4/codegen"
 	"github.com/WillBeebe/fari/wire/fari4/interp"
+	"github.com/WillBeebe/fari/wire/fari4/motion"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/stylesheet"
 )
@@ -25,6 +26,15 @@ func checkFari4(src []byte) error {
 func CompileCSS(src []byte) ([]byte, error) {
 	return fari4.CompileCSS(src)
 }
+
+// CompileCanvas compiles a Fari 4 canvas field to deterministic static JavaScript.
+func CompileCanvas(src []byte) ([]byte, error) { return fari4.CompileCanvas(src) }
+
+// CompileAnimation compiles a Fari 4 animation to deterministic static JavaScript.
+func CompileAnimation(src []byte) ([]byte, error) { return fari4.CompileAnimation(src) }
+
+// DetectMotionTarget reports the Fari motion target declared by src, if any.
+func DetectMotionTarget(src []byte) string { return motion.Detect(src) }
 
 // CompileGoHTML compiles a checked Fari 4 surface to a standalone Go package.
 func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
