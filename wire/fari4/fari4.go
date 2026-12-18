@@ -18,6 +18,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/sessions"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
+	"github.com/WillBeebe/fari/wire/fari4/stylesheet"
 	"github.com/WillBeebe/fari/wire/fari4/surface"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/fari4/uses"
@@ -38,6 +39,10 @@ func DefaultDeps() spec.CheckerDeps {
 // Check parses, type-checks, elaborates, and independently rechecks a Fari 4
 // source buffer under the default reference-v1 profile.
 func Check(src []byte) error {
+	if stylesheet.IsStylesheet(src) {
+		_, err := stylesheet.Compile(src)
+		return err
+	}
 	if surface.IsSurface(src) {
 		_, err := surface.Compile(src)
 		return err
@@ -46,11 +51,23 @@ func Check(src []byte) error {
 	return err
 }
 
+// CompileCSS checks a Fari 4 stylesheet and returns deterministic CSS.
+func CompileCSS(src []byte) ([]byte, error) {
+	p, err := stylesheet.Compile(src)
+	if err != nil {
+		return nil, err
+	}
+	return p.CSS, nil
+}
+
 // CheckWithProfile runs the full Fari 4 front-end pipeline on src under prof:
 //  1. bounded lexing and recursive-descent parsing (syntax.Parse),
 //  2. kind/type/bound/use/effect/session/cost checking and ANF elaboration (core.Check),
 //  3. independent inference-free kernel rechecking and proof replay (core.Recheck).
 func CheckWithProfile(src []byte, name string, prof spec.Profile) (*spec.ModuleIR, error) {
+	if stylesheet.IsStylesheet(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a stylesheet requires the CSS target; use faric css file.fari")
+	}
 	// A surface has its own checked plan, in addition to the pure module.
 	// Do not return a partial ModuleIR to an ordinary execution target.
 	if surface.IsSurface(src) {
@@ -127,6 +144,9 @@ func CompileGoLibrary(src []byte, opt codegen.LibraryOptions, prof spec.Profile)
 // CompileGoHTML checks a complete Fari 4 surface under dashboard-v1 and
 // emits a self-contained HTML renderer, typed bindings, and a static plan.
 func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
+	if stylesheet.IsStylesheet(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a stylesheet requires the CSS target; use faric css file.fari")
+	}
 	return codegen.EmitGoHTML(src, pkg)
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/codegen"
 	"github.com/WillBeebe/fari/wire/fari4/interp"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/stylesheet"
 )
 
 const fari4RustUnsupported = "Fari 4 programs (F4-TARGET)"
@@ -20,12 +21,20 @@ func checkFari4(src []byte) error {
 	return fari4.Check(src)
 }
 
+// CompileCSS compiles the Fari 4 stylesheet subset to deterministic CSS.
+func CompileCSS(src []byte) ([]byte, error) {
+	return fari4.CompileCSS(src)
+}
+
 // CompileGoHTML compiles a checked Fari 4 surface to a standalone Go package.
 func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
 	return fari4.CompileGoHTML(src, pkg)
 }
 
 func generateFari4WithOptions(src []byte, opt EmitOptions) (*Sources, error) {
+	if stylesheet.IsStylesheet(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "Fari 4 stylesheet requires the CSS target; use faric css file.fari")
+	}
 	if !opt.Go && !opt.Rust {
 		if err := checkFari4(src); err != nil {
 			return nil, err

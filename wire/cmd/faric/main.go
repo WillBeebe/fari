@@ -22,6 +22,7 @@ import (
 
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
+       faric css [-o file.css] file.fari
        faric go [-trace] [-o file.go] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
        faric go -html -package name [-o file.go] file.fari
@@ -73,7 +74,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "build", "go", "rust":
+	case "build", "go", "rust", "css":
 		fs.StringVar(&output, "o", "", "output path")
 	case "check":
 		fs.StringVar(&output, "o", "", "write the checked source bytes to a new .fari file")
@@ -173,6 +174,12 @@ func command(args []string) (err error) {
 		}
 		_, err = io.WriteString(os.Stdout, fari4.FormatExplain(rep))
 		return err
+	case "css":
+		generated, err := compiler.CompileCSS(src)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		return writeCodeOutput(output, ".css", generated, 0600)
 	case "go":
 		var generated []byte
 		if html {

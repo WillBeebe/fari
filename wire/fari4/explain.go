@@ -1,6 +1,8 @@
 package fari4
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
+	"github.com/WillBeebe/fari/wire/fari4/stylesheet"
 	"github.com/WillBeebe/fari/wire/fari4/surface"
 )
 
@@ -16,6 +19,29 @@ import (
 // deterministic ExplainReport exposing erased dimensions, inferred effects,
 // ownership transfers, coverage summaries, cost contributors, and proof count.
 func Explain(src []byte, name string, prof spec.Profile) (spec.ExplainReport, error) {
+	if stylesheet.IsStylesheet(src) {
+		p, err := stylesheet.Compile(src)
+		if err != nil {
+			return spec.ExplainReport{}, err
+		}
+		sourceDigest := sha256.Sum256(src)
+		cssDigest := sha256.Sum256(p.CSS)
+		cssHash := hex.EncodeToString(cssDigest[:])
+		module := name
+		if module == "" {
+			module = p.Entry
+		}
+		return spec.ExplainReport{
+			Module:          module,
+			SourceDigest:    hex.EncodeToString(sourceDigest[:]),
+			InterfaceDigest: cssHash,
+			Dimensions:      map[string]string{"stylesheet_entry": p.Entry},
+			InferredEffects: map[string]string{p.Entry: "emit<css>"},
+			CostContributors: map[string]string{
+				"stylesheet": fmt.Sprintf("target=%s rules=%d declarations=%d output_bytes=%d output_sha256=%s", spec.TargetCSS, p.Rules, p.Declarations, len(p.CSS), cssHash),
+			},
+		}, nil
+	}
 	if surface.IsSurface(src) {
 		return explainSurface(src)
 	}

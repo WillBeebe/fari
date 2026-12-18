@@ -63,6 +63,7 @@ const (
 	TargetGoLibrary TargetKind = "go_library"
 	TargetGoExec    TargetKind = "go_exec"
 	TargetGoHTML    TargetKind = "go_html"
+	TargetCSS       TargetKind = "css"
 	TargetPlay      TargetKind = "play"
 	TargetRust      TargetKind = "rust"
 )
