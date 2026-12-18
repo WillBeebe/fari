@@ -1,0 +1,27 @@
+fari 4
+export stylesheet replay
+rule ".actions.playback"
+    grid_template_columns = "1fr 2fr 1fr"
+end
+rule ".games"
+    display = "flex"
+    justify_content = "center"
+    flex_wrap = "wrap"
+    gap = "8px"
+    margin_top = "20px"
+end
+rule ".games button"
+    padding = "8px 14px"
+end
+rule ".games button.primary"
+    background = "#f4d49c"
+end
+rule "button:disabled"
+    opacity = "0.5"
+end
+media "(max-width: 850px)"
+rule ".games"
+    margin_top = "0"
+end
+end
+end

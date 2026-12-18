@@ -1,0 +1,225 @@
+# The initial replay frame uses the normal opening position.
+state match = 0
+state cursor = 0
+state playing = 0
+state elapsed = -3
+fn length()
+    call readLog()
+    return bounds(match + 1) - bounds(match)
+end
+fn participant(n)
+    call readLog()
+    return sides(match) == 1 - n * 2
+end
+fn step()
+    when cursor < length()
+        let index = cursor + bounds(match)
+        let code = tape(index)
+        call advance(floor(code / 64), code % 64)
+        set elapsed = times(index)
+        set cursor = cursor + 1
+    end
+    when cursor == length()
+        set playing = 0
+    end
+end
+fn rewind()
+    call start()
+    set cursor = 0
+    set playing = 0
+    set elapsed = -3
+end
+fn toggle()
+    when cursor == length()
+        call rewind()
+    end
+    set playing = !playing
+end
+fn back()
+    let target = cursor - 1
+    call rewind()
+    repeat k 512
+        when k >= target
+            return 0
+        end
+        call step()
+    end
+end
+fn forward()
+    set playing = 0
+    call step()
+end
+fn selectMatch(n)
+    set match = n
+    call rewind()
+end
+scene
+    after 700 step() playing
+    node main table
+        node section frame
+            label "Replayed moves"
+            node div board
+                repeat i 64
+                    node div tile
+                        flag dark dark(i)
+                        flag latest i == lastFrom || i == lastTo
+                        flag selected i == lastTo
+                        node span chip
+                            show board(i)
+                            flag red board(i) > 0
+                            node span crown
+                                show abs(board(i)) == 2
+                                text "♛"
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        node aside panel
+            node header
+                node div brand
+                    node b mark
+                        text "✦"
+                    end
+                    text "Replay"
+                end
+                node h1
+                    text "Checkers"
+                end
+            end
+            node section play
+                node div seats
+                    repeat n 2
+                        node div seat
+                            flag current choose(winner, winner == 1 - 2*n, turn == 1 - 2*n)
+                            node span chip
+                                flag red n == 0
+                            end
+                            node span
+                                node strong
+                                    show !participant(n)
+                                    text "Ember"
+                                end
+                                node strong
+                                    show participant(n) && rival == 1
+                                    text "Gemini"
+                                end
+                                node strong
+                                    show participant(n) && rival == 2
+                                    text "Jev"
+                                end
+                                node strong
+                                    show participant(n) && rival == 3
+                                    text "Random"
+                                end
+                                node small
+                                    text "{material(1 - 2*n)} left"
+                                end
+                            end
+                        end
+                    end
+                end
+                node div status
+                    live
+                    node h2
+                        node span
+                            show winner == 3
+                            text "Draw"
+                        end
+                        node span
+                            show winner == 1
+                            text "Red wins"
+                        end
+                        node span
+                            show winner == -1
+                            text "Ivory wins"
+                        end
+                        node span
+                            show !winner
+                            text "Game {match + 1} of {matches}"
+                        end
+                    end
+                    node p
+                        text "Step {cursor} / {length()}   ·   "
+                        node span
+                            show elapsed == -3 && rival == 1
+                            text "Gemini Decision 2"
+                        end
+                        node span
+                            show elapsed == -3 && rival == 2
+                            text "Jev 1.14.0"
+                        end
+                        node span
+                            show elapsed == -3 && rival == 3
+                            text "Random moves"
+                        end
+                        node span
+                            show elapsed == -2
+                            text "Preset opening"
+                        end
+                        node span
+                            show elapsed == -1
+                            text "Forced move"
+                        end
+                        node span
+                            show elapsed >= 0
+                            node span
+                                show lastTo >= 0 && board(lastTo) > 0
+                                text "Red "
+                            end
+                            node span
+                                show lastTo >= 0 && board(lastTo) < 0
+                                text "Ivory "
+                            end
+                            text "{elapsed / 1000} ms"
+                        end
+                    end
+                end
+                node div actions playback
+                    node button
+                        label "Previous move"
+                        disabled cursor == 0
+                        text "←"
+                        click back()
+                    end
+                    node button primary
+                        node span
+                            show playing
+                            text "Pause"
+                        end
+                        node span
+                            show !playing && cursor < length()
+                            text "Play"
+                        end
+                        node span
+                            show cursor == length()
+                            text "Replay"
+                        end
+                        click toggle()
+                    end
+                    node button
+                        label "Next move"
+                        disabled cursor == length()
+                        text "→"
+                        click forward()
+                    end
+                end
+                node nav games
+                    label "Choose a game"
+                    repeat n 8
+                        node button
+                            show n < matches
+                            text "{n + 1}"
+                            label "Game {n + 1}"
+                            pressed match == n
+                            flag primary match == n
+                            click selectMatch(n)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+end

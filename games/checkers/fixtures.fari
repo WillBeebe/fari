@@ -30,3 +30,72 @@ fn playBoth()
     set mode = 1
     return bot()
 end
+fn toMove()
+    return turn
+end
+fn previous()
+    return 64 * lastFrom + lastTo
+end
+# Search snapshots exist only in the test build. The referee shares move
+# legality but neither the learned features nor Ember's search policy.
+state search[2352]
+fn remember(slot)
+    let offset = slot * 73
+    repeat i 64
+        set search(offset + i) = board(i)
+    end
+    set search(offset + 64) = turn
+    set search(offset + 65) = chain
+    set search(offset + 66) = ply
+    set search(offset + 67) = quiet
+    set search(offset + 68) = winner
+    set search(offset + 69) = oldest
+    set search(offset + 70) = lastFrom
+    set search(offset + 71) = lastTo
+    set search(offset + 72) = seed
+end
+fn recall(slot)
+    let offset = slot * 73
+    repeat i 64
+        set board(i) = search(offset + i)
+    end
+    set turn = search(offset + 64)
+    set chain = search(offset + 65)
+    set choice = chain
+    set ply = search(offset + 66)
+    set quiet = search(offset + 67)
+    set winner = search(offset + 68)
+    set oldest = search(offset + 69)
+    set lastFrom = search(offset + 70)
+    set lastTo = search(offset + 71)
+    set seed = search(offset + 72)
+    call generate()
+end
+fn balance()
+    when winner
+        return choose(winner == 3, 0, winner * 10000)
+    end
+    var score = 0
+    repeat i 64
+        let unit = board(i)
+        set score = score + unit * choose(abs(unit) == 2, 0.875, 1)
+    end
+    return score
+end
+# One-step ablation for move-quality evaluation, with no reply search.
+fn greedy()
+    call loadModel()
+    var best = -100
+    var pick = -1
+    repeat i 128
+        when i < count
+            let code = moves(i)
+            let value = trial(floor(code / 64), code % 64, turn)
+            when value > best
+                set best = value
+                set pick = code
+            end
+        end
+    end
+    return pick
+end

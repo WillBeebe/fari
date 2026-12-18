@@ -27,3 +27,12 @@ test: all
 	cat $(PLAY) fixtures.fari scene.fari >build/test.fari
 	$(FARIC) game build/test.fari >build/test.cjs
 	node test.cjs
+
+.PHONY: replay
+replay: test
+	node score.cjs "$(LOG)"
+	node replay.cjs "$(LOG)" >build/log.fari
+	cat rules.fari build/log.fari replay.fari >build/replay.fari
+	$(FARIC) game build/replay.fari >build/replay.js
+	$(FARIC) css replay-theme.fari >build/replay.css
+	( echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Checkers · Replay</title><style>'; cat build/game.css build/replay.css; echo '</style><body><script>'; cat build/replay.js; echo '</script></body></html>' ) >build/replay.html
