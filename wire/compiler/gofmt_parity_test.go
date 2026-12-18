@@ -78,11 +78,6 @@ func TestGofmtParityAndAPIAllExamples(t *testing.T) {
 			}
 			assertGofmtCanonical(t, rel+" CompileGo", goOut)
 
-			rustOut, err := CompileRust(src)
-			if err != nil {
-				t.Fatalf("CompileRust(%s): %v", rel, err)
-			}
-
 			gen, err := Generate(src)
 			if err != nil {
 				t.Fatalf("Generate(%s): %v", rel, err)
@@ -90,8 +85,22 @@ func TestGofmtParityAndAPIAllExamples(t *testing.T) {
 			if !bytes.Equal(goOut, gen.Go) {
 				t.Fatalf("%s: CompileGo != Generate().Go:\n%s", rel, firstByteDiff(goOut, gen.Go))
 			}
-			if !bytes.Equal(rustOut, gen.Rust) {
-				t.Fatalf("%s: CompileRust != Generate().Rust", rel)
+
+			if gen.SourceVersion == 4 {
+				if !strings.Contains(gen.RustUnsupported, "F4-TARGET") {
+					t.Fatalf("%s: expected RustUnsupported containing F4-TARGET, got %q", rel, gen.RustUnsupported)
+				}
+				if _, err := CompileRust(src); err == nil || !strings.Contains(err.Error(), "F4-TARGET") {
+					t.Fatalf("%s: CompileRust expected F4-TARGET error, got %v", rel, err)
+				}
+			} else {
+				rustOut, err := CompileRust(src)
+				if err != nil {
+					t.Fatalf("CompileRust(%s): %v", rel, err)
+				}
+				if !bytes.Equal(rustOut, gen.Rust) {
+					t.Fatalf("%s: CompileRust != Generate().Rust", rel)
+				}
 			}
 
 			metaOnly, err := GenerateWithOptions(src, EmitOptions{})
@@ -111,12 +120,18 @@ func TestGofmtParityAndAPIAllExamples(t *testing.T) {
 				t.Fatalf("%s: EmitOptions{Go:true} mismatch", rel)
 			}
 
-			rustOnly, err := GenerateWithOptions(src, EmitOptions{Rust: true})
-			if err != nil {
-				t.Fatalf("GenerateWithOptions(Rust): %v", err)
-			}
-			if !bytes.Equal(rustOnly.Rust, gen.Rust) || len(rustOnly.Go) != 0 {
-				t.Fatalf("%s: EmitOptions{Rust:true} mismatch", rel)
+			if gen.SourceVersion == 4 {
+				if _, err := GenerateWithOptions(src, EmitOptions{Rust: true}); err == nil || !strings.Contains(err.Error(), "F4-TARGET") {
+					t.Fatalf("%s: EmitOptions{Rust:true} expected F4-TARGET error, got %v", rel, err)
+				}
+			} else {
+				rustOnly, err := GenerateWithOptions(src, EmitOptions{Rust: true})
+				if err != nil {
+					t.Fatalf("GenerateWithOptions(Rust): %v", err)
+				}
+				if !bytes.Equal(rustOnly.Rust, gen.Rust) || len(rustOnly.Go) != 0 {
+					t.Fatalf("%s: EmitOptions{Rust:true} mismatch", rel)
+				}
 			}
 
 			// Verify CompileGoLibrary gofmt canonicality (with and without Route)

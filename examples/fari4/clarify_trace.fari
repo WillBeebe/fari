@@ -1,0 +1,8 @@
+fari 4
+# Typed multipart stream, question, clarification, and echo (docs/fari4/05-conversation.md).
+opening = a <part><00><16>
+whole = a <end><63> @opening
+q = b <which> @whole
+explanation = a <clarify> $whole @q
+heard = b <echo> $explanation @explanation
+expect heard == whole

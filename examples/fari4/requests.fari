@@ -1,0 +1,47 @@
+fari 4
+# Opaque identities, structural rows, and indexed choices (docs/fari4/01-surface.md).
+
+opaque TaskId = Bytes<16,16> derives Data, Eq
+
+choice Status
+    Ready
+    Blocked(reason: Ascii<1,192>)
+    Done
+end
+
+record Task
+    id     : TaskId
+    status : Status
+end
+
+refrain is_ready(status: Status) -> Bool ! {}
+    return match status
+        Ready      -> true
+        Blocked(_) -> false
+        Done       -> false
+    end
+end
+
+export refrain needs_help(task: Task) -> Bool ! {}
+    return match task.status
+        Ready      -> false
+        Blocked(_) -> true
+        Done       -> false
+    end
+end
+
+export refrain identity_of<R: Row>(row: {id: TaskId, ..R}) -> TaskId ! {}
+    return row.id
+end
+
+choice Request<T: Data>
+    StatusOf(TaskId) returns Request<Status>
+    IsReady(TaskId)  returns Request<Bool>
+end
+
+export refrain answer<T: Data>(r: Request<T>, task: Task) -> Option<T> ! {}
+    return match r
+        StatusOf(id) -> if id == task.id then Some(task.status) else None
+        IsReady(id)  -> if id == task.id then Some(is_ready(task.status)) else None
+    end
+end

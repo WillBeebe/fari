@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/limits"
 )
 
@@ -24,6 +25,9 @@ type GoLibraryOptions struct {
 // Go function. References are checked by the ordinary frontend. The library
 // computes payloads locally and makes no signed or network-visible claims.
 func CompileGoLibrary(src []byte, opt GoLibraryOptions) ([]byte, error) {
+	if syntax.IsFari4(src) {
+		return compileGoLibraryFari4(src, opt)
+	}
 	if !token.IsIdentifier(opt.Package) || opt.Package == "_" || opt.Package == "main" {
 		return nil, fmt.Errorf("expected an importable Go package name, got %q", opt.Package)
 	}

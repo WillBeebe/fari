@@ -1,0 +1,38 @@
+fari 4
+# Typed ruling with a closed verdict and bounded recourse ladder (docs/fari4/08-programs.md).
+
+opaque Line = Utf8<1,1024> derives Data
+
+choice Verdict<G: Data, W: Data, E: Data>
+    Grant(G)
+    Deny
+    Defer(W)
+    Escalate(E)
+end
+
+record Ruling<G: Data, W: Data, E: Data, Next: Data, N: Nat>
+    verdict  : Verdict<G,W,E>
+    reason   : Line
+    recourse : Window<Next,N>
+end
+
+choice NextStep
+    Retry
+    RequestReview
+end
+
+choice Action
+    Read
+    Write
+    Delete
+end
+
+decision evaluate(action: Action, approved: Bool, deferred: Bool) -> Ruling<Bool, Line, Line, NextStep, 2> ! {}
+    return match action | approved | deferred
+        Read   | _     | _     -> Ruling { verdict: Grant(true), reason: line("Read permitted."), recourse: [] }
+        Write  | true  | _     -> Ruling { verdict: Grant(true), reason: line("Write approved."), recourse: [] }
+        Write  | false | true  -> Ruling { verdict: Defer(line("Await approval.")), reason: line("Write deferred."), recourse: [Retry] }
+        Write  | false | false -> Ruling { verdict: Deny, reason: line("Write requires approval."), recourse: [RequestReview] }
+        Delete | _     | _     -> Ruling { verdict: Escalate(line("Needs owner sign-off.")), reason: line("Delete escalated."), recourse: [RequestReview, Retry] }
+    end
+end

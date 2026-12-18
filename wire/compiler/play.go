@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/grammar"
 )
 
@@ -46,6 +47,9 @@ type player struct {
 // Play interprets the checked source with its declared inputs. It returns the
 // trace up to the point of failure and never starts a server or opens a handset.
 func Play(src []byte, decision string) ([]PlayEvent, error) {
+	if syntax.IsFari4(src) {
+		return playFari4(src, decision)
+	}
 	c, err := parseSource(src)
 	if err != nil {
 		return nil, err

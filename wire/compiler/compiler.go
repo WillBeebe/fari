@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/grammar"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/fari/wire/notation"
@@ -80,6 +81,9 @@ var (
 
 // Check validates Fari source without emitting Go or Rust code.
 func Check(src []byte) error {
+	if syntax.IsFari4(src) {
+		return checkFari4(src)
+	}
 	c, err := parseSource(src)
 	if err != nil {
 		return err
@@ -130,6 +134,9 @@ func GenerateTraced(src []byte) (*Sources, error) {
 
 // GenerateWithOptions validates src and emits targets requested by opt.
 func GenerateWithOptions(src []byte, opt EmitOptions) (*Sources, error) {
+	if syntax.IsFari4(src) {
+		return generateFari4WithOptions(src, opt)
+	}
 	return generateProgram(src, opt, false)
 }
 
