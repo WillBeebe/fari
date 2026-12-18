@@ -221,6 +221,7 @@ The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `716
 - **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypts frames and connects approved handsets over live calls (X25519 + HKDF-SHA256 + AES-256-GCM) or local private Unix sockets.
 - **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Binds authors, order, references, and bytes into a verifiable decision graph.
 - **[Nectere](https://nectere.fyi)** ([repo](https://github.com/WillBeebe/nectere)) — Coordinates multi-agent swarms and embeds `nex_fari`, `nectere/fari`, and compiled Fari decision rules.
+- **[Cogitamus](https://cogitamus.fyi/)** — In this research experiment, two teachers send four signed Fari `teach` frames to a frozen listener before it sees the questions. [Cogito](https://cogitamus.fyi/#cogito) is the individual model that chooses what to ask before selecting a patch.
 
 ## Boundaries & Honest Limits
 

@@ -78,6 +78,13 @@ UTF-8 byte as `0xFD00 + byte`. The wire has 65,536 token IDs. The Fari 3
 source alphabet has 64 symbols. The browser previews each wire token as
 two slow stereo chords. Use `score.WriteTokens` for the 8 ms recording.
 
+## Research on teaching through Fari
+
+In [Cogitamus](https://cogitamus.fyi/), two teachers each send two signed
+`teach` frames to a frozen listener. The listener then gets new questions.
+[Cogito](https://cogitamus.fyi/#cogito) is the individual model that
+chooses what to ask before selecting a patch.
+
 ## Signed streams in Go
 
 Use `github.com/WillBeebe/fari/wire/stream` and the
