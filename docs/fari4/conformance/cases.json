@@ -1,0 +1,918 @@
+[
+  {
+    "id": "T01-01",
+    "chapter": "01",
+    "outcome": "admit",
+    "given": "Window<Task,32>",
+    "expect": "0..32 elements of data type Task"
+  },
+  {
+    "id": "T01-02",
+    "chapter": "01",
+    "outcome": "admit",
+    "given": "Vec<Task,32>",
+    "expect": "exactly 32 elements"
+  },
+  {
+    "id": "T01-03",
+    "chapter": "01",
+    "outcome": "admit",
+    "given": "Text<32> in type position",
+    "expect": "Utf8<0,32>"
+  },
+  {
+    "id": "T01-04",
+    "chapter": "01",
+    "outcome": "admit",
+    "given": "<32> in expression position",
+    "expect": "Word<64,1,1>"
+  },
+  {
+    "id": "T01-05",
+    "chapter": "01",
+    "outcome": "reject",
+    "code": "F4-KIND",
+    "given": "Window<Task,Bool>",
+    "expect": "capacity requires a Nat"
+  },
+  {
+    "id": "T01-06",
+    "chapter": "01",
+    "outcome": "reject",
+    "code": "F4-KIND",
+    "given": "Window<Ticket,32> with a concrete live ticket type",
+    "expect": "element fails Data"
+  },
+  {
+    "id": "T01-07",
+    "chapter": "01",
+    "outcome": "reject",
+    "code": "F4-ROW",
+    "given": "instantiate {id:TaskId,..R} with R containing id",
+    "expect": "duplicate row label"
+  },
+  {
+    "id": "T01-08",
+    "chapter": "01",
+    "outcome": "admit",
+    "given": "identity_of(fields(task)) with task.id of type TaskId",
+    "expect": "TaskId"
+  },
+  {
+    "id": "T01-09",
+    "chapter": "01",
+    "outcome": "reject",
+    "code": "F4-TYPE",
+    "given": "compare TaskId and ActorId with identical 16-byte layouts",
+    "expect": "distinct opaque names"
+  },
+  {
+    "id": "T01-10",
+    "chapter": "01",
+    "outcome": "admit",
+    "given": "match IsReady(id) in Request<T>",
+    "expect": "T equals Bool only in this arm"
+  },
+  {
+    "id": "T01-11",
+    "chapter": "01",
+    "outcome": "reject",
+    "code": "F4-TYPE",
+    "given": "return Status where Request<T> branch establishes T=Bool",
+    "expect": "result mismatch"
+  },
+  {
+    "id": "T02-01",
+    "chapter": "02",
+    "outcome": "admit",
+    "given": "twice with T=UInt",
+    "expect": "pair of UInt"
+  },
+  {
+    "id": "T02-02",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "twice with T=Answer right",
+    "expect": "no Copy"
+  },
+  {
+    "id": "T02-03",
+    "chapter": "02",
+    "outcome": "admit",
+    "given": "id<T:Type>(x:T)->T returning x on a linear ticket",
+    "expect": "one successor binding of the original origin"
+  },
+  {
+    "id": "T02-04",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "discard<T:Type>(x:T)->Unit returning ()",
+    "expect": "requires Drop(T)"
+  },
+  {
+    "id": "T02-05",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-INFER",
+    "given": "unused static argument without explicit instantiation",
+    "expect": "no arbitrary default"
+  },
+  {
+    "id": "T02-06",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-ROW",
+    "given": "unify R with {id:TaskId,..R}",
+    "expect": "occurs check"
+  },
+  {
+    "id": "T02-07",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-ESCAPE",
+    "given": "return a hidden length witness as an unbound index",
+    "expect": "repack or widen"
+  },
+  {
+    "id": "T02-08",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-COVER",
+    "given": "cover all values only when an unproven guard holds",
+    "expect": "unconditional alternative required"
+  },
+  {
+    "id": "T02-09",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-SHADOW",
+    "given": "match Ready twice without guards",
+    "expect": "second Ready is impossible"
+  },
+  {
+    "id": "T02-10",
+    "chapter": "02",
+    "outcome": "admit",
+    "given": "guarded Ready followed by wildcard",
+    "expect": "exhaustive"
+  },
+  {
+    "id": "T02-11",
+    "chapter": "02",
+    "outcome": "reject",
+    "code": "F4-SCOPE",
+    "given": "existential closure capturing endpoint exported past dialogue",
+    "expect": "fresh name escapes"
+  },
+  {
+    "id": "T03-01",
+    "chapter": "03",
+    "outcome": "admit",
+    "given": "Vec<T,N> appended to itself for T:Data",
+    "expect": "Vec<T,2*N> subject to closed admission"
+  },
+  {
+    "id": "T03-02",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "unconditional first_of on Window<T,32>",
+    "expect": "lower bound is zero"
+  },
+  {
+    "id": "T03-03",
+    "chapter": "03",
+    "outcome": "admit",
+    "given": "len(xs)>=2 then at(xs,1)",
+    "expect": "element available"
+  },
+  {
+    "id": "T03-04",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "len(xs)>=2 then at(ys,1) with independent windows",
+    "expect": "no fact about ys"
+  },
+  {
+    "id": "T03-05",
+    "chapter": "03",
+    "outcome": "admit",
+    "given": "zip two vectors after checked equality of lengths",
+    "expect": "one shared length witness"
+  },
+  {
+    "id": "T03-06",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "zip two windows of capacity 32 without length evidence",
+    "expect": "capacity equality insufficient"
+  },
+  {
+    "id": "T03-07",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "construct Fin<0> from zero",
+    "expect": "no inhabitants"
+  },
+  {
+    "id": "T03-08",
+    "chapter": "03",
+    "outcome": "admit",
+    "given": "1s == 1000ms",
+    "expect": "true"
+  },
+  {
+    "id": "T03-09",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-UNIT",
+    "given": "1ms plus 1KiB",
+    "expect": "different dimensions"
+  },
+  {
+    "id": "T03-10",
+    "chapter": "03",
+    "outcome": "admit",
+    "given": "15% percent of 11MiB",
+    "expect": "1730150 bytes after flooring"
+  },
+  {
+    "id": "T03-11",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "180% as Share",
+    "expect": "exceeds 100"
+  },
+  {
+    "id": "T03-12",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "maximum UInt plus 1",
+    "expect": "overflow"
+  },
+  {
+    "id": "T03-13",
+    "chapter": "03",
+    "outcome": "observe",
+    "given": "checked_sub(0,1)",
+    "expect": "Err(Underflow)"
+  },
+  {
+    "id": "T03-14",
+    "chapter": "03",
+    "outcome": "observe",
+    "given": "checked_div(4,0)",
+    "expect": "Err(DivideByZero)"
+  },
+  {
+    "id": "T03-15",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "instantiate type equality N*M with two free unknowns",
+    "expect": "outside affine index language"
+  },
+  {
+    "id": "T03-16",
+    "chapter": "03",
+    "outcome": "admit",
+    "given": "recursive local cost 2, branching 2, depth 3, fallback 1",
+    "expect": "22 steps"
+  },
+  {
+    "id": "T03-17",
+    "chapter": "03",
+    "outcome": "reject",
+    "code": "F4-RECUR",
+    "given": "self call specialized at N+1",
+    "expect": "polymorphic recursion"
+  },
+  {
+    "id": "T04-01",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "capture Ticket in Fn even if map has one row",
+    "expect": "reusable closure captures linear state"
+  },
+  {
+    "id": "T04-02",
+    "chapter": "04",
+    "outcome": "admit",
+    "given": "capture a ticket in Once and settle in every arm",
+    "expect": "no live ticket on return"
+  },
+  {
+    "id": "T04-03",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "evaluate f(move(ticket),try parse(text)) with no cleanup on parse failure",
+    "expect": "caller owns prior temporary on failure"
+  },
+  {
+    "id": "T04-04",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "discard linear error data with try",
+    "expect": "handler or transfer required"
+  },
+  {
+    "id": "T04-05",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-EFFECT",
+    "given": "call play in a total pure function",
+    "expect": "missing play effect"
+  },
+  {
+    "id": "T04-06",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-AUTH",
+    "given": "write with record effect and a Grant but no writer",
+    "expect": "no authority"
+  },
+  {
+    "id": "T04-07",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-FLOW",
+    "given": "choose a constant public beep on a private condition",
+    "expect": "presence leaks the condition"
+  },
+  {
+    "id": "T04-08",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-FLOW",
+    "given": "select zero-argument public output closure using private bit",
+    "expect": "invocation label too restrictive"
+  },
+  {
+    "id": "T04-09",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-FLOW",
+    "given": "public failure message includes private input length",
+    "expect": "length is labeled"
+  },
+  {
+    "id": "T04-10",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-FLOW",
+    "given": "publish checksum of private recording to everyone",
+    "expect": "digest is labeled"
+  },
+  {
+    "id": "T04-11",
+    "chapter": "04",
+    "outcome": "admit",
+    "given": "transmit public input to a smaller authorized audience with a valid permit",
+    "expect": "reader set shrinks"
+  },
+  {
+    "id": "T04-12",
+    "chapter": "04",
+    "outcome": "reject",
+    "code": "F4-RETRY",
+    "given": "retry uncertain delivery with spent permission",
+    "expect": "fresh attempt required"
+  },
+  {
+    "id": "T04-13",
+    "chapter": "04",
+    "outcome": "observe",
+    "given": "encore 2 with three recoverable failures",
+    "expect": "three attempts, handler once"
+  },
+  {
+    "id": "T05-01",
+    "chapter": "05",
+    "outcome": "admit",
+    "given": "say length 4096 without reference",
+    "expect": "complete"
+  },
+  {
+    "id": "T05-02",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-SIZE",
+    "given": "say length 0",
+    "expect": "requires nonempty payload"
+  },
+  {
+    "id": "T05-03",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-PROTOCOL",
+    "given": "echo without a reference",
+    "expect": "reference required"
+  },
+  {
+    "id": "T05-04",
+    "chapter": "05",
+    "outcome": "admit",
+    "given": "echo empty with a complete earlier citation",
+    "expect": "verified empty value"
+  },
+  {
+    "id": "T05-05",
+    "chapter": "05",
+    "outcome": "admit",
+    "given": "echo distinct tokens from the cited payload",
+    "expect": "no equality evidence"
+  },
+  {
+    "id": "T05-06",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-PROTOCOL",
+    "given": "which citing own say",
+    "expect": "peer required"
+  },
+  {
+    "id": "T05-07",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-PROTOCOL",
+    "given": "which citing peer which",
+    "expect": "invalid kind"
+  },
+  {
+    "id": "T05-08",
+    "chapter": "05",
+    "outcome": "admit",
+    "given": "finish with unanswered question",
+    "expect": "affine right may expire"
+  },
+  {
+    "id": "T05-09",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "clarify twice through aliases of one question",
+    "expect": "same right spent"
+  },
+  {
+    "id": "T05-10",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "clarify after one preceding arm might have clarified",
+    "expect": "intersection loses right"
+  },
+  {
+    "id": "T05-11",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-SCOPE",
+    "given": "cite receipt from another circuit with same spelling",
+    "expect": "distinct origin"
+  },
+  {
+    "id": "T05-12",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-PROTOCOL",
+    "given": "copy provisional part as payload",
+    "expect": "incomplete"
+  },
+  {
+    "id": "T05-13",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "continue after newer tail using earlier tail",
+    "expect": "stale linear origin"
+  },
+  {
+    "id": "T05-14",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-PROTOCOL",
+    "given": "cancel with one glyph",
+    "expect": "must be empty"
+  },
+  {
+    "id": "T05-15",
+    "chapter": "05",
+    "outcome": "admit",
+    "given": "16 parts of 4096 and empty end",
+    "expect": "65536 assembled symbols"
+  },
+  {
+    "id": "T05-16",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-SIZE",
+    "given": "16 parts of 4096 and one-symbol end",
+    "expect": "65537 exceeds stream"
+  },
+  {
+    "id": "T05-17",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-SIZE",
+    "given": "copy assembled 4097-symbol value to one frame",
+    "expect": "4096 maximum"
+  },
+  {
+    "id": "T05-18",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "complete path with a live tail",
+    "expect": "must end or cancel"
+  },
+  {
+    "id": "T05-19",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-USE",
+    "given": "await a settled ticket after timeout",
+    "expect": "ticket consumed"
+  },
+  {
+    "id": "T05-20",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-ROLE",
+    "given": "read previous through a helper in a threaded role",
+    "expect": "requires serial mode"
+  },
+  {
+    "id": "T05-21",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-ROLE",
+    "given": "send from an actor handler through a callback",
+    "expect": "handler cannot send"
+  },
+  {
+    "id": "T05-22",
+    "chapter": "05",
+    "outcome": "admit",
+    "given": "8 serial recipients in one 2-worker pool plus a single unpooled caller",
+    "expect": "9 actors, 3 workers, 8 tickets for one round"
+  },
+  {
+    "id": "T05-23",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-BUDGET",
+    "given": "one recipient with 512 outstanding then a group send including it",
+    "expect": "recipient capacity exceeded"
+  },
+  {
+    "id": "T05-24",
+    "chapter": "05",
+    "outcome": "observe",
+    "given": "any returns a verified empty refer",
+    "expect": "Some(empty)"
+  },
+  {
+    "id": "T05-25",
+    "chapter": "05",
+    "outcome": "observe",
+    "given": "any deadline with no winner and no terminal fault",
+    "expect": "None"
+  },
+  {
+    "id": "T05-26",
+    "chapter": "05",
+    "outcome": "observe",
+    "given": "5 members, two yes, one no, one empty which, one missing",
+    "expect": "R=4 V=3 majority(yes,3)=true"
+  },
+  {
+    "id": "T05-27",
+    "chapter": "05",
+    "outcome": "observe",
+    "given": "same tally majority(yes,4)",
+    "expect": "false"
+  },
+  {
+    "id": "T05-28",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "majority with literal quorum zero",
+    "expect": "quorum must be positive"
+  },
+  {
+    "id": "T05-29",
+    "chapter": "05",
+    "outcome": "reject",
+    "code": "F4-SCOPE",
+    "given": "divide tally count by cast from different round",
+    "expect": "round identities differ"
+  },
+  {
+    "id": "T06-01",
+    "chapter": "06",
+    "outcome": "admit",
+    "given": "same_tokens of encodings of 65 and \"A\"",
+    "expect": "true"
+  },
+  {
+    "id": "T06-02",
+    "chapter": "06",
+    "outcome": "reject",
+    "code": "F4-TYPE",
+    "given": "eq(65,\"A\")",
+    "expect": "distinct semantic types"
+  },
+  {
+    "id": "T06-03",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "decode ASCII from <04><01>",
+    "expect": "A"
+  },
+  {
+    "id": "T06-04",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "decode canonical UInt from <04><01>",
+    "expect": "65"
+  },
+  {
+    "id": "T06-05",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "decode canonical UInt from <00><01>",
+    "expect": "reject leading zero"
+  },
+  {
+    "id": "T06-06",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "decode ASCII from <16><01>",
+    "expect": "reject non-nibble"
+  },
+  {
+    "id": "T06-07",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "decode ASCII from <04>",
+    "expect": "reject odd length"
+  },
+  {
+    "id": "T06-08",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "decode Bool from <02>",
+    "expect": "reject noncanonical Boolean"
+  },
+  {
+    "id": "T06-09",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "Packed1 Open(\"A\") using chapter 06",
+    "expect": "01 01 41"
+  },
+  {
+    "id": "T06-10",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "Packed1 text with length one encoded by 81 00",
+    "expect": "reject nonminimal length"
+  },
+  {
+    "id": "T06-11",
+    "chapter": "06",
+    "outcome": "reject",
+    "code": "F4-CODEC",
+    "given": "derive Packed1 for an open row",
+    "expect": "requires closed representation"
+  },
+  {
+    "id": "T06-12",
+    "chapter": "06",
+    "outcome": "reject",
+    "code": "F4-SIZE",
+    "given": "assume Ascii<1,65536> fits in one stream",
+    "expect": "up to 131072 symbols"
+  },
+  {
+    "id": "T06-13",
+    "chapter": "06",
+    "outcome": "admit",
+    "given": "payload score of 65536 tokens",
+    "expect": "67108864 PCM bytes"
+  },
+  {
+    "id": "T06-14",
+    "chapter": "06",
+    "outcome": "observe",
+    "given": "source-only recording with B=189 and G=5",
+    "expect": "110592 PCM bytes"
+  },
+  {
+    "id": "T06-15",
+    "chapter": "06",
+    "outcome": "reject",
+    "code": "F4-AUTH",
+    "given": "pass a decoded recorded event as a live receipt",
+    "expect": "missing live evidence"
+  },
+  {
+    "id": "T07-01",
+    "chapter": "07",
+    "outcome": "admit",
+    "given": "allocate 48, free 32, allocate 40, free 56 in KiB",
+    "expect": "C=88 P=56 delta=0"
+  },
+  {
+    "id": "T07-02",
+    "chapter": "07",
+    "outcome": "reject",
+    "code": "F4-BUDGET",
+    "given": "32 windows of 32 visible rows under cap 80",
+    "expect": "1024 mounted occurrences"
+  },
+  {
+    "id": "T07-03",
+    "chapter": "07",
+    "outcome": "reject",
+    "code": "F4-CAUSE",
+    "given": "eviction starts load whose insert causes eviction",
+    "expect": "automatic feedback"
+  },
+  {
+    "id": "T07-04",
+    "chapter": "07",
+    "outcome": "reject",
+    "code": "F4-CAUSE",
+    "given": "child restarts exhausted parent clock",
+    "expect": "renewal"
+  },
+  {
+    "id": "T07-05",
+    "chapter": "07",
+    "outcome": "reject",
+    "code": "F4-CAUSE",
+    "given": "measure alters child which resizes measured parent",
+    "expect": "composed cycle"
+  },
+  {
+    "id": "T07-06",
+    "chapter": "07",
+    "outcome": "reject",
+    "code": "F4-CAUSE",
+    "given": "ambient clock without an external root",
+    "expect": "uncaused"
+  },
+  {
+    "id": "T07-07",
+    "chapter": "07",
+    "outcome": "observe",
+    "given": "change A to B to A before commit while A displayed",
+    "expect": "zero visual commits"
+  },
+  {
+    "id": "T07-08",
+    "chapter": "07",
+    "outcome": "observe",
+    "given": "one changed fact drives badge and count on same surface",
+    "expect": "one classification if shared, one atomic commit"
+  },
+  {
+    "id": "T07-09",
+    "chapter": "07",
+    "outcome": "observe",
+    "given": "detach while a replacement and delayed reply are pending",
+    "expect": "no subsequent visual work in old generation"
+  },
+  {
+    "id": "T07-10",
+    "chapter": "07",
+    "outcome": "reject",
+    "code": "F4-SCOPE",
+    "given": "compose patch 1 to 2 with patch 3 to 4",
+    "expect": "middle revision mismatch"
+  },
+  {
+    "id": "T08-01",
+    "chapter": "08",
+    "outcome": "admit",
+    "given": "Recommend(0, valid line)",
+    "expect": "zero-score grant"
+  },
+  {
+    "id": "T08-02",
+    "chapter": "08",
+    "outcome": "reject",
+    "code": "F4-BOUND",
+    "given": "Recommend(101, valid line)",
+    "expect": "score above 100"
+  },
+  {
+    "id": "T08-03",
+    "chapter": "08",
+    "outcome": "reject",
+    "code": "F4-TYPE",
+    "given": "Decline(0, valid line)",
+    "expect": "constructor accepts no score"
+  },
+  {
+    "id": "T08-04",
+    "chapter": "08",
+    "outcome": "reject",
+    "code": "F4-COVER",
+    "given": "remove Implement wildcard write arm in chapter 08",
+    "expect": "four missing, including Standard write"
+  },
+  {
+    "id": "T08-05",
+    "chapter": "08",
+    "outcome": "observe",
+    "given": "tier empty, exact empty entry and wildcard both present",
+    "expect": "exact wins"
+  },
+  {
+    "id": "T08-06",
+    "chapter": "08",
+    "outcome": "observe",
+    "given": "unknown input role in closed Work adapter",
+    "expect": "reject before decision"
+  },
+  {
+    "id": "T08-07",
+    "chapter": "08",
+    "outcome": "admit",
+    "given": "empty mesh, A=63 K=3 D=342 under total ticket cap only",
+    "expect": "65536 tickets"
+  },
+  {
+    "id": "T08-08",
+    "chapter": "08",
+    "outcome": "reject",
+    "code": "F4-BUDGET",
+    "given": "same with D=343",
+    "expect": "65728 tickets"
+  },
+  {
+    "id": "T08-09",
+    "chapter": "08",
+    "outcome": "observe",
+    "given": "answered question with text matching question",
+    "expect": "false"
+  },
+  {
+    "id": "T08-10",
+    "chapter": "08",
+    "outcome": "observe",
+    "given": "pending permission and empty text",
+    "expect": "true"
+  },
+  {
+    "id": "T08-11",
+    "chapter": "08",
+    "outcome": "reject",
+    "code": "F4-AUTH",
+    "given": "recording policy grants but explicit start is missing",
+    "expect": "writer unavailable"
+  },
+  {
+    "id": "T09-01",
+    "chapter": "09",
+    "outcome": "reject",
+    "code": "F4-LIMIT",
+    "given": "normalized binder count 33 under reference profile",
+    "expect": "32 binder cap"
+  },
+  {
+    "id": "T09-02",
+    "chapter": "09",
+    "outcome": "reject",
+    "code": "F4-PROOF",
+    "given": "changed proof references a different input witness",
+    "expect": "certificate invalid"
+  },
+  {
+    "id": "T09-03",
+    "chapter": "09",
+    "outcome": "reject",
+    "code": "F4-TARGET",
+    "given": "library lowering with live Comlink send",
+    "expect": "unsupported effect"
+  },
+  {
+    "id": "T09-04",
+    "chapter": "09",
+    "outcome": "observe",
+    "given": "change a source comment without changing normalized declarations",
+    "expect": "source identity changes, interface identity stable"
+  }
+]

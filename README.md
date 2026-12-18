@@ -19,6 +19,7 @@
   <a href="docs/threads.md">Threads</a> ·
   <a href="docs/migration.md">Migration</a> ·
   <a href="docs/gorilla.md">Gorilla Memory</a> ·
+  <a href="docs/fari4/README.md">Fari 4 Type Proposal</a> ·
   <a href="docs/fari3.md">Fari 3 and Sound</a> ·
   <a href="docs/fari2.md">Fari 2 Spec</a> ·
   <a href="tokenizer/README.md">Tokenizer</a> ·
@@ -204,6 +205,12 @@ Actors process their mailboxes serially by default. `pool stage threads 2` share
 | Tickets per mesh | 256 | 65,536 | 256× |
 | Memory page rows (Gorilla) | 4,096 | 65,536 | 16× |
 | Audio score voices | 2 | 16 | 8× |
+
+## Fari 4 type system proposal
+
+The [Fari 4 design](docs/fari4/README.md) proposes types for bounded data, conversation state, authority, effects and work. The current compiler supports source editions 1–3. To divide up the implementation, start with the [nine work packages](docs/fari4/09-compiler.md#independent-ownership) and [121 conformance cases](docs/fari4/conformance/cases.json). Download [the offline reader](docs/fari4/Fari-Types.html) to search the chapters and cases together.
+
+The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `7164515`. With the three new [hedge examples](docs/hedges.md), the same check passed all 58 at `520c51e`. See the [compiler file map](wire/compiler/doc.go) for the split Fari 2 frontend and Go emitters, and [ReserveBudget](wire/hedge/budget.go) for the ticket bounds in [chapter 8](docs/fari4/08-programs.md#a-search-that-spends-tickets).
 
 ## Notation Tokenizer
 
