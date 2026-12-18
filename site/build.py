@@ -112,7 +112,10 @@ def build_player(root: Path) -> None:
     license_path = goroot / "LICENSE"
     if not license_path.exists():  # Homebrew stores the license outside libexec.
         license_path = goroot.parent / "LICENSE"
-    shutil.copyfile(license_path, player / "LICENSE")
+    if license_path.exists():
+        shutil.copyfile(license_path, player / "LICENSE")
+    elif not (player / "LICENSE").is_file() or (player / "LICENSE").stat().st_size == 0:
+        raise FileNotFoundError(f"Could not find Go LICENSE under {goroot} and {player / 'LICENSE'} is missing")
 
 
 def check_listen(root: Path) -> None:
