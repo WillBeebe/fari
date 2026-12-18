@@ -374,6 +374,10 @@ func (c *checker) elabList(x *spec.ListExpr, ctx *checkCtx, expected spec.Type) 
 		return &spec.IRList{Type: ty, Span: x.Span}, ty
 	}
 	irs := make([]spec.ExprIR, n)
+	var elemTys []spec.Type
+	if expElem == nil {
+		elemTys = make([]spec.Type, n)
+	}
 	var elemTy spec.Type
 	outLbl := ctx.pc
 	for i, el := range x.Elems {
@@ -383,6 +387,7 @@ func (c *checker) elabList(x *spec.ListExpr, ctx *checkCtx, expected spec.Type) 
 		} else {
 			var et spec.Type
 			irs[i], et = c.synthExpr(el, ctx)
+			elemTys[i] = et
 			_, l := spec.UnwrapLabel(et)
 			outLbl = outLbl.Meet(l)
 			if i == 0 {
@@ -393,6 +398,29 @@ func (c *checker) elabList(x *spec.ListExpr, ctx *checkCtx, expected spec.Type) 
 					c.addDiag(d)
 				} else {
 					elemTy = joined
+				}
+			}
+		}
+	}
+	// Wrap strictly narrower unannotated elements in explicit IRCoerce so Recheck's
+	// strict IRList equality holds without weakening Recheck (T05-26, T05-27).
+	if expElem == nil && elemTy != nil {
+		elemTy = c.resolveType(elemTy, ctx.k)
+		elemInner := unwrapNoLabel(elemTy)
+		for i, et := range elemTys {
+			if irs[i] == nil || et == nil {
+				continue
+			}
+			etRes := c.resolveType(et, ctx.k)
+			etInner, etLbl := spec.UnwrapLabel(etRes)
+			if !spec.EqualType(etInner, elemInner) {
+				if coerced, _, d := c.isSubtype(etInner, elemInner, ctx.k, ctx.facts, x.Elems[i].ExprSpan()); d == nil && coerced {
+					irs[i] = &spec.IRCoerce{
+						Value: irs[i],
+						From:  etRes,
+						To:    spec.WrapLabel(elemInner, etLbl),
+						Span:  x.Elems[i].ExprSpan(),
+					}
 				}
 			}
 		}
@@ -858,8 +886,18 @@ func (c *checker) elabPositionalRecordCtor(def *spec.RecordDefIR, x *spec.CallEx
 	}
 	sub := newSubstMap()
 	targs := make([]spec.StaticVal, len(def.Params))
+	var expNom *spec.TNominal
+	if expected != nil {
+		if nm, okN := unwrapNoLabel(c.resolveType(expected, ctx.k)).(*spec.TNominal); okN && nm.ID == def.ID {
+			expNom = nm
+		}
+	}
 	for i, p := range def.Params {
-		targs[i] = c.freshStaticVal(p.Kind)
+		if expNom != nil && i < len(expNom.Args) {
+			targs[i] = expNom.Args[i]
+		} else {
+			targs[i] = c.freshStaticVal(p.Kind)
+		}
 		sub.bind(p.Name, targs[i])
 	}
 	fields := make([]spec.IRFieldVal, 0, len(def.Fields))
@@ -1111,6 +1149,15 @@ func (c *checker) elabClosure(x *spec.ClosureExpr, ctx *checkCtx, expected spec.
 	for _, p := range params {
 		c.bindVar(bodyCtx, p.Name, p.Type, "", p.Span)
 	}
+	// Pre-capture all free outer variables into bodyCtx once at closure construction
+	// so every branch/match arm inherits the same captured linear/affine delta and
+	// cloned branches never mutate parentCtx.delta (T04-02).
+	for _, fv := range collectClosureFreeVars(x) {
+		if _, ok := bodyCtx.gamma[fv.Name]; !ok && hasLexicalVar(ctx, fv.Name) {
+			c.lookupVar(bodyCtx, fv.Name, fv.Span)
+		}
+	}
+	bodyCtx.parentCtx = nil
 
 	var bodyIR spec.ExprIR
 	var bodyTy spec.Type

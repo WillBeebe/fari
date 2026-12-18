@@ -10,7 +10,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -81,13 +80,19 @@ type libEmitter struct {
 	refrains map[string]spec.RefrainIR
 
 	// Track which prelude generic types and helpers are needed/emitted.
-	needOption     bool
-	needResult     bool
-	needVerdict    bool
-	needRuling     bool
-	needLine       bool
-	emittedBoolIdx bool
-	tmpSeq         int
+	needValidateAny bool
+	needOption      bool
+	needResult      bool
+	needVerdict     bool
+	needRuling      bool
+	needLine        bool
+	emittedBoolIdx  bool
+	tmpSeq          int
+
+	// Active Go type parameter names (Fari binder names of KindType/KindData)
+	// and enclosing refrain return type for the declaration currently emitted.
+	typeParams map[string]bool
+	curRet     spec.Type
 }
 
 func newLibEmitter(mod *spec.ModuleIR, opt LibraryOptions) *libEmitter {
@@ -140,6 +145,26 @@ func (e *libEmitter) useImport(pkg string) {
 func (e *libEmitter) freshTmp() string {
 	e.tmpSeq++
 	return fmt.Sprintf("f4v%d", e.tmpSeq)
+}
+
+func (e *libEmitter) pushTypeParams(params []spec.Binder) func() {
+	prev := e.typeParams
+	next := make(map[string]bool, len(params))
+	for _, b := range params {
+		if isGoTypeKind(b.Kind) {
+			next[b.Name] = true
+		}
+	}
+	e.typeParams = next
+	return func() { e.typeParams = prev }
+}
+
+func (e *libEmitter) captureBody(fn func()) []byte {
+	prev := e.body
+	e.body = bytes.Buffer{}
+	defer func() { e.body = prev }()
+	fn()
+	return append([]byte(nil), e.body.Bytes()...)
 }
 
 func (e *libEmitter) emitAll() *spec.Diag {
@@ -284,6 +309,9 @@ func (e *libEmitter) scanPreludeNeeds() {
 			if x.Op == "line" || x.Op == "parse_line" {
 				e.needLine = true
 			}
+			if x.Op == "head" || x.Op == "get" {
+				e.needOption = true
+			}
 			for _, a := range x.Args {
 				walkExpr(a)
 			}
@@ -342,6 +370,12 @@ func (e *libEmitter) scanPreludeNeeds() {
 	if _, ok := e.types["Line"]; ok {
 		e.needLine = false
 	}
+	if _, ok := e.choices["Option"]; ok {
+		e.needOption = false
+	}
+	if _, ok := e.choices["Result"]; ok {
+		e.needResult = false
+	}
 	if _, ok := e.choices["Verdict"]; ok {
 		e.needVerdict = false
 	}
@@ -350,9 +384,9 @@ func (e *libEmitter) scanPreludeNeeds() {
 	}
 }
 
-func (e *libEmitter) emitPrelude() {
-	if e.needOption || e.needResult || e.needVerdict || e.needRuling {
-		e.body.WriteString(`type f4Validator interface {
+func (e *libEmitter) writeHelpers(out *bytes.Buffer) {
+	if e.needValidateAny {
+		out.WriteString(`type f4Validator interface {
 	Validate() error
 }
 
@@ -364,6 +398,12 @@ func f4ValidateAny(v any) error {
 }
 
 `)
+	}
+}
+
+func (e *libEmitter) emitPrelude() {
+	if e.needOption || e.needResult || e.needVerdict || e.needRuling {
+		e.needValidateAny = true
 	}
 
 	if e.needOption {
@@ -708,6 +748,7 @@ func (l %s) Validate() error {
 }
 
 func (e *libEmitter) emitTypeDef(td spec.TypeDefIR) {
+	defer e.pushTypeParams(td.Params)()
 	goName := exportIdent(td.ID.Name)
 	body := spec.Deref(td.Body)
 	body, _ = spec.UnwrapLabel(body)
@@ -727,7 +768,7 @@ func (e *libEmitter) emitTypeDef(td spec.TypeDefIR) {
 	}
 
 	if td.Opaque {
-		e.emitOpaqueType(goName, body)
+		e.emitOpaqueType(goName, td, body)
 		return
 	}
 
@@ -754,8 +795,12 @@ func (e *libEmitter) emitTypeDef(td spec.TypeDefIR) {
 	fmt.Fprintf(&e.body, "// %s is a type alias for %s.\ntype %s = %s\n\n", goName, body.String(), goName, goTy)
 }
 
-func (e *libEmitter) emitOpaqueType(goName string, body spec.Type) {
+func (e *libEmitter) emitOpaqueType(goName string, td spec.TypeDefIR, body spec.Type) {
 	e.useImport("errors")
+	tpDecl := typeParamDecl(td.Params)
+	fullType := goName + typeParamArgs(td.Params)
+	zeroLit := fullType + "{}"
+	body = e.unwrapAlias(body)
 	switch b := body.(type) {
 	case *spec.TBytes:
 		lo, hi := uint64(0), uint64(math.MaxUint64)
@@ -769,35 +814,39 @@ func (e *libEmitter) emitOpaqueType(goName string, body spec.Type) {
 		lenCondS := uint64RangeCond("uint64(len(s))", lo, hi)
 		lenCondRaw := uint64RangeCond("uint64(len(v.raw))", lo, hi)
 		if b.Kind == spec.BytesRaw {
-			fmt.Fprintf(&e.body, "// %s is an opaque bounded byte slice (%d..%d bytes).\ntype %s struct {\n\traw   []byte\n\tvalid bool\n}\n\n", goName, lo, hi, goName)
-			fmt.Fprintf(&e.body, "// New%s validates and defensively copies b.\nfunc New%s(b []byte) (%s, error) {\n", goName, goName, goName)
+			fmt.Fprintf(&e.body, "// %s is an opaque bounded byte slice (%d..%d bytes).\ntype %s%s struct {\n\traw   []byte\n\tvalid bool\n}\n\n", goName, lo, hi, goName, tpDecl)
+			fmt.Fprintf(&e.body, "// New%s validates and defensively copies b.\nfunc New%s%s(b []byte) (%s, error) {\n", goName, goName, tpDecl, fullType)
 			if lenCondB != "" {
 				e.useImport("fmt")
-				fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn %s{}, fmt.Errorf(\"invalid %s: length %%d outside [%d,%d]\", len(b))\n\t}\n", lenCondB, goName, goName, lo, hi)
+				fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn %s, fmt.Errorf(\"invalid %s: length %%d outside [%d,%d]\", len(b))\n\t}\n", lenCondB, zeroLit, goName, lo, hi)
 			}
-			fmt.Fprintf(&e.body, "\tcp := make([]byte, len(b))\n\tcopy(cp, b)\n\treturn %s{raw: cp, valid: true}, nil\n}\n\n", goName)
-			fmt.Fprintf(&e.body, "// Bytes returns a defensive copy of the underlying bytes.\nfunc (v %s) Bytes() []byte {\n\tcp := make([]byte, len(v.raw))\n\tcopy(cp, v.raw)\n\treturn cp\n}\n\n", goName)
-			fmt.Fprintf(&e.body, "func (v %s) IsValid() bool {\n\tif !v.valid {\n\t\treturn false\n\t}\n", goName)
+			fmt.Fprintf(&e.body, "\tcp := make([]byte, len(b))\n\tcopy(cp, b)\n\treturn %s{raw: cp, valid: true}, nil\n}\n\n", fullType)
+			fmt.Fprintf(&e.body, "// Bytes returns a defensive copy of the underlying bytes.\nfunc (v %s) Bytes() []byte {\n\tcp := make([]byte, len(v.raw))\n\tcopy(cp, v.raw)\n\treturn cp\n}\n\n", fullType)
+			if td.Derives[spec.PredEq] {
+				e.useImport("bytes")
+				fmt.Fprintf(&e.body, "// Equal reports whether v and other are equal %s values.\nfunc (v %s) Equal(other %s) bool {\n\treturn v.valid == other.valid && bytes.Equal(v.raw, other.raw)\n}\n\n", goName, fullType, fullType)
+			}
+			fmt.Fprintf(&e.body, "func (v %s) IsValid() bool {\n\tif !v.valid {\n\t\treturn false\n\t}\n", fullType)
 			if lenCondRaw != "" {
 				fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn false\n\t}\n", lenCondRaw)
 			}
-			fmt.Fprintf(&e.body, "\treturn true\n}\n\nfunc (v %s) Validate() error {\n\tif !v.IsValid() {\n\t\treturn errors.New(\"invalid %s\")\n\t}\n\treturn nil\n}\n\n", goName, goName)
+			fmt.Fprintf(&e.body, "\treturn true\n}\n\nfunc (v %s) Validate() error {\n\tif !v.IsValid() {\n\t\treturn errors.New(\"invalid %s\")\n\t}\n\treturn nil\n}\n\n", fullType, goName)
 			return
 		}
-		fmt.Fprintf(&e.body, "// %s is an opaque validated string (%d..%d bytes).\ntype %s struct {\n\traw   string\n\tvalid bool\n}\n\n", goName, lo, hi, goName)
-		fmt.Fprintf(&e.body, "func New%s(s string) (%s, error) {\n", goName, goName)
+		fmt.Fprintf(&e.body, "// %s is an opaque validated string (%d..%d bytes).\ntype %s%s struct {\n\traw   string\n\tvalid bool\n}\n\n", goName, lo, hi, goName, tpDecl)
+		fmt.Fprintf(&e.body, "func New%s%s(s string) (%s, error) {\n", goName, tpDecl, fullType)
 		if lenCondS != "" {
 			e.useImport("fmt")
-			fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn %s{}, fmt.Errorf(\"invalid %s: length %%d outside [%d,%d]\", len(s))\n\t}\n", lenCondS, goName, goName, lo, hi)
+			fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn %s, fmt.Errorf(\"invalid %s: length %%d outside [%d,%d]\", len(s))\n\t}\n", lenCondS, zeroLit, goName, lo, hi)
 		}
 		if b.Kind == spec.BytesUtf8 {
 			e.useImport("unicode/utf8")
-			fmt.Fprintf(&e.body, "\tif !utf8.ValidString(s) {\n\t\treturn %s{}, errors.New(\"invalid %s: not valid UTF-8\")\n\t}\n", goName, goName)
+			fmt.Fprintf(&e.body, "\tif !utf8.ValidString(s) {\n\t\treturn %s, errors.New(\"invalid %s: not valid UTF-8\")\n\t}\n", zeroLit, goName)
 		} else if b.Kind == spec.BytesAscii {
-			fmt.Fprintf(&e.body, "\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] > 0x7f {\n\t\t\treturn %s{}, errors.New(\"invalid %s: non-ASCII byte\")\n\t\t}\n\t}\n", goName, goName)
+			fmt.Fprintf(&e.body, "\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] > 0x7f {\n\t\t\treturn %s, errors.New(\"invalid %s: non-ASCII byte\")\n\t\t}\n\t}\n", zeroLit, goName)
 		}
-		fmt.Fprintf(&e.body, "\treturn %s{raw: s, valid: true}, nil\n}\n\nfunc (v %s) String() string { return v.raw }\n", goName, goName)
-		fmt.Fprintf(&e.body, "func (v %s) IsValid() bool {\n\tif !v.valid {\n\t\treturn false\n\t}\n", goName)
+		fmt.Fprintf(&e.body, "\treturn %s{raw: s, valid: true}, nil\n}\n\nfunc (v %s) String() string { return v.raw }\n", fullType, fullType)
+		fmt.Fprintf(&e.body, "func (v %s) IsValid() bool {\n\tif !v.valid {\n\t\treturn false\n\t}\n", fullType)
 		if lenCondRaw != "" {
 			fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn false\n\t}\n", lenCondRaw)
 		}
@@ -806,22 +855,25 @@ func (e *libEmitter) emitOpaqueType(goName string, body spec.Type) {
 		} else if b.Kind == spec.BytesAscii {
 			fmt.Fprintf(&e.body, "\tfor i := 0; i < len(v.raw); i++ {\n\t\tif v.raw[i] > 0x7f {\n\t\t\treturn false\n\t\t}\n\t}\n")
 		}
-		fmt.Fprintf(&e.body, "\treturn true\n}\n\nfunc (v %s) Validate() error {\n\tif !v.IsValid() {\n\t\treturn errors.New(\"invalid %s\")\n\t}\n\treturn nil\n}\n\n", goName, goName)
+		fmt.Fprintf(&e.body, "\treturn true\n}\n\nfunc (v %s) Validate() error {\n\tif !v.IsValid() {\n\t\treturn errors.New(\"invalid %s\")\n\t}\n\treturn nil\n}\n\n", fullType, goName)
 	default:
 		goTy := e.goType(body)
-		fmt.Fprintf(&e.body, "// %s is an opaque nominal type.\ntype %s struct {\n\traw   %s\n\tvalid bool\n}\n\nfunc New%s(v %s) (%s, error) {\n",
-			goName, goName, goTy, goName, goTy, goName)
-		e.emitValidationReturnZero("v", body, goName+"{}", "\t")
+		fmt.Fprintf(&e.body, "// %s is an opaque nominal type.\ntype %s%s struct {\n\traw   %s\n\tvalid bool\n}\n\nfunc New%s%s(v %s) (%s, error) {\n",
+			goName, goName, tpDecl, goTy, goName, tpDecl, goTy, fullType)
+		e.emitValidationReturnZero("v", body, zeroLit, "\t")
 		fmt.Fprintf(&e.body, "\treturn %s{raw: %s, valid: true}, nil\n}\n\nfunc (v %s) Value() %s { return %s }\nfunc (v %s) IsValid() bool { return v.valid }\nfunc (v %s) Validate() error {\n\tif !v.valid {\n\t\treturn errors.New(\"invalid %s\")\n\t}\n",
-			goName, e.copyExpr("v", body), goName, goTy, e.copyExpr("v.raw", body), goName, goName, goName)
+			fullType, e.copyExpr("v", body), fullType, goTy, e.copyExpr("v.raw", body), fullType, fullType, goName)
 		e.emitValidationStmt("v.raw", body, "\t")
 		fmt.Fprintf(&e.body, "\treturn nil\n}\n\n")
 	}
 }
 
 func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
+	defer e.pushTypeParams(cd.Params)()
 	goName := exportIdent(cd.ID.Name)
 	tagName := goName + "Tag"
+	tpDecl := typeParamDecl(cd.Params)
+	fullType := goName + typeParamArgs(cd.Params)
 
 	if isNullaryChoice(cd) {
 		e.useImport("fmt")
@@ -847,7 +899,7 @@ func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
 		fmt.Fprintf(&e.body, ")\n\n")
 	}
 
-	fmt.Fprintf(&e.body, "// %s is a closed choice with 1-based tags; its zero value is invalid.\ntype %s struct {\n\ttag %s\n", goName, goName, tagName)
+	fmt.Fprintf(&e.body, "// %s is a closed choice with 1-based tags; its zero value is invalid.\ntype %s%s struct {\n\ttag %s\n", goName, goName, tpDecl, tagName)
 	for _, v := range cd.Variants {
 		vPrefix := lowerIdent(v.Name)
 		for fi, f := range v.Fields {
@@ -857,10 +909,10 @@ func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
 	}
 	fmt.Fprintf(&e.body, "}\n\n")
 
-	fmt.Fprintf(&e.body, "// Tag returns the 1-based variant tag.\nfunc (v %s) Tag() %s { return v.tag }\n\n", goName, tagName)
-	fmt.Fprintf(&e.body, "// IsValid reports whether v has a valid non-zero tag.\nfunc (v %s) IsValid() bool {\n\treturn v.tag >= 1 && v.tag <= %d\n}\n\n", goName, len(cd.Variants))
+	fmt.Fprintf(&e.body, "// Tag returns the 1-based variant tag.\nfunc (v %s) Tag() %s { return v.tag }\n\n", fullType, tagName)
+	fmt.Fprintf(&e.body, "// IsValid reports whether v has a valid non-zero tag.\nfunc (v %s) IsValid() bool {\n\treturn v.tag >= 1 && v.tag <= %d\n}\n\n", fullType, len(cd.Variants))
 
-	fmt.Fprintf(&e.body, "// Validate checks that v has a valid tag and valid payload fields.\nfunc (v %s) Validate() error {\n\tswitch v.tag {\n", goName)
+	fmt.Fprintf(&e.body, "// Validate checks that v has a valid tag and valid payload fields.\nfunc (v %s) Validate() error {\n\tswitch v.tag {\n", fullType)
 	for _, v := range cd.Variants {
 		vPrefix := lowerIdent(v.Name)
 		fmt.Fprintf(&e.body, "\tcase %s%s:\n", tagName, exportIdent(v.Name))
@@ -875,38 +927,90 @@ func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
 	for _, v := range cd.Variants {
 		vExp := exportIdent(v.Name)
 		vPrefix := lowerIdent(v.Name)
-		params := make([]string, 0, len(v.Fields))
+
+		structFieldGo := make([]string, len(v.Fields))
 		for fi, f := range v.Fields {
-			fname := variantFieldName(f, fi)
-			params = append(params, fmt.Sprintf("%s %s", lowerIdent(fname), e.goType(f.Type)))
+			structFieldGo[fi] = e.goType(f.Type)
 		}
-		fmt.Fprintf(&e.body, "// New%s%s constructs a validated %s.%s variant.\nfunc New%s%s(%s) (%s, error) {\n",
-			goName, vExp, goName, vExp, goName, vExp, strings.Join(params, ", "), goName)
-		for fi, f := range v.Fields {
-			fname := variantFieldName(f, fi)
-			e.emitValidationReturnZero(lowerIdent(fname), f.Type, goName+"{}", "\t")
-		}
-		fmt.Fprintf(&e.body, "\treturn %s{\n\t\ttag: %s%s,\n", goName, tagName, vExp)
-		for fi, f := range v.Fields {
-			ln := lowerIdent(variantFieldName(f, fi))
-			fmt.Fprintf(&e.body, "\t\t%s_%s: %s,\n", vPrefix, ln, e.copyExpr(ln, f.Type))
-		}
-		fmt.Fprintf(&e.body, "\t}, nil\n}\n\n")
+
+		ctorBinders := choiceCtorBinders(cd, v)
+		ctorTPDecl := typeParamDecl(ctorBinders)
+		func() {
+			defer e.pushTypeParams(ctorBinders)()
+			ctorRetType := fullType
+			if len(v.RetArgs) == len(cd.Params) && len(cd.Params) > 0 {
+				var retTArgs []string
+				for i, ra := range v.RetArgs {
+					if isGoTypeKind(cd.Params[i].Kind) {
+						retTArgs = append(retTArgs, e.goType(ra.Type))
+					}
+				}
+				if len(retTArgs) > 0 {
+					ctorRetType = fmt.Sprintf("%s[%s]", goName, strings.Join(retTArgs, ", "))
+				} else {
+					ctorRetType = goName
+				}
+			}
+			ctorZeroLit := ctorRetType + "{}"
+
+			params := make([]string, 0, len(v.Fields))
+			useStructScope := make([]bool, len(v.Fields))
+			for fi, f := range v.Fields {
+				fname := variantFieldName(f, fi)
+				paramGo := e.goType(f.Type)
+				if structFieldGo[fi] != paramGo && structFieldGo[fi] != "any" {
+					paramGo = structFieldGo[fi]
+					useStructScope[fi] = true
+				}
+				params = append(params, fmt.Sprintf("%s %s", lowerIdent(fname), paramGo))
+			}
+			fmt.Fprintf(&e.body, "// New%s%s constructs a validated %s.%s variant.\nfunc New%s%s%s(%s) (%s, error) {\n",
+				goName, vExp, goName, vExp, goName, vExp, ctorTPDecl, strings.Join(params, ", "), ctorRetType)
+			for fi, f := range v.Fields {
+				fname := variantFieldName(f, fi)
+				if useStructScope[fi] {
+					restore := e.pushTypeParams(cd.Params)
+					e.emitValidationReturnZero(lowerIdent(fname), f.Type, ctorZeroLit, "\t")
+					restore()
+				} else {
+					e.emitValidationReturnZero(lowerIdent(fname), f.Type, ctorZeroLit, "\t")
+				}
+			}
+			fmt.Fprintf(&e.body, "\treturn %s{\n\t\ttag: %s%s,\n", ctorRetType, tagName, vExp)
+			for fi, f := range v.Fields {
+				ln := lowerIdent(variantFieldName(f, fi))
+				var copied string
+				if useStructScope[fi] {
+					restore := e.pushTypeParams(cd.Params)
+					copied = e.copyExpr(ln, f.Type)
+					restore()
+				} else {
+					copied = e.copyExpr(ln, f.Type)
+				}
+				fmt.Fprintf(&e.body, "\t\t%s_%s: %s,\n", vPrefix, ln, copied)
+			}
+			fmt.Fprintf(&e.body, "\t}, nil\n}\n\n")
+		}()
 
 		for fi, f := range v.Fields {
 			fname := variantFieldName(f, fi)
 			ln := lowerIdent(fname)
 			fExp := exportIdent(fname)
-			goTy := e.goType(f.Type)
+			goTy := structFieldGo[fi]
 			fmt.Fprintf(&e.body, "// %s%s returns the %s payload of %s.%s.\nfunc (v %s) %s%s() (%s, bool) {\n\tif v.tag != %s%s {\n\t\tvar zero %s\n\t\treturn zero, false\n\t}\n\treturn %s, true\n}\n\n",
-				vExp, fExp, fname, goName, vExp, goName, vExp, fExp, goTy, tagName, vExp, goTy, e.copyExpr(fmt.Sprintf("v.%s_%s", vPrefix, ln), f.Type))
+				vExp, fExp, fname, goName, vExp, fullType, vExp, fExp, goTy, tagName, vExp, goTy, e.copyExpr(fmt.Sprintf("v.%s_%s", vPrefix, ln), f.Type))
 		}
 	}
 }
 
 func (e *libEmitter) emitRecordDef(rd spec.RecordDefIR) {
+	defer e.pushTypeParams(rd.Params)()
 	goName := exportIdent(rd.ID.Name)
-	fmt.Fprintf(&e.body, "// %s is an immutable Fari 4 record.\ntype %s struct {\n", goName, goName)
+	tpDecl := typeParamDecl(rd.Params)
+	fullType := goName + typeParamArgs(rd.Params)
+	zeroLit := fullType + "{}"
+
+	fmt.Fprintf(&e.body, "// %s is an immutable Fari 4 record.\ntype %s%s struct {\n", goName, goName, tpDecl)
 	for _, f := range rd.Fields {
 		fmt.Fprintf(&e.body, "\t%s %s\n", lowerIdent(f.Name), e.goType(f.Type))
 	}
@@ -916,19 +1020,19 @@ func (e *libEmitter) emitRecordDef(rd spec.RecordDefIR) {
 	for _, f := range rd.Fields {
 		params = append(params, fmt.Sprintf("%s %s", lowerIdent(f.Name), e.goType(f.Type)))
 	}
-	fmt.Fprintf(&e.body, "// New%s validates all fields and constructs an immutable %s.\nfunc New%s(%s) (%s, error) {\n",
-		goName, goName, goName, strings.Join(params, ", "), goName)
+	fmt.Fprintf(&e.body, "// New%s validates all fields and constructs an immutable %s.\nfunc New%s%s(%s) (%s, error) {\n",
+		goName, goName, goName, tpDecl, strings.Join(params, ", "), fullType)
 	for _, f := range rd.Fields {
-		e.emitValidationReturnZero(lowerIdent(f.Name), f.Type, goName+"{}", "\t")
+		e.emitValidationReturnZero(lowerIdent(f.Name), f.Type, zeroLit, "\t")
 	}
-	fmt.Fprintf(&e.body, "\treturn %s{\n", goName)
+	fmt.Fprintf(&e.body, "\treturn %s{\n", fullType)
 	for _, f := range rd.Fields {
 		ln := lowerIdent(f.Name)
 		fmt.Fprintf(&e.body, "\t\t%s: %s,\n", ln, e.copyExpr(ln, f.Type))
 	}
 	fmt.Fprintf(&e.body, "\t}, nil\n}\n\n")
 
-	fmt.Fprintf(&e.body, "// Validate checks all fields of %s.\nfunc (r %s) Validate() error {\n", goName, goName)
+	fmt.Fprintf(&e.body, "// Validate checks all fields of %s.\nfunc (r %s) Validate() error {\n", goName, fullType)
 	for _, f := range rd.Fields {
 		e.emitValidationStmt("r."+lowerIdent(f.Name), f.Type, "\t")
 	}
@@ -939,7 +1043,7 @@ func (e *libEmitter) emitRecordDef(rd spec.RecordDefIR) {
 		fExp := exportIdent(f.Name)
 		goTy := e.goType(f.Type)
 		fmt.Fprintf(&e.body, "// %s returns the %s field of %s.\nfunc (r %s) %s() %s {\n\treturn %s\n}\n\n",
-			fExp, f.Name, goName, goName, fExp, goTy, e.copyExpr("r."+ln, f.Type))
+			fExp, f.Name, goName, fullType, fExp, goTy, e.copyExpr("r."+ln, f.Type))
 	}
 }
 
@@ -970,6 +1074,22 @@ func (e *libEmitter) goType(t spec.Type) string {
 			return "[]byte"
 		}
 		return "string"
+	case *spec.TVar:
+		if isGoTypeKind(x.Kind) && e.typeParams[x.Name] {
+			return exportIdent(x.Name)
+		}
+		return "any"
+	case *spec.TTuple:
+		if len(x.Elems) == 0 {
+			return "struct{}"
+		}
+		parts := make([]string, len(x.Elems))
+		for i, el := range x.Elems {
+			parts[i] = fmt.Sprintf("F%d %s", i, e.goType(el))
+		}
+		return fmt.Sprintf("struct{ %s }", strings.Join(parts, "; "))
+	case *spec.TRecord:
+		return "map[string]any"
 	case *spec.TSeq:
 		return "[]" + e.goType(x.Elem)
 	case *spec.TOption:
@@ -1020,7 +1140,12 @@ func (e *libEmitter) zeroValue(t spec.Type) string {
 			return "nil"
 		}
 		return `""`
-	case *spec.TSeq:
+	case *spec.TSeq, *spec.TRecord:
+		return "nil"
+	case *spec.TVar:
+		if gt := e.goType(orig); gt != "any" {
+			return fmt.Sprintf("*new(%s)", gt)
+		}
 		return "nil"
 	case *spec.TNominal:
 		if cd, ok := e.choices[x.ID.Name]; ok && isNullaryChoice(cd) {
@@ -1033,7 +1158,11 @@ func (e *libEmitter) zeroValue(t spec.Type) string {
 		}
 		return e.goType(orig) + "{}"
 	default:
-		return e.goType(orig) + "{}"
+		if gt := e.goType(orig); gt == "any" {
+			return "nil"
+		} else {
+			return gt + "{}"
+		}
 	}
 }
 
@@ -1062,67 +1191,7 @@ func (e *libEmitter) assemble() []byte {
 		}
 	}
 
+	e.writeHelpers(&out)
 	out.Write(e.body.Bytes())
 	return out.Bytes()
-}
-
-func variantFieldName(f spec.FieldIR, idx int) string {
-	if f.Name != "" {
-		return f.Name
-	}
-	return fmt.Sprintf("f%d", idx)
-}
-
-func isNullaryChoice(cd spec.ChoiceDefIR) bool {
-	for _, v := range cd.Variants {
-		if len(v.Fields) > 0 {
-			return false
-		}
-	}
-	return len(cd.Variants) > 0
-}
-
-func exportIdent(s string) string {
-	if s == "" {
-		return "X"
-	}
-	parts := strings.Split(s, "_")
-	var b strings.Builder
-	for _, p := range parts {
-		if p == "" {
-			continue
-		}
-		r := []rune(p)
-		r[0] = unicode.ToUpper(r[0])
-		b.WriteString(string(r))
-	}
-	if b.Len() == 0 {
-		return "X"
-	}
-	return b.String()
-}
-
-func lowerIdent(s string) string {
-	if s == "" {
-		return "v"
-	}
-	parts := strings.Split(s, "_")
-	var b strings.Builder
-	for i, p := range parts {
-		if p == "" {
-			continue
-		}
-		r := []rune(p)
-		if i == 0 {
-			r[0] = unicode.ToLower(r[0])
-		} else {
-			r[0] = unicode.ToUpper(r[0])
-		}
-		b.WriteString(string(r))
-	}
-	res := b.String()
-	if res == "" || token.Lookup(res) != token.IDENT {
-		return "f4_" + res
-	}
-	return res
 }

@@ -115,9 +115,9 @@ func (ctx *checkCtx) clone() *checkCtx {
 		isClosure:    ctx.isClosure,
 		closureOnce:  ctx.closureOnce,
 		parentCtx:    ctx.parentCtx,
-		capturedList: ctx.capturedList,
-		capturedRes:  ctx.capturedRes,
-		capturedSeen: ctx.capturedSeen,
+		capturedList: append([]spec.IRCapture(nil), ctx.capturedList...),
+		capturedRes:  append([]spec.ResourceEntry(nil), ctx.capturedRes...),
+		capturedSeen: make(map[string]bool, len(ctx.capturedSeen)),
 		isDecision:   ctx.isDecision,
 	}
 	for n, b := range ctx.gamma {
@@ -139,6 +139,9 @@ func (ctx *checkCtx) clone() *checkCtx {
 	for f, b := range ctx.frameRefs {
 		cp := *b
 		out.frameRefs[f] = &cp
+	}
+	for name, seen := range ctx.capturedSeen {
+		out.capturedSeen[name] = seen
 	}
 	return out
 }
@@ -511,6 +514,255 @@ func (c *checker) bindVar(ctx *checkCtx, name string, ty spec.Type, reuseOrig sp
 		ctx.gamma[name] = b
 	}
 	return b
+}
+
+type freeVarRef struct {
+	Name string
+	Span spec.Span
+}
+
+// hasLexicalVar reports whether name is bound in ctx or an enclosing closure scope.
+func hasLexicalVar(ctx *checkCtx, name string) bool {
+	for cur := ctx; cur != nil; cur = cur.parentCtx {
+		if _, ok := cur.gamma[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// collectClosureFreeVars returns unique free variable names referenced in x
+// in deterministic source order, respecting shadowing by parameters, patterns,
+// local bindings, and nested closures (T04-02).
+func collectClosureFreeVars(x *spec.ClosureExpr) []freeVarRef {
+	bound := make(map[string]bool, len(x.Params))
+	for _, p := range x.Params {
+		if p.Name != "" && p.Name != "_" {
+			bound[p.Name] = true
+		}
+	}
+	seen := map[string]bool{}
+	var out []freeVarRef
+
+	cloneBound := func(src map[string]bool) map[string]bool {
+		cp := make(map[string]bool, len(src)+4)
+		for k, v := range src {
+			cp[k] = v
+		}
+		return cp
+	}
+	addRef := func(name string, span spec.Span, b map[string]bool) {
+		if name == "" || name == "_" || b[name] || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, freeVarRef{Name: name, Span: span})
+	}
+
+	var walkExpr func(e spec.Expr, b map[string]bool)
+	var walkStmts func(stmts []spec.Stmt, b map[string]bool)
+	var walkPat func(p spec.Pattern, b map[string]bool)
+
+	walkPat = func(p spec.Pattern, b map[string]bool) {
+		if p == nil {
+			return
+		}
+		switch pt := p.(type) {
+		case *spec.VarPat:
+			if pt.Name != "" && pt.Name != "_" {
+				b[pt.Name] = true
+			}
+		case *spec.LitPat:
+			walkExpr(pt.Expr, b)
+		case *spec.RangePat:
+			walkExpr(pt.Low, b)
+			walkExpr(pt.High, b)
+		case *spec.CtorPat:
+			for _, a := range pt.Args {
+				walkPat(a, b)
+			}
+		case *spec.TuplePat:
+			for _, el := range pt.Elems {
+				walkPat(el, b)
+			}
+		}
+	}
+
+	walkStmts = func(stmts []spec.Stmt, b map[string]bool) {
+		for _, st := range stmts {
+			if st == nil {
+				continue
+			}
+			switch s := st.(type) {
+			case *spec.BindStmt:
+				walkExpr(s.Value, b)
+				walkPat(s.Pattern, b)
+			case *spec.ReturnStmt:
+				walkExpr(s.Value, b)
+			case *spec.ExprStmt:
+				walkExpr(s.Expr, b)
+			case *spec.IfStmt:
+				walkExpr(s.Cond, b)
+				walkStmts(s.Then, cloneBound(b))
+				walkStmts(s.Else, cloneBound(b))
+			case *spec.RepeatStmt:
+				walkStmts(s.Body, cloneBound(b))
+			case *spec.EncoreStmt:
+				walkStmts(s.Body, cloneBound(b))
+				hb := cloneBound(b)
+				if s.ErrVar != "" && s.ErrVar != "_" {
+					hb[s.ErrVar] = true
+				}
+				walkStmts(s.Handler, hb)
+			case *spec.RecourseHandlerStmt:
+				walkStmts(s.Body, cloneBound(b))
+				hb := cloneBound(b)
+				if s.ErrVar != "" && s.ErrVar != "_" {
+					hb[s.ErrVar] = true
+				}
+				walkStmts(s.Handler, hb)
+			case *spec.RecourseNoteStmt:
+				walkExpr(s.Value, b)
+			case *spec.UsingStmt:
+				walkExpr(s.Value, b)
+				ub := cloneBound(b)
+				if s.Name != "" && s.Name != "_" {
+					ub[s.Name] = true
+				}
+				walkStmts(s.Body, ub)
+			case *spec.ScopeStmt:
+				walkExpr(s.Issuer, b)
+				walkStmts(s.Body, cloneBound(b))
+			case *spec.OpenStmt:
+				walkExpr(s.Target, b)
+				ob := cloneBound(b)
+				if s.Binding != "" && s.Binding != "_" {
+					ob[s.Binding] = true
+				}
+				walkStmts(s.Body, ob)
+			case *spec.ExpectStmt:
+				walkExpr(s.Cond, b)
+			case *spec.ServeStmt:
+				walkExpr(s.Value, b)
+			case *spec.RulingStmt:
+				walkExpr(s.Payload, b)
+				walkExpr(s.Reason, b)
+			case *spec.FailStmt:
+				walkExpr(s.Message, b)
+			case *spec.FrameStmt:
+				walkExpr(s.Payload, b)
+				if s.Ref != "" {
+					addRef(s.Ref, s.Span, b)
+				}
+				if s.Target != "" && s.Target != "_" {
+					b[s.Target] = true
+				}
+			}
+		}
+	}
+
+	walkExpr = func(e spec.Expr, b map[string]bool) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *spec.IdentExpr:
+			if ex.Prefix == 0 && ex.Name == "None" {
+				return
+			}
+			addRef(ex.Name, ex.Span, b)
+		case *spec.TupleExpr:
+			for _, el := range ex.Elems {
+				walkExpr(el, b)
+			}
+		case *spec.ListExpr:
+			for _, el := range ex.Elems {
+				walkExpr(el, b)
+			}
+		case *spec.RecordExpr:
+			walkExpr(ex.Spread, b)
+			for _, f := range ex.Fields {
+				walkExpr(f.Value, b)
+			}
+		case *spec.FieldAccessExpr:
+			walkExpr(ex.Target, b)
+		case *spec.CallExpr:
+			walkExpr(ex.Callee, b)
+			for _, a := range ex.Args {
+				walkExpr(a, b)
+			}
+			for _, na := range ex.NamedArgs {
+				walkExpr(na.Value, b)
+			}
+		case *spec.UnaryExpr:
+			walkExpr(ex.Expr, b)
+		case *spec.BinaryExpr:
+			walkExpr(ex.Left, b)
+			walkExpr(ex.Right, b)
+		case *spec.IfExpr:
+			walkExpr(ex.Cond, b)
+			walkExpr(ex.Then, b)
+			walkExpr(ex.Else, b)
+		case *spec.MatchExpr:
+			for _, sc := range ex.Scrutinees {
+				walkExpr(sc, b)
+			}
+			for _, arm := range ex.Arms {
+				ab := cloneBound(b)
+				for _, pt := range arm.Patterns {
+					walkPat(pt, ab)
+				}
+				walkExpr(arm.Guard, ab)
+				walkExpr(arm.Body, ab)
+				walkStmts(arm.Stmts, ab)
+			}
+		case *spec.ClosureExpr:
+			cb := cloneBound(b)
+			for _, p := range ex.Params {
+				if p.Name != "" && p.Name != "_" {
+					cb[p.Name] = true
+				}
+			}
+			if len(ex.Stmts) > 0 {
+				walkStmts(ex.Stmts, cb)
+			} else {
+				walkExpr(ex.Body, cb)
+			}
+		case *spec.PackExpr:
+			walkExpr(ex.Value, b)
+		case *spec.OpenExpr:
+			walkExpr(ex.Target, b)
+			ob := cloneBound(b)
+			if ex.Binding != "" && ex.Binding != "_" {
+				ob[ex.Binding] = true
+			}
+			walkExpr(ex.Body, ob)
+		case *spec.FrameExpr:
+			walkExpr(ex.Payload, b)
+			if ex.Ref != "" {
+				addRef(ex.Ref, ex.Span, b)
+			}
+		case *spec.AscribeExpr:
+			walkExpr(ex.Expr, b)
+		case *spec.SendActorExpr:
+			walkExpr(ex.Target, b)
+			walkExpr(ex.Payload, b)
+		case *spec.AwaitExpr:
+			walkExpr(ex.Target, b)
+			walkExpr(ex.Timeout, b)
+		case *spec.TallyExpr:
+			walkExpr(ex.Target, b)
+			walkExpr(ex.Word, b)
+			walkExpr(ex.Quorum, b)
+		}
+	}
+
+	if len(x.Stmts) > 0 {
+		walkStmts(x.Stmts, bound)
+	} else {
+		walkExpr(x.Body, bound)
+	}
+	return out
 }
 
 // lookupVar finds a variable in ctx or captures it from an enclosing closure scope.

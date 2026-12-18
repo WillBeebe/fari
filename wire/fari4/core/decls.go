@@ -237,6 +237,10 @@ func (c *checker) checkDecls() {
 		}
 	}
 
+	// Register collected module records/choices/types with the codec registry
+	// before any DerivePacked1 calls in protocol transitions or refrain bodies (T06-09).
+	registerModuleCodecs(c.deps.Codecs, c.mod)
+
 	// Resolve protocols, inputs, and refrain signatures.
 	for _, d := range c.file.Decls {
 		switch x := d.(type) {
@@ -1002,6 +1006,15 @@ func staticArgRawName(a spec.StaticArgAST) string {
 		return a.Nat.Value
 	}
 	return ""
+}
+
+func registerModuleCodecs(reg spec.CodecRegistry, mod *spec.ModuleIR) {
+	if reg == nil || mod == nil {
+		return
+	}
+	if r, ok := reg.(interface{ RegisterModule(*spec.ModuleIR) }); ok && r != nil {
+		r.RegisterModule(mod)
+	}
 }
 
 // resolveTypeExpr resolves a surface TypeExpr into a normalized spec.Type while

@@ -696,9 +696,11 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 		valTy := unwrapNoLabel(c.resolveType(argTys[0], ctx.k))
 		family := "Packed1"
 		isStream := false
+		var targs []spec.StaticVal
 		if len(e.TypeArgs) > 0 {
 			if raw := staticArgRawName(e.TypeArgs[0]); raw != "" {
 				family = raw
+				targs = append(targs, spec.StaticVal{Kind: spec.Kind{Tag: spec.KindState}, State: raw})
 			}
 		}
 		if len(argIRs) >= 2 {
@@ -730,7 +732,7 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 			Low:  spec.NatConst(lo),
 			High: spec.NatConst(hi),
 		}, combinedLbl)
-		return &spec.IRPrim{Op: "encode", Args: argIRs, Type: resTy, Span: e.Span}, resTy
+		return &spec.IRPrim{Op: "encode", TypeArgs: targs, Args: argIRs, Type: resTy, Span: e.Span}, resTy
 
 	case "decode":
 		c.chargePrimCost(ctx, tableName, 1, e.Span)
@@ -753,19 +755,22 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 		c.chargePrimCost(ctx, tableName, 1, e.Span)
 		var target spec.Type = &spec.TPrim{Kind: spec.PrimUnit}
 		descID := "default"
+		var targs []spec.StaticVal
 		if len(e.TypeArgs) >= 1 {
 			if sv, ok := c.resolveStaticArg(e.TypeArgs[0], spec.Kind{Tag: spec.KindData}, ctx.k, 0); ok {
 				target = sv.Type
+				targs = append(targs, sv)
 			}
 		}
 		if len(e.TypeArgs) >= 2 {
 			descID = staticArgRawName(e.TypeArgs[1])
+			targs = append(targs, spec.StaticVal{Kind: spec.Kind{Tag: spec.KindState}, State: descID})
 		}
 		resTy := spec.WrapLabel(&spec.TResult{
 			Ok:  &spec.TPreserved{Elem: target, DescID: descID},
 			Err: builtinNominalType("DecodeFault"),
 		}, combinedLbl)
-		return &spec.IRPrim{Op: "decode_preserved", Args: argIRs, Type: resTy, Span: e.Span}, resTy
+		return &spec.IRPrim{Op: "decode_preserved", TypeArgs: targs, Args: argIRs, Type: resTy, Span: e.Span}, resTy
 
 	case "reemit":
 		c.chargePrimCost(ctx, tableName, 1, e.Span)

@@ -716,6 +716,11 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		if d := c.unifyScope(x.Mesh, y.Mesh, span); d != nil {
 			return d
 		}
+		if (x.ID != "" && y.ID != "" && x.ID != y.ID) ||
+			(x.From != "" && y.From != "" && x.From != y.From) ||
+			(x.To != "" && y.To != "" && x.To != y.To) {
+			return spec.NewDiag(spec.ErrScope, span, "ticket identity mismatch: %s vs %s", x, y)
+		}
 		return c.unify(x.Payload, y.Payload, k, facts, span)
 
 	case *spec.TRound:

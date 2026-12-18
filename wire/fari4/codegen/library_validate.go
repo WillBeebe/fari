@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -29,6 +30,9 @@ func (e *libEmitter) unwrapAlias(t spec.Type) spec.Type {
 		if _, isQty := body.(*spec.TQuantity); isQty {
 			return t
 		}
+		if len(td.Params) > 0 && len(nom.Args) == len(td.Params) {
+			body = substType(body, makeParamSubst(td.Params, nom.Args))
+		}
 		t = body
 	}
 	return t
@@ -43,6 +47,15 @@ func (e *libEmitter) needsCopy(t spec.Type) bool {
 	case *spec.TBytes:
 		return x.Kind == spec.BytesRaw
 	case *spec.TSeq:
+		return true
+	case *spec.TTuple:
+		for _, el := range x.Elems {
+			if e.needsCopy(el) {
+				return true
+			}
+		}
+		return false
+	case *spec.TRecord:
 		return true
 	case *spec.TOption:
 		return e.needsCopy(x.Elem)
@@ -83,6 +96,17 @@ func (e *libEmitter) copyExpr(expr string, t spec.Type) string {
 				elemTy, elemTy, elemTy, e.copyExpr("v", x.Elem), expr)
 		}
 		return fmt.Sprintf("append([]%s(nil), %s...)", elemTy, expr)
+	case *spec.TTuple:
+		if e.needsCopy(x) {
+			tupGo := e.goType(x)
+			fields := make([]string, len(x.Elems))
+			for i, el := range x.Elems {
+				fields[i] = fmt.Sprintf("F%d: %s", i, e.copyExpr(fmt.Sprintf("t.F%d", i), el))
+			}
+			return fmt.Sprintf("func(t %s) %s { return %s{%s} }(%s)", tupGo, tupGo, tupGo, strings.Join(fields, ", "), expr)
+		}
+	case *spec.TRecord:
+		return fmt.Sprintf("func(m map[string]any) map[string]any {\n\tif m == nil {\n\t\treturn nil\n\t}\n\tcp := make(map[string]any, len(m))\n\tfor k, v := range m {\n\t\tcp[k] = v\n\t}\n\treturn cp\n}(%s)", expr)
 	case *spec.TOption:
 		if e.needsCopy(x.Elem) {
 			elemTy := e.goType(x.Elem)
@@ -176,6 +200,17 @@ func (e *libEmitter) needsValidationDepth(t spec.Type, depth int) bool {
 			return true
 		}
 		return e.needsValidationDepth(x.Elem, depth+1)
+	case *spec.TTuple:
+		for _, el := range x.Elems {
+			if e.needsValidationDepth(el, depth+1) {
+				return true
+			}
+		}
+		return false
+	case *spec.TRecord:
+		return len(x.Fields) > 0
+	case *spec.TVar:
+		return true
 	default:
 		return false
 	}
@@ -374,6 +409,47 @@ func (e *libEmitter) emitValidation(expr string, t spec.Type, zeroRet, indent st
 			e.emitValidation(ev, x.Elem, zeroRet, indent+"\t", depth+1)
 			fmt.Fprintf(&e.body, "%s}\n", indent)
 		}
+	case *spec.TTuple:
+		if e.needsValidationDepth(x, depth) {
+			tv := e.freshTmp()
+			fmt.Fprintf(&e.body, "%s%s := %s\n", indent, tv, expr)
+			for i, el := range x.Elems {
+				if e.needsValidationDepth(el, depth+1) {
+					e.emitValidation(fmt.Sprintf("%s.F%d", tv, i), el, zeroRet, indent, depth+1)
+				}
+			}
+		}
+	case *spec.TRecord:
+		if len(x.Fields) > 0 {
+			e.useImport("errors")
+			mv := e.freshTmp()
+			fmt.Fprintf(&e.body, "%s%s := %s\n", indent, mv, expr)
+			for _, f := range x.Fields {
+				fGo := e.goType(f.Type)
+				rv := e.freshTmp()
+				ok1 := e.freshTmp()
+				fmt.Fprintf(&e.body, "%s%s, %s := %s[%q]\n%sif !%s {\n%s\t%s\n%s}\n",
+					indent, rv, ok1, mv, f.Name, indent, ok1, indent,
+					e.retErr(zeroRet, fmt.Sprintf("errors.New(%q)", "missing required record field "+f.Name)), indent)
+				vv := rv
+				if fGo != "any" {
+					vv = e.freshTmp()
+					ok2 := e.freshTmp()
+					fmt.Fprintf(&e.body, "%s%s, %s := %s.(%s)\n%sif !%s {\n%s\t%s\n%s}\n",
+						indent, vv, ok2, rv, fGo, indent, ok2, indent,
+						e.retErr(zeroRet, fmt.Sprintf("errors.New(%q)", "invalid type for record field "+f.Name)), indent)
+				}
+				if e.needsValidationDepth(f.Type, depth+1) {
+					e.emitValidation(vv, f.Type, zeroRet, indent, depth+1)
+				} else {
+					fmt.Fprintf(&e.body, "%s_ = %s\n", indent, vv)
+				}
+			}
+		}
+	case *spec.TVar:
+		e.needValidateAny = true
+		fmt.Fprintf(&e.body, "%sif err := f4ValidateAny(%s); err != nil {\n%s\t%s\n%s}\n",
+			indent, expr, indent, e.retErr(zeroRet, "err"), indent)
 	}
 }
 

@@ -190,6 +190,10 @@ func (r *rechecker) recheckCase(e *spec.IRCase, env *recheckEnv) spec.Type {
 			_, gLbl := spec.UnwrapLabel(gTy)
 			aEnv.pc = aEnv.pc.Meet(gLbl)
 			scLbl = scLbl.Meet(gLbl)
+			tf, _ := extractIRCondFacts(arm.Guard)
+			for _, f := range tf {
+				aEnv.addFact(f)
+			}
 		}
 		gotArm := r.recheckExpr(arm.Body, aEnv)
 		if !arm.IsRest {

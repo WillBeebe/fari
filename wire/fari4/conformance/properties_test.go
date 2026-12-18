@@ -307,8 +307,10 @@ end
 	})
 
 	t.Run("recursive_range_arith", func(t *testing.T) {
+		// D counts allowed body entries on a call chain (docs/fari4/03-bounds.md):
+		// count_down(6) enters the body 7 times (6, 5, 4, 3, 2, 1, 0).
 		const src = `fari 4
-refrain count_down(n: Range<0,6>) -> Range<0,6> ! {} depth 6
+refrain count_down(n: Range<0,6>) -> Range<0,6> ! {} depth 7
     if n == 0
         return 0
     end

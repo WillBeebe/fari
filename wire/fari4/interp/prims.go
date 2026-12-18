@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
-	"sort"
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
@@ -414,22 +413,29 @@ func (rt *Runtime) evalPrim(e *spec.IRPrim) (stepOutcome, error) {
 		if len(args) != 1 {
 			return stepOutcome{}, spec.NewDiag(spec.ErrType, e.Span, "freeze expects 1 arg")
 		}
-		return normalOutcome(args[0]), nil
+		var n uint64
+		switch args[0].Kind {
+		case ValList:
+			n = uint64(len(args[0].Elems))
+		case ValGlyphWord:
+			n = uint64(len(args[0].Glyphs))
+		default:
+			return stepOutcome{}, spec.NewDiag(spec.ErrType, e.Span, "freeze expects 1 Seq arg, got %s", args[0].Kind)
+		}
+		inner := args[0]
+		return normalOutcome(Value{
+			Kind:       ValExistential,
+			Witness:    spec.StaticVal{Kind: spec.Kind{Tag: spec.KindNat}, Nat: spec.NatConst(n)},
+			Inner:      &inner,
+			Label:      inner.Label,
+			Provenance: ProvenanceSimulated,
+		}), nil
 
 	case "fields":
 		if len(args) != 1 || args[0].Kind != ValRecord {
 			return stepOutcome{}, spec.NewDiag(spec.ErrType, e.Span, "fields expects 1 Record arg")
 		}
-		keys := make([]string, 0, len(args[0].Fields))
-		for k := range args[0].Fields {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		out := make([]Value, len(keys))
-		for i, k := range keys {
-			out[i] = StringVal(k)
-		}
-		return normalOutcome(ListVal(out...)), nil
+		return normalOutcome(RecordVal(args[0].Fields).WithLabel(args[0].Label)), nil
 
 	case "narrow":
 		if len(args) < 1 || args[0].Kind != ValUint {

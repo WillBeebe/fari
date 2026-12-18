@@ -1973,3 +1973,445 @@ func TestConversationsActorsCodecsPatchesAndPrograms(t *testing.T) {
 		}}}, prof, spec.ErrBudget)
 	})
 }
+
+type recordingCodecs struct {
+	fakeCodecs
+	registered map[string]bool
+	calls      int
+}
+
+func (r *recordingCodecs) RegisterModule(mod *spec.ModuleIR) {
+	r.calls++
+	if r.registered == nil {
+		r.registered = map[string]bool{}
+	}
+	for _, rd := range mod.Records {
+		r.registered[rd.ID.Name] = true
+	}
+	for _, ch := range mod.Choices {
+		r.registered[ch.ID.Name] = true
+	}
+}
+
+func (r *recordingCodecs) DerivePacked1(t spec.Type, carrier string, span spec.Span) (spec.CodecDescriptor, *spec.Diag) {
+	if nm, ok := unwrapNoLabel(t).(*spec.TNominal); ok && !r.registered[nm.ID.Name] {
+		return spec.CodecDescriptor{}, spec.NewDiag(spec.ErrCodec, span, "unregistered nominal %s", nm.ID.Name)
+	}
+	return r.fakeCodecs.DerivePacked1(t, carrier, span)
+}
+
+func TestStage4CoreFixes(t *testing.T) {
+	prof := spec.DefaultProfile()
+
+	// 1. T06-09: same-module nominals are registered with Codecs before DerivePacked1.
+	t.Run("register_module_codecs_before_derive", func(t *testing.T) {
+		f := &spec.File{
+			Module: "t0609_reg",
+			Decls: []spec.Decl{
+				&spec.RecordDecl{Name: "Door", Fields: []spec.FieldAST{{Name: "open", Type: namedT("Bool")}}, Span: sp(1)},
+				&spec.RefrainDecl{
+					Name: "mk",
+					Ret:  namedT("Codec", argT(namedT("Door")), argT(namedT("Glyph", argN("16"))), argN("1"), argN("16")),
+					Body: []spec.Stmt{&spec.ReturnStmt{Value: callT("derive_packed1", []spec.StaticArgAST{argT(namedT("Door"))}), Span: sp(2)}},
+					Span: sp(2),
+				},
+			},
+		}
+		rc := &recordingCodecs{}
+		deps := testDeps()
+		deps.Codecs = rc
+		mod, diags := Check(f, deps, prof)
+		if diags.HasErrors() {
+			t.Fatalf("expected Check admit with registered Door, got:\n%s", diags.Error())
+		}
+		if rc.calls == 0 || !rc.registered["Door"] {
+			t.Fatalf("expected RegisterModule to register Door, calls=%d registered=%v", rc.calls, rc.registered)
+		}
+		// Recheck with a fresh registry must also call RegisterModule before deriving.
+		rc2 := &recordingCodecs{}
+		deps2 := testDeps()
+		deps2.Codecs = rc2
+		if rd := Recheck(mod, deps2, prof); rd.HasErrors() {
+			t.Fatalf("expected Recheck admit with fresh registry, got:\n%s", rd.Error())
+		}
+		if !rc2.registered["Door"] {
+			t.Fatalf("expected Recheck to register Door")
+		}
+	})
+
+	// 2 & 3. Empty surface DescID and TTicket.{ID,From,To} match synthesized values;
+	// distinct non-empty values MUST still fail in both unify and alphaEqualType.
+	t.Run("codec_preserved_and_ticket_identity_matching", func(t *testing.T) {
+		boolTy := &spec.TPrim{Kind: spec.PrimBool}
+		g16 := &spec.TPrim{Kind: spec.PrimGlyph, Alphabet: 16}
+		cEmpty := &spec.TCodec{Elem: boolTy, Alphabet: g16, Low: spec.NatConst(1), High: spec.NatConst(1)}
+		cA := &spec.TCodec{Elem: boolTy, Alphabet: g16, Low: spec.NatConst(1), High: spec.NatConst(1), DescID: "aaa"}
+		cB := &spec.TCodec{Elem: boolTy, Alphabet: g16, Low: spec.NatConst(1), High: spec.NatConst(1), DescID: "bbb"}
+		if !alphaEqualType(cEmpty, cA) || !alphaEqualType(cA, cEmpty) || !alphaEqualType(cA, cA) {
+			t.Fatalf("expected empty TCodec.DescID to match non-empty in alphaEqualType")
+		}
+		if alphaEqualType(cA, cB) {
+			t.Fatalf("expected distinct non-empty TCodec.DescID to fail alphaEqualType")
+		}
+		// Symmetric public TLabeled wrapper must also match empty DescID.
+		if !alphaEqualType(cA, &spec.TLabeled{Inner: cEmpty, Label: spec.PublicLabel()}) {
+			t.Fatalf("expected TCodec to match public-labeled TCodec with empty DescID")
+		}
+
+		pEmpty := &spec.TPreserved{Elem: boolTy}
+		pA := &spec.TPreserved{Elem: boolTy, DescID: "aaa"}
+		pB := &spec.TPreserved{Elem: boolTy, DescID: "bbb"}
+		if !alphaEqualType(pEmpty, pA) || !alphaEqualType(pA, pEmpty) {
+			t.Fatalf("expected empty TPreserved.DescID to match non-empty in alphaEqualType")
+		}
+		if alphaEqualType(pA, pB) {
+			t.Fatalf("expected distinct non-empty TPreserved.DescID to fail alphaEqualType")
+		}
+
+		tEmpty := &spec.TTicket{Mesh: "M", Payload: boolTy}
+		tSynth := &spec.TTicket{Mesh: "M", ID: "tkt#1", From: "alice", To: "bob", Payload: boolTy}
+		tDiffID := &spec.TTicket{Mesh: "M", ID: "tkt#2", From: "alice", To: "bob", Payload: boolTy}
+		tDiffFrom := &spec.TTicket{Mesh: "M", ID: "tkt#1", From: "eve", To: "bob", Payload: boolTy}
+		tDiffTo := &spec.TTicket{Mesh: "M", ID: "tkt#1", From: "alice", To: "eve", Payload: boolTy}
+		if !alphaEqualType(tEmpty, tSynth) || !alphaEqualType(tSynth, tEmpty) || !alphaEqualType(tSynth, tSynth) {
+			t.Fatalf("expected empty TTicket.{ID,From,To} to match synthesized TTicket in alphaEqualType")
+		}
+		chk := newChecker(&spec.File{Module: "tkt"}, testDeps(), prof)
+		se := newStaticEnv(nil)
+		if d := chk.unify(tEmpty, tSynth, se, nil, sp(1)); d != nil {
+			t.Fatalf("expected empty TTicket fields to unify with synthesized, got %s", d)
+		}
+		for _, pair := range []struct {
+			name string
+			rhs  *spec.TTicket
+		}{
+			{"ID", tDiffID},
+			{"From", tDiffFrom},
+			{"To", tDiffTo},
+		} {
+			if alphaEqualType(tSynth, pair.rhs) {
+				t.Fatalf("expected distinct non-empty TTicket.%s to fail alphaEqualType", pair.name)
+			}
+			if d := chk.unify(tSynth, pair.rhs, se, nil, sp(1)); d == nil || d.Code != spec.ErrScope {
+				t.Fatalf("expected distinct non-empty TTicket.%s to fail unify with F4-SCOPE, got %v", pair.name, d)
+			}
+		}
+	})
+
+	// 4. T04-02: Once closure settling linear Ticket across if/else and match arms,
+	// vs rejecting omitted arm and rejecting outer reuse after capture.
+	t.Run("once_closure_branch_capture_and_companions", func(t *testing.T) {
+		mkFile := func(name string, stmts []spec.Stmt, extra []spec.Stmt) *spec.File {
+			body := []spec.Stmt{
+				&spec.BindStmt{
+					Pattern: &spec.VarPat{Name: "cb"},
+					Value:   &spec.ClosureExpr{Once: true, Ret: namedT("Unit"), Stmts: stmts, Span: sp(2)},
+					Span:    sp(2),
+				},
+			}
+			body = append(body, extra...)
+			body = append(body, &spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(6)}, Span: sp(6)})
+			return &spec.File{
+				Module: name,
+				Decls: []spec.Decl{&spec.RefrainDecl{
+					Name: "f",
+					Args: []spec.FieldAST{
+						{Name: "flag", Type: namedT("Bool")},
+						{Name: "t", Type: namedT("Ticket")},
+					},
+					Ret:     namedT("Unit"),
+					Effects: &spec.EffectRowAST{Items: []spec.EffectAST{{Kind: "await"}}},
+					Body:    body,
+					Span:    sp(1),
+				}},
+			}
+		}
+		settle := &spec.BindStmt{Pattern: &spec.WildPat{Span: sp(3)}, Value: call("await", ident("t")), Span: sp(3)}
+		invoke := &spec.ExprStmt{Expr: call("cb"), Span: sp(5)}
+
+		// Both if/else arms settle t -> admit.
+		assertAdmit(t, mkFile("t0402_if_ok", []spec.Stmt{
+			&spec.IfStmt{Cond: ident("flag"), Then: []spec.Stmt{settle}, Else: []spec.Stmt{settle}, Span: sp(3)},
+			&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(4)}, Span: sp(4)},
+		}, []spec.Stmt{invoke}), prof)
+
+		// Both match arms settle t -> admit.
+		assertAdmit(t, mkFile("t0402_match_ok", []spec.Stmt{
+			&spec.ExprStmt{
+				Expr: &spec.MatchExpr{
+					Scrutinees: []spec.Expr{ident("flag")},
+					Arms: []spec.MatchArm{
+						{Patterns: []spec.Pattern{&spec.LitPat{Expr: &spec.BoolLitExpr{Value: true}}}, Stmts: []spec.Stmt{settle}, Span: sp(3)},
+						{Patterns: []spec.Pattern{&spec.WildPat{Span: sp(3)}}, Stmts: []spec.Stmt{settle}, Span: sp(3)},
+					},
+					Span: sp(3),
+				},
+				Span: sp(3),
+			},
+			&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(4)}, Span: sp(4)},
+		}, []spec.Stmt{invoke}), prof)
+
+		// Match arm omitting settle leaves t inconsistent -> F4-USE.
+		assertReject(t, mkFile("t0402_match_missing_arm", []spec.Stmt{
+			&spec.ExprStmt{
+				Expr: &spec.MatchExpr{
+					Scrutinees: []spec.Expr{ident("flag")},
+					Arms: []spec.MatchArm{
+						{Patterns: []spec.Pattern{&spec.LitPat{Expr: &spec.BoolLitExpr{Value: true}}}, Stmts: []spec.Stmt{settle}, Span: sp(3)},
+						{Patterns: []spec.Pattern{&spec.WildPat{Span: sp(3)}}, Body: &spec.UnitLitExpr{Span: sp(3)}, Span: sp(3)},
+					},
+					Span: sp(3),
+				},
+				Span: sp(3),
+			},
+			&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(4)}, Span: sp(4)},
+		}, []spec.Stmt{invoke}), prof, spec.ErrUse)
+
+		// Companion: omitting else leaves t unsettled -> F4-USE.
+		assertReject(t, mkFile("t0402_if_missing_else", []spec.Stmt{
+			&spec.IfStmt{Cond: ident("flag"), Then: []spec.Stmt{settle}, Span: sp(3)},
+			&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(4)}, Span: sp(4)},
+		}, []spec.Stmt{invoke}), prof, spec.ErrUse)
+
+		// Outer reuse after Once capture -> F4-USE.
+		assertReject(t, mkFile("t0402_outer_reuse", []spec.Stmt{
+			&spec.IfStmt{Cond: ident("flag"), Then: []spec.Stmt{settle}, Else: []spec.Stmt{settle}, Span: sp(3)},
+			&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(4)}, Span: sp(4)},
+		}, []spec.Stmt{settle, invoke}), prof, spec.ErrUse)
+	})
+
+	// 5. elabList wraps strictly narrower unannotated elements in label-preserving IRCoerce.
+	t.Run("elab_list_widening_preserves_label", func(t *testing.T) {
+		f := &spec.File{
+			Module: "t0526_list",
+			Decls: []spec.Decl{&spec.RefrainDecl{
+				Name: "widen",
+				Args: []spec.FieldAST{
+					{Name: "secret", Type: &spec.LabeledTypeExpr{Inner: namedT("Range", argN("1"), argN("1")), Label: spec.LabelAST{Readers: []string{"alice"}}, Span: sp(1)}},
+				},
+				Ret: namedT("Unit"),
+				Body: []spec.Stmt{
+					&spec.BindStmt{
+						Pattern: &spec.VarPat{Name: "xs"},
+						Value:   &spec.ListExpr{Elems: []spec.Expr{ident("secret"), intLit("2", "")}, Span: sp(2)},
+						Span:    sp(2),
+					},
+					&spec.BindStmt{
+						Pattern: &spec.VarPat{Name: "opts"},
+						Value: &spec.ListExpr{Elems: []spec.Expr{
+							call("Some", &spec.StringLitExpr{Value: "abc", Span: sp(3)}),
+							call("Some", &spec.StringLitExpr{Value: "", Span: sp(3)}),
+						}, Span: sp(3)},
+						Span: sp(3),
+					},
+					&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(4)}, Span: sp(4)},
+				},
+				Span: sp(1),
+			}},
+		}
+		mod := assertAdmit(t, f, prof)
+		letXS, ok := mod.Refrains[0].Body.(*spec.IRLet)
+		if !ok {
+			t.Fatalf("expected IRLet for xs, got %T", mod.Refrains[0].Body)
+		}
+		lst, ok := letXS.Value.(*spec.IRList)
+		if !ok || len(lst.Elems) != 2 {
+			t.Fatalf("expected 2-elem IRList, got %T", letXS.Value)
+		}
+		co, ok := lst.Elems[0].(*spec.IRCoerce)
+		if !ok {
+			t.Fatalf("expected IRCoerce wrapping narrower secret element, got %T", lst.Elems[0])
+		}
+		_, toLbl := spec.UnwrapLabel(co.To)
+		if toLbl.Kind == spec.LabelPublic || !strings.Contains(toLbl.String(), "alice") {
+			t.Fatalf("expected IRCoerce.To to preserve alice label, got %s", toLbl)
+		}
+	})
+
+	// 6. elabPositionalRecordCtor seeds generic params from expected type for empty/polymorphic fields.
+	t.Run("positional_generic_record_ctor_seeded_from_expected", func(t *testing.T) {
+		decls := []spec.Decl{
+			&spec.TypeDecl{Opaque: true, Name: "Line", Body: namedT("Utf8", argN("1"), argN("64")), Derives: []string{"Data"}, Span: sp(1)},
+			&spec.ChoiceDecl{
+				Name:   "Verdict",
+				Params: []spec.BinderAST{binder("T", "Data")},
+				Variants: []spec.VariantAST{
+					{Name: "Grant", Payload: []spec.PayloadAST{{Name: "val", Type: namedT("T")}}, Span: sp(2)},
+				},
+				Span: sp(2),
+			},
+			&spec.RecordDecl{
+				Name:   "Ruling",
+				Params: []spec.BinderAST{binder("T", "Data")},
+				Fields: []spec.FieldAST{
+					{Name: "verdict", Type: namedT("Verdict", argT(namedT("T")))},
+					{Name: "reason", Type: namedT("Line")},
+					{Name: "notes", Type: namedT("Window", argT(namedT("T")), argN("4"))},
+				},
+				Span: sp(3),
+			},
+		}
+		okDecls := append(append([]spec.Decl(nil), decls...), &spec.RefrainDecl{
+			Name: "ok_ruling",
+			Ret:  namedT("Ruling", argT(namedT("Bool"))),
+			Body: []spec.Stmt{&spec.ReturnStmt{
+				Value: call("Ruling", call("Grant", &spec.BoolLitExpr{Value: true}), call("line", &spec.StringLitExpr{Value: "ok", Span: sp(4)}), &spec.ListExpr{Span: sp(4)}),
+				Span:  sp(4),
+			}},
+			Span: sp(4),
+		}, &spec.RefrainDecl{
+			Name: "ok_poly_ruling",
+			Ret:  namedT("Ruling", argT(namedT("Option", argT(namedT("Bool"))))),
+			Body: []spec.Stmt{&spec.ReturnStmt{
+				Value: call("Ruling", call("Grant", ident("None")), call("line", &spec.StringLitExpr{Value: "ok", Span: sp(5)}), &spec.ListExpr{Span: sp(5)}),
+				Span:  sp(5),
+			}},
+			Span: sp(5),
+		})
+		assertAdmit(t, &spec.File{Module: "pos_rec_ok", Decls: okDecls}, prof)
+
+		// Nearest negative exception: wrong element type in positional field -> F4-TYPE.
+		badDecls := append(append([]spec.Decl(nil), decls...), &spec.RefrainDecl{
+			Name: "bad_ruling",
+			Ret:  namedT("Ruling", argT(namedT("Bool"))),
+			Body: []spec.Stmt{&spec.ReturnStmt{
+				Value: call("Ruling", call("Grant", &spec.BoolLitExpr{Value: true}), call("line", &spec.StringLitExpr{Value: "ok", Span: sp(6)}), &spec.ListExpr{Elems: []spec.Expr{intLit("1", "")}, Span: sp(6)}),
+				Span:  sp(6),
+			}},
+			Span: sp(6),
+		})
+		assertReject(t, &spec.File{Module: "pos_rec_bad", Decls: badDecls}, prof, spec.ErrType)
+
+		// Unannotated empty list with no expected type -> F4-INFER.
+		unannDecls := append(append([]spec.Decl(nil), decls...), &spec.RefrainDecl{
+			Name: "unann_ruling",
+			Ret:  namedT("Unit"),
+			Body: []spec.Stmt{
+				&spec.BindStmt{
+					Pattern: &spec.VarPat{Name: "r"},
+					Value:   call("Ruling", call("Grant", ident("None")), call("line", &spec.StringLitExpr{Value: "ok", Span: sp(7)}), &spec.ListExpr{Span: sp(7)}),
+					Span:    sp(7),
+				},
+				&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(8)}, Span: sp(8)},
+			},
+			Span: sp(7),
+		})
+		assertReject(t, &spec.File{Module: "pos_rec_unann", Decls: unannDecls}, prof, spec.ErrInfer)
+	})
+
+	// 7. Shadowed binding in surviving branch must not leak val# facts onto outer binding.
+	t.Run("recheck_branch_fact_shadowing_guard", func(t *testing.T) {
+		r := newRechecker(&spec.ModuleIR{}, testDeps(), prof)
+		dst := newRecheckEnv(spec.PureEffects(), &spec.TPrim{Kind: spec.PrimUnit})
+		r.bindRecheckVar(dst, "n", &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(10)}, "", sp(1))
+		dead := dst.clone()
+		dead.unreachable = true
+		alive := dst.clone()
+		r.bindRecheckVar(alive, "n", &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(5), High: spec.NatConst(5)}, "", sp(2))
+		r.mergeRecheckBranches(dst, dead, alive, sp(2))
+		leaked := spec.CEq(spec.NatVar("val#n"), spec.NatConst(5)).String()
+		if dst.factSet[leaked] {
+			t.Fatalf("shadowed branch fact %q leaked into outer env", leaked)
+		}
+	})
+
+	// 8 & 9. Codec & cost tampering rejected with F4-PROOF; nil deps.Codecs handled cleanly.
+	t.Run("recheck_codec_cost_tampering_and_nil_codecs", func(t *testing.T) {
+		deps := testDeps()
+		boolTy := &spec.TPrim{Kind: spec.PrimBool}
+		unitTy := &spec.TPrim{Kind: spec.PrimUnit}
+		g16 := &spec.TPrim{Kind: spec.PrimGlyph, Alphabet: 16}
+
+		// Forged derive_packed1 TCodec.DescID and inverted CodecDescs bounds -> F4-PROOF.
+		desc, diag := deps.Codecs.DerivePacked1(boolTy, "nibbles", sp(1))
+		if diag != nil {
+			t.Fatal(diag)
+		}
+		mkCodecMod := func(descID string, minU, maxU uint64, dig string) *spec.ModuleIR {
+			cd := desc
+			cd.MinUnits = minU
+			cd.MaxUnits = maxU
+			cd.Digest = dig
+			return &spec.ModuleIR{
+				Module:     "codec_tamper",
+				Profile:    prof,
+				CodecDescs: []spec.CodecDescriptor{cd},
+				Refrains: []spec.RefrainIR{{
+					Name: "c",
+					Ret:  &spec.TCodec{Elem: boolTy, Alphabet: g16, Low: spec.NatConst(desc.MinUnits), High: spec.NatConst(desc.MaxUnits)},
+					Cost: spec.CostSummary{Cumulative: map[string]*big.Int{"steps": big.NewInt(100)}, Depth: 1},
+					Body: &spec.IRPrim{
+						Op:       "derive_packed1",
+						TypeArgs: []spec.StaticVal{{Kind: spec.Kind{Tag: spec.KindType}, Type: boolTy}},
+						Type:     &spec.TCodec{Elem: boolTy, Alphabet: g16, Low: spec.NatConst(desc.MinUnits), High: spec.NatConst(desc.MaxUnits), DescID: descID},
+						Span:     sp(2),
+					},
+					Span: sp(1),
+				}},
+			}
+		}
+		if rd := Recheck(mkCodecMod(desc.Digest, desc.MinUnits, desc.MaxUnits, desc.Digest), deps, prof); rd.HasErrors() {
+			t.Fatalf("expected valid codec module to pass, got: %s", rd.Error())
+		}
+		if rd := Recheck(mkCodecMod(strings.Repeat("f", 64), desc.MinUnits, desc.MaxUnits, desc.Digest), deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on forged TCodec.DescID, got: %s", rd.Error())
+		}
+		if rd := Recheck(mkCodecMod(desc.Digest, desc.MinUnits, desc.MaxUnits, strings.Repeat("0", 64)), deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on forged CodecDescs digest, got: %s", rd.Error())
+		}
+		if rd := Recheck(mkCodecMod(desc.Digest, 20, 1, desc.Digest), deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on inverted CodecDescs bounds, got: %s", rd.Error())
+		}
+		// nil deps.Codecs must not panic and must still reject inverted bounds.
+		nilDeps := deps
+		nilDeps.Codecs = nil
+		if rd := Recheck(mkCodecMod(desc.Digest, 20, 1, desc.Digest), nilDeps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on inverted bounds with nil Codecs, got: %s", rd.Error())
+		}
+
+		// Understated steps and recursive depth/local-cost mismatch -> F4-PROOF.
+		playEff := spec.NewEffectRow([]spec.Effect{{Kind: spec.EffPlay}}, "")
+		underMod := &spec.ModuleIR{
+			Module:  "cost_under",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name:    "p",
+				Ret:     unitTy,
+				Effects: playEff,
+				Cost:    spec.CostSummary{Cumulative: map[string]*big.Int{"steps": big.NewInt(0)}, Depth: 1},
+				Body:    &spec.IRPrim{Op: "play_cue", Effects: playEff, Type: unitTy, Span: sp(2)},
+				Span:    sp(1),
+			}},
+		}
+		if rd := Recheck(underMod, deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on understated steps, got: %s", rd.Error())
+		}
+
+		d := uint64(5)
+		recMod := &spec.ModuleIR{
+			Module:  "cost_rec",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name:        "r",
+				Args:        []spec.ParamIR{{Name: "b", Type: boolTy}},
+				Ret:         boolTy,
+				IsRecursive: true,
+				Depth:       &d,
+				LocalCost:   10,
+				Branching:   1,
+				Fallback:    1,
+				Cost:        spec.CostSummary{Cumulative: map[string]*big.Int{"steps": big.NewInt(3)}, Depth: 0},
+				Body: &spec.IRIf{
+					Cond: &spec.IRCopy{Name: "b", Type: boolTy},
+					Then: &spec.IRApply{FnName: "r", Args: []spec.ExprIR{&spec.IRConst{Kind: spec.ConstBool, Bool: false, Type: boolTy}}, Type: boolTy},
+					Else: &spec.IRConst{Kind: spec.ConstBool, Bool: true, Type: boolTy},
+					Type: boolTy,
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(recMod, deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on understated recursive Cost, got: %s", rd.Error())
+		}
+	})
+}

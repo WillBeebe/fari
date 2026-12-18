@@ -145,6 +145,7 @@ func EmitGoExec(mod *spec.ModuleIR, src []byte, digest string) ([]byte, *spec.Di
 			out.WriteString(")\n\n")
 		}
 	}
+	e.writeHelpers(&out)
 	out.Write(e.body.Bytes())
 	out.Write(mainBuf.Bytes())
 

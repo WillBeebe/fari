@@ -16,7 +16,13 @@ func (e *libEmitter) refrainGoName(name string) string {
 }
 
 func (e *libEmitter) emitRefrain(ref spec.RefrainIR) *spec.Diag {
+	defer e.pushTypeParams(ref.Params)()
+	prevRet := e.curRet
+	e.curRet = ref.Ret
+	defer func() { e.curRet = prevRet }()
+
 	goName := e.refrainGoName(ref.Name)
+	tpDecl := typeParamDecl(ref.Params)
 	retTy := e.goType(ref.Ret)
 	zeroRet := e.zeroValue(ref.Ret)
 
@@ -33,16 +39,20 @@ func (e *libEmitter) emitRefrain(ref spec.RefrainIR) *spec.Diag {
 		}
 	}
 
-	fmt.Fprintf(&e.body, "// %s evaluates the Fari 4 %s %q with checked inbound validation.\nfunc %s(%s) (%s, error) {\n",
-		goName, refrainKindWord(ref.IsDecision), ref.Name, goName, strings.Join(params, ", "), retTy)
+	fmt.Fprintf(&e.body, "// %s evaluates the Fari 4 %s %q with checked inbound validation.\nfunc %s%s(%s) (%s, error) {\n",
+		goName, refrainKindWord(ref.IsDecision), ref.Name, goName, tpDecl, strings.Join(params, ", "), retTy)
 	for _, a := range ref.Args {
 		e.emitValidationReturnZero(lowerIdent(a.Name), a.Type, zeroRet, "\t")
 	}
-	resExpr, d := e.emitExpr(ref.Body, "\t", zeroRet)
+	resExpr, exited, d := e.emitExpr(ref.Body, "\t", zeroRet)
 	if d != nil {
 		return d
 	}
-	fmt.Fprintf(&e.body, "\treturn %s, nil\n}\n\n", e.copyExpr(resExpr, ref.Ret))
+	if !exited {
+		resExpr = e.convertExpr(resExpr, exprTypeOf(ref.Body), ref.Ret, "\t", zeroRet)
+		fmt.Fprintf(&e.body, "\treturn %s, nil\n", e.copyExpr(resExpr, ref.Ret))
+	}
+	fmt.Fprintf(&e.body, "}\n\n")
 	return nil
 }
 
@@ -97,7 +107,7 @@ func scrutineeMatchesDim(expr spec.ExprIR, dim finiteDim) bool {
 // tryEmitTableDecision lowers a closed pure decision whose finite input product
 // is <= maxEnum into a precomputed array lookup table.
 func (e *libEmitter) tryEmitTableDecision(ref spec.RefrainIR, goName string, params []string, retTy, zeroRet string) (bool, *spec.Diag) {
-	if len(ref.Args) == 0 {
+	if len(ref.Args) == 0 || len(typeParamBinders(ref.Params)) > 0 {
 		return false, nil
 	}
 	var dims []finiteDim
@@ -338,7 +348,11 @@ func (e *libEmitter) constExprToGo(expr spec.ExprIR) (string, bool) {
 			fname := variantFieldName(vIR.Fields[fi], fi)
 			fields = append(fields, fmt.Sprintf("%s_%s: %s", vPrefix, lowerIdent(fname), av))
 		}
-		return fmt.Sprintf("%s{%s}", goName, strings.Join(fields, ", ")), true
+		ctorType := goName
+		if x.Type != nil {
+			ctorType = e.goType(x.Type)
+		}
+		return fmt.Sprintf("%s{%s}", ctorType, strings.Join(fields, ", ")), true
 	case *spec.IRPrim:
 		if x.Op == "line" && len(x.Args) == 1 {
 			if c, ok := x.Args[0].(*spec.IRConst); ok && c.Kind == spec.ConstString {
@@ -357,104 +371,324 @@ func (e *libEmitter) constExprToGo(expr spec.ExprIR) (string, bool) {
 	}
 }
 
-func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string, *spec.Diag) {
+func isUnitType(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	in, _ := spec.UnwrapLabel(spec.Deref(t))
+	p, ok := in.(*spec.TPrim)
+	return ok && p.Kind == spec.PrimUnit
+}
+
+func isPureUnitConst(expr spec.ExprIR) bool {
 	if expr == nil {
-		return "struct{}{}", nil
+		return true
+	}
+	c, ok := expr.(*spec.IRConst)
+	return ok && c.Kind == spec.ConstUnit
+}
+
+func (e *libEmitter) isStringType(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	tb, ok := e.unwrapAlias(t).(*spec.TBytes)
+	return ok && tb.Kind != spec.BytesRaw
+}
+
+func (e *libEmitter) convertExpr(expr string, actualTy, wantTy spec.Type, indent, zeroRet string) string {
+	if wantTy == nil || actualTy == nil || isNeverType(actualTy) {
+		return expr
+	}
+	wantGo := e.goType(wantTy)
+	actualGo := e.goType(actualTy)
+	if wantGo == actualGo || wantGo == "any" {
+		return expr
+	}
+	if e.goType(e.unwrapAlias(actualTy)) == e.goType(e.unwrapAlias(wantTy)) {
+		return expr
+	}
+	if e.isUint64Backed(wantTy) && e.isUint64Backed(actualTy) {
+		return fmt.Sprintf("%s(%s)", wantGo, expr)
+	}
+	if (e.isRawBytes(wantTy) && e.isStringType(actualTy)) || (e.isStringType(wantTy) && e.isRawBytes(actualTy)) {
+		return fmt.Sprintf("%s(%s)", wantGo, expr)
+	}
+	e.useImport("errors")
+	inTmp := e.freshTmp()
+	outTmp := e.freshTmp()
+	okTmp := e.freshTmp()
+	fmt.Fprintf(&e.body, "%svar %s %s = %s\n%s%s, %s := any(%s).(%s)\n%sif !%s {\n%s\treturn %s, errors.New(\"type refinement mismatch\")\n%s}\n",
+		indent, inTmp, actualGo, expr, indent, outTmp, okTmp, inTmp, wantGo, indent, okTmp, indent, zeroRet, indent)
+	return outTmp
+}
+
+func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string, bool, *spec.Diag) {
+	if expr == nil {
+		return "struct{}{}", false, nil
 	}
 	switch x := expr.(type) {
 	case *spec.IRConst:
-		return e.constToGo(x), nil
+		return e.constToGo(x), false, nil
 	case *spec.IRVar:
-		return lowerIdent(x.Name), nil
+		return lowerIdent(x.Name), false, nil
 	case *spec.IRMove:
-		return lowerIdent(x.Name), nil
+		return lowerIdent(x.Name), false, nil
 	case *spec.IRCopy:
-		return e.copyExpr(lowerIdent(x.Name), x.Type), nil
+		return e.copyExpr(lowerIdent(x.Name), x.Type), false, nil
 	case *spec.IRDrop:
-		return "struct{}{}", nil
+		return "struct{}{}", false, nil
 	case *spec.IRReturn:
-		return e.emitExpr(x.Value, indent, zeroRet)
-	case *spec.IRLet:
-		val, d := e.emitExpr(x.Value, indent, zeroRet)
-		if d != nil {
-			return "", d
+		val, exited, d := e.emitExpr(x.Value, indent, zeroRet)
+		if d != nil || exited {
+			return "", exited, d
 		}
-		ln := lowerIdent(x.Name)
-		fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, ln, val, indent, ln)
+		valTy := exprTypeOf(x.Value)
+		if valTy == nil {
+			valTy = x.Type
+		}
+		retTy := e.curRet
+		if retTy == nil {
+			retTy = valTy
+		}
+		val = e.convertExpr(val, valTy, retTy, indent, zeroRet)
+		fmt.Fprintf(&e.body, "%sreturn %s, nil\n", indent, e.copyExpr(val, retTy))
+		return "", true, nil
+	case *spec.IRLet:
+		val, exited, d := e.emitExpr(x.Value, indent, zeroRet)
+		if d != nil || exited {
+			return "", exited, d
+		}
+		if x.Name == "" || x.Name == "_" {
+			fmt.Fprintf(&e.body, "%s_ = %s\n", indent, val)
+		} else {
+			val = e.convertExpr(val, exprTypeOf(x.Value), x.BindTy, indent, zeroRet)
+			ln := lowerIdent(x.Name)
+			fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, ln, val, indent, ln)
+		}
 		return e.emitExpr(x.Body, indent, zeroRet)
 	case *spec.IRSeq:
 		last := "struct{}{}"
 		for _, s := range x.Steps {
-			v, d := e.emitExpr(s, indent, zeroRet)
-			if d != nil {
-				return "", d
+			v, exited, d := e.emitExpr(s, indent, zeroRet)
+			if d != nil || exited {
+				return "", exited, d
 			}
 			last = v
 		}
-		return last, nil
+		return last, false, nil
 	case *spec.IRField:
-		tgt, d := e.emitExpr(x.Target, indent, zeroRet)
-		if d != nil {
-			return "", d
+		return e.emitFieldExpr(x, indent, zeroRet)
+	case *spec.IRList:
+		var elemTy spec.Type
+		if sq, ok := e.unwrapAlias(x.Type).(*spec.TSeq); ok {
+			elemTy = sq.Elem
+		} else if len(x.Elems) > 0 {
+			elemTy = exprTypeOf(x.Elems[0])
 		}
-		return fmt.Sprintf("%s.%s", tgt, lowerIdent(x.Field)), nil
+		elemGo := e.goType(elemTy)
+		if len(x.Elems) == 0 {
+			return fmt.Sprintf("[]%s{}", elemGo), false, nil
+		}
+		elems := make([]string, len(x.Elems))
+		for i, el := range x.Elems {
+			ev, exited, d := e.emitExpr(el, indent, zeroRet)
+			if d != nil || exited {
+				return "", exited, d
+			}
+			elems[i] = e.convertExpr(ev, exprTypeOf(el), elemTy, indent, zeroRet)
+		}
+		return fmt.Sprintf("[]%s{%s}", elemGo, strings.Join(elems, ", ")), false, nil
+	case *spec.IRTuple:
+		if len(x.Elems) == 0 {
+			return "struct{}{}", false, nil
+		}
+		var elemTys []spec.Type
+		if tt, ok := e.unwrapAlias(x.Type).(*spec.TTuple); ok && len(tt.Elems) == len(x.Elems) {
+			elemTys = tt.Elems
+		} else {
+			elemTys = make([]spec.Type, len(x.Elems))
+			for i, el := range x.Elems {
+				elemTys[i] = exprTypeOf(el)
+			}
+		}
+		fields := make([]string, len(x.Elems))
+		for i, el := range x.Elems {
+			ev, exited, d := e.emitExpr(el, indent, zeroRet)
+			if d != nil || exited {
+				return "", exited, d
+			}
+			ev = e.convertExpr(ev, exprTypeOf(el), elemTys[i], indent, zeroRet)
+			fields[i] = fmt.Sprintf("F%d: %s", i, ev)
+		}
+		return fmt.Sprintf("%s{%s}", e.goType(&spec.TTuple{Elems: elemTys}), strings.Join(fields, ", ")), false, nil
 	case *spec.IRRecord:
 		return e.emitRecordExpr(x, indent, zeroRet)
 	case *spec.IRCtor:
 		return e.emitCtorExpr(x, indent, zeroRet)
 	case *spec.IRIf:
-		cond, d := e.emitExpr(x.Cond, indent, zeroRet)
-		if d != nil {
-			return "", d
+		cond, exited, d := e.emitExpr(x.Cond, indent, zeroRet)
+		if d != nil || exited {
+			return "", exited, d
+		}
+		cond = e.convertExpr(cond, exprTypeOf(x.Cond), &spec.TPrim{Kind: spec.PrimBool}, indent, zeroRet)
+		var tv, ev string
+		var thenExited, elseExited bool
+		var td, ed *spec.Diag
+		thenBytes := e.captureBody(func() {
+			tv, thenExited, td = e.emitExpr(x.Then, indent+"\t", zeroRet)
+		})
+		if td != nil {
+			return "", false, td
+		}
+		if thenExited && isUnitType(x.Type) && isPureUnitConst(x.Else) {
+			fmt.Fprintf(&e.body, "%sif %s {\n", indent, cond)
+			e.body.Write(thenBytes)
+			fmt.Fprintf(&e.body, "%s}\n", indent)
+			return "struct{}{}", false, nil
+		}
+		elseBytes := e.captureBody(func() {
+			ev, elseExited, ed = e.emitExpr(x.Else, indent+"\t", zeroRet)
+		})
+		if ed != nil {
+			return "", false, ed
+		}
+		if thenExited && elseExited {
+			fmt.Fprintf(&e.body, "%sif %s {\n", indent, cond)
+			e.body.Write(thenBytes)
+			fmt.Fprintf(&e.body, "%s} else {\n", indent)
+			e.body.Write(elseBytes)
+			fmt.Fprintf(&e.body, "%s}\n", indent)
+			return "", true, nil
 		}
 		resVar := e.freshTmp()
 		fmt.Fprintf(&e.body, "%svar %s %s\n%sif %s {\n", indent, resVar, e.goType(x.Type), indent, cond)
-		tv, d := e.emitExpr(x.Then, indent+"\t", zeroRet)
-		if d != nil {
-			return "", d
+		e.body.Write(thenBytes)
+		if !thenExited {
+			tv = e.convertExpr(tv, exprTypeOf(x.Then), x.Type, indent+"\t", zeroRet)
+			fmt.Fprintf(&e.body, "%s\t%s = %s\n", indent, resVar, tv)
 		}
-		fmt.Fprintf(&e.body, "%s\t%s = %s\n%s} else {\n", indent, resVar, tv, indent)
-		ev, d := e.emitExpr(x.Else, indent+"\t", zeroRet)
-		if d != nil {
-			return "", d
+		fmt.Fprintf(&e.body, "%s} else {\n", indent)
+		e.body.Write(elseBytes)
+		if !elseExited {
+			ev = e.convertExpr(ev, exprTypeOf(x.Else), x.Type, indent+"\t", zeroRet)
+			fmt.Fprintf(&e.body, "%s\t%s = %s\n", indent, resVar, ev)
 		}
-		fmt.Fprintf(&e.body, "%s\t%s = %s\n%s}\n", indent, resVar, ev, indent)
-		return resVar, nil
+		fmt.Fprintf(&e.body, "%s}\n", indent)
+		return resVar, false, nil
 	case *spec.IRCase:
 		return e.emitCaseExpr(x, indent, zeroRet)
 	case *spec.IRPrim:
 		return e.emitPrim(x, indent, zeroRet)
 	case *spec.IRApply:
 		if x.Callee != nil {
-			return "", spec.NewDiag(spec.ErrTarget, x.Span, "indirect closure call not supported in go_library target")
+			return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "indirect closure call not supported in go_library target")
 		}
 		args := make([]string, len(x.Args))
 		for i, a := range x.Args {
-			av, d := e.emitExpr(a, indent, zeroRet)
-			if d != nil {
-				return "", d
+			av, exited, d := e.emitExpr(a, indent, zeroRet)
+			if d != nil || exited {
+				return "", exited, d
 			}
 			args[i] = av
 		}
 		fnName := e.refrainGoName(x.FnName)
+		if callee, ok := e.refrains[x.FnName]; ok {
+			sub := makeParamSubst(callee.Params, x.TypeArgs)
+			if nParams := len(typeParamBinders(callee.Params)); nParams > 0 {
+				var gt []string
+				for _, ta := range x.TypeArgs {
+					if isGoTypeKind(ta.Kind) {
+						gt = append(gt, e.goType(ta.Type))
+					}
+				}
+				if len(gt) == nParams {
+					fnName = fmt.Sprintf("%s[%s]", fnName, strings.Join(gt, ", "))
+				}
+			}
+			for i := range args {
+				if i < len(callee.Args) {
+					wantTy := substType(callee.Args[i].Type, sub)
+					args[i] = e.convertExpr(args[i], exprTypeOf(x.Args[i]), wantTy, indent, zeroRet)
+				}
+			}
+		}
 		tmp := e.freshTmp()
 		fmt.Fprintf(&e.body, "%s%s, err := %s(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
 			indent, tmp, fnName, strings.Join(args, ", "), indent, indent, zeroRet, indent)
-		return tmp, nil
+		return tmp, false, nil
 	case *spec.IRCoerce:
-		v, d := e.emitExpr(x.Value, indent, zeroRet)
-		if d != nil {
-			return "", d
+		v, exited, d := e.emitExpr(x.Value, indent, zeroRet)
+		if d != nil || exited {
+			return "", exited, d
 		}
-		return fmt.Sprintf("%s(%s)", e.goType(x.To), v), nil
+		fromTy := x.From
+		if fromTy == nil {
+			fromTy = exprTypeOf(x.Value)
+		}
+		return e.convertExpr(v, fromTy, x.To, indent, zeroRet), false, nil
 	default:
-		return "", spec.NewDiag(spec.ErrTarget, expr.IRSpan(), "unsupported expression %T in go_library target", expr)
+		return "", false, spec.NewDiag(spec.ErrTarget, expr.IRSpan(), "unsupported expression %T in go_library target", expr)
 	}
 }
 
-func (e *libEmitter) emitRecordExpr(x *spec.IRRecord, indent, zeroRet string) (string, *spec.Diag) {
+func (e *libEmitter) emitFieldExpr(x *spec.IRField, indent, zeroRet string) (string, bool, *spec.Diag) {
+	tgt, exited, d := e.emitExpr(x.Target, indent, zeroRet)
+	if d != nil || exited {
+		return "", exited, d
+	}
+	if _, isRec := e.unwrapAlias(exprTypeOf(x.Target)).(*spec.TRecord); isRec {
+		e.useImport("errors")
+		mv := e.freshTmp()
+		rv := e.freshTmp()
+		ok1 := e.freshTmp()
+		fmt.Fprintf(&e.body, "%s%s := %s\n%s%s, %s := %s[%q]\n%sif !%s {\n%s\treturn %s, errors.New(%q)\n%s}\n",
+			indent, mv, tgt, indent, rv, ok1, mv, x.Field, indent, ok1, indent, zeroRet, "missing record field "+x.Field, indent)
+		fieldGo := e.goType(x.Type)
+		if fieldGo == "any" {
+			return rv, false, nil
+		}
+		vv := e.freshTmp()
+		ok2 := e.freshTmp()
+		fmt.Fprintf(&e.body, "%s%s, %s := %s.(%s)\n%sif !%s {\n%s\treturn %s, errors.New(%q)\n%s}\n",
+			indent, vv, ok2, rv, fieldGo, indent, ok2, indent, zeroRet, "invalid type for record field "+x.Field, indent)
+		return vv, false, nil
+	}
+	return fmt.Sprintf("%s.%s", tgt, lowerIdent(x.Field)), false, nil
+}
+
+func (e *libEmitter) emitRecordExpr(x *spec.IRRecord, indent, zeroRet string) (string, bool, *spec.Diag) {
 	if x.Nominal == nil {
-		return "struct{}{}", nil
+		recTy, ok := e.unwrapAlias(x.Type).(*spec.TRecord)
+		if !ok {
+			return "struct{}{}", false, nil
+		}
+		if len(x.Fields) == 0 {
+			return "map[string]any{}", false, nil
+		}
+		fieldTypes := make(map[string]spec.Type, len(recTy.Fields))
+		for _, f := range recTy.Fields {
+			fieldTypes[f.Name] = f.Type
+		}
+		entries := make([]string, 0, len(x.Fields))
+		for _, f := range x.Fields {
+			fv, exited, d := e.emitExpr(f.Value, indent, zeroRet)
+			if d != nil || exited {
+				return "", exited, d
+			}
+			ft := fieldTypes[f.Name]
+			if ft == nil {
+				ft = exprTypeOf(f.Value)
+			}
+			fv = e.convertExpr(fv, exprTypeOf(f.Value), ft, indent, zeroRet)
+			if ftGo := e.goType(ft); ftGo != "any" {
+				tv := e.freshTmp()
+				fmt.Fprintf(&e.body, "%svar %s %s = %s\n", indent, tv, ftGo, fv)
+				fv = tv
+			}
+			entries = append(entries, fmt.Sprintf("%q: %s", f.Name, fv))
+		}
+		return fmt.Sprintf("map[string]any{%s}", strings.Join(entries, ", ")), false, nil
 	}
 	byName := make(map[string]spec.ExprIR, len(x.Fields))
 	for _, f := range x.Fields {
@@ -463,7 +697,8 @@ func (e *libEmitter) emitRecordExpr(x *spec.IRRecord, indent, zeroRet string) (s
 		}
 	}
 	var ordered []spec.ExprIR
-	if rd, ok := e.records[x.Nominal.Name]; ok && len(byName) == len(rd.Fields) {
+	rd, rdDefined := e.records[x.Nominal.Name]
+	if rdDefined && len(byName) == len(rd.Fields) {
 		ordered = make([]spec.ExprIR, len(rd.Fields))
 		for i, f := range rd.Fields {
 			ordered[i] = byName[f.Name]
@@ -476,37 +711,85 @@ func (e *libEmitter) emitRecordExpr(x *spec.IRRecord, indent, zeroRet string) (s
 			ordered[i] = f.Value
 		}
 	}
+	nom, hasNom := e.unwrapAlias(x.Type).(*spec.TNominal)
+	var sub map[string]spec.Type
+	if rdDefined && hasNom {
+		sub = makeParamSubst(rd.Params, nom.Args)
+	}
 	args := make([]string, len(ordered))
 	for i, fv := range ordered {
-		v, d := e.emitExpr(fv, indent, zeroRet)
-		if d != nil {
-			return "", d
+		v, exited, d := e.emitExpr(fv, indent, zeroRet)
+		if d != nil || exited {
+			return "", exited, d
+		}
+		if rdDefined && i < len(rd.Fields) {
+			v = e.convertExpr(v, exprTypeOf(fv), substType(rd.Fields[i].Type, sub), indent, zeroRet)
 		}
 		args[i] = v
 	}
 	goName := exportIdent(x.Nominal.Name)
-	if x.Nominal.Name == "Ruling" {
-		if _, defined := e.records["Ruling"]; !defined {
-			if nom, ok := e.unwrapAlias(x.Type).(*spec.TNominal); ok {
-				if targs := typeArgsOf(nom); len(targs) >= 4 {
-					goName = fmt.Sprintf("Ruling[%s, %s, %s, %s]",
-						e.goType(targs[0]), e.goType(targs[1]), e.goType(targs[2]), e.goType(targs[3]))
+	if hasNom {
+		if rdDefined {
+			if nParams := len(typeParamBinders(rd.Params)); nParams > 0 {
+				if targs := typeArgsOf(nom); len(targs) >= nParams {
+					gt := make([]string, nParams)
+					for i := 0; i < nParams; i++ {
+						gt[i] = e.goType(targs[i])
+					}
+					goName = fmt.Sprintf("%s[%s]", goName, strings.Join(gt, ", "))
 				}
+			}
+		} else if x.Nominal.Name == "Ruling" {
+			if targs := typeArgsOf(nom); len(targs) >= 4 {
+				goName = fmt.Sprintf("Ruling[%s, %s, %s, %s]",
+					e.goType(targs[0]), e.goType(targs[1]), e.goType(targs[2]), e.goType(targs[3]))
 			}
 		}
 	}
 	tmp := e.freshTmp()
 	fmt.Fprintf(&e.body, "%s%s, err := New%s(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
 		indent, tmp, goName, strings.Join(args, ", "), indent, indent, zeroRet, indent)
-	return tmp, nil
+	return tmp, false, nil
 }
 
-func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (string, *spec.Diag) {
+func (e *libEmitter) ctorSubst(cd spec.ChoiceDefIR, v spec.VariantIR, resTy spec.Type, args []spec.ExprIR) map[string]spec.Type {
+	sub := make(map[string]spec.Type)
+	if nom, ok := e.unwrapAlias(resTy).(*spec.TNominal); ok {
+		if len(v.RetArgs) == len(cd.Params) && len(cd.Params) > 0 && len(nom.Args) == len(cd.Params) {
+			for i := range v.RetArgs {
+				if isGoTypeKind(cd.Params[i].Kind) && isGoTypeKind(nom.Args[i].Kind) {
+					matchTypeBindings(v.RetArgs[i].Type, nom.Args[i].Type, sub)
+				}
+			}
+		} else {
+			for k, val := range makeParamSubst(cd.Params, nom.Args) {
+				sub[k] = val
+			}
+		}
+	}
+	for i := 0; i < len(v.Fields) && i < len(args); i++ {
+		matchTypeBindings(v.Fields[i].Type, exprTypeOf(args[i]), sub)
+	}
+	return sub
+}
+
+func (e *libEmitter) validatePreludePayload(val string, actualTy, wantTy spec.Type, indent, zeroRet string) string {
+	val = e.convertExpr(val, actualTy, wantTy, indent, zeroRet)
+	if wantTy != nil && e.needsValidation(wantTy) {
+		pv := e.freshTmp()
+		fmt.Fprintf(&e.body, "%s%s := %s\n", indent, pv, val)
+		e.emitValidationReturnZero(pv, wantTy, zeroRet, indent)
+		return pv
+	}
+	return val
+}
+
+func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (string, bool, *spec.Diag) {
 	args := make([]string, len(x.Args))
 	for i, a := range x.Args {
-		v, d := e.emitExpr(a, indent, zeroRet)
-		if d != nil {
-			return "", d
+		v, exited, d := e.emitExpr(a, indent, zeroRet)
+		if d != nil || exited {
+			return "", exited, d
 		}
 		args[i] = v
 	}
@@ -514,58 +797,88 @@ func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (strin
 		goName := exportIdent(cd.ID.Name)
 		vExp := exportIdent(x.Variant)
 		if isNullaryChoice(cd) {
-			return fmt.Sprintf("%s%s", goName, vExp), nil
+			return fmt.Sprintf("%s%s", goName, vExp), false, nil
+		}
+		var vIR *spec.VariantIR
+		for i := range cd.Variants {
+			if cd.Variants[i].Name == x.Variant {
+				vIR = &cd.Variants[i]
+				break
+			}
+		}
+		callName := fmt.Sprintf("New%s%s", goName, vExp)
+		if vIR != nil {
+			sub := e.ctorSubst(cd, *vIR, x.Type, x.Args)
+			ctorBinders := choiceCtorBinders(cd, *vIR)
+			if len(ctorBinders) > 0 {
+				targs := make([]string, 0, len(ctorBinders))
+				allFound := true
+				for _, b := range ctorBinders {
+					if bt, exists := sub[b.Name]; exists && bt != nil {
+						targs = append(targs, e.goType(bt))
+					} else {
+						allFound = false
+						break
+					}
+				}
+				if allFound {
+					callName = fmt.Sprintf("%s[%s]", callName, strings.Join(targs, ", "))
+				}
+			}
+			for i := range args {
+				if i < len(vIR.Fields) {
+					args[i] = e.convertExpr(args[i], exprTypeOf(x.Args[i]), substType(vIR.Fields[i].Type, sub), indent, zeroRet)
+				}
+			}
 		}
 		tmp := e.freshTmp()
-		fmt.Fprintf(&e.body, "%s%s, err := New%s%s(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
-			indent, tmp, goName, vExp, strings.Join(args, ", "), indent, indent, zeroRet, indent)
-		return tmp, nil
+		fmt.Fprintf(&e.body, "%s%s, err := %s(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
+			indent, tmp, callName, strings.Join(args, ", "), indent, indent, zeroRet, indent)
+		return tmp, false, nil
 	}
 
 	u := e.unwrapAlias(x.Type)
 	if optTy, ok := u.(*spec.TOption); ok || x.Choice.Name == "Option" {
+		var elemTy spec.Type
 		elemGo := "any"
 		if optTy != nil {
-			elemGo = e.goType(optTy.Elem)
+			elemTy = optTy.Elem
+			elemGo = e.goType(elemTy)
 		}
 		switch x.Variant {
 		case "None":
 			if len(args) != 0 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Option.None expects 0 arguments, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Option.None expects 0 arguments, got %d", len(args))
 			}
-			return fmt.Sprintf("None[%s]()", elemGo), nil
+			return fmt.Sprintf("None[%s]()", elemGo), false, nil
 		case "Some":
 			if len(args) != 1 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Option.Some expects 1 argument, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Option.Some expects 1 argument, got %d", len(args))
 			}
-			if optTy != nil {
-				e.emitValidationReturnZero(args[0], optTy.Elem, zeroRet, indent)
-			}
-			return fmt.Sprintf("Some[%s](%s)", elemGo, args[0]), nil
+			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), elemTy, indent, zeroRet)
+			return fmt.Sprintf("Some[%s](%s)", elemGo, pv), false, nil
 		}
 	}
 	if resTy, ok := u.(*spec.TResult); ok || x.Choice.Name == "Result" {
+		var okTy, errTy spec.Type
 		okGo, errGo := "any", "any"
 		if resTy != nil {
-			okGo, errGo = e.goType(resTy.Ok), e.goType(resTy.Err)
+			okTy, errTy = resTy.Ok, resTy.Err
+			okGo, errGo = e.goType(okTy), e.goType(errTy)
 		}
 		switch x.Variant {
 		case "Ok":
 			if len(args) != 1 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Result.Ok expects 1 argument, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Result.Ok expects 1 argument, got %d", len(args))
 			}
-			if resTy != nil {
-				e.emitValidationReturnZero(args[0], resTy.Ok, zeroRet, indent)
-			}
-			return fmt.Sprintf("Ok[%s, %s](%s)", okGo, errGo, args[0]), nil
+			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), okTy, indent, zeroRet)
+			return fmt.Sprintf("Ok[%s, %s](%s)", okGo, errGo, pv), false, nil
 		case "Err":
 			if len(args) != 1 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Result.Err expects 1 argument, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Result.Err expects 1 argument, got %d", len(args))
 			}
-			if resTy != nil {
-				e.emitValidationReturnZero(args[0], resTy.Err, zeroRet, indent)
-			}
-			return fmt.Sprintf("Err[%s, %s](%s)", okGo, errGo, args[0]), nil
+			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), errTy, indent, zeroRet)
+			return fmt.Sprintf("Err[%s, %s](%s)", okGo, errGo, pv), false, nil
 		}
 	}
 	if x.Choice.Name == "Verdict" {
@@ -577,48 +890,48 @@ func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (strin
 				gGo, wGo, eGo = e.goType(targs[0]), e.goType(targs[1]), e.goType(targs[2])
 			}
 		}
+		argTy := func(i int) spec.Type {
+			if i < len(targs) {
+				return targs[i]
+			}
+			return nil
+		}
 		switch x.Variant {
 		case "Grant":
 			if len(args) != 1 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Grant expects 1 argument, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Grant expects 1 argument, got %d", len(args))
 			}
-			if len(targs) >= 1 {
-				e.emitValidationReturnZero(args[0], targs[0], zeroRet, indent)
-			}
-			return fmt.Sprintf("VerdictGrant[%s, %s, %s](%s)", gGo, wGo, eGo, args[0]), nil
+			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), argTy(0), indent, zeroRet)
+			return fmt.Sprintf("VerdictGrant[%s, %s, %s](%s)", gGo, wGo, eGo, pv), false, nil
 		case "Deny":
 			if len(args) != 0 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Deny expects 0 arguments, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Deny expects 0 arguments, got %d", len(args))
 			}
-			return fmt.Sprintf("VerdictDeny[%s, %s, %s]()", gGo, wGo, eGo), nil
+			return fmt.Sprintf("VerdictDeny[%s, %s, %s]()", gGo, wGo, eGo), false, nil
 		case "Defer":
 			if len(args) != 1 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Defer expects 1 argument, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Defer expects 1 argument, got %d", len(args))
 			}
-			if len(targs) >= 2 {
-				e.emitValidationReturnZero(args[0], targs[1], zeroRet, indent)
-			}
-			return fmt.Sprintf("VerdictDefer[%s, %s, %s](%s)", gGo, wGo, eGo, args[0]), nil
+			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), argTy(1), indent, zeroRet)
+			return fmt.Sprintf("VerdictDefer[%s, %s, %s](%s)", gGo, wGo, eGo, pv), false, nil
 		case "Escalate":
 			if len(args) != 1 {
-				return "", spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Escalate expects 1 argument, got %d", len(args))
+				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Escalate expects 1 argument, got %d", len(args))
 			}
-			if len(targs) >= 3 {
-				e.emitValidationReturnZero(args[0], targs[2], zeroRet, indent)
-			}
-			return fmt.Sprintf("VerdictEscalate[%s, %s, %s](%s)", gGo, wGo, eGo, args[0]), nil
+			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), argTy(2), indent, zeroRet)
+			return fmt.Sprintf("VerdictEscalate[%s, %s, %s](%s)", gGo, wGo, eGo, pv), false, nil
 		}
 	}
-	return "", spec.NewDiag(spec.ErrTarget, x.Span, "unknown choice %q in codegen", x.Choice.Name)
+	return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "unknown choice %q in codegen", x.Choice.Name)
 }
 
-func (e *libEmitter) emitCaseExpr(x *spec.IRCase, indent, zeroRet string) (string, *spec.Diag) {
+func (e *libEmitter) emitCaseExpr(x *spec.IRCase, indent, zeroRet string) (string, bool, *spec.Diag) {
 	scVars := make([]string, len(x.Scrutinees))
 	scTypes := make([]spec.Type, len(x.Scrutinees))
 	for i, s := range x.Scrutinees {
-		sv, d := e.emitExpr(s, indent, zeroRet)
-		if d != nil {
-			return "", d
+		sv, exited, d := e.emitExpr(s, indent, zeroRet)
+		if d != nil || exited {
+			return "", exited, d
 		}
 		tmp := e.freshTmp()
 		fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, tmp, sv, indent, tmp)
@@ -627,61 +940,85 @@ func (e *libEmitter) emitCaseExpr(x *spec.IRCase, indent, zeroRet string) (strin
 			scTypes[i] = s.IRType()
 		}
 	}
-	resVar := e.freshTmp()
-	fmt.Fprintf(&e.body, "%svar %s %s\n", indent, resVar, e.goType(x.Type))
 	if len(x.Arms) == 0 {
 		e.useImport("errors")
 		fmt.Fprintf(&e.body, "%sreturn %s, errors.New(\"non-exhaustive match\")\n", indent, zeroRet)
-		return resVar, nil
+		return "", true, nil
 	}
 
+	resVar := e.freshTmp()
 	matchedVar := e.freshTmp()
-	fmt.Fprintf(&e.body, "%s%s := false\n", indent, matchedVar)
-	for _, arm := range x.Arms {
-		fmt.Fprintf(&e.body, "%sif !%s {\n", indent, matchedVar)
-		armIndent := indent + "\t"
-		curIndent := armIndent
-		closes := 0
-		for i, pat := range arm.Patterns {
-			if i >= len(scVars) {
-				break
+	anyArmValue := false
+	var armDiag *spec.Diag
+	armsBytes := e.captureBody(func() {
+		for _, arm := range x.Arms {
+			fmt.Fprintf(&e.body, "%sif !%s {\n", indent, matchedVar)
+			curIndent := indent + "\t"
+			closes := 0
+			for i, pat := range arm.Patterns {
+				if i >= len(scVars) {
+					break
+				}
+				nextIndent, c, d := e.emitPattern(scVars[i], scTypes[i], pat, curIndent)
+				if d != nil {
+					armDiag = d
+					return
+				}
+				curIndent = nextIndent
+				closes += c
 			}
-			nextIndent, c, d := e.emitPattern(scVars[i], scTypes[i], pat, curIndent)
-			if d != nil {
-				return "", d
+			guardExited := false
+			if arm.Guard != nil {
+				gv, exited, d := e.emitExpr(arm.Guard, curIndent, zeroRet)
+				if d != nil {
+					armDiag = d
+					return
+				}
+				guardExited = exited
+				if !guardExited {
+					gv = e.convertExpr(gv, exprTypeOf(arm.Guard), &spec.TPrim{Kind: spec.PrimBool}, curIndent, zeroRet)
+					fmt.Fprintf(&e.body, "%sif %s {\n", curIndent, gv)
+					curIndent += "\t"
+					closes++
+				}
 			}
-			curIndent = nextIndent
-			closes += c
+			if !guardExited {
+				if arm.Body != nil {
+					bv, armExited, d := e.emitExpr(arm.Body, curIndent, zeroRet)
+					if d != nil {
+						armDiag = d
+						return
+					}
+					if !armExited && !arm.IsRest {
+						anyArmValue = true
+						bv = e.convertExpr(bv, exprTypeOf(arm.Body), x.Type, curIndent, zeroRet)
+						fmt.Fprintf(&e.body, "%s%s = %s\n%s%s = true\n", curIndent, resVar, bv, curIndent, matchedVar)
+					}
+				} else if !arm.IsRest {
+					fmt.Fprintf(&e.body, "%s%s = true\n", curIndent, matchedVar)
+				}
+			}
+			for c := closes; c > 0; c-- {
+				fmt.Fprintf(&e.body, "%s}\n", indent+strings.Repeat("\t", c))
+			}
+			fmt.Fprintf(&e.body, "%s}\n", indent)
 		}
-		if arm.Guard != nil {
-			gv, d := e.emitExpr(arm.Guard, curIndent, zeroRet)
-			if d != nil {
-				return "", d
-			}
-			fmt.Fprintf(&e.body, "%sif %s {\n", curIndent, gv)
-			curIndent += "\t"
-			closes++
-		}
-		if arm.Body != nil {
-			bv, d := e.emitExpr(arm.Body, curIndent, zeroRet)
-			if d != nil {
-				return "", d
-			}
-			if !arm.IsRest {
-				fmt.Fprintf(&e.body, "%s%s = %s\n%s%s = true\n", curIndent, resVar, bv, curIndent, matchedVar)
-			}
-		} else if !arm.IsRest {
-			fmt.Fprintf(&e.body, "%s%s = true\n", curIndent, matchedVar)
-		}
-		for c := closes; c > 0; c-- {
-			fmt.Fprintf(&e.body, "%s}\n", indent+strings.Repeat("\t", c))
-		}
-		fmt.Fprintf(&e.body, "%s}\n", indent)
+	})
+	if armDiag != nil {
+		return "", false, armDiag
 	}
+	if anyArmValue {
+		fmt.Fprintf(&e.body, "%svar %s %s\n", indent, resVar, e.goType(x.Type))
+	}
+	fmt.Fprintf(&e.body, "%s%s := false\n", indent, matchedVar)
+	e.body.Write(armsBytes)
 	e.useImport("errors")
 	fmt.Fprintf(&e.body, "%sif !%s {\n%s\treturn %s, errors.New(\"non-exhaustive match\")\n%s}\n",
 		indent, matchedVar, indent, zeroRet, indent)
-	return resVar, nil
+	if !anyArmValue {
+		return e.zeroValue(x.Type), false, nil
+	}
+	return resVar, false, nil
 }
 
 func (e *libEmitter) emitPattern(valExpr string, valType spec.Type, pat spec.Pattern, indent string) (string, int, *spec.Diag) {
@@ -728,6 +1065,22 @@ func (e *libEmitter) emitPattern(valExpr string, valType spec.Type, pat spec.Pat
 		}
 		fmt.Fprintf(&e.body, "%sif %s {\n", indent, strings.Join(conds, " || "))
 		return indent + "\t", 1, nil
+	case *spec.TuplePat:
+		tt, ok := e.unwrapAlias(valType).(*spec.TTuple)
+		if !ok || len(tt.Elems) != len(pt.Elems) {
+			return "", 0, spec.NewDiag(spec.ErrTarget, pt.Span, "tuple pattern arity mismatch in go_library target")
+		}
+		cur := indent
+		closes := 0
+		for i, sub := range pt.Elems {
+			next, c, d := e.emitPattern(fmt.Sprintf("%s.F%d", valExpr, i), tt.Elems[i], sub, cur)
+			if d != nil {
+				return "", 0, d
+			}
+			cur = next
+			closes += c
+		}
+		return cur, closes, nil
 	case *spec.CtorPat:
 		return e.emitCtorPattern(valExpr, valType, pt, indent)
 	default:
@@ -769,13 +1122,17 @@ func (e *libEmitter) emitCtorPattern(valExpr string, valType spec.Type, pt *spec
 			return "", 0, spec.NewDiag(spec.ErrTarget, pt.Span, "variant %s.%s expects %d pattern args, got %d", choiceName, pt.Name, len(vIR.Fields), len(pt.Args))
 		}
 		fmt.Fprintf(&e.body, "%sif %s.Tag() == %sTag%s {\n", indent, valExpr, goName, vExp)
+		var sub map[string]spec.Type
+		if nom, ok := u.(*spec.TNominal); ok {
+			sub = makeParamSubst(cd.Params, nom.Args)
+		}
 		cur := indent + "\t"
 		closes := 1
 		for fi, argPat := range pt.Args {
 			fExp := exportIdent(variantFieldName(vIR.Fields[fi], fi))
 			pv := e.freshTmp()
 			fmt.Fprintf(&e.body, "%s%s, _ := %s.%s%s()\n%s_ = %s\n", cur, pv, valExpr, vExp, fExp, cur, pv)
-			next, c, d := e.emitPattern(pv, vIR.Fields[fi].Type, argPat, cur)
+			next, c, d := e.emitPattern(pv, substType(vIR.Fields[fi].Type, sub), argPat, cur)
 			if d != nil {
 				return "", 0, d
 			}
@@ -895,104 +1252,6 @@ func astLitToGo(expr spec.Expr) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, *spec.Diag) {
-	args := make([]string, len(x.Args))
-	for i, a := range x.Args {
-		v, d := e.emitExpr(a, indent, zeroRet)
-		if d != nil {
-			return "", d
-		}
-		args[i] = v
-	}
-	asStr := func(i int) string {
-		if i < len(x.Args) && x.Args[i] != nil {
-			if nom, ok := e.unwrapAlias(x.Args[i].IRType()).(*spec.TNominal); ok && nom.ID.Name == "Line" {
-				return args[i] + ".String()"
-			}
-		}
-		return args[i]
-	}
-	switch x.Op {
-	case "line":
-		if len(args) == 1 {
-			return fmt.Sprintf("mustLine(%s)", args[0]), nil
-		}
-	case "parse_line":
-		if len(args) == 1 {
-			if resTy, ok := e.unwrapAlias(x.Type).(*spec.TResult); ok && e.goType(resTy.Err) == "string" {
-				tmp := e.freshTmp()
-				lv := e.freshTmp()
-				fmt.Fprintf(&e.body, "%svar %s Result[Line, string]\n%sif %s, err := ParseLine(%s); err != nil {\n%s\t%s = Err[Line, string](err.Error())\n%s} else {\n%s\t%s = Ok[Line, string](%s)\n%s}\n",
-					indent, tmp, indent, lv, args[0], indent, tmp, indent, indent, tmp, lv, indent)
-				return tmp, nil
-			}
-			tmp := e.freshTmp()
-			fmt.Fprintf(&e.body, "%s%s, err := ParseLine(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
-				indent, tmp, args[0], indent, indent, zeroRet, indent)
-			return tmp, nil
-		}
-	case "eq", "==":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s == %s)", args[0], args[1]), nil
-		}
-	case "neq", "!=":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s != %s)", args[0], args[1]), nil
-		}
-	case "lt", "<":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s < %s)", args[0], args[1]), nil
-		}
-	case "lte", "<=":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s <= %s)", args[0], args[1]), nil
-		}
-	case "gt", ">":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s > %s)", args[0], args[1]), nil
-		}
-	case "gte", ">=":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s >= %s)", args[0], args[1]), nil
-		}
-	case "and", "&&":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s && %s)", args[0], args[1]), nil
-		}
-	case "or", "||":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s || %s)", args[0], args[1]), nil
-		}
-	case "not", "!":
-		if len(args) == 1 {
-			return fmt.Sprintf("(!%s)", args[0]), nil
-		}
-	case "contains":
-		if len(args) == 2 {
-			e.useImport("strings")
-			return fmt.Sprintf("strings.Contains(%s, %s)", asStr(0), asStr(1)), nil
-		}
-	case "contains_question":
-		if len(args) == 1 {
-			e.useImport("strings")
-			return fmt.Sprintf("strings.Contains(%s, \"?\")", asStr(0)), nil
-		}
-	case "len":
-		if len(args) == 1 {
-			return fmt.Sprintf("uint64(len(%s))", asStr(0)), nil
-		}
-	case "checked_add":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s + %s)", args[0], args[1]), nil
-		}
-	case "checked_sub":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s - %s)", args[0], args[1]), nil
-		}
-	}
-	return "", spec.NewDiag(spec.ErrTarget, x.Span, "unsupported primitive %q in go_library target", x.Op)
 }
 
 func (e *libEmitter) constToGo(c *spec.IRConst) string {

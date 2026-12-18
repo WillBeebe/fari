@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
@@ -515,6 +516,10 @@ func TestRecheckMutationsAndDeterminism(t *testing.T) {
 						Name:    "noisy",
 						Ret:     unitTy,
 						Effects: playEff,
+						Cost: spec.CostSummary{
+							Cumulative: map[string]*big.Int{"steps": big.NewInt(2)},
+							Depth:      1,
+						},
 						Body: &spec.IRPrim{
 							Op:      "play_cue",
 							Effects: playEff,

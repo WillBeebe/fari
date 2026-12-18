@@ -1,0 +1,380 @@
+package codegen
+
+import (
+	"fmt"
+	"go/token"
+	"strings"
+	"unicode"
+
+	"github.com/WillBeebe/fari/wire/fari4/spec"
+)
+
+func isGoTypeKind(k spec.Kind) bool {
+	return k.Tag == spec.KindType || k.Tag == spec.KindData
+}
+
+func typeParamBinders(params []spec.Binder) []string {
+	var names []string
+	for _, b := range params {
+		if isGoTypeKind(b.Kind) {
+			names = append(names, exportIdent(b.Name))
+		}
+	}
+	return names
+}
+
+func typeParamDecl(params []spec.Binder) string {
+	names := typeParamBinders(params)
+	if len(names) == 0 {
+		return ""
+	}
+	parts := make([]string, len(names))
+	for i, n := range names {
+		parts[i] = n + " any"
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func typeParamArgs(params []spec.Binder) string {
+	names := typeParamBinders(params)
+	if len(names) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(names, ", ") + "]"
+}
+
+func choiceCtorBinders(cd spec.ChoiceDefIR, v spec.VariantIR) []spec.Binder {
+	if len(v.RetArgs) == 0 || len(v.RetArgs) != len(cd.Params) {
+		var out []spec.Binder
+		for _, b := range cd.Params {
+			if isGoTypeKind(b.Kind) {
+				out = append(out, b)
+			}
+		}
+		return out
+	}
+	used := make(map[string]bool)
+	inRet := make(map[string]bool)
+	for i, ra := range v.RetArgs {
+		if isGoTypeKind(cd.Params[i].Kind) {
+			collectFreeTypeVars(ra.Type, used)
+			collectFreeTypeVars(ra.Type, inRet)
+		}
+	}
+	for _, f := range v.Fields {
+		collectFreeTypeVars(f.Type, used)
+	}
+	seen := make(map[string]bool)
+	var out []spec.Binder
+	for _, b := range cd.Params {
+		if isGoTypeKind(b.Kind) && used[b.Name] && !seen[b.Name] {
+			seen[b.Name] = true
+			out = append(out, b)
+		}
+	}
+	for _, b := range v.Exist {
+		if isGoTypeKind(b.Kind) && inRet[b.Name] && !seen[b.Name] {
+			seen[b.Name] = true
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func collectFreeTypeVars(t spec.Type, out map[string]bool) {
+	if t == nil {
+		return
+	}
+	t = spec.Deref(t)
+	t, _ = spec.UnwrapLabel(t)
+	switch x := t.(type) {
+	case *spec.TVar:
+		if isGoTypeKind(x.Kind) {
+			out[x.Name] = true
+		}
+	case *spec.TSeq:
+		collectFreeTypeVars(x.Elem, out)
+	case *spec.TOption:
+		collectFreeTypeVars(x.Elem, out)
+	case *spec.TResult:
+		collectFreeTypeVars(x.Ok, out)
+		collectFreeTypeVars(x.Err, out)
+	case *spec.TTuple:
+		for _, el := range x.Elems {
+			collectFreeTypeVars(el, out)
+		}
+	case *spec.TRecord:
+		for _, f := range x.Fields {
+			collectFreeTypeVars(f.Type, out)
+		}
+	case *spec.TNominal:
+		for _, a := range x.Args {
+			if isGoTypeKind(a.Kind) {
+				collectFreeTypeVars(a.Type, out)
+			}
+		}
+	case *spec.TFn:
+		for _, p := range x.Params {
+			collectFreeTypeVars(p, out)
+		}
+		collectFreeTypeVars(x.Ret, out)
+	}
+}
+
+func makeParamSubst(params []spec.Binder, args []spec.StaticVal) map[string]spec.Type {
+	sub := make(map[string]spec.Type, len(params))
+	for i, b := range params {
+		if i < len(args) && isGoTypeKind(b.Kind) && args[i].Type != nil {
+			sub[b.Name] = args[i].Type
+		}
+	}
+	return sub
+}
+
+func substType(t spec.Type, sub map[string]spec.Type) spec.Type {
+	if t == nil || len(sub) == 0 {
+		return t
+	}
+	inner, _ := spec.UnwrapLabel(spec.Deref(t))
+	switch x := inner.(type) {
+	case *spec.TVar:
+		if rep, ok := sub[x.Name]; ok && rep != nil {
+			return rep
+		}
+		return x
+	case *spec.TSeq:
+		return &spec.TSeq{Elem: substType(x.Elem, sub), Low: x.Low, High: x.High}
+	case *spec.TOption:
+		return &spec.TOption{Elem: substType(x.Elem, sub)}
+	case *spec.TResult:
+		return &spec.TResult{Ok: substType(x.Ok, sub), Err: substType(x.Err, sub)}
+	case *spec.TTuple:
+		elems := make([]spec.Type, len(x.Elems))
+		for i, el := range x.Elems {
+			elems[i] = substType(el, sub)
+		}
+		return &spec.TTuple{Elems: elems}
+	case *spec.TRecord:
+		fields := make([]spec.RowField, len(x.Fields))
+		for i, f := range x.Fields {
+			fields[i] = spec.RowField{Name: f.Name, Type: substType(f.Type, sub)}
+		}
+		return &spec.TRecord{Fields: fields, Tail: x.Tail, TailID: x.TailID}
+	case *spec.TNominal:
+		if len(x.Args) == 0 {
+			return x
+		}
+		args := make([]spec.StaticVal, len(x.Args))
+		copy(args, x.Args)
+		for i, a := range args {
+			if isGoTypeKind(a.Kind) {
+				args[i].Type = substType(a.Type, sub)
+			}
+		}
+		return &spec.TNominal{ID: x.ID, Opaque: x.Opaque, Args: args, Derives: x.Derives, Use: x.Use}
+	default:
+		return inner
+	}
+}
+
+func matchTypeBindings(pat, actual spec.Type, out map[string]spec.Type) {
+	if pat == nil || actual == nil {
+		return
+	}
+	pat, _ = spec.UnwrapLabel(spec.Deref(pat))
+	actual, _ = spec.UnwrapLabel(spec.Deref(actual))
+	switch p := pat.(type) {
+	case *spec.TVar:
+		if isGoTypeKind(p.Kind) {
+			if _, exists := out[p.Name]; !exists {
+				out[p.Name] = actual
+			}
+		}
+	case *spec.TSeq:
+		if a, ok := actual.(*spec.TSeq); ok {
+			matchTypeBindings(p.Elem, a.Elem, out)
+		}
+	case *spec.TOption:
+		if a, ok := actual.(*spec.TOption); ok {
+			matchTypeBindings(p.Elem, a.Elem, out)
+		}
+	case *spec.TResult:
+		if a, ok := actual.(*spec.TResult); ok {
+			matchTypeBindings(p.Ok, a.Ok, out)
+			matchTypeBindings(p.Err, a.Err, out)
+		}
+	case *spec.TTuple:
+		if a, ok := actual.(*spec.TTuple); ok && len(p.Elems) == len(a.Elems) {
+			for i := range p.Elems {
+				matchTypeBindings(p.Elems[i], a.Elems[i], out)
+			}
+		}
+	case *spec.TNominal:
+		if a, ok := actual.(*spec.TNominal); ok && p.ID.Name == a.ID.Name && len(p.Args) == len(a.Args) {
+			for i := range p.Args {
+				if isGoTypeKind(p.Args[i].Kind) && isGoTypeKind(a.Args[i].Kind) {
+					matchTypeBindings(p.Args[i].Type, a.Args[i].Type, out)
+				}
+			}
+		}
+	}
+}
+
+func (e *libEmitter) isOpaqueBytesEq(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	nom, ok := e.unwrapAlias(t).(*spec.TNominal)
+	if !ok {
+		return false
+	}
+	td, ok := e.types[nom.ID.Name]
+	if !ok || !td.Opaque || !td.Derives[spec.PredEq] {
+		return false
+	}
+	tb, ok := e.unwrapAlias(td.Body).(*spec.TBytes)
+	return ok && tb.Kind == spec.BytesRaw
+}
+
+func (e *libEmitter) isRawBytes(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	tb, ok := e.unwrapAlias(t).(*spec.TBytes)
+	return ok && tb.Kind == spec.BytesRaw
+}
+
+func (e *libEmitter) isUint64Backed(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	u := e.unwrapAlias(t)
+	switch x := u.(type) {
+	case *spec.TQuantity, *spec.TFin:
+		return true
+	case *spec.TNominal:
+		if td, ok := e.types[x.ID.Name]; ok && !td.Opaque {
+			_, isQty := spec.Deref(td.Body).(*spec.TQuantity)
+			return isQty
+		}
+	}
+	return false
+}
+
+func isNeverType(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	in, _ := spec.UnwrapLabel(spec.Deref(t))
+	p, ok := in.(*spec.TPrim)
+	return ok && p.Kind == spec.PrimNever
+}
+
+func exprTypeOf(expr spec.ExprIR) spec.Type {
+	if expr == nil {
+		return nil
+	}
+	return expr.IRType()
+}
+
+func isPositionalFieldName(name string) bool {
+	if len(name) < 2 || name[0] != '_' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeIdentRunes(s string) (string, bool) {
+	var b strings.Builder
+	changed := false
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+			changed = true
+		}
+	}
+	return b.String(), changed
+}
+
+func variantFieldName(f spec.FieldIR, idx int) string {
+	if f.Name == "" || f.Name == "_" || isPositionalFieldName(f.Name) {
+		return fmt.Sprintf("f%d", idx)
+	}
+	return f.Name
+}
+
+func isNullaryChoice(cd spec.ChoiceDefIR) bool {
+	if len(typeParamBinders(cd.Params)) > 0 {
+		return false
+	}
+	for _, v := range cd.Variants {
+		if len(v.Fields) > 0 {
+			return false
+		}
+	}
+	return len(cd.Variants) > 0
+}
+
+func exportIdent(s string) string {
+	if s == "" {
+		return "X"
+	}
+	if isPositionalFieldName(s) {
+		return "F" + s[1:]
+	}
+	clean, changed := sanitizeIdentRunes(s)
+	parts := strings.Split(clean, "_")
+	var b strings.Builder
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		r := []rune(p)
+		r[0] = unicode.ToUpper(r[0])
+		b.WriteString(string(r))
+	}
+	res := b.String()
+	if res == "" {
+		return "X"
+	}
+	if changed || !token.IsIdentifier(res) || token.Lookup(res) != token.IDENT || !token.IsExported(res) {
+		return "F4_" + res
+	}
+	return res
+}
+
+func lowerIdent(s string) string {
+	if s == "" {
+		return "v"
+	}
+	if isPositionalFieldName(s) {
+		return "f" + s[1:]
+	}
+	clean, changed := sanitizeIdentRunes(s)
+	parts := strings.Split(clean, "_")
+	var b strings.Builder
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		r := []rune(p)
+		if b.Len() == 0 {
+			r[0] = unicode.ToLower(r[0])
+		} else {
+			r[0] = unicode.ToUpper(r[0])
+		}
+		b.WriteString(string(r))
+	}
+	res := b.String()
+	if res == "" || res == "_" || changed || !token.IsIdentifier(res) || token.Lookup(res) != token.IDENT {
+		return "f4_" + res
+	}
+	return res
+}

@@ -104,6 +104,13 @@ func (r *rechecker) recheckPrim(e *spec.IRPrim, env *recheckEnv) spec.Type {
 	if e.Op == "try" {
 		env.pc = env.pc.Meet(argLbl)
 	}
+	if e.Op == "expect" && len(e.Args) == 1 {
+		tf, _ := extractIRCondFacts(e.Args[0])
+		for _, f := range tf {
+			env.addFact(f)
+		}
+		env.pc = env.pc.Meet(argLbl)
+	}
 	return e.Type
 }
 
@@ -570,6 +577,162 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 			r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: same_receipt requires live Ref receipts"))
 		} else if r1.Circuit != "" && r2.Circuit != "" && r1.Circuit != r2.Circuit {
 			r.addDiag(spec.NewDiag(spec.ErrScope, e.Span, "Recheck: same_receipt circuit mismatch"))
+		}
+
+	case "derive_packed1":
+		if !needArity(0) {
+			return
+		}
+		if len(e.TypeArgs) != 1 || e.TypeArgs[0].Type == nil {
+			r.addDiag(spec.NewDiag(spec.ErrKind, e.Span, "Recheck: derive_packed1 requires 1 explicit type argument"))
+			return
+		}
+		tc, ok := outIn.(*spec.TCodec)
+		if !ok {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: derive_packed1 must return Codec, got %s", e.Type))
+			return
+		}
+		target := e.TypeArgs[0].Type
+		if !r.equalTypeInEnv(tc.Elem, target, env) {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: derive_packed1 element %s != type arg %s", tc.Elem, target))
+		}
+		if alp, okA := unwrapNoLabel(tc.Alphabet).(*spec.TPrim); !okA || alp.Kind != spec.PrimGlyph || alp.Alphabet != 16 {
+			r.addDiag(spec.NewDiag(spec.ErrCodec, e.Span, "Recheck: derive_packed1 alphabet must be Glyph<16>, got %s", tc.Alphabet))
+		}
+		if !r.recheckBoundLeq(tc.Low, tc.High, env, e.Span) {
+			r.proofsOK = false
+			r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: derive_packed1 has inverted bounds [%s, %s]", tc.Low, tc.High))
+		}
+		if r.deps.Codecs != nil {
+			desc, diag := r.deps.Codecs.DerivePacked1(target, "nibbles", e.Span)
+			if diag != nil {
+				r.addDiag(diag)
+				return
+			}
+			r.recordExpectedCodec(desc)
+			if desc.Digest != "" && tc.DescID != desc.Digest {
+				r.proofsOK = false
+				r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: derive_packed1 TCodec.DescID %q != derived digest %q", tc.DescID, desc.Digest))
+			}
+			if !tc.Low.Equal(spec.NatConst(desc.MinUnits)) || !tc.High.Equal(spec.NatConst(desc.MaxUnits)) {
+				r.proofsOK = false
+				r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: derive_packed1 bounds [%s, %s] != derived [%d, %d]", tc.Low, tc.High, desc.MinUnits, desc.MaxUnits))
+			}
+		} else if rec, isRec := unwrapNoLabel(target).(*spec.TRecord); isRec && (rec.Tail != "" || rec.TailID > 0) {
+			r.addDiag(spec.NewDiag(spec.ErrCodec, e.Span, "Recheck: cannot derive Packed1 for open row %s", target))
+		}
+
+	case "encode":
+		if len(argTys) < 1 || len(argTys) > 2 {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: encode expects 1 or 2 args, got %d", len(argTys)))
+			return
+		}
+		sq, okS := outIn.(*spec.TSeq)
+		if !okS {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: encode must return Seq, got %s", e.Type))
+		} else if !r.recheckBoundLeq(sq.Low, sq.High, env, e.Span) {
+			r.proofsOK = false
+			r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: encode has inverted bounds [%s, %s]", sq.Low, sq.High))
+		}
+		family, isStream := encodeFamilyAndStream(e)
+		valTy := unwrapNoLabel(argTys[0])
+		if r.deps.Codecs != nil {
+			if family == "Packed1" {
+				desc, diag := r.deps.Codecs.DerivePacked1(valTy, "nibbles", e.Span)
+				if diag != nil {
+					r.addDiag(diag)
+				} else {
+					r.recordExpectedCodec(desc)
+					if okS && (!sq.Low.Equal(spec.NatConst(desc.MinUnits)) || !sq.High.Equal(spec.NatConst(desc.MaxUnits))) {
+						r.proofsOK = false
+						r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: encode bounds [%s, %s] != derived [%d, %d]", sq.Low, sq.High, desc.MinUnits, desc.MaxUnits))
+					}
+				}
+			}
+			if d := r.deps.Codecs.CheckWireFit(valTy, family, isStream, r.prof, e.Span); d != nil {
+				r.addDiag(d)
+			}
+		}
+
+	case "decode":
+		if len(argTys) < 1 {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: decode expects at least 1 arg"))
+			return
+		}
+		rt, ok := outIn.(*spec.TResult)
+		if !ok {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: decode must return Result, got %s", e.Type))
+			return
+		}
+		if !r.isDataType(rt.Ok) {
+			r.addDiag(spec.NewDiag(spec.ErrKind, e.Span, "Recheck: decode target type %s fails Data", rt.Ok))
+		}
+		if rec, isRec := unwrapNoLabel(rt.Ok).(*spec.TRecord); isRec && (rec.Tail != "" || rec.TailID > 0) {
+			r.addDiag(spec.NewDiag(spec.ErrCodec, e.Span, "Recheck: decode cannot target open row %s", rt.Ok))
+		}
+		if len(e.TypeArgs) >= 1 && e.TypeArgs[0].Type != nil {
+			if !r.equalTypeInEnv(unwrapNoLabel(rt.Ok), unwrapNoLabel(e.TypeArgs[0].Type), env) {
+				r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: decode Ok type %s != type arg %s", rt.Ok, e.TypeArgs[0].Type))
+			}
+		}
+
+	case "decode_preserved":
+		if len(argTys) < 1 {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: decode_preserved expects at least 1 arg"))
+			return
+		}
+		rt, ok := outIn.(*spec.TResult)
+		if !ok {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: decode_preserved must return Result, got %s", e.Type))
+			return
+		}
+		pr, okP := unwrapNoLabel(rt.Ok).(*spec.TPreserved)
+		if !okP {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: decode_preserved Ok must be Preserved, got %s", rt.Ok))
+			return
+		}
+		if !r.isDataType(pr.Elem) {
+			r.addDiag(spec.NewDiag(spec.ErrKind, e.Span, "Recheck: decode_preserved target type %s fails Data", pr.Elem))
+		}
+		if pr.DescID == "" {
+			r.proofsOK = false
+			r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: decode_preserved Preserved result has empty DescID"))
+		}
+		if len(e.TypeArgs) >= 1 && e.TypeArgs[0].Type != nil {
+			if !r.equalTypeInEnv(unwrapNoLabel(pr.Elem), unwrapNoLabel(e.TypeArgs[0].Type), env) {
+				r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: decode_preserved Elem %s != type arg %s", pr.Elem, e.TypeArgs[0].Type))
+			}
+		}
+		if len(e.TypeArgs) >= 2 && e.TypeArgs[1].State != "" && pr.DescID != e.TypeArgs[1].State {
+			r.proofsOK = false
+			r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: decode_preserved DescID %q != type arg %q", pr.DescID, e.TypeArgs[1].State))
+		}
+
+	case "reemit":
+		if !needArity(1) {
+			return
+		}
+		pr, okP := unwrapNoLabel(argTys[0]).(*spec.TPreserved)
+		if !okP {
+			r.addDiag(spec.NewDiag(spec.ErrCodec, e.Span, "Recheck: reemit requires Preserved<T, D>, got %s", argTys[0]))
+		} else if pr.DescID == "" {
+			r.proofsOK = false
+			r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: reemit input Preserved has empty DescID"))
+		}
+		sq, okS := outIn.(*spec.TSeq)
+		if !okS {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: reemit must return Seq, got %s", e.Type))
+			return
+		}
+		if ep, okE := unwrapNoLabel(sq.Elem).(*spec.TPrim); !okE || (ep.Kind != spec.PrimToken && ep.Kind != spec.PrimGlyph) {
+			r.addDiag(spec.NewDiag(spec.ErrCodec, e.Span, "Recheck: reemit element must be Token or Glyph, got %s", sq.Elem))
+		}
+		if !r.recheckBoundLeq(sq.Low, sq.High, env, e.Span) {
+			r.proofsOK = false
+			r.addDiag(spec.NewDiag(spec.ErrProof, e.Span, "Recheck: reemit has inverted bounds [%s, %s]", sq.Low, sq.High))
+		}
+		if r.prof.Wire.StreamSymbols > 0 && !r.recheckBoundLeq(sq.High, spec.NatConst(uint64(r.prof.Wire.StreamSymbols)), env, e.Span) {
+			r.addDiag(spec.NewDiag(spec.ErrSize, e.Span, "Recheck: reemit upper bound %s exceeds stream limit %d", sq.High, r.prof.Wire.StreamSymbols))
 		}
 	}
 }

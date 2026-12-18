@@ -21,11 +21,12 @@ type rechecker struct {
 	proofsOK  bool
 	typeNodes int
 
-	typesByName   map[string]spec.TypeDefIR
-	recordsByName map[string]spec.RecordDefIR
-	choicesByName map[string]spec.ChoiceDefIR
-	refrainByName map[string]spec.RefrainIR
-	inputByName   map[string]spec.InputDefIR
+	typesByName    map[string]spec.TypeDefIR
+	recordsByName  map[string]spec.RecordDefIR
+	choicesByName  map[string]spec.ChoiceDefIR
+	refrainByName  map[string]spec.RefrainIR
+	inputByName    map[string]spec.InputDefIR
+	expectedCodecs map[string]spec.CodecDescriptor
 }
 
 type recheckEnv struct {
@@ -35,6 +36,7 @@ type recheckEnv struct {
 	delta       map[spec.OriginID]spec.ResourceEntry
 	facts       []spec.Constraint
 	factSet     map[string]bool
+	boundHere   map[string]bool         // names bound inside this branch clone (must not leak out as outer facts)
 	typeEqs     map[string]spec.Type    // local GADT arm type equalities (forgotten post-arm)
 	natEqs      map[string]spec.NatExpr // local GADT arm nat equalities
 	skolems     map[string]spec.Kind
@@ -75,6 +77,7 @@ func (e *recheckEnv) clone() *recheckEnv {
 		delta:       make(map[spec.OriginID]spec.ResourceEntry, len(e.delta)),
 		facts:       append([]spec.Constraint(nil), e.facts...),
 		factSet:     make(map[string]bool, len(e.factSet)),
+		boundHere:   map[string]bool{},
 		typeEqs:     make(map[string]spec.Type, len(e.typeEqs)),
 		natEqs:      make(map[string]spec.NatExpr, len(e.natEqs)),
 		skolems:     make(map[string]spec.Kind, len(e.skolems)),
@@ -125,6 +128,29 @@ func (e *recheckEnv) addFact(con spec.Constraint) {
 	}
 }
 
+func (e *recheckEnv) addUnshadowedFactsFrom(src *recheckEnv) {
+	if src == nil {
+		return
+	}
+	for _, f := range src.facts {
+		if !factMentionsBound(f, src.boundHere) {
+			e.addFact(f)
+		}
+	}
+}
+
+func factMentionsBound(con spec.Constraint, bound map[string]bool) bool {
+	if len(bound) == 0 {
+		return false
+	}
+	for name := range bound {
+		if constraintMentionsVar(con, "val#"+name) || constraintMentionsVar(con, "len#"+name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *recheckEnv) recordEff(eff spec.EffectRow) {
 	if eff.IsPure() {
 		return
@@ -152,16 +178,17 @@ func (e *recheckEnv) snapshotExitState() spec.ExitState {
 
 func newRechecker(mod *spec.ModuleIR, deps spec.CheckerDeps, prof spec.Profile) *rechecker {
 	return &rechecker{
-		mod:           mod,
-		deps:          deps,
-		prof:          effectiveProfile(prof),
-		proofByID:     map[string]spec.ProofCert{},
-		proofsOK:      true,
-		typesByName:   map[string]spec.TypeDefIR{},
-		recordsByName: map[string]spec.RecordDefIR{},
-		choicesByName: map[string]spec.ChoiceDefIR{},
-		refrainByName: map[string]spec.RefrainIR{},
-		inputByName:   map[string]spec.InputDefIR{},
+		mod:            mod,
+		deps:           deps,
+		prof:           effectiveProfile(prof),
+		proofByID:      map[string]spec.ProofCert{},
+		proofsOK:       true,
+		typesByName:    map[string]spec.TypeDefIR{},
+		recordsByName:  map[string]spec.RecordDefIR{},
+		choicesByName:  map[string]spec.ChoiceDefIR{},
+		refrainByName:  map[string]spec.RefrainIR{},
+		inputByName:    map[string]spec.InputDefIR{},
+		expectedCodecs: map[string]spec.CodecDescriptor{},
 	}
 }
 
@@ -216,8 +243,13 @@ func (r *rechecker) recheckModule() {
 		r.checkExplicitType(rf.Ret, rf.Span)
 	}
 
+	// Register module-local nominal records/choices with the codec registry before
+	// independently deriving protocol/expression/descriptor Packed1 codecs.
+	registerModuleCodecs(r.deps.Codecs, r.mod)
+
 	// 2. Verify ALL embedded ProofCerts independently (F4-PROOF T09-02).
 	r.verifyAllProofs()
+	r.verifyProtocolCodecs()
 
 	// 3. Re-verify every input default, refrain body, and top-level expression WITHOUT inference.
 	for _, in := range r.mod.Inputs {
@@ -262,15 +294,17 @@ func (r *rechecker) recheckModule() {
 		}
 	}
 
-	// 4. Verify target admission and cost admission.
+	// 4. Verify target admission, refrain cost bounds, codec descriptors, and cost admission.
 	r.addDiags(checkTargetAdmission(r.mod, r.prof))
 	for _, rf := range r.mod.Refrains {
+		r.verifyRefrainCost(rf)
 		if r.deps.Cost != nil {
 			if d := r.deps.Cost.CheckAdmission(rf.Cost, r.prof, rf.Span); d != nil {
 				r.addDiag(d)
 			}
 		}
 	}
+	r.verifyCodecDescs()
 
 	// 5. Populate Interface, ExplainReport, and AdmissionReport.
 	buildInterfaceAndExplain(r.mod, r.deps, r.prof, nil, nil, nil, nil, nil)
@@ -531,22 +565,13 @@ func (r *rechecker) bindRecheckVar(env *recheckEnv, name string, ty spec.Type, o
 	}
 	if name != "" && name != "_" {
 		env.gamma[name] = ty
-	}
-	// Record sequence/bytes length facts for proof-premise verification (T09-02).
-	inner := unwrapNoLabel(ty)
-	switch x := inner.(type) {
-	case *spec.TSeq:
-		if name != "" {
-			nv := spec.NatVar("len#" + name)
-			if x.Low.Equal(x.High) {
-				env.addFact(spec.CEq(nv, x.Low))
-			} else {
-				env.addFact(spec.CLeq(x.Low, nv))
-				env.addFact(spec.CLeq(nv, x.High))
-			}
+		if env.boundHere != nil {
+			env.boundHere[name] = true
 		}
-	case *spec.TBytes:
-		if name != "" {
+		// Record sequence/bytes length and quantity/fin value facts for proof-premise verification (T09-02).
+		inner := unwrapNoLabel(ty)
+		switch x := inner.(type) {
+		case *spec.TSeq:
 			nv := spec.NatVar("len#" + name)
 			if x.Low.Equal(x.High) {
 				env.addFact(spec.CEq(nv, x.Low))
@@ -554,6 +579,26 @@ func (r *rechecker) bindRecheckVar(env *recheckEnv, name string, ty spec.Type, o
 				env.addFact(spec.CLeq(x.Low, nv))
 				env.addFact(spec.CLeq(nv, x.High))
 			}
+		case *spec.TBytes:
+			nv := spec.NatVar("len#" + name)
+			if x.Low.Equal(x.High) {
+				env.addFact(spec.CEq(nv, x.Low))
+			} else {
+				env.addFact(spec.CLeq(x.Low, nv))
+				env.addFact(spec.CLeq(nv, x.High))
+			}
+		case *spec.TQuantity:
+			nv := spec.NatVar("val#" + name)
+			if x.Low.Equal(x.High) {
+				env.addFact(spec.CEq(nv, x.Low))
+			} else {
+				env.addFact(spec.CLeq(x.Low, nv))
+				env.addFact(spec.CLeq(nv, x.High))
+			}
+		case *spec.TFin:
+			nv := spec.NatVar("val#" + name)
+			env.addFact(spec.CLeq(spec.NatConst(0), nv))
+			env.addFact(spec.CLt(nv, x.N))
 		}
 	}
 }
@@ -728,7 +773,14 @@ func alphaEqualType(a, b spec.Type) bool {
 	if spec.EqualType(a, b) {
 		return true
 	}
-	// Handle alpha-equivalent TExists (e.g. different binder names) and labeled wrappers.
+	if x, ok := a.(*spec.TLabeled); ok && x.Label.Kind == spec.LabelPublic {
+		return alphaEqualType(x.Inner, b)
+	}
+	if y, ok := b.(*spec.TLabeled); ok && y.Label.Kind == spec.LabelPublic {
+		return alphaEqualType(a, y.Inner)
+	}
+	// Handle alpha-equivalent TExists (e.g. different binder names), labeled wrappers,
+	// and empty surface identity fields (TCodec/TPreserved DescID, TTicket ID/From/To).
 	switch x := a.(type) {
 	case *spec.TExists:
 		y, ok := b.(*spec.TExists)
@@ -766,11 +818,28 @@ func alphaEqualType(a, b spec.Type) bool {
 	case *spec.TSeq:
 		y, ok := b.(*spec.TSeq)
 		return ok && alphaEqualType(x.Elem, y.Elem) && x.Low.Equal(y.Low) && x.High.Equal(y.High)
-	}
-	if y, ok := b.(*spec.TLabeled); ok && y.Label.Kind == spec.LabelPublic {
-		return alphaEqualType(a, y.Inner)
+	case *spec.TCodec:
+		y, ok := b.(*spec.TCodec)
+		return ok && optStrMatch(x.DescID, y.DescID) &&
+			alphaEqualType(x.Elem, y.Elem) &&
+			alphaEqualType(x.Alphabet, y.Alphabet) &&
+			x.Low.Equal(y.Low) && x.High.Equal(y.High)
+	case *spec.TPreserved:
+		y, ok := b.(*spec.TPreserved)
+		return ok && optStrMatch(x.DescID, y.DescID) && alphaEqualType(x.Elem, y.Elem)
+	case *spec.TTicket:
+		y, ok := b.(*spec.TTicket)
+		return ok && x.Mesh == y.Mesh &&
+			optStrMatch(x.ID, y.ID) &&
+			optStrMatch(x.From, y.From) &&
+			optStrMatch(x.To, y.To) &&
+			alphaEqualType(x.Payload, y.Payload)
 	}
 	return false
+}
+
+func optStrMatch(a, b string) bool {
+	return a == "" || b == "" || a == b
 }
 
 func (r *rechecker) requireVerifiedProofInCtx(pid string, env *recheckEnv, witnessHint string, span spec.Span) {
@@ -915,9 +984,11 @@ func (r *rechecker) mergeRecheckBranches(dst, a, b *recheckEnv, span spec.Span) 
 	case a.unreachable:
 		dst.delta = b.delta
 		dst.pc = b.pc
+		dst.addUnshadowedFactsFrom(b)
 	case b.unreachable:
 		dst.delta = a.delta
 		dst.pc = a.pc
+		dst.addUnshadowedFactsFrom(a)
 	default:
 		sa := a.snapshotExitState()
 		sb := b.snapshotExitState()
@@ -930,6 +1001,11 @@ func (r *rechecker) mergeRecheckBranches(dst, a, b *recheckEnv, span spec.Span) 
 		}
 		r.addDiag(diag)
 		dst.delta = joined.Live
+		for _, f := range joined.Facts {
+			if !factMentionsBound(f, a.boundHere) && !factMentionsBound(f, b.boundHere) {
+				dst.addFact(f)
+			}
+		}
 	}
 }
 
@@ -1240,6 +1316,20 @@ func irToNat(ir spec.ExprIR) (spec.NatExpr, bool) {
 		if e.Op == "len" && len(e.Args) == 1 {
 			if nm := irVarName(e.Args[0]); nm != "" {
 				return spec.NatVar("len#" + nm), true
+			}
+		}
+		if len(e.Args) == 2 && (e.Op == "+" || e.Op == "-" || e.Op == "*") {
+			l, lok := irToNat(e.Args[0])
+			r, rok := irToNat(e.Args[1])
+			if lok && rok {
+				switch e.Op {
+				case "+":
+					return l.Add(r), true
+				case "-":
+					return l.Sub(r), true
+				case "*":
+					return l.MulAffine(r)
+				}
 			}
 		}
 	}

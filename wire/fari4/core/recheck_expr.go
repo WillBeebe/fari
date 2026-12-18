@@ -138,6 +138,15 @@ func (r *rechecker) recheckExpr(ir spec.ExprIR, env *recheckEnv) spec.Type {
 			_, diags := r.checkDischarged(eEnv.delta, allowedOuter, e.Span)
 			r.addDiags(diags)
 		}
+		if tEnv.unreachable && !eEnv.unreachable {
+			for _, f := range fFacts {
+				env.addFact(f)
+			}
+		} else if eEnv.unreachable && !tEnv.unreachable {
+			for _, f := range tFacts {
+				env.addFact(f)
+			}
+		}
 		r.mergeRecheckBranches(env, tEnv, eEnv, e.Span)
 		// B1(a): Result label must cover condition label joined with PC.
 		r.requireLabelCovers(env.pc.Meet(condLbl), e.Type, "IRIf", e.Span)

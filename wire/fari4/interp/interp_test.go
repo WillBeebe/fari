@@ -1149,3 +1149,124 @@ func TestCheckNonInterference_GlyphsTargetAndTally(t *testing.T) {
 		}
 	}
 }
+
+func TestFieldsAndFreezePrimitives_T01_08_T03_05(t *testing.T) {
+	secret := spec.SetLabel("alice")
+	mod := &spec.ModuleIR{
+		Module:  "prims_fields_freeze",
+		Profile: spec.DefaultProfile(),
+		Refrains: []spec.RefrainIR{
+			{
+				Name: "project_fields",
+				Args: []spec.ParamIR{{Name: "rec"}},
+				Body: &spec.IRPrim{Op: "fields", Args: []spec.ExprIR{&spec.IRVar{Name: "rec"}}},
+			},
+			{
+				Name: "fields_arity",
+				Body: &spec.IRPrim{Op: "fields", Args: nil},
+			},
+			{
+				Name: "freeze_seq",
+				Args: []spec.ParamIR{{Name: "xs"}},
+				Body: &spec.IRPrim{Op: "freeze", Args: []spec.ExprIR{&spec.IRVar{Name: "xs"}}},
+			},
+			{
+				Name: "open_frozen",
+				Args: []spec.ParamIR{{Name: "xs"}},
+				Body: &spec.IROpen{
+					Target:  &spec.IRPrim{Op: "freeze", Args: []spec.ExprIR{&spec.IRVar{Name: "xs"}}},
+					Skolem:  "K",
+					Binding: "vx",
+					Body:    &spec.IRPrim{Op: "len", Args: []spec.ExprIR{&spec.IRVar{Name: "vx"}}},
+				},
+			},
+			{
+				Name: "freeze_arity",
+				Body: &spec.IRPrim{Op: "freeze", Args: nil},
+			},
+		},
+	}
+
+	// T01-08: fields returns structural ValRecord copying fields and preserving label/provenance.
+	inRec := RecordVal(map[string]Value{
+		"id":   UintVal(7),
+		"done": BoolVal(true),
+	}).WithLabel(secret)
+	res, err := Eval(mod, "project_fields", []Value{inRec}, DefaultConfig())
+	if err != nil {
+		t.Fatalf("fields valid record error: %v", err)
+	}
+	if res.Value.Kind != ValRecord || !res.Value.Equal(inRec) {
+		t.Fatalf("fields expected structural record %s, got %s", inRec, res.Value)
+	}
+	if !res.Value.Label.Equal(secret) {
+		t.Fatalf("fields lost label: expected %s, got %s", secret, res.Value.Label)
+	}
+	if res.Value.Provenance != ProvenanceSimulated {
+		t.Fatalf("fields expected ProvenanceSimulated, got %q", res.Value.Provenance)
+	}
+	res.Value.Fields["id"] = UintVal(999)
+	if inRec.Fields["id"].Uint != 7 {
+		t.Fatalf("fields aliased input record Fields map")
+	}
+
+	// T01-08 nearest exceptions: non-record arg and wrong arity fail with F4-TYPE.
+	for _, bad := range []Value{ListVal(UintVal(1)), UintVal(1), StringVal("x")} {
+		_, err := Eval(mod, "project_fields", []Value{bad}, DefaultConfig())
+		if code, ok := spec.DiagCodeOf(err); !ok || code != spec.ErrType {
+			t.Fatalf("fields(%s) expected F4-TYPE, got %v", bad, err)
+		}
+	}
+	if _, err := Eval(mod, "fields_arity", nil, DefaultConfig()); err == nil {
+		t.Fatalf("fields_arity expected F4-TYPE")
+	} else if code, ok := spec.DiagCodeOf(err); !ok || code != spec.ErrType {
+		t.Fatalf("fields_arity expected F4-TYPE, got %v", err)
+	}
+
+	// T03-05: freeze wraps List and GlyphWord sequences in ValExistential with Nat witness and preserves label.
+	xs := ListVal(BoolVal(true), BoolVal(false)).WithLabel(secret)
+	res, err = Eval(mod, "freeze_seq", []Value{xs}, DefaultConfig())
+	if err != nil {
+		t.Fatalf("freeze list error: %v", err)
+	}
+	if res.Value.Kind != ValExistential || res.Value.Inner == nil {
+		t.Fatalf("freeze expected ValExistential with non-nil Inner, got %+v", res.Value)
+	}
+	if res.Value.Witness.Kind.Tag != spec.KindNat || !res.Value.Witness.Nat.Equal(spec.NatConst(2)) {
+		t.Fatalf("freeze expected Nat(2) witness, got %+v", res.Value.Witness)
+	}
+	if !res.Value.Inner.Equal(xs) {
+		t.Fatalf("freeze inner mismatch: got %s, want %s", *res.Value.Inner, xs)
+	}
+	if !res.Value.Label.Equal(secret) || res.Value.Provenance != ProvenanceSimulated {
+		t.Fatalf("freeze label/provenance mismatch: label=%s prov=%q", res.Value.Label, res.Value.Provenance)
+	}
+
+	word := GlyphWordVal([]uint16{1, 2, 3})
+	res, err = Eval(mod, "freeze_seq", []Value{word}, DefaultConfig())
+	if err != nil {
+		t.Fatalf("freeze glyph word error: %v", err)
+	}
+	if res.Value.Kind != ValExistential || res.Value.Witness.Kind.Tag != spec.KindNat || !res.Value.Witness.Nat.Equal(spec.NatConst(3)) || !res.Value.Inner.Equal(word) {
+		t.Fatalf("freeze glyph word unexpected value: %+v", res.Value)
+	}
+
+	// open(freeze(xs)) binds inner sequence cleanly.
+	res, err = Eval(mod, "open_frozen", []Value{xs}, DefaultConfig())
+	if err != nil || res.Value.Kind != ValUint || res.Value.Uint != 2 {
+		t.Fatalf("open_frozen expected 2, res=%+v err=%v", res, err)
+	}
+
+	// T03-05 nearest exceptions: non-seq args (Bytes, String, Uint, Record) and wrong arity fail with F4-TYPE.
+	for _, bad := range []Value{BytesVal([]byte("ab")), StringVal("ab"), UintVal(3), inRec} {
+		_, err := Eval(mod, "freeze_seq", []Value{bad}, DefaultConfig())
+		if code, ok := spec.DiagCodeOf(err); !ok || code != spec.ErrType {
+			t.Fatalf("freeze(%s) expected F4-TYPE, got %v", bad, err)
+		}
+	}
+	if _, err := Eval(mod, "freeze_arity", nil, DefaultConfig()); err == nil {
+		t.Fatalf("freeze_arity expected F4-TYPE")
+	} else if code, ok := spec.DiagCodeOf(err); !ok || code != spec.ErrType {
+		t.Fatalf("freeze_arity expected F4-TYPE, got %v", err)
+	}
+}
