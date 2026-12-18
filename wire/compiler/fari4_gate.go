@@ -20,9 +20,14 @@ func checkFari4(src []byte) error {
 	return fari4.Check(src)
 }
 
+// CompileGoHTML compiles a checked Fari 4 surface to a standalone Go package.
+func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
+	return fari4.CompileGoHTML(src, pkg)
+}
+
 func generateFari4WithOptions(src []byte, opt EmitOptions) (*Sources, error) {
 	if !opt.Go && !opt.Rust {
-		if err := fari4.Check(src); err != nil {
+		if err := checkFari4(src); err != nil {
 			return nil, err
 		}
 		return &Sources{

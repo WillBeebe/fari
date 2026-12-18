@@ -1,0 +1,27 @@
+fari 4
+
+record Control
+    label : Utf8<1,64>
+end
+
+choice Power
+    Off
+    On
+end
+
+choice Command
+    Switch
+    Reset
+end
+
+decision change(current: Power, cmd: Command) -> Power ! {}
+    return match current | cmd
+        _   | Reset  -> Off
+        On  | Switch -> Off
+        Off | Switch -> On
+    end
+end
+
+export surface toggle(c: Control) emits Command using change from Off
+    button(label=c.label, text=c.label, activate=Switch)
+end

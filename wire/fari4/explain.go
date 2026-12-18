@@ -9,17 +9,54 @@ import (
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
+	"github.com/WillBeebe/fari/wire/fari4/surface"
 )
 
 // Explain parses, checks, and rechecks src under prof and returns its
 // deterministic ExplainReport exposing erased dimensions, inferred effects,
 // ownership transfers, coverage summaries, cost contributors, and proof count.
 func Explain(src []byte, name string, prof spec.Profile) (spec.ExplainReport, error) {
+	if surface.IsSurface(src) {
+		return explainSurface(src)
+	}
 	mod, err := CheckWithProfile(src, name, prof)
 	if err != nil {
 		return spec.ExplainReport{}, err
 	}
 	return ExplainModule(mod), nil
+}
+
+// Keep the pure helpers' effects distinct from the presentation entry. Its
+// interface digest binds the checked plan, including schemas and tables.
+func explainSurface(src []byte) (spec.ExplainReport, error) {
+	p, err := surface.Compile(src)
+	if err != nil {
+		return spec.ExplainReport{}, err
+	}
+	rep := ExplainModule(p.Module)
+	rep.SourceDigest = spelling.ComputeSourceDigest(src)
+	rep.InterfaceDigest = spelling.ComputeSourceDigest(p.PlanJSON)
+	if rep.InferredEffects == nil {
+		rep.InferredEffects = map[string]string{}
+	}
+	rep.InferredEffects[p.Entry] = "present<S>"
+	if rep.Dimensions == nil {
+		rep.Dimensions = map[string]string{}
+	}
+	rep.Dimensions["surface:"+p.Entry] = string(p.PlanJSON)
+	if rep.CostContributors == nil {
+		rep.CostContributors = map[string]string{}
+	}
+	if m := p.Machine; m != nil {
+		pairs := 0
+		for _, events := range m.Cases {
+			pairs += len(events)
+		}
+		rep.Dimensions["machine:"+p.Entry] = fmt.Sprintf("%s, initial %s, %s(%s, %s) -> %s, %d state/event pairs", p.ABI, m.Initial["tag"], m.Update, m.State, p.Intent, m.State, pairs)
+	}
+	b := p.Bounds
+	rep.CostContributors[p.Entry] = fmt.Sprintf("target=%s elements=%d text=%d depth=%d actions=%d steps=%d html_bytes=%d binding_bytes=%d", spec.TargetGoHTML, b.Elements, b.TextNodes, b.Depth, b.Actions, b.Steps, b.HTMLBytes, b.BindingBytes+2)
+	return rep, nil
 }
 
 // ExplainModule produces a self-contained, deterministically ordered

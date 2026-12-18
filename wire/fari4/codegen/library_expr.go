@@ -15,20 +15,35 @@ func (e *libEmitter) refrainGoName(name string) string {
 	return exportIdent(name)
 }
 
+// Keep the source spelling of common machine locals, while disambiguating
+// identifiers that collide after case conversion, shadow imports or conflict
+// with generated temporaries. Library targets retain their existing names.
+func (e *libEmitter) localIdent(name string) string {
+	id := lowerIdent(name)
+	if e.machineLocals && (id != name || strings.HasPrefix(id, "f4v") || id == "errors" || id == "err" || id == "nil" || id == "true" || id == "false") {
+		return fmt.Sprintf("f4_local_%x", name)
+	}
+	return id
+}
+
 func (e *libEmitter) emitRefrain(ref spec.RefrainIR) *spec.Diag {
+	return e.emitRefrainNamed(ref, e.refrainGoName(ref.Name))
+}
+
+// A target may keep a decision private behind a narrower public boundary.
+func (e *libEmitter) emitRefrainNamed(ref spec.RefrainIR, goName string) *spec.Diag {
 	defer e.pushTypeParams(ref.Params)()
 	prevRet := e.curRet
 	e.curRet = ref.Ret
 	defer func() { e.curRet = prevRet }()
 
-	goName := e.refrainGoName(ref.Name)
 	tpDecl := typeParamDecl(ref.Params)
 	retTy := e.goType(ref.Ret)
 	zeroRet := e.zeroValue(ref.Ret)
 
 	params := make([]string, 0, len(ref.Args))
 	for _, a := range ref.Args {
-		params = append(params, fmt.Sprintf("%s %s", lowerIdent(a.Name), e.goType(a.Type)))
+		params = append(params, fmt.Sprintf("%s %s", e.localIdent(a.Name), e.goType(a.Type)))
 	}
 
 	if e.opt.OptimizeTable && ref.IsDecision {
@@ -42,7 +57,7 @@ func (e *libEmitter) emitRefrain(ref spec.RefrainIR) *spec.Diag {
 	fmt.Fprintf(&e.body, "// %s evaluates the Fari 4 %s %q with checked inbound validation.\nfunc %s%s(%s) (%s, error) {\n",
 		goName, refrainKindWord(ref.IsDecision), ref.Name, goName, tpDecl, strings.Join(params, ", "), retTy)
 	for _, a := range ref.Args {
-		e.emitValidationReturnZero(lowerIdent(a.Name), a.Type, zeroRet, "\t")
+		e.emitValidationReturnZero(e.localIdent(a.Name), a.Type, zeroRet, "\t")
 	}
 	resExpr, exited, d := e.emitExpr(ref.Body, "\t", zeroRet)
 	if d != nil {
@@ -158,7 +173,7 @@ func (e *libEmitter) tryEmitTableDecision(ref spec.RefrainIR, goName string, par
 	}
 
 	for _, a := range ref.Args {
-		aname := lowerIdent(a.Name)
+		aname := e.localIdent(a.Name)
 		u := e.unwrapAlias(a.Type)
 		if nom, ok := u.(*spec.TNominal); ok {
 			if rd, ok := e.records[nom.ID.Name]; ok {
@@ -261,7 +276,7 @@ func (e *libEmitter) tryEmitTableDecision(ref spec.RefrainIR, goName string, par
 	fmt.Fprintf(&e.body, "// %s evaluates the Fari 4 decision %q via a %d-entry lookup table after inbound validation.\nfunc %s(%s) (%s, error) {\n",
 		goName, ref.Name, total, goName, strings.Join(params, ", "), retTy)
 	for _, a := range ref.Args {
-		e.emitValidationReturnZero(lowerIdent(a.Name), a.Type, zeroRet, "\t")
+		e.emitValidationReturnZero(e.localIdent(a.Name), a.Type, zeroRet, "\t")
 	}
 	lookup := fmt.Sprintf("%s[%s]", tableName, idxExpr)
 	fmt.Fprintf(&e.body, "\treturn %s, nil\n}\n\n", e.copyExpr(lookup, ref.Ret))
@@ -431,11 +446,11 @@ func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string,
 	case *spec.IRConst:
 		return e.constToGo(x), false, nil
 	case *spec.IRVar:
-		return lowerIdent(x.Name), false, nil
+		return e.localIdent(x.Name), false, nil
 	case *spec.IRMove:
-		return lowerIdent(x.Name), false, nil
+		return e.localIdent(x.Name), false, nil
 	case *spec.IRCopy:
-		return e.copyExpr(lowerIdent(x.Name), x.Type), false, nil
+		return e.copyExpr(e.localIdent(x.Name), x.Type), false, nil
 	case *spec.IRDrop:
 		return "struct{}{}", false, nil
 	case *spec.IRReturn:
@@ -463,7 +478,7 @@ func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string,
 			fmt.Fprintf(&e.body, "%s_ = %s\n", indent, val)
 		} else {
 			val = e.convertExpr(val, exprTypeOf(x.Value), x.BindTy, indent, zeroRet)
-			ln := lowerIdent(x.Name)
+			ln := e.localIdent(x.Name)
 			fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, ln, val, indent, ln)
 		}
 		return e.emitExpr(x.Body, indent, zeroRet)
@@ -1030,7 +1045,7 @@ func (e *libEmitter) emitPattern(valExpr string, valType spec.Type, pat spec.Pat
 		return indent, 0, nil
 	case *spec.VarPat:
 		if pt.Name != "" && pt.Name != "_" {
-			vn := lowerIdent(pt.Name)
+			vn := e.localIdent(pt.Name)
 			fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, vn, valExpr, indent, vn)
 		}
 		return indent, 0, nil

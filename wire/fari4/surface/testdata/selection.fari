@@ -1,0 +1,31 @@
+fari 4
+type Key = Ascii<1,96>
+type Attempt = Ascii<1,20>
+
+choice Selection
+    Empty
+    Selected(id: Key)
+end
+
+choice Intent
+    ToggleTask(id: Key, generation: Attempt)
+    ClearSelection
+end
+
+record Task
+    id : Key
+    generation : Attempt
+    label : Utf8<1,128>
+end
+
+decision update(state: Selection, event: Intent) -> Selection ! {}
+    return match state | event
+        _             | ClearSelection    -> Empty
+        Empty         | ToggleTask(id, _) -> Selected(id)
+        Selected(old) | ToggleTask(id, _) -> if old == id then Empty else Selected(id)
+    end
+end
+
+export surface task(t: Task) emits Intent using update from Empty
+    button(label=t.label, text=t.label, activate=ToggleTask(t.id, t.generation))
+end

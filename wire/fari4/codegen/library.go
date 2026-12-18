@@ -91,8 +91,9 @@ type libEmitter struct {
 
 	// Active Go type parameter names (Fari binder names of KindType/KindData)
 	// and enclosing refrain return type for the declaration currently emitted.
-	typeParams map[string]bool
-	curRet     spec.Type
+	typeParams    map[string]bool
+	curRet        spec.Type
+	machineLocals bool
 }
 
 func newLibEmitter(mod *spec.ModuleIR, opt LibraryOptions) *libEmitter {

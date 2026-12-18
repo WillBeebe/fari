@@ -355,15 +355,33 @@ func TestBuildCleansSameDirTempAndCacheHit(t *testing.T) {
 		return
 	}
 
-	// Preserve warm go build cache when overriding XDG_CACHE_HOME.
-	if goCacheOut, err := exec.Command("go", "env", "GOCACHE").Output(); err == nil {
-		if gc := strings.TrimSpace(string(goCacheOut)); gc != "" {
-			t.Setenv("GOCACHE", gc)
+	// Keep Go's build and module caches outside the isolated HOME. Downloaded
+	// modules have read-only directories that testing.TempDir cannot remove.
+	for _, key := range []string{"GOCACHE", "GOMODCACHE"} {
+		out, err := exec.Command("go", "env", key).Output()
+		if err != nil {
+			t.Fatal(err)
 		}
+		t.Setenv(key, strings.TrimSpace(string(out)))
 	}
 	// Test ensureLibfarirt cache write + cache hit + unwritable cache fallback.
-	cacheHome := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	// UserCacheDir uses HOME on macOS and XDG_CACHE_HOME on Linux.
+	isolateCache := func() string {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CACHE_HOME", home)
+		t.Setenv("LocalAppData", home)
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(cache, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return cache
+	}
+	isolateCache()
 	tmp1 := t.TempDir()
 	var diag bytes.Buffer
 	dir1, err := ensureLibfarirt(tmp1, module, &diag)
@@ -385,12 +403,11 @@ func TestBuildCleansSameDirTempAndCacheHit(t *testing.T) {
 		t.Fatalf("cache hit rewrote archive: %v vs %v", st2.ModTime(), st1.ModTime())
 	}
 
-	// Unwritable cache subdir (<XDG_CACHE_HOME>/faric is a file) falls back cleanly to tmp.
-	blockedHome := t.TempDir()
+	// A file blocking the platform cache subdirectory forces a fallback to tmp.
+	blockedHome := isolateCache()
 	if err := os.WriteFile(filepath.Join(blockedHome, "faric"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CACHE_HOME", blockedHome)
 	tmp3 := t.TempDir()
 	dir3, err := ensureLibfarirt(tmp3, module, &diag)
 	if err != nil || dir3 != tmp3 {

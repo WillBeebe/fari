@@ -174,6 +174,7 @@ with circuit(pin, "speaker", "listener") as call:
 | Fari 1 streams and actors | Yes | Yes |
 | Fari 2 and 3 streams using the original stream instructions | Yes | Yes |
 | Fari 2 and 3 actors and decision syntax, including named inputs | Yes | Use `-target go` |
+| [Fari 4 HTML surfaces](docs/fari4/html.md) | `faric go -html -package name` | Unsupported |
 
 ```sh
 mkdir -p bin
@@ -206,9 +207,9 @@ Actors process their mailboxes serially by default. `pool stage threads 2` share
 | Memory page rows (Gorilla) | 4,096 | 65,536 | 16× |
 | Audio score voices | 2 | 16 | 8× |
 
-## Fari 4 type system proposal
+## Fari 4 types and HTML surfaces
 
-The [Fari 4 design](docs/fari4/README.md) proposes types for bounded data, conversation state, authority, effects and work. The current compiler supports source editions 1–3. To divide up the implementation, start with the [nine work packages](docs/fari4/09-compiler.md#independent-ownership) and [121 conformance cases](docs/fari4/conformance/cases.json). Download [the offline reader](docs/fari4/Fari-Types.html) to search the chapters and cases together.
+The [Fari 4 compiler](wire/fari4) is opt-in. Start a file with `fari 4` to use checked records, choices and bounded data. [Compile a surface to HTML](docs/fari4/html.md) to produce a standalone Go renderer, typed action bindings and a browser plan. The [language design](docs/fari4/README.md), [compiler contract](docs/fari4/09-compiler.md), [conformance cases](docs/fari4/conformance/cases.json) and [offline reader](docs/fari4/Fari-Types.html) describe the wider proposal. Support varies by target.
 
 The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `7164515`. With the three new [hedge examples](docs/hedges.md), the same check passed all 58 at `520c51e`. See the [compiler file map](wire/compiler/doc.go) for the split Fari 2 frontend and Go emitters, and [ReserveBudget](wire/hedge/budget.go) for the ticket bounds in [chapter 8](docs/fari4/08-programs.md#a-search-that-spends-tickets).
 

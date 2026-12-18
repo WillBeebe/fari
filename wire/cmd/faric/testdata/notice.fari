@@ -1,0 +1,17 @@
+fari 4
+record Notice
+    message : Utf8<1,80>
+    busy : Bool
+end
+
+choice Command
+    Acknowledge
+end
+
+export surface notice(note: Notice) emits Command
+    when note.busy
+        text(value="Please wait")
+    end
+    button(label=note.message, text=note.message,
+           disabled=note.busy, activate=Acknowledge)
+end

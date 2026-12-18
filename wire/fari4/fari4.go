@@ -18,6 +18,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/sessions"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
+	"github.com/WillBeebe/fari/wire/fari4/surface"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/fari4/uses"
 )
@@ -37,6 +38,10 @@ func DefaultDeps() spec.CheckerDeps {
 // Check parses, type-checks, elaborates, and independently rechecks a Fari 4
 // source buffer under the default reference-v1 profile.
 func Check(src []byte) error {
+	if surface.IsSurface(src) {
+		_, err := surface.Compile(src)
+		return err
+	}
 	_, err := CheckWithProfile(src, "", spec.DefaultProfile())
 	return err
 }
@@ -46,6 +51,11 @@ func Check(src []byte) error {
 //  2. kind/type/bound/use/effect/session/cost checking and ANF elaboration (core.Check),
 //  3. independent inference-free kernel rechecking and proof replay (core.Recheck).
 func CheckWithProfile(src []byte, name string, prof spec.Profile) (*spec.ModuleIR, error) {
+	// A surface has its own checked plan, in addition to the pure module.
+	// Do not return a partial ModuleIR to an ordinary execution target.
+	if surface.IsSurface(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a surface requires the HTML target; use faric go -html -package <name> file.fari")
+	}
 	p := normalizeProfile(prof, spec.TargetCheck)
 
 	file, parseDiags := syntax.Parse(src, name, p)
@@ -112,6 +122,12 @@ func CompileGoLibrary(src []byte, opt codegen.LibraryOptions, prof spec.Profile)
 		return nil, diag
 	}
 	return out, nil
+}
+
+// CompileGoHTML checks a complete Fari 4 surface under dashboard-v1 and
+// emits a self-contained HTML renderer, typed bindings, and a static plan.
+func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
+	return codegen.EmitGoHTML(src, pkg)
 }
 
 // CompileGoExec checks src under prof for TargetGoExec and lowers it to a

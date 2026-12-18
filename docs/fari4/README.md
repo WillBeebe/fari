@@ -58,6 +58,6 @@ Most programs just write the value type. The compiler infers the rest locally. A
 | [09 · Compiler contract](09-compiler.md) | Checked interfaces, lowering, diagnostics, trust boundary and independent work packages |
 | [10 · Conformance](10-conformance.md) | Acceptance cases, negative tests, parity baselines and proof obligations |
 
-**Status.** This is a design for an opt-in source edition. `fari 4` is a working spelling. Existing binaries do not implement it. Source 1–3 keep their current behavior. No wire revision is allocated. The examples are proposed syntax or explicitly marked kernel notation. The normative rules describe the proposed edition. Illustrative budgets and compiler switches are identified as such.
+**Status.** These chapters describe an opt-in source edition. The [current compiler](../../wire/fari4) implements a subset, including [HTML surfaces](html.md). Source 1–3 keep their current behavior. No wire revision is allocated. The examples are proposed syntax or explicitly marked kernel notation. The normative rules describe the proposed edition. Illustrative budgets and compiler switches are identified as such.
 
 **Anchor revisions.** Fari [7164515](https://github.com/WillBeebe/fari/tree/7164515176bbded5bf44e31a0aad861c393aa47d) and Nectere [25b320ff](https://github.com/WillBeebe/nectere/tree/25b320ff239b59e7559a0db843faf80bab19db45). Source paths in the chapters are relative to those revisions. The design stands alone. Local copies of the repositories are useful for replaying the conformance baselines.

@@ -24,6 +24,7 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
        faric go [-trace] [-o file.go] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
+       faric go -html -package name [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
@@ -47,7 +48,7 @@ func command(args []string) (err error) {
 	op := args[0]
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var output, wav string
-	var trace, jsonOut bool
+	var trace, jsonOut, html bool
 	if op == "explain" {
 		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON explanation")
 	}
@@ -59,6 +60,7 @@ func command(args []string) (err error) {
 	}
 	var library compiler.GoLibraryOptions
 	if op == "go" {
+		fs.BoolVar(&html, "html", false, "emit a Fari 4 HTML surface package")
 		fs.StringVar(&library.Package, "package", "", "emit an importable Go package")
 		fs.StringVar(&library.Function, "func", "Run", "Go library function name")
 		fs.StringVar(&library.Route, "route", "", "Fari route to return from the Go function")
@@ -83,13 +85,19 @@ func command(args []string) (err error) {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	var libraryMode bool
+	var libraryMode, override bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "package", "func", "route":
+		case "func", "route":
+			override = true
+			fallthrough
+		case "package":
 			libraryMode = true
 		}
 	})
+	if html && (override || library.Package == "" || trace) {
+		return errors.New("go -html requires -package and does not accept -func, -route or -trace")
+	}
 	if libraryMode && library.Package == "" {
 		return errors.New("Go library output requires a nonempty -package")
 	}
@@ -167,7 +175,9 @@ func command(args []string) (err error) {
 		return err
 	case "go":
 		var generated []byte
-		if libraryMode {
+		if html {
+			generated, err = compiler.CompileGoHTML(src, library.Package)
+		} else if libraryMode {
 			generated, err = compiler.CompileGoLibrary(src, library)
 		} else {
 			var files *compiler.Sources

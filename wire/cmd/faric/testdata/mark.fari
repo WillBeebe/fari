@@ -1,0 +1,27 @@
+fari 4
+choice Tone
+    Green
+    Amber
+end
+record Item
+    tone : Tone
+    label : Utf8<1,80>
+end
+choice Choice
+    Unset
+    Marked(tone: Tone)
+end
+choice Intent
+    Mark(tone: Tone)
+    Skip
+end
+decision apply(state: Choice, event: Intent) -> Choice ! {}
+    return match state | event
+        _ | Skip -> state
+        Unset | Mark(value) -> Marked(value)
+        Marked(_) | Mark(value) -> Marked(value)
+    end
+end
+export surface item(i: Item) emits Intent using apply from Unset
+    button(label=i.label, activate=Mark(i.tone))
+end

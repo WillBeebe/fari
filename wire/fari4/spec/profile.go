@@ -62,6 +62,7 @@ const (
 	TargetCheck     TargetKind = "check"
 	TargetGoLibrary TargetKind = "go_library"
 	TargetGoExec    TargetKind = "go_exec"
+	TargetGoHTML    TargetKind = "go_html"
 	TargetPlay      TargetKind = "play"
 	TargetRust      TargetKind = "rust"
 )
