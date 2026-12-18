@@ -12,12 +12,16 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/compiler"
+	"github.com/WillBeebe/fari/wire/fari4"
+	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	artifacts "github.com/WillBeebe/fari/wire/internal/output"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/fari/wire/score"
 )
 
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
+       faric explain [-json] file.fari
        faric go [-trace] [-o file.go] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
@@ -43,7 +47,10 @@ func command(args []string) (err error) {
 	op := args[0]
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var output, wav string
-	var trace bool
+	var trace, jsonOut bool
+	if op == "explain" {
+		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON explanation")
+	}
 	if op == "go" || op == "run" || op == "build" {
 		fs.BoolVar(&trace, "trace", false, "emit source steps in the Go executable")
 	}
@@ -68,6 +75,7 @@ func command(args []string) (err error) {
 		fs.StringVar(&output, "o", "", "output path")
 	case "check":
 		fs.StringVar(&output, "o", "", "write the checked source bytes to a new .fari file")
+	case "explain":
 	case "run":
 	default:
 		return errors.New(usage)
@@ -134,6 +142,29 @@ func command(args []string) (err error) {
 		}
 		fmt.Println(file, "OK")
 		return nil
+	case "explain":
+		var rep spec.ExplainReport
+		if syntax.IsFari4(src) {
+			rep, err = fari4.Explain(src, file, spec.DefaultProfile())
+			if err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+		} else {
+			if err := compiler.Check(src); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			rep = fari4.ExplainLegacy(src, file)
+		}
+		if jsonOut {
+			data, err := fari4.FormatExplainJSON(rep)
+			if err != nil {
+				return err
+			}
+			_, err = os.Stdout.Write(data)
+			return err
+		}
+		_, err = io.WriteString(os.Stdout, fari4.FormatExplain(rep))
+		return err
 	case "go":
 		var generated []byte
 		if libraryMode {
