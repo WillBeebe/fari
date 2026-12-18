@@ -1,0 +1,6 @@
+fari 4
+# Five symbols, 64 choices each, with a declared length interval (docs/fari4/01-surface.md).
+input motif : Word<64,1,5> = <00><16><31><47><63>
+call = a <say> $motif
+answer = b <echo> $call @call
+expect answer == call

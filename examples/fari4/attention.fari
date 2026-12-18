@@ -1,0 +1,30 @@
+fari 4
+# Shared task projection and actionable summary check (docs/fari4/08-programs.md).
+
+opaque TaskId = Bytes<16,16> derives Data, Eq
+
+choice AttentionKind
+    QuestionAnswered
+    PendingPermission
+    Other
+end
+
+record Summary
+    kind : AttentionKind
+    body : Ascii<0,2048>
+end
+
+record Task
+    id      : TaskId
+    summary : Summary
+end
+
+type VisibleRows = Window<Task,32>
+
+export refrain actionable(s: Summary) -> Bool ! {}
+    return match s.kind
+        QuestionAnswered  -> false
+        PendingPermission -> true
+        Other             -> contains_question(s.body)
+    end
+end

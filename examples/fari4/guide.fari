@@ -1,0 +1,45 @@
+fari 4
+# Model assignment guide (docs/fari4/08-programs.md).
+# Exhaustive over 5 roles x 5 tiers x 2 access modes = 50 inputs.
+
+choice Role
+    Implement
+    Design
+    Plan
+    Research
+    Review
+end
+
+choice Tier
+    Unspecified
+    Trivial
+    Standard
+    Complex
+    Critical
+end
+
+record Work
+    role      : Role
+    tier      : Tier
+    read_only : Bool
+end
+
+type Score = Range<0,100>
+opaque Line = Utf8<1,1024> derives Data
+
+choice Advice
+    Recommend(score: Score, brief: Line)
+    Decline(reason: Line)
+end
+
+decision assignment(w: Work) -> Advice ! {}
+    return match w.role | w.tier | w.read_only
+        Design    | _       | _     -> Recommend(90, line("Define the constraint and its test."))
+        Implement | _       | true  -> Recommend(50, line("Inspect and report."))
+        Implement | Trivial | false -> Recommend(25, line("Keep the edit local."))
+        Implement | _       | false -> Recommend(50, line("Protect the invariant."))
+        Plan      | _       | _     -> Recommend(50, line("Test the riskiest assumption."))
+        Research  | _       | _     -> Recommend(50, line("Compare the evidence."))
+        Review    | _       | _     -> Recommend(50, line("Find a counterexample."))
+    end
+end
