@@ -27,6 +27,9 @@ func CompileCSS(src []byte) ([]byte, error) {
 	return fari4.CompileCSS(src)
 }
 
+// CompileGame compiles a game for web or headless execution.
+func CompileGame(src []byte) ([]byte, error) { return fari4.CompileGame(src) }
+
 // CompileCanvas compiles a Fari 4 canvas field to deterministic static JavaScript.
 func CompileCanvas(src []byte) ([]byte, error) { return fari4.CompileCanvas(src) }
 

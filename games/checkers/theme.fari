@@ -1,0 +1,281 @@
+fari 4
+export stylesheet ember
+rule "*"
+    box_sizing = "border-box"
+end
+rule "body"
+    margin = "0"
+    min_height = "100svh"
+    display = "grid"
+    align_items = "center"
+    justify_items = "center"
+    color = "#fff4dc"
+    font_family = "Avenir Next, system-ui, sans-serif"
+    background = "radial-gradient(ellipse at 23% 24%, #2f5b4b, transparent 62%), linear-gradient(124deg, #193c34, #0c231e 75%)"
+end
+rule "body [hidden]"
+    display = "none"
+end
+rule ".table"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) 310px"
+    align_items = "center"
+    gap = "clamp(38px, 6vw, 88px)"
+    width = "min(90vw, 1110px, 82vh + 390px)"
+    padding = "38px 0"
+end
+rule ".frame"
+    padding = "2.6%"
+    background = "linear-gradient(135deg, #28483d, #10271f)"
+    border = "1px solid #c6a872"
+    border_radius = "3.6%"
+    box_shadow = "0 5px 0 #061c16, 0 28px 45px #0417138a, inset 0 0 0 5px #16352b, inset 0 0 0 6px #ae8b5454"
+end
+rule ".board"
+    display = "grid"
+    grid_template_columns = "repeat(8, 1fr)"
+    grid_template_rows = "repeat(8, 1fr)"
+    aspect_ratio = "1"
+    overflow = "hidden"
+    border_radius = "1%"
+    box_shadow = "0 0 0 2px #0a231e, 0 0 0 3px #eac98e99"
+end
+rule "button"
+    appearance = "none"
+    font = "inherit"
+    font_size = "15px"
+    font_weight = "600"
+    padding = "13px 20px"
+    cursor = "pointer"
+    color = "inherit"
+    background = "transparent"
+    border = "1px solid #e4e7d14a"
+    border_radius = "10px"
+    transition = "background 160ms, transform 160ms"
+end
+rule "button:disabled"
+    cursor = "default"
+end
+rule ".tile"
+    padding = "0"
+    border = "none"
+    border_radius = "0"
+    display = "grid"
+    align_items = "center"
+    justify_items = "center"
+    position = "relative"
+    background = "linear-gradient(140deg, #f0dfbd, #e5cda5)"
+end
+rule ".tile.dark"
+    background = "linear-gradient(155deg, #577c68, #486d5b)"
+end
+rule ".tile.latest"
+    background = "#8d995d"
+end
+rule ".tile.selected"
+    background = "#b59c48"
+end
+rule ".dot"
+    position = "absolute"
+    width = "28%"
+    aspect_ratio = "1"
+    border_radius = "50%"
+    background = "#ffda77"
+    box_shadow = "0 0 0 5px #ffda7733, 0 2px 4px #3b371e80"
+end
+rule ".target:hover"
+    background = "#95a266"
+end
+rule ".chip"
+    display = "grid"
+    align_items = "center"
+    justify_items = "center"
+    position = "relative"
+    width = "77%"
+    aspect_ratio = "1"
+    border_radius = "50%"
+    color = "#815623"
+    background = "radial-gradient(circle at 50% 47%, #fffceb 0%, #fff3d3 45%, #eac694 47%, #d7b685 51%, #fff6de 56%, #ffedc6 65%, #c49f70 73%)"
+    box_shadow = "inset 0 2px 1px #ffffffcc, 0 2px 0 #ceab74, 0 4px 0 #ab834f, 0 6px 5px #18100e63"
+    transform = "translateY(-4%)"
+    transition = "transform 160ms"
+end
+rule ".chip.red"
+    background = "radial-gradient(circle at 50% 47%, #ff8155, #f45131 45%, #d13923 47%, #b32f1e 51%, #ff8556 56%, #f45a30 65%, #ac2a17 73%)"
+    box_shadow = "inset 0 2px 1px #ffb077, 0 2px 0 #b0371d, 0 4px 0 #812913, 0 6px 5px #18100e73"
+    color = "#fff1bb"
+end
+rule ".tile:enabled:hover .chip, .tile.selected .chip"
+    transform = "translateY(-9%) scale(1.04)"
+end
+rule ".hint .chip, .selected .chip"
+    outline = "3px solid #ffe184"
+    outline_offset = "3px"
+end
+rule ".crown"
+    font_size = "clamp(18px, 2.8vw, 38px)"
+    line_height = "1"
+end
+rule ".sr"
+    position = "absolute"
+    clip_path = "inset(50%)"
+    width = "1px"
+    height = "1px"
+    overflow = "hidden"
+end
+rule ".brand"
+    display = "flex"
+    align_items = "center"
+    gap = "9px"
+    text_transform = "uppercase"
+    font_size = "12px"
+    font_weight = "700"
+    letter_spacing = "0.21em"
+    color = "#e4c58b"
+end
+rule ".mark"
+    font_size = "26px"
+    line_height = "1"
+end
+rule "h1, h2"
+    font_family = "Georgia, serif"
+    font_weight = "400"
+    line_height = "1.08"
+    margin = "0"
+end
+rule "h1"
+    font_size = "74px"
+    letter_spacing = "-0.06em"
+    margin = "10px 0 36px"
+end
+rule "h2"
+    font_size = "32px"
+    letter_spacing = "-0.03em"
+end
+rule ".seats, .actions"
+    display = "grid"
+    grid_template_columns = "1fr 1fr"
+    gap = "12px"
+end
+rule ".seat"
+    display = "flex"
+    align_items = "center"
+    gap = "14px"
+    padding = "14px"
+    border_radius = "12px"
+    border = "1px solid #ffffff1c"
+    background = "#04191542"
+end
+rule ".seat.current"
+    background = "#f4d59a0c"
+    border_color = "#e7c589"
+end
+rule ".seat .chip"
+    width = "32px"
+end
+rule "strong"
+    font_size = "16px"
+    font_weight = "600"
+end
+rule "small"
+    display = "block"
+    color = "#bbccbf"
+    font_size = "13px"
+end
+rule ".status"
+    padding = "30px 0"
+end
+rule "p"
+    color = "#c1d3c5"
+    font_size = "15px"
+    line_height = "1.55"
+    margin = "8px 0 0"
+end
+rule ".actions"
+    grid_template_columns = "1.25fr 1fr"
+end
+rule ".panel button:enabled:hover"
+    background = "#ffffff18"
+end
+rule "button:focus-visible"
+    outline = "3px solid white"
+    outline_offset = "-4px"
+end
+rule ".primary"
+    color = "#17352c"
+    background = "#f4d49c"
+    border_color = "transparent"
+end
+rule ".panel .primary:hover"
+    background = "#ffe5b6"
+end
+rule ".undo:disabled"
+    opacity = "0.48"
+end
+rule ".link"
+    margin_top = "8px"
+    width = "100%"
+    border = "0"
+    color = "#d7dfcf"
+    font_size = "14px"
+end
+rule ".options button, .rules button"
+    display = "block"
+    width = "100%"
+    margin_top = "10px"
+end
+rule ".options p, .rules p"
+    margin_bottom = "20px"
+end
+media "(max-width: 850px)"
+rule ".table"
+    width = "min(92vw, 535px)"
+    grid_template_columns = "1fr"
+    gap = "20px"
+    padding = "22px 0 12px"
+end
+rule ".panel, .play"
+    display = "contents"
+end
+rule "header"
+    order = "-2"
+    justify_content = "space-between"
+    display = "flex"
+    align_items = "center"
+end
+rule "h1"
+    font_size = "38px"
+    margin = "0"
+end
+rule ".seats"
+    order = "-1"
+end
+rule ".seat"
+    padding = "8px 10px"
+    justify_content = "center"
+end
+rule ".seat .chip"
+    width = "24px"
+end
+rule "small"
+    display = "inline"
+    margin_left = "7px"
+end
+rule ".status"
+    padding = "4px 0 0"
+    text_align = "center"
+end
+rule "h2"
+    font_size = "27px"
+end
+rule "p"
+    margin_top = "4px"
+end
+rule ".link"
+    margin_top = "-14px"
+end
+rule ".table:has(.play[hidden]) .frame"
+    display = "none"
+end
+end
+end

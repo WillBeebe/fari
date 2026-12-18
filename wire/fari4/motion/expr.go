@@ -15,7 +15,13 @@ const maxExprDepth = 128
 
 var exprNumber = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`)
 
+type callable struct {
+	js    string
+	arity int
+}
+
 type exprParser struct {
+	calls              map[string]callable
 	source             string
 	vars               map[string]string
 	pos, tokens, depth int
@@ -24,10 +30,13 @@ type exprParser struct {
 
 // expr emits a numeric JavaScript expression. Bound names are trusted JS identifiers.
 func expr(source string, vars map[string]string) (string, error) {
+	return compileExpr(source, vars, nil)
+}
+func compileExpr(source string, vars map[string]string, calls map[string]callable) (string, error) {
 	if len(source) > maxExprSource {
 		return "", fmt.Errorf("expression too long")
 	}
-	p := &exprParser{source: source, vars: vars}
+	p := &exprParser{source: source, vars: vars, calls: calls}
 	if err := p.next(); err != nil {
 		return "", err
 	}
@@ -195,6 +204,10 @@ func (p *exprParser) primary() (string, error) {
 	}
 	arity := map[string]int{"sin": 1, "cos": 1, "abs": 1, "exp": 1, "floor": 1, "round": 1, "ceil": 1, "sqrt": 1, "atan2": 2, "hypot": 2, "min": 2, "max": 2, "pow": 2, "clamp": 3, "choose": 3}
 	n, ok := arity[t]
+	call, custom := p.calls[t]
+	if custom {
+		n, ok = call.arity, true
+	}
 	if !ok {
 		return "", fmt.Errorf("unknown function %q", t)
 	}
@@ -225,6 +238,9 @@ func (p *exprParser) primary() (string, error) {
 	}
 	if err := p.next(); err != nil {
 		return "", err
+	}
+	if custom {
+		return call.js + "(" + strings.Join(args, ",") + ")", nil
 	}
 	switch t {
 	case "choose":

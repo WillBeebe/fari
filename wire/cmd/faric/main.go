@@ -23,6 +23,7 @@ import (
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
        faric css [-o file.css] file.fari
+       faric game [-o file.js] file.fari
        faric canvas [-o file.js] file.fari
        faric animation [-o file.js] file.fari
        faric go [-trace] [-o file.go] file.fari
@@ -76,7 +77,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "build", "go", "rust", "css", "canvas", "animation":
+	case "build", "go", "rust", "css", "canvas", "animation", "game":
 		fs.StringVar(&output, "o", "", "output path")
 	case "check":
 		fs.StringVar(&output, "o", "", "write the checked source bytes to a new .fari file")
@@ -141,7 +142,9 @@ func command(args []string) (err error) {
 	switch op {
 	case "check":
 		var checkErr error
-		if motionTarget == "canvas" {
+		if motionTarget == "game" {
+			_, checkErr = compiler.CompileGame(src)
+		} else if motionTarget == "canvas" {
 			_, checkErr = compiler.CompileCanvas(src)
 		} else if motionTarget == "animation" {
 			_, checkErr = compiler.CompileAnimation(src)
@@ -165,9 +168,11 @@ func command(args []string) (err error) {
 		}
 		fmt.Println(file, "OK")
 		return nil
-	case "canvas", "animation":
+	case "canvas", "animation", "game":
 		var generated []byte
-		if op == "canvas" {
+		if op == "game" {
+			generated, err = compiler.CompileGame(src)
+		} else if op == "canvas" {
 			generated, err = compiler.CompileCanvas(src)
 		} else {
 			generated, err = compiler.CompileAnimation(src)

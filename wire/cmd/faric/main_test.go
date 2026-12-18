@@ -184,3 +184,23 @@ func TestFari2LargeSourceCLI(t *testing.T) {
 		t.Fatalf("expected 16 MiB error for fari 2, got %v", err)
 	}
 }
+
+func TestGameCommand(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.fari")
+	output := filepath.Join(dir, "demo.js")
+	if err := os.WriteFile(path, []byte("fari 4\nexport game demo\nfn start()\nend\nend\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"check", path}, {"explain", path}, {"game", "-o", output, path}} {
+		if err := command(args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := command([]string{"canvas", path}); err == nil {
+		t.Fatal("accepted game for canvas")
+	}
+	if b, err := os.ReadFile(output); err != nil || !bytes.Contains(b, []byte("function fari_demo()")) {
+		t.Fatalf("missing game output: %v", err)
+	}
+}

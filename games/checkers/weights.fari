@@ -1,0 +1,10 @@
+# Learned by train.fari from 1800 self-play games. Regenerate with make train.
+fn loadModel()
+    set weights(0) = 0.89734279
+    set weights(1) = 1.08107856
+    set weights(2) = -0.25648222
+    set weights(3) = -0.06710935
+    set weights(4) = 0.05682093
+    set weights(5) = 0.05915699
+    set weights(6) = 0.06640565
+end

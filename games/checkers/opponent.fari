@@ -1,0 +1,55 @@
+# Evaluate the strongest compulsory reply, keeping the live move list intact.
+fn response(side, only)
+    var best = -100
+    var forced = only >= 0
+    repeat i 64
+        when board(i) * side > 0 && (only < 0 || i == only)
+            repeat dir 4
+                let j = landing(i, dir, side)
+                when j >= 0
+                    let take = jump(i, j)
+                    when take && !forced
+                        set best = -100
+                        set forced = 1
+                    end
+                    when take == forced
+                        set best = max(best, trial(i, j, side))
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+fn assess(i, j, side)
+    let original = board(i)
+    let taken = board(floor((i + j) / 2))
+    let again = jump(i, j) && !crown(i, j, side)
+    call apply(i, j, side)
+    let extra = choose(again, response(side, j), -100)
+    let value = choose(extra > -100, extra, 0.2 * evaluate() * side - 0.8 * response(-side, -1))
+    call restore(i, j, original, taken)
+    return value
+end
+fn thinking()
+    return !local() && !winner && !confirm && !help
+end
+fn bot()
+    when !thinking()
+        return 0
+    end
+    call loadModel()
+    var best = -200
+    var pick = 0
+    repeat k 128
+        when k < count
+            let code = moves(k)
+            let value = assess(floor(code / 64), code % 64, turn) + random() * 0.045
+            when value > best
+                set best = value
+                set pick = code
+            end
+        end
+    end
+    return advance(floor(pick / 64), pick % 64)
+end

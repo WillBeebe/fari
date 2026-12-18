@@ -1,0 +1,252 @@
+fari 4
+export game ember
+# English draughts. Positive pieces move north. A king has magnitude two.
+state board[64]
+state history[16384]
+state pastQuiet[256]
+state pastStart[256]
+state pastEnd[256]
+state moves[256]
+state count = 0
+state turn = 1
+state human = 1
+state mode = 1
+state choice = -1
+state chain = -1
+state mustJump = 0
+state winner = 0
+state ply = 0
+state oldest = 0
+state quiet = 0
+state lastFrom = -1
+state lastTo = -1
+state help = 0
+state confirm = 0
+state seed = 7231
+
+fn row(i)
+    return floor(i / 8)
+end
+fn col(i)
+    return i % 8
+end
+fn dark(i)
+    return (row(i) + col(i)) % 2
+end
+fn piece(i)
+    return board(i)
+end
+fn material(side)
+    var n = 0
+    repeat k 64
+        set n = n + (board(k) * side > 0)
+    end
+    return n
+end
+# One direction can yield either a step or a capture. Never wrap at an edge.
+fn landing(i, dir, side)
+    let unit = board(i) * side
+    when unit <= 0 || (unit == 1 && dir >= 2)
+        return -1
+    end
+    let dx = choose(dir % 2, 1, -1)
+    let dy = choose(dir < 2, -side, side)
+    let mid = i + dy * 8 + dx
+    when mid < 0 || mid >= 64 || abs(col(mid) - col(i)) != 1
+        return -1
+    end
+    when board(mid) == 0
+        return mid
+    end
+    let dest = mid + dy * 8 + dx
+    when board(mid) * side < 0 && dest >= 0 && dest < 64 && abs(col(dest) - col(i)) == 2 && board(dest) == 0
+        return dest
+    end
+    return -1
+end
+fn jump(i, j)
+    return abs(i - j) > 9
+end
+fn crown(i, j, side)
+    return board(i) == side && row(j) == choose(side > 0, 0, 7)
+end
+fn generate()
+    set count = 0
+    set mustJump = chain >= 0
+    repeat i 64
+        when board(i) * turn > 0 && (chain < 0 || i == chain)
+            repeat dir 4
+                let j = landing(i, dir, turn)
+                when j >= 0
+                    let take = jump(i, j)
+                    when take && !mustJump
+                        set count = 0
+                        set mustJump = 1
+                    end
+                    when take == mustJump
+                        set moves(count) = 64 * i + j
+                        set count = count + 1
+                    end
+                end
+            end
+        end
+    end
+end
+fn legal(i, j)
+    when floor(i) != i || floor(j) != j || i < 0 || i >= 64 || j < 0 || j >= 64 || winner
+        return 0
+    end
+    repeat k 256
+        when k >= count
+            return 0
+        end
+        when moves(k) == i * 64 + j
+            return 1
+        end
+    end
+end
+fn movable(i)
+    repeat k 256
+        when k >= count
+            return 0
+        end
+        when floor(moves(k) / 64) == i
+            return 1
+        end
+    end
+end
+fn save()
+    set oldest = max(oldest, ply - 255)
+    let offset = ply % 256
+    repeat k 64
+        set history(64 * offset + k) = board(k)
+    end
+    set pastQuiet(offset) = quiet
+    set pastStart(offset) = lastFrom
+    set pastEnd(offset) = lastTo
+end
+fn samePosition(at)
+    repeat k 64
+        when history((at % 256) * 64 + k) != board(k)
+            return 0
+        end
+    end
+    return 1
+end
+fn drawn()
+    when quiet >= 80
+        return 1
+    end
+    var hits = 0
+    repeat k 40
+        let n = 2 * (k + 1)
+        when n <= quiet && n <= ply - oldest && samePosition(ply - n)
+            set hits = hits + 1
+        end
+    end
+    return hits >= 2
+end
+fn apply(i, j, side)
+    set board(j) = choose(crown(i, j, side), side * 2, board(i))
+    set board(i) = 0
+    when jump(i, j)
+        set board((i + j) / 2) = 0
+    end
+end
+fn advance(i, j)
+    when !legal(i, j)
+        return 0
+    end
+    when chain < 0
+        call save()
+        set quiet = quiet + 1
+    end
+    let take = jump(i, j)
+    let promoted = crown(i, j, turn)
+    when take || abs(board(i)) == 1
+        set quiet = 0
+    end
+    call apply(i, j, turn)
+    set lastFrom = i
+    set lastTo = j
+    when take && !promoted
+        set chain = j
+        call generate()
+        when count
+            set choice = j
+            return 1
+        end
+    end
+    set choice = -1
+    set chain = -1
+    set ply = ply + 1
+    set turn = -turn
+    call generate()
+    when !count
+        set winner = -turn
+    else
+        when drawn()
+            set winner = 3
+        end
+    end
+    return 1
+end
+fn start()
+    repeat i 64
+        set board(i) = dark(i) * choose(i < 24, -1, choose(i >= 40, 1, 0))
+    end
+    set choice = -1
+    set chain = -1
+    set ply = 0
+    set oldest = 0
+    set quiet = 0
+    set winner = 0
+    set lastFrom = -1
+    set lastTo = -1
+    set help = 0
+    set confirm = 0
+    set turn = 1
+    call generate()
+end
+fn local()
+    return !mode || human == turn
+end
+fn canUndo()
+    return (local() && chain >= 0) || ply - oldest >= choose(!mode || !local(), 1, 2)
+end
+fn undo()
+    when !canUndo()
+        return 0
+    end
+    when chain < 0 || !local()
+        set ply = ply - choose(!mode || !local(), 1, 2)
+    end
+    let offset = ply % 256
+    repeat k 64
+        set board(k) = history(64 * offset + k)
+    end
+    set quiet = pastQuiet(offset)
+    set lastFrom = pastStart(offset)
+    set lastTo = pastEnd(offset)
+    set turn = choose(ply % 2, -1, 1)
+    set winner = 0
+    set chain = -1
+    set choice = -1
+    set confirm = 0
+    call generate()
+end
+fn tap(square)
+    when !local() || winner || confirm || help || square < 0 || square >= 64 || floor(square) != square
+        return 0
+    end
+    when legal(choice, square)
+        return advance(choice, square)
+    end
+    when chain < 0
+        set choice = choose(movable(square) && choice != square, square, -1)
+    end
+end
+fn random()
+    set seed = (seed * 16807) % 2147483647
+    return seed / 2147483647
+end

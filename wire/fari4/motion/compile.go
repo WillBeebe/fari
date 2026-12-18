@@ -38,7 +38,7 @@ func validName(s string) bool {
 
 // Detect recognizes only the first declaration, never a string or comment.
 func Detect(src []byte) string {
-	if !bytes.Contains(src, []byte("animation")) && !bytes.Contains(src, []byte("canvas")) {
+	if !bytes.Contains(src, []byte("game")) && !bytes.Contains(src, []byte("animation")) && !bytes.Contains(src, []byte("canvas")) {
 		return ""
 	}
 	for len(src) > 0 {
@@ -49,7 +49,7 @@ func Detect(src []byte) string {
 			continue
 		}
 		f := bytes.Fields(line)
-		if len(f) >= 2 && string(f[0]) == "export" && (string(f[1]) == "animation" || string(f[1]) == "canvas") {
+		if len(f) >= 2 && string(f[0]) == "export" && (string(f[1]) == "game" || string(f[1]) == "animation" || string(f[1]) == "canvas") {
 			return string(f[1])
 		}
 		return ""
@@ -78,7 +78,7 @@ func (e *emitter) write(format string, args ...any) {
 // Compile accepts one program and rejects cross-target use. Inputs are read
 // before any output is published, so a caller can reuse its state object.
 func Compile(src []byte, target string) (*Program, error) {
-	if target != "canvas" && target != "animation" {
+	if target != "game" && target != "canvas" && target != "animation" {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "unknown motion target")
 	}
 	if len(src) > maxSource {
@@ -86,6 +86,9 @@ func Compile(src []byte, target string) (*Program, error) {
 	}
 	if !utf8.Valid(src) {
 		return nil, spec.NewDiag(spec.ErrSyntax, spec.Span{}, "invalid UTF-8")
+	}
+	if target == "game" {
+		return game(src)
 	}
 	sf := spec.NewSourceFile("", src)
 	e := &emitter{Program: Program{Target: target}, vars: map[string]string{}}

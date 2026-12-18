@@ -1,0 +1,50 @@
+# Linear position model. Features are relative to Ember (+1).
+state features[7]
+state weights[7]
+fn describe()
+    repeat n 7
+        set features(n) = 0
+    end
+    repeat i 64
+        let p = board(i)
+        when p
+            let side = choose(p > 0, 1, -1)
+            let king = abs(p) == 2
+            let progress = choose(side > 0, 7 - row(i), row(i))
+            let central = col(i) >= 2 && col(i) <= 5 && row(i) >= 2 && row(i) <= 5
+            set features(0) = features(0) + side * (!king)
+            set features(1) = features(1) + side * king
+            set features(2) = features(2) + side * progress / 7 * (!king)
+            set features(3) = features(3) + side * central
+            set features(4) = features(4) + side * (progress == 0)
+            set features(5) = features(5) + side * (col(i) == 0 || col(i) == 7)
+            set features(6) = features(6) + side * king * central
+        end
+    end
+end
+fn evaluate()
+    call describe()
+    var score = 0
+    repeat n 7
+        set score = score + features(n) * weights(n)
+    end
+    return score
+end
+fn restore(i, j, original, taken)
+    set board(i) = original
+    set board(j) = 0
+    when jump(i, j)
+        set board((i + j) / 2) = taken
+    end
+end
+fn trial(i, j, side)
+    let original = board(i)
+    let taken = board(floor((i + j) / 2))
+    call apply(i, j, side)
+    let value = evaluate() * side
+    call restore(i, j, original, taken)
+    return value
+end
+fn weightAt(n)
+    return weights(n)
+end

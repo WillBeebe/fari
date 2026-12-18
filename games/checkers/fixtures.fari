@@ -1,0 +1,32 @@
+# Test-only position setup.
+fn empty()
+    call start()
+    set mode = 0
+    repeat k 64
+        set board(k) = 0
+    end
+end
+fn put(i, value)
+    set board(i) = value
+    call generate()
+end
+fn result()
+    return winner
+end
+fn position()
+    return ply
+end
+fn options()
+    return count
+end
+fn moveAt(k)
+    return moves(k)
+end
+fn idle(n)
+    set quiet = n
+end
+fn playBoth()
+    set human = -turn
+    set mode = 1
+    return bot()
+end

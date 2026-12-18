@@ -65,6 +65,15 @@ func CompileCSS(src []byte) ([]byte, error) {
 	return p.CSS, nil
 }
 
+// CompileGame emits a standalone browser program with a headless factory.
+func CompileGame(src []byte) ([]byte, error) {
+	p, err := motion.Compile(src, string(spec.TargetGame))
+	if err != nil {
+		return nil, err
+	}
+	return p.JS, nil
+}
+
 // CompileCanvas compiles a Fari motion canvas program to a static JavaScript function.
 func CompileCanvas(src []byte) ([]byte, error) {
 	p, err := motion.Compile(src, string(spec.TargetCanvas))
@@ -88,6 +97,9 @@ func CompileAnimation(src []byte) ([]byte, error) {
 //  2. kind/type/bound/use/effect/session/cost checking and ANF elaboration (core.Check),
 //  3. independent inference-free kernel rechecking and proof replay (core.Recheck).
 func CheckWithProfile(src []byte, name string, prof spec.Profile) (*spec.ModuleIR, error) {
+	if motion.Detect(src) != "" {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "use the declared motion target")
+	}
 	if stylesheet.IsStylesheet(src) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a stylesheet requires the CSS target; use faric css file.fari")
 	}

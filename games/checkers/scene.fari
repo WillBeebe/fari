@@ -1,0 +1,250 @@
+fn begin(versus, side)
+    set mode = versus
+    set human = side
+    call start()
+end
+fn at(pos)
+    return choose(mode && human < 0, 63 - pos, pos)
+end
+fn menu(which)
+    set confirm = which == 1
+    set help = which == 2
+end
+fn available(i)
+    return !confirm && !help && !winner && local() && (movable(i) || legal(choice, i))
+end
+scene
+    after 490 bot() thinking()
+    node main table
+        node section frame
+            label "Checkers"
+            node div board
+                repeat p 64
+                    node button tile
+                        flag dark dark(p)
+                        flag latest at(p) == lastFrom || at(p) == lastTo
+                        flag selected at(p) == choice
+                        flag hint mustJump && local() && movable(at(p)) && !winner
+                        flag target legal(choice, at(p)) && local()
+                        pressed choice == at(p)
+                        disabled !available(at(p))
+                        click tap(at(p))
+                        node span dot
+                            show legal(choice, at(p)) && local()
+                        end
+                        node span sr
+                            text "Row {row(p)+1}, column {col(p)+1} "
+                            node span
+                                show board(at(p)) > 0
+                                text "Red "
+                            end
+                            node span
+                                show board(at(p)) < 0
+                                text "Ivory "
+                            end
+                            node span
+                                show !board(at(p))
+                                text "Empty "
+                            end
+                            node span
+                                show legal(choice, at(p))
+                                text "Move here"
+                            end
+                        end
+                        node span chip
+                            show board(at(p))
+                            flag red board(at(p)) > 0
+                            node span crown
+                                show abs(board(at(p))) == 2
+                                label "King"
+                                text "♛"
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        node aside panel
+            node header
+                node div brand
+                    node b mark
+                        text "✦"
+                    end
+                    text "Fari Games"
+                end
+                node h1
+                    text "Checkers"
+                end
+            end
+            node section play
+                show !confirm && !help
+                node div seats
+                    repeat n 2
+                        node div seat
+                            flag current !winner && turn == 1 - 2*n
+                            node span chip
+                                flag red n == 0
+                            end
+                            node span
+                                node strong
+                                    show mode && human == 1 - 2*n
+                                    text "You"
+                                end
+                                node strong
+                                    show mode && human != 1 - 2*n
+                                    text "Ember"
+                                end
+                                node strong
+                                    show !mode && !n
+                                    text "Red"
+                                end
+                                node strong
+                                    show !mode && n
+                                    text "Ivory"
+                                end
+                                node small
+                                    text "{material(1 - 2*n)} left"
+                                end
+                            end
+                        end
+                    end
+                end
+                node div status
+                    live
+                    node h2
+                        node span
+                            show winner == 3
+                            text "Draw"
+                        end
+                        node span
+                            show mode && winner == human
+                            text "You won!"
+                        end
+                        node span
+                            show mode && winner == -human
+                            text "Ember wins"
+                        end
+                        node span
+                            show !mode && winner == 1
+                            text "Red wins"
+                        end
+                        node span
+                            show !mode && winner == -1
+                            text "Ivory wins"
+                        end
+                        node span
+                            show thinking()
+                            text "Ember is thinking…"
+                        end
+                        node span
+                            show !winner && local() && chain >= 0
+                            text "Jump again"
+                        end
+                        node span
+                            show !winner && mode && local() && chain < 0
+                            text "Your move"
+                        end
+                        node span
+                            show !winner && !mode && turn == 1 && chain < 0
+                            text "Red to move"
+                        end
+                        node span
+                            show !winner && !mode && turn == -1 && chain < 0
+                            text "Ivory to move"
+                        end
+                    end
+                    node p
+                        node span
+                            show winner && winner != 3
+                            text "No legal moves left."
+                        end
+                        node span
+                            show winner == 3 && quiet >= 80
+                            text "Forty moves each without progress."
+                        end
+                        node span
+                            show winner == 3 && quiet < 80
+                            text "Three repetitions of the same position."
+                        end
+                        node span
+                            show thinking()
+                            text "Playing locally on this device."
+                        end
+                        node span
+                            show !winner && local() && mustJump
+                            text "Capture required. Follow the gold ring."
+                        end
+                        node span
+                            show !winner && local() && !mustJump && choice < 0
+                            text "Select a piece to see its moves."
+                        end
+                        node span
+                            show !winner && local() && !mustJump && choice >= 0
+                            text "Choose a highlighted square."
+                        end
+                    end
+                end
+                node div actions
+                    node button primary
+                        text "New game"
+                        click menu(1)
+                    end
+                    node button undo
+                        text "↶  Undo"
+                        disabled !canUndo()
+                        click undo()
+                    end
+                end
+                node button link
+                    text "How to play"
+                    click menu(2)
+                end
+            end
+            node section options
+                show confirm
+                node h2
+                    text "New game"
+                end
+                node p
+                    text "Choose a side against Ember or play with a friend. Red moves first."
+                end
+                node button primary
+                    text "Play as red"
+                    click begin(1, 1)
+                end
+                node button
+                    text "Play as ivory"
+                    click begin(1, -1)
+                end
+                node button
+                    text "Two players"
+                    click begin(0, 1)
+                end
+                node button link
+                    text "Cancel"
+                    click menu(0)
+                end
+            end
+            node section rules
+                show help
+                node h2
+                    text "How to play"
+                end
+                node p
+                    text "Red starts. Move diagonally forward one dark square. Reach the far row to become a king and move both ways."
+                end
+                node p
+                    text "Jump over an opponent into an empty square to capture. You must jump when possible. Keep jumping with that piece until it stops or becomes a king."
+                end
+                node p
+                    text "Leave your opponent with no moves to win. Three repetitions or 40 moves each without a capture or a man moving is a draw."
+                end
+                node button primary
+                    text "Back to game"
+                    click menu(0)
+                end
+            end
+        end
+    end
+end
+end

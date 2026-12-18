@@ -1,0 +1,67 @@
+# Reproducible self-play dataset. A noisy greedy policy generates trajectories.
+state learned[7]
+state sample[896]
+state samples = 0
+state games = 0
+fn trainStart()
+    call start()
+    set samples = 0
+    set weights(0) = 1
+    set weights(1) = 1.65
+    set weights(2) = 0.24
+    set weights(3) = 0.09
+    set weights(4) = 0.12
+    set weights(5) = 0.04
+    set weights(6) = 0.14
+end
+fn trainStep()
+    when !winner && ply < 120
+        when chain < 0
+            call describe()
+            repeat n 7
+                set sample(samples * 7 + n) = features(n)
+            end
+            set samples = samples + 1
+        end
+        var best = -100
+        var pick = 0
+        let noise = choose(games % 3, 0.28, 0.7)
+        repeat k 128
+            when k < count
+                let code = moves(k)
+                let score = trial(floor(code / 64), code % 64, turn) + noise * random()
+                when score > best
+                    set best = score
+                    set pick = code
+                end
+            end
+        end
+        when random() < 0.25
+            set pick = moves(floor(count * random()))
+        end
+        call advance(floor(pick / 64), pick % 64)
+        return 1
+    end
+    # Fit logistic win probability to sampled positions, including draws.
+    let label = choose(winner == 1, 1, choose(winner == -1, 0, 0.5))
+    let rate = 0.011 / (1 + games / 400)
+    repeat iter 16
+        let base = floor(random() * samples) * 7
+        var value = 0
+        repeat n 7
+            set value = value + learned(n) * sample(base + n)
+        end
+        let error = label - 1 / (1 + exp(-value))
+        repeat n 7
+            set learned(n) = learned(n) + rate * (error * sample(base + n) - 0.001 * learned(n))
+        end
+    end
+    set games = games + 1
+end
+fn coefficient(n)
+    return learned(n)
+end
+fn result()
+    return winner
+end
+end
