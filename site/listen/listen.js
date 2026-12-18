@@ -18,7 +18,7 @@
   const bar = $('density'), ctx = bar.getContext('2d');
   const seek = $('seek');
   let index = 0, playing = false, muted = false, position = 0, nextFrame = 0, bins = [];
-  let generation = 0;
+  let generation = 0, pendingSeek = false;
   function setText(id, s) {
     if ($(id).textContent !== s) $(id).textContent = s;
   }
@@ -83,6 +83,12 @@
   }
 
   function readClock() {
+    // A frame can run after readyState changes but before loadedmetadata.
+    // Apply the saved position before that frame can read the new clock.
+    if (pendingSeek) {
+      align();
+      return;
+    }
     const track = current();
     if (track.readyState && !track.seeking) position = Math.min(width, track.currentTime);
   }
@@ -110,7 +116,8 @@
 
   function align() {
     const track = current();
-    if (track.readyState && Math.abs(track.currentTime - position) > .03) {
+    pendingSeek = !track.readyState;
+    if (!pendingSeek && Math.abs(track.currentTime - position) > .03) {
       track.currentTime = position;
     }
   }
@@ -165,6 +172,7 @@
     old.pause();
     if (old instanceof HTMLVideoElement) old.hidden = true;
     index = i;
+    pendingSeek = false;
     const next = current();
     const film = next instanceof HTMLVideoElement;
     modes.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
@@ -184,7 +192,7 @@
 
   tracks.forEach((track) => {
     track.onloadedmetadata = () => {
-      if (track === current()) align();
+      if (track === current() && pendingSeek) align();
     };
     track.onended = () => {
       if (track !== current() || !track.ended) return;
