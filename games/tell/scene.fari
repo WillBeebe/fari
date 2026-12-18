@@ -1,0 +1,221 @@
+scene
+    node main wrap
+        node header
+            node div logo
+                node span burst
+                    text "✦"
+                end
+                text "FARI   /   GAMES"
+            end
+            node div status
+                node span
+                    show stored()
+                    text "●  Saved on this device"
+                end
+                node span
+                    show !stored() && !clearFailed
+                    text "Memory lasts this tab only"
+                end
+                node span
+                    show clearFailed
+                    text "Could not erase saved history"
+                end
+            end
+        end
+        node section intro
+            node div
+                node h1
+                    text "Tell"
+                    node span period
+                        text "."
+                    end
+                end
+                node p
+                    text "Choose a symbol. Fool Fari 9 times in 12 picks to win."
+                end
+            end
+            node aside score
+                node small
+                    text "FOOLED"
+                end
+                node strong
+                    text "{turn - score}"
+                end
+                text " / 9"
+            end
+        end
+        node section strip
+            label "Your choices. A ring marks a correct prediction."
+            repeat i 12
+                node div slot
+                    flag correct i < turn && hits(i)
+                    flag current i == turn
+                    flag gold i < turn && moves(i) == 0
+                    flag aqua i < turn && moves(i) == 1
+                    flag lilac i < turn && moves(i) == 2
+                    node span
+                        show i < turn && moves(i) == 0
+                        text "☀︎"
+                    end
+                    node span
+                        show i < turn && moves(i) == 1
+                        text "≋"
+                    end
+                    node span
+                        show i < turn && moves(i) == 2
+                        text "✦"
+                    end
+                    node small
+                        show i >= turn
+                        text "{i+1}"
+                    end
+                end
+            end
+        end
+        node section choices
+            show turn < 12 && !confirm
+            node button card gold
+                click chooseMove(0)
+                node span icon
+                    text "☀︎"
+                end
+                text "Sun"
+            end
+            node button card aqua
+                click chooseMove(1)
+                node span icon
+                    text "≋"
+                end
+                text "Wave"
+            end
+            node button card lilac
+                click chooseMove(2)
+                node span icon
+                    text "✦"
+                end
+                text "Star"
+            end
+        end
+        node section finish
+            show turn == 12 && !confirm
+            node h2
+                node span
+                    show score < 4
+                    text "You kept your secret."
+                end
+                node span
+                    show score >= 4
+                    text "Fari read your pattern."
+                end
+            end
+            node p
+                text "Fari guessed {score} of 12. The six-pick model guessed {shortScore}."
+            end
+            node button primary
+                click newRound()
+                text "Play again with memory  →"
+            end
+        end
+        node section finish
+            show confirm
+            node h2
+                text "Forget your patterns?"
+            end
+            node p
+                text "This clears all Tell learning and scores here, including this round."
+            end
+            node button primary
+                click review(0)
+                text "Keep playing"
+            end
+            node button plain
+                click forget()
+                text "Clear memory"
+            end
+        end
+        node section reveal
+            live
+            node span
+                show !turn
+                text "Both predictions are locked. Pick a card to reveal them."
+            end
+            node span
+                show turn
+                node strong
+                    show turn > 0 && hits(max(0, turn - 1))
+                    text "Caught. "
+                end
+                node strong
+                    show turn > 0 && !hits(max(0, turn - 1))
+                    text "Fooled. "
+                end
+                text "Fari predicted "
+                node span gold
+                    show revealed == 0
+                    text "Sun"
+                end
+                node span aqua
+                    show revealed == 1
+                    text "Wave"
+                end
+                node span lilac
+                    show revealed == 2
+                    text "Star"
+                end
+                text " ({probability}%). Recent predicted "
+                node span gold
+                    show shortReveal == 0
+                    text "Sun."
+                end
+                node span aqua
+                    show shortReveal == 1
+                    text "Wave."
+                end
+                node span lilac
+                    show shortReveal == 2
+                    text "Star."
+                end
+            end
+        end
+        node section stats
+            node div
+                node small
+                    text "PICKS STUDIED"
+                end
+                node b
+                    text "{ledger(120)}"
+                end
+            end
+            node div
+                node small
+                    text "FARI HITS"
+                end
+                node b
+                    text "{ledger(121)}"
+                end
+            end
+            node div
+                node small
+                    text "RECENT HITS"
+                end
+                node b
+                    text "{ledger(122)}"
+                end
+            end
+        end
+        node section trust
+            text "Next forecast    ·    History {round(ledger(124)*100)}%    /    Recent {round(ledger(125)*100)}%    /    Chance {round(ledger(126)*100)}%"
+        end
+        node footer
+            node p
+                text "Fari gives more weight to reliable forecasts. History spans rounds. Recent sees up to six picks this round. Chance treats all cards equally. Rings mark Fari’s hits."
+            end
+            node button plain
+                show !confirm
+                click review(1)
+                text "Forget history"
+            end
+        end
+    end
+end
+end

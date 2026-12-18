@@ -1,0 +1,212 @@
+fari 4
+export game tell
+# 40 suffixes of length 0..3, each with three decayed next-symbol counts.
+# 120..123 store picks, adaptive and short hits, and schema version.
+# 124..126 hold historical, short and uniform expert weights. 127 tracks raw historical hits.
+durable ledger[128]
+state recent[120]
+state moves[12]
+state hits[12]
+state distribution[9]
+state locked[3]
+state turn = 0
+state score = 0
+state shortScore = 0
+state revealed = -1
+state shortReveal = -1
+state probability = 0
+state confirm = 0
+state clearFailed = 0
+
+fn context(stop, depth)
+    var key = 0
+    repeat n 3
+        when n < depth
+            set key = key * 3 + moves(stop - depth + n) + 1
+        end
+    end
+    return 3 * key
+end
+
+fn observe(short, stop, available, actual)
+    repeat depth 4
+        when depth <= available
+            let offset = context(stop, depth)
+            repeat k 3
+                let i = offset + k
+                when short
+                    set recent(i) = recent(i) * 0.94 + (actual == k)
+                else
+                    set ledger(i) = ledger(i) * 0.94 + (actual == k)
+                end
+            end
+        end
+    end
+end
+
+fn predict(short)
+    let base = 3 * short
+    repeat k 3
+        set distribution(base + k) = 1 / 3
+    end
+    repeat depth 4
+        when depth <= turn
+            let offset = context(turn, depth)
+            var total = 0
+            repeat k 3
+                set total = total + choose(short, recent(offset + k), ledger(offset + k))
+            end
+            repeat k 3
+                let count = choose(short, recent(offset + k), ledger(offset + k))
+                set distribution(base + k) = (count + 3 * distribution(base + k)) / (total + 3)
+            end
+        end
+    end
+    var best = turn % 3
+    repeat k 3
+        when distribution(base + k) > distribution(base + best)
+            set best = k
+        end
+    end
+    set locked(short) = best
+end
+
+# Preserve the historical forecast at index 2. Combine all three
+# probability estimates before the player can submit the next symbol.
+fn combine()
+    set locked(2) = locked(0)
+    var best = turn % 3
+    repeat k 3
+        set distribution(6 + k) = distribution(k)
+        set distribution(k) = ledger(124) * distribution(k) + ledger(125) * distribution(3 + k) + ledger(126) / 3
+    end
+    repeat k 3
+        when distribution(k) > distribution(best)
+            set best = k
+        end
+    end
+    set locked(0) = best
+end
+# Fixed-share update. Each expert gets at least 2% of the next vote.
+fn adapt(actual)
+    let likelihood = distribution(actual)
+    set ledger(124) = 0.02 + 0.94 * ledger(124) * distribution(6 + actual) / likelihood
+    set ledger(125) = 0.02 + 0.94 * ledger(125) * distribution(3 + actual) / likelihood
+    set ledger(126) = 0.02 + 0.94 * ledger(126) / (3 * likelihood)
+end
+fn prepare()
+    # Refit the comparison model on at most the last six moves of this round.
+    repeat k 120
+        set recent(k) = 0
+    end
+    let first = max(0, turn - 6)
+    repeat j 6
+        when first + j < turn
+            call observe(1, first + j, j, moves(first + j))
+        end
+    end
+    call predict(0)
+    call predict(1)
+    call combine()
+end
+fn newRound()
+    set turn = 0
+    set score = 0
+    set shortScore = 0
+    set revealed = -1
+    set shortReveal = -1
+    set confirm = 0
+    call prepare()
+end
+fn initialize()
+    repeat k 128
+        set ledger(k) = 0
+    end
+    set ledger(123) = 1
+    repeat k 3
+        set ledger(124 + k) = 1 / 3
+    end
+end
+fn start()
+    # Ignore incompatible or out-of-range data, without erasing on load.
+    var valid = ledger(123) == 1
+    repeat k 120
+        when ledger(k) < 0 || ledger(k) > 17
+            set valid = 0
+        end
+    end
+    repeat k 3
+        let v = ledger(120 + k)
+        when v < 0 || v != floor(v) || v > ledger(120) || v > 9007199254740990
+            set valid = 0
+        end
+    end
+    when min(ledger(124), min(ledger(125), ledger(126))) < 0.019 || abs(ledger(124) + ledger(125) + ledger(126) - 1) > 0.00001
+        set valid = 0
+    end
+    when ledger(127) < 0 || ledger(127) > ledger(120) || floor(ledger(127)) != ledger(127)
+        set valid = 0
+    end
+    when !valid
+        call initialize()
+    end
+    call newRound()
+end
+fn chooseMove(actual)
+    when confirm || turn >= 12 || actual < 0 || actual > 2 || floor(actual) != actual
+        return 0
+    end
+    # Score both frozen forecasts before writing this observation.
+    set revealed = locked(0)
+    set shortReveal = locked(1)
+    set probability = round(100 * distribution(revealed))
+    set hits(turn) = revealed == actual
+    set score = score + hits(turn)
+    set shortScore = shortScore + (shortReveal == actual)
+    set ledger(120) = ledger(120) + 1
+    set ledger(121) = ledger(121) + hits(turn)
+    set ledger(122) = ledger(122) + (shortReveal == actual)
+    set ledger(127) = ledger(127) + (locked(2) == actual)
+    call adapt(actual)
+    call observe(0, turn, turn, actual)
+    set moves(turn) = actual
+    set turn = turn + 1
+    when ledgerSave()
+        set clearFailed = 0
+    end
+    when turn < 12
+        call prepare()
+    end
+    return 1
+end
+fn review(on)
+    set confirm = on
+end
+fn forget()
+    when confirm
+        set clearFailed = !ledgerClear()
+        call initialize()
+        call newRound()
+    end
+end
+fn nextPick(short)
+    return locked(short)
+end
+fn chance(short, k)
+    return distribution(3 * short + k)
+end
+fn observed()
+    return ledger(120)
+end
+fn total(short)
+    return ledger(choose(short == 2, 127, 121 + short))
+end
+fn count()
+    return turn
+end
+fn previous(short)
+    return choose(short, shortReveal, revealed)
+end
+fn stored()
+    return ledgerStatus()
+end

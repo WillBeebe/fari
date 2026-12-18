@@ -1,0 +1,269 @@
+fari 4
+export stylesheet tell
+rule "*"
+    box_sizing = "border-box"
+end
+rule "body"
+    margin = "0"
+    min_height = "100svh"
+    font_family = "Avenir Next, system-ui, sans-serif"
+    background = "radial-gradient(ellipse at 90% 0%, #173236, transparent 60%), radial-gradient(ellipse at 0% 95%, #201d36, transparent 54%), #0c121a"
+    color = "#f6f0df"
+    display = "grid"
+    justify_items = "center"
+    align_items = "center"
+end
+rule "body [hidden]"
+    display = "none"
+end
+rule ".wrap"
+    width = "min(90vw, 840px)"
+    padding = "30px 0"
+end
+rule "header, .intro, footer"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "14px"
+end
+rule "header"
+    padding_bottom = "15px"
+    border_bottom = "1px solid #ffffff24"
+end
+rule ".logo, small"
+    font_size = "11px"
+    font_weight = "650"
+    letter_spacing = "0.15em"
+end
+rule ".logo, .period, .aqua, .status"
+    color = "#85e4d3"
+end
+rule ".burst"
+    font_size = "19px"
+    margin_right = "8px"
+    vertical_align = "middle"
+end
+rule ".status"
+    font_size = "13px"
+end
+rule ".intro"
+    margin = "24px 0"
+end
+rule "h1, h2, .score strong, .stats b"
+    font_family = "Georgia, serif"
+    font_weight = "400"
+    margin = "0"
+end
+rule "h1"
+    font_size = "clamp(68px, 10vw, 100px)"
+    line_height = "1"
+    letter_spacing = "-0.07em"
+end
+rule "h2"
+    font_size = "clamp(25px, 5vw, 40px)"
+    letter_spacing = "-0.03em"
+end
+rule "p"
+    margin = "8px 0"
+    color = "#c7cbd2"
+    line_height = "1.5"
+end
+rule ".score"
+    white_space = "nowrap"
+    color = "#a6adbe"
+    text_align = "right"
+end
+rule "small"
+    color = "#a6adbe"
+end
+rule ".score small, .stats small"
+    display = "block"
+end
+rule ".score strong"
+    font_size = "44px"
+    color = "#fff7e4"
+end
+rule ".strip, .choices, .stats"
+    display = "grid"
+    gap = "12px"
+    grid_template_columns = "repeat(3, minmax(0, 1fr))"
+end
+rule ".strip"
+    grid_template_columns = "repeat(12, minmax(0, 1fr))"
+    gap = "6px"
+    margin_bottom = "18px"
+end
+rule ".slot"
+    display = "grid"
+    align_items = "center"
+    justify_items = "center"
+    height = "36px"
+    border_radius = "8px"
+    background = "#ffffff08"
+    font_size = "22px"
+end
+rule ".slot small"
+    letter_spacing = "0"
+    color = "#828997"
+end
+rule ".current, .correct"
+    box_shadow = "inset 0 0 0 1px #8ddbcc"
+end
+rule ".current"
+    background = "#80ecd921"
+    box_shadow = "none"
+end
+rule ".current small"
+    color = "#abefdf"
+end
+rule "button"
+    background = "none"
+    color = "inherit"
+    border = "none"
+    cursor = "pointer"
+    font = "inherit"
+    transition = "transform 160ms, background 160ms"
+end
+rule "button:focus-visible"
+    outline = "3px solid white"
+    outline_offset = "3px"
+end
+rule ".card, .finish"
+    min_height = "clamp(155px, 25vh, 232px)"
+    border_radius = "20px"
+    border = "1px solid #ffffff32"
+    padding = "14px"
+    font_weight = "600"
+    font_size = "17px"
+    box_shadow = "inset 0 1px 0 #ffffff0e, 0 9px 17px #02040840"
+end
+rule ".card:hover"
+    transform = "translateY(-4px)"
+    border_color = "currentColor"
+end
+rule ".card:active"
+    transform = "scale(0.97)"
+end
+rule ".icon"
+    display = "block"
+    font_family = "Georgia, serif"
+    font_size = "clamp(64px, 11vw, 109px)"
+    font_weight = "400"
+    line_height = "1"
+    margin_bottom = "14px"
+    text_shadow = "0 0 45px currentColor"
+end
+rule ".gold"
+    color = "#ffcc79"
+end
+rule ".lilac"
+    color = "#ccafff"
+end
+rule ".card.gold"
+    background = "linear-gradient(150deg, #493628, #281f1e)"
+end
+rule ".card.aqua"
+    background = "linear-gradient(150deg, #1e4648, #112b31)"
+end
+rule ".card.lilac"
+    background = "linear-gradient(150deg, #393153, #211d33)"
+end
+rule ".finish"
+    align_content = "center"
+    text_align = "center"
+    font_size = "15px"
+    font_weight = "400"
+end
+rule ".primary"
+    background = "#a2efde"
+    color = "#122c2e"
+    border_radius = "24px"
+    padding = "12px 20px"
+    font_weight = "650"
+end
+rule ".reveal"
+    min_height = "72px"
+    display = "grid"
+    align_items = "center"
+    text_align = "center"
+    line_height = "1.5"
+    font_size = "16px"
+end
+rule ".stats"
+    padding = "20px 0"
+    border_top = "1px solid #ffffff24"
+    border_bottom = "1px solid #ffffff24"
+    text_align = "center"
+end
+rule ".stats b"
+    display = "block"
+    margin_top = "4px"
+    font_size = "29px"
+end
+rule ".trust"
+    text_align = "center"
+    margin_top = "16px"
+    font_size = "13px"
+    line_height = "1.5"
+    color = "#a7d4ce"
+end
+rule "footer"
+    margin_top = "10px"
+end
+rule "footer p"
+    max_width = "560px"
+    font_size = "13px"
+    color = "#a6adbe"
+end
+rule ".plain"
+    white_space = "nowrap"
+    font_size = "13px"
+    color = "#b7beca"
+    text_decoration = "underline"
+    padding = "12px"
+end
+media "(max-width: 590px)"
+rule ".wrap"
+    padding = "16px 0"
+end
+rule ".status"
+    font_size = "11px"
+end
+rule ".intro"
+    margin = "15px 0"
+end
+rule ".choices, .stats"
+    gap = "6px"
+end
+rule ".card"
+    min_height = "135px"
+    border_radius = "14px"
+    padding = "10px 0"
+    font_size = "15px"
+end
+rule ".icon"
+    font_size = "54px"
+end
+rule ".strip"
+    gap = "3px"
+end
+rule ".slot"
+    font_size = "16px"
+    height = "28px"
+end
+rule ".stats"
+    padding = "12px 0"
+end
+rule "small, .logo"
+    font_size = "10px"
+    letter_spacing = "0.04em"
+end
+rule "footer"
+    display = "block"
+    text_align = "center"
+end
+rule ".reveal, p"
+    font_size = "14px"
+end
+end
+end

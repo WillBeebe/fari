@@ -25,7 +25,7 @@ type gameBuilder struct {
 	functions                                []string
 	current                                  string
 	arity, storage, nodes, product, bindings int
-	scene, done, timer                       bool
+	scene, done, timer, durable              bool
 }
 type scope struct {
 	kind    string
@@ -145,7 +145,7 @@ func (b *gameBuilder) line(line string) error {
 			return fmt.Errorf("scene must be last")
 		}
 		switch op {
-		case "state":
+		case "state", "durable":
 			if m := vector.FindStringSubmatch(rest); m != nil {
 				n, err := strconv.Atoi(m[2])
 				if !b.fresh(m[1]) || err != nil || n < 1 || n > 65536-b.storage {
@@ -154,8 +154,14 @@ func (b *gameBuilder) line(line string) error {
 				b.storage += n
 				b.arrays[m[1]] = n
 				b.calls[m[1]] = callable{"_" + m[1], 1}
+				if op == "durable" {
+					return b.persist(m[1], n)
+				}
 				b.emit("const _%s = vector(%d);", m[1], n)
 				return nil
+			}
+			if op == "durable" {
+				return fmt.Errorf("expected durable name[size]")
 			}
 			return b.bind(rest, true)
 		case "fn":
@@ -191,7 +197,7 @@ func (b *gameBuilder) line(line string) error {
 			b.body.WriteString(scenePrelude)
 			return nil
 		}
-		return fmt.Errorf("expected state, fn or scene")
+		return fmt.Errorf("expected state, durable, fn or scene")
 	}
 	if op == "repeat" {
 		if len(f) != 3 || !b.fresh(f[1]) || f[1] == b.current {
@@ -283,6 +289,64 @@ func (b *gameBuilder) bind(rest string, mutable bool) error {
 	b.mutable[n] = mutable
 	return nil
 }
+
+// persist reserves three zero-argument operations on an otherwise ordinary
+// vector. Only games that declare durable storage get a browser storage adapter.
+func (b *gameBuilder) persist(name string, n int) error {
+	for _, suffix := range []string{"Save", "Clear", "Status"} {
+		if !b.fresh(name + suffix) {
+			return fmt.Errorf("invalid or duplicate durable operation %q", name+suffix)
+		}
+		b.calls[name+suffix] = callable{"_" + name + "." + strings.ToLower(suffix), 0}
+	}
+	if !b.durable {
+		b.body.WriteString(durablePrelude)
+		b.durable = true
+	}
+	key := fmt.Sprintf("fari:game:v1:%s:%s:%d", b.Entry, name, n)
+	b.emit("const _%s = durableVector(%d,%q);", name, n, key)
+	return nil
+}
+
+const durablePrelude = `
+  function durableVector(size, key) {
+    const cells = vector(size);
+    let ok = 0;
+    try {
+      const raw = globalThis.localStorage.getItem(key);
+      if (raw === null) ok = 1;
+      else if (raw.length <= 32 * size + 2) {
+        const a = JSON.parse(raw);
+        if (Array.isArray(a) && a.length === size && a.every(Number.isFinite)) {
+          for (let i=0; i<size; i++) cells.put(i,a[i]);
+          ok = 1;
+        }
+      }
+    } catch {}
+    cells.status = () => ok;
+    cells.save = () => {
+      fuel += size + 64;
+      tick();
+      try {
+        const a = Array.from({length:size}, (_,i) => cells(i));
+        globalThis.localStorage.setItem(key,JSON.stringify(a));
+        ok = 1;
+      } catch { ok = 0; }
+      return ok;
+    };
+    cells.clear = () => {
+      fuel += size + 64;
+      tick();
+      for (let i=0; i<size; i++) cells.put(i,0);
+      try {
+        globalThis.localStorage.removeItem(key);
+        ok = 1;
+      } catch { ok = 0; }
+      return ok;
+    };
+    return cells;
+  }
+`
 
 const machinePrelude = `
   let fuel = 0;
