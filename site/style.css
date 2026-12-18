@@ -1503,12 +1503,12 @@ footer {
 .sample :is(.kind, .string) { color: var(--voice-b); }
 .sample :is(.number, .symbol) { color: var(--warn); }
 .sample .comment { color: var(--dim); font-style: italic; }
-@media (max-width: 1100px) {
+@media (max-width: 1220px) {
   .top .network { display: none; }
   .top .action { margin-left: auto; }
 }
 @media (max-width: 550px) {
-  .primary a { font-size: 13px; padding-inline: 4px; }
+  .primary a { font-size: clamp(11px, 3.3vw, 13px); padding-inline: 2px; }
   .primary .player-link svg { display: none; }
   .sample-controls { padding-inline: 10px; }
   .sample-controls .mono { order: 3; width: 100%; }

@@ -1,0 +1,365 @@
+:root {
+  color-scheme: dark;
+  --accent: #5edfff;
+  --dim: #a7bed2;
+  --rule: #244055;
+  --mono: ui-monospace,Menlo,Consolas,monospace;
+  font: 15px/1.5 "Avenir Next",system-ui,sans-serif;
+  color: #eff7ff;
+  background: #060d16;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(ellipse at 85% 33%,#102338,transparent 64%),radial-gradient(ellipse at 15%
+    80%,#0b1929,transparent 64%);
+}
+main {
+  width: min(1350px,93%);
+  margin: auto;
+  padding: clamp(14px,3vh,40px) 0 36px;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+a:hover,
+summary:hover {
+  color: var(--accent);
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: none;
+  padding: 0;
+  background: none;
+  margin: 0;
+}
+button {
+  display: grid;
+  place-items: center;
+  min-height: 38px;
+  font-size: 14px;
+  font-weight: 550;
+}
+button:hover {
+  color: white;
+}
+svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+.scrub:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+header,
+h1,
+h1 a,
+.modes,
+.info,
+.controls,
+nav {
+  display: flex;
+  align-items: center;
+}
+header,
+.info {
+  justify-content: space-between;
+}
+h1 {
+  font-size: clamp(20px,2.35vw,32px);
+  font-weight: 500;
+  letter-spacing: -.035em;
+  margin: 0;
+}
+h1 a {
+  font-weight: 650;
+  line-height: 1;
+  font-size: 1.1em;
+  padding-right: .52em;
+  border-right: 1px solid #5a748a;
+  margin-right: .52em;
+}
+h1 svg {
+  width: 1.2em;
+  height: 1em;
+  margin-right: .32em;
+  color: var(--accent);
+  stroke-width: 2.4;
+}
+.modes {
+  background: #07121ecc;
+  border-radius: 11px;
+  border: 1px solid #2e495e;
+  padding: 3px;
+  color: var(--dim);
+}
+.modes button {
+  white-space: nowrap;
+  padding: 0 .95em;
+  border-radius: 8px;
+}
+[aria-pressed=true] {
+  color: var(--accent);
+  background: color-mix(in srgb,var(--accent) 15%,transparent);
+}
+.info {
+  font: 12px/1.4 var(--mono);
+  letter-spacing: .095em;
+  text-transform: uppercase;
+  padding: 12px 0;
+  color: var(--dim);
+}
+#sound,
+#phase,
+nav [aria-current] {
+  color: var(--accent);
+}
+canvas {
+  display: block;
+  width: 100%;
+}
+#graph {
+  height: clamp(365px,52svh,595px);
+  border-block: 1px solid var(--rule);
+  background: radial-gradient(#546c8526 .65px,transparent .95px) 0 0 / 14px 14px;
+}
+#caption {
+  margin: 0;
+  font-size: clamp(19px,2.15vw,29px);
+  line-height: 1.25;
+  min-height: 2.5em;
+  letter-spacing: -.018em;
+  font-weight: 500;
+  text-wrap: pretty;
+}
+.controls {
+  gap: clamp(8px,1.35vw,22px);
+  padding-bottom: 12px;
+}
+#play {
+  border-radius: 50%;
+  width: 46px;
+  height: 46px;
+  flex: none;
+  color: #06111e;
+  background: var(--accent);
+}
+#play svg {
+  fill: currentColor;
+  stroke: none;
+}
+#play:hover {
+  filter: brightness(1.17);
+}
+#play:not(.on) svg + svg,
+#play.on svg:first-child,
+#mute.on path:nth-child(2),
+#mute:not(.on) path:last-child {
+  display: none;
+}
+time {
+  font: 15px var(--mono);
+}
+time:last-of-type {
+  color: var(--dim);
+}
+.scrub {
+  position: relative;
+  flex: 1;
+  height: 46px;
+}
+#density,
+#seek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#seek {
+  opacity: 0;
+  appearance: none;
+}
+#seek::-webkit-slider-thumb {
+  appearance: none;
+  width: 1px;
+}
+#seek::-moz-range-thumb {
+  width: 1px;
+}
+#needle {
+  width: 2px;
+  background: var(--accent);
+  height: 100%;
+  position: absolute;
+  margin-left: -1px;
+  box-shadow: 0 0 9px var(--accent);
+}
+#needle::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%,-50%);
+  padding: 4px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+nav {
+  border-top: 1px solid var(--rule);
+  justify-content: space-between;
+  color: var(--dim);
+}
+nav button {
+  display: flex;
+  gap: 10px;
+  min-height: 47px;
+}
+nav button::before {
+  content: attr(data-time);
+  font: 12px var(--mono);
+  opacity: .86;
+}
+footer {
+  font-size: 14px;
+  color: var(--dim);
+  max-width: 82ch;
+}
+p {
+  margin: 12px 0;
+}
+details {
+  margin-bottom: 13px;
+}
+summary {
+  cursor: pointer;
+  color: #e4f2fc;
+}
+#notice:empty {
+  display: none;
+}
+[hidden] {
+  display: none !important;
+}
+#stage {
+  position: relative;
+}
+#stage.film {
+  background: #04060a;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.film #diagram {
+  visibility: hidden;
+}
+#stage video {
+  /* Keep the soundtrack switcher in view on direct links to films. */
+  scroll-margin-top: 100vh;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: pointer;
+}
+.film + .controls {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+video:fullscreen {
+  background: #000;
+}
+#notice {
+  color: var(--dim);
+}
+@media (max-width:1150px) {
+  header {
+    flex-direction: column;
+    gap: 14px;
+  }
+}
+@media (max-width:835px) {
+  .modes {
+    width: 100%;
+    justify-content: space-around;
+  }
+  .modes button {
+    padding-inline: .45em;
+    flex: auto;
+  }
+  #graph {
+    height: clamp(354px,48svh,475px);
+  }
+  nav button {
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 0;
+  }
+  h1 {
+    font-size: clamp(19px,5.2vw,25px);
+  }
+}
+@media (max-width:740px) {
+  .film #diagram {
+    display: none;
+  }
+  #stage.film {
+    aspect-ratio: 16 / 9;
+  }
+}
+@media (max-width:600px) {
+  .modes {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .modes button {
+    grid-column: span 2;
+    padding: 0;
+  }
+  .modes button:nth-child(n+4) {
+    grid-column: span 3;
+  }
+  .info {
+    font-size: 10px;
+    letter-spacing: .035em;
+    padding: 9px 0;
+  }
+  #caption {
+    font-size: 18px;
+    min-height: 3.8em;
+  }
+  #play {
+    width: 40px;
+    height: 40px;
+  }
+  button {
+    font-size: clamp(11px,3.35vw,14px);
+  }
+  time,
+  nav button::before {
+    font-size: 11px;
+  }
+  .controls svg {
+    width: 19px;
+  }
+  #reset {
+    display: none;
+  }
+  footer {
+    font-size: 13px;
+  }
+}

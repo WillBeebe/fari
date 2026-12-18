@@ -25,8 +25,24 @@ PLAYER = (
     "player/syntax.js",
 )
 
+LISTEN = (
+    "listen/index.html",
+    "listen/listen.css",
+    "listen/listen.js",
+    "listen/graph.js",
+    "listen/timeline.js",
+)
+
 ASSETS = (
     *PLAYER,
+    *LISTEN,
+    "listen/classic.m4a",
+    "listen/symphony.m4a",
+    "listen/voices.m4a",
+    "listen/cathedral.mp4",
+    "listen/one-throat.mp4",
+    "listen/cathedral.jpg",
+    "listen/one-throat.jpg",
     "player/wasm_exec.js",
     "player/LICENSE",
     "player/fari.wasm.gz",
@@ -45,6 +61,7 @@ ASSETS = (
 
 TEXT_ASSETS = (
     *PLAYER,
+    *LISTEN,
     "index.html",
     "style.css",
     "site.js",
@@ -98,6 +115,31 @@ def build_player(root: Path) -> None:
     shutil.copyfile(license_path, player / "LICENSE")
 
 
+def check_listen(root: Path) -> None:
+    # Only these projections belong in the public replay. Reject accidental
+    # exports of original receipts, request objects, transcripts or wire data.
+    src = (root / "listen/timeline.js").read_text(encoding="utf-8")
+    match = re.fullmatch(r"\s*window\.FARI_WORKLOAD\s*=\s*(.+?)\s*;?\s*", src, re.DOTALL)
+    if not match:
+        raise ValueError("Missing listen timeline")
+    data = json.loads(match.group(1))
+    if set(data) != {"topics", "events", "captions"} or len(data["topics"]) != 15:
+        raise ValueError("Expected 15 research branches")
+    if len(data["events"]) != 169 or not data["captions"]:
+        raise ValueError("Incomplete listen timeline")
+    for name, keys in (
+        ("events", {"at", "end", "lane", "op", "outcome", "dissent", "run"}),
+        ("captions", {"at", "lane", "text"}),
+    ):
+        previous = 0
+        for row in data[name]:
+            if set(row) != keys or row["lane"] not in range(-1, 16):
+                raise ValueError(f"Unexpected fields or lane in listen {name}")
+            if not previous <= row["at"] <= row.get("end", 180) <= 180:
+                raise ValueError(f"Invalid timing in listen {name}")
+            previous = row["at"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -123,6 +165,8 @@ def main() -> int:
     if missing:
         print(f"error: missing or empty site assets: {', '.join(missing)}", file=sys.stderr)
         return 1
+
+    check_listen(root)
 
     # Validate vercel.json parses cleanly.
     json.loads((root / "vercel.json").read_text(encoding="utf-8"))
@@ -170,6 +214,7 @@ def main() -> int:
         shutil.rmtree(out)
     out.mkdir()
     (out / "player").mkdir()
+    (out / "listen").mkdir()
     for name in ASSETS:
         if name == "player/fari.wasm.gz":
             (out / "player/fari.wasm").write_bytes(wasm)

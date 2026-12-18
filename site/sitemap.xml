@@ -7,6 +7,9 @@
     <loc>https://fari.fyi/player/</loc>
   </url>
   <url>
+    <loc>https://fari.fyi/listen/</loc>
+  </url>
+  <url>
     <loc>https://fari.fyi/agents.md</loc>
   </url>
 </urlset>
