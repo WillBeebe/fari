@@ -33,7 +33,7 @@ LISTEN = (
     "listen/timeline.js",
 )
 
-MEMORIA = ("memoria/index.html", "memoria/memoria.svg", "memoria/replay.html", "memoria/pulse.html")
+MEMORIA = ("memoria/index.html", "memoria/memoria.svg", "memoria/replay.html", "memoria/pulse.html", "memoria/speculate.html")
 
 ASSETS = (
     *PLAYER,

@@ -5,3 +5,5 @@ The [Memoria repository](https://github.com/WillBeebe/memoria) owns this page, i
 Generated from [63a68ad](https://github.com/WillBeebe/memoria/commit/63a68ad132780466fb384e181ea256e52365635f). See [the publishing guide](https://github.com/WillBeebe/memoria/blob/main/AGENTS.md) for updates. Record the source revision here when refreshing the three assets.
 
 The asynchronous curiosity page and navigation link come from [d3c3e65](https://github.com/WillBeebe/memoria/commit/d3c3e65e0a1629abfc26803f497e2f62f54d7778). Run `make pulse-page` in Memoria with the Fari compiler and copy `build/site/pulse.html` here. The Go report reads only aggregate results.
+
+The sleeping neighborhoods experiment and its navigation link come from [d99b85a](https://github.com/WillBeebe/memoria/commit/d99b85ac1a014b845bf5b0de238f4fc0c4027b45). In Memoria, run `make speculate` to replay the experiment and `make speculate-page` with the Fari compiler to render the report. Copy `build/site/speculate.html` here with the generated index. The report works offline without JavaScript.

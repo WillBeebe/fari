@@ -1,0 +1,446 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sleeping neighborhoods · Memoria</title>
+<meta name="description" content="Walk a thousand futures in Memoria. Follow the receipt that wakes a neighbor and see what a new prediction costs.">
+<style>* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f7f6ef;
+  color: #14362f;
+  font: 16px/1.55 system-ui,sans-serif;
+}
+.wrap {
+  width: min(880px,90vw);
+  margin: auto;
+}
+header {
+  background: radial-gradient(ellipse at 95% 10%,#234943,transparent 75%),#0e2523;
+  color: #f9f8ed;
+  padding-bottom: 36px;
+}
+nav, footer, .row, .keys {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+nav, footer {
+  padding: 21px 0;
+  font-size: 14px;
+  border-bottom: 1px solid #ffffff2e;
+}
+footer {
+  margin-top: 26px;
+  border-top: 1px solid #193d3233;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+h1, h2, h3 {
+  font: normal clamp(32px,5vw,48px)/1.06 Georgia,serif;
+  letter-spacing: -0.045em;
+  margin: 8px 0 14px;
+}
+h1 {
+  font-size: clamp(45px,8.5vw,80px);
+  margin-top: 30px;
+}
+h3 {
+  font-size: clamp(25px,4vw,34px);
+}
+p {
+  margin: 8px 0 18px;
+  max-width: 72ch;
+}
+header p {
+  color: #d3e2dc;
+}
+.tag, .keys {
+  font: 600 12px/1.5 ui-monospace,monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.tag {
+  color: #30725f;
+}
+header .tag, .mint {
+  color: #98ebd0;
+}
+.gold {
+  color: #ffcc80;
+}
+.diagram, .panel {
+  margin: 18px 0 0;
+  padding: clamp(15px,3vw,28px);
+  background: #102e2b;
+  border: 1px solid #ffffff2e;
+  border-radius: 16px;
+}
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.keys {
+  font-size: 11px;
+  margin-top: 12px;
+  color: #bed5cc;
+  justify-content: flex-start;
+  gap: 8px 18px;
+}
+main {
+  padding-top: 38px;
+}
+input {
+  position: absolute;
+  width: 1px;
+  opacity: 0;
+}
+label {
+  display: inline-block;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #e3eae3;
+  cursor: pointer;
+  margin: 4px 4px 2px 0;
+  padding: 8px 13px;
+}
+header label {
+  color: #e1eee8;
+  background: #ffffff13;
+}
+input:checked + label {
+  background: #184d42;
+  color: #fffdf3;
+}
+header input:checked + label {
+  background: #9debcf;
+  color: #0a2f26;
+}
+input:focus-visible + label {
+  outline: 3px solid #da8e27;
+  outline-offset: 2px;
+}
+.diagram, .panel {
+  display: none;
+}
+#sync:checked ~ .sync, #apart:checked ~ .apart, #barrier:checked ~ .barrier, #independent:checked ~ .independent, #adaptive:checked ~ .adaptive, #adaptive-16:checked ~ .adaptive-16, #fixed-rest:checked ~ .fixed-rest, #adaptive-solo:checked ~ .adaptive-solo {
+  display: block;
+}
+.panel {
+  background: #ffffff;
+  border-color: #d5ded6;
+  margin: 12px 0 16px;
+}
+.data {
+  display: grid;
+  grid-template-columns: repeat(3,1fr);
+  gap: 12px;
+  font-size: 14px;
+  margin: 14px 0;
+}
+.data strong {
+  display: block;
+  color: #17604f;
+  font: normal clamp(29px,5vw,48px)/1.2 Georgia,serif;
+}
+.load {
+  height: 17px;
+  border-radius: 4px;
+}
+.panel .keys {
+  color: #34574c;
+  font-size: 11px;
+}
+small, details {
+  display: block;
+  margin: 15px 0;
+  font-size: 14px;
+  color: #476158;
+}
+section {
+  margin-top: 38px;
+}
+summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.line {
+  border-top: 1px solid #bdd3c8;
+  padding-top: 26px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th, td {
+  padding: 10px 2px;
+  border-bottom: 1px solid #cddbd3;
+  text-align: right;
+}
+th:first-child {
+  text-align: left;
+}
+@media (max-width: 500px) {
+  .keys, .panel .keys {
+    font-size: 10px;
+    gap: 6px 9px;
+  }
+  .data, table {
+    font-size: 12px;
+  }
+  label {
+    padding: 7px 9px;
+    font-size: 13px;
+  }
+  .data {
+    gap: 7px;
+  }
+  .tag, nav {
+    font-size: 11px;
+  }
+}
+#t425:checked ~ .t425, #t450:checked ~ .t450, #t475:checked ~ .t475, #t500:checked ~ .t500, #t525:checked ~ .t525, #sparse:checked ~ .sparse, #widespread:checked ~ .widespread {
+  display: block;
+}
+.diagram svg {
+  margin: 4px auto 0;
+}
+.diagram p {
+  margin-bottom: 0;
+}
+.diagram .row {
+  margin-top: 16px;
+}
+.diagram h3 {
+  margin: 0;
+}
+.diagram .keys {
+  justify-content: space-between;
+}
+table {
+  font-variant-numeric: tabular-nums;
+}
+.result {
+  color: #076049;
+  background: #d7ede4;
+}
+.meter {
+  display: grid;
+  grid-template-columns: 128px 1fr 64px;
+  gap: 10px;
+  align-items: center;
+  margin: 12px 0;
+  font-size: 14px;
+}
+.meter svg {
+  height: 17px;
+  border-radius: 4px;
+}
+.meter b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.strip {
+  margin: 20px 0;
+  padding: 18px;
+  border-left: 4px solid #35866d;
+  background: #eaede4;
+}
+label {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 500px) {
+  .meter {
+    grid-template-columns: 93px 1fr 50px;
+    font-size: 12px;
+    gap: 6px;
+  }
+  .diagram .keys, .diagram .tag {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+  .diagram p {
+    font-size: 14px;
+  }
+  header label {
+    padding: 8px 10px;
+    margin-right: 2px;
+  }
+  th, td {
+    font-size: 11px;
+  }
+}
+</style></head><body>
+<header><div class="wrap">
+<nav><a href="https://fari.fyi/memoria/">← Memoria</a><span class="tag">Go + Fari · 1,000 futures</span></nav>
+<h1>What wakes a neighborhood?</h1>
+<p>A signal slows down. Its neighbor has already stored a prediction for the next 1,000 steps. Follow one observer as the first surprising receipts arrive.</p>
+<input type="radio" name="receipt" id="t425" ><label for="t425">425</label><input type="radio" name="receipt" id="t450" ><label for="t450">450</label><input type="radio" name="receipt" id="t475" checked><label for="t475">475</label><input type="radio" name="receipt" id="t500" ><label for="t500">500</label><input type="radio" name="receipt" id="t525" ><label for="t525">525</label>
+
+<div class="diagram t425">
+<div class="keys"><span class="mint">■ Expected range</span><span class="gold">● Observed progress</span></div>
+<svg role="img" aria-label="Delay relative to one relay per step. More delay is lower on the plot. The selected receipt is marked at step 425." viewBox="0 0 640 246">
+<rect x="336" y="1" width="80" height="203" fill="#f9b75815"/>
+<polygon points="36,46 56,50 76,56 96,62 116,65 136,70 156,71 176,74 196,79 216,80 236,85 256,86 276,88 296,89 316,92 336,92 356,95 376,97 396,98 416,130 436,157 456,160 476,163 496,166 516,169 536,172 556,173 576,175 596,176 616,176 616,110 596,113 576,116 556,119 536,122 516,124 496,127 476,130 456,133 436,139 416,113 396,13 376,15 356,16 336,16 316,16 296,16 276,18 256,18 236,18 216,19 196,19 176,18 156,18 136,18 116,19 96,21 76,22 56,24 36,25 " fill="#75dfbb" fill-opacity=".36"/>
+<polyline points="36,38 56,46 76,52 96,46 116,56 136,56 156,56 176,65 196,65 216,64 236,62 256,61 276,61 296,68 316,65 336,64 356,76 376,101 396,121 416,148 436,151 456,151 476,145 496,148 516,146 536,143 556,151 576,154 596,151 616,146 " fill="none" stroke="#ffca78" stroke-width="3.5" stroke-linejoin="round"/>
+<line x1="356" y1="2" x2="356" y2="204" stroke="#f9fff3" stroke-width="1.5" stroke-dasharray="3 5"/>
+<circle cx="356" cy="76" r="8" fill="#ffca78" stroke="#102e2b" stroke-width="3"/>
+<path d="M36 205H616" stroke="#a0bdb8" stroke-width="1"/>
+<g font-size="20" fill="#d9e7dc" text-anchor="middle"><text x="36" y="233">25</text><text x="216" y="233">250</text><text x="416" y="233">500</text><text x="613" y="233">750</text></g></svg>
+<div class="row"><h3>Stay asleep</h3><span class="tag">Step 425</span></div>
+<p>The signal moved 397 relays. The stored 99% range was 384–437. The leading destination stays at 949.</p></div>
+
+<div class="diagram t450">
+<div class="keys"><span class="mint">■ Expected range</span><span class="gold">● Observed progress</span></div>
+<svg role="img" aria-label="Delay relative to one relay per step. More delay is lower on the plot. The selected receipt is marked at step 450." viewBox="0 0 640 246">
+<rect x="336" y="1" width="80" height="203" fill="#f9b75815"/>
+<polygon points="36,46 56,50 76,56 96,62 116,65 136,70 156,71 176,74 196,79 216,80 236,85 256,86 276,88 296,89 316,92 336,92 356,95 376,97 396,98 416,130 436,157 456,160 476,163 496,166 516,169 536,172 556,173 576,175 596,176 616,176 616,110 596,113 576,116 556,119 536,122 516,124 496,127 476,130 456,133 436,139 416,113 396,13 376,15 356,16 336,16 316,16 296,16 276,18 256,18 236,18 216,19 196,19 176,18 156,18 136,18 116,19 96,21 76,22 56,24 36,25 " fill="#75dfbb" fill-opacity=".36"/>
+<polyline points="36,38 56,46 76,52 96,46 116,56 136,56 156,56 176,65 196,65 216,64 236,62 256,61 276,61 296,68 316,65 336,64 356,76 376,101 396,121 416,148 436,151 456,151 476,145 496,148 516,146 536,143 556,151 576,154 596,151 616,146 " fill="none" stroke="#ffca78" stroke-width="3.5" stroke-linejoin="round"/>
+<line x1="376" y1="2" x2="376" y2="204" stroke="#f9fff3" stroke-width="1.5" stroke-dasharray="3 5"/>
+<circle cx="376" cy="101" r="8" fill="#ffca78" stroke="#102e2b" stroke-width="3"/>
+<path d="M36 205H616" stroke="#a0bdb8" stroke-width="1"/>
+<g font-size="20" fill="#d9e7dc" text-anchor="middle"><text x="36" y="233">25</text><text x="216" y="233">250</text><text x="416" y="233">500</text><text x="613" y="233">750</text></g></svg>
+<div class="row"><h3>Wake and check</h3><span class="tag">Step 450</span></div>
+<p>The signal moved 405 relays. The stored 99% range was 408–463. One mild exception kept the leading destination at 949.</p></div>
+
+<div class="diagram t475">
+<div class="keys"><span class="mint">■ Expected range</span><span class="gold">● Observed progress</span></div>
+<svg role="img" aria-label="Delay relative to one relay per step. More delay is lower on the plot. The selected receipt is marked at step 475." viewBox="0 0 640 246">
+<rect x="336" y="1" width="80" height="203" fill="#f9b75815"/>
+<polygon points="36,46 56,50 76,56 96,62 116,65 136,70 156,71 176,74 196,79 216,80 236,85 256,86 276,88 296,89 316,92 336,92 356,95 376,97 396,98 416,130 436,157 456,160 476,163 496,166 516,169 536,172 556,173 576,175 596,176 616,176 616,110 596,113 576,116 556,119 536,122 516,124 496,127 476,130 456,133 436,139 416,113 396,13 376,15 356,16 336,16 316,16 296,16 276,18 256,18 236,18 216,19 196,19 176,18 156,18 136,18 116,19 96,21 76,22 56,24 36,25 " fill="#75dfbb" fill-opacity=".36"/>
+<polyline points="36,38 56,46 76,52 96,46 116,56 136,56 156,56 176,65 196,65 216,64 236,62 256,61 276,61 296,68 316,65 336,64 356,76 376,101 396,121 416,148 436,151 456,151 476,145 496,148 516,146 536,143 556,151 576,154 596,151 616,146 " fill="none" stroke="#ffca78" stroke-width="3.5" stroke-linejoin="round"/>
+<line x1="396" y1="2" x2="396" y2="204" stroke="#f9fff3" stroke-width="1.5" stroke-dasharray="3 5"/>
+<circle cx="396" cy="121" r="8" fill="#ffca78" stroke="#102e2b" stroke-width="3"/>
+<path d="M36 205H616" stroke="#a0bdb8" stroke-width="1"/>
+<g font-size="20" fill="#d9e7dc" text-anchor="middle"><text x="36" y="233">25</text><text x="216" y="233">250</text><text x="416" y="233">500</text><text x="613" y="233">750</text></g></svg>
+<div class="row"><h3>Revise the route</h3><span class="tag">Step 475</span></div>
+<p>The signal moved 417 relays. The stored 99% range was 432–489. New evidence moved the leading destination to relay offset <b class="gold">913</b>.</p></div>
+
+<div class="diagram t500">
+<div class="keys"><span class="mint">■ Expected range</span><span class="gold">● Observed progress</span></div>
+<svg role="img" aria-label="Delay relative to one relay per step. More delay is lower on the plot. The selected receipt is marked at step 500." viewBox="0 0 640 246">
+<rect x="336" y="1" width="80" height="203" fill="#f9b75815"/>
+<polygon points="36,46 56,50 76,56 96,62 116,65 136,70 156,71 176,74 196,79 216,80 236,85 256,86 276,88 296,89 316,92 336,92 356,95 376,97 396,98 416,130 436,157 456,160 476,163 496,166 516,169 536,172 556,173 576,175 596,176 616,176 616,110 596,113 576,116 556,119 536,122 516,124 496,127 476,130 456,133 436,139 416,113 396,13 376,15 356,16 336,16 316,16 296,16 276,18 256,18 236,18 216,19 196,19 176,18 156,18 136,18 116,19 96,21 76,22 56,24 36,25 " fill="#75dfbb" fill-opacity=".36"/>
+<polyline points="36,38 56,46 76,52 96,46 116,56 136,56 156,56 176,65 196,65 216,64 236,62 256,61 276,61 296,68 316,65 336,64 356,76 376,101 396,121 416,148 436,151 456,151 476,145 496,148 516,146 536,143 556,151 576,154 596,151 616,146 " fill="none" stroke="#ffca78" stroke-width="3.5" stroke-linejoin="round"/>
+<line x1="416" y1="2" x2="416" y2="204" stroke="#f9fff3" stroke-width="1.5" stroke-dasharray="3 5"/>
+<circle cx="416" cy="148" r="8" fill="#ffca78" stroke="#102e2b" stroke-width="3"/>
+<path d="M36 205H616" stroke="#a0bdb8" stroke-width="1"/>
+<g font-size="20" fill="#d9e7dc" text-anchor="middle"><text x="36" y="233">25</text><text x="216" y="233">250</text><text x="416" y="233">500</text><text x="613" y="233">750</text></g></svg>
+<div class="row"><h3>Revise the route</h3><span class="tag">Step 500</span></div>
+<p>The signal moved 424 relays. The stored 99% range was 436–447. New evidence moved the leading destination to relay offset <b class="gold">899</b>.</p></div>
+
+<div class="diagram t525">
+<div class="keys"><span class="mint">■ Expected range</span><span class="gold">● Observed progress</span></div>
+<svg role="img" aria-label="Delay relative to one relay per step. More delay is lower on the plot. The selected receipt is marked at step 525." viewBox="0 0 640 246">
+<rect x="336" y="1" width="80" height="203" fill="#f9b75815"/>
+<polygon points="36,46 56,50 76,56 96,62 116,65 136,70 156,71 176,74 196,79 216,80 236,85 256,86 276,88 296,89 316,92 336,92 356,95 376,97 396,98 416,130 436,157 456,160 476,163 496,166 516,169 536,172 556,173 576,175 596,176 616,176 616,110 596,113 576,116 556,119 536,122 516,124 496,127 476,130 456,133 436,139 416,113 396,13 376,15 356,16 336,16 316,16 296,16 276,18 256,18 236,18 216,19 196,19 176,18 156,18 136,18 116,19 96,21 76,22 56,24 36,25 " fill="#75dfbb" fill-opacity=".36"/>
+<polyline points="36,38 56,46 76,52 96,46 116,56 136,56 156,56 176,65 196,65 216,64 236,62 256,61 276,61 296,68 316,65 336,64 356,76 376,101 396,121 416,148 436,151 456,151 476,145 496,148 516,146 536,143 556,151 576,154 596,151 616,146 " fill="none" stroke="#ffca78" stroke-width="3.5" stroke-linejoin="round"/>
+<line x1="436" y1="2" x2="436" y2="204" stroke="#f9fff3" stroke-width="1.5" stroke-dasharray="3 5"/>
+<circle cx="436" cy="151" r="8" fill="#ffca78" stroke="#102e2b" stroke-width="3"/>
+<path d="M36 205H616" stroke="#a0bdb8" stroke-width="1"/>
+<g font-size="20" fill="#d9e7dc" text-anchor="middle"><text x="36" y="233">25</text><text x="216" y="233">250</text><text x="416" y="233">500</text><text x="613" y="233">750</text></g></svg>
+<div class="row"><h3>Stay asleep</h3><span class="tag">Step 525</span></div>
+<p>The signal moved 447 relays. The stored 99% range was 443–455. The leading destination stays at 899.</p></div>
+
+<div class="keys">Lower means further behind · Slowdown from 400 to 500</div>
+</div></header>
+<main class="wrap">
+<div class="tag">01 / A graph that can sleep</div>
+<h2>One thousand observers. Ten slow signals.</h2>
+<p>Each observer checks a neighbor’s receipt every 25 steps. A lookup can wake the engine. Only an extreme surprise or two consecutive misses in the same direction cause it to walk the graph again.</p>
+<input type="radio" name="case" id="sparse" checked><label for="sparse">10 slow signals</label>
+<input type="radio" name="case" id="widespread"><label for="widespread">All 1,000 slow</label>
+
+<div class="panel sparse">
+
+<h3>Short-range memory</h3>
+<div class="data"><div><strong>10</strong>Changes flagged</div><div><strong>25</strong>Median ticks to wake</div><div><strong>966</strong>Never woke</div></div>
+<p>4 of 990 unchanged signals also triggered an alert during the 200-tick detection window. Ten actual changes are a small sample.</p>
+
+<table><thead><tr><th>Memory</th><th>Flagged</th><th>Delay</th><th>Wakes</th><th>Replans</th></tr></thead><tbody>
+
+<tr ><th>Long · 99%</th><td>10</td><td>50</td><td>152</td><td>64</td></tr>
+
+<tr ><th>Long · 99.9%</th><td>10</td><td>75</td><td>38</td><td>19</td></tr>
+
+<tr class="result"><th>Short · 99.9%</th><td>10</td><td>25</td><td>63</td><td>36</td></tr>
+</tbody></table>
+<small>Flagged counts affected observers that woke by step 600. Delay is the median in ticks, counting misses as 200. Wakes and replans count all events over the full run, including repeated ones.</small></div>
+
+<div class="panel widespread">
+
+<h3>Short-range memory</h3>
+<div class="data"><div><strong>1000</strong>Changes flagged</div><div><strong>25</strong>Median ticks to wake</div><div><strong>0</strong>Never woke</div></div>
+<p>Every signal changed. The short forecast caught them faster, with more revisions than either long forecast.</p>
+
+<table><thead><tr><th>Memory</th><th>Flagged</th><th>Delay</th><th>Wakes</th><th>Replans</th></tr></thead><tbody>
+
+<tr ><th>Long · 99%</th><td>971</td><td>75</td><td>2596</td><td>1794</td></tr>
+
+<tr ><th>Long · 99.9%</th><td>894</td><td>75</td><td>1886</td><td>1220</td></tr>
+
+<tr class="result"><th>Short · 99.9%</th><td>1000</td><td>25</td><td>3617</td><td>3196</td></tr>
+</tbody></table>
+<small>Flagged counts affected observers that woke by step 600. Delay is the median in ticks, counting misses as 200. Wakes and replans count all events over the full run, including repeated ones.</small></div>
+
+<p>The short forecast uses a shared 25-step lookup for every relay. The long forecast starts at the last full revision. Percentages are prediction bands under the learned model.</p>
+<h3>Would ten out of ten hold up?</h3>
+<p>We ran 100 fresh simulations on the same graph. Each time, ten different signals slowed. Each observer faced one slowdown and 99 ordinary trips.</p>
+<table><thead><tr><th>Memory</th><th>Flagged<br>of 1,000</th><th>First<br>receipt</th><th>False<br>alerts</th><th>Never<br>woke</th></tr></thead><tbody>
+<tr ><th>Long · 99.9%</th><td>898</td><td>18</td><td>183</td><td>98262</td></tr><tr class="result"><th>Short · 99.9%</th><td>999</td><td>884</td><td>529</td><td>97010</td></tr></tbody></table>
+<small>False alerts count distinct unchanged observers per run during the 200-step detection window, out of 99,000 cases. Never woke covers all 100,000 observer runs across all 1,000 steps.</small>
+<p>The short forecast caught 101 more slowdowns and raised 346 more false alerts. The typical delay fell from 75 steps to 25. Across three million checks it prompted 5,580 wakes and 3,421 new forecasts. The long forecast prompted 3,247 wakes and 1,634 new forecasts.</p>
+<section class="line"><div class="tag">02 / Decisions after a slowdown</div>
+<h2>How often did we find the destination?</h2>
+<p>In the original test, every signal slowed. We hid the final 250 steps and asked whether the actual destination was among each observer’s 12 leading predictions.</p>
+
+<div class="meter"><span>Never revise</span>
+<svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="12" fill="#dbe7df"/><rect width="3" height="12" fill="#176756"/></svg><b>0.3%</b></div>
+
+<div class="meter"><span>Every 250</span>
+<svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="12" fill="#dbe7df"/><rect width="536" height="12" fill="#176756"/></svg><b>53.6%</b></div>
+
+<div class="meter"><span>Every 25</span>
+<svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="12" fill="#dbe7df"/><rect width="536" height="12" fill="#176756"/></svg><b>53.6%</b></div>
+
+<div class="meter"><span>90% band</span>
+<svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="12" fill="#dbe7df"/><rect width="420" height="12" fill="#176756"/></svg><b>42.0%</b></div>
+
+<div class="meter"><span>99% band</span>
+<svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="12" fill="#dbe7df"/><rect width="365" height="12" fill="#ac6a11"/></svg><b>36.5%</b></div>
+
+<div class="meter"><span>99.9% band</span>
+<svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="12" fill="#dbe7df"/><rect width="324" height="12" fill="#176756"/></svg><b>32.4%</b></div>
+
+<div class="strip">The 99% band improved coverage from 0.3% to 36.5% with 1,732 revisions. Updating every 250 steps reached 53.6% with 3,000 revisions. Both periodic schedules saw the same final receipt.</div>
+<p>On normal routes the 99% reader made only 38 revisions. Of 1,000 observers, 936 never woke. Every lightweight receipt check still costs work.</p>
+</section>
+<section class="line"><div class="tag">03 / Pruning the future</div><h2>Keep the probability you can account for.</h2>
+<p>Each step can hold, advance or skip. Paths meeting at the same relay and time merge. Adaptive pruning cut the number of edges explored by 89.704% while matching the unpruned top-12 hit count.</p>
+<table><thead><tr><th>Search</th><th>Edges<br>millions</th><th>Mass kept</th><th>Top 12</th></tr></thead><tbody>
+
+<tr ><th>Unpruned</th><td>3000.0</td><td>100.0000%</td><td>27.1%</td></tr>
+
+<tr class="result"><th>Adaptive</th><td>308.9</td><td>99.9938%</td><td>27.1%</td></tr>
+
+<tr ><th>1 state</th><td>3.0</td><td>&lt;0.0001%</td><td>1.1%</td></tr>
+
+<tr ><th>4 states</th><td>12.0</td><td>&lt;0.0001%</td><td>5.2%</td></tr>
+
+<tr ><th>12 states</th><td>35.9</td><td>0.0289%</td><td>23.5%</td></tr>
+
+<tr ><th>32 states</th><td>95.2</td><td>33.3269%</td><td>25.7%</td></tr>
+
+<tr ><th>64 states</th><td>188.9</td><td>87.9931%</td><td>26.7%</td></tr>
+</tbody></table>
+<small>Normal routes at step 1,000. A narrow search can guess the right area while losing most of the original probability. We charge the missing mass to each tail before allowing a surprise to wake a monitor.</small>
+<details><summary>What did the shared graph teach a fresh reader?</summary><p>Memoria stored 171,520 observed transitions across a 12-level hierarchy of 4,096 relay addresses. The fresh reader found 27.1% of destinations in its top 12. A leaf-only reader found 16.9%, pooled history found 10.3%, and history from the wrong region found 2.2%. No imagined path entered training.</p></details>
+<small>All signals and service times were simulated. The first observer above comes from the original incident panel. The short-range comparison used fresh trajectories. Sleep is measured on a logical clock with 64 service slots. It does not measure power or CPU use.</small>
+</section><footer><a href="https://github.com/WillBeebe/memoria/tree/main/speculate">Methods, results and code →</a><a href="https://fari.fyi/memoria/pulse.html">Asynchronous curiosity</a></footer>
+</main></body></html>
