@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>When to ask for help · Memoria</title>
+<meta name="description" content="Compare solo decisions, constant consultation and two learned ways to ask for advice on 25,600 paired probes.">
+<style>* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f7f6ef;
+  color: #14362f;
+  font: 16px/1.55 system-ui,sans-serif;
+}
+.wrap {
+  width: min(880px,90vw);
+  margin: auto;
+}
+header {
+  background: radial-gradient(ellipse at 95% 10%,#234943,transparent 75%),#0e2523;
+  color: #f9f8ed;
+  padding-bottom: 36px;
+}
+nav, footer, .row, .keys {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+nav, footer {
+  padding: 21px 0;
+  font-size: 14px;
+  border-bottom: 1px solid #ffffff2e;
+}
+footer {
+  margin-top: 26px;
+  border-top: 1px solid #193d3233;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+h1, h2, h3 {
+  font: normal clamp(32px,5vw,48px)/1.06 Georgia,serif;
+  letter-spacing: -0.045em;
+  margin: 8px 0 14px;
+}
+h1 {
+  font-size: clamp(45px,8.5vw,80px);
+  margin-top: 30px;
+}
+h3 {
+  font-size: clamp(25px,4vw,34px);
+}
+p {
+  margin: 8px 0 18px;
+  max-width: 72ch;
+}
+header p {
+  color: #d3e2dc;
+}
+.tag, .keys {
+  font: 600 12px/1.5 ui-monospace,monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.tag {
+  color: #30725f;
+}
+header .tag, .mint {
+  color: #98ebd0;
+}
+.gold {
+  color: #ffcc80;
+}
+.diagram, .panel {
+  margin: 18px 0 0;
+  padding: clamp(15px,3vw,28px);
+  background: #102e2b;
+  border: 1px solid #ffffff2e;
+  border-radius: 16px;
+}
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.keys {
+  font-size: 11px;
+  margin-top: 12px;
+  color: #bed5cc;
+  justify-content: flex-start;
+  gap: 8px 18px;
+}
+main {
+  padding-top: 38px;
+}
+input {
+  position: absolute;
+  width: 1px;
+  opacity: 0;
+}
+label {
+  display: inline-block;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #e3eae3;
+  cursor: pointer;
+  margin: 4px 4px 2px 0;
+  padding: 8px 13px;
+}
+header label {
+  color: #e1eee8;
+  background: #ffffff13;
+}
+input:checked + label {
+  background: #184d42;
+  color: #fffdf3;
+}
+header input:checked + label {
+  background: #9debcf;
+  color: #0a2f26;
+}
+input:focus-visible + label {
+  outline: 3px solid #da8e27;
+  outline-offset: 2px;
+}
+.diagram, .panel {
+  display: none;
+}
+#sync:checked ~ .sync, #apart:checked ~ .apart, #barrier:checked ~ .barrier, #independent:checked ~ .independent, #adaptive:checked ~ .adaptive, #adaptive-16:checked ~ .adaptive-16, #fixed-rest:checked ~ .fixed-rest, #adaptive-solo:checked ~ .adaptive-solo {
+  display: block;
+}
+.panel {
+  background: #ffffff;
+  border-color: #d5ded6;
+  margin: 12px 0 16px;
+}
+.data {
+  display: grid;
+  grid-template-columns: repeat(3,1fr);
+  gap: 12px;
+  font-size: 14px;
+  margin: 14px 0;
+}
+.data strong {
+  display: block;
+  color: #17604f;
+  font: normal clamp(29px,5vw,48px)/1.2 Georgia,serif;
+}
+.load {
+  height: 17px;
+  border-radius: 4px;
+}
+.panel .keys {
+  color: #34574c;
+  font-size: 11px;
+}
+small, details {
+  display: block;
+  margin: 15px 0;
+  font-size: 14px;
+  color: #476158;
+}
+section {
+  margin-top: 38px;
+}
+summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.line {
+  border-top: 1px solid #bdd3c8;
+  padding-top: 26px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th, td {
+  padding: 10px 2px;
+  border-bottom: 1px solid #cddbd3;
+  text-align: right;
+}
+th:first-child {
+  text-align: left;
+}
+@media (max-width: 500px) {
+  .keys, .panel .keys {
+    font-size: 10px;
+    gap: 6px 9px;
+  }
+  .data, table {
+    font-size: 12px;
+  }
+  label {
+    padding: 7px 9px;
+    font-size: 13px;
+  }
+  .data {
+    gap: 7px;
+  }
+  .tag, nav {
+    font-size: 11px;
+  }
+}
+#sustained:checked ~ .sustained, #interrupted:checked ~ .interrupted {
+  display: block;
+}
+.diagram p {
+  margin-bottom: 0;
+}
+.diagram .tag {
+  color: #9ceacc;
+}
+.decision {
+  margin-top: 21px;
+}
+.bar {
+  display: flex;
+  height: 18px;
+  overflow: hidden;
+  border-radius: 4px;
+  margin: 6px 0;
+}
+.bar span {
+  background: #9ceacc;
+}
+.bar .overlap {
+  background: #50736e;
+}
+.bar .control {
+  background: #ffcc80;
+}
+.numbers {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.diagram small {
+  margin: 12px 0 0;
+  color: #c1ddd4;
+}
+.highlight {
+  background: #d7f1e6;
+}
+.data strong {
+  font-size: clamp(22px,5vw,44px);
+}
+td {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 500px) {
+  .numbers, th, td, .data {
+    font-size: 11px;
+  }
+  .diagram p {
+    font-size: 14px;
+  }
+  .data strong {
+    font-size: 20px;
+  }
+}
+</style></head><body>
+<header><div class="wrap">
+<nav><a href="https://fari.fyi/memoria/">← Memoria</a><span class="tag">Consilium / 02</span></nav>
+<h1>When is a second<br>opinion worth it?</h1>
+<p>One neighborhood, one question. A second strategist can change which peer gets asked. Can a group learn when that extra conversation helps?</p>
+<input type="radio" name="panel" id="sustained" ><label for="sustained">Sustained changes</label><input type="radio" name="panel" id="interrupted" checked><label for="interrupted">Short interruptions</label>
+
+<div class="diagram sustained">
+<div class="tag">Which incidents did they catch?</div>
+<p>Partners change for 1,000 windows. The learner catches 35 more incidents than solo and 84 fewer than always consulting.</p>
+
+<div class="decision">
+<div class="numbers"><span class="mint">Learner only <b>793</b></span><span class="gold">Solo only <b>758</b></span></div>
+
+<div class="bar" aria-hidden="true"><span style="width:11.7551%"></span><span class="overlap" style="width:77.0086%"></span><span class="control" style="width:11.2363%"></span></div>
+<div class="numbers"><span>Both caught 5,195</span><span>Both missed 6,054</span></div>
+</div>
+<div class="decision">
+<div class="numbers"><span class="mint">Learner only <b>938</b></span><span class="gold">Always consult only <b>1,022</b></span></div>
+
+<div class="bar" aria-hidden="true"><span style="width:13.3809%"></span><span class="overlap" style="width:72.0399%"></span><span class="control" style="width:14.5792%"></span></div>
+<div class="numbers"><span>Both caught 5,050</span><span>Both missed 5,790</span></div>
+</div>
+<small>Each bar covers incidents caught by at least one reader. The middle shows agreement. The learner waits for full confidence before rewarding a recommendation.</small>
+</div>
+<div class="diagram interrupted">
+<div class="tag">Which incidents did they catch?</div>
+<p>Partners return after 150 windows. The learner and solo reader tie at 7,443 detections. They disagree on 1,338 cases.</p>
+
+<div class="decision">
+<div class="numbers"><span class="mint">Learner only <b>669</b></span><span class="gold">Solo only <b>669</b></span></div>
+
+<div class="bar" aria-hidden="true"><span style="width:8.2470%"></span><span class="overlap" style="width:83.5059%"></span><span class="control" style="width:8.2470%"></span></div>
+<div class="numbers"><span>Both caught 6,774</span><span>Both missed 4,688</span></div>
+</div>
+<div class="decision">
+<div class="numbers"><span class="mint">Learner only <b>757</b></span><span class="gold">Always consult only <b>722</b></span></div>
+
+<div class="bar" aria-hidden="true"><span style="width:9.2713%"></span><span class="overlap" style="width:81.8861%"></span><span class="control" style="width:8.8426%"></span></div>
+<div class="numbers"><span>Both caught 6,686</span><span>Both missed 4,635</span></div>
+</div>
+<small>Each bar covers incidents caught by at least one reader. The middle shows agreement. The learner waits for full confidence before rewarding a recommendation.</small>
+</div></div></header>
+<main class="wrap">
+<div class="tag">01 / The largest saving</div>
+<h2>One conversation can settle a whole search.</h2>
+<p>Ask only when a second opinion could move a different peer to the front. Then keep that order until the pass ends. This preserved every choice of the always-consult strategy in both follow-up simulations.</p>
+<div class="data"><div><strong>461,439</strong>always consult</div><div><strong>16,933</strong>reuse the order</div><div><strong>7,443</strong>learn when to ask</div></div>
+<small>Logical consultations over 160,000 practice windows per policy. The learned policy follows different paths. The counts do not measure elapsed time.</small>
+<section class="line"><div class="tag">02 / Fresh evidence</div><h2>Which policy wins?</h2>
+<p>The learned gate beats solo on sustained change. On short disruptions it ties solo, with one extra ordinary alert. Neither learned strategy beats both controls consistently.</p>
+
+<h3>Sustained changes</h3>
+<table><thead><tr><th>Policy</th><th>Detections</th><th>Ordinary</th><th>Consults</th></tr></thead><tbody>
+<tr ><th scope="row">Solo</th><td>5,953</td><td>1</td><td>0</td></tr><tr ><th scope="row">Always consult</th><td>6,072</td><td>1</td><td>273,419</td></tr><tr ><th scope="row">Reuse the order</th><td>6,072</td><td>1</td><td>10,254</td></tr><tr ><th scope="row">Alternate</th><td>5,976</td><td>1</td><td>5,394</td></tr><tr ><th scope="row">Return score</th><td>5,931</td><td>1</td><td>1,263</td></tr><tr ><th scope="row">First reply</th><td>5,981</td><td>1</td><td>4,321</td></tr><tr class="highlight"><th scope="row">Full confidence</th><td>5,988</td><td>1</td><td>3,900</td></tr>
+</tbody></table><small>12,800 paired probes. Each strategy used 973,760 practice questions. A detection requires an alert only in the injected twin.</small>
+
+<h3>Short interruptions</h3>
+<table><thead><tr><th>Policy</th><th>Detections</th><th>Ordinary</th><th>Consults</th></tr></thead><tbody>
+<tr ><th scope="row">Solo</th><td>7,443</td><td>0</td><td>0</td></tr><tr ><th scope="row">Always consult</th><td>7,408</td><td>0</td><td>188,020</td></tr><tr ><th scope="row">Reuse the order</th><td>7,408</td><td>0</td><td>6,679</td></tr><tr ><th scope="row">Alternate</th><td>7,406</td><td>0</td><td>3,752</td></tr><tr ><th scope="row">Return score</th><td>7,411</td><td>0</td><td>2,525</td></tr><tr ><th scope="row">First reply</th><td>7,435</td><td>1</td><td>3,788</td></tr><tr class="highlight"><th scope="row">Full confidence</th><td>7,443</td><td>1</td><td>3,543</td></tr>
+</tbody></table><small>12,800 paired probes. Each strategy used 975,350 practice questions. A detection requires an alert only in the injected twin.</small>
+
+<details><summary>How did the neighborhoods learn?</summary>
+<p>Each group learns separate preferences for periods when familiar peers rarely return and periods when they return often. Only the selected peer can supply evidence. The first rule learns from its first answer. The second waits for confidence to reach eight or fall back to zero. Every eighth opportunity in that context tries the other choice.</p>
+<p>In each of eight networks one zone alternates between two arrangements. The other zone gets sustained changes or short interruptions. The zones exchange roles at window 5,000. Probes run on separate engines. Four pending grades remained unresolved across the two follow-up panels.</p></details>
+</section>
+<section class="line"><div class="tag">03 / Inside Nectere</div><h2>Did the second swarm actually wake?</h2>
+<p>In a separate 360-window exercise the two swarms exchanged 33 proposals when always consulting, five when reusing the order and three with either learner. At window 89 the second strategist challenged the plan. At 90 the first strategist continued it alone.</p>
+<p>These are deterministic Go and Fari specialists. The scripted exercise checks message delivery. The large simulation runs the same decisions directly and measures alerts across the hierarchy.</p>
+<a href="https://github.com/WillBeebe/nectere/tree/main/experiments/consilium">Inspect the conversation ↗</a></section>
+</main><footer class="wrap"><a href="https://github.com/WillBeebe/memoria/blob/main/neighborhood/partners/invitation.md">Protocols and data ↗</a><a href="https://fari.fyi/memoria/balance.html">Earlier experiment →</a></footer>
+</body></html>

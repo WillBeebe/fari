@@ -13,3 +13,5 @@ The recursive neighborhoods comparison comes from [2790c01](https://github.com/W
 The peer discovery study comes from [dd96db8](https://github.com/WillBeebe/memoria/commit/dd96db84655a56b60fb07844bbfc9f000d085b25). In Memoria run `make partners` to reproduce the saved histories and comparisons. Use `make partners-page` with the Fari compiler to render the interactive curves. Copy `build/site/partners.html` and the regenerated index here.
 
 The [Consilium study](balance.html) comes from [Memoria 4c0af33](https://github.com/WillBeebe/memoria/commit/4c0af33ad80c3bc109fabf42e89754a42f529616). In that checkout run `make verify`, `make balance` and `make balance-page` with FARIC set. Copy the generated index and balance pages from `build/site/` together. The portable report includes Fari-compiled CSS and data from the reserved follow-up.
+
+The [selective collaboration report](invite.html) comes from [Memoria 13aa8fc](https://github.com/WillBeebe/memoria/commit/13aa8fcf2d79d5be6838d0b28c8ea96f0ad09e5e). In Memoria run `make verify`, `make invite` and `make invite-page` with FARIC set. Copy the generated index and invite pages from `build/site/` together.
