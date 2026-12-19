@@ -1,0 +1,295 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Asynchronous curiosity · Memoria</title>
+<meta name="description" content="See how independent clocks and local wake-ups change the cost of gathering evidence. Compare six scheduling policies in a Go and Fari experiment.">
+<style>* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f7f6ef;
+  color: #14362f;
+  font: 16px/1.55 system-ui,sans-serif;
+}
+.wrap {
+  width: min(880px,90vw);
+  margin: auto;
+}
+header {
+  background: radial-gradient(ellipse at 95% 10%,#234943,transparent 75%),#0e2523;
+  color: #f9f8ed;
+  padding-bottom: 36px;
+}
+nav, footer, .row, .keys {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+nav, footer {
+  padding: 21px 0;
+  font-size: 14px;
+  border-bottom: 1px solid #ffffff2e;
+}
+footer {
+  margin-top: 26px;
+  border-top: 1px solid #193d3233;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+h1, h2, h3 {
+  font: normal clamp(32px,5vw,48px)/1.06 Georgia,serif;
+  letter-spacing: -0.045em;
+  margin: 8px 0 14px;
+}
+h1 {
+  font-size: clamp(45px,8.5vw,80px);
+  margin-top: 30px;
+}
+h3 {
+  font-size: clamp(25px,4vw,34px);
+}
+p {
+  margin: 8px 0 18px;
+  max-width: 72ch;
+}
+header p {
+  color: #d3e2dc;
+}
+.tag, .keys {
+  font: 600 12px/1.5 ui-monospace,monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.tag {
+  color: #30725f;
+}
+header .tag, .mint {
+  color: #98ebd0;
+}
+.gold {
+  color: #ffcc80;
+}
+.diagram, .panel {
+  margin: 18px 0 0;
+  padding: clamp(15px,3vw,28px);
+  background: #102e2b;
+  border: 1px solid #ffffff2e;
+  border-radius: 16px;
+}
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.keys {
+  font-size: 11px;
+  margin-top: 12px;
+  color: #bed5cc;
+  justify-content: flex-start;
+  gap: 8px 18px;
+}
+main {
+  padding-top: 38px;
+}
+input {
+  position: absolute;
+  width: 1px;
+  opacity: 0;
+}
+label {
+  display: inline-block;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #e3eae3;
+  cursor: pointer;
+  margin: 4px 4px 2px 0;
+  padding: 8px 13px;
+}
+header label {
+  color: #e1eee8;
+  background: #ffffff13;
+}
+input:checked + label {
+  background: #184d42;
+  color: #fffdf3;
+}
+header input:checked + label {
+  background: #9debcf;
+  color: #0a2f26;
+}
+input:focus-visible + label {
+  outline: 3px solid #da8e27;
+  outline-offset: 2px;
+}
+.diagram, .panel {
+  display: none;
+}
+#sync:checked ~ .sync, #apart:checked ~ .apart, #barrier:checked ~ .barrier, #independent:checked ~ .independent, #adaptive:checked ~ .adaptive, #adaptive-16:checked ~ .adaptive-16, #fixed-rest:checked ~ .fixed-rest, #adaptive-solo:checked ~ .adaptive-solo {
+  display: block;
+}
+.panel {
+  background: #ffffff;
+  border-color: #d5ded6;
+  margin: 12px 0 16px;
+}
+.data {
+  display: grid;
+  grid-template-columns: repeat(3,1fr);
+  gap: 12px;
+  font-size: 14px;
+  margin: 14px 0;
+}
+.data strong {
+  display: block;
+  color: #17604f;
+  font: normal clamp(29px,5vw,48px)/1.2 Georgia,serif;
+}
+.load {
+  height: 17px;
+  border-radius: 4px;
+}
+.panel .keys {
+  color: #34574c;
+  font-size: 11px;
+}
+small, details {
+  display: block;
+  margin: 15px 0;
+  font-size: 14px;
+  color: #476158;
+}
+section {
+  margin-top: 38px;
+}
+summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.line {
+  border-top: 1px solid #bdd3c8;
+  padding-top: 26px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th, td {
+  padding: 10px 2px;
+  border-bottom: 1px solid #cddbd3;
+  text-align: right;
+}
+th:first-child {
+  text-align: left;
+}
+@media (max-width: 500px) {
+  .keys, .panel .keys {
+    font-size: 10px;
+    gap: 6px 9px;
+  }
+  .data, table {
+    font-size: 12px;
+  }
+  label {
+    padding: 7px 9px;
+    font-size: 13px;
+  }
+  .data {
+    gap: 7px;
+  }
+  .tag, nav {
+    font-size: 11px;
+  }
+}
+</style></head><body>
+<header><div class="wrap">
+<nav><a href="https://fari.fyi/memoria/">← Memoria</a><span class="tag">Fari · Asynchronous curiosity</span></nav>
+<h1>Who has to wait?</h1>
+<p>Two neighborhoods each need two answers. One gets a slow reply first, the other gets it second. Switch the clock to see when they can finish the same four jobs.</p>
+<input type="radio" name="clock" id="sync"><label for="sync">Wait for everyone</label>
+<input type="radio" name="clock" id="apart" checked><label for="apart">Independent clocks</label>
+<div class="diagram sync"><div class="row"><h3>16 ticks</h3><span class="tag">Two shared waves</span></div>
+<svg viewBox="0 0 536 108" role="img" aria-label="A works for eight ticks then one. B waits seven ticks before its second job. Both see the final result at tick 16.">
+<g fill="#f4f3ec" font-size="18"><text x="3" y="23">A</text><text x="3" y="64">B</text></g>
+<rect x="30" width="248" height="30" rx="4" fill="#8de2c5"/><rect x="278" width="31" height="30" rx="4" fill="#ffcc80"/><rect x="309" width="217" height="30" rx="4" fill="#46605c"/>
+<rect x="30" y="41" width="31" height="30" rx="4" fill="#8de2c5"/><rect x="61" y="41" width="217" height="30" rx="4" fill="#46605c"/><rect x="278" y="41" width="248" height="30" rx="4" fill="#ffcc80"/>
+<g fill="#d8e6da" text-anchor="middle" font-size="16"><text x="30" y="97">0</text><text x="278" y="97">8</text><text x="524" y="97">16</text></g></svg>
+<div class="keys"><span class="mint">● First job</span><span class="gold">● Second job</span><span>■ Waiting</span></div></div>
+<div class="diagram apart"><div class="row"><h3>9 ticks</h3><span class="tag">Two independent queues</span></div>
+<svg viewBox="0 0 536 108" role="img" aria-label="Both finish at tick nine. B begins its second job immediately at tick one.">
+<g fill="#f4f3ec" font-size="18"><text x="3" y="23">A</text><text x="3" y="64">B</text></g>
+<rect x="30" width="248" height="30" rx="4" fill="#8de2c5"/><rect x="278" width="31" height="30" rx="4" fill="#ffcc80"/>
+<rect x="30" y="41" width="31" height="30" rx="4" fill="#8de2c5"/><rect x="61" y="41" width="248" height="30" rx="4" fill="#ffcc80"/>
+<path d="M310 0V78 M526 0V78" stroke="#9ec7bb" stroke-dasharray="3 4"/>
+<g fill="#d8e6da" text-anchor="middle" font-size="16"><text x="30" y="97">0</text><text x="310" y="97">9</text><text x="524" y="97">16</text></g></svg>
+<div class="keys"><span class="mint">● First job</span><span class="gold">● Second job</span></div></div>
+</div></header>
+<main class="wrap">
+<div class="tag">01 / Fixed work</div>
+<h2>76.15% less time on the simulated clock</h2>
+<p>We replayed the same 4,194,304 jobs with identical evidence budgets, service times and missing replies. Independent clocks took an average of 604.9 ticks per network. Waiting for everyone took 2536.6. When every job took one tick, both finished in 512 ticks.</p>
+<small>The timeline above illustrates two workers. The replay used 64 per network. Simulated time excludes computation and network overhead.</small>
+<section><div class="tag">02 / Live decisions</div><h2>When should a neighborhood sleep?</h2>
+<p>Each neighborhood monitors one former relationship. When observations challenge its current belief, it asks for more evidence. Compare six ways to schedule those requests.</p>
+<input type="radio" name="arm" id="barrier" ><label for="barrier">Wait for all</label><input type="radio" name="arm" id="independent" ><label for="independent">Always active</label><input type="radio" name="arm" id="fixed-rest" ><label for="fixed-rest">Fixed rest</label><input type="radio" name="arm" id="adaptive-solo" ><label for="adaptive-solo">Sleep alone</label><input type="radio" name="arm" id="adaptive" checked><label for="adaptive">Adaptive sleep</label><input type="radio" name="arm" id="adaptive-16" ><label for="adaptive-16">16 slots</label>
+
+<div class="panel barrier"><h3>Wait for all</h3>
+<p>Wait for the slowest of 64 requests before releasing the next wave.</p>
+<div class="data"><div><strong>208</strong>Ticks to recover alone</div><div><strong>194.5</strong>Ticks to recover in a group</div><div><strong>3.01</strong>Tasks per tick</div></div>
+<svg class="load" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="2" fill="#f2ba60"/><rect width="22.072999999999993" height="2" fill="#126551"/><rect x="22.072999999999993" width="0" height="2" fill="#82d4b3"/></svg>
+<div class="keys"><span>Busy 22.1%</span><span>Asleep 0.0%</span><span>Waiting 77.9%</span></div>
+<small>Across 384 isolated returns, 0 recovered within 17 ticks. The 95th percentile was 539 ticks. Of 7,040 unchanged pairs, 16 were trusted at least once.</small></div>
+
+<div class="panel independent"><h3>Always active</h3>
+<p>Each neighborhood asks again as soon as its own answer arrives.</p>
+<div class="data"><div><strong>44</strong>Ticks to recover alone</div><div><strong>44</strong>Ticks to recover in a group</div><div><strong>13.15</strong>Tasks per tick</div></div>
+<svg class="load" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="2" fill="#f2ba60"/><rect width="100" height="2" fill="#126551"/><rect x="100" width="0" height="2" fill="#82d4b3"/></svg>
+<div class="keys"><span>Busy 100.0%</span><span>Asleep 0.0%</span><span>Waiting 0.0%</span></div>
+<small>Across 384 isolated returns, 13 recovered within 17 ticks. The 95th percentile was 108 ticks. Of 7,040 unchanged pairs, 98 were trusted at least once.</small></div>
+
+<div class="panel fixed-rest"><h3>Fixed rest</h3>
+<p>After each response or timeout, rest for three ticks regardless of uncertainty.</p>
+<div class="data"><div><strong>170.5</strong>Ticks to recover alone</div><div><strong>160</strong>Ticks to recover in a group</div><div><strong>3.57</strong>Tasks per tick</div></div>
+<svg class="load" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="2" fill="#f2ba60"/><rect width="26.725040000000007" height="2" fill="#126551"/><rect x="26.725040000000007" width="73.27496" height="2" fill="#82d4b3"/></svg>
+<div class="keys"><span>Busy 26.7%</span><span>Asleep 73.3%</span><span>Waiting 0.0%</span></div>
+<small>Across 384 isolated returns, 0 recovered within 17 ticks. The 95th percentile was 414 ticks. Of 7,040 unchanged pairs, 23 were trusted at least once.</small></div>
+
+<div class="panel adaptive-solo"><h3>Sleep alone</h3>
+<p>Keep the same adaptive sleep rule but ignore nearby alerts.</p>
+<div class="data"><div><strong>90.5</strong>Ticks to recover alone</div><div><strong>86</strong>Ticks to recover in a group</div><div><strong>4.01</strong>Tasks per tick</div></div>
+<svg class="load" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="2" fill="#f2ba60"/><rect width="30.118009999999998" height="2" fill="#126551"/><rect x="30.118009999999998" width="69.88199" height="2" fill="#82d4b3"/></svg>
+<div class="keys"><span>Busy 30.1%</span><span>Asleep 69.9%</span><span>Waiting 0.0%</span></div>
+<small>Across 384 isolated returns, 3 recovered within 17 ticks. The 95th percentile was 302 ticks. Of 7,040 unchanged pairs, 29 were trusted at least once.</small></div>
+
+<div class="panel adaptive"><h3>Adaptive sleep</h3>
+<p>Take three extra ticks of rest while evidence is stable. A nearby alert can end the rest early.</p>
+<div class="data"><div><strong>88.5</strong>Ticks to recover alone</div><div><strong>79</strong>Ticks to recover in a group</div><div><strong>4.09</strong>Tasks per tick</div></div>
+<svg class="load" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="2" fill="#f2ba60"/><rect width="30.245999999999995" height="2" fill="#126551"/><rect x="30.245999999999995" width="69.754" height="2" fill="#82d4b3"/></svg>
+<div class="keys"><span>Busy 30.2%</span><span>Asleep 69.8%</span><span>Waiting 0.0%</span></div>
+<small>Across 384 isolated returns, 5 recovered within 17 ticks. The 95th percentile was 300 ticks. Of 7,040 unchanged pairs, 27 were trusted at least once.</small></div>
+
+<div class="panel adaptive-16"><h3>16 slots</h3>
+<p>Give 64 neighborhoods just 16 concurrent slots. Serve the oldest due timer first.</p>
+<div class="data"><div><strong>142.5</strong>Ticks to recover alone</div><div><strong>127</strong>Ticks to recover in a group</div><div><strong>3.40</strong>Tasks per tick</div></div>
+<svg class="load" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="2" fill="#f2ba60"/><rect width="25" height="2" fill="#126551"/><rect x="25" width="57.61161" height="2" fill="#82d4b3"/></svg>
+<div class="keys"><span>Busy 25.0%</span><span>Asleep 57.6%</span><span>Waiting 17.4%</span></div>
+<small>Across 384 isolated returns, 0 recovered within 17 ticks. The 95th percentile was 391 ticks. Of 7,040 unchanged pairs, 16 were trusted at least once.</small></div>
+
+<small>Recovery uses the median first tick of 64 correct ticks in a row. Task cost is per neighborhood per tick, including unanswered requests. A waiting neighborhood is ready but blocked by a barrier or a full queue.</small>
+<details><summary>Compare all six policies</summary>
+<table><thead><tr><th>Policy</th><th>Alone</th><th>Group</th><th>Withdraw</th><th>Tasks</th></tr></thead><tbody>
+<tr><th scope="row">Wait for all</th><td>208</td><td>194.5</td><td>195</td><td>3.01</td></tr><tr><th scope="row">Always active</th><td>44</td><td>44</td><td>44</td><td>13.15</td></tr><tr><th scope="row">Fixed rest</th><td>170.5</td><td>160</td><td>158</td><td>3.57</td></tr><tr><th scope="row">Sleep alone</th><td>90.5</td><td>86</td><td>86</td><td>4.01</td></tr><tr><th scope="row">Adaptive sleep</th><td>88.5</td><td>79</td><td>83</td><td>4.09</td></tr><tr><th scope="row">16 slots</th><td>142.5</td><td>127</td><td>124</td><td>3.40</td></tr>
+</tbody></table>
+<p>Withdrawal measures how long it took to stop trusting a pair after separation. All time columns are medians in ticks.</p></details>
+</section>
+<section class="line"><div class="tag">03 / Local wake-up</div>
+<h2>Four active monitors out of 262,143</h2>
+<p>In a separate test, all monitors had a wake-up scheduled at tick 100. We woke one early and gave it three surprising batches. It alerted its three neighbors. Even when all three received strong evidence, the invitation went no further during the seven-tick test.</p>
+<small>This checks a single alarm on a sparse graph. Multiple independent alarms may overlap. The live trials used 128 networks of 64 neighborhoods over 10,000 ticks each. Every observation was simulated.</small>
+</section>
+<footer><a href="https://github.com/WillBeebe/memoria/tree/main/pulse">Methods, code and replay →</a><a href="https://fari.fyi/memoria/">Memoria</a></footer>
+</main></body></html>
