@@ -16,6 +16,7 @@ mod farirt {
         frame: usize,
         stream: usize,
         loop_cap: usize,
+        max_symbol: u16,
     }
 
     impl Limits {
@@ -26,6 +27,7 @@ mod farirt {
                 frame: 256,
                 stream: 4096,
                 loop_cap: 256,
+                max_symbol: 15,
             }
         }
 
@@ -36,13 +38,14 @@ mod farirt {
                 frame: 4096,
                 stream: 65536,
                 loop_cap: 4096,
+                max_symbol: 15,
             }
         }
 
         const fn for_version(version: c_int) -> Self {
             match version {
                 1 => Self::v1(),
-                2 => Self { version: 2, ..Self::v1() },
+                2 => Self { version: 2, max_symbol: 63, ..Self::v1() },
                 _ => Self::v0(),
             }
         }
@@ -135,8 +138,8 @@ mod farirt {
     }
 
     // Each timeline code fits in 15 nibbles plus one length nibble.
-    fn valid_code(symbols: &[u16]) -> bool {
-        (1..=15).contains(&symbols.len()) && symbols.iter().all(|&v| v <= 15)
+    fn valid_code(symbols: &[u16], max_symbol: u16) -> bool {
+        (1..=15).contains(&symbols.len()) && symbols.iter().all(|&v| v <= max_symbol)
     }
 
     impl Session {
@@ -161,7 +164,7 @@ mod farirt {
             }
             let word = |data: &[u16]| {
                 let n = data[0] as usize;
-                if !(1..=15).contains(&n) || !valid_code(&data[1..=n]) { return Err(()); }
+                if !(1..=15).contains(&n) || !valid_code(&data[1..=n], self.1.max_symbol) { return Err(()); }
                 Ok(Receipt { id: String::new(), tokens: data[1..=n].to_vec() })
             };
             Ok(Some((word(&words[..16])?, word(&words[16..])?)))
@@ -209,7 +212,7 @@ mod farirt {
 
         #[allow(dead_code)]
         pub(super) fn serve(&self, line: c_int, path: &str, payload: &[u16]) -> Result<(), ()> {
-            if payload.len() > self.1.stream || payload.iter().any(|&v| v > 15) {
+            if payload.len() > self.1.stream || payload.iter().any(|&v| v > self.1.max_symbol) {
                 return Err(());
             }
             let path = CString::new(path).map_err(|_| ())?;
@@ -225,7 +228,7 @@ mod farirt {
         pub(super) fn remember(
             &self, line: c_int, observation: &[u16], decision: &[u16], confidence: f64,
         ) -> Result<(), ()> {
-            if !valid_code(observation) || !valid_code(decision) || !(0.0..=1.0).contains(&confidence) {
+            if !valid_code(observation, self.1.max_symbol) || !valid_code(decision, self.1.max_symbol) || !(0.0..=1.0).contains(&confidence) {
                 return Err(());
             }
             // SAFETY: both slices remain live for the synchronous call. The bridge
@@ -243,7 +246,7 @@ mod farirt {
         pub(super) fn recalls(
             &self, line: c_int, observation: &[u16], decision: &[u16], threshold: f64,
         ) -> Result<bool, ()> {
-            if !valid_code(observation) || !valid_code(decision) || !(0.0..=1.0).contains(&threshold) {
+            if !valid_code(observation, self.1.max_symbol) || !valid_code(decision, self.1.max_symbol) || !(0.0..=1.0).contains(&threshold) {
                 return Err(());
             }
             // SAFETY: FariRecalls reads both borrowed slices only during this call.

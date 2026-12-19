@@ -25,14 +25,35 @@ type AllResult struct {
 	Missing bool
 }
 
-// All requires all expectedN verified replies to be present and agree on the same payload.
+// All requires exactly expectedN distinct-sender verified replies to be present
+// and agree on the same payload. Rejects excess replies (> expectedN) and deduplicates Sender.
 func All(replies []VerifiedReply, expectedN int) AllResult {
-	if expectedN <= 0 || len(replies) < expectedN {
+	if expectedN <= 0 {
 		return AllResult{Missing: true}
 	}
-	first := replies[0].Payload
-	for i := 1; i < len(replies); i++ {
-		if replies[i].Payload != first {
+	if len(replies) > expectedN {
+		return AllResult{Agreed: false}
+	}
+	seenSender := make(map[string]string, len(replies))
+	unique := make([]VerifiedReply, 0, len(replies))
+	for _, r := range replies {
+		if r.Sender != "" {
+			if prev, dup := seenSender[r.Sender]; dup {
+				if prev != r.Payload {
+					return AllResult{Agreed: false}
+				}
+				continue
+			}
+			seenSender[r.Sender] = r.Payload
+		}
+		unique = append(unique, r)
+	}
+	if len(unique) < expectedN {
+		return AllResult{Missing: true}
+	}
+	first := unique[0].Payload
+	for i := 1; i < len(unique); i++ {
+		if unique[i].Payload != first {
 			return AllResult{Agreed: false}
 		}
 	}
@@ -61,10 +82,17 @@ func Any(replies []VerifiedReply, fault error) AnyResult {
 	return AnyResult{Present: true, Winner: &w}
 }
 
-// Count counts verified replies whose payload equals word (rawMatches <= R).
+// Count counts distinct-sender verified replies whose payload equals word (rawMatches <= R).
 func Count(replies []VerifiedReply, word string) int {
+	seenSender := make(map[string]bool, len(replies))
 	n := 0
 	for _, r := range replies {
+		if r.Sender != "" {
+			if seenSender[r.Sender] {
+				continue
+			}
+			seenSender[r.Sender] = true
+		}
 		if r.Payload == word {
 			n++
 		}
@@ -84,8 +112,13 @@ type Tally struct {
 	Counts      map[string]int // substantive vote counts per payload
 }
 
-// NewTally settles a round of verified replies into a round-indexed Tally.
+// NewTally settles a round of verified replies into a round-indexed Tally,
+// rejecting excess replies, cross-round replies, and duplicate Sender votes.
 func NewTally(roundID spec.ScopeID, members int, replies []VerifiedReply, span spec.Span) (*Tally, *spec.Diag) {
+	if members < 0 {
+		return nil, spec.NewDiag(spec.ErrBound, span,
+			"round member count %d must be non-negative", members)
+	}
 	if len(replies) > members {
 		return nil, spec.NewDiag(spec.ErrBound, span,
 			"verified response count %d exceeds round member count %d", len(replies), members)
@@ -96,10 +129,18 @@ func NewTally(roundID spec.ScopeID, members int, replies []VerifiedReply, span s
 		Responses: len(replies),
 		Counts:    make(map[string]int),
 	}
+	seenSender := make(map[string]bool, len(replies))
 	for _, r := range replies {
 		if r.RoundID != "" && r.RoundID != roundID {
 			return nil, spec.NewDiag(spec.ErrScope, span,
 				"reply from %q belongs to round %q, not tally round %q", r.Sender, r.RoundID, roundID)
+		}
+		if r.Sender != "" {
+			if seenSender[r.Sender] {
+				return nil, spec.NewDiag(spec.ErrProtocol, span,
+					"duplicate verified reply from sender %q in round %q", r.Sender, roundID)
+			}
+			seenSender[r.Sender] = true
 		}
 		if r.IsAbstention() {
 			t.Abstentions++
@@ -119,7 +160,7 @@ func (t *Tally) Matches(word string) int {
 	return t.Counts[word]
 }
 
-// Quorum checks q >= 1 (else F4-BOUND, T05-28) and V >= q.
+// Quorum checks 1 <= q <= N (else F4-BOUND, T05-28) and V >= q.
 func (t *Tally) Quorum(q uint64, span spec.Span) (bool, *spec.Diag) {
 	if q == 0 {
 		return false, spec.NewDiag(spec.ErrBound, span, "quorum must be positive (got 0)").
@@ -127,6 +168,11 @@ func (t *Tally) Quorum(q uint64, span spec.Span) (bool, *spec.Diag) {
 	}
 	if t == nil {
 		return false, nil
+	}
+	if t.Members < 0 || q > uint64(t.Members) {
+		return false, spec.NewDiag(spec.ErrBound, span,
+			"quorum %d exceeds round member count %d", q, t.Members).
+			WithConstraint("1 <= q <= N")
 	}
 	return uint64(t.Substantive) >= q, nil
 }

@@ -128,6 +128,7 @@ func (c *checker) elaborateExpr(e spec.Expr, ctx *checkCtx, expected spec.Type) 
 		}
 		irs := make([]spec.ExprIR, len(x.Elems))
 		tys := make([]spec.Type, len(x.Elems))
+		var tempOrigins []spec.OriginID
 		for i, el := range x.Elems {
 			if expElems != nil {
 				irs[i] = c.checkExpr(el, expElems[i], ctx)
@@ -135,7 +136,11 @@ func (c *checker) elaborateExpr(e spec.Expr, ctx *checkCtx, expected spec.Type) 
 			} else {
 				irs[i], tys[i] = c.synthExpr(el, ctx)
 			}
+			if i < len(x.Elems)-1 {
+				c.stageCompositeTemp(ctx, irs[i], tys[i], i, "tuple", el.ExprSpan(), &tempOrigins)
+			}
 		}
+		releaseCompositeTemps(ctx, tempOrigins)
 		ty := &spec.TTuple{Elems: tys}
 		return &spec.IRTuple{Elems: irs, Type: ty, Span: x.Span}, ty
 
@@ -467,7 +472,8 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 			provided[f.Name] = f
 		}
 		irFields := make([]spec.IRFieldVal, 0, len(def.Fields))
-		for _, df := range def.Fields {
+		var tempOrigins []spec.OriginID
+		for i, df := range def.Fields {
 			wantTy := sub.applyType(df.Type)
 			init, ok := provided[df.Name]
 			if !ok {
@@ -477,7 +483,11 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 			valIR := c.checkExpr(init.Value, wantTy, ctx)
 			irFields = append(irFields, spec.IRFieldVal{Name: df.Name, Value: valIR})
 			delete(provided, df.Name)
+			if i < len(def.Fields)-1 {
+				c.stageCompositeTemp(ctx, valIR, wantTy, i, "field", init.Value.ExprSpan(), &tempOrigins)
+			}
 		}
+		releaseCompositeTemps(ctx, tempOrigins)
 		for extra, fi := range provided {
 			c.addDiag(spec.NewDiag(spec.ErrRow, fi.Span, "unknown field %q for record %s", extra, def.ID.Name))
 		}
@@ -558,6 +568,14 @@ func (c *checker) elabFieldAccess(x *spec.FieldAccessExpr, ctx *checkCtx) (spec.
 		rec := c.resolveRecord(t, ctx.k)
 		for _, f := range rec.Fields {
 			if f.Name == x.Field {
+				if !c.typeDiscipline(rec).CanCopy() {
+					for _, of := range rec.Fields {
+						if of.Name != x.Field && c.typeDiscipline(of.Type) == spec.UseLinear {
+							c.addDiag(spec.NewDiag(spec.ErrUse, x.Span, "partial move of field %q out of structural record with other linear field %q is forbidden", x.Field, of.Name))
+							break
+						}
+					}
+				}
 				ft := spec.WrapLabel(f.Type, effLbl)
 				return &spec.IRField{Target: targetIR, Field: x.Field, Type: ft, Span: x.Span}, ft
 			}
@@ -580,10 +598,11 @@ func (c *checker) elabFieldAccess(x *spec.FieldAccessExpr, ctx *checkCtx) (spec.
 		}
 		for _, f := range flds {
 			if f.Name == x.Field {
-				// Chapter 04: Partial moves out of ordinary records are excluded if field is non-Copy!
-				if !c.typeSatisfiesPredicate(f.Type, spec.PredCopy) && !c.typeDiscipline(t).CanCopy() {
-					// Accessing a linear/affine field consumes the record via targetIR already;
-					// if target is non-reusable with other linear fields, reject partial move.
+				// Chapter 04: Field projection consumes the target record (via targetIR).
+				// Whenever the record is non-Copy, projecting ANY field (even a Copy field
+				// such as Bool) while any sibling field is UseLinear would silently discard
+				// that linear obligation without cleanup.
+				if !c.typeDiscipline(t).CanCopy() {
 					otherLin := 0
 					for _, of := range flds {
 						if of.Name != x.Field && c.typeDiscipline(of.Type) == spec.UseLinear {
@@ -635,6 +654,11 @@ func (c *checker) elabCall(x *spec.CallExpr, ctx *checkCtx, expected spec.Type) 
 			c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "unknown constructor %q", id.Name))
 			u := &spec.TPrim{Kind: spec.PrimUnit}
 			return &spec.IRConst{Kind: spec.ConstUnit, Type: u, Span: x.Span}, u
+		}
+
+		// 4a. Reserved go_custody operations cannot be shadowed by user refrains or locals.
+		if c.prof.Target == spec.TargetGoCustody && spec.IsReservedCustodyOp(id.Name) {
+			return c.checkBuiltinCall(id.Name, x, ctx, expected)
 		}
 
 		// 4. Built-in primitive call (when not shadowed by a user refrain or local binding).
@@ -843,15 +867,22 @@ func (c *checker) elabCtorCall(qual, name string, args []spec.Expr, ctx *checkCt
 
 	// Evaluate arguments and check against field types (T08-01/T08-02 Score range check!).
 	argIRs := make([]spec.ExprIR, 0, len(args))
+	var tempOrigins []spec.OriginID
 	for i, a := range args {
+		var argIR spec.ExprIR
+		var argTy spec.Type
 		if i < len(v.Fields) {
-			wantTy := sub.applyType(v.Fields[i].Type)
-			argIRs = append(argIRs, c.checkExpr(a, wantTy, ctx))
+			argTy = sub.applyType(v.Fields[i].Type)
+			argIR = c.checkExpr(a, argTy, ctx)
 		} else {
-			ir, _ := c.synthExpr(a, ctx)
-			argIRs = append(argIRs, ir)
+			argIR, argTy = c.synthExpr(a, ctx)
+		}
+		argIRs = append(argIRs, argIR)
+		if i < len(args)-1 {
+			c.stageCompositeTemp(ctx, argIR, argTy, i, "ctor", a.ExprSpan(), &tempOrigins)
 		}
 	}
+	releaseCompositeTemps(ctx, tempOrigins)
 
 	// For GADT variants with explicit RetArgs, result args come from RetArgs.
 	resArgs := make([]spec.StaticVal, len(ch.Params))
@@ -901,13 +932,18 @@ func (c *checker) elabPositionalRecordCtor(def *spec.RecordDefIR, x *spec.CallEx
 		sub.bind(p.Name, targs[i])
 	}
 	fields := make([]spec.IRFieldVal, 0, len(def.Fields))
+	var tempOrigins []spec.OriginID
 	for i, df := range def.Fields {
 		if i < len(x.Args) {
 			want := sub.applyType(df.Type)
 			valIR := c.checkExpr(x.Args[i], want, ctx)
 			fields = append(fields, spec.IRFieldVal{Name: df.Name, Value: valIR})
+			if i < len(def.Fields)-1 && i < len(x.Args)-1 {
+				c.stageCompositeTemp(ctx, valIR, want, i, "field", x.Args[i].ExprSpan(), &tempOrigins)
+			}
 		}
 	}
+	releaseCompositeTemps(ctx, tempOrigins)
 	for i := range targs {
 		targs[i] = c.resolveStaticVal(targs[i], ctx.k)
 	}
@@ -1060,8 +1096,11 @@ func (c *checker) elabRefrainCall(sig *refrainSig, x *spec.CallExpr, ctx *checkC
 	eff := c.resolveEffectRowVal(sub.applyEffects(sig.Effects))
 	c.recordEffectRow(ctx, eff, x.Span)
 	ctrl := c.refrainControl(sig.Name)
+	if ctrl.HasLatentSink {
+		ctrl.RequiredSink = c.resolveLabel(sub.applyLabel(ctrl.RequiredSink))
+	}
 	fakeFn := &spec.TFn{Control: ctrl}
-	c.checkClosureInvocationControl(fakeFn, callLbl, ctx, x.Span)
+	c.checkClosureInvocationControl(fakeFn, ctx.pc, ctx, x.Span)
 
 	// Re-resolve final return type after all metas solved.
 	retTy = c.resolveType(sub.applyType(sig.Ret), ctx.k)
@@ -1176,6 +1215,18 @@ func (c *checker) elabClosure(x *spec.ClosureExpr, ctx *checkCtx, expected spec.
 		bodyTy = u
 	}
 
+	// Reject capturing private custody secrets (even wrapped in nominals) in any closure (Fn or Once).
+	for _, capEntry := range bodyCtx.capturedRes {
+		if c.containsCustodySecret(capEntry.Type) {
+			c.addDiag(spec.NewDiag(
+				spec.ErrFlow,
+				x.Span,
+				"closure cannot capture private custody secret %q (%s)",
+				capEntry.Binding, capEntry.Type,
+			).WithOrigin(string(capEntry.Origin)))
+		}
+	}
+
 	// Verify closure captures via deps.Uses.CheckClosureCapture (T04-01 F4-USE; T04-02 Once admit!).
 	if c.deps.Uses != nil {
 		if d := c.deps.Uses.CheckClosureCapture(x.Once, bodyCtx.capturedRes, x.Span); d != nil {
@@ -1245,6 +1296,9 @@ func (c *checker) elabClosure(x *spec.ClosureExpr, ctx *checkCtx, expected spec.
 			if _, isEp := unwrapNoLabel(capEntry.Type).(*spec.TEndpoint); isEp {
 				fnTy.Effects = spec.NewEffectRow(append(fnTy.Effects.Items, spec.Effect{Kind: spec.EffSend, Index: string(capEntry.Scope)}), fnTy.Effects.Tail)
 			}
+			if spec.IsCustodyHandleType(capEntry.Type) {
+				fnTy.Effects = spec.NewEffectRow(append(fnTy.Effects.Items, spec.Effect{Kind: spec.EffRead, Index: string(capEntry.Scope)}), fnTy.Effects.Tail)
+			}
 		}
 	}
 
@@ -1298,6 +1352,35 @@ func (c *checker) elabPack(x *spec.PackExpr, ctx *checkCtx, expected spec.Type) 
 	}, expected
 }
 
+func (c *checker) stageCompositeTemp(ctx *checkCtx, ir spec.ExprIR, ty spec.Type, idx int, prefix string, span spec.Span, temps *[]spec.OriginID) {
+	if ty == nil {
+		return
+	}
+	disc := c.typeDiscipline(ty)
+	if disc == spec.UseReusable {
+		return
+	}
+	// Always allocate a fresh temp origin rather than reusing mv.Origin so a
+	// moved linear binding stays consumed for remaining sibling arguments (e.g. (r, r)).
+	orig := c.freshOrigin(fmt.Sprintf("%s%d", prefix, idx))
+	sc, _ := typeScopeID(ty)
+	ctx.delta[orig] = spec.ResourceEntry{
+		Origin:     orig,
+		Binding:    fmt.Sprintf("%s#%d", prefix, idx),
+		Type:       ty,
+		Discipline: disc,
+		Scope:      sc,
+		Span:       span,
+	}
+	*temps = append(*temps, orig)
+}
+
+func releaseCompositeTemps(ctx *checkCtx, temps []spec.OriginID) {
+	for _, orig := range temps {
+		delete(ctx.delta, orig)
+	}
+}
+
 func (c *checker) elabOpenExpr(x *spec.OpenExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
 	targetIR, targetTy := c.synthExpr(x.Target, ctx)
 	in, lbl := spec.UnwrapLabel(c.resolveType(targetTy, ctx.k))
@@ -1309,10 +1392,24 @@ func (c *checker) elabOpenExpr(x *spec.OpenExpr, ctx *checkCtx, expected spec.Ty
 	}
 
 	bodyCtx := ctx.clone()
+	bodyCtx.exits = spec.ExitMap{}
 	bodyCtx.pc = ctx.pc.Meet(lbl)
-	skName := x.Static
+	skName := c.freshSkolem(x.Static)
+	c.skolemDepth++
+	defer func() { c.skolemDepth-- }()
+	c.registerSkolem(skName, c.skolemDepth)
 	bodyCtx.k.skolems[skName] = ex.Binder.Kind
 	bodyCtx.k.addBinder(spec.Binder{Name: skName, Kind: ex.Binder.Kind, Span: x.Span})
+	if x.Static != "" && x.Static != skName {
+		bodyCtx.k.skAliases[x.Static] = skName
+		bodyCtx.k.addBinder(spec.Binder{Name: x.Static, Kind: ex.Binder.Kind, Span: x.Span})
+		switch ex.Binder.Kind.Tag {
+		case spec.KindType, spec.KindData:
+			bodyCtx.k.typeEqs[x.Static] = &spec.TVar{Name: skName, Kind: ex.Binder.Kind, Skolem: true}
+		case spec.KindNat:
+			bodyCtx.k.natEqs[x.Static] = spec.NatVar(skName)
+		}
+	}
 
 	sub := newSubstMap()
 	sub.bind(ex.Binder.Name, makeRigidStaticVal(skName, ex.Binder.Kind))
@@ -1341,37 +1438,63 @@ func (c *checker) elabOpenExpr(x *spec.OpenExpr, ctx *checkCtx, expected spec.Ty
 	resTy = c.resolveType(resTy, bodyCtx.k)
 
 	// Skolem escape check (T02-07 -> F4-ESCAPE; T02-11 scope -> F4-SCOPE)!
-	if containsStaticName(resTy, skName) || effMentions(bodyCtx.observedEff, skName) {
-		code := spec.ErrEscape
-		if ex.Binder.Kind.Tag == spec.KindScope {
-			code = spec.ErrScope
+	checkEscape := func(t spec.Type) {
+		if containsStaticName(t, skName) || effMentions(bodyCtx.observedEff, skName) {
+			code := spec.ErrEscape
+			if ex.Binder.Kind.Tag == spec.KindScope {
+				code = spec.ErrScope
+			}
+			c.addDiag(spec.NewDiag(
+				code,
+				x.Span,
+				"existential witness %q escapes open block in type %s",
+				skName, t,
+			))
 		}
-		c.addDiag(spec.NewDiag(
-			code,
-			x.Span,
-			"existential witness %q escapes open block in type %s",
-			skName, resTy,
-		))
+	}
+	checkEscape(resTy)
+	if _, hasRet := bodyCtx.exits[spec.ReturnExit()]; hasRet && ctx.retType != nil {
+		checkEscape(ctx.retType)
+	}
+	c.checkReturnSkolemEscape(bodyIR, skName, ex.Binder.Kind.Tag == spec.KindScope)
+	if ex.Binder.Kind.Tag == spec.KindScope {
+		c.checkScopeSmuggleIR(bodyIR, spec.ScopeID(skName))
 	}
 
-	// Ensure unpacked linear binding was discharged.
-	if bnd.Origin != "" && !bodyCtx.unreachable {
-		allowed := map[spec.OriginID]bool{}
-		for o := range ctx.delta {
-			allowed[o] = true
-		}
+	// Ensure unpacked linear binding and any open-local bindings were discharged on all exits.
+	allowed := map[spec.OriginID]bool{}
+	for o := range ctx.delta {
+		allowed[o] = true
+	}
+	if !bodyCtx.unreachable {
 		_, diags := c.checkDischarged(bodyCtx.delta, allowed, x.Span)
 		c.addDiags(diags)
 	}
-	// Propagate outer resource consumption, effects, and costs.
+	for _, ek := range bodyCtx.exits.SortedKeys() {
+		es := bodyCtx.exits[ek]
+		_, diags := c.checkDischarged(es.Live, allowed, x.Span)
+		c.addDiags(diags)
+		c.addExit(ctx, ek, es, x.Span)
+	}
+	// Propagate outer resource consumption, consumed records, effects, reachability, and costs.
 	for o := range ctx.delta {
 		if _, stillLive := bodyCtx.delta[o]; !stillLive {
 			delete(ctx.delta, o)
 		}
 	}
-	ctx.observedEff = bodyCtx.observedEff
+	for o, ce := range bodyCtx.consumed {
+		ctx.consumed[o] = ce
+	}
+	if uEff, ok := ctx.observedEff.Union(bodyCtx.observedEff); ok {
+		ctx.observedEff = uEff
+	}
 	ctx.control = mergeControlSummaries(ctx.control, bodyCtx.control)
 	ctx.cost = bodyCtx.cost
+	if bodyCtx.unreachable {
+		ctx.unreachable = true
+	} else {
+		ctx.pc = bodyCtx.pc
+	}
 
 	return &spec.IROpen{
 		Target:  targetIR,

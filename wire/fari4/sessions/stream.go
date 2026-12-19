@@ -574,32 +574,40 @@ func (s *StreamState) Join(other *StreamState, span spec.Span) *spec.Diag {
 		}
 	}
 
-	// Merge seen frames and OR-join Answered/Spent bits.
-	for id, orec := range other.Seen {
-		if crec, ok := s.Seen[id]; ok {
-			if orec.Answered {
-				crec.Answered = true
-			}
-			if orec.MinLen < crec.MinLen {
-				crec.MinLen = orec.MinLen
-			}
-			if orec.MaxLen > crec.MaxLen {
-				crec.MaxLen = orec.MaxLen
-			}
-		} else {
-			cp := *orec
-			s.Seen[id] = &cp
+	// Intersect seen frames (only frames guaranteed to have occurred on BOTH branches
+	// remain citable after the join) and OR-join Answered bits / widen length hull.
+	for id, crec := range s.Seen {
+		orec, ok := other.Seen[id]
+		if !ok {
+			delete(s.Seen, id)
+			continue
+		}
+		if orec.Answered {
+			crec.Answered = true
+		}
+		if orec.MinLen < crec.MinLen {
+			crec.MinLen = orec.MinLen
+		}
+		if orec.MaxLen > crec.MaxLen {
+			crec.MaxLen = orec.MaxLen
 		}
 	}
-	for id, oans := range other.Answers {
-		if cans, ok := s.Answers[id]; ok {
-			if oans.Spent && !cans.Spent {
-				cans.Spent = true
-				cans.SpentSpan = oans.SpentSpan
-			}
-		} else {
-			cp := *oans
-			s.Answers[id] = &cp
+	// Intersect Answer rights and OR-join Spent bits (T05-10).
+	for id, cans := range s.Answers {
+		oans, ok := other.Answers[id]
+		if !ok {
+			delete(s.Answers, id)
+			continue
+		}
+		if oans.Spent && !cans.Spent {
+			cans.Spent = true
+			cans.SpentSpan = oans.SpentSpan
+		}
+	}
+	// Prune aliases whose target is no longer present on both branches.
+	for alias, target := range s.Aliases {
+		if _, ok := s.Seen[target]; !ok || other.Aliases[alias] != target {
+			delete(s.Aliases, alias)
 		}
 	}
 	if other.nextOrigin > s.nextOrigin {

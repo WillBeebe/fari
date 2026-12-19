@@ -1,10 +1,11 @@
 package bounds
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/bits"
-	"sync/atomic"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -30,10 +31,14 @@ func EvalRecursionBound(localCost, branching, depth, fallback, cap uint64) (uint
 		return fallback, true
 	}
 	if branching == 0 {
-		if localCost > cap {
+		w := localCost
+		if fallback > w {
+			w = fallback
+		}
+		if w > cap {
 			return sat, false
 		}
-		return localCost, true
+		return w, true
 	}
 	if branching == 1 {
 		hi, prod := bits.Mul64(depth, localCost)
@@ -94,8 +99,6 @@ func EvalHedgeBound(arms, keep, depth, cap uint64) (nodes, tickets uint64, fits 
 	return nodes, tickets, tickets <= cap
 }
 
-var hedgePlanSeq atomic.Uint64
-
 // HedgeReservation is a linear opaque ticket reservation returned by PlanHedge.
 // Each Split conserves remaining slots; Finish releases unused slots without
 // refunding cumulative sends.
@@ -124,7 +127,13 @@ func PlanHedge(arms, keep, depth, cap uint64, span spec.Span) (*HedgeReservation
 			arms, keep, depth, nodes, tickets, cap).
 			WithWitness(fmt.Sprintf("nodes=%d, tickets=%d, cap=%d", nodes, tickets, cap))
 	}
-	id := fmt.Sprintf("hedge-plan-%d", hedgePlanSeq.Add(1))
+	sum := sha256.Sum256([]byte(fmt.Sprintf(
+		"hedge-plan|a=%d|k=%d|d=%d|cap=%d|file=%s|start=%d:%d:%d|end=%d:%d:%d",
+		arms, keep, depth, cap, span.File,
+		span.Start.Offset, span.Start.Line, span.Start.Col,
+		span.End.Offset, span.End.Line, span.End.Col,
+	)))
+	id := "hedge-plan-" + hex.EncodeToString(sum[:8])
 	return &HedgeReservation{
 		PlanID:    id,
 		Arms:      arms,

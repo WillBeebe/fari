@@ -54,6 +54,9 @@ func emitOneHedge(g *tier1Go, h *actorHedge, needTime *bool) {
 	g.open("for d := 1; d <= ", strconv.FormatUint(h.depth, 10), " && len(frontier) > 0; d++")
 	g.ln("rc := len(frontier)")
 	g.ln("rids := make([]int, rc)")
+	if h.within > 0 {
+		g.linef("levelDeadline := time.Now().Add(%s)", dur)
+	}
 	g.open("for i, node := range frontier")
 	g.ln("rid := nextRound")
 	g.ln("nextRound++")
@@ -67,7 +70,15 @@ func emitOneHedge(g *tier1Go, h *actorHedge, needTime *bool) {
 	g.ln("takesList := make([][]actor.Result, rc)")
 	g.open("for i := range rc")
 	g.linef("tkt := %q + strconv.Itoa(rids[i])", h.ticket+"__h")
-	g.linef("tl, err := s.TallyGroup(tkt, %s)", dur)
+	if h.within > 0 {
+		g.ln("rem := time.Until(levelDeadline)")
+		g.open("if rem <= 0")
+		g.ln("rem = time.Millisecond")
+		g.close()
+		g.ln("tl, err := s.TallyGroup(tkt, rem)")
+	} else {
+		g.ln("tl, err := s.TallyGroup(tkt, 0)")
+	}
 	g.open("if err != nil")
 	g.ln("return nil, err")
 	g.close()

@@ -37,20 +37,22 @@ mod actor_runtime {
     struct Limits {
         version: c_int,
         frame: usize,
+        max_symbol: u16,
     }
 
     impl Limits {
         const fn v0() -> Self {
-            Self { version: 0, frame: V0_FRAME }
+            Self { version: 0, frame: V0_FRAME, max_symbol: 15 }
         }
 
         const fn v1() -> Self {
-            Self { version: 1, frame: V1_FRAME }
+            Self { version: 1, frame: V1_FRAME, max_symbol: 15 }
         }
 
         const fn for_version(version: c_int) -> Self {
             match version {
                 1 => Self::v1(),
+                2 => Self { version: 2, max_symbol: 63, ..Self::v1() },
                 _ => Self::v0(),
             }
         }
@@ -265,7 +267,7 @@ mod actor_runtime {
 
     #[allow(dead_code)]
     pub(super) fn run_v2(digest: &str, memory: &str, retain: i32, version: c_int) {
-        assert!(version == 0 || version == 1, "unsupported actor ABI version");
+        assert!((0..=2).contains(&version), "unsupported actor ABI version");
         let args: Vec<_> = std::env::args_os()
             .skip(1)
             .map(|s| CString::new(s.as_encoded_bytes()).expect("NUL in argument"))
@@ -300,17 +302,22 @@ mod actor_runtime {
         CString::new(s).map_err(|_| ())
     }
 
-    fn words(src: &[u16], count: c_int) -> Result<Vec<u16>, ()> {
+    fn words(src: &[u16], count: c_int, max_symbol: u16) -> Result<Vec<u16>, ()> {
         let n = usize::try_from(count).map_err(|_| ())?;
         let values = src.get(..n).ok_or(())?;
-        if values.iter().any(|&v| v > 15) {
+        if values.iter().any(|&v| v > max_symbol) {
             return Err(());
         }
         Ok(values.to_vec())
     }
 
     #[allow(dead_code)]
-    unsafe fn raw_words(ptr: *const u16, count: c_int, max_count: usize) -> Result<Vec<u16>, ()> {
+    unsafe fn raw_words(
+        ptr: *const u16,
+        count: c_int,
+        max_count: usize,
+        max_symbol: u16,
+    ) -> Result<Vec<u16>, ()> {
         let n = usize::try_from(count).map_err(|_| ())?;
         if n == 0 {
             return Ok(Vec::new());
@@ -320,7 +327,7 @@ mod actor_runtime {
         }
         // SAFETY: Go bridge guarantees `n` initialized elements while synchronous dispatch runs.
         let values = std::slice::from_raw_parts(ptr, n);
-        if values.iter().any(|&v| v > 15) {
+        if values.iter().any(|&v| v > max_symbol) {
             return Err(());
         }
         Ok(values.to_vec())
@@ -406,7 +413,7 @@ mod actor_runtime {
             source: &str,
             tokens: &[u16],
         ) -> Result<(), ()> {
-            if tokens.len() > self.1.frame || tokens.iter().any(|&v| v > 15) {
+            if tokens.len() > self.1.frame || tokens.iter().any(|&v| v > self.1.max_symbol) {
                 return Err(());
             }
             let from = string(from)?;
@@ -443,7 +450,7 @@ mod actor_runtime {
             source: &str,
             tokens: &[u16],
         ) -> Result<(), ()> {
-            if tokens.len() > self.1.frame || tokens.iter().any(|&v| v > 15) {
+            if tokens.len() > self.1.frame || tokens.iter().any(|&v| v > self.1.max_symbol) {
                 return Err(());
             }
             let from = string(from)?;
@@ -483,7 +490,7 @@ mod actor_runtime {
                     FariActorWaitV2(self.0, ticket.as_ptr(), dst.as_mut_ptr(), dst.len() as c_int)
                 }
             };
-            words(&dst, n)
+            words(&dst, n, self.1.max_symbol)
         }
 
         pub(super) fn await_group_all(&self, ticket: &str, within_ms: i64) -> Result<Vec<u16>, ()> {
@@ -496,7 +503,7 @@ mod actor_runtime {
                     std::ptr::null(), 0, dst.as_mut_ptr(), dst.len() as c_int,
                 )
             };
-            words(&dst, n)
+            words(&dst, n, self.1.max_symbol)
         }
 
         pub(super) fn await_group_any(&self, ticket: &str, within_ms: i64) -> Result<Vec<u16>, ()> {
@@ -509,13 +516,13 @@ mod actor_runtime {
                     std::ptr::null(), 0, dst.as_mut_ptr(), dst.len() as c_int,
                 )
             };
-            words(&dst, n)
+            words(&dst, n, self.1.max_symbol)
         }
 
         pub(super) fn await_group_count(
             &self, ticket: &str, target: &[u16], within_ms: i64,
         ) -> Result<i32, ()> {
-            if target.len() > self.1.frame || target.iter().any(|&v| v > 15) {
+            if target.len() > self.1.frame || target.iter().any(|&v| v > self.1.max_symbol) {
                 return Err(());
             }
             let ticket = string(ticket)?;
@@ -538,7 +545,7 @@ mod actor_runtime {
         pub(super) fn tally_query(
             &self, ticket: &str, op: &str, word: &[u16], threshold: u64,
         ) -> Result<i64, ()> {
-            if word.len() > self.1.frame || word.iter().any(|&v| v > 15) {
+            if word.len() > self.1.frame || word.iter().any(|&v| v > self.1.max_symbol) {
                 return Err(());
             }
             let ticket = string(ticket)?;
@@ -590,10 +597,10 @@ mod actor_runtime {
                 kind: text(&src.kind)?,
                 from: text(&src.from)?,
                 to: text(&src.to)?,
-                tokens: words(&src.tokens, src.count)?,
-                observation: words(&src.observation, src.observations)?,
-                decision: words(&src.decision, src.decisions)?,
-                previous: words(&src.previous, src.previous_count)?,
+                tokens: words(&src.tokens, src.count, 15)?,
+                observation: words(&src.observation, src.observations, 15)?,
+                decision: words(&src.decision, src.decisions, 15)?,
+                previous: words(&src.previous, src.previous_count, 15)?,
                 confidence: src.confidence,
                 index: 0,
             })?;
@@ -633,10 +640,10 @@ mod actor_runtime {
                 kind: text(&src.kind)?,
                 from: text(&src.from)?,
                 to: text(&src.to)?,
-                tokens: unsafe { raw_words(src.tokens, src.count, lim.frame) }?,
-                observation: words(&src.observation, src.observations)?,
-                decision: words(&src.decision, src.decisions)?,
-                previous: unsafe { raw_words(src.previous, src.previous_count, lim.frame) }?,
+                tokens: unsafe { raw_words(src.tokens, src.count, lim.frame, lim.max_symbol) }?,
+                observation: words(&src.observation, src.observations, lim.max_symbol)?,
+                decision: words(&src.decision, src.decisions, lim.max_symbol)?,
+                previous: unsafe { raw_words(src.previous, src.previous_count, lim.frame, lim.max_symbol) }?,
                 confidence: src.confidence,
                 index: src.index,
             })?;
@@ -644,7 +651,7 @@ mod actor_runtime {
             if !matches!(reply.kind.as_str(), "echo" | "refer" | "which")
                 || reply.tokens.len() > lim.frame
                 || reply.tokens.len() > cap
-                || reply.tokens.iter().any(|&v| v > 15)
+                || reply.tokens.iter().any(|&v| v > lim.max_symbol)
             {
                 return Err(());
             }

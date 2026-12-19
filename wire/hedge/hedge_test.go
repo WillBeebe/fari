@@ -250,7 +250,7 @@ func TestMarksFromScoresFailClosedAndDeterminism(t *testing.T) {
 		t.Fatalf("zeroMassAlive unexpected: %+v, err=%v", mrZero, err)
 	}
 
-	// Tie-breaking determinism: Choice equal -> SoundPct desc -> DonePct desc -> VoiceIndex asc.
+	// Ranking determinism: SoundPct desc -> Choice desc -> DonePct desc -> VoiceIndex asc.
 	tie := JudgeScores{
 		Sound:       []float64{0.70, 0.80, 0.80, 0.80},
 		Done:        []float64{0.50, 0.40, 0.60, 0.60},
@@ -260,6 +260,35 @@ func TestMarksFromScoresFailClosedAndDeterminism(t *testing.T) {
 	mrTie, err := MarksFromScores(tie, 40, 4)
 	if err != nil || !slices.Equal(mrTie.Ranked, []int{2, 3, 1, 0}) {
 		t.Fatalf("tie ranking = %v (err=%v), want [2 3 1 0]", mrTie.Ranked, err)
+	}
+
+	// SoundPct takes precedence over Choice, matching docs/hedges.md and beam ranking.
+	// When SoundPct disagrees with Choice (take 0 has highest Sound 0.90, take 1 has highest Choice 0.55),
+	// Ranked puts take 0 first, Done comes from take 0, and Lead is 0 (no choice lead on top Sound).
+	disagree := JudgeScores{
+		Sound:       []float64{0.90, 0.65, 0.55},
+		Done:        []float64{0.70, 0.80, 0.60},
+		Choice:      []float64{0.20, 0.55, 0.15},
+		NoneOfAbove: 0.10,
+	}
+	mrDis, err := MarksFromScores(disagree, 40, 3)
+	if err != nil {
+		t.Fatalf("disagree MarksFromScores: %v", err)
+	}
+	if !slices.Equal(mrDis.Ranked, []int{0, 1, 2}) || mrDis.TopIndex != 0 || mrDis.Marks.Done != 70 || mrDis.Marks.Lead != 0 {
+		t.Fatalf("unexpected sound-first ranking/marks: ranked=%v top=%d marks=%+v", mrDis.Ranked, mrDis.TopIndex, mrDis.Marks)
+	}
+
+	// Equal SoundPct breaks ties by Choice desc before DonePct and VoiceIndex.
+	soundTie := JudgeScores{
+		Sound:       []float64{0.80, 0.80},
+		Done:        []float64{0.90, 0.60},
+		Choice:      []float64{0.30, 0.60},
+		NoneOfAbove: 0.10,
+	}
+	mrST, err := MarksFromScores(soundTie, 40, 2)
+	if err != nil || !slices.Equal(mrST.Ranked, []int{1, 0}) || mrST.TopIndex != 1 {
+		t.Fatalf("sound-tie ranking = %v top=%d (err=%v), want [1 0] top=1", mrST.Ranked, mrST.TopIndex, err)
 	}
 
 	// Fail-closed invalid inputs.
@@ -1191,5 +1220,104 @@ func TestRunDeferTopSingleBranchRefinement(t *testing.T) {
 	}
 	if res.WinningTake == nil || res.WinningTake.Answer != "clear-leader-refined" {
 		t.Fatalf("unexpected winning take: %+v", res.WinningTake)
+	}
+}
+
+func TestRunBeamRankingSoundFirstAndChoiceTieBreak(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool := newTestPool(t, 4)
+
+	// Depth 1 returns two takes where take 0 has higher Sound (0.90) but lower Choice (0.25)
+	// than take 1 (Sound 0.60, Choice 0.55). With Keep=1, beam must refine take 0 (Sound 90%).
+	cfg := DefaultConfig()
+	cfg.Keep = 1
+	cfg.Depth = 2
+	cfg.Ladder = []Tier{{
+		Name: "p",
+		Voices: []Voice{
+			VoiceFunc(func(_ context.Context, r VoiceRequest) (string, error) {
+				if r.Depth == 1 {
+					return "high-sound", nil
+				}
+				return r.BaseTake + "-leaf", nil
+			}),
+			VoiceFunc(func(_ context.Context, r VoiceRequest) (string, error) {
+				if r.Depth == 1 {
+					return "high-choice", nil
+				}
+				return r.BaseTake + "-alt", nil
+			}),
+		},
+	}}
+	cfg.Judge = JudgeFunc(func(_ context.Context, req JudgeRequest) (JudgeScores, error) {
+		if req.Depth == 1 {
+			return JudgeScores{
+				Sound:       []float64{0.90, 0.60},
+				Done:        []float64{0.50, 0.50},
+				Choice:      []float64{0.25, 0.55},
+				NoneOfAbove: 0.20,
+			}, nil
+		}
+		return JudgeScores{
+			Sound:       []float64{0.95, 0.50},
+			Done:        []float64{0.90, 0.40},
+			Choice:      []float64{0.80, 0.10},
+			NoneOfAbove: 0.10,
+		}, nil
+	})
+	res, err := Run(ctx, pool, cfg, "Sound vs Choice consistency")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Ruling != "grant" || res.WinningTake == nil || res.WinningTake.Answer != "high-sound-leaf" {
+		t.Fatalf("expected highest-sound branch high-sound-leaf, got %+v", res.WinningTake)
+	}
+}
+
+func TestPendingJudgeTicketBudgetAccounting(t *testing.T) {
+	// Simulate 3 concurrent rounds in one frontier level with voiceCount=2 and maxTickets=10
+	// after 3 tickets were used on level 1:
+	// Round 0 reserves 2+1 (used=5, pending=1; total reserved=6 <= 10)
+	// Round 1 reserves 2+1 (used=7, pending=2; total reserved=9 <= 10)
+	// Round 2 needs 2+1 against reserved=9 (9+3 = 12 > 10) -> must reject!
+	used, pending, err := reserveFrontierTickets(3, 0, 2, 10)
+	if err != nil || used != 5 || pending != 1 {
+		t.Fatalf("round 0 reserve = (%d, %d, %v), want (5, 1, nil)", used, pending, err)
+	}
+	used, pending, err = reserveFrontierTickets(used, pending, 2, 10)
+	if err != nil || used != 7 || pending != 2 {
+		t.Fatalf("round 1 reserve = (%d, %d, %v), want (7, 2, nil)", used, pending, err)
+	}
+	if _, _, err := reserveFrontierTickets(used, pending, 2, 10); err == nil {
+		t.Fatal("expected round 2 to fail closed when accounting for pending judge tickets")
+	}
+
+	// Verify 0-reply round does not charge a judge ticket to TicketsUsed.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool := newTestPool(t, 2)
+	cfg := DefaultConfig()
+	cfg.Keep = 1
+	cfg.Depth = 2
+	cfg.Ladder = []Tier{
+		{Name: "dead", Voices: []Voice{
+			VoiceFunc(func(_ context.Context, _ VoiceRequest) (string, error) { return "", errors.New("fail") }),
+			VoiceFunc(func(_ context.Context, _ VoiceRequest) (string, error) { return "", errors.New("fail") }),
+		}},
+		{Name: "live", Voices: []Voice{
+			VoiceFunc(func(_ context.Context, _ VoiceRequest) (string, error) { return "ok", nil }),
+		}},
+	}
+	cfg.Judge = JudgeFunc(func(_ context.Context, _ JudgeRequest) (JudgeScores, error) {
+		return JudgeScores{Sound: []float64{0.95}, Done: []float64{0.90}, Choice: []float64{0.90}, NoneOfAbove: 0.10}, nil
+	})
+	res, err := Run(ctx, pool, cfg, "zero-reply skips judge ticket")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// Tier 0: 2 voices + 0 judge = 2. Tier 1: 1 voice + 1 judge = 2. Total = 4 (Budget.MaxTickets = 6).
+	if res.TicketsUsed != 4 || res.Budget.MaxTickets != 6 {
+		t.Fatalf("got TicketsUsed=%d MaxTickets=%d, want 4/6", res.TicketsUsed, res.Budget.MaxTickets)
 	}
 }

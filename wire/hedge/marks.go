@@ -124,14 +124,14 @@ func MarksFromScores(scores JudgeScores, floor uint64, numTakes int) (MarksResul
 	}
 
 	slices.SortFunc(alive, func(a, b int) int {
-		if scores.Choice[a] != scores.Choice[b] {
-			if scores.Choice[a] > scores.Choice[b] {
+		if screened[a].SoundPct != screened[b].SoundPct {
+			if screened[a].SoundPct > screened[b].SoundPct {
 				return -1
 			}
 			return 1
 		}
-		if screened[a].SoundPct != screened[b].SoundPct {
-			if screened[a].SoundPct > screened[b].SoundPct {
+		if scores.Choice[a] != scores.Choice[b] {
+			if scores.Choice[a] > scores.Choice[b] {
 				return -1
 			}
 			return 1
@@ -151,11 +151,13 @@ func MarksFromScores(scores JudgeScores, floor uint64, numTakes int) (MarksResul
 	leadPct := uint64(0)
 	if totalAlive > 0 {
 		nobodyPct = pctFromRatio(scores.NoneOfAbove, totalAlive)
-		secondChoice := 0.0
-		if len(alive) > 1 {
-			secondChoice = scores.Choice[alive[1]]
+		runnerUpChoice := 0.0
+		for _, idx := range alive[1:] {
+			if scores.Choice[idx] > runnerUpChoice {
+				runnerUpChoice = scores.Choice[idx]
+			}
 		}
-		leadDiff := max(0.0, scores.Choice[topIdx]-secondChoice)
+		leadDiff := max(0.0, scores.Choice[topIdx]-runnerUpChoice)
 		leadPct = pctFromRatio(leadDiff, totalAlive)
 	}
 

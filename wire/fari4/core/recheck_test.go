@@ -4,6 +4,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/WillBeebe/fari/wire/fari4/bounds"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -267,6 +268,7 @@ func TestRecheckMutationsAndDeterminism(t *testing.T) {
 					Body: &spec.IRFrameSend{
 						Circuit: "C_local",
 						Kind:    "say",
+						Glyphs:  []uint16{1},
 						FrameID: "f1",
 						Type:    escapedTy,
 						Span:    sp(2),
@@ -532,6 +534,10 @@ func TestRecheckMutationsAndDeterminism(t *testing.T) {
 						Name:    "caller",
 						Ret:     unitTy,
 						Effects: callerEff,
+						Cost: spec.CostSummary{
+							Cumulative: map[string]*big.Int{"steps": big.NewInt(2)},
+							Depth:      1,
+						},
 						Body: &spec.IRApply{
 							FnName:  "noisy",
 							Effects: applyEff,
@@ -1689,4 +1695,620 @@ func irHasNode[T spec.ExprIR](ir spec.ExprIR) bool {
 		}
 	}
 	return false
+}
+
+func TestPhase1aRecheckSoundness(t *testing.T) {
+	prof := spec.DefaultProfile()
+	deps := testDeps()
+	boolTy := &spec.TPrim{Kind: spec.PrimBool}
+	unitTy := &spec.TPrim{Kind: spec.PrimUnit}
+	secBool := spec.WrapLabel(boolTy, spec.SetLabel("alice"))
+	win32 := &spec.TSeq{Elem: boolTy, Low: spec.NatConst(0), High: spec.NatConst(32)}
+	int1 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(1), High: spec.NatConst(1)}
+	int2 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(2), High: spec.NatConst(2)}
+
+	// 1. Recheck must purge shadowed val#n facts before validating proof premises (no ex-falso via val#n==1 && val#n==2).
+	t.Run("Recheck_shadow_purges_phi_premises", func(t *testing.T) {
+		prem1 := spec.CEq(spec.NatVar("val#n"), spec.NatConst(1))
+		prem2 := spec.CEq(spec.NatVar("val#n"), spec.NatConst(2))
+		goal := spec.CLeq(spec.NatConst(1), spec.NatVar("len#xs"))
+		dig, err := spec.ComputePremiseDigest([]spec.Constraint{prem1, prem2}, goal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod := &spec.ModuleIR{
+			Module:  "recheck_shadow_exfalso",
+			Profile: prof,
+			Proofs: []spec.ProofCert{{
+				ID:            "p_exfalso",
+				Premises:      []spec.Constraint{prem1, prem2},
+				Goal:          goal,
+				PremiseDigest: dig,
+			}},
+			Refrains: []spec.RefrainIR{{
+				Name: "bad",
+				Args: []spec.ParamIR{{Name: "xs", Type: win32, Span: sp(1)}},
+				Ret:  boolTy,
+				Body: &spec.IRLet{
+					Name:   "n",
+					BindTy: int1,
+					Value:  &spec.IRConst{Kind: spec.ConstInt, Uint: 1, Dim: spec.DimOne(), Type: int1, Span: sp(2)},
+					Body: &spec.IRLet{
+						Name:   "n",
+						BindTy: int2,
+						Value:  &spec.IRConst{Kind: spec.ConstInt, Uint: 2, Dim: spec.DimOne(), Type: int2, Span: sp(3)},
+						Body: &spec.IRReturn{
+							Value: &spec.IRPrim{
+								Op:       "first_of",
+								Args:     []spec.ExprIR{&spec.IRVar{Name: "xs", Type: win32, Span: sp(4)}},
+								ProofIDs: []string{"p_exfalso"},
+								Type:     boolTy,
+								Span:     sp(4),
+							},
+							Type: boolTy,
+							Span: sp(4),
+						},
+						Span: sp(3),
+					},
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(mod, deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF when shadowed val#n==1 premise was purged, got: %s", rd.Error())
+		}
+	})
+
+	// 2. Recheck alphaEqualType enforces TExists.Where constraints!
+	t.Run("Recheck_texists_where_checked", func(t *testing.T) {
+		con1 := spec.CLeq(spec.NatConst(1), spec.NatVar("N"))
+		con2 := spec.CLeq(spec.NatConst(2), spec.NatVar("M"))
+		exRet2 := &spec.TExists{
+			Binder: spec.Binder{Name: "M", Kind: spec.Kind{Tag: spec.KindNat}},
+			Where:  []spec.Predicate{{Constraint: &con2}},
+			Body:   &spec.TSeq{Elem: boolTy, Low: spec.NatVar("M"), High: spec.NatVar("M")},
+		}
+		exPack1 := &spec.TExists{
+			Binder: spec.Binder{Name: "N", Kind: spec.Kind{Tag: spec.KindNat}},
+			Where:  []spec.Predicate{{Constraint: &con1}},
+			Body:   &spec.TSeq{Elem: boolTy, Low: spec.NatVar("N"), High: spec.NatVar("N")},
+		}
+		vec2 := &spec.TSeq{Elem: boolTy, Low: spec.NatConst(2), High: spec.NatConst(2)}
+		mod := &spec.ModuleIR{
+			Module:  "recheck_exists_where",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "mismatch_where",
+				Args: []spec.ParamIR{{Name: "v", Type: vec2, Span: sp(1)}},
+				Ret:  exRet2,
+				Body: &spec.IRReturn{
+					Value: &spec.IRPack{
+						Witness: spec.StaticVal{Kind: spec.Kind{Tag: spec.KindNat}, Nat: spec.NatConst(2)},
+						Value:   &spec.IRVar{Name: "v", Type: vec2, Span: sp(2)},
+						Type:    exPack1,
+						Span:    sp(2),
+					},
+					Type: exPack1,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(mod, deps, prof); !rd.HasCode(spec.ErrType) {
+			t.Fatalf("expected F4-TYPE on TExists.Where mismatch in Recheck, got: %s", rd.Error())
+		}
+	})
+
+	// 3. Recheck isDataType instantiates generic record/choice args instead of trusting nominal Derives.
+	t.Run("Recheck_isDataType_instantiated_fields", func(t *testing.T) {
+		boxID := spec.NominalID{Module: "test", Name: "Box"}
+		tVar := &spec.TVar{Name: "T", Kind: spec.Kind{Tag: spec.KindType}, Use: spec.UseLinear}
+		boxTicket := &spec.TNominal{ID: boxID, Args: []spec.StaticVal{{Kind: spec.Kind{Tag: spec.KindType}, Type: &spec.TTicket{}}}}
+		mod := &spec.ModuleIR{
+			Module:  "recheck_box_data",
+			Profile: prof,
+			Records: []spec.RecordDefIR{{
+				ID:      boxID,
+				Params:  []spec.Binder{{Name: "T", Kind: spec.Kind{Tag: spec.KindType}}},
+				Fields:  []spec.FieldIR{{Name: "v", Type: tVar}},
+				Derives: map[spec.PredicateKind]bool{spec.PredData: true},
+			}},
+			Refrains: []spec.RefrainIR{{
+				Name: "bad_list_box_ticket",
+				Ret:  &spec.TSeq{Elem: boxTicket, Low: spec.NatConst(0), High: spec.NatConst(0)},
+				Body: &spec.IRReturn{
+					Value: &spec.IRList{Type: &spec.TSeq{Elem: boxTicket, Low: spec.NatConst(0), High: spec.NatConst(0)}, Span: sp(2)},
+					Type:  &spec.TSeq{Elem: boxTicket, Low: spec.NatConst(0), High: spec.NatConst(0)},
+					Span:  sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(mod, deps, prof); !rd.HasCode(spec.ErrKind) {
+			t.Fatalf("expected F4-KIND when IRList elem Box<Ticket> contains non-Data Ticket, got: %s", rd.Error())
+		}
+	})
+
+	// 4. Recheck IRRepeat / IRBreak joins Break PC & outer linear invariance.
+	t.Run("Recheck_repeat_break_pc_and_linearity", func(t *testing.T) {
+		modPC := &spec.ModuleIR{
+			Module:  "recheck_break_pc",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "leak_break",
+				Args: []spec.ParamIR{{Name: "s", Type: secBool, Span: sp(1)}},
+				Ret:  boolTy,
+				Body: &spec.IRSeq{
+					Steps: []spec.ExprIR{
+						&spec.IRRepeat{
+							Count: 1,
+							Body: &spec.IRIf{
+								Cond: &spec.IRVar{Name: "s", Type: secBool, Span: sp(2)},
+								Then: &spec.IRBreak{Type: &spec.TPrim{Kind: spec.PrimNever}, Span: sp(2)},
+								Else: &spec.IRReturn{Value: &spec.IRConst{Kind: spec.ConstBool, Bool: false, Type: boolTy, Span: sp(3)}, Type: boolTy, Span: sp(3)},
+								Type: unitTy,
+								Span: sp(2),
+							},
+							Type: unitTy,
+							Span: sp(2),
+						},
+						&spec.IRReturn{Value: &spec.IRConst{Kind: spec.ConstBool, Bool: true, Type: boolTy, Span: sp(4)}, Type: boolTy, Span: sp(4)},
+					},
+					Type: boolTy,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(modPC, deps, prof); !rd.HasCode(spec.ErrFlow) {
+			t.Fatalf("expected F4-FLOW when IRRepeat exits via secret-PC IRBreak, got: %s", rd.Error())
+		}
+	})
+
+	// 5. Recheck IRCase propagates acc.pc back on surviving arm after early return.
+	t.Run("Recheck_ircase_pc_propagation", func(t *testing.T) {
+		modCase := &spec.ModuleIR{
+			Module:  "recheck_case_pc",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "leak_case_pc",
+				Args: []spec.ParamIR{{Name: "s", Type: secBool, Span: sp(1)}},
+				Ret:  boolTy,
+				Body: &spec.IRSeq{
+					Steps: []spec.ExprIR{
+						&spec.IRCase{
+							Scrutinees: []spec.ExprIR{&spec.IRVar{Name: "s", Type: secBool, Span: sp(2)}},
+							Arms: []spec.IRCaseArm{
+								{
+									Patterns: []spec.Pattern{&spec.LitPat{Expr: &spec.BoolLitExpr{Value: true, Span: sp(2)}, Span: sp(2)}},
+									Body:     &spec.IRReturn{Value: &spec.IRConst{Kind: spec.ConstBool, Bool: false, Type: boolTy, Span: sp(2)}, Type: boolTy, Span: sp(2)},
+									Span:     sp(2),
+								},
+								{
+									Patterns: []spec.Pattern{&spec.LitPat{Expr: &spec.BoolLitExpr{Value: false, Span: sp(3)}, Span: sp(3)}},
+									Body:     &spec.IRConst{Kind: spec.ConstUnit, Type: unitTy, Span: sp(3)},
+									Span:     sp(3),
+								},
+							},
+							Type: secBool, // label on IRCase covers scrutinee
+							Span: sp(2),
+						},
+						&spec.IRReturn{Value: &spec.IRConst{Kind: spec.ConstBool, Bool: true, Type: boolTy, Span: sp(4)}, Type: boolTy, Span: sp(4)},
+					},
+					Type: boolTy,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		// Change IRCase.Type to wrap Unit in alice label (since unit arms yield Unit).
+		modCase.Refrains[0].Body.(*spec.IRSeq).Steps[0].(*spec.IRCase).Type = spec.WrapLabel(unitTy, spec.SetLabel("alice"))
+		if rd := Recheck(modCase, deps, prof); !rd.HasCode(spec.ErrFlow) {
+			t.Fatalf("expected F4-FLOW when IRCase surviving arm has secret PC, got: %s", rd.Error())
+		}
+	})
+
+	// 6. Recheck IROpen propagates bodyEnv.pc back (matching checkOpenStmt/elabOpenExpr).
+	t.Run("Recheck_open_pc_propagation", func(t *testing.T) {
+		exUnit := &spec.TExists{
+			Binder: spec.Binder{Name: "T", Kind: spec.Kind{Tag: spec.KindData}},
+			Body:   unitTy,
+		}
+		secExUnit := spec.WrapLabel(exUnit, spec.SetLabel("alice"))
+		modOpenSec := &spec.ModuleIR{
+			Module:  "recheck_open_sec_pc",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "leak_open_sec",
+				Args: []spec.ParamIR{{Name: "ex", Type: secExUnit, Span: sp(1)}},
+				Ret:  boolTy,
+				Body: &spec.IRSeq{
+					Steps: []spec.ExprIR{
+						&spec.IROpen{
+							Target:  &spec.IRVar{Name: "ex", Type: secExUnit, Span: sp(2)},
+							Skolem:  "T$1",
+							Binding: "u",
+							Body:    &spec.IRConst{Kind: spec.ConstUnit, Type: unitTy, Span: sp(2)},
+							Type:    unitTy,
+							Span:    sp(2),
+						},
+						&spec.IRReturn{Value: &spec.IRConst{Kind: spec.ConstBool, Bool: true, Type: boolTy, Span: sp(3)}, Type: boolTy, Span: sp(3)},
+					},
+					Type: boolTy,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(modOpenSec, deps, prof); !rd.HasCode(spec.ErrFlow) {
+			t.Fatalf("expected F4-FLOW when IROpen on secret existential precedes public return, got: %s", rd.Error())
+		}
+
+		modOpenInner := &spec.ModuleIR{
+			Module:  "recheck_open_inner_ret_pc",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "leak_open_inner",
+				Args: []spec.ParamIR{
+					{Name: "ex", Type: exUnit, Span: sp(1)},
+					{Name: "s", Type: secBool, Span: sp(1)},
+				},
+				Ret: boolTy,
+				Body: &spec.IRSeq{
+					Steps: []spec.ExprIR{
+						&spec.IROpen{
+							Target:  &spec.IRVar{Name: "ex", Type: exUnit, Span: sp(2)},
+							Skolem:  "T$2",
+							Binding: "u",
+							Body: &spec.IRIf{
+								Cond: &spec.IRVar{Name: "s", Type: secBool, Span: sp(2)},
+								Then: &spec.IRReturn{Value: &spec.IRConst{Kind: spec.ConstBool, Bool: false, Type: boolTy, Span: sp(2)}, Type: boolTy, Span: sp(2)},
+								Else: &spec.IRConst{Kind: spec.ConstUnit, Type: unitTy, Span: sp(2)},
+								Type: unitTy,
+								Span: sp(2),
+							},
+							Type: unitTy,
+							Span: sp(2),
+						},
+						&spec.IRReturn{Value: &spec.IRConst{Kind: spec.ConstBool, Bool: true, Type: boolTy, Span: sp(3)}, Type: boolTy, Span: sp(3)},
+					},
+					Type: boolTy,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(modOpenInner, deps, prof); !rd.HasCode(spec.ErrFlow) {
+			t.Fatalf("expected F4-FLOW when IROpen body raises PC via secret early return, got: %s", rd.Error())
+		}
+	})
+}
+
+func TestPhase1a2RecheckTrustBoundary(t *testing.T) {
+	prof := spec.DefaultProfile()
+	deps := testDeps()
+	boolTy := &spec.TPrim{Kind: spec.PrimBool}
+	unitTy := &spec.TPrim{Kind: spec.PrimUnit}
+	secBool := &spec.TLabeled{Inner: boolTy, Label: spec.SetLabel("alice")}
+	uintTy := spec.NewUInt()
+
+	// 1. Recheck enforces CheckCoverage on IRCase -> non-exhaustive IRCase fails F4-COVER.
+	t.Run("IRCase_non_exhaustive_F4_COVER", func(t *testing.T) {
+		mod := &spec.ModuleIR{
+			Module:  "recheck_cov",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "partial",
+				Args: []spec.ParamIR{{Name: "b", Type: boolTy, Span: sp(1)}},
+				Ret:  boolTy,
+				Body: &spec.IRCase{
+					Scrutinees: []spec.ExprIR{&spec.IRVar{Name: "b", Type: boolTy, Span: sp(2)}},
+					Arms: []spec.IRCaseArm{{
+						Patterns: []spec.Pattern{&spec.LitPat{Expr: &spec.BoolLitExpr{Value: true}}},
+						Body:     &spec.IRConst{Kind: spec.ConstBool, Bool: true, Type: boolTy, Span: sp(3)},
+						Span:     sp(3),
+					}},
+					Type: boolTy,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(mod, deps, prof); !rd.HasCode(spec.ErrCover) {
+			t.Fatalf("expected F4-COVER on non-exhaustive IRCase in Recheck, got: %s", rd.Error())
+		}
+	})
+
+	// 2. Recheck verifies arithmetic ProofCerts on +, -, / (rejects stripped/forged certs with F4-PROOF).
+	t.Run("arithmetic_ProofCert_enforcement_F4_PROOF", func(t *testing.T) {
+		mkArithMod := func(op string, aTy, bTy, outTy spec.Type) *spec.ModuleIR {
+			return &spec.ModuleIR{
+				Module:  "recheck_arith_" + op,
+				Profile: prof,
+				Refrains: []spec.RefrainIR{{
+					Name: "arith",
+					Args: []spec.ParamIR{
+						{Name: "a", Type: aTy, Span: sp(1)},
+						{Name: "b", Type: bTy, Span: sp(1)},
+					},
+					Ret: outTy,
+					Body: &spec.IRReturn{
+						Value: &spec.IRPrim{
+							Op:   op,
+							Args: []spec.ExprIR{&spec.IRVar{Name: "a", Type: aTy, Span: sp(2)}, &spec.IRVar{Name: "b", Type: bTy, Span: sp(2)}},
+							Type: outTy,
+							Span: sp(2),
+						},
+						Type: outTy,
+						Span: sp(2),
+					},
+					Span: sp(1),
+				}},
+			}
+		}
+		if rd := Recheck(mkArithMod("+", uintTy, uintTy, uintTy), deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on unproved UInt+UInt overflow in Recheck, got: %s", rd.Error())
+		}
+		if rd := Recheck(mkArithMod("-", uintTy, uintTy, uintTy), deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on unproved UInt-UInt underflow in Recheck, got: %s", rd.Error())
+		}
+		if rd := Recheck(mkArithMod("/", uintTy, uintTy, uintTy), deps, prof); !rd.HasCode(spec.ErrProof) {
+			t.Fatalf("expected F4-PROOF on unproved UInt/UInt div-by-zero in Recheck, got: %s", rd.Error())
+		}
+		// Positive constant-bounded division (divisor in [1, 10]) passes cleanly.
+		posDiv := spec.NewRange(spec.NatConst(1), spec.NatConst(10))
+		if rd := Recheck(mkArithMod("/", uintTy, posDiv, uintTy), deps, prof); rd.HasErrors() {
+			t.Fatalf("expected bounded divisor [1,10] to pass Recheck, got: %s", rd.Error())
+		}
+	})
+
+	// 3. Recheck enforces 9-act grammar, wire sizes, and IFC on IRFrameSend.
+	t.Run("recheckFrameSend_9act_grammar_and_wire_sizes", func(t *testing.T) {
+		sendEff := spec.NewEffectRow([]spec.Effect{{Kind: spec.EffSend, Index: "C"}}, "")
+		sayCost := spec.CostSummary{Cumulative: map[string]*big.Int{"steps": big.NewInt(10)}, Depth: 5}
+		// (a) Empty <say> -> F4-SIZE.
+		modEmptySay := &spec.ModuleIR{
+			Module:  "rc_empty_say",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "f", Ret: unitTy, Effects: sendEff, Cost: sayCost,
+				Body: &spec.IRFrameSend{Circuit: "C", Sender: "a", Kind: "say", FrameID: "f1", Type: unitTy, Span: sp(2)},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(modEmptySay, deps, prof); !rd.HasCode(spec.ErrSize) {
+			t.Fatalf("expected F4-SIZE on empty <say> in Recheck, got: %s", rd.Error())
+		}
+		// (b) <which> citing own frame -> F4-PROTOCOL.
+		refSay := &spec.TRef{Circuit: "C", FrameID: "f1", Sender: "a", Kind: "say", Low: spec.NatConst(1), High: spec.NatConst(1)}
+		refWhich := &spec.TRef{Circuit: "C", FrameID: "f2", Sender: "a", Kind: "which", Low: spec.NatConst(0), High: spec.NatConst(0)}
+		modOwnWhich := &spec.ModuleIR{
+			Module:  "rc_own_which",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "f", Ret: unitTy, Effects: sendEff, Cost: sayCost,
+				Body: &spec.IRSeq{
+					Steps: []spec.ExprIR{
+						&spec.IRFrameSend{Target: "r1", Circuit: "C", Sender: "a", Kind: "say", Glyphs: []uint16{1}, FrameID: "f1", Type: refSay, Span: sp(2)},
+						&spec.IRFrameSend{Target: "r2", Circuit: "C", Sender: "a", Kind: "which", Ref: "r1", FrameID: "f2", NewAns: "ans1", Type: refWhich, Span: sp(3)},
+					},
+					Type: unitTy, Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(modOwnWhich, deps, prof); !rd.HasCode(spec.ErrProtocol) {
+			t.Fatalf("expected F4-PROTOCOL on <which> citing own frame in Recheck, got: %s", rd.Error())
+		}
+		// (c) <cancel> with non-empty payload -> F4-PROTOCOL.
+		refPart := &spec.TRef{Circuit: "C", FrameID: "p1", Sender: "a", Kind: "part", Low: spec.NatConst(1), High: spec.NatConst(1)}
+		refCancel := &spec.TRef{Circuit: "C", FrameID: "x1", Sender: "a", Kind: "cancel", Low: spec.NatConst(0), High: spec.NatConst(0)}
+		modNonEmptyCancel := &spec.ModuleIR{
+			Module:  "rc_cancel_nonempty",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "f", Ret: unitTy, Effects: sendEff, Cost: sayCost,
+				Body: &spec.IRSeq{
+					Steps: []spec.ExprIR{
+						&spec.IRFrameSend{Target: "p1", Circuit: "C", Sender: "a", Kind: "part", Glyphs: []uint16{1}, FrameID: "p1", NewTil: "t1", Type: refPart, Span: sp(2)},
+						&spec.IRFrameSend{Target: "x1", Circuit: "C", Sender: "a", Kind: "cancel", Glyphs: []uint16{2}, Ref: "p1", FrameID: "x1", SpentTil: "t1", Type: refCancel, Span: sp(3)},
+					},
+					Type: unitTy, Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(modNonEmptyCancel, deps, prof); !rd.HasCode(spec.ErrProtocol) {
+			t.Fatalf("expected F4-PROTOCOL on non-empty <cancel> in Recheck, got: %s", rd.Error())
+		}
+	})
+
+	// 4. Recheck enforces HasLatentSink on named refrain IRApply and nil-Uses closure calls, plus release IFC & credentials.
+	t.Run("recheckApply_latent_sink_and_release_checks", func(t *testing.T) {
+		playEff := spec.NewEffectRow([]spec.Effect{{Kind: spec.EffPlay}}, "")
+		modLatent := &spec.ModuleIR{
+			Module:  "rc_latent_refrain",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{
+				{
+					Name: "caller", Args: []spec.ParamIR{{Name: "s", Type: secBool, Span: sp(1)}},
+					Ret: unitTy, Effects: playEff,
+					Cost: spec.CostSummary{Cumulative: map[string]*big.Int{"steps": big.NewInt(2)}, Depth: 1},
+					Body: &spec.IRIf{
+						Cond: &spec.IRVar{Name: "s", Type: secBool, Span: sp(2)},
+						Then: &spec.IRApply{FnName: "beeper", Effects: playEff, Type: unitTy, Span: sp(3)},
+						Else: &spec.IRConst{Kind: spec.ConstUnit, Type: unitTy, Span: sp(3)},
+						Type: unitTy, Span: sp(2),
+					},
+					Span: sp(1),
+				},
+				{
+					Name: "beeper", Ret: unitTy, Effects: playEff,
+					Cost: spec.CostSummary{Cumulative: map[string]*big.Int{"steps": big.NewInt(2)}, Depth: 1},
+					// Even with rf.Control tampered to HasLatentSink=false, Recheck computes sinks from Body!
+					Body: &spec.IRPrim{Op: "play_cue", Effects: playEff, Type: unitTy, Span: sp(4)},
+					Span: sp(4),
+				},
+			},
+		}
+		// Must fail both with Uses wired AND with Uses == nil.
+		if rd := Recheck(modLatent, deps, prof); !rd.HasCode(spec.ErrFlow) {
+			t.Fatalf("expected F4-FLOW on latent-sink refrain call in Recheck, got: %s", rd.Error())
+		}
+		nilUsesDeps := deps
+		nilUsesDeps.Uses = nil
+		if rd := Recheck(modLatent, nilUsesDeps, prof); !rd.HasCode(spec.ErrFlow) {
+			t.Fatalf("expected F4-FLOW with nil Uses on latent-sink refrain call in Recheck, got: %s", rd.Error())
+		}
+	})
+
+	// 5. Recheck recheckScopeSmuggle catches container-wrapped IRPack and let-aliased smuggling.
+	t.Run("recheckScopeSmuggle_containers_F4_SCOPE", func(t *testing.T) {
+		exScope := &spec.TExists{
+			Binder: spec.Binder{Name: "S", Kind: spec.Kind{Tag: spec.KindScope}},
+			Body:   unitTy,
+		}
+		tupTy := &spec.TTuple{Elems: []spec.Type{exScope, boolTy}}
+		mod := &spec.ModuleIR{
+			Module:  "rc_smuggle_tuple",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "smuggle",
+				Ret:  tupTy,
+				Body: &spec.IRScope{
+					Scope: "C_local",
+					Body: &spec.IRLet{
+						Name:   "pkg",
+						BindTy: exScope,
+						Value: &spec.IRPack{
+							Witness: spec.StaticVal{Kind: spec.Kind{Tag: spec.KindScope}, Scope: "C_local"},
+							Value:   &spec.IRConst{Kind: spec.ConstUnit, Type: unitTy, Span: sp(3)},
+							Type:    exScope,
+							Span:    sp(3),
+						},
+						Body: &spec.IRTuple{
+							Elems: []spec.ExprIR{
+								&spec.IRVar{Name: "pkg", Type: exScope, Span: sp(4)},
+								&spec.IRConst{Kind: spec.ConstBool, Bool: true, Type: boolTy, Span: sp(4)},
+							},
+							Type: tupTy,
+							Span: sp(4),
+						},
+						Type: tupTy,
+						Span: sp(3),
+					},
+					Type: tupTy,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(mod, deps, prof); !rd.HasCode(spec.ErrScope) {
+			t.Fatalf("expected F4-SCOPE on container+let smuggled IRPack in Recheck, got: %s", rd.Error())
+		}
+	})
+
+	// 6. Recheck CheckCoverage handles TTuple, Option<TTuple>, and Fin<0> with real bounds.NewProver().
+	t.Run("IRCase_tuple_option_tuple_and_fin0_coverage", func(t *testing.T) {
+		realDeps := testDeps()
+		realDeps.Bounds = bounds.NewProver()
+
+		pairTy := &spec.TTuple{Elems: []spec.Type{boolTy, boolTy}}
+		optPairTy := &spec.TOption{Elem: pairTy}
+		bTrue := &spec.LitPat{Expr: &spec.BoolLitExpr{Value: true}}
+		bFalse := &spec.LitPat{Expr: &spec.BoolLitExpr{Value: false}}
+		wild := &spec.WildPat{}
+		uBody := &spec.IRConst{Kind: spec.ConstUnit, Type: unitTy, Span: sp(3)}
+
+		mkPairMod := func(arms []spec.IRCaseArm) *spec.ModuleIR {
+			return &spec.ModuleIR{
+				Module:  "rc_tuple_cov",
+				Profile: prof,
+				Refrains: []spec.RefrainIR{{
+					Name: "m_pair",
+					Args: []spec.ParamIR{{Name: "p", Type: pairTy, Span: sp(1)}},
+					Ret:  unitTy,
+					Body: &spec.IRCase{
+						Scrutinees: []spec.ExprIR{&spec.IRVar{Name: "p", Type: pairTy, Span: sp(2)}},
+						Arms:       arms,
+						Type:       unitTy,
+						Span:       sp(2),
+					},
+					Span: sp(1),
+				}},
+			}
+		}
+		exhaustivePairArms := []spec.IRCaseArm{
+			{Patterns: []spec.Pattern{&spec.TuplePat{Elems: []spec.Pattern{bTrue, wild}}}, Body: uBody, Span: sp(3)},
+			{Patterns: []spec.Pattern{&spec.TuplePat{Elems: []spec.Pattern{bFalse, bTrue}}}, Body: uBody, Span: sp(4)},
+			{Patterns: []spec.Pattern{&spec.TuplePat{Elems: []spec.Pattern{bFalse, bFalse}}}, Body: uBody, Span: sp(5)},
+		}
+		if rd := Recheck(mkPairMod(exhaustivePairArms), realDeps, prof); rd.HasErrors() {
+			t.Fatalf("expected exhaustive (Bool, Bool) IRCase to pass Recheck, got: %s", rd.Error())
+		}
+		if rd := Recheck(mkPairMod(exhaustivePairArms[:2]), realDeps, prof); !rd.HasCode(spec.ErrCover) {
+			t.Fatalf("expected F4-COVER for non-exhaustive (Bool, Bool) IRCase, got: %s", rd.Error())
+		}
+
+		mkOptPairMod := func(arms []spec.IRCaseArm) *spec.ModuleIR {
+			return &spec.ModuleIR{
+				Module:  "rc_opt_tuple_cov",
+				Profile: prof,
+				Refrains: []spec.RefrainIR{{
+					Name: "m_opt_pair",
+					Args: []spec.ParamIR{{Name: "op", Type: optPairTy, Span: sp(1)}},
+					Ret:  unitTy,
+					Body: &spec.IRCase{
+						Scrutinees: []spec.ExprIR{&spec.IRVar{Name: "op", Type: optPairTy, Span: sp(2)}},
+						Arms:       arms,
+						Type:       unitTy,
+						Span:       sp(2),
+					},
+					Span: sp(1),
+				}},
+			}
+		}
+		exhaustiveOptPairArms := []spec.IRCaseArm{
+			{Patterns: []spec.Pattern{&spec.CtorPat{Name: "Some", Args: []spec.Pattern{&spec.TuplePat{Elems: []spec.Pattern{bTrue, wild}}}}}, Body: uBody, Span: sp(3)},
+			{Patterns: []spec.Pattern{&spec.CtorPat{Name: "Some", Args: []spec.Pattern{&spec.TuplePat{Elems: []spec.Pattern{bFalse, bTrue}}}}}, Body: uBody, Span: sp(4)},
+			{Patterns: []spec.Pattern{&spec.CtorPat{Name: "Some", Args: []spec.Pattern{&spec.TuplePat{Elems: []spec.Pattern{bFalse, bFalse}}}}}, Body: uBody, Span: sp(5)},
+			{Patterns: []spec.Pattern{&spec.CtorPat{Name: "None"}}, Body: uBody, Span: sp(6)},
+		}
+		if rd := Recheck(mkOptPairMod(exhaustiveOptPairArms), realDeps, prof); rd.HasErrors() {
+			t.Fatalf("expected exhaustive Option<(Bool, Bool)> IRCase to pass Recheck, got: %s", rd.Error())
+		}
+		if rd := Recheck(mkOptPairMod(append([]spec.IRCaseArm{exhaustiveOptPairArms[0], exhaustiveOptPairArms[1]}, exhaustiveOptPairArms[3])), realDeps, prof); !rd.HasCode(spec.ErrCover) {
+			t.Fatalf("expected F4-COVER for non-exhaustive Option<(Bool, Bool)> IRCase, got: %s", rd.Error())
+		}
+
+		// Fin<0> produces an empty finite range [0, -1] (not IsOpen: true).
+		r := newRechecker(&spec.ModuleIR{Module: "fin0", Profile: prof}, realDeps, prof)
+		fin0Col := r.buildRecheckCoverageColumn(&spec.TFin{N: spec.NatConst(0)}, newRecheckEnv(spec.PureEffects(), unitTy), map[string]bool{})
+		if fin0Col.IsOpen || !fin0Col.HasRange || fin0Col.RangeLow.Sign() != 0 || fin0Col.RangeHigh.Cmp(big.NewInt(-1)) != 0 {
+			t.Fatalf("expected Fin<0> column to be closed empty range [0, -1], got %+v", fin0Col)
+		}
+		// Match on Fin<0> with a non-wildcard arm exercises splitIntRange on RangeHigh < RangeLow without F4-COVER.
+		fin0Mod := &spec.ModuleIR{
+			Module:  "rc_fin0_cov",
+			Profile: prof,
+			Refrains: []spec.RefrainIR{{
+				Name: "m_fin0",
+				Args: []spec.ParamIR{{Name: "x", Type: &spec.TFin{N: spec.NatConst(0)}, Span: sp(1)}},
+				Ret:  unitTy,
+				Body: &spec.IRCase{
+					Scrutinees: []spec.ExprIR{&spec.IRVar{Name: "x", Type: &spec.TFin{N: spec.NatConst(0)}, Span: sp(2)}},
+					Arms: []spec.IRCaseArm{
+						{Patterns: []spec.Pattern{&spec.LitPat{Expr: &spec.IntLitExpr{Raw: "0"}}}, Body: uBody, Span: sp(3)},
+					},
+					Type: unitTy,
+					Span: sp(2),
+				},
+				Span: sp(1),
+			}},
+		}
+		if rd := Recheck(fin0Mod, realDeps, prof); rd.HasCode(spec.ErrCover) {
+			t.Fatalf("expected Fin<0> not to trigger F4-COVER (empty finite domain), got: %s", rd.Error())
+		}
+	})
 }

@@ -14,7 +14,11 @@ var _ spec.UseChecker = (*Checker)(nil)
 // Checker implements Package D (wire/fari4/uses): exit-map algebra, linear/affine
 // ownership, generative scope escape, effects/authority, IFC, retry admissibility,
 // closure capture, and patch composition.
-type Checker struct{}
+type Checker struct {
+	// Optional nominal field/body resolver so ContainsCredential / Release inspect
+	// zero-arg nominal wrappers (e.g. `record CredBox { c: Credential<S> }`).
+	NominalResolver func(*spec.TNominal) []spec.Type
+}
 
 // NewChecker returns a new Fari 4 use/resource/effect/IFC checker.
 func NewChecker() *Checker {
@@ -259,6 +263,15 @@ func (c *Checker) CheckClosureCapture(once bool, captures []spec.ResourceEntry, 
 				WithOrigin(string(e.Origin))
 			if !e.ConsumedAt.IsZero() {
 				d.WithRelated(e.ConsumedAt, "previously consumed here")
+			}
+			return d
+		}
+		if e.Type != nil && ContainsCustodySecretWith(e.Type, c.NominalResolver) {
+			d := spec.NewDiag(spec.ErrFlow, span,
+				"closure cannot capture private custody secret %q (%s)", e.Binding, e.Type).
+				WithOrigin(string(e.Origin))
+			if !e.Span.IsZero() {
+				d.WithRelated(e.Span, "custody secret declared here")
 			}
 			return d
 		}

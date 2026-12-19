@@ -188,7 +188,7 @@ func (s *Stream) AppendChord(c Chord) error {
 	if s.err != nil {
 		return s.err
 	}
-	cs, err := prepareChord(s.seen, c, alphabet16)
+	cs, err := prepareChord(s.seen, c, s.alphabet)
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func (s *Stream) AppendChord(c Chord) error {
 	if _, err := streamEndOffset(s.baseOffset, rf64HeaderBytes, nextData); err != nil {
 		return err
 	}
-	if err := s.m.renderChord(s.w, cs, alphabet16); err != nil {
+	if err := s.m.renderChord(s.w, cs, s.alphabet); err != nil {
 		s.err = err
 		return err
 	}

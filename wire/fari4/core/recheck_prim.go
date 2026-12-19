@@ -1,14 +1,40 @@
 package core
 
 import (
+	"fmt"
+	"math"
+	"math/big"
+
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
+
+func (r *rechecker) recordRecheckExit(env *recheckEnv, ek spec.ExitKind, st spec.ExitState, span spec.Span) {
+	if existing, ok := env.exits[ek]; ok {
+		var j spec.ExitState
+		var d *spec.Diag
+		if r.deps.Uses != nil {
+			j, d = r.deps.Uses.JoinExits(existing, st, span)
+		} else {
+			j, d = fallbackJoinExits(existing, st, span)
+		}
+		r.addDiag(d)
+		env.exits[ek] = j
+	} else {
+		env.exits[ek] = st
+	}
+}
 
 // D3: Independent signature verification for IRPrim (arithmetic/Dim, comparisons,
 // sequences, resources, authority, proofs, IFC, and primitive work table).
 func (r *rechecker) recheckPrim(e *spec.IRPrim, env *recheckEnv) spec.Type {
 	for _, ta := range e.TypeArgs {
 		r.checkExplicitStaticVal(ta, e.Span)
+	}
+	if r.prof.Target == spec.TargetGoCustody && isGoCustodyBannedBuiltin(e.Op) {
+		r.addDiag(spec.NewDiag(spec.ErrTarget, e.Span, "Recheck: primitive %q is forbidden in go_custody", e.Op))
+	}
+	if r.prof.Target != spec.TargetGoCustody && spec.IsReservedCustodyOp(e.Op) {
+		r.addDiag(spec.NewDiag(spec.ErrTarget, e.Span, "Recheck: custody primitive %q requires go_custody target (got %s)", e.Op, r.prof.Target))
 	}
 	if tableOp := canonicalPrimTableOp(e.Op); tableOp != "" {
 		if _, ok := r.prof.PrimitiveCostOf(tableOp); !ok {
@@ -28,8 +54,8 @@ func (r *rechecker) recheckPrim(e *spec.IRPrim, env *recheckEnv) spec.Type {
 			if !okB {
 				r.addDiag(spec.NewDiag(spec.ErrType, v.Span, "Recheck: unbound variable %q in inspect", v.Name))
 			} else {
-				if _, isCred := unwrapNoLabel(boundTy).(*spec.TCredential); isCred {
-					r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: cannot inspect Credential %q", v.Name))
+				if r.containsCredential(boundTy) || r.containsCustodySecret(boundTy) {
+					r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: cannot inspect Credential or custody secret %q", v.Name))
 				}
 				if orig := env.origins[v.Name]; orig != "" {
 					if entry, live := env.delta[orig]; !live || entry.Consumed {
@@ -96,15 +122,71 @@ func (r *rechecker) recheckPrim(e *spec.IRPrim, env *recheckEnv) spec.Type {
 		argLbl = argLbl.Meet(l)
 	}
 	switch e.Op {
-	case "release", "play_cue", "play", "publish":
-		// Authorized declassification (release) and explicit sinks check labels in checkPrimSignature.
+	case "release", "releaseTally", "play_cue", "play", "publish":
+		// Authorized declassification (release, releaseTally) and explicit sinks check labels in checkPrimSignature.
 	default:
 		r.requireLabelCovers(argLbl, e.Type, "IRPrim "+e.Op, e.Span)
 	}
 	if e.Op == "try" {
+		failCode := "try"
+		for _, ef := range e.Effects.Items {
+			if ef.Kind == spec.EffFail && ef.Index != "" {
+				failCode = ef.Index
+				break
+			}
+		}
+		var errTy spec.Type
+		if len(argTys) == 1 {
+			if rt, ok := unwrapNoLabel(argTys[0]).(*spec.TResult); ok {
+				errTy = rt.Err
+				if failCode == "try" && rt.Err != nil {
+					failCode = rt.Err.String()
+				}
+			}
+		}
+		failState := env.snapshotExitState()
+		failState.PC = env.pc.Meet(argLbl)
+		for _, sl := range env.usingSlots {
+			delete(failState.Live, sl)
+		}
+		if errTy != nil && r.typeDiscipline(errTy) == spec.UseLinear {
+			errOrig := spec.OriginID(fmt.Sprintf("recheck_try_err#%s", e.Span.String()))
+			failState.Live[errOrig] = spec.ResourceEntry{
+				Origin:     errOrig,
+				Binding:    "try_err",
+				Type:       errTy,
+				Discipline: spec.UseLinear,
+				Span:       e.Span,
+			}
+		}
+		r.recordRecheckExit(env, spec.FailExit(failCode), failState, e.Span)
 		env.pc = env.pc.Meet(argLbl)
 	}
 	if e.Op == "expect" && len(e.Args) == 1 {
+		failCode := "ExpectFailed"
+		for _, ef := range e.Effects.Items {
+			if ef.Kind == spec.EffFail && ef.Index != "" {
+				failCode = ef.Index
+				break
+			}
+		}
+		failState := env.snapshotExitState()
+		failState.PC = env.pc.Meet(argLbl)
+		for _, sl := range env.usingSlots {
+			delete(failState.Live, sl)
+		}
+		r.recordRecheckExit(env, spec.FailExit(failCode), failState, e.Span)
+		if r.prof.Target == spec.TargetGoCustody {
+			if r.deps.Uses != nil {
+				if d := r.deps.Uses.CheckFlow(argLbl, env.pc, spec.PublicLabel(), e.Span, "Recheck expect"); d != nil {
+					r.addDiag(d)
+				}
+			} else if !argLbl.Meet(env.pc).FlowsTo(spec.PublicLabel()) {
+				r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: expect leaks %s to Public", argLbl.Meet(env.pc)))
+			}
+			env.control.HasLatentSink = true
+			env.control.RequiredSink = spec.PublicLabel()
+		}
 		tf, _ := extractIRCondFacts(e.Args[0])
 		for _, f := range tf {
 			env.addFact(f)
@@ -141,6 +223,11 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 			}
 		}
 		r.addDiag(spec.NewDiag(spec.ErrEffect, e.Span, "Recheck: IRPrim %q must declare effect %s", e.Op, k))
+	}
+
+	if spec.IsReservedCustodyOp(e.Op) {
+		r.recheckCustodyPrim(e, argTys, env)
+		return
 	}
 
 	switch e.Op {
@@ -194,21 +281,77 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 			return
 		}
 		switch e.Op {
-		case "+", "-":
+		case "+":
 			if !ql.Dim.Equal(qr.Dim) {
 				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: %q dimension mismatch %s vs %s", e.Op, ql.Dim, qr.Dim))
 			}
 			if !qo.Dim.Equal(ql.Dim) {
 				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: %q result dimension %s != %s", e.Op, qo.Dim, ql.Dim))
 			}
+			lo := ql.Low.Add(qr.Low)
+			hi := ql.High.Add(qr.High)
+			r.requireVerifiedProofForGoal(e.ProofIDs, spec.CLeq(hi, spec.NatConst(math.MaxUint64)), env, e.Span)
+			if !r.recheckBoundLeq(qo.Low, lo, env, e.Span) || !r.recheckBoundLeq(hi, qo.High, env, e.Span) {
+				r.addDiag(spec.NewDiag(spec.ErrBound, e.Span, "Recheck: '+' result interval [%s, %s] does not cover [%s, %s]", qo.Low, qo.High, lo, hi))
+			}
+		case "-":
+			if !ql.Dim.Equal(qr.Dim) {
+				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: %q dimension mismatch %s vs %s", e.Op, ql.Dim, qr.Dim))
+			}
+			if !qo.Dim.Equal(ql.Dim) {
+				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: %q result dimension %s != %s", e.Op, qo.Dim, ql.Dim))
+			}
+			goals := []spec.Constraint{spec.CLeq(qr.High, ql.Low)}
+			if ln, lok := irToNat(e.Args[0]); lok {
+				if rn, rok := irToNat(e.Args[1]); rok {
+					goals = append(goals, spec.CLeq(rn, ln))
+				}
+			}
+			r.requireVerifiedProofForAnyGoal(e.ProofIDs, goals, env, e.Span)
+			hi := ql.High.Sub(qr.Low)
+			if hv, hok := hi.IsConst(); hok && hv.Sign() < 0 {
+				hi = spec.NatConst(0)
+			}
+			if !r.recheckBoundLeq(hi, qo.High, env, e.Span) {
+				r.addDiag(spec.NewDiag(spec.ErrBound, e.Span, "Recheck: '-' result upper bound %s narrows %s", qo.High, hi))
+			}
 		case "*":
 			if !qo.Dim.Equal(ql.Dim.Mul(qr.Dim)) {
 				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: '*' result dimension %s != %s", qo.Dim, ql.Dim.Mul(qr.Dim)))
+			}
+			aLo, aLoC := ql.Low.IsConst()
+			aHi, aHiC := ql.High.IsConst()
+			bLo, bLoC := qr.Low.IsConst()
+			bHi, bHiC := qr.High.IsConst()
+			if aLoC && aHiC && bLoC && bHiC {
+				loVal := new(big.Int).Mul(aLo, bLo)
+				hiVal := new(big.Int).Mul(aHi, bHi)
+				if hiVal.Cmp(maxUInt64Big) > 0 {
+					r.addDiag(spec.NewDiag(spec.ErrBound, e.Span, "Recheck: '*' upper bound %s overflows UInt64", hiVal))
+				} else if !r.recheckBoundLeq(qo.Low, spec.NatBig(loVal), env, e.Span) || !r.recheckBoundLeq(spec.NatBig(hiVal), qo.High, env, e.Span) {
+					r.addDiag(spec.NewDiag(spec.ErrBound, e.Span, "Recheck: '*' result interval [%s, %s] does not cover [%s, %s]", qo.Low, qo.High, loVal, hiVal))
+				}
+			} else {
+				lo, ok1 := ql.Low.MulAffine(qr.Low)
+				hi, ok2 := ql.High.MulAffine(qr.High)
+				if !ok1 || !ok2 {
+					r.addDiag(spec.NewDiag(spec.ErrBound, e.Span, "Recheck: nonlinear multiplication outside affine index language"))
+				} else {
+					r.requireVerifiedProofForGoal(e.ProofIDs, spec.CLeq(hi, spec.NatConst(math.MaxUint64)), env, e.Span)
+					if !r.recheckBoundLeq(qo.Low, lo, env, e.Span) || !r.recheckBoundLeq(hi, qo.High, env, e.Span) {
+						r.addDiag(spec.NewDiag(spec.ErrBound, e.Span, "Recheck: '*' result interval [%s, %s] does not cover [%s, %s]", qo.Low, qo.High, lo, hi))
+					}
+				}
 			}
 		case "/":
 			if !qo.Dim.Equal(ql.Dim.Div(qr.Dim)) {
 				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: '/' result dimension %s != %s", qo.Dim, ql.Dim.Div(qr.Dim)))
 			}
+			goals := []spec.Constraint{spec.CLeq(spec.NatConst(1), qr.Low)}
+			if rn, rok := irToNat(e.Args[1]); rok {
+				goals = append(goals, spec.CLeq(spec.NatConst(1), rn))
+			}
+			r.requireVerifiedProofForAnyGoal(e.ProofIDs, goals, env, e.Span)
 		case "mod":
 			if !ql.Dim.Equal(qr.Dim) {
 				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: mod dimension mismatch %s vs %s", ql.Dim, qr.Dim))
@@ -216,9 +359,22 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 			if !qo.Dim.Equal(ql.Dim) {
 				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: mod result dimension %s != %s", qo.Dim, ql.Dim))
 			}
+			goals := []spec.Constraint{spec.CLeq(spec.NatConst(1), qr.Low)}
+			if rn, rok := irToNat(e.Args[1]); rok {
+				goals = append(goals, spec.CLeq(spec.NatConst(1), rn))
+			}
+			r.requireVerifiedProofForAnyGoal(e.ProofIDs, goals, env, e.Span)
 		case "percent_of":
 			if !ql.Dim.IsPercent() || qr.Dim.IsPercent() || !qo.Dim.Equal(qr.Dim) {
 				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: percent_of invalid dimensions %s, %s -> %s", ql.Dim, qr.Dim, qo.Dim))
+			}
+			if aHi, aHiC := ql.High.IsConst(); aHiC {
+				if bHi, bHiC := qr.High.IsConst(); bHiC {
+					hiVal := new(big.Int).Quo(new(big.Int).Mul(aHi, bHi), big.NewInt(100))
+					if hiVal.Cmp(maxUInt64Big) > 0 {
+						r.addDiag(spec.NewDiag(spec.ErrBound, e.Span, "Recheck: percent_of upper bound %s overflows UInt64", hiVal))
+					}
+				}
 			}
 		}
 
@@ -228,6 +384,16 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		}
 		needBoolOut()
 		lIn, rIn := unwrapNoLabel(argTys[0]), unwrapNoLabel(argTys[1])
+		if r.containsCredential(lIn) || r.containsCredential(rIn) ||
+			r.containsCustodySecret(lIn) || r.containsCustodySecret(rIn) ||
+			r.containsCustodyHandleOrPermit(lIn) || r.containsCustodyHandleOrPermit(rIn) {
+			r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: %q forbidden on opaque credential, permit, or custody handle (%s vs %s)", e.Op, lIn, rIn))
+			return
+		}
+		reqPred := spec.PredEq
+		if e.Op != "==" && e.Op != "!=" && e.Op != "eq" {
+			reqPred = spec.PredOrd
+		}
 		if ql, okL := lIn.(*spec.TQuantity); okL {
 			if qr, okR := rIn.(*spec.TQuantity); okR {
 				if !ql.Dim.Equal(qr.Dim) {
@@ -243,11 +409,18 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		}
 		if sl, okL := lIn.(*spec.TSeq); okL {
 			if sr, okR := rIn.(*spec.TSeq); okR && r.equalTypeInEnv(sl.Elem, sr.Elem, env) {
+				if !r.typeSatisfiesPred(sl.Elem, reqPred) {
+					r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: %q forbidden on sequence element %s (missing %s)", e.Op, sl.Elem, reqPred))
+				}
 				return
 			}
 		}
 		if !r.equalTypeInEnv(lIn, rIn, env) {
 			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: %q operand types differ: %s vs %s", e.Op, lIn, rIn))
+			return
+		}
+		if !r.typeSatisfiesPred(lIn, reqPred) {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: %q forbidden on %s (missing %s predicate)", e.Op, lIn, reqPred))
 		}
 
 	case "and", "or":
@@ -282,6 +455,55 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		}
 		if !r.equalTypeInEnv(outIn, unwrapNoLabel(rt.Ok), env) {
 			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: try result %s != Ok type %s", outIn, rt.Ok))
+		}
+
+	case "expect":
+		if !needArity(1) {
+			return
+		}
+		needEffKind(spec.EffFail)
+		if p, ok := unwrapNoLabel(argTys[0]).(*spec.TPrim); !ok || p.Kind != spec.PrimBool {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: expect arg must be Bool, got %s", argTys[0]))
+		}
+
+	case "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_percent", "checked_percent_of":
+		if !needArity(2) {
+			return
+		}
+		ql, okL := unwrapNoLabel(argTys[0]).(*spec.TQuantity)
+		qr, okR := unwrapNoLabel(argTys[1]).(*spec.TQuantity)
+		if !okL || !okR {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: %s requires Quantity operands, got %s and %s", e.Op, argTys[0], argTys[1]))
+			return
+		}
+		var resDim spec.Dim
+		switch e.Op {
+		case "checked_add", "checked_sub":
+			if !ql.Dim.Equal(qr.Dim) {
+				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: %s dimension mismatch %s vs %s", e.Op, ql.Dim, qr.Dim))
+			}
+			resDim = ql.Dim
+		case "checked_mul":
+			resDim = ql.Dim.Mul(qr.Dim)
+		case "checked_div":
+			resDim = ql.Dim.Div(qr.Dim)
+		case "checked_percent", "checked_percent_of":
+			if !ql.Dim.IsPercent() {
+				r.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "Recheck: %s requires Percent left operand, got %s", e.Op, ql.Dim))
+			}
+			resDim = qr.Dim
+		}
+		rt, okR := outIn.(*spec.TResult)
+		if !okR {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: %s must return Result<Quantity, RangeError>, got %s", e.Op, e.Type))
+			return
+		}
+		qo, okQ := unwrapNoLabel(rt.Ok).(*spec.TQuantity)
+		if !okQ || !qo.Dim.Equal(resDim) {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: %s Ok type %s does not match Quantity<%s>", e.Op, rt.Ok, resDim))
+		}
+		if en, okE := unwrapNoLabel(rt.Err).(*spec.TNominal); !okE || en.ID.Name != "RangeError" {
+			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: %s Err type must be RangeError, got %s", e.Op, rt.Err))
 		}
 
 	case "len":
@@ -394,6 +616,9 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		if nom, ok := unwrapNoLabel(argTys[0]).(*spec.TNominal); ok && nom.Opaque {
 			r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: fields() forbidden on opaque %s", nom.ID))
 		}
+		if r.containsCredential(argTys[0]) || r.containsCustodySecret(argTys[0]) || !r.isDataType(argTys[0]) {
+			r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: fields() requires pure Data record, got %s", argTys[0]))
+		}
 		if _, ok := outIn.(*spec.TRecord); !ok {
 			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: fields() must return TRecord, got %s", e.Type))
 		}
@@ -407,6 +632,22 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		}
 		if !r.equalTypeInEnv(e.Type, argTys[0], env) {
 			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: copy() result %s != %s", e.Type, argTys[0]))
+		}
+
+	case "drop":
+		if !needArity(1) {
+			return
+		}
+		if !r.typeDiscipline(argTys[0]).CanDrop() {
+			r.addDiag(spec.NewDiag(spec.ErrUse, e.Span, "Recheck: drop() on linear type %s", argTys[0]))
+		}
+
+	case "checksum":
+		if !needArity(1) {
+			return
+		}
+		if r.containsCredential(argTys[0]) || r.containsCustodySecret(argTys[0]) {
+			r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: checksum forbidden on Credential or custody secret %s", argTys[0]))
 		}
 
 	case "play_cue", "publish":
@@ -424,8 +665,16 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		}
 		if e.Op == "play_cue" {
 			needEffKind(spec.EffPlay)
+			env.control.HasLatentSink = true
+			env.control.RequiredSink = spec.PublicLabel()
 		} else {
 			needEff(spec.EffPublish, effIdx)
+			if env.control.HasLatentSink {
+				env.control.RequiredSink = unionSinkLabels(env.control.RequiredSink, sink)
+			} else {
+				env.control.HasLatentSink = true
+				env.control.RequiredSink = sink
+			}
 		}
 		if r.deps.Uses != nil {
 			if d := r.deps.Uses.CheckFlow(valLbl, env.pc, sink, e.Span, "Recheck "+e.Op); d != nil {
@@ -443,6 +692,17 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		if !ok || pm.Kind != "ReleasePermit" {
 			r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: release requires ReleasePermit, got %s", argTys[0]))
 			return
+		}
+		_, pmLbl := spec.UnwrapLabel(argTys[0])
+		if r.deps.Uses != nil {
+			if d := r.deps.Uses.CheckFlow(pmLbl, env.pc, pm.Audience, e.Span, "Recheck release"); d != nil {
+				r.addDiag(d)
+			}
+		} else if !pmLbl.Meet(env.pc).FlowsTo(pm.Audience) {
+			r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: release leaks %s to %s", pmLbl.Meet(env.pc), pm.Audience))
+		}
+		if r.containsCredential(argTys[1]) {
+			r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: release cannot declassify opaque Credential in type %s", argTys[1]))
 		}
 		needEff(spec.EffRelease, string(pm.Scope))
 		want := spec.WrapLabel(unwrapNoLabel(argTys[1]), pm.Audience)
@@ -733,6 +993,17 @@ func (r *rechecker) checkPrimSignature(e *spec.IRPrim, argTys []spec.Type, env *
 		}
 		if r.prof.Wire.StreamSymbols > 0 && !r.recheckBoundLeq(sq.High, spec.NatConst(uint64(r.prof.Wire.StreamSymbols)), env, e.Span) {
 			r.addDiag(spec.NewDiag(spec.ErrSize, e.Span, "Recheck: reemit upper bound %s exceeds stream limit %d", sq.High, r.prof.Wire.StreamSymbols))
+		}
+
+	default:
+		if r.prof.Target == spec.TargetGoCustody {
+			switch e.Op {
+			case "prefer", "neg", "expect", "get", "filter", "partition", "zip_checked", "zip_shortest",
+				"narrow", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_percent",
+				"checked_percent_of", "move":
+			default:
+				r.addDiag(spec.NewDiag(spec.ErrTarget, e.Span, "Recheck: unknown or disallowed primitive %q in go_custody", e.Op))
+			}
 		}
 	}
 }

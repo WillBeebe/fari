@@ -143,6 +143,9 @@ func (c *checker) resolveRecord(r *spec.TRecord, k *staticEnv) *spec.TRecord {
 		tail = sol.Tail
 		tailID = sol.TailID
 	}
+	if tail != "" && k != nil {
+		tail = k.resolveSkolemName(tail)
+	}
 	sort.SliceStable(fields, func(i, j int) bool { return fields[i].Name < fields[j].Name })
 	return &spec.TRecord{Fields: fields, Tail: tail, TailID: tailID}
 }
@@ -239,10 +242,20 @@ func (c *checker) resolveType(t spec.Type, k *staticEnv) spec.Type {
 		cp.Control.RequiredSink = c.resolveLabel(x.Control.RequiredSink)
 		return &cp
 	case *spec.TExists:
+		kSans := k
+		if k != nil {
+			kSans = k.clone()
+			delete(kSans.typeEqs, x.Binder.Name)
+			delete(kSans.natEqs, x.Binder.Name)
+		}
+		where := make([]spec.Predicate, len(x.Where))
+		for i, w := range x.Where {
+			where[i] = c.resolvePredicate(w, kSans)
+		}
 		return &spec.TExists{
 			Binder: x.Binder,
-			Where:  x.Where,
-			Body:   c.resolveType(x.Body, k),
+			Where:  where,
+			Body:   c.resolveType(x.Body, kSans),
 		}
 	case *spec.TLabeled:
 		return spec.WrapLabel(c.resolveType(x.Inner, k), c.resolveLabel(x.Label))
@@ -386,6 +399,11 @@ func occursMeta(id int, t spec.Type) bool {
 		}
 		return occursMeta(id, x.Ret)
 	case *spec.TExists:
+		for _, w := range x.Where {
+			if w.TypeArg != nil && occursMeta(id, w.TypeArg) {
+				return true
+			}
+		}
 		return occursMeta(id, x.Body)
 	case *spec.TLabeled:
 		return occursMeta(id, x.Inner)
@@ -651,13 +669,32 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		if !ok || !x.Binder.Kind.Equal(y.Binder.Kind) {
 			return spec.NewDiag(spec.ErrType, span, "existential type mismatch: %s vs %s", a, b)
 		}
+		if len(x.Where) != len(y.Where) {
+			return spec.NewDiag(spec.ErrType, span, "existential constraint count mismatch: %s vs %s", a, b)
+		}
+		c.skolemDepth++
+		defer func() { c.skolemDepth-- }()
 		sk := c.freshSkolem(x.Binder.Name)
+		c.registerSkolem(sk, c.skolemDepth)
+		kSk := newStaticEnv(nil)
+		if k != nil {
+			kSk = k.clone()
+		}
+		kSk.skolems[sk] = x.Binder.Kind
+		kSk.addBinder(spec.Binder{Name: sk, Kind: x.Binder.Kind, Span: span})
 		subX := newSubstMap()
 		subY := newSubstMap()
 		sv := makeRigidStaticVal(sk, x.Binder.Kind)
 		subX.bind(x.Binder.Name, sv)
 		subY.bind(y.Binder.Name, sv)
-		return c.unify(subX.applyType(x.Body), subY.applyType(y.Body), k, facts, span)
+		for i := range x.Where {
+			px := subX.applyPredicate(x.Where[i])
+			py := subY.applyPredicate(y.Where[i])
+			if d := c.unifyPredicate(px, py, kSk, facts, span); d != nil {
+				return d
+			}
+		}
+		return c.unify(subX.applyType(x.Body), subY.applyType(y.Body), kSk, facts, span)
 
 	case *spec.TLabeled:
 		y, ok := b.(*spec.TLabeled)
@@ -731,6 +768,11 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		if d := c.unifyScope(x.Mesh, y.Mesh, span); d != nil {
 			return d
 		}
+		if (x.ID != "" && y.ID != "" && x.ID != y.ID) ||
+			(x.From != "" && y.From != "" && x.From != y.From) ||
+			(x.Pool != "" && y.Pool != "" && x.Pool != y.Pool) {
+			return spec.NewDiag(spec.ErrScope, span, "round identity mismatch: %s vs %s", x, y)
+		}
 		if d := c.unifyNat(x.N, y.N, k, facts, span); d != nil {
 			return d
 		}
@@ -743,6 +785,11 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		}
 		if d := c.unifyScope(x.Mesh, y.Mesh, span); d != nil {
 			return d
+		}
+		if (x.ID != "" && y.ID != "" && x.ID != y.ID) ||
+			(x.From != "" && y.From != "" && x.From != y.From) ||
+			(x.To != "" && y.To != "" && x.To != y.To) {
+			return spec.NewDiag(spec.ErrScope, span, "reply identity mismatch: %s vs %s", x, y)
 		}
 		return c.unify(x.Payload, y.Payload, k, facts, span)
 
@@ -764,7 +811,16 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		if x.FrameID != "" && y.FrameID != "" && x.FrameID != y.FrameID {
 			return spec.NewDiag(spec.ErrScope, span, "receipt identity mismatch: %s vs %s", x, y)
 		}
-		return nil
+		if x.Sender != "" && y.Sender != "" && x.Sender != y.Sender {
+			return spec.NewDiag(spec.ErrScope, span, "receipt sender mismatch: %s vs %s", x, y)
+		}
+		if x.Kind != "" && y.Kind != "" && x.Kind != y.Kind {
+			return spec.NewDiag(spec.ErrProtocol, span, "receipt act kind mismatch: %s vs %s", x, y)
+		}
+		if d := c.unifyNat(x.Low, y.Low, k, facts, span); d != nil {
+			return d
+		}
+		return c.unifyNat(x.High, y.High, k, facts, span)
 
 	case *spec.TAnswer:
 		y, ok := b.(*spec.TAnswer)
@@ -774,7 +830,8 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		if d := c.unifyScope(x.Circuit, y.Circuit, span); d != nil {
 			return d
 		}
-		if x.FrameID != "" && y.FrameID != "" && x.FrameID != y.FrameID {
+		if (x.FrameID != "" && y.FrameID != "" && x.FrameID != y.FrameID) ||
+			(x.Peer != "" && y.Peer != "" && x.Peer != y.Peer) {
 			return spec.NewDiag(spec.ErrScope, span, "answer right identity mismatch: %s vs %s", x, y)
 		}
 		return nil
@@ -786,6 +843,10 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		}
 		if d := c.unifyScope(x.Circuit, y.Circuit, span); d != nil {
 			return d
+		}
+		if (x.Sender != "" && y.Sender != "" && x.Sender != y.Sender) ||
+			(x.FrameID != "" && y.FrameID != "" && x.FrameID != y.FrameID) {
+			return spec.NewDiag(spec.ErrScope, span, "tail identity mismatch: %s vs %s", x, y)
 		}
 		return c.unifyNat(x.AccLen, y.AccLen, k, facts, span)
 
@@ -800,12 +861,18 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		if x.Protocol != "" && y.Protocol != "" && x.Protocol != y.Protocol {
 			return spec.NewDiag(spec.ErrProtocol, span, "protocol mismatch: %s vs %s", x.Protocol, y.Protocol)
 		}
+		if x.Role != "" && y.Role != "" && x.Role != y.Role {
+			return spec.NewDiag(spec.ErrProtocol, span, "endpoint role mismatch: %s vs %s", x.Role, y.Role)
+		}
 		return c.unifyState(x.State, y.State, span)
 
 	case *spec.TPermit:
 		y, ok := b.(*spec.TPermit)
 		if !ok || x.Kind != y.Kind {
 			return spec.NewDiag(spec.ErrAuth, span, "permit mismatch: %s vs %s", a, b)
+		}
+		if x.Reusable != y.Reusable {
+			return spec.NewDiag(spec.ErrAuth, span, "permit reusability mismatch: %s vs %s", a, b)
 		}
 		if d := c.unifyScope(x.Scope, y.Scope, span); d != nil {
 			return d
@@ -953,18 +1020,311 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 }
 
 func (c *checker) solveMeta(m *spec.TMeta, other spec.Type, k *staticEnv, span spec.Span) *spec.Diag {
+	other = c.resolveType(other, k)
+	if other == nil {
+		return nil
+	}
 	if om, ok := other.(*spec.TMeta); ok && om.ID == m.ID {
 		return nil
 	}
 	if occursMeta(m.ID, other) {
 		return spec.NewDiag(spec.ErrType, span, "infinite recursive type in occurs check: ?%d = %s", m.ID, other)
 	}
+	mLvl := c.metaLevel(m.ID)
+	if d := c.checkTypeSkolemEscape(mLvl, other, span); d != nil {
+		return d
+	}
 	if m.Kind.Tag == spec.KindData {
 		if _, isMeta := other.(*spec.TMeta); !isMeta && !c.typeSatisfiesPredicate(other, spec.PredData) {
 			return spec.NewDiag(spec.ErrKind, span, "type %s does not satisfy Data kind", other)
 		}
 	}
+	c.lowerEmbeddedMetaLevels(other, mLvl)
 	m.Solution = other
+	return nil
+}
+
+func (c *checker) checkTypeSkolemEscape(maxLvl int, t spec.Type, span spec.Span) *spec.Diag {
+	if t == nil {
+		return nil
+	}
+	for sk, skLvl := range c.skolemLevels {
+		if skLvl > maxLvl && containsStaticName(t, sk) {
+			return spec.NewDiag(spec.ErrEscape, span, "existential skolem %q escapes scope into %s", sk, t)
+		}
+	}
+	return nil
+}
+
+func (c *checker) checkNamedSkolemEscape(maxLvl int, check func(sk string) bool, val string, span spec.Span) *spec.Diag {
+	for sk, skLvl := range c.skolemLevels {
+		if skLvl > maxLvl && check(sk) {
+			return spec.NewDiag(spec.ErrEscape, span, "existential skolem %q escapes scope into %s", sk, val)
+		}
+	}
+	return nil
+}
+
+func (c *checker) lowerEmbeddedMetaLevels(t spec.Type, maxLvl int) {
+	if t == nil {
+		return
+	}
+	t = spec.Deref(t)
+	switch x := t.(type) {
+	case *spec.TMeta:
+		c.lowerMetaLevel(x.ID, maxLvl)
+	case *spec.TQuantity:
+		c.lowerNatMetas(x.Low, maxLvl)
+		c.lowerNatMetas(x.High, maxLvl)
+		if isMetaName(x.Dim.Var) {
+			c.lowerNamedMetaLevel(x.Dim.Var, maxLvl)
+		}
+	case *spec.TFin:
+		c.lowerNatMetas(x.N, maxLvl)
+	case *spec.TSeq:
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+		c.lowerNatMetas(x.Low, maxLvl)
+		c.lowerNatMetas(x.High, maxLvl)
+	case *spec.TBytes:
+		c.lowerNatMetas(x.Low, maxLvl)
+		c.lowerNatMetas(x.High, maxLvl)
+	case *spec.TTuple:
+		for _, e := range x.Elems {
+			c.lowerEmbeddedMetaLevels(e, maxLvl)
+		}
+	case *spec.TRecord:
+		if x.TailID > 0 {
+			c.lowerRowMetaLevel(x.TailID, maxLvl)
+		}
+		if isMetaName(x.Tail) {
+			c.lowerNamedMetaLevel(x.Tail, maxLvl)
+		}
+		for _, f := range x.Fields {
+			c.lowerEmbeddedMetaLevels(f.Type, maxLvl)
+		}
+	case *spec.TOption:
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+	case *spec.TResult:
+		c.lowerEmbeddedMetaLevels(x.Ok, maxLvl)
+		c.lowerEmbeddedMetaLevels(x.Err, maxLvl)
+	case *spec.TNominal:
+		for _, a := range x.Args {
+			switch a.Kind.Tag {
+			case spec.KindType, spec.KindData:
+				c.lowerEmbeddedMetaLevels(a.Type, maxLvl)
+			case spec.KindNat:
+				c.lowerNatMetas(a.Nat, maxLvl)
+			case spec.KindDim:
+				if isMetaName(a.Dim.Var) {
+					c.lowerNamedMetaLevel(a.Dim.Var, maxLvl)
+				}
+			case spec.KindRow:
+				c.lowerEmbeddedMetaLevels(a.Row, maxLvl)
+			case spec.KindEffects:
+				if isMetaName(a.Effects.Tail) {
+					c.lowerNamedMetaLevel(a.Effects.Tail, maxLvl)
+				}
+			case spec.KindLabel:
+				if a.Label.Kind == spec.LabelVar && isMetaName(a.Label.Var) {
+					c.lowerNamedMetaLevel(a.Label.Var, maxLvl)
+				}
+			case spec.KindScope:
+				if isMetaName(string(a.Scope)) {
+					c.lowerNamedMetaLevel(string(a.Scope), maxLvl)
+				}
+			case spec.KindState:
+				if isMetaName(a.State) {
+					c.lowerNamedMetaLevel(a.State, maxLvl)
+				}
+			}
+		}
+	case *spec.TFn:
+		for _, p := range x.Params {
+			c.lowerEmbeddedMetaLevels(p, maxLvl)
+		}
+		c.lowerEmbeddedMetaLevels(x.Ret, maxLvl)
+		if isMetaName(x.Effects.Tail) {
+			c.lowerNamedMetaLevel(x.Effects.Tail, maxLvl)
+		}
+		if x.Control.CaptureLabel.Kind == spec.LabelVar && isMetaName(x.Control.CaptureLabel.Var) {
+			c.lowerNamedMetaLevel(x.Control.CaptureLabel.Var, maxLvl)
+		}
+		if x.Control.RequiredSink.Kind == spec.LabelVar && isMetaName(x.Control.RequiredSink.Var) {
+			c.lowerNamedMetaLevel(x.Control.RequiredSink.Var, maxLvl)
+		}
+	case *spec.TExists:
+		for _, w := range x.Where {
+			if w.TypeArg != nil {
+				c.lowerEmbeddedMetaLevels(w.TypeArg, maxLvl)
+			}
+			if w.Constraint != nil {
+				c.lowerConstraintMetas(*w.Constraint, maxLvl)
+			}
+		}
+		c.lowerEmbeddedMetaLevels(x.Body, maxLvl)
+	case *spec.TLabeled:
+		if x.Label.Kind == spec.LabelVar && isMetaName(x.Label.Var) {
+			c.lowerNamedMetaLevel(x.Label.Var, maxLvl)
+		}
+		c.lowerEmbeddedMetaLevels(x.Inner, maxLvl)
+	case *spec.TIndex:
+		c.lowerEmbeddedMetaLevels(x.Key, maxLvl)
+		c.lowerEmbeddedMetaLevels(x.Value, maxLvl)
+		c.lowerNatMetas(x.Cap, maxLvl)
+	case *spec.TSet:
+		c.lowerEmbeddedMetaLevels(x.Key, maxLvl)
+		c.lowerNatMetas(x.Cap, maxLvl)
+	case *spec.TTree:
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+		c.lowerNatMetas(x.Depth, maxLvl)
+		c.lowerNatMetas(x.Nodes, maxLvl)
+	case *spec.TRef:
+		if isMetaName(string(x.Circuit)) {
+			c.lowerNamedMetaLevel(string(x.Circuit), maxLvl)
+		}
+		c.lowerNatMetas(x.Low, maxLvl)
+		c.lowerNatMetas(x.High, maxLvl)
+	case *spec.TTail:
+		if isMetaName(string(x.Circuit)) {
+			c.lowerNamedMetaLevel(string(x.Circuit), maxLvl)
+		}
+		c.lowerNatMetas(x.AccLen, maxLvl)
+	case *spec.TEndpoint:
+		if isMetaName(string(x.Circuit)) {
+			c.lowerNamedMetaLevel(string(x.Circuit), maxLvl)
+		}
+		if isMetaName(x.State) {
+			c.lowerNamedMetaLevel(x.State, maxLvl)
+		}
+	case *spec.TTicket:
+		if isMetaName(string(x.Mesh)) {
+			c.lowerNamedMetaLevel(string(x.Mesh), maxLvl)
+		}
+		c.lowerEmbeddedMetaLevels(x.Payload, maxLvl)
+	case *spec.TRound:
+		if isMetaName(string(x.Mesh)) {
+			c.lowerNamedMetaLevel(string(x.Mesh), maxLvl)
+		}
+		c.lowerNatMetas(x.N, maxLvl)
+		c.lowerEmbeddedMetaLevels(x.Payload, maxLvl)
+	case *spec.TReply:
+		if isMetaName(string(x.Mesh)) {
+			c.lowerNamedMetaLevel(string(x.Mesh), maxLvl)
+		}
+		c.lowerEmbeddedMetaLevels(x.Payload, maxLvl)
+	case *spec.TSnapshot:
+		if isMetaName(string(x.Scope)) {
+			c.lowerNamedMetaLevel(string(x.Scope), maxLvl)
+		}
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+	case *spec.TPatch:
+		if isMetaName(string(x.Scope)) {
+			c.lowerNamedMetaLevel(string(x.Scope), maxLvl)
+		}
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+	case *spec.TEvent:
+		if isMetaName(string(x.Scope)) {
+			c.lowerNamedMetaLevel(string(x.Scope), maxLvl)
+		}
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+	case *spec.TAudio:
+		c.lowerNatMetas(x.Rate, maxLvl)
+		c.lowerNatMetas(x.Channels, maxLvl)
+		c.lowerNatMetas(x.Frames, maxLvl)
+	case *spec.TCodec:
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+		c.lowerEmbeddedMetaLevels(x.Alphabet, maxLvl)
+		c.lowerNatMetas(x.Low, maxLvl)
+		c.lowerNatMetas(x.High, maxLvl)
+	case *spec.TPreserved:
+		c.lowerEmbeddedMetaLevels(x.Elem, maxLvl)
+	}
+}
+
+func (c *checker) lowerNatMetas(n spec.NatExpr, maxLvl int) {
+	for _, t := range n.Terms {
+		if isMetaName(t.Var) {
+			c.lowerNamedMetaLevel(t.Var, maxLvl)
+		}
+	}
+}
+
+func (c *checker) lowerConstraintMetas(con spec.Constraint, maxLvl int) {
+	c.lowerNatMetas(con.Left, maxLvl)
+	c.lowerNatMetas(con.Right, maxLvl)
+	for _, ch := range con.Children {
+		c.lowerConstraintMetas(ch, maxLvl)
+	}
+}
+
+func (c *checker) resolvePredicate(p spec.Predicate, k *staticEnv) spec.Predicate {
+	out := p
+	if p.TypeArg != nil {
+		out.TypeArg = c.resolveType(p.TypeArg, k)
+	}
+	if p.Constraint != nil {
+		rc := c.resolveConstraint(*p.Constraint, k)
+		out.Constraint = &rc
+	}
+	return out
+}
+
+func (c *checker) resolveConstraint(con spec.Constraint, k *staticEnv) spec.Constraint {
+	out := con
+	switch con.Tag {
+	case spec.ConLeq, spec.ConEq, spec.ConNeq:
+		out.Left = c.resolveNat(con.Left, k)
+		out.Right = c.resolveNat(con.Right, k)
+	case spec.ConMod:
+		out.Left = c.resolveNat(con.Left, k)
+	case spec.ConAnd, spec.ConOr, spec.ConNot:
+		out.Children = make([]spec.Constraint, len(con.Children))
+		for i, ch := range con.Children {
+			out.Children[i] = c.resolveConstraint(ch, k)
+		}
+	}
+	return out
+}
+
+func (c *checker) unifyPredicate(px, py spec.Predicate, k *staticEnv, facts []spec.Constraint, span spec.Span) *spec.Diag {
+	if px.Kind != py.Kind || px.Field != py.Field || (px.Constraint == nil) != (py.Constraint == nil) {
+		return spec.NewDiag(spec.ErrType, span, "existential predicate mismatch")
+	}
+	if px.RowVar != "" || py.RowVar != "" {
+		if d := c.unifyRecord(&spec.TRecord{Tail: px.RowVar}, &spec.TRecord{Tail: py.RowVar}, k, facts, span); d != nil {
+			return d
+		}
+	}
+	if px.TypeArg != nil || py.TypeArg != nil {
+		if d := c.unify(px.TypeArg, py.TypeArg, k, facts, span); d != nil {
+			return d
+		}
+	}
+	if px.Constraint != nil {
+		return c.unifyConstraint(*px.Constraint, *py.Constraint, k, facts, span)
+	}
+	return nil
+}
+
+func (c *checker) unifyConstraint(a, b spec.Constraint, k *staticEnv, facts []spec.Constraint, span spec.Span) *spec.Diag {
+	if a.Tag != b.Tag || a.Mod != b.Mod || a.Rem != b.Rem || len(a.Children) != len(b.Children) {
+		return spec.NewDiag(spec.ErrBound, span, "existential constraint mismatch: %s vs %s", a, b)
+	}
+	if a.Tag == spec.ConLeq || a.Tag == spec.ConEq || a.Tag == spec.ConNeq || a.Tag == spec.ConMod {
+		if d := c.unifyNat(a.Left, b.Left, k, facts, span); d != nil {
+			return d
+		}
+		if a.Tag != spec.ConMod {
+			if d := c.unifyNat(a.Right, b.Right, k, facts, span); d != nil {
+				return d
+			}
+		}
+	}
+	for i := range a.Children {
+		if d := c.unifyConstraint(a.Children[i], b.Children[i], k, facts, span); d != nil {
+			return d
+		}
+	}
 	return nil
 }
 
@@ -1066,6 +1426,11 @@ func (c *checker) unifyRecord(a, b *spec.TRecord, k *staticEnv, facts []spec.Con
 			}
 		}
 		shared := c.freshRowMeta()
+		minLvl := c.rowMetaLevel(a.TailID)
+		if bLvl := c.rowMetaLevel(b.TailID); bLvl < minLvl {
+			minLvl = bLvl
+		}
+		c.lowerRowMetaLevel(shared, minLvl)
 		for lbl := range c.rowMetaLack[a.TailID] {
 			c.addRowMetaLacks(shared, lbl)
 		}
@@ -1078,8 +1443,18 @@ func (c *checker) unifyRecord(a, b *spec.TRecord, k *staticEnv, facts []spec.Con
 		for _, f := range onlyB {
 			c.addRowMetaLacks(shared, f.Name)
 		}
-		c.rowMetaSol[a.TailID] = &spec.TRecord{Fields: onlyB, TailID: shared}
-		c.rowMetaSol[b.TailID] = &spec.TRecord{Fields: onlyA, TailID: shared}
+		solA := &spec.TRecord{Fields: onlyB, TailID: shared}
+		solB := &spec.TRecord{Fields: onlyA, TailID: shared}
+		if d := c.checkTypeSkolemEscape(c.rowMetaLevel(a.TailID), solA, span); d != nil {
+			return d
+		}
+		if d := c.checkTypeSkolemEscape(c.rowMetaLevel(b.TailID), solB, span); d != nil {
+			return d
+		}
+		c.lowerEmbeddedMetaLevels(solA, c.rowMetaLevel(a.TailID))
+		c.lowerEmbeddedMetaLevels(solB, c.rowMetaLevel(b.TailID))
+		c.rowMetaSol[a.TailID] = solA
+		c.rowMetaSol[b.TailID] = solB
 		return nil
 	}
 
@@ -1096,7 +1471,12 @@ func (c *checker) unifyRecord(a, b *spec.TRecord, k *staticEnv, facts []spec.Con
 				return spec.NewDiag(spec.ErrRow, span, "recursive row occurs check failed on field %q", f.Name)
 			}
 		}
-		c.rowMetaSol[a.TailID] = &spec.TRecord{Fields: onlyB, Tail: b.Tail}
+		solA := &spec.TRecord{Fields: onlyB, Tail: b.Tail}
+		if d := c.checkTypeSkolemEscape(c.rowMetaLevel(a.TailID), solA, span); d != nil {
+			return d
+		}
+		c.lowerEmbeddedMetaLevels(solA, c.rowMetaLevel(a.TailID))
+		c.rowMetaSol[a.TailID] = solA
 		return nil
 	}
 
@@ -1113,7 +1493,12 @@ func (c *checker) unifyRecord(a, b *spec.TRecord, k *staticEnv, facts []spec.Con
 				return spec.NewDiag(spec.ErrRow, span, "recursive row occurs check failed on field %q", f.Name)
 			}
 		}
-		c.rowMetaSol[b.TailID] = &spec.TRecord{Fields: onlyA, Tail: a.Tail}
+		solB := &spec.TRecord{Fields: onlyA, Tail: a.Tail}
+		if d := c.checkTypeSkolemEscape(c.rowMetaLevel(b.TailID), solB, span); d != nil {
+			return d
+		}
+		c.lowerEmbeddedMetaLevels(solB, c.rowMetaLevel(b.TailID))
+		c.rowMetaSol[b.TailID] = solB
 		return nil
 	}
 
@@ -1131,12 +1516,23 @@ func (c *checker) unifyDim(a, b spec.Dim, span spec.Span) *spec.Diag {
 		if dimMentions(b, a.Var) {
 			return spec.NewDiag(spec.ErrUnit, span, "cyclic dimension equation %s = %s", a, b)
 		}
+		lvl := c.namedMetaLevel(a.Var)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return dimMentions(b, sk) }, b.String(), span); d != nil {
+			return d
+		}
+		if isMetaName(b.Var) {
+			c.lowerNamedMetaLevel(b.Var, lvl)
+		}
 		c.dimMetaSol[a.Var] = b
 		return nil
 	}
 	if isMetaName(b.Var) {
 		if dimMentions(a, b.Var) {
 			return spec.NewDiag(spec.ErrUnit, span, "cyclic dimension equation %s = %s", b, a)
+		}
+		lvl := c.namedMetaLevel(b.Var)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return dimMentions(a, sk) }, a.String(), span); d != nil {
+			return d
 		}
 		c.dimMetaSol[b.Var] = a
 		return nil
@@ -1160,6 +1556,11 @@ func (c *checker) unifyNat(a, b spec.NatExpr, k *staticEnv, facts []spec.Constra
 		if natMentions(b, mv) {
 			return spec.NewDiag(spec.ErrBound, span, "cyclic Nat equation %s == %s", a, b)
 		}
+		lvl := c.namedMetaLevel(mv)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return natMentions(b, sk) }, b.String(), span); d != nil {
+			return d
+		}
+		c.lowerNatMetas(b, lvl)
 		c.natMetaSol[mv] = b
 		return nil
 	}
@@ -1167,6 +1568,11 @@ func (c *checker) unifyNat(a, b spec.NatExpr, k *staticEnv, facts []spec.Constra
 		if natMentions(a, mv) {
 			return spec.NewDiag(spec.ErrBound, span, "cyclic Nat equation %s == %s", a, b)
 		}
+		lvl := c.namedMetaLevel(mv)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return natMentions(a, sk) }, a.String(), span); d != nil {
+			return d
+		}
+		c.lowerNatMetas(a, lvl)
 		c.natMetaSol[mv] = a
 		return nil
 	}
@@ -1196,10 +1602,21 @@ func (c *checker) unifyLabel(a, b spec.Label, span spec.Span) *spec.Diag {
 		return nil
 	}
 	if a.Kind == spec.LabelVar && isMetaName(a.Var) {
+		lvl := c.namedMetaLevel(a.Var)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return labelMentions(b, sk) }, b.String(), span); d != nil {
+			return d
+		}
+		if b.Kind == spec.LabelVar && isMetaName(b.Var) {
+			c.lowerNamedMetaLevel(b.Var, lvl)
+		}
 		c.lblMetaSol[a.Var] = b
 		return nil
 	}
 	if b.Kind == spec.LabelVar && isMetaName(b.Var) {
+		lvl := c.namedMetaLevel(b.Var)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return labelMentions(a, sk) }, a.String(), span); d != nil {
+			return d
+		}
 		c.lblMetaSol[b.Var] = a
 		return nil
 	}
@@ -1213,10 +1630,21 @@ func (c *checker) unifyScope(a, b spec.ScopeID, span spec.Span) *spec.Diag {
 		return nil
 	}
 	if isMetaName(string(a)) {
+		lvl := c.namedMetaLevel(string(a))
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return string(b) == sk }, string(b), span); d != nil {
+			return d
+		}
+		if isMetaName(string(b)) {
+			c.lowerNamedMetaLevel(string(b), lvl)
+		}
 		c.scpMetaSol[string(a)] = b
 		return nil
 	}
 	if isMetaName(string(b)) {
+		lvl := c.namedMetaLevel(string(b))
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return string(a) == sk }, string(a), span); d != nil {
+			return d
+		}
 		c.scpMetaSol[string(b)] = a
 		return nil
 	}
@@ -1230,10 +1658,21 @@ func (c *checker) unifyState(a, b string, span spec.Span) *spec.Diag {
 		return nil
 	}
 	if isMetaName(a) {
+		lvl := c.namedMetaLevel(a)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return b == sk }, b, span); d != nil {
+			return d
+		}
+		if isMetaName(b) {
+			c.lowerNamedMetaLevel(b, lvl)
+		}
 		c.stMetaSol[a] = b
 		return nil
 	}
 	if isMetaName(b) {
+		lvl := c.namedMetaLevel(b)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return a == sk }, a, span); d != nil {
+			return d
+		}
 		c.stMetaSol[b] = a
 		return nil
 	}
@@ -1251,12 +1690,26 @@ func (c *checker) unifyEffectRow(a, b spec.EffectRow, span spec.Span) *spec.Diag
 		if effMentions(b, a.Tail) {
 			return spec.NewDiag(spec.ErrEffect, span, "cyclic effect row %s = %s", a, b)
 		}
+		lvl := c.namedMetaLevel(a.Tail)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return effMentions(b, sk) }, b.String(), span); d != nil {
+			return d
+		}
+		if isMetaName(b.Tail) {
+			c.lowerNamedMetaLevel(b.Tail, lvl)
+		}
 		c.effMetaSol[a.Tail] = b
 		return nil
 	}
 	if len(b.Items) == 0 && isMetaName(b.Tail) {
 		if effMentions(a, b.Tail) {
 			return spec.NewDiag(spec.ErrEffect, span, "cyclic effect row %s = %s", b, a)
+		}
+		lvl := c.namedMetaLevel(b.Tail)
+		if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return effMentions(a, sk) }, a.String(), span); d != nil {
+			return d
+		}
+		if isMetaName(a.Tail) {
+			c.lowerNamedMetaLevel(a.Tail, lvl)
 		}
 		c.effMetaSol[b.Tail] = a
 		return nil
@@ -1281,16 +1734,37 @@ func (c *checker) unifyEffectRow(a, b spec.EffectRow, span spec.Span) *spec.Diag
 			return spec.NewDiag(spec.ErrEffect, span, "effect row mismatch: %s vs %s", a, b)
 		}
 		fresh := c.freshEffMeta()
-		c.effMetaSol[a.Tail] = spec.NewEffectRow(onlyB, fresh)
-		c.effMetaSol[b.Tail] = spec.NewEffectRow(onlyA, fresh)
+		minLvl := c.namedMetaLevel(a.Tail)
+		if bLvl := c.namedMetaLevel(b.Tail); bLvl < minLvl {
+			minLvl = bLvl
+		}
+		c.lowerNamedMetaLevel(fresh, minLvl)
+		solA := spec.NewEffectRow(onlyB, fresh)
+		solB := spec.NewEffectRow(onlyA, fresh)
+		if d := c.checkNamedSkolemEscape(c.namedMetaLevel(a.Tail), func(sk string) bool { return effMentions(solA, sk) }, solA.String(), span); d != nil {
+			return d
+		}
+		if d := c.checkNamedSkolemEscape(c.namedMetaLevel(b.Tail), func(sk string) bool { return effMentions(solB, sk) }, solB.String(), span); d != nil {
+			return d
+		}
+		c.effMetaSol[a.Tail] = solA
+		c.effMetaSol[b.Tail] = solB
 		return nil
 	}
 	if isMetaName(a.Tail) && len(onlyA) == 0 {
-		c.effMetaSol[a.Tail] = spec.NewEffectRow(onlyB, b.Tail)
+		solA := spec.NewEffectRow(onlyB, b.Tail)
+		if d := c.checkNamedSkolemEscape(c.namedMetaLevel(a.Tail), func(sk string) bool { return effMentions(solA, sk) }, solA.String(), span); d != nil {
+			return d
+		}
+		c.effMetaSol[a.Tail] = solA
 		return nil
 	}
 	if isMetaName(b.Tail) && len(onlyB) == 0 {
-		c.effMetaSol[b.Tail] = spec.NewEffectRow(onlyA, a.Tail)
+		solB := spec.NewEffectRow(onlyA, a.Tail)
+		if d := c.checkNamedSkolemEscape(c.namedMetaLevel(b.Tail), func(sk string) bool { return effMentions(solB, sk) }, solB.String(), span); d != nil {
+			return d
+		}
+		c.effMetaSol[b.Tail] = solB
 		return nil
 	}
 	return spec.NewDiag(spec.ErrEffect, span, "effect row mismatch: %s vs %s", a, b).
@@ -1316,7 +1790,15 @@ func (c *checker) subEffectRow(actual, allowed spec.EffectRow, span spec.Span) *
 			nextTail = c.freshEffMeta()
 		}
 		if len(missing) > 0 || actual.Tail != "" {
-			c.effMetaSol[allowed.Tail] = spec.NewEffectRow(missing, nextTail)
+			sol := spec.NewEffectRow(missing, nextTail)
+			lvl := c.namedMetaLevel(allowed.Tail)
+			if d := c.checkNamedSkolemEscape(lvl, func(sk string) bool { return effMentions(sol, sk) }, sol.String(), span); d != nil {
+				return d
+			}
+			if isMetaName(nextTail) {
+				c.lowerNamedMetaLevel(nextTail, lvl)
+			}
+			c.effMetaSol[allowed.Tail] = sol
 		}
 		return nil
 	}

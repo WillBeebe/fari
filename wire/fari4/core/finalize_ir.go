@@ -5,75 +5,339 @@ import (
 )
 
 func (c *checker) checkScopeSmuggleIR(ir spec.ExprIR, scopeID spec.ScopeID) {
+	checkScopeSmuggleWalk(ir, scopeID, map[string]bool{}, true, "", c.addDiag)
+}
+
+// checkScopeSmuggleWalk walks container and control IR nodes for both Check and
+// Recheck, rejecting any existential pack or closure capturing scopeID that escapes
+// via direct result, container literal, let-bound alias, return, or fail payload,
+// while permitting purely local closures used inside the scope.
+func checkScopeSmuggleWalk(
+	ir spec.ExprIR,
+	scopeID spec.ScopeID,
+	smuggled map[string]bool,
+	escaping bool,
+	prefix string,
+	addDiag func(*spec.Diag),
+) {
 	if ir == nil || scopeID == "" {
 		return
 	}
-	checkVal := func(v spec.ExprIR) {
-		if v == nil {
-			return
+	switch e := ir.(type) {
+	case *spec.IRPack:
+		if escaping && e.Witness.Kind.Tag == spec.KindScope && e.Witness.Scope == scopeID {
+			addDiag(spec.NewDiag(
+				spec.ErrScope,
+				e.Span,
+				"%sexistential package cannot smuggle live scope %s outside its lifetime",
+				prefix, scopeID,
+			))
 		}
-		if pk, ok := v.(*spec.IRPack); ok {
-			if pk.Witness.Kind.Tag == spec.KindScope && pk.Witness.Scope == scopeID {
-				c.addDiag(spec.NewDiag(
-					spec.ErrScope,
-					pk.Span,
-					"existential package cannot smuggle live scope %s outside its lifetime",
-					scopeID,
-				))
-			}
-			if cl, okC := pk.Value.(*spec.IRClosure); okC {
-				for _, capItem := range cl.Captures {
-					if sc, has := typeScopeID(capItem.Type); has && sc == scopeID {
-						c.addDiag(spec.NewDiag(
-							spec.ErrScope,
-							cl.Span,
-							"existential closure capturing %s resource %q cannot escape scope %s",
-							capItem.Type, capItem.Name, scopeID,
-						))
-					}
-				}
-			}
-		}
-		if cl, ok := v.(*spec.IRClosure); ok {
-			for _, capItem := range cl.Captures {
-				if sc, has := typeScopeID(capItem.Type); has && sc == scopeID {
-					c.addDiag(spec.NewDiag(
+		checkScopeSmuggleWalk(e.Value, scopeID, smuggled, escaping, prefix, addDiag)
+	case *spec.IRClosure:
+		if escaping {
+			for _, capItem := range e.Captures {
+				if containsStaticName(capItem.Type, string(scopeID)) || smuggled[capItem.Name] {
+					addDiag(spec.NewDiag(
 						spec.ErrScope,
-						cl.Span,
-						"closure capturing %s resource %q cannot escape scope %s",
-						capItem.Type, capItem.Name, scopeID,
+						e.Span,
+						"%sclosure capturing %s resource %q cannot escape scope %s",
+						prefix, capItem.Type, capItem.Name, scopeID,
 					))
 				}
 			}
+			closureSmuggled := cloneSmuggledWithoutParams(smuggled, e.Params)
+			checkScopeSmuggleWalk(e.Body, scopeID, closureSmuggled, true, prefix, addDiag)
 		}
-	}
-	checkVal(ir)
-	switch e := ir.(type) {
+	case *spec.IRVar:
+		if escaping && smuggled[e.Name] {
+			addDiag(spec.NewDiag(spec.ErrScope, e.Span, "%svalue %q smuggling scope %s cannot escape scope %s", prefix, e.Name, scopeID, scopeID))
+		}
+	case *spec.IRCopy:
+		if escaping && smuggled[e.Name] {
+			addDiag(spec.NewDiag(spec.ErrScope, e.Span, "%svalue %q smuggling scope %s cannot escape scope %s", prefix, e.Name, scopeID, scopeID))
+		}
+	case *spec.IRMove:
+		if escaping && smuggled[e.Name] {
+			addDiag(spec.NewDiag(spec.ErrScope, e.Span, "%svalue %q smuggling scope %s cannot escape scope %s", prefix, e.Name, scopeID, scopeID))
+		}
 	case *spec.IRReturn:
-		checkVal(e.Value)
-		c.checkScopeSmuggleIR(e.Value, scopeID)
+		checkScopeSmuggleWalk(e.Value, scopeID, smuggled, true, prefix, addDiag)
 	case *spec.IRLet:
-		c.checkScopeSmuggleIR(e.Body, scopeID)
+		checkScopeSmuggleWalk(e.Value, scopeID, smuggled, false, prefix, addDiag)
+		nextSmuggled := make(map[string]bool, len(smuggled)+1)
+		for k, v := range smuggled {
+			nextSmuggled[k] = v
+		}
+		if exprSmugglesScope(e.Value, scopeID, smuggled) {
+			nextSmuggled[e.Name] = true
+		} else {
+			delete(nextSmuggled, e.Name)
+		}
+		checkScopeSmuggleWalk(e.Body, scopeID, nextSmuggled, escaping, prefix, addDiag)
 	case *spec.IRSeq:
-		if len(e.Steps) > 0 {
-			for _, st := range e.Steps {
-				if ret, ok := st.(*spec.IRReturn); ok {
-					checkVal(ret.Value)
-					c.checkScopeSmuggleIR(ret.Value, scopeID)
-				}
-			}
-			c.checkScopeSmuggleIR(e.Steps[len(e.Steps)-1], scopeID)
+		for i, st := range e.Steps {
+			isLast := i == len(e.Steps)-1
+			checkScopeSmuggleWalk(st, scopeID, smuggled, escaping && isLast, prefix, addDiag)
 		}
 	case *spec.IRIf:
-		c.checkScopeSmuggleIR(e.Then, scopeID)
-		c.checkScopeSmuggleIR(e.Else, scopeID)
+		checkScopeSmuggleWalk(e.Cond, scopeID, smuggled, false, prefix, addDiag)
+		checkScopeSmuggleWalk(e.Then, scopeID, smuggled, escaping, prefix, addDiag)
+		checkScopeSmuggleWalk(e.Else, scopeID, smuggled, escaping, prefix, addDiag)
 	case *spec.IRCase:
-		for _, a := range e.Arms {
-			c.checkScopeSmuggleIR(a.Body, scopeID)
+		scrutSmuggles := false
+		for _, sc := range e.Scrutinees {
+			checkScopeSmuggleWalk(sc, scopeID, smuggled, false, prefix, addDiag)
+			if exprSmugglesScope(sc, scopeID, smuggled) {
+				scrutSmuggles = true
+			}
 		}
+		for _, a := range e.Arms {
+			checkScopeSmuggleWalk(a.Guard, scopeID, smuggled, false, prefix, addDiag)
+			armSmuggled := smuggled
+			if len(a.Bindings) > 0 {
+				armSmuggled = make(map[string]bool, len(smuggled)+len(a.Bindings))
+				for k, v := range smuggled {
+					armSmuggled[k] = v
+				}
+				for _, b := range a.Bindings {
+					if scrutSmuggles && !isScopeInertPrim(b.Type) {
+						armSmuggled[b.Name] = true
+					} else {
+						delete(armSmuggled, b.Name)
+					}
+				}
+			}
+			checkScopeSmuggleWalk(a.Body, scopeID, armSmuggled, escaping, prefix, addDiag)
+		}
+	case *spec.IRTuple:
+		for _, el := range e.Elems {
+			checkScopeSmuggleWalk(el, scopeID, smuggled, escaping, prefix, addDiag)
+		}
+	case *spec.IRList:
+		for _, el := range e.Elems {
+			checkScopeSmuggleWalk(el, scopeID, smuggled, escaping, prefix, addDiag)
+		}
+	case *spec.IRRecord:
+		for _, f := range e.Fields {
+			checkScopeSmuggleWalk(f.Value, scopeID, smuggled, escaping, prefix, addDiag)
+		}
+	case *spec.IRCtor:
+		for _, a := range e.Args {
+			checkScopeSmuggleWalk(a, scopeID, smuggled, escaping, prefix, addDiag)
+		}
+	case *spec.IRField:
+		checkScopeSmuggleWalk(e.Target, scopeID, smuggled, escaping, prefix, addDiag)
 	case *spec.IRCoerce:
-		checkVal(e.Value)
+		checkScopeSmuggleWalk(e.Value, scopeID, smuggled, escaping, prefix, addDiag)
+	case *spec.IRApply:
+		argEsc := escaping && !isScopeInertPrim(e.IRType())
+		checkScopeSmuggleWalk(e.Callee, scopeID, smuggled, false, prefix, addDiag)
+		for _, a := range e.Args {
+			checkScopeSmuggleWalk(a, scopeID, smuggled, argEsc, prefix, addDiag)
+		}
+	case *spec.IRPrim:
+		argEsc := escaping && !isScopeInertPrim(e.IRType())
+		for _, a := range e.Args {
+			checkScopeSmuggleWalk(a, scopeID, smuggled, argEsc, prefix, addDiag)
+		}
+	case *spec.IROpen:
+		checkScopeSmuggleWalk(e.Target, scopeID, smuggled, false, prefix, addDiag)
+		openSmuggled := smuggled
+		if e.Binding != "" {
+			openSmuggled = make(map[string]bool, len(smuggled)+1)
+			for k, v := range smuggled {
+				openSmuggled[k] = v
+			}
+			if exprSmugglesScope(e.Target, scopeID, smuggled) {
+				openSmuggled[e.Binding] = true
+			} else {
+				delete(openSmuggled, e.Binding)
+			}
+		}
+		checkScopeSmuggleWalk(e.Body, scopeID, openSmuggled, escaping, prefix, addDiag)
+	case *spec.IRHandle:
+		checkScopeSmuggleWalk(e.Body, scopeID, smuggled, escaping, prefix, addDiag)
+		checkScopeSmuggleWalk(e.Handler, scopeID, smuggled, escaping, prefix, addDiag)
+	case *spec.IREncore:
+		checkScopeSmuggleWalk(e.Body, scopeID, smuggled, escaping, prefix, addDiag)
+		checkScopeSmuggleWalk(e.Handler, scopeID, smuggled, escaping, prefix, addDiag)
+	case *spec.IRRepeat:
+		checkScopeSmuggleWalk(e.Body, scopeID, smuggled, false, prefix, addDiag)
+	case *spec.IRUsing:
+		checkScopeSmuggleWalk(e.Value, scopeID, smuggled, false, prefix, addDiag)
+		checkScopeSmuggleWalk(e.Body, scopeID, smuggled, escaping, prefix, addDiag)
+	case *spec.IRScope:
+		checkScopeSmuggleWalk(e.Issuer, scopeID, smuggled, false, prefix, addDiag)
+		checkScopeSmuggleWalk(e.Body, scopeID, smuggled, escaping, prefix, addDiag)
+	case *spec.IRFail:
+		checkScopeSmuggleWalk(e.Message, scopeID, smuggled, false, prefix, addDiag)
+		checkScopeSmuggleWalk(e.Payload, scopeID, smuggled, true, prefix, addDiag)
+	case *spec.IRFrameSend:
+		checkScopeSmuggleWalk(e.Payload, scopeID, smuggled, false, prefix, addDiag)
+	case *spec.IRServe:
+		checkScopeSmuggleWalk(e.Value, scopeID, smuggled, false, prefix, addDiag)
 	}
+}
+
+func exprSmugglesScope(ir spec.ExprIR, scopeID spec.ScopeID, smuggled map[string]bool) bool {
+	if ir == nil {
+		return false
+	}
+	switch e := ir.(type) {
+	case *spec.IRPack:
+		if e.Witness.Kind.Tag == spec.KindScope && e.Witness.Scope == scopeID {
+			return true
+		}
+		return exprSmugglesScope(e.Value, scopeID, smuggled)
+	case *spec.IRClosure:
+		for _, cp := range e.Captures {
+			if containsStaticName(cp.Type, string(scopeID)) || smuggled[cp.Name] {
+				return true
+			}
+		}
+		return exprSmugglesScope(e.Body, scopeID, cloneSmuggledWithoutParams(smuggled, e.Params))
+	case *spec.IRVar:
+		return smuggled[e.Name]
+	case *spec.IRCopy:
+		return smuggled[e.Name]
+	case *spec.IRMove:
+		return smuggled[e.Name]
+	case *spec.IRTuple:
+		for _, el := range e.Elems {
+			if exprSmugglesScope(el, scopeID, smuggled) {
+				return true
+			}
+		}
+	case *spec.IRList:
+		for _, el := range e.Elems {
+			if exprSmugglesScope(el, scopeID, smuggled) {
+				return true
+			}
+		}
+	case *spec.IRRecord:
+		for _, f := range e.Fields {
+			if exprSmugglesScope(f.Value, scopeID, smuggled) {
+				return true
+			}
+		}
+	case *spec.IRCtor:
+		for _, a := range e.Args {
+			if exprSmugglesScope(a, scopeID, smuggled) {
+				return true
+			}
+		}
+	case *spec.IRField:
+		return exprSmugglesScope(e.Target, scopeID, smuggled)
+	case *spec.IRCoerce:
+		return exprSmugglesScope(e.Value, scopeID, smuggled)
+	case *spec.IRLet:
+		next := make(map[string]bool, len(smuggled)+1)
+		for k, v := range smuggled {
+			next[k] = v
+		}
+		if exprSmugglesScope(e.Value, scopeID, smuggled) {
+			next[e.Name] = true
+		} else {
+			delete(next, e.Name)
+		}
+		return exprSmugglesScope(e.Body, scopeID, next)
+	case *spec.IRSeq:
+		if len(e.Steps) > 0 {
+			return exprSmugglesScope(e.Steps[len(e.Steps)-1], scopeID, smuggled)
+		}
+	case *spec.IRIf:
+		return exprSmugglesScope(e.Then, scopeID, smuggled) || exprSmugglesScope(e.Else, scopeID, smuggled)
+	case *spec.IRCase:
+		scrutSmuggles := false
+		for _, sc := range e.Scrutinees {
+			if exprSmugglesScope(sc, scopeID, smuggled) {
+				scrutSmuggles = true
+				break
+			}
+		}
+		for _, a := range e.Arms {
+			armSmuggled := smuggled
+			if len(a.Bindings) > 0 {
+				armSmuggled = make(map[string]bool, len(smuggled)+len(a.Bindings))
+				for k, v := range smuggled {
+					armSmuggled[k] = v
+				}
+				for _, b := range a.Bindings {
+					if scrutSmuggles && !isScopeInertPrim(b.Type) {
+						armSmuggled[b.Name] = true
+					} else {
+						delete(armSmuggled, b.Name)
+					}
+				}
+			}
+			if exprSmugglesScope(a.Body, scopeID, armSmuggled) {
+				return true
+			}
+		}
+	case *spec.IROpen:
+		openSmuggled := smuggled
+		if e.Binding != "" {
+			openSmuggled = make(map[string]bool, len(smuggled)+1)
+			for k, v := range smuggled {
+				openSmuggled[k] = v
+			}
+			if exprSmugglesScope(e.Target, scopeID, smuggled) {
+				openSmuggled[e.Binding] = true
+			} else {
+				delete(openSmuggled, e.Binding)
+			}
+		}
+		return exprSmugglesScope(e.Body, scopeID, openSmuggled)
+	case *spec.IRApply:
+		if !isScopeInertPrim(e.IRType()) {
+			for _, a := range e.Args {
+				if exprSmugglesScope(a, scopeID, smuggled) {
+					return true
+				}
+			}
+		}
+	case *spec.IRPrim:
+		if !isScopeInertPrim(e.IRType()) {
+			for _, a := range e.Args {
+				if exprSmugglesScope(a, scopeID, smuggled) {
+					return true
+				}
+			}
+		}
+	case *spec.IRHandle:
+		return exprSmugglesScope(e.Body, scopeID, smuggled) || exprSmugglesScope(e.Handler, scopeID, smuggled)
+	case *spec.IREncore:
+		return exprSmugglesScope(e.Body, scopeID, smuggled) || exprSmugglesScope(e.Handler, scopeID, smuggled)
+	case *spec.IRUsing:
+		return exprSmugglesScope(e.Body, scopeID, smuggled)
+	case *spec.IRScope:
+		return exprSmugglesScope(e.Body, scopeID, smuggled)
+	}
+	return false
+}
+
+func cloneSmuggledWithoutParams(smuggled map[string]bool, params []spec.ParamIR) map[string]bool {
+	out := make(map[string]bool, len(smuggled))
+	for k, v := range smuggled {
+		out[k] = v
+	}
+	for _, p := range params {
+		delete(out, p.Name)
+	}
+	return out
+}
+
+func isScopeInertPrim(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	in := unwrapNoLabel(spec.Deref(t))
+	switch in.(type) {
+	case *spec.TPrim, *spec.TQuantity, *spec.TFin, *spec.TBytes:
+		return true
+	}
+	return false
 }
 
 func (c *checker) checkReturnSkolemEscape(ir spec.ExprIR, skName string, isScope bool) {
@@ -89,6 +353,7 @@ func (c *checker) checkReturnSkolemEscape(ir spec.ExprIR, skName string, isScope
 			}
 			c.addDiag(spec.NewDiag(code, e.Span, "existential witness %q escapes via return of type %s", skName, e.Value.IRType()))
 		}
+		c.checkReturnSkolemEscape(e.Value, skName, isScope)
 	case *spec.IRLet:
 		c.checkReturnSkolemEscape(e.Value, skName, isScope)
 		c.checkReturnSkolemEscape(e.Body, skName, isScope)
@@ -97,12 +362,72 @@ func (c *checker) checkReturnSkolemEscape(ir spec.ExprIR, skName string, isScope
 			c.checkReturnSkolemEscape(s, skName, isScope)
 		}
 	case *spec.IRIf:
+		c.checkReturnSkolemEscape(e.Cond, skName, isScope)
 		c.checkReturnSkolemEscape(e.Then, skName, isScope)
 		c.checkReturnSkolemEscape(e.Else, skName, isScope)
 	case *spec.IRCase:
+		for _, sc := range e.Scrutinees {
+			c.checkReturnSkolemEscape(sc, skName, isScope)
+		}
 		for _, a := range e.Arms {
+			c.checkReturnSkolemEscape(a.Guard, skName, isScope)
 			c.checkReturnSkolemEscape(a.Body, skName, isScope)
 		}
+	case *spec.IRTuple:
+		for _, el := range e.Elems {
+			c.checkReturnSkolemEscape(el, skName, isScope)
+		}
+	case *spec.IRList:
+		for _, el := range e.Elems {
+			c.checkReturnSkolemEscape(el, skName, isScope)
+		}
+	case *spec.IRRecord:
+		for _, f := range e.Fields {
+			c.checkReturnSkolemEscape(f.Value, skName, isScope)
+		}
+	case *spec.IRCtor:
+		for _, a := range e.Args {
+			c.checkReturnSkolemEscape(a, skName, isScope)
+		}
+	case *spec.IRField:
+		c.checkReturnSkolemEscape(e.Target, skName, isScope)
+	case *spec.IRApply:
+		c.checkReturnSkolemEscape(e.Callee, skName, isScope)
+		for _, a := range e.Args {
+			c.checkReturnSkolemEscape(a, skName, isScope)
+		}
+	case *spec.IRPrim:
+		for _, a := range e.Args {
+			c.checkReturnSkolemEscape(a, skName, isScope)
+		}
+	case *spec.IRPack:
+		c.checkReturnSkolemEscape(e.Value, skName, isScope)
+	case *spec.IROpen:
+		c.checkReturnSkolemEscape(e.Target, skName, isScope)
+		c.checkReturnSkolemEscape(e.Body, skName, isScope)
+	case *spec.IRHandle:
+		c.checkReturnSkolemEscape(e.Body, skName, isScope)
+		c.checkReturnSkolemEscape(e.Handler, skName, isScope)
+	case *spec.IREncore:
+		c.checkReturnSkolemEscape(e.Body, skName, isScope)
+		c.checkReturnSkolemEscape(e.Handler, skName, isScope)
+	case *spec.IRRepeat:
+		c.checkReturnSkolemEscape(e.Body, skName, isScope)
+	case *spec.IRUsing:
+		c.checkReturnSkolemEscape(e.Value, skName, isScope)
+		c.checkReturnSkolemEscape(e.Body, skName, isScope)
+	case *spec.IRScope:
+		c.checkReturnSkolemEscape(e.Issuer, skName, isScope)
+		c.checkReturnSkolemEscape(e.Body, skName, isScope)
+	case *spec.IRCoerce:
+		c.checkReturnSkolemEscape(e.Value, skName, isScope)
+	case *spec.IRFail:
+		c.checkReturnSkolemEscape(e.Message, skName, isScope)
+		c.checkReturnSkolemEscape(e.Payload, skName, isScope)
+	case *spec.IRFrameSend:
+		c.checkReturnSkolemEscape(e.Payload, skName, isScope)
+	case *spec.IRServe:
+		c.checkReturnSkolemEscape(e.Value, skName, isScope)
 	}
 }
 
@@ -184,20 +509,32 @@ func (c *checker) finalizeIR(ir spec.ExprIR, k *staticEnv) spec.ExprIR {
 		e.Callee = c.finalizeIR(e.Callee, k)
 		for i := range e.TypeArgs {
 			e.TypeArgs[i] = c.resolveStaticVal(e.TypeArgs[i], k)
+			if staticValHasMeta(e.TypeArgs[i]) {
+				c.addDiag(spec.NewDiag(spec.ErrInfer, e.Span, "unsolved static argument meta in %s", e.TypeArgs[i]))
+			}
 		}
 		for i := range e.Args {
 			e.Args[i] = c.finalizeIR(e.Args[i], k)
 		}
 		e.Effects = c.resolveEffectRowVal(e.Effects)
+		if effHasMeta(e.Effects) {
+			c.addDiag(spec.NewDiag(spec.ErrInfer, e.Span, "unsolved effect meta in %s", e.Effects))
+		}
 		e.Type = res(e.Type, e.Span)
 	case *spec.IRPrim:
 		for i := range e.TypeArgs {
 			e.TypeArgs[i] = c.resolveStaticVal(e.TypeArgs[i], k)
+			if staticValHasMeta(e.TypeArgs[i]) {
+				c.addDiag(spec.NewDiag(spec.ErrInfer, e.Span, "unsolved static argument meta in %s", e.TypeArgs[i]))
+			}
 		}
 		for i := range e.Args {
 			e.Args[i] = c.finalizeIR(e.Args[i], k)
 		}
 		e.Effects = c.resolveEffectRowVal(e.Effects)
+		if effHasMeta(e.Effects) {
+			c.addDiag(spec.NewDiag(spec.ErrInfer, e.Span, "unsolved effect meta in %s", e.Effects))
+		}
 		e.Type = res(e.Type, e.Span)
 	case *spec.IRClosure:
 		for i := range e.Params {
@@ -208,9 +545,15 @@ func (c *checker) finalizeIR(ir spec.ExprIR, k *staticEnv) spec.ExprIR {
 		}
 		e.Body = c.finalizeIR(e.Body, k)
 		e.Effects = c.resolveEffectRowVal(e.Effects)
+		if effHasMeta(e.Effects) {
+			c.addDiag(spec.NewDiag(spec.ErrInfer, e.Span, "unsolved effect meta in %s", e.Effects))
+		}
 		e.Type = res(e.Type, e.Span)
 	case *spec.IRPack:
 		e.Witness = c.resolveStaticVal(e.Witness, k)
+		if staticValHasMeta(e.Witness) {
+			c.addDiag(spec.NewDiag(spec.ErrInfer, e.Span, "unsolved existential witness meta in %s", e.Witness))
+		}
 		e.Value = c.finalizeIR(e.Value, k)
 		e.Type = res(e.Type, e.Span)
 	case *spec.IROpen:

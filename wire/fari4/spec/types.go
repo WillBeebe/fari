@@ -378,6 +378,12 @@ func (t *TNominal) String() string {
 	return fmt.Sprintf("%s<%s>", t.ID, strings.Join(ps, ","))
 }
 func (t *TNominal) Discipline() UseDiscipline {
+	if t.ID.Module == CustodyIssuerModule {
+		if cs, ok := custodyTypeTable[t.ID.Name]; ok {
+			return cs.Use
+		}
+		return UseLinear // fail closed on unknown custody issuer nominal
+	}
 	if t.Use != UseReusable {
 		return t.Use
 	}
@@ -798,8 +804,195 @@ func Deref(t Type) Type {
 	}
 }
 
+// EqualPredicate checks definitional structural equality of two static predicates.
+func EqualPredicate(a, b Predicate) bool {
+	return equalPredicateAlpha(a, b, nil, nil, 0)
+}
+
+func alphaSameName(aName, bName string, envA, envB map[string]int) bool {
+	da, ba := envA[aName]
+	db, bb := envB[bName]
+	if ba || bb {
+		return ba && bb && da == db
+	}
+	return aName == bName
+}
+
+func copyAlphaEnv(env map[string]int) map[string]int {
+	out := make(map[string]int, len(env)+1)
+	for k, v := range env {
+		out[k] = v
+	}
+	return out
+}
+
+func equalNatAlpha(a, b NatExpr, envA, envB map[string]int) bool {
+	if len(envA) == 0 && len(envB) == 0 {
+		return a.Equal(b)
+	}
+	if a.constVal().Cmp(b.constVal()) != 0 || len(a.Terms) != len(b.Terms) {
+		return false
+	}
+	used := make([]bool, len(b.Terms))
+	for _, ta := range a.Terms {
+		matched := false
+		for j, tb := range b.Terms {
+			if used[j] || ta.Coeff.Cmp(tb.Coeff) != 0 {
+				continue
+			}
+			if alphaSameName(ta.Var, tb.Var, envA, envB) {
+				used[j] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func equalDimAlpha(a, b Dim, envA, envB map[string]int) bool {
+	if len(envA) == 0 && len(envB) == 0 {
+		return a.Equal(b)
+	}
+	if a.Var != "" || b.Var != "" {
+		return len(a.Entries) == 0 && len(b.Entries) == 0 && alphaSameName(a.Var, b.Var, envA, envB)
+	}
+	if len(a.Entries) != len(b.Entries) {
+		return false
+	}
+	used := make([]bool, len(b.Entries))
+	for _, ea := range a.Entries {
+		matched := false
+		for j, eb := range b.Entries {
+			if used[j] || ea.Exp != eb.Exp {
+				continue
+			}
+			aName, bName := ea.Base, eb.Base
+			if strings.HasPrefix(aName, "$") && strings.HasPrefix(bName, "$") {
+				if alphaSameName(aName[1:], bName[1:], envA, envB) {
+					used[j] = true
+					matched = true
+					break
+				}
+			} else if aName == bName {
+				used[j] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func equalLabelAlpha(a, b Label, envA, envB map[string]int) bool {
+	if len(envA) == 0 && len(envB) == 0 {
+		return a.Equal(b)
+	}
+	if a.Kind == LabelVar && b.Kind == LabelVar {
+		return alphaSameName(a.Var, b.Var, envA, envB)
+	}
+	return a.Equal(b)
+}
+
+func equalEffectsAlpha(a, b EffectRow, envA, envB map[string]int) bool {
+	if len(envA) == 0 && len(envB) == 0 {
+		return a.Equal(b)
+	}
+	if !alphaSameName(a.Tail, b.Tail, envA, envB) || len(a.Items) != len(b.Items) {
+		return false
+	}
+	used := make([]bool, len(b.Items))
+	for _, ea := range a.Items {
+		matched := false
+		for j, eb := range b.Items {
+			if used[j] || ea.Kind != eb.Kind {
+				continue
+			}
+			if alphaSameName(ea.Index, eb.Index, envA, envB) {
+				used[j] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func equalStaticValAlpha(a, b StaticVal, envA, envB map[string]int, depth int) bool {
+	if !a.Kind.Equal(b.Kind) {
+		return false
+	}
+	switch a.Kind.Tag {
+	case KindType, KindData:
+		return equalTypeAlpha(a.Type, b.Type, envA, envB, depth)
+	case KindNat:
+		return equalNatAlpha(a.Nat, b.Nat, envA, envB)
+	case KindDim:
+		return equalDimAlpha(a.Dim, b.Dim, envA, envB)
+	case KindRow:
+		return equalTypeAlpha(a.Row, b.Row, envA, envB, depth)
+	case KindEffects:
+		return equalEffectsAlpha(a.Effects, b.Effects, envA, envB)
+	case KindLabel:
+		return equalLabelAlpha(a.Label, b.Label, envA, envB)
+	case KindScope:
+		return alphaSameName(string(a.Scope), string(b.Scope), envA, envB)
+	case KindState:
+		return alphaSameName(a.State, b.State, envA, envB)
+	default:
+		return false
+	}
+}
+
+func equalConstraintAlpha(a, b Constraint, envA, envB map[string]int) bool {
+	if a.Tag != b.Tag || a.Mod != b.Mod || a.Rem != b.Rem || len(a.Children) != len(b.Children) {
+		return false
+	}
+	if !equalNatAlpha(a.Left, b.Left, envA, envB) || !equalNatAlpha(a.Right, b.Right, envA, envB) {
+		return false
+	}
+	for i := range a.Children {
+		if !equalConstraintAlpha(a.Children[i], b.Children[i], envA, envB) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalPredicateAlpha(a, b Predicate, envA, envB map[string]int, depth int) bool {
+	if a.Kind != b.Kind || a.Field != b.Field || !alphaSameName(a.RowVar, b.RowVar, envA, envB) {
+		return false
+	}
+	if (a.TypeArg == nil) != (b.TypeArg == nil) {
+		return false
+	}
+	if a.TypeArg != nil && !equalTypeAlpha(a.TypeArg, b.TypeArg, envA, envB, depth) {
+		return false
+	}
+	if (a.Constraint == nil) != (b.Constraint == nil) {
+		return false
+	}
+	if a.Constraint != nil && !equalConstraintAlpha(*a.Constraint, *b.Constraint, envA, envB) {
+		return false
+	}
+	return true
+}
+
 // EqualType checks definitional structural equality (following solved TMeta).
 func EqualType(a, b Type) bool {
+	return equalTypeAlpha(a, b, nil, nil, 0)
+}
+
+func equalTypeAlpha(a, b Type, envA, envB map[string]int, depth int) bool {
 	a, b = Deref(a), Deref(b)
 	if a == nil || b == nil {
 		return a == b
@@ -807,7 +1000,7 @@ func EqualType(a, b Type) bool {
 	switch x := a.(type) {
 	case *TVar:
 		y, ok := b.(*TVar)
-		return ok && x.Name == y.Name && x.Kind.Equal(y.Kind)
+		return ok && alphaSameName(x.Name, y.Name, envA, envB) && x.Kind.Equal(y.Kind)
 	case *TMeta:
 		y, ok := b.(*TMeta)
 		return ok && x.ID == y.ID
@@ -816,153 +1009,166 @@ func EqualType(a, b Type) bool {
 		return ok && x.Kind == y.Kind && x.Alphabet == y.Alphabet
 	case *TQuantity:
 		y, ok := b.(*TQuantity)
-		return ok && x.Dim.Equal(y.Dim) && x.Low.Equal(y.Low) && x.High.Equal(y.High)
+		return ok && equalDimAlpha(x.Dim, y.Dim, envA, envB) && equalNatAlpha(x.Low, y.Low, envA, envB) && equalNatAlpha(x.High, y.High, envA, envB)
 	case *TFin:
 		y, ok := b.(*TFin)
-		return ok && x.N.Equal(y.N)
+		return ok && equalNatAlpha(x.N, y.N, envA, envB)
 	case *TSeq:
 		y, ok := b.(*TSeq)
-		return ok && EqualType(x.Elem, y.Elem) && x.Low.Equal(y.Low) && x.High.Equal(y.High)
+		return ok && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth) && equalNatAlpha(x.Low, y.Low, envA, envB) && equalNatAlpha(x.High, y.High, envA, envB)
 	case *TBytes:
 		y, ok := b.(*TBytes)
-		return ok && x.Kind == y.Kind && x.Low.Equal(y.Low) && x.High.Equal(y.High)
+		return ok && x.Kind == y.Kind && equalNatAlpha(x.Low, y.Low, envA, envB) && equalNatAlpha(x.High, y.High, envA, envB)
 	case *TTuple:
 		y, ok := b.(*TTuple)
 		if !ok || len(x.Elems) != len(y.Elems) {
 			return false
 		}
 		for i := range x.Elems {
-			if !EqualType(x.Elems[i], y.Elems[i]) {
+			if !equalTypeAlpha(x.Elems[i], y.Elems[i], envA, envB, depth) {
 				return false
 			}
 		}
 		return true
 	case *TRecord:
 		y, ok := b.(*TRecord)
-		if !ok || x.Tail != y.Tail || x.TailID != y.TailID || len(x.Fields) != len(y.Fields) {
+		if !ok || !alphaSameName(x.Tail, y.Tail, envA, envB) || x.TailID != y.TailID || len(x.Fields) != len(y.Fields) {
 			return false
 		}
 		for i := range x.Fields {
-			if x.Fields[i].Name != y.Fields[i].Name || !EqualType(x.Fields[i].Type, y.Fields[i].Type) {
+			if x.Fields[i].Name != y.Fields[i].Name || !equalTypeAlpha(x.Fields[i].Type, y.Fields[i].Type, envA, envB, depth) {
 				return false
 			}
 		}
 		return true
 	case *TOption:
 		y, ok := b.(*TOption)
-		return ok && EqualType(x.Elem, y.Elem)
+		return ok && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth)
 	case *TResult:
 		y, ok := b.(*TResult)
-		return ok && EqualType(x.Ok, y.Ok) && EqualType(x.Err, y.Err)
+		return ok && equalTypeAlpha(x.Ok, y.Ok, envA, envB, depth) && equalTypeAlpha(x.Err, y.Err, envA, envB, depth)
 	case *TNominal:
 		y, ok := b.(*TNominal)
 		if !ok || x.ID != y.ID || x.Opaque != y.Opaque || len(x.Args) != len(y.Args) {
 			return false
 		}
 		for i := range x.Args {
-			if !x.Args[i].Equal(y.Args[i]) {
+			if !equalStaticValAlpha(x.Args[i], y.Args[i], envA, envB, depth) {
 				return false
 			}
 		}
 		return true
 	case *TFn:
 		y, ok := b.(*TFn)
-		if !ok || x.Once != y.Once || !x.Effects.Equal(y.Effects) || !EqualType(x.Ret, y.Ret) || len(x.Params) != len(y.Params) {
+		if !ok || x.Once != y.Once || !equalEffectsAlpha(x.Effects, y.Effects, envA, envB) || !equalTypeAlpha(x.Ret, y.Ret, envA, envB, depth) || len(x.Params) != len(y.Params) {
 			return false
 		}
 		for i := range x.Params {
-			if !EqualType(x.Params[i], y.Params[i]) {
+			if !equalTypeAlpha(x.Params[i], y.Params[i], envA, envB, depth) {
 				return false
 			}
 		}
 		return true
 	case *TExists:
 		y, ok := b.(*TExists)
-		return ok && x.Binder.Kind.Equal(y.Binder.Kind) && EqualType(x.Body, y.Body)
+		if !ok || !x.Binder.Kind.Equal(y.Binder.Kind) || len(x.Where) != len(y.Where) {
+			return false
+		}
+		subA := copyAlphaEnv(envA)
+		subB := copyAlphaEnv(envB)
+		nextDepth := depth + 1
+		subA[x.Binder.Name] = nextDepth
+		subB[y.Binder.Name] = nextDepth
+		for i := range x.Where {
+			if !equalPredicateAlpha(x.Where[i], y.Where[i], subA, subB, nextDepth) {
+				return false
+			}
+		}
+		return equalTypeAlpha(x.Body, y.Body, subA, subB, nextDepth)
 	case *TLabeled:
 		y, ok := b.(*TLabeled)
-		return ok && x.Label.Equal(y.Label) && EqualType(x.Inner, y.Inner)
+		return ok && equalLabelAlpha(x.Label, y.Label, envA, envB) && equalTypeAlpha(x.Inner, y.Inner, envA, envB, depth)
 	case *TIndex:
 		y, ok := b.(*TIndex)
-		return ok && EqualType(x.Key, y.Key) && EqualType(x.Value, y.Value) && x.Cap.Equal(y.Cap)
+		return ok && equalTypeAlpha(x.Key, y.Key, envA, envB, depth) && equalTypeAlpha(x.Value, y.Value, envA, envB, depth) && equalNatAlpha(x.Cap, y.Cap, envA, envB)
 	case *TSet:
 		y, ok := b.(*TSet)
-		return ok && EqualType(x.Key, y.Key) && x.Cap.Equal(y.Cap)
+		return ok && equalTypeAlpha(x.Key, y.Key, envA, envB, depth) && equalNatAlpha(x.Cap, y.Cap, envA, envB)
 	case *TTree:
 		y, ok := b.(*TTree)
-		return ok && EqualType(x.Elem, y.Elem) && x.Depth.Equal(y.Depth) && x.Nodes.Equal(y.Nodes)
+		return ok && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth) && equalNatAlpha(x.Depth, y.Depth, envA, envB) && equalNatAlpha(x.Nodes, y.Nodes, envA, envB)
 	case *TInstant:
 		y, ok := b.(*TInstant)
-		return ok && x.Clock == y.Clock
+		return ok && alphaSameName(string(x.Clock), string(y.Clock), envA, envB)
 	case *TRef:
 		y, ok := b.(*TRef)
-		return ok && x.Circuit == y.Circuit && x.FrameID == y.FrameID && x.Sender == y.Sender && x.Kind == y.Kind && x.Low.Equal(y.Low) && x.High.Equal(y.High)
+		return ok && alphaSameName(string(x.Circuit), string(y.Circuit), envA, envB) && x.FrameID == y.FrameID && x.Sender == y.Sender && x.Kind == y.Kind && equalNatAlpha(x.Low, y.Low, envA, envB) && equalNatAlpha(x.High, y.High, envA, envB)
 	case *TAnswer:
 		y, ok := b.(*TAnswer)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Circuit), string(y.Circuit), envA, envB) && x.FrameID == y.FrameID && x.Peer == y.Peer
 	case *TTail:
 		y, ok := b.(*TTail)
-		return ok && x.Circuit == y.Circuit && x.Sender == y.Sender && x.FrameID == y.FrameID && x.AccLen.Equal(y.AccLen)
+		return ok && alphaSameName(string(x.Circuit), string(y.Circuit), envA, envB) && x.Sender == y.Sender && x.FrameID == y.FrameID && equalNatAlpha(x.AccLen, y.AccLen, envA, envB)
 	case *TEndpoint:
 		y, ok := b.(*TEndpoint)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Circuit), string(y.Circuit), envA, envB) && x.Protocol == y.Protocol && x.Role == y.Role && alphaSameName(x.State, y.State, envA, envB)
 	case *TActor:
 		y, ok := b.(*TActor)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Mesh), string(y.Mesh), envA, envB) && x.Role == y.Role && x.Mode == y.Mode
 	case *TTicket:
 		y, ok := b.(*TTicket)
-		return ok && x.Mesh == y.Mesh && x.ID == y.ID && x.From == y.From && x.To == y.To && EqualType(x.Payload, y.Payload)
+		return ok && alphaSameName(string(x.Mesh), string(y.Mesh), envA, envB) && x.ID == y.ID && x.From == y.From && x.To == y.To && equalTypeAlpha(x.Payload, y.Payload, envA, envB, depth)
 	case *TRound:
 		y, ok := b.(*TRound)
-		return ok && x.Mesh == y.Mesh && x.ID == y.ID && x.From == y.From && x.Pool == y.Pool && x.N.Equal(y.N) && EqualType(x.Payload, y.Payload)
+		return ok && alphaSameName(string(x.Mesh), string(y.Mesh), envA, envB) && x.ID == y.ID && x.From == y.From && x.Pool == y.Pool && equalNatAlpha(x.N, y.N, envA, envB) && equalTypeAlpha(x.Payload, y.Payload, envA, envB, depth)
 	case *TReply:
 		y, ok := b.(*TReply)
-		return ok && x.Mesh == y.Mesh && x.ID == y.ID && x.From == y.From && x.To == y.To && EqualType(x.Payload, y.Payload)
+		return ok && alphaSameName(string(x.Mesh), string(y.Mesh), envA, envB) && x.ID == y.ID && x.From == y.From && x.To == y.To && equalTypeAlpha(x.Payload, y.Payload, envA, envB, depth)
 	case *TTally:
 		y, ok := b.(*TTally)
-		return ok && x.RoundID == y.RoundID && x.N.Equal(y.N)
+		return ok && alphaSameName(string(x.RoundID), string(y.RoundID), envA, envB) && equalNatAlpha(x.N, y.N, envA, envB)
 	case *TPermit:
 		y, ok := b.(*TPermit)
-		return ok && x.Kind == y.Kind && x.Scope == y.Scope && x.Reusable == y.Reusable && x.Audience.Equal(y.Audience)
+		return ok && x.Kind == y.Kind && alphaSameName(string(x.Scope), string(y.Scope), envA, envB) && x.Reusable == y.Reusable && equalLabelAlpha(x.Audience, y.Audience, envA, envB)
 	case *TWriter:
 		y, ok := b.(*TWriter)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB)
 	case *TOwner:
 		y, ok := b.(*TOwner)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB)
 	case *TStart:
 		y, ok := b.(*TStart)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB)
 	case *TProposal:
 		y, ok := b.(*TProposal)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB)
 	case *THead:
 		y, ok := b.(*THead)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB)
 	case *TCredential:
 		y, ok := b.(*TCredential)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB)
 	case *TReservation:
 		y, ok := b.(*TReservation)
-		return ok && *x == *y
+		return ok && alphaSameName(string(x.PlanID), string(y.PlanID), envA, envB) && x.Cap == y.Cap
 	case *TSnapshot:
 		y, ok := b.(*TSnapshot)
-		return ok && x.Scope == y.Scope && x.Rev == y.Rev && EqualType(x.Elem, y.Elem)
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB) && x.Rev == y.Rev && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth)
 	case *TPatch:
 		y, ok := b.(*TPatch)
-		return ok && x.Scope == y.Scope && x.From == y.From && x.To == y.To && EqualType(x.Elem, y.Elem)
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB) && x.From == y.From && x.To == y.To && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth)
 	case *TEvent:
 		y, ok := b.(*TEvent)
-		return ok && x.Scope == y.Scope && x.ID == y.ID && EqualType(x.Elem, y.Elem)
+		return ok && alphaSameName(string(x.Scope), string(y.Scope), envA, envB) && x.ID == y.ID && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth)
 	case *TAudio:
 		y, ok := b.(*TAudio)
-		return ok && x.Kind == y.Kind && x.Rate.Equal(y.Rate) && x.Channels.Equal(y.Channels) && x.Frames.Equal(y.Frames)
+		return ok && x.Kind == y.Kind && equalNatAlpha(x.Rate, y.Rate, envA, envB) && equalNatAlpha(x.Channels, y.Channels, envA, envB) && equalNatAlpha(x.Frames, y.Frames, envA, envB)
 	case *TCodec:
 		y, ok := b.(*TCodec)
-		return ok && x.DescID == y.DescID && EqualType(x.Elem, y.Elem) && EqualType(x.Alphabet, y.Alphabet) && x.Low.Equal(y.Low) && x.High.Equal(y.High)
+		return ok && x.DescID == y.DescID && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth) && equalTypeAlpha(x.Alphabet, y.Alphabet, envA, envB, depth) && equalNatAlpha(x.Low, y.Low, envA, envB) && equalNatAlpha(x.High, y.High, envA, envB)
 	case *TPreserved:
 		y, ok := b.(*TPreserved)
-		return ok && x.DescID == y.DescID && EqualType(x.Elem, y.Elem)
+		return ok && x.DescID == y.DescID && equalTypeAlpha(x.Elem, y.Elem, envA, envB, depth)
 	case *TDecodedEvent:
 		y, ok := b.(*TDecodedEvent)
 		return ok && *x == *y
@@ -1006,12 +1212,20 @@ func IsData(t Type) bool {
 		}
 		return true
 	case *TRecord:
-		return true // structural rows range over Data fields
+		for _, f := range x.Fields {
+			if !IsData(f.Type) {
+				return false
+			}
+		}
+		return true
 	case *TOption:
 		return IsData(x.Elem)
 	case *TResult:
 		return IsData(x.Ok) && IsData(x.Err)
 	case *TNominal:
+		if x.ID.Module == CustodyIssuerModule {
+			return false
+		}
 		return x.Derives[PredData]
 	case *TIndex:
 		return IsData(x.Key) && IsData(x.Value)

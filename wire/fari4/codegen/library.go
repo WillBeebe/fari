@@ -45,6 +45,9 @@ func EmitGoLibrary(mod *spec.ModuleIR, opt LibraryOptions) ([]byte, *spec.Diag) 
 	if d := checkModuleEffects(mod, unsupportedLibraryEffects, "go_library"); d != nil {
 		return nil, d
 	}
+	if d := checkNoCustodyIR(mod, spec.TargetGoLibrary); d != nil {
+		return nil, d
+	}
 
 	e := newLibEmitter(mod, opt)
 	if d := e.emitAll(); d != nil {

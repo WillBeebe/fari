@@ -67,6 +67,18 @@ func CompileSwift(src []byte, namespace string) ([]byte, error) {
 	return fari4.CompileSwift(src, codegen.SwiftOptions{Namespace: namespace})
 }
 
+// CompileJS checks a Fari 4 module, surface, or stylesheet and lowers it to
+// zero-dependency JavaScript (with optional .d.ts and inline source map).
+func CompileJS(src []byte, opt codegen.JSOptions) (*codegen.JSOutput, error) {
+	return fari4.CompileJS(src, opt)
+}
+
+// CompilePython checks a Fari 4 module, surface, or stylesheet and lowers it to
+// zero-dependency Python 3.11+ source (with optional .pyi stubs).
+func CompilePython(src []byte, opt codegen.PythonOptions) (*codegen.PythonOutput, error) {
+	return fari4.CompilePython(src, opt)
+}
+
 func generateFari4WithOptions(src []byte, opt EmitOptions) (*Sources, error) {
 	if stylesheet.IsStylesheet(src) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "Fari 4 stylesheet requires the CSS target; use faric css file.fari")

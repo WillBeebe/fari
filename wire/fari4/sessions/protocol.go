@@ -213,7 +213,7 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 		minUnits uint64
 		maxUnits uint64
 		hasCodec bool
-		discKey  string
+		shape    wirePrefixShape
 	}
 	trBounds := make([]payloadBounds, len(proto.Transitions))
 	trIdx := make(map[string][]int)
@@ -241,7 +241,7 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 			continue
 		}
 
-		// Derive payload encoding bounds and discriminator via CodecRegistry.
+		// Derive payload encoding bounds and wire prefix shape via CodecRegistry (unified "nibbles" carrier).
 		pb := payloadBounds{minUnits: 1, maxUnits: 1}
 		if tr.Act == "cancel" {
 			pb.minUnits = 0
@@ -249,42 +249,41 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 		}
 		if tr.Payload != nil {
 			if codecs != nil {
-				desc, cdiag := codecs.DerivePacked1(tr.Payload, "tokens", tr.Span)
+				desc, cdiag := codecs.DerivePacked1(tr.Payload, "nibbles", tr.Span)
 				if cdiag != nil {
 					diags.Add(cdiag)
 				} else {
 					pb.minUnits = desc.MinUnits
 					pb.maxUnits = desc.MaxUnits
 					pb.hasCodec = true
-					if desc.Digest != "" {
-						pb.discKey = "digest:" + desc.Digest
-					} else {
-						pb.discKey = fmt.Sprintf("codec:%s:%s:%s:%d:%d", desc.Family, desc.Carrier, desc.TypeName, desc.MinUnits, desc.MaxUnits)
-					}
+					pb.shape = deriveWirePrefixShape(tr.Payload, &desc)
 					if fitDiag := codecs.CheckWireFit(tr.Payload, desc.Family, tr.Act == "end", prof, tr.Span); fitDiag != nil {
 						diags.Add(fitDiag)
 					}
 				}
 			} else {
-				pb.discKey = fmt.Sprintf("type:%s:%s", tr.CodecID, tr.Payload.String())
+				pb.shape = deriveWirePrefixShape(tr.Payload, nil)
+				if pb.shape.digest == "" && tr.CodecID != "" {
+					pb.shape.digest = tr.CodecID
+				}
 			}
 		} else {
-			if tr.CodecID != "" {
-				pb.discKey = "id:" + tr.CodecID
-			} else {
-				pb.discKey = "empty"
-			}
+			pb.shape = wirePrefixShape{empty: true, digest: tr.CodecID}
 		}
 		trBounds[i] = pb
 	}
 
-	// Single chooser, duplicate deadline, and disjoint on-wire discriminator checks per state.
+	// Single chooser, duplicate deadline, and prefix-free on-wire discriminator checks per state.
+	type seenAlt struct {
+		shape wirePrefixShape
+		span  spec.Span
+	}
 	sortedStates := slices.Sorted(maps.Keys(trIdx))
 	for _, state := range sortedStates {
 		indices := trIdx[state]
 		chooser := ""
 		deadlineCount := 0
-		actDisc := make(map[string]map[string]spec.Span)
+		actAlts := make(map[string][]seenAlt)
 		for _, idx := range indices {
 			tr := proto.Transitions[idx]
 			if tr.Deadline {
@@ -302,18 +301,21 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 					"state %q has multiple choosing roles (%q and %q); initial profile requires a single chooser per state",
 					state, chooser, tr.Sender))
 			}
-			if actDisc[tr.Act] == nil {
-				actDisc[tr.Act] = make(map[string]spec.Span)
+			curShape := trBounds[idx].shape
+			overlapped := false
+			for _, prev := range actAlts[tr.Act] {
+				if wirePrefixShapesOverlap(prev.shape, curShape) {
+					d := spec.NewDiag(spec.ErrProtocol, tr.Span,
+						"state %q has overlapping transitions on base act %q without prefix-free on-wire discriminators",
+						state, tr.Act)
+					d.WithRelated(prev.span, "conflicting alternative declared here")
+					diags.Add(d)
+					overlapped = true
+					break
+				}
 			}
-			key := trBounds[idx].discKey
-			if prevSpan, dup := actDisc[tr.Act][key]; dup {
-				d := spec.NewDiag(spec.ErrProtocol, tr.Span,
-					"state %q has overlapping transitions on base act %q without disjoint on-wire discriminators",
-					state, tr.Act)
-				d.WithRelated(prevSpan, "conflicting alternative declared here")
-				diags.Add(d)
-			} else {
-				actDisc[tr.Act][key] = tr.Span
+			if !overlapped {
+				actAlts[tr.Act] = append(actAlts[tr.Act], seenAlt{shape: curShape, span: tr.Span})
 			}
 		}
 	}
@@ -387,20 +389,39 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 	}
 
 	// 5. Product check with base 9-act StreamState machine along reachable paths.
+	snapshotPending := func(st *StreamState) map[string]uint64 {
+		out := make(map[string]uint64, len(st.Pending))
+		for peer, p := range st.Pending {
+			if p != nil {
+				out[peer] = p.MaxAcc
+			}
+		}
+		return out
+	}
+	clonePathPending := func(src map[string]map[string]uint64) map[string]map[string]uint64 {
+		out := make(map[string]map[string]uint64, len(src))
+		for st, m := range src {
+			out[st] = maps.Clone(m)
+		}
+		return out
+	}
+
 	type pathNode struct {
-		state   string
-		stream  *StreamState
-		labels  map[string]string
-		lastID  string
-		stepNum int
-		visited map[string]int
+		state       string
+		stream      *StreamState
+		labels      map[string]string
+		lastID      string
+		stepNum     int
+		visited     map[string]int
+		pathPending map[string]map[string]uint64
 	}
 	rootStream := NewStreamState(spec.ScopeID("proto:"+proto.ID.String()), lim)
 	stack := []pathNode{{
-		state:   initState,
-		stream:  rootStream,
-		labels:  make(map[string]string),
-		visited: map[string]int{initState: 1},
+		state:       initState,
+		stream:      rootStream,
+		labels:      make(map[string]string),
+		visited:     map[string]int{initState: 1},
+		pathPending: map[string]map[string]uint64{initState: {}},
 	}}
 	maxExplored := 512
 	if prof.MaxExpandedSteps > 0 && prof.MaxExpandedSteps < uint64(maxExplored) {
@@ -430,16 +451,35 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 					}
 					continue
 				}
+				if prevPend, onPath := cur.pathPending[tr.To]; onPath {
+					cycleGrows := false
+					for _, p := range slices.Sorted(maps.Keys(nextStream.Pending)) {
+						if pend := nextStream.Pending[p]; pend != nil && pend.MaxAcc > prevPend[p] {
+							diags.Add(spec.NewDiag(spec.ErrSize, tr.Span,
+								"protocol cycle through state %q accumulates unbounded <part> stream for peer %q (exceeds stream limit %d)",
+								tr.To, p, lim.StreamSymbols))
+							cycleGrows = true
+						}
+					}
+					if cycleGrows {
+						continue
+					}
+				}
 				nextVisited := maps.Clone(cur.visited)
 				nextVisited[tr.To]++
 				if nextVisited[tr.To] <= 2 {
+					nextPP := clonePathPending(cur.pathPending)
+					if _, exists := nextPP[tr.To]; !exists {
+						nextPP[tr.To] = snapshotPending(nextStream)
+					}
 					stack = append(stack, pathNode{
-						state:   tr.To,
-						stream:  nextStream,
-						labels:  maps.Clone(cur.labels),
-						lastID:  cur.lastID,
-						stepNum: cur.stepNum,
-						visited: nextVisited,
+						state:       tr.To,
+						stream:      nextStream,
+						labels:      maps.Clone(cur.labels),
+						lastID:      cur.lastID,
+						stepNum:     cur.stepNum,
+						visited:     nextVisited,
+						pathPending: nextPP,
 					})
 				}
 				continue
@@ -485,6 +525,23 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 				continue
 			}
 
+			// Cycle-safe <part> accumulation check: any cycle that returns to an already-visited
+			// state with a strictly larger pending <part> stream can repeat unboundedly past StreamSymbols.
+			if prevPend, onPath := cur.pathPending[tr.To]; onPath {
+				cycleGrows := false
+				for _, p := range slices.Sorted(maps.Keys(nextStream.Pending)) {
+					if pend := nextStream.Pending[p]; pend != nil && pend.MaxAcc > prevPend[p] {
+						diags.Add(spec.NewDiag(spec.ErrSize, tr.Span,
+							"protocol cycle through state %q accumulates unbounded <part> stream for peer %q (exceeds stream limit %d)",
+							tr.To, p, lim.StreamSymbols))
+						cycleGrows = true
+					}
+				}
+				if cycleGrows {
+					continue
+				}
+			}
+
 			// Bind state names and act name as symbolic labels for downstream citations.
 			nextLabels[tr.To] = frameID
 			nextLabels[strings.ToLower(tr.To)] = frameID
@@ -495,13 +552,18 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 			nextVisited[tr.To]++
 			// Bound internal loops to 2 unrollings to check base product without infinite expansion.
 			if nextVisited[tr.To] <= 2 {
+				nextPP := clonePathPending(cur.pathPending)
+				if _, exists := nextPP[tr.To]; !exists {
+					nextPP[tr.To] = snapshotPending(nextStream)
+				}
 				stack = append(stack, pathNode{
-					state:   tr.To,
-					stream:  nextStream,
-					labels:  nextLabels,
-					lastID:  frameID,
-					stepNum: stepNum,
-					visited: nextVisited,
+					state:       tr.To,
+					stream:      nextStream,
+					labels:      nextLabels,
+					lastID:      frameID,
+					stepNum:     stepNum,
+					visited:     nextVisited,
+					pathPending: nextPP,
 				})
 			}
 		}
@@ -516,6 +578,141 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 
 	diags.Sort()
 	return diags
+}
+
+type wirePrefixShape struct {
+	empty     bool
+	anyPrefix bool
+	tags      map[uint32]struct{}
+	hasRange  bool
+	rangeLo   uint64
+	rangeHi   uint64
+	digest    string
+}
+
+func deriveWirePrefixShape(payload spec.Type, desc *spec.CodecDescriptor) wirePrefixShape {
+	var sh wirePrefixShape
+	if desc != nil {
+		sh.digest = desc.Digest
+		if len(desc.Tags) > 0 {
+			sh.tags = make(map[uint32]struct{}, len(desc.Tags))
+			for tag := range desc.Tags {
+				sh.tags[tag] = struct{}{}
+			}
+			return sh
+		}
+	}
+	if payload == nil {
+		sh.empty = true
+		return sh
+	}
+	in, _ := spec.UnwrapLabel(spec.Deref(payload))
+	if in == nil {
+		sh.anyPrefix = true
+		return sh
+	}
+	switch x := in.(type) {
+	case *spec.TPrim:
+		switch x.Kind {
+		case spec.PrimUnit:
+			sh.empty = true
+		case spec.PrimBool:
+			sh.tags = map[uint32]struct{}{0: {}, 1: {}}
+		case spec.PrimGlyph:
+			if x.Alphabet > 0 {
+				sh.hasRange = true
+				sh.rangeLo = 0
+				sh.rangeHi = uint64(x.Alphabet - 1)
+			} else {
+				sh.anyPrefix = true
+			}
+		case spec.PrimToken:
+			sh.hasRange = true
+			sh.rangeLo = 0
+			sh.rangeHi = 63
+		default:
+			sh.anyPrefix = true
+		}
+	case *spec.TOption, *spec.TResult:
+		sh.tags = map[uint32]struct{}{0: {}, 1: {}}
+	case *spec.TQuantity:
+		lo, okL := x.Low.IsConst()
+		hi, okH := x.High.IsConst()
+		if okL && okH && lo.Sign() >= 0 && lo.IsUint64() && hi.Sign() >= 0 && hi.IsUint64() && lo.Cmp(hi) <= 0 {
+			sh.hasRange = true
+			sh.rangeLo = lo.Uint64()
+			sh.rangeHi = hi.Uint64()
+		} else {
+			sh.anyPrefix = true
+		}
+	case *spec.TFin:
+		if n, okN := x.N.IsConst(); okN && n.Sign() > 0 && n.IsUint64() {
+			sh.hasRange = true
+			sh.rangeLo = 0
+			sh.rangeHi = n.Uint64() - 1
+		} else {
+			sh.anyPrefix = true
+		}
+	case *spec.TTuple:
+		for _, el := range x.Elems {
+			sub := deriveWirePrefixShape(el, nil)
+			if !sub.empty {
+				sub.digest = sh.digest
+				return sub
+			}
+		}
+		sh.empty = true
+	case *spec.TRecord:
+		fields, _ := spec.SortRowFields(x.Fields)
+		for _, f := range fields {
+			sub := deriveWirePrefixShape(f.Type, nil)
+			if !sub.empty {
+				sub.digest = sh.digest
+				return sub
+			}
+		}
+		sh.empty = true
+	default:
+		sh.anyPrefix = true
+	}
+	return sh
+}
+
+func wirePrefixShapesOverlap(a, b wirePrefixShape) bool {
+	if a.digest != "" && b.digest != "" && a.digest == b.digest {
+		return true
+	}
+	if a.empty || b.empty || a.anyPrefix || b.anyPrefix {
+		return true
+	}
+	if len(a.tags) > 0 && len(b.tags) > 0 {
+		for k := range a.tags {
+			if _, ok := b.tags[k]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	if a.hasRange && b.hasRange {
+		return a.rangeLo <= b.rangeHi && b.rangeLo <= a.rangeHi
+	}
+	if len(a.tags) > 0 && b.hasRange {
+		for k := range a.tags {
+			if b.rangeLo <= uint64(k) && uint64(k) <= b.rangeHi {
+				return true
+			}
+		}
+		return false
+	}
+	if a.hasRange && len(b.tags) > 0 {
+		for k := range b.tags {
+			if a.rangeLo <= uint64(k) && uint64(k) <= a.rangeHi {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // EndpointState is a linear session endpoint helper tracking one peer's state,

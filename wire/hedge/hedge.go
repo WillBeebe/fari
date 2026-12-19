@@ -240,11 +240,22 @@ type frontierNode struct {
 }
 
 type nominee struct {
-	roundIdx int
-	takeIdx  int // -1 for widen (AnchorRound)
-	tier     int
-	score    uint64
-	voiceIdx int
+	roundIdx   int
+	takeIdx    int // -1 for widen (AnchorRound)
+	tier       int
+	score      uint64
+	choiceProb float64
+	donePct    uint64
+	voiceIdx   int
+}
+
+func reserveFrontierTickets(ticketsUsed, pendingJudges, voiceCount, maxTickets int) (int, int, error) {
+	reserved := ticketsUsed + pendingJudges
+	need := voiceCount + 1
+	if reserved+need > maxTickets {
+		return 0, 0, fmt.Errorf("ticket budget exceeded (%d + %d > %d)", reserved, need, maxTickets)
+	}
+	return ticketsUsed + voiceCount, pendingJudges + 1, nil
 }
 
 type voiceCallPayload struct {
@@ -312,16 +323,18 @@ func runWithExchanger(ctx context.Context, ex exchanger, cfg Config, question st
 	for d := 1; d <= cfg.Depth && len(frontier) > 0 && granted == nil; d++ {
 		roundStartIdx := len(rounds)
 		levelRounds := make([]Round, len(frontier))
+		pendingJudges := 0
 		for i, node := range frontier {
 			if node.tier < 0 || node.tier >= len(cfg.Ladder) {
 				return Result{}, fmt.Errorf("internal tier index %d out of range", node.tier)
 			}
 			roundID := roundStartIdx + i
 			voiceCount := len(cfg.Ladder[node.tier].Voices)
-			if ticketsUsed+voiceCount+1 > budget.MaxTickets {
-				return Result{}, fmt.Errorf("ticket budget exceeded (%d + %d > %d)", ticketsUsed, voiceCount+1, budget.MaxTickets)
+			var rerr error
+			ticketsUsed, pendingJudges, rerr = reserveFrontierTickets(ticketsUsed, pendingJudges, voiceCount, budget.MaxTickets)
+			if rerr != nil {
+				return Result{}, rerr
 			}
-			ticketsUsed += voiceCount
 			levelRounds[i] = Round{
 				ID:                roundID,
 				Depth:             d,
@@ -381,6 +394,9 @@ func runWithExchanger(ctx context.Context, ex exchanger, cfg Config, question st
 			if len(levelRounds[i].Takes) == 0 {
 				continue
 			}
+			if ticketsUsed >= budget.MaxTickets {
+				return Result{}, fmt.Errorf("ticket budget exceeded (%d + 1 > %d)", ticketsUsed, budget.MaxTickets)
+			}
 			ticketsUsed++
 			judgeWG.Add(1)
 			go func(idx int) {
@@ -417,11 +433,13 @@ func runWithExchanger(ctx context.Context, ex exchanger, cfg Config, question st
 			case r.Ruling.Ruling == "defer" && r.Ruling.Value == "top" && d < cfg.Depth:
 				if top := topTakePtr(r); top != nil {
 					nominees = append(nominees, nominee{
-						roundIdx: i,
-						takeIdx:  topTakeSliceIndex(r),
-						tier:     r.Tier,
-						score:    top.SoundPct,
-						voiceIdx: top.VoiceIndex,
+						roundIdx:   i,
+						takeIdx:    topTakeSliceIndex(r),
+						tier:       r.Tier,
+						score:      top.SoundPct,
+						choiceProb: top.ChoiceProb,
+						donePct:    top.DonePct,
+						voiceIdx:   top.VoiceIndex,
 					})
 				}
 			case r.Ruling.Ruling == "defer" && r.Ruling.Value == "keep" && d < cfg.Depth:
@@ -430,11 +448,13 @@ func runWithExchanger(ctx context.Context, ex exchanger, cfg Config, question st
 					ti := findTakeIndexByID(r, tid)
 					tk := &r.Takes[ti]
 					nominees = append(nominees, nominee{
-						roundIdx: i,
-						takeIdx:  ti,
-						tier:     r.Tier,
-						score:    tk.SoundPct,
-						voiceIdx: tk.VoiceIndex,
+						roundIdx:   i,
+						takeIdx:    ti,
+						tier:       r.Tier,
+						score:      tk.SoundPct,
+						choiceProb: tk.ChoiceProb,
+						donePct:    tk.DonePct,
+						voiceIdx:   tk.VoiceIndex,
 					})
 				}
 			case r.Ruling.Ruling == "escalate" && r.Ruling.Value == "next-tier" && d < cfg.Depth:
@@ -504,6 +524,18 @@ func runWithExchanger(ctx context.Context, ex exchanger, cfg Config, question st
 				ra, rb := levelRounds[a.roundIdx].ID, levelRounds[b.roundIdx].ID
 				if ra != rb {
 					return ra - rb
+				}
+				if a.choiceProb != b.choiceProb {
+					if a.choiceProb > b.choiceProb {
+						return -1
+					}
+					return 1
+				}
+				if a.donePct != b.donePct {
+					if a.donePct > b.donePct {
+						return -1
+					}
+					return 1
 				}
 				return a.voiceIdx - b.voiceIdx
 			})

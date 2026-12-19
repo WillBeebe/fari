@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/fari/wire/compiler"
+	"github.com/WillBeebe/fari/wire/fari4/codegen"
 	"github.com/WillBeebe/fari/wire/limits"
 )
 
@@ -202,5 +204,79 @@ func TestGameCommand(t *testing.T) {
 	}
 	if b, err := os.ReadFile(output); err != nil || !bytes.Contains(b, []byte("function fari_demo()")) {
 		t.Fatalf("missing game output: %v", err)
+	}
+}
+
+func TestJSAndPythonCommandsAndGate(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := filepath.Join("..", "..", "grammar", "stream_policy.fari")
+	src, err := os.ReadFile(policyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Gate wrappers expose parity with CompileSwift / CompileGoHTML.
+	jsOut, err := compiler.CompileJS(src, codegen.JSOptions{Format: codegen.JSFormatESM, EmitDTS: true})
+	if err != nil {
+		t.Fatalf("compiler.CompileJS: %v", err)
+	}
+	if len(jsOut.Code) == 0 || len(jsOut.DTS) == 0 {
+		t.Fatalf("compiler.CompileJS returned empty code or dts")
+	}
+	pyOut, err := compiler.CompilePython(src, codegen.PythonOptions{Package: "stream.policy", Stubs: true})
+	if err != nil {
+		t.Fatalf("compiler.CompilePython: %v", err)
+	}
+	if len(pyOut.Code) == 0 || len(pyOut.Stubs) == 0 {
+		t.Fatalf("compiler.CompilePython returned empty code or stubs")
+	}
+
+	// CLI dispatch via command(): js, python, py alias, and -h help.
+	if err := command([]string{"js", "-h"}); err != nil {
+		t.Fatalf("command(js -h): %v", err)
+	}
+	if err := command([]string{"python", "-h"}); err != nil {
+		t.Fatalf("command(python -h): %v", err)
+	}
+	if err := command([]string{"py", "-h"}); err != nil {
+		t.Fatalf("command(py -h): %v", err)
+	}
+
+	outMjs := filepath.Join(dir, "policy.mjs")
+	if err := command([]string{"js", "-dts", "-o", outMjs, policyPath}); err != nil {
+		t.Fatalf("command(js): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "policy.d.ts")); err != nil {
+		t.Fatalf("expected sibling policy.d.ts: %v", err)
+	}
+
+	outPy := filepath.Join(dir, "policy.py")
+	if err := command([]string{"python", "-stubs", "-o", outPy, policyPath}); err != nil {
+		t.Fatalf("command(python): %v", err)
+	}
+	outPyAlias := filepath.Join(dir, "policy_alias.py")
+	if err := command([]string{"py", "-stubs", "-o", outPyAlias, policyPath}); err != nil {
+		t.Fatalf("command(py): %v", err)
+	}
+	bPy, err := os.ReadFile(outPy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bAlias, err := os.ReadFile(outPyAlias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bPy, bAlias) {
+		t.Fatalf("python and py alias produced different output")
+	}
+	if !bytes.Contains(bPy, []byte("FARI_CONTRACT_SHA256")) {
+		t.Fatalf("expected FARI_CONTRACT_SHA256 in python output")
+	}
+	bJSSrc, err := os.ReadFile(outMjs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(bJSSrc, []byte("FARI_CONTRACT_SHA256")) {
+		t.Fatalf("expected FARI_CONTRACT_SHA256 in js output")
 	}
 }

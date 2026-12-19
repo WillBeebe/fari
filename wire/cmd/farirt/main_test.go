@@ -107,6 +107,17 @@ func TestRunAndSendV2Bounds(t *testing.T) {
 	if err := checkSendV2Output(limits.V1.StreamSymbols+1, true, limits.V1.StreamSymbols+1, limits.V1.StreamSymbols); err == nil {
 		t.Fatal("checkSendV2Output allowed streamLimit overflow")
 	}
+
+	// FariServe honors e.wide (0..63 when wide=true, 0..15 when wide=false).
+	if err := fariServeCheck(false, []uint16{63}); err == nil || !strings.Contains(err.Error(), "expected <00> through <15>") {
+		t.Fatalf("fariServeCheck(wide=false, <63>) = %v, want <00>..<15> rejection", err)
+	}
+	if err := fariServeCheck(true, []uint16{63}); err == nil || !strings.Contains(err.Error(), "missing native session") {
+		t.Fatalf("fariServeCheck(wide=true, <63>) = %v, want symbol acceptance up to <63>", err)
+	}
+	if err := fariServeCheck(true, []uint16{64}); err == nil || !strings.Contains(err.Error(), "expected <00> through <63>") {
+		t.Fatalf("fariServeCheck(wide=true, <64>) = %v, want <00>..<63> rejection", err)
+	}
 }
 
 func TestCArchiveV2(t *testing.T) {

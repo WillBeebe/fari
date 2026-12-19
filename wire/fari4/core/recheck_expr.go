@@ -201,21 +201,58 @@ func (r *rechecker) recheckExpr(ir spec.ExprIR, env *recheckEnv) spec.Type {
 		return &spec.TPrim{Kind: spec.PrimNever}
 
 	case *spec.IRBreak:
+		st := env.snapshotExitState()
+		for _, sl := range env.usingSlots {
+			delete(st.Live, sl)
+		}
+		ek := spec.BreakExit(e.Label)
+		if existing, has := env.exits[ek]; has {
+			var j spec.ExitState
+			var d *spec.Diag
+			if r.deps.Uses != nil {
+				j, d = r.deps.Uses.JoinExits(existing, st, e.Span)
+			} else {
+				j, d = fallbackJoinExits(existing, st, e.Span)
+			}
+			r.addDiag(d)
+			env.exits[ek] = j
+		} else {
+			env.exits[ek] = st
+		}
 		env.unreachable = true
 		return &spec.TPrim{Kind: spec.PrimNever}
 
 	case *spec.IRFail:
+		msgLbl := spec.PublicLabel()
 		if e.Message != nil {
 			msgTy := r.recheckExpr(e.Message, env)
-			_, msgLbl := spec.UnwrapLabel(msgTy)
+			if r.containsCredential(msgTy) || r.containsCustodySecret(msgTy) {
+				r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: fail message cannot include Credential or custody secret (%s)", msgTy))
+			}
+			_, msgLbl = spec.UnwrapLabel(msgTy)
+		}
+		if r.deps.Uses != nil {
+			if d := r.deps.Uses.CheckFlow(msgLbl, env.pc, spec.PublicLabel(), e.Span, "Recheck fail message"); d != nil {
+				r.addDiag(d)
+			}
+		} else if !msgLbl.Meet(env.pc).FlowsTo(spec.PublicLabel()) {
+			r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: fail message leaks %s to Public", msgLbl.Meet(env.pc)))
+		}
+		env.control.HasLatentSink = true
+		env.control.RequiredSink = spec.PublicLabel()
+		if e.Payload != nil {
+			payTy := r.recheckExpr(e.Payload, env)
+			if r.containsCredential(payTy) || r.containsCustodySecret(payTy) {
+				r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: fail payload cannot include Credential or custody secret (%s)", payTy))
+			}
+			_, payLbl := spec.UnwrapLabel(payTy)
 			if r.deps.Uses != nil {
-				if d := r.deps.Uses.CheckFlow(msgLbl, env.pc, spec.PublicLabel(), e.Span, "Recheck fail message"); d != nil {
+				if d := r.deps.Uses.CheckFlow(payLbl, env.pc, spec.PublicLabel(), e.Span, "Recheck fail payload"); d != nil {
 					r.addDiag(d)
 				}
+			} else if !payLbl.Meet(env.pc).FlowsTo(spec.PublicLabel()) {
+				r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: fail payload leaks %s to Public", payLbl.Meet(env.pc)))
 			}
-		}
-		if e.Payload != nil {
-			r.recheckExpr(e.Payload, env)
 		}
 		eff := spec.NewEffectRow([]spec.Effect{{Kind: spec.EffFail, Index: e.Code}}, "")
 		env.recordEff(eff)
@@ -231,6 +268,15 @@ func (r *rechecker) recheckExpr(ir spec.ExprIR, env *recheckEnv) spec.Type {
 		return &spec.TPrim{Kind: spec.PrimNever}
 
 	case *spec.IRAbort:
+		if r.prof.Target == spec.TargetGoCustody {
+			r.addDiag(spec.NewDiag(spec.ErrTarget, e.Span, "Recheck: IRAbort is forbidden in go_custody"))
+		}
+		st := env.snapshotExitState()
+		for _, sl := range env.usingSlots {
+			delete(st.Live, sl)
+		}
+		_, diags := r.checkDischarged(st.Live, nil, e.Span)
+		r.addDiags(diags)
 		env.unreachable = true
 		return &spec.TPrim{Kind: spec.PrimNever}
 
@@ -244,7 +290,11 @@ func (r *rechecker) recheckExpr(ir spec.ExprIR, env *recheckEnv) spec.Type {
 			if d := r.deps.Uses.CheckFlow(lbl, env.pc, spec.PublicLabel(), e.Span, "Recheck serve"); d != nil {
 				r.addDiag(d)
 			}
+		} else if !lbl.Meet(env.pc).FlowsTo(spec.PublicLabel()) {
+			r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: serve leaks %s to Public", lbl.Meet(env.pc)))
 		}
+		env.control.HasLatentSink = true
+		env.control.RequiredSink = spec.PublicLabel()
 		return &spec.TPrim{Kind: spec.PrimUnit}
 	}
 	return ir.IRType()
@@ -369,6 +419,12 @@ func (r *rechecker) lookupBoundType(name string, env *recheckEnv) (spec.Type, bo
 }
 
 func (r *rechecker) recheckVar(e *spec.IRVar, env *recheckEnv) spec.Type {
+	if strings.HasPrefix(e.Name, "$") && len(e.Name) > 1 {
+		base := e.Name[1:]
+		if info, ok := env.frameRefs[base]; ok && (info.IsPart || info.IsCancel) {
+			r.addDiag(spec.NewDiag(spec.ErrProtocol, e.Span, "Recheck: cannot project payload $%s from <%s> receipt", base, info.Kind))
+		}
+	}
 	boundTy, ok := r.lookupBoundType(e.Name, env)
 	if !ok {
 		r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: unbound variable %q in IRVar", e.Name))
@@ -981,6 +1037,14 @@ func (r *rechecker) recheckField(e *spec.IRField, env *recheckEnv) spec.Type {
 			r.addDiag(spec.NewDiag(spec.ErrRow, e.Span, "Recheck: IRField %q absent from structural record %s", e.Field, x))
 			return e.Type
 		}
+		if !r.typeDiscipline(x).CanCopy() {
+			for _, of := range x.Fields {
+				if of.Name != e.Field && r.typeDiscipline(of.Type) == spec.UseLinear {
+					r.addDiag(spec.NewDiag(spec.ErrUse, e.Span, "Recheck: partial move of field %q out of structural record with sibling linear field %q is forbidden", e.Field, of.Name))
+					break
+				}
+			}
+		}
 	case *spec.TNominal:
 		if x.Opaque {
 			r.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "Recheck: cannot project field %q from opaque %s", e.Field, x.ID))
@@ -1006,6 +1070,14 @@ func (r *rechecker) recheckField(e *spec.IRField, env *recheckEnv) spec.Type {
 		if fieldTy == nil {
 			r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: record %s has no field %q", x.ID.Name, e.Field))
 			return e.Type
+		}
+		if !r.typeDiscipline(x).CanCopy() {
+			for _, of := range def.Fields {
+				if of.Name != e.Field && r.typeDiscipline(sub.applyType(of.Type)) == spec.UseLinear {
+					r.addDiag(spec.NewDiag(spec.ErrUse, e.Span, "Recheck: partial move of field %q out of record %s with sibling linear field %q is forbidden", e.Field, x.ID.Name, of.Name))
+					break
+				}
+			}
 		}
 	default:
 		r.addDiag(spec.NewDiag(spec.ErrType, e.Span, "Recheck: IRField target must be a record, got %s", tTy))
@@ -1072,11 +1144,16 @@ func (r *rechecker) recheckApply(e *spec.IRApply, env *recheckEnv) spec.Type {
 		// B1(e): Return label must cover fn.Ret label combined with callLbl and calleeLbl.
 		_, wantRetLbl := spec.UnwrapLabel(fn.Ret)
 		r.requireLabelCovers(wantRetLbl.Meet(callLbl), e.Type, "IRApply closure", e.Span)
-		if fn.Control.HasLatentSink && r.deps.Uses != nil {
+		if fn.Control.HasLatentSink {
 			effPC := env.pc.Meet(calleeLbl).Meet(fn.Control.CaptureLabel)
-			if d := r.deps.Uses.CheckFlow(effPC, effPC, fn.Control.RequiredSink, e.Span, "Recheck closure sink"); d != nil {
-				r.addDiag(d)
+			if r.deps.Uses != nil {
+				if d := r.deps.Uses.CheckFlow(effPC, effPC, fn.Control.RequiredSink, e.Span, "Recheck closure sink"); d != nil {
+					r.addDiag(d)
+				}
+			} else if !effPC.FlowsTo(fn.Control.RequiredSink) {
+				r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: closure call leaks %s to latent sink %s", effPC, fn.Control.RequiredSink))
 			}
+			env.control = mergeControlSummaries(env.control, fn.Control)
 		}
 		return e.Type
 	}
@@ -1167,6 +1244,22 @@ func (r *rechecker) recheckApply(e *spec.IRApply, env *recheckEnv) spec.Type {
 	}
 	env.recordEff(calleeEff)
 
+	// Enforce latent sink IFC on named refrain calls (order-independent via r.refrainControl).
+	ctrl := mergeControlSummaries(rf.Control, r.refrainControl[rf.Name])
+	if ctrl.HasLatentSink {
+		reqSink := sub.applyLabel(ctrl.RequiredSink)
+		effPC := env.pc.Meet(ctrl.CaptureLabel)
+		if r.deps.Uses != nil {
+			if d := r.deps.Uses.CheckFlow(effPC, effPC, reqSink, e.Span, "Recheck refrain "+rf.Name+" sink"); d != nil {
+				r.addDiag(d)
+			}
+		} else if !effPC.FlowsTo(reqSink) {
+			r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: call to %q leaks %s to latent sink %s", rf.Name, effPC, reqSink))
+		}
+		ctrl.RequiredSink = reqSink
+		env.control = mergeControlSummaries(env.control, ctrl)
+	}
+
 	// Verify return type matches substituted rf.Ret (and label does not widen).
 	wantRet := sub.applyType(rf.Ret)
 	if e.Type != nil && !r.equalTypeInEnv(unwrapNoLabel(e.Type), unwrapNoLabel(wantRet), env) {
@@ -1253,6 +1346,11 @@ func (r *rechecker) recheckClosure(e *spec.IRClosure, env *recheckEnv) spec.Type
 			}
 		}
 	}
+	for _, ce := range capEntries {
+		if r.containsCustodySecret(ce.Type) {
+			r.addDiag(spec.NewDiag(spec.ErrUse, e.Span, "Recheck: closure cannot capture private custody secret %q (%s)", ce.Binding, ce.Type))
+		}
+	}
 
 	bodyEnv := newRecheckEnv(e.Effects, fn.Ret)
 	for _, p := range e.Params {
@@ -1264,6 +1362,12 @@ func (r *rechecker) recheckClosure(e *spec.IRClosure, env *recheckEnv) spec.Type
 	gotBodyTy := r.recheckExpr(e.Body, bodyEnv)
 	if !bodyEnv.observedEff.SubrowOf(fn.Effects) {
 		r.addDiag(spec.NewDiag(spec.ErrEffect, e.Span, "Recheck: IRClosure body effects %s exceed TFn effects %s", bodyEnv.observedEff, fn.Effects))
+	}
+	if bodyEnv.control.HasLatentSink {
+		if !fn.Control.HasLatentSink || !fn.Control.RequiredSink.FlowsTo(bodyEnv.control.RequiredSink) {
+			r.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "Recheck: IRClosure TFn.Control understates latent sink %s (declared HasLatentSink=%v RequiredSink=%s)",
+				bodyEnv.control.RequiredSink, fn.Control.HasLatentSink, fn.Control.RequiredSink))
+		}
 	}
 	if !bodyEnv.unreachable {
 		// G1: Implicit-flow check on closure fallthrough return.

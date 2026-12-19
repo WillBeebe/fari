@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"math/big"
+
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -85,6 +87,16 @@ func evalConstConstraint(con spec.Constraint) bool {
 		diff := con.Left.Sub(con.Right)
 		if v, ok := diff.IsConst(); ok {
 			return v.Sign() != 0
+		}
+	case spec.ConMod:
+		if con.Mod <= 0 {
+			return false
+		}
+		if v, ok := con.Left.IsConst(); ok {
+			modBig := big.NewInt(con.Mod)
+			rem := new(big.Int).Mod(v, modBig)
+			want := new(big.Int).Mod(big.NewInt(con.Rem), modBig)
+			return rem.Cmp(want) == 0
 		}
 	}
 	return false
@@ -570,6 +582,31 @@ func intervalHull(lo1, hi1, lo2, hi2 spec.NatExpr) (spec.NatExpr, spec.NatExpr, 
 	return lo, hi, true
 }
 
+// unionSinkLabels computes the least upper bound of required audience sets:
+// a function executing sinks to audience A and audience B requires pc to cover A ∪ B.
+func unionSinkLabels(a, b spec.Label) spec.Label {
+	if a.Kind == spec.LabelPublic || b.Kind == spec.LabelPublic {
+		return spec.PublicLabel()
+	}
+	if a.Kind == spec.LabelNoReaders {
+		return b
+	}
+	if b.Kind == spec.LabelNoReaders {
+		return a
+	}
+	if a.Kind == spec.LabelVar || b.Kind == spec.LabelVar {
+		if a.Equal(b) {
+			return a
+		}
+		// Distinct or mixed label variables cannot be statically unioned into a smaller set.
+		return spec.PublicLabel()
+	}
+	combined := make([]string, 0, len(a.Readers)+len(b.Readers))
+	combined = append(combined, a.Readers...)
+	combined = append(combined, b.Readers...)
+	return spec.SetLabel(combined...)
+}
+
 func mergeControlSummaries(a, b spec.ControlSummary) spec.ControlSummary {
 	out := spec.ControlSummary{
 		CaptureLabel:   a.CaptureLabel.Meet(b.CaptureLabel),
@@ -580,14 +617,7 @@ func mergeControlSummaries(a, b spec.ControlSummary) spec.ControlSummary {
 	}
 	switch {
 	case a.HasLatentSink && b.HasLatentSink:
-		// If either sink is Public, the widest required audience is Public (the more restrictive requirement on pc).
-		if a.RequiredSink.Kind == spec.LabelPublic || b.RequiredSink.Kind == spec.LabelPublic {
-			out.RequiredSink = spec.PublicLabel()
-		} else if a.RequiredSink.FlowsTo(b.RequiredSink) {
-			out.RequiredSink = a.RequiredSink
-		} else {
-			out.RequiredSink = b.RequiredSink
-		}
+		out.RequiredSink = unionSinkLabels(a.RequiredSink, b.RequiredSink)
 	case a.HasLatentSink:
 		out.RequiredSink = a.RequiredSink
 	case b.HasLatentSink:
@@ -596,6 +626,113 @@ func mergeControlSummaries(a, b spec.ControlSummary) spec.ControlSummary {
 		out.RequiredSink = spec.NoReadersLabel()
 	}
 	return out
+}
+
+// containsCredentialWith reports whether t is or contains a *spec.TCredential,
+// expanding nominal records, choices, and type definitions (including zero-arg wrappers).
+func containsCredentialWith(t spec.Type, expand func(*spec.TNominal) []spec.Type) bool {
+	return containsCredentialVisited(t, expand, map[string]bool{})
+}
+
+func containsCredentialVisited(t spec.Type, expand func(*spec.TNominal) []spec.Type, visited map[string]bool) bool {
+	t = spec.Deref(t)
+	if t == nil {
+		return false
+	}
+	switch x := t.(type) {
+	case *spec.TCredential:
+		return true
+	case *spec.TLabeled:
+		return containsCredentialVisited(x.Inner, expand, visited)
+	case *spec.TSeq:
+		return containsCredentialVisited(x.Elem, expand, visited)
+	case *spec.TTuple:
+		for _, e := range x.Elems {
+			if containsCredentialVisited(e, expand, visited) {
+				return true
+			}
+		}
+		return false
+	case *spec.TRecord:
+		for _, f := range x.Fields {
+			if containsCredentialVisited(f.Type, expand, visited) {
+				return true
+			}
+		}
+		return false
+	case *spec.TOption:
+		return containsCredentialVisited(x.Elem, expand, visited)
+	case *spec.TResult:
+		return containsCredentialVisited(x.Ok, expand, visited) || containsCredentialVisited(x.Err, expand, visited)
+	case *spec.TNominal:
+		if spec.IsCustodySecretType(x) {
+			return true
+		}
+		for _, a := range x.Args {
+			switch a.Kind.Tag {
+			case spec.KindType, spec.KindData:
+				if containsCredentialVisited(a.Type, expand, visited) {
+					return true
+				}
+			case spec.KindRow:
+				if a.Row != nil && containsCredentialVisited(a.Row, expand, visited) {
+					return true
+				}
+			}
+		}
+		if expand != nil {
+			visitKey := x.ID.String() + "|" + x.String()
+			if visited[visitKey] {
+				return false
+			}
+			visited[visitKey] = true
+			defer delete(visited, visitKey)
+			for _, subTy := range expand(x) {
+				if containsCredentialVisited(subTy, expand, visited) {
+					return true
+				}
+			}
+		}
+		return false
+	case *spec.TFn:
+		for _, p := range x.Params {
+			if containsCredentialVisited(p, expand, visited) {
+				return true
+			}
+		}
+		return containsCredentialVisited(x.Ret, expand, visited)
+	case *spec.TExists:
+		for _, w := range x.Where {
+			if containsCredentialVisited(w.TypeArg, expand, visited) {
+				return true
+			}
+		}
+		return containsCredentialVisited(x.Body, expand, visited)
+	case *spec.TIndex:
+		return containsCredentialVisited(x.Key, expand, visited) || containsCredentialVisited(x.Value, expand, visited)
+	case *spec.TSet:
+		return containsCredentialVisited(x.Key, expand, visited)
+	case *spec.TTree:
+		return containsCredentialVisited(x.Elem, expand, visited)
+	case *spec.TTicket:
+		return containsCredentialVisited(x.Payload, expand, visited)
+	case *spec.TRound:
+		return containsCredentialVisited(x.Payload, expand, visited)
+	case *spec.TReply:
+		return containsCredentialVisited(x.Payload, expand, visited)
+	case *spec.TSnapshot:
+		return containsCredentialVisited(x.Elem, expand, visited)
+	case *spec.TPatch:
+		return containsCredentialVisited(x.Elem, expand, visited)
+	case *spec.TEvent:
+		return containsCredentialVisited(x.Elem, expand, visited)
+	case *spec.TCodec:
+		return containsCredentialVisited(x.Elem, expand, visited) || containsCredentialVisited(x.Alphabet, expand, visited)
+	case *spec.TPreserved:
+		return containsCredentialVisited(x.Elem, expand, visited)
+	default:
+		return false
+	}
 }
 
 func makeRigidStaticVal(name string, k spec.Kind) spec.StaticVal {

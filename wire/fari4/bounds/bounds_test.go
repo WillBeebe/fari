@@ -780,4 +780,32 @@ func TestEvalRecursionBoundHugeDepth(t *testing.T) {
 	if s, ok := p.EvalRecursionBound(50, 0, 0, 5, 20); s != 5 || !ok {
 		t.Fatalf("(50,0,0,5,20) = (%d,%v), want (5,true)", s, ok)
 	}
+	// branching == 0 with fallback > localCost must not under-report fallback!
+	if s, ok := p.EvalRecursionBound(2, 0, 5, 50, 100); s != 50 || !ok {
+		t.Fatalf("(2,0,5,50,100) = (%d,%v), want (50,true)", s, ok)
+	}
+	if s, ok := p.EvalRecursionBound(2, 0, 5, 50, 40); s != 41 || ok {
+		t.Fatalf("(2,0,5,50,40) = (%d,%v), want (41,false)", s, ok)
+	}
+}
+
+func TestPlanHedgeDeterministicID(t *testing.T) {
+	sp1 := spec.Span{File: "a.fari", Start: spec.Pos{Offset: 10, Line: 2, Col: 1}}
+	sp2 := spec.Span{File: "a.fari", Start: spec.Pos{Offset: 42, Line: 5, Col: 1}}
+
+	r1, d1 := PlanHedge(4, 2, 3, 1000, sp1)
+	r2, d2 := PlanHedge(4, 2, 3, 1000, sp1)
+	if d1 != nil || d2 != nil {
+		t.Fatalf("unexpected PlanHedge errors: %v, %v", d1, d2)
+	}
+	if r1.PlanID == "" || r1.PlanID != r2.PlanID {
+		t.Fatalf("expected deterministic PlanID across identical calls, got %q vs %q", r1.PlanID, r2.PlanID)
+	}
+	r3, d3 := PlanHedge(4, 2, 3, 1000, sp2)
+	if d3 != nil {
+		t.Fatalf("unexpected PlanHedge error: %v", d3)
+	}
+	if r3.PlanID == r1.PlanID {
+		t.Fatalf("expected distinct PlanIDs for distinct spans, both got %q", r3.PlanID)
+	}
 }

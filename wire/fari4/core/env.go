@@ -32,6 +32,13 @@ type checker struct {
 	instances    int
 	instanceSeen map[string]bool
 
+	// Lexical existential skolem depth tracking for unification escape prevention.
+	skolemDepth     int
+	skolemLevels    map[string]int
+	metaLevels      map[int]int
+	namedMetaLevels map[string]int
+	rowMetaLevels   map[int]int
+
 	// Module symbol tables.
 	typeDecls     map[string]*spec.TypeDecl
 	recordDecls   map[string]*spec.RecordDecl
@@ -123,6 +130,7 @@ type staticEnv struct {
 	lacks     map[string]map[string]bool
 	typeEqs   map[string]spec.Type    // local GADT type equalities (var -> type)
 	natEqs    map[string]spec.NatExpr // local GADT nat equalities
+	skAliases map[string]string       // surface open static name -> freshened skolem
 	scopes    map[spec.ScopeID]bool   // active lexical scopes
 	protocols map[string]*spec.ProtocolDefIR
 }
@@ -135,6 +143,7 @@ func newStaticEnv(protos map[string]*spec.ProtocolDefIR) *staticEnv {
 		lacks:     map[string]map[string]bool{},
 		typeEqs:   map[string]spec.Type{},
 		natEqs:    map[string]spec.NatExpr{},
+		skAliases: map[string]string{},
 		scopes:    map[spec.ScopeID]bool{},
 		protocols: protos,
 	}
@@ -148,6 +157,7 @@ func (k *staticEnv) clone() *staticEnv {
 		lacks:     make(map[string]map[string]bool, len(k.lacks)),
 		typeEqs:   make(map[string]spec.Type, len(k.typeEqs)),
 		natEqs:    make(map[string]spec.NatExpr, len(k.natEqs)),
+		skAliases: make(map[string]string, len(k.skAliases)),
 		scopes:    make(map[spec.ScopeID]bool, len(k.scopes)),
 		protocols: k.protocols,
 	}
@@ -176,6 +186,9 @@ func (k *staticEnv) clone() *staticEnv {
 	}
 	for n, ne := range k.natEqs {
 		out.natEqs[n] = ne
+	}
+	for n, sk := range k.skAliases {
+		out.skAliases[n] = sk
 	}
 	for s, v := range k.scopes {
 		out.scopes[s] = v
@@ -217,8 +230,26 @@ func (k *staticEnv) addLacks(rowVar, field string) {
 }
 
 func (k *staticEnv) lookupVar(name string) (spec.Binder, bool) {
+	if k == nil {
+		return spec.Binder{}, false
+	}
+	if mapped := k.resolveSkolemName(name); mapped != name {
+		if b, ok := k.binders[mapped]; ok {
+			return b, true
+		}
+	}
 	b, ok := k.binders[name]
 	return b, ok
+}
+
+func (k *staticEnv) resolveSkolemName(name string) string {
+	if k == nil || name == "" {
+		return name
+	}
+	if sk, ok := k.skAliases[name]; ok {
+		return sk
+	}
+	return name
 }
 
 func newChecker(file *spec.File, deps spec.CheckerDeps, prof spec.Profile) *checker {
@@ -242,7 +273,11 @@ func newChecker(file *spec.File, deps spec.CheckerDeps, prof spec.Profile) *chec
 			Phrases:   map[string][]string{},
 			CallGraph: map[string][]string{},
 		},
-		instanceSeen:   map[string]bool{},
+		instanceSeen:    map[string]bool{},
+		skolemLevels:    map[string]int{},
+		metaLevels:      map[int]int{},
+		namedMetaLevels: map[string]int{},
+		rowMetaLevels:   map[int]int{},
 		typeDecls:      map[string]*spec.TypeDecl{},
 		recordDecls:    map[string]*spec.RecordDecl{},
 		choiceDecls:    map[string]*spec.ChoiceDecl{},
@@ -293,42 +328,135 @@ func (c *checker) addDiags(ds []*spec.Diag) {
 
 func (c *checker) freshMeta(k spec.Kind) *spec.TMeta {
 	c.nextMeta++
+	if c.metaLevels != nil {
+		c.metaLevels[c.nextMeta] = c.skolemDepth
+	}
 	return &spec.TMeta{ID: c.nextMeta, Kind: k}
 }
 
 func (c *checker) freshRowMeta() int {
 	c.nextRowMeta++
+	if c.rowMetaLevels != nil {
+		c.rowMetaLevels[c.nextRowMeta] = c.skolemDepth
+	}
 	return c.nextRowMeta
 }
 
 func (c *checker) freshNatMeta() string {
 	c.nextMeta++
-	return fmt.Sprintf("?n%d", c.nextMeta)
+	name := fmt.Sprintf("?n%d", c.nextMeta)
+	if c.namedMetaLevels != nil {
+		c.namedMetaLevels[name] = c.skolemDepth
+	}
+	return name
 }
 
 func (c *checker) freshEffMeta() string {
 	c.nextMeta++
-	return fmt.Sprintf("?e%d", c.nextMeta)
+	name := fmt.Sprintf("?e%d", c.nextMeta)
+	if c.namedMetaLevels != nil {
+		c.namedMetaLevels[name] = c.skolemDepth
+	}
+	return name
 }
 
 func (c *checker) freshLabelMeta() string {
 	c.nextMeta++
-	return fmt.Sprintf("?l%d", c.nextMeta)
+	name := fmt.Sprintf("?l%d", c.nextMeta)
+	if c.namedMetaLevels != nil {
+		c.namedMetaLevels[name] = c.skolemDepth
+	}
+	return name
 }
 
 func (c *checker) freshDimMeta() string {
 	c.nextMeta++
-	return fmt.Sprintf("?d%d", c.nextMeta)
+	name := fmt.Sprintf("?d%d", c.nextMeta)
+	if c.namedMetaLevels != nil {
+		c.namedMetaLevels[name] = c.skolemDepth
+	}
+	return name
 }
 
 func (c *checker) freshScopeMeta() spec.ScopeID {
 	c.nextMeta++
-	return spec.ScopeID(fmt.Sprintf("?s%d", c.nextMeta))
+	name := fmt.Sprintf("?s%d", c.nextMeta)
+	if c.namedMetaLevels != nil {
+		c.namedMetaLevels[name] = c.skolemDepth
+	}
+	return spec.ScopeID(name)
 }
 
 func (c *checker) freshStateMeta() string {
 	c.nextMeta++
-	return fmt.Sprintf("?t%d", c.nextMeta)
+	name := fmt.Sprintf("?t%d", c.nextMeta)
+	if c.namedMetaLevels != nil {
+		c.namedMetaLevels[name] = c.skolemDepth
+	}
+	return name
+}
+
+func (c *checker) registerSkolem(name string, level int) {
+	if c.skolemLevels != nil && name != "" {
+		c.skolemLevels[name] = level
+	}
+}
+
+func (c *checker) metaLevel(id int) int {
+	if c.metaLevels == nil {
+		return c.skolemDepth
+	}
+	if lvl, ok := c.metaLevels[id]; ok {
+		return lvl
+	}
+	return c.skolemDepth
+}
+
+func (c *checker) lowerMetaLevel(id, maxLvl int) {
+	if c.metaLevels == nil {
+		return
+	}
+	if cur, ok := c.metaLevels[id]; !ok || maxLvl < cur {
+		c.metaLevels[id] = maxLvl
+	}
+}
+
+func (c *checker) namedMetaLevel(name string) int {
+	if c.namedMetaLevels == nil {
+		return c.skolemDepth
+	}
+	if lvl, ok := c.namedMetaLevels[name]; ok {
+		return lvl
+	}
+	return c.skolemDepth
+}
+
+func (c *checker) lowerNamedMetaLevel(name string, maxLvl int) {
+	if c.namedMetaLevels == nil || name == "" {
+		return
+	}
+	if cur, ok := c.namedMetaLevels[name]; !ok || maxLvl < cur {
+		c.namedMetaLevels[name] = maxLvl
+	}
+}
+
+func (c *checker) rowMetaLevel(id int) int {
+	if c.rowMetaLevels == nil {
+		return c.skolemDepth
+	}
+	if lvl, ok := c.rowMetaLevels[id]; ok {
+		return lvl
+	}
+	return c.skolemDepth
+}
+
+func (c *checker) lowerRowMetaLevel(id, maxLvl int) {
+	if c.rowMetaLevels == nil {
+		return
+	}
+	if cur, ok := c.rowMetaLevels[id]; !ok || maxLvl < cur {
+		c.rowMetaLevels[id] = maxLvl
+	}
 }
 
 func (c *checker) freshOrigin(prefix string) spec.OriginID {
@@ -738,6 +866,11 @@ func (s *substMap) applyConstraint(con spec.Constraint) spec.Constraint {
 
 func (s *substMap) applyPredicate(p spec.Predicate) spec.Predicate {
 	out := p
+	if p.RowVar != "" {
+		if rep, ok := s.Rows[p.RowVar]; ok && rep != nil && rep.Tail != "" {
+			out.RowVar = rep.Tail
+		}
+	}
 	if p.TypeArg != nil {
 		out.TypeArg = s.applyType(p.TypeArg)
 	}
@@ -833,14 +966,21 @@ func (s *substMap) applyType(t spec.Type) spec.Type {
 		cp.Control.RequiredSink = s.applyLabel(x.Control.RequiredSink)
 		return &cp
 	case *spec.TExists:
-		// Shadow bound variable to avoid capture.
+		// Capture-avoiding substitution: rename binder if substitution introduces it free.
 		sub := s.without(x.Binder.Name)
+		binder := x.Binder
+		if sub.domainMentionsInExists(x) && sub.mentionsNameInRange(x.Binder.Name) {
+			fresh := freshRenamedBinder(x.Binder.Name, x, sub)
+			binder.Name = fresh
+			sub = sub.clone()
+			sub.bind(x.Binder.Name, makeRigidStaticVal(fresh, x.Binder.Kind))
+		}
 		where := make([]spec.Predicate, len(x.Where))
 		for i, w := range x.Where {
 			where[i] = sub.applyPredicate(w)
 		}
 		return &spec.TExists{
-			Binder: x.Binder,
+			Binder: binder,
 			Where:  where,
 			Body:   sub.applyType(x.Body),
 		}
@@ -988,6 +1128,216 @@ func (s *substMap) without(name string) *substMap {
 	return cp
 }
 
+func (s *substMap) clone() *substMap {
+	return s.without("")
+}
+
+func (s *substMap) mentionsNameInRange(name string) bool {
+	if s == nil || name == "" {
+		return false
+	}
+	for _, t := range s.Types {
+		if containsStaticName(t, name) {
+			return true
+		}
+	}
+	for _, n := range s.Nats {
+		if natMentions(n, name) {
+			return true
+		}
+	}
+	for _, d := range s.Dims {
+		if dimMentions(d, name) {
+			return true
+		}
+	}
+	for _, r := range s.Rows {
+		if containsStaticName(r, name) {
+			return true
+		}
+	}
+	for _, e := range s.Effects {
+		if effMentions(e, name) {
+			return true
+		}
+	}
+	for _, l := range s.Labels {
+		if labelMentions(l, name) {
+			return true
+		}
+	}
+	for _, sc := range s.Scopes {
+		if string(sc) == name {
+			return true
+		}
+	}
+	for _, st := range s.States {
+		if st == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *substMap) domainMentionsInExists(ex *spec.TExists) bool {
+	if s == nil || ex == nil {
+		return false
+	}
+	checkKey := func(k string) bool {
+		if k == ex.Binder.Name {
+			return false
+		}
+		for _, w := range ex.Where {
+			if predicateMentions(w, k) {
+				return true
+			}
+		}
+		return containsStaticName(ex.Body, k)
+	}
+	for k := range s.Types {
+		if checkKey(k) {
+			return true
+		}
+	}
+	for k := range s.Nats {
+		if checkKey(k) {
+			return true
+		}
+	}
+	for k := range s.Dims {
+		if checkKey(k) {
+			return true
+		}
+	}
+	for k := range s.Rows {
+		if checkKey(k) {
+			return true
+		}
+	}
+	for k := range s.Effects {
+		if checkKey(k) {
+			return true
+		}
+	}
+	for k := range s.Labels {
+		if checkKey(k) {
+			return true
+		}
+	}
+	for k := range s.Scopes {
+		if checkKey(k) {
+			return true
+		}
+	}
+	for k := range s.States {
+		if checkKey(k) {
+			return true
+		}
+	}
+	return false
+}
+
+func predicateMentions(p spec.Predicate, name string) bool {
+	if p.RowVar == name {
+		return true
+	}
+	if p.TypeArg != nil && containsStaticName(p.TypeArg, name) {
+		return true
+	}
+	if p.Constraint != nil && constraintMentionsVar(*p.Constraint, name) {
+		return true
+	}
+	return false
+}
+
+func typeContainsBinderOrStatic(t spec.Type, name string) bool {
+	if t == nil || name == "" {
+		return false
+	}
+	if containsStaticName(t, name) {
+		return true
+	}
+	t = spec.Deref(t)
+	switch x := t.(type) {
+	case *spec.TSeq:
+		return typeContainsBinderOrStatic(x.Elem, name)
+	case *spec.TTuple:
+		for _, e := range x.Elems {
+			if typeContainsBinderOrStatic(e, name) {
+				return true
+			}
+		}
+	case *spec.TRecord:
+		for _, f := range x.Fields {
+			if typeContainsBinderOrStatic(f.Type, name) {
+				return true
+			}
+		}
+	case *spec.TOption:
+		return typeContainsBinderOrStatic(x.Elem, name)
+	case *spec.TResult:
+		return typeContainsBinderOrStatic(x.Ok, name) || typeContainsBinderOrStatic(x.Err, name)
+	case *spec.TNominal:
+		for _, a := range x.Args {
+			if (a.Kind.Tag == spec.KindType || a.Kind.Tag == spec.KindData) && typeContainsBinderOrStatic(a.Type, name) {
+				return true
+			}
+			if a.Kind.Tag == spec.KindRow && typeContainsBinderOrStatic(a.Row, name) {
+				return true
+			}
+		}
+	case *spec.TFn:
+		for _, p := range x.Params {
+			if typeContainsBinderOrStatic(p, name) {
+				return true
+			}
+		}
+		return typeContainsBinderOrStatic(x.Ret, name)
+	case *spec.TExists:
+		if x.Binder.Name == name {
+			return true
+		}
+		for _, w := range x.Where {
+			if w.TypeArg != nil && typeContainsBinderOrStatic(w.TypeArg, name) {
+				return true
+			}
+		}
+		return typeContainsBinderOrStatic(x.Body, name)
+	case *spec.TLabeled:
+		return typeContainsBinderOrStatic(x.Inner, name)
+	case *spec.TIndex:
+		return typeContainsBinderOrStatic(x.Key, name) || typeContainsBinderOrStatic(x.Value, name)
+	case *spec.TSet:
+		return typeContainsBinderOrStatic(x.Key, name)
+	case *spec.TTree:
+		return typeContainsBinderOrStatic(x.Elem, name)
+	case *spec.TCodec:
+		return typeContainsBinderOrStatic(x.Elem, name) || typeContainsBinderOrStatic(x.Alphabet, name)
+	case *spec.TPreserved:
+		return typeContainsBinderOrStatic(x.Elem, name)
+	}
+	return false
+}
+
+func freshRenamedBinder(base string, ex *spec.TExists, sub *substMap) string {
+	for i := 1; ; i++ {
+		cand := fmt.Sprintf("%s#%d", base, i)
+		if cand == base || typeContainsBinderOrStatic(ex.Body, cand) || sub.mentionsNameInRange(cand) {
+			continue
+		}
+		conflict := false
+		for _, w := range ex.Where {
+			if predicateMentions(w, cand) || (w.TypeArg != nil && typeContainsBinderOrStatic(w.TypeArg, cand)) {
+				conflict = true
+				break
+			}
+		}
+		if !conflict {
+			return cand
+		}
+	}
+}
+
 // containsStaticName reports whether static identifier `name` (skolem, scope, or var)
 // appears free in type t.
 func containsStaticName(t spec.Type, name string) bool {
@@ -1046,6 +1396,11 @@ func containsStaticName(t spec.Type, name string) bool {
 	case *spec.TExists:
 		if x.Binder.Name == name {
 			return false
+		}
+		for _, w := range x.Where {
+			if predicateMentions(w, name) {
+				return true
+			}
 		}
 		return containsStaticName(x.Body, name)
 	case *spec.TLabeled:
@@ -1354,7 +1709,9 @@ func isValidUInt64Bound(n spec.NatExpr) bool {
 // scoped resource, or function that can NEVER derive Data/Copy/Eq/Ord.
 func isCapabilityOrCredential(t spec.Type) bool {
 	t, _ = spec.UnwrapLabel(spec.Deref(t))
-	switch t.(type) {
+	switch x := t.(type) {
+	case *spec.TNominal:
+		return spec.IsCustodyHandleType(x)
 	case *spec.TFn, *spec.TRef, *spec.TAnswer, *spec.TTail, *spec.TEndpoint,
 		*spec.TActor, *spec.TTicket, *spec.TRound, *spec.TReply, *spec.TTally,
 		*spec.TPermit, *spec.TWriter, *spec.TOwner, *spec.TStart, *spec.TProposal,
@@ -1369,6 +1726,10 @@ func isCapabilityOrCredential(t spec.Type) bool {
 func typeScopeID(t spec.Type) (spec.ScopeID, bool) {
 	t, _ = spec.UnwrapLabel(spec.Deref(t))
 	switch x := t.(type) {
+	case *spec.TNominal:
+		if spec.IsCustodyHandleType(x) && len(x.Args) > 0 && x.Args[0].Kind.Tag == spec.KindScope && x.Args[0].Scope != "" {
+			return x.Args[0].Scope, true
+		}
 	case *spec.TInstant:
 		return x.Clock, x.Clock != ""
 	case *spec.TRef:

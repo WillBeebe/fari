@@ -1,6 +1,8 @@
 package core
 
 import (
+	"fmt"
+	"math"
 	"math/big"
 	"sort"
 
@@ -53,6 +55,7 @@ type checkCtx struct {
 	loopLabel   string
 	inGuard     bool
 	unreachable bool
+	boundHere   map[string]bool
 
 	// Closure capture tracking (non-nil only inside a closure body).
 	isClosure    bool
@@ -83,6 +86,7 @@ func newCheckCtx(k *staticEnv, ret spec.Type, allowedEff spec.EffectRow, circuit
 		senderTail:  map[string]spec.OriginID{},
 		questionAns: map[string]spec.OriginID{},
 		frameRefs:   map[string]*varBinding{},
+		boundHere:   map[string]bool{},
 		control: spec.ControlSummary{
 			CaptureLabel: spec.PublicLabel(),
 			RequiredSink: spec.NoReadersLabel(),
@@ -112,6 +116,7 @@ func (ctx *checkCtx) clone() *checkCtx {
 		loopLabel:    ctx.loopLabel,
 		inGuard:      ctx.inGuard,
 		unreachable:  ctx.unreachable,
+		boundHere:    map[string]bool{},
 		isClosure:    ctx.isClosure,
 		closureOnce:  ctx.closureOnce,
 		parentCtx:    ctx.parentCtx,
@@ -144,6 +149,43 @@ func (ctx *checkCtx) clone() *checkCtx {
 		out.capturedSeen[name] = seen
 	}
 	return out
+}
+
+func (ctx *checkCtx) addFact(con spec.Constraint) {
+	s := con.String()
+	for _, f := range ctx.facts {
+		if f.String() == s {
+			return
+		}
+	}
+	ctx.facts = append(ctx.facts, con)
+}
+
+func (ctx *checkCtx) purgeFactsFor(name string) {
+	if ctx == nil || name == "" || name == "_" || len(ctx.facts) == 0 {
+		return
+	}
+	vName := "val#" + name
+	lName := "len#" + name
+	kept := ctx.facts[:0]
+	for _, f := range ctx.facts {
+		if constraintMentionsVar(f, vName) || constraintMentionsVar(f, lName) {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	ctx.facts = kept
+}
+
+func (ctx *checkCtx) addUnshadowedFactsFrom(src *checkCtx) {
+	if src == nil {
+		return
+	}
+	for _, f := range src.facts {
+		if !factMentionsBound(f, src.boundHere) {
+			ctx.addFact(f)
+		}
+	}
 }
 
 func (ctx *checkCtx) snapshotExitState(resLbl spec.Label) spec.ExitState {
@@ -469,6 +511,14 @@ func (c *checker) bindVar(ctx *checkCtx, name string, ty spec.Type, reuseOrig sp
 		Type:   ty,
 		Origin: orig,
 		Span:   span,
+	}
+
+	if name != "_" && name != "" {
+		ctx.purgeFactsFor(name)
+		if ctx.boundHere == nil {
+			ctx.boundHere = map[string]bool{}
+		}
+		ctx.boundHere[name] = true
 	}
 
 	// Register sequence / bytes length witness & quantity bounds in Φ.
@@ -928,6 +978,333 @@ func (c *checker) refrainControl(name string) spec.ControlSummary {
 	return spec.ControlSummary{
 		CaptureLabel: spec.PublicLabel(),
 		RequiredSink: spec.NoReadersLabel(),
+	}
+}
+
+func (c *checker) preseedRefrainControls() {
+	summaries := map[string]spec.ControlSummary{}
+	edges := map[string][]string{}
+	var order []string
+	for _, d := range c.file.Decls {
+		rd, ok := d.(*spec.RefrainDecl)
+		if !ok || rd == nil {
+			continue
+		}
+		order = append(order, rd.Name)
+		sig := c.refrainSigs[rd.Name]
+		paramPermits := map[string]spec.Label{}
+		paramNames := map[string]bool{}
+		if sig != nil {
+			for _, a := range sig.Args {
+				paramNames[a.Name] = true
+				if pm, okP := unwrapNoLabel(a.Type).(*spec.TPermit); okP {
+					paramPermits[a.Name] = pm.Audience
+				}
+			}
+		}
+		ctrl := spec.ControlSummary{
+			CaptureLabel: spec.PublicLabel(),
+			RequiredSink: spec.NoReadersLabel(),
+		}
+		edgeSeen := map[string]bool{}
+		c.collectDirectControlStmts(rd.Body, paramNames, paramPermits, &ctrl, &edges, rd.Name, edgeSeen)
+		summaries[rd.Name] = ctrl
+	}
+	changed := true
+	for changed {
+		changed = false
+		for _, caller := range order {
+			cur := summaries[caller]
+			next := cur
+			for _, callee := range edges[caller] {
+				next = mergeControlSummaries(next, summaries[callee])
+			}
+			if !controlSummaryEqual(cur, next) {
+				summaries[caller] = next
+				changed = true
+			}
+		}
+	}
+	for _, name := range order {
+		c.mod.Refrains = append(c.mod.Refrains, spec.RefrainIR{
+			Name:    name,
+			Control: summaries[name],
+		})
+	}
+}
+
+func controlSummaryEqual(a, b spec.ControlSummary) bool {
+	return a.HasLatentSink == b.HasLatentSink &&
+		a.InActorHandler == b.InActorHandler &&
+		a.ReadsPrevious == b.ReadsPrevious &&
+		a.SendsMessage == b.SendsMessage &&
+		a.CaptureLabel.Equal(b.CaptureLabel) &&
+		a.RequiredSink.Equal(b.RequiredSink)
+}
+
+func (c *checker) propagateRefrainControls() {
+	idxByName := make(map[string]int, len(c.mod.Refrains))
+	for i := range c.mod.Refrains {
+		idxByName[c.mod.Refrains[i].Name] = i
+	}
+	changed := true
+	for changed {
+		changed = false
+		for i := range c.mod.Refrains {
+			caller := c.mod.Refrains[i].Name
+			cur := c.mod.Refrains[i].Control
+			next := cur
+			for callee := range c.callEdges[caller] {
+				if j, ok := idxByName[callee]; ok {
+					next = mergeControlSummaries(next, c.mod.Refrains[j].Control)
+				}
+			}
+			if !controlSummaryEqual(cur, next) {
+				c.mod.Refrains[i].Control = next
+				changed = true
+			}
+		}
+	}
+}
+
+// propagateRefrainCosts folds non-self callee CostSummaries (order-independently,
+// using the exact Recheck IR cost evaluator) into every refrain's Cost and LocalCost
+// before Pass 4 evaluates EvalRecursionBound and Cost.CheckAdmission.
+func (c *checker) propagateRefrainCosts() {
+	if len(c.mod.Refrains) == 0 {
+		return
+	}
+	r := newRechecker(c.mod, c.deps, c.prof)
+	for _, rf := range c.mod.Refrains {
+		r.refrainByName[rf.Name] = rf
+	}
+	for i := range c.mod.Refrains {
+		rf := &c.mod.Refrains[i]
+		irCost := r.computeMinExprCost(rf.Body, rf.Name, map[string]bool{rf.Name: true})
+		rf.Cost = mergeCostUpper(rf.Cost, irCost)
+		if rf.IsRecursive {
+			if st := costBigOrZero(rf.Cost.Cumulative, "steps"); st.IsUint64() && st.Uint64() > rf.LocalCost {
+				rf.LocalCost = st.Uint64()
+			} else if !st.IsUint64() && st.Sign() > 0 {
+				rf.LocalCost = math.MaxUint64
+			}
+			r.refrainByName[rf.Name] = *rf
+		}
+		if st := costBigOrZero(rf.Cost.Cumulative, "steps"); st.IsUint64() {
+			steps := st.Uint64()
+			if steps == 0 {
+				steps = 1
+			}
+			c.explainCosts[rf.Name] = fmt.Sprintf("steps<=%d, depth<=%d", steps, rf.Cost.Depth)
+		}
+	}
+}
+
+func mergeCostUpper(a, b spec.CostSummary) spec.CostSummary {
+	out := a.Clone()
+	for k, v := range b.Cumulative {
+		if v == nil {
+			continue
+		}
+		if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
+			out.Cumulative[k] = new(big.Int).Set(v)
+		}
+	}
+	for k, v := range b.Peak {
+		if v == nil {
+			continue
+		}
+		if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
+			out.Peak[k] = new(big.Int).Set(v)
+		}
+	}
+	for k, v := range b.DeltaLow {
+		if v == nil {
+			continue
+		}
+		if out.DeltaLow[k] == nil || v.Cmp(out.DeltaLow[k]) < 0 {
+			out.DeltaLow[k] = new(big.Int).Set(v)
+		}
+	}
+	for k, v := range b.DeltaHigh {
+		if v == nil {
+			continue
+		}
+		if out.DeltaHigh[k] == nil || v.Cmp(out.DeltaHigh[k]) > 0 {
+			out.DeltaHigh[k] = new(big.Int).Set(v)
+		}
+	}
+	if b.Depth > out.Depth {
+		out.Depth = b.Depth
+	}
+	return out
+}
+
+func (c *checker) collectDirectControlStmts(
+	stmts []spec.Stmt,
+	params map[string]bool,
+	paramPermits map[string]spec.Label,
+	ctrl *spec.ControlSummary,
+	edges *map[string][]string,
+	caller string,
+	edgeSeen map[string]bool,
+) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *spec.BindStmt:
+			c.collectDirectControlExpr(s.Value, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.ExprStmt:
+			c.collectDirectControlExpr(s.Expr, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.ReturnStmt:
+			c.collectDirectControlExpr(s.Value, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.IfStmt:
+			c.collectDirectControlExpr(s.Cond, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlStmts(s.Then, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlStmts(s.Else, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.RepeatStmt:
+			c.collectDirectControlStmts(s.Body, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.EncoreStmt:
+			c.collectDirectControlStmts(s.Body, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlStmts(s.Handler, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.RecourseHandlerStmt:
+			c.collectDirectControlStmts(s.Handler, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.UsingStmt:
+			c.collectDirectControlExpr(s.Value, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlStmts(s.Body, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.ScopeStmt:
+			c.collectDirectControlExpr(s.Issuer, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlStmts(s.Body, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.OpenStmt:
+			c.collectDirectControlExpr(s.Target, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlStmts(s.Body, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.ExpectStmt:
+			c.collectDirectControlExpr(s.Cond, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		case *spec.ServeStmt:
+			c.collectDirectControlExpr(s.Value, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			ctrl.HasLatentSink = true
+			ctrl.RequiredSink = spec.PublicLabel()
+		case *spec.FailStmt:
+			c.collectDirectControlExpr(s.Message, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			ctrl.HasLatentSink = true
+			ctrl.RequiredSink = spec.PublicLabel()
+		case *spec.FrameStmt:
+			c.collectDirectControlExpr(s.Payload, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			ctrl.HasLatentSink = true
+			ctrl.RequiredSink = spec.PublicLabel()
+			ctrl.SendsMessage = true
+		case *spec.RulingStmt:
+			c.collectDirectControlExpr(s.Payload, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlExpr(s.Reason, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+	}
+}
+
+func (c *checker) collectDirectControlExpr(
+	e spec.Expr,
+	params map[string]bool,
+	paramPermits map[string]spec.Label,
+	ctrl *spec.ControlSummary,
+	edges *map[string][]string,
+	caller string,
+	edgeSeen map[string]bool,
+) {
+	if e == nil {
+		return
+	}
+	switch x := e.(type) {
+	case *spec.CallExpr:
+		for _, a := range x.Args {
+			c.collectDirectControlExpr(a, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+		if id, ok := x.Callee.(*spec.IdentExpr); ok && id.Prefix == 0 && !params[id.Name] {
+			switch id.Name {
+			case "play", "play_cue":
+				ctrl.HasLatentSink = true
+				ctrl.RequiredSink = spec.PublicLabel()
+			case "publish", "releaseTally":
+				aud := spec.PublicLabel()
+				for _, a := range x.Args {
+					if aid, okA := a.(*spec.IdentExpr); okA && aid.Prefix == 0 {
+						if l, okP := paramPermits[aid.Name]; okP {
+							aud = l
+							break
+						}
+					}
+				}
+				if ctrl.HasLatentSink {
+					ctrl.RequiredSink = unionSinkLabels(ctrl.RequiredSink, aud)
+				} else {
+					ctrl.HasLatentSink = true
+					ctrl.RequiredSink = aud
+				}
+			case "submit", "await", "all", "any":
+				ctrl.SendsMessage = true
+			default:
+				if _, isRef := c.refrainSigs[id.Name]; isRef && !edgeSeen[id.Name] {
+					edgeSeen[id.Name] = true
+					(*edges)[caller] = append((*edges)[caller], id.Name)
+				}
+			}
+		} else {
+			c.collectDirectControlExpr(x.Callee, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.PreviousExpr:
+		ctrl.ReadsPrevious = true
+	case *spec.SendActorExpr:
+		ctrl.SendsMessage = true
+		c.collectDirectControlExpr(x.Target, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		c.collectDirectControlExpr(x.Payload, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.AwaitExpr:
+		ctrl.SendsMessage = true
+		c.collectDirectControlExpr(x.Target, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		c.collectDirectControlExpr(x.Timeout, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.FrameExpr:
+		ctrl.HasLatentSink = true
+		ctrl.RequiredSink = spec.PublicLabel()
+		ctrl.SendsMessage = true
+		c.collectDirectControlExpr(x.Payload, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.IfExpr:
+		c.collectDirectControlExpr(x.Cond, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		c.collectDirectControlExpr(x.Then, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		c.collectDirectControlExpr(x.Else, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.MatchExpr:
+		for _, sc := range x.Scrutinees {
+			c.collectDirectControlExpr(sc, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+		for _, arm := range x.Arms {
+			c.collectDirectControlExpr(arm.Guard, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlExpr(arm.Body, params, paramPermits, ctrl, edges, caller, edgeSeen)
+			c.collectDirectControlStmts(arm.Stmts, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.BinaryExpr:
+		c.collectDirectControlExpr(x.Left, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		c.collectDirectControlExpr(x.Right, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.UnaryExpr:
+		c.collectDirectControlExpr(x.Expr, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.TupleExpr:
+		for _, el := range x.Elems {
+			c.collectDirectControlExpr(el, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.ListExpr:
+		for _, el := range x.Elems {
+			c.collectDirectControlExpr(el, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.RecordExpr:
+		c.collectDirectControlExpr(x.Spread, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		for _, f := range x.Fields {
+			c.collectDirectControlExpr(f.Value, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.FieldAccessExpr:
+		c.collectDirectControlExpr(x.Target, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.AscribeExpr:
+		c.collectDirectControlExpr(x.Expr, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.PackExpr:
+		c.collectDirectControlExpr(x.Value, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.OpenExpr:
+		c.collectDirectControlExpr(x.Target, params, paramPermits, ctrl, edges, caller, edgeSeen)
+		c.collectDirectControlExpr(x.Body, params, paramPermits, ctrl, edges, caller, edgeSeen)
+	case *spec.ClosureExpr:
+		// Constructing a closure does not immediately execute its body.
 	}
 }
 

@@ -246,6 +246,46 @@ func CompileGoLibrary(src []byte, opt codegen.LibraryOptions, prof spec.Profile)
 	return out, nil
 }
 
+// CompileGoCustody checks src under the closed versioned go-custody-v1 profile
+// (TargetGoCustody), runs independent kernel Recheck(), and emits a deterministic,
+// narrow package-private Go custody host driver with ABI fari.custody/1.
+func CompileGoCustody(src []byte, opt codegen.CustodyOptions, prof spec.Profile) ([]byte, error) {
+	if !syntax.IsFari4(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "go_custody target requires a fari 4 source file")
+	}
+	if motion.Detect(src) != "" {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "go_custody target forbids motion programs")
+	}
+	if stylesheet.IsStylesheet(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "go_custody target forbids stylesheets")
+	}
+	if web.IsWeb(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "go_custody target forbids web applications")
+	}
+	if surface.IsSurface(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "go_custody target forbids HTML surfaces")
+	}
+	p := prof
+	if isZeroProfile(p) {
+		p = spec.GoCustodyProfile()
+	}
+	if p.Target != spec.TargetGoCustody || p.Name != spec.CustodyProfileName {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "go_custody requires closed profile %q and target %q", spec.CustodyProfileName, spec.TargetGoCustody)
+	}
+	mod, err := CheckWithProfile(src, "", p)
+	if err != nil {
+		return nil, err
+	}
+	if opt.SourceDigest == "" {
+		opt.SourceDigest = moduleSourceDigest(mod, src)
+	}
+	out, diag := codegen.EmitGoCustody(mod, opt)
+	if diag != nil {
+		return nil, diag
+	}
+	return out, nil
+}
+
 // CompileGoHTML checks a complete Fari 4 surface under dashboard-v1 and
 // emits a self-contained HTML renderer, typed bindings, and a static plan.
 func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
@@ -407,11 +447,16 @@ func isZeroProfile(prof spec.Profile) bool {
 
 func normalizeProfile(prof spec.Profile, defaultTarget spec.TargetKind) spec.Profile {
 	if isZeroProfile(prof) {
+		target := prof.Target
+		if target == "" {
+			target = defaultTarget
+		}
+		if target == spec.TargetGoCustody {
+			return spec.GoCustodyProfile()
+		}
 		p := spec.DefaultProfile()
-		if prof.Target != "" {
-			p.Target = prof.Target
-		} else if defaultTarget != "" {
-			p.Target = defaultTarget
+		if target != "" {
+			p.Target = target
 		}
 		return p
 	}

@@ -39,6 +39,11 @@ func (e *envFrame) bind(name string, v Value) {
 	e.entries[name] = &envEntry{val: v}
 }
 
+type frameRefKey struct {
+	circuit spec.ScopeID
+	ref     string
+}
+
 type liveOrigin struct {
 	origin       spec.OriginID
 	discipline   spec.UseDiscipline
@@ -85,7 +90,7 @@ type Runtime struct {
 	droppedOrigins  map[spec.OriginID]bool
 	tempOrigins     map[spec.OriginID]int // in-flight temporaries not yet bound to env
 	circuits        map[spec.ScopeID]*grammar.Checker
-	frameRefs       map[string]string
+	frameRefs       map[frameRefKey]string
 	trace           []TraceEvent
 	served          map[string]Value
 	cost            CostCounters
@@ -130,7 +135,7 @@ func NewRuntime(mod *spec.ModuleIR, cfg Config) *Runtime {
 		droppedOrigins:  make(map[spec.OriginID]bool),
 		tempOrigins:     make(map[spec.OriginID]int),
 		circuits:        make(map[spec.ScopeID]*grammar.Checker),
-		frameRefs:       make(map[string]string),
+		frameRefs:       make(map[frameRefKey]string),
 		served:          make(map[string]Value),
 		stepLimit:       stepLimit,
 		traceLimit:      traceLimit,
@@ -142,6 +147,9 @@ func NewRuntime(mod *spec.ModuleIR, cfg Config) *Runtime {
 func Eval(mod *spec.ModuleIR, fnName string, args []Value, cfg Config) (*Result, error) {
 	if mod == nil {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "nil ModuleIR")
+	}
+	if err := rejectCustodyModule(mod); err != nil {
+		return nil, err
 	}
 	rt := NewRuntime(mod, cfg)
 	ref, ok := rt.refrains[fnName]
@@ -203,6 +211,9 @@ func Eval(mod *spec.ModuleIR, fnName string, args []Value, cfg Config) (*Result,
 func EvalModule(mod *spec.ModuleIR, cfg Config) (*Result, error) {
 	if mod == nil {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "nil ModuleIR")
+	}
+	if err := rejectCustodyModule(mod); err != nil {
+		return nil, err
 	}
 	rt := NewRuntime(mod, cfg)
 

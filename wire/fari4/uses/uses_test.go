@@ -723,3 +723,55 @@ func TestCheckRetryOverflow(t *testing.T) {
 		t.Fatalf("expected MaxUint64-1 retries with MaxUint64 allowances to succeed, got %v", d)
 	}
 }
+
+func TestReleasePCAndNominalCredentialWrapper(t *testing.T) {
+	secret := spec.SetLabel("Alice")
+	cred := &spec.TCredential{Scope: "S1"}
+	credBoxID := spec.NominalID{Module: "m", Name: "CredBox"}
+	credBox := &spec.TNominal{ID: credBoxID, Use: spec.UseAffine}
+
+	c := NewChecker()
+	c.NominalResolver = func(n *spec.TNominal) []spec.Type {
+		if n.ID == credBoxID {
+			return []spec.Type{cred}
+		}
+		return nil
+	}
+
+	// 1. Release under secret PC to Public audience fails F4-FLOW without consuming permit or value.
+	ctxPC := NewContext(secret)
+	valOrig := ctxPC.Bind("v", &spec.TLabeled{Inner: &spec.TPermit{Kind: "DataHandle", Scope: "S1"}, Label: secret}, "S1", "", testSpan(1))
+	relOrig := ctxPC.Bind("rel", &spec.TPermit{Kind: "ReleasePermit", Scope: "S1", Audience: spec.PublicLabel()}, "S1", "", testSpan(2))
+	if _, d := c.Release(ctxPC, valOrig, relOrig, spec.PublicLabel(), testSpan(3)); d == nil || d.Code != spec.ErrFlow {
+		t.Fatalf("expected F4-FLOW releasing under secret PC, got %v", d)
+	}
+	if ctxPC.Delta[relOrig].Consumed || ctxPC.Delta[valOrig].Consumed {
+		t.Fatalf("failed Release must leave permit and value unconsumed")
+	}
+
+	// 2. Release of direct Credential or zero-arg nominal CredBox fails F4-FLOW without consuming permit.
+	ctxCred := NewContext(spec.PublicLabel())
+	boxOrig := ctxCred.Bind("box", &spec.TLabeled{Inner: credBox, Label: secret}, "S1", "", testSpan(4))
+	rel2Orig := ctxCred.Bind("rel2", &spec.TPermit{Kind: "ReleasePermit", Scope: "S1", Audience: spec.PublicLabel()}, "S1", "", testSpan(5))
+	if _, d := c.Release(ctxCred, boxOrig, rel2Orig, spec.PublicLabel(), testSpan(6)); d == nil || d.Code != spec.ErrFlow {
+		t.Fatalf("expected F4-FLOW releasing zero-arg nominal CredBox, got %v", d)
+	}
+	if ctxCred.Delta[rel2Orig].Consumed || ctxCred.Delta[boxOrig].Consumed {
+		t.Fatalf("failed credential Release must leave permit and value unconsumed")
+	}
+
+	// 3. ContainsCredentialWith detects zero-arg nominal wrapper and stays cycle-safe.
+	if !ContainsCredentialWith(credBox, c.NominalResolver) {
+		t.Fatalf("expected ContainsCredentialWith to detect Credential inside zero-arg CredBox")
+	}
+	cycID := spec.NominalID{Module: "m", Name: "Cycle"}
+	cycNom := &spec.TNominal{ID: cycID}
+	if ContainsCredentialWith(cycNom, func(n *spec.TNominal) []spec.Type {
+		if n.ID == cycID {
+			return []spec.Type{cycNom}
+		}
+		return nil
+	}) {
+		t.Fatalf("expected pure cycle without Credential to return false without infinite recursion")
+	}
+}

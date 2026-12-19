@@ -78,6 +78,8 @@ type joinUndo struct {
 	added bool
 }
 
+var joinEntryPolicy = JoinEntryPolicy
+
 // Join OR-joins other's answered state into c across matching frames and merges
 // disjoint frame records. Both checkers must have no unfinished streams and the
 // same protocol limits. On error, c is left unchanged.
@@ -103,24 +105,28 @@ func (c *Checker) Join(other Checker) error {
 	}
 	var undoBuf [16]joinUndo
 	undo := undoBuf[:0]
+	rollback := func() {
+		for _, u := range undo {
+			if u.added {
+				delete(c.seen, u.id)
+			} else {
+				prev := c.seen[u.id]
+				prev.answered = false
+				c.seen[u.id] = prev
+			}
+		}
+	}
 	for id, ref := range other.seen {
 		cur, ok := c.seen[id]
 		sameSenderKind := ok && cur.sender == ref.sender && cur.kind == ref.kind
-		action, err := JoinEntryPolicy(ok, sameSenderKind, cur.answered, ref.answered)
+		action, err := joinEntryPolicy(ok, sameSenderKind, cur.answered, ref.answered)
 		if err != nil {
+			rollback()
 			return err
 		}
 		switch action {
 		case JoinEntryActionJoinConflict:
-			for _, u := range undo {
-				if u.added {
-					delete(c.seen, u.id)
-				} else {
-					prev := c.seen[u.id]
-					prev.answered = false
-					c.seen[u.id] = prev
-				}
-			}
+			rollback()
 			return errors.New("cannot join checkers with conflicting frame history")
 		case JoinEntryActionJoinMarkAnswered:
 			cur.answered = true

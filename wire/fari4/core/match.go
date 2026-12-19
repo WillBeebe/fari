@@ -84,13 +84,13 @@ func (c *checker) mergeBranches(dst, a, b *checkCtx, span spec.Span) {
 	case a.unreachable:
 		dst.delta = b.delta
 		dst.consumed = b.consumed
-		dst.facts = b.facts
+		dst.addUnshadowedFactsFrom(b)
 		dst.pc = b.pc
 		dst.senderTail = b.senderTail
 	case b.unreachable:
 		dst.delta = a.delta
 		dst.consumed = a.consumed
-		dst.facts = a.facts
+		dst.addUnshadowedFactsFrom(a)
 		dst.pc = a.pc
 		dst.senderTail = a.senderTail
 	default:
@@ -99,7 +99,11 @@ func (c *checker) mergeBranches(dst, a, b *checkCtx, span spec.Span) {
 		joined, diag := c.joinExitStates(sa, sb, span)
 		c.addDiag(diag)
 		dst.delta = joined.Live
-		dst.facts = joined.Facts
+		for _, f := range joined.Facts {
+			if !factMentionsBound(f, a.boundHere) && !factMentionsBound(f, b.boundHere) {
+				dst.addFact(f)
+			}
+		}
 		for _, dropped := range joined.Dropped {
 			c.recordOwnership(span, "drop", dropped, "", "affine right forfeited at join")
 		}
@@ -167,6 +171,7 @@ func (c *checker) elabMatchExpr(x *spec.MatchExpr, ctx *checkCtx, expected spec.
 	for _, arm := range x.Arms {
 		armCtx := ctx.clone()
 		armCtx.pc = scrutLbl
+		savedDepth := c.skolemDepth
 
 		if len(arm.Patterns) != len(scrutTys) {
 			c.addDiag(spec.NewDiag(
@@ -183,6 +188,12 @@ func (c *checker) elabMatchExpr(x *spec.MatchExpr, ctx *checkCtx, expected spec.
 			bnds, sks := c.bindPattern(arm.Patterns[i], scrutTys[i], armCtx)
 			bindings = append(bindings, bnds...)
 			armSkolems = append(armSkolems, sks...)
+		}
+		if len(armSkolems) > 0 {
+			c.skolemDepth++
+			for _, sk := range armSkolems {
+				c.registerSkolem(sk, c.skolemDepth)
+			}
 		}
 
 		// Check guard (must be pure, total, and cannot move linear/affine values).
@@ -274,6 +285,7 @@ func (c *checker) elabMatchExpr(x *spec.MatchExpr, ctx *checkCtx, expected spec.
 			IsRest:   isRest,
 			Span:     arm.Span,
 		})
+		c.skolemDepth = savedDepth
 		armCtxs = append(armCtxs, armCtx)
 	}
 
@@ -290,6 +302,10 @@ func (c *checker) elabMatchExpr(x *spec.MatchExpr, ctx *checkCtx, expected spec.
 		ctx.cost = acc.cost
 		ctx.exits = acc.exits
 		ctx.delta = acc.delta
+		ctx.consumed = acc.consumed
+		ctx.senderTail = acc.senderTail
+		ctx.pc = acc.pc
+		ctx.addUnshadowedFactsFrom(acc)
 		ctx.unreachable = acc.unreachable
 	}
 
@@ -308,6 +324,17 @@ func (c *checker) buildCoverageColumn(t spec.Type, k *staticEnv, facts []spec.Co
 			return spec.CoverageColumn{Name: "Bool", IsBool: true}
 		}
 		return spec.CoverageColumn{Name: x.String(), IsOpen: true}
+	case *spec.TTuple:
+		subCols := make([]spec.CoverageColumn, len(x.Elems))
+		for i, el := range x.Elems {
+			subCols[i] = c.buildCoverageColumn(el, k, facts)
+		}
+		return spec.CoverageColumn{
+			Name: x.String(),
+			Variants: []spec.CoverageVariant{
+				{Name: "", Arity: len(x.Elems), SubColumns: subCols},
+			},
+		}
 	case *spec.TOption:
 		return spec.CoverageColumn{
 			Name: "Option",
@@ -360,7 +387,7 @@ func (c *checker) buildCoverageColumn(t spec.Type, k *staticEnv, facts []spec.Co
 			return spec.CoverageColumn{Name: x.String(), HasRange: true, RangeLow: lo, RangeHigh: hi}
 		}
 	case *spec.TFin:
-		if nv, ok := x.N.IsConst(); ok && nv.Sign() > 0 {
+		if nv, ok := x.N.IsConst(); ok && nv.Sign() >= 0 {
 			return spec.CoverageColumn{
 				Name:      x.String(),
 				HasRange:  true,

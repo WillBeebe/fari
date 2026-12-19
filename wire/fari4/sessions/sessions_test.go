@@ -930,3 +930,176 @@ func TestProtocolDeadlinesLimitsReachabilityAndDeterminism(t *testing.T) {
 		}
 	})
 }
+
+func TestPhase1a2SessionsSoundness(t *testing.T) {
+	chk := sessions.NewChecker()
+	prof := spec.DefaultProfile()
+	sp := spec.Span{File: "p1a2_sess.fari"}
+
+	// 1. Packed1 carrier unified to "nibbles" and prefix-free wire shape check rejects overlapping payloads even with distinct digests.
+	t.Run("nibbles_carrier_and_prefix_free_wire_shape", func(t *testing.T) {
+		var sawCarriers []string
+		recCodecs := &fakeCodecRegistry{descs: map[string]spec.CodecDescriptor{}}
+		_ = recCodecs
+		wrapper := &carrierSpyCodecRegistry{inner: &fakeCodecRegistry{descs: map[string]spec.CodecDescriptor{
+			"Bool":   {Family: "Packed1", TypeName: "Bool", Carrier: "nibbles", MinUnits: 2, MaxUnits: 2, Digest: "sha256:bool-distinct"},
+			"Token":  {Family: "Packed1", TypeName: "Token", Carrier: "nibbles", MinUnits: 2, MaxUnits: 2, Digest: "sha256:token-distinct"},
+			"TagA":   {Family: "Packed1", TypeName: "TagA", Carrier: "nibbles", MinUnits: 2, MaxUnits: 2, Digest: "sha256:taga", Tags: map[uint32]string{1: "A"}},
+			"TagB":   {Family: "Packed1", TypeName: "TagB", Carrier: "nibbles", MinUnits: 2, MaxUnits: 2, Digest: "sha256:tagb", Tags: map[uint32]string{2: "B"}},
+		}}, carriers: &sawCarriers}
+
+		// Bool ({0,1}) vs Token ({0..63}) overlap on wire despite distinct digests -> F4-PROTOCOL!
+		overlap := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "OverlapDistinctDigest"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "say", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Done", Span: sp},
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "say", Payload: &spec.TPrim{Kind: spec.PrimToken}, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		diags := chk.CheckProtocol(overlap, wrapper, prof)
+		if !spec.DiagList(diags).HasCode(spec.ErrProtocol) {
+			t.Fatalf("expected F4-PROTOCOL for overlapping Bool/Token wire shapes with distinct digests, got %v", diags)
+		}
+		if len(sawCarriers) == 0 {
+			t.Fatalf("expected DerivePacked1 to be called")
+		}
+		for _, c := range sawCarriers {
+			if c != "nibbles" {
+				t.Fatalf("expected Packed1 carrier \"nibbles\", got %q", c)
+			}
+		}
+
+		// Disjoint wire tags ({1} vs {2}) are prefix-free -> admitted!
+		disjoint := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "DisjointTags"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "say", Payload: &spec.TNominal{ID: spec.NominalID{Name: "TagA"}}, To: "Done", Span: sp},
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "say", Payload: &spec.TNominal{ID: spec.NominalID{Name: "TagB"}}, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(disjoint, wrapper, prof); len(diags) != 0 {
+			t.Fatalf("expected disjoint tagged alternatives to be admitted, got %v", diags)
+		}
+	})
+
+	// 2. Cycle-safe <part> loop check rejects unbounded <part> accumulation cycles -> F4-SIZE.
+	t.Run("cycle_safe_unbounded_part_loop_F4_SIZE", func(t *testing.T) {
+		codecs := &fakeCodecRegistry{descs: map[string]spec.CodecDescriptor{}}
+		partLoop := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "UnboundedPartLoop"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Streaming", Span: sp},
+				{From: "Streaming", Sender: "caller", Receiver: "worker", Act: "part", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Streaming", Span: sp},
+				{From: "Streaming", Sender: "caller", Receiver: "worker", Act: "end", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(partLoop, codecs, prof); !spec.DiagList(diags).HasCode(spec.ErrSize) {
+			t.Fatalf("expected F4-SIZE on unbounded <part> self-loop, got %v", diags)
+		}
+	})
+
+	// 3. StreamState.Join intersects Seen and Answers (branch-only frame cannot be cited after Join).
+	t.Run("stream_join_intersects_seen", func(t *testing.T) {
+		c1 := spec.ScopeID("c1")
+		base := sessions.NewStreamStateV1(c1)
+		mustStep(t, base, spec.FrameStepReq{Circuit: c1, Sender: "a", Kind: "say", MinLen: 2, MaxLen: 2, FrameID: "shared", Span: sp})
+
+		bA := base.Clone()
+		bB := base.Clone()
+		mustStep(t, bA, spec.FrameStepReq{Circuit: c1, Sender: "a", Kind: "say", MinLen: 2, MaxLen: 2, FrameID: "only_a", Span: sp})
+		mustStep(t, bB, spec.FrameStepReq{Circuit: c1, Sender: "b", Kind: "say", MinLen: 2, MaxLen: 2, FrameID: "only_b", Span: sp})
+
+		if d := bA.Join(bB, sp); d != nil {
+			t.Fatalf("unexpected join error: %v", d)
+		}
+		if _, ok := bA.Seen["shared"]; !ok {
+			t.Fatalf("expected shared frame to survive Join")
+		}
+		if _, ok := bA.Seen["only_a"]; ok {
+			t.Fatalf("expected branch-A-only frame to be dropped by Join intersection")
+		}
+		if _, ok := bA.Seen["only_b"]; ok {
+			t.Fatalf("expected branch-B-only frame not to be added by Join intersection")
+		}
+		// Citing branch-only frame after Join must fail F4-PROTOCOL!
+		_, d := bA.Step(spec.FrameStepReq{Circuit: c1, Sender: "b", Kind: "refer", MinLen: 0, MaxLen: 0, RefID: "only_a", FrameID: "r1", Span: sp})
+		wantDiag(t, d, spec.ErrProtocol)
+	})
+
+	// 4. tally.go deduplicates Sender, rejects excess replies in All, and rejects quorum > members.
+	t.Run("tally_dedup_excess_and_quorum_bounds", func(t *testing.T) {
+		// Duplicate sender in NewTally -> F4-PROTOCOL.
+		dupReplies := []sessions.VerifiedReply{
+			{RoundID: "r1", Sender: "w1", Act: "refer", Payload: "yes"},
+			{RoundID: "r1", Sender: "w1", Act: "refer", Payload: "yes"},
+		}
+		if _, d := sessions.NewTally("r1", 3, dupReplies, sp); d == nil || d.Code != spec.ErrProtocol {
+			t.Fatalf("expected F4-PROTOCOL for duplicate sender in NewTally, got %v", d)
+		}
+		// Count deduplicates sender.
+		if got := sessions.Count(dupReplies, "yes"); got != 1 {
+			t.Fatalf("expected Count to deduplicate sender to 1, got %d", got)
+		}
+		// All rejects duplicate sender filling expectedN=2.
+		if res := sessions.All(dupReplies, 2); res.Agreed || !res.Missing {
+			t.Fatalf("expected All with duplicate sender for expectedN=2 to report Missing=true, Agreed=false, got %+v", res)
+		}
+		// All rejects excess replies (> expectedN).
+		excess := []sessions.VerifiedReply{
+			{RoundID: "r1", Sender: "w1", Payload: "ok"},
+			{RoundID: "r1", Sender: "w2", Payload: "ok"},
+			{RoundID: "r1", Sender: "w3", Payload: "ok"},
+		}
+		if res := sessions.All(excess, 2); res.Agreed {
+			t.Fatalf("expected All to reject excess replies (3 > 2), got %+v", res)
+		}
+		// Quorum > members rejected with F4-BOUND.
+		tl, d := sessions.NewTally("r1", 2, []sessions.VerifiedReply{
+			{RoundID: "r1", Sender: "w1", Act: "refer", Payload: "yes"},
+			{RoundID: "r1", Sender: "w2", Act: "refer", Payload: "yes"},
+		}, sp)
+		if d != nil {
+			t.Fatalf("unexpected NewTally error: %v", d)
+		}
+		if _, d := tl.Quorum(3, sp); d == nil || d.Code != spec.ErrBound {
+			t.Fatalf("expected F4-BOUND for quorum 3 > members 2, got %v", d)
+		}
+		if _, d := tl.Majority("yes", 3, sp); d == nil || d.Code != spec.ErrBound {
+			t.Fatalf("expected F4-BOUND for majority quorum 3 > members 2, got %v", d)
+		}
+	})
+}
+
+type carrierSpyCodecRegistry struct {
+	inner    *fakeCodecRegistry
+	carriers *[]string
+}
+
+func (s *carrierSpyCodecRegistry) DerivePacked1(t spec.Type, carrier string, span spec.Span) (spec.CodecDescriptor, *spec.Diag) {
+	*s.carriers = append(*s.carriers, carrier)
+	return s.inner.DerivePacked1(t, carrier, span)
+}
+func (s *carrierSpyCodecRegistry) CheckWireFit(t spec.Type, family string, isStream bool, prof spec.Profile, span spec.Span) *spec.Diag {
+	return s.inner.CheckWireFit(t, family, isStream, prof, span)
+}
+func (s *carrierSpyCodecRegistry) ComputeInterfaceDigest(mod *spec.ModuleIR) (string, error) {
+	return s.inner.ComputeInterfaceDigest(mod)
+}
+func (s *carrierSpyCodecRegistry) ComputeTypeDigests(mod *spec.ModuleIR) (map[string]string, error) {
+	return s.inner.ComputeTypeDigests(mod)
+}
+func (s *carrierSpyCodecRegistry) SourcePCMBytes(source []byte) (uint64, uint64, uint64, uint64, uint64) {
+	return s.inner.SourcePCMBytes(source)
+}
+func (s *carrierSpyCodecRegistry) PayloadPCMBytes(tokens uint64) (uint64, uint64, uint64, bool) {
+	return s.inner.PayloadPCMBytes(tokens)
+}

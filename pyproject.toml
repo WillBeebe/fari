@@ -7,7 +7,14 @@ name = "fari"
 version = "0.1.0"
 description = "A research language for machine conversations over Comlink"
 requires-python = ">=3.11"
-dependencies = ["numpy>=2,<3"]
+dependencies = []
+
+[project.optional-dependencies]
+research = [
+    "numpy>=2,<3",
+    "tokenizers==0.23.3",
+    "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [tool.setuptools]
 packages = ["fari"]

@@ -53,12 +53,12 @@ func (c *checker) resolveStaticArg(arg spec.StaticArgAST, expected spec.Kind, k 
 				return spec.StaticVal{Kind: expected, Nat: spec.NatBig(n)}, true
 			}
 			if b, ok := k.lookupVar(arg.Raw); ok && b.Kind.Tag == spec.KindNat {
-				return spec.StaticVal{Kind: expected, Nat: spec.NatVar(arg.Raw)}, true
+				return spec.StaticVal{Kind: expected, Nat: spec.NatVar(k.resolveSkolemName(arg.Raw))}, true
 			}
 		}
 		if nt, ok := arg.Type.(*spec.NamedTypeExpr); ok && nt.Module == "" && len(nt.Args) == 0 {
 			if b, ok := k.lookupVar(nt.Name); ok && b.Kind.Tag == spec.KindNat {
-				return spec.StaticVal{Kind: expected, Nat: spec.NatVar(nt.Name)}, true
+				return spec.StaticVal{Kind: expected, Nat: spec.NatVar(k.resolveSkolemName(nt.Name))}, true
 			}
 		}
 		c.addDiag(spec.NewDiag(spec.ErrKind, arg.Span, "expected Nat static argument"))
@@ -88,7 +88,7 @@ func (c *checker) resolveStaticArg(arg spec.StaticArgAST, expected spec.Kind, k 
 			}
 			if nt, ok := arg.Type.(*spec.NamedTypeExpr); ok && nt.Module == "" && len(nt.Args) == 0 {
 				if b, ok := k.lookupVar(nt.Name); ok && b.Kind.Tag == spec.KindRow {
-					return spec.StaticVal{Kind: expected, Row: &spec.TRecord{Tail: nt.Name}}, true
+					return spec.StaticVal{Kind: expected, Row: &spec.TRecord{Tail: k.resolveSkolemName(nt.Name)}}, true
 				}
 			}
 		}
@@ -101,7 +101,7 @@ func (c *checker) resolveStaticArg(arg spec.StaticArgAST, expected spec.Kind, k 
 		}
 		if nt, ok := arg.Type.(*spec.NamedTypeExpr); ok && nt.Module == "" && len(nt.Args) == 0 {
 			if b, ok := k.lookupVar(nt.Name); ok && b.Kind.Tag == spec.KindEffects {
-				return spec.StaticVal{Kind: expected, Effects: spec.EffectRow{Tail: nt.Name}}, true
+				return spec.StaticVal{Kind: expected, Effects: spec.EffectRow{Tail: k.resolveSkolemName(nt.Name)}}, true
 			}
 		}
 		c.addDiag(spec.NewDiag(spec.ErrKind, arg.Span, "expected Effects static argument"))
@@ -132,7 +132,7 @@ func (c *checker) resolveStaticArg(arg spec.StaticArgAST, expected spec.Kind, k 
 			c.addDiag(spec.NewDiag(spec.ErrKind, arg.Span, "expected Scope static argument, got %s of kind %s", name, b.Kind))
 			return spec.StaticVal{}, false
 		}
-		return spec.StaticVal{Kind: expected, Scope: spec.ScopeID(name)}, true
+		return spec.StaticVal{Kind: expected, Scope: spec.ScopeID(k.resolveSkolemName(name))}, true
 
 	case spec.KindState:
 		name := staticArgRawName(arg)
@@ -142,7 +142,7 @@ func (c *checker) resolveStaticArg(arg spec.StaticArgAST, expected spec.Kind, k 
 		}
 		if b, ok := k.lookupVar(name); ok {
 			if b.Kind.Tag == spec.KindState && (expected.Protocol == "" || b.Kind.Protocol == expected.Protocol) {
-				return spec.StaticVal{Kind: expected, State: name}, true
+				return spec.StaticVal{Kind: expected, State: k.resolveSkolemName(name)}, true
 			}
 			c.addDiag(spec.NewDiag(spec.ErrKind, arg.Span, "static variable %q has kind %s, expected %s", name, b.Kind, expected))
 			return spec.StaticVal{}, false
@@ -212,7 +212,7 @@ func (c *checker) resolveDimName(name string, k *staticEnv, span spec.Span) (spe
 	}
 	if b, ok := k.lookupVar(name); ok {
 		if b.Kind.Tag == spec.KindDim {
-			return spec.DimVar(name), true
+			return spec.DimVar(k.resolveSkolemName(name)), true
 		}
 		c.addDiag(spec.NewDiag(spec.ErrKind, span, "expected Dim, got %q of kind %s", name, b.Kind))
 		return spec.Dim{}, false
@@ -257,7 +257,7 @@ func (c *checker) resolveNatAST(na *spec.NatAST, k *staticEnv) (spec.NatExpr, bo
 			c.addDiag(spec.NewDiag(spec.ErrKind, na.Span, "static variable %q has kind %s, expected Nat", na.Value, b.Kind))
 			return spec.NatConst(0), false
 		}
-		return spec.NatVar(na.Value), true
+		return spec.NatVar(k.resolveSkolemName(na.Value)), true
 
 	case "len":
 		return spec.NatVar("len#" + na.Value), true
@@ -325,7 +325,7 @@ func (c *checker) resolveEffectRow(ea *spec.EffectRowAST, k *staticEnv) spec.Eff
 			c.addDiag(spec.NewDiag(spec.ErrKind, ea.Span, "effect variable %q must have kind Effects", ea.Var))
 			return spec.PureEffects()
 		}
-		return spec.EffectRow{Tail: ea.Var}
+		return spec.EffectRow{Tail: k.resolveSkolemName(ea.Var)}
 	}
 	items := make([]spec.Effect, 0, len(ea.Items))
 	for _, it := range ea.Items {
@@ -334,15 +334,21 @@ func (c *checker) resolveEffectRow(ea *spec.EffectRowAST, k *staticEnv) spec.Eff
 			c.addDiag(spec.NewDiag(spec.ErrEffect, it.Span, "unknown effect %q", it.Kind))
 			continue
 		}
-		items = append(items, spec.Effect{Kind: ek, Index: it.Index})
-	}
-	if ea.Tail != "" {
-		b, ok := k.lookupVar(ea.Tail)
-		if !ok || b.Kind.Tag != spec.KindEffects {
-			c.addDiag(spec.NewDiag(spec.ErrKind, ea.Span, "effect row tail %q must have kind Effects", ea.Tail))
+		idx := it.Index
+		if idx != "" {
+			idx = k.resolveSkolemName(idx)
 		}
+		items = append(items, spec.Effect{Kind: ek, Index: idx})
 	}
-	return spec.NewEffectRow(items, ea.Tail)
+	tail := ea.Tail
+	if tail != "" {
+		b, ok := k.lookupVar(tail)
+		if !ok || b.Kind.Tag != spec.KindEffects {
+			c.addDiag(spec.NewDiag(spec.ErrKind, ea.Span, "effect row tail %q must have kind Effects", tail))
+		}
+		tail = k.resolveSkolemName(tail)
+	}
+	return spec.NewEffectRow(items, tail)
 }
 
 func parseEffectKind(s string) (spec.EffectKind, bool) {
@@ -373,7 +379,7 @@ func (c *checker) resolveLabelNames(readers []string, k *staticEnv) spec.Label {
 			return spec.NoReadersLabel()
 		}
 		if b, ok := k.lookupVar(r); ok && b.Kind.Tag == spec.KindLabel {
-			return spec.VarLabel(r)
+			return spec.VarLabel(k.resolveSkolemName(r))
 		}
 	}
 	return spec.SetLabel(readers...)
@@ -401,12 +407,22 @@ func opaqueUseFromDerives(derives map[spec.PredicateKind]bool) spec.UseDisciplin
 
 // typeDiscipline returns the exact use discipline of t, consulting nominal declarations.
 func (c *checker) typeDiscipline(t spec.Type) spec.UseDiscipline {
+	return c.typeDisciplineVisited(t, map[string]bool{})
+}
+
+func (c *checker) typeDisciplineVisited(t spec.Type, visited map[string]bool) spec.UseDiscipline {
 	if t == nil {
 		return spec.UseReusable
 	}
 	t, _ = spec.UnwrapLabel(spec.Deref(t))
 	switch x := t.(type) {
 	case *spec.TNominal:
+		visitKey := x.ID.String() + "|" + x.String()
+		if visited[visitKey] {
+			return spec.UseReusable
+		}
+		visited[visitKey] = true
+		defer delete(visited, visitKey)
 		if def, ok := c.recordDefs[x.ID.Name]; ok && def.ID == x.ID {
 			if len(x.Args) > 0 && len(def.Params) == len(x.Args) {
 				sub := newSubstMap()
@@ -415,7 +431,7 @@ func (c *checker) typeDiscipline(t spec.Type) spec.UseDiscipline {
 				}
 				u := spec.UseReusable
 				for _, f := range def.Fields {
-					u = u.Combine(c.typeDiscipline(sub.applyType(f.Type)))
+					u = u.Combine(c.typeDisciplineVisited(sub.applyType(f.Type), visited))
 				}
 				return u
 			}
@@ -430,7 +446,7 @@ func (c *checker) typeDiscipline(t spec.Type) spec.UseDiscipline {
 				u := spec.UseReusable
 				for _, v := range def.Variants {
 					for _, f := range v.Fields {
-						u = u.Combine(c.typeDiscipline(sub.applyType(f.Type)))
+						u = u.Combine(c.typeDisciplineVisited(sub.applyType(f.Type), visited))
 					}
 				}
 				return u
@@ -444,15 +460,15 @@ func (c *checker) typeDiscipline(t spec.Type) spec.UseDiscipline {
 	case *spec.TTuple:
 		u := spec.UseReusable
 		for _, e := range x.Elems {
-			u = u.Combine(c.typeDiscipline(e))
+			u = u.Combine(c.typeDisciplineVisited(e, visited))
 		}
 		return u
 	case *spec.TOption:
-		return c.typeDiscipline(x.Elem)
+		return c.typeDisciplineVisited(x.Elem, visited)
 	case *spec.TResult:
-		return c.typeDiscipline(x.Ok).Combine(c.typeDiscipline(x.Err))
+		return c.typeDisciplineVisited(x.Ok, visited).Combine(c.typeDisciplineVisited(x.Err, visited))
 	case *spec.TExists:
-		return c.typeDiscipline(x.Body)
+		return c.typeDisciplineVisited(x.Body, visited)
 	default:
 		return t.Discipline()
 	}
@@ -461,10 +477,10 @@ func (c *checker) typeDiscipline(t spec.Type) spec.UseDiscipline {
 // typeSatisfiesPredicate checks closed compiler-derived structural predicates
 // (Copy, Drop, Data, Eq, Ord) on type t.
 func (c *checker) typeSatisfiesPredicate(t spec.Type, pred spec.PredicateKind) bool {
-	return c.typeSatisfiesPredicateVisited(t, pred, map[spec.NominalID]bool{})
+	return c.typeSatisfiesPredicateVisited(t, pred, map[string]bool{})
 }
 
-func (c *checker) typeSatisfiesPredicateVisited(t spec.Type, pred spec.PredicateKind, visited map[spec.NominalID]bool) bool {
+func (c *checker) typeSatisfiesPredicateVisited(t spec.Type, pred spec.PredicateKind, visited map[string]bool) bool {
 	if t == nil {
 		return false
 	}
@@ -484,10 +500,12 @@ func (c *checker) typeSatisfiesPredicateVisited(t spec.Type, pred spec.Predicate
 		}
 		switch x := t.(type) {
 		case *spec.TNominal:
-			if visited[x.ID] {
+			visitKey := x.ID.String() + "|" + x.String()
+			if visited[visitKey] {
 				return true
 			}
-			visited[x.ID] = true
+			visited[visitKey] = true
+			defer delete(visited, visitKey)
 			if def, ok := c.typeDefs[x.ID.Name]; ok && def.Opaque && def.ID == x.ID {
 				return def.Derives[spec.PredData]
 			}
@@ -537,6 +555,13 @@ func (c *checker) typeSatisfiesPredicateVisited(t spec.Type, pred spec.Predicate
 				}
 			}
 			return true
+		case *spec.TRecord:
+			for _, f := range x.Fields {
+				if !c.typeSatisfiesPredicateVisited(f.Type, spec.PredData, visited) {
+					return false
+				}
+			}
+			return true
 		case *spec.TOption:
 			return c.typeSatisfiesPredicateVisited(x.Elem, spec.PredData, visited)
 		case *spec.TResult:
@@ -554,7 +579,7 @@ func (c *checker) typeSatisfiesPredicateVisited(t spec.Type, pred spec.Predicate
 		}
 
 	case spec.PredEq, spec.PredOrd:
-		if isCapabilityOrCredential(t) {
+		if isCapabilityOrCredential(t) || c.containsCustodyHandleOrPermit(t) {
 			return false
 		}
 		switch x := t.(type) {

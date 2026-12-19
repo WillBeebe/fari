@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/fari/wire/actor"
 )
@@ -59,6 +60,8 @@ func TestHedgeLoweringGofmtAndByteIdentical(t *testing.T) {
 		`func runWithHosts(hosts actor.HostHandlers) error`,
 		`func fari_hedge_solve(`,
 		`s.SendGroupWithParent(`,
+		`levelDeadline := time.Now().Add(`,
+		`time.Until(levelDeadline)`,
 		`s.TallyGroup(`,
 		`actor.HedgeJudgeParentDigest(`,
 		`s.SendWithParent(`,
@@ -114,6 +117,9 @@ expect a != ""
 	if !strings.Contains(string(minOut.Go), `fari_hedge_pick(s, []uint16{6, 15, 6, 14, 6, 5}, 0)`) ||
 		!strings.Contains(string(minOut.Go), `fari_hedge_pick(s, []uint16{7, 4, 7, 7, 6, 15}, 2)`) {
 		t.Fatalf("expected non-overlapping baseRound offsets 0 and 2:\n%s", minOut.Go)
+	}
+	if strings.Contains(string(minOut.Go), `levelDeadline`) || strings.Contains(string(minOut.Go), `"time"`) {
+		t.Fatalf("minimal hedge without within unexpectedly emitted levelDeadline/time:\n%s", minOut.Go)
 	}
 }
 
@@ -221,7 +227,7 @@ expect hedge == "ok"
 	}
 }
 
-func buildAndRunHedge(t *testing.T, fariSrc, hostsGo string) (stdout, stderr string, err error) {
+func buildAndRunHedgeTimed(t *testing.T, fariSrc, hostsGo string) (stdout, stderr string, elapsed time.Duration, err error) {
 	t.Helper()
 	files, gerr := Generate([]byte(fariSrc))
 	if gerr != nil {
@@ -255,8 +261,15 @@ func buildAndRunHedge(t *testing.T, fariSrc, hostsGo string) (stdout, stderr str
 	var so, se bytes.Buffer
 	run.Stdout = &so
 	run.Stderr = &se
+	start := time.Now()
 	rerr := run.Run()
-	return so.String(), se.String(), rerr
+	return so.String(), se.String(), time.Since(start), rerr
+}
+
+func buildAndRunHedge(t *testing.T, fariSrc, hostsGo string) (stdout, stderr string, err error) {
+	t.Helper()
+	so, se, _, err := buildAndRunHedgeTimed(t, fariSrc, hostsGo)
+	return so, se, err
 }
 
 const hostCommonHeader = `package main
@@ -683,6 +696,96 @@ func init() {
 		_, se, err := buildAndRunHedge(t, dupTop, hosts)
 		if err == nil || !strings.Contains(se, "duplicate ruling") {
 			t.Fatalf("expected duplicate ruling, err=%v stderr=%s", err, se)
+		}
+	})
+
+	t.Run("shared_level_deadline_across_frontier", func(t *testing.T) {
+		src := `fari 2
+spawn conductor
+spawn judge
+spawn voices[3] as voice
+
+when voice receives <say> host
+when judge receives <say> host
+
+ladder choir voices
+
+hedge solve(question) keep 3 depth 2
+    round = send conductor to choir <say> $question
+    takes = tally round within 200ms
+    marks = judge takes floor 40%
+    match survivors marks | nobody marks | done marks | lead marks
+        0 | _      | _      | _      -> escalate
+        _ | >= 50% | _      | _      -> escalate
+        _ | _      | >= 80% | _      -> grant top marks
+        _ | _      | _      | >= 25% -> defer top marks
+        _ | _      | _      | _      -> defer leaders marks
+    end
+recourse as why
+    escalate "caller" because why
+end
+
+answer = solve("plan")
+expect answer == "ok:b1"
+`
+		hosts := hostCommonHeader + `
+var _ = json.Marshal
+var _ = errors.New
+var _ atomic.Int64
+func init() {
+	hostHandlers = actor.HostHandlers{
+		"voice/say": func(ctx context.Context, in actor.Incoming) (actor.Reply, error) {
+			p := decASCII(in.Tokens)
+			if strings.HasPrefix(p, "b") {
+				// Depth 2: voice 2 hangs until canceled by the shared level deadline; voices 0 and 1 reply immediately.
+				if in.Index == 2 {
+					<-ctx.Done()
+					return actor.Reply{}, ctx.Err()
+				}
+				return actor.Reply{Kind: "echo", Tokens: encASCII("ok:" + p), Line: 1}, nil
+			}
+			// Depth 1: all 3 voices return distinct seeds immediately.
+			return actor.Reply{Kind: "echo", Tokens: encASCII(fmt.Sprintf("b%d", in.Index)), Line: 1}, nil
+		},
+		"judge/say": func(ctx context.Context, in actor.Incoming) (actor.Reply, error) {
+			ji, err := actor.DecodeHedgeJudgeRequest(in.Tokens)
+			if err != nil {
+				return actor.Reply{}, err
+			}
+			if len(ji.Takes) == 3 {
+				// Depth 1: defer leaders (all 3 -> keep 3 frontier rounds at depth 2).
+				toks, _ := actor.EncodeHedgeMarks(actor.HedgeJudgeReply{
+					Sound: []uint64{60, 65, 70}, Done: []uint64{30, 40, 45}, Nobody: 10, Lead: 5,
+				})
+				return actor.Reply{Kind: "echo", Tokens: toks, Line: 2}, nil
+			}
+			if len(ji.Takes) != 2 {
+				return actor.Reply{}, fmt.Errorf("depth 2 expected 2 non-straggler takes, got %d", len(ji.Takes))
+			}
+			sound0 := uint64(85)
+			if strings.Contains(ji.Takes[0].Text, "b1") {
+				sound0 = 95
+			}
+			toks, _ := actor.EncodeHedgeMarks(actor.HedgeJudgeReply{
+				Sound: []uint64{sound0, 50}, Done: []uint64{90, 20}, Nobody: 5, Lead: 50,
+			})
+			return actor.Reply{Kind: "echo", Tokens: toks, Line: 2}, nil
+		},
+	}
+}
+`
+		so, se, elapsed, err := buildAndRunHedgeTimed(t, src, hosts)
+		if err != nil {
+			t.Fatalf("shared level deadline failed: %v\nstderr:\n%s", err, se)
+		}
+		// Depth 1: 3 voices + 1 judge = 4. Depth 2: 3 rounds * (2 fast voices + 1 judge) = 9. Total = 13.
+		res, err := actor.DecodeResultsV1([]byte(so))
+		if err != nil || len(res) != 13 {
+			t.Fatalf("got %d trace entries (err=%v), want 13", len(res), err)
+		}
+		// Sequential 3 * 200ms would take >= 600ms; shared level deadline finishes around ~200ms.
+		if elapsed >= 450*time.Millisecond {
+			t.Fatalf("frontier rounds multiplied within deadline: elapsed=%v, want < 450ms", elapsed)
 		}
 	})
 }

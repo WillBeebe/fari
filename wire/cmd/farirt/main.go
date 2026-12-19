@@ -286,7 +286,7 @@ func FariServe(handle C.uintptr_t, line C.int, path *C.char, input *C.uint16_t, 
 	if lim.StreamSymbols == 0 {
 		lim = limits.V0
 	}
-	values, err := symbols(input, count, C.int(lim.StreamSymbols))
+	values, err := frameSymbols(input, count, C.int(lim.StreamSymbols), e.wide)
 	if err != nil {
 		e.err = fmt.Errorf("line %d: %w", line, err)
 		return -1
@@ -336,4 +336,25 @@ func fariRunV2Raw(version int, defaults []uint16, argv ...string) C.int {
 	digest := C.CString("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	defer C.free(unsafe.Pointer(digest))
 	return FariRunV2(C.int(len(argv)), argvPtr, digest, defPtr, C.int(len(defaults)), C.int(version))
+}
+
+func fariServeCheck(wide bool, tokens []uint16) error {
+	e := &execution{lim: limits.V1, wide: wide}
+	handle := cgo.NewHandle(e)
+	defer handle.Delete()
+	path := C.CString("/wide")
+	defer C.free(unsafe.Pointer(path))
+	var ptr *C.uint16_t
+	var buf []C.uint16_t
+	if len(tokens) > 0 {
+		buf = make([]C.uint16_t, len(tokens))
+		for i, v := range tokens {
+			buf[i] = C.uint16_t(v)
+		}
+		ptr = &buf[0]
+	}
+	if rc := FariServe(C.uintptr_t(handle), 7, path, ptr, C.int(len(tokens))); rc != 0 && e.err != nil {
+		return e.err
+	}
+	return nil
 }

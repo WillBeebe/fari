@@ -1270,3 +1270,49 @@ func TestFieldsAndFreezePrimitives_T01_08_T03_05(t *testing.T) {
 		t.Fatalf("freeze_arity expected F4-TYPE, got %v", err)
 	}
 }
+
+func TestFrameRefsScopedByCircuit(t *testing.T) {
+	t.Run("same_target_distinct_circuits", func(t *testing.T) {
+		mod := &spec.ModuleIR{
+			Module:  "multi_circuit_refs",
+			Profile: spec.DefaultProfile(),
+			TopLevel: []spec.ExprIR{
+				&spec.IRFrameSend{Circuit: "c1", Target: "msg", Sender: "a", Kind: "say", Glyphs: []uint16{1}},
+				&spec.IRFrameSend{Circuit: "c2", Target: "msg", Sender: "a", Kind: "say", Glyphs: []uint16{2}},
+				&spec.IRFrameSend{Circuit: "c1", Sender: "b", Kind: "which", Ref: "msg"},
+				&spec.IRFrameSend{Circuit: "c2", Sender: "b", Kind: "which", Ref: "msg"},
+			},
+		}
+		res, err := EvalModule(mod, DefaultConfig())
+		if err != nil {
+			t.Fatalf("EvalModule unexpected error: %v", err)
+		}
+		if res.Cost.FramesSent != 4 || len(res.Trace) != 4 {
+			t.Fatalf("expected 4 frames sent, got frames=%d trace=%d", res.Cost.FramesSent, len(res.Trace))
+		}
+		if res.Trace[0].FrameID == res.Trace[1].FrameID {
+			t.Fatalf("expected distinct FrameIDs across circuits, both got %q", res.Trace[0].FrameID)
+		}
+		if res.Trace[2].Circuit != "c1" || res.Trace[2].Ref != res.Trace[0].FrameID {
+			t.Fatalf("c1 which resolved wrong ref: got %q, want %q", res.Trace[2].Ref, res.Trace[0].FrameID)
+		}
+		if res.Trace[3].Circuit != "c2" || res.Trace[3].Ref != res.Trace[1].FrameID {
+			t.Fatalf("c2 which resolved wrong ref: got %q, want %q", res.Trace[3].Ref, res.Trace[1].FrameID)
+		}
+	})
+
+	t.Run("cross_circuit_ref_rejected", func(t *testing.T) {
+		mod := &spec.ModuleIR{
+			Module:  "cross_circuit_ref",
+			Profile: spec.DefaultProfile(),
+			TopLevel: []spec.ExprIR{
+				&spec.IRFrameSend{Circuit: "c1", Target: "msg", Sender: "a", Kind: "say", Glyphs: []uint16{1}},
+				&spec.IRFrameSend{Circuit: "c2", Sender: "b", Kind: "echo", Ref: "msg"},
+			},
+		}
+		_, err := EvalModule(mod, DefaultConfig())
+		if code, ok := spec.DiagCodeOf(err); !ok || code != spec.ErrProtocol {
+			t.Fatalf("expected F4-PROTOCOL on cross-circuit ref lookup, got %v", err)
+		}
+	})
+}

@@ -267,6 +267,7 @@ type Stream struct {
 	w               io.WriteSeeker
 	baseOffset      int64
 	rf64Placeholder bool
+	alphabet        tapeAlphabet
 	m               mixer
 	symbols         uint64
 	pulses          uint64
@@ -281,17 +282,28 @@ type Stream struct {
 // otherwise Close rejects clearly instead of wrapping sizes. Use NewRF64Stream
 // for forward-only seekable writers that cannot be read back for header expansion.
 func NewStream(w io.WriteSeeker) (*Stream, error) {
-	return openStream(w, false)
+	return openStream(w, false, alphabet16)
 }
 
 // NewRF64Stream opens an incremental audio stream that reserves an 80-byte
 // RIFF+JUNK placeholder upfront so scores exceeding 4 GiB patch in-place to RF64
 // on Close using only io.WriteSeeker (no reads or data shifting required).
 func NewRF64Stream(w io.WriteSeeker) (*Stream, error) {
-	return openStream(w, true)
+	return openStream(w, true, alphabet16)
 }
 
-func openStream(w io.WriteSeeker, rf64Placeholder bool) (*Stream, error) {
+// NewStream64 opens an incremental Fari 3 audio stream supporting symbols 00–63.
+func NewStream64(w io.WriteSeeker) (*Stream, error) {
+	return openStream(w, false, alphabet64)
+}
+
+// NewRF64Stream64 opens an incremental Fari 3 audio stream supporting symbols 00–63
+// with an 80-byte RIFF+JUNK placeholder upfront for >4 GiB recordings.
+func NewRF64Stream64(w io.WriteSeeker) (*Stream, error) {
+	return openStream(w, true, alphabet64)
+}
+
+func openStream(w io.WriteSeeker, rf64Placeholder bool, a tapeAlphabet) (*Stream, error) {
 	if w == nil {
 		return nil, errors.New("missing score stream writer")
 	}
@@ -316,6 +328,7 @@ func openStream(w io.WriteSeeker, rf64Placeholder bool) (*Stream, error) {
 		w:               w,
 		baseOffset:      base,
 		rf64Placeholder: rf64Placeholder,
+		alphabet:        a,
 		m:               newMixer(),
 	}, nil
 }
@@ -341,7 +354,7 @@ func (s *Stream) Append(p Phrase) error {
 		s.seen++
 		return nil
 	}
-	voice, n, err := validatePhrase(s.seen, p, alphabet16)
+	voice, n, err := validatePhrase(s.seen, p, s.alphabet)
 	if err != nil {
 		return err
 	}

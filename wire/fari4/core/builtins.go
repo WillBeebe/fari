@@ -11,6 +11,9 @@ import (
 
 // isBuiltinName reports whether name is a recognized Fari 4 primitive operation.
 func isBuiltinName(name string) bool {
+	if spec.IsReservedCustodyOp(name) {
+		return true
+	}
 	switch name {
 	case "len", "head", "first_of", "at", "get", "append", "map", "filter", "partition",
 		"zip", "zip_checked", "zip_shortest", "freeze", "fields", "narrow",
@@ -34,6 +37,20 @@ func isBuiltinName(name string) bool {
 // checkBuiltinCall type-checks and elaborates a call to a built-in primitive,
 // enforcing profile work-table membership, proof obligations, IFC, auth, and ownership.
 func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
+	if spec.IsReservedCustodyOp(name) {
+		if c.prof.Target != spec.TargetGoCustody {
+			c.addDiag(spec.NewDiag(spec.ErrTarget, e.Span, "custody operation %q requires the go_custody target", name))
+			u := &spec.TPrim{Kind: spec.PrimUnit}
+			return &spec.IRPrim{Op: name, Type: u, Span: e.Span}, u
+		}
+		return c.checkCustodyBuiltinCall(name, e, ctx, expected)
+	}
+	if c.prof.Target == spec.TargetGoCustody && isGoCustodyBannedBuiltin(name) {
+		c.addDiag(spec.NewDiag(spec.ErrTarget, e.Span, "primitive %q is forbidden under the go_custody target", name))
+		u := &spec.TPrim{Kind: spec.PrimUnit}
+		return &spec.IRPrim{Op: name, Type: u, Span: e.Span}, u
+	}
+
 	// Map aliases onto canonical primitive work-table names.
 	tableName := name
 	switch name {
@@ -62,9 +79,9 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 				u := &spec.TPrim{Kind: spec.PrimBool}
 				return &spec.IRPrim{Op: "inspect", Type: u, Span: e.Span}, u
 			}
-			// Reject inspecting a Credential (Ch 04 line 70).
-			if _, isCred := unwrapNoLabel(b.Type).(*spec.TCredential); isCred {
-				c.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "cannot inspect opaque Credential %q", id.Name))
+			// Reject inspecting a Credential or custody secret (Ch 04 line 70).
+			if c.containsCredential(c.resolveType(b.Type, ctx.k)) {
+				c.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "cannot inspect opaque Credential or custody secret %q", id.Name))
 			}
 			if b.Origin != "" {
 				if entry, live := ctx.delta[b.Origin]; !live || entry.Consumed {
@@ -874,8 +891,10 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 		}
 		eff := spec.Effect{Kind: spec.EffPublish, Index: effIdx}
 		c.recordEffect(ctx, eff, e.Span)
-		ctx.control.HasLatentSink = true
-		if ctx.control.RequiredSink.Kind != spec.LabelPublic {
+		if ctx.control.HasLatentSink {
+			ctx.control.RequiredSink = unionSinkLabels(ctx.control.RequiredSink, sinkAudience)
+		} else {
+			ctx.control.HasLatentSink = true
 			ctx.control.RequiredSink = sinkAudience
 		}
 		if d := c.checkFlow(valLbl, ctx.pc, sinkAudience, e.Span, "publish"); d != nil {
@@ -893,7 +912,9 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 	case "checksum":
 		// T04-10: digest inherits restrictions of input!
 		c.chargePrimCost(ctx, tableName, 1, e.Span)
-		checkArity(1)
+		if checkArity(1) && c.containsCredential(c.resolveType(argTys[0], ctx.k)) {
+			c.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "checksum cannot hash Credential or custody secret %s", argTys[0]))
+		}
 		resTy := spec.WrapLabel(&spec.TBytes{Kind: spec.BytesRaw, Low: spec.NatConst(32), High: spec.NatConst(32)}, combinedLbl)
 		return &spec.IRPrim{Op: "checksum", Args: argIRs, Type: resTy, Span: e.Span}, resTy
 
@@ -907,6 +928,13 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 		if !ok || pm.Kind != "ReleasePermit" {
 			c.addDiag(spec.NewDiag(spec.ErrAuth, e.Span, "release requires a ReleasePermit, got %s", argTys[0]))
 			return &spec.IRPrim{Op: "release", Args: argIRs, Type: argTys[1], Span: e.Span}, argTys[1]
+		}
+		_, pmLbl := spec.UnwrapLabel(argTys[0])
+		if d := c.checkFlow(pmLbl, ctx.pc, pm.Audience, e.Span, "release"); d != nil {
+			c.addDiag(d)
+		}
+		if c.containsCredential(c.resolveType(argTys[1], ctx.k)) {
+			c.addDiag(spec.NewDiag(spec.ErrFlow, e.Span, "release cannot declassify opaque Credential in type %s", argTys[1]))
 		}
 		eff := spec.Effect{Kind: spec.EffRelease, Index: string(pm.Scope)}
 		c.recordEffect(ctx, eff, e.Span)
@@ -1471,4 +1499,46 @@ func (c *checker) checkClosureInvocationControl(fn *spec.TFn, callLbl spec.Label
 			c.addDiag(spec.NewDiag(spec.ErrRole, span, "actor handler %q cannot invoke callback that sends messages", c.inActorRole))
 		}
 	}
+}
+
+// containsCredential reports whether t is or contains a *spec.TCredential,
+// expanding nominal records, choices, and opaque/alias definitions (including zero-arg wrappers).
+func (c *checker) containsCredential(t spec.Type) bool {
+	return containsCredentialWith(t, func(x *spec.TNominal) []spec.Type {
+		var out []spec.Type
+		if def, ok := c.recordDefs[x.ID.Name]; ok && def.ID == x.ID {
+			sub := newSubstMap()
+			for i, p := range def.Params {
+				if i < len(x.Args) {
+					sub.bind(p.Name, x.Args[i])
+				}
+			}
+			for _, f := range def.Fields {
+				out = append(out, sub.applyType(f.Type))
+			}
+		}
+		if def, ok := c.choiceDefs[x.ID.Name]; ok && def.ID == x.ID {
+			sub := newSubstMap()
+			for i, p := range def.Params {
+				if i < len(x.Args) {
+					sub.bind(p.Name, x.Args[i])
+				}
+			}
+			for _, v := range def.Variants {
+				for _, f := range v.Fields {
+					out = append(out, sub.applyType(f.Type))
+				}
+			}
+		}
+		if def, ok := c.typeDefs[x.ID.Name]; ok && def.ID == x.ID && def.Body != nil {
+			sub := newSubstMap()
+			for i, p := range def.Params {
+				if i < len(x.Args) {
+					sub.bind(p.Name, x.Args[i])
+				}
+			}
+			out = append(out, sub.applyType(def.Body))
+		}
+		return out
+	})
 }

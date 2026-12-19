@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"math/big"
+	"math/bits"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -32,7 +34,11 @@ func (c *checker) checkBodies() {
 		})
 	}
 
-	// 2. Check all refrains and decisions under rigid parameters.
+	// 2a. Pre-compute declaration-order-independent refrain ControlSummaries to fixpoint
+	// so forward calls inside refrains or closures see latent sinks, previous reads, and sends.
+	c.preseedRefrainControls()
+
+	// 2b. Check all refrains and decisions under rigid parameters.
 	for _, d := range c.file.Decls {
 		rd, ok := d.(*spec.RefrainDecl)
 		if !ok || rd == nil {
@@ -40,6 +46,10 @@ func (c *checker) checkBodies() {
 		}
 		c.checkRefrainDecl(rd)
 	}
+
+	// 2c. Propagate final ControlSummaries and callee Costs to fixpoint across the call graph.
+	c.propagateRefrainControls()
+	c.propagateRefrainCosts()
 
 	// 3. Check actor handlers and mesh admission.
 	c.checkActorDecls()
@@ -227,13 +237,13 @@ func (c *checker) checkRefrainDecl(d *spec.RefrainDecl) {
 	branching := uint64(len(c.selfCalls[d.Name]))
 	isRec := branching > 0
 	if isRec {
-		branching = c.countSelfCallBranching(d.Body, d.Name)
+		branching = c.countSelfCallBranching(d.Body, d.Name, k)
 	}
 
 	c.explainEffects[d.Name] = ctx.observedEff.String()
 	c.explainCosts[d.Name] = fmt.Sprintf("steps<=%d, depth<=%d", localSteps, ctx.cost.Depth)
 
-	c.mod.Refrains = append(c.mod.Refrains, spec.RefrainIR{
+	ir := spec.RefrainIR{
 		Export:      sig.Export,
 		IsDecision:  sig.IsDecision,
 		Name:        sig.Name,
@@ -252,47 +262,100 @@ func (c *checker) checkRefrainDecl(d *spec.RefrainDecl) {
 		Branching:   branching,
 		Fallback:    1,
 		Span:        d.Span,
-	})
+	}
+	replaced := false
+	for i := range c.mod.Refrains {
+		if c.mod.Refrains[i].Name == sig.Name {
+			c.mod.Refrains[i] = ir
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		c.mod.Refrains = append(c.mod.Refrains, ir)
+	}
+}
+
+func satAddUint64(a, b uint64) uint64 {
+	sum, carry := bits.Add64(a, b, 0)
+	if carry != 0 {
+		return math.MaxUint64
+	}
+	return sum
+}
+
+func satMulUint64(a, b uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	if hi != 0 {
+		return math.MaxUint64
+	}
+	return lo
 }
 
 // countSelfCallBranching distinguishes sequential self-calls (additive) from
-// exclusive branches (max) per Chapter 03 line 76.
-func (c *checker) countSelfCallBranching(stmts []spec.Stmt, fnName string) uint64 {
+// exclusive branches (max) and multiplies repeat/encore bodies by iteration count.
+func (c *checker) countSelfCallBranching(stmts []spec.Stmt, fnName string, k *staticEnv) uint64 {
 	var total uint64
 	for _, st := range stmts {
-		total += c.countSelfCallsStmt(st, fnName)
+		total = satAddUint64(total, c.countSelfCallsStmt(st, fnName, k))
 	}
 	return total
 }
 
-func (c *checker) countSelfCallsStmt(st spec.Stmt, fnName string) uint64 {
+func (c *checker) countSelfCallsStmt(st spec.Stmt, fnName string, k *staticEnv) uint64 {
 	switch s := st.(type) {
 	case *spec.IfStmt:
-		t := c.countSelfCallBranching(s.Then, fnName)
-		e := c.countSelfCallBranching(s.Else, fnName)
+		t := c.countSelfCallBranching(s.Then, fnName, k)
+		e := c.countSelfCallBranching(s.Else, fnName, k)
 		if e > t {
 			t = e
 		}
-		return c.countSelfCallsExpr(s.Cond, fnName) + t
+		return satAddUint64(c.countSelfCallsExpr(s.Cond, fnName, k), t)
 	case *spec.BindStmt:
-		return c.countSelfCallsExpr(s.Value, fnName)
+		return c.countSelfCallsExpr(s.Value, fnName, k)
 	case *spec.ReturnStmt:
-		return c.countSelfCallsExpr(s.Value, fnName)
+		return c.countSelfCallsExpr(s.Value, fnName, k)
 	case *spec.ExprStmt:
-		return c.countSelfCallsExpr(s.Expr, fnName)
+		return c.countSelfCallsExpr(s.Expr, fnName, k)
 	case *spec.RepeatStmt:
-		return c.countSelfCallBranching(s.Body, fnName)
+		body := c.countSelfCallBranching(s.Body, fnName, k)
+		if body == 0 {
+			return 0
+		}
+		var count uint64
+		if s.Count != nil && k != nil {
+			if ne, ok := c.resolveNatAST(s.Count, k); ok {
+				if v, isConst := ne.IsConst(); isConst && v.Sign() >= 0 && v.IsUint64() {
+					count = v.Uint64()
+				}
+			}
+		}
+		return satMulUint64(body, count)
+	case *spec.EncoreStmt:
+		body := c.countSelfCallBranching(s.Body, fnName, k)
+		handler := c.countSelfCallBranching(s.Handler, fnName, k)
+		return satAddUint64(satMulUint64(body, satAddUint64(s.Retries, 1)), handler)
+	case *spec.RecourseHandlerStmt:
+		return c.countSelfCallBranching(s.Handler, fnName, k)
 	case *spec.ScopeStmt:
-		return c.countSelfCallBranching(s.Body, fnName)
+		return satAddUint64(c.countSelfCallsExpr(s.Issuer, fnName, k), c.countSelfCallBranching(s.Body, fnName, k))
 	case *spec.UsingStmt:
-		return c.countSelfCallsExpr(s.Value, fnName) + c.countSelfCallBranching(s.Body, fnName)
+		return satAddUint64(c.countSelfCallsExpr(s.Value, fnName, k), c.countSelfCallBranching(s.Body, fnName, k))
 	case *spec.OpenStmt:
-		return c.countSelfCallsExpr(s.Target, fnName) + c.countSelfCallBranching(s.Body, fnName)
+		return satAddUint64(c.countSelfCallsExpr(s.Target, fnName, k), c.countSelfCallBranching(s.Body, fnName, k))
+	case *spec.ExpectStmt:
+		return c.countSelfCallsExpr(s.Cond, fnName, k)
+	case *spec.ServeStmt:
+		return c.countSelfCallsExpr(s.Value, fnName, k)
+	case *spec.FailStmt:
+		return c.countSelfCallsExpr(s.Message, fnName, k)
+	case *spec.FrameStmt:
+		return c.countSelfCallsExpr(s.Payload, fnName, k)
 	}
 	return 0
 }
 
-func (c *checker) countSelfCallsExpr(e spec.Expr, fnName string) uint64 {
+func (c *checker) countSelfCallsExpr(e spec.Expr, fnName string, k *staticEnv) uint64 {
 	if e == nil {
 		return 0
 	}
@@ -303,39 +366,59 @@ func (c *checker) countSelfCallsExpr(e spec.Expr, fnName string) uint64 {
 			n = 1
 		}
 		for _, a := range x.Args {
-			n += c.countSelfCallsExpr(a, fnName)
+			n = satAddUint64(n, c.countSelfCallsExpr(a, fnName, k))
 		}
 		return n
 	case *spec.IfExpr:
-		t := c.countSelfCallsExpr(x.Then, fnName)
-		el := c.countSelfCallsExpr(x.Else, fnName)
+		t := c.countSelfCallsExpr(x.Then, fnName, k)
+		el := c.countSelfCallsExpr(x.Else, fnName, k)
 		if el > t {
 			t = el
 		}
-		return c.countSelfCallsExpr(x.Cond, fnName) + t
+		return satAddUint64(c.countSelfCallsExpr(x.Cond, fnName, k), t)
 	case *spec.MatchExpr:
 		n := uint64(0)
 		for _, sc := range x.Scrutinees {
-			n += c.countSelfCallsExpr(sc, fnName)
+			n = satAddUint64(n, c.countSelfCallsExpr(sc, fnName, k))
 		}
 		var maxArm uint64
 		for _, arm := range x.Arms {
-			a := c.countSelfCallsExpr(arm.Body, fnName) + c.countSelfCallBranching(arm.Stmts, fnName)
+			a := satAddUint64(c.countSelfCallsExpr(arm.Body, fnName, k), c.countSelfCallBranching(arm.Stmts, fnName, k))
 			if a > maxArm {
 				maxArm = a
 			}
 		}
-		return n + maxArm
+		return satAddUint64(n, maxArm)
 	case *spec.BinaryExpr:
-		return c.countSelfCallsExpr(x.Left, fnName) + c.countSelfCallsExpr(x.Right, fnName)
+		return satAddUint64(c.countSelfCallsExpr(x.Left, fnName, k), c.countSelfCallsExpr(x.Right, fnName, k))
 	case *spec.UnaryExpr:
-		return c.countSelfCallsExpr(x.Expr, fnName)
+		return c.countSelfCallsExpr(x.Expr, fnName, k)
 	case *spec.TupleExpr:
 		var n uint64
 		for _, el := range x.Elems {
-			n += c.countSelfCallsExpr(el, fnName)
+			n = satAddUint64(n, c.countSelfCallsExpr(el, fnName, k))
 		}
 		return n
+	case *spec.ListExpr:
+		var n uint64
+		for _, el := range x.Elems {
+			n = satAddUint64(n, c.countSelfCallsExpr(el, fnName, k))
+		}
+		return n
+	case *spec.RecordExpr:
+		n := c.countSelfCallsExpr(x.Spread, fnName, k)
+		for _, f := range x.Fields {
+			n = satAddUint64(n, c.countSelfCallsExpr(f.Value, fnName, k))
+		}
+		return n
+	case *spec.FieldAccessExpr:
+		return c.countSelfCallsExpr(x.Target, fnName, k)
+	case *spec.AscribeExpr:
+		return c.countSelfCallsExpr(x.Expr, fnName, k)
+	case *spec.PackExpr:
+		return c.countSelfCallsExpr(x.Value, fnName, k)
+	case *spec.OpenExpr:
+		return satAddUint64(c.countSelfCallsExpr(x.Target, fnName, k), c.countSelfCallsExpr(x.Body, fnName, k))
 	}
 	return 0
 }
@@ -573,6 +656,11 @@ func (c *checker) checkStmt(st spec.Stmt, ctx *checkCtx, expected spec.Type) (sp
 		c.applyUsingCleanups(&failState, ctx.usingSlots, s.Span)
 		c.addExit(ctx, spec.FailExit(code), failState, s.Span)
 		// Surviving normal path learns true condition facts and carries restricted label!
+		if c.prof.Target == spec.TargetGoCustody {
+			if d := c.checkFlow(condLbl, ctx.pc, spec.PublicLabel(), s.Span, "custody expect condition"); d != nil {
+				c.addDiag(d)
+			}
+		}
 		tf, _ := c.extractCondFacts(s.Cond, ctx)
 		ctx.facts = append(ctx.facts, tf...)
 		ctx.pc = ctx.pc.Meet(condLbl)
@@ -590,6 +678,8 @@ func (c *checker) checkStmt(st spec.Stmt, ctx *checkCtx, expected spec.Type) (sp
 		if d := c.checkFlow(lbl, ctx.pc, spec.PublicLabel(), s.Span, "serve "+s.Route); d != nil {
 			c.addDiag(d)
 		}
+		ctx.control.HasLatentSink = true
+		ctx.control.RequiredSink = spec.PublicLabel()
 		return &spec.IRServe{Route: s.Route, Value: valIR, Type: u, Span: s.Span}, u
 
 	case *spec.RulingStmt:
@@ -626,7 +716,11 @@ func (c *checker) checkStmt(st spec.Stmt, ctx *checkCtx, expected spec.Type) (sp
 		if s.Message != nil {
 			var msgTy spec.Type
 			msgIR, msgTy = c.synthExpr(s.Message, ctx)
-			_, msgLbl = spec.UnwrapLabel(c.resolveType(msgTy, ctx.k))
+			resolvedMsgTy := c.resolveType(msgTy, ctx.k)
+			_, msgLbl = spec.UnwrapLabel(resolvedMsgTy)
+			if c.containsCredential(resolvedMsgTy) {
+				c.addDiag(spec.NewDiag(spec.ErrFlow, s.Span, "failure detail cannot include Credential or custody secret (%s)", resolvedMsgTy))
+			}
 		}
 		// T04-09: public failure message cannot include private value or private length!
 		if d := c.checkFlow(msgLbl, ctx.pc, spec.PublicLabel(), s.Span, "public failure message"); d != nil {
@@ -732,17 +826,19 @@ func (c *checker) checkRepeatStmt(s *spec.RepeatStmt, ctx *checkCtx) (spec.ExprI
 	bodyIR, _ := c.checkStmtBlock(s.Body, bodyCtx, nil)
 
 	// Verify loop body preserves entry linear/affine invariants if count != 1, and propagate when count == 1.
-	for o, e := range entryDelta {
-		if _, stillLive := bodyCtx.delta[o]; !stillLive {
-			if count != 1 {
-				c.addDiag(spec.NewDiag(
-					spec.ErrUse,
-					s.Span,
-					"repeat loop body consumes outer %s resource %q across %d iterations",
-					e.Discipline, e.Binding, count,
-				).WithOrigin(string(o)))
+	if !bodyCtx.unreachable {
+		for o, e := range entryDelta {
+			if _, stillLive := bodyCtx.delta[o]; !stillLive {
+				if count != 1 {
+					c.addDiag(spec.NewDiag(
+						spec.ErrUse,
+						s.Span,
+						"repeat loop body consumes outer %s resource %q across %d iterations",
+						e.Discipline, e.Binding, count,
+					).WithOrigin(string(o)))
+				}
+				delete(ctx.delta, o)
 			}
-			delete(ctx.delta, o)
 		}
 	}
 	for o, ce := range bodyCtx.consumed {
@@ -758,14 +854,57 @@ func (c *checker) checkRepeatStmt(s *spec.RepeatStmt, ctx *checkCtx) (spec.ExprI
 		c.addDiags(diags)
 	}
 
-	// Absorb matching Break exits and propagate remaining exits.
+	// Absorb matching Break exits (joining their Live states and PC) and propagate remaining exits.
+	hasBreak := false
+	var breakState spec.ExitState
 	for _, ek := range bodyCtx.exits.SortedKeys() {
 		if ek.Tag == spec.ExitBreak && (ek.Label == "" || ek.Label == s.Label) {
-			_, diags := c.checkDischarged(bodyCtx.exits[ek].Live, allowed, s.Span)
+			es := bodyCtx.exits[ek]
+			_, diags := c.checkDischarged(es.Live, allowed, s.Span)
 			c.addDiags(diags)
+			if count != 1 {
+				for o, e := range entryDelta {
+					if _, stillLive := es.Live[o]; !stillLive {
+						c.addDiag(spec.NewDiag(
+							spec.ErrUse,
+							s.Span,
+							"repeat loop break consumes outer %s resource %q across %d iterations",
+							e.Discipline, e.Binding, count,
+						).WithOrigin(string(o)))
+					}
+				}
+			}
+			if !hasBreak {
+				breakState = es
+				hasBreak = true
+			} else {
+				joined, d := c.joinExitStates(breakState, es, s.Span)
+				c.addDiag(d)
+				breakState = joined
+			}
 			continue
 		}
 		c.addExit(ctx, ek, bodyCtx.exits[ek], s.Span)
+	}
+	if count > 0 {
+		switch {
+		case !bodyCtx.unreachable && hasBreak:
+			normState := bodyCtx.snapshotExitState(bodyCtx.pc)
+			joined, d := c.joinExitStates(normState, breakState, s.Span)
+			c.addDiag(d)
+			ctx.delta = joined.Live
+			ctx.pc = joined.PC
+		case !bodyCtx.unreachable && !hasBreak:
+			ctx.pc = bodyCtx.pc
+		case bodyCtx.unreachable && hasBreak:
+			ctx.delta = breakState.Live
+			ctx.pc = breakState.PC
+		case bodyCtx.unreachable && !hasBreak:
+			for o := range entryDelta {
+				delete(ctx.delta, o)
+			}
+			ctx.unreachable = true
+		}
 	}
 	if uEff, ok := ctx.observedEff.Union(bodyCtx.observedEff); ok {
 		ctx.observedEff = uEff
@@ -981,6 +1120,14 @@ func (c *checker) checkRecourseOnExits(bodyIR spec.ExprIR, bodyTy spec.Type, s *
 
 func (c *checker) checkUsingStmt(s *spec.UsingStmt, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
 	valIR, valTy := c.synthExpr(s.Value, ctx)
+	forbidUsing := false
+	if c.containsCustodySecret(valTy) {
+		forbidUsing = true
+		c.addDiag(spec.NewDiag(spec.ErrUse, s.Span, "using cannot implicitly close private custody secret %q (%s); call explicit abortSetup/closeLease/abortTallyKey", s.Name, valTy))
+	} else if c.prof.Target == spec.TargetGoCustody {
+		forbidUsing = true
+		c.addDiag(spec.NewDiag(spec.ErrTarget, s.Span, "using statement is forbidden in go_custody; discharge linear custody handles explicitly"))
+	}
 	var reuseOrig spec.OriginID
 	if mv, ok := valIR.(*spec.IRMove); ok && mv.Origin != "" {
 		reuseOrig = mv.Origin
@@ -993,14 +1140,16 @@ func (c *checker) checkUsingStmt(s *spec.UsingStmt, ctx *checkCtx, expected spec
 	bodyCtx := ctx.clone()
 	bodyCtx.exits = spec.ExitMap{}
 	bnd := c.bindVar(bodyCtx, s.Name, valTy, reuseOrig, s.Span)
-	if bnd.Origin != "" {
-		if e, ok := bodyCtx.delta[bnd.Origin]; ok {
-			e.UsingSlot = slotID
-			bodyCtx.delta[bnd.Origin] = e
+	if !forbidUsing {
+		if bnd.Origin != "" {
+			if e, ok := bodyCtx.delta[bnd.Origin]; ok {
+				e.UsingSlot = slotID
+				bodyCtx.delta[bnd.Origin] = e
+			}
 		}
+		slot := usingSlot{Name: s.Name, Origin: bnd.Origin, SlotID: slotID, Type: valTy, Span: s.Span}
+		bodyCtx.usingSlots = append(bodyCtx.usingSlots, slot)
 	}
-	slot := usingSlot{Name: s.Name, Origin: bnd.Origin, SlotID: slotID, Type: valTy, Span: s.Span}
-	bodyCtx.usingSlots = append(bodyCtx.usingSlots, slot)
 
 	blockExp := expected
 	if blockExp != nil {
@@ -1012,7 +1161,7 @@ func (c *checker) checkUsingStmt(s *spec.UsingStmt, ctx *checkCtx, expected spec
 
 	// G3(b): Close this using slot and discharge all other local linear bindings on normal & non-normal exits.
 	if !bodyCtx.unreachable {
-		if bnd.Origin != "" {
+		if !forbidUsing && bnd.Origin != "" {
 			if e, ok := bodyCtx.delta[bnd.Origin]; ok && !e.Consumed {
 				delete(bodyCtx.delta, bnd.Origin)
 				c.recordOwnership(s.Span, "cleanup", bnd.Origin, s.Name, "using slot closed on exit")
@@ -1023,7 +1172,7 @@ func (c *checker) checkUsingStmt(s *spec.UsingStmt, ctx *checkCtx, expected spec
 	}
 	for _, ek := range bodyCtx.exits.SortedKeys() {
 		es := bodyCtx.exits[ek]
-		if bnd.Origin != "" {
+		if !forbidUsing && bnd.Origin != "" {
 			delete(es.Live, bnd.Origin)
 		}
 		_, diags := c.checkDischarged(es.Live, allowedOuter, s.Span)
@@ -1131,14 +1280,25 @@ func (c *checker) checkScopeStmt(s *spec.ScopeStmt, ctx *checkCtx, expected spec
 		}
 		c.addExit(ctx, ek, es, s.Span)
 	}
-	// Propagate outer delta consumption.
+	// Propagate outer delta consumption, consumed records, effects, pc, and reachability.
 	for o := range ctx.delta {
 		if _, stillLive := bodyCtx.delta[o]; !stillLive {
 			delete(ctx.delta, o)
 		}
 	}
+	for o, ce := range bodyCtx.consumed {
+		ctx.consumed[o] = ce
+	}
+	if uEff, ok := ctx.observedEff.Union(bodyCtx.observedEff); ok {
+		ctx.observedEff = uEff
+	}
 	ctx.control = mergeControlSummaries(ctx.control, bodyCtx.control)
 	ctx.cost = bodyCtx.cost
+	if bodyCtx.unreachable {
+		ctx.unreachable = true
+	} else {
+		ctx.pc = bodyCtx.pc
+	}
 
 	return &spec.IRScope{
 		Scope:  scopeID,
@@ -1162,9 +1322,22 @@ func (c *checker) checkOpenStmt(s *spec.OpenStmt, ctx *checkCtx, expected spec.T
 	bodyCtx := ctx.clone()
 	bodyCtx.pc = ctx.pc.Meet(lbl)
 	bodyCtx.exits = spec.ExitMap{}
-	skName := s.Static
+	skName := c.freshSkolem(s.Static)
+	c.skolemDepth++
+	defer func() { c.skolemDepth-- }()
+	c.registerSkolem(skName, c.skolemDepth)
 	bodyCtx.k.skolems[skName] = ex.Binder.Kind
 	bodyCtx.k.addBinder(spec.Binder{Name: skName, Kind: ex.Binder.Kind, Span: s.Span})
+	if s.Static != "" && s.Static != skName {
+		bodyCtx.k.skAliases[s.Static] = skName
+		bodyCtx.k.addBinder(spec.Binder{Name: s.Static, Kind: ex.Binder.Kind, Span: s.Span})
+		switch ex.Binder.Kind.Tag {
+		case spec.KindType, spec.KindData:
+			bodyCtx.k.typeEqs[s.Static] = &spec.TVar{Name: skName, Kind: ex.Binder.Kind, Skolem: true}
+		case spec.KindNat:
+			bodyCtx.k.natEqs[s.Static] = spec.NatVar(skName)
+		}
+	}
 
 	sub := newSubstMap()
 	sub.bind(ex.Binder.Name, makeRigidStaticVal(skName, ex.Binder.Kind))
@@ -1213,6 +1386,9 @@ func (c *checker) checkOpenStmt(s *spec.OpenStmt, ctx *checkCtx, expected spec.T
 
 	// Check return statements inside `open` body did not return a value whose concrete type mentions skName!
 	c.checkReturnSkolemEscape(bodyIR, skName, ex.Binder.Kind.Tag == spec.KindScope)
+	if ex.Binder.Kind.Tag == spec.KindScope {
+		c.checkScopeSmuggleIR(bodyIR, spec.ScopeID(skName))
+	}
 
 	// Discharge unpacked linear binding on all exits.
 	allowed := map[spec.OriginID]bool{}
@@ -1234,6 +1410,9 @@ func (c *checker) checkOpenStmt(s *spec.OpenStmt, ctx *checkCtx, expected spec.T
 			delete(ctx.delta, o)
 		}
 	}
+	for o, ce := range bodyCtx.consumed {
+		ctx.consumed[o] = ce
+	}
 	if uEff, ok := ctx.observedEff.Union(bodyCtx.observedEff); ok {
 		ctx.observedEff = uEff
 	}
@@ -1241,6 +1420,8 @@ func (c *checker) checkOpenStmt(s *spec.OpenStmt, ctx *checkCtx, expected spec.T
 	ctx.cost = bodyCtx.cost
 	if bodyCtx.unreachable {
 		ctx.unreachable = true
+	} else {
+		ctx.pc = bodyCtx.pc
 	}
 
 	return &spec.IROpen{

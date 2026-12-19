@@ -1361,7 +1361,7 @@ func (rt *Runtime) evalFrameSend(e *spec.IRFrameSend) (stepOutcome, error) {
 		frameID = rt.freshFrameID()
 	}
 	ref := e.Ref
-	if mapped, ok := rt.frameRefs[ref]; ok {
+	if mapped, ok := rt.frameRefs[frameRefKey{circuit: e.Circuit, ref: ref}]; ok {
 		ref = mapped
 	}
 
@@ -1444,7 +1444,7 @@ func (rt *Runtime) evalFrameSend(e *spec.IRFrameSend) (stepOutcome, error) {
 		rt.liveOrigins[e.NewTil].circuitOwned = true
 	}
 	if e.Target != "" {
-		rt.frameRefs[e.Target] = frameID
+		rt.frameRefs[frameRefKey{circuit: e.Circuit, ref: e.Target}] = frameID
 	}
 
 	rt.cost.FramesSent++

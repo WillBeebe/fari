@@ -106,7 +106,7 @@ func (c *Checker) Release(ctx *Context, valueOrigin, permitOrigin spec.OriginID,
 		}
 		return spec.NoReadersLabel(), d
 	}
-	innerPermit, _ := unwrapTypeLabel(permitEntry.Type)
+	innerPermit, permitLbl := unwrapTypeLabel(permitEntry.Type)
 	permit, ok := innerPermit.(*spec.TPermit)
 	if !ok || permit.Kind != "ReleasePermit" {
 		return spec.NoReadersLabel(), spec.NewDiag(spec.ErrAuth, span,
@@ -119,6 +119,14 @@ func (c *Checker) Release(ctx *Context, valueOrigin, permitOrigin spec.OriginID,
 			permit.Audience, dstAudience).
 			WithOrigin(string(permitOrigin)).
 			WithExpectedInferred(permit.Audience.String(), dstAudience.String())
+	}
+	effPC := ctx.PC.Meet(permitLbl)
+	if !effPC.FlowsTo(dstAudience) {
+		return spec.NoReadersLabel(), spec.NewDiag(spec.ErrFlow, span,
+			"release under control label %s cannot declassify to %s",
+			effPC, dstAudience).
+			WithOrigin(string(permitOrigin)).
+			WithExpectedInferred(dstAudience.String(), effPC.String())
 	}
 
 	var valEntry spec.ResourceEntry
@@ -143,6 +151,11 @@ func (c *Checker) Release(ctx *Context, valueOrigin, permitOrigin spec.OriginID,
 				d.WithRelated(valEntry.ConsumedAt, "previously consumed here")
 			}
 			return spec.NoReadersLabel(), d
+		}
+		if ContainsCredentialWith(valEntry.Type, c.NominalResolver) {
+			return spec.NoReadersLabel(), spec.NewDiag(spec.ErrFlow, span,
+				"release cannot declassify opaque Credential or custody secret in type %s", valEntry.Type).
+				WithOrigin(string(valueOrigin))
 		}
 	}
 
@@ -173,7 +186,7 @@ const (
 // CheckCredentialUse rejects opaque credentials from printing, serialization,
 // equality inspection, or embedding in escaping closures (F4-FLOW).
 func (c *Checker) CheckCredentialUse(t spec.Type, op CredentialOp, span spec.Span) *spec.Diag {
-	if !ContainsCredential(t) {
+	if !ContainsCredentialWith(t, c.NominalResolver) {
 		return nil
 	}
 	return spec.NewDiag(spec.ErrFlow, span,
@@ -182,6 +195,121 @@ func (c *Checker) CheckCredentialUse(t spec.Type, op CredentialOp, span spec.Spa
 
 // ContainsCredential reports whether t is or contains a *spec.TCredential.
 func ContainsCredential(t spec.Type) bool {
+	return ContainsCredentialWith(t, nil)
+}
+
+// ContainsCredentialWith reports whether t is or contains a *spec.TCredential or custody secret,
+// optionally expanding nominal definitions via resolve (including zero-arg nominal wrappers).
+func ContainsCredentialWith(t spec.Type, resolve func(*spec.TNominal) []spec.Type) bool {
+	return containsCredentialVisited(t, resolve, map[string]bool{})
+}
+
+// ContainsCustodySecretWith reports whether t is or contains a private custody secret,
+// optionally expanding nominal definitions via resolve.
+func ContainsCustodySecretWith(t spec.Type, resolve func(*spec.TNominal) []spec.Type) bool {
+	return containsCustodySecretVisited(t, resolve, map[string]bool{})
+}
+
+func containsCustodySecretVisited(t spec.Type, resolve func(*spec.TNominal) []spec.Type, visited map[string]bool) bool {
+	t = spec.Deref(t)
+	if t == nil {
+		return false
+	}
+	if spec.IsCustodySecretType(t) {
+		return true
+	}
+	switch x := t.(type) {
+	case *spec.TLabeled:
+		return containsCustodySecretVisited(x.Inner, resolve, visited)
+	case *spec.TSeq:
+		return containsCustodySecretVisited(x.Elem, resolve, visited)
+	case *spec.TTuple:
+		for _, e := range x.Elems {
+			if containsCustodySecretVisited(e, resolve, visited) {
+				return true
+			}
+		}
+		return false
+	case *spec.TRecord:
+		for _, f := range x.Fields {
+			if containsCustodySecretVisited(f.Type, resolve, visited) {
+				return true
+			}
+		}
+		return false
+	case *spec.TOption:
+		return containsCustodySecretVisited(x.Elem, resolve, visited)
+	case *spec.TResult:
+		return containsCustodySecretVisited(x.Ok, resolve, visited) || containsCustodySecretVisited(x.Err, resolve, visited)
+	case *spec.TNominal:
+		for _, a := range x.Args {
+			switch a.Kind.Tag {
+			case spec.KindType, spec.KindData:
+				if containsCustodySecretVisited(a.Type, resolve, visited) {
+					return true
+				}
+			case spec.KindRow:
+				if a.Row != nil && containsCustodySecretVisited(a.Row, resolve, visited) {
+					return true
+				}
+			}
+		}
+		if resolve != nil {
+			visitKey := x.ID.String() + "|" + x.String()
+			if visited[visitKey] {
+				return false
+			}
+			visited[visitKey] = true
+			defer delete(visited, visitKey)
+			for _, subTy := range resolve(x) {
+				if containsCustodySecretVisited(subTy, resolve, visited) {
+					return true
+				}
+			}
+		}
+		return false
+	case *spec.TFn:
+		for _, p := range x.Params {
+			if containsCustodySecretVisited(p, resolve, visited) {
+				return true
+			}
+		}
+		return containsCustodySecretVisited(x.Ret, resolve, visited)
+	case *spec.TExists:
+		for _, w := range x.Where {
+			if containsCustodySecretVisited(w.TypeArg, resolve, visited) {
+				return true
+			}
+		}
+		return containsCustodySecretVisited(x.Body, resolve, visited)
+	case *spec.TIndex:
+		return containsCustodySecretVisited(x.Key, resolve, visited) || containsCustodySecretVisited(x.Value, resolve, visited)
+	case *spec.TSet:
+		return containsCustodySecretVisited(x.Key, resolve, visited)
+	case *spec.TTree:
+		return containsCustodySecretVisited(x.Elem, resolve, visited)
+	case *spec.TTicket:
+		return containsCustodySecretVisited(x.Payload, resolve, visited)
+	case *spec.TRound:
+		return containsCustodySecretVisited(x.Payload, resolve, visited)
+	case *spec.TReply:
+		return containsCustodySecretVisited(x.Payload, resolve, visited)
+	case *spec.TSnapshot:
+		return containsCustodySecretVisited(x.Elem, resolve, visited)
+	case *spec.TPatch:
+		return containsCustodySecretVisited(x.Elem, resolve, visited)
+	case *spec.TEvent:
+		return containsCustodySecretVisited(x.Elem, resolve, visited)
+	case *spec.TCodec:
+		return containsCustodySecretVisited(x.Elem, resolve, visited) || containsCustodySecretVisited(x.Alphabet, resolve, visited)
+	case *spec.TPreserved:
+		return containsCustodySecretVisited(x.Elem, resolve, visited)
+	default:
+		return false
+	}
+}
+
+func containsCredentialVisited(t spec.Type, resolve func(*spec.TNominal) []spec.Type, visited map[string]bool) bool {
 	t = spec.Deref(t)
 	if t == nil {
 		return false
@@ -190,36 +318,52 @@ func ContainsCredential(t spec.Type) bool {
 	case *spec.TCredential:
 		return true
 	case *spec.TLabeled:
-		return ContainsCredential(x.Inner)
+		return containsCredentialVisited(x.Inner, resolve, visited)
 	case *spec.TSeq:
-		return ContainsCredential(x.Elem)
+		return containsCredentialVisited(x.Elem, resolve, visited)
 	case *spec.TTuple:
 		for _, e := range x.Elems {
-			if ContainsCredential(e) {
+			if containsCredentialVisited(e, resolve, visited) {
 				return true
 			}
 		}
 		return false
 	case *spec.TRecord:
 		for _, f := range x.Fields {
-			if ContainsCredential(f.Type) {
+			if containsCredentialVisited(f.Type, resolve, visited) {
 				return true
 			}
 		}
 		return false
 	case *spec.TOption:
-		return ContainsCredential(x.Elem)
+		return containsCredentialVisited(x.Elem, resolve, visited)
 	case *spec.TResult:
-		return ContainsCredential(x.Ok) || ContainsCredential(x.Err)
+		return containsCredentialVisited(x.Ok, resolve, visited) || containsCredentialVisited(x.Err, resolve, visited)
 	case *spec.TNominal:
+		if spec.IsCustodySecretType(x) {
+			return true
+		}
 		for _, a := range x.Args {
 			switch a.Kind.Tag {
 			case spec.KindType, spec.KindData:
-				if ContainsCredential(a.Type) {
+				if containsCredentialVisited(a.Type, resolve, visited) {
 					return true
 				}
 			case spec.KindRow:
-				if a.Row != nil && ContainsCredential(a.Row) {
+				if a.Row != nil && containsCredentialVisited(a.Row, resolve, visited) {
+					return true
+				}
+			}
+		}
+		if resolve != nil {
+			visitKey := x.ID.String() + "|" + x.String()
+			if visited[visitKey] {
+				return false
+			}
+			visited[visitKey] = true
+			defer delete(visited, visitKey)
+			for _, subTy := range resolve(x) {
+				if containsCredentialVisited(subTy, resolve, visited) {
 					return true
 				}
 			}
@@ -227,40 +371,40 @@ func ContainsCredential(t spec.Type) bool {
 		return false
 	case *spec.TFn:
 		for _, p := range x.Params {
-			if ContainsCredential(p) {
+			if containsCredentialVisited(p, resolve, visited) {
 				return true
 			}
 		}
-		return ContainsCredential(x.Ret)
+		return containsCredentialVisited(x.Ret, resolve, visited)
 	case *spec.TExists:
 		for _, w := range x.Where {
-			if ContainsCredential(w.TypeArg) {
+			if containsCredentialVisited(w.TypeArg, resolve, visited) {
 				return true
 			}
 		}
-		return ContainsCredential(x.Body)
+		return containsCredentialVisited(x.Body, resolve, visited)
 	case *spec.TIndex:
-		return ContainsCredential(x.Key) || ContainsCredential(x.Value)
+		return containsCredentialVisited(x.Key, resolve, visited) || containsCredentialVisited(x.Value, resolve, visited)
 	case *spec.TSet:
-		return ContainsCredential(x.Key)
+		return containsCredentialVisited(x.Key, resolve, visited)
 	case *spec.TTree:
-		return ContainsCredential(x.Elem)
+		return containsCredentialVisited(x.Elem, resolve, visited)
 	case *spec.TTicket:
-		return ContainsCredential(x.Payload)
+		return containsCredentialVisited(x.Payload, resolve, visited)
 	case *spec.TRound:
-		return ContainsCredential(x.Payload)
+		return containsCredentialVisited(x.Payload, resolve, visited)
 	case *spec.TReply:
-		return ContainsCredential(x.Payload)
+		return containsCredentialVisited(x.Payload, resolve, visited)
 	case *spec.TSnapshot:
-		return ContainsCredential(x.Elem)
+		return containsCredentialVisited(x.Elem, resolve, visited)
 	case *spec.TPatch:
-		return ContainsCredential(x.Elem)
+		return containsCredentialVisited(x.Elem, resolve, visited)
 	case *spec.TEvent:
-		return ContainsCredential(x.Elem)
+		return containsCredentialVisited(x.Elem, resolve, visited)
 	case *spec.TCodec:
-		return ContainsCredential(x.Elem) || ContainsCredential(x.Alphabet)
+		return containsCredentialVisited(x.Elem, resolve, visited) || containsCredentialVisited(x.Alphabet, resolve, visited)
 	case *spec.TPreserved:
-		return ContainsCredential(x.Elem)
+		return containsCredentialVisited(x.Elem, resolve, visited)
 	default:
 		return false
 	}

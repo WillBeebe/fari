@@ -21,6 +21,9 @@ func EmitGoExec(mod *spec.ModuleIR, src []byte, digest string) ([]byte, *spec.Di
 	if d := checkModuleEffects(mod, unsupportedExecEffects, "go_exec"); d != nil {
 		return nil, d
 	}
+	if d := checkNoCustodyIR(mod, spec.TargetGoExec); d != nil {
+		return nil, d
+	}
 	if len(src) == 0 && mod.Source != nil {
 		src = mod.Source.Bytes
 	}

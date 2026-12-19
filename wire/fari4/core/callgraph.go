@@ -387,29 +387,63 @@ func fallbackInterfaceDigest(mod *spec.ModuleIR, exports []spec.ExportedSig) str
 	return h
 }
 
-// checkTargetAdmission enforces Chapter 09 target contracts (T09-03: TargetGoLibrary rejects live effects).
+// checkTargetAdmission enforces Chapter 09 target contracts (T09-03: library targets reject live effects).
 func checkTargetAdmission(mod *spec.ModuleIR, prof spec.Profile) []*spec.Diag {
 	var diags []*spec.Diag
-	if prof.Target == spec.TargetRust {
+	var disallowed map[spec.EffectKind]bool
+	switch prof.Target {
+	case spec.TargetRust:
 		diags = append(diags, spec.NewDiag(spec.ErrTarget, spec.Span{}, "target %q is not supported in this edition", prof.Target))
 		return diags
+	case spec.TargetGoCustody:
+		disallowed = map[spec.EffectKind]bool{
+			spec.EffSend:      true,
+			spec.EffAwait:     true,
+			spec.EffSupervise: true,
+			spec.EffClock:     true,
+			spec.EffPresent:   true,
+			spec.EffPlay:      true,
+			spec.EffRecord:    true,
+			spec.EffPublish:   true,
+		}
+	case spec.TargetGoLibrary, spec.TargetGoHTML, spec.TargetSwift, spec.TargetJS, spec.TargetPython:
+		disallowed = map[spec.EffectKind]bool{
+			spec.EffSend:      true,
+			spec.EffAwait:     true,
+			spec.EffSupervise: true,
+			spec.EffClock:     true,
+			spec.EffPresent:   true,
+			spec.EffPlay:      true,
+			spec.EffRecord:    true,
+			spec.EffPublish:   true,
+			spec.EffPropose:   true,
+			spec.EffCommit:    true,
+			spec.EffRelease:   true,
+			spec.EffRead:      true,
+		}
+	case spec.TargetGoExec:
+		disallowed = map[spec.EffectKind]bool{
+			spec.EffAwait:     true,
+			spec.EffSupervise: true,
+			spec.EffClock:     true,
+			spec.EffPresent:   true,
+			spec.EffPlay:      true,
+			spec.EffRecord:    true,
+			spec.EffPublish:   true,
+			spec.EffPropose:   true,
+			spec.EffCommit:    true,
+			spec.EffRelease:   true,
+			spec.EffRead:      true,
+		}
+	case spec.TargetCheck, spec.TargetPlay, spec.TargetWeb, spec.TargetGame, spec.TargetCanvas, spec.TargetAnimation, spec.TargetCSS:
+		// Known targets without additional disallowed effect filters here; still reject custody IR.
+	default:
+		diags = append(diags, spec.NewDiag(spec.ErrTarget, spec.Span{}, "unrecognized target %q", prof.Target))
+		return diags
 	}
-	if prof.Target != spec.TargetGoLibrary {
-		return nil
-	}
-	disallowed := map[spec.EffectKind]bool{
-		spec.EffSend:      true,
-		spec.EffAwait:     true,
-		spec.EffSupervise: true,
-		spec.EffClock:     true,
-		spec.EffPresent:   true,
-		spec.EffPlay:      true,
-		spec.EffRecord:    true,
-		spec.EffPublish:   true,
-		spec.EffPropose:   true,
-		spec.EffCommit:    true,
-		spec.EffRelease:   true,
-		spec.EffRead:      true,
+	diags = append(diags, checkCustodyModuleAdmission(mod, prof)...)
+	if len(disallowed) == 0 {
+		return diags
 	}
 	checkRow := func(row spec.EffectRow, owner string, sp spec.Span) {
 		for _, e := range row.Items {

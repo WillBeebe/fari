@@ -37,6 +37,17 @@ func (c *checker) collectDecls() {
 	seenTypes := map[string]spec.Span{}
 	seenValues := map[string]spec.Span{}
 
+	if c.prof.Target == spec.TargetGoCustody && len(c.file.Stmts) > 0 {
+		c.addDiag(spec.NewDiag(spec.ErrTarget, c.file.Stmts[0].StmtSpan(), "go_custody target forbids top-level statements"))
+	}
+	isReservedCustodyDeclType := func(name string) bool {
+		if c.prof.Target != spec.TargetGoCustody {
+			return false
+		}
+		return spec.IsReservedCustodyType(name) ||
+			name == "CommitPermit" || name == "WritePermit" || name == "ReleasePermit" || name == "SendPermit"
+	}
+
 	for _, d := range c.file.Decls {
 		if d == nil {
 			continue
@@ -46,6 +57,10 @@ func (c *checker) collectDecls() {
 			// Locked acyclic imports are validated at package/module boundary;
 			// standalone core records them cleanly.
 		case *spec.TypeDecl:
+			if isReservedCustodyDeclType(x.Name) {
+				c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "cannot redeclare issuer-owned custody type %q", x.Name))
+				continue
+			}
 			if prev, dup := seenTypes[x.Name]; dup {
 				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate type declaration %q", x.Name).
 					WithRelated(prev, "previously declared here"))
@@ -54,6 +69,10 @@ func (c *checker) collectDecls() {
 			seenTypes[x.Name] = x.Span
 			c.typeDecls[x.Name] = x
 		case *spec.RecordDecl:
+			if isReservedCustodyDeclType(x.Name) {
+				c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "cannot redeclare issuer-owned custody type %q as record", x.Name))
+				continue
+			}
 			if prev, dup := seenTypes[x.Name]; dup {
 				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate type declaration %q", x.Name).
 					WithRelated(prev, "previously declared here"))
@@ -62,6 +81,10 @@ func (c *checker) collectDecls() {
 			seenTypes[x.Name] = x.Span
 			c.recordDecls[x.Name] = x
 		case *spec.ChoiceDecl:
+			if isReservedCustodyDeclType(x.Name) {
+				c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "cannot redeclare issuer-owned custody type %q as choice", x.Name))
+				continue
+			}
 			if prev, dup := seenTypes[x.Name]; dup {
 				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate type declaration %q", x.Name).
 					WithRelated(prev, "previously declared here"))
@@ -70,6 +93,10 @@ func (c *checker) collectDecls() {
 			seenTypes[x.Name] = x.Span
 			c.choiceDecls[x.Name] = x
 		case *spec.ProtocolDecl:
+			if c.prof.Target == spec.TargetGoCustody {
+				c.addDiag(spec.NewDiag(spec.ErrTarget, x.Span, "go_custody target forbids protocol declaration %q", x.Name))
+				continue
+			}
 			if prev, dup := seenTypes[x.Name]; dup {
 				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate protocol declaration %q", x.Name).
 					WithRelated(prev, "previously declared here"))
@@ -78,6 +105,10 @@ func (c *checker) collectDecls() {
 			seenTypes[x.Name] = x.Span
 			c.protocolDecls[x.Name] = x
 		case *spec.RefrainDecl:
+			if c.prof.Target == spec.TargetGoCustody && spec.IsReservedCustodyOp(x.Name) {
+				c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "cannot redeclare reserved custody operation %q", x.Name))
+				continue
+			}
 			if prev, dup := seenValues[x.Name]; dup {
 				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate refrain declaration %q", x.Name).
 					WithRelated(prev, "previously declared here"))
@@ -86,6 +117,10 @@ func (c *checker) collectDecls() {
 			seenValues[x.Name] = x.Span
 			c.refrainDecls[x.Name] = x
 		case *spec.InputDecl:
+			if c.prof.Target == spec.TargetGoCustody && spec.IsReservedCustodyOp(x.Name) {
+				c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "cannot redeclare reserved custody operation %q as input", x.Name))
+				continue
+			}
 			if prev, dup := seenValues[x.Name]; dup {
 				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate input declaration %q", x.Name).
 					WithRelated(prev, "previously declared here"))
@@ -94,8 +129,16 @@ func (c *checker) collectDecls() {
 			seenValues[x.Name] = x.Span
 			c.inputDecls[x.Name] = x
 		case *spec.PoolDecl:
+			if c.prof.Target == spec.TargetGoCustody {
+				c.addDiag(spec.NewDiag(spec.ErrTarget, x.Span, "go_custody target forbids actor pool declaration %q", x.Name))
+				continue
+			}
 			c.poolDecls[x.Name] = x
 		case *spec.ActorDecl:
+			if c.prof.Target == spec.TargetGoCustody {
+				c.addDiag(spec.NewDiag(spec.ErrTarget, x.Span, "go_custody target forbids actor declaration %q", x.Role))
+				continue
+			}
 			c.actorDecls[x.Role] = x
 		case *spec.PhrasesDecl:
 			cp := append([]string(nil), x.Items...)
@@ -236,6 +279,9 @@ func (c *checker) checkDecls() {
 			}
 		}
 	}
+
+	// Reject unguarded cyclic nominal record/choice definitions with no finite inhabitants.
+	c.checkNominalCycles()
 
 	// Register collected module records/choices/types with the codec registry
 	// before any DerivePacked1 calls in protocol transitions or refrain bodies (T06-09).
@@ -462,6 +508,114 @@ func (c *checker) resolveChoiceDecl(d *spec.ChoiceDecl) {
 		})
 	}
 	c.mod.Choices = append(c.mod.Choices, *def)
+}
+
+// checkNominalCycles rejects unguarded value-level nominal cycles (records or
+// choices with no productive base case) that have no finite inhabitants.
+// Well-founded recursive choices (e.g. RecTree with a Leaf base case) and
+// indirection via Option/Seq/Result/Fn remain valid.
+func (c *checker) checkNominalCycles() {
+	productive := map[string]bool{}
+	var isProd func(t spec.Type) bool
+	isProd = func(t spec.Type) bool {
+		t = spec.Deref(t)
+		if t == nil {
+			return true
+		}
+		switch x := t.(type) {
+		case *spec.TLabeled:
+			return isProd(x.Inner)
+		case *spec.TTuple:
+			for _, e := range x.Elems {
+				if !isProd(e) {
+					return false
+				}
+			}
+			return true
+		case *spec.TRecord:
+			for _, f := range x.Fields {
+				if !isProd(f.Type) {
+					return false
+				}
+			}
+			return true
+		case *spec.TExists:
+			return isProd(x.Body)
+		case *spec.TNominal:
+			if def, ok := c.recordDefs[x.ID.Name]; ok && def.ID == x.ID {
+				return productive[x.ID.Name]
+			}
+			if def, ok := c.choiceDefs[x.ID.Name]; ok && def.ID == x.ID {
+				return productive[x.ID.Name]
+			}
+			return true
+		default:
+			return true
+		}
+	}
+
+	changed := true
+	for changed {
+		changed = false
+		for name, def := range c.recordDefs {
+			if productive[name] {
+				continue
+			}
+			okAll := true
+			for _, f := range def.Fields {
+				if !isProd(f.Type) {
+					okAll = false
+					break
+				}
+			}
+			if okAll {
+				productive[name] = true
+				changed = true
+			}
+		}
+		for name, def := range c.choiceDefs {
+			if productive[name] {
+				continue
+			}
+			if len(def.Variants) == 0 {
+				productive[name] = true
+				changed = true
+				continue
+			}
+			anyProd := false
+			for _, v := range def.Variants {
+				vOk := true
+				for _, f := range v.Fields {
+					if !isProd(f.Type) {
+						vOk = false
+						break
+					}
+				}
+				if vOk {
+					anyProd = true
+					break
+				}
+			}
+			if anyProd {
+				productive[name] = true
+				changed = true
+			}
+		}
+	}
+
+	// Report non-productive cyclic definitions in deterministic declaration order.
+	for _, d := range c.file.Decls {
+		switch x := d.(type) {
+		case *spec.RecordDecl:
+			if x != nil && !productive[x.Name] {
+				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "cyclic nominal record %q has no finite value representation", x.Name))
+			}
+		case *spec.ChoiceDecl:
+			if x != nil && !productive[x.Name] {
+				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "cyclic nominal choice %q has no productive base variant", x.Name))
+			}
+		}
+	}
 }
 
 func (c *checker) collectHiddenExistentials(te spec.TypeExpr, vk *staticEnv, out *[]spec.Binder, seen map[string]bool) {
@@ -920,6 +1074,22 @@ func (c *checker) resolvePredicates(ps []spec.PredicateAST, k *staticEnv) []spec
 	out := make([]spec.Predicate, 0, len(ps))
 	for _, p := range ps {
 		if p.Name != "" {
+			if p.Name == "Even" {
+				if len(p.Args) != 1 {
+					c.addDiag(spec.NewDiag(spec.ErrKind, p.Span, "Even predicate requires 1 Nat argument"))
+					continue
+				}
+				sv, ok := c.resolveStaticArg(p.Args[0], spec.Kind{Tag: spec.KindNat}, k, 0)
+				if !ok {
+					continue
+				}
+				con := spec.CMod(sv.Nat, 2, 0)
+				out = append(out, spec.Predicate{
+					Constraint: &con,
+					Span:       p.Span,
+				})
+				continue
+			}
 			if p.Name == "lacks" {
 				if len(p.Args) != 2 {
 					c.addDiag(spec.NewDiag(spec.ErrRow, p.Span, "lacks predicate requires 2 arguments (Row, field)"))

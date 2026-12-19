@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"math/big"
+	"math/bits"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -32,6 +34,7 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 	// Determine incoming payload IR, symbol length bounds [minLen, maxLen], and label.
 	var payloadIR spec.ExprIR
 	var minLen, maxLen uint64
+	bounded := true
 	payloadLbl := spec.PublicLabel()
 
 	if len(s.Glyphs) > 0 {
@@ -79,7 +82,7 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 		payloadIR, pTy = c.synthExpr(s.Payload, ctx)
 		var inner spec.Type
 		inner, payloadLbl = spec.UnwrapLabel(c.resolveType(pTy, ctx.k))
-		minLen, maxLen = c.payloadSymbolBounds(inner, s.Span)
+		minLen, maxLen, bounded = c.payloadSymbolBounds(inner, ctx.facts, frameCap, s.Span)
 	}
 
 	// IFC check: frame presence and payload are visible to Public circuit unless narrowed.
@@ -120,7 +123,7 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 	}
 
 	// Check single-frame ceiling (0 <= len <= F).
-	if maxLen > frameCap {
+	if bounded && maxLen > frameCap {
 		c.addDiag(spec.NewDiag(
 			spec.ErrSize,
 			s.Span,
@@ -304,14 +307,17 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 			checkNormalCitation(false)
 		}
 
-		accMax := prevAcc + maxLen
-		if accMax > streamCap {
+		accMax, carryAcc := bits.Add64(prevAcc, maxLen, 0)
+		if carryAcc != 0 || accMax > streamCap {
 			c.addDiag(spec.NewDiag(
 				spec.ErrSize,
 				s.Span,
-				"assembled stream length %d exceeds maximum %d symbols",
-				accMax, streamCap,
+				"assembled stream length exceeds maximum %d symbols",
+				streamCap,
 			))
+			if carryAcc != 0 {
+				accMax = math.MaxUint64
+			}
 		}
 		tailOrig := c.freshOrigin("tail_" + s.Sender + "_" + frameID)
 		tailTy := &spec.TTail{
@@ -367,15 +373,18 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 				c.recordOwnership(s.Span, "spend", curTailOrig, s.Ref, "Tail closed by end")
 			}
 		}
-		totalMax := prevAcc + maxLen
+		totalMax, carryTotal := bits.Add64(prevAcc, maxLen, 0)
 		// T05-15 (65536 admit) vs T05-16 (65537 -> F4-SIZE).
-		if totalMax > streamCap {
+		if carryTotal != 0 || totalMax > streamCap {
 			c.addDiag(spec.NewDiag(
 				spec.ErrSize,
 				s.Span,
-				"assembled stream length %d exceeds stream limit %d symbols",
-				totalMax, streamCap,
+				"assembled stream length exceeds stream limit %d symbols",
+				streamCap,
 			))
+			if carryTotal != 0 {
+				totalMax = math.MaxUint64
+			}
 		}
 		resLow = prevAcc + minLen
 		resHigh = totalMax
@@ -464,23 +473,74 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 
 // payloadSymbolBounds computes conservative [min, max] symbol lengths for a
 // frame payload type (Word, Tokens, Ascii, Bytes, Utf8, Ref, Quantity, Bool).
-func (c *checker) payloadSymbolBounds(t spec.Type, span spec.Span) (uint64, uint64) {
+// Rejects unbounded symbolic NatExpr upper bounds and guards TBytes High*2 uint64 overflow.
+func (c *checker) payloadSymbolBounds(t spec.Type, facts []spec.Constraint, frameCap uint64, span spec.Span) (uint64, uint64, bool) {
+	boundPair := func(loExpr, hiExpr spec.NatExpr, mult uint64) (uint64, uint64, bool) {
+		var lo uint64
+		if lv, ok := loExpr.IsConst(); ok {
+			if lv.Sign() < 0 || !lv.IsUint64() {
+				c.addDiag(spec.NewDiag(spec.ErrSize, span, "frame payload lower bound %s overflows uint64", loExpr))
+				return 0, frameCap, false
+			}
+			hiCarry, scaled := bits.Mul64(lv.Uint64(), mult)
+			if hiCarry != 0 {
+				c.addDiag(spec.NewDiag(spec.ErrSize, span, "frame payload lower bound %s*%d overflows uint64", loExpr, mult))
+				return math.MaxUint64, math.MaxUint64, false
+			}
+			lo = scaled
+		} else if c.deps.Bounds != nil {
+			if _, ok1, _ := c.deps.Bounds.Prove(facts, spec.CLeq(spec.NatConst(1), loExpr), c.prof, span); ok1 {
+				lo = mult
+			}
+		}
+
+		if hv, ok := hiExpr.IsConst(); ok {
+			if hv.Sign() < 0 || !hv.IsUint64() {
+				c.addDiag(spec.NewDiag(spec.ErrSize, span, "frame payload upper bound %s overflows uint64", hiExpr))
+				return lo, frameCap, false
+			}
+			hiCarry, scaled := bits.Mul64(hv.Uint64(), mult)
+			if hiCarry != 0 {
+				c.addDiag(spec.NewDiag(spec.ErrSize, span, "frame payload upper bound %s*%d overflows uint64", hiExpr, mult))
+				return lo, frameCap, false
+			}
+			return lo, scaled, true
+		}
+
+		scaledHi := hiExpr
+		if mult > 1 {
+			scaledHi = hiExpr.Scale(big.NewInt(int64(mult)))
+		}
+		if c.deps.Bounds != nil && frameCap > 0 {
+			if _, okFit, _ := c.deps.Bounds.Prove(facts, spec.CLeq(scaledHi, spec.NatConst(frameCap)), c.prof, span); okFit {
+				return lo, frameCap, true
+			}
+		}
+		c.addDiag(spec.NewDiag(
+			spec.ErrSize,
+			span,
+			"frame payload upper bound %s is not statically bounded by frame limit %d",
+			scaledHi, frameCap,
+		))
+		return lo, frameCap, false
+	}
+
 	switch x := t.(type) {
 	case *spec.TSeq:
-		return maxConstUint64(x.Low), maxConstUint64(x.High)
+		return boundPair(x.Low, x.High, 1)
 	case *spec.TRef:
-		return maxConstUint64(x.Low), maxConstUint64(x.High)
+		return boundPair(x.Low, x.High, 1)
 	case *spec.TBytes:
 		// Legacy two nibbles per byte (Chapter 06).
-		return maxConstUint64(x.Low) * 2, maxConstUint64(x.High) * 2
+		return boundPair(x.Low, x.High, 2)
 	case *spec.TPrim:
 		if x.Kind == spec.PrimBool || x.Kind == spec.PrimGlyph || x.Kind == spec.PrimToken {
-			return 1, 1
+			return 1, 1, true
 		}
 	case *spec.TQuantity:
-		return 1, 16
+		return 1, 16, true
 	}
-	return 1, 1
+	return 1, 1, true
 }
 
 // checkOpenTailsClosed enforces the Chapter 05 rule that all open <part> tails

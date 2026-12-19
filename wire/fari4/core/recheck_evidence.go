@@ -298,7 +298,7 @@ func tagMapsEqual(a, b map[uint32]string) bool {
 // verifyRefrainCost independently recomputes minimum CostSummary and Depth from
 // rf.Body and re-checks EvalRecursionBound for recursive refrains against rf.Cost.
 func (r *rechecker) verifyRefrainCost(rf spec.RefrainIR) {
-	bodyCost := r.computeMinExprCost(rf.Body)
+	bodyCost := r.computeMinExprCost(rf.Body, rf.Name, map[string]bool{rf.Name: true})
 	bodyBranching := countIRSelfCallBranching(rf.Body, rf.Name)
 
 	if rf.Cost.Cumulative != nil {
@@ -437,113 +437,152 @@ func costBigOrZero(m map[string]*big.Int, k string) *big.Int {
 	return new(big.Int).Set(m[k])
 }
 
-func (r *rechecker) computeMinExprCost(ir spec.ExprIR) spec.CostSummary {
+func (r *rechecker) computeRefrainMinCost(rf spec.RefrainIR, visiting map[string]bool) spec.CostSummary {
+	visiting[rf.Name] = true
+	defer delete(visiting, rf.Name)
+	cBody := r.computeMinExprCost(rf.Body, rf.Name, visiting)
+	if rf.IsRecursive && rf.Depth != nil {
+		local := uint64(1)
+		if st := costBigOrZero(cBody.Cumulative, "steps"); st.IsUint64() && st.Uint64() > local {
+			local = st.Uint64()
+		}
+		if rf.LocalCost > local {
+			local = rf.LocalCost
+		}
+		br := countIRSelfCallBranching(rf.Body, rf.Name)
+		if rf.Branching > br {
+			br = rf.Branching
+		}
+		fb := rf.Fallback
+		if fb < 1 {
+			fb = 1
+		}
+		var steps uint64
+		if r.deps.Bounds != nil {
+			steps, _ = r.deps.Bounds.EvalRecursionBound(local, br, *rf.Depth, fb, r.prof.MaxExpandedSteps)
+		} else {
+			steps, _ = fallbackEvalRecursionBound(local, br, *rf.Depth, fb, r.prof.MaxExpandedSteps)
+		}
+		wBig := new(big.Int).SetUint64(steps)
+		if cur := costBigOrZero(cBody.Cumulative, "steps"); wBig.Cmp(cur) > 0 {
+			cBody.Cumulative["steps"] = wBig
+		}
+	}
+	return cBody
+}
+
+func (r *rechecker) computeMinExprCost(ir spec.ExprIR, currentFn string, visiting map[string]bool) spec.CostSummary {
 	if ir == nil {
 		return spec.ZeroCost()
 	}
 	switch e := ir.(type) {
 	case *spec.IRLet:
-		return r.costSeq(r.computeMinExprCost(e.Value), r.computeMinExprCost(e.Body))
+		return r.costSeq(r.computeMinExprCost(e.Value, currentFn, visiting), r.computeMinExprCost(e.Body, currentFn, visiting))
 	case *spec.IRSeq:
 		acc := spec.ZeroCost()
 		for _, s := range e.Steps {
-			acc = r.costSeq(acc, r.computeMinExprCost(s))
+			acc = r.costSeq(acc, r.computeMinExprCost(s, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRTuple:
 		acc := spec.ZeroCost()
 		for _, el := range e.Elems {
-			acc = r.costSeq(acc, r.computeMinExprCost(el))
+			acc = r.costSeq(acc, r.computeMinExprCost(el, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRList:
 		acc := spec.ZeroCost()
 		for _, el := range e.Elems {
-			acc = r.costSeq(acc, r.computeMinExprCost(el))
+			acc = r.costSeq(acc, r.computeMinExprCost(el, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRRecord:
 		acc := spec.ZeroCost()
 		for _, f := range e.Fields {
-			acc = r.costSeq(acc, r.computeMinExprCost(f.Value))
+			acc = r.costSeq(acc, r.computeMinExprCost(f.Value, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRCtor:
 		acc := spec.ZeroCost()
 		for _, a := range e.Args {
-			acc = r.costSeq(acc, r.computeMinExprCost(a))
+			acc = r.costSeq(acc, r.computeMinExprCost(a, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRField:
-		return r.computeMinExprCost(e.Target)
+		return r.computeMinExprCost(e.Target, currentFn, visiting)
 	case *spec.IRCoerce:
-		return r.computeMinExprCost(e.Value)
+		return r.computeMinExprCost(e.Value, currentFn, visiting)
 	case *spec.IRApply:
-		acc := r.computeMinExprCost(e.Callee)
+		acc := r.computeMinExprCost(e.Callee, currentFn, visiting)
 		for _, a := range e.Args {
-			acc = r.costSeq(acc, r.computeMinExprCost(a))
+			acc = r.costSeq(acc, r.computeMinExprCost(a, currentFn, visiting))
+		}
+		if e.Callee == nil && e.FnName != "" && e.FnName != currentFn {
+			if callee, ok := r.refrainByName[e.FnName]; ok && !visiting[e.FnName] {
+				acc = r.costSeq(acc, r.computeRefrainMinCost(callee, visiting))
+			}
 		}
 		return acc
 	case *spec.IRPrim:
 		if (e.Op == "and" || e.Op == "or") && len(e.Args) == 2 {
 			return r.costSeq(
-				r.computeMinExprCost(e.Args[0]),
-				r.costBranch(spec.ZeroCost(), r.computeMinExprCost(e.Args[1])),
+				r.computeMinExprCost(e.Args[0], currentFn, visiting),
+				r.costBranch(spec.ZeroCost(), r.computeMinExprCost(e.Args[1], currentFn, visiting)),
 			)
 		}
 		acc := spec.ZeroCost()
 		for _, a := range e.Args {
-			acc = r.costSeq(acc, r.computeMinExprCost(a))
+			acc = r.costSeq(acc, r.computeMinExprCost(a, currentFn, visiting))
 		}
 		return r.costSeq(acc, r.recheckPrimCost(e))
 	case *spec.IRClosure:
 		// Constructing a closure does not execute its body.
 		return spec.ZeroCost()
 	case *spec.IRPack:
-		return r.computeMinExprCost(e.Value)
+		return r.computeMinExprCost(e.Value, currentFn, visiting)
 	case *spec.IROpen:
-		return r.costSeq(r.computeMinExprCost(e.Target), r.computeMinExprCost(e.Body))
+		return r.costSeq(r.computeMinExprCost(e.Target, currentFn, visiting), r.computeMinExprCost(e.Body, currentFn, visiting))
 	case *spec.IRIf:
-		cond := r.computeMinExprCost(e.Cond)
-		return r.costSeq(cond, r.costBranch(r.computeMinExprCost(e.Then), r.computeMinExprCost(e.Else)))
+		cond := r.computeMinExprCost(e.Cond, currentFn, visiting)
+		return r.costSeq(cond, r.costBranch(r.computeMinExprCost(e.Then, currentFn, visiting), r.computeMinExprCost(e.Else, currentFn, visiting)))
 	case *spec.IRCase:
 		acc := spec.ZeroCost()
 		for _, sc := range e.Scrutinees {
-			acc = r.costSeq(acc, r.computeMinExprCost(sc))
+			acc = r.costSeq(acc, r.computeMinExprCost(sc, currentFn, visiting))
 		}
 		if len(e.Arms) == 0 {
 			return acc
 		}
 		// Match guards are checked in a cloned context whose cost is not merged in elabMatchExpr.
-		arms := r.computeMinExprCost(e.Arms[0].Body)
+		arms := r.computeMinExprCost(e.Arms[0].Body, currentFn, visiting)
 		for i := 1; i < len(e.Arms); i++ {
-			arms = r.costBranch(arms, r.computeMinExprCost(e.Arms[i].Body))
+			arms = r.costBranch(arms, r.computeMinExprCost(e.Arms[i].Body, currentFn, visiting))
 		}
 		return r.costSeq(acc, arms)
 	case *spec.IRHandle:
-		bc := r.computeMinExprCost(e.Body)
-		hc := r.computeMinExprCost(e.Handler)
+		bc := r.computeMinExprCost(e.Body, currentFn, visiting)
+		hc := r.computeMinExprCost(e.Handler, currentFn, visiting)
 		return r.costBranch(bc, r.costSeq(bc, hc))
 	case *spec.IREncore:
-		c := r.costLoop(r.computeMinExprCost(e.Body), e.Retries+1)
+		c := r.costLoop(r.computeMinExprCost(e.Body, currentFn, visiting), e.Retries+1)
 		if e.Handler != nil {
-			c = r.costSeq(c, r.computeMinExprCost(e.Handler))
+			c = r.costSeq(c, r.computeMinExprCost(e.Handler, currentFn, visiting))
 		}
 		return c
 	case *spec.IRRepeat:
-		return r.costLoop(r.computeMinExprCost(e.Body), e.Count)
+		return r.costLoop(r.computeMinExprCost(e.Body, currentFn, visiting), e.Count)
 	case *spec.IRUsing:
-		return r.costSeq(r.computeMinExprCost(e.Value), r.computeMinExprCost(e.Body))
+		return r.costSeq(r.computeMinExprCost(e.Value, currentFn, visiting), r.computeMinExprCost(e.Body, currentFn, visiting))
 	case *spec.IRScope:
-		return r.costSeq(r.computeMinExprCost(e.Issuer), r.computeMinExprCost(e.Body))
+		return r.costSeq(r.computeMinExprCost(e.Issuer, currentFn, visiting), r.computeMinExprCost(e.Body, currentFn, visiting))
 	case *spec.IRReturn:
-		return r.computeMinExprCost(e.Value)
+		return r.computeMinExprCost(e.Value, currentFn, visiting)
 	case *spec.IRFail:
-		return r.costSeq(r.computeMinExprCost(e.Message), r.computeMinExprCost(e.Payload))
+		return r.costSeq(r.computeMinExprCost(e.Message, currentFn, visiting), r.computeMinExprCost(e.Payload, currentFn, visiting))
 	case *spec.IRFrameSend:
-		return r.costSeq(r.primTableDelta(e.Kind, 0), r.computeMinExprCost(e.Payload))
+		return r.costSeq(r.primTableDelta(e.Kind, 0), r.computeMinExprCost(e.Payload, currentFn, visiting))
 	case *spec.IRServe:
-		return r.computeMinExprCost(e.Value)
+		return r.computeMinExprCost(e.Value, currentFn, visiting)
 	}
 	return spec.ZeroCost()
 }
@@ -743,9 +782,9 @@ func countIRSelfCallBranching(ir spec.ExprIR, fnName string) uint64 {
 		if e.Callee == nil && e.FnName == fnName {
 			n = 1
 		}
-		n += countIRSelfCallBranching(e.Callee, fnName)
+		n = satAddUint64(n, countIRSelfCallBranching(e.Callee, fnName))
 		for _, a := range e.Args {
-			n += countIRSelfCallBranching(a, fnName)
+			n = satAddUint64(n, countIRSelfCallBranching(a, fnName))
 		}
 		return n
 	case *spec.IRIf:
@@ -754,11 +793,11 @@ func countIRSelfCallBranching(ir spec.ExprIR, fnName string) uint64 {
 		if el > t {
 			t = el
 		}
-		return countIRSelfCallBranching(e.Cond, fnName) + t
+		return satAddUint64(countIRSelfCallBranching(e.Cond, fnName), t)
 	case *spec.IRCase:
 		var n uint64
 		for _, sc := range e.Scrutinees {
-			n += countIRSelfCallBranching(sc, fnName)
+			n = satAddUint64(n, countIRSelfCallBranching(sc, fnName))
 		}
 		var maxArm uint64
 		for _, arm := range e.Arms {
@@ -766,39 +805,228 @@ func countIRSelfCallBranching(ir spec.ExprIR, fnName string) uint64 {
 				maxArm = a
 			}
 		}
-		return n + maxArm
+		return satAddUint64(n, maxArm)
 	case *spec.IRSeq:
 		var n uint64
 		for _, s := range e.Steps {
-			n += countIRSelfCallBranching(s, fnName)
+			n = satAddUint64(n, countIRSelfCallBranching(s, fnName))
 		}
 		return n
 	case *spec.IRLet:
-		return countIRSelfCallBranching(e.Value, fnName) + countIRSelfCallBranching(e.Body, fnName)
+		return satAddUint64(countIRSelfCallBranching(e.Value, fnName), countIRSelfCallBranching(e.Body, fnName))
 	case *spec.IRReturn:
 		return countIRSelfCallBranching(e.Value, fnName)
 	case *spec.IRRepeat:
-		return countIRSelfCallBranching(e.Body, fnName)
+		return satMulUint64(countIRSelfCallBranching(e.Body, fnName), e.Count)
+	case *spec.IREncore:
+		body := satMulUint64(countIRSelfCallBranching(e.Body, fnName), satAddUint64(e.Retries, 1))
+		return satAddUint64(body, countIRSelfCallBranching(e.Handler, fnName))
+	case *spec.IRHandle:
+		return satAddUint64(countIRSelfCallBranching(e.Body, fnName), countIRSelfCallBranching(e.Handler, fnName))
 	case *spec.IRScope:
-		return countIRSelfCallBranching(e.Body, fnName)
+		return satAddUint64(countIRSelfCallBranching(e.Issuer, fnName), countIRSelfCallBranching(e.Body, fnName))
 	case *spec.IRUsing:
-		return countIRSelfCallBranching(e.Value, fnName) + countIRSelfCallBranching(e.Body, fnName)
+		return satAddUint64(countIRSelfCallBranching(e.Value, fnName), countIRSelfCallBranching(e.Body, fnName))
 	case *spec.IROpen:
-		return countIRSelfCallBranching(e.Target, fnName) + countIRSelfCallBranching(e.Body, fnName)
+		return satAddUint64(countIRSelfCallBranching(e.Target, fnName), countIRSelfCallBranching(e.Body, fnName))
 	case *spec.IRPrim:
 		var n uint64
 		for _, a := range e.Args {
-			n += countIRSelfCallBranching(a, fnName)
+			n = satAddUint64(n, countIRSelfCallBranching(a, fnName))
 		}
 		return n
 	case *spec.IRTuple:
 		var n uint64
 		for _, el := range e.Elems {
-			n += countIRSelfCallBranching(el, fnName)
+			n = satAddUint64(n, countIRSelfCallBranching(el, fnName))
 		}
 		return n
+	case *spec.IRList:
+		var n uint64
+		for _, el := range e.Elems {
+			n = satAddUint64(n, countIRSelfCallBranching(el, fnName))
+		}
+		return n
+	case *spec.IRRecord:
+		var n uint64
+		for _, f := range e.Fields {
+			n = satAddUint64(n, countIRSelfCallBranching(f.Value, fnName))
+		}
+		return n
+	case *spec.IRCtor:
+		var n uint64
+		for _, a := range e.Args {
+			n = satAddUint64(n, countIRSelfCallBranching(a, fnName))
+		}
+		return n
+	case *spec.IRField:
+		return countIRSelfCallBranching(e.Target, fnName)
+	case *spec.IRPack:
+		return countIRSelfCallBranching(e.Value, fnName)
+	case *spec.IRFail:
+		return satAddUint64(countIRSelfCallBranching(e.Message, fnName), countIRSelfCallBranching(e.Payload, fnName))
+	case *spec.IRFrameSend:
+		return countIRSelfCallBranching(e.Payload, fnName)
+	case *spec.IRServe:
+		return countIRSelfCallBranching(e.Value, fnName)
 	case *spec.IRCoerce:
 		return countIRSelfCallBranching(e.Value, fnName)
 	}
 	return 0
+}
+
+func (r *rechecker) computeRefrainControls() {
+	edges := map[string][]string{}
+	for _, rf := range r.mod.Refrains {
+		ctrl := rf.Control
+		if !ctrl.HasLatentSink {
+			ctrl.RequiredSink = spec.NoReadersLabel()
+		}
+		edgeSeen := map[string]bool{}
+		collectIRDirectControl(rf.Body, &ctrl, &edges, rf.Name, edgeSeen)
+		r.refrainControl[rf.Name] = ctrl
+	}
+	changed := true
+	for changed {
+		changed = false
+		for _, rf := range r.mod.Refrains {
+			cur := r.refrainControl[rf.Name]
+			next := cur
+			for _, callee := range edges[rf.Name] {
+				if cc, ok := r.refrainControl[callee]; ok {
+					next = mergeControlSummaries(next, cc)
+				}
+			}
+			if !controlSummaryEqual(cur, next) {
+				r.refrainControl[rf.Name] = next
+				changed = true
+			}
+		}
+	}
+}
+
+func collectIRDirectControl(ir spec.ExprIR, ctrl *spec.ControlSummary, edges *map[string][]string, caller string, edgeSeen map[string]bool) {
+	if ir == nil {
+		return
+	}
+	switch e := ir.(type) {
+	case *spec.IRLet:
+		collectIRDirectControl(e.Value, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Body, ctrl, edges, caller, edgeSeen)
+	case *spec.IRSeq:
+		for _, s := range e.Steps {
+			collectIRDirectControl(s, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.IRTuple:
+		for _, el := range e.Elems {
+			collectIRDirectControl(el, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.IRList:
+		for _, el := range e.Elems {
+			collectIRDirectControl(el, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.IRRecord:
+		for _, f := range e.Fields {
+			collectIRDirectControl(f.Value, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.IRCtor:
+		for _, a := range e.Args {
+			collectIRDirectControl(a, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.IRField:
+		collectIRDirectControl(e.Target, ctrl, edges, caller, edgeSeen)
+	case *spec.IRCoerce:
+		collectIRDirectControl(e.Value, ctrl, edges, caller, edgeSeen)
+	case *spec.IRApply:
+		collectIRDirectControl(e.Callee, ctrl, edges, caller, edgeSeen)
+		for _, a := range e.Args {
+			collectIRDirectControl(a, ctrl, edges, caller, edgeSeen)
+		}
+		if e.Callee == nil && e.FnName != "" && !edgeSeen[e.FnName] {
+			edgeSeen[e.FnName] = true
+			(*edges)[caller] = append((*edges)[caller], e.FnName)
+		} else if e.Callee != nil {
+			if fn, ok := unwrapNoLabel(e.Callee.IRType()).(*spec.TFn); ok && fn.Control.HasLatentSink {
+				*ctrl = mergeControlSummaries(*ctrl, fn.Control)
+			}
+		}
+	case *spec.IRPrim:
+		for _, a := range e.Args {
+			collectIRDirectControl(a, ctrl, edges, caller, edgeSeen)
+		}
+		switch e.Op {
+		case "play_cue", "play":
+			ctrl.HasLatentSink = true
+			ctrl.RequiredSink = spec.PublicLabel()
+		case "publish", "releaseTally":
+			sink := spec.PublicLabel()
+			for _, a := range e.Args {
+				if a != nil {
+					if pm, ok := unwrapNoLabel(a.IRType()).(*spec.TPermit); ok {
+						sink = pm.Audience
+						break
+					}
+				}
+			}
+			if ctrl.HasLatentSink {
+				ctrl.RequiredSink = unionSinkLabels(ctrl.RequiredSink, sink)
+			} else {
+				ctrl.HasLatentSink = true
+				ctrl.RequiredSink = sink
+			}
+		case "submit", "await", "all", "any":
+			ctrl.SendsMessage = true
+		case "previous":
+			ctrl.ReadsPrevious = true
+		}
+	case *spec.IRPack:
+		collectIRDirectControl(e.Value, ctrl, edges, caller, edgeSeen)
+	case *spec.IROpen:
+		collectIRDirectControl(e.Target, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Body, ctrl, edges, caller, edgeSeen)
+	case *spec.IRIf:
+		collectIRDirectControl(e.Cond, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Then, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Else, ctrl, edges, caller, edgeSeen)
+	case *spec.IRCase:
+		for _, sc := range e.Scrutinees {
+			collectIRDirectControl(sc, ctrl, edges, caller, edgeSeen)
+		}
+		for _, arm := range e.Arms {
+			collectIRDirectControl(arm.Guard, ctrl, edges, caller, edgeSeen)
+			collectIRDirectControl(arm.Body, ctrl, edges, caller, edgeSeen)
+		}
+	case *spec.IRHandle:
+		collectIRDirectControl(e.Body, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Handler, ctrl, edges, caller, edgeSeen)
+	case *spec.IREncore:
+		collectIRDirectControl(e.Body, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Handler, ctrl, edges, caller, edgeSeen)
+	case *spec.IRRepeat:
+		collectIRDirectControl(e.Body, ctrl, edges, caller, edgeSeen)
+	case *spec.IRUsing:
+		collectIRDirectControl(e.Value, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Body, ctrl, edges, caller, edgeSeen)
+	case *spec.IRScope:
+		collectIRDirectControl(e.Issuer, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Body, ctrl, edges, caller, edgeSeen)
+	case *spec.IRReturn:
+		collectIRDirectControl(e.Value, ctrl, edges, caller, edgeSeen)
+	case *spec.IRFail:
+		collectIRDirectControl(e.Message, ctrl, edges, caller, edgeSeen)
+		collectIRDirectControl(e.Payload, ctrl, edges, caller, edgeSeen)
+		ctrl.HasLatentSink = true
+		ctrl.RequiredSink = spec.PublicLabel()
+	case *spec.IRFrameSend:
+		collectIRDirectControl(e.Payload, ctrl, edges, caller, edgeSeen)
+		ctrl.HasLatentSink = true
+		ctrl.RequiredSink = spec.PublicLabel()
+		ctrl.SendsMessage = true
+	case *spec.IRServe:
+		collectIRDirectControl(e.Value, ctrl, edges, caller, edgeSeen)
+		ctrl.HasLatentSink = true
+		ctrl.RequiredSink = spec.PublicLabel()
+	case *spec.IRClosure:
+		// Constructing a closure does not execute its body immediately.
+	}
 }

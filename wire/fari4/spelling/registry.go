@@ -5,6 +5,8 @@
 package spelling
 
 import (
+	"sync"
+
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -37,6 +39,13 @@ type Registry struct {
 	OpaqueCodecs        map[spec.NominalID]spec.CodecDescriptor
 	OpaqueHandlers      map[spec.NominalID]OpaqueCodecHandler
 	MaxZeroSizeElements uint64
+
+	mu             sync.RWMutex
+	gen            uint64
+	cachedRecCount int
+	cachedChCount  int
+	cachedOpCount  int
+	packedPlans    map[string]*Packed1Plan
 }
 
 // NewRegistry creates an empty codec registry.
@@ -46,42 +55,75 @@ func NewRegistry() *Registry {
 		Choices:        make(map[spec.NominalID]spec.ChoiceDefIR),
 		OpaqueCodecs:   make(map[spec.NominalID]spec.CodecDescriptor),
 		OpaqueHandlers: make(map[spec.NominalID]OpaqueCodecHandler),
+		packedPlans:    make(map[string]*Packed1Plan),
 	}
+}
+
+func (r *Registry) invalidatePackedCacheLocked() {
+	r.gen++
+	if len(r.packedPlans) > 0 {
+		clear(r.packedPlans)
+	}
+}
+
+// InvalidatePackedCache clears cached compiled Packed1Plan entries.
+func (r *Registry) InvalidatePackedCache() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.invalidatePackedCacheLocked()
 }
 
 // RegisterRecord registers a nominal record definition for Packed1 derivation.
 func (r *Registry) RegisterRecord(def spec.RecordDefIR) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.Records == nil {
 		r.Records = make(map[spec.NominalID]spec.RecordDefIR)
 	}
 	r.Records[def.ID] = def
+	r.invalidatePackedCacheLocked()
 }
 
 // RegisterChoice registers a nominal closed choice definition for Packed1 derivation.
 func (r *Registry) RegisterChoice(def spec.ChoiceDefIR) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.Choices == nil {
 		r.Choices = make(map[spec.NominalID]spec.ChoiceDefIR)
 	}
 	r.Choices[def.ID] = def
+	r.invalidatePackedCacheLocked()
 }
 
 // RegisterOpaqueCodec registers an approved defining-module codec descriptor
 // for an opaque nominal type.
 func (r *Registry) RegisterOpaqueCodec(id spec.NominalID, desc spec.CodecDescriptor) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.OpaqueCodecs == nil {
 		r.OpaqueCodecs = make(map[spec.NominalID]spec.CodecDescriptor)
 	}
 	r.OpaqueCodecs[id] = desc
+	r.invalidatePackedCacheLocked()
 }
 
 // RegisterOpaqueCodecWithHandler registers an approved defining-module codec
 // descriptor together with its runtime encode/decode callbacks.
 func (r *Registry) RegisterOpaqueCodecWithHandler(id spec.NominalID, desc spec.CodecDescriptor, handler OpaqueCodecHandler) {
-	r.RegisterOpaqueCodec(id, desc)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.OpaqueCodecs == nil {
+		r.OpaqueCodecs = make(map[spec.NominalID]spec.CodecDescriptor)
+	}
+	r.OpaqueCodecs[id] = desc
 	if r.OpaqueHandlers == nil {
 		r.OpaqueHandlers = make(map[spec.NominalID]OpaqueCodecHandler)
 	}
 	r.OpaqueHandlers[id] = handler
+	r.invalidatePackedCacheLocked()
 }
 
 // RegisterModule registers all records and choices declared in mod.
@@ -89,12 +131,21 @@ func (r *Registry) RegisterModule(mod *spec.ModuleIR) {
 	if mod == nil {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Records == nil {
+		r.Records = make(map[spec.NominalID]spec.RecordDefIR)
+	}
 	for _, rec := range mod.Records {
-		r.RegisterRecord(rec)
+		r.Records[rec.ID] = rec
+	}
+	if r.Choices == nil {
+		r.Choices = make(map[spec.NominalID]spec.ChoiceDefIR)
 	}
 	for _, ch := range mod.Choices {
-		r.RegisterChoice(ch)
+		r.Choices[ch.ID] = ch
 	}
+	r.invalidatePackedCacheLocked()
 }
 
 func (r *Registry) maxZeroSizeElements() uint64 {

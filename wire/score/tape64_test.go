@@ -101,3 +101,68 @@ func TestTape64ChoirAndLegacyPCM(t *testing.T) {
 		t.Fatal("expected only the final chord note to differ between 15 and 63")
 	}
 }
+
+func TestStream64PhraseAndChoirParity(t *testing.T) {
+	phrase := Phrase{"a", "say", []uint16{0, 16, 31, 63}}
+	chord := Chord{Voices: []Voice{
+		{Tokens: []uint16{15, 32, 63}, Count: 3},
+		{Tokens: []uint16{63, 0, 17}, Count: 2},
+	}}
+
+	tape := NewTape64()
+	if err := tape.Append(phrase); err != nil {
+		t.Fatal(err)
+	}
+	if err := tape.AppendChord(chord); err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	if err := tape.Render(&want); err != nil {
+		t.Fatal(err)
+	}
+
+	var sb seekBuffer
+	s, err := NewStream64(&sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(phrase); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendChord(chord); err != nil {
+		t.Fatal(err)
+	}
+	// Invalid symbol 64 must be rejected atomically without mutating the stream.
+	beforeLen := len(sb.buf)
+	if err := s.Append(Phrase{"b", "say", []uint16{64}}); err == nil || len(sb.buf) != beforeLen {
+		t.Fatalf("Stream64.Append accepted <64> or wrote bytes: err=%v delta=%d", err, len(sb.buf)-beforeLen)
+	}
+	if err := s.AppendChord(Chord{Voices: []Voice{{Tokens: []uint16{64}, Count: 1}}}); err == nil || len(sb.buf) != beforeLen {
+		t.Fatalf("Stream64.AppendChord accepted <64> or wrote bytes: err=%v delta=%d", err, len(sb.buf)-beforeLen)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sb.buf, want.Bytes()) {
+		t.Fatalf("Stream64 output (%d bytes) differed from Tape64 (%d bytes)", len(sb.buf), want.Len())
+	}
+
+	// NewRF64Stream64 must also support 0..63 phrases and chords.
+	var rfBuf seekBuffer
+	rs, err := NewRF64Stream64(&rfBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.Append(phrase); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.AppendChord(chord); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rfBuf.buf[rf64HeaderBytes:], want.Bytes()[riffHeaderBytes:]) {
+		t.Fatal("NewRF64Stream64 PCM differed from Tape64")
+	}
+}

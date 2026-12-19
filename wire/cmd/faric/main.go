@@ -14,6 +14,7 @@ import (
 
 	"github.com/WillBeebe/fari/wire/compiler"
 	"github.com/WillBeebe/fari/wire/fari4"
+	"github.com/WillBeebe/fari/wire/fari4/codegen"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	artifacts "github.com/WillBeebe/fari/wire/internal/output"
@@ -25,6 +26,8 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
        faric css [-o file.css] file.fari
        faric swift [-namespace Name] [-o file.swift] file.fari
+       faric js [-format esm|cjs|iife] [-global Name] [-dts [file.d.ts]] [-jsdoc] [-table] [-sourcemap] [-o file.mjs] file.fari
+       faric python|py [-package name] [-stubs] [-async] [-route-adapter wsgi|asgi|http] [-optimize-table] [-o file.py] file.fari
        faric web [-css file.fari] [-o server.go] file.fari
        faric table [-o file.json] file.fari
        faric game [-package name] [-o file.js|file.go] file.fari
@@ -33,6 +36,7 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric go [-trace] [-o file.go] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
        faric go -html -package name [-o file.go] file.fari
+       faric go -custody -package name [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
@@ -54,10 +58,20 @@ func command(args []string) (err error) {
 		return errors.New(usage)
 	}
 	op := args[0]
+	switch op {
+	case "js":
+		return commandJS(args[1:], os.Stdout, os.Stderr)
+	case "python", "py":
+		if err := pythonCommand(args[1:], os.Stdout, os.Stderr); errors.Is(err, flag.ErrHelp) {
+			return nil
+		} else {
+			return err
+		}
+	}
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var output, wav, namespace string
 	var cssFiles []string
-	var trace, jsonOut, html, explicitTarget bool
+	var trace, jsonOut, html, custody, explicitTarget bool
 	if op == "swift" {
 		fs.StringVar(&namespace, "namespace", "", "wrap emitted Swift declarations inside a Swift enum namespace")
 	}
@@ -73,6 +87,7 @@ func command(args []string) (err error) {
 	var library compiler.GoLibraryOptions
 	if op == "go" {
 		fs.BoolVar(&html, "html", false, "emit a Fari 4 HTML surface package")
+		fs.BoolVar(&custody, "custody", false, "emit a Fari 4 Go custody driver package")
 		fs.StringVar(&library.Package, "package", "", "emit an importable Go package")
 		fs.StringVar(&library.Function, "func", "Run", "Go library function name")
 		fs.StringVar(&library.Route, "route", "", "Fari route to return from the Go function")
@@ -135,6 +150,9 @@ func command(args []string) (err error) {
 	if html && (override || library.Package == "" || trace) {
 		return errors.New("go -html requires -package and does not accept -func, -route or -trace")
 	}
+	if custody && (html || override || library.Package == "" || trace || wav != "") {
+		return errors.New("go -custody requires -package and does not accept -html, -func, -route, -trace or -wav")
+	}
 	if libraryMode && library.Package == "" {
 		return errors.New("Go library output requires a nonempty -package")
 	}
@@ -143,6 +161,9 @@ func command(args []string) (err error) {
 	}
 	if fs.NArg() == 0 || op != "run" && fs.NArg() != 1 || (filepath.Ext(fs.Arg(0)) != ".fari" && filepath.Ext(fs.Arg(0)) != ".wav") {
 		return errors.New(usage)
+	}
+	if custody && filepath.Ext(fs.Arg(0)) == ".wav" {
+		return errors.New("go -custody does not accept .wav audio input")
 	}
 	if target != "both" && target != "go" && target != "rust" {
 		return errors.New(usage)
@@ -286,7 +307,12 @@ func command(args []string) (err error) {
 		return writeCodeOutput(output, ".json", generated, 0600)
 	case "go":
 		var generated []byte
-		if html {
+		if custody {
+			if !syntax.IsFari4(src) {
+				return fmt.Errorf("%s: go -custody requires a fari 4 source file", file)
+			}
+			generated, err = fari4.CompileGoCustody(src, codegen.CustodyOptions{Package: library.Package}, spec.GoCustodyProfile())
+		} else if html {
 			generated, err = compiler.CompileGoHTML(src, library.Package)
 		} else if libraryMode {
 			generated, err = compiler.CompileGoLibrary(src, library)

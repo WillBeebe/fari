@@ -149,6 +149,11 @@ func (c *checker) resolveNamedType(x *spec.NamedTypeExpr, k *staticEnv, depth in
 		}
 	}
 
+	// 1b. Issuer-owned custody nominals cannot be shadowed by user declarations in go_custody.
+	if c.prof.Target == spec.TargetGoCustody && x.Module == "" && spec.IsReservedCustodyType(name) {
+		return c.resolveBuiltinType(x, k, depth)
+	}
+
 	// 2. User-defined transparent alias or opaque type.
 	if td, ok := c.typeDecls[name]; ok && x.Module == "" {
 		def := c.typeDefs[name]
@@ -339,6 +344,42 @@ func (c *checker) resolveBuiltinType(x *spec.NamedTypeExpr, k *staticEnv, depth 
 			return false
 		}
 		return true
+	}
+
+	if c.prof.Target == spec.TargetGoCustody && isGoCustodyForbiddenBuiltinType(x.Name) {
+		c.addDiag(spec.NewDiag(spec.ErrTarget, x.Span, "type %q is forbidden under the go_custody target", x.Name))
+		return &spec.TPrim{Kind: spec.PrimUnit}
+	}
+	if spec.IsReservedCustodyType(x.Name) {
+		if c.prof.Target != spec.TargetGoCustody {
+			c.addDiag(spec.NewDiag(spec.ErrTarget, x.Span, "custody type %q requires the go_custody target", x.Name))
+			return &spec.TPrim{Kind: spec.PrimUnit}
+		}
+		switch x.Name {
+		case "ModulusBits":
+			checkArity(0)
+			return spec.NewRange(spec.NatConst(spec.CustodyMinModulusBits), spec.NatConst(spec.CustodyMaxModulusBits))
+		case "Authorities":
+			checkArity(0)
+			return spec.NewRange(spec.NatConst(spec.CustodyMinAuthorities), spec.NatConst(spec.CustodyMaxAuthorities))
+		}
+		if cs, ok := spec.LookupCustodyType(x.Name); ok {
+			var scope spec.ScopeID
+			if cs.Scoped {
+				if !checkArity(1) {
+					return custodyNominalOrUnit(cs.Name, "")
+				}
+				sc, okS := c.resolveStaticArg(x.Args[0], kindScope, k, depth+1)
+				if !okS || sc.Scope == "" {
+					c.addDiag(spec.NewDiag(spec.ErrScope, x.Span, "custody type %s requires an explicit Scope argument", cs.Name))
+					return custodyNominalOrUnit(cs.Name, "")
+				}
+				scope = sc.Scope
+			} else {
+				checkArity(0)
+			}
+			return custodyNominalOrUnit(cs.Name, scope)
+		}
 	}
 
 	switch x.Name {
@@ -802,6 +843,9 @@ func (c *checker) resolveBuiltinType(x *spec.NamedTypeExpr, k *staticEnv, depth 
 		return tl
 
 	case "WritePermit", "CommitPermit", "SendPermit", "ReleasePermit":
+		if c.prof.Target == spec.TargetGoCustody && len(x.Args) == 0 {
+			c.addDiag(spec.NewDiag(spec.ErrScope, x.Span, "%s requires an explicit Scope argument under go_custody", x.Name))
+		}
 		pm := &spec.TPermit{Kind: x.Name, Audience: spec.PublicLabel()}
 		if len(x.Args) >= 1 {
 			if sc, ok := c.resolveStaticArg(x.Args[0], kindScope, k, depth+1); ok {

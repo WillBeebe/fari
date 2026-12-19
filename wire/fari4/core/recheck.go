@@ -25,8 +25,21 @@ type rechecker struct {
 	recordsByName  map[string]spec.RecordDefIR
 	choicesByName  map[string]spec.ChoiceDefIR
 	refrainByName  map[string]spec.RefrainIR
+	refrainControl map[string]spec.ControlSummary
 	inputByName    map[string]spec.InputDefIR
 	expectedCodecs map[string]spec.CodecDescriptor
+}
+
+type recheckFrameInfo struct {
+	Circuit    spec.ScopeID
+	Sender     string
+	Kind       string
+	FrameID    string
+	MinLen     uint64
+	MaxLen     uint64
+	IsPart     bool
+	IsCancel   bool
+	TailOrigin spec.OriginID
 }
 
 type recheckEnv struct {
@@ -34,6 +47,9 @@ type recheckEnv struct {
 	origins     map[string]spec.OriginID
 	originAlias map[spec.OriginID]spec.OriginID // maps IR origin -> synthetic param origin once matched
 	delta       map[spec.OriginID]spec.ResourceEntry
+	frameRefs   map[string]recheckFrameInfo
+	questionAns map[string]spec.OriginID
+	senderTail  map[string]spec.OriginID
 	facts       []spec.Constraint
 	factSet     map[string]bool
 	boundHere   map[string]bool         // names bound inside this branch clone (must not leak out as outer facts)
@@ -42,6 +58,7 @@ type recheckEnv struct {
 	skolems     map[string]spec.Kind
 	scopes      map[spec.ScopeID]bool
 	pc          spec.Label
+	control     spec.ControlSummary
 	allowedEff  spec.EffectRow
 	observedEff spec.EffectRow
 	retType     spec.Type
@@ -56,12 +73,19 @@ func newRecheckEnv(allowedEff spec.EffectRow, retType spec.Type) *recheckEnv {
 		origins:     map[string]spec.OriginID{},
 		originAlias: map[spec.OriginID]spec.OriginID{},
 		delta:       map[spec.OriginID]spec.ResourceEntry{},
+		frameRefs:   map[string]recheckFrameInfo{},
+		questionAns: map[string]spec.OriginID{},
+		senderTail:  map[string]spec.OriginID{},
 		factSet:     map[string]bool{},
 		typeEqs:     map[string]spec.Type{},
 		natEqs:      map[string]spec.NatExpr{},
 		skolems:     map[string]spec.Kind{},
 		scopes:      map[spec.ScopeID]bool{},
 		pc:          spec.PublicLabel(),
+		control: spec.ControlSummary{
+			CaptureLabel: spec.PublicLabel(),
+			RequiredSink: spec.NoReadersLabel(),
+		},
 		allowedEff:  allowedEff,
 		observedEff: spec.PureEffects(),
 		retType:     retType,
@@ -75,6 +99,9 @@ func (e *recheckEnv) clone() *recheckEnv {
 		origins:     make(map[string]spec.OriginID, len(e.origins)),
 		originAlias: make(map[spec.OriginID]spec.OriginID, len(e.originAlias)),
 		delta:       make(map[spec.OriginID]spec.ResourceEntry, len(e.delta)),
+		frameRefs:   make(map[string]recheckFrameInfo, len(e.frameRefs)),
+		questionAns: make(map[string]spec.OriginID, len(e.questionAns)),
+		senderTail:  make(map[string]spec.OriginID, len(e.senderTail)),
 		facts:       append([]spec.Constraint(nil), e.facts...),
 		factSet:     make(map[string]bool, len(e.factSet)),
 		boundHere:   map[string]bool{},
@@ -83,6 +110,7 @@ func (e *recheckEnv) clone() *recheckEnv {
 		skolems:     make(map[string]spec.Kind, len(e.skolems)),
 		scopes:      make(map[spec.ScopeID]bool, len(e.scopes)),
 		pc:          e.pc,
+		control:     e.control,
 		allowedEff:  e.allowedEff,
 		observedEff: e.observedEff,
 		retType:     e.retType,
@@ -101,6 +129,15 @@ func (e *recheckEnv) clone() *recheckEnv {
 	}
 	for k, v := range e.delta {
 		out.delta[k] = v
+	}
+	for k, v := range e.frameRefs {
+		out.frameRefs[k] = v
+	}
+	for k, v := range e.questionAns {
+		out.questionAns[k] = v
+	}
+	for k, v := range e.senderTail {
+		out.senderTail[k] = v
 	}
 	for k, v := range e.factSet {
 		out.factSet[k] = v
@@ -126,6 +163,23 @@ func (e *recheckEnv) addFact(con spec.Constraint) {
 		e.factSet[s] = true
 		e.facts = append(e.facts, con)
 	}
+}
+
+func (e *recheckEnv) purgeFactsFor(name string) {
+	if e == nil || name == "" || name == "_" || len(e.facts) == 0 {
+		return
+	}
+	vName := "val#" + name
+	lName := "len#" + name
+	kept := e.facts[:0]
+	for _, f := range e.facts {
+		if constraintMentionsVar(f, vName) || constraintMentionsVar(f, lName) {
+			delete(e.factSet, f.String())
+			continue
+		}
+		kept = append(kept, f)
+	}
+	e.facts = kept
 }
 
 func (e *recheckEnv) addUnshadowedFactsFrom(src *recheckEnv) {
@@ -187,6 +241,7 @@ func newRechecker(mod *spec.ModuleIR, deps spec.CheckerDeps, prof spec.Profile) 
 		recordsByName:  map[string]spec.RecordDefIR{},
 		choicesByName:  map[string]spec.ChoiceDefIR{},
 		refrainByName:  map[string]spec.RefrainIR{},
+		refrainControl: map[string]spec.ControlSummary{},
 		inputByName:    map[string]spec.InputDefIR{},
 		expectedCodecs: map[string]spec.CodecDescriptor{},
 	}
@@ -205,13 +260,52 @@ func (r *rechecker) addDiags(ds []*spec.Diag) {
 }
 
 func (r *rechecker) recheckModule() {
+	if r.prof.Target == spec.TargetGoCustody {
+		if r.prof.Name != spec.CustodyProfileName {
+			r.addDiag(spec.NewDiag(spec.ErrTarget, spec.Span{}, "Recheck: go_custody requires closed profile %q, got %q", spec.CustodyProfileName, r.prof.Name))
+		}
+		closedTable := spec.GoCustodyPrimitiveWorkTable()
+		for op, wantCost := range closedTable {
+			gotCost, ok := r.prof.Primitives[op]
+			if !ok {
+				r.addDiag(spec.NewDiag(spec.ErrTarget, spec.Span{}, "Recheck: go_custody profile %q missing required primitive cost for %q", r.prof.Name, op))
+			} else if gotCost.Steps < wantCost.Steps || gotCost.PerElement < wantCost.PerElement {
+				r.addDiag(spec.NewDiag(spec.ErrTarget, spec.Span{}, "Recheck: go_custody profile %q understates cost for primitive %q", r.prof.Name, op))
+			}
+		}
+		var extraOps []string
+		for op := range r.prof.Primitives {
+			if _, ok := closedTable[op]; !ok {
+				extraOps = append(extraOps, op)
+			}
+		}
+		sort.Strings(extraOps)
+		for _, op := range extraOps {
+			r.addDiag(spec.NewDiag(spec.ErrTarget, spec.Span{}, "Recheck: go_custody profile %q contains unknown or forbidden primitive %q", r.prof.Name, op))
+		}
+	}
+
+	isReservedCustodyDeclType := func(name string) bool {
+		if r.prof.Target != spec.TargetGoCustody {
+			return false
+		}
+		return spec.IsReservedCustodyType(name) ||
+			name == "CommitPermit" || name == "WritePermit" || name == "ReleasePermit" || name == "SendPermit"
+	}
+
 	// 1. Index declarations and check binder/nesting/node limits + reject any TMeta.
 	for _, td := range r.mod.Types {
+		if isReservedCustodyDeclType(td.ID.Name) {
+			r.addDiag(spec.NewDiag(spec.ErrAuth, td.Span, "Recheck: type %q cannot shadow issuer-owned custody type", td.ID.Name))
+		}
 		r.typesByName[td.ID.Name] = td
 		r.checkBinders(td.Params, td.Span)
 		r.checkExplicitType(td.Body, td.Span)
 	}
 	for _, rd := range r.mod.Records {
+		if isReservedCustodyDeclType(rd.ID.Name) {
+			r.addDiag(spec.NewDiag(spec.ErrAuth, rd.Span, "Recheck: record %q cannot shadow issuer-owned custody type", rd.ID.Name))
+		}
 		r.recordsByName[rd.ID.Name] = rd
 		r.checkBinders(rd.Params, rd.Span)
 		for _, f := range rd.Fields {
@@ -219,6 +313,9 @@ func (r *rechecker) recheckModule() {
 		}
 	}
 	for _, cd := range r.mod.Choices {
+		if isReservedCustodyDeclType(cd.ID.Name) {
+			r.addDiag(spec.NewDiag(spec.ErrAuth, cd.Span, "Recheck: choice %q cannot shadow issuer-owned custody type", cd.ID.Name))
+		}
 		r.choicesByName[cd.ID.Name] = cd
 		r.checkBinders(cd.Params, cd.Span)
 		for _, v := range cd.Variants {
@@ -231,10 +328,16 @@ func (r *rechecker) recheckModule() {
 		}
 	}
 	for _, in := range r.mod.Inputs {
+		if r.prof.Target == spec.TargetGoCustody && spec.IsReservedCustodyOp(in.Name) {
+			r.addDiag(spec.NewDiag(spec.ErrAuth, in.Span, "Recheck: input %q cannot shadow reserved custody operation", in.Name))
+		}
 		r.inputByName[in.Name] = in
 		r.checkExplicitType(in.Type, in.Span)
 	}
 	for _, rf := range r.mod.Refrains {
+		if r.prof.Target == spec.TargetGoCustody && spec.IsReservedCustodyOp(rf.Name) {
+			r.addDiag(spec.NewDiag(spec.ErrAuth, rf.Span, "Recheck: refrain %q cannot shadow reserved custody operation", rf.Name))
+		}
 		r.refrainByName[rf.Name] = rf
 		r.checkBinders(rf.Params, rf.Span)
 		for _, a := range rf.Args {
@@ -242,6 +345,10 @@ func (r *rechecker) recheckModule() {
 		}
 		r.checkExplicitType(rf.Ret, rf.Span)
 	}
+
+	// Compute declaration-order-independent transitive ControlSummary for all refrains
+	// so Recheck independently detects latent sinks even if rf.Control was omitted/tampered.
+	r.computeRefrainControls()
 
 	// Register module-local nominal records/choices with the codec registry before
 	// independently deriving protocol/expression/descriptor Packed1 codecs.
@@ -362,6 +469,7 @@ func (r *rechecker) checkExplicitType(t spec.Type, span spec.Span) {
 			))
 		}
 	}
+	r.validateCustodyTypesInType(t, span)
 }
 
 // hasRawTMeta detects ANY *spec.TMeta node in the type AST (even if Solution != nil),
@@ -564,6 +672,7 @@ func (r *rechecker) bindRecheckVar(env *recheckEnv, name string, ty spec.Type, o
 		}
 	}
 	if name != "" && name != "_" {
+		env.purgeFactsFor(name)
 		env.gamma[name] = ty
 		if env.boundHere != nil {
 			env.boundHere[name] = true
@@ -605,12 +714,22 @@ func (r *rechecker) bindRecheckVar(env *recheckEnv, name string, ty spec.Type, o
 
 // typeDiscipline computes use discipline consulting module nominal declarations.
 func (r *rechecker) typeDiscipline(t spec.Type) spec.UseDiscipline {
+	return r.typeDisciplineVisited(t, map[string]bool{})
+}
+
+func (r *rechecker) typeDisciplineVisited(t spec.Type, visited map[string]bool) spec.UseDiscipline {
 	if t == nil {
 		return spec.UseReusable
 	}
 	t, _ = spec.UnwrapLabel(spec.Deref(t))
 	switch x := t.(type) {
 	case *spec.TNominal:
+		visitKey := x.ID.String() + "|" + x.String()
+		if visited[visitKey] {
+			return spec.UseReusable
+		}
+		visited[visitKey] = true
+		defer delete(visited, visitKey)
 		if def, ok := r.recordsByName[x.ID.Name]; ok && def.ID == x.ID {
 			if len(x.Args) > 0 && len(def.Params) == len(x.Args) {
 				sub := newSubstMap()
@@ -619,7 +738,7 @@ func (r *rechecker) typeDiscipline(t spec.Type) spec.UseDiscipline {
 				}
 				u := spec.UseReusable
 				for _, f := range def.Fields {
-					u = u.Combine(r.typeDiscipline(sub.applyType(f.Type)))
+					u = u.Combine(r.typeDisciplineVisited(sub.applyType(f.Type), visited))
 				}
 				return u
 			}
@@ -634,7 +753,7 @@ func (r *rechecker) typeDiscipline(t spec.Type) spec.UseDiscipline {
 				u := spec.UseReusable
 				for _, v := range def.Variants {
 					for _, f := range v.Fields {
-						u = u.Combine(r.typeDiscipline(sub.applyType(f.Type)))
+						u = u.Combine(r.typeDisciplineVisited(sub.applyType(f.Type), visited))
 					}
 				}
 				return u
@@ -648,21 +767,25 @@ func (r *rechecker) typeDiscipline(t spec.Type) spec.UseDiscipline {
 	case *spec.TTuple:
 		u := spec.UseReusable
 		for _, e := range x.Elems {
-			u = u.Combine(r.typeDiscipline(e))
+			u = u.Combine(r.typeDisciplineVisited(e, visited))
 		}
 		return u
 	case *spec.TOption:
-		return r.typeDiscipline(x.Elem)
+		return r.typeDisciplineVisited(x.Elem, visited)
 	case *spec.TResult:
-		return r.typeDiscipline(x.Ok).Combine(r.typeDiscipline(x.Err))
+		return r.typeDisciplineVisited(x.Ok, visited).Combine(r.typeDisciplineVisited(x.Err, visited))
 	case *spec.TExists:
-		return r.typeDiscipline(x.Body)
+		return r.typeDisciplineVisited(x.Body, visited)
 	default:
 		return t.Discipline()
 	}
 }
 
 func (r *rechecker) isDataType(t spec.Type) bool {
+	return r.isDataTypeVisited(t, map[string]bool{})
+}
+
+func (r *rechecker) isDataTypeVisited(t spec.Type, visited map[string]bool) bool {
 	if t == nil {
 		return false
 	}
@@ -672,31 +795,80 @@ func (r *rechecker) isDataType(t spec.Type) bool {
 	}
 	switch x := in.(type) {
 	case *spec.TNominal:
+		visitKey := x.ID.String() + "|" + x.String()
+		if visited[visitKey] {
+			return true
+		}
+		visited[visitKey] = true
+		defer delete(visited, visitKey)
 		if def, ok := r.typesByName[x.ID.Name]; ok && def.Opaque && def.ID == x.ID {
 			return def.Derives[spec.PredData]
 		}
 		if def, ok := r.recordsByName[x.ID.Name]; ok && def.ID == x.ID {
+			if len(def.Fields) > 0 {
+				sub := newSubstMap()
+				for i, p := range def.Params {
+					if i < len(x.Args) {
+						sub.bind(p.Name, x.Args[i])
+					}
+				}
+				for _, f := range def.Fields {
+					if !r.isDataTypeVisited(sub.applyType(f.Type), visited) {
+						return false
+					}
+				}
+				return true
+			}
 			return def.Derives[spec.PredData]
 		}
 		if def, ok := r.choicesByName[x.ID.Name]; ok && def.ID == x.ID {
+			if len(def.Variants) > 0 {
+				sub := newSubstMap()
+				for i, p := range def.Params {
+					if i < len(x.Args) {
+						sub.bind(p.Name, x.Args[i])
+					}
+				}
+				for _, v := range def.Variants {
+					for _, f := range v.Fields {
+						if !r.isDataTypeVisited(sub.applyType(f.Type), visited) {
+							return false
+						}
+					}
+				}
+				return true
+			}
 			return def.Derives[spec.PredData]
 		}
 		return x.Derives[spec.PredData]
 	case *spec.TSeq:
-		return r.isDataType(x.Elem)
+		return r.isDataTypeVisited(x.Elem, visited)
 	case *spec.TTuple:
 		for _, e := range x.Elems {
-			if !r.isDataType(e) {
+			if !r.isDataTypeVisited(e, visited) {
+				return false
+			}
+		}
+		return true
+	case *spec.TRecord:
+		for _, f := range x.Fields {
+			if !r.isDataTypeVisited(f.Type, visited) {
 				return false
 			}
 		}
 		return true
 	case *spec.TOption:
-		return r.isDataType(x.Elem)
+		return r.isDataTypeVisited(x.Elem, visited)
 	case *spec.TResult:
-		return r.isDataType(x.Ok) && r.isDataType(x.Err)
+		return r.isDataTypeVisited(x.Ok, visited) && r.isDataTypeVisited(x.Err, visited)
+	case *spec.TIndex:
+		return r.isDataTypeVisited(x.Key, visited) && r.isDataTypeVisited(x.Value, visited)
+	case *spec.TSet:
+		return r.isDataTypeVisited(x.Key, visited)
+	case *spec.TTree:
+		return r.isDataTypeVisited(x.Elem, visited)
 	case *spec.TExists:
-		return x.Binder.Kind.Tag != spec.KindScope && r.isDataType(x.Body)
+		return x.Binder.Kind.Tag != spec.KindScope && r.isDataTypeVisited(x.Body, visited)
 	default:
 		return spec.IsData(in)
 	}
@@ -712,7 +884,7 @@ func (r *rechecker) typeSatisfiesPred(t spec.Type, pred spec.PredicateKind) bool
 		return r.isDataType(t)
 	case spec.PredEq, spec.PredOrd:
 		in := unwrapNoLabel(t)
-		if isCapabilityOrCredential(in) {
+		if isCapabilityOrCredential(in) || r.containsCustodyHandleOrPermit(in) {
 			return false
 		}
 		switch x := in.(type) {
@@ -723,6 +895,16 @@ func (r *rechecker) typeSatisfiesPred(t spec.Type, pred spec.PredicateKind) bool
 				return x.Predicates[spec.PredOrd]
 			}
 			return x.Predicates[spec.PredEq] || x.Predicates[spec.PredOrd]
+		case *spec.TRecord:
+			if x.Tail != "" || x.TailID > 0 {
+				return false
+			}
+			for _, f := range x.Fields {
+				if !r.typeSatisfiesPred(f.Type, pred) {
+					return false
+				}
+			}
+			return true
 		case *spec.TNominal:
 			der := x.Derives
 			if def, ok := r.typesByName[x.ID.Name]; ok && def.Opaque && def.ID == x.ID {
@@ -784,12 +966,25 @@ func alphaEqualType(a, b spec.Type) bool {
 	switch x := a.(type) {
 	case *spec.TExists:
 		y, ok := b.(*spec.TExists)
-		if !ok || !x.Binder.Kind.Equal(y.Binder.Kind) {
+		if !ok || !x.Binder.Kind.Equal(y.Binder.Kind) || len(x.Where) != len(y.Where) {
 			return false
 		}
-		sub := newSubstMap()
-		sub.bind(y.Binder.Name, makeRigidStaticVal(x.Binder.Name, x.Binder.Kind))
-		return alphaEqualType(x.Body, sub.applyType(y.Body))
+		subX := newSubstMap()
+		subY := newSubstMap()
+		if x.Binder.Name != y.Binder.Name {
+			fresh := freshAlphaBinderForPair(x, y)
+			sv := makeRigidStaticVal(fresh, x.Binder.Kind)
+			subX.bind(x.Binder.Name, sv)
+			subY.bind(y.Binder.Name, sv)
+		}
+		for i := range x.Where {
+			px := subX.applyPredicate(x.Where[i])
+			py := subY.applyPredicate(y.Where[i])
+			if !alphaEqualPredicate(px, py) {
+				return false
+			}
+		}
+		return alphaEqualType(subX.applyType(x.Body), subY.applyType(y.Body))
 	case *spec.TLabeled:
 		if x.Label.Kind == spec.LabelPublic {
 			return alphaEqualType(x.Inner, b)
@@ -840,6 +1035,38 @@ func alphaEqualType(a, b spec.Type) bool {
 
 func optStrMatch(a, b string) bool {
 	return a == "" || b == "" || a == b
+}
+
+func alphaEqualPredicate(a, b spec.Predicate) bool {
+	if a.Kind != b.Kind || a.Field != b.Field || a.RowVar != b.RowVar {
+		return false
+	}
+	if (a.TypeArg == nil) != (b.TypeArg == nil) {
+		return false
+	}
+	if a.TypeArg != nil && !alphaEqualType(a.TypeArg, b.TypeArg) {
+		return false
+	}
+	if (a.Constraint == nil) != (b.Constraint == nil) {
+		return false
+	}
+	if a.Constraint != nil && !spec.EqualPredicate(spec.Predicate{Constraint: a.Constraint}, spec.Predicate{Constraint: b.Constraint}) {
+		return false
+	}
+	return true
+}
+
+func freshAlphaBinderForPair(x, y *spec.TExists) string {
+	for i := 1; ; i++ {
+		cand := fmt.Sprintf("%s#α%d", x.Binder.Name, i)
+		if cand == x.Binder.Name || cand == y.Binder.Name {
+			continue
+		}
+		if typeContainsBinderOrStatic(x, cand) || typeContainsBinderOrStatic(y, cand) {
+			continue
+		}
+		return cand
+	}
 }
 
 func (r *rechecker) requireVerifiedProofInCtx(pid string, env *recheckEnv, witnessHint string, span spec.Span) {
@@ -905,10 +1132,20 @@ func (r *rechecker) requireLabelCovers(need spec.Label, out spec.Type, ctx strin
 // B2: Verify that `goal` is either a constant tautology or proven by a verified,
 // in-context ProofCert in `pids` whose cert.Goal matches `goal` exactly.
 func (r *rechecker) requireVerifiedProofForGoal(pids []string, goal spec.Constraint, env *recheckEnv, span spec.Span) {
-	if goal.Tag == spec.ConTrue || evalConstConstraint(goal) {
+	r.requireVerifiedProofForAnyGoal(pids, []spec.Constraint{goal}, env, span)
+}
+
+func (r *rechecker) requireVerifiedProofForAnyGoal(pids []string, goals []spec.Constraint, env *recheckEnv, span spec.Span) {
+	if len(goals) == 0 {
 		return
 	}
-	wantStr := goal.String()
+	wantStrs := make([]string, len(goals))
+	for i, g := range goals {
+		if g.Tag == spec.ConTrue || evalConstConstraint(g) {
+			return
+		}
+		wantStrs[i] = g.String()
+	}
 	for _, pid := range pids {
 		if pid == "" {
 			continue
@@ -920,8 +1157,10 @@ func (r *rechecker) requireVerifiedProofForGoal(pids []string, goal spec.Constra
 		if !r.proofPremisesInCtx(cert, env) {
 			continue
 		}
-		if constraintMatchesGoal(cert.Goal, wantStr) {
-			return
+		for _, wantStr := range wantStrs {
+			if constraintMatchesGoal(cert.Goal, wantStr) {
+				return
+			}
 		}
 	}
 	r.proofsOK = false
@@ -929,7 +1168,7 @@ func (r *rechecker) requireVerifiedProofForGoal(pids []string, goal spec.Constra
 		spec.ErrProof,
 		span,
 		"Recheck: no verified ProofCert matches required constraint %q",
-		wantStr,
+		wantStrs[0],
 	))
 }
 
@@ -962,6 +1201,7 @@ func constraintMatchesGoal(certGoal spec.Constraint, wantStr string) bool {
 func (r *rechecker) mergeRecheckBranches(dst, a, b *recheckEnv, span spec.Span) {
 	dst.recordEff(a.observedEff)
 	dst.recordEff(b.observedEff)
+	dst.control = mergeControlSummaries(dst.control, mergeControlSummaries(a.control, b.control))
 	if r.deps.Uses != nil {
 		joinedExits, diags := r.deps.Uses.JoinExitMaps(a.exits, b.exits, span)
 		r.addDiags(diags)
@@ -984,10 +1224,16 @@ func (r *rechecker) mergeRecheckBranches(dst, a, b *recheckEnv, span spec.Span) 
 	case a.unreachable:
 		dst.delta = b.delta
 		dst.pc = b.pc
+		dst.frameRefs = b.frameRefs
+		dst.questionAns = b.questionAns
+		dst.senderTail = b.senderTail
 		dst.addUnshadowedFactsFrom(b)
 	case b.unreachable:
 		dst.delta = a.delta
 		dst.pc = a.pc
+		dst.frameRefs = a.frameRefs
+		dst.questionAns = a.questionAns
+		dst.senderTail = a.senderTail
 		dst.addUnshadowedFactsFrom(a)
 	default:
 		sa := a.snapshotExitState()
@@ -1001,6 +1247,28 @@ func (r *rechecker) mergeRecheckBranches(dst, a, b *recheckEnv, span spec.Span) 
 		}
 		r.addDiag(diag)
 		dst.delta = joined.Live
+		// Intersect frameRefs, questionAns, and senderTail across reachable branches.
+		joinedRefs := make(map[string]recheckFrameInfo)
+		for k, va := range a.frameRefs {
+			if vb, ok := b.frameRefs[k]; ok && va.FrameID == vb.FrameID && va.Circuit == vb.Circuit {
+				joinedRefs[k] = va
+			}
+		}
+		dst.frameRefs = joinedRefs
+		joinedAns := make(map[string]spec.OriginID)
+		for k, va := range a.questionAns {
+			if vb, ok := b.questionAns[k]; ok && va == vb {
+				joinedAns[k] = va
+			}
+		}
+		dst.questionAns = joinedAns
+		joinedTail := make(map[string]spec.OriginID)
+		for k, va := range a.senderTail {
+			if vb, ok := b.senderTail[k]; ok && va == vb {
+				joinedTail[k] = va
+			}
+		}
+		dst.senderTail = joinedTail
 		for _, f := range joined.Facts {
 			if !factMentionsBound(f, a.boundHere) && !factMentionsBound(f, b.boundHere) {
 				dst.addFact(f)
@@ -1048,7 +1316,7 @@ func (r *rechecker) recheckBoundLeq(a, b spec.NatExpr, env *recheckEnv, span spe
 		return true
 	}
 	if env != nil && r.deps.Bounds != nil {
-		if _, ok, _ := r.deps.Bounds.Prove(env.facts, spec.CLeq(a, b), r.prof, span); ok {
+		if cert, ok, _ := r.deps.Bounds.Prove(env.facts, spec.CLeq(a, b), r.prof, span); ok && r.deps.Bounds.VerifyProof(cert, r.prof) == nil {
 			return true
 		}
 	}
@@ -1165,40 +1433,7 @@ func (r *rechecker) recheckSafeSubtype(from, to spec.Type, env *recheckEnv, span
 }
 
 func (r *rechecker) recheckScopeSmuggle(ir spec.ExprIR, scopeID spec.ScopeID) {
-	if ir == nil || scopeID == "" {
-		return
-	}
-	checkVal := func(v spec.ExprIR) {
-		if pk, ok := v.(*spec.IRPack); ok {
-			if pk.Witness.Kind.Tag == spec.KindScope && pk.Witness.Scope == scopeID {
-				r.addDiag(spec.NewDiag(spec.ErrScope, pk.Span, "Recheck: IRPack smuggles live scope %s", scopeID))
-			}
-		}
-		if cl, ok := v.(*spec.IRClosure); ok {
-			for _, cp := range cl.Captures {
-				if sc, has := typeScopeID(cp.Type); has && sc == scopeID {
-					r.addDiag(spec.NewDiag(spec.ErrScope, cl.Span, "Recheck: closure captures %s resource %q escaping scope %s", cp.Type, cp.Name, scopeID))
-				}
-			}
-		}
-	}
-	checkVal(ir)
-	switch e := ir.(type) {
-	case *spec.IRReturn:
-		checkVal(e.Value)
-		r.recheckScopeSmuggle(e.Value, scopeID)
-	case *spec.IRLet:
-		r.recheckScopeSmuggle(e.Body, scopeID)
-	case *spec.IRSeq:
-		if len(e.Steps) > 0 {
-			for _, st := range e.Steps {
-				if ret, ok := st.(*spec.IRReturn); ok {
-					checkVal(ret.Value)
-				}
-			}
-			r.recheckScopeSmuggle(e.Steps[len(e.Steps)-1], scopeID)
-		}
-	}
+	checkScopeSmuggleWalk(ir, scopeID, map[string]bool{}, true, "Recheck: ", r.addDiag)
 }
 
 // canonicalPrimTableOp maps IRPrim.Op to its required entry in prof.Primitives,
@@ -1312,6 +1547,8 @@ func irToNat(ir spec.ExprIR) (spec.NatExpr, bool) {
 		return spec.NatVar("val#" + e.Name), true
 	case *spec.IRCopy:
 		return spec.NatVar("val#" + e.Name), true
+	case *spec.IRCoerce:
+		return irToNat(e.Value)
 	case *spec.IRPrim:
 		if e.Op == "len" && len(e.Args) == 1 {
 			if nm := irVarName(e.Args[0]); nm != "" {
@@ -1334,6 +1571,46 @@ func irToNat(ir spec.ExprIR) (spec.NatExpr, bool) {
 		}
 	}
 	return spec.NatConst(0), false
+}
+
+func (r *rechecker) containsCredential(t spec.Type) bool {
+	return containsCredentialWith(t, func(x *spec.TNominal) []spec.Type {
+		var out []spec.Type
+		if def, ok := r.recordsByName[x.ID.Name]; ok && def.ID == x.ID {
+			sub := newSubstMap()
+			for i, p := range def.Params {
+				if i < len(x.Args) {
+					sub.bind(p.Name, x.Args[i])
+				}
+			}
+			for _, f := range def.Fields {
+				out = append(out, sub.applyType(f.Type))
+			}
+		}
+		if def, ok := r.choicesByName[x.ID.Name]; ok && def.ID == x.ID {
+			sub := newSubstMap()
+			for i, p := range def.Params {
+				if i < len(x.Args) {
+					sub.bind(p.Name, x.Args[i])
+				}
+			}
+			for _, v := range def.Variants {
+				for _, f := range v.Fields {
+					out = append(out, sub.applyType(f.Type))
+				}
+			}
+		}
+		if def, ok := r.typesByName[x.ID.Name]; ok && def.ID == x.ID && def.Body != nil {
+			sub := newSubstMap()
+			for i, p := range def.Params {
+				if i < len(x.Args) {
+					sub.bind(p.Name, x.Args[i])
+				}
+			}
+			out = append(out, sub.applyType(def.Body))
+		}
+		return out
+	})
 }
 
 func natConstInRange(v uint64, lo, hi spec.NatExpr) bool {

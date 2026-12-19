@@ -16,51 +16,64 @@ import (
 // alphaEnv assigns de Bruijn levels (0, 1, 2, ...) to bound static variables so
 // alpha-equivalent declarations hash identically regardless of binder names,
 // shadowing, or binder ordering swaps, without colliding with free names.
+// It uses a persistent linked list so nested bind/bindAll avoid O(B^2) full-map copies.
+type alphaNode struct {
+	name   string
+	level  uint64
+	parent *alphaNode
+}
+
 type alphaEnv struct {
-	bound map[string]uint64
-	next  uint64
+	head *alphaNode
+	next uint64
 }
 
 func newAlphaEnv() alphaEnv { return alphaEnv{} }
 
 func (e alphaEnv) bind(name string) alphaEnv {
-	cp := make(map[string]uint64, len(e.bound)+1)
-	for k, v := range e.bound {
-		cp[k] = v
-	}
+	head := e.head
 	if name != "" {
-		cp[name] = e.next
+		head = &alphaNode{name: name, level: e.next, parent: head}
 	}
-	return alphaEnv{bound: cp, next: e.next + 1}
+	return alphaEnv{head: head, next: e.next + 1}
 }
 
 func (e alphaEnv) bindAll(binders []spec.Binder) alphaEnv {
 	if len(binders) == 0 {
 		return e
 	}
-	cp := make(map[string]uint64, len(e.bound)+len(binders))
-	for k, v := range e.bound {
-		cp[k] = v
-	}
+	head := e.head
 	next := e.next
 	for _, b := range binders {
 		if b.Name != "" {
-			cp[b.Name] = next
+			head = &alphaNode{name: b.Name, level: next, parent: head}
 		}
 		next++
 	}
-	return alphaEnv{bound: cp, next: next}
+	return alphaEnv{head: head, next: next}
+}
+
+func (e alphaEnv) lookup(name string) (uint64, bool) {
+	if name == "" {
+		return 0, false
+	}
+	for cur := e.head; cur != nil; cur = cur.parent {
+		if cur.name == name {
+			return cur.level, true
+		}
+	}
+	return 0, false
 }
 
 func (e alphaEnv) canonName(name string) spec.CanonNode {
-	if idx, ok := e.bound[name]; ok {
+	if idx, ok := e.lookup(name); ok {
 		return spec.CList(spec.CText("bv"), spec.CUint(idx))
 	}
 	return spec.CList(spec.CText("fv"), spec.CText(name))
 }
 
 func (e alphaEnv) sortKey(name string) string {
-	if idx, ok := e.bound[name]; ok {
+	if idx, ok := e.lookup(name); ok {
 		return "b:" + strconv.FormatUint(idx, 10)
 	}
 	return "f:" + name

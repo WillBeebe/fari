@@ -281,7 +281,7 @@ func compareNative(files *compiler.Sources, module, tmp, goExe, rustExe string, 
 	mode := "stream"
 	if files.Actors {
 		mode = "actors"
-		if files.SourceVersion == 2 {
+		if files.SourceVersion >= 2 {
 			mode = "actors-v1"
 		}
 		// The adapter renders one verified actor trace. Preserve the compiled

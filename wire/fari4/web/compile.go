@@ -1754,6 +1754,19 @@ func emitGo(a *app, css []byte, digest string) ([]byte, error) {
 	w("\treturn s")
 	w("}")
 	w("")
+	w("func (s appState) clone() appState {")
+	w("\tout := s")
+	for _, st := range a.stores {
+		gn := goIdent(st.name)
+		w("\tif s.T_%s != nil {", gn)
+		w("\t\tout.T_%s = make([]row%s, len(s.T_%s))", gn, gn, gn)
+		w("\t\tcopy(out.T_%s, s.T_%s)", gn, gn)
+		w("\t}")
+	}
+	w("\treturn out")
+	w("}")
+	w("")
+
 	w("type webServer struct {")
 	w("\tmu sync.RWMutex")
 	w("\tstate appState")
@@ -1776,17 +1789,23 @@ func emitGo(a *app, css []byte, digest string) ([]byte, error) {
 	w("\treturn nil")
 	w("}")
 	w("")
-	w("func (s *webServer) saveLocked() error {")
+	w("func (s *webServer) saveLocked(st appState) error {")
 	w("\tif s.dataPath == \"\" { return nil }")
-	w("\traw, err := json.MarshalIndent(s.state, \"\", \"  \")")
+	w("\traw, err := json.MarshalIndent(st, \"\", \"  \")")
 	w("\tif err != nil { return err }")
-	w("\tif err := os.MkdirAll(filepath.Dir(s.dataPath), 0700); err != nil { return err }")
-	w("\ttmp, err := os.CreateTemp(filepath.Dir(s.dataPath), \".fari-web-*\")")
+	w("\tdir := filepath.Dir(s.dataPath)")
+	w("\tif err := os.MkdirAll(dir, 0700); err != nil { return err }")
+	w("\ttmp, err := os.CreateTemp(dir, \".fari-web-*\")")
 	w("\tif err != nil { return err }")
 	w("\ttmpName := tmp.Name()")
-	w("\tif _, err := tmp.Write(raw); err != nil { _ = tmp.Close(); _ = os.Remove(tmpName); return err }")
-	w("\tif err := tmp.Close(); err != nil { _ = os.Remove(tmpName); return err }")
-	w("\treturn os.Rename(tmpName, s.dataPath)")
+	w("\tcleanup := true")
+	w("\tdefer func() { if cleanup { _ = os.Remove(tmpName) } }()")
+	w("\tif _, err := tmp.Write(raw); err != nil { _ = tmp.Close(); return err }")
+	w("\tif err := tmp.Sync(); err != nil { _ = tmp.Close(); return err }")
+	w("\tif err := tmp.Close(); err != nil { return err }")
+	w("\tif err := os.Rename(tmpName, s.dataPath); err != nil { return err }")
+	w("\tcleanup = false")
+	w("\treturn nil")
 	w("}")
 	w("")
 	w("func setSecurityHeaders(w http.ResponseWriter) {")
@@ -1917,10 +1936,12 @@ func emitGo(a *app, css []byte, digest string) ([]byte, error) {
 		}
 		w("\ts.mu.Lock()")
 		w("\tdefer s.mu.Unlock()")
+		w("\tnext := s.state.clone()")
 		for _, st := range ac.stmts {
 			emitActionStmt(&b, st)
 		}
-		w("\tif err := s.saveLocked(); err != nil { http.Error(w, \"Internal Server Error\", http.StatusInternalServerError); return }")
+		w("\tif err := s.saveLocked(next); err != nil { http.Error(w, \"Internal Server Error\", http.StatusInternalServerError); return }")
+		w("\ts.state = next")
 		w("\tdest := %s", emitRedirectExpr(ac.redirect))
 		w("\tsetSecurityHeaders(w)")
 		w("\thttp.Redirect(w, r, dest, http.StatusSeeOther)")
@@ -2007,35 +2028,35 @@ func emitActionStmt(b *strings.Builder, st actionStmt) {
 	switch st.kind {
 	case "insert":
 		gn := goIdent(st.store.name)
-		w("if len(s.state.T_%s) >= %d { http.Error(w, \"Store limit reached\", http.StatusConflict); return }", gn, st.store.limit)
-		fmt.Fprintf(b, "\ts.state.T_%s = append(s.state.T_%s, row%s{ID: s.state.Next_%s", gn, gn, gn, gn)
+		w("if len(next.T_%s) >= %d { http.Error(w, \"Store limit reached\", http.StatusConflict); return }", gn, st.store.limit)
+		fmt.Fprintf(b, "\tnext.T_%s = append(next.T_%s, row%s{ID: next.Next_%s", gn, gn, gn, gn)
 		for _, fd := range st.store.fields {
 			ev := st.values[fd.name]
 			fmt.Fprintf(b, ", F_%s: %s", goIdent(fd.name), actionExprGo(fd.ty, ev.kind, ev.val))
 		}
 		fmt.Fprint(b, "})\n")
-		w("s.state.Next_%s++", gn)
+		w("next.Next_%s++", gn)
 	case "toggle":
 		gn := goIdent(st.store.name)
 		fn := goIdent(st.field.name)
-		w("for i := range s.state.T_%s { if s.state.T_%s[i].ID == p_%s { s.state.T_%s[i].F_%s = !s.state.T_%s[i].F_%s; break } }", gn, gn, st.idParam, gn, fn, gn, fn)
+		w("for i := range next.T_%s { if next.T_%s[i].ID == p_%s { next.T_%s[i].F_%s = !next.T_%s[i].F_%s; break } }", gn, gn, st.idParam, gn, fn, gn, fn)
 	case "set_field":
 		gn := goIdent(st.store.name)
 		fn := goIdent(st.field.name)
-		w("for i := range s.state.T_%s { if s.state.T_%s[i].ID == p_%s { s.state.T_%s[i].F_%s = %s; break } }", gn, gn, st.idParam, gn, fn, actionExprGo(st.field.ty, st.exprKind, st.exprVal))
+		w("for i := range next.T_%s { if next.T_%s[i].ID == p_%s { next.T_%s[i].F_%s = %s; break } }", gn, gn, st.idParam, gn, fn, actionExprGo(st.field.ty, st.exprKind, st.exprVal))
 	case "delete":
 		gn := goIdent(st.store.name)
-		w("for i := range s.state.T_%s { if s.state.T_%s[i].ID == p_%s { s.state.T_%s = append(s.state.T_%s[:i], s.state.T_%s[i+1:]...); break } }", gn, gn, st.idParam, gn, gn, gn)
+		w("for i := range next.T_%s { if next.T_%s[i].ID == p_%s { next.T_%s = append(next.T_%s[:i], next.T_%s[i+1:]...); break } }", gn, gn, st.idParam, gn, gn, gn)
 	case "delete_where":
 		gn := goIdent(st.store.name)
 		fn := goIdent(st.field.name)
-		w("{ kept := s.state.T_%s[:0]; for _, row := range s.state.T_%s { if row.F_%s != %v { kept = append(kept, row) } }; s.state.T_%s = kept }", gn, gn, fn, st.boolVal, gn)
+		w("{ kept := next.T_%s[:0]; for _, row := range next.T_%s { if row.F_%s != %v { kept = append(kept, row) } }; next.T_%s = kept }", gn, gn, fn, st.boolVal, gn)
 	case "set":
-		w("s.state.S_%s = %s", goIdent(st.state.name), actionExprGo(st.state.ty, st.exprKind, st.exprVal))
+		w("next.S_%s = %s", goIdent(st.state.name), actionExprGo(st.state.ty, st.exprKind, st.exprVal))
 	case "inc":
-		w("s.state.S_%s++", goIdent(st.state.name))
+		w("next.S_%s++", goIdent(st.state.name))
 	case "dec":
-		w("s.state.S_%s--", goIdent(st.state.name))
+		w("next.S_%s--", goIdent(st.state.name))
 	}
 }
 

@@ -61,10 +61,13 @@ type TargetKind string
 const (
 	TargetCheck     TargetKind = "check"
 	TargetGoLibrary TargetKind = "go_library"
+	TargetGoCustody TargetKind = "go_custody"
 	TargetGoExec    TargetKind = "go_exec"
 	TargetGoHTML    TargetKind = "go_html"
 	TargetCSS       TargetKind = "css"
 	TargetSwift     TargetKind = "swift"
+	TargetJS        TargetKind = "js"
+	TargetPython    TargetKind = "python"
 	TargetWeb       TargetKind = "web"
 	TargetGame      TargetKind = "game"
 	TargetCanvas    TargetKind = "canvas"
