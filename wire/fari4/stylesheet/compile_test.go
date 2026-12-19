@@ -202,3 +202,25 @@ func TestRejectExtendedCSS(t *testing.T) {
 		}
 	}
 }
+
+func TestTableLayoutProperties(t *testing.T) {
+	p, err := Compile([]byte(`fari 4
+export stylesheet comparisons
+rule "table"
+ border_collapse = "separate"
+ border_spacing = "0 4px"
+ caption_side = "bottom"
+ empty_cells = "hide"
+ table_layout = "fixed"
+end
+end
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"border-collapse: separate;", "border-spacing: 0 4px;", "caption-side: bottom;", "empty-cells: hide;", "table-layout: fixed;"} {
+		if !strings.Contains(string(p.CSS), s) {
+			t.Errorf("missing %q in %s", s, p.CSS)
+		}
+	}
+}

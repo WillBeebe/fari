@@ -67,12 +67,12 @@ var properties = func() map[string]bool {
 		animation-timing-function appearance aspect-ratio backdrop-filter background background-color
 		background-image background-position background-repeat background-size border border-bottom
 		border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style
-		border-bottom-width border-color border-inline-start border-left border-left-color border-left-style
+		border-bottom-width border-collapse border-color border-inline-start border-left border-left-color border-left-style
 		border-left-width border-radius border-right border-right-color border-right-style border-right-width
-		border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style
-		border-top-width border-width bottom box-shadow box-sizing caret-color clear clip clip-path color
+		border-spacing border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style
+		border-top-width border-width bottom box-shadow box-sizing caption-side caret-color clear clip clip-path color
 		color-scheme column-gap contain contain-intrinsic-size container-name container-type content
-		content-visibility cursor display field-sizing fill fill-opacity filter flex flex-basis flex-direction
+		content-visibility cursor display empty-cells field-sizing fill fill-opacity filter flex flex-basis flex-direction
 		flex-flow flex-grow flex-shrink flex-wrap float font font-family font-size font-style
 		font-variant-numeric font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows
 		grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template
@@ -84,7 +84,7 @@ var properties = func() map[string]bool {
 		padding-block padding-bottom padding-inline padding-left padding-right padding-top place-items
 		pointer-events position resize right rotate row-gap rx ry scale scrollbar-color scrollbar-width
 		shape-rendering stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap
-		stroke-linejoin stroke-opacity stroke-width text-align text-decoration text-overflow text-shadow
+		stroke-linejoin stroke-opacity stroke-width table-layout text-align text-decoration text-overflow text-shadow
 		text-transform text-underline-offset top touch-action transform transform-box transform-origin transition
 		transition-delay transition-duration transition-property transition-timing-function user-select
 		vertical-align visibility white-space width will-change word-break word-spacing z-index
