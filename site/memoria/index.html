@@ -4,17 +4,22 @@
 <meta charset="utf-8">
 <base href="/memoria/">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#080b13" media="(prefers-color-scheme: dark)">
 <title>Memoria · Shared predictive memory for Fari</title>
 <meta name="description" content="Learn from shared observations, try an interactive forecast and see how small models use a versioned Fari memory.">
 <link rel="canonical" href="https://fari.fyi/memoria/">
 <link rel="icon" href="./memoria.svg" type="image/svg+xml">
 <style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f6fa,#080b13);--surface:light-dark(#fff,#151820);--layer:light-dark(#edf0f6,#202531);--line:light-dark(#d4dce9,#2a303d);--ink:light-dark(#141c2f,#e8eaed);--dim:light-dark(#506078,#adb8cc);--accent:light-dark(#0f766e,#98e9cc)}
 *{box-sizing:border-box}
-body{margin:0;font:16px/1.6 system-ui,sans-serif;background:#faf8f1;color:#17342f}
+body{margin:0;font:16px/1.6 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 .wrap{width:min(1100px,90%);margin:auto}
-header{color:#faf8f1;background:radial-gradient(ellipse at 95% 65%,#174541,transparent 63%),#0e2523}
+header{color:#f4f6fa;background:radial-gradient(ellipse at 95% 65%,#174541,transparent 63%),#0e2523}
 nav,footer,.links,.mark,.top,.end{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
-nav{min-height:82px;padding:14px 0;border-bottom:1px solid #ffffff29;font-size:14px}
+header nav{min-height:82px;padding:14px 0;border-bottom:1px solid #ffffff29;font-size:14px}
+.rail{background:var(--layer);border-bottom:1px solid var(--line);color:var(--dim)}.rail nav{justify-content:flex-start;padding-block:5px;font-size:.8125rem;font-weight:550;gap:4px clamp(12px,2vw,24px)}.rail a{display:inline-flex;align-items:center;min-height:32px}.rail a:first-child{font-weight:700;color:var(--ink)}.rail .engineering{margin-left:auto;color:var(--accent);font-weight:650}
 .mark{font-weight:700;gap:10px;font-size:18px;letter-spacing:-.04em}
 a{color:inherit;text-underline-offset:4px}
 nav a,.cta{text-decoration:none}
@@ -28,7 +33,7 @@ h2{font-size:clamp(36px,4.2vw,56px);line-height:1.05;margin:12px 0 20px}
 .actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px;margin-top:32px;font-size:15px}
 .cta{background:#98e9cc;color:#10332a;font-weight:650;padding:13px 20px;border-radius:8px}
 .tag,.top,.end,legend{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.11em;text-transform:uppercase}
-.tag{color:#206555}
+.tag{color:var(--accent)}
 header .tag,.end b{color:#9aeaca}
 .panel{background:#0e211fe3;border:1px solid #b6dfce40;border-radius:20px;padding:clamp(18px,3vw,34px);box-shadow:0 16px 48px #041d192b}
 .top,.end{color:#b9cfc7;gap:5px}
@@ -48,16 +53,17 @@ label:hover{border-color:#9aeaca}
 .rates b,.rates i{color:var(--shade,#93e5c9)}
 .rates i{height:8px;background:linear-gradient(to right,currentColor var(--n),#ffffff1a var(--n));border-radius:10px}
 .end{border-top:1px solid #ffffff26;padding-top:18px}
-main .grid{border-bottom:1px solid #18322b38}
-main p{color:#445850}
+main .grid{border-bottom:1px solid var(--line)}
+main p{color:var(--dim)}
+main p a{color:var(--accent);font-weight:550}
 main p+p{margin-top:12px}
 table{font-variant-numeric:tabular-nums;border-collapse:collapse;font-size:15px;width:100%;text-align:right}
-td,th{border-bottom:1px solid #1e3d3328;padding:8px 4px}
+td,th{border-bottom:1px solid var(--line);padding:8px 4px}
 th:first-child{text-align:left}
 thead{font-size:12px}
 caption{text-align:left;padding:0 0 12px;font-weight:600}
-small{display:block;margin-top:10px;color:#435d55}
-footer{padding:24px 0 40px;font-size:14px}
+small{display:block;margin-top:10px;color:var(--dim)}
+footer{padding:24px 0 40px;font-size:14px;color:var(--dim)}
 #p0:checked~.options [for=p0]{color:#102824;background:#9aeaca}#p0:checked~.readings .d0{display:grid}#p0:focus-visible~.options [for=p0]{outline:3px solid #ffc577}
 #p1:checked~.options [for=p1]{color:#102824;background:#9aeaca}#p1:checked~.readings .d1{display:grid}#p1:focus-visible~.options [for=p1]{outline:3px solid #ffc577}
 #p2:checked~.options [for=p2]{color:#102824;background:#9aeaca}#p2:checked~.readings .d2{display:grid}#p2:focus-visible~.options [for=p2]{outline:3px solid #ffc577}
@@ -65,10 +71,12 @@ footer{padding:24px 0 40px;font-size:14px}
 #p4:checked~.options [for=p4]{color:#102824;background:#9aeaca}#p4:checked~.readings .d4{display:grid}#p4:focus-visible~.options [for=p4]{outline:3px solid #ffc577}
 #p5:checked~.options [for=p5]{color:#102824;background:#9aeaca}#p5:checked~.readings .d5{display:grid}#p5:focus-visible~.options [for=p5]{outline:3px solid #ffc577}
 @media(max-width:840px){.grid{grid-template-columns:1fr;gap:32px}.wrap{width:min(90%,590px)}.links{gap:15px}.rates{font-size:14px}.mark{font-size:16px}}
-@media(max-width:420px){.rates{gap:16px 6px;font-size:13px}nav{gap:10px}.links{gap:12px;font-size:13px}td,th{padding:8px 2px}thead{font-size:11px}.actions{gap:14px}.end,.top{letter-spacing:.04em}}
+@media(max-width:640px){.rail nav{justify-content:center;gap:0 12px;font-size:.75rem}.rail .engineering{margin-left:0}}
+@media(max-width:420px){.rates{gap:16px 6px;font-size:13px}header nav{gap:10px}.links{gap:12px;font-size:13px}td,th{padding:8px 2px}thead{font-size:11px}.actions{gap:14px}.end,.top{letter-spacing:.04em}}
 </style>
 </head>
 <body>
+<div class="rail"><nav class="wrap" aria-label="Ecosystem"><a href="https://catena.fyi/">Catena</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/">Fari</a><a href="https://nectere.fyi/">Nectere</a><a class="engineering" href="https://catena.fyi/engineering.html">Engineering</a><a href="https://catena.fyi/#collection">Collection</a></nav></div>
 <header>
 <div class="wrap">
 <nav aria-label="Project"><a class="mark" href="./"><img width="40" height="40" src="./memoria.svg" alt="">Memoria</a>
@@ -159,5 +167,5 @@ footer{padding:24px 0 40px;font-size:14px}
 <p><a href="./invite.html">Compare the decisions →</a></p></div>
 </section>
 </main>
-<footer class="wrap"><span>Memoria · A Fari project</span><div class="links"><a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">Agent guide</a><a href="https://nectere.fyi/">Nectere ↗</a></div></footer>
+<footer class="wrap"><span>Memoria · A <a href="https://fari.fyi/">Fari</a> &amp; <a href="https://catena.fyi/">Catena</a> research project</span><nav class="links" aria-label="Related projects"><a href="https://catena.fyi/">Catena</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/">Fari</a><a href="https://nectere.fyi/">Nectere</a><a href="https://catena.fyi/engineering.html">Engineering</a><a href="https://catena.fyi/#collection">Collection</a><a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">Agent guide</a></nav></footer>
 </body></html>

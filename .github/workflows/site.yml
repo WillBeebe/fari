@@ -1,0 +1,28 @@
+name: Public website
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', 'wire/cmd/farisite/**', 'assets/**', 'README.md', 'scripts/check_public_site.py', '.github/workflows/site.yml']
+  pull_request:
+    paths: ['site/**', 'wire/cmd/farisite/**', 'assets/**', 'README.md', 'scripts/check_public_site.py', '.github/workflows/site.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: wire/go.mod
+          cache-dependency-path: wire/go.sum
+      - name: Verify static export, links and README plates
+        run: |
+          python3 site/build.py
+          node --check site/dist/ecosystem.js
+          node --check site/dist/site.js
+          python3 scripts/check_public_site.py site/dist
+          python3 -B -m unittest discover -s site
+          node --test site/player_test.cjs
+          go -C wire test -mod=readonly ./cmd/farisite

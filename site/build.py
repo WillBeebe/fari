@@ -50,8 +50,13 @@ ASSETS = (
     "player/LICENSE",
     "player/fari.wasm.gz",
     "index.html",
+    "engineering.html",
     "style.css",
     "site.js",
+    "tokens.css",
+    "shell.css",
+    "blueprint.css",
+    "ecosystem.js",
     "agents.md",
     "logo.svg",
     "favicon.svg",
@@ -67,8 +72,13 @@ TEXT_ASSETS = (
     *LISTEN,
     *MEMORIA,
     "index.html",
+    "engineering.html",
     "style.css",
     "site.js",
+    "tokens.css",
+    "shell.css",
+    "blueprint.css",
+    "ecosystem.js",
     "agents.md",
     "robots.txt",
     "sitemap.xml",
@@ -97,6 +107,66 @@ BRIEF_RE = re.compile(
     r'(<textarea id="agent-instructions"[^>]*>)(.*?)(</textarea>)',
     re.DOTALL,
 )
+
+PROTOTYPE_RE = re.compile(
+    r"~/repos/|/tmp/|ecosystem-mocks|DESIGN_SYSTEM\.md|fairi\.fyi|fari-perf|\.\./shared/|\.\./catena/",
+    re.IGNORECASE,
+)
+
+ECO_RAIL_RE = re.compile(
+    r'Catena.*?Comlink.*?Nexum.*?Fari.*?Nectere',
+    re.DOTALL,
+)
+
+
+def check_surfaces(root: Path) -> None:
+    """Verify Catena production contracts on index.html and engineering.html."""
+    eng = (root / "engineering.html").read_text(encoding="utf-8")
+    for required in (
+        'data-root="." data-project="fari" data-page="engineering"',
+        'href="./tokens.css"',
+        'href="./shell.css"',
+        'href="./blueprint.css"',
+        'src="./ecosystem.js"',
+        'data-bp-id="cat-far-001"',
+        'data-bp-id="cat-far-002"',
+        'data-bp-id="cat-far-003"',
+        'data-bp-id="cat-far-004"',
+        'MILLI_HZ',
+    ):
+        if required not in eng:
+            raise ValueError(f"engineering.html missing required contract: {required}")
+    if 'id="agent-brief"' in eng:
+        raise ValueError("engineering.html must not contain mock #agent-brief")
+
+    index = (root / "index.html").read_text(encoding="utf-8")
+    for required in (
+        'href="#dialogue"',
+        'href="#inspector"',
+        'href="#faric"',
+        'href="#guide"',
+        'href="/engineering.html"',
+        'href="/player/"',
+        'href="/listen/"',
+        'href="/memoria/"',
+        'href="/agents.md"',
+    ):
+        if required not in index:
+            raise ValueError(f"index.html missing required navigation target: {required}")
+    rail_match = re.search(r'<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>', index, re.DOTALL)
+    if not rail_match or not ECO_RAIL_RE.search(rail_match.group(1)):
+        raise ValueError("index.html ecosystem rail must list Catena, Comlink, Nexum, Fari, Nectere in order")
+
+    for name in TEXT_ASSETS:
+        text = (root / name).read_text(encoding="utf-8")
+        if PROTOTYPE_RE.search(text):
+            raise ValueError(f"prototype or WIP reference found in {name}")
+        if name.endswith(".html"):
+            ids = re.findall(r'\bid="([^"]+)"', text)
+            if len(ids) != len(set(ids)):
+                seen = set()
+                dups = sorted({x for x in ids if x in seen or seen.add(x)})
+                raise ValueError(f"duplicate id(s) in {name}: {', '.join(dups)}")
 
 
 def build_player(root: Path) -> None:
@@ -174,6 +244,7 @@ def main() -> int:
         return 1
 
     check_listen(root)
+    check_surfaces(root)
 
     # Validate vercel.json parses cleanly.
     json.loads((root / "vercel.json").read_text(encoding="utf-8"))

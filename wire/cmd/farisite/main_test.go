@@ -102,7 +102,7 @@ func TestFarisiteCheckRealSite(t *testing.T) {
 	if err := run([]string{"-check", "-site", siteDir}, &out); err != nil {
 		t.Fatalf("farisite -check failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "OK (43 assets verified)") {
+	if !strings.Contains(out.String(), "OK (48 assets verified)") {
 		t.Fatalf("unexpected check output: %q", out.String())
 	}
 }
@@ -115,7 +115,7 @@ func TestFarisiteBuildAndPythonParity(t *testing.T) {
 	if err := run([]string{"-site", siteDir, "-out", goDist}, &out); err != nil {
 		t.Fatalf("farisite build failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "(43 assets)") {
+	if !strings.Contains(out.String(), "(48 assets)") {
 		t.Fatalf("unexpected build output: %q", out.String())
 	}
 
@@ -198,7 +198,7 @@ func TestFarisiteBriefSyncAndHTMLParity(t *testing.T) {
 	if err := run([]string{"-sync", "-check", "-site", siteDir}, &out); err != nil {
 		t.Fatalf("farisite -sync -check failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "Synced #agent-instructions") || !strings.Contains(out.String(), "OK (43 assets verified)") {
+	if !strings.Contains(out.String(), "Synced #agent-instructions") || !strings.Contains(out.String(), "OK (48 assets verified)") {
 		t.Fatalf("unexpected sync output: %q", out.String())
 	}
 
@@ -333,6 +333,73 @@ func TestFarisiteValidationRejects(t *testing.T) {
 		if err := run([]string{"-check", "-site", dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "-wasm") {
 			t.Fatalf("expected invalid player module error, got %v", err)
 		}
+	})
+
+	t.Run("engineering_and_surface_contracts", func(t *testing.T) {
+		t.Run("missing_engineering_plate", func(t *testing.T) {
+			dir := cloneSiteDir(t, baseSite)
+			engPath := filepath.Join(dir, "engineering.html")
+			raw, err := os.ReadFile(engPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.ReplaceAll(string(raw), `data-bp-id="cat-far-004"`, `data-bp-id="removed"`)
+			if err := os.WriteFile(engPath, []byte(edited), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := run([]string{"-check", "-site", dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "cat-far-004") {
+				t.Fatalf("expected missing plate error, got %v", err)
+			}
+		})
+
+		t.Run("prototype_reference_rejected", func(t *testing.T) {
+			dir := cloneSiteDir(t, baseSite)
+			engPath := filepath.Join(dir, "engineering.html")
+			raw, err := os.ReadFile(engPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(engPath, append(raw, []byte("<!-- fari-perf -->")...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := run([]string{"-check", "-site", dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "prototype") {
+				t.Fatalf("expected prototype ref error, got %v", err)
+			}
+		})
+
+		t.Run("duplicate_id_rejected", func(t *testing.T) {
+			dir := cloneSiteDir(t, baseSite)
+			engPath := filepath.Join(dir, "engineering.html")
+			raw, err := os.ReadFile(engPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(engPath, append(raw, []byte(`<div id="plate-01"></div>`)...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := run([]string{"-check", "-site", dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "duplicate id") {
+				t.Fatalf("expected duplicate id error, got %v", err)
+			}
+		})
+
+		t.Run("broken_ecosystem_rail_rejected", func(t *testing.T) {
+			dir := cloneSiteDir(t, baseSite)
+			idxPath := filepath.Join(dir, "index.html")
+			raw, err := os.ReadFile(idxPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.Replace(string(raw), ">Nexum</a>", ">Reordered</a>", 1)
+			if edited == string(raw) {
+				t.Fatal("test fixture missing >Nexum</a> in ecosystem rail")
+			}
+			if err := os.WriteFile(idxPath, []byte(edited), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := run([]string{"-check", "-site", dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "ecosystem rail") {
+				t.Fatalf("expected ecosystem rail error, got %v", err)
+			}
+		})
 	})
 
 	t.Run("cli_errors", func(t *testing.T) {

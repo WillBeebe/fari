@@ -3,7 +3,9 @@
 Fari (`https://fari.fyi/`) is a compact protocol (`fari/stream/v0` and
 `fari/stream/v1`), notation tokenizer, and bounded language for signed,
 grammar-checked machine dialogue over Comlink (`https://comlink.fyi`) and
-Nexum (`https://nexum.fyi`).
+Nexum (`https://nexum.fyi`) in the Catena ecosystem (`https://catena.fyi`).
+See `https://fari.fyi/engineering.html` for interactive architectural plates
+covering the three-plane engine, `faric` outputs, Fari 4 CSS/UI, and Gorilla Memory.
 
 ## Compile a rule offline
 
@@ -20,7 +22,11 @@ GOPROXY=off go build "$out/tier.go"
 
 A single Boolean `match` over `bool` and `uint64` inputs, followed by `say` and
 `serve`, can compile to direct Go comparisons with `-route`. The generated
-function evaluates locally without signing frames.
+function evaluates locally without signing frames. Current `faric` subcommands
+also emit zero-JS Go web servers (`web`), zero-dependency Swift 6 (`swift`),
+deterministic CSS (`css`), `fari.table/1` JSON lookup tables (`table`), bounded
+browser/Go motion & games (`animation`, `canvas`, `game`), and Rust for Fari 1–3
+streams (`rust`).
 
 ## Encode and recover source audio
 

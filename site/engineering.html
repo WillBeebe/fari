@@ -1,0 +1,1438 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fari Engineering Blueprints — Three-Plane Engine, faric &amp; Gorilla Memory · Catena Ecosystem</title>
+  <meta name="description" content="Architectural blueprint plates for Fari: 32 kHz acoustic engine, formal linear/affine grammar, faric multi-target compiler (Go, Rust Fari 1–3, Swift 6, Web, CSS, Table), Gorilla Memory (.ftm/FGI1), and Memoria speculation.">
+  <link rel="canonical" href="https://fari.fyi/engineering.html">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/png" href="/favicon.png" sizes="128x128">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./blueprint.css">
+  <style>
+    .fr-eng-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+    .fr-synth-wb {
+      border-radius: var(--radius-md);
+      border: 1px solid var(--line);
+      background: var(--bg-panel);
+      overflow: hidden;
+    }
+    .fr-synth-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--line-soft);
+      background: var(--bg-sec);
+    }
+    .fr-synth-body {
+      padding: 18px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .fr-sync-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+      gap: 8px;
+    }
+    .fr-sync-card {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+    }
+    .fr-sync-card:hover {
+      border-color: var(--fr);
+    }
+    .fr-sync-card.is-playing {
+      border-color: var(--fr);
+      background: var(--fr-soft);
+      transform: translateY(-2px);
+    }
+    .fr-sync-card.is-fail.is-playing {
+      border-color: var(--err);
+      background: var(--err-bg);
+    }
+    .fr-sync-card .sym { font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--fr); }
+    .fr-sync-card.is-fail .sym { color: var(--err-fg); }
+    .fr-sync-card .note { font-size: 12.5px; font-weight: 650; color: var(--fg); }
+    .fr-sync-card .hz { font-family: var(--font-mono); font-size: 10.5px; color: var(--fg-dim); }
+    .fr-sync-card .tok { font-family: var(--font-mono); font-size: 10.5px; color: var(--fr-voice); }
+
+    .fr-sync-telemetry {
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .fr-sync-telemetry h4 {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--fr);
+    }
+    .fr-sync-tree {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--fg-sub);
+      padding: 10px 12px;
+      border-radius: var(--radius-xs);
+      border: 1px solid var(--line-soft);
+      background: var(--bg-deep);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    @media (max-width: 920px) {
+      .fr-synth-body {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body data-root="." data-project="fari" data-page="engineering">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header data-catena-shell="header">
+    <nav data-page-nav>
+      <a href="#synth">Phrase Synth</a>
+      <a href="#plate-01">CAT-FAR-001 Three-Plane</a>
+      <a href="#plate-02">CAT-FAR-002 faric Compiler</a>
+      <a href="#plate-03">CAT-FAR-003 Config &amp; Gorilla</a>
+      <a href="#plate-04">CAT-FAR-004 Sound &amp; Memoria</a>
+      <a href="#benchmarks">Benchmarks</a>
+    </nav>
+  </header>
+
+  <main id="main" class="eco-main">
+    <!-- ── Engineering Hero ── -->
+    <section class="hero" aria-labelledby="eng-title">
+      <div class="badge-row" style="margin-bottom:10px;">
+        <span class="kicker" style="margin-bottom:0;">Engineering Blueprints &middot; Layer 03</span>
+        <span class="badge badge-core">Fari / faric</span>
+        <span class="badge badge-verified">fari.fyi</span>
+        <span class="badge badge-fr">4 Switchable Drafting Styles</span>
+      </div>
+      <h1 id="eng-title">Fari Three-Plane &amp; <code>faric</code> Architectural Plates</h1>
+      <p class="hero-lead">
+        Interactive schematics grounded directly in the Fari wire runtime, ahead-of-time compiler, and sibling Catena repositories. Click any numbered callout box inside a drawing to inspect verified bounds, measurements, and source paths, or switch between all 4 blueprint styles (Cyanotype, Vellum whiteprint, 1962 Mechanics cutaway, and Slate CAD).
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#plate-01">Jump to Drawings (01–04)</a>
+        <a class="btn btn-outline" href="./">&larr; Back to Fari Overview</a>
+        <a class="btn" href="https://catena.fyi/engineering.html">Catena Blueprint Gallery &rarr;</a>
+      </div>
+    </section>
+
+    <!-- ── Interactive Synchronized Web Audio + Grammar + Wire Token Synthesizer ── -->
+    <section id="synth" class="section" aria-labelledby="synth-wb-title">
+      <div class="section-hd">
+        <div>
+          <span class="kicker">Interactive Workbench &middot; Zero External Audio Files</span>
+          <h2 id="synth-wb-title" class="section-title">Concert-Pitch Sound &harr; Grammar &harr; Wire Tokens</h2>
+          <p class="section-lead">Play verified Fari phrases synthesized directly from the 64-entry <code>wire/notation/sound.go</code> concert-pitch table while tracking live formal grammar state and <code>fari/stream/v1</code> hex tokens—including stereo nibble chords and a fail-closed rejection path.</p>
+        </div>
+        <div class="tab-bar" role="group" aria-label="Select phrase sequence" data-eng-seqs>
+          <button type="button" class="tab-btn is-active" data-seq="fari3" aria-pressed="true">Fari 3 (5 Notes)</button>
+          <button type="button" class="tab-btn" data-seq="nectere" aria-pressed="false">Nectere Repair (v1)</button>
+          <button type="button" class="tab-btn" data-seq="reject" aria-pressed="false">Error Path (Double Clarify)</button>
+        </div>
+      </div>
+
+      <div class="fr-synth-wb">
+        <div class="fr-synth-toolbar">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <button type="button" class="btn btn-primary" id="eng-play-btn">Play Sequence</button>
+            <button type="button" class="btn" id="eng-stop-btn" disabled>Stop</button>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-sub);margin-left:6px;cursor:pointer;">
+              <input type="checkbox" id="eng-mute-chk" style="accent-color:var(--fr);"> Mute Audio (Visual Sync Only)
+            </label>
+          </div>
+          <span class="mono" id="eng-audio-status" role="status" style="font-size:11.5px;color:var(--fg-dim);">Ready &middot; Click Play to trigger Web Audio + Visual step highlight</span>
+        </div>
+
+        <div class="fr-synth-body">
+          <div>
+            <div class="fr-sync-steps" id="eng-note-cards"></div>
+          </div>
+          <div class="fr-sync-telemetry" aria-live="polite">
+            <h4 id="eng-tree-heading">Live Grammar &amp; Wire Telemetry</h4>
+            <div class="fr-sync-tree" id="eng-tree-out"></div>
+            <span class="mono" id="eng-cite-out" style="font-size:11px;color:var(--fg-mute);">wire/notation/sound.go:20-29 &middot; examples/fari3/answer.fari</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 4 Architectural Blueprint Plates ── -->
+    <div class="fr-eng-stack">
+
+      <!-- ══════════════════════════════════════════════════════════════════
+           DWG CAT-FAR-001: THREE-PLANE ENGINE
+           ══════════════════════════════════════════════════════════════════ -->
+      <section id="plate-01" class="section" aria-label="Plate 01 Three-Plane Fari Engine">
+        <section class="bp-sheet" data-bp-id="cat-far-001" data-bp-theme="cyanotype" aria-label="DWG CAT-FAR-001">
+          <div class="bp-toolbar">
+            <div class="bp-toolbar-group">
+              <span class="bp-plate-tag">DWG CAT-FAR-001</span>
+              <span class="bp-plate-title">Three-Plane Fari Engine (Sound &harr; Grammar &harr; Wire)</span>
+            </div>
+            <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+            <div class="bp-toolbar-group">
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+              <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+              <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+              <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+              <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+            </div>
+          </div>
+
+          <div class="bp-viewport">
+            <div class="bp-stage">
+              <svg viewBox="0 0 1040 580" role="img" aria-label="CAT-FAR-001 Three-Plane Fari Engine Schematic">
+                <defs>
+                  <pattern id="far1-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                  </pattern>
+                  <pattern id="far1-hatch-cross" width="10" height="10" patternUnits="userSpaceOnUse">
+                    <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke" />
+                    <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.55" />
+                  </pattern>
+                  <marker id="far1-arrow-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr" />
+                  </marker>
+                  <marker id="far1-arrow-nx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nx" />
+                  </marker>
+                  <marker id="far1-arrow-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl" />
+                  </marker>
+                </defs>
+
+                <!-- Drafting Margin Frame & Zone Coordinates -->
+                <rect x="14" y="14" width="1012" height="552" class="bp-frame" />
+                <rect x="22" y="22" width="996" height="536" class="bp-frame-inner" />
+                <text x="192" y="10" class="bp-text-dimension" text-anchor="middle">1 · PLANE I (MUSIC &amp; PCM)</text>
+                <text x="520" y="10" class="bp-text-dimension" text-anchor="middle">2 · PLANE II (GRAMMAR &amp; ISOLATION)</text>
+                <text x="848" y="10" class="bp-text-dimension" text-anchor="middle">3 · PLANE III (WIRE &amp; NEXUM)</text>
+                <text x="8" y="160" class="bp-text-dimension" text-anchor="middle">A</text>
+                <text x="8" y="405" class="bp-text-dimension" text-anchor="middle">B</text>
+
+                <!-- Box [1]: 64-Symbol Concert-Pitch Oscillator -->
+                <g data-callout="01" data-bp-layer="fari"
+                   data-callout-title="Plane I · 64-Symbol 32 kHz Fixed-Point Oscillator"
+                   data-callout-body="Maps <00> (C3 = 130.813 Hz, never silent) and <01>-<15> (D Dorian D3->D5) plus <16>-<63> (48 quarter-tones up to D7 = 2349.318 Hz) into 4 ms (128-sample, 512 B) fixed-point parabolic cells so SoundOf(s) <-> Sound.Symbol() are exact inverses across CPUs."
+                   data-callout-cite="fari/wire/notation/sound.go:6-78"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="50" width="296" height="222" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="50" width="296" height="28" rx="4" fill="url(#far1-hatch-45)" />
+                  <line x1="44" y1="78" x2="340" y2="78" class="bp-line" />
+                  <text x="56" y="64" class="bp-text-label" dominant-baseline="central">1 · 64-SYMBOL PCM SCALE</text>
+                  <text x="58" y="102" class="bp-text-mono" dominant-baseline="central">SampleRate: 32,000 Hz stereo PCM</text>
+                  <text x="58" y="121" class="bp-text-mono" dominant-baseline="central">Rapid cell: 128 samp (4 ms / 512 B)</text>
+                  <text x="58" y="140" class="bp-text-mono" dominant-baseline="central">&lt;00&gt;: C3 130.813 Hz (distinct tone)</text>
+                  <text x="58" y="159" class="bp-text-mono" dominant-baseline="central">&lt;01&gt;..&lt;15&gt;: D Dorian D3 -&gt; D5</text>
+                  <text x="58" y="178" class="bp-text-mono" dominant-baseline="central">&lt;16&gt;..&lt;63&gt;: 48 steps -&gt; D7 2349 Hz</text>
+                  <line x1="58" y1="196" x2="326" y2="196" class="bp-line-dashed" />
+                  <text x="58" y="216" class="bp-text-sub" dominant-baseline="central">SoundOf(s) &lt;-&gt; Symbol() lossless</text>
+                  <text x="58" y="246" class="bp-text-stamp" dominant-baseline="central">64^5 = 1,073,741,824 PATTERNS</text>
+                  <g class="bp-callout-pin" transform="translate(324,64)"><circle r="10" /><text>1</text></g>
+                </g>
+
+                <!-- Box [2]: RIFF/RF64 Stereo & 16-Voice Choir -->
+                <g data-callout="02" data-bp-layer="fari"
+                   data-callout-title="Plane I · Reversible RIFF/RF64 WAV, WriteTokens & 16-Voice Choir"
+                   data-callout-body="Writes 41-byte logical header ('fari\x01' + uint32 len + 32 B SHA-256) with nibbles across L/R ears and WriteTokens mapping all 65,536 uint16 values (2 x 4 ms cells = 8 ms). Sustained duet uses 300 ms beat + 67 ms ear reflection; ChoirHarmony mixes up to 16 voices with sqrt(count) panning."
+                   data-callout-cite="fari/wire/score/{acoustic,score,choir}.go"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="298" width="296" height="222" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="298" width="296" height="28" rx="4" fill="url(#far1-hatch-45)" />
+                  <line x1="44" y1="326" x2="340" y2="326" class="bp-line" />
+                  <text x="56" y="312" class="bp-text-label" dominant-baseline="central">2 · RIFF/RF64 &amp; 16-VOICE CHOIR</text>
+                  <text x="58" y="350" class="bp-text-mono" dominant-baseline="central">Header: "fari\x01" + len + SHA-256</text>
+                  <text x="58" y="369" class="bp-text-mono" dominant-baseline="central">Bytes: high L / low R (4 ms cells)</text>
+                  <text x="58" y="388" class="bp-text-mono" dominant-baseline="central">WriteTokens: 65,536 uint16 (8 ms)</text>
+                  <text x="58" y="407" class="bp-text-mono" dominant-baseline="central">Duet: 300 ms pulse · 67 ms reflect</text>
+                  <text x="58" y="426" class="bp-text-mono" dominant-baseline="central">ChoirHarmony: 16 voices (pan cos/sin)</text>
+                  <line x1="58" y1="446" x2="326" y2="446" class="bp-line-dashed" />
+                  <text x="58" y="466" class="bp-text-sub" dominant-baseline="central">Voice A mallet (tri) / B reed (sin)</text>
+                  <text x="58" y="494" class="bp-text-stamp" dominant-baseline="central">EPHEMERAL SALTS OMITTED</text>
+                  <g class="bp-callout-pin" transform="translate(324,312)"><circle r="10" /><text>2</text></g>
+                </g>
+
+                <!-- Connectors Plane I <-> Plane II -->
+                <line x1="340" y1="160" x2="372" y2="160" class="bp-wire-fr" marker-start="url(#far1-arrow-fr)" marker-end="url(#far1-arrow-fr)" />
+                <line x1="340" y1="408" x2="372" y2="408" class="bp-wire-fr" marker-end="url(#far1-arrow-fr)" />
+
+                <!-- Box [3]: Nine Frame Kinds & Self-Hosted stream_policy.fari -->
+                <g data-callout="03" data-bp-layer="fari"
+                   data-callout-title="Plane II · Nine Frame Kinds & Self-Hosted stream_policy.fari"
+                   data-callout-body="Compiles the wire grammar checker's own policy rules from checked Fari 4 (stream_policy.fari -> generated Go file): exports check_frame, advance_effect, check_finish, and Checker.Join atomic OR-join on answered bits across conditional branches."
+                   data-callout-cite="fari/wire/grammar/stream_policy.fari"
+                   data-callout-badge="VERIFIED">
+                  <rect x="372" y="50" width="296" height="222" rx="4" class="bp-box-filled" />
+                  <rect x="372" y="50" width="296" height="28" rx="4" fill="url(#far1-hatch-45)" />
+                  <line x1="372" y1="78" x2="668" y2="78" class="bp-line" />
+                  <text x="384" y="64" class="bp-text-label" dominant-baseline="central">3 · 9 KINDS &amp; SELF-HOSTED POLICY</text>
+                  <text x="386" y="102" class="bp-text-mono" dominant-baseline="central">Utter: say (256 v0 / 4,096 v1)</text>
+                  <text x="386" y="121" class="bp-text-mono" dominant-baseline="central">Stream: part -&gt; end | cancel (65k)</text>
+                  <text x="386" y="140" class="bp-text-mono" dominant-baseline="central">Repair: which -&gt; clarify (affine 1)</text>
+                  <text x="386" y="159" class="bp-text-mono" dominant-baseline="central">Cite/Train: echo, refer, teach</text>
+                  <line x1="386" y1="176" x2="654" y2="176" class="bp-line-dashed" />
+                  <text x="386" y="196" class="bp-text-mono" dominant-baseline="central">stream_policy.fari -&gt; checked Go</text>
+                  <text x="386" y="216" class="bp-text-sub" dominant-baseline="central">Checker.Join: atomic OR + rollback</text>
+                  <text x="386" y="246" class="bp-text-stamp" dominant-baseline="central">VERIFIED BEFORE SIGNING</text>
+                  <g class="bp-callout-pin" transform="translate(652,64)"><circle r="10" /><text>3</text></g>
+                </g>
+
+                <!-- Box [4]: 3-Plane Isolation Firewall -->
+                <g data-callout="04" data-bp-layer="fari nexum"
+                   data-callout-title="Plane II · Framing != Meaning != Authority Isolation Firewall"
+                   data-callout-body="Explicit architectural invariant across Fari docs and runtime: a verified Fari root proves byte identity, signer, order, and causal parent pointers only. Meaning belongs to the pinned 64-hex bundle; authority requires an independent Nexum TaskLease and host sandbox."
+                   data-callout-cite="fari/wire/stream/stream.go:1-4,276-284"
+                   data-callout-badge="VERIFIED">
+                  <rect x="372" y="298" width="296" height="222" rx="4" class="bp-box-filled" />
+                  <rect x="372" y="298" width="296" height="28" rx="4" fill="url(#far1-hatch-cross)" />
+                  <line x1="372" y1="326" x2="668" y2="326" class="bp-line" />
+                  <text x="384" y="312" class="bp-text-label" dominant-baseline="central">4 · THREE-PLANE FIREWALL</text>
+                  <text x="386" y="350" class="bp-text-mono" dominant-baseline="central">Framing: order, id, causal edges</text>
+                  <text x="386" y="369" class="bp-text-mono" dominant-baseline="central">Meaning: pinned 64-hex bundle SHA</text>
+                  <text x="386" y="388" class="bp-text-mono" dominant-baseline="central">Authority: Nexum TaskLease + Host</text>
+                  <line x1="386" y1="406" x2="654" y2="406" class="bp-line-dashed" />
+                  <text x="386" y="426" class="bp-text-sub" dominant-baseline="central">Fari 4 type judgment (02-kernel):</text>
+                  <text x="386" y="446" class="bp-text-mono" dominant-baseline="central">S;K;Phi;G;D;p |- e =&gt; T &gt; X ! e @B</text>
+                  <text x="386" y="466" class="bp-text-sub" dominant-baseline="central">Answer = Affine | Tail = Linear</text>
+                  <text x="386" y="494" class="bp-text-stamp" dominant-baseline="central">NEVER GRANTS HOST PERMISSION</text>
+                  <g class="bp-callout-pin" transform="translate(652,312)"><circle r="10" /><text>4</text></g>
+                </g>
+
+                <!-- Connectors Plane II -> Plane III -->
+                <line x1="668" y1="160" x2="700" y2="160" class="bp-wire-nx" marker-end="url(#far1-arrow-nx)" />
+                <line x1="668" y1="408" x2="700" y2="408" class="bp-wire-cl" marker-end="url(#far1-arrow-cl)" />
+
+                <!-- Box [5]: v0 vs v1 Domain Separation -->
+                <g data-callout="05" data-bp-layer="fari nexum"
+                   data-callout-title="Plane III · Cryptographic Separation Between v0 and v1 Streams"
+                   data-callout-body="fari/stream/v1 lifts source, frame, stream, actor (64 -> 16,384), and ticket (256 -> 65,536) bounds 16x-256x over v0. Both ledger ID and Scope hash the protocol string, plus Comlink DC frames prepend 'fari/stream/v0\n' vs 'v1\n', making cross-version replay impossible."
+                   data-callout-cite="fari/wire/stream/stream.go:28-43,96-118"
+                   data-callout-badge="VERIFIED">
+                  <rect x="700" y="50" width="296" height="222" rx="4" class="bp-box-filled" />
+                  <rect x="700" y="50" width="296" height="28" rx="4" fill="url(#far1-hatch-45)" />
+                  <line x1="700" y1="78" x2="996" y2="78" class="bp-line" />
+                  <text x="712" y="64" class="bp-text-label" dominant-baseline="central">5 · V0 VS V1 DOMAIN GATE</text>
+                  <text x="714" y="102" class="bp-text-mono" dominant-baseline="central">v0 (fari 1): 1 MiB src · 2 KiB env</text>
+                  <text x="714" y="121" class="bp-text-mono" dominant-baseline="central">v1 (fari 2/3): 16 MiB · 32 KiB</text>
+                  <text x="714" y="140" class="bp-text-mono" dominant-baseline="central">Actors: 64 -&gt; 16,384 (256x scale)</text>
+                  <text x="714" y="159" class="bp-text-mono" dominant-baseline="central">Ledger = Hash([proto, callID, b])</text>
+                  <line x1="714" y1="176" x2="982" y2="176" class="bp-line-dashed" />
+                  <text x="714" y="196" class="bp-text-mono" dominant-baseline="central">DC prefix: "fari/stream/v0\n" | v1</text>
+                  <text x="714" y="216" class="bp-text-sub" dominant-baseline="central">v0 frames fail closed on v1 replica</text>
+                  <text x="714" y="246" class="bp-text-stamp" dominant-baseline="central">FROZEN V0 + ISOLATED V1</text>
+                  <g class="bp-callout-pin" transform="translate(980,64)"><circle r="10" /><text>5</text></g>
+                </g>
+
+                <!-- Box [6]: Compact JSON, Nexum decision.Graph & Comlink Adapter -->
+                <g data-callout="06" data-bp-layer="nexum comlink"
+                   data-callout-title="Plane III · Compact JSON Envelopes & nexum/v3/decision.Graph"
+                   data-callout-body="Receivers re-marshal compact JSON envelopes and enforce byte equality (rejecting null tokens) before appending causal edges (Head(author), last, replyTo) into nexum/v3/decision.Graph. Decision(id) exposes detached commitments without tokens or 16-byte salts."
+                   data-callout-cite="fari/wire/link/decision.go:44-116"
+                   data-callout-badge="VERIFIED">
+                  <rect x="700" y="298" width="296" height="222" rx="4" class="bp-box-filled" />
+                  <rect x="700" y="298" width="296" height="28" rx="4" fill="url(#far1-hatch-45)" />
+                  <line x1="700" y1="326" x2="996" y2="326" class="bp-line" />
+                  <text x="712" y="312" class="bp-text-label" dominant-baseline="central">6 · NEXUM DECISION.GRAPH</text>
+                  <text x="714" y="350" class="bp-text-mono" dominant-baseline="central">Canonical JSON: exact re-marshal</text>
+                  <text x="714" y="369" class="bp-text-mono" dominant-baseline="central">Edges: Head(author), last, replyTo</text>
+                  <text x="714" y="388" class="bp-text-mono" dominant-baseline="central">Decision(id): omits tokens &amp; salt</text>
+                  <text x="714" y="407" class="bp-text-mono" dominant-baseline="central">Comlink DC: comlink.Bind(s, phone)</text>
+                  <text x="714" y="426" class="bp-text-mono" dominant-baseline="central">PairPool 16,384: 288 delta FDs</text>
+                  <line x1="714" y1="446" x2="982" y2="446" class="bp-line-dashed" />
+                  <text x="714" y="466" class="bp-text-sub" dominant-baseline="central">Uncertain Send (ID!=""): new call</text>
+                  <text x="714" y="494" class="bp-text-stamp" dominant-baseline="central">COMLINK BINARY TRANSPORT</text>
+                  <g class="bp-callout-pin" transform="translate(980,312)"><circle r="10" /><text>6</text></g>
+                </g>
+
+                <!-- Bottom invariant summary bar -->
+                <rect x="44" y="528" width="952" height="22" rx="3" class="bp-box-tint" />
+                <text x="520" y="539" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">SCALE PARITY: 256-BYTE CANONICAL V0 &lt;= 1,805 B | 4,096-TOKEN V1 = 24,860 B (+15 B NECTERE PREFIX) | REVERSIBLE 32 KHZ PCM</text>
+              </svg>
+            </div>
+          </div>
+
+          <div class="bp-callout-panel" aria-live="polite">
+            <span class="bp-callout-index" data-callout-out="index">01</span>
+            <div class="bp-callout-content">
+              <h4 data-callout-out="title"></h4>
+              <p data-callout-out="body"></p>
+            </div>
+            <div class="bp-callout-meta">
+              <span class="bp-callout-cite" data-callout-out="cite"></span>
+              <span class="bp-callout-badge" data-callout-out="badge">VERIFIED</span>
+            </div>
+          </div>
+
+          <div class="bp-legend">
+            <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Acoustic / Grammar Plane</span>
+            <span class="bp-legend-item"><span class="bp-legend-line nx"></span> Nexum decision.Graph</span>
+            <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Comlink Binary Channel</span>
+            <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Isolation / Pre-Sign Gate</span>
+          </div>
+
+          <div class="bp-title-block">
+            <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">FARI THREE-PLANE ENGINE</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-FAR-001</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · ORTHO</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">v1 / F4 · 1 OF 4</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">SOURCE VERIFIED</span></div>
+          </div>
+        </section>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════
+           DWG CAT-FAR-002: FARIC MULTI-TARGET COMPILER FOUNDRY
+           ══════════════════════════════════════════════════════════════════ -->
+      <section id="plate-02" class="section" aria-label="Plate 02 faric Multi-Target Compiler Foundry">
+        <section class="bp-sheet" data-bp-id="cat-far-002" data-bp-theme="cyanotype" aria-label="DWG CAT-FAR-002">
+          <div class="bp-toolbar">
+            <div class="bp-toolbar-group">
+              <span class="bp-plate-tag">DWG CAT-FAR-002</span>
+              <span class="bp-plate-title">faric Multi-Target Compiler Foundry &amp; Supported Outputs</span>
+            </div>
+            <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+            <div class="bp-toolbar-group">
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+              <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+              <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+              <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+              <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+            </div>
+          </div>
+
+          <div class="bp-viewport">
+            <div class="bp-stage">
+              <svg viewBox="0 0 1040 620" role="img" aria-label="CAT-FAR-002 faric Multi-Target Compiler Foundry Schematic">
+                <defs>
+                  <pattern id="far2-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                  </pattern>
+                  <pattern id="far2-hatch-cross" width="10" height="10" patternUnits="userSpaceOnUse">
+                    <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke" />
+                    <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.55" />
+                  </pattern>
+                  <marker id="far2-arrow-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr" />
+                  </marker>
+                  <marker id="far2-arrow-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                  </marker>
+                  <marker id="far2-arrow-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp" />
+                  </marker>
+                </defs>
+
+                <rect x="14" y="14" width="1012" height="592" class="bp-frame" />
+                <rect x="22" y="22" width="996" height="576" class="bp-frame-inner" />
+                <text x="184" y="10" class="bp-text-dimension" text-anchor="middle">1 · KERNEL &amp; DISPATCH (WIRE/CMD/FARIC)</text>
+                <text x="506" y="10" class="bp-text-dimension" text-anchor="middle">2 · NATIVE GO, WEB &amp; STATIC TARGETS</text>
+                <text x="842" y="10" class="bp-text-dimension" text-anchor="middle">3 · SWIFT/CSS, RUST (F1–3) &amp; TABLE INTEROP</text>
+                <text x="8" y="175" class="bp-text-dimension" text-anchor="middle">A</text>
+                <text x="8" y="450" class="bp-text-dimension" text-anchor="middle">B</text>
+
+                <!-- Col 1 [1]: Fari 4 Kernel & CoreRecheck -->
+                <g data-callout="01" data-bp-layer="fari"
+                   data-callout-title="Fari 4 Multi-Package Kernel & Independent CoreRecheck"
+                   data-callout-body="Fari 4 (`fari 4` header) runs syntax -> core -> mandatory CoreRecheck (type inference disabled!) -> bounds (O(R*D) column-split solver) -> uses (Linear/Affine/IFC) -> spelling (4 SHA-256 content identities) before emitting any backend target."
+                   data-callout-cite="fari/wire/fari4/fari4.go"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="50" width="280" height="250" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="50" width="280" height="28" rx="4" fill="url(#far2-hatch-45)" />
+                  <line x1="44" y1="78" x2="324" y2="78" class="bp-line" />
+                  <text x="56" y="64" class="bp-text-label" dominant-baseline="central">1 · FARI 4 &amp; CORERECHECK</text>
+                  <text x="58" y="102" class="bp-text-mono" dominant-baseline="central">S;K;Phi;G;D;p |- e =&gt; T &gt; X ! e@B</text>
+                  <text x="58" y="121" class="bp-text-mono" dominant-baseline="central">CoreRecheck: inference OFF check</text>
+                  <text x="58" y="140" class="bp-text-mono" dominant-baseline="central">Bounds: O(R*D) col-split solver</text>
+                  <text x="58" y="159" class="bp-text-mono" dominant-baseline="central">Uses: Linear / Affine / IFC</text>
+                  <text x="58" y="178" class="bp-text-mono" dominant-baseline="central">Spelling: 4 SHA-256 identities</text>
+                  <line x1="58" y1="196" x2="310" y2="196" class="bp-line-dashed" />
+                  <text x="58" y="216" class="bp-text-mono" dominant-baseline="central">Zero ambient I/O or shell escapes</text>
+                  <text x="58" y="235" class="bp-text-sub" dominant-baseline="central">Bounded loops &amp; actor tables</text>
+                  <text x="58" y="274" class="bp-text-stamp" dominant-baseline="central">CHECKED BEFORE ANY TARGET</text>
+                  <g class="bp-callout-pin" transform="translate(308,64)"><circle r="10" /><text>1</text></g>
+                </g>
+
+                <!-- Col 1 [2]: CLI Dispatcher inside fari/wire/cmd/faric -->
+                <g data-callout="02" data-bp-layer="fari"
+                   data-callout-title="Unified CLI Foundry in fari/wire/cmd/faric (+ farisite, faritime)"
+                   data-callout-body="faric lives directly in WillBeebe/fari under wire/cmd/faric/main.go. Subcommands include check (-wav encode / -o decode round-trip), explain -json, plus companion farisite (pure-Go site builder/checker) and faritime (.ftm/.fgi CLI)."
+                   data-callout-cite="fari/wire/cmd/faric/main.go"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="324" width="280" height="226" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="324" width="280" height="28" rx="4" fill="url(#far2-hatch-45)" />
+                  <line x1="44" y1="352" x2="324" y2="352" class="bp-line" />
+                  <text x="56" y="338" class="bp-text-label" dominant-baseline="central">2 · FARIC DISPATCHER</text>
+                  <text x="58" y="376" class="bp-text-mono" dominant-baseline="central">Path: fari/wire/cmd/faric/main.go</text>
+                  <text x="58" y="395" class="bp-text-mono" dominant-baseline="central">check: -wav encode / -o decode</text>
+                  <text x="58" y="414" class="bp-text-mono" dominant-baseline="central">explain -json: effects &amp; bounds</text>
+                  <text x="58" y="433" class="bp-text-mono" dominant-baseline="central">fari4_gate.go: F1-3 vs F4 route</text>
+                  <line x1="58" y1="454" x2="310" y2="454" class="bp-line-dashed" />
+                  <text x="58" y="474" class="bp-text-sub" dominant-baseline="central">farisite: pure-Go site builder</text>
+                  <text x="58" y="493" class="bp-text-sub" dominant-baseline="central">faritime: Gorilla .ftm / .fgi CLI</text>
+                  <text x="58" y="526" class="bp-text-stamp" dominant-baseline="central">GOFMT-CANONICAL EMITTER</text>
+                  <g class="bp-callout-pin" transform="translate(308,338)"><circle r="10" /><text>2</text></g>
+                </g>
+
+                <!-- Vertical internal link [1] -> [2] -->
+                <line x1="184" y1="300" x2="184" y2="322" class="bp-wire-fr" marker-end="url(#far2-arrow-fr)" />
+
+                <!-- Dispatch trunk wires from Col 1 -> Col 2 -->
+                <line x1="324" y1="168" x2="354" y2="168" class="bp-wire-fr" marker-end="url(#far2-arrow-fr)" />
+                <line x1="324" y1="432" x2="354" y2="432" class="bp-wire-nc" marker-end="url(#far2-arrow-nc)" />
+
+                <!-- Col 2 [3]: Go, -package, -html, Table, Motion, Game -->
+                <g data-callout="03" data-bp-layer="fari"
+                   data-callout-title="Native & Standalone Static Targets (Go, HTML, Table, Motion, Game)"
+                   data-callout-body="go exec & -package emit zero-dep stdlib Go (218.8 us CompileGoLibrary in Fari 2). go -html emits fari.html/1-2 (<=256 state/event pairs). table emits deterministic fari.table/1 JSON (<=4,096 rows). animation, canvas, and game emit bounded client or Go programs."
+                   data-callout-cite="fari/docs/fari4/{09-compiler,html,table,motion,game}.md"
+                   data-callout-badge="VERIFIED">
+                  <rect x="356" y="50" width="300" height="238" rx="4" class="bp-box-filled" />
+                  <rect x="356" y="50" width="300" height="28" rx="4" fill="url(#far2-hatch-45)" />
+                  <line x1="356" y1="78" x2="656" y2="78" class="bp-line" />
+                  <text x="368" y="64" class="bp-text-label" dominant-baseline="central">3 · GO / HTML / TABLE / GAME</text>
+                  <text x="370" y="102" class="bp-text-mono" dominant-baseline="central">go (exec &amp; -package): stdlib Go</text>
+                  <text x="370" y="121" class="bp-text-mono" dominant-baseline="central">go -html -package: fari.html/1-2</text>
+                  <text x="370" y="140" class="bp-text-mono" dominant-baseline="central">table: fari.table/1 (&lt;=4,096 rows)</text>
+                  <text x="370" y="159" class="bp-text-mono" dominant-baseline="central">animation / canvas: bounded JS</text>
+                  <text x="370" y="178" class="bp-text-mono" dominant-baseline="central">game: checkers &amp; tell (2M step cap)</text>
+                  <line x1="370" y1="198" x2="642" y2="198" class="bp-line-dashed" />
+                  <text x="370" y="218" class="bp-text-sub" dominant-baseline="central">Deterministic row-major SHA-256</text>
+                  <text x="370" y="237" class="bp-text-sub" dominant-baseline="central">Zero ambient I/O or shell escapes</text>
+                  <text x="370" y="264" class="bp-text-stamp" dominant-baseline="central">VERIFIED TARGET EMITTERS</text>
+                  <g class="bp-callout-pin" transform="translate(640,64)"><circle r="10" /><text>3</text></g>
+                </g>
+
+                <!-- Col 2 [4]: faric web (fari4/web/compile.go) -->
+                <g data-callout="04" data-bp-layer="fari"
+                   data-callout-title="faric web Target — Zero-JS Stdlib Go HTTP Server (wire/fari4/web)"
+                   data-callout-body="Compiles export web routes, inline SVG, bounded persistent stores (1..4,096 rows via atomic JSON), POST actions (16 KiB body cap + http.NewCrossOriginProtection), and compiled .fari CSS into a single stdlib Go HTTP server with zero client JS (CSP script-src 'none')."
+                   data-callout-cite="fari/wire/fari4/web/compile.go"
+                   data-callout-badge="VERIFIED">
+                  <rect x="356" y="312" width="300" height="238" rx="4" class="bp-box-accent" />
+                  <rect x="356" y="312" width="300" height="28" rx="4" fill="url(#far2-hatch-45)" />
+                  <line x1="356" y1="340" x2="656" y2="340" class="bp-line" />
+                  <text x="368" y="326" class="bp-text-label" dominant-baseline="central">4 · FARIC WEB SERVER TARGET</text>
+                  <text x="370" y="364" class="bp-text-mono" dominant-baseline="central">Source: wire/fari4/web/compile.go</text>
+                  <text x="370" y="383" class="bp-text-mono" dominant-baseline="central">Runtime: stdlib net/http Go server</text>
+                  <text x="370" y="402" class="bp-text-mono" dominant-baseline="central">Client JS: ZERO (script-src 'none')</text>
+                  <text x="370" y="421" class="bp-text-mono" dominant-baseline="central">Store: 1..4,096 rows (-data atomic)</text>
+                  <text x="370" y="440" class="bp-text-mono" dominant-baseline="central">CSRF: NewCrossOriginProtection +16K</text>
+                  <line x1="370" y1="460" x2="642" y2="460" class="bp-line-dashed" />
+                  <text x="370" y="480" class="bp-text-sub" dominant-baseline="central">Examples: hello.fari &amp; todo web</text>
+                  <text x="370" y="499" class="bp-text-sub" dominant-baseline="central">Compile + serve in single binary</text>
+                  <text x="370" y="528" class="bp-text-stamp" dominant-baseline="central">COMPLETE · ZERO CLIENT JS</text>
+                  <g class="bp-callout-pin" transform="translate(640,326)"><circle r="10" /><text>4</text></g>
+                </g>
+
+                <!-- Col 2 -> Col 3 bus wires -->
+                <line x1="656" y1="124" x2="686" y2="124" class="bp-wire-fr" marker-end="url(#far2-arrow-fr)" />
+                <line x1="656" y1="284" x2="686" y2="284" class="bp-wire-fr" marker-end="url(#far2-arrow-fr)" />
+                <line x1="656" y1="460" x2="686" y2="460" class="bp-wire-stamp" marker-end="url(#far2-arrow-stamp)" />
+
+                <!-- Col 3 [5]: swift & css -->
+                <g data-callout="05" data-bp-layer="fari nectere"
+                   data-callout-title="Swift 6 (Vitrum, Modus) & Deterministic CSS Targets"
+                   data-callout-body="faric swift compiles checked Fari 4 surfaces and stylesheets to zero-dependency Swift 6 (Sendable, Codable, MachineStore, AppKit NSMenu, SwiftUI) powering native macOS apps Vitrum and Modus. faric css compiles .fari stylesheets deterministically across all 11 Nectere CSS bundles (style.fari 51,568 B -> style.css 45,779 B)."
+                   data-callout-cite="fari/docs/fari4/{swift,css}.md"
+                   data-callout-badge="VERIFIED">
+                  <rect x="688" y="50" width="308" height="148" rx="4" class="bp-box-filled" />
+                  <rect x="688" y="50" width="308" height="28" rx="4" fill="url(#far2-hatch-45)" />
+                  <line x1="688" y1="78" x2="996" y2="78" class="bp-line" />
+                  <text x="700" y="64" class="bp-text-label" dominant-baseline="central">5 · SWIFT 6 &amp; FARI 4 CSS</text>
+                  <text x="702" y="102" class="bp-text-mono" dominant-baseline="central">swift: Sendable / AppKit / SwiftUI</text>
+                  <text x="702" y="121" class="bp-text-mono" dominant-baseline="central">Apps: Vitrum &amp; Modus macOS UIs</text>
+                  <text x="702" y="140" class="bp-text-mono" dominant-baseline="central">css: 51,568 -&gt; 45,779 B (-11.2%)</text>
+                  <text x="702" y="174" class="bp-text-stamp" dominant-baseline="central">ZERO-DEP SWIFT 6 &amp; DETERMINISTIC CSS</text>
+                  <g class="bp-callout-pin" transform="translate(980,64)"><circle r="10" /><text>5</text></g>
+                </g>
+
+                <!-- Col 3 [6]: rust Fari 1-3 only -->
+                <g data-callout="06" data-bp-layer="fari"
+                   data-callout-title="Rust + libfarirt.a Dual-Run Parity (Fari 1–3 Streams Only)"
+                   data-callout-body="Supports streams using original instructions in Fari 1–3 via C ABI (`wire/cmd/farirt`); `faric run` cross-checks Go vs Rust traces before publishing. Fari 2/3 actors & decisions require `-target go`, and all Fari 4 inputs fail closed with `F4-TARGET`."
+                   data-callout-cite="fari/wire/fari4/codegen/target.go:45-55"
+                   data-callout-badge="PARTIAL">
+                  <rect x="688" y="218" width="308" height="132" rx="4" class="bp-box-filled" />
+                  <rect x="688" y="218" width="308" height="28" rx="4" fill="url(#far2-hatch-45)" />
+                  <line x1="688" y1="246" x2="996" y2="246" class="bp-line" />
+                  <text x="700" y="232" class="bp-text-label" dominant-baseline="central">6 · RUST + C ABI (F1–3 ONLY)</text>
+                  <text x="702" y="270" class="bp-text-mono" dominant-baseline="central">libfarirt.a: dual-runner vs Go</text>
+                  <text x="702" y="289" class="bp-text-mono" dominant-baseline="central">Fari 2/3 actors: requires -target go</text>
+                  <text x="702" y="308" class="bp-text-mono" dominant-baseline="central">Fari 4 input: diagnostic F4-TARGET</text>
+                  <text x="702" y="332" class="bp-text-stamp" dominant-baseline="central">PARTIAL BY DESIGN (STREAMS)</text>
+                  <g class="bp-callout-pin" transform="translate(980,232)"><circle r="10" /><text>6</text></g>
+                </g>
+
+                <!-- Col 3 [7]: TABLE INTEROP & EXTERNAL CONSUMERS -->
+                <g data-callout="07" data-bp-layer="fari"
+                   data-callout-title="External Consumers & Deterministic faric table Interop"
+                   data-callout-body="faric currently emits Go, Rust (Fari 1–3 streams), Swift 6, web HTTP servers, single-page HTML, CSS, table JSON, animation, canvas, and game outputs. External scripts in Python or JavaScript consume deterministic `faric table` (`fari.table/1`, <=4,096 rows, row-major SHA-256) JSON directly without executing Fari or invoking faric."
+                   data-callout-cite="fari/docs/fari4/table.md"
+                   data-callout-badge="VERIFIED">
+                  <rect x="688" y="370" width="308" height="180" rx="4" class="bp-box-dashed" />
+                  <rect x="688" y="370" width="308" height="30" rx="4" fill="url(#far2-hatch-cross)" />
+                  <line x1="688" y1="400" x2="996" y2="400" class="bp-line" />
+                  <text x="700" y="385" class="bp-text-stamp" dominant-baseline="central">7 · TABLE JSON &amp; DATA INTEROP</text>
+                  <text x="702" y="424" class="bp-text-mono" dominant-baseline="central">Outputs: Go, Rust*, Swift, Web, CSS</text>
+                  <text x="702" y="443" class="bp-text-sub" dominant-baseline="central">+ Table, Animation, Canvas, Game</text>
+                  <text x="702" y="462" class="bp-text-sub" dominant-baseline="central">Contract: faric table (fari.table/1)</text>
+                  <text x="702" y="481" class="bp-text-sub" dominant-baseline="central">External readers (Py/JS) parse JSON</text>
+                  <text x="702" y="500" class="bp-text-mono" dominant-baseline="central">Deterministic row-major SHA-256</text>
+                  <text x="702" y="528" class="bp-text-stamp" dominant-baseline="central">READ WITHOUT EXECUTING FARI</text>
+                  <g class="bp-callout-pin" transform="translate(980,385)"><circle r="10" /><text>7</text></g>
+                </g>
+
+                <rect x="44" y="564" width="952" height="22" rx="3" class="bp-box-tint" />
+                <text x="520" y="575" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">FARIC TARGETS: GO · GO -PACKAGE · GO -HTML · WEB · SWIFT · CSS · TABLE · ANIMATION · CANVAS · GAME · RUST (F1–3)</text>
+              </svg>
+            </div>
+          </div>
+
+          <div class="bp-callout-panel" aria-live="polite">
+            <span class="bp-callout-index" data-callout-out="index">01</span>
+            <div class="bp-callout-content">
+              <h4 data-callout-out="title"></h4>
+              <p data-callout-out="body"></p>
+            </div>
+            <div class="bp-callout-meta">
+              <span class="bp-callout-cite" data-callout-out="cite"></span>
+              <span class="bp-callout-badge" data-callout-out="badge">VERIFIED</span>
+            </div>
+          </div>
+
+          <div class="bp-legend">
+            <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Checked Pipeline</span>
+            <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Zero-JS Web / Swift</span>
+            <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Target Output / Table Bridge</span>
+            <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Data Interop Boundary</span>
+          </div>
+
+          <div class="bp-title-block">
+            <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">FARIC COMPILER FOUNDRY</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-FAR-002</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · PIPELINE</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">F4 / GO+WEB · 2 OF 4</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">WEB + SWIFT + CSS DONE</span></div>
+          </div>
+        </section>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════
+           DWG CAT-FAR-003: HOT CONFIG, GORILLA MEMORY (.FTM/FGI1) & UI
+           ══════════════════════════════════════════════════════════════════ -->
+      <section id="plate-03" class="section" aria-label="Plate 03 Config, Gorilla Memory & UI Pipeline">
+        <section class="bp-sheet" data-bp-id="cat-far-003" data-bp-theme="cyanotype" aria-label="DWG CAT-FAR-003">
+          <div class="bp-toolbar">
+            <div class="bp-toolbar-group">
+              <span class="bp-plate-tag">DWG CAT-FAR-003</span>
+              <span class="bp-plate-title">Hot-Swappable Config, Gorilla Memory (.ftm/FGI1) &amp; UI Pipeline</span>
+            </div>
+            <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+            <div class="bp-toolbar-group">
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+              <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+              <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+              <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+              <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+            </div>
+          </div>
+
+          <div class="bp-viewport">
+            <div class="bp-stage">
+              <svg viewBox="0 0 1040 580" role="img" aria-label="CAT-FAR-003 Hot-Swappable Config, Gorilla Memory (.ftm/FGI1), and Fari 4 UI Pipeline">
+                <defs>
+                  <pattern id="far3-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                  </pattern>
+                  <pattern id="far3-stipple" width="8" height="8" patternUnits="userSpaceOnUse">
+                    <circle cx="2" cy="2" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                    <circle cx="6" cy="6" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                  </pattern>
+                  <marker id="far3-arrow-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr" />
+                  </marker>
+                  <marker id="far3-arrow-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                  </marker>
+                  <marker id="far3-arrow-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp" />
+                  </marker>
+                </defs>
+
+                <rect x="14" y="14" width="1012" height="552" class="bp-frame" />
+                <rect x="22" y="22" width="996" height="536" class="bp-frame-inner" />
+                <text x="272" y="10" class="bp-text-dimension" text-anchor="middle">1 · FARI 4 UI / HOT CONFIG</text>
+                <text x="764" y="10" class="bp-text-dimension" text-anchor="middle">2 · FARIUI REUSE / FGI1 SEEK</text>
+                <text x="8" y="118" class="bp-text-dimension" text-anchor="middle">A</text>
+                <text x="8" y="278" class="bp-text-dimension" text-anchor="middle">B</text>
+                <text x="8" y="454" class="bp-text-dimension" text-anchor="middle">C</text>
+
+                <!-- Row A Left [1]: faricss Pipeline -->
+                <g data-callout="01" data-bp-layer="fari nectere"
+                   data-callout-title="Fari 4 Stylesheet Compiler — style.fari -> style.css (11 Nectere Bundles)"
+                   data-callout-body="Nectere's site/style.fari (51,568 B, 2,318 L, 326 rules, 95 tokens, 6 media, 12 keyframes) compiles cleanly to style.css (45,779 B, 1,995 L). Across 274 tracked .fari files, faricss compiles all 11 CSS bundles with ZERO hand-written CSS remaining in Nectere."
+                   data-callout-cite="nectere/Makefile:35-47; nectere/docs/fari.md:15-19"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="46" width="456" height="142" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="46" width="456" height="28" rx="4" fill="url(#far3-hatch-45)" />
+                  <line x1="44" y1="74" x2="500" y2="74" class="bp-line" />
+                  <text x="56" y="60" class="bp-text-label" dominant-baseline="central">1 · STYLE.FARI &rarr; STYLE.CSS (11 BUNDLES)</text>
+                  <text x="58" y="96" class="bp-text-mono" dominant-baseline="central">style.fari: 51,568 B, 2,318 L, 326 rules, 95 tokens</text>
+                  <text x="58" y="116" class="bp-text-mono" dominant-baseline="central">-&gt; style.css: 45,779 B, 1,995 L (-11.2% size)</text>
+                  <text x="58" y="136" class="bp-text-sub" dominant-baseline="central">274 tracked .fari files · 0 hand-written CSS left</text>
+                  <text x="58" y="166" class="bp-text-stamp" dominant-baseline="central">FARICSS DETERMINISTIC LF BUILD</text>
+                  <g class="bp-callout-pin" transform="translate(484,60)"><circle r="10" /><text>1</text></g>
+                </g>
+
+                <line x1="500" y1="117" x2="534" y2="117" class="bp-wire-nc" marker-end="url(#far3-arrow-nc)" />
+
+                <!-- Row A Right [2]: fariui 16 Surfaces & 64/64 DOM Preservation -->
+                <g data-callout="02" data-bp-layer="nectere fari"
+                   data-callout-title="fariui (16 Surfaces) & 64 / 64 DOM Node Reuse Benchmark"
+                   data-callout-body="manifest.json (12,715 B) & plans.json (37,799 B) freeze 16 Fari 4 HTML surfaces into /app-fari.js verified in browser via Web Crypto SHA-256. Chromium benchmark (64 buttons): 64/64 original buttons preserved on toggle (vs 0/64 legacy) and 34% faster layout-read updates (0.167 ms vs 0.254 ms)."
+                   data-callout-cite="nectere/benchmarks/ui-memory/fari-steps.md:13-28"
+                   data-callout-badge="VERIFIED">
+                  <rect x="536" y="46" width="460" height="142" rx="4" class="bp-box-filled" />
+                  <rect x="536" y="46" width="460" height="28" rx="4" fill="url(#far3-hatch-45)" />
+                  <line x1="536" y1="74" x2="996" y2="74" class="bp-line" />
+                  <text x="548" y="60" class="bp-text-label" dominant-baseline="central">2 · FARIUI (16 SURFACES) &amp; 64/64 DOM REUSE</text>
+                  <text x="550" y="96" class="bp-text-mono" dominant-baseline="central">16 surfaces (2 html/1, 14 html/2) -&gt; FariContractSHA256</text>
+                  <text x="550" y="116" class="bp-text-mono" dominant-baseline="central">Buttons preserved on toggle: 64/64 vs 0/64 legacy</text>
+                  <text x="550" y="136" class="bp-text-sub" dominant-baseline="central">Update w/ layout read: 0.167 ms vs 0.254 ms (34% faster)</text>
+                  <text x="550" y="166" class="bp-text-stamp" dominant-baseline="central">WEB CRYPTO PINNED IN /APP-FARI.JS</text>
+                  <g class="bp-callout-pin" transform="translate(980,60)"><circle r="10" /><text>2</text></g>
+                </g>
+
+                <!-- Row B Full Width [3]: Hot-Swappable Spoken Config -->
+                <g data-callout="03" data-bp-layer="fari nectere"
+                   data-callout-title="Hot-Swappable Spoken Config (74 Guides, 11 Tapers, 0600 Policy)"
+                   data-callout-body="Validated updates render to canonical Fari 2 .fari files, write atomically to $XDG_CONFIG_HOME/nectere/model-tapers/bundle.json alongside a domain-separated SHA-256 hash-chained log (overlay-history.jsonl), and swap live into memory WITHOUT invoking faric at runtime. recording.fari (0600) polls every 0.5s with 2s TTL and fails closed."
+                   data-callout-cite="nectere/docs/model-tapers.md:3-118; docs/fari.md:285-302"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="210" width="952" height="136" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="210" width="952" height="28" rx="4" fill="url(#far3-hatch-45)" />
+                  <line x1="44" y1="238" x2="996" y2="238" class="bp-line" />
+                  <line x1="518" y1="246" x2="518" y2="338" class="bp-line-dashed" />
+                  <text x="56" y="224" class="bp-text-label" dominant-baseline="central">3 · HOT-SWAPPABLE SPOKEN CONFIG (GUIDES · TAPERS · RECORDING POLICY)</text>
+                  <text x="58" y="260" class="bp-text-mono" dominant-baseline="central">Model Guides: 74 policies · 3,700 rules (guides/v1.json)</text>
+                  <text x="58" y="280" class="bp-text-mono" dominant-baseline="central">Model Tapers: 11 models · 96 cases + live .f32 flags</text>
+                  <text x="58" y="300" class="bp-text-sub" dominant-baseline="central">Overrides: NECTERE_MODEL_GUIDES / NECTERE_MODEL_TAPERS</text>
+                  <text x="534" y="260" class="bp-text-mono" dominant-baseline="central">Atomic bundle.json + SHA-256 overlay-history.jsonl</text>
+                  <text x="534" y="280" class="bp-text-mono" dominant-baseline="central">recording.fari (0600): 0.5s poll · 2s TTL (fail-closed)</text>
+                  <text x="534" y="300" class="bp-text-sub" dominant-baseline="central">Rollback snapshots/ preserved on live overlay</text>
+                  <text x="58" y="326" class="bp-text-stamp" dominant-baseline="central">SWAPS INTO MEMORY WITHOUT INVOKING FARIC AT RUNTIME</text>
+                  <g class="bp-callout-pin" transform="translate(980,224)"><circle r="10" /><text>3</text></g>
+                </g>
+
+                <!-- Row C Left [4]: Gorilla Memory (.ftm Bitstream — EXCLUSIVE TO FARI) -->
+                <g data-callout="04" data-bp-layer="fari"
+                   data-callout-title="Gorilla Memory (.ftm) — Exclusive to Fari (Absent in Nectere/Nexum/Comlink)"
+                   data-callout-body="Compresses 4 little-endian 64-bit fields/row (ns delta-of-delta + 3 XOR windows). Phase XI v2 shrinks 541,696 -> 241,248 B (14.25 B/event, 2.25x); Mixed 8.39M events reaches 3.51x (9.11 B/ev, Go 50.53 / Rust 66.96 Mev/s); regular synthetic 1024-row reaches 48.30x (~0.66 B/ev). Note: Nexum's NXOR\x01 is Paillier OR-proof, NOT Gorilla."
+                   data-callout-cite="fari/bench/timeline/README.md:9-33"
+                   data-callout-badge="NUANCED">
+                  <rect x="44" y="368" width="456" height="172" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="368" width="456" height="28" rx="4" fill="url(#far3-stipple)" />
+                  <line x1="44" y1="396" x2="500" y2="396" class="bp-line" />
+                  <text x="56" y="382" class="bp-text-label" dominant-baseline="central">4 · GORILLA MEMORY .FTM (FARI ONLY)</text>
+                  <text x="58" y="420" class="bp-text-mono" dominant-baseline="central">Layout: 4x 64-bit (ns delta-of-delta + 3 XOR)</text>
+                  <text x="58" y="440" class="bp-text-mono" dominant-baseline="central">Phase XI v2: 14.25 B/ev (2.25x · 541K -&gt; 241K)</text>
+                  <text x="58" y="460" class="bp-text-mono" dominant-baseline="central">Regular synthetic: 24.74x -&gt; 48.30x (~0.66 B/ev)</text>
+                  <text x="58" y="480" class="bp-text-mono" dominant-baseline="central">Mixed 8.39M: 3.51x (Go 50.53 / Rust 66.96 M/s)</text>
+                  <text x="58" y="514" class="bp-text-stamp" dominant-baseline="central">NOT IN NECTERE/NEXUM (NXOR\x01 != GORILLA)</text>
+                  <g class="bp-callout-pin" transform="translate(484,382)"><circle r="10" /><text>4</text></g>
+                </g>
+
+                <line x1="500" y1="454" x2="534" y2="454" class="bp-wire-fr" marker-end="url(#far3-arrow-fr)" />
+
+                <!-- Row C Right [5]: FGI1 255x Selective Seek & Stream8 -->
+                <g data-callout="05" data-bp-layer="fari"
+                   data-callout-title="FGI1 Indexed Seek (255x Faster) & Ext4 Durable Stream8 Append"
+                   data-callout-body="FGI1 index skips straight to 16-row pages: 256 random queries on 1,048,576 events complete in 169.8 us (Go) / 171.3 us (Rust) vs 43,280.9 / 31,216.2 us full decode — 255x faster in Go (fari/docs/gorilla.md:77-84). Ext4 durable Stream8 holds 1.002 ms (736 prior rows) to 1.014 ms (65,536 rows) at 944 B/op."
+                   data-callout-cite="fari/docs/gorilla.md:77-84; bench/timeline/results/durable.txt"
+                   data-callout-badge="VERIFIED">
+                  <rect x="536" y="368" width="460" height="172" rx="4" class="bp-box-accent" />
+                  <rect x="536" y="368" width="460" height="28" rx="4" fill="url(#far3-stipple)" />
+                  <line x1="536" y1="396" x2="996" y2="396" class="bp-line" />
+                  <text x="548" y="382" class="bp-text-label" dominant-baseline="central">5 · FGI1 255X SEEK &amp; DURABLE STREAM8</text>
+                  <text x="550" y="420" class="bp-text-mono" dominant-baseline="central">1.05M ev FGI1 Go seek: 169.8 us vs 43,280.9 us</text>
+                  <text x="550" y="440" class="bp-text-mono" dominant-baseline="central">Speedup: 255x faster selective seek (16-row pgs)</text>
+                  <text x="550" y="460" class="bp-text-mono" dominant-baseline="central">Ext4 Stream8: 1.002 -&gt; 1.014 ms (944 B/op flat)</text>
+                  <text x="550" y="480" class="bp-text-sub" dominant-baseline="central">GOMEMLIMIT=640MiB: -43.2% RSS (-1.2% median)</text>
+                  <text x="550" y="514" class="bp-text-stamp" dominant-baseline="central">PLAINTEXT AT REST · KEEP DIR PRIVATE</text>
+                  <g class="bp-callout-pin" transform="translate(980,382)"><circle r="10" /><text>5</text></g>
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <div class="bp-callout-panel" aria-live="polite">
+            <span class="bp-callout-index" data-callout-out="index">01</span>
+            <div class="bp-callout-content">
+              <h4 data-callout-out="title"></h4>
+              <p data-callout-out="body"></p>
+            </div>
+            <div class="bp-callout-meta">
+              <span class="bp-callout-cite" data-callout-out="cite"></span>
+              <span class="bp-callout-badge" data-callout-out="badge">VERIFIED</span>
+            </div>
+          </div>
+
+          <div class="bp-legend">
+            <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Fari 4 CSS &amp; fariui DOM Reuse</span>
+            <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Gorilla .ftm / FGI1 Indexed Seek</span>
+            <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Zero-faric Runtime Config Boundary</span>
+          </div>
+
+          <div class="bp-title-block">
+            <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">CONFIG, GORILLA .FTM &amp; UI</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-FAR-003</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · STORAGE</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">v2 / FGI1 · 3 OF 4</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">255X SEEK VERIFIED</span></div>
+          </div>
+        </section>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════
+           DWG CAT-FAR-004: /LISTEN, /PLAYER, GAMES & MEMORIA SPECULATION
+           ══════════════════════════════════════════════════════════════════ -->
+      <section id="plate-04" class="section" aria-label="Plate 04 Sound Surfaces, Games & Memoria Speculation">
+        <section class="bp-sheet" data-bp-id="cat-far-004" data-bp-theme="cyanotype" aria-label="DWG CAT-FAR-004">
+          <div class="bp-toolbar">
+            <div class="bp-toolbar-group">
+              <span class="bp-plate-tag">DWG CAT-FAR-004</span>
+              <span class="bp-plate-title">Acoustic Surfaces (/listen/, /player/), Pure-Fari Games &amp; Memoria Speculation</span>
+            </div>
+            <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+            <div class="bp-toolbar-group">
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+              <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+              <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+              <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+              <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+              <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+            </div>
+          </div>
+
+          <div class="bp-viewport">
+            <div class="bp-stage">
+              <svg viewBox="0 0 1040 560" role="img" aria-label="CAT-FAR-004 Public Acoustic Surfaces, Games, BPE Tokenizer, and Memoria Speculative Memory">
+                <defs>
+                  <pattern id="far4-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                  </pattern>
+                  <pattern id="far4-stipple" width="8" height="8" patternUnits="userSpaceOnUse">
+                    <circle cx="2" cy="2" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                    <circle cx="6" cy="6" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                  </pattern>
+                  <marker id="far4-arrow-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr" />
+                  </marker>
+                  <marker id="far4-arrow-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                  </marker>
+                </defs>
+
+                <rect x="14" y="14" width="1012" height="532" class="bp-frame" />
+                <rect x="22" y="22" width="996" height="516" class="bp-frame-inner" />
+                <text x="192" y="10" class="bp-text-dimension" text-anchor="middle">1 · PUBLIC ACOUSTIC &amp; WASM</text>
+                <text x="520" y="10" class="bp-text-dimension" text-anchor="middle">2 · GAMES &amp; BPE TOKENIZER</text>
+                <text x="848" y="10" class="bp-text-dimension" text-anchor="middle">3 · MEMORIA &amp; COGITAMUS</text>
+                <text x="8" y="155" class="bp-text-dimension" text-anchor="middle">A</text>
+                <text x="8" y="405" class="bp-text-dimension" text-anchor="middle">B</text>
+
+                <!-- Col 1 Top [1]: fari.fyi/player/ WASM -->
+                <g data-callout="01" data-bp-layer="fari"
+                   data-callout-title="fari.fyi/player/ — In-Browser Go WASM Compiler & Concert-Pitch Preview"
+                   data-callout-body="Loads the exact Go checker and interpreter compiled to WASM (fari.wasm.gz) inside a Web Worker for Run trace mode, paired with FariSound Web Audio previews (60 ms bytes, 180 ms newline breath, 300 ms glyphs) across built-in examples."
+                   data-callout-cite="fari/site/player/index.html"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="48" width="296" height="218" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="48" width="296" height="28" rx="4" fill="url(#far4-hatch-45)" />
+                  <line x1="44" y1="76" x2="340" y2="76" class="bp-line" />
+                  <text x="56" y="62" class="bp-text-label" dominant-baseline="central">1 · FARI.FYI/PLAYER/ (WASM)</text>
+                  <text x="58" y="100" class="bp-text-mono" dominant-baseline="central">Binary: fari.wasm.gz (Web Worker)</text>
+                  <text x="58" y="119" class="bp-text-mono" dominant-baseline="central">Run Mode: Go checker in browser</text>
+                  <text x="58" y="138" class="bp-text-mono" dominant-baseline="central">Source Mode: FariSound concert Hz</text>
+                  <text x="58" y="157" class="bp-text-mono" dominant-baseline="central">Cadence: 60 / 180 / 300 ms steps</text>
+                  <line x1="58" y1="176" x2="326" y2="176" class="bp-line-dashed" />
+                  <text x="58" y="196" class="bp-text-sub" dominant-baseline="central">Live @ fari.fyi/player/</text>
+                  <text x="58" y="238" class="bp-text-stamp" dominant-baseline="central">ZERO EXTERNAL CLOUD RUNTIME</text>
+                  <g class="bp-callout-pin" transform="translate(324,62)"><circle r="10" /><text>1</text></g>
+                </g>
+
+                <!-- Col 1 Bottom [2]: fari.fyi/listen/ & Symphony -->
+                <g data-callout="02" data-bp-layer="fari nectere"
+                   data-callout-title="fari.fyi/listen/ (5 Soundtracks) & Nectere Symphony Engine"
+                   data-callout-body="Replays 169 retimed compiler study messages from 15 studies across 4 chapters over 03:00 in 5 modes: Comlink Classic, Symphony (D add 9 -> A add 9, 5 wavetables), All Voices (77 loops), Cathedral (8-section wordless choir, 15-petal rose), and One Throat (6 speakers)."
+                   data-callout-cite="fari/site/listen/listen.js:8-60; 01_symphony.js"
+                   data-callout-badge="VERIFIED">
+                  <rect x="44" y="298" width="296" height="218" rx="4" class="bp-box-filled" />
+                  <rect x="44" y="298" width="296" height="28" rx="4" fill="url(#far4-hatch-45)" />
+                  <line x1="44" y1="326" x2="340" y2="326" class="bp-line" />
+                  <text x="56" y="312" class="bp-text-label" dominant-baseline="central">2 · /LISTEN/ &amp; SYMPHONY ENGINE</text>
+                  <text x="58" y="350" class="bp-text-mono" dominant-baseline="central">Events: 169 msgs / 15 studies (03:00)</text>
+                  <text x="58" y="369" class="bp-text-mono" dominant-baseline="central">Modes: Classic · Symphony · All Voices</text>
+                  <text x="58" y="388" class="bp-text-mono" dominant-baseline="central">Cathedral: 8-part choir + 15 petals</text>
+                  <text x="58" y="407" class="bp-text-mono" dominant-baseline="central">One Throat: 6 speakers · 5 wavetables</text>
+                  <line x1="58" y1="428" x2="326" y2="428" class="bp-line-dashed" />
+                  <text x="58" y="448" class="bp-text-sub" dominant-baseline="central">Progression: D add 9 .. A add 9</text>
+                  <text x="58" y="488" class="bp-text-stamp" dominant-baseline="central">7 TASK STATUS ARPEGGIO FIGURES</text>
+                  <g class="bp-callout-pin" transform="translate(324,312)"><circle r="10" /><text>2</text></g>
+                </g>
+
+                <line x1="340" y1="156" x2="370" y2="156" class="bp-wire-fr" marker-end="url(#far4-arrow-fr)" />
+                <line x1="340" y1="406" x2="370" y2="406" class="bp-wire-fr" marker-end="url(#far4-arrow-fr)" />
+
+                <!-- Col 2 Top [3]: games/checkers & games/tell -->
+                <g data-callout="03" data-bp-layer="fari"
+                   data-callout-title="Pure Fari 4 Games — checkers (1,800 Games) & tell (2,231 B Ledger)"
+                   data-callout-body="games/checkers compiles pure-Fari 4 rules, features, and SGD over 1,800 self-play games into 7 weights matching against reference Decisions. games/tell compiles a browser prediction game using durable ledger[128] localStorage (2,231 B max, 0.94 decay over 40 contexts, 74.58% repeat hit rate)."
+                   data-callout-cite="fari/games/{checkers,tell}/README.md"
+                   data-callout-badge="VERIFIED">
+                  <rect x="372" y="48" width="296" height="218" rx="4" class="bp-box-filled" />
+                  <rect x="372" y="48" width="296" height="28" rx="4" fill="url(#far4-hatch-45)" />
+                  <line x1="372" y1="76" x2="668" y2="76" class="bp-line" />
+                  <text x="384" y="62" class="bp-text-label" dominant-baseline="central">3 · GAMES/CHECKERS &amp; TELL (F4)</text>
+                  <text x="386" y="100" class="bp-text-mono" dominant-baseline="central">checkers: 1,800 games -&gt; 7 weights</text>
+                  <text x="386" y="119" class="bp-text-mono" dominant-baseline="central">Harness: Fari 4 vs ref Decisions</text>
+                  <text x="386" y="138" class="bp-text-mono" dominant-baseline="central">tell: durable ledger[128] (2,231 B)</text>
+                  <text x="386" y="157" class="bp-text-mono" dominant-baseline="central">0.94 decay · 74.58% repeating hit</text>
+                  <line x1="386" y1="176" x2="654" y2="176" class="bp-line-dashed" />
+                  <text x="386" y="196" class="bp-text-sub" dominant-baseline="central">Runs 100% client-side or Go pkg</text>
+                  <text x="386" y="238" class="bp-text-stamp" dominant-baseline="central">EXPORT GAME TARGET VERIFIED</text>
+                  <g class="bp-callout-pin" transform="translate(652,62)"><circle r="10" /><text>3</text></g>
+                </g>
+
+                <!-- Col 2 Bottom [4]: fari-notation/1 Tokenizer -->
+                <g data-callout="04" data-bp-layer="fari"
+                   data-callout-title="fari-notation/1 Reproducible 512-ID BPE Tokenizer (1.0.0-rc.1)"
+                   data-callout-body="Trained strictly on 397,312 B of 4,096 synthetic trace notes with zero LLM weights: IDs 0-15 spell <00>-<15>, IDs 16-24 spell the 9 frame kinds, IDs 25-280 hold raw bytes, and 281-511 hold 231 BPE merges. LiteralNotes mode disables IDs 0-24 so untrusted prose can never spoof frame markers."
+                   data-callout-cite="fari/tokenizer/README.md:50-68"
+                   data-callout-badge="VERIFIED">
+                  <rect x="372" y="298" width="296" height="218" rx="4" class="bp-box-filled" />
+                  <rect x="372" y="298" width="296" height="28" rx="4" fill="url(#far4-hatch-45)" />
+                  <line x1="372" y1="326" x2="668" y2="326" class="bp-line" />
+                  <text x="384" y="312" class="bp-text-label" dominant-baseline="central">4 · FARI-NOTATION/1 BPE (512 ID)</text>
+                  <text x="386" y="350" class="bp-text-mono" dominant-baseline="central">IDs 0..15: &lt;00&gt;..&lt;15&gt; symbols</text>
+                  <text x="386" y="369" class="bp-text-mono" dominant-baseline="central">IDs 16..24: 9 frame tags (&lt;say&gt;..)</text>
+                  <text x="386" y="388" class="bp-text-mono" dominant-baseline="central">IDs 25..280: raw byte alphabet</text>
+                  <text x="386" y="407" class="bp-text-mono" dominant-baseline="central">IDs 281..511: 231 BPE merges</text>
+                  <line x1="386" y1="428" x2="654" y2="428" class="bp-line-dashed" />
+                  <text x="386" y="448" class="bp-text-sub" dominant-baseline="central">LiteralNotes blocks spoofed 0..24</text>
+                  <text x="386" y="488" class="bp-text-stamp" dominant-baseline="central">397,312 B CORPUS · NO WEIGHTS</text>
+                  <g class="bp-callout-pin" transform="translate(652,312)"><circle r="10" /><text>4</text></g>
+                </g>
+
+                <line x1="668" y1="156" x2="698" y2="156" class="bp-wire-nc" marker-end="url(#far4-arrow-nc)" />
+                <line x1="668" y1="406" x2="698" y2="406" class="bp-wire-nc" marker-end="url(#far4-arrow-nc)" />
+
+                <!-- Col 3 Top [5]: Memoria Adaptive Speculative Pruning -->
+                <g data-callout="05" data-bp-layer="fari"
+                   data-callout-title="Memoria (fari.fyi/memoria/) Adaptive Speculation & -89.704% Edge Pruning"
+                   data-callout-body="Across 1,000 observers on a 4,096-relay ring predicting 1,000 steps ahead, adaptive pruning slashes graph edges from 3B to 308.87M (-89.704%) and peak frontier from 2,001 to 198 while retaining 99.9938% probability mass — 999/1,000 observers alerted <=200 steps (884 on first receipt) with 99.99442% asleep."
+                   data-callout-cite="memoria/speculate/README.md:5-37"
+                   data-callout-badge="VERIFIED">
+                  <rect x="700" y="48" width="296" height="218" rx="4" class="bp-box-accent" />
+                  <rect x="700" y="48" width="296" height="28" rx="4" fill="url(#far4-stipple)" />
+                  <line x1="700" y1="76" x2="996" y2="76" class="bp-line" />
+                  <text x="712" y="62" class="bp-text-label" dominant-baseline="central">5 · MEMORIA SPECULATIVE RING</text>
+                  <text x="714" y="100" class="bp-text-mono" dominant-baseline="central">Topology: 1,000 obs x 4,096 ring</text>
+                  <text x="714" y="119" class="bp-text-mono" dominant-baseline="central">Edges: 3B -&gt; 308.87M (-89.704%)</text>
+                  <text x="714" y="138" class="bp-text-mono" dominant-baseline="central">Frontier peak: 2,001 -&gt; 198 nodes</text>
+                  <text x="714" y="157" class="bp-text-mono" dominant-baseline="central">Mass: 99.9938% | Asleep: 99.99442%</text>
+                  <line x1="714" y1="176" x2="982" y2="176" class="bp-line-dashed" />
+                  <text x="714" y="196" class="bp-text-sub" dominant-baseline="central">999/1,000 alerted &lt;= 200 steps</text>
+                  <text x="714" y="238" class="bp-text-stamp" dominant-baseline="central">8 PUBLISHED REPLAY PAGES</text>
+                  <g class="bp-callout-pin" transform="translate(980,62)"><circle r="10" /><text>5</text></g>
+                </g>
+
+                <!-- Col 3 Bottom [6]: Precision Study & Cogitamus Research -->
+                <g data-callout="06" data-bp-layer="fari"
+                   data-callout-title="Memoria Precision Study (CABBAC) & Cogitamus Teaching Control"
+                   data-callout-body="Memoria's zero-JS CSS forecast panel compares Qwen3 8B/14B decimal-place sensitivity (8B hits 169/256 both padded & unpadded vs Fari direct 191/256). Cogitamus sends 4 signed Fari <teach> frames from 2 teachers to a fixed 2,459-param listener (33.3% -> 100% across 1,152 decisions at $0 cloud spend)."
+                   data-callout-cite="memoria/site/index.html; cogitamus/site/index.html"
+                   data-callout-badge="VERIFIED">
+                  <rect x="700" y="298" width="296" height="218" rx="4" class="bp-box-filled" />
+                  <rect x="700" y="298" width="296" height="28" rx="4" fill="url(#far4-stipple)" />
+                  <line x1="700" y1="326" x2="996" y2="326" class="bp-line" />
+                  <text x="712" y="312" class="bp-text-label" dominant-baseline="central">6 · CABBAC &amp; COGITAMUS LABS</text>
+                  <text x="714" y="350" class="bp-text-mono" dominant-baseline="central">Memoria CABBAC: zero-JS CSS counts</text>
+                  <text x="714" y="369" class="bp-text-mono" dominant-baseline="central">Qwen3 8B 169/256 vs Fari 191/256</text>
+                  <text x="714" y="388" class="bp-text-mono" dominant-baseline="central">Cogitamus: 2 teachers, 4 &lt;teach&gt;</text>
+                  <text x="714" y="407" class="bp-text-mono" dominant-baseline="central">1,152 decisions: 33.3% -&gt; 100%</text>
+                  <line x1="714" y1="428" x2="982" y2="428" class="bp-line-dashed" />
+                  <text x="714" y="448" class="bp-text-sub" dominant-baseline="central">Reset clears lessons -&gt; 33.3% (rule)</text>
+                  <text x="714" y="488" class="bp-text-stamp" dominant-baseline="central">CLOUD SPEND $0 · DETERMINISTIC</text>
+                  <g class="bp-callout-pin" transform="translate(980,312)"><circle r="10" /><text>6</text></g>
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <div class="bp-callout-panel" aria-live="polite">
+            <span class="bp-callout-index" data-callout-out="index">01</span>
+            <div class="bp-callout-content">
+              <h4 data-callout-out="title"></h4>
+              <p data-callout-out="body"></p>
+            </div>
+            <div class="bp-callout-meta">
+              <span class="bp-callout-cite" data-callout-out="cite"></span>
+              <span class="bp-callout-badge" data-callout-out="badge">VERIFIED</span>
+            </div>
+          </div>
+
+          <div class="bp-legend">
+            <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Acoustic / Token Pipeline</span>
+            <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Predictive Memory / Research</span>
+            <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> No Weight Mutation Boundary</span>
+          </div>
+
+          <div class="bp-title-block">
+            <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">SOUND, GAMES &amp; MEMORIA</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-FAR-004</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · ECOSYSTEM</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">RC.1 / M · 4 OF 4</span></div>
+            <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">SOURCE VERIFIED</span></div>
+          </div>
+        </section>
+      </section>
+    </div>
+
+    <!-- ── Verified Benchmarks & Compiler Tables ── -->
+    <section id="benchmarks" class="section" aria-labelledby="bench-title">
+      <div class="section-hd">
+        <div>
+          <span class="kicker">Primary-Source Measurements &amp; Matrix</span>
+          <h2 id="bench-title" class="section-title">Gorilla Memory (.ftm/FGI1) &amp; <code>faric</code> Compiler Targets</h2>
+          <p class="section-lead">Measurements verified directly from <code>bench/timeline/</code>, <code>docs/gorilla.md</code>, and <code>wire/cmd/faric/</code> inside the Fari repository.</p>
+        </div>
+      </div>
+
+      <h3 style="margin-bottom:10px;font-size:15px;">1. Gorilla Memory Timeline Compression &amp; Selective Seek (<code>Fari</code> Only)</h3>
+      <div class="table-wrap" style="margin-bottom:24px;">
+        <table class="eco-table">
+          <thead>
+            <tr>
+              <th>Fixture / Codec</th>
+              <th class="num">Raw (32 B/ev)</th>
+              <th class="num">Encoded</th>
+              <th class="num">Ratio</th>
+              <th class="num">B / Event</th>
+              <th class="num">Go Enc / Dec</th>
+              <th class="num">Rust Enc / Dec</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Phase XI · v2</strong> (16,928 ev, 736-row blk)</td>
+              <td class="num">541,696 B</td>
+              <td class="num">241,248 B</td>
+              <td class="num"><strong>2.25&times;</strong></td>
+              <td class="num"><strong>14.25 B</strong></td>
+              <td class="num">31.16 / 20.28 M/s</td>
+              <td class="num">41.90 / 38.58 M/s</td>
+            </tr>
+            <tr>
+              <td><strong>Mixed stress · v2</strong> (8,388,608 ev, 4096-row)</td>
+              <td class="num">268,435,456 B</td>
+              <td class="num">76,419,754 B</td>
+              <td class="num"><strong>3.51&times;</strong></td>
+              <td class="num"><strong>9.11 B</strong></td>
+              <td class="num">50.53 / 30.25 M/s</td>
+              <td class="num">66.96 / 61.77 M/s</td>
+            </tr>
+            <tr>
+              <td><strong>Synthetic regular · v2</strong> (64-row)</td>
+              <td class="num">33,554,432 B</td>
+              <td class="num">1,356,430 B</td>
+              <td class="num"><strong>24.74&times;</strong></td>
+              <td class="num">1.29 B</td>
+              <td class="num">106.93 / 54.91 M/s</td>
+              <td class="num">116.88 / 97.14 M/s</td>
+            </tr>
+            <tr>
+              <td><strong>Synthetic regular · v2</strong> (1024-row, README)</td>
+              <td class="num">&mdash;</td>
+              <td class="num">&mdash;</td>
+              <td class="num"><strong>48.30&times;</strong></td>
+              <td class="num">~0.66 B</td>
+              <td class="num">&mdash;</td>
+              <td class="num">&mdash;</td>
+            </tr>
+            <tr>
+              <td><strong>FGI1 Selective Seek</strong> (256 queries on 1.05M ev)</td>
+              <td class="num" colspan="2">43,280.9 &mu;s full decode</td>
+              <td class="num"><strong>255&times; faster</strong></td>
+              <td class="num">169.8 &mu;s Go</td>
+              <td class="num" colspan="2">171.3 &mu;s Rust (vs 31,216.2 &mu;s full)</td>
+            </tr>
+            <tr>
+              <td><strong>Ext4 Durable Stream8</strong> (append latency)</td>
+              <td class="num" colspan="2">vs 4.451 ms Append8</td>
+              <td class="num">flat O(1)</td>
+              <td class="num">944 B/op · 7 allocs</td>
+              <td class="num" colspan="2">1.002 ms (736 rows) &rarr; 1.014 ms (65,536 rows)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 style="margin-bottom:10px;font-size:15px;">2. <code>faric</code> Compiler Targets &amp; External Interop</h3>
+      <div class="table-wrap">
+        <table class="eco-table">
+          <thead>
+            <tr>
+              <th>Target / Command</th>
+              <th>Editions</th>
+              <th>Status</th>
+              <th>Verified Output &amp; Constraints</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>faric web [-css ...]</code></td>
+              <td>Fari 4 <code>export web</code></td>
+              <td><span class="badge badge-verified">Complete</span></td>
+              <td><code>wire/fari4/web/compile.go</code> compiles routes, inline SVG, bounded persistent stores (1–4,096 rows via atomic JSON), POST actions (16 KiB body cap + <code>http.NewCrossOriginProtection</code>), and compiled <code>.fari</code> CSS into a single stdlib Go HTTP server with zero client JS (<code>script-src 'none'</code>).</td>
+            </tr>
+            <tr>
+              <td><code>faric swift</code></td>
+              <td>Fari 4 pure/surface/css</td>
+              <td><span class="badge badge-verified">Complete</span></td>
+              <td>Zero-dependency Swift 6 (<code>Sendable</code>, <code>Codable</code>, <code>MachineStore</code>, AppKit <code>NSMenu</code>, SwiftUI). Used by native macOS utilities Vitrum and Modus.</td>
+            </tr>
+            <tr>
+              <td><code>faric css</code></td>
+              <td>Fari 4 stylesheet</td>
+              <td><span class="badge badge-verified">Complete</span></td>
+              <td>Deterministic CSS emitter compiling all 11 Nectere stylesheet bundles (reducing <code>style.fari</code> 51,568 B to <code>style.css</code> 45,779 B) with canonical LF output.</td>
+            </tr>
+            <tr>
+              <td><code>faric go / -package / -html</code></td>
+              <td>Fari 1–4</td>
+              <td><span class="badge badge-verified">Complete</span></td>
+              <td>Emits standalone stdlib Go programs and packages (<code>CompileGoLibrary</code> measured at 218.8 &mu;s for Fari 2). <code>go -html -package</code> emits self-contained <code>fari.html/1-2</code> documents (&le;256 state/event pairs).</td>
+            </tr>
+            <tr>
+              <td><code>faric table / animation / canvas / game</code></td>
+              <td>Fari 4</td>
+              <td><span class="badge badge-verified">Complete</span></td>
+              <td><code>table</code> emits deterministic <code>fari.table/1</code> JSON (&le;4,096 rows, row-major SHA-256); <code>animation</code>, <code>canvas</code>, and <code>game</code> compile bounded render/step loops (2M step cap in <code>checkers</code> and localStorage ledger in <code>tell</code>).</td>
+            </tr>
+            <tr>
+              <td><code>faric rust / build / run</code></td>
+              <td>Fari 1–3 streams</td>
+              <td><span class="badge badge-partial">Partial</span></td>
+              <td>Links <code>libfarirt.a</code> for dual-runner trace parity on Fari 1–3 streams; actors and decisions require <code>-target go</code>, and Fari 4 inputs fail closed with <code>F4-TARGET</code>.</td>
+            </tr>
+            <tr>
+              <td><code>External data readers (Python / JS / JSON)</code></td>
+              <td>Table Interop</td>
+              <td><span class="badge badge-core">Data Contract</span></td>
+              <td><code>faric</code> currently compiles to the targets above rather than Python or Ruby modules. External scripts in Python or JavaScript consume deterministic <code>faric table</code> (<code>fari.table/1</code>) JSON outputs directly without invoking the compiler or executing Fari code.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer data-catena-shell="footer"></footer>
+
+  <script src="./ecosystem.js" defer></script>
+  <script>
+    (function () {
+      "use strict";
+
+      /* Exact 64-entry concert pitch table in milliHz from fari/wire/notation/sound.go:20-29 */
+      var MILLI_HZ = [
+        130813, 146832, 164814, 174614, 195998, 220000, 246942, 261626,
+        293665, 329628, 349228, 391995, 440000, 493883, 523251, 587330,
+        604540, 622254, 640487, 659255, 678573, 698456, 718923, 739989,
+        761672, 783991, 806964, 830609, 854948, 880000, 905786, 932328,
+        959647, 987767, 1016710, 1046502, 1077167, 1108731, 1141219, 1174659,
+        1209079, 1244508, 1280975, 1318510, 1357146, 1396913, 1437846, 1479978,
+        1523344, 1567982, 1613927, 1661219, 1709896, 1760000, 1811572, 1864655,
+        1919294, 1975533, 2033421, 2093005, 2154334, 2217461, 2282438, 2349318
+      ];
+
+      function symbolHz(idx) {
+        return (MILLI_HZ[idx] || 0) / 1000;
+      }
+
+      /* Sequence definitions synced to MILLI_HZ indices and wire/stream/stream.go tokens */
+      var SEQUENCES = {
+        fari3: {
+          heading: "Normal Path · Fari 3 Five-Symbol Echo (examples/fari3/answer.fari)",
+          cite: "wire/notation/sound.go:20-29 · examples/fari3/answer.fari",
+          steps: [
+            { sym: "<00>", note: "C3 (Mallet)", idx: 0, hz: symbolHz(0), tok: "0x0000", reed: false, fail: false,
+              tree: "Stream: fari/stream/v1 (fari 3)\nTurn 1: a <say> $input[0] -> C3 130.813 Hz (MILLI_HZ[0])\nNote: Zero is a pitched note; silence = absent channel." },
+            { sym: "<16>", note: "Q16 (1/4-tone)", idx: 16, hz: symbolHz(16), tok: "0x0010", reed: false, fail: false,
+              tree: "Turn 1 cont: a <say> token 1 = 0x0010 (604.540 Hz, MILLI_HZ[16])\nRule: Fari 3 supports 64 symbols (<00>..<63>), yielding 64^5 patterns." },
+            { sym: "<31>", note: "Q31 (Midstep)", idx: 31, hz: symbolHz(31), tok: "0x001F", reed: false, fail: false,
+              tree: "Turn 1 cont: a <say> token 2 = 0x001F (932.328 Hz, MILLI_HZ[31])\nLedger: Hash([\"fari/stream/v1\", callID, bundle, a, b])." },
+            { sym: "<47>", note: "Q47 (Upper)", idx: 47, hz: symbolHz(47), tok: "0x002F", reed: false, fail: false,
+              tree: "Turn 1 cont: a <say> token 3 = 0x002F (1479.978 Hz, MILLI_HZ[47])\nWaveform: fixed-point parabolic cell (128 samp = 4 ms @ 32 kHz)." },
+            { sym: "<63>", note: "D7 (Echo Reed)", idx: 63, hz: symbolHz(63), tok: "0x003F", reed: true, fail: false,
+              tree: "Turn 2: b <echo> $call @call (Singing Reed voice 1, MILLI_HZ[63])\nAssert: expect answer == call -> PASS · verified graph root" }
+          ]
+        },
+        nectere: {
+          heading: "Normal Path · Nectere Clarification (0xFD00 UTF-8 Stereo Nibble Chords)",
+          cite: "site/site.js · wire/notation/sound.go:20-29 · wire/score/score.go",
+          steps: [
+            { sym: "<say> F1", note: "\"Retry in 250.\"", idx: 8, hz: symbolHz(8), tok: "0xFD52..0xFD2E", byteVal: 0x52, reed: false, fail: false,
+              tree: "seq: 1 · from: a (coordinator) · D4 293.665 Hz + L/R nibble chord (0x5 / 0x2)\ntokens (13): [64850, 64869, 64884, …, 64814]\nGrammar: nonempty utterance recorded on Decision graph." },
+            { sym: "<which> F2", note: "\"ms or seconds?\"", idx: 11, hz: symbolHz(11), tok: "0xFD6D..0xFD3F", byteVal: 0x6D, reed: true, fail: false,
+              tree: "seq: 2 · from: b (worker) · G4 391.995 Hz + L/R nibble chord (0x6 / 0xD)\ntokens (14): [64877, 64883, …, 64831]\nResource: issues Affine Answer<C, I, Peer> clarification right." },
+            { sym: "<clarify> F3", note: "\"250 ms.\"", idx: 14, hz: symbolHz(14), tok: "0xFD32..0xFD2E", byteVal: 0x32, reed: false, fail: false,
+              tree: "seq: 3 · from: a · C5 523.251 Hz + L/R nibble chord (0x3 / 0x2)\ntokens (7): [64818, 64821, 64816, 64800, 64877, 64883, 64814]\nCheck: answered=1 flipped. Authority stays in Nexum TaskLease." }
+          ]
+        },
+        reject: {
+          heading: "Error Path · Affine Double-Clarify & Target Gate Rejection",
+          cite: "wire/grammar/stream_policy.fari · wire/fari4/codegen/target.go",
+          steps: [
+            { sym: "<which> F2", note: "Open Question", idx: 9, hz: symbolHz(9), tok: "reply_to: F1", reed: true, fail: false,
+              tree: "Step 1 (Normal): b opens <which> F2 -> Answer right = available (E4 329.628 Hz)." },
+            { sym: "<clarify> #1", note: "\"250 ms.\"", idx: 12, hz: symbolHz(12), tok: "ANSWER CONSUMED", reed: false, fail: false,
+              tree: "Step 2 (Normal): a spends Affine Answer right with F3 (A4 440.000 Hz) -> answered=true." },
+            { sym: "ERR: REJECT", note: "2nd <clarify> Blocked", idx: 1, hz: symbolHz(1), tok: "PRE-SIGN GATE", reed: false, fail: true,
+              tree: "Step 3 (ERROR PATH): caller attempts 2nd <clarify> citing F2 (D3 146.832 Hz).\nstream_policy.fari rejects frame BEFORE Ed25519 signing (no graph mutation).\nSimilarly: Fari 4 input on -target rust rejects with diagnostic F4-TARGET." }
+          ]
+        }
+      };
+
+      var activeSeqKey = "fari3";
+      var playBtn = document.getElementById("eng-play-btn");
+      var stopBtn = document.getElementById("eng-stop-btn");
+      var muteChk = document.getElementById("eng-mute-chk");
+      var statusEl = document.getElementById("eng-audio-status");
+      var cardsEl = document.getElementById("eng-note-cards");
+      var treeHead = document.getElementById("eng-tree-heading");
+      var treeOut = document.getElementById("eng-tree-out");
+      var citeOut = document.getElementById("eng-cite-out");
+
+      var audioCtx = null;
+      var timers = [];
+      var oscs = [];
+
+      function stopSeq() {
+        for (var i = 0; i < timers.length; i++) clearTimeout(timers[i]);
+        timers = [];
+        for (var j = 0; j < oscs.length; j++) {
+          try { oscs[j].stop(); } catch (_e) {}
+        }
+        oscs = [];
+        var cards = cardsEl.querySelectorAll(".fr-sync-card");
+        for (var c = 0; c < cards.length; c++) cards[c].classList.remove("is-playing");
+        playBtn.disabled = false;
+        stopBtn.disabled = true;
+      }
+
+      function escHtml(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+
+      function auditionStep(chosen) {
+        stopSeq();
+        renderSeq(chosen);
+        var st = SEQUENCES[activeSeqKey].steps[chosen];
+        var cards = cardsEl.querySelectorAll(".fr-sync-card");
+        if (cards[chosen]) cards[chosen].classList.add("is-playing");
+        var audible = playStepAudio(st);
+        var mode = muteChk.checked ? "Visual-only" : audible ? "Web Audio" : "Visual sync fallback";
+        statusEl.textContent = mode + " · Step " + (chosen + 1) + " (" + st.sym + " · " + st.hz.toFixed(3) + " Hz)";
+      }
+
+      function renderSeq(focusIdx) {
+        var seq = SEQUENCES[activeSeqKey];
+        var idx = typeof focusIdx === "number" ? focusIdx : 0;
+        if (idx >= seq.steps.length) idx = 0;
+
+        treeHead.textContent = seq.heading;
+        citeOut.textContent = seq.cite;
+        treeOut.textContent = seq.steps[idx].tree;
+
+        cardsEl.innerHTML = seq.steps.map(function (st, i) {
+          var cls = "fr-sync-card" + (st.fail ? " is-fail" : "") + (focusIdx === i ? " is-playing" : "");
+          return (
+            '<div class="' + cls + '" data-step-i="' + i + '" tabindex="0" role="button">' +
+              '<span class="sym">' + escHtml(st.sym) + '</span>' +
+              '<span class="note">' + escHtml(st.note) + '</span>' +
+              '<span class="hz">' + st.hz.toFixed(3) + ' Hz</span>' +
+              '<span class="tok">' + escHtml(st.tok) + '</span>' +
+            '</div>'
+          );
+        }).join("");
+
+        var stepCards = cardsEl.querySelectorAll("[data-step-i]");
+        for (var k = 0; k < stepCards.length; k++) {
+          stepCards[k].addEventListener("click", function (ev) {
+            auditionStep(Number(ev.currentTarget.getAttribute("data-step-i")));
+          });
+          stepCards[k].addEventListener("keydown", function (ev) {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              auditionStep(Number(ev.currentTarget.getAttribute("data-step-i")));
+            }
+          });
+        }
+      }
+
+      function playOsc(hz, type, vol, panVal, now, isFail) {
+        if (!audioCtx || !hz) return;
+        var osc = audioCtx.createOscillator();
+        var gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(hz, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(vol, now + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.30);
+
+        var dest = gain;
+        if (audioCtx.createStereoPanner && typeof panVal === "number") {
+          var panner = audioCtx.createStereoPanner();
+          panner.pan.setValueAtTime(panVal, now);
+          gain.connect(panner);
+          panner.connect(audioCtx.destination);
+        } else {
+          gain.connect(audioCtx.destination);
+        }
+
+        if (isFail && audioCtx.createBiquadFilter) {
+          var flt = audioCtx.createBiquadFilter();
+          flt.type = "lowpass";
+          flt.frequency.setValueAtTime(320, now);
+          osc.connect(flt);
+          flt.connect(dest);
+        } else {
+          osc.connect(dest);
+        }
+        osc.start(now);
+        osc.stop(now + 0.32);
+        oscs.push(osc);
+      }
+
+      function playStepAudio(st) {
+        if (muteChk.checked) return false;
+        try {
+          var AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return false;
+          if (!audioCtx) audioCtx = new AC();
+          if (audioCtx.state === "suspended") audioCtx.resume();
+          var now = audioCtx.currentTime;
+          var primaryType = st.fail ? "sawtooth" : st.reed ? "sine" : "triangle";
+          var primaryVol = st.fail ? 0.05 : st.reed ? 0.08 : 0.11;
+          playOsc(st.hz, primaryType, primaryVol, 0, now, st.fail);
+
+          if (typeof st.byteVal === "number") {
+            var hiHz = symbolHz((st.byteVal >> 4) & 0x0f);
+            var loHz = symbolHz(st.byteVal & 0x0f);
+            playOsc(hiHz, "sine", 0.045, -0.7, now + 0.04, false);
+            playOsc(loHz, "sine", 0.045, 0.7, now + 0.04, false);
+          }
+          return true;
+        } catch (_err) {
+          return false;
+        }
+      }
+
+      playBtn.addEventListener("click", function () {
+        stopSeq();
+        playBtn.disabled = true;
+        stopBtn.disabled = false;
+        var seq = SEQUENCES[activeSeqKey];
+        var hasAC = !!(window.AudioContext || window.webkitAudioContext);
+        var modeText = muteChk.checked
+          ? "Visual-only playback"
+          : hasAC
+            ? "Playing Web Audio + Sync"
+            : "AudioContext absent — Visual sync fallback";
+
+        seq.steps.forEach(function (st, idx) {
+          var t = setTimeout(function () {
+            var allCards = cardsEl.querySelectorAll(".fr-sync-card");
+            for (var c = 0; c < allCards.length; c++) {
+              allCards[c].classList.toggle("is-playing", c === idx);
+            }
+            treeOut.textContent = st.tree;
+            var ok = playStepAudio(st);
+            var liveMode = muteChk.checked
+              ? "Visual-only playback"
+              : ok
+                ? "Playing Web Audio + Sync"
+                : "AudioContext unavailable — Visual sync fallback";
+            statusEl.textContent = liveMode + " · Step " + (idx + 1) + "/" + seq.steps.length + " (" + st.sym + " · " + st.hz.toFixed(3) + " Hz)";
+          }, idx * 420);
+          timers.push(t);
+        });
+
+        timers.push(setTimeout(function () {
+          stopSeq();
+          statusEl.textContent = "Sequence complete · " + seq.heading;
+        }, seq.steps.length * 420 + 200));
+      });
+
+      stopBtn.addEventListener("click", function () {
+        stopSeq();
+        statusEl.textContent = "Stopped · Ready";
+      });
+
+      var group = document.querySelector("[data-eng-seqs]");
+      if (group) {
+        var btns = group.querySelectorAll("[data-seq]");
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].addEventListener("click", function (ev) {
+            stopSeq();
+            activeSeqKey = ev.currentTarget.getAttribute("data-seq");
+            for (var j = 0; j < btns.length; j++) {
+              var on = btns[j].getAttribute("data-seq") === activeSeqKey;
+              btns[j].setAttribute("aria-pressed", String(on));
+              btns[j].classList.toggle("is-active", on);
+            }
+            renderSeq(0);
+            statusEl.textContent = "Ready · " + SEQUENCES[activeSeqKey].heading;
+          });
+        }
+      }
+
+      renderSeq(0);
+    })();
+  </script>
+</body>
+</html>

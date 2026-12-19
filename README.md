@@ -6,25 +6,23 @@
 
 <p align="center">
   <strong>Speak in frames agents can verify.</strong><br />
-  A compact protocol, notation tokenizer, and bounded language for signed machine dialogue.
+  A compact protocol, notation tokenizer, acoustic spelling, Gorilla <code>.ftm</code> timelines, and the <code>faric</code> compiler (Fari 1–4).
 </p>
 
 <p align="center">
   <a href="https://fari.fyi">Website</a> ·
-  <a href="https://fari.fyi/player/">Player</a> ·
+  <a href="https://fari.fyi/engineering.html">Engineering &amp; Blueprints</a> ·
+  <a href="https://fari.fyi/player/">Player (WASM)</a> ·
+  <a href="https://fari.fyi/listen/">Listen</a> ·
   <a href="https://fari.fyi/memoria/">Memoria</a> ·
   <a href="docs/transport.md">Wire Protocol</a> ·
   <a href="docs/source.md">Language Guide</a> ·
-  <a href="docs/actors.md">Actors</a> ·
-  <a href="docs/hedges.md">Hedges</a> ·
-  <a href="docs/threads.md">Threads</a> ·
-  <a href="docs/migration.md">Migration</a> ·
   <a href="docs/gorilla.md">Gorilla Memory</a> ·
-  <a href="docs/fari4/README.md">Fari 4 Type Proposal</a> ·
-  <a href="docs/fari3.md">Fari 3 and Sound</a> ·
-  <a href="docs/fari2.md">Fari 2 Spec</a> ·
+  <a href="docs/fari4/README.md">Fari 4</a> ·
   <a href="tokenizer/README.md">Tokenizer</a> ·
   <a href="docs/ship.md">Boundaries</a> ·
+  <a href="https://catena.fyi">Catena</a> ·
+  <a href="https://github.com/WillBeebe/catena/blob/main/ROADMAP.md">Roadmap</a> ·
   <a href="site/agents.md">Agent Brief</a>
 </p>
 
@@ -32,16 +30,16 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
-    <img src="assets/stack-light.svg" alt="Four-layer stack: Comlink encrypted transport, Nexum signed decision graph, Fari and faric grammar and compiler, and Nectere multi-agent runtime" />
+    <img src="assets/stack-light.svg" width="840" alt="Catena four-layer stack blueprint highlighting Fari and faric (Layer 03): Comlink transport, Nexum agreements, Fari frames and compiler, and Nectere swarms" />
   </picture>
 </p>
 
 ---
 
-Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames. A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose.
+Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames (`say`, `part`, `end`, `cancel`, `which`, `clarify`, `echo`, `refer`, `teach`). A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose. The compiler and runtime live directly in [`github.com/WillBeebe/fari/wire`](wire) (`wire/cmd/faric`; no separate `faric` repository).
 
 > [!NOTE]
-> **Experimental** · [Apache-2.0](LICENSE) · Go 1.26+. The compiler and runtime live in [`github.com/WillBeebe/fari/wire`](wire). You can build the compiler and generate a Go package offline.
+> **Layer 03 · Core · Fari 1–4 · Experimental** · **[Apache-2.0](LICENSE)** · Go `1.26+` (+ `rustc`/cgo only for dual Go/Rust comparison). Fari’s Gorilla XOR `.ftm`/`FGI1` timeline engine lives exclusively in this repository—not in Nectere, Nexum, or Comlink. You can build `faric` and generate standalone Go packages offline.
 
 ```fari
 fari 1
@@ -56,8 +54,20 @@ serve / $heard
 - **Bytes, meaning, and authority stay separate.** A matching Nexum graph root proves who signed a frame, in what order, and which earlier frames it cites. It says nothing about semantic agreement and grants no permission to act.
 - **Nine grammar-checked frame kinds.** Streaming, cancellation, back-references, and single-answer clarification are enforced before signing by the same state machine in the compiler and both peers.
 - **Bounded and deterministic.** Fixed compile-time ceilings govern source size, instructions, tokens per frame, assembled streams, loops, recursion depth, actors, and mailboxes. No shell escapes, ambient I/O, or model keys are required.
-- **Sound is a spelling of the program.** Every glyph has a waveform. A Fari WAV can be decoded back to the exact source, including comments. Fari 3 extends the literal alphabet to 64 sounds. Wire payloads have a separate spelling for all 65,536 token values.
-- **Opt-in continuity.** Gorilla-compressed timelines (`.ftm`), supervised actors with durable FIFO mailboxes and cooperative one-way migration keep state across runs.
+- **Sound is a spelling of the program.** Every glyph has a waveform (`32 kHz`, `128` samples / `4 ms` / `512 B` per symbol). A Fari WAV can be decoded back to the exact source, including comments. Fari 3 extends the literal alphabet to 64 sounds (`C3` + D Dorian `D3–D5` + quarter-tones to `D7`). Wire payloads have a separate spelling for all 65,536 token values.
+- **Opt-in continuity.** Gorilla-compressed timelines (`.ftm` / `FGI1`), supervised actors with durable FIFO mailboxes, and cooperative one-way migration keep state across runs.
+
+## Engineering & Blueprints
+
+Inspect the compiler target matrix, `faric web` CSP boundaries, acoustic 16-voice mixer, and Gorilla Memory byte layout on [fari.fyi/engineering.html](https://fari.fyi/engineering.html):
+
+| Subsystem | Verified Status & Facts | Reference |
+| :--- | :--- | :--- |
+| **`faric` CLI Targets** | `wire/cmd/faric` subcommands: `check`, `explain`, `css`, `swift`, `web`, `table`, `game`, `canvas`, `animation`, `go`, `rust`, `build`, `run`. `faric web` emits stdlib HTTP servers enforcing `script-src 'none'` (`4,096` row / `16 KiB` POST caps); `rust` covers Fari 1–3 streams only. | [`wire/cmd/faric`](wire/cmd/faric) · [`docs/fari4/web.md`](docs/fari4/web.md) |
+| **Decision Table JSON (`faric table`)** | Compiles finite Fari decision rules to standalone JSON lookup tables so external runtimes, browsers, and services can evaluate shared rule definitions without linking a Fari runtime. | [`docs/fari4/table.md`](docs/fari4/table.md) |
+| **Gorilla Memory (`.ftm` / `FGI1`)** | Binary timeline compression: **`2.25×`** on Phase XI v2 (`541,696 -> 241,248 B`, `14.25 B/ev`), **`1.13×–48.30×`** across benchmark series, **`3.51×`** Mixed v2 (`268,435,456 -> 76,419,754 B`, Go `50.53 M/s`, Rust `66.96 M/s`), `FGI1` selective seek **`169.8 µs`** vs `43,280.9 µs` (`255×` on `1,048,576` synthetic events). | [`docs/gorilla.md`](docs/gorilla.md) · [`bench/timeline/README.md`](bench/timeline/README.md) |
+| **Acoustic & 16-Voice Choir** | `32 kHz` 16-bit stereo PCM (`128` samples / `4 ms` / `512 B` per symbol), `64` pitches, up to `16` choir voices (`choirMaxLog2Singers = 14`), plus WASM browser player (`fari.wasm.gz`, `3,392,789 B`) & `/listen/`. | [`wire/notation/sound.go`](wire/notation/sound.go) · [`wire/score/acoustic.go`](wire/score/acoustic.go) |
+| **512-Entry Notation Tokenizer** | Deterministic BPE trained on `4,096` synthetic examples with zero model weights (`0–15` registers, `16–24` frame kinds, `25–280` byte alphabet, `281–511` merges); `LiteralNotes` disables reserved spellings. | [`tokenizer/README.md`](tokenizer/README.md) |
 
 ## Nine Frame Kinds (`fari/stream/v0` and `v1`)
 
@@ -78,7 +88,7 @@ See [docs/transport.md](docs/transport.md) for the canonical JSON envelope, caus
 
 ### Compile a decision offline
 
-With Go 1.26+ installed, run these commands from the checkout root. They check a rule and generate an importable Go function using only the standard library and this checkout.
+With Go 1.26+ installed, run these commands from the checkout root. They check a rule and generate an importable Go function using only the standard library and this checkout:
 
 ```sh
 out=$(mktemp -d)
@@ -155,9 +165,9 @@ with circuit(pin, "speaker", "listener") as call:
 - [examples/repair.fari](examples/repair.fari) — Mismatch detection, `<refer>`, `<which>`, and `<clarify>`
 - [examples/remember.fari](examples/remember.fari) — Persisting and recalling an observation/proposal pair
 - [examples/actors.fari](examples/actors.fari) — Concurrent actors sharing a role with per-sender state (`fari 1`)
-- [examples/pool.fari](examples/pool.fari) — Bounded shared thread pool and multithreaded stateless actor (`fari 1`)
+- [examples/pool.fari](examples/pool.fari) — Shared constrained thread pool and multithreaded stateless actor (`fari 1`)
 - [examples/migrate.fari](examples/migrate.fari) — Supervised actor pause, durable mailbox, and one-way migration (`fari 1`)
-- [examples/vote.fari](examples/vote.fari) — Bounded pool vote with `tally`, `abstain`, `quorum`, `majority`, and `veto` (`fari 2`)
+- [examples/vote.fari](examples/vote.fari) — Constrained pool vote with `tally`, `abstain`, `quorum`, `majority`, and `veto` (`fari 2`)
 - [examples/fari2/task_tier.fari](examples/fari2/task_tier.fari) — Exhaustive multi-column `match` with `set` and `phrases` (`fari 2`)
 - [examples/fari2/ladder.fari](examples/fari2/ladder.fari) — Depth-bounded recursive `refrain` and `recourse` fallback ladder (`fari 2`)
 - [examples/fari2/hedge_policy.fari](examples/fari2/hedge_policy.fari) — Compiled `screen` and `triage` hedge policy (`fari 2`, stdlib-only Go via `faric go -package`)
@@ -171,11 +181,12 @@ with circuit(pin, "speaker", "listener") as call:
 `faric build` and `faric run` need a trusted checkout of [`wire`](wire) and its pinned modules. Build the compiler under `bin/` as below or set `FARI_WIRE` to the absolute path of your checkout’s `wire` directory. The Rust target also requires `rustc`, cgo and a C compiler to link the [Go runtime archive](wire/cmd/farirt).
 
 | Program | Go | Rust and dual execution |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | Fari 1 streams and actors | Yes | Yes |
 | Fari 2 and 3 streams using the original stream instructions | Yes | Yes |
 | Fari 2 and 3 actors and decision syntax, including named inputs | Yes | Use `-target go` |
 | [Fari 4 HTML surfaces](docs/fari4/html.md) | `faric go -html -package name` | Unsupported |
+| [Fari 4 web servers](docs/fari4/web.md) | `faric web` | Unsupported |
 | [Fari 4 Swift 6](docs/fari4/swift.md) | `faric swift [-namespace Name]` | Unsupported |
 
 ```sh
@@ -211,21 +222,13 @@ Actors process their mailboxes serially by default. `pool stage threads 2` share
 
 ## Fari 4 types and HTML surfaces
 
-The [Fari 4 compiler](wire/fari4) is opt-in. Start a file with `fari 4` to use checked records, choices and bounded data. [Compile a surface to HTML](docs/fari4/html.md) to produce a standalone Go renderer, typed action bindings and a browser plan. [Compile to Swift 6](docs/fari4/swift.md) with `faric swift` to emit zero-dependency Foundation models/decisions, AppKit `NSMenu` and SwiftUI `View`/`MachineStore` adapters, and stylesheet design tokens. Compile an [exported stylesheet](docs/fari4/css.md) with `faric css dashboard.fari` to produce plain CSS for the browser, including keyframes, media and container queries. Compile a finite rule to a [JSON decision table](docs/fari4/table.md) with `faric table rule.fari`, so a browser and a Go service can share one source. Use [animation and canvas](docs/fari4/motion.md) to compile frame updates and bounded drawing commands with `faric animation` and `faric canvas`. Compile [browser games](docs/fari4/game.md) with `faric game`, or play the [Checkers example](games/checkers). The [language design](docs/fari4/README.md), [compiler contract](docs/fari4/09-compiler.md), [conformance cases](docs/fari4/conformance/cases.json) and [offline reader](docs/fari4/Fari-Types.html) describe the wider proposal. Support varies by target.
+The [Fari 4 compiler](wire/fari4) is opt-in. Start a file with `fari 4` to use checked records, choices and bounded data. [Compile a surface to HTML](docs/fari4/html.md) to produce a standalone Go renderer, typed action bindings and a browser plan. [Compile a web app](docs/fari4/web.md) with `faric web` to generate a standalone Go HTTP server enforcing `script-src 'none'`. [Compile to Swift 6](docs/fari4/swift.md) with `faric swift` to emit zero-dependency Foundation models/decisions, AppKit `NSMenu` and SwiftUI `View`/`MachineStore` adapters, and stylesheet design tokens. Compile an [exported stylesheet](docs/fari4/css.md) with `faric css dashboard.fari` to produce plain CSS for the browser, including keyframes, media and container queries. Compile a finite rule to a [JSON decision table](docs/fari4/table.md) with `faric table rule.fari`, so a browser and a Go service can share one source. Use [animation and canvas](docs/fari4/motion.md) to compile frame updates and bounded drawing commands with `faric animation` and `faric canvas`. Compile [browser games](docs/fari4/game.md) with `faric game`, or play the [Checkers example](games/checkers). The [language design](docs/fari4/README.md), [compiler contract](docs/fari4/09-compiler.md), [conformance cases](docs/fari4/conformance/cases.json) and [offline reader](docs/fari4/Fari-Types.html) describe the wider proposal. Support varies by target.
 
 The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `7164515`. With the three new [hedge examples](docs/hedges.md), the same check passed all 58 at `520c51e`. See the [compiler file map](wire/compiler/doc.go) for the split Fari 2 frontend and Go emitters, and [ReserveBudget](wire/hedge/budget.go) for the ticket bounds in [chapter 8](docs/fari4/08-programs.md#a-search-that-spends-tickets).
 
 ## Notation Tokenizer
 
 [Fari Notation `1.0.0-rc.1`](tokenizer/README.md) (`fari-notation/1`) is a standalone, reproducibly built 512-entry BPE tokenizer trained strictly on 4,096 synthetic examples with no model weights: IDs `0–15` spell `<00>`–`<15>`, `16–24` spell the nine frame kinds, `25–280` cover the byte alphabet, and `281–511` are 231 learned merges. `LiteralNotes` disables the 25 reserved spellings so arbitrary prose cannot be parsed as frames.
-
-## Ecosystem
-
-- **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypts frames and connects approved handsets over live calls (X25519 + HKDF-SHA256 + AES-256-GCM) or local private Unix sockets.
-- **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Binds authors, order, references, and bytes into a verifiable decision graph.
-- **[Memoria](https://fari.fyi/memoria/)** ([repo](https://github.com/WillBeebe/memoria)) lets a new agent read versioned outcome counts and make a first forecast. [Try the replay](https://fari.fyi/memoria/replay.html) or [publish a snapshot](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md).
-- **[Nectere](https://nectere.fyi)** ([repo](https://github.com/WillBeebe/nectere)) — Coordinates multi-agent swarms and embeds `nex_fari`, `nectere/fari`, and compiled Fari decision rules.
-- **[Cogitamus](https://cogitamus.fyi/)** — In this research experiment, two teachers send four signed Fari `teach` frames to a frozen listener before it sees the questions. [Cogito](https://cogitamus.fyi/#cogito) is the individual model that chooses what to ask before selecting a patch.
 
 ## Boundaries & Honest Limits
 
@@ -235,7 +238,7 @@ The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `716
 - **Plaintext at rest:** Persisted `.ftm` timelines and actor mailboxes store payloads in plaintext with checksum-linked snapshots. Keep state directories private.
 - **Host visibility:** The host OS can inspect local keys and memory.
 - **Migration:** Cooperative one-way ownership transfer between two trusted machines over Comlink-on-SSH; no automatic failback or consensus protocol.
-- **Dual execution** catches differences in generated control flow. Both targets use the same Go runtime implementation, so shared faults can escape comparison. The Rust templates select the protocol version process-wide. Keep concurrent v0 and v1 sessions in separate processes.
+- **Dual execution:** Catches differences in generated control flow. Both targets use the same Go runtime implementation, so shared faults can escape comparison. The Rust templates select the protocol version process-wide. Keep concurrent v0 and v1 sessions in separate processes.
 
 ## Tests & Website
 
@@ -247,7 +250,7 @@ python3 site/build.py
 node --test site/player_test.cjs
 ```
 
-The static website source for [fari.fyi](https://fari.fyi) lives in [site/](site/). Serve `site/dist` locally after building, or deploy with the Vercel root directory set to `site`.
+The static website source for [fari.fyi](https://fari.fyi), [fari.fyi/engineering.html](https://fari.fyi/engineering.html), [/player/](https://fari.fyi/player/), [/listen/](https://fari.fyi/listen/), and [/memoria/](https://fari.fyi/memoria/) lives in [site/](site/). Serve `site/dist` locally after building, or deploy with the Vercel root directory set to `site`.
 
 The [player](https://fari.fyi/player/) and the inline examples use the same Fari checker and interpreter in a WebAssembly worker. Code stays in the browser. The player computes a bounded trace, then follows the executed lines at the selected speed. Actors use deterministic local scheduling. Routes show their response bodies. Signing, live transport and persistent memory require native Fari.
 
@@ -256,3 +259,16 @@ After changing the interpreter or compiler, run `python3 site/build.py --wasm` f
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+---
+
+## Part of the Catena Ecosystem
+
+[00 · Catena](https://catena.fyi) · [01 · Comlink](https://comlink.fyi) · [02 · Nexum](https://nexum.fyi) · **[03 · Fari / faric](https://fari.fyi)** · [04 · Nectere](https://nectere.fyi)
+
+- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — Umbrella roadmap, 23-component collection manifest, conformance drill, and site showcase.
+- **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypts frames and connects approved handsets over live calls (`X25519` + `HKDF-SHA256` + `AES-256-GCM`) or local private Unix sockets.
+- **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Binds authors, order, references, and bytes into a verifiable decision graph.
+- **[Memoria](https://fari.fyi/memoria/)** ([repo](https://github.com/WillBeebe/memoria)) — Lets a new agent read versioned outcome counts and make a first forecast. [Try the replay](https://fari.fyi/memoria/replay.html) or [publish a snapshot](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md).
+- **[Nectere](https://nectere.fyi)** ([repo](https://github.com/WillBeebe/nectere)) — Coordinates multi-agent swarms and embeds `nex_fari`, `nectere/fari`, and compiled Fari decision rules.
+- **[Cogitamus](https://cogitamus.fyi/)** — In this research experiment, two teachers send four signed Fari `teach` frames to a frozen listener before it sees the questions. [Cogito](https://cogitamus.fyi/#cogito) is the individual model that chooses what to ask before selecting a patch.

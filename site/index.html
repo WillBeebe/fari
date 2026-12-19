@@ -3,10 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f8f9fc" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#080b13" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
 <title>Fari — Speak in frames agents can verify</title>
+<script>
+try {
+  var t = localStorage.getItem("catena.siteTheme.v1") || localStorage.getItem("fari-theme");
+  document.documentElement.setAttribute("data-theme", (t === "light" || t === "dark") ? t : "dark");
+} catch (e) {}
+</script>
 <meta name="description" content="A compact protocol, notation tokenizer, and bounded language for signed machine dialogue over Comlink and Nexum, paired with the faric dual-target compiler.">
 <link rel="canonical" href="https://fari.fyi/">
 <meta property="og:type" content="website">
@@ -50,26 +56,38 @@
 <header>
   <div class="wrap top">
     <a class="brand" href="#dialogue" aria-label="Fari home">
-      <svg aria-hidden="true"><use href="#mark-fari"/></svg>fari
+      <svg aria-hidden="true"><use href="#mark-fari"/></svg><span>Fari</span><span class="layer-num">L3</span>
     </a>
-    <nav class="primary" aria-label="Fari">
-      <a href="#dialogue" data-nav="dialogue">Dialogue</a>
-      <a href="#inspector" data-nav="inspector">Inspector</a>
-      <a href="#faric" data-nav="faric" class="mono-tab">faric</a>
-      <a href="/player/" class="player-link"><svg width="14" height="14" aria-hidden="true"><use href="#ic-play"/></svg>Player</a>
-      <a href="/listen/" class="player-link">Listen</a>
-      <a href="/memoria/" class="player-link">Memoria</a>
-      <a href="#guide" data-nav="guide">Guide</a>
+    <nav class="network eco-rail" aria-label="Catena ecosystem">
+      <a class="eco-rail-link" href="https://catena.fyi/"><span class="eco-dot eco-dot-catena" aria-hidden="true"></span>Catena</a>
+      <a class="eco-rail-link" href="https://comlink.fyi/"><span class="eco-dot eco-dot-comlink" aria-hidden="true"></span>Comlink</a>
+      <a class="eco-rail-link" href="https://nexum.fyi/"><span class="eco-dot eco-dot-nexum" aria-hidden="true"></span>Nexum</a>
+      <a class="eco-rail-link is-active" href="#dialogue" aria-current="page"><span class="eco-dot eco-dot-fari" aria-hidden="true"></span>Fari</a>
+      <a class="eco-rail-link" href="https://nectere.fyi/#fari"><span class="eco-dot eco-dot-nectere" aria-hidden="true"></span>Nectere</a>
     </nav>
-    <nav class="network" aria-label="Ecosystem">
-      <a href="https://comlink.fyi/">Comlink ↗</a>
-      <a href="https://nexum.fyi/">Nexum ↗</a>
-      <a href="https://nectere.fyi/#fari">Nectere ↗</a>
-      <a href="https://github.com/WillBeebe/fari">GitHub ↗</a>
-    </nav>
-    <a class="action" data-brief href="/agents.md">
-      <svg aria-hidden="true" width="16" height="16"><use href="#ic-copy"/></svg>Copy setup brief
-    </a>
+    <div class="top-actions">
+      <button type="button" class="ctrl-btn interactive" id="theme-toggle" aria-label="Toggle color theme" aria-pressed="false">Light mode</button>
+      <a class="ctrl-btn" href="https://github.com/WillBeebe/fari" rel="noopener">GitHub ↗</a>
+      <a class="action" data-brief href="/agents.md">
+        <svg aria-hidden="true" width="14" height="14"><use href="#ic-copy"/></svg>Setup brief
+      </a>
+    </div>
+  </div>
+  <div class="subbar">
+    <div class="wrap subbar-in">
+      <nav class="primary" aria-label="Fari">
+        <a href="#dialogue" data-nav="dialogue">Dialogue</a>
+        <a href="#inspector" data-nav="inspector">Inspector</a>
+        <a href="#faric" data-nav="faric" class="mono-tab">faric</a>
+        <a href="#guide" data-nav="guide">Guide</a>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <a href="/engineering.html" class="eng-link">Engineering →</a>
+        <a href="/player/" class="player-link"><svg width="14" height="14" aria-hidden="true"><use href="#ic-play"/></svg>Player</a>
+        <a href="/listen/" class="player-link">Listen</a>
+        <a href="/memoria/" class="player-link">Memoria</a>
+      </nav>
+      <span class="domain-tag">fari.fyi</span>
+    </div>
   </div>
 </header>
 
@@ -80,7 +98,9 @@
 Fari (`https://fari.fyi/`) is a compact protocol (`fari/stream/v0` and
 `fari/stream/v1`), notation tokenizer, and bounded language for signed,
 grammar-checked machine dialogue over Comlink (`https://comlink.fyi`) and
-Nexum (`https://nexum.fyi`).
+Nexum (`https://nexum.fyi`) in the Catena ecosystem (`https://catena.fyi`).
+See `https://fari.fyi/engineering.html` for interactive architectural plates
+covering the three-plane engine, `faric` outputs, Fari 4 CSS/UI, and Gorilla Memory.
 
 ## Compile a rule offline
 
@@ -97,7 +117,11 @@ GOPROXY=off go build "$out/tier.go"
 
 A single Boolean `match` over `bool` and `uint64` inputs, followed by `say` and
 `serve`, can compile to direct Go comparisons with `-route`. The generated
-function evaluates locally without signing frames.
+function evaluates locally without signing frames. Current `faric` subcommands
+also emit zero-JS Go web servers (`web`), zero-dependency Swift 6 (`swift`),
+deterministic CSS (`css`), `fari.table/1` JSON lookup tables (`table`), bounded
+browser/Go motion &amp; games (`animation`, `canvas`, `game`), and Rust for Fari 1–3
+streams (`rust`).
 
 ## Encode and recover source audio
 
@@ -261,10 +285,60 @@ actor/hedge programs.
   <main id="main" tabindex="-1">
     <!-- 1. DIALOGUE -->
     <section class="view" id="dialogue" aria-labelledby="dialogue-title">
-      <div class="eyebrow lead">Protocol &amp; language &nbsp; / &nbsp; <span id="sc-protocol">fari/stream/v0</span></div>
-      <h1 id="dialogue-title" tabindex="-1">Speak in frames agents can verify.</h1>
-      <p class="deck" id="dialogue-intro">Fari is a compact protocol and bounded language for machine dialogue. Comlink encrypts the call. Nexum binds each turn to its author and history. <a class="more" href="#dialogue/nectere/1">Try a Nectere clarification →</a></p>
-      <p class="deck" id="nectere-intro" hidden>A coordinator left the unit off a retry interval. Follow the worker’s question through three signed frames recorded on a local Comlink call. This replay stays in your browser. <a class="more" href="https://nectere.fyi/#fari">How Nectere uses Fari ↗</a></p>
+      <div class="hero-band">
+        <div class="hero-grid">
+          <div>
+            <div class="hero-kicker-row">
+              <div class="eyebrow lead">Layer 03 · Protocol &amp; language / <span id="sc-protocol">fari/stream/v0 · v1</span></div>
+              <span class="meta-pill is-accent">fari 1 – 4</span>
+              <span class="meta-pill is-teal">faric AOT</span>
+              <span class="meta-pill">64 pitches</span>
+            </div>
+            <h1 id="dialogue-title" tabindex="-1">Speak in frames agents can verify.</h1>
+            <p class="deck" id="dialogue-intro">Fari is a compact protocol, acoustic notation tokenizer, and bounded language for machine dialogue. Comlink encrypts the call. Nexum binds each turn to its author and causal history. <a class="more" href="#dialogue/nectere/1">Try a Nectere clarification →</a></p>
+            <p class="deck" id="nectere-intro" hidden>A coordinator left the unit off a retry interval. Follow the worker’s question through three signed frames recorded on a local Comlink call. This replay stays in your browser. <a class="more" href="https://nectere.fyi/#fari">How Nectere uses Fari ↗</a></p>
+            <div class="hero-actions">
+              <a class="action" href="/engineering.html">Engineering blueprints →</a>
+              <a class="btn-ghost" href="/player/">Run Fari in Player →</a>
+              <a class="btn-ghost" href="#faric">faric compiler</a>
+              <a class="btn-plain" href="#guide">Design &amp; quick start →</a>
+            </div>
+          </div>
+          <aside class="hero-snapshot" aria-label="Architecture snapshot">
+            <h2>Verified wire &amp; compiler profile</h2>
+            <ul class="fact-rows">
+              <li><span>Stream protocol</span><span class="fact-v">fari/stream/v0 · v1</span></li>
+              <li><span>Frame grammar</span><span class="fact-v">9 signed kinds</span></li>
+              <li><span>Acoustic carrier</span><span class="fact-v">64 notes · 32 kHz</span></li>
+              <li><span>Root space (64<sup>5</sup>)</span><span class="fact-v">1.07B 5-note roots</span></li>
+              <li><span>Gorilla Memory</span><span class="fact-v">2.25×–48.30× · 255× seek</span></li>
+              <li><span>faric targets</span><span class="fact-v">go · web · swift · css · table</span></li>
+            </ul>
+          </aside>
+        </div>
+        <div class="kpi-strip" aria-label="Key specifications">
+          <div class="kpi">
+            <span class="kpi-val">64 notes</span>
+            <span class="kpi-label">Concert notation range</span>
+            <span class="kpi-sub">130.8 Hz C3 to 2349.3 Hz D7</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-val">9 kinds</span>
+            <span class="kpi-label">Grammar-checked frames</span>
+            <span class="kpi-sub">say, which, clarify, refer, echo</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-val">255× seek</span>
+            <span class="kpi-label">Gorilla Memory FGI1 index</span>
+            <span class="kpi-sub">169.8 µs vs 43.3 ms linear scan</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-val">Stdlib Go</span>
+            <span class="kpi-label">Ahead-of-time codegen</span>
+            <span class="kpi-sub">Zero runtime deps · dual-run parity</span>
+          </div>
+        </div>
+      </div>
 
       <div class="panel">
         <div class="toolbar">
@@ -384,6 +458,48 @@ actor/hedge programs.
           <p>Every frame, stream, loop, recursion depth, mailbox, and actor count is capped and checked ahead of time. No shell escapes, ambient I/O, or model key required.</p>
         </div>
       </div>
+
+      <div class="surfaces-section">
+        <div class="surfaces-hd">
+          <div>
+            <h2>Fari surfaces &amp; interactive tools</h2>
+            <p class="muted">Inspect live engineering diagrams, compose in the browser WASM player, listen to acoustic notation, or step through Memoria replays.</p>
+          </div>
+          <a class="more" href="/engineering.html">All 4 architecture blueprints →</a>
+        </div>
+        <div class="surfaces-grid">
+          <a class="surface-card" href="/engineering.html">
+            <h3>Engineering Blueprints</h3>
+            <p>Four interactive CAD plates covering the wire pipeline, acoustic 64-pitch nibble synth, Gorilla Memory indexes, and faric AOT targets.</p>
+            <span class="card-foot">Open /engineering.html →</span>
+          </a>
+          <a class="surface-card is-teal" href="/player/">
+            <h3>WASM Player &amp; Workbench</h3>
+            <p>Write, validate, run, and sonify Fari 1–4 programs locally in WebAssembly with stereo pitch playback and WAV export.</p>
+            <span class="card-foot">Launch /player/ →</span>
+          </a>
+          <a class="surface-card" href="/listen/">
+            <h3>Listen &amp; Audio Corpus</h3>
+            <p>Audition the recorded acoustic codec tracks, pitch intervals, and spoken dialogue examples rendered directly from wire tokens.</p>
+            <span class="card-foot">Open /listen/ →</span>
+          </a>
+          <a class="surface-card is-teal" href="/memoria/">
+            <h3>Memoria Causal Trace</h3>
+            <p>Inspect multi-step timeline snapshots, signed frame graphs, and deterministic state transitions captured from live swarm sessions.</p>
+            <span class="card-foot">Inspect /memoria/ →</span>
+          </a>
+          <a class="surface-card" href="#faric">
+            <h3>faric Dual-Target Compiler</h3>
+            <p>Compare ahead-of-time Go and Rust output traces side by side or simulate a divergence check in the compiler view.</p>
+            <span class="card-foot">Switch to faric →</span>
+          </a>
+          <a class="surface-card is-teal" href="#guide">
+            <h3>Spec &amp; Acoustic Guide</h3>
+            <p>Walk through wire grammar rules, the 64-pitch Dorian + quarter-tone mapping, and verified security boundaries.</p>
+            <span class="card-foot">Read #guide →</span>
+          </a>
+        </div>
+      </div>
     </section>
 
     <!-- 2. INSPECTOR -->
@@ -473,12 +589,12 @@ actor/hedge programs.
     <section class="view" id="faric" aria-labelledby="faric-title">
       <div class="eyebrow lead">Compiler &amp; dual runner &nbsp; / &nbsp; faric</div>
       <h1 id="faric-title" tabindex="-1">Compile once. Publish when both agree.</h1>
-      <p class="deck"><code>faric</code> checks a <code>.fari</code> source file against the same wire grammar as the runtime, then emits native Go and native Rust—or a standalone, standard-library-only Go function for stateless rules.</p>
+      <p class="deck"><code>faric</code> checks a <code>.fari</code> source file against the same wire grammar as the runtime, then emits native <strong>Go</strong> (packages, single-page HTML, or zero-JS HTTP servers via <code>web</code>), <strong>Rust</strong> for Fari 1–3 streams, or standalone <code>swift</code>, <code>css</code>, <code>table</code>, <code>animation</code>, <code>canvas</code>, and <code>game</code> outputs.</p>
 
       <div class="callout" role="note">
         <div>
           <strong>Source status — experimental, included in <code>WillBeebe/fari</code>.</strong>
-          Build <code>wire/cmd/faric</code> with Go 1.26+ offline. Checking and source generation need no runtime modules. Native builds need a trusted wire checkout and its pinned modules. Actors and decisions in Fari 2 and 3 require <code>-target go</code>. Sandbox untrusted programs externally.
+          Build <code>wire/cmd/faric</code> with Go 1.26+ offline. Checking and source generation need no runtime modules. Native builds need a trusted wire checkout and its pinned modules. Fari 4 targets emit native Go and typed asset bundles; <code>-target rust</code> covers Fari 1–3 streams and returns <code>F4-TARGET</code> on Fari 4 programs. Sandbox untrusted programs externally.
         </div>
         <span class="callout-badge"><svg class="glyph-ic" aria-hidden="true"><use href="#g-warn"/></svg> Experimental</span>
       </div>
@@ -541,17 +657,21 @@ serve / $heard</pre>
 
       <div class="section-gap">
         <h2>CLI surface</h2>
-        <p class="muted">Streams using the original instructions support dual execution in Fari 1, 2 and 3. Default <code>build</code> writes Go and Rust binaries. Default <code>run</code> builds a separate comparison runner and publishes one result after both executions agree. Rust requires <code>rustc</code>, cgo and a C compiler.</p>
+        <p class="muted">Streams using the original instructions support dual execution in Fari 1, 2 and 3. Default <code>build</code> writes Go and Rust binaries. Default <code>run</code> builds a separate comparison runner and publishes one result after both executions agree. Fari 4 adds direct standalone emitters (<code>web</code>, <code>swift</code>, <code>css</code>, <code>table</code>, <code>animation</code>, <code>canvas</code>, <code>game</code>, and <code>go -html</code>). Rust requires <code>rustc</code>, cgo and a C compiler.</p>
         <div class="cmd-box">
           <pre><code>faric check [-wav source.wav | -o source.fari] file.fari
-faric go [-wav source.wav] [-o file.go] file.fari
+faric go [-html] [-wav source.wav] [-o file.go] file.fari
 faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
+faric web [-dir outdir] file.fari
+faric swift [-o File.swift] file.fari
+faric css [-o style.css] file.fari
+faric table [-o table.json] file.fari
 faric rust [-o file.rs] file.fari
 faric build [-target both|go|rust] [-o executable] file.fari
 faric run [-target both|go|rust] file.fari [-plan] [-text] [-json] [-wav out.wav]</code></pre>
           <button type="button" class="btn-ghost interactive" data-copy-cmd>Copy</button>
         </div>
-        <p class="hint">Both targets use the Go runtime, so shared defects can escape comparison. Rust selects the version process-wide. Keep concurrent v0 and v1 sessions in separate processes.</p>
+        <p class="hint">Dual-target Go and Rust binaries share the underlying Go wire runtime, so shared runtime defects can escape comparison. External languages consume the structured <code>faric table</code> (<code>fari.table/1</code>) JSON export directly without running a compiler.</p>
       </div>
 
       <div class="section-gap">
@@ -711,7 +831,7 @@ GOPROXY=off go build "$out/tier.go"</code></pre>
           <summary>What is the difference between Fari and faric?</summary>
           <div class="det-body">
             <p><strong>Fari</strong> is the protocol, notation, and bounded language specification. You can speak <code>fari/stream/v0</code> and <code>v1</code> directly in Go via <code>github.com/WillBeebe/fari/wire/stream</code> or inside a Nectere swarm via <code>nex_fari</code> without touching the compiler.</p>
-            <p><strong>faric</strong> is the ahead-of-time compiler and dual-target runner for <code>.fari</code> source files. It emits Go programs and standard-library-only Go packages. For Rust-compatible programs, the default run compares both native traces before publishing results. It ships directly inside <code>WillBeebe/fari</code> (<code>wire/cmd/faric</code>) under Apache-2.0 as experimental, unaudited software.</p>
+            <p><strong>faric</strong> is the ahead-of-time compiler and runner for <code>.fari</code> source files. It emits Go programs, standard-library-only Go packages, single-page HTML, zero-JS HTTP servers (<code>web</code>), standalone <code>swift</code>/<code>css</code>/<code>table</code>/<code>animation</code>/<code>canvas</code>/<code>game</code> outputs, and Rust binaries for Fari 1–3 streams. It ships in <code>WillBeebe/fari</code> (<code>wire/cmd/faric</code>) under Apache-2.0 as experimental software.</p>
           </div>
         </details>
         <details>
@@ -741,16 +861,19 @@ GOPROXY=off go build "$out/tier.go"</code></pre>
 
   <footer>
     <nav class="network" aria-label="Resources">
+      <a href="https://catena.fyi/">Catena ↗</a>
       <a href="https://comlink.fyi/">Comlink ↗</a>
       <a href="https://nexum.fyi/">Nexum ↗</a>
       <a href="https://nectere.fyi/#fari">Nectere ↗</a>
-      <a href="https://cogitamus.fyi/">Cogitamus research ↗</a>
+      <a href="/engineering.html">Engineering</a>
+      <a href="/player/">Player</a>
+      <a href="/listen/">Listen</a>
+      <a href="/memoria/">Memoria</a>
       <a href="https://github.com/WillBeebe/fari">GitHub ↗</a>
       <a href="/agents.md">agents.md</a>
     </nav>
     <div class="footer-right">
-      <span>Experimental · fari/stream/v0 &amp; v1 · faric in source</span>
-      <button type="button" class="theme-btn interactive" id="theme-toggle" aria-label="Toggle color theme">Theme: auto</button>
+      <span>Experimental · fari/stream/v0 &amp; v1 · faric in wire/cmd/faric</span>
     </div>
   </footer>
 </div>

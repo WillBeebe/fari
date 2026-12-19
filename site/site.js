@@ -1251,27 +1251,38 @@
     syncHash();
   }));
 
-  // Optional theme override in footer (defaults to OS prefers-color-scheme)
+  // Site theme toggle synced with Catena engineering pages (dark editorial default)
   const themeBtn = $("#theme-toggle");
-  const THEME_ORDER = ["auto", "dark", "light"];
+  const THEME_KEY = "catena.siteTheme.v1";
+  const LEGACY_THEME_KEY = "fari-theme";
   function applyTheme(mode) {
-    if (mode === "auto") {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.setAttribute("data-theme", mode);
+    const next = mode === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    if (themeBtn) {
+      themeBtn.setAttribute("aria-pressed", String(next === "light"));
+      themeBtn.textContent = next === "light" ? "Dark mode" : "Light mode";
     }
-    if (themeBtn) themeBtn.textContent = `Theme: ${mode}`;
   }
-  let savedTheme = "auto";
-  try { savedTheme = localStorage.getItem("fari-theme") || "auto"; } catch { savedTheme = "auto"; }
-  if (!THEME_ORDER.includes(savedTheme)) savedTheme = "auto";
+  let savedTheme = document.documentElement.getAttribute("data-theme") || "dark";
+  try {
+    const shared = localStorage.getItem(THEME_KEY);
+    if (shared === "light" || shared === "dark") {
+      savedTheme = shared;
+    } else {
+      const legacy = localStorage.getItem(LEGACY_THEME_KEY);
+      if (legacy === "light" || legacy === "dark") savedTheme = legacy;
+    }
+  } catch { /* ignore storage restriction */ }
   applyTheme(savedTheme);
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
-      const cur = document.documentElement.getAttribute("data-theme") || "auto";
-      const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      const next = cur === "light" ? "dark" : "light";
       applyTheme(next);
-      try { localStorage.setItem("fari-theme", next); } catch { /* ignore */ }
+      try {
+        localStorage.setItem(THEME_KEY, next);
+        localStorage.setItem(LEGACY_THEME_KEY, next);
+      } catch { /* ignore */ }
     });
   }
 

@@ -70,8 +70,13 @@ func buildAssetsList() []string {
 		"player/LICENSE",
 		"player/fari.wasm.gz",
 		"index.html",
+		"engineering.html",
 		"style.css",
 		"site.js",
+		"tokens.css",
+		"shell.css",
+		"blueprint.css",
+		"ecosystem.js",
 		"agents.md",
 		"logo.svg",
 		"favicon.svg",
@@ -85,14 +90,19 @@ func buildAssetsList() []string {
 }
 
 func buildTextAssetsList() []string {
-	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+7)
+	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+12)
 	out = append(out, playerAssets...)
 	out = append(out, listenAssets...)
 	out = append(out, memoriaAssets...)
 	out = append(out,
 		"index.html",
+		"engineering.html",
 		"style.css",
 		"site.js",
+		"tokens.css",
+		"shell.css",
+		"blueprint.css",
+		"ecosystem.js",
 		"agents.md",
 		"robots.txt",
 		"sitemap.xml",
@@ -138,9 +148,13 @@ func compileDisallowedRules() []disallowedRule {
 }
 
 var (
-	briefRE    = regexp.MustCompile(`(?s)(<textarea id="agent-instructions"[^>]*>)(.*?)(</textarea>)`)
-	workloadRE = regexp.MustCompile(`(?s)^\s*window\.FARI_WORKLOAD\s*=\s*(.+?)\s*;?\s*$`)
-	htmlNoQuot = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	briefRE     = regexp.MustCompile(`(?s)(<textarea id="agent-instructions"[^>]*>)(.*?)(</textarea>)`)
+	workloadRE  = regexp.MustCompile(`(?s)^\s*window\.FARI_WORKLOAD\s*=\s*(.+?)\s*;?\s*$`)
+	prototypeRE = regexp.MustCompile(`(?i)~/repos/|/tmp/|ecosystem-mocks|DESIGN_SYSTEM\.md|fairi\.fyi|fari-perf|\.\./shared/|\.\./catena/`)
+	ecoNavRE    = regexp.MustCompile(`(?s)<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>`)
+	ecoRailRE   = regexp.MustCompile(`(?s)Catena.*?Comlink.*?Nexum.*?Fari.*?Nectere`)
+	htmlIDRE    = regexp.MustCompile(`\bid="([^"]+)"`)
+	htmlNoQuot  = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 )
 
 type options struct {
@@ -258,6 +272,9 @@ func execute(opt options, stdout io.Writer) error {
 		return err
 	}
 	if err := checkHygiene(opt.siteRoot); err != nil {
+		return err
+	}
+	if err := checkSurfaces(opt.siteRoot); err != nil {
 		return err
 	}
 	wasmBytes, err := readAndVerifyWasm(opt.siteRoot)
@@ -533,6 +550,79 @@ func checkHygiene(root string) error {
 		for _, rule := range disallowedRules {
 			if rule.re.MatchString(text) {
 				return fmt.Errorf("disallowed term %q found in %s", rule.term, name)
+			}
+		}
+	}
+	return nil
+}
+
+func checkSurfaces(root string) error {
+	engRaw, err := os.ReadFile(filepath.Join(root, "engineering.html"))
+	if err != nil {
+		return err
+	}
+	eng := string(engRaw)
+	for _, required := range []string{
+		`data-root="." data-project="fari" data-page="engineering"`,
+		`href="./tokens.css"`,
+		`href="./shell.css"`,
+		`href="./blueprint.css"`,
+		`src="./ecosystem.js"`,
+		`data-bp-id="cat-far-001"`,
+		`data-bp-id="cat-far-002"`,
+		`data-bp-id="cat-far-003"`,
+		`data-bp-id="cat-far-004"`,
+		`MILLI_HZ`,
+	} {
+		if !strings.Contains(eng, required) {
+			return fmt.Errorf("engineering.html missing required contract: %s", required)
+		}
+	}
+	if strings.Contains(eng, `id="agent-brief"`) {
+		return errors.New("engineering.html must not contain mock #agent-brief")
+	}
+
+	indexRaw, err := os.ReadFile(filepath.Join(root, "index.html"))
+	if err != nil {
+		return err
+	}
+	index := string(indexRaw)
+	for _, required := range []string{
+		`href="#dialogue"`,
+		`href="#inspector"`,
+		`href="#faric"`,
+		`href="#guide"`,
+		`href="/engineering.html"`,
+		`href="/player/"`,
+		`href="/listen/"`,
+		`href="/memoria/"`,
+		`href="/agents.md"`,
+	} {
+		if !strings.Contains(index, required) {
+			return fmt.Errorf("index.html missing required navigation target: %s", required)
+		}
+	}
+	railMatch := ecoNavRE.FindStringSubmatch(index)
+	if len(railMatch) < 2 || !ecoRailRE.MatchString(railMatch[1]) {
+		return errors.New("index.html ecosystem rail must list Catena, Comlink, Nexum, Fari, Nectere in order")
+	}
+
+	for _, name := range textAssets {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		text := string(raw)
+		if prototypeRE.MatchString(text) {
+			return fmt.Errorf("prototype or WIP reference found in %s", name)
+		}
+		if strings.HasSuffix(name, ".html") {
+			seen := make(map[string]struct{})
+			for _, m := range htmlIDRE.FindAllStringSubmatch(text, -1) {
+				if _, dup := seen[m[1]]; dup {
+					return fmt.Errorf("duplicate id %q in %s", m[1], name)
+				}
+				seen[m[1]] = struct{}{}
 			}
 		}
 	}
