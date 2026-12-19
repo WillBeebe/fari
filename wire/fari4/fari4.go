@@ -70,6 +70,45 @@ func CompileCSS(src []byte) ([]byte, error) {
 	return p.CSS, nil
 }
 
+// CompileSwift checks src and lowers it to deterministic, zero-dependency
+// Swift 6 source:
+//   - stylesheets (`export stylesheet`) -> SwiftUI/CoreGraphics design token enums,
+//   - surfaces (`export surface`) -> checked Swift 6 UI models, bindings, state
+//     machines, and AppKit/SwiftUI views,
+//   - pure Fari 4 modules -> Foundation-only Swift 6 types, decisions, and refrains.
+func CompileSwift(src []byte, opt codegen.SwiftOptions) ([]byte, error) {
+	if !syntax.IsFari4(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "Swift target requires a fari 4 source file")
+	}
+	if motion.Detect(src) != "" {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "use the declared motion target")
+	}
+	if web.IsWeb(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a web app requires the web target; use faric web, faric build, or faric run")
+	}
+	if stylesheet.IsStylesheet(src) {
+		return stylesheet.CompileSwift(src, opt.Namespace)
+	}
+	if surface.IsSurface(src) {
+		return codegen.EmitSwiftSurface(src, opt.Namespace)
+	}
+	p := normalizeProfile(spec.DefaultProfile(), spec.TargetSwift)
+	p.Target = spec.TargetSwift
+
+	mod, err := CheckWithProfile(src, "", p)
+	if err != nil {
+		return nil, err
+	}
+	if opt.SourceDigest == "" {
+		opt.SourceDigest = moduleSourceDigest(mod, src)
+	}
+	out, diag := codegen.EmitSwiftLibrary(mod, opt)
+	if diag != nil {
+		return nil, diag
+	}
+	return out, nil
+}
+
 // CompileWeb compiles a Fari 4 web application into a stdlib-only Go HTTP server.
 func CompileWeb(src, css []byte) ([]byte, error) {
 	p, err := web.Compile(src, web.Options{CSS: css})

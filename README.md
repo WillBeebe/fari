@@ -166,7 +166,7 @@ with circuit(pin, "speaker", "listener") as call:
 
 ## Compiler and native execution
 
-[`faric`](wire/cmd/faric) can check source and emit Go, supported Rust source, [CSS](docs/fari4/css.md), [decision tables](docs/fari4/table.md) or [animation and canvas functions](docs/fari4/motion.md) with no runtime modules installed. `faric go -package` produces local stateless rules without signing or transport.
+[`faric`](wire/cmd/faric) can check source and emit Go, supported Rust source, [Swift 6](docs/fari4/swift.md), [CSS](docs/fari4/css.md), [decision tables](docs/fari4/table.md) or [animation and canvas functions](docs/fari4/motion.md) with no runtime modules installed. `faric go -package` produces local stateless rules without signing or transport.
 
 `faric build` and `faric run` need a trusted checkout of [`wire`](wire) and its pinned modules. Build the compiler under `bin/` as below or set `FARI_WIRE` to the absolute path of your checkout’s `wire` directory. The Rust target also requires `rustc`, cgo and a C compiler to link the [Go runtime archive](wire/cmd/farirt).
 
@@ -176,6 +176,7 @@ with circuit(pin, "speaker", "listener") as call:
 | Fari 2 and 3 streams using the original stream instructions | Yes | Yes |
 | Fari 2 and 3 actors and decision syntax, including named inputs | Yes | Use `-target go` |
 | [Fari 4 HTML surfaces](docs/fari4/html.md) | `faric go -html -package name` | Unsupported |
+| [Fari 4 Swift 6](docs/fari4/swift.md) | `faric swift [-namespace Name]` | Unsupported |
 
 ```sh
 mkdir -p bin
@@ -210,7 +211,7 @@ Actors process their mailboxes serially by default. `pool stage threads 2` share
 
 ## Fari 4 types and HTML surfaces
 
-The [Fari 4 compiler](wire/fari4) is opt-in. Start a file with `fari 4` to use checked records, choices and bounded data. [Compile a surface to HTML](docs/fari4/html.md) to produce a standalone Go renderer, typed action bindings and a browser plan. Compile an [exported stylesheet](docs/fari4/css.md) with `faric css dashboard.fari` to produce plain CSS for the browser, including keyframes, media and container queries. Compile a finite rule to a [JSON decision table](docs/fari4/table.md) with `faric table rule.fari`, so a browser and a Go service can share one source. Use [animation and canvas](docs/fari4/motion.md) to compile frame updates and bounded drawing commands with `faric animation` and `faric canvas`. Compile [browser games](docs/fari4/game.md) with `faric game`, or play the [Checkers example](games/checkers). The [language design](docs/fari4/README.md), [compiler contract](docs/fari4/09-compiler.md), [conformance cases](docs/fari4/conformance/cases.json) and [offline reader](docs/fari4/Fari-Types.html) describe the wider proposal. Support varies by target.
+The [Fari 4 compiler](wire/fari4) is opt-in. Start a file with `fari 4` to use checked records, choices and bounded data. [Compile a surface to HTML](docs/fari4/html.md) to produce a standalone Go renderer, typed action bindings and a browser plan. [Compile to Swift 6](docs/fari4/swift.md) with `faric swift` to emit zero-dependency Foundation models/decisions, AppKit `NSMenu` and SwiftUI `View`/`MachineStore` adapters, and stylesheet design tokens. Compile an [exported stylesheet](docs/fari4/css.md) with `faric css dashboard.fari` to produce plain CSS for the browser, including keyframes, media and container queries. Compile a finite rule to a [JSON decision table](docs/fari4/table.md) with `faric table rule.fari`, so a browser and a Go service can share one source. Use [animation and canvas](docs/fari4/motion.md) to compile frame updates and bounded drawing commands with `faric animation` and `faric canvas`. Compile [browser games](docs/fari4/game.md) with `faric game`, or play the [Checkers example](games/checkers). The [language design](docs/fari4/README.md), [compiler contract](docs/fari4/09-compiler.md), [conformance cases](docs/fari4/conformance/cases.json) and [offline reader](docs/fari4/Fari-Types.html) describe the wider proposal. Support varies by target.
 
 The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `7164515`. With the three new [hedge examples](docs/hedges.md), the same check passed all 58 at `520c51e`. See the [compiler file map](wire/compiler/doc.go) for the split Fari 2 frontend and Go emitters, and [ReserveBudget](wire/hedge/budget.go) for the ticket bounds in [chapter 8](docs/fari4/08-programs.md#a-search-that-spends-tickets).
 

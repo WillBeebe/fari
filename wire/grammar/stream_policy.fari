@@ -1,0 +1,195 @@
+fari 4
+
+export choice Sender derives Data, Eq
+    SenderA
+    SenderB
+    SenderInvalid
+end
+
+export choice FrameKind derives Data, Eq
+    Say
+    Teach
+    Refer
+    Echo
+    Which
+    Clarify
+    Part
+    End
+    Cancel
+    UnknownKind
+end
+
+export choice RefStatus derives Data, Eq
+    RefNone
+    RefInvalidHex
+    RefUnknown
+    RefFound
+end
+
+export choice CheckOutcome derives Data, Eq
+    Allow
+    RejectInvalidFrame
+    RejectUnknownReference
+    RejectNoPendingStream
+    RejectExpectedLatestPart
+    RejectStreamExceedsLimit
+    RejectCancelCarriesTokens
+    RejectEmptyPart
+    RejectCiteUnfinishedOrCancelled
+    RejectEmptyUtterance
+    RejectMissingReference
+    RejectWhichMustCitePeerUtterance
+    RejectClarifyMustAnswerPendingPeerQuestion
+    RejectUnknownFrameKind
+end
+
+export choice TransitionEffect derives Data, Eq
+    NoTransition
+    UpdatePendingPart
+    ClearPending
+    MarkRefAnswered
+end
+
+export choice FinishOutcome derives Data, Eq
+    FinishAllow
+    FinishUnfinishedStream
+end
+
+export choice JoinPrecheck derives Data, Eq
+    JoinAllow
+    JoinUnfinishedStreams
+    JoinMismatchedLimits
+end
+
+export choice JoinEntryAction derives Data, Eq
+    JoinAddEntry
+    JoinKeepExisting
+    JoinMarkAnswered
+    JoinConflict
+end
+
+export record CheckInput
+    sender              : Sender
+    kind                : FrameKind
+    tokens_nonneg       : Bool
+    tokens              : UInt
+    frame_limit         : UInt
+    within_stream_limit : Bool
+    ref_status          : RefStatus
+    ref_kind            : FrameKind
+    ref_from_self       : Bool
+    ref_answered        : Bool
+    pending_open        : Bool
+    matches_tail        : Bool
+end
+
+export decision is_valid_sender(s: Sender) -> Bool ! {}
+    return match s
+        SenderA       -> true
+        SenderB       -> true
+        SenderInvalid -> false
+    end
+end
+
+export decision is_multipart_kind(k: FrameKind) -> Bool ! {}
+    return match k
+        Part   -> true
+        End    -> true
+        Cancel -> true
+        _      -> false
+    end
+end
+
+export decision is_uncitable_ref_kind(k: FrameKind) -> Bool ! {}
+    return match k
+        Part   -> true
+        Cancel -> true
+        _      -> false
+    end
+end
+
+refrain check_multipart_head(in: CheckInput) -> CheckOutcome ! {}
+    return match in.kind | in.pending_open | in.matches_tail | in.within_stream_limit
+        End    | false | _     | _     -> RejectNoPendingStream
+        Cancel | false | _     | _     -> RejectNoPendingStream
+        _      | true  | false | _     -> RejectExpectedLatestPart
+        _      | _     | _     | false -> RejectStreamExceedsLimit
+        Cancel | true  | true  | true  -> if in.tokens > 0 then RejectCancelCarriesTokens else Allow
+        Part   | _     | _     | true  -> if in.tokens == 0 then RejectEmptyPart else Allow
+        End    | true  | true  | true  -> Allow
+        _      | _     | _     | true  -> Allow
+    end
+end
+
+refrain check_reference_and_kind(in: CheckInput) -> CheckOutcome ! {}
+    if is_uncitable_ref_kind(in.ref_kind)
+        return RejectCiteUnfinishedOrCancelled
+    else
+        return match in.kind
+            Say         -> if in.tokens == 0 then RejectEmptyUtterance else Allow
+            Teach       -> if in.tokens == 0 then RejectEmptyUtterance else Allow
+            Part        -> if in.tokens == 0 then RejectEmptyUtterance else Allow
+            Refer       -> if in.ref_status != RefFound then RejectMissingReference else Allow
+            Echo        -> if in.ref_status != RefFound then RejectMissingReference else Allow
+            Which       -> if in.ref_status != RefFound or in.ref_from_self or in.ref_kind == Which then RejectWhichMustCitePeerUtterance else Allow
+            Clarify     -> if in.ref_status != RefFound or in.ref_kind != Which or in.ref_from_self or in.ref_answered or in.tokens == 0 then RejectClarifyMustAnswerPendingPeerQuestion else Allow
+            End         -> RejectNoPendingStream
+            Cancel      -> RejectNoPendingStream
+            UnknownKind -> RejectUnknownFrameKind
+        end
+    end
+end
+
+export decision check_frame(in: CheckInput) -> CheckOutcome ! {}
+    if not is_valid_sender(in.sender) or not in.tokens_nonneg or in.tokens > in.frame_limit
+        return RejectInvalidFrame
+    else
+        return match in.ref_status
+            RefInvalidHex -> RejectInvalidFrame
+            RefUnknown    -> RejectUnknownReference
+            _             -> if is_multipart_kind(in.kind)
+                match check_multipart_head(in)
+                    Allow -> if in.pending_open then Allow else check_reference_and_kind(in)
+                    res   -> res
+                end
+            else
+                check_reference_and_kind(in)
+            end
+        end
+    end
+end
+
+export decision advance_effect(kind: FrameKind) -> TransitionEffect ! {}
+    return match kind
+        Part    -> UpdatePendingPart
+        End     -> ClearPending
+        Cancel  -> ClearPending
+        Clarify -> MarkRefAnswered
+        _       -> NoTransition
+    end
+end
+
+export decision check_finish(has_pending: Bool) -> FinishOutcome ! {}
+    return match has_pending
+        true  -> FinishUnfinishedStream
+        false -> FinishAllow
+    end
+end
+
+export decision check_join_preconditions(self_has_pending: Bool, other_has_pending: Bool, limits_match: Bool) -> JoinPrecheck ! {}
+    return match self_has_pending | other_has_pending | limits_match
+        true  | _     | _     -> JoinUnfinishedStreams
+        _     | true  | _     -> JoinUnfinishedStreams
+        false | false | false -> JoinMismatchedLimits
+        false | false | true  -> JoinAllow
+    end
+end
+
+export decision join_entry_policy(in_self: Bool, same_sender_and_kind: Bool, self_answered: Bool, other_answered: Bool) -> JoinEntryAction ! {}
+    return match in_self | same_sender_and_kind | self_answered | other_answered
+        false | _     | _     | _    -> JoinAddEntry
+        true  | false | _     | _    -> JoinConflict
+        true  | true  | false | true -> JoinMarkAnswered
+        true  | true  | _     | _    -> JoinKeepExisting
+    end
+end

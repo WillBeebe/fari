@@ -24,6 +24,7 @@ import (
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
        faric css [-o file.css] file.fari
+       faric swift [-namespace Name] [-o file.swift] file.fari
        faric web [-css file.fari] [-o server.go] file.fari
        faric table [-o file.json] file.fari
        faric game [-package name] [-o file.js|file.go] file.fari
@@ -54,9 +55,12 @@ func command(args []string) (err error) {
 	}
 	op := args[0]
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
-	var output, wav string
+	var output, wav, namespace string
 	var cssFiles []string
 	var trace, jsonOut, html, explicitTarget bool
+	if op == "swift" {
+		fs.StringVar(&namespace, "namespace", "", "wrap emitted Swift declarations inside a Swift enum namespace")
+	}
 	if op == "explain" {
 		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON explanation")
 	}
@@ -83,7 +87,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "build", "go", "rust", "css", "web", "table", "canvas", "animation", "game":
+	case "build", "go", "rust", "css", "swift", "web", "table", "canvas", "animation", "game":
 		fs.StringVar(&output, "o", "", "output path")
 		if op == "web" || op == "build" {
 			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
@@ -111,11 +115,13 @@ func command(args []string) (err error) {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	var libraryMode, override bool
+	var libraryMode, override, namespaceSet bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "target":
 			explicitTarget = true
+		case "namespace":
+			namespaceSet = true
 		case "func", "route":
 			override = true
 			fallthrough
@@ -123,6 +129,9 @@ func command(args []string) (err error) {
 			libraryMode = true
 		}
 	})
+	if namespaceSet && strings.TrimSpace(namespace) == "" {
+		return errors.New("swift -namespace requires a nonempty Swift identifier")
+	}
 	if html && (override || library.Package == "" || trace) {
 		return errors.New("go -html requires -package and does not accept -func, -route or -trace")
 	}
@@ -143,6 +152,9 @@ func command(args []string) (err error) {
 	}
 	if op == "check" && output != "" && (wav != "" || filepath.Ext(output) != ".fari") {
 		return errors.New("choose -o source.fari or -wav source.wav")
+	}
+	if op == "swift" && output != "" && output != "-" && filepath.Ext(output) != ".swift" {
+		return errors.New("expected a .swift output file")
 	}
 	file := fs.Arg(0)
 	f, err := os.Open(file)
@@ -260,6 +272,12 @@ func command(args []string) (err error) {
 			return fmt.Errorf("%s: %w", file, err)
 		}
 		return writeCodeOutput(output, ".css", generated, 0600)
+	case "swift":
+		generated, err := compiler.CompileSwift(src, namespace)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		return writeCodeOutput(output, ".swift", generated, 0644)
 	case "table":
 		generated, err := compiler.CompileTables(src)
 		if err != nil {

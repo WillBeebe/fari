@@ -61,6 +61,12 @@ func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
 	return fari4.CompileGoHTML(src, pkg)
 }
 
+// CompileSwift checks a Fari 4 module, surface, or stylesheet and lowers it to
+// deterministic, zero-dependency Swift 6 source.
+func CompileSwift(src []byte, namespace string) ([]byte, error) {
+	return fari4.CompileSwift(src, codegen.SwiftOptions{Namespace: namespace})
+}
+
 func generateFari4WithOptions(src []byte, opt EmitOptions) (*Sources, error) {
 	if stylesheet.IsStylesheet(src) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "Fari 4 stylesheet requires the CSS target; use faric css file.fari")

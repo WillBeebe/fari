@@ -82,11 +82,16 @@ type joinUndo struct {
 // disjoint frame records. Both checkers must have no unfinished streams and the
 // same protocol limits. On error, c is left unchanged.
 func (c *Checker) Join(other Checker) error {
-	if len(c.pending) != 0 || len(other.pending) != 0 {
-		return errors.New("cannot join checkers with unfinished streams")
-	}
 	bc, bo := c.bounds(), other.bounds()
-	if bc != bo && *bc != *bo {
+	limitsMatch := bc == bo || *bc == *bo
+	pre, err := CheckJoinPreconditions(len(c.pending) != 0, len(other.pending) != 0, limitsMatch)
+	if err != nil {
+		return err
+	}
+	switch pre {
+	case JoinPrecheckJoinUnfinishedStreams:
+		return errors.New("cannot join checkers with unfinished streams")
+	case JoinPrecheckJoinMismatchedLimits:
 		return errors.New("cannot join checkers with mismatched limits")
 	}
 	if len(other.seen) == 0 {
@@ -99,25 +104,29 @@ func (c *Checker) Join(other Checker) error {
 	var undoBuf [16]joinUndo
 	undo := undoBuf[:0]
 	for id, ref := range other.seen {
-		if cur, ok := c.seen[id]; ok {
-			if cur.sender != ref.sender || cur.kind != ref.kind {
-				for _, u := range undo {
-					if u.added {
-						delete(c.seen, u.id)
-					} else {
-						prev := c.seen[u.id]
-						prev.answered = false
-						c.seen[u.id] = prev
-					}
+		cur, ok := c.seen[id]
+		sameSenderKind := ok && cur.sender == ref.sender && cur.kind == ref.kind
+		action, err := JoinEntryPolicy(ok, sameSenderKind, cur.answered, ref.answered)
+		if err != nil {
+			return err
+		}
+		switch action {
+		case JoinEntryActionJoinConflict:
+			for _, u := range undo {
+				if u.added {
+					delete(c.seen, u.id)
+				} else {
+					prev := c.seen[u.id]
+					prev.answered = false
+					c.seen[u.id] = prev
 				}
-				return errors.New("cannot join checkers with conflicting frame history")
 			}
-			if !cur.answered && ref.answered {
-				cur.answered = true
-				c.seen[id] = cur
-				undo = append(undo, joinUndo{id: id})
-			}
-		} else {
+			return errors.New("cannot join checkers with conflicting frame history")
+		case JoinEntryActionJoinMarkAnswered:
+			cur.answered = true
+			c.seen[id] = cur
+			undo = append(undo, joinUndo{id: id})
+		case JoinEntryActionJoinAddEntry:
 			c.seen[id] = ref
 			undo = append(undo, joinUndo{id: id, added: true})
 		}
@@ -156,7 +165,11 @@ func (c *Checker) AcceptVerified(from, kind string, count int, replyTo, id strin
 // Finish reports an unfinished stream on either side. An unanswered question
 // is legal and is distinct from unfinished speech.
 func (c *Checker) Finish() error {
-	if len(c.pending) != 0 {
+	outcome, err := CheckFinish(len(c.pending) != 0)
+	if err != nil {
+		return err
+	}
+	if outcome == FinishOutcomeFinishUnfinishedStream {
 		return errors.New("unfinished stream requires end or cancel")
 	}
 	return nil
@@ -165,18 +178,16 @@ func (c *Checker) Finish() error {
 // Check validates a pending frame without advancing the conversation.
 func (r *Checker) Check(from, kind string, n int, replyTo string) error {
 	lim := r.bounds()
-	if (from != "a" && from != "b") || n < 0 || n > lim.FrameSymbols {
-		return errors.New("invalid frame")
-	}
 	var ref reference
-	var found bool
+	refStatus := RefStatusRefNone
 	if replyTo != "" {
 		if !isHex(replyTo, 64) {
-			return errors.New("invalid frame")
-		}
-		ref, found = r.seen[replyTo]
-		if !found {
-			return errors.New("unknown reference in this circuit")
+			refStatus = RefStatusRefInvalidHex
+		} else if seenRef, found := r.seen[replyTo]; found {
+			ref = seenRef
+			refStatus = RefStatusRefFound
+		} else {
+			refStatus = RefStatusRefUnknown
 		}
 	}
 	var p fragment
@@ -185,50 +196,110 @@ func (r *Checker) Check(from, kind string, n int, replyTo string) error {
 		p, open = r.pending[from]
 	}
 
-	if kind == "part" || kind == "end" || kind == "cancel" {
-		if !open && kind != "part" {
-			return errors.New("no pending stream for this sender")
-		}
-		if open && replyTo != p.tail {
-			return errors.New("expected the latest part from this sender")
-		}
-		if p.size+n > lim.StreamSymbols {
-			return fmt.Errorf("stream exceeds %d tokens", lim.StreamSymbols)
-		}
-		if kind == "cancel" && n > 0 {
-			return errors.New("cancel carries no tokens")
-		}
-		if kind == "part" && n == 0 {
-			return errors.New("empty part")
-		}
-		if open {
-			return nil // Only continuations and terminals can cite a part.
-		}
+	tokensNonneg := n >= 0 && lim.FrameSymbols >= 0
+	var tokens uint64
+	if n >= 0 {
+		tokens = uint64(n)
 	}
-	if ref.kind == "part" || ref.kind == "cancel" {
+	var frameLimit uint64
+	if lim.FrameSymbols >= 0 {
+		frameLimit = uint64(lim.FrameSymbols)
+	}
+	withinStreamLimit := n >= 0 && lim.StreamSymbols >= 0 && p.size >= 0 && p.size <= lim.StreamSymbols && n <= lim.StreamSymbols-p.size
+
+	in, err := NewCheckInput(
+		parsePolicySender(from),
+		parsePolicyFrameKind(kind),
+		tokensNonneg,
+		tokens,
+		frameLimit,
+		withinStreamLimit,
+		refStatus,
+		parsePolicyFrameKind(ref.kind),
+		ref.sender == from,
+		ref.answered,
+		open,
+		open && replyTo == p.tail,
+	)
+	if err != nil {
+		return err
+	}
+	outcome, err := CheckFrame(in)
+	if err != nil {
+		return err
+	}
+	return checkOutcomeError(outcome, lim.StreamSymbols)
+}
+
+func checkOutcomeError(outcome CheckOutcome, streamLimit int) error {
+	switch outcome {
+	case CheckOutcomeAllow:
+		return nil
+	case CheckOutcomeRejectInvalidFrame:
+		return errors.New("invalid frame")
+	case CheckOutcomeRejectUnknownReference:
+		return errors.New("unknown reference in this circuit")
+	case CheckOutcomeRejectNoPendingStream:
+		return errors.New("no pending stream for this sender")
+	case CheckOutcomeRejectExpectedLatestPart:
+		return errors.New("expected the latest part from this sender")
+	case CheckOutcomeRejectStreamExceedsLimit:
+		return fmt.Errorf("stream exceeds %d tokens", streamLimit)
+	case CheckOutcomeRejectCancelCarriesTokens:
+		return errors.New("cancel carries no tokens")
+	case CheckOutcomeRejectEmptyPart:
+		return errors.New("empty part")
+	case CheckOutcomeRejectCiteUnfinishedOrCancelled:
 		return errors.New("cannot cite unfinished or cancelled speech")
-	}
-	switch kind {
-	case "say", "teach", "part":
-		if n == 0 {
-			return errors.New("empty utterance")
-		}
-	case "refer", "echo":
-		if !found {
-			return errors.New("missing reference")
-		}
-	case "which":
-		if !found || ref.sender == from || ref.kind == "which" {
-			return errors.New("which must cite a peer utterance")
-		}
-	case "clarify":
-		if ref.kind != "which" || ref.sender == from || ref.answered || n == 0 {
-			return errors.New("clarify must answer a pending peer question with tokens")
-		}
-	default:
+	case CheckOutcomeRejectEmptyUtterance:
+		return errors.New("empty utterance")
+	case CheckOutcomeRejectMissingReference:
+		return errors.New("missing reference")
+	case CheckOutcomeRejectWhichMustCitePeerUtterance:
+		return errors.New("which must cite a peer utterance")
+	case CheckOutcomeRejectClarifyMustAnswerPendingPeerQuestion:
+		return errors.New("clarify must answer a pending peer question with tokens")
+	case CheckOutcomeRejectUnknownFrameKind:
 		return errors.New("unknown Fari frame kind")
+	default:
+		return fmt.Errorf("unexpected grammar check outcome: %d", outcome)
 	}
-	return nil
+}
+
+func parsePolicySender(from string) Sender {
+	switch from {
+	case "a":
+		return SenderSenderA
+	case "b":
+		return SenderSenderB
+	default:
+		return SenderSenderInvalid
+	}
+}
+
+func parsePolicyFrameKind(kind string) FrameKind {
+	switch kind {
+	case "say":
+		return FrameKindSay
+	case "teach":
+		return FrameKindTeach
+	case "refer":
+		return FrameKindRefer
+	case "echo":
+		return FrameKindEcho
+	case "which":
+		return FrameKindWhich
+	case "clarify":
+		return FrameKindClarify
+	case "part":
+		return FrameKindPart
+	case "end":
+		return FrameKindEnd
+	case "cancel":
+		return FrameKindCancel
+	default:
+		return FrameKindUnknownKind
+	}
 }
 
 // Runtime replicas advance only after signature verification and graph merge.
@@ -237,15 +308,19 @@ func (r *Checker) advance(id, from, kind string, n int, replyTo string) {
 		r.seen = make(map[string]reference)
 	}
 	r.seen[id] = reference{sender: from, kind: kind}
-	switch kind {
-	case "part":
+	eff, err := AdvanceEffect(parsePolicyFrameKind(kind))
+	if err != nil {
+		return
+	}
+	switch eff {
+	case TransitionEffectUpdatePendingPart:
 		if r.pending == nil {
 			r.pending = make(map[string]fragment)
 		}
 		r.pending[from] = fragment{id, r.pending[from].size + n}
-	case "end", "cancel":
+	case TransitionEffectClearPending:
 		delete(r.pending, from)
-	case "clarify":
+	case TransitionEffectMarkRefAnswered:
 		q := r.seen[replyTo]
 		q.answered = true
 		r.seen[replyTo] = q
