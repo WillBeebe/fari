@@ -106,3 +106,99 @@ end
 		}
 	}
 }
+
+func TestKeyframesContainerExtendedMediaAndValues(t *testing.T) {
+	src := `fari 4
+export stylesheet full
+keyframes "pulse-dot"
+  stop "0%, 100%"
+    opacity = "0.4"
+    transform = "scale(1)"
+  end
+  stop "50%"
+    opacity = "1"
+    transform = "scale(1.2)"
+  end
+end
+container "(width < 452px)"
+  rule ".card"
+    display = "block"
+    padding_inline = "8px"
+  end
+end
+media "(hover: none), (pointer: coarse)"
+  rule ".btn[data-tier=\"1\"]"
+    display = "none" important
+  end
+end
+media "(prefers-color-scheme: light) and (min-width: 720px)"
+  rule "body"
+    webkit_font_smoothing = "antialiased"
+    font_family = "-apple-system, \"Segoe UI\", sans-serif"
+  end
+end
+rule ".icon[fill^=\"url(\"]::before, .seg:not([fill^=\"url(\"])"
+  content = "\"\u00b7 \""
+  background = "url('/logo.svg') center / 56% no-repeat"
+end
+end
+`
+	p, err := Compile([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(p.CSS)
+	for _, want := range []string{
+		"@keyframes pulse-dot {",
+		"  0%, 100% {",
+		"  50% {",
+		"@container (width < 452px) {",
+		"    padding-inline: 8px;",
+		"@media (hover: none), (pointer: coarse) {",
+		`  .btn[data-tier="1"] {`,
+		"    display: none !important;",
+		"@media (prefers-color-scheme: light) and (min-width: 720px) {",
+		"    -webkit-font-smoothing: antialiased;",
+		`    font-family: -apple-system, "Segoe UI", sans-serif;`,
+		`.icon[fill^="url("]::before, .seg:not([fill^="url("]) {`,
+		"  content: \"· \";",
+		"  background: url('/logo.svg') center / 56% no-repeat;",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("missing %q in:\n%s", want, css)
+		}
+	}
+}
+
+func TestRejectExtendedCSS(t *testing.T) {
+	cases := []string{
+		`keyframes "none"` + "\n" + `stop "from"` + "\n" + `opacity = "0"` + "\nend\nend\n",
+		`keyframes "empty"` + "\nend\n",
+		`keyframes "bad"` + "\n" + `stop "150%"` + "\n" + `opacity = "0"` + "\nend\nend\n",
+		`keyframes "bad"` + "\n" + `rule ".x"` + "\n" + `opacity = "0"` + "\nend\nend\n",
+		`container "(width < 400px)"` + "\nend\n",
+		`container "bad; {}"` + "\n" + `rule ".x"` + "\n" + `color = "red"` + "\nend\nend\n",
+		`media "(hover: hover),"` + "\n" + `rule ".x"` + "\n" + `color = "red"` + "\nend\nend\n",
+		`media "screen and (min-width: 1px)"` + "\n" + `rule ".x"` + "\n" + `color = "red"` + "\nend\nend\n",
+		`media "(min-width: 1px)"` + "\n" + `media "(max-width: 2px)"` + "\n" + `rule ".x"` + "\n" + `color = "red"` + "\nend\nend\nend\n",
+		`rule ".x"` + "\n" + `background = "url('https://evil.example/a.png')"` + "\nend\n",
+		`rule ".x"` + "\n" + `background = "url('//evil.example/a.png')"` + "\nend\n",
+		`rule ".x"` + "\n" + `background = "url('/../secret')"` + "\nend\n",
+		`rule ".x"` + "\n" + `background = "url('data:image/svg+xml,x')"` + "\nend\n",
+		`rule ".x"` + "\n" + `background = "url(/logo.svg)"` + "\nend\n",
+		`rule ".x"` + "\n" + `background = "url ('/logo.svg')"` + "\nend\n",
+		`rule ".x"` + "\n" + `width = "expression(1+1)"` + "\nend\n",
+		`rule ".x"` + "\n" + `token x = "1" important` + "\nend\n",
+		`rule ".x"` + "\n" + `content = "\"\u0000\""` + "\nend\n",
+		`rule ".x"` + "\n" + `content = "\"\ud800\""` + "\nend\n",
+		`rule ".x"` + "\n" + `content = "\n"` + "\nend\n",
+		`rule "a[foo=\"bar\"]body"` + "\n" + `color = "red"` + "\nend\n",
+		`rule "a[foo=\"b]r\"]"` + "\n" + `color = "red"` + "\nend\n",
+	}
+	for _, body := range cases {
+		src := "fari 4\nexport stylesheet bad\n" + body + "end\n"
+		if _, err := Compile([]byte(src)); err == nil {
+			t.Errorf("accepted invalid stylesheet:\n%s", body)
+		}
+	}
+}
