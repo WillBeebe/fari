@@ -7,3 +7,5 @@ Generated from [63a68ad](https://github.com/WillBeebe/memoria/commit/63a68ad1327
 The asynchronous curiosity page and navigation link come from [d3c3e65](https://github.com/WillBeebe/memoria/commit/d3c3e65e0a1629abfc26803f497e2f62f54d7778). Run `make pulse-page` in Memoria with the Fari compiler and copy `build/site/pulse.html` here. The Go report reads only aggregate results.
 
 The sleeping neighborhoods experiment and its navigation link come from [d99b85a](https://github.com/WillBeebe/memoria/commit/d99b85ac1a014b845bf5b0de238f4fc0c4027b45). In Memoria, run `make speculate` to replay the experiment and `make speculate-page` with the Fari compiler to render the report. Copy `build/site/speculate.html` here with the generated index. The report works offline without JavaScript.
+
+The recursive neighborhoods comparison comes from [2790c01](https://github.com/WillBeebe/memoria/commit/2790c014ada0f3b57f8086c28c3cbd2faceaa280). In Memoria run `make neighborhood` to check the three studies and `make neighborhood-page` to render the four routing choices with the Fari compiler. Copy `build/site/neighborhood.html` and the regenerated index here.

@@ -1,0 +1,341 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recursive neighborhoods · Memoria</title>
+<meta name="description" content="Explore how a local observer explains a surprise, checks a distant peer and decides when to wake the wider network.">
+<style>* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f7f6ef;
+  color: #14362f;
+  font: 16px/1.55 system-ui,sans-serif;
+}
+.wrap {
+  width: min(880px,90vw);
+  margin: auto;
+}
+header {
+  background: radial-gradient(ellipse at 95% 10%,#234943,transparent 75%),#0e2523;
+  color: #f9f8ed;
+  padding-bottom: 36px;
+}
+nav, footer, .row, .keys {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+nav, footer {
+  padding: 21px 0;
+  font-size: 14px;
+  border-bottom: 1px solid #ffffff2e;
+}
+footer {
+  margin-top: 26px;
+  border-top: 1px solid #193d3233;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+h1, h2, h3 {
+  font: normal clamp(32px,5vw,48px)/1.06 Georgia,serif;
+  letter-spacing: -0.045em;
+  margin: 8px 0 14px;
+}
+h1 {
+  font-size: clamp(45px,8.5vw,80px);
+  margin-top: 30px;
+}
+h3 {
+  font-size: clamp(25px,4vw,34px);
+}
+p {
+  margin: 8px 0 18px;
+  max-width: 72ch;
+}
+header p {
+  color: #d3e2dc;
+}
+.tag, .keys {
+  font: 600 12px/1.5 ui-monospace,monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.tag {
+  color: #30725f;
+}
+header .tag, .mint {
+  color: #98ebd0;
+}
+.gold {
+  color: #ffcc80;
+}
+.diagram, .panel {
+  margin: 18px 0 0;
+  padding: clamp(15px,3vw,28px);
+  background: #102e2b;
+  border: 1px solid #ffffff2e;
+  border-radius: 16px;
+}
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.keys {
+  font-size: 11px;
+  margin-top: 12px;
+  color: #bed5cc;
+  justify-content: flex-start;
+  gap: 8px 18px;
+}
+main {
+  padding-top: 38px;
+}
+input {
+  position: absolute;
+  width: 1px;
+  opacity: 0;
+}
+label {
+  display: inline-block;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #e3eae3;
+  cursor: pointer;
+  margin: 4px 4px 2px 0;
+  padding: 8px 13px;
+}
+header label {
+  color: #e1eee8;
+  background: #ffffff13;
+}
+input:checked + label {
+  background: #184d42;
+  color: #fffdf3;
+}
+header input:checked + label {
+  background: #9debcf;
+  color: #0a2f26;
+}
+input:focus-visible + label {
+  outline: 3px solid #da8e27;
+  outline-offset: 2px;
+}
+.diagram, .panel {
+  display: none;
+}
+#sync:checked ~ .sync, #apart:checked ~ .apart, #barrier:checked ~ .barrier, #independent:checked ~ .independent, #adaptive:checked ~ .adaptive, #adaptive-16:checked ~ .adaptive-16, #fixed-rest:checked ~ .fixed-rest, #adaptive-solo:checked ~ .adaptive-solo {
+  display: block;
+}
+.panel {
+  background: #ffffff;
+  border-color: #d5ded6;
+  margin: 12px 0 16px;
+}
+.data {
+  display: grid;
+  grid-template-columns: repeat(3,1fr);
+  gap: 12px;
+  font-size: 14px;
+  margin: 14px 0;
+}
+.data strong {
+  display: block;
+  color: #17604f;
+  font: normal clamp(29px,5vw,48px)/1.2 Georgia,serif;
+}
+.load {
+  height: 17px;
+  border-radius: 4px;
+}
+.panel .keys {
+  color: #34574c;
+  font-size: 11px;
+}
+small, details {
+  display: block;
+  margin: 15px 0;
+  font-size: 14px;
+  color: #476158;
+}
+section {
+  margin-top: 38px;
+}
+summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.line {
+  border-top: 1px solid #bdd3c8;
+  padding-top: 26px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th, td {
+  padding: 10px 2px;
+  border-bottom: 1px solid #cddbd3;
+  text-align: right;
+}
+th:first-child {
+  text-align: left;
+}
+@media (max-width: 500px) {
+  .keys, .panel .keys {
+    font-size: 10px;
+    gap: 6px 9px;
+  }
+  .data, table {
+    font-size: 12px;
+  }
+  label {
+    padding: 7px 9px;
+    font-size: 13px;
+  }
+  .data {
+    gap: 7px;
+  }
+  .tag, nav {
+    font-size: 11px;
+  }
+}
+#isolated:checked ~ .isolated, #within:checked ~ .within, #across:checked ~ .across, #spread:checked ~ .spread {
+  display: block;
+}
+.diagram strong {
+  color: #9deed4;
+}
+.diagram p {
+  margin: 0;
+}
+.diagram svg {
+  margin: 6px 0 0;
+}
+.diagram .tag {
+  color: #ffcf84;
+}
+.diagram .data {
+  color: #d6e4df;
+}
+.highlight {
+  background: #dcefe1;
+  font-weight: bold;
+}
+.example {
+  padding: 16px 18px;
+  border-left: 4px solid #c27a31;
+  background: #fff2d9;
+}
+@media (max-width: 500px) {
+  .diagram .data strong {
+    font-size: 26px;
+  }
+  .diagram .data {
+    font-size: 12px;
+  }
+  .diagram p {
+    font-size: 14px;
+  }
+  th, td {
+    font-size: 11px;
+  }
+}
+</style></head><body>
+<header><div class="wrap">
+<nav><a href="https://fari.fyi/memoria/">← Memoria</a><span class="tag">Go + Fari · 16,384 nodes</span></nav>
+<h1>Who else saw it?</h1>
+<p>One neighborhood slows down in each of 128 groups. Each group sees just one exception. Choose who it can ask before deciding whether to pass the news up the graph.</p>
+ <input type="radio" name="route" id="isolated" ><label for="isolated">Local only</label> <input type="radio" name="route" id="within" ><label for="within">One district</label> <input type="radio" name="route" id="across" ><label for="across">Other zone</label> <input type="radio" name="route" id="spread" checked><label for="spread">Four districts</label>
+
+<div class="diagram isolated">
+<div class="tag">One district’s questions</div>
+<svg viewBox="0 0 604 146" role="img" aria-label="A single unexplained report lacks a second local witness. Most scattered slowdowns disappear at this step.">
+<path d="M302 8V110" stroke="#8baea2" stroke-dasharray="3 4"/>
+
+<circle cx="20" cy="87" r="12" fill="#ffcc80"/><circle cx="56" cy="87" r="12" fill="#466c65"/><circle cx="92" cy="87" r="12" fill="#466c65"/><circle cx="128" cy="87" r="12" fill="#466c65"/><circle cx="164" cy="87" r="12" fill="#466c65"/><circle cx="200" cy="87" r="12" fill="#466c65"/><circle cx="236" cy="87" r="12" fill="#466c65"/><circle cx="272" cy="87" r="12" fill="#466c65"/><circle cx="332" cy="87" r="12" fill="#466c65"/><circle cx="368" cy="87" r="12" fill="#466c65"/><circle cx="404" cy="87" r="12" fill="#466c65"/><circle cx="440" cy="87" r="12" fill="#466c65"/><circle cx="476" cy="87" r="12" fill="#466c65"/><circle cx="512" cy="87" r="12" fill="#466c65"/><circle cx="548" cy="87" r="12" fill="#466c65"/><circle cx="584" cy="87" r="12" fill="#466c65"/>
+<g font-size="20" text-anchor="middle" fill="#c4ded7"><text x="146" y="131">Zone A</text><text x="458" y="131">Zone B</text></g></svg>
+<p>A single unexplained report lacks a second local witness. Most scattered slowdowns disappear at this step.</p>
+<div class="data">
+<div><strong>135</strong>Both zones</div>
+<div><strong>55</strong>One zone</div>
+<div><strong>1</strong>False wakes</div>
+</div>
+<div class="keys">Root wakes in 3,200 trials per pattern · False wakes in 28,800 ordinary windows</div>
+</div>
+<div class="diagram within">
+<div class="tag">One district’s questions</div>
+<svg viewBox="0 0 604 146" role="img" aria-label="Each group asks a peer in the same other district. Two coincidental pairs can reinforce both districts.">
+<path d="M302 8V110" stroke="#8baea2" stroke-dasharray="3 4"/>
+<path d="M20 87 Q20 66 164 87" fill="none" stroke="#ffcc80" stroke-width="2.8"/>
+<circle cx="20" cy="87" r="12" fill="#ffcc80"/><circle cx="56" cy="87" r="12" fill="#466c65"/><circle cx="92" cy="87" r="12" fill="#466c65"/><circle cx="128" cy="87" r="12" fill="#466c65"/><circle cx="164" cy="87" r="12" fill="#98ebd0"/><circle cx="200" cy="87" r="12" fill="#466c65"/><circle cx="236" cy="87" r="12" fill="#466c65"/><circle cx="272" cy="87" r="12" fill="#466c65"/><circle cx="332" cy="87" r="12" fill="#466c65"/><circle cx="368" cy="87" r="12" fill="#466c65"/><circle cx="404" cy="87" r="12" fill="#466c65"/><circle cx="440" cy="87" r="12" fill="#466c65"/><circle cx="476" cy="87" r="12" fill="#466c65"/><circle cx="512" cy="87" r="12" fill="#466c65"/><circle cx="548" cy="87" r="12" fill="#466c65"/><circle cx="584" cy="87" r="12" fill="#466c65"/>
+<g font-size="20" text-anchor="middle" fill="#c4ded7"><text x="146" y="131">Zone A</text><text x="458" y="131">Zone B</text></g></svg>
+<p>Each group asks a peer in the same other district. Two coincidental pairs can reinforce both districts.</p>
+<div class="data">
+<div><strong>3200</strong>Both zones</div>
+<div><strong>3188</strong>One zone</div>
+<div><strong>19</strong>False wakes</div>
+</div>
+<div class="keys">Root wakes in 3,200 trials per pattern · False wakes in 28,800 ordinary windows</div>
+</div>
+<div class="diagram across">
+<div class="tag">One district’s questions</div>
+<svg viewBox="0 0 604 146" role="img" aria-label="A peer in the other zone can confirm a widespread slowdown. If that zone is quiet, most one-zone events go unnoticed.">
+<path d="M302 8V110" stroke="#8baea2" stroke-dasharray="3 4"/>
+<path d="M20 87 Q20 66 332 87" fill="none" stroke="#ffcc80" stroke-width="2.8"/>
+<circle cx="20" cy="87" r="12" fill="#ffcc80"/><circle cx="56" cy="87" r="12" fill="#466c65"/><circle cx="92" cy="87" r="12" fill="#466c65"/><circle cx="128" cy="87" r="12" fill="#466c65"/><circle cx="164" cy="87" r="12" fill="#466c65"/><circle cx="200" cy="87" r="12" fill="#466c65"/><circle cx="236" cy="87" r="12" fill="#466c65"/><circle cx="272" cy="87" r="12" fill="#466c65"/><circle cx="332" cy="87" r="12" fill="#98ebd0"/><circle cx="368" cy="87" r="12" fill="#466c65"/><circle cx="404" cy="87" r="12" fill="#466c65"/><circle cx="440" cy="87" r="12" fill="#466c65"/><circle cx="476" cy="87" r="12" fill="#466c65"/><circle cx="512" cy="87" r="12" fill="#466c65"/><circle cx="548" cy="87" r="12" fill="#466c65"/><circle cx="584" cy="87" r="12" fill="#466c65"/>
+<g font-size="20" text-anchor="middle" fill="#c4ded7"><text x="146" y="131">Zone A</text><text x="458" y="131">Zone B</text></g></svg>
+<p>A peer in the other zone can confirm a widespread slowdown. If that zone is quiet, most one-zone events go unnoticed.</p>
+<div class="data">
+<div><strong>3200</strong>Both zones</div>
+<div><strong>643</strong>One zone</div>
+<div><strong>1</strong>False wakes</div>
+</div>
+<div class="keys">Root wakes in 3,200 trials per pattern · False wakes in 28,800 ordinary windows</div>
+</div>
+<div class="diagram spread">
+<div class="tag">One district’s questions</div>
+<svg viewBox="0 0 604 146" role="img" aria-label="Each group still asks just one peer. The eight groups in the highlighted district distribute their questions across four other districts in the same zone.">
+<path d="M302 8V110" stroke="#8baea2" stroke-dasharray="3 4"/>
+<path d="M20 87 Q20 66 164 87" fill="none" stroke="#ffcc80" stroke-width="2.8"/><path d="M20 87 Q20 54 200 87" fill="none" stroke="#ffcc80" stroke-width="2.8"/><path d="M20 87 Q20 42 236 87" fill="none" stroke="#ffcc80" stroke-width="2.8"/><path d="M20 87 Q20 30 272 87" fill="none" stroke="#ffcc80" stroke-width="2.8"/>
+<circle cx="20" cy="87" r="12" fill="#ffcc80"/><circle cx="56" cy="87" r="12" fill="#466c65"/><circle cx="92" cy="87" r="12" fill="#466c65"/><circle cx="128" cy="87" r="12" fill="#466c65"/><circle cx="164" cy="87" r="12" fill="#98ebd0"/><circle cx="200" cy="87" r="12" fill="#98ebd0"/><circle cx="236" cy="87" r="12" fill="#98ebd0"/><circle cx="272" cy="87" r="12" fill="#98ebd0"/><circle cx="332" cy="87" r="12" fill="#466c65"/><circle cx="368" cy="87" r="12" fill="#466c65"/><circle cx="404" cy="87" r="12" fill="#466c65"/><circle cx="440" cy="87" r="12" fill="#466c65"/><circle cx="476" cy="87" r="12" fill="#466c65"/><circle cx="512" cy="87" r="12" fill="#466c65"/><circle cx="548" cy="87" r="12" fill="#466c65"/><circle cx="584" cy="87" r="12" fill="#466c65"/>
+<g font-size="20" text-anchor="middle" fill="#c4ded7"><text x="146" y="131">Zone A</text><text x="458" y="131">Zone B</text></g></svg>
+<p>Each group still asks just one peer. The eight groups in the highlighted district distribute their questions across four other districts in the same zone.</p>
+<div class="data">
+<div><strong>3200</strong>Both zones</div>
+<div><strong>3198</strong>One zone</div>
+<div><strong>5</strong>False wakes</div>
+</div>
+<div class="keys">Root wakes in 3,200 trials per pattern · False wakes in 28,800 ordinary windows</div>
+</div>
+</div></header>
+<main class="wrap">
+<div class="tag">01 / Follow a surprise</div>
+<h2>Start with a neighbor’s prediction</h2>
+<p>Each of 1,024 observers predicts how many of its neighbor’s 16 nodes will be late. Eight neighborhoods make a group. Eight groups make a district. Eight districts make a zone. At each level a sibling predicts the number of children that will report an unexplained change.</p>
+<p class="example">In the first test window, observer 22 saw six late nodes next door. Its usual upper limit was four. Scheduled work could explain up to eleven. The observer checked the schedule, confirmed the work and stopped there.</p>
+<p>A reading above both learned limits goes straight up. A report that reaches the next level gets a new local decision. The root wakes only if a zone still has an unexplained pattern.</p>
+<section class="line"><div class="tag">02 / What escaped detection?</div>
+<h2>When the same number of faults looks different</h2>
+<p>These are root wakes out of 3,200 fresh trials per column. The first two columns place one slowdown per group in both zones or one zone. The last two place the same number of slowdowns at random.</p>
+<table><thead><tr><th>Who to ask</th><th>Both<br>128</th><th>One<br>64</th><th>Random<br>128</th><th>Random<br>64</th></tr></thead><tbody>
+<tr ><th>Local only</th><td>135</td><td>55</td><td>3199</td><td>1927</td></tr><tr ><th>One district</th><td>3200</td><td>3188</td><td>3200</td><td>3193</td></tr><tr ><th>Other zone</th><td>3200</td><td>643</td><td>3200</td><td>3190</td></tr><tr class="highlight"><th>Four districts</th><td>3200</td><td>3198</td><td>3200</td><td>3192</td></tr>
+</tbody></table>
+<p>Random placement lets faults cluster. A group can then see two or more exceptions on its own. Scattering them evenly hides that clue.</p>
+<p>The four-district policy raised 5 ordinary alarms compared with 19 for one district. Both alerted twice, the one-district policy alone alerted 17 times and the four-district policy alone alerted 3 times. Both asked 148,685 peer questions in ordinary windows.</p>
+</section>
+<section class="line"><div class="tag">03 / Cost and limits</div>
+<h2>Where does the work go?</h2>
+<p>With four-district routing, observers checked 29,491,200 leaf readings in ordinary windows. The upper levels processed 226,603 of 4,204,800 possible group checks. A peer question can still interrupt a quiet neighbor.</p>
+<p>Scheduled work can hide a real fault. The same policy missed 30 of 3,200 zone disruptions that coincided with planned work. Two matched controls already triggered a wake.</p>
+<details><summary>What was learned, and what was fixed?</summary>
+<p>The Memoria room holds 1,497,600 resolved counts from calibration, including quiet windows. Go fits a 99th percentile for ordinary and scheduled activity at each address. Fari decides when to ask, escalate or seek corroboration. We chose the routing patterns and compared them on unseen windows. The peers did not learn the topology.</p>
+<p>In a separate first test without sideways checks, selective schedule queries produced the same forwarding decisions as asking at every address while saving 54,904,365 questions. All simulations used the same underlying landscape. The checks are counts of work. They do not measure energy, network delays or processor sleep.</p></details>
+</section>
+<footer><a href="https://github.com/WillBeebe/memoria/tree/main/neighborhood">Methods, results and code →</a><a href="./speculate.html">Sleeping neighborhoods</a></footer>
+</main></body></html>
