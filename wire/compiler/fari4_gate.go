@@ -137,7 +137,7 @@ func compileGoLibraryFari4(src []byte, opt GoLibraryOptions) ([]byte, error) {
 	}, spec.DefaultProfile())
 }
 
-func playFari4(src []byte, decision string) ([]PlayEvent, error) {
+func playFari4(src []byte, decision string, score *conversationTrace) ([]PlayEvent, error) {
 	res, err := fari4.Play(src, decision, spec.DefaultProfile())
 	if err != nil {
 		return nil, err
@@ -149,6 +149,12 @@ func playFari4(src []byte, decision string) ([]PlayEvent, error) {
 			toks := append([]uint16(nil), ev.Glyphs...)
 			if len(toks) == 0 && ev.Payload != nil && ev.Payload.Kind == interp.ValGlyphWord {
 				toks = append([]uint16(nil), ev.Payload.Glyphs...)
+			}
+			if score != nil {
+				if len(toks) == 0 && ev.Payload != nil && ev.Payload.Kind != interp.ValGlyphWord {
+					return nil, fmt.Errorf("line %d: score requires a glyph payload", ev.Line)
+				}
+				score.frame(ev.Line, ev.Sender, ev.FrameKind, toks, ev.FrameID, ev.Ref)
 			}
 			events = append(events, PlayEvent{
 				Step:   ev.Seq,

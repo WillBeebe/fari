@@ -758,6 +758,7 @@ func (rt *Runtime) emitTrace(ev TraceEvent, span spec.Span) error {
 	if len(rt.trace) >= rt.traceLimit {
 		return spec.NewDiag(spec.ErrBudget, span, "trace event limit exceeded (%d)", rt.traceLimit)
 	}
+	ev.Line = span.Start.Line
 	ev.Seq = len(rt.trace) + 1
 	ev.Simulated = true
 	ev.Provenance = ProvenanceSimulated

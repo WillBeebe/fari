@@ -527,6 +527,7 @@ func (v Value) String() string {
 
 // TraceEvent records an observable simulated event emitted during interpretation.
 type TraceEvent struct {
+	Line       int `json:",omitempty"`
 	Seq        int
 	Kind       string // "frame", "serve", "cue", "publish", "cleanup", "retry"
 	Target     string

@@ -34,6 +34,8 @@ type tableInput struct {
 }
 
 type decisionTable struct {
+	ordinals []int32 // populated for integer ABI targets
+
 	Name   string       `json:"name"`
 	Inputs []tableInput `json:"inputs"`
 	Result string       `json:"result"`
@@ -55,6 +57,21 @@ type tableFile struct {
 // Rows are in row-major order. The first input varies slowest and the last
 // varies fastest, each in declaration order with false before true.
 func CompileTables(src []byte) ([]byte, error) {
+	out, err := evaluateTables(src, false)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(out); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func evaluateTables(src []byte, integerABI bool) (*tableFile, error) {
 	if !syntax.IsFari4(src) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "the table target requires a fari 4 module")
 	}
@@ -118,6 +135,20 @@ func CompileTables(src []byte) ([]byte, error) {
 			return nil, spec.NewDiag(spec.ErrLimit, ref.Span, "%q has more than %d inputs", ref.Name, maxTableInputs)
 		}
 		table := decisionTable{Name: ref.Name, Inputs: []tableInput{}, Result: ref.Ret.String()}
+		var resultOrdinals map[string]int32
+		if integerABI {
+			if len(ref.Effects.Items) > 0 || ref.Effects.Tail != "" || len(mod.TopLevel) > 0 {
+				return nil, spec.NewDiag(spec.ErrTarget, ref.Span, "integer ABI requires a pure library module")
+			}
+			_, names, _, ok := domain(ref.Ret)
+			if !ok {
+				return nil, spec.NewDiag(spec.ErrTarget, ref.Span, "integer ABI result of %q must be Bool or a choice without fields", ref.Name)
+			}
+			resultOrdinals = make(map[string]int32, len(names))
+			for i, name := range names {
+				resultOrdinals[name] = int32(i)
+			}
+		}
 		domains := make([][]interp.Value, len(ref.Args))
 		rows := 1
 		for i, arg := range ref.Args {
@@ -157,6 +188,7 @@ func CompileTables(src []byte) ([]byte, error) {
 				}
 				table.Rows = append(table.Rows, cell)
 			}
+
 			for i := len(index) - 1; i >= 0; i-- {
 				index[i]++
 				if index[i] < len(domains[i]) {
@@ -165,19 +197,22 @@ func CompileTables(src []byte) ([]byte, error) {
 				index[i] = 0
 			}
 		}
+		if integerABI {
+			table.ordinals = make([]int32, len(table.Rows))
+			for i, cell := range table.Rows {
+				ordinal, ok := resultOrdinals[cell]
+				if !ok {
+					return nil, spec.NewDiag(spec.ErrTarget, ref.Span, "unknown result %q", cell)
+				}
+				table.ordinals[i] = ordinal
+			}
+		}
 		out.Tables = append(out.Tables, table)
 	}
 	if len(out.Tables) == 0 {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "the table target requires an exported refrain or decision")
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(out); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return &out, nil
 }
 
 // tableCell spells one result. Text must be printable ASCII.

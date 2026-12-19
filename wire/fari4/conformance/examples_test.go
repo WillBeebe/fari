@@ -494,6 +494,29 @@ func TestAttention(t *testing.T) {
 			},
 		},
 		{
+			file: "signal.fari",
+			pkg:  "exsignal",
+			pure: true,
+			playCheck: func(t *testing.T, src []byte, prof spec.Profile) {
+				states := []string{"Quiet", "Heard", "Answered"}
+				next := []string{"Heard", "Answered", "Answered"}
+				for i, state := range states {
+					value := interp.CtorVal(spec.NominalID{Module: "main", Name: "Signal"}, state, uint32(i))
+					for _, reply := range []bool{false, true} {
+						res, err := fari4.PlayWithArgs(src, "advance", []interp.Value{value, interp.BoolVal(reply)}, prof)
+						ex_assertNormalSim(t, "signal/advance", res, err)
+						want := state
+						if reply {
+							want = next[i]
+						}
+						if res.Value.Variant != want {
+							t.Fatalf("advance(%s,%t) = %s, want %s", state, reply, res.Value.Variant, want)
+						}
+					}
+				}
+			},
+		},
+		{
 			file:       "mirror_pair.fari",
 			pkg:        "exmirror",
 			pure:       true,
@@ -552,8 +575,8 @@ func TestExamples_Fari4(t *testing.T) {
 	faricBin := ex_buildFaric(t, wireDir)
 
 	specs := ex_examples()
-	if len(specs) != 7 {
-		t.Fatalf("expected 7 example specs, got %d", len(specs))
+	if len(specs) != 8 {
+		t.Fatalf("expected 8 example specs, got %d", len(specs))
 	}
 	entries, err := os.ReadDir(exDir)
 	if err != nil {

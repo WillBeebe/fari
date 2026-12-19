@@ -1,0 +1,15 @@
+fari 4
+choice Signal
+    Quiet
+    Heard
+    Answered
+end
+
+export decision advance(s: Signal, reply: Bool) -> Signal ! {}
+    return match s | reply
+        Answered | _     -> Answered
+        Heard    | true  -> Answered
+        _        | true  -> Heard
+        _        | false -> s
+    end
+end

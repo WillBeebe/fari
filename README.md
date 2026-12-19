@@ -178,6 +178,8 @@ with circuit(pin, "speaker", "listener") as call:
 
 [`faric`](wire/cmd/faric) can check source and emit Go, supported Rust source, [Swift 6](docs/fari4/swift.md), [CSS](docs/fari4/css.md), [decision tables](docs/fari4/table.md) or [animation and canvas functions](docs/fari4/motion.md) with no runtime modules installed. `faric go -package` produces local stateless rules without signing or transport.
 
+Use `faric js` or `faric python` for supported JavaScript and Python modules. The [portable targets guide](docs/portable-targets.md) covers Erlang/OTP actors, interactive SVG conversation scores, reversible MIDI, direct WebAssembly and the C ABI.
+
 `faric build` and `faric run` need a trusted checkout of [`wire`](wire) and its pinned modules. Build the compiler under `bin/` as below or set `FARI_WIRE` to the absolute path of your checkout’s `wire` directory. The Rust target also requires `rustc`, cgo and a C compiler to link the [Go runtime archive](wire/cmd/farirt).
 
 | Program | Go | Rust and dual execution |

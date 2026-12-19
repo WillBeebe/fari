@@ -23,6 +23,12 @@ import (
 )
 
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
+       faric erlang [-o module.erl] file.fari
+       faric wasm [-o file.wasm] file.fari
+       faric cabi [-o library.go] file.fari
+       faric score [-decision name] [-o score.svg] file.fari
+       faric midi [-voices] [-decision name] [-o score.mid] file.fari
+       faric check -o source.fari score.mid
        faric explain [-json] file.fari
        faric css [-o file.css] file.fari
        faric swift [-namespace Name] [-o file.swift] file.fari
@@ -69,6 +75,14 @@ func command(args []string) (err error) {
 		}
 	}
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
+	var decision string
+	var voices bool
+	if op == "score" || op == "midi" {
+		fs.StringVar(&decision, "decision", "", "decision to play")
+	}
+	if op == "midi" {
+		fs.BoolVar(&voices, "voices", false, "include a track per executed speaker")
+	}
 	var output, wav, namespace string
 	var cssFiles []string
 	var trace, jsonOut, html, custody, explicitTarget bool
@@ -102,7 +116,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "build", "go", "rust", "css", "swift", "web", "table", "canvas", "animation", "game":
+	case "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "web", "table", "canvas", "animation", "game":
 		fs.StringVar(&output, "o", "", "output path")
 		if op == "web" || op == "build" {
 			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
@@ -159,7 +173,7 @@ func command(args []string) (err error) {
 	if trace && (libraryMode || op != "go" && target != "go") {
 		return errors.New("-trace requires a standalone Go target (use -target go for build or run)")
 	}
-	if fs.NArg() == 0 || op != "run" && fs.NArg() != 1 || (filepath.Ext(fs.Arg(0)) != ".fari" && filepath.Ext(fs.Arg(0)) != ".wav") {
+	if fs.NArg() == 0 || op != "run" && fs.NArg() != 1 || (filepath.Ext(fs.Arg(0)) != ".fari" && filepath.Ext(fs.Arg(0)) != ".wav" && !(op == "check" && filepath.Ext(fs.Arg(0)) == ".mid")) {
 		return errors.New(usage)
 	}
 	if custody && filepath.Ext(fs.Arg(0)) == ".wav" {
@@ -184,7 +198,9 @@ func command(args []string) (err error) {
 	}
 	defer f.Close()
 	var src []byte
-	if filepath.Ext(file) == ".wav" {
+	if filepath.Ext(file) == ".mid" {
+		src, err = score.ReadMIDI(f)
+	} else if filepath.Ext(file) == ".wav" {
 		src, err = score.ReadSource(f)
 	} else {
 		src, err = io.ReadAll(io.LimitReader(f, int64(limits.V1.SourceBytes)+1))
@@ -193,22 +209,47 @@ func command(args []string) (err error) {
 		return err
 	}
 	motionTarget := compiler.DetectMotionTarget(src)
-	if motionTarget != "" && op != "check" && op != "explain" && op != motionTarget {
+	if motionTarget != "" && op != "check" && op != "explain" && op != "midi" && op != motionTarget {
 		return fmt.Errorf("Fari motion target is %s; use faric %s", motionTarget, motionTarget)
 	}
 	isWeb := compiler.IsWeb(src)
-	if isWeb && op != "check" && op != "explain" && op != "web" && op != "build" && op != "run" {
+	if isWeb && op != "midi" && op != "check" && op != "explain" && op != "web" && op != "build" && op != "run" {
 		return fmt.Errorf("Fari 4 web app requires faric web, faric build, or faric run")
 	}
 	if op == "web" && !isWeb {
 		return fmt.Errorf("%s: expected an export web Fari 4 file", file)
 	}
 	switch op {
-	case "check":
+	case "erlang", "wasm", "cabi", "score":
+		var generated []byte
+		var ext string
+		switch op {
+		case "erlang":
+			module := "fari_actors"
+			if output != "" && output != "-" {
+				module = strings.TrimSuffix(filepath.Base(output), ".erl")
+			}
+			generated, err = compiler.CompileErlang(src, module)
+			ext = ".erl"
+		case "wasm":
+			generated, err = fari4.CompileWasm(src)
+			ext = ".wasm"
+		case "cabi":
+			generated, err = fari4.CompileCABI(src)
+			ext = ".go"
+		case "score":
+			generated, err = compiler.ConversationScore(src, decision)
+			ext = ".svg"
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		return writeCodeOutput(output, ext, generated, 0600)
+	case "check", "midi":
 		var checkErr error
 		if isWeb {
 			_, checkErr = compiler.CompileWeb(src, nil)
-			if checkErr == nil && filepath.Ext(file) != ".wav" {
+			if checkErr == nil && filepath.Ext(file) == ".fari" && op == "check" {
 				_, checkErr = resolveWebCSS(file, src, cssFiles)
 			}
 		} else if motionTarget == "game" {
@@ -222,6 +263,21 @@ func command(args []string) (err error) {
 		}
 		if checkErr != nil {
 			return fmt.Errorf("%s: %w", file, checkErr)
+		}
+		if op == "midi" {
+			if decision != "" && !voices {
+				return errors.New("-decision requires -voices")
+			}
+			var mid []byte
+			if voices {
+				mid, err = compiler.ConversationMIDI(src, decision)
+			} else {
+				mid, err = score.WriteMIDI(src, nil)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			return writeCodeOutput(output, ".mid", mid, 0600)
 		}
 		if wav != "" {
 			info, errWrite := writeSourceAudio(wav, src)

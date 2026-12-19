@@ -137,6 +137,9 @@ func (a *actorPlayer) run(op actorOp) error {
 		if len(op.payload.tokens) == 0 {
 			return op.err("empty request")
 		}
+		if a.score != nil {
+			a.score.frame(op.num, op.from, op.kind, op.payload.tokens, op.ticket, "")
+		}
 		if err := a.emit(PlayEvent{Line: op.num, From: "a", Name: op.from, Kind: op.kind, Tokens: op.payload.tokens}); err != nil {
 			return err
 		}
@@ -238,6 +241,9 @@ func (a *actorPlayer) receive(round *playRound, op actorOp, h actorHandler, to s
 		word = a.vars[r.value.ref]
 	}
 	reply := PlayEvent{Line: r.num, From: "b", Name: to, Kind: r.kind, Tokens: word}
+	if a.score != nil {
+		a.score.frame(r.num, to, r.kind, word, "", op.ticket)
+	}
 	if err := a.emit(reply); err != nil {
 		return err
 	}

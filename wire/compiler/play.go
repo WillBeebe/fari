@@ -27,6 +27,7 @@ type PlayEvent struct {
 }
 
 type player struct {
+	score      *conversationTrace
 	version    int
 	vars       map[string][]uint16
 	sets       map[string]wordSet
@@ -47,14 +48,18 @@ type player struct {
 // Play interprets the checked source with its declared inputs. It returns the
 // trace up to the point of failure and never starts a server or opens a handset.
 func Play(src []byte, decision string) ([]PlayEvent, error) {
+	return play(src, decision, nil)
+}
+
+func play(src []byte, decision string, score *conversationTrace) ([]PlayEvent, error) {
 	if syntax.IsFari4(src) {
-		return playFari4(src, decision)
+		return playFari4(src, decision, score)
 	}
 	c, err := parseSource(src)
 	if err != nil {
 		return nil, err
 	}
-	p := &player{version: c.version, vars: make(map[string][]uint16), sets: c.sets}
+	p := &player{score: score, version: c.version, vars: make(map[string][]uint16), sets: c.sets}
 	if c.actorProgram {
 		err = p.playActors(c)
 	} else {
@@ -387,6 +392,9 @@ func (p *player) send(i *instruction) error {
 	id := fmt.Sprintf("%064x", len(p.events)+1)
 	if err := p.check.Accept(i.who, i.kind, len(w), p.refs[i.reply], id); err != nil {
 		return playStop{i.err("%s: %v", i.name, err)}
+	}
+	if p.score != nil {
+		p.score.frame(i.num, i.who, i.kind, w, id, p.refs[i.reply])
 	}
 	p.refs[i.name] = id
 	switch i.kind {
