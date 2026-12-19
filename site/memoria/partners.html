@@ -1,0 +1,343 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Learning who to ask · Memoria</title>
+<meta name="description" content="Explore how a reader discovers distant peers, changes its contacts and recalls useful relationships when a pattern returns.">
+<style>* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f7f6ef;
+  color: #14362f;
+  font: 16px/1.55 system-ui,sans-serif;
+}
+.wrap {
+  width: min(880px,90vw);
+  margin: auto;
+}
+header {
+  background: radial-gradient(ellipse at 95% 10%,#234943,transparent 75%),#0e2523;
+  color: #f9f8ed;
+  padding-bottom: 36px;
+}
+nav, footer, .row, .keys {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+nav, footer {
+  padding: 21px 0;
+  font-size: 14px;
+  border-bottom: 1px solid #ffffff2e;
+}
+footer {
+  margin-top: 26px;
+  border-top: 1px solid #193d3233;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+h1, h2, h3 {
+  font: normal clamp(32px,5vw,48px)/1.06 Georgia,serif;
+  letter-spacing: -0.045em;
+  margin: 8px 0 14px;
+}
+h1 {
+  font-size: clamp(45px,8.5vw,80px);
+  margin-top: 30px;
+}
+h3 {
+  font-size: clamp(25px,4vw,34px);
+}
+p {
+  margin: 8px 0 18px;
+  max-width: 72ch;
+}
+header p {
+  color: #d3e2dc;
+}
+.tag, .keys {
+  font: 600 12px/1.5 ui-monospace,monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.tag {
+  color: #30725f;
+}
+header .tag, .mint {
+  color: #98ebd0;
+}
+.gold {
+  color: #ffcc80;
+}
+.diagram, .panel {
+  margin: 18px 0 0;
+  padding: clamp(15px,3vw,28px);
+  background: #102e2b;
+  border: 1px solid #ffffff2e;
+  border-radius: 16px;
+}
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.keys {
+  font-size: 11px;
+  margin-top: 12px;
+  color: #bed5cc;
+  justify-content: flex-start;
+  gap: 8px 18px;
+}
+main {
+  padding-top: 38px;
+}
+input {
+  position: absolute;
+  width: 1px;
+  opacity: 0;
+}
+label {
+  display: inline-block;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #e3eae3;
+  cursor: pointer;
+  margin: 4px 4px 2px 0;
+  padding: 8px 13px;
+}
+header label {
+  color: #e1eee8;
+  background: #ffffff13;
+}
+input:checked + label {
+  background: #184d42;
+  color: #fffdf3;
+}
+header input:checked + label {
+  background: #9debcf;
+  color: #0a2f26;
+}
+input:focus-visible + label {
+  outline: 3px solid #da8e27;
+  outline-offset: 2px;
+}
+.diagram, .panel {
+  display: none;
+}
+#sync:checked ~ .sync, #apart:checked ~ .apart, #barrier:checked ~ .barrier, #independent:checked ~ .independent, #adaptive:checked ~ .adaptive, #adaptive-16:checked ~ .adaptive-16, #fixed-rest:checked ~ .fixed-rest, #adaptive-solo:checked ~ .adaptive-solo {
+  display: block;
+}
+.panel {
+  background: #ffffff;
+  border-color: #d5ded6;
+  margin: 12px 0 16px;
+}
+.data {
+  display: grid;
+  grid-template-columns: repeat(3,1fr);
+  gap: 12px;
+  font-size: 14px;
+  margin: 14px 0;
+}
+.data strong {
+  display: block;
+  color: #17604f;
+  font: normal clamp(29px,5vw,48px)/1.2 Georgia,serif;
+}
+.load {
+  height: 17px;
+  border-radius: 4px;
+}
+.panel .keys {
+  color: #34574c;
+  font-size: 11px;
+}
+small, details {
+  display: block;
+  margin: 15px 0;
+  font-size: 14px;
+  color: #476158;
+}
+section {
+  margin-top: 38px;
+}
+summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.line {
+  border-top: 1px solid #bdd3c8;
+  padding-top: 26px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th, td {
+  padding: 10px 2px;
+  border-bottom: 1px solid #cddbd3;
+  text-align: right;
+}
+th:first-child {
+  text-align: left;
+}
+@media (max-width: 500px) {
+  .keys, .panel .keys {
+    font-size: 10px;
+    gap: 6px 9px;
+  }
+  .data, table {
+    font-size: 12px;
+  }
+  label {
+    padding: 7px 9px;
+    font-size: 13px;
+  }
+  .data {
+    gap: 7px;
+  }
+  .tag, nav {
+    font-size: 11px;
+  }
+}
+#start:checked ~ .start, #local:checked ~ .local, #new:checked ~ .new, #return:checked ~ .return {
+  display: block;
+}
+.diagram .tag {
+  color: #f5c47c;
+}
+.diagram svg {
+  margin: 15px 0;
+}
+.diagram p {
+  margin: 12px 0 0;
+}
+.emphasis {
+  background: #d9efe3;
+}
+.callout {
+  padding: 17px 19px;
+  border-left: 4px solid #b3712a;
+  background: #fff2db;
+}
+.lavender {
+  color: #cabaff;
+}
+@media (max-width: 500px) {
+  th, td {
+    font-size: 11px;
+  }
+  .diagram p {
+    font-size: 14px;
+  }
+  .diagram .keys {
+    letter-spacing: 0;
+    font-size: 10px;
+  }
+}
+</style></head><body>
+<header><div class="wrap">
+<nav><a href="https://fari.fyi/memoria/">← Memoria</a><span class="tag">Go + Fari · 8 networks</span></nav>
+<h1>Who is worth asking?</h1>
+<p>Each group has one question. It can ask any of 120 distant peers whether they also saw an unexplained delay. What happens when the patterns change?</p>
+ <input type="radio" name="phase" id="start" ><label for="start">Fresh start</label> <input type="radio" name="phase" id="local" ><label for="local">One zone</label> <input type="radio" name="phase" id="new" ><label for="new">Both zones</label> <input type="radio" name="phase" id="return" checked><label for="return">Old partners return</label>
+
+<div class="diagram start">
+<div class="tag">Useful next choices · Fresh start</div>
+<svg viewBox="0 0 700 324" role="img" aria-label="Share of groups choosing a peer affected by the same underlying pattern over 2,500 practice windows. A new process loaded the room and chose a useful peer on 1,013 of 1,024 first choices. With no saved relationships it got 41. Each group had 120 possible peers.">
+<path d="M62 20H662 M62 142H662 M62 264H662" fill="none" stroke="#527670"/>
+<path d="M62 69H662" stroke="#99bcb2" stroke-dasharray="4 8"/>
+<g fill="#c5dcd4" font-size="20" text-anchor="end"><text x="55" y="27">100%</text><text x="55" y="76">80%</text><text x="55" y="149">50%</text><text x="55" y="271">0%</text></g>
+<g fill="#c5dcd4" font-size="20" text-anchor="middle"><text x="62" y="298">0</text><text x="182" y="298">500</text><text x="302" y="298">1,000</text><text x="422" y="298">1,500</text><text x="542" y="298">2,000</text><text x="662" y="298">2,500</text></g>
+<g fill="none" stroke-width="4" stroke-linejoin="round">
+<polyline points="62,22.62 74,22.62 86,22.62 98,22.62 110,22.62 122,22.62 134,22.62 146,22.62 158,22.62 170,22.62 182,22.62 194,22.62 206,22.62 218,22.62 230,22.62 242,22.62 254,22.62 266,22.62 278,22.62 290,22.62 302,22.62 314,22.62 326,22.62 338,22.62 350,22.62 362,22.62 374,22.62 386,22.62 398,22.62 410,22.62 422,22.62 434,22.62 446,22.62 458,22.62 470,22.62 482,22.62 494,22.62 506,22.62 518,22.62 530,22.62 542,22.62 554,22.62 566,22.62 578,22.62 590,22.62 602,22.62 614,22.62 626,22.62 638,22.62 650,22.62 662,22.62 " stroke="#cabaff" stroke-dasharray="5 5"/>
+<polyline points="62,23.10 74,24.05 86,25.72 98,26.43 110,27.39 122,27.86 134,29.53 146,29.29 158,31.44 170,32.87 182,34.54 194,34.54 206,35.01 218,34.77 230,35.73 242,34.54 254,33.82 266,34.30 278,34.54 290,34.54 302,35.96 314,35.49 326,35.96 338,35.25 350,35.25 362,36.92 374,37.87 386,38.35 398,36.20 410,35.73 422,38.35 434,38.59 446,37.87 458,38.11 470,38.59 482,39.54 494,38.82 506,40.25 518,40.49 530,39.54 542,40.02 554,39.30 566,39.54 578,41.21 590,41.68 602,40.97 614,40.97 626,41.21 638,40.97 650,39.54 662,39.78 " stroke="#ffcc80"/>
+<polyline points="62,254.23 74,228.50 86,213.96 98,195.85 110,175.84 122,163.45 134,150.34 146,135.09 158,124.13 170,113.41 182,106.50 194,96.49 206,89.34 218,82.43 230,78.62 242,72.42 254,64.56 266,62.41 278,61.70 290,56.93 302,51.93 314,49.31 326,44.30 338,43.11 350,40.25 362,36.44 374,35.01 386,33.11 398,32.39 410,31.44 422,30.72 434,30.25 446,29.77 458,29.77 470,28.82 482,28.82 494,29.77 506,29.29 518,26.91 530,27.86 542,27.86 554,27.62 566,28.10 578,27.62 590,27.62 602,25.48 614,26.43 626,25.96 638,25.00 650,22.62 662,22.62 " stroke="#e7f2ed" stroke-dasharray="10 6"/>
+<polyline points="62,22.62 74,22.86 86,24.53 98,23.34 110,22.62 122,22.62 134,22.86 146,21.67 158,23.57 170,24.29 182,23.34 194,22.62 206,22.86 218,22.86 230,23.34 242,21.91 254,22.62 266,21.67 278,22.86 290,22.86 302,24.29 314,22.86 326,22.14 338,21.67 350,22.62 362,21.91 374,23.57 386,21.91 398,21.91 410,23.10 422,24.05 434,23.10 446,23.10 458,23.34 470,22.62 482,23.57 494,24.05 506,23.34 518,24.29 530,23.10 542,22.38 554,23.10 566,23.34 578,25.24 590,24.05 602,23.57 614,22.14 626,22.38 638,22.86 650,21.43 662,21.91 " stroke="#98ebd0" stroke-width="5"/>
+</g></svg>
+<div class="keys"><span class="mint">━ Regular retries</span><span class="gold">━ No retries</span><span class="lavender">┄ Frozen</span><span>┄ Empty start</span></div>
+<p>A new process loaded the room and chose a useful peer on 1,013 of 1,024 first choices. With no saved relationships it got 41. Each group had 120 possible peers.</p>
+</div>
+<div class="diagram local">
+<div class="tag">Useful next choices · One zone</div>
+<svg viewBox="0 0 700 324" role="img" aria-label="Share of groups choosing a peer affected by the same underlying pattern over 2,500 practice windows. Only one zone changed. The adaptive reader recovered 80% useful choices there after 1,050 practice windows. The unaffected zone stayed above 80% at every sampled checkpoint.">
+<path d="M62 20H662 M62 142H662 M62 264H662" fill="none" stroke="#527670"/>
+<path d="M62 69H662" stroke="#99bcb2" stroke-dasharray="4 8"/>
+<g fill="#c5dcd4" font-size="20" text-anchor="end"><text x="55" y="27">100%</text><text x="55" y="76">80%</text><text x="55" y="149">50%</text><text x="55" y="271">0%</text></g>
+<g fill="#c5dcd4" font-size="20" text-anchor="middle"><text x="62" y="298">0</text><text x="182" y="298">500</text><text x="302" y="298">1,000</text><text x="422" y="298">1,500</text><text x="542" y="298">2,000</text><text x="662" y="298">2,500</text></g>
+<g fill="none" stroke-width="4" stroke-linejoin="round">
+<polyline points="62,127.70 74,127.70 86,127.70 98,127.70 110,127.70 122,127.70 134,127.70 146,127.70 158,127.70 170,127.70 182,127.70 194,127.70 206,127.70 218,127.70 230,127.70 242,127.70 254,127.70 266,127.70 278,127.70 290,127.70 302,127.70 314,127.70 326,127.70 338,127.70 350,127.70 362,127.70 374,127.70 386,127.70 398,127.70 410,127.70 422,127.70 434,127.70 446,127.70 458,127.70 470,127.70 482,127.70 494,127.70 506,127.70 518,127.70 530,127.70 542,127.70 554,127.70 566,127.70 578,127.70 590,127.70 602,127.70 614,127.70 626,127.70 638,127.70 650,127.70 662,127.70 " stroke="#cabaff" stroke-dasharray="5 5"/>
+<polyline points="62,136.04 74,132.47 86,124.61 98,119.36 110,111.98 122,102.68 134,98.16 146,93.15 158,87.43 170,82.19 182,78.38 194,74.33 206,71.23 218,67.89 230,67.18 242,63.13 254,60.03 266,59.32 278,55.74 290,54.07 302,51.93 314,49.55 326,48.12 338,46.93 350,46.45 362,45.97 374,44.54 386,43.59 398,41.45 410,39.54 422,38.82 434,39.06 446,37.16 458,37.63 470,37.87 482,37.63 494,37.87 506,37.39 518,39.30 530,38.82 542,39.30 554,37.39 566,37.39 578,36.92 590,35.73 602,36.92 614,36.44 626,36.68 638,36.20 650,36.44 662,37.39 " stroke="#ffcc80"/>
+
+<polyline points="62,127.23 74,126.27 86,120.79 98,113.41 110,107.45 122,99.59 134,95.77 146,91.01 158,86.72 170,80.76 182,78.86 194,75.04 206,70.52 218,67.42 230,65.75 242,60.98 254,58.60 266,54.79 278,52.17 290,50.50 302,48.12 314,45.97 326,45.02 338,45.02 350,41.68 362,40.25 374,39.78 386,38.35 398,36.44 410,35.73 422,33.82 434,32.39 446,31.68 458,31.68 470,32.39 482,30.96 494,31.20 506,31.91 518,31.20 530,28.58 542,31.20 554,29.05 566,29.53 578,26.20 590,26.43 602,27.62 614,26.91 626,26.20 638,25.48 650,26.20 662,26.20 " stroke="#98ebd0" stroke-width="5"/>
+</g></svg>
+<div class="keys"><span class="mint">━ Regular retries</span><span class="gold">━ No retries</span><span class="lavender">┄ Frozen</span></div>
+<p>Only one zone changed. The adaptive reader recovered 80% useful choices there after 1,050 practice windows. The unaffected zone stayed above 80% at every sampled checkpoint.</p>
+</div>
+<div class="diagram new">
+<div class="tag">Useful next choices · Both zones</div>
+<svg viewBox="0 0 700 324" role="img" aria-label="Share of groups choosing a peer affected by the same underlying pattern over 2,500 practice windows. With new partners in both zones, the frozen directory stopped helping. Retrying old peers took 1,100 windows to reach 80%. Searching without retries took 900.">
+<path d="M62 20H662 M62 142H662 M62 264H662" fill="none" stroke="#527670"/>
+<path d="M62 69H662" stroke="#99bcb2" stroke-dasharray="4 8"/>
+<g fill="#c5dcd4" font-size="20" text-anchor="end"><text x="55" y="27">100%</text><text x="55" y="76">80%</text><text x="55" y="149">50%</text><text x="55" y="271">0%</text></g>
+<g fill="#c5dcd4" font-size="20" text-anchor="middle"><text x="62" y="298">0</text><text x="182" y="298">500</text><text x="302" y="298">1,000</text><text x="422" y="298">1,500</text><text x="542" y="298">2,000</text><text x="662" y="298">2,500</text></g>
+<g fill="none" stroke-width="4" stroke-linejoin="round">
+<polyline points="62,233.98 74,233.98 86,233.98 98,233.98 110,233.98 122,233.98 134,233.98 146,233.98 158,233.98 170,233.98 182,233.98 194,233.98 206,233.98 218,233.98 230,233.98 242,233.98 254,233.98 266,233.98 278,233.98 290,233.98 302,233.98 314,233.98 326,233.98 338,233.98 350,233.98 362,233.98 374,233.98 386,233.98 398,233.98 410,233.98 422,233.98 434,233.98 446,233.98 458,233.98 470,233.98 482,233.98 494,233.98 506,233.98 518,233.98 530,233.98 542,233.98 554,233.98 566,233.98 578,233.98 590,233.98 602,233.98 614,233.98 626,233.98 638,233.98 650,233.98 662,233.98 " stroke="#cabaff" stroke-dasharray="5 5"/>
+<polyline points="62,237.55 74,233.74 86,217.54 98,208.96 110,192.99 122,178.46 134,164.16 146,151.05 158,141.29 170,128.89 182,117.70 194,106.97 206,97.44 218,92.68 230,87.20 242,81.48 254,76.47 266,72.18 278,67.42 290,64.32 302,60.03 314,58.36 326,55.50 338,54.55 350,50.02 362,47.40 374,45.50 386,44.54 398,43.59 410,43.83 422,41.92 434,40.02 446,40.49 458,40.02 470,38.59 482,38.59 494,35.49 506,34.77 518,36.20 530,35.73 542,35.73 554,35.73 566,35.73 578,34.06 590,36.20 602,35.01 614,36.20 626,37.39 638,36.44 650,36.68 662,35.96 " stroke="#ffcc80"/>
+
+<polyline points="62,238.27 74,235.88 86,221.82 98,204.67 110,191.56 122,174.17 134,164.16 146,157.25 158,144.38 170,136.52 182,128.89 194,121.98 206,109.83 218,104.11 230,100.06 242,95.30 254,90.05 266,85.53 278,80.05 290,75.52 302,74.80 314,69.32 326,65.99 338,63.61 350,59.55 362,58.12 374,53.60 386,51.93 398,49.07 410,49.55 422,47.64 434,43.59 446,43.11 458,41.68 470,39.54 482,40.02 494,39.30 506,37.87 518,35.96 530,35.25 542,34.77 554,33.58 566,33.34 578,33.11 590,34.06 602,31.91 614,33.34 626,30.72 638,31.44 650,32.87 662,32.87 " stroke="#98ebd0" stroke-width="5"/>
+</g></svg>
+<div class="keys"><span class="mint">━ Regular retries</span><span class="gold">━ No retries</span><span class="lavender">┄ Frozen</span></div>
+<p>With new partners in both zones, the frozen directory stopped helping. Retrying old peers took 1,100 windows to reach 80%. Searching without retries took 900.</p>
+</div>
+<div class="diagram return">
+<div class="tag">Useful next choices · Old partners return</div>
+<svg viewBox="0 0 700 324" role="img" aria-label="Share of groups choosing a peer affected by the same underlying pattern over 2,500 practice windows. When the original groups returned, the reader that retried old contacts reached 80% in 300 windows. The reader without retries needed 1,000. The frozen directory fits again because it never changed.">
+<path d="M62 20H662 M62 142H662 M62 264H662" fill="none" stroke="#527670"/>
+<path d="M62 69H662" stroke="#99bcb2" stroke-dasharray="4 8"/>
+<g fill="#c5dcd4" font-size="20" text-anchor="end"><text x="55" y="27">100%</text><text x="55" y="76">80%</text><text x="55" y="149">50%</text><text x="55" y="271">0%</text></g>
+<g fill="#c5dcd4" font-size="20" text-anchor="middle"><text x="62" y="298">0</text><text x="182" y="298">500</text><text x="302" y="298">1,000</text><text x="422" y="298">1,500</text><text x="542" y="298">2,000</text><text x="662" y="298">2,500</text></g>
+<g fill="none" stroke-width="4" stroke-linejoin="round">
+<polyline points="62,22.62 74,22.62 86,22.62 98,22.62 110,22.62 122,22.62 134,22.62 146,22.62 158,22.62 170,22.62 182,22.62 194,22.62 206,22.62 218,22.62 230,22.62 242,22.62 254,22.62 266,22.62 278,22.62 290,22.62 302,22.62 314,22.62 326,22.62 338,22.62 350,22.62 362,22.62 374,22.62 386,22.62 398,22.62 410,22.62 422,22.62 434,22.62 446,22.62 458,22.62 470,22.62 482,22.62 494,22.62 506,22.62 518,22.62 530,22.62 542,22.62 554,22.62 566,22.62 578,22.62 590,22.62 602,22.62 614,22.62 626,22.62 638,22.62 650,22.62 662,22.62 " stroke="#cabaff" stroke-dasharray="5 5"/>
+<polyline points="62,230.40 74,223.25 86,213.25 98,198.47 110,184.41 122,173.21 134,157.01 146,145.81 158,135.09 170,126.04 182,119.36 194,110.31 206,101.49 218,95.06 230,90.05 242,85.53 254,80.05 266,75.76 278,72.66 290,69.09 302,65.04 314,61.94 326,59.08 338,55.27 350,54.07 362,53.84 374,52.64 386,50.02 398,48.59 410,47.16 422,45.50 434,46.21 446,44.07 458,44.54 470,46.45 482,44.54 494,42.64 506,41.45 518,42.40 530,40.97 542,42.40 554,40.02 566,40.73 578,40.25 590,40.49 602,40.49 614,38.82 626,37.39 638,38.59 650,38.82 662,37.39 " stroke="#ffcc80"/>
+
+<polyline points="62,212.29 74,198.23 86,147.96 98,117.70 110,97.68 122,77.66 134,62.65 146,53.84 158,48.12 170,42.40 182,35.73 194,31.91 206,30.25 218,29.77 230,30.01 242,29.53 254,28.82 266,27.15 278,25.72 290,26.91 302,27.86 314,26.20 326,24.29 338,23.81 350,26.20 362,25.96 374,24.53 386,25.00 398,25.72 410,25.96 422,24.77 434,24.29 446,24.53 458,25.24 470,25.48 482,25.96 494,25.96 506,25.00 518,24.77 530,25.00 542,25.72 554,24.05 566,25.00 578,24.77 590,25.00 602,25.24 614,25.24 626,26.91 638,25.48 650,26.20 662,26.67 " stroke="#98ebd0" stroke-width="5"/>
+</g></svg>
+<div class="keys"><span class="mint">━ Regular retries</span><span class="gold">━ No retries</span><span class="lavender">┄ Frozen</span></div>
+<p>When the original groups returned, the reader that retried old contacts reached 80% in 300 windows. The reader without retries needed 1,000. The frozen directory fits again because it never changed.</p>
+</div>
+<div class="keys">Practice windows since each change · Measured every 50 windows</div>
+</div></header>
+<main class="wrap">
+<div class="tag">01 / Selective feedback</div>
+<h2>Learn from one answer</h2>
+<p>A group with one unexplained report asks one peer outside its district. A matching report adds two confidence points. A miss costs one. At eight points the reader remembers that contact. At zero it resumes searching. Each group keeps up to four familiar contacts.</p>
+<p>Memoria stores the answers, confidence and search position. It never shows the reader the hidden groups, the change dates or what other peers would have said. A useful choice in the chart means that the peer belongs to the same hidden group.</p>
+<section class="line"><div class="tag">02 / A harder test</div>
+<h2>Did the wider network notice?</h2>
+<p>We slowed one neighborhood in each of eight related groups. Each trial also ran without that change. The table counts cases where the slowdown alone prompted a new root alert, out of 3,200 paired trials per phase.</p>
+<table><thead><tr><th>Reader</th><th>Start</th><th>One<br>zone</th><th>Both<br>zones</th><th>Return</th></tr></thead><tbody>
+<tr ><th>Fixed spread</th><td>100</td><td>56</td><td>84</td><td>97</td></tr><tr ><th>Frozen directory</th><td>2798</td><td>1458</td><td>44</td><td>2794</td></tr><tr ><th>Empty start</th><td>2173</td><td>2345</td><td>1931</td><td>2498</td></tr><tr ><th>No retries</th><td>2678</td><td>2323</td><td>2011</td><td>1981</td></tr><tr class="emphasis"><th>Regular retries</th><td>2795</td><td>2378</td><td>1921</td><td>2533</td></tr>
+</tbody></table>
+<p class="callout">A frozen address book was excellent when the original patterns returned. During the unfamiliar phase it caught only 44 of 3,200 changes. The adaptive reader with regular retries caught 1,921.</p>
+<small>All readers got 155,692 chances to ask a peer in the injected trials. The original spread rule was designed for a broader failure. Here only eight groups slow together.</small>
+</section>
+<section class="line"><div class="tag">03 / A fresh comparison</div>
+<h2>When should an old contact get another chance?</h2>
+<p>Regular retries spend one in four searches on a familiar peer. Bounded retries check each remembered contact once, then favor new candidates for 16 searches. A strong link resets that allowance.</p>
+<p>These are the first practice windows at which 80% of choices were useful. Lower is faster. The last column counts new root alerts across all 12,800 paired trials, including the initial stable period.</p>
+<table><thead><tr><th>Reader</th><th>New 1</th><th>Back 1</th><th>New 2</th><th>Back 2</th><th>Alerts</th></tr></thead><tbody>
+<tr ><th>No retries</th><td>1000</td><td>900</td><td>1000</td><td>900</td><td>7809</td></tr><tr ><th>Regular retries</th><td>1150</td><td>250</td><td>1100</td><td>300</td><td>8806</td></tr><tr class="emphasis"><th>Bounded retries</th><td>1000</td><td>350</td><td>900</td><td>350</td><td>8913</td></tr>
+</tbody></table>
+<p>Bounded retries found 107 more incidents than regular retries. They won in six of eight networks. Regular retries were faster both times old partners returned. Neither reader raised a root alert in the 12,800 ordinary twins.</p>
+<details><summary>What does this experiment establish?</summary>
+<p>Eight synthetic networks each trained for 10,000 practice windows. Two comparisons each used another 10,000 windows per network with separate trials for evaluation. The second comparison reused the starting rooms with fresh streams and two new layouts. Every group had six useful candidates outside its district.</p>
+<p>The rules run in Go and Fari. Changes in reliability, delayed delivery and a wider variety of network structures remain open tests. Alignment is a diagnostic available to the evaluator only. Practice uses resolved reports. No language model or live fleet was involved.</p></details>
+</section>
+<footer><a href="https://github.com/WillBeebe/memoria/tree/main/neighborhood/partners">Go, Fari and results →</a><a href="./neighborhood.html">Recursive neighborhoods</a></footer>
+</main></body></html>
