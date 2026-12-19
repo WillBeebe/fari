@@ -37,6 +37,10 @@ func CompileWeb(src, css []byte) ([]byte, error) { return fari4.CompileWeb(src, 
 // WebStyleRefs returns the relative .fari stylesheet paths declared by src.
 func WebStyleRefs(src []byte) ([]string, error) { return fari4.WebStyleRefs(src) }
 
+// CompileTables evaluates the exported finite decisions of a Fari 4 module
+// over all of their inputs and returns the results as JSON.
+func CompileTables(src []byte) ([]byte, error) { return fari4.CompileTables(src) }
+
 // CompileGame compiles a game for web or headless execution.
 func CompileGame(src []byte) ([]byte, error) { return fari4.CompileGame(src) }
 

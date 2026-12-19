@@ -25,6 +25,7 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
        faric css [-o file.css] file.fari
        faric web [-css file.fari] [-o server.go] file.fari
+       faric table [-o file.json] file.fari
        faric game [-o file.js] file.fari
        faric canvas [-o file.js] file.fari
        faric animation [-o file.js] file.fari
@@ -80,7 +81,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "build", "go", "rust", "css", "web", "canvas", "animation", "game":
+	case "build", "go", "rust", "css", "web", "table", "canvas", "animation", "game":
 		fs.StringVar(&output, "o", "", "output path")
 		if op == "web" || op == "build" {
 			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
@@ -253,6 +254,12 @@ func command(args []string) (err error) {
 			return fmt.Errorf("%s: %w", file, err)
 		}
 		return writeCodeOutput(output, ".css", generated, 0600)
+	case "table":
+		generated, err := compiler.CompileTables(src)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		return writeCodeOutput(output, ".json", generated, 0600)
 	case "go":
 		var generated []byte
 		if html {
