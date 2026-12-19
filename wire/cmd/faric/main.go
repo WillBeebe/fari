@@ -26,7 +26,7 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric css [-o file.css] file.fari
        faric web [-css file.fari] [-o server.go] file.fari
        faric table [-o file.json] file.fari
-       faric game [-o file.js] file.fari
+       faric game [-package name] [-o file.js|file.go] file.fari
        faric canvas [-o file.js] file.fari
        faric animation [-o file.js] file.fari
        faric go [-trace] [-o file.go] file.fari
@@ -72,6 +72,8 @@ func command(args []string) (err error) {
 		fs.StringVar(&library.Package, "package", "", "emit an importable Go package")
 		fs.StringVar(&library.Function, "func", "Run", "Go library function name")
 		fs.StringVar(&library.Route, "route", "", "Fari route to return from the Go function")
+	} else if op == "game" {
+		fs.StringVar(&library.Package, "package", "", "emit an importable Go package instead of JavaScript")
 	}
 	target := "both"
 	if op == "build" || op == "run" {
@@ -204,7 +206,11 @@ func command(args []string) (err error) {
 		return nil
 	case "canvas", "animation", "game":
 		var generated []byte
-		if op == "game" {
+		ext := ".js"
+		if op == "game" && libraryMode {
+			generated, err = compiler.CompileGameGo(src, library.Package)
+			ext = ".go"
+		} else if op == "game" {
 			generated, err = compiler.CompileGame(src)
 		} else if op == "canvas" {
 			generated, err = compiler.CompileCanvas(src)
@@ -214,7 +220,7 @@ func command(args []string) (err error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
-		return writeCodeOutput(output, ".js", generated, 0600)
+		return writeCodeOutput(output, ext, generated, 0600)
 	case "explain":
 		var rep spec.ExplainReport
 		if syntax.IsFari4(src) {

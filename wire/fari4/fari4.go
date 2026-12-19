@@ -93,6 +93,15 @@ func CompileGame(src []byte) ([]byte, error) {
 	return p.JS, nil
 }
 
+// CompileGameGo compiles a headless Fari 4 game module to a stdlib-only Go package.
+func CompileGameGo(src []byte, pkg string) ([]byte, error) {
+	p, err := motion.CompileGameGo(src, pkg)
+	if err != nil {
+		return nil, err
+	}
+	return p.Go, nil
+}
+
 // CompileCanvas compiles a Fari motion canvas program to a static JavaScript function.
 func CompileCanvas(src []byte) ([]byte, error) {
 	p, err := motion.Compile(src, string(spec.TargetCanvas))

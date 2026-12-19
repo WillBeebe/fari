@@ -44,6 +44,9 @@ func CompileTables(src []byte) ([]byte, error) { return fari4.CompileTables(src)
 // CompileGame compiles a game for web or headless execution.
 func CompileGame(src []byte) ([]byte, error) { return fari4.CompileGame(src) }
 
+// CompileGameGo compiles a headless Fari 4 game module into an importable Go package.
+func CompileGameGo(src []byte, pkg string) ([]byte, error) { return fari4.CompileGameGo(src, pkg) }
+
 // CompileCanvas compiles a Fari 4 canvas field to deterministic static JavaScript.
 func CompileCanvas(src []byte) ([]byte, error) { return fari4.CompileCanvas(src) }
 

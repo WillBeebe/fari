@@ -104,7 +104,7 @@ func (b *gameBuilder) expr(x string) (string, error) {
 }
 func (b *gameBuilder) fresh(n string) bool {
 	_, exists := b.calls[n]
-	return validName(n) && b.vars[n] == "" && !exists && !strings.Contains(" sin cos abs exp floor round ceil sqrt atan2 hypot min max pow clamp choose mount ", " "+n+" ")
+	return validName(n) && b.vars[n] == "" && !exists && !strings.Contains(" sin cos abs exp log floor round ceil sqrt atan2 hypot min max pow clamp choose mount ", " "+n+" ")
 }
 func (b *gameBuilder) line(line string) error {
 	if b.done {
@@ -128,7 +128,7 @@ func (b *gameBuilder) line(line string) error {
 		switch b.pop() {
 		case "fn":
 			b.emit("return 0;\n  }")
-			b.calls[b.current] = callable{"_" + b.current, b.arity}
+			b.calls[b.current] = callable{js: "_" + b.current, arity: b.arity}
 			b.functions = append(b.functions, b.current)
 			b.current = ""
 		case "scene":
@@ -153,7 +153,7 @@ func (b *gameBuilder) line(line string) error {
 				}
 				b.storage += n
 				b.arrays[m[1]] = n
-				b.calls[m[1]] = callable{"_" + m[1], 1}
+				b.calls[m[1]] = callable{js: "_" + m[1], arity: 1, array: true}
 				if op == "durable" {
 					return b.persist(m[1], n)
 				}
@@ -297,7 +297,7 @@ func (b *gameBuilder) persist(name string, n int) error {
 		if !b.fresh(name + suffix) {
 			return fmt.Errorf("invalid or duplicate durable operation %q", name+suffix)
 		}
-		b.calls[name+suffix] = callable{"_" + name + "." + strings.ToLower(suffix), 0}
+		b.calls[name+suffix] = callable{js: "_" + name + "." + strings.ToLower(suffix), arity: 0}
 	}
 	if !b.durable {
 		b.body.WriteString(durablePrelude)

@@ -84,3 +84,22 @@ func TestMotionCLIRejectsInvalidInputAndExistingOutput(t *testing.T) {
 		t.Fatalf("existing output changed: %q", got)
 	}
 }
+
+func TestGameGoCLI(t *testing.T) {
+	path := motionSource(t, "fari 4\nexport game counter\nstate n = 0\nfn bump(d)\nset n = n + d\nreturn n\nend\nend\n")
+	dir := t.TempDir()
+	out := filepath.Join(dir, "counter_gen.go")
+	if err := command([]string{"game", "-package", "counter", "-o", out, path}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil || len(data) == 0 {
+		t.Fatalf("read generated Go: %v", err)
+	}
+	if err := command([]string{"game", "-package", "counter", "-o", filepath.Join(dir, "bad.js"), path}); err == nil {
+		t.Fatal("accepted .js output with -package")
+	}
+	if err := command([]string{"game", "-package", "main", "-o", filepath.Join(dir, "main.go"), path}); err == nil {
+		t.Fatal("accepted non-importable package main")
+	}
+}

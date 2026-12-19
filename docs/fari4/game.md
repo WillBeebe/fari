@@ -2,6 +2,8 @@
 
 Compile a game with `faric game -o counter.js counter.fari`. Load that script at the end of an HTML body. A game with a scene replaces the body contents on startup. Use `faric css` for the matching stylesheet. See [Checkers](../../games/checkers) for a complete offline game and a trainer using the same rules.
 
+For a headless game without `scene` or `durable` storage, compile an importable stdlib-only Go package with `faric game -package counter -o counter_gen.go counter.fari`. `counter.New()` initializes the machine and runs `start()` if declared; each `fn` becomes an exported method returning `(float64, error)`.
+
 ```fari
 fari 4
 export game counter

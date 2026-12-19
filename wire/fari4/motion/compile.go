@@ -23,7 +23,7 @@ const (
 
 type Program struct {
 	Entry, Target        string
-	JS                   []byte
+	JS, Go               []byte
 	Inputs, Outputs      []string
 	Statements, MaxCells int
 }

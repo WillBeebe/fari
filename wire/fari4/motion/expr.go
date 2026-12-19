@@ -18,6 +18,7 @@ var exprNumber = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-
 type callable struct {
 	js    string
 	arity int
+	array bool
 }
 
 type exprParser struct {
@@ -26,6 +27,7 @@ type exprParser struct {
 	vars               map[string]string
 	pos, tokens, depth int
 	tok                string
+	goTarget           bool
 }
 
 // expr emits a numeric JavaScript expression. Bound names are trusted JS identifiers.
@@ -33,10 +35,16 @@ func expr(source string, vars map[string]string) (string, error) {
 	return compileExpr(source, vars, nil)
 }
 func compileExpr(source string, vars map[string]string, calls map[string]callable) (string, error) {
+	return compileExprTarget(source, vars, calls, false)
+}
+func compileExprGo(source string, vars map[string]string, calls map[string]callable) (string, error) {
+	return compileExprTarget(source, vars, calls, true)
+}
+func compileExprTarget(source string, vars map[string]string, calls map[string]callable, goTarget bool) (string, error) {
 	if len(source) > maxExprSource {
 		return "", fmt.Errorf("expression too long")
 	}
-	p := &exprParser{source: source, vars: vars, calls: calls}
+	p := &exprParser{source: source, vars: vars, calls: calls, goTarget: goTarget}
 	if err := p.next(); err != nil {
 		return "", err
 	}
@@ -127,6 +135,19 @@ func (p *exprParser) parse(min int) (string, error) {
 		if e != nil {
 			return "", e
 		}
+		if p.goTarget {
+			switch op {
+			case "&&", "||":
+				left = "_b2f(_truthy(" + left + ") " + op + " _truthy(" + right + "))"
+			case "<", ">", "<=", ">=", "==", "!=":
+				left = "_b2f((" + left + ") " + op + " (" + right + "))"
+			case "%":
+				left = "math.Mod(" + left + ", " + right + ")"
+			default:
+				left = "((" + left + ") " + op + " (" + right + "))"
+			}
+			continue
+		}
 		switch op {
 		case "&&", "||":
 			left = "(((" + left + ")!==0" + op + "(" + right + ")!==0)?1:0)"
@@ -159,6 +180,9 @@ func (p *exprParser) primary() (string, error) {
 			return "", err
 		}
 		if t == "!" {
+			if p.goTarget {
+				return "_b2f(!_truthy(" + v + "))", nil
+			}
 			return "((" + v + ")===0?1:0)", nil
 		}
 		return "(" + t + "(" + v + "))", nil
@@ -187,7 +211,11 @@ func (p *exprParser) primary() (string, error) {
 		if err := p.next(); err != nil {
 			return "", err
 		}
-		return strconv.FormatFloat(f, 'g', -1, 64), nil
+		lit := strconv.FormatFloat(f, 'g', -1, 64)
+		if p.goTarget {
+			return "float64(" + lit + ")", nil
+		}
+		return lit, nil
 	}
 	if !exprLetter(t[0]) {
 		return "", fmt.Errorf("unexpected token %q", t)
@@ -202,7 +230,7 @@ func (p *exprParser) primary() (string, error) {
 		}
 		return v, nil
 	}
-	arity := map[string]int{"sin": 1, "cos": 1, "abs": 1, "exp": 1, "floor": 1, "round": 1, "ceil": 1, "sqrt": 1, "atan2": 2, "hypot": 2, "min": 2, "max": 2, "pow": 2, "clamp": 3, "choose": 3}
+	arity := map[string]int{"sin": 1, "cos": 1, "abs": 1, "exp": 1, "log": 1, "floor": 1, "round": 1, "ceil": 1, "sqrt": 1, "atan2": 2, "hypot": 2, "min": 2, "max": 2, "pow": 2, "clamp": 3, "choose": 3}
 	n, ok := arity[t]
 	call, custom := p.calls[t]
 	if custom {
@@ -240,7 +268,22 @@ func (p *exprParser) primary() (string, error) {
 		return "", err
 	}
 	if custom {
+		if p.goTarget && call.array {
+			return "m.get(" + call.js + "[:], " + args[0] + ")", nil
+		}
 		return call.js + "(" + strings.Join(args, ",") + ")", nil
+	}
+	if p.goTarget {
+		switch t {
+		case "choose":
+			return "(func() float64 { if _truthy(" + args[0] + ") { return " + args[1] + " }; return " + args[2] + " }())", nil
+		case "clamp":
+			return "_clamp(" + strings.Join(args, ", ") + ")", nil
+		case "round":
+			return "_round(" + args[0] + ")", nil
+		default:
+			return "math." + strings.ToUpper(t[:1]) + t[1:] + "(" + strings.Join(args, ", ") + ")", nil
+		}
 	}
 	switch t {
 	case "choose":
