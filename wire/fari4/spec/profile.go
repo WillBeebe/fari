@@ -64,6 +64,7 @@ const (
 	TargetGoExec    TargetKind = "go_exec"
 	TargetGoHTML    TargetKind = "go_html"
 	TargetCSS       TargetKind = "css"
+	TargetWeb       TargetKind = "web"
 	TargetGame      TargetKind = "game"
 	TargetCanvas    TargetKind = "canvas"
 	TargetAnimation TargetKind = "animation"

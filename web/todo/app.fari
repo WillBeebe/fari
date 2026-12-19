@@ -1,0 +1,193 @@
+fari 4
+export web todo
+  title "Fari Todo"
+  style "theme.fari"
+
+  store todos limit 200
+    field title text 1..140
+    field done bool false
+  end
+
+  seed todos title="Compile all CSS from Fari" done=true
+  seed todos title="Run a pure-Fari web server" done=false
+  seed todos title="Add a task below and refresh to verify state" done=false
+
+  action /add
+    param title text 1..140
+    insert todos title=title done=false
+    redirect /
+  end
+
+  action /toggle
+    param id int
+    param filter choice all active done default all
+    toggle todos id done
+    redirect "/?filter={filter}"
+  end
+
+  action /delete
+    param id int
+    param filter choice all active done default all
+    delete todos id
+    redirect "/?filter={filter}"
+  end
+
+  action /clear
+    param filter choice all active done default all
+    delete_where todos done == true
+    redirect "/?filter={filter}"
+  end
+
+  page /
+    query filter choice all active done default all
+    main shell
+      header hero
+        div brand
+          svg 22 22 brand-mark
+            rect 2 2 18 18 5
+            path "M6.5 11.5l3 3 6-6.5"
+          end
+          span eyebrow "FARI 4 · PURE WEB"
+        end
+        h1 heading "Tasks"
+        p subtitle "{count todos !done} remaining · {count todos} total"
+      end
+
+      form /add add-form
+        input title "What needs doing?" required max 140 add-input
+        button add-btn "Add"
+      end
+
+      nav filters
+        a "/?filter=all" chip
+          flag is-active filter == "all"
+          text "All ({count todos})"
+        end
+        a "/?filter=active" chip
+          flag is-active filter == "active"
+          text "Active ({count todos !done})"
+        end
+        a "/?filter=done" chip
+          flag is-active filter == "done"
+          text "Done ({count todos done})"
+        end
+      end
+
+      section panel
+        when filter == "active"
+          when count todos !done == 0
+            p empty "All caught up. No active tasks."
+          else
+            ul todo-list
+              each item in todos where done == false
+                li todo-item
+                  form /toggle inline-form
+                    hidden id "{item.id}"
+                    hidden filter "{filter}"
+                    submit check-btn "Mark done"
+                      pressed item.done
+                    end
+                  end
+                  span todo-title "{item.title}"
+                  form /delete inline-form
+                    hidden id "{item.id}"
+                    hidden filter "{filter}"
+                    submit delete-btn "Delete task"
+                      svg 14 14
+                        line 3 3 11 11
+                        line 11 3 3 11
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        else
+          when filter == "done"
+            when count todos done == 0
+              p empty "No completed tasks yet."
+            else
+              ul todo-list
+                each item in todos where done == true
+                  li todo-item is-done
+                    form /toggle inline-form
+                      hidden id "{item.id}"
+                      hidden filter "{filter}"
+                      submit check-btn "Mark active"
+                        pressed item.done
+                        svg 13 13 check-icon
+                          path "M2 6.8l3 3 6-6.2"
+                        end
+                      end
+                    end
+                    span todo-title "{item.title}"
+                    form /delete inline-form
+                      hidden id "{item.id}"
+                      hidden filter "{filter}"
+                      submit delete-btn "Delete task"
+                        svg 14 14
+                          line 3 3 11 11
+                          line 11 3 3 11
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          else
+            when count todos == 0
+              p empty "Nothing here yet. Add your first task above."
+            else
+              ul todo-list
+                each item in todos
+                  li todo-item
+                    flag is-done item.done
+                    form /toggle inline-form
+                      hidden id "{item.id}"
+                      hidden filter "{filter}"
+                      submit check-btn "Toggle task"
+                        pressed item.done
+                        when item.done
+                          svg 13 13 check-icon
+                            path "M2 6.8l3 3 6-6.2"
+                          end
+                        end
+                      end
+                    end
+                    span todo-title "{item.title}"
+                    form /delete inline-form
+                      hidden id "{item.id}"
+                      hidden filter "{filter}"
+                      submit delete-btn "Delete task"
+                        svg 14 14
+                          line 3 3 11 11
+                          line 11 3 3 11
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+
+      when count todos done > 0
+        footer bar
+          span meta "Zero JavaScript · script-src 'none'"
+          form /clear inline-form
+            hidden filter "{filter}"
+            button ghost-btn "Clear completed ({count todos done})"
+          end
+        end
+      else
+        footer bar
+          span meta "Zero JavaScript · script-src 'none'"
+        end
+      end
+    end
+  end
+end

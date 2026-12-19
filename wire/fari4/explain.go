@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
 	"github.com/WillBeebe/fari/wire/fari4/stylesheet"
 	"github.com/WillBeebe/fari/wire/fari4/surface"
+	"github.com/WillBeebe/fari/wire/fari4/web"
 )
 
 // Explain parses, checks, and rechecks src under prof and returns its
@@ -64,6 +65,35 @@ func Explain(src []byte, name string, prof spec.Profile) (spec.ExplainReport, er
 			InferredEffects: map[string]string{p.Entry: "emit<css>"},
 			CostContributors: map[string]string{
 				"stylesheet": fmt.Sprintf("target=%s rules=%d declarations=%d output_bytes=%d output_sha256=%s", spec.TargetCSS, p.Rules, p.Declarations, len(p.CSS), cssHash),
+			},
+		}, nil
+	}
+	if web.IsWeb(src) {
+		p, err := web.Compile(src, web.Options{})
+		if err != nil {
+			return spec.ExplainReport{}, err
+		}
+		sourceDigest := sha256.Sum256(src)
+		goDigest := sha256.Sum256(p.Go)
+		goHash := hex.EncodeToString(goDigest[:])
+		module := name
+		if module == "" {
+			module = p.Entry
+		}
+		return spec.ExplainReport{
+			Module:          module,
+			SourceDigest:    hex.EncodeToString(sourceDigest[:]),
+			InterfaceDigest: goHash,
+			Dimensions: map[string]string{
+				"web_entry": p.Entry,
+				"pages":     strings.Join(p.Pages, ","),
+				"actions":   strings.Join(p.Actions, ","),
+				"stores":    strings.Join(p.Stores, ","),
+				"styles":    strings.Join(p.Styles, ","),
+			},
+			InferredEffects: map[string]string{p.Entry: "serve<http>"},
+			CostContributors: map[string]string{
+				"web": fmt.Sprintf("target=%s pages=%d actions=%d stores=%d output_bytes=%d output_sha256=%s", spec.TargetWeb, len(p.Pages), len(p.Actions), len(p.Stores), len(p.Go), goHash),
 			},
 		}, nil
 	}

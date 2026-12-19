@@ -1,0 +1,11 @@
+fari 4
+export web hello
+  title "Hello, Fari"
+
+  page /
+    main wrap
+      h1 "Hello, world!"
+      p "Served from a single compiled Fari 4 file with zero JavaScript."
+    end
+  end
+end

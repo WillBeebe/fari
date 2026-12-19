@@ -23,6 +23,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/surface"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/fari4/uses"
+	"github.com/WillBeebe/fari/wire/fari4/web"
 )
 
 // DefaultDeps constructs the real specialist implementations for all five
@@ -48,6 +49,10 @@ func Check(src []byte) error {
 		_, err := stylesheet.Compile(src)
 		return err
 	}
+	if web.IsWeb(src) {
+		_, err := web.Compile(src, web.Options{})
+		return err
+	}
 	if surface.IsSurface(src) {
 		_, err := surface.Compile(src)
 		return err
@@ -63,6 +68,20 @@ func CompileCSS(src []byte) ([]byte, error) {
 		return nil, err
 	}
 	return p.CSS, nil
+}
+
+// CompileWeb compiles a Fari 4 web application into a stdlib-only Go HTTP server.
+func CompileWeb(src, css []byte) ([]byte, error) {
+	p, err := web.Compile(src, web.Options{CSS: css})
+	if err != nil {
+		return nil, err
+	}
+	return p.Go, nil
+}
+
+// WebStyleRefs returns the relative .fari stylesheet paths declared by a web app.
+func WebStyleRefs(src []byte) ([]string, error) {
+	return web.StyleRefs(src)
 }
 
 // CompileGame emits a standalone browser program with a headless factory.
@@ -102,6 +121,9 @@ func CheckWithProfile(src []byte, name string, prof spec.Profile) (*spec.ModuleI
 	}
 	if stylesheet.IsStylesheet(src) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a stylesheet requires the CSS target; use faric css file.fari")
+	}
+	if web.IsWeb(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a web app requires the web target; use faric web, faric build, or faric run")
 	}
 	// A surface has its own checked plan, in addition to the pure module.
 	// Do not return a partial ModuleIR to an ordinary execution target.
@@ -181,6 +203,9 @@ func CompileGoLibrary(src []byte, opt codegen.LibraryOptions, prof spec.Profile)
 func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
 	if stylesheet.IsStylesheet(src) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a stylesheet requires the CSS target; use faric css file.fari")
+	}
+	if web.IsWeb(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "a web app requires the web target; use faric web, faric build, or faric run")
 	}
 	return codegen.EmitGoHTML(src, pkg)
 }

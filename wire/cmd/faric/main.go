@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric explain [-json] file.fari
        faric css [-o file.css] file.fari
+       faric web [-css file.fari] [-o server.go] file.fari
        faric game [-o file.js] file.fari
        faric canvas [-o file.js] file.fari
        faric animation [-o file.js] file.fari
@@ -52,7 +54,8 @@ func command(args []string) (err error) {
 	op := args[0]
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var output, wav string
-	var trace, jsonOut, html bool
+	var cssFiles []string
+	var trace, jsonOut, html, explicitTarget bool
 	if op == "explain" {
 		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON explanation")
 	}
@@ -77,12 +80,28 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "build", "go", "rust", "css", "canvas", "animation", "game":
+	case "build", "go", "rust", "css", "web", "canvas", "animation", "game":
 		fs.StringVar(&output, "o", "", "output path")
+		if op == "web" || op == "build" {
+			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
+				if strings.TrimSpace(v) == "" {
+					return errors.New("empty -css path")
+				}
+				cssFiles = append(cssFiles, v)
+				return nil
+			})
+		}
 	case "check":
 		fs.StringVar(&output, "o", "", "write the checked source bytes to a new .fari file")
 	case "explain":
 	case "run":
+		fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
+			if strings.TrimSpace(v) == "" {
+				return errors.New("empty -css path")
+			}
+			cssFiles = append(cssFiles, v)
+			return nil
+		})
 	default:
 		return errors.New(usage)
 	}
@@ -92,6 +111,8 @@ func command(args []string) (err error) {
 	var libraryMode, override bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "target":
+			explicitTarget = true
 		case "func", "route":
 			override = true
 			fallthrough
@@ -139,10 +160,22 @@ func command(args []string) (err error) {
 	if motionTarget != "" && op != "check" && op != "explain" && op != motionTarget {
 		return fmt.Errorf("Fari motion target is %s; use faric %s", motionTarget, motionTarget)
 	}
+	isWeb := compiler.IsWeb(src)
+	if isWeb && op != "check" && op != "explain" && op != "web" && op != "build" && op != "run" {
+		return fmt.Errorf("Fari 4 web app requires faric web, faric build, or faric run")
+	}
+	if op == "web" && !isWeb {
+		return fmt.Errorf("%s: expected an export web Fari 4 file", file)
+	}
 	switch op {
 	case "check":
 		var checkErr error
-		if motionTarget == "game" {
+		if isWeb {
+			_, checkErr = compiler.CompileWeb(src, nil)
+			if checkErr == nil && filepath.Ext(file) != ".wav" {
+				_, checkErr = resolveWebCSS(file, src, cssFiles)
+			}
+		} else if motionTarget == "game" {
 			_, checkErr = compiler.CompileGame(src)
 		} else if motionTarget == "canvas" {
 			_, checkErr = compiler.CompileCanvas(src)
@@ -204,6 +237,16 @@ func command(args []string) (err error) {
 		}
 		_, err = io.WriteString(os.Stdout, fari4.FormatExplain(rep))
 		return err
+	case "web":
+		cssBytes, err := resolveWebCSS(file, src, cssFiles)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		generated, err := compiler.CompileWeb(src, cssBytes)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		return writeCodeOutput(output, ".go", generated, 0600)
 	case "css":
 		generated, err := compiler.CompileCSS(src)
 		if err != nil {
@@ -252,20 +295,40 @@ func command(args []string) (err error) {
 		}
 		return writeCodeOutput(output, ".rs", files.Rust, 0600)
 	}
-	files, err := compiler.GenerateWithOptions(src, compiler.EmitOptions{
-		Go:    target != "rust",
-		Rust:  target != "go",
-		Trace: trace,
-	})
-	if err != nil {
-		return fmt.Errorf("%s: %w", file, err)
+	var files *compiler.Sources
+	if isWeb {
+		if target == "rust" || (explicitTarget && target == "both") {
+			return errors.New("Fari 4 web apps only support Go; use faric web, faric build -target go, or faric run -target go")
+		}
+		target = "go"
+		cssBytes, err := resolveWebCSS(file, src, cssFiles)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		generated, err := compiler.CompileWeb(src, cssBytes)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		files = &compiler.Sources{Go: generated, SourceVersion: 4}
+	} else {
+		files, err = compiler.GenerateWithOptions(src, compiler.EmitOptions{
+			Go:    target != "rust",
+			Rust:  target != "go",
+			Trace: trace,
+		})
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
 	}
 	if files.RustUnsupported != "" && target != "go" {
 		return fmt.Errorf("Rust output is unavailable for %s. Use faric go, faric build -target go or faric run -target go", files.RustUnsupported)
 	}
-	module, err := findModule()
-	if err != nil {
-		return err
+	var module string
+	if !isWeb {
+		module, err = findModule()
+		if err != nil {
+			return err
+		}
 	}
 	if op == "build" {
 		if output == "" {
@@ -295,6 +358,12 @@ func command(args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	if isWeb {
+		if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module fariweb\n\ngo 1.25\n"), 0600); err != nil {
+			return err
+		}
+		module = tmp
+	}
 	exe, twin, err := native(files, target, tmp, module)
 	if err != nil {
 		return err
@@ -310,6 +379,32 @@ func command(args []string) (err error) {
 		return run.Run()
 	}
 	return publish(exe, twin, output)
+}
+
+func resolveWebCSS(appFile string, src []byte, extra []string) ([]byte, error) {
+	refs, err := compiler.WebStyleRefs(src)
+	if err != nil {
+		return nil, err
+	}
+	baseDir := filepath.Dir(appFile)
+	paths := make([]string, 0, len(refs)+len(extra))
+	for _, ref := range refs {
+		paths = append(paths, filepath.Join(baseDir, filepath.FromSlash(ref)))
+	}
+	paths = append(paths, extra...)
+	var combined bytes.Buffer
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("read stylesheet %s: %w", p, err)
+		}
+		css, err := compiler.CompileCSS(raw)
+		if err != nil {
+			return nil, fmt.Errorf("compile stylesheet %s: %w", p, err)
+		}
+		combined.Write(css)
+	}
+	return combined.Bytes(), nil
 }
 
 func writeCodeOutput(output, ext string, generated []byte, mode os.FileMode) error {

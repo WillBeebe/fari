@@ -1,0 +1,300 @@
+fari 4
+export stylesheet todo_theme
+
+rule ":root"
+  token bg = "#0c0f16"
+  token panel = "#141925"
+  token panel_hover = "#1a2132"
+  token line = "#252e42"
+  token ink = "#eef2fb"
+  token muted = "#93a0ba"
+  token accent = "#7c9cff"
+  token accent_ink = "#0a0e18"
+  token ok = "#34d399"
+  token danger = "#f87171"
+  color_scheme = "dark"
+end
+
+rule "*, *::before, *::after"
+  box_sizing = "border-box"
+end
+
+rule "body"
+  margin = "0"
+  min_height = "100vh"
+  background = "radial-gradient(circle at top, #171f33 0%, var(--bg) 55%)"
+  color = "var(--ink)"
+  font_family = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif"
+  webkit_font_smoothing = "antialiased"
+  display = "flex"
+  justify_content = "center"
+  padding = "56px 20px"
+end
+
+rule ".shell"
+  width = "100%"
+  max_width = "560px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "20px"
+end
+
+rule ".hero"
+  display = "flex"
+  flex_direction = "column"
+  gap = "6px"
+end
+
+rule ".brand"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "8px"
+  color = "var(--accent)"
+end
+
+rule ".brand-mark"
+  fill = "none"
+  stroke = "currentColor"
+  stroke_width = "2"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+end
+
+rule ".eyebrow"
+  font_size = "11px"
+  font_weight = "700"
+  letter_spacing = "0.14em"
+  color = "var(--muted)"
+end
+
+rule ".heading"
+  margin = "0"
+  font_size = "32px"
+  line_height = "1.15"
+  letter_spacing = "-0.02em"
+end
+
+rule ".subtitle"
+  margin = "0"
+  font_size = "14px"
+  color = "var(--muted)"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule ".add-form"
+  display = "flex"
+  gap = "10px"
+end
+
+rule ".add-input"
+  flex = "1"
+  min_width = "0"
+  padding = "12px 14px"
+  border_radius = "12px"
+  border = "1px solid var(--line)"
+  background_color = "var(--panel)"
+  color = "var(--ink)"
+  font_size = "15px"
+  outline = "none"
+  transition = "border-color 140ms ease, box-shadow 140ms ease"
+end
+
+rule ".add-input:focus"
+  border_color = "var(--accent)"
+  box_shadow = "0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent)"
+end
+
+rule ".add-btn"
+  padding = "0 20px"
+  border_radius = "12px"
+  border = "none"
+  background_color = "var(--accent)"
+  color = "var(--accent-ink)"
+  font_size = "14px"
+  font_weight = "700"
+  cursor = "pointer"
+  transition = "opacity 120ms ease, transform 120ms ease"
+end
+
+rule ".add-btn:hover"
+  opacity = "0.92"
+end
+
+rule ".filters"
+  display = "flex"
+  gap = "8px"
+  flex_wrap = "wrap"
+end
+
+rule ".chip"
+  padding = "6px 12px"
+  border_radius = "999px"
+  border = "1px solid var(--line)"
+  background_color = "transparent"
+  color = "var(--muted)"
+  text_decoration = "none"
+  font_size = "13px"
+  font_weight = "500"
+  font_variant_numeric = "tabular-nums"
+  transition = "background-color 120ms ease, color 120ms ease, border-color 120ms ease"
+end
+
+rule ".chip:hover"
+  color = "var(--ink)"
+  border_color = "color-mix(in srgb, var(--accent) 45%, var(--line))"
+end
+
+rule ".chip.is-active"
+  background_color = "color-mix(in srgb, var(--accent) 18%, var(--panel))"
+  border_color = "var(--accent)"
+  color = "var(--ink)"
+end
+
+rule ".panel"
+  background_color = "var(--panel)"
+  border = "1px solid var(--line)"
+  border_radius = "16px"
+  overflow = "hidden"
+  box_shadow = "0 14px 40px rgba(0, 0, 0, 0.35)"
+end
+
+rule ".todo-list"
+  list_style = "none"
+  margin = "0"
+  padding = "0"
+end
+
+rule ".todo-item"
+  display = "flex"
+  align_items = "center"
+  gap = "12px"
+  padding = "14px 16px"
+  border_bottom = "1px solid var(--line)"
+  transition = "background-color 120ms ease"
+end
+
+rule ".todo-item:last-child"
+  border_bottom = "none"
+end
+
+rule ".todo-item:hover"
+  background_color = "var(--panel-hover)"
+end
+
+rule ".inline-form"
+  display = "inline-flex"
+  margin = "0"
+end
+
+rule ".check-btn"
+  width = "22px"
+  height = "22px"
+  border_radius = "6px"
+  border = "1.5px solid var(--line)"
+  background_color = "transparent"
+  color = "var(--accent-ink)"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  padding = "0"
+  cursor = "pointer"
+  transition = "background-color 120ms ease, border-color 120ms ease"
+end
+
+rule ".todo-item.is-done .check-btn"
+  background_color = "var(--ok)"
+  border_color = "var(--ok)"
+end
+
+rule ".check-icon"
+  fill = "none"
+  stroke = "currentColor"
+  stroke_width = "2.2"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+end
+
+rule ".todo-title"
+  flex = "1"
+  min_width = "0"
+  font_size = "15px"
+  line_height = "1.4"
+  overflow_wrap = "anywhere"
+end
+
+rule ".todo-item.is-done .todo-title"
+  color = "var(--muted)"
+  text_decoration = "line-through"
+end
+
+rule ".delete-btn"
+  width = "28px"
+  height = "28px"
+  border_radius = "8px"
+  border = "none"
+  background_color = "transparent"
+  color = "var(--muted)"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  padding = "0"
+  cursor = "pointer"
+  stroke = "currentColor"
+  stroke_width = "1.8"
+  stroke_linecap = "round"
+  transition = "color 120ms ease, background-color 120ms ease"
+end
+
+rule ".delete-btn:hover"
+  color = "var(--danger)"
+  background_color = "color-mix(in srgb, var(--danger) 14%, transparent)"
+end
+
+rule ".empty"
+  margin = "0"
+  padding = "36px 20px"
+  text_align = "center"
+  color = "var(--muted)"
+  font_size = "14px"
+end
+
+rule ".bar"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "12px"
+  padding = "0 4px"
+end
+
+rule ".meta"
+  font_size = "12px"
+  color = "var(--muted)"
+end
+
+rule ".ghost-btn"
+  padding = "6px 10px"
+  border_radius = "8px"
+  border = "1px solid var(--line)"
+  background_color = "transparent"
+  color = "var(--muted)"
+  font_size = "12px"
+  cursor = "pointer"
+end
+
+rule ".ghost-btn:hover"
+  color = "var(--ink)"
+  border_color = "var(--danger)"
+end
+
+media "(max-width: 520px)"
+  rule "body"
+    padding = "28px 14px"
+  end
+  rule ".add-form"
+    flex_direction = "column"
+  end
+  rule ".add-btn"
+    height = "44px"
+  end
+end
+end

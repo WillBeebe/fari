@@ -12,6 +12,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/motion"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/stylesheet"
+	"github.com/WillBeebe/fari/wire/fari4/web"
 )
 
 const fari4RustUnsupported = "Fari 4 programs (F4-TARGET)"
@@ -26,6 +27,15 @@ func checkFari4(src []byte) error {
 func CompileCSS(src []byte) ([]byte, error) {
 	return fari4.CompileCSS(src)
 }
+
+// IsWeb reports whether src declares a Fari 4 export web application.
+func IsWeb(src []byte) bool { return web.IsWeb(src) }
+
+// CompileWeb compiles a Fari 4 web application into a stdlib-only Go HTTP server.
+func CompileWeb(src, css []byte) ([]byte, error) { return fari4.CompileWeb(src, css) }
+
+// WebStyleRefs returns the relative .fari stylesheet paths declared by src.
+func WebStyleRefs(src []byte) ([]string, error) { return fari4.WebStyleRefs(src) }
 
 // CompileGame compiles a game for web or headless execution.
 func CompileGame(src []byte) ([]byte, error) { return fari4.CompileGame(src) }
@@ -47,6 +57,9 @@ func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
 func generateFari4WithOptions(src []byte, opt EmitOptions) (*Sources, error) {
 	if stylesheet.IsStylesheet(src) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "Fari 4 stylesheet requires the CSS target; use faric css file.fari")
+	}
+	if web.IsWeb(src) {
+		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "Fari 4 web app requires faric web, faric build, or faric run")
 	}
 	if !opt.Go && !opt.Rust {
 		if err := checkFari4(src); err != nil {

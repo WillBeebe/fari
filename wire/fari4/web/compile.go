@@ -1,0 +1,2295 @@
+// Package web compiles bounded Fari 4 web applications into self-contained,
+// stdlib-only Go HTTP servers with compiled CSS, escaped HTML/SVG, and zero
+// client-side JavaScript (script-src 'none').
+package web
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"go/format"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari4/spec"
+)
+
+const (
+	maxSource     = 256 << 10
+	maxStatements = 2048
+	maxDepth      = 24
+	maxStoreLimit = 4096
+	maxTextLen    = 4096
+	maxStyles     = 16
+	maxPages      = 64
+	maxActions    = 64
+	maxStores     = 16
+	maxSeeds      = 256
+)
+
+// Options supplies precompiled assets owned by the caller or CLI.
+type Options struct {
+	CSS          []byte
+	SourceSHA256 string
+}
+
+// Program is the checked and compiled output of an export web module.
+type Program struct {
+	Entry   string
+	Title   string
+	Go      []byte
+	Styles  []string
+	Pages   []string
+	Actions []string
+	Stores  []string
+}
+
+var (
+	identRe     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	classRe     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
+	routeRe     = regexp.MustCompile(`^/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?$`)
+	hrefRe      = regexp.MustCompile(`^/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?(?:\?[a-zA-Z0-9_]+=[a-zA-Z0-9_-]+(?:&[a-zA-Z0-9_]+=[a-zA-Z0-9_-]+)*)?$`)
+	relStyleRe  = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*\.fari$`)
+	svgPathRe   = regexp.MustCompile(`^[MmLlHhVvCcSsQqTtAaZz0-9., +-]+$`)
+	numLitRe    = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
+	intLitRe    = regexp.MustCompile(`^-?[0-9]{1,9}$`)
+	rangeRe     = regexp.MustCompile(`^([0-9]{1,4})\.\.([0-9]{1,4})$`)
+	choiceValRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	interpRe    = regexp.MustCompile(`\{([^{}]+)\}`)
+)
+
+var containerTags = map[string]bool{
+	"main": true, "header": true, "footer": true, "nav": true,
+	"section": true, "article": true, "aside": true, "div": true,
+	"ul": true, "ol": true, "li": true,
+}
+
+var textLeafTags = map[string]bool{
+	"h1": true, "h2": true, "h3": true, "p": true, "span": true,
+	"small": true, "strong": true, "code": true, "label": true,
+}
+
+// IsWeb reports whether src declares an export web module on its first declaration line.
+func IsWeb(src []byte) bool {
+	if len(src) > maxSource || !bytes.Contains(src, []byte("web")) {
+		return false
+	}
+	for len(src) > 0 {
+		var line []byte
+		line, src, _ = bytes.Cut(src, []byte{'\n'})
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' || string(line) == "fari 4" {
+			continue
+		}
+		f := bytes.Fields(line)
+		return len(f) >= 2 && string(f[0]) == "export" && string(f[1]) == "web"
+	}
+	return false
+}
+
+// StyleRefs parses src and returns its declared relative stylesheet paths in order.
+func StyleRefs(src []byte) ([]string, error) {
+	a, err := parse(src)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(a.styles), nil
+}
+
+// Compile parses, type-checks, and emits a formatted, stdlib-only Go HTTP server.
+func Compile(src []byte, opt Options) (*Program, error) {
+	a, err := parse(src)
+	if err != nil {
+		return nil, err
+	}
+	digest := opt.SourceSHA256
+	if digest == "" {
+		sum := sha256.Sum256(src)
+		digest = hex.EncodeToString(sum[:])
+	}
+	rawGo, err := emitGo(a, opt.CSS, digest)
+	if err != nil {
+		return nil, err
+	}
+	formatted, err := format.Source(rawGo)
+	if err != nil {
+		return nil, fmt.Errorf("internal: format generated Go: %w", err)
+	}
+	pages := make([]string, len(a.pages))
+	for i, p := range a.pages {
+		pages[i] = p.path
+	}
+	actions := make([]string, len(a.actions))
+	for i, ac := range a.actions {
+		actions[i] = ac.path
+	}
+	stores := make([]string, len(a.stores))
+	for i, st := range a.stores {
+		stores[i] = st.name
+	}
+	return &Program{
+		Entry:   a.entry,
+		Title:   a.title,
+		Go:      formatted,
+		Styles:  slices.Clone(a.styles),
+		Pages:   pages,
+		Actions: actions,
+		Stores:  stores,
+	}, nil
+}
+
+type valType string
+
+const (
+	tyText valType = "text"
+	tyInt  valType = "int"
+	tyBool valType = "bool"
+)
+
+type token struct {
+	text   string
+	quoted bool
+}
+
+type lineRec struct {
+	num  int
+	span spec.Span
+	toks []token
+}
+
+type app struct {
+	entry     string
+	title     string
+	styles    []string
+	states    []*stateDecl
+	stateMap  map[string]*stateDecl
+	stores    []*storeDecl
+	storeMap  map[string]*storeDecl
+	seeds     []*seedDecl
+	actions   []*actionDecl
+	actionMap map[string]*actionDecl
+	pages     []*pageDecl
+	pageMap   map[string]*pageDecl
+}
+
+type stateDecl struct {
+	name string
+	ty   valType
+	lit  string // text raw, int literal, or "true"/"false"
+}
+
+type fieldDecl struct {
+	name   string
+	ty     valType
+	minLen int
+	maxLen int
+	defLit string
+}
+
+type storeDecl struct {
+	name     string
+	limit    int
+	fields   []*fieldDecl
+	fieldMap map[string]*fieldDecl
+}
+
+type seedDecl struct {
+	store  *storeDecl
+	values map[string]string
+}
+
+type paramDecl struct {
+	name    string
+	ty      valType
+	minLen  int
+	maxLen  int
+	choices []string
+	defVal  string
+	hasDef  bool
+}
+
+type actionDecl struct {
+	path     string
+	params   []*paramDecl
+	paramMap map[string]*paramDecl
+	stmts    []actionStmt
+	redirect *redirectTarget
+	span     spec.Span
+}
+
+type redirectTarget struct {
+	tmpl   string
+	params []string
+}
+
+type actionStmt struct {
+	kind     string // insert, toggle, set_field, delete, delete_where, set, inc, dec
+	store    *storeDecl
+	field    *fieldDecl
+	state    *stateDecl
+	idParam  string
+	boolVal  bool
+	exprKind string // param, lit
+	exprVal  string
+	values   map[string]struct{ kind, val string }
+}
+
+type queryDecl struct {
+	name    string
+	choices []string
+	defVal  string
+}
+
+type pageDecl struct {
+	path     string
+	title    string
+	queries  []*queryDecl
+	queryMap map[string]*queryDecl
+	nodes    []*node
+	span     spec.Span
+}
+
+type flagMod struct {
+	cls  string
+	cond *condExpr
+}
+
+type node struct {
+	kind        string // container, leaf, link, a, text, form, input, hidden, button, submit, svg, path, rect, circle, line, when, each
+	tag         string
+	classes     []string
+	flags       []flagMod
+	pressed     *condExpr
+	tmpl        string
+	href        string
+	aria        string
+	actionPath  string
+	inputName   string
+	placeholder string
+	required    bool
+	maxLen      int
+	svgW, svgH  string
+	svgArgs     []string
+	cond        *condExpr
+	loopVar     string
+	loopStore   *storeDecl
+	loopHasWh   bool
+	loopField   string
+	loopBool    bool
+	loopRev     bool
+	children    []*node
+	elseNodes   []*node
+	span        spec.Span
+}
+
+type valExpr struct {
+	kind    string // state, query, loop_id, loop_field, count, lit_text, lit_int, lit_bool
+	ty      valType
+	name    string
+	field   string
+	store   *storeDecl
+	hasFilt bool
+	filtFld string
+	filtVal bool
+	lit     string
+}
+
+type condExpr struct {
+	kind string // atom, cmp
+	neg  bool
+	atom *valExpr
+	op   string
+	lhs  *valExpr
+	rhs  *valExpr
+}
+
+func tokenizeLine(raw string) ([]token, error) {
+	var toks []token
+	i := 0
+	n := len(raw)
+	for i < n {
+		for i < n && (raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i >= n || raw[i] == '#' {
+			break
+		}
+		if raw[i] == '"' {
+			i++
+			var b strings.Builder
+			closed := false
+			for i < n {
+				c := raw[i]
+				if c == '"' {
+					i++
+					closed = true
+					break
+				}
+				if c == '\\' {
+					if i+1 >= n {
+						return nil, fmt.Errorf("unterminated escape in string")
+					}
+					switch raw[i+1] {
+					case '"':
+						b.WriteByte('"')
+						i += 2
+					case '\\':
+						b.WriteByte('\\')
+						i += 2
+					case 'u':
+						if i+6 > n {
+							return nil, fmt.Errorf("short \\u escape")
+						}
+						code, err := strconv.ParseUint(raw[i+2:i+6], 16, 32)
+						if err != nil || code < 0x20 || code == 0x7f || (code >= 0xd800 && code <= 0xdfff) {
+							return nil, fmt.Errorf("invalid \\u escape")
+						}
+						b.WriteRune(rune(code))
+						i += 6
+					default:
+						return nil, fmt.Errorf("unsupported escape \\%c", raw[i+1])
+					}
+					continue
+				}
+				if c < 0x20 || c == 0x7f {
+					return nil, fmt.Errorf("control character in string")
+				}
+				r, sz := utf8.DecodeRuneInString(raw[i:])
+				if r == utf8.RuneError && sz == 1 {
+					return nil, fmt.Errorf("invalid UTF-8")
+				}
+				b.WriteRune(r)
+				i += sz
+			}
+			if !closed {
+				return nil, fmt.Errorf("unterminated string")
+			}
+			toks = append(toks, token{text: b.String(), quoted: true})
+			continue
+		}
+		start := i
+		for i < n && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '#' && raw[i] != '"' {
+			if raw[i] == '=' {
+				if i > start {
+					break
+				}
+				if i+1 < n && raw[i+1] == '=' {
+					i += 2
+					break
+				}
+				i++
+				break
+			}
+			if (raw[i] == '!' || raw[i] == '<' || raw[i] == '>') && i+1 < n && raw[i+1] == '=' {
+				if i > start {
+					break
+				}
+				i += 2
+				break
+			}
+			if raw[i] == '<' || raw[i] == '>' {
+				if i > start {
+					break
+				}
+				i++
+				break
+			}
+			i++
+		}
+		toks = append(toks, token{text: raw[start:i]})
+	}
+	return toks, nil
+}
+
+type parser struct {
+	lines []lineRec
+	pos   int
+	app   *app
+	sf    *spec.SourceFile
+}
+
+func (p *parser) eof() bool    { return p.pos >= len(p.lines) }
+func (p *parser) cur() lineRec { return p.lines[p.pos] }
+func (p *parser) errAt(sp spec.Span, f string, args ...any) error {
+	return spec.NewDiag(spec.ErrSyntax, sp, f, args...)
+}
+
+func parse(src []byte) (*app, error) {
+	if len(src) > maxSource {
+		return nil, spec.NewDiag(spec.ErrLimit, spec.Span{}, "web source exceeds 256 KiB")
+	}
+	if !utf8.Valid(src) {
+		return nil, spec.NewDiag(spec.ErrSyntax, spec.Span{}, "invalid UTF-8")
+	}
+	sf := spec.NewSourceFile("", src)
+	var lines []lineRec
+	num := 0
+	for off := 0; off < len(src); {
+		num++
+		chunk, _, _ := bytes.Cut(src[off:], []byte{'\n'})
+		raw := strings.TrimSuffix(string(chunk), "\r")
+		sp := sf.SpanOf(off, off+len(raw))
+		off += len(chunk) + 1
+		toks, err := tokenizeLine(raw)
+		if err != nil {
+			return nil, spec.NewDiag(spec.ErrSyntax, sp, "%s", err)
+		}
+		if len(toks) == 0 {
+			continue
+		}
+		if len(lines) >= maxStatements {
+			return nil, spec.NewDiag(spec.ErrLimit, sp, "web app exceeds statement limit")
+		}
+		lines = append(lines, lineRec{num: num, span: sp, toks: toks})
+	}
+	if len(lines) < 2 || len(lines[0].toks) != 2 || lines[0].toks[0].quoted || lines[0].toks[0].text != "fari" || lines[0].toks[1].quoted || lines[0].toks[1].text != "4" {
+		return nil, spec.NewDiag(spec.ErrSyntax, sf.SpanOf(0, min(len(src), 6)), "expected first line fari 4")
+	}
+	hdr := lines[1]
+	if len(hdr.toks) != 3 || hdr.toks[0].text != "export" || hdr.toks[1].text != "web" || hdr.toks[2].quoted || !identRe.MatchString(hdr.toks[2].text) {
+		return nil, spec.NewDiag(spec.ErrSyntax, hdr.span, "expected export web lower_snake_name")
+	}
+	a := &app{
+		entry:     hdr.toks[2].text,
+		title:     hdr.toks[2].text,
+		stateMap:  map[string]*stateDecl{},
+		storeMap:  map[string]*storeDecl{},
+		actionMap: map[string]*actionDecl{},
+		pageMap:   map[string]*pageDecl{},
+	}
+	p := &parser{lines: lines, pos: 2, app: a, sf: sf}
+	closed := false
+	for !p.eof() {
+		ln := p.cur()
+		op := ln.toks[0]
+		if op.quoted {
+			return nil, p.errAt(ln.span, "expected declaration keyword")
+		}
+		p.pos++
+		switch op.text {
+		case "end":
+			if len(ln.toks) != 1 {
+				return nil, p.errAt(ln.span, "unexpected tokens after end")
+			}
+			closed = true
+			goto done
+		case "title":
+			if len(ln.toks) != 2 || !ln.toks[1].quoted || ln.toks[1].text == "" || len(ln.toks[1].text) > 200 {
+				return nil, p.errAt(ln.span, "title expects a non-empty quoted string (<= 200 bytes)")
+			}
+			a.title = ln.toks[1].text
+		case "style":
+			if len(ln.toks) != 2 || !ln.toks[1].quoted || !validRelStyle(ln.toks[1].text) {
+				return nil, p.errAt(ln.span, "style expects a relative .fari path without ..")
+			}
+			if len(a.styles) >= maxStyles {
+				return nil, spec.NewDiag(spec.ErrLimit, ln.span, "too many stylesheets")
+			}
+			a.styles = append(a.styles, ln.toks[1].text)
+		case "state":
+			if err := p.parseState(ln); err != nil {
+				return nil, err
+			}
+		case "store":
+			if err := p.parseStore(ln); err != nil {
+				return nil, err
+			}
+		case "seed":
+			if err := p.parseSeed(ln); err != nil {
+				return nil, err
+			}
+		case "action":
+			if err := p.parseAction(ln); err != nil {
+				return nil, err
+			}
+		case "page":
+			if err := p.parsePage(ln); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, p.errAt(ln.span, "unexpected declaration %q", op.text)
+		}
+	}
+done:
+	if !closed {
+		return nil, p.errAt(sf.SpanOf(len(src), len(src)), "missing closing end for web app")
+	}
+	if !p.eof() {
+		return nil, p.errAt(p.cur().span, "unexpected content after web app end")
+	}
+	if len(a.pages) == 0 {
+		return nil, p.errAt(hdr.span, "web app requires at least one page")
+	}
+	if err := validateCrossRefs(a); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func validRelStyle(s string) bool {
+	if len(s) > 256 || !relStyleRe.MatchString(s) {
+		return false
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *parser) parseState(ln lineRec) error {
+	if len(ln.toks) != 4 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].quoted || ln.toks[2].text != "=" {
+		return p.errAt(ln.span, "expected state name = literal")
+	}
+	name := ln.toks[1].text
+	if name == "count" || p.app.stateMap[name] != nil || p.app.storeMap[name] != nil {
+		return p.errAt(ln.span, "duplicate or reserved state name %q", name)
+	}
+	v := ln.toks[3]
+	sd := &stateDecl{name: name}
+	switch {
+	case v.quoted:
+		if len(v.text) > maxTextLen {
+			return p.errAt(ln.span, "state text literal too long")
+		}
+		sd.ty, sd.lit = tyText, v.text
+	case v.text == "true" || v.text == "false":
+		sd.ty, sd.lit = tyBool, v.text
+	case intLitRe.MatchString(v.text):
+		sd.ty, sd.lit = tyInt, v.text
+	default:
+		return p.errAt(ln.span, "state default must be a string, integer, true, or false")
+	}
+	p.app.states = append(p.app.states, sd)
+	p.app.stateMap[name] = sd
+	return nil
+}
+
+func (p *parser) parseStore(ln lineRec) error {
+	if len(ln.toks) != 4 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].text != "limit" || ln.toks[3].quoted {
+		return p.errAt(ln.span, "expected store name limit N")
+	}
+	lim, err := strconv.Atoi(ln.toks[3].text)
+	if err != nil || lim < 1 || lim > maxStoreLimit {
+		return p.errAt(ln.span, "store limit must be between 1 and %d", maxStoreLimit)
+	}
+	name := ln.toks[1].text
+	if p.app.storeMap[name] != nil || p.app.stateMap[name] != nil {
+		return p.errAt(ln.span, "duplicate store name %q", name)
+	}
+	if len(p.app.stores) >= maxStores {
+		return spec.NewDiag(spec.ErrLimit, ln.span, "too many stores")
+	}
+	st := &storeDecl{name: name, limit: lim, fieldMap: map[string]*fieldDecl{}}
+	for !p.eof() {
+		fl := p.cur()
+		p.pos++
+		if !fl.toks[0].quoted && fl.toks[0].text == "end" && len(fl.toks) == 1 {
+			if len(st.fields) == 0 {
+				return p.errAt(fl.span, "store %q requires at least one field", name)
+			}
+			p.app.stores = append(p.app.stores, st)
+			p.app.storeMap[name] = st
+			return nil
+		}
+		if fl.toks[0].quoted || fl.toks[0].text != "field" || len(fl.toks) != 4 || fl.toks[1].quoted || !identRe.MatchString(fl.toks[1].text) {
+			return p.errAt(fl.span, "expected field name type spec")
+		}
+		fn := fl.toks[1].text
+		if fn == "id" || st.fieldMap[fn] != nil {
+			return p.errAt(fl.span, "duplicate or reserved field %q", fn)
+		}
+		fd := &fieldDecl{name: fn}
+		switch fl.toks[2].text {
+		case "text":
+			m := rangeRe.FindStringSubmatch(fl.toks[3].text)
+			if m == nil || fl.toks[3].quoted {
+				return p.errAt(fl.span, "text field expects min..max")
+			}
+			lo, _ := strconv.Atoi(m[1])
+			hi, _ := strconv.Atoi(m[2])
+			if lo < 0 || hi < 1 || lo > hi || hi > maxTextLen {
+				return p.errAt(fl.span, "invalid text bounds")
+			}
+			fd.ty, fd.minLen, fd.maxLen = tyText, lo, hi
+		case "bool":
+			if fl.toks[3].quoted || (fl.toks[3].text != "true" && fl.toks[3].text != "false") {
+				return p.errAt(fl.span, "bool field expects default true or false")
+			}
+			fd.ty, fd.defLit = tyBool, fl.toks[3].text
+		case "int":
+			if fl.toks[3].quoted || !intLitRe.MatchString(fl.toks[3].text) {
+				return p.errAt(fl.span, "int field expects integer default")
+			}
+			fd.ty, fd.defLit = tyInt, fl.toks[3].text
+		default:
+			return p.errAt(fl.span, "unsupported field type %q", fl.toks[2].text)
+		}
+		st.fields = append(st.fields, fd)
+		st.fieldMap[fn] = fd
+	}
+	return p.errAt(ln.span, "unterminated store %q", name)
+}
+
+func (p *parser) parseSeed(ln lineRec) error {
+	if len(ln.toks) < 5 || ln.toks[1].quoted {
+		return p.errAt(ln.span, "expected seed store field=value ...")
+	}
+	st := p.app.storeMap[ln.toks[1].text]
+	if st == nil {
+		return p.errAt(ln.span, "unknown store %q", ln.toks[1].text)
+	}
+	if len(p.app.seeds) >= maxSeeds {
+		return spec.NewDiag(spec.ErrLimit, ln.span, "too many seed rows")
+	}
+	vals := map[string]string{}
+	for i := 2; i < len(ln.toks); i += 3 {
+		if i+2 >= len(ln.toks) || ln.toks[i].quoted || ln.toks[i+1].text != "=" {
+			return p.errAt(ln.span, "expected field=literal in seed")
+		}
+		fd := st.fieldMap[ln.toks[i].text]
+		if fd == nil {
+			return p.errAt(ln.span, "unknown field %q on store %q", ln.toks[i].text, st.name)
+		}
+		if err := checkFieldLit(fd, ln.toks[i+2]); err != nil {
+			return p.errAt(ln.span, "%s", err)
+		}
+		vals[fd.name] = ln.toks[i+2].text
+	}
+	for _, fd := range st.fields {
+		if _, ok := vals[fd.name]; !ok {
+			if fd.ty == tyText && fd.minLen > 0 {
+				return p.errAt(ln.span, "seed for %q missing required field %q", st.name, fd.name)
+			}
+			vals[fd.name] = fd.defLit
+		}
+	}
+	p.app.seeds = append(p.app.seeds, &seedDecl{store: st, values: vals})
+	return nil
+}
+
+func checkFieldLit(fd *fieldDecl, tok token) error {
+	switch fd.ty {
+	case tyText:
+		if !tok.quoted {
+			return fmt.Errorf("field %q expects quoted string", fd.name)
+		}
+		if len(tok.text) < fd.minLen || len(tok.text) > fd.maxLen {
+			return fmt.Errorf("field %q length %d outside %d..%d", fd.name, len(tok.text), fd.minLen, fd.maxLen)
+		}
+	case tyBool:
+		if tok.quoted || (tok.text != "true" && tok.text != "false") {
+			return fmt.Errorf("field %q expects true or false", fd.name)
+		}
+	case tyInt:
+		if tok.quoted || !intLitRe.MatchString(tok.text) {
+			return fmt.Errorf("field %q expects integer", fd.name)
+		}
+	}
+	return nil
+}
+
+func (p *parser) parseAction(ln lineRec) error {
+	if len(ln.toks) != 2 || ln.toks[1].quoted || !routeRe.MatchString(ln.toks[1].text) || ln.toks[1].text == "/style.css" {
+		return p.errAt(ln.span, "action expects a valid route path (e.g. /add)")
+	}
+	path := ln.toks[1].text
+	if p.app.actionMap[path] != nil {
+		return p.errAt(ln.span, "duplicate action route %q", path)
+	}
+	if len(p.app.actions) >= maxActions {
+		return spec.NewDiag(spec.ErrLimit, ln.span, "too many actions")
+	}
+	ac := &actionDecl{path: path, paramMap: map[string]*paramDecl{}, span: ln.span}
+	seenStmt := false
+	for !p.eof() {
+		sl := p.cur()
+		p.pos++
+		op := sl.toks[0]
+		if op.quoted {
+			return p.errAt(sl.span, "expected action statement")
+		}
+		switch op.text {
+		case "end":
+			if len(sl.toks) != 1 {
+				return p.errAt(sl.span, "unexpected tokens after end")
+			}
+			if ac.redirect == nil {
+				return p.errAt(sl.span, "action %q requires a redirect", path)
+			}
+			p.app.actions = append(p.app.actions, ac)
+			p.app.actionMap[path] = ac
+			return nil
+		case "param":
+			if seenStmt {
+				return p.errAt(sl.span, "params must appear before action statements")
+			}
+			if err := p.parseParam(ac, sl); err != nil {
+				return err
+			}
+		case "redirect":
+			if ac.redirect != nil {
+				return p.errAt(sl.span, "duplicate redirect")
+			}
+			rt, err := p.parseRedirect(ac, sl)
+			if err != nil {
+				return err
+			}
+			ac.redirect = rt
+			seenStmt = true
+		default:
+			if ac.redirect != nil {
+				return p.errAt(sl.span, "redirect must be the last statement in action")
+			}
+			seenStmt = true
+			st, err := p.parseActionStmt(ac, sl)
+			if err != nil {
+				return err
+			}
+			ac.stmts = append(ac.stmts, st)
+		}
+	}
+	return p.errAt(ln.span, "unterminated action %q", path)
+}
+
+func (p *parser) parseParam(ac *actionDecl, ln lineRec) error {
+	if len(ln.toks) < 3 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].quoted {
+		return p.errAt(ln.span, "expected param name type ...")
+	}
+	name := ln.toks[1].text
+	if ac.paramMap[name] != nil {
+		return p.errAt(ln.span, "duplicate param %q", name)
+	}
+	pd := &paramDecl{name: name}
+	switch ln.toks[2].text {
+	case "text":
+		if len(ln.toks) != 4 || ln.toks[3].quoted {
+			return p.errAt(ln.span, "param text expects min..max")
+		}
+		m := rangeRe.FindStringSubmatch(ln.toks[3].text)
+		if m == nil {
+			return p.errAt(ln.span, "param text expects min..max")
+		}
+		lo, _ := strconv.Atoi(m[1])
+		hi, _ := strconv.Atoi(m[2])
+		if lo < 0 || hi < 1 || lo > hi || hi > maxTextLen {
+			return p.errAt(ln.span, "invalid text bounds")
+		}
+		pd.ty, pd.minLen, pd.maxLen = tyText, lo, hi
+	case "int":
+		if len(ln.toks) != 3 {
+			return p.errAt(ln.span, "param int takes no arguments")
+		}
+		pd.ty = tyInt
+	case "bool":
+		if len(ln.toks) != 3 {
+			return p.errAt(ln.span, "param bool takes no arguments")
+		}
+		pd.ty = tyBool
+	case "choice":
+		if len(ln.toks) < 4 {
+			return p.errAt(ln.span, "param choice expects one or more options")
+		}
+		pd.ty = tyText
+		rest := ln.toks[3:]
+		for i := 0; i < len(rest); i++ {
+			if rest[i].quoted {
+				return p.errAt(ln.span, "choice options must be unquoted identifiers")
+			}
+			if rest[i].text == "default" {
+				if i+2 != len(rest) || rest[i+1].quoted || !slices.Contains(pd.choices, rest[i+1].text) {
+					return p.errAt(ln.span, "default must match a declared choice option")
+				}
+				pd.defVal = rest[i+1].text
+				pd.hasDef = true
+				break
+			}
+			if !choiceValRe.MatchString(rest[i].text) {
+				return p.errAt(ln.span, "invalid choice option %q", rest[i].text)
+			}
+			pd.choices = append(pd.choices, rest[i].text)
+		}
+		if len(pd.choices) == 0 {
+			return p.errAt(ln.span, "param choice expects at least one option")
+		}
+	default:
+		return p.errAt(ln.span, "unsupported param type %q", ln.toks[2].text)
+	}
+	ac.params = append(ac.params, pd)
+	ac.paramMap[name] = pd
+	return nil
+}
+
+func (p *parser) parseRedirect(ac *actionDecl, ln lineRec) (*redirectTarget, error) {
+	if len(ln.toks) != 2 {
+		return nil, p.errAt(ln.span, "redirect expects a local path")
+	}
+	raw := ln.toks[1].text
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return nil, p.errAt(ln.span, "redirect must be a single-slash local path")
+	}
+	var params []string
+	var check strings.Builder
+	last := 0
+	for _, loc := range interpRe.FindAllStringSubmatchIndex(raw, -1) {
+		check.WriteString(raw[last:loc[0]])
+		pname := raw[loc[2]:loc[3]]
+		pd := ac.paramMap[pname]
+		if pd == nil || (len(pd.choices) == 0 && pd.ty != tyInt) {
+			return nil, p.errAt(ln.span, "redirect interpolation %q must be a choice or int param", pname)
+		}
+		params = append(params, pname)
+		check.WriteString("x")
+		last = loc[1]
+	}
+	check.WriteString(raw[last:])
+	if !hrefRe.MatchString(check.String()) {
+		return nil, p.errAt(ln.span, "invalid redirect path %q", raw)
+	}
+	return &redirectTarget{tmpl: raw, params: params}, nil
+}
+
+func (p *parser) parseActionStmt(ac *actionDecl, ln lineRec) (actionStmt, error) {
+	op := ln.toks[0].text
+	switch op {
+	case "insert":
+		if len(ln.toks) < 5 || ln.toks[1].quoted {
+			return actionStmt{}, p.errAt(ln.span, "expected insert store field=expr ...")
+		}
+		st := p.app.storeMap[ln.toks[1].text]
+		if st == nil {
+			return actionStmt{}, p.errAt(ln.span, "unknown store %q", ln.toks[1].text)
+		}
+		vals := map[string]struct{ kind, val string }{}
+		for i := 2; i < len(ln.toks); i += 3 {
+			if i+2 >= len(ln.toks) || ln.toks[i].quoted || ln.toks[i+1].text != "=" {
+				return actionStmt{}, p.errAt(ln.span, "expected field=expr in insert")
+			}
+			fd := st.fieldMap[ln.toks[i].text]
+			if fd == nil {
+				return actionStmt{}, p.errAt(ln.span, "unknown field %q on %q", ln.toks[i].text, st.name)
+			}
+			ek, ev, err := resolveActionExpr(ac, fd.ty, ln.toks[i+2])
+			if err != nil {
+				return actionStmt{}, p.errAt(ln.span, "field %q: %s", fd.name, err)
+			}
+			vals[fd.name] = struct{ kind, val string }{ek, ev}
+		}
+		for _, fd := range st.fields {
+			if _, ok := vals[fd.name]; !ok {
+				if fd.ty == tyText && fd.minLen > 0 {
+					return actionStmt{}, p.errAt(ln.span, "insert into %q missing required field %q", st.name, fd.name)
+				}
+				vals[fd.name] = struct{ kind, val string }{"lit", fd.defLit}
+			}
+		}
+		return actionStmt{kind: "insert", store: st, values: vals}, nil
+	case "toggle":
+		if len(ln.toks) != 4 || ln.toks[1].quoted || ln.toks[2].quoted || ln.toks[3].quoted {
+			return actionStmt{}, p.errAt(ln.span, "expected toggle store id_param bool_field")
+		}
+		st := p.app.storeMap[ln.toks[1].text]
+		if st == nil {
+			return actionStmt{}, p.errAt(ln.span, "unknown store %q", ln.toks[1].text)
+		}
+		pd := ac.paramMap[ln.toks[2].text]
+		if pd == nil || pd.ty != tyInt {
+			return actionStmt{}, p.errAt(ln.span, "toggle expects an int param for id")
+		}
+		fd := st.fieldMap[ln.toks[3].text]
+		if fd == nil || fd.ty != tyBool {
+			return actionStmt{}, p.errAt(ln.span, "toggle expects a bool field")
+		}
+		return actionStmt{kind: "toggle", store: st, idParam: pd.name, field: fd}, nil
+	case "set_field":
+		if len(ln.toks) != 6 || ln.toks[1].quoted || ln.toks[2].quoted || ln.toks[3].quoted || ln.toks[4].text != "=" {
+			return actionStmt{}, p.errAt(ln.span, "expected set_field store id_param field = expr")
+		}
+		st := p.app.storeMap[ln.toks[1].text]
+		if st == nil {
+			return actionStmt{}, p.errAt(ln.span, "unknown store %q", ln.toks[1].text)
+		}
+		pd := ac.paramMap[ln.toks[2].text]
+		if pd == nil || pd.ty != tyInt {
+			return actionStmt{}, p.errAt(ln.span, "set_field expects an int param for id")
+		}
+		fd := st.fieldMap[ln.toks[3].text]
+		if fd == nil {
+			return actionStmt{}, p.errAt(ln.span, "unknown field %q", ln.toks[3].text)
+		}
+		ek, ev, err := resolveActionExpr(ac, fd.ty, ln.toks[5])
+		if err != nil {
+			return actionStmt{}, p.errAt(ln.span, "%s", err)
+		}
+		return actionStmt{kind: "set_field", store: st, idParam: pd.name, field: fd, exprKind: ek, exprVal: ev}, nil
+	case "delete":
+		if len(ln.toks) != 3 || ln.toks[1].quoted || ln.toks[2].quoted {
+			return actionStmt{}, p.errAt(ln.span, "expected delete store id_param")
+		}
+		st := p.app.storeMap[ln.toks[1].text]
+		if st == nil {
+			return actionStmt{}, p.errAt(ln.span, "unknown store %q", ln.toks[1].text)
+		}
+		pd := ac.paramMap[ln.toks[2].text]
+		if pd == nil || pd.ty != tyInt {
+			return actionStmt{}, p.errAt(ln.span, "delete expects an int param for id")
+		}
+		return actionStmt{kind: "delete", store: st, idParam: pd.name}, nil
+	case "delete_where":
+		if len(ln.toks) != 5 || ln.toks[1].quoted || ln.toks[2].quoted || ln.toks[3].text != "==" || ln.toks[4].quoted || (ln.toks[4].text != "true" && ln.toks[4].text != "false") {
+			return actionStmt{}, p.errAt(ln.span, "expected delete_where store bool_field == true|false")
+		}
+		st := p.app.storeMap[ln.toks[1].text]
+		if st == nil {
+			return actionStmt{}, p.errAt(ln.span, "unknown store %q", ln.toks[1].text)
+		}
+		fd := st.fieldMap[ln.toks[2].text]
+		if fd == nil || fd.ty != tyBool {
+			return actionStmt{}, p.errAt(ln.span, "delete_where expects a bool field")
+		}
+		return actionStmt{kind: "delete_where", store: st, field: fd, boolVal: ln.toks[4].text == "true"}, nil
+	case "set":
+		if len(ln.toks) != 4 || ln.toks[1].quoted || ln.toks[2].text != "=" {
+			return actionStmt{}, p.errAt(ln.span, "expected set state = expr")
+		}
+		sd := p.app.stateMap[ln.toks[1].text]
+		if sd == nil {
+			return actionStmt{}, p.errAt(ln.span, "unknown state %q", ln.toks[1].text)
+		}
+		ek, ev, err := resolveActionExpr(ac, sd.ty, ln.toks[3])
+		if err != nil {
+			return actionStmt{}, p.errAt(ln.span, "%s", err)
+		}
+		return actionStmt{kind: "set", state: sd, exprKind: ek, exprVal: ev}, nil
+	case "inc", "dec":
+		if len(ln.toks) != 2 || ln.toks[1].quoted {
+			return actionStmt{}, p.errAt(ln.span, "expected %s int_state", op)
+		}
+		sd := p.app.stateMap[ln.toks[1].text]
+		if sd == nil || sd.ty != tyInt {
+			return actionStmt{}, p.errAt(ln.span, "%s expects an int state", op)
+		}
+		return actionStmt{kind: op, state: sd}, nil
+	default:
+		return actionStmt{}, p.errAt(ln.span, "unknown action statement %q", op)
+	}
+}
+
+func resolveActionExpr(ac *actionDecl, want valType, tok token) (string, string, error) {
+	if !tok.quoted {
+		if pd := ac.paramMap[tok.text]; pd != nil {
+			if pd.ty != want {
+				return "", "", fmt.Errorf("param %q has type %s, want %s", pd.name, pd.ty, want)
+			}
+			return "param", pd.name, nil
+		}
+	}
+	switch want {
+	case tyText:
+		if !tok.quoted {
+			return "", "", fmt.Errorf("expected quoted text or text param, got %q", tok.text)
+		}
+		return "lit", tok.text, nil
+	case tyBool:
+		if tok.quoted || (tok.text != "true" && tok.text != "false") {
+			return "", "", fmt.Errorf("expected true, false, or bool param")
+		}
+		return "lit", tok.text, nil
+	case tyInt:
+		if tok.quoted || !intLitRe.MatchString(tok.text) {
+			return "", "", fmt.Errorf("expected integer or int param")
+		}
+		return "lit", tok.text, nil
+	}
+	return "", "", fmt.Errorf("invalid expression")
+}
+
+func (p *parser) parsePage(ln lineRec) error {
+	if len(ln.toks) != 2 || ln.toks[1].quoted || !routeRe.MatchString(ln.toks[1].text) || ln.toks[1].text == "/style.css" {
+		return p.errAt(ln.span, "page expects a valid route path (e.g. /)")
+	}
+	path := ln.toks[1].text
+	if p.app.pageMap[path] != nil {
+		return p.errAt(ln.span, "duplicate page route %q", path)
+	}
+	if len(p.app.pages) >= maxPages {
+		return spec.NewDiag(spec.ErrLimit, ln.span, "too many pages")
+	}
+	pg := &pageDecl{path: path, title: p.app.title, queryMap: map[string]*queryDecl{}, span: ln.span}
+	for !p.eof() {
+		cl := p.cur()
+		if !cl.toks[0].quoted && cl.toks[0].text == "title" {
+			p.pos++
+			if len(cl.toks) != 2 || !cl.toks[1].quoted || cl.toks[1].text == "" || len(cl.toks[1].text) > 200 {
+				return p.errAt(cl.span, "page title expects a non-empty quoted string")
+			}
+			pg.title = cl.toks[1].text
+			continue
+		}
+		if !cl.toks[0].quoted && cl.toks[0].text == "query" {
+			p.pos++
+			if err := p.parseQuery(pg, cl); err != nil {
+				return err
+			}
+			continue
+		}
+		break
+	}
+	nodes, term, err := p.parseNodes(pg, nil, false, 0, false)
+	if err != nil {
+		return err
+	}
+	if term != "end" {
+		return p.errAt(ln.span, "unterminated page %q", path)
+	}
+	pg.nodes = nodes
+	p.app.pages = append(p.app.pages, pg)
+	p.app.pageMap[path] = pg
+	return nil
+}
+
+func (p *parser) parseQuery(pg *pageDecl, ln lineRec) error {
+	if len(ln.toks) < 6 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].text != "choice" {
+		return p.errAt(ln.span, "expected query name choice v1 v2 ... default v1")
+	}
+	name := ln.toks[1].text
+	if pg.queryMap[name] != nil {
+		return p.errAt(ln.span, "duplicate query %q", name)
+	}
+	qd := &queryDecl{name: name}
+	rest := ln.toks[3:]
+	foundDef := false
+	for i := 0; i < len(rest); i++ {
+		if rest[i].quoted {
+			return p.errAt(ln.span, "query choice options must be unquoted")
+		}
+		if rest[i].text == "default" {
+			if i+2 != len(rest) || rest[i+1].quoted || !slices.Contains(qd.choices, rest[i+1].text) {
+				return p.errAt(ln.span, "query default must match a declared choice")
+			}
+			qd.defVal = rest[i+1].text
+			foundDef = true
+			break
+		}
+		if !choiceValRe.MatchString(rest[i].text) {
+			return p.errAt(ln.span, "invalid query option %q", rest[i].text)
+		}
+		qd.choices = append(qd.choices, rest[i].text)
+	}
+	if !foundDef || len(qd.choices) == 0 {
+		return p.errAt(ln.span, "query choice requires options and default")
+	}
+	pg.queries = append(pg.queries, qd)
+	pg.queryMap[name] = qd
+	return nil
+}
+
+type loopScope struct {
+	name  string
+	store *storeDecl
+	outer *loopScope
+}
+
+func (ls *loopScope) lookup(name string) *storeDecl {
+	for c := ls; c != nil; c = c.outer {
+		if c.name == name {
+			return c.store
+		}
+	}
+	return nil
+}
+
+func parseClasses(toks []token) ([]string, error) {
+	out := make([]string, 0, len(toks))
+	for _, t := range toks {
+		if t.quoted || !classRe.MatchString(t.text) {
+			return nil, fmt.Errorf("invalid CSS class %q", t.text)
+		}
+		out = append(out, t.text)
+	}
+	return out, nil
+}
+
+func (p *parser) parseBlockMods(pg *pageDecl, ls *loopScope, allowPressed bool) ([]flagMod, *condExpr, error) {
+	var flags []flagMod
+	var pressed *condExpr
+	for !p.eof() {
+		cl := p.cur()
+		if cl.toks[0].quoted {
+			break
+		}
+		if cl.toks[0].text == "flag" {
+			p.pos++
+			if len(cl.toks) < 3 || cl.toks[1].quoted || !classRe.MatchString(cl.toks[1].text) {
+				return nil, nil, p.errAt(cl.span, "expected flag class condition")
+			}
+			cond, err := p.parseCond(pg, ls, cl.toks[2:], cl.span)
+			if err != nil {
+				return nil, nil, err
+			}
+			flags = append(flags, flagMod{cls: cl.toks[1].text, cond: cond})
+			continue
+		}
+		if allowPressed && cl.toks[0].text == "pressed" {
+			p.pos++
+			if len(cl.toks) < 2 {
+				return nil, nil, p.errAt(cl.span, "expected pressed condition")
+			}
+			cond, err := p.parseCond(pg, ls, cl.toks[1:], cl.span)
+			if err != nil {
+				return nil, nil, err
+			}
+			pressed = cond
+			continue
+		}
+		break
+	}
+	return flags, pressed, nil
+}
+
+func (p *parser) parseNodes(pg *pageDecl, ls *loopScope, allowElse bool, depth int, inSVG bool) ([]*node, string, error) {
+	if depth > maxDepth {
+		return nil, "", spec.NewDiag(spec.ErrLimit, p.cur().span, "node nesting exceeds limit")
+	}
+	var nodes []*node
+	for !p.eof() {
+		ln := p.cur()
+		if ln.toks[0].quoted {
+			return nil, "", p.errAt(ln.span, "expected node keyword")
+		}
+		op := ln.toks[0].text
+		p.pos++
+		if op == "end" && len(ln.toks) == 1 {
+			return nodes, "end", nil
+		}
+		if op == "else" && allowElse && len(ln.toks) == 1 {
+			return nodes, "else", nil
+		}
+		if inSVG {
+			nd, err := p.parseSVGChild(ln)
+			if err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, nd)
+			continue
+		}
+		switch {
+		case containerTags[op]:
+			cls, err := parseClasses(ln.toks[1:])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			flags, _, err := p.parseBlockMods(pg, ls, false)
+			if err != nil {
+				return nil, "", err
+			}
+			ch, term, err := p.parseNodes(pg, ls, false, depth+1, false)
+			if err != nil {
+				return nil, "", err
+			}
+			if term != "end" {
+				return nil, "", p.errAt(ln.span, "unterminated <%s>", op)
+			}
+			nodes = append(nodes, &node{kind: "container", tag: op, classes: cls, flags: flags, children: ch, span: ln.span})
+		case textLeafTags[op]:
+			if len(ln.toks) < 2 || !ln.toks[len(ln.toks)-1].quoted {
+				return nil, "", p.errAt(ln.span, "expected %s [class...] \"text\"", op)
+			}
+			cls, err := parseClasses(ln.toks[1 : len(ln.toks)-1])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			tmpl := ln.toks[len(ln.toks)-1].text
+			if err := p.checkTemplate(pg, ls, tmpl, ln.span); err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, &node{kind: "leaf", tag: op, classes: cls, tmpl: tmpl, span: ln.span})
+		case op == "text":
+			if len(ln.toks) != 2 || !ln.toks[1].quoted {
+				return nil, "", p.errAt(ln.span, "expected text \"...\"")
+			}
+			if err := p.checkTemplate(pg, ls, ln.toks[1].text, ln.span); err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, &node{kind: "text", tmpl: ln.toks[1].text, span: ln.span})
+		case op == "link":
+			if len(ln.toks) < 3 || !ln.toks[1].quoted || !hrefRe.MatchString(ln.toks[1].text) || !ln.toks[len(ln.toks)-1].quoted {
+				return nil, "", p.errAt(ln.span, "expected link \"/path\" [class...] \"text\"")
+			}
+			cls, err := parseClasses(ln.toks[2 : len(ln.toks)-1])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			tmpl := ln.toks[len(ln.toks)-1].text
+			if err := p.checkTemplate(pg, ls, tmpl, ln.span); err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, &node{kind: "link", href: ln.toks[1].text, classes: cls, tmpl: tmpl, span: ln.span})
+		case op == "a":
+			if len(ln.toks) < 2 || !ln.toks[1].quoted || !hrefRe.MatchString(ln.toks[1].text) {
+				return nil, "", p.errAt(ln.span, "expected a \"/path\" [class...]")
+			}
+			cls, err := parseClasses(ln.toks[2:])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			flags, _, err := p.parseBlockMods(pg, ls, false)
+			if err != nil {
+				return nil, "", err
+			}
+			ch, term, err := p.parseNodes(pg, ls, false, depth+1, false)
+			if err != nil {
+				return nil, "", err
+			}
+			if term != "end" {
+				return nil, "", p.errAt(ln.span, "unterminated a block")
+			}
+			nodes = append(nodes, &node{kind: "a", href: ln.toks[1].text, classes: cls, flags: flags, children: ch, span: ln.span})
+		case op == "form":
+			if len(ln.toks) < 2 || ln.toks[1].quoted || !routeRe.MatchString(ln.toks[1].text) {
+				return nil, "", p.errAt(ln.span, "expected form /action [class...]")
+			}
+			cls, err := parseClasses(ln.toks[2:])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			ch, term, err := p.parseNodes(pg, ls, false, depth+1, false)
+			if err != nil {
+				return nil, "", err
+			}
+			if term != "end" {
+				return nil, "", p.errAt(ln.span, "unterminated form block")
+			}
+			nodes = append(nodes, &node{kind: "form", actionPath: ln.toks[1].text, classes: cls, children: ch, span: ln.span})
+		case op == "input":
+			nd, err := p.parseInput(ln)
+			if err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, nd)
+		case op == "hidden":
+			if len(ln.toks) != 3 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || !ln.toks[2].quoted {
+				return nil, "", p.errAt(ln.span, "expected hidden name \"value\"")
+			}
+			if err := p.checkTemplate(pg, ls, ln.toks[2].text, ln.span); err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, &node{kind: "hidden", inputName: ln.toks[1].text, tmpl: ln.toks[2].text, span: ln.span})
+		case op == "button":
+			if len(ln.toks) < 2 || !ln.toks[len(ln.toks)-1].quoted {
+				return nil, "", p.errAt(ln.span, "expected button [class...] \"text\"")
+			}
+			cls, err := parseClasses(ln.toks[1 : len(ln.toks)-1])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			tmpl := ln.toks[len(ln.toks)-1].text
+			if err := p.checkTemplate(pg, ls, tmpl, ln.span); err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, &node{kind: "button", classes: cls, tmpl: tmpl, span: ln.span})
+		case op == "submit":
+			if len(ln.toks) < 2 || !ln.toks[len(ln.toks)-1].quoted {
+				return nil, "", p.errAt(ln.span, "expected submit [class...] \"aria-label\"")
+			}
+			cls, err := parseClasses(ln.toks[1 : len(ln.toks)-1])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			aria := ln.toks[len(ln.toks)-1].text
+			if err := p.checkTemplate(pg, ls, aria, ln.span); err != nil {
+				return nil, "", err
+			}
+			flags, pressed, err := p.parseBlockMods(pg, ls, true)
+			if err != nil {
+				return nil, "", err
+			}
+			ch, term, err := p.parseNodes(pg, ls, false, depth+1, false)
+			if err != nil {
+				return nil, "", err
+			}
+			if term != "end" {
+				return nil, "", p.errAt(ln.span, "unterminated submit block")
+			}
+			nodes = append(nodes, &node{kind: "submit", classes: cls, aria: aria, flags: flags, pressed: pressed, children: ch, span: ln.span})
+		case op == "svg":
+			if len(ln.toks) < 3 || ln.toks[1].quoted || ln.toks[2].quoted || !numLitRe.MatchString(ln.toks[1].text) || !numLitRe.MatchString(ln.toks[2].text) {
+				return nil, "", p.errAt(ln.span, "expected svg width height [class...]")
+			}
+			cls, err := parseClasses(ln.toks[3:])
+			if err != nil {
+				return nil, "", p.errAt(ln.span, "%s", err)
+			}
+			ch, term, err := p.parseNodes(pg, ls, false, depth+1, true)
+			if err != nil {
+				return nil, "", err
+			}
+			if term != "end" {
+				return nil, "", p.errAt(ln.span, "unterminated svg block")
+			}
+			nodes = append(nodes, &node{kind: "svg", svgW: ln.toks[1].text, svgH: ln.toks[2].text, classes: cls, children: ch, span: ln.span})
+		case op == "when":
+			cond, err := p.parseCond(pg, ls, ln.toks[1:], ln.span)
+			if err != nil {
+				return nil, "", err
+			}
+			thenNodes, term, err := p.parseNodes(pg, ls, true, depth+1, false)
+			if err != nil {
+				return nil, "", err
+			}
+			var elseNodes []*node
+			if term == "else" {
+				elseNodes, term, err = p.parseNodes(pg, ls, false, depth+1, false)
+				if err != nil {
+					return nil, "", err
+				}
+			}
+			if term != "end" {
+				return nil, "", p.errAt(ln.span, "unterminated when block")
+			}
+			nodes = append(nodes, &node{kind: "when", cond: cond, children: thenNodes, elseNodes: elseNodes, span: ln.span})
+		case op == "each":
+			nd, err := p.parseEach(pg, ls, ln, depth)
+			if err != nil {
+				return nil, "", err
+			}
+			nodes = append(nodes, nd)
+		default:
+			return nil, "", p.errAt(ln.span, "unknown node %q", op)
+		}
+	}
+	return nil, "", p.errAt(p.lines[len(p.lines)-1].span, "unexpected end of file; missing end")
+}
+
+func (p *parser) parseInput(ln lineRec) (*node, error) {
+	if len(ln.toks) < 3 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || !ln.toks[2].quoted {
+		return nil, p.errAt(ln.span, "expected input name \"placeholder\" [required] [max N] [class...]")
+	}
+	nd := &node{kind: "input", inputName: ln.toks[1].text, placeholder: ln.toks[2].text, span: ln.span}
+	for i := 3; i < len(ln.toks); i++ {
+		t := ln.toks[i]
+		if t.quoted {
+			return nil, p.errAt(ln.span, "unexpected quoted token in input")
+		}
+		switch t.text {
+		case "required":
+			nd.required = true
+		case "max":
+			if i+1 >= len(ln.toks) || ln.toks[i+1].quoted {
+				return nil, p.errAt(ln.span, "max expects integer")
+			}
+			n, err := strconv.Atoi(ln.toks[i+1].text)
+			if err != nil || n < 1 || n > maxTextLen {
+				return nil, p.errAt(ln.span, "invalid max length")
+			}
+			nd.maxLen = n
+			i++
+		default:
+			if !classRe.MatchString(t.text) {
+				return nil, p.errAt(ln.span, "invalid CSS class %q", t.text)
+			}
+			nd.classes = append(nd.classes, t.text)
+		}
+	}
+	return nd, nil
+}
+
+func (p *parser) parseSVGChild(ln lineRec) (*node, error) {
+	op := ln.toks[0].text
+	nums := func(args []token) ([]string, error) {
+		out := make([]string, len(args))
+		for i, t := range args {
+			if t.quoted || !numLitRe.MatchString(t.text) {
+				return nil, fmt.Errorf("expected numeric SVG coordinate, got %q", t.text)
+			}
+			out[i] = t.text
+		}
+		return out, nil
+	}
+	switch op {
+	case "path":
+		if len(ln.toks) != 2 || !ln.toks[1].quoted || len(ln.toks[1].text) > 2048 || !svgPathRe.MatchString(ln.toks[1].text) {
+			return nil, p.errAt(ln.span, "svg path expects a safe quoted path string")
+		}
+		return &node{kind: "path", svgArgs: []string{ln.toks[1].text}}, nil
+	case "rect":
+		if len(ln.toks) != 5 && len(ln.toks) != 6 {
+			return nil, p.errAt(ln.span, "svg rect expects x y w h [rx]")
+		}
+		a, err := nums(ln.toks[1:])
+		if err != nil {
+			return nil, p.errAt(ln.span, "%s", err)
+		}
+		return &node{kind: "rect", svgArgs: a}, nil
+	case "circle":
+		if len(ln.toks) != 4 {
+			return nil, p.errAt(ln.span, "svg circle expects cx cy r")
+		}
+		a, err := nums(ln.toks[1:])
+		if err != nil {
+			return nil, p.errAt(ln.span, "%s", err)
+		}
+		return &node{kind: "circle", svgArgs: a}, nil
+	case "line":
+		if len(ln.toks) != 5 {
+			return nil, p.errAt(ln.span, "svg line expects x1 y1 x2 y2")
+		}
+		a, err := nums(ln.toks[1:])
+		if err != nil {
+			return nil, p.errAt(ln.span, "%s", err)
+		}
+		return &node{kind: "line", svgArgs: a}, nil
+	default:
+		return nil, p.errAt(ln.span, "unsupported svg element %q", op)
+	}
+}
+
+func (p *parser) parseEach(pg *pageDecl, ls *loopScope, ln lineRec, depth int) (*node, error) {
+	if len(ln.toks) < 4 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].text != "in" || ln.toks[3].quoted {
+		return nil, p.errAt(ln.span, "expected each var in store [where field == true|false] [reverse]")
+	}
+	vname := ln.toks[1].text
+	if ls.lookup(vname) != nil || vname == "count" {
+		return nil, p.errAt(ln.span, "loop variable %q shadows an outer variable or keyword", vname)
+	}
+	st := p.app.storeMap[ln.toks[3].text]
+	if st == nil {
+		return nil, p.errAt(ln.span, "unknown store %q", ln.toks[3].text)
+	}
+	nd := &node{kind: "each", loopVar: vname, loopStore: st, span: ln.span}
+	i := 4
+	if i < len(ln.toks) && ln.toks[i].text == "where" {
+		if i+3 >= len(ln.toks) || ln.toks[i+1].quoted || ln.toks[i+2].text != "==" || ln.toks[i+3].quoted || (ln.toks[i+3].text != "true" && ln.toks[i+3].text != "false") {
+			return nil, p.errAt(ln.span, "each where expects bool_field == true|false")
+		}
+		fd := st.fieldMap[ln.toks[i+1].text]
+		if fd == nil || fd.ty != tyBool {
+			return nil, p.errAt(ln.span, "each where expects a bool field")
+		}
+		nd.loopHasWh = true
+		nd.loopField = fd.name
+		nd.loopBool = ln.toks[i+3].text == "true"
+		i += 4
+	}
+	if i < len(ln.toks) && ln.toks[i].text == "reverse" {
+		nd.loopRev = true
+		i++
+	}
+	if i != len(ln.toks) {
+		return nil, p.errAt(ln.span, "unexpected trailing token in each")
+	}
+	inner := &loopScope{name: vname, store: st, outer: ls}
+	ch, term, err := p.parseNodes(pg, inner, false, depth+1, false)
+	if err != nil {
+		return nil, err
+	}
+	if term != "end" {
+		return nil, p.errAt(ln.span, "unterminated each block")
+	}
+	nd.children = ch
+	return nd, nil
+}
+
+func (p *parser) parseVal(pg *pageDecl, ls *loopScope, toks []token, sp spec.Span) (*valExpr, error) {
+	if len(toks) == 0 {
+		return nil, p.errAt(sp, "expected value")
+	}
+	if !toks[0].quoted && toks[0].text == "count" {
+		if len(toks) < 2 || len(toks) > 3 || toks[1].quoted {
+			return nil, p.errAt(sp, "expected count store [bool_field|!bool_field]")
+		}
+		st := p.app.storeMap[toks[1].text]
+		if st == nil {
+			return nil, p.errAt(sp, "unknown store %q", toks[1].text)
+		}
+		ve := &valExpr{kind: "count", ty: tyInt, store: st}
+		if len(toks) == 3 {
+			f := toks[2].text
+			val := true
+			if strings.HasPrefix(f, "!") {
+				val = false
+				f = f[1:]
+			}
+			fd := st.fieldMap[f]
+			if fd == nil || fd.ty != tyBool {
+				return nil, p.errAt(sp, "count filter %q must be a bool field", f)
+			}
+			ve.hasFilt, ve.filtFld, ve.filtVal = true, fd.name, val
+		}
+		return ve, nil
+	}
+	if len(toks) != 1 {
+		return nil, p.errAt(sp, "unexpected tokens in expression")
+	}
+	t := toks[0]
+	if t.quoted {
+		return &valExpr{kind: "lit_text", ty: tyText, lit: t.text}, nil
+	}
+	if t.text == "true" || t.text == "false" {
+		return &valExpr{kind: "lit_bool", ty: tyBool, lit: t.text}, nil
+	}
+	if intLitRe.MatchString(t.text) {
+		return &valExpr{kind: "lit_int", ty: tyInt, lit: t.text}, nil
+	}
+	if vname, fname, ok := strings.Cut(t.text, "."); ok {
+		st := ls.lookup(vname)
+		if st == nil {
+			return nil, p.errAt(sp, "unknown loop variable %q", vname)
+		}
+		if fname == "id" {
+			return &valExpr{kind: "loop_id", ty: tyInt, name: vname}, nil
+		}
+		fd := st.fieldMap[fname]
+		if fd == nil {
+			return nil, p.errAt(sp, "unknown field %q on %q", fname, st.name)
+		}
+		return &valExpr{kind: "loop_field", ty: fd.ty, name: vname, field: fd.name}, nil
+	}
+	if qd := pg.queryMap[t.text]; qd != nil {
+		return &valExpr{kind: "query", ty: tyText, name: qd.name}, nil
+	}
+	if sd := p.app.stateMap[t.text]; sd != nil {
+		return &valExpr{kind: "state", ty: sd.ty, name: sd.name}, nil
+	}
+	return nil, p.errAt(sp, "unknown identifier %q", t.text)
+}
+
+func (p *parser) parseCond(pg *pageDecl, ls *loopScope, toks []token, sp spec.Span) (*condExpr, error) {
+	if len(toks) == 0 {
+		return nil, p.errAt(sp, "expected condition")
+	}
+	opIdx := -1
+	opStr := ""
+	for i, t := range toks {
+		if !t.quoted && (t.text == "==" || t.text == "!=" || t.text == "<" || t.text == "<=" || t.text == ">" || t.text == ">=") {
+			opIdx = i
+			opStr = t.text
+			break
+		}
+	}
+	if opIdx >= 0 {
+		lhs, err := p.parseVal(pg, ls, toks[:opIdx], sp)
+		if err != nil {
+			return nil, err
+		}
+		rhs, err := p.parseVal(pg, ls, toks[opIdx+1:], sp)
+		if err != nil {
+			return nil, err
+		}
+		if lhs.ty != rhs.ty {
+			return nil, p.errAt(sp, "cannot compare %s and %s", lhs.ty, rhs.ty)
+		}
+		if (opStr == "<" || opStr == "<=" || opStr == ">" || opStr == ">=") && lhs.ty != tyInt {
+			return nil, p.errAt(sp, "operator %s requires int operands", opStr)
+		}
+		return &condExpr{kind: "cmp", op: opStr, lhs: lhs, rhs: rhs}, nil
+	}
+	if len(toks) == 1 && !toks[0].quoted && strings.HasPrefix(toks[0].text, "!") {
+		atom, err := p.parseVal(pg, ls, []token{{text: toks[0].text[1:]}}, sp)
+		if err != nil {
+			return nil, err
+		}
+		if atom.ty != tyBool {
+			return nil, p.errAt(sp, "negation requires a bool expression")
+		}
+		return &condExpr{kind: "atom", neg: true, atom: atom}, nil
+	}
+	atom, err := p.parseVal(pg, ls, toks, sp)
+	if err != nil {
+		return nil, err
+	}
+	if atom.ty != tyBool {
+		return nil, p.errAt(sp, "condition requires a bool expression or comparison")
+	}
+	return &condExpr{kind: "atom", atom: atom}, nil
+}
+
+func (p *parser) checkTemplate(pg *pageDecl, ls *loopScope, tmpl string, sp spec.Span) error {
+	for _, m := range interpRe.FindAllStringSubmatch(tmpl, -1) {
+		inner, err := tokenizeLine(m[1])
+		if err != nil {
+			return p.errAt(sp, "template interpolation: %s", err)
+		}
+		if _, err := p.parseVal(pg, ls, inner, sp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCrossRefs(a *app) error {
+	var walk func(ns []*node) error
+	walk = func(ns []*node) error {
+		for _, nd := range ns {
+			if nd.kind == "form" && a.actionMap[nd.actionPath] == nil {
+				return spec.NewDiag(spec.ErrSyntax, nd.span, "form targets undeclared action %q", nd.actionPath)
+			}
+			if err := walk(nd.children); err != nil {
+				return err
+			}
+			if err := walk(nd.elseNodes); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, pg := range a.pages {
+		if err := walk(pg.nodes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func goIdent(s string) string {
+	parts := strings.Split(s, "_")
+	var b strings.Builder
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(p[:1]) + p[1:])
+	}
+	return b.String()
+}
+
+func goType(t valType) string {
+	switch t {
+	case tyText:
+		return "string"
+	case tyInt:
+		return "int"
+	case tyBool:
+		return "bool"
+	}
+	return ""
+}
+
+func emitGo(a *app, css []byte, digest string) ([]byte, error) {
+	var b strings.Builder
+	w := func(f string, args ...any) { fmt.Fprintf(&b, f+"\n", args...) }
+	hasCSS := len(bytes.TrimSpace(css)) > 0
+
+	w("// Code generated by faric web from %s. DO NOT EDIT.", a.entry)
+	w("// Source SHA256: %s", digest)
+	w("package main")
+	w("")
+	w("import (")
+	w("\t\"bytes\"")
+	w("\t\"encoding/json\"")
+	w("\t\"flag\"")
+	w("\t\"fmt\"")
+	w("\t\"html\"")
+	w("\t\"io\"")
+	w("\t\"log\"")
+	w("\t\"net\"")
+	w("\t\"net/http\"")
+	w("\t\"net/url\"")
+	w("\t\"os\"")
+	w("\t\"path/filepath\"")
+	w("\t\"strconv\"")
+	w("\t\"strings\"")
+	w("\t\"sync\"")
+	w("\t\"time\"")
+	w(")")
+	w("")
+	w("var _ = strings.TrimSpace")
+	w("var _ = strconv.Itoa")
+	w("var _ = url.QueryEscape")
+	w("var _ = html.EscapeString")
+	w("")
+	w("const appCSS = %q", string(css))
+	w("")
+	for _, st := range a.stores {
+		w("type row%s struct {", goIdent(st.name))
+		w("\tID int `json:\"id\"`")
+		for _, fd := range st.fields {
+			w("\tF_%s %s `json:%q`", goIdent(fd.name), goType(fd.ty), fd.name)
+		}
+		w("}")
+		w("")
+	}
+	w("type appState struct {")
+	for _, sd := range a.states {
+		w("\tS_%s %s `json:%q`", goIdent(sd.name), goType(sd.ty), sd.name)
+	}
+	for _, st := range a.stores {
+		w("\tT_%s []row%s `json:%q`", goIdent(st.name), goIdent(st.name), st.name)
+		w("\tNext_%s int `json:%q`", goIdent(st.name), "next_"+st.name)
+	}
+	w("}")
+	w("")
+	w("func defaultState() appState {")
+	w("\ts := appState{")
+	for _, sd := range a.states {
+		if sd.ty == tyText {
+			w("\t\tS_%s: %q,", goIdent(sd.name), sd.lit)
+		} else {
+			w("\t\tS_%s: %s,", goIdent(sd.name), sd.lit)
+		}
+	}
+	for _, st := range a.stores {
+		w("\t\tNext_%s: 1,", goIdent(st.name))
+	}
+	w("\t}")
+	for _, seed := range a.seeds {
+		gn := goIdent(seed.store.name)
+		fmt.Fprintf(&b, "\ts.T_%s = append(s.T_%s, row%s{ID: s.Next_%s", gn, gn, gn, gn)
+		for _, fd := range seed.store.fields {
+			v := seed.values[fd.name]
+			if fd.ty == tyText {
+				fmt.Fprintf(&b, ", F_%s: %q", goIdent(fd.name), v)
+			} else {
+				fmt.Fprintf(&b, ", F_%s: %s", goIdent(fd.name), v)
+			}
+		}
+		w("})")
+		w("\ts.Next_%s++", gn)
+	}
+	w("\treturn s")
+	w("}")
+	w("")
+	w("type webServer struct {")
+	w("\tmu sync.RWMutex")
+	w("\tstate appState")
+	w("\tdataPath string")
+	w("}")
+	w("")
+	w("func (s *webServer) loadLocked() error {")
+	w("\tif s.dataPath == \"\" { return nil }")
+	w("\traw, err := os.ReadFile(s.dataPath)")
+	w("\tif os.IsNotExist(err) { return nil }")
+	w("\tif err != nil { return err }")
+	w("\tvar loaded appState")
+	w("\tif err := json.Unmarshal(raw, &loaded); err != nil { return err }")
+	for _, st := range a.stores {
+		gn := goIdent(st.name)
+		w("\tif len(loaded.T_%s) > %d { loaded.T_%s = loaded.T_%s[:%d] }", gn, st.limit, gn, gn, st.limit)
+		w("\tif loaded.Next_%s < 1 { loaded.Next_%s = len(loaded.T_%s) + 1 }", gn, gn, gn)
+	}
+	w("\ts.state = loaded")
+	w("\treturn nil")
+	w("}")
+	w("")
+	w("func (s *webServer) saveLocked() error {")
+	w("\tif s.dataPath == \"\" { return nil }")
+	w("\traw, err := json.MarshalIndent(s.state, \"\", \"  \")")
+	w("\tif err != nil { return err }")
+	w("\tif err := os.MkdirAll(filepath.Dir(s.dataPath), 0700); err != nil { return err }")
+	w("\ttmp, err := os.CreateTemp(filepath.Dir(s.dataPath), \".fari-web-*\")")
+	w("\tif err != nil { return err }")
+	w("\ttmpName := tmp.Name()")
+	w("\tif _, err := tmp.Write(raw); err != nil { _ = tmp.Close(); _ = os.Remove(tmpName); return err }")
+	w("\tif err := tmp.Close(); err != nil { _ = os.Remove(tmpName); return err }")
+	w("\treturn os.Rename(tmpName, s.dataPath)")
+	w("}")
+	w("")
+	w("func setSecurityHeaders(w http.ResponseWriter) {")
+	w("\tw.Header().Set(\"X-Content-Type-Options\", \"nosniff\")")
+	w("\tw.Header().Set(\"X-Frame-Options\", \"DENY\")")
+	w("\tw.Header().Set(\"Referrer-Policy\", \"no-referrer\")")
+	w("\tw.Header().Set(\"Content-Security-Policy\", \"default-src 'self'; style-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'\")")
+	w("}")
+	w("")
+	w("func writeHTML(w http.ResponseWriter, r *http.Request, status int, body string) {")
+	w("\tsetSecurityHeaders(w)")
+	w("\tw.Header().Set(\"Content-Type\", \"text/html; charset=utf-8\")")
+	w("\tw.Header().Set(\"Cache-Control\", \"no-store\")")
+	w("\tw.Header().Set(\"Content-Length\", strconv.Itoa(len(body)))")
+	w("\tw.WriteHeader(status)")
+	w("\tif r.Method != http.MethodHead { _, _ = io.WriteString(w, body) }")
+	w("}")
+	w("")
+	w("func (s *webServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {")
+	w("\tp := r.URL.EscapedPath()")
+	if hasCSS {
+		w("\tif p == \"/style.css\" {")
+		w("\t\tif r.Method != http.MethodGet && r.Method != http.MethodHead { http.Error(w, \"Method Not Allowed\", http.StatusMethodNotAllowed); return }")
+		w("\t\tsetSecurityHeaders(w)")
+		w("\t\tw.Header().Set(\"Content-Type\", \"text/css; charset=utf-8\")")
+		w("\t\tw.Header().Set(\"Content-Length\", strconv.Itoa(len(appCSS)))")
+		w("\t\tw.WriteHeader(http.StatusOK)")
+		w("\t\tif r.Method != http.MethodHead { _, _ = io.WriteString(w, appCSS) }")
+		w("\t\treturn")
+		w("\t}")
+	}
+	w("\tswitch p {")
+	for i, pg := range a.pages {
+		w("\tcase %q:", pg.path)
+		w("\t\tif r.Method == http.MethodGet || r.Method == http.MethodHead { s.page%d(w, r); return }", i)
+		for j, ac := range a.actions {
+			if ac.path == pg.path {
+				w("\t\tif r.Method == http.MethodPost { s.action%d(w, r); return }", j)
+			}
+		}
+		w("\t\thttp.Error(w, \"Method Not Allowed\", http.StatusMethodNotAllowed)")
+	}
+	for j, ac := range a.actions {
+		if a.pageMap[ac.path] != nil {
+			continue
+		}
+		w("\tcase %q:", ac.path)
+		w("\t\tif r.Method != http.MethodPost { http.Error(w, \"Method Not Allowed\", http.StatusMethodNotAllowed); return }")
+		w("\t\ts.action%d(w, r)", j)
+	}
+	w("\tdefault:")
+	w("\t\thttp.NotFound(w, r)")
+	w("\t}")
+	w("}")
+	w("")
+
+	for _, st := range a.stores {
+		gn := goIdent(st.name)
+		w("func count%s(rows []row%s) int { return len(rows) }", gn, gn)
+		for _, fd := range st.fields {
+			if fd.ty == tyBool {
+				w("func count%s_%s(rows []row%s, want bool) int { n := 0; for _, r := range rows { if r.F_%s == want { n++ } }; return n }", gn, goIdent(fd.name), gn, goIdent(fd.name))
+			}
+		}
+	}
+	w("")
+
+	for i, pg := range a.pages {
+		w("func (s *webServer) page%d(w http.ResponseWriter, r *http.Request) {", i)
+		w("\tq := r.URL.Query()")
+		w("\t_ = q")
+		for _, qd := range pg.queries {
+			w("\tq_%s := q.Get(%q)", qd.name, qd.name)
+			w("\tswitch q_%s {", qd.name)
+			w("\tcase %s:", quoteJoin(qd.choices))
+			w("\tdefault: q_%s = %q", qd.name, qd.defVal)
+			w("\t}")
+		}
+		w("\ts.mu.RLock()")
+		w("\tst := s.state")
+		w("\t_ = st")
+		w("\tvar buf bytes.Buffer")
+		w("\tbuf.WriteString(\"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"viewport\\\" content=\\\"width=device-width,initial-scale=1\\\"><title>%s</title>\")", goEscape(htmlEscapeStatic(pg.title)))
+		if hasCSS {
+			w("\tbuf.WriteString(\"<link rel=\\\"stylesheet\\\" href=\\\"/style.css\\\">\")")
+		}
+		w("\tbuf.WriteString(\"</head><body>\")")
+		em := &nodeEmitter{b: &b, a: a, pg: pg}
+		for _, nd := range pg.nodes {
+			em.emit(nd, 0)
+		}
+		w("\tbuf.WriteString(\"</body></html>\")")
+		w("\ts.mu.RUnlock()")
+		w("\twriteHTML(w, r, http.StatusOK, buf.String())")
+		w("}")
+		w("")
+	}
+
+	for j, ac := range a.actions {
+		w("func (s *webServer) action%d(w http.ResponseWriter, r *http.Request) {", j)
+		w("\tr.Body = http.MaxBytesReader(w, r.Body, 16<<10)")
+		w("\tif err := r.ParseForm(); err != nil { http.Error(w, \"Bad Request\", http.StatusBadRequest); return }")
+		for _, pd := range ac.params {
+			vn := "p_" + pd.name
+			w("\traw_%s := r.PostFormValue(%q)", pd.name, pd.name)
+			switch {
+			case len(pd.choices) > 0:
+				w("\t%s := strings.TrimSpace(raw_%s)", vn, pd.name)
+				w("\tswitch %s {", vn)
+				w("\tcase %s:", quoteJoin(pd.choices))
+				if pd.hasDef {
+					w("\tdefault: %s = %q", vn, pd.defVal)
+				} else {
+					w("\tdefault: http.Error(w, \"Bad Request\", http.StatusBadRequest); return")
+				}
+				w("\t}")
+			case pd.ty == tyText:
+				w("\t%s := strings.TrimSpace(raw_%s)", vn, pd.name)
+				w("\tif len(%s) < %d || len(%s) > %d { http.Error(w, \"Bad Request\", http.StatusBadRequest); return }", vn, pd.minLen, vn, pd.maxLen)
+			case pd.ty == tyInt:
+				w("\t%s, err_%s := strconv.Atoi(strings.TrimSpace(raw_%s))", vn, pd.name, pd.name)
+				w("\tif err_%s != nil { http.Error(w, \"Bad Request\", http.StatusBadRequest); return }", pd.name)
+			case pd.ty == tyBool:
+				w("\trawB_%s := strings.TrimSpace(raw_%s)", pd.name, pd.name)
+				w("\t%s := rawB_%s == \"true\" || rawB_%s == \"1\" || rawB_%s == \"on\"", vn, pd.name, pd.name, pd.name)
+			}
+			w("\t_ = %s", vn)
+		}
+		w("\ts.mu.Lock()")
+		w("\tdefer s.mu.Unlock()")
+		for _, st := range ac.stmts {
+			emitActionStmt(&b, st)
+		}
+		w("\tif err := s.saveLocked(); err != nil { http.Error(w, \"Internal Server Error\", http.StatusInternalServerError); return }")
+		w("\tdest := %s", emitRedirectExpr(ac.redirect))
+		w("\tsetSecurityHeaders(w)")
+		w("\thttp.Redirect(w, r, dest, http.StatusSeeOther)")
+		w("}")
+		w("")
+	}
+
+	w("func main() {")
+	w("\taddr := flag.String(\"addr\", \"127.0.0.1:8080\", \"listen address\")")
+	w("\tdata := flag.String(\"data\", \"\", \"optional JSON file for persisting state\")")
+	w("\tflag.Parse()")
+	w("\tws := &webServer{state: defaultState(), dataPath: *data}")
+	w("\tws.mu.Lock()")
+	w("\tif err := ws.loadLocked(); err != nil { ws.mu.Unlock(); log.Fatal(err) }")
+	w("\tws.mu.Unlock()")
+	w("\tcop := http.NewCrossOriginProtection()")
+	w("\tsrv := &http.Server{")
+	w("\t\tHandler: cop.Handler(ws),")
+	w("\t\tReadHeaderTimeout: 5 * time.Second,")
+	w("\t\tReadTimeout: 10 * time.Second,")
+	w("\t\tWriteTimeout: 10 * time.Second,")
+	w("\t\tIdleTimeout: 30 * time.Second,")
+	w("\t\tMaxHeaderBytes: 16 << 10,")
+	w("\t}")
+	w("\tln, err := net.Listen(\"tcp4\", *addr)")
+	w("\tif err != nil { log.Fatal(err) }")
+	w("\tdefer ln.Close()")
+	w("\tfmt.Fprintf(os.Stderr, \"http://%%s/\\n\", ln.Addr())")
+	w("\tlog.Fatal(srv.Serve(ln))")
+	w("}")
+	return []byte(b.String()), nil
+}
+
+func quoteJoin(xs []string) string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = strconv.Quote(x)
+	}
+	return strings.Join(out, ", ")
+}
+
+func htmlEscapeStatic(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&#39;")
+	return r.Replace(s)
+}
+
+func goEscape(s string) string {
+	q := strconv.Quote(s)
+	return q[1 : len(q)-1]
+}
+
+func emitRedirectExpr(rt *redirectTarget) string {
+	if len(rt.params) == 0 {
+		return strconv.Quote(rt.tmpl)
+	}
+	var parts []string
+	last := 0
+	for _, loc := range interpRe.FindAllStringSubmatchIndex(rt.tmpl, -1) {
+		if loc[0] > last {
+			parts = append(parts, strconv.Quote(rt.tmpl[last:loc[0]]))
+		}
+		pname := rt.tmpl[loc[2]:loc[3]]
+		parts = append(parts, fmt.Sprintf("url.QueryEscape(fmt.Sprint(p_%s))", pname))
+		last = loc[1]
+	}
+	if last < len(rt.tmpl) {
+		parts = append(parts, strconv.Quote(rt.tmpl[last:]))
+	}
+	return strings.Join(parts, " + ")
+}
+
+func actionExprGo(ty valType, kind, val string) string {
+	if kind == "param" {
+		return "p_" + val
+	}
+	if ty == tyText {
+		return strconv.Quote(val)
+	}
+	return val
+}
+
+func emitActionStmt(b *strings.Builder, st actionStmt) {
+	w := func(f string, args ...any) { fmt.Fprintf(b, "\t"+f+"\n", args...) }
+	switch st.kind {
+	case "insert":
+		gn := goIdent(st.store.name)
+		w("if len(s.state.T_%s) >= %d { http.Error(w, \"Store limit reached\", http.StatusConflict); return }", gn, st.store.limit)
+		fmt.Fprintf(b, "\ts.state.T_%s = append(s.state.T_%s, row%s{ID: s.state.Next_%s", gn, gn, gn, gn)
+		for _, fd := range st.store.fields {
+			ev := st.values[fd.name]
+			fmt.Fprintf(b, ", F_%s: %s", goIdent(fd.name), actionExprGo(fd.ty, ev.kind, ev.val))
+		}
+		fmt.Fprint(b, "})\n")
+		w("s.state.Next_%s++", gn)
+	case "toggle":
+		gn := goIdent(st.store.name)
+		fn := goIdent(st.field.name)
+		w("for i := range s.state.T_%s { if s.state.T_%s[i].ID == p_%s { s.state.T_%s[i].F_%s = !s.state.T_%s[i].F_%s; break } }", gn, gn, st.idParam, gn, fn, gn, fn)
+	case "set_field":
+		gn := goIdent(st.store.name)
+		fn := goIdent(st.field.name)
+		w("for i := range s.state.T_%s { if s.state.T_%s[i].ID == p_%s { s.state.T_%s[i].F_%s = %s; break } }", gn, gn, st.idParam, gn, fn, actionExprGo(st.field.ty, st.exprKind, st.exprVal))
+	case "delete":
+		gn := goIdent(st.store.name)
+		w("for i := range s.state.T_%s { if s.state.T_%s[i].ID == p_%s { s.state.T_%s = append(s.state.T_%s[:i], s.state.T_%s[i+1:]...); break } }", gn, gn, st.idParam, gn, gn, gn)
+	case "delete_where":
+		gn := goIdent(st.store.name)
+		fn := goIdent(st.field.name)
+		w("{ kept := s.state.T_%s[:0]; for _, row := range s.state.T_%s { if row.F_%s != %v { kept = append(kept, row) } }; s.state.T_%s = kept }", gn, gn, fn, st.boolVal, gn)
+	case "set":
+		w("s.state.S_%s = %s", goIdent(st.state.name), actionExprGo(st.state.ty, st.exprKind, st.exprVal))
+	case "inc":
+		w("s.state.S_%s++", goIdent(st.state.name))
+	case "dec":
+		w("s.state.S_%s--", goIdent(st.state.name))
+	}
+}
+
+type nodeEmitter struct {
+	b  *strings.Builder
+	a  *app
+	pg *pageDecl
+}
+
+func (e *nodeEmitter) w(depth int, f string, args ...any) {
+	e.b.WriteString(strings.Repeat("\t", depth+1))
+	fmt.Fprintf(e.b, f+"\n", args...)
+}
+
+func (e *nodeEmitter) writeStr(depth int, s string) {
+	if s != "" {
+		e.w(depth, "buf.WriteString(%q)", s)
+	}
+}
+
+func (e *nodeEmitter) emitClasses(depth int, classes []string, flags []flagMod) {
+	if len(classes) == 0 && len(flags) == 0 {
+		return
+	}
+	if len(flags) == 0 {
+		e.writeStr(depth, " class=\""+strings.Join(classes, " ")+"\"")
+		return
+	}
+	e.w(depth, "{ var cls []string")
+	for _, c := range classes {
+		e.w(depth+1, "cls = append(cls, %q)", c)
+	}
+	for _, fl := range flags {
+		e.w(depth+1, "if %s { cls = append(cls, %q) }", e.condGo(fl.cond), fl.cls)
+	}
+	e.w(depth+1, "if len(cls) > 0 { buf.WriteString(\" class=\\\"\"); buf.WriteString(strings.Join(cls, \" \")); buf.WriteByte('\"') }")
+	e.w(depth, "}")
+}
+
+func (e *nodeEmitter) emit(nd *node, depth int) {
+	switch nd.kind {
+	case "container":
+		e.writeStr(depth, "<"+nd.tag)
+		e.emitClasses(depth, nd.classes, nd.flags)
+		e.writeStr(depth, ">")
+		for _, ch := range nd.children {
+			e.emit(ch, depth)
+		}
+		e.writeStr(depth, "</"+nd.tag+">")
+	case "leaf":
+		e.writeStr(depth, "<"+nd.tag)
+		e.emitClasses(depth, nd.classes, nil)
+		e.writeStr(depth, ">")
+		e.emitTemplate(depth, nd.tmpl)
+		e.writeStr(depth, "</"+nd.tag+">")
+	case "text":
+		e.emitTemplate(depth, nd.tmpl)
+	case "link":
+		e.writeStr(depth, "<a href=\""+htmlEscapeStatic(nd.href)+"\"")
+		e.emitClasses(depth, nd.classes, nil)
+		e.writeStr(depth, ">")
+		e.emitTemplate(depth, nd.tmpl)
+		e.writeStr(depth, "</a>")
+	case "a":
+		e.writeStr(depth, "<a href=\""+htmlEscapeStatic(nd.href)+"\"")
+		e.emitClasses(depth, nd.classes, nd.flags)
+		e.writeStr(depth, ">")
+		for _, ch := range nd.children {
+			e.emit(ch, depth)
+		}
+		e.writeStr(depth, "</a>")
+	case "form":
+		e.writeStr(depth, "<form method=\"post\" action=\""+htmlEscapeStatic(nd.actionPath)+"\"")
+		e.emitClasses(depth, nd.classes, nil)
+		e.writeStr(depth, ">")
+		for _, ch := range nd.children {
+			e.emit(ch, depth)
+		}
+		e.writeStr(depth, "</form>")
+	case "input":
+		var attrs strings.Builder
+		fmt.Fprintf(&attrs, "<input type=\"text\" name=\"%s\" placeholder=\"%s\" autocomplete=\"off\"", nd.inputName, htmlEscapeStatic(nd.placeholder))
+		if nd.required {
+			attrs.WriteString(" required")
+		}
+		if nd.maxLen > 0 {
+			fmt.Fprintf(&attrs, " maxlength=\"%d\"", nd.maxLen)
+		}
+		if len(nd.classes) > 0 {
+			fmt.Fprintf(&attrs, " class=\"%s\"", strings.Join(nd.classes, " "))
+		}
+		attrs.WriteByte('>')
+		e.writeStr(depth, attrs.String())
+	case "hidden":
+		e.writeStr(depth, "<input type=\"hidden\" name=\""+nd.inputName+"\" value=\"")
+		e.emitTemplate(depth, nd.tmpl)
+		e.writeStr(depth, "\">")
+	case "button":
+		e.writeStr(depth, "<button type=\"submit\"")
+		e.emitClasses(depth, nd.classes, nil)
+		e.writeStr(depth, ">")
+		e.emitTemplate(depth, nd.tmpl)
+		e.writeStr(depth, "</button>")
+	case "submit":
+		e.writeStr(depth, "<button type=\"submit\"")
+		e.emitClasses(depth, nd.classes, nd.flags)
+		e.writeStr(depth, " aria-label=\"")
+		e.emitTemplate(depth, nd.aria)
+		e.writeStr(depth, "\"")
+		if nd.pressed != nil {
+			e.w(depth, "if %s { buf.WriteString(\" aria-pressed=\\\"true\\\"\") } else { buf.WriteString(\" aria-pressed=\\\"false\\\"\") }", e.condGo(nd.pressed))
+		}
+		e.writeStr(depth, ">")
+		for _, ch := range nd.children {
+			e.emit(ch, depth)
+		}
+		e.writeStr(depth, "</button>")
+	case "svg":
+		cls := ""
+		if len(nd.classes) > 0 {
+			cls = " class=\"" + strings.Join(nd.classes, " ") + "\""
+		}
+		e.writeStr(depth, fmt.Sprintf("<svg width=\"%s\" height=\"%s\" viewBox=\"0 0 %s %s\" aria-hidden=\"true\"%s>", nd.svgW, nd.svgH, nd.svgW, nd.svgH, cls))
+		for _, ch := range nd.children {
+			e.emit(ch, depth)
+		}
+		e.writeStr(depth, "</svg>")
+	case "path":
+		e.writeStr(depth, fmt.Sprintf("<path d=\"%s\"></path>", nd.svgArgs[0]))
+	case "rect":
+		rx := ""
+		if len(nd.svgArgs) == 5 {
+			rx = fmt.Sprintf(" rx=\"%s\"", nd.svgArgs[4])
+		}
+		e.writeStr(depth, fmt.Sprintf("<rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\"%s></rect>", nd.svgArgs[0], nd.svgArgs[1], nd.svgArgs[2], nd.svgArgs[3], rx))
+	case "circle":
+		e.writeStr(depth, fmt.Sprintf("<circle cx=\"%s\" cy=\"%s\" r=\"%s\"></circle>", nd.svgArgs[0], nd.svgArgs[1], nd.svgArgs[2]))
+	case "line":
+		e.writeStr(depth, fmt.Sprintf("<line x1=\"%s\" y1=\"%s\" x2=\"%s\" y2=\"%s\"></line>", nd.svgArgs[0], nd.svgArgs[1], nd.svgArgs[2], nd.svgArgs[3]))
+	case "when":
+		e.w(depth, "if %s {", e.condGo(nd.cond))
+		for _, ch := range nd.children {
+			e.emit(ch, depth+1)
+		}
+		if len(nd.elseNodes) > 0 {
+			e.w(depth, "} else {")
+			for _, ch := range nd.elseNodes {
+				e.emit(ch, depth+1)
+			}
+		}
+		e.w(depth, "}")
+	case "each":
+		gn := goIdent(nd.loopStore.name)
+		lv := "v_" + nd.loopVar
+		if nd.loopRev {
+			e.w(depth, "for i_%s := len(st.T_%s) - 1; i_%s >= 0; i_%s-- {", nd.loopVar, gn, nd.loopVar, nd.loopVar)
+			e.w(depth+1, "%s := st.T_%s[i_%s]", lv, gn, nd.loopVar)
+		} else {
+			e.w(depth, "for _, %s := range st.T_%s {", lv, gn)
+		}
+		if nd.loopHasWh {
+			e.w(depth+1, "if %s.F_%s != %v { continue }", lv, goIdent(nd.loopField), nd.loopBool)
+		}
+		e.w(depth+1, "_ = %s", lv)
+		for _, ch := range nd.children {
+			e.emit(ch, depth+1)
+		}
+		e.w(depth, "}")
+	}
+}
+
+func (e *nodeEmitter) valGo(v *valExpr) string {
+	switch v.kind {
+	case "state":
+		return "st.S_" + goIdent(v.name)
+	case "query":
+		return "q_" + v.name
+	case "loop_id":
+		return "v_" + v.name + ".ID"
+	case "loop_field":
+		return "v_" + v.name + ".F_" + goIdent(v.field)
+	case "count":
+		gn := goIdent(v.store.name)
+		if v.hasFilt {
+			return fmt.Sprintf("count%s_%s(st.T_%s, %v)", gn, goIdent(v.filtFld), gn, v.filtVal)
+		}
+		return fmt.Sprintf("count%s(st.T_%s)", gn, gn)
+	case "lit_text":
+		return strconv.Quote(v.lit)
+	case "lit_int", "lit_bool":
+		return v.lit
+	}
+	return ""
+}
+
+func (e *nodeEmitter) condGo(c *condExpr) string {
+	if c.kind == "atom" {
+		if c.neg {
+			return "!(" + e.valGo(c.atom) + ")"
+		}
+		return e.valGo(c.atom)
+	}
+	return fmt.Sprintf("(%s %s %s)", e.valGo(c.lhs), c.op, e.valGo(c.rhs))
+}
+
+func (e *nodeEmitter) emitTemplate(depth int, tmpl string) {
+	last := 0
+	for _, loc := range interpRe.FindAllStringSubmatchIndex(tmpl, -1) {
+		if loc[0] > last {
+			e.writeStr(depth, htmlEscapeStatic(tmpl[last:loc[0]]))
+		}
+		inner, _ := tokenizeLine(tmpl[loc[2]:loc[3]])
+		e.w(depth, "buf.WriteString(html.EscapeString(%s))", e.interpGo(inner))
+		last = loc[1]
+	}
+	if last < len(tmpl) {
+		e.writeStr(depth, htmlEscapeStatic(tmpl[last:]))
+	}
+}
+
+func (e *nodeEmitter) interpGo(toks []token) string {
+	if toks[0].text == "count" {
+		st := e.a.storeMap[toks[1].text]
+		gn := goIdent(st.name)
+		if len(toks) == 3 {
+			f := toks[2].text
+			val := true
+			if strings.HasPrefix(f, "!") {
+				val = false
+				f = f[1:]
+			}
+			return fmt.Sprintf("strconv.Itoa(count%s_%s(st.T_%s, %v))", gn, goIdent(f), gn, val)
+		}
+		return fmt.Sprintf("strconv.Itoa(count%s(st.T_%s))", gn, gn)
+	}
+	t := toks[0]
+	if t.quoted {
+		return strconv.Quote(t.text)
+	}
+	if vname, fname, ok := strings.Cut(t.text, "."); ok {
+		if fname == "id" {
+			return "strconv.Itoa(v_" + vname + ".ID)"
+		}
+		// Use fmt.Sprint for int/bool or direct string.
+		return "fmt.Sprint(v_" + vname + ".F_" + goIdent(fname) + ")"
+	}
+	if e.pg.queryMap[t.text] != nil {
+		return "q_" + t.text
+	}
+	if sd := e.a.stateMap[t.text]; sd != nil {
+		if sd.ty == tyText {
+			return "st.S_" + goIdent(sd.name)
+		}
+		return "fmt.Sprint(st.S_" + goIdent(sd.name) + ")"
+	}
+	return strconv.Quote(t.text)
+}
