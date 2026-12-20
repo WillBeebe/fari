@@ -504,12 +504,7 @@ func (dc *dimCollector) walk(key string, t spec.Type, dimEnv map[string]spec.Dim
 			case spec.KindType, spec.KindData:
 				dc.walk(argKey, a.Type, dimEnv, typeEnv, visited)
 				if paramName != "" && a.Type != nil {
-					bound := a.Type
-					if tv, ok := spec.Deref(bound).(*spec.TVar); ok {
-						if rep, okR := typeEnv[tv.Name]; okR && rep != nil {
-							bound = rep
-						}
-					}
+					bound := substExplainType(a.Type, dimEnv, typeEnv)
 					if tv, ok := spec.Deref(bound).(*spec.TVar); !ok || tv.Name != paramName {
 						if childTypeEnv == nil {
 							childTypeEnv = map[string]spec.Type{}
@@ -605,6 +600,257 @@ func (dc *dimCollector) walk(key string, t spec.Type, dimEnv map[string]spec.Dim
 
 func collectTypeDimensions(key string, t spec.Type, out *map[string]string) {
 	newDimCollector(nil, out).collect(key, t)
+}
+
+func substExplainType(t spec.Type, dimEnv map[string]spec.Dim, typeEnv map[string]spec.Type) spec.Type {
+	if t == nil || (len(dimEnv) == 0 && len(typeEnv) == 0) {
+		return t
+	}
+	t = spec.Deref(t)
+	if t == nil {
+		return nil
+	}
+	switch x := t.(type) {
+	case *spec.TVar:
+		if rep, ok := typeEnv[x.Name]; ok && rep != nil {
+			return rep
+		}
+		return x
+	case *spec.TLabeled:
+		inner := substExplainType(x.Inner, dimEnv, typeEnv)
+		if inner == x.Inner {
+			return x
+		}
+		cp := *x
+		cp.Inner = inner
+		return &cp
+	case *spec.TQuantity:
+		dim := substExplainDim(x.Dim, dimEnv)
+		if dim.Equal(x.Dim) {
+			return x
+		}
+		cp := *x
+		cp.Dim = dim
+		return &cp
+	case *spec.TOption:
+		elem := substExplainType(x.Elem, dimEnv, typeEnv)
+		if elem == x.Elem {
+			return x
+		}
+		return &spec.TOption{Elem: elem}
+	case *spec.TResult:
+		okT := substExplainType(x.Ok, dimEnv, typeEnv)
+		errT := substExplainType(x.Err, dimEnv, typeEnv)
+		if okT == x.Ok && errT == x.Err {
+			return x
+		}
+		return &spec.TResult{Ok: okT, Err: errT}
+	case *spec.TSeq:
+		elem := substExplainType(x.Elem, dimEnv, typeEnv)
+		if elem == x.Elem {
+			return x
+		}
+		cp := *x
+		cp.Elem = elem
+		return &cp
+	case *spec.TTuple:
+		elems := make([]spec.Type, len(x.Elems))
+		changed := false
+		for i, el := range x.Elems {
+			elems[i] = substExplainType(el, dimEnv, typeEnv)
+			if elems[i] != el {
+				changed = true
+			}
+		}
+		if !changed {
+			return x
+		}
+		return &spec.TTuple{Elems: elems}
+	case *spec.TRecord:
+		flds := make([]spec.RowField, len(x.Fields))
+		changed := false
+		for i, f := range x.Fields {
+			ft := substExplainType(f.Type, dimEnv, typeEnv)
+			flds[i] = spec.RowField{Name: f.Name, Type: ft}
+			if ft != f.Type {
+				changed = true
+			}
+		}
+		if !changed {
+			return x
+		}
+		cp := *x
+		cp.Fields = flds
+		return &cp
+	case *spec.TNominal:
+		if len(x.Args) == 0 {
+			return x
+		}
+		args := make([]spec.StaticVal, len(x.Args))
+		changed := false
+		for i, a := range x.Args {
+			na := a
+			switch a.Kind.Tag {
+			case spec.KindType, spec.KindData:
+				na.Type = substExplainType(a.Type, dimEnv, typeEnv)
+				if na.Type != a.Type {
+					changed = true
+				}
+			case spec.KindRow:
+				if a.Row != nil {
+					if r, ok := substExplainType(a.Row, dimEnv, typeEnv).(*spec.TRecord); ok && r != a.Row {
+						na.Row = r
+						changed = true
+					}
+				}
+			case spec.KindDim:
+				na.Dim = substExplainDim(a.Dim, dimEnv)
+				if !na.Dim.Equal(a.Dim) {
+					changed = true
+				}
+			}
+			args[i] = na
+		}
+		if !changed {
+			return x
+		}
+		cp := *x
+		cp.Args = args
+		return &cp
+	case *spec.TFn:
+		params := make([]spec.Type, len(x.Params))
+		changed := false
+		for i, p := range x.Params {
+			params[i] = substExplainType(p, dimEnv, typeEnv)
+			if params[i] != p {
+				changed = true
+			}
+		}
+		ret := substExplainType(x.Ret, dimEnv, typeEnv)
+		if ret != x.Ret {
+			changed = true
+		}
+		if !changed {
+			return x
+		}
+		cp := *x
+		cp.Params = params
+		cp.Ret = ret
+		return &cp
+	case *spec.TExists:
+		nextDimEnv := dimEnv
+		nextTypeEnv := typeEnv
+		if x.Binder.Kind.Tag == spec.KindDim && x.Binder.Name != "" {
+			if _, ok := dimEnv[x.Binder.Name]; ok {
+				nextDimEnv = maps.Clone(dimEnv)
+				delete(nextDimEnv, x.Binder.Name)
+			}
+		} else if (x.Binder.Kind.Tag == spec.KindType || x.Binder.Kind.Tag == spec.KindData) && x.Binder.Name != "" {
+			if _, ok := typeEnv[x.Binder.Name]; ok {
+				nextTypeEnv = maps.Clone(typeEnv)
+				delete(nextTypeEnv, x.Binder.Name)
+			}
+		}
+		body := substExplainType(x.Body, nextDimEnv, nextTypeEnv)
+		if body == x.Body {
+			return x
+		}
+		cp := *x
+		cp.Body = body
+		return &cp
+	case *spec.TIndex:
+		k := substExplainType(x.Key, dimEnv, typeEnv)
+		v := substExplainType(x.Value, dimEnv, typeEnv)
+		if k == x.Key && v == x.Value {
+			return x
+		}
+		cp := *x
+		cp.Key = k
+		cp.Value = v
+		return &cp
+	case *spec.TSet:
+		k := substExplainType(x.Key, dimEnv, typeEnv)
+		if k == x.Key {
+			return x
+		}
+		cp := *x
+		cp.Key = k
+		return &cp
+	case *spec.TTree:
+		el := substExplainType(x.Elem, dimEnv, typeEnv)
+		if el == x.Elem {
+			return x
+		}
+		cp := *x
+		cp.Elem = el
+		return &cp
+	case *spec.TTicket:
+		p := substExplainType(x.Payload, dimEnv, typeEnv)
+		if p == x.Payload {
+			return x
+		}
+		cp := *x
+		cp.Payload = p
+		return &cp
+	case *spec.TRound:
+		p := substExplainType(x.Payload, dimEnv, typeEnv)
+		if p == x.Payload {
+			return x
+		}
+		cp := *x
+		cp.Payload = p
+		return &cp
+	case *spec.TReply:
+		p := substExplainType(x.Payload, dimEnv, typeEnv)
+		if p == x.Payload {
+			return x
+		}
+		cp := *x
+		cp.Payload = p
+		return &cp
+	case *spec.TSnapshot:
+		el := substExplainType(x.Elem, dimEnv, typeEnv)
+		if el == x.Elem {
+			return x
+		}
+		cp := *x
+		cp.Elem = el
+		return &cp
+	case *spec.TPatch:
+		el := substExplainType(x.Elem, dimEnv, typeEnv)
+		if el == x.Elem {
+			return x
+		}
+		cp := *x
+		cp.Elem = el
+		return &cp
+	case *spec.TEvent:
+		el := substExplainType(x.Elem, dimEnv, typeEnv)
+		if el == x.Elem {
+			return x
+		}
+		cp := *x
+		cp.Elem = el
+		return &cp
+	case *spec.TCodec:
+		el := substExplainType(x.Elem, dimEnv, typeEnv)
+		if el == x.Elem {
+			return x
+		}
+		cp := *x
+		cp.Elem = el
+		return &cp
+	case *spec.TPreserved:
+		el := substExplainType(x.Elem, dimEnv, typeEnv)
+		if el == x.Elem {
+			return x
+		}
+		cp := *x
+		cp.Elem = el
+		return &cp
+	default:
+		return x
+	}
 }
 
 func formatCostSummary(cs spec.CostSummary) string {

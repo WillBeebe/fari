@@ -538,9 +538,15 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 		}
 		inheritedCount := 0
 		for _, df := range def.Fields {
+			wantTy := sub.applyType(df.Type)
 			if _, ok := provided[df.Name]; !ok && spreadNom != nil {
 				inheritedCount++
+			} else if ok && spreadNom != nil && !c.typeDiscipline(wantTy).CanDrop() {
+				c.addDiag(spec.NewDiag(spec.ErrUse, provided[df.Name].Span, "record spread cannot override linear field %q of %s without consuming it", df.Name, def.ID.Name))
 			}
+		}
+		if spreadNom != nil && inheritedCount == 0 && !c.typeDiscipline(spreadTy).CanDrop() {
+			c.addDiag(spec.NewDiag(spec.ErrUse, x.Spread.ExprSpan(), "record spread overriding all fields drops linear base record %s", spreadTy))
 		}
 		if spreadNom != nil && inheritedCount > 1 && !c.typeDiscipline(spreadTy).CanCopy() {
 			c.addDiag(spec.NewDiag(spec.ErrUse, x.Spread.ExprSpan(), "record spread inheriting %d fields requires Copy base record %s", inheritedCount, spreadTy))
@@ -666,10 +672,15 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 		spreadVarName = fmt.Sprintf("__spread_%d", c.nextOrigin)
 		spreadOrig = spec.OriginID(fmt.Sprintf("spread#%d", c.nextOrigin))
 		resSpread := c.resolveType(spreadTy, ctx.k)
+		inheritedCount := 0
 		for _, bf := range baseFields {
 			if seenInit[bf.Name] {
+				if !c.typeDiscipline(bf.Type).CanDrop() {
+					c.addDiag(spec.NewDiag(spec.ErrUse, x.Spread.ExprSpan(), "record spread cannot override linear field %q without consuming it", bf.Name))
+				}
 				continue
 			}
+			inheritedCount++
 			projTy := fieldMap[bf.Name]
 			irFields = append(irFields, spec.IRFieldVal{
 				Name: bf.Name,
@@ -680,6 +691,12 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 					Span:   x.Spread.ExprSpan(),
 				},
 			})
+		}
+		if inheritedCount == 0 && !c.typeDiscipline(resSpread).CanDrop() {
+			c.addDiag(spec.NewDiag(spec.ErrUse, x.Spread.ExprSpan(), "record spread overriding all fields drops linear base record %s", resSpread))
+		}
+		if inheritedCount > 1 && !c.typeDiscipline(resSpread).CanCopy() {
+			c.addDiag(spec.NewDiag(spec.ErrUse, x.Spread.ExprSpan(), "record spread inheriting %d fields requires Copy base record %s", inheritedCount, resSpread))
 		}
 	}
 	sort.Slice(irFields, func(i, j int) bool { return irFields[i].Name < irFields[j].Name })

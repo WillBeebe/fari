@@ -2611,6 +2611,211 @@ func TestAcyclicImportsAndIncrementalCache(t *testing.T) {
 		},
 	}
 	assertReject(t, standaloneDup, prof, spec.ErrType)
+
+	// 6. Unqualified name capture must invalidate cache:
+	// A imports X then Y and calls unqualified helper() initially exported only by Y.
+	// Editing X to add `export refrain helper` MUST invalidate A so it rebinds to X.helper.
+	t.Run("unqualified_name_capture_invalidates_cache", func(t *testing.T) {
+		capCache := NewDeclInterfaceCache()
+		mkX := func(raw string, addHelper bool, retHigh, bodyVal string) *spec.File {
+			decls := []spec.Decl{
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "other",
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit("1", ""), Span: sp(1)}},
+					Span:   sp(1),
+				},
+			}
+			if addHelper {
+				decls = append(decls, &spec.RefrainDecl{
+					Export: true,
+					Name:   "helper",
+					Ret:    namedT("Range", argN("0"), argN(retHigh)),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit(bodyVal, ""), Span: sp(2)}},
+					Span:   sp(2),
+				})
+			}
+			return &spec.File{
+				Module: "cap/x",
+				Source: spec.NewSourceFile("cap/x.fari", []byte(raw)),
+				Decls:  decls,
+			}
+		}
+		fileY := &spec.File{
+			Module: "cap/y",
+			Source: spec.NewSourceFile("cap/y.fari", []byte("y-v1")),
+			Decls: []spec.Decl{
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "helper",
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit("2", ""), Span: sp(1)}},
+					Span:   sp(1),
+				},
+			},
+		}
+		fileA := &spec.File{
+			Module: "cap/a",
+			Source: spec.NewSourceFile("cap/a.fari", []byte("a-v1")),
+			Decls: []spec.Decl{
+				&spec.ImportDecl{Path: "cap/x", Alias: "x", Span: sp(1)},
+				&spec.ImportDecl{Path: "cap/y", Alias: "y", Span: sp(2)},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "run",
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: call("helper"), Span: sp(3)}},
+					Span:   sp(3),
+				},
+			},
+		}
+		capFiles := map[string]*spec.File{
+			"cap/x": mkX("x-v1", false, "", ""),
+			"cap/y": fileY,
+		}
+		modY, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(capFiles), capCache)
+		if diags.HasErrors() {
+			t.Fatalf("initial A check failed: %s", diags.Error())
+		}
+		// Now X adds `export refrain helper() -> Range<0, 50>`: A must invalidate and reject with F4-BOUND.
+		capFiles["cap/x"] = mkX("x-v2-wide-helper", true, "50", "30")
+		if _, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(capFiles), capCache); !diags.HasCode(spec.ErrBound) {
+			t.Fatalf("expected F4-BOUND after X captures unqualified helper with wider return, got: %v", diags)
+		}
+		// Now X exports `helper() -> Range<0, 10>` returning 9: A must produce fresh ModuleIR != modY bound to X.helper.
+		capFiles["cap/x"] = mkX("x-v3-narrow-helper", true, "10", "9")
+		modX, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(capFiles), capCache)
+		if diags.HasErrors() {
+			t.Fatalf("expected A to admit with X.helper -> Range<0, 10>, got: %s", diags.Error())
+		}
+		if modX == modY {
+			t.Fatalf("stale cache hit: returned Y-bound ModuleIR instead of re-checking with X.helper")
+		}
+	})
+
+	// 7. Transitive foreign definition change (A -> B -> C) must invalidate A even when
+	// B.f()'s signature string `() -> pkg/c.R` is unchanged.
+	t.Run("transitive_foreign_decl_invalidation", func(t *testing.T) {
+		trCache := NewDeclInterfaceCache()
+		mkC := func(raw string, derivesEq bool, linearField bool, unrelatedHigh string) *spec.File {
+			var derives []string
+			if derivesEq {
+				derives = []string{"Eq"}
+			}
+			fields := []spec.FieldAST{
+				{Name: "v", Type: namedT("Range", argN("0"), argN("10"))},
+			}
+			if linearField {
+				fields = append(fields, spec.FieldAST{
+					Name: "k",
+					Type: &spec.FnTypeExpr{Once: true, Params: []spec.TypeExpr{namedT("Bool")}, Ret: namedT("Bool"), Span: sp(1)},
+				})
+			}
+			return &spec.File{
+				Module: "tr/c",
+				Source: spec.NewSourceFile("tr/c.fari", []byte(raw)),
+				Decls: []spec.Decl{
+					&spec.RecordDecl{Export: true, Name: "R", Derives: derives, Fields: fields, Span: sp(1)},
+					&spec.RefrainDecl{
+						Export: true,
+						Name:   "unrelated",
+						Ret:    namedT("Range", argN("0"), argN(unrelatedHigh)),
+						Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit("1", ""), Span: sp(2)}},
+						Span:   sp(2),
+					},
+				},
+			}
+		}
+		mkB := func(raw string, withLinear bool) *spec.File {
+			inits := []spec.RecordFieldInit{{Name: "v", Value: intLit("1", ""), Span: sp(2)}}
+			if withLinear {
+				inits = append(inits, spec.RecordFieldInit{
+					Name: "k",
+					Value: &spec.ClosureExpr{
+						Once:   true,
+						Params: []spec.FieldAST{{Name: "x", Type: namedT("Bool")}},
+						Body:   ident("x"),
+						Span:   sp(2),
+					},
+					Span: sp(2),
+				})
+			}
+			return &spec.File{
+				Module: "tr/b",
+				Source: spec.NewSourceFile("tr/b.fari", []byte(raw)),
+				Decls: []spec.Decl{
+					&spec.ImportDecl{Path: "tr/c", Alias: "c", Span: sp(1)},
+					&spec.RefrainDecl{
+						Export: true,
+						Name:   "make_r",
+						Ret:    namedT("R"),
+						Body: []spec.Stmt{
+							&spec.ReturnStmt{
+								Value: &spec.RecordExpr{TypeName: "R", Fields: inits, Span: sp(2)},
+								Span:  sp(2),
+							},
+						},
+						Span: sp(2),
+					},
+				},
+			}
+		}
+		fileA := &spec.File{
+			Module: "tr/a",
+			Source: spec.NewSourceFile("tr/a.fari", []byte("a-v1")),
+			Decls: []spec.Decl{
+				&spec.ImportDecl{Path: "tr/b", Alias: "b", Span: sp(1)},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "check_eq",
+					Ret:    namedT("Bool"),
+					Body: []spec.Stmt{
+						&spec.BindStmt{Pattern: &spec.VarPat{Name: "r", Span: sp(2)}, Value: call("make_r"), Span: sp(2)},
+						&spec.ReturnStmt{Value: &spec.BinaryExpr{Op: "==", Left: ident("r"), Right: ident("r"), Span: sp(3)}, Span: sp(3)},
+					},
+					Span: sp(2),
+				},
+			},
+		}
+		trFiles := map[string]*spec.File{
+			"tr/c": mkC("c-v1", true, false, "10"),
+			"tr/b": mkB("b-v1", false),
+		}
+		mod1, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(trFiles), trCache)
+		if diags.HasErrors() {
+			t.Fatalf("initial transitive A->B->C check failed: %s", diags.Error())
+		}
+		if rdiags := Recheck(mod1, deps, prof); rdiags.HasErrors() {
+			t.Fatalf("Recheck on transitive A->B->C failed: %s", rdiags.Error())
+		}
+
+		// Editing unrelated decl in C keeps B and A cached.
+		trFiles["tr/c"] = mkC("c-v2-unrelated", true, false, "99")
+		mod2, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(trFiles), trCache)
+		if diags.HasErrors() || mod2 != mod1 {
+			t.Fatalf("expected A cache hit on unrelated C edit, err=%v", diags)
+		}
+
+		// Removing `derives Eq` from C.R leaves B.make_r's signature string identical (`tr/c.R`)
+		// and B still admits, but A MUST invalidate and reject with F4-TYPE!
+		trFiles["tr/c"] = mkC("c-v3-no-eq", false, false, "99")
+		if _, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(trFiles), trCache); !diags.HasCode(spec.ErrType) {
+			t.Fatalf("expected F4-TYPE after C.R dropped Eq derive (must not be stale cache hit), got: %v", diags)
+		}
+
+		// Re-admit with Eq, then change C.R's Use discipline to linear (non-Copy):
+		// A uses `r` twice (`r == r`), so A MUST invalidate and reject with F4-USE!
+		trFiles["tr/c"] = mkC("c-v4-eq-again", true, false, "99")
+		if _, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(trFiles), trCache); diags.HasErrors() {
+			t.Fatalf("re-admit with Eq failed: %s", diags.Error())
+		}
+		trFiles["tr/c"] = mkC("c-v5-linear", false, true, "99")
+		trFiles["tr/b"] = mkB("b-v2-linear", true)
+		if _, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(trFiles), trCache); !diags.HasCode(spec.ErrUse) {
+			t.Fatalf("expected F4-USE after C.R became linear, got: %v", diags)
+		}
+	})
 }
 
 func TestRecordSpreadPreservesBase(t *testing.T) {
@@ -2730,6 +2935,40 @@ func TestRecordSpreadPreservesBase(t *testing.T) {
 		},
 	}
 	assertAdmit(t, fNom, prof)
+
+	// Overriding a linear field in record spread drops the base's linear field -> F4-USE.
+	onceFnTy := &spec.FnTypeExpr{Once: true, Params: []spec.TypeExpr{namedT("Bool")}, Ret: namedT("Bool"), Span: sp(1)}
+	onceLit := &spec.ClosureExpr{
+		Once:   true,
+		Params: []spec.FieldAST{{Name: "b", Type: namedT("Bool")}},
+		Body:   ident("b"),
+		Span:   sp(2),
+	}
+	fLinearOverride := &spec.File{
+		Module: "spread_linear_override",
+		Decls: []spec.Decl{
+			&spec.RecordDecl{Name: "LinRec", Fields: []spec.FieldAST{
+				{Name: "k", Type: onceFnTy},
+				{Name: "flag", Type: namedT("Bool")},
+			}, Span: sp(1)},
+			&spec.RefrainDecl{
+				Name: "replace_k",
+				Args: []spec.FieldAST{{Name: "r", Type: namedT("LinRec")}},
+				Ret:  namedT("LinRec"),
+				Body: []spec.Stmt{&spec.ReturnStmt{
+					Value: &spec.RecordExpr{
+						TypeName: "LinRec",
+						Fields:   []spec.RecordFieldInit{{Name: "k", Value: onceLit, Span: sp(2)}},
+						Spread:   ident("r"),
+						Span:     sp(2),
+					},
+					Span: sp(2),
+				}},
+				Span: sp(2),
+			},
+		},
+	}
+	assertReject(t, fLinearOverride, prof, spec.ErrUse)
 }
 
 func TestFinSubtypeQuantity(t *testing.T) {

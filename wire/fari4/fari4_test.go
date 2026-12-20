@@ -629,4 +629,84 @@ end
 			t.Errorf("ExplainModule Dimensions[%q] = %q, want %q (all=%v)", k, got, want, rep2.Dimensions)
 		}
 	}
+
+	// Nested generic argument substitution: Outer<A> holds Box<ms, Option<A>> and
+	// OuterDim<U> holds Box<U, Quantity<U, 0, 25>> so outer bindings survive inside Box's body.
+	outerID := spec.NominalID{Module: "m", Name: "Outer"}
+	outerDimID := spec.NominalID{Module: "m", Name: "OuterDim"}
+	modNested := &spec.ModuleIR{
+		Module: "m",
+		Records: []spec.RecordDefIR{
+			mod.Records[0], // Box<U: Dim, T: Data> { measured: Quantity<U,0,50>, payload: T }
+			{
+				ID:     outerID,
+				Params: []spec.Binder{{Name: "A", Kind: spec.Kind{Tag: spec.KindData}}},
+				Fields: []spec.FieldIR{
+					{
+						Name: "boxed",
+						Type: &spec.TNominal{
+							ID: boxID,
+							Args: []spec.StaticVal{
+								{Kind: spec.Kind{Tag: spec.KindDim}, Dim: spec.DimOne()},
+								{Kind: spec.Kind{Tag: spec.KindData}, Type: &spec.TOption{Elem: &spec.TVar{Name: "A", Kind: spec.Kind{Tag: spec.KindData}}}},
+							},
+						},
+					},
+				},
+			},
+			{
+				ID:     outerDimID,
+				Params: []spec.Binder{{Name: "D", Kind: spec.Kind{Tag: spec.KindDim}}},
+				Fields: []spec.FieldIR{
+					{
+						Name: "boxed",
+						Type: &spec.TNominal{
+							ID: boxID,
+							Args: []spec.StaticVal{
+								{Kind: spec.Kind{Tag: spec.KindDim}, Dim: spec.DimVar("D")},
+								{Kind: spec.Kind{Tag: spec.KindData}, Type: &spec.TQuantity{Dim: spec.DimVar("D"), Low: spec.NatConst(0), High: spec.NatConst(25)}},
+							},
+						},
+					},
+				},
+			},
+		},
+		Refrains: []spec.RefrainIR{
+			{
+				Name: "nested",
+				Args: []spec.ParamIR{
+					{
+						Name: "o",
+						Type: &spec.TNominal{
+							ID: outerID,
+							Args: []spec.StaticVal{
+								{Kind: spec.Kind{Tag: spec.KindData}, Type: &spec.TQuantity{Dim: msDim, Low: spec.NatConst(1), High: spec.NatConst(80)}},
+							},
+						},
+					},
+					{
+						Name: "od",
+						Type: &spec.TNominal{
+							ID: outerDimID,
+							Args: []spec.StaticVal{
+								{Kind: spec.Kind{Tag: spec.KindDim}, Dim: bytesDim},
+							},
+						},
+					},
+				},
+				Ret: &spec.TPrim{Kind: spec.PrimUnit},
+			},
+		},
+	}
+	rep3 := fari4.ExplainModule(modNested)
+	wantKeys3 := map[string]string{
+		"param:nested.o.boxed.payload":   "Quantity<ms,1,80>",
+		"param:nested.od.boxed.measured": "Quantity<bytes,0,50>",
+		"param:nested.od.boxed.payload":  "Quantity<bytes,0,25>",
+	}
+	for k, want := range wantKeys3 {
+		if got := rep3.Dimensions[k]; got != want {
+			t.Errorf("ExplainModule(nested) Dimensions[%q] = %q, want %q (all=%v)", k, got, want, rep3.Dimensions)
+		}
+	}
 }

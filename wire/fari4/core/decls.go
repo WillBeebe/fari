@@ -2080,9 +2080,19 @@ type CacheStats struct {
 }
 
 type cachedImportBinding struct {
-	Path  string
-	Alias string
-	Hash  string
+	Path                string
+	Alias               string
+	Hash                string
+	ExportedNamesDigest string
+}
+
+const moduleInterfaceSentinelKey = "__module_interface__"
+
+func declInterfaceKey(modName, kind string, id spec.NominalID) string {
+	if id.Module != "" && id.Module != modName {
+		return "foreign:" + kind + ":" + id.Module + "." + id.Name
+	}
+	return kind + ":" + id.Name
 }
 
 type cachedModuleEntry struct {
@@ -2191,9 +2201,6 @@ func ComputeDeclInterfaceDigests(mod *spec.ModuleIR) map[string]string {
 	}
 
 	for _, td := range mod.Types {
-		if td.ID.Module != "" && td.ID.Module != mod.Module {
-			continue
-		}
 		ch := []spec.CanonNode{
 			spec.CText("type"),
 			boolText(td.Export),
@@ -2208,13 +2215,10 @@ func ComputeDeclInterfaceDigests(mod *spec.ModuleIR) map[string]string {
 			ch = append(ch, spec.CText(td.Body.String()))
 		}
 		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
-			out["type:"+td.ID.Name] = h
+			out[declInterfaceKey(mod.Module, "type", td.ID)] = h
 		}
 	}
 	for _, rd := range mod.Records {
-		if rd.ID.Module != "" && rd.ID.Module != mod.Module {
-			continue
-		}
 		ch := []spec.CanonNode{
 			spec.CText("record"),
 			boolText(rd.Export),
@@ -2232,13 +2236,10 @@ func ComputeDeclInterfaceDigests(mod *spec.ModuleIR) map[string]string {
 			ch = append(ch, spec.CList(spec.CText(f.Name), spec.CText(ft), spec.CUint(uint64(f.FieldID))))
 		}
 		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
-			out["record:"+rd.ID.Name] = h
+			out[declInterfaceKey(mod.Module, "record", rd.ID)] = h
 		}
 	}
 	for _, cd := range mod.Choices {
-		if cd.ID.Module != "" && cd.ID.Module != mod.Module {
-			continue
-		}
 		ch := []spec.CanonNode{
 			spec.CText("choice"),
 			boolText(cd.Export),
@@ -2264,13 +2265,10 @@ func ComputeDeclInterfaceDigests(mod *spec.ModuleIR) map[string]string {
 			ch = append(ch, spec.CList(vch...))
 		}
 		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
-			out["choice:"+cd.ID.Name] = h
+			out[declInterfaceKey(mod.Module, "choice", cd.ID)] = h
 		}
 	}
 	for _, pd := range mod.Protocols {
-		if pd.ID.Module != "" && pd.ID.Module != mod.Module {
-			continue
-		}
 		ch := []spec.CanonNode{
 			spec.CText("protocol"),
 			boolText(pd.Export),
@@ -2298,7 +2296,7 @@ func ComputeDeclInterfaceDigests(mod *spec.ModuleIR) map[string]string {
 			))
 		}
 		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
-			out["protocol:"+pd.ID.Name] = h
+			out[declInterfaceKey(mod.Module, "protocol", pd.ID)] = h
 		}
 	}
 	for _, r := range mod.Refrains {
@@ -2371,20 +2369,21 @@ func ComputeDeclInterfaceDigests(mod *spec.ModuleIR) map[string]string {
 }
 
 type resolvedImport struct {
-	Path        string
-	Alias       string
-	Hash        string
-	Span        spec.Span
-	Mod         *spec.ModuleIR
-	DeclDigests map[string]string
-	ExportRef   map[string]*refrainSig
-	ExportRefIR map[string]*spec.RefrainIR
-	ExportRec   map[string]*spec.RecordDefIR
-	ExportCh    map[string]*spec.ChoiceDefIR
-	ExportTy    map[string]*spec.TypeDefIR
-	ExportProto map[string]*spec.ProtocolDefIR
-	ExportCtors map[string][]*ctorEntry
-	PrivateSyms map[string]bool
+	Path                string
+	Alias               string
+	Hash                string
+	Span                spec.Span
+	Mod                 *spec.ModuleIR
+	DeclDigests         map[string]string
+	ExportedNamesDigest string
+	ExportRef           map[string]*refrainSig
+	ExportRefIR         map[string]*spec.RefrainIR
+	ExportRec           map[string]*spec.RecordDefIR
+	ExportCh            map[string]*spec.ChoiceDefIR
+	ExportTy            map[string]*spec.TypeDefIR
+	ExportProto         map[string]*spec.ProtocolDefIR
+	ExportCtors         map[string][]*ctorEntry
+	PrivateSyms         map[string]bool
 }
 
 type importSession struct {
@@ -2418,17 +2417,21 @@ func (s *importSession) markUsed(imp *resolvedImport, declKey string) {
 	if s == nil || imp == nil || declKey == "" {
 		return
 	}
-	d, ok := imp.DeclDigests[declKey]
-	if !ok {
-		return
-	}
 	if s.usedDecls == nil {
 		s.usedDecls = map[string]map[string]string{}
 	}
 	if s.usedDecls[imp.Path] == nil {
 		s.usedDecls[imp.Path] = map[string]string{}
 	}
-	s.usedDecls[imp.Path][declKey] = d
+	if d, ok := imp.DeclDigests[declKey]; ok {
+		s.usedDecls[imp.Path][declKey] = d
+		return
+	}
+	// Sound fallback: if a referenced decl key is absent from per-decl digests,
+	// depend on the imported module's full InterfaceDigest instead of dropping it.
+	if imp.Mod != nil {
+		s.usedDecls[imp.Path][moduleInterfaceSentinelKey] = imp.Mod.Interface.InterfaceDigest
+	}
 }
 
 func defaultImportAlias(impPath string) string {
@@ -2607,7 +2610,12 @@ func checkWithImportsDFS(
 		resolved = append(resolved, ri)
 		byPath[imp.Path] = ri
 		byAlias[alias] = ri
-		bindings = append(bindings, cachedImportBinding{Path: imp.Path, Alias: alias, Hash: imp.Hash})
+		bindings = append(bindings, cachedImportBinding{
+			Path:                imp.Path,
+			Alias:               alias,
+			Hash:                imp.Hash,
+			ExportedNamesDigest: ri.ExportedNamesDigest,
+		})
 	}
 
 	if diags.HasErrors() {
@@ -2644,6 +2652,7 @@ func checkWithImportsDFS(
 
 	c := newChecker(file, deps, prof)
 	c.setImportSession(sess)
+	defer c.releaseImportSession()
 	c.checkFile()
 	c.diags.Sort()
 	if c.diags.HasErrors() {
@@ -2698,6 +2707,12 @@ func cacheEntryValid(
 			return false
 		}
 		for declKey, wantDigest := range used {
+			if declKey == moduleInterfaceSentinelKey {
+				if ri.Mod == nil || ri.Mod.Interface.InterfaceDigest != wantDigest {
+					return false
+				}
+				continue
+			}
 			if gotDigest, ok := ri.DeclDigests[declKey]; !ok || gotDigest != wantDigest {
 				return false
 			}
@@ -2784,7 +2799,52 @@ func buildResolvedImport(imp *spec.ImportDecl, alias string, mod *spec.ModuleIR)
 			ri.PrivateSyms[r.Name] = true
 		}
 	}
+	ri.ExportedNamesDigest = computeExportedNamesDigest(ri)
 	return ri
+}
+
+// computeExportedNamesDigest hashes the exact set of exported symbol names
+// (types, records, choices, variant constructors, protocols, refrains) of ri.
+// Comparing this per import prevents stale cache hits on unqualified name
+// capture while still allowing cache hits when an import edits comments,
+// private bodies, private decls, or signatures of existing unused exports.
+func computeExportedNamesDigest(ri *resolvedImport) string {
+	names := make([]string, 0, len(ri.ExportTy)+len(ri.ExportRec)+len(ri.ExportCh)+len(ri.ExportCtors)+len(ri.ExportProto)+len(ri.ExportRef))
+	for name := range ri.ExportTy {
+		names = append(names, "type:"+name)
+	}
+	for name := range ri.ExportRec {
+		names = append(names, "record:"+name)
+	}
+	for name := range ri.ExportCh {
+		names = append(names, "choice:"+name)
+	}
+	for ctorName, entries := range ri.ExportCtors {
+		for _, e := range entries {
+			choiceName := ""
+			if e != nil && e.Choice != nil {
+				choiceName = e.Choice.ID.Name
+			}
+			names = append(names, "ctor:"+ctorName+":"+choiceName)
+		}
+	}
+	for name := range ri.ExportProto {
+		names = append(names, "protocol:"+name)
+	}
+	for name := range ri.ExportRef {
+		names = append(names, "refrain:"+name)
+	}
+	sort.Strings(names)
+	ch := make([]spec.CanonNode, 0, len(names)+1)
+	ch = append(ch, spec.CText("exported_names"))
+	for _, n := range names {
+		ch = append(ch, spec.CText(n))
+	}
+	h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...))
+	if err != nil {
+		return strings.Join(names, "|")
+	}
+	return h
 }
 
 func (c *checker) injectImportedDecls() {
@@ -2897,9 +2957,19 @@ func (c *checker) attachUsedImportsToModule() {
 		}
 		switch x := te.(type) {
 		case *spec.NamedTypeExpr:
-			for _, kind := range []string{"type:", "record:", "choice:", "protocol:"} {
-				if ri := sess.symOrigin[kind+x.Name]; ri != nil {
-					sess.markUsed(ri, kind+x.Name)
+			if x.Module != "" {
+				if ri := sess.byAlias[x.Module]; ri != nil {
+					for _, kind := range []string{"type:", "record:", "choice:", "protocol:"} {
+						if _, ok := ri.DeclDigests[kind+x.Name]; ok {
+							sess.markUsed(ri, kind+x.Name)
+						}
+					}
+				}
+			} else {
+				for _, kind := range []string{"type:", "record:", "choice:", "protocol:"} {
+					if ri := sess.symOrigin[kind+x.Name]; ri != nil {
+						sess.markUsed(ri, kind+x.Name)
+					}
 				}
 			}
 			for _, a := range x.Args {
@@ -2921,7 +2991,138 @@ func (c *checker) attachUsedImportsToModule() {
 		case *spec.LabeledTypeExpr:
 			walkASTType(x.Inner)
 		case *spec.ExistsTypeExpr:
+			for _, w := range x.Where {
+				for _, a := range w.Args {
+					walkASTType(a.Type)
+				}
+			}
 			walkASTType(x.Body)
+		}
+	}
+	var walkASTExpr func(spec.Expr)
+	var walkASTStmts func([]spec.Stmt)
+	walkASTExpr = func(ex spec.Expr) {
+		if ex == nil {
+			return
+		}
+		switch e := ex.(type) {
+		case *spec.AscribeExpr:
+			walkASTType(e.Type)
+			walkASTExpr(e.Expr)
+		case *spec.ClosureExpr:
+			for _, p := range e.Params {
+				walkASTType(p.Type)
+			}
+			walkASTType(e.Ret)
+			walkASTExpr(e.Body)
+			walkASTStmts(e.Stmts)
+		case *spec.PackExpr:
+			walkASTType(e.Witness.Type)
+			walkASTExpr(e.Value)
+		case *spec.OpenExpr:
+			walkASTExpr(e.Target)
+			walkASTExpr(e.Body)
+		case *spec.CallExpr:
+			walkASTExpr(e.Callee)
+			for _, ta := range e.TypeArgs {
+				walkASTType(ta.Type)
+			}
+			for _, a := range e.Args {
+				walkASTExpr(a)
+			}
+		case *spec.RecordExpr:
+			if e.TypeName != "" {
+				if ri := sess.symOrigin["record:"+e.TypeName]; ri != nil {
+					sess.markUsed(ri, "record:"+e.TypeName)
+				}
+			}
+			walkASTExpr(e.Spread)
+			for _, f := range e.Fields {
+				walkASTExpr(f.Value)
+			}
+		case *spec.TupleExpr:
+			for _, el := range e.Elems {
+				walkASTExpr(el)
+			}
+		case *spec.ListExpr:
+			for _, el := range e.Elems {
+				walkASTExpr(el)
+			}
+		case *spec.FieldAccessExpr:
+			walkASTExpr(e.Target)
+		case *spec.UnaryExpr:
+			walkASTExpr(e.Expr)
+		case *spec.BinaryExpr:
+			walkASTExpr(e.Left)
+			walkASTExpr(e.Right)
+		case *spec.IfExpr:
+			walkASTExpr(e.Cond)
+			walkASTExpr(e.Then)
+			walkASTExpr(e.Else)
+		case *spec.MatchExpr:
+			for _, sc := range e.Scrutinees {
+				walkASTExpr(sc)
+			}
+			for _, arm := range e.Arms {
+				walkASTExpr(arm.Guard)
+				walkASTExpr(arm.Body)
+				walkASTStmts(arm.Stmts)
+			}
+		case *spec.FrameExpr:
+			walkASTExpr(e.Payload)
+		case *spec.SendActorExpr:
+			walkASTExpr(e.Target)
+			walkASTExpr(e.Payload)
+		}
+	}
+	walkASTStmts = func(stmts []spec.Stmt) {
+		for _, st := range stmts {
+			if st == nil {
+				continue
+			}
+			switch s := st.(type) {
+			case *spec.BindStmt:
+				walkASTType(s.Type)
+				walkASTExpr(s.Value)
+			case *spec.ReturnStmt:
+				walkASTExpr(s.Value)
+			case *spec.ExprStmt:
+				walkASTExpr(s.Expr)
+			case *spec.IfStmt:
+				walkASTExpr(s.Cond)
+				walkASTStmts(s.Then)
+				walkASTStmts(s.Else)
+			case *spec.RepeatStmt:
+				walkASTStmts(s.Body)
+			case *spec.UsingStmt:
+				walkASTExpr(s.Value)
+				walkASTStmts(s.Body)
+			case *spec.ScopeStmt:
+				walkASTExpr(s.Issuer)
+				walkASTStmts(s.Body)
+			case *spec.OpenStmt:
+				walkASTExpr(s.Target)
+				walkASTStmts(s.Body)
+			case *spec.ExpectStmt:
+				walkASTExpr(s.Cond)
+			case *spec.RecourseHandlerStmt:
+				walkASTStmts(s.Body)
+				walkASTStmts(s.Handler)
+			case *spec.EncoreStmt:
+				walkASTStmts(s.Body)
+				walkASTStmts(s.Handler)
+			case *spec.RulingStmt:
+				walkASTExpr(s.Payload)
+				walkASTExpr(s.Reason)
+			case *spec.RecourseNoteStmt:
+				walkASTExpr(s.Value)
+			case *spec.FailStmt:
+				walkASTExpr(s.Message)
+			case *spec.FrameStmt:
+				walkASTExpr(s.Payload)
+			case *spec.ServeStmt:
+				walkASTExpr(s.Value)
+			}
 		}
 	}
 	for _, d := range c.file.Decls {
@@ -2939,15 +3140,31 @@ func (c *checker) attachUsedImportsToModule() {
 				}
 				walkASTType(v.Returns)
 			}
+		case *spec.ProtocolDecl:
+			for _, tr := range x.Transitions {
+				walkASTType(tr.Payload)
+			}
 		case *spec.RefrainDecl:
 			for _, a := range x.Args {
 				walkASTType(a.Type)
 			}
+			for _, w := range x.Where {
+				for _, a := range w.Args {
+					walkASTType(a.Type)
+				}
+			}
 			walkASTType(x.Ret)
+			walkASTStmts(x.Body)
 		case *spec.InputDecl:
 			walkASTType(x.Type)
+			walkASTExpr(x.Default)
+		case *spec.ActorDecl:
+			for _, h := range x.Handlers {
+				walkASTStmts(h.Body)
+			}
 		}
 	}
+	walkASTStmts(c.file.Stmts)
 
 	// 2. Scan checked ModuleIR for referenced imported nominals and refrains.
 	usedRefrains := map[string]bool{}
@@ -3099,6 +3316,9 @@ func (c *checker) attachUsedImportsToModule() {
 		for _, a := range r.Args {
 			walkType(a.Type)
 		}
+		for _, w := range r.Where {
+			walkType(w.TypeArg)
+		}
 		walkType(r.Ret)
 		walkIR(r.Body)
 	}
@@ -3119,10 +3339,19 @@ func (c *checker) attachUsedImportsToModule() {
 			for _, f := range v.Fields {
 				walkType(f.Type)
 			}
+			for _, ra := range v.RetArgs {
+				walkType(ra.Type)
+				walkType(ra.Row)
+			}
 		}
 	}
 	for _, td := range c.mod.Types {
 		walkType(td.Body)
+	}
+	for _, pd := range c.mod.Protocols {
+		for _, tr := range pd.Transitions {
+			walkType(tr.Payload)
+		}
 	}
 
 	// Index existing local module IR definitions to avoid duplicates.
@@ -3138,6 +3367,10 @@ func (c *checker) attachUsedImportsToModule() {
 	for _, cd := range c.mod.Choices {
 		hasCh[cd.ID] = true
 	}
+	hasProto := map[spec.NominalID]bool{}
+	for _, pd := range c.mod.Protocols {
+		hasProto[pd.ID] = true
+	}
 	hasRef := map[string]bool{}
 	for _, r := range c.mod.Refrains {
 		hasRef[r.Name] = true
@@ -3150,7 +3383,7 @@ func (c *checker) attachUsedImportsToModule() {
 		for _, ri := range sess.imports {
 			for _, td := range ri.Mod.Types {
 				if usedNominals[td.ID] {
-					sess.markUsed(ri, "type:"+td.ID.Name)
+					sess.markUsed(ri, declInterfaceKey(ri.Mod.Module, "type", td.ID))
 					if !hasType[td.ID] {
 						cp := td
 						cp.Export = false
@@ -3163,7 +3396,7 @@ func (c *checker) attachUsedImportsToModule() {
 			}
 			for _, rd := range ri.Mod.Records {
 				if usedNominals[rd.ID] {
-					sess.markUsed(ri, "record:"+rd.ID.Name)
+					sess.markUsed(ri, declInterfaceKey(ri.Mod.Module, "record", rd.ID))
 					if !hasRec[rd.ID] {
 						cp := rd
 						cp.Export = false
@@ -3178,7 +3411,7 @@ func (c *checker) attachUsedImportsToModule() {
 			}
 			for _, cd := range ri.Mod.Choices {
 				if usedNominals[cd.ID] {
-					sess.markUsed(ri, "choice:"+cd.ID.Name)
+					sess.markUsed(ri, declInterfaceKey(ri.Mod.Module, "choice", cd.ID))
 					if !hasCh[cd.ID] {
 						cp := cd
 						cp.Export = false
@@ -3188,6 +3421,25 @@ func (c *checker) attachUsedImportsToModule() {
 							for _, f := range v.Fields {
 								walkType(f.Type)
 							}
+							for _, ra := range v.RetArgs {
+								walkType(ra.Type)
+								walkType(ra.Row)
+							}
+						}
+						changed = true
+					}
+				}
+			}
+			for _, pd := range ri.Mod.Protocols {
+				if usedNominals[pd.ID] {
+					sess.markUsed(ri, declInterfaceKey(ri.Mod.Module, "protocol", pd.ID))
+					if !hasProto[pd.ID] {
+						cp := pd
+						cp.Export = false
+						c.mod.Protocols = append(c.mod.Protocols, cp)
+						hasProto[pd.ID] = true
+						for _, tr := range cp.Transitions {
+							walkType(tr.Payload)
 						}
 						changed = true
 					}
