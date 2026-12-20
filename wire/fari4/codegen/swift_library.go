@@ -41,7 +41,7 @@ func EmitSwiftLibrary(mod *spec.ModuleIR, opt SwiftOptions) ([]byte, *spec.Diag)
 			opt.Namespace,
 		)
 	}
-	if d := checkModuleEffects(mod, unsupportedLibraryEffects, "swift_library"); d != nil {
+	if d := checkModuleEffects(mod, spec.TargetSwift, "swift_library"); d != nil {
 		return nil, d
 	}
 

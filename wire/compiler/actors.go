@@ -115,17 +115,6 @@ var (
 	boolTrueTokens  = []uint16{1}
 )
 
-var durationSuffixes = [...]struct {
-	sfx  string
-	unit time.Duration
-}{
-	{"ms", time.Millisecond},
-	{"s", time.Second},
-	{"m", time.Minute},
-	{"h", time.Hour},
-	{"d", 24 * time.Hour},
-}
-
 func scanIdent64(s string, pos int) (string, int, bool) {
 	id, next, ok := scanLowerIdent(s, pos)
 	if !ok || len(id) > 64 {
@@ -435,10 +424,12 @@ func memberPool(ref string) string {
 }
 
 func parseDuration(l line, raw string) (time.Duration, error) {
-	for _, s := range durationSuffixes {
-		if numStr, ok := strings.CutSuffix(raw, s.sfx); ok {
+	for _, spec := range unitsByKind[kindDuration] {
+		suffix := spec.Suffix()
+		if numStr, ok := strings.CutSuffix(raw, suffix); ok {
+			unit := time.Duration(spec.Factor()) * time.Millisecond
 			if numStr == "" {
-				return 0, l.err("expected duration value before %q", s.sfx)
+				return 0, l.err("expected duration value before %q", suffix)
 			}
 			n, err := parseDecimalUint64(l, numStr)
 			if err != nil {
@@ -447,29 +438,13 @@ func parseDuration(l line, raw string) (time.Duration, error) {
 			if n == 0 {
 				return 0, l.err("within duration must be positive")
 			}
-			if n > uint64(math.MaxInt64)/uint64(s.unit) {
+			if n > uint64(math.MaxInt64)/uint64(unit) {
 				return 0, l.err("within duration %q overflows", raw)
 			}
-			return time.Duration(n) * s.unit, nil
+			return time.Duration(n) * unit, nil
 		}
 	}
 	return 0, l.err("expected duration with unit ms, s, m, h or d, got %q", raw)
-}
-
-func checkActorCmpKinds(l line, op string, lk, rk valKind) error {
-	if op == "==" || op == "!=" {
-		if lk != kindUntagged && rk != kindUntagged && lk != rk {
-			return l.err("cannot compare %s with %s", lk, rk)
-		}
-		return nil
-	}
-	if lk == kindText || rk == kindText || lk == kindBool || rk == kindBool {
-		return l.err("ordered comparison %s requires numeric operands", op)
-	}
-	if lk != kindUntagged && rk != kindUntagged && lk != rk {
-		return l.err("cannot compare %s with %s", lk, rk)
-	}
-	return nil
 }
 
 type actorEP struct {
@@ -726,7 +701,7 @@ func (p *actorEP) parseCountExpr() (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	if arg.vkind.isNumeric() || arg.vkind == kindBool {
+	if !arg.vkind.canInspectText() {
 		return nil, p.line.err("count of cannot inspect %s", arg.vkind)
 	}
 	return &expr{kind: exprCountOf, vkind: kindPlain, count: 16, left: arg}, nil
@@ -858,7 +833,7 @@ func (p *actorEP) parseVoteCond(kw string) (*cond, error) {
 		if err != nil {
 			return nil, err
 		}
-		if thresh.vkind != kindPlain && thresh.vkind != kindUntagged {
+		if !thresh.vkind.canBeThreshold() {
 			return nil, p.line.err("quorum threshold requires plain number, got %s", thresh.vkind)
 		}
 		return &cond{kind: condVote, op: "quorum", setName: tt.text, left: wordExpr, right: thresh}, nil
@@ -875,7 +850,7 @@ func (p *actorEP) parseVoteCond(kw string) (*cond, error) {
 		if err != nil {
 			return nil, err
 		}
-		if thresh.vkind != kindPlain && thresh.vkind != kindUntagged {
+		if !thresh.vkind.canBeThreshold() {
 			return nil, p.line.err("%s quorum threshold requires plain number, got %s", kw, thresh.vkind)
 		}
 		if isLiteralZeroExpr(thresh) {

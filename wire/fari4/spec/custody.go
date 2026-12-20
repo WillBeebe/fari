@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"maps"
 	"sort"
 
 	"github.com/WillBeebe/fari/wire/limits"
@@ -537,37 +538,7 @@ func walkTypePred(t Type, pred func(Type) bool) bool {
 // actor, generic release, generic encoding, and inspection primitives are
 // deliberately absent.
 func GoCustodyPrimitiveWorkTable() map[string]PrimitiveCost {
-	tbl := map[string]PrimitiveCost{
-		// Safe pure orchestration primitives only.
-		"len":             {Steps: 1},
-		"head":            {Steps: 1},
-		"first_of":        {Steps: 1},
-		"at":              {Steps: 1},
-		"get":             {Steps: 1},
-		"append":          {Steps: 1, PerElement: 1},
-		"map":             {Steps: 1, PerElement: 1},
-		"filter":          {Steps: 1, PerElement: 1},
-		"partition":       {Steps: 1, PerElement: 1},
-		"zip":             {Steps: 1, PerElement: 1},
-		"zip_checked":     {Steps: 1, PerElement: 1},
-		"zip_shortest":    {Steps: 1, PerElement: 1},
-		"freeze":          {Steps: 1},
-		"fields":          {Steps: 1},
-		"narrow":          {Steps: 1},
-		"eq":              {Steps: 1},
-		"checked_add":     {Steps: 1},
-		"checked_sub":     {Steps: 1},
-		"checked_mul":     {Steps: 1},
-		"checked_div":     {Steps: 1},
-		"checked_percent": {Steps: 1},
-		"move":            {Steps: 0},
-		"copy":            {Steps: 1},
-		"drop":            {Steps: 1},
-	}
-	for name, op := range custodyOpTable {
-		tbl[name] = op.Cost
-	}
-	return tbl
+	return maps.Clone(custodyPrimitiveCosts)
 }
 
 // GoCustodyProfile returns the closed, versioned go-custody-v1 conformance profile.

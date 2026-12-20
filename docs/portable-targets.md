@@ -4,6 +4,8 @@ Run these examples from the Fari repository root with a current build of `faric`
 
 ## Erlang/OTP actors
 
+For Fari 4, see [typed local actors on Go and Erlang/OTP](fari4/async.md). The original Fari 1 target below remains available.
+
 ```sh
 faric erlang -o ensemble.erl examples/actors.fari
 erlc -Werror ensemble.erl

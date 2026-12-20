@@ -133,6 +133,16 @@ func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, b
 		if len(args) == 2 {
 			return e.emitOrd(">=", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1])), false, nil
 		}
+	case "/":
+		if len(args) == 2 && e.isUint64Backed(exprTypeOf(x.Args[0])) && e.isUint64Backed(exprTypeOf(x.Args[1])) {
+			// The checker proves a positive divisor. Evaluate it once and
+			// defend the Go boundary even if the emitter receives bad IR.
+			e.useImport("errors")
+			divisor := e.freshTmp()
+			fmt.Fprintf(&e.body, "%s%s := uint64(%s)\n", indent, divisor, args[1])
+			fmt.Fprintf(&e.body, "%sif %s == 0 { return %s, errors.New(\"division by zero\") }\n", indent, divisor, zeroRet)
+			return fmt.Sprintf("(uint64(%s) / %s)", args[0], divisor), false, nil
+		}
 	case "and", "&&":
 		if len(args) == 2 {
 			return fmt.Sprintf("(%s && %s)", args[0], args[1]), false, nil

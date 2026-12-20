@@ -164,6 +164,10 @@ func CompileAnimation(src []byte) ([]byte, error) {
 //  2. kind/type/bound/use/effect/session/cost checking and ANF elaboration (core.Check),
 //  3. independent inference-free kernel rechecking and proof replay (core.Recheck).
 func CheckWithProfile(src []byte, name string, prof spec.Profile) (*spec.ModuleIR, error) {
+	return checkWithProfile(src, name, prof, nil)
+}
+
+func checkWithProfile(src []byte, name string, prof spec.Profile, admit func(*spec.File) error) (*spec.ModuleIR, error) {
 	if motion.Detect(src) != "" {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "use the declared motion target")
 	}
@@ -183,6 +187,11 @@ func CheckWithProfile(src []byte, name string, prof spec.Profile) (*spec.ModuleI
 	file, parseDiags := syntax.Parse(src, name, p)
 	if parseDiags.HasErrors() {
 		return nil, parseDiags.Err()
+	}
+	if admit != nil {
+		if err := admit(file); err != nil {
+			return nil, err
+		}
 	}
 	normalizeProtocolCitations(file)
 

@@ -178,6 +178,8 @@ with circuit(pin, "speaker", "listener") as call:
 
 [`faric`](wire/cmd/faric) can check source and emit Go, supported Rust source, [Swift 6](docs/fari4/swift.md), [CSS](docs/fari4/css.md), [decision tables](docs/fari4/table.md) or [animation and canvas functions](docs/fari4/motion.md) with no runtime modules installed. `faric go -package` produces local stateless rules without signing or transport.
 
+The compiler uses that same Go target to [compile its own decision rules](docs/self-hosting.md), including operator precedence, type inference, target effects and work costs. Run `go -C wire run ./internal/selfhost` to rebuild the compiler and verify that it reproduces those rules byte for byte.
+
 Use `faric js` or `faric python` for supported JavaScript and Python modules. The [portable targets guide](docs/portable-targets.md) covers Erlang/OTP actors, interactive SVG conversation scores, reversible MIDI, direct WebAssembly and the C ABI.
 
 `faric build` and `faric run` need a trusted checkout of [`wire`](wire) and its pinned modules. Build the compiler under `bin/` as below or set `FARI_WIRE` to the absolute path of your checkout’s `wire` directory. The Rust target also requires `rustc`, cgo and a C compiler to link the [Go runtime archive](wire/cmd/farirt).
@@ -201,6 +203,10 @@ bin/faric run examples/hello.fari -plan
 The default `build` produces both binaries. The default `run` builds a separate [comparison runner](wire/internal/compare) on demand. It normalizes per-run IDs, compares traces and publishes one result after both executions agree. Use `-target go` for a single Go execution without Rust.
 
 ## Scheduling
+
+Run `go -C wire run ./cmd/observation-demo` to see four concurrent producers ask whether a flash coincides with a tone. Use [typed local actors](docs/fari4/async.md) to compile the same Fari 4 conversation to Go and Erlang/OTP and replay each delivery order. The [asynchronous language roadmap](docs/async-language-roadmap.md) explains how the demo, the actor runtime and Fari 4 fit together.
+
+Permanent Go/OTP/interpreter differential testing runs via [`wire/cmd/faridiff`](wire/cmd/faridiff), [`scripts/check-differential.sh`](scripts/check-differential.sh), and [`.github/workflows/differential.yml`](.github/workflows/differential.yml) using the Cogito synthesis model verified by `cogitamus/lab/synthesis/verify.sh`. Without human-supplied spellings, `faridiff` autonomously uncovered two Fari 4 compiler bugs—a `Utf8` literal comparison asymmetry in [`wire/fari4/core/ops.go`](wire/fari4/core/ops.go) and Go reserved-identifier collisions (`err`, imports, builtins) in [`wire/fari4/codegen/library_expr.go`](wire/fari4/codegen/library_expr.go) and [`wire/fari4/codegen/library.go`](wire/fari4/codegen/library.go)—and passed 32 seeds (`2,048` generated actors, `24,576` turns) cleanly across the interpreter, Go, and OTP 27 after both fixes.
 
 Actors process their mailboxes serially by default. `pool stage threads 2` shares two handler slots across actors placed `in stage`. `threads N` on a spawn permits up to `N` stateless handlers for that recipient. The actor runtime and the public [Go worker pool](wire/threadpool) use the same [lazy scheduler](wire/internal/schedule) with separate queues and concurrency budgets. See [Threads and thread pools](docs/threads.md).
 
@@ -246,6 +252,8 @@ The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `716
 
 ```sh
 (cd wire && go build -mod=readonly -o wire . && go test -race ./... && go vet ./...)
+go -C wire run -mod=readonly ./internal/selfhost
+./scripts/check-differential.sh
 python3 -B -m unittest discover -s tests -p test_tokenizer_preview.py -v
 python3 site/build.py --check
 python3 site/build.py

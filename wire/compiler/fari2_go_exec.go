@@ -401,13 +401,6 @@ func formatFari2Exec(g *tier1Go, helpers []byte, source string) []byte {
 	return out.Bytes()
 }
 
-var unitSuffixTable = map[valKind][]string{
-	kindPercent:  {"%"},
-	kindDuration: {"ms", "s", "m", "h", "d"},
-	kindCount:    {"k", "M", "G"},
-	kindSize:     {"KiB", "MiB", "GiB"},
-}
-
 func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine int, namedInputs []namedInput, ir []*instruction, decision string) error {
 	hasRuling, hasRecourse, _ := scanTier2Features(ir)
 	runMain, execute, decisionDigest := "MainV1", "ExecuteV1", "DecisionDigest"
@@ -512,20 +505,19 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine i
 					g.close()
 					g.ln(vn, " = n")
 				} else {
-					suffixes := unitSuffixTable[ni.vkind]
 					g.ln("raw, mult := v, uint64(1)")
 					g.ln("switch {")
 					needMul := false
-					for _, suf := range suffixes {
-						sp := unitSpecs[suf]
-						if sp.mult > 1 {
+					for _, sp := range unitsByKind[ni.vkind] {
+						suf := sp.Suffix()
+						if sp.Factor() > 1 {
 							needMul = true
 							g.needMathBits = true
 						}
 						g.ln("case strings.HasSuffix(v, ", strconv.Quote(suf), "):")
 						g.indent++
 						g.ln("raw = v[:len(v)-", strconv.Itoa(len(suf)), "]")
-						g.ln("mult = ", strconv.FormatUint(sp.mult, 10))
+						g.ln("mult = ", strconv.FormatUint(sp.Factor(), 10))
 						g.indent--
 					}
 					g.ln("}")

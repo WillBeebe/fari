@@ -324,7 +324,7 @@ func (c *compiler) parseFailStmt(l line, rest []tok) (*instruction, error) {
 	if err != nil {
 		return nil, err
 	}
-	if msg.vkind == kindBool {
+	if !msg.vkind.canBeMessage() {
 		return nil, l.err("fail requires text, not bool")
 	}
 	return &instruction{line: l, op: "fail", expr: msg, cond: unless}, nil
@@ -394,7 +394,7 @@ func (c *compiler) parseRulingStmt(l line, kind string, rest []tok) (*instructio
 		if err != nil {
 			return nil, err
 		}
-		if reason.vkind == kindBool {
+		if !reason.vkind.canBeMessage() {
 			return nil, l.err("because requires text, not bool")
 		}
 	}
@@ -433,7 +433,7 @@ func (c *compiler) parseRecourseLadder(l line, rest []tok) (*instruction, error)
 		if err != nil {
 			return nil, err
 		}
-		if e.vkind == kindBool {
+		if !e.vkind.canBeMessage() {
 			return nil, l.err("recourse ladder cannot contain bool")
 		}
 		items = append(items, e)
@@ -518,7 +518,7 @@ func (c *compiler) parseMatchBindRHS(rl line, rhsText string, isRecourse bool, b
 		if err != nil {
 			return nil, nil, err
 		}
-		if fe.vkind == kindBool {
+		if !fe.vkind.canBeMessage() {
 			return nil, nil, rl.err("fail requires text, not bool")
 		}
 		return nil, fe, nil
@@ -530,15 +530,14 @@ func (c *compiler) parseMatchBindRHS(rl line, rhsText string, isRecourse bool, b
 	if ve.count > *maxCount {
 		*maxCount = ve.count
 	}
-	if ve.vkind != kindUntagged {
-		if *boundKind != kindUntagged && *boundKind != ve.vkind {
-			if isRecourse {
-				return nil, nil, rl.err("match recourse returns incompatible kind %s (expected %s)", ve.vkind, *boundKind)
-			}
-			return nil, nil, rl.err("match rows return incompatible kinds %s and %s", *boundKind, ve.vkind)
+	merged, ok := mergeKinds(*boundKind, ve.vkind)
+	if !ok {
+		if isRecourse {
+			return nil, nil, rl.err("match recourse returns incompatible kind %s (expected %s)", ve.vkind, *boundKind)
 		}
-		*boundKind = ve.vkind
+		return nil, nil, rl.err("match rows return incompatible kinds %s and %s", *boundKind, ve.vkind)
 	}
+	*boundKind = merged
 	return ve, nil, nil
 }
 
@@ -571,7 +570,7 @@ func (c *compiler) parseExpect(l line, rest []tok) (*instruction, error) {
 		if err != nil {
 			return nil, err
 		}
-		if reason.vkind == kindBool {
+		if !reason.vkind.canBeMessage() {
 			return nil, l.err("because requires text, not bool")
 		}
 		idx := int(rest[becauseIdx].off)
@@ -604,7 +603,7 @@ func (c *compiler) legacyCompareInstr(l line) (*instruction, bool, error) {
 	if err != nil {
 		return nil, true, err
 	}
-	if lv.vkind != kindUntagged && rv.vkind != kindUntagged && lv.vkind != rv.vkind {
+	if _, ok := mergeKinds(lv.vkind, rv.vkind); !ok {
 		return nil, true, l.err("operator %s cannot compare %s and %s", test, lv.vkind, rv.vkind)
 	}
 	return &instruction{line: l, op: op, left: left, test: test, right: right}, true, nil

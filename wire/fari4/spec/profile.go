@@ -1,6 +1,11 @@
 package spec
 
-import "github.com/WillBeebe/fari/wire/limits"
+import (
+	"maps"
+
+	"github.com/WillBeebe/fari/wire/fari4/spec/internal/costpolicy"
+	"github.com/WillBeebe/fari/wire/limits"
+)
 
 // Initial conformance profile ceilings from Chapter 09.
 const (
@@ -76,84 +81,39 @@ const (
 	TargetRust      TargetKind = "rust"
 )
 
+// Evaluate the built-in Fari schedules once. Each profile gets its
+// own copy so hosts can customize costs without changing future admissions.
+var (
+	defaultPrimitiveCosts = mustPrimitiveWorkTable(false)
+	custodyPrimitiveCosts = mustPrimitiveWorkTable(true)
+)
+
+func mustPrimitiveWorkTable(custody bool) map[string]PrimitiveCost {
+	groups, err := costpolicy.Schedule(custody)
+	if err != nil {
+		panic("invalid built-in Fari work schedule: " + err.Error())
+	}
+	table := make(map[string]PrimitiveCost)
+	if custody {
+		for name, op := range custodyOpTable {
+			table[name] = op.Cost
+		}
+	}
+	for _, group := range groups {
+		cost := PrimitiveCost{Steps: group.Steps(), PerElement: group.PerElement()}
+		for _, name := range group.Names() {
+			if _, exists := table[name]; exists {
+				panic("duplicate built-in Fari work cost for " + name)
+			}
+			table[name] = cost
+		}
+	}
+	return table
+}
+
 // DefaultPrimitiveWorkTable returns the finite work table for built-in primitives.
 func DefaultPrimitiveWorkTable() map[string]PrimitiveCost {
-	return map[string]PrimitiveCost{
-		"len":               {Steps: 1},
-		"head":              {Steps: 1},
-		"first_of":          {Steps: 1},
-		"at":                {Steps: 1},
-		"get":               {Steps: 1},
-		"append":            {Steps: 1, PerElement: 1},
-		"map":               {Steps: 1, PerElement: 1},
-		"filter":            {Steps: 1, PerElement: 1},
-		"partition":         {Steps: 1, PerElement: 1},
-		"zip":               {Steps: 1, PerElement: 1},
-		"zip_checked":       {Steps: 1, PerElement: 1},
-		"zip_shortest":      {Steps: 1, PerElement: 1},
-		"freeze":            {Steps: 1},
-		"fields":            {Steps: 1},
-		"narrow":            {Steps: 1},
-		"eq":                {Steps: 1},
-		"same_tokens":       {Steps: 1, PerElement: 1},
-		"same_receipt":      {Steps: 1},
-		"same_source":       {Steps: 1, PerElement: 1},
-		"checked_add":       {Steps: 1},
-		"checked_sub":       {Steps: 1},
-		"checked_mul":       {Steps: 1},
-		"checked_div":       {Steps: 1},
-		"checked_percent":   {Steps: 1},
-		"line":              {Steps: 1, PerElement: 1},
-		"parse_line":        {Steps: 1, PerElement: 1},
-		"contains":          {Steps: 1, PerElement: 1},
-		"contains_question": {Steps: 1, PerElement: 1},
-		"encode":            {Steps: 1, PerElement: 2},
-		"decode":            {Steps: 1, PerElement: 2},
-		"decode_preserved":  {Steps: 1, PerElement: 2},
-		"reemit":            {Steps: 1, PerElement: 1},
-		"inspect":           {Steps: 1},
-		"release":           {Steps: 2},
-		"move":              {Steps: 0},
-		"copy":              {Steps: 1},
-		"drop":              {Steps: 1},
-		"say":               {Steps: 2},
-		"teach":             {Steps: 2},
-		"refer":             {Steps: 2},
-		"echo":              {Steps: 2},
-		"which":             {Steps: 2},
-		"clarify":           {Steps: 2},
-		"part":              {Steps: 2},
-		"end":               {Steps: 2},
-		"cancel":            {Steps: 2},
-		"submit":            {Steps: 3},
-		"await":             {Steps: 2},
-		"all":               {Steps: 2, PerElement: 1},
-		"any":               {Steps: 2, PerElement: 1},
-		"count":             {Steps: 1, PerElement: 1},
-		"tally":             {Steps: 2, PerElement: 1},
-		"quorum":            {Steps: 1},
-		"majority":          {Steps: 1},
-		"unanimity":         {Steps: 1},
-		"veto":              {Steps: 1},
-		"plan_hedge":        {Steps: 4},
-		"compose_patch":     {Steps: 1},
-		"play_cue":          {Steps: 2},
-		"publish":           {Steps: 2},
-		"checksum":          {Steps: 2, PerElement: 1},
-		"propose":           {Steps: 3},
-		"commit":            {Steps: 4},
-		"preview":           {Steps: 1},
-		"open_writer":       {Steps: 3},
-		"append_writer":     {Steps: 2},
-		"finish_writer":     {Steps: 2},
-		"remember":          {Steps: 2},
-		"recalled":          {Steps: 2},
-		"is_ready":          {Steps: 1},
-		"parse":             {Steps: 2, PerElement: 1},
-		"alloc":             {Steps: 1},
-		"free":              {Steps: 1},
-		"mount":             {Steps: 1},
-	}
+	return maps.Clone(defaultPrimitiveCosts)
 }
 
 // DefaultProfile returns the normative v1 reference conformance profile.

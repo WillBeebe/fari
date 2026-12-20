@@ -5,7 +5,9 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari4/internal/literals"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/syntax/internal/parsepolicy"
 )
 
 var keywords = map[string]spec.TokenKind{
@@ -92,22 +94,7 @@ var keywords = map[string]spec.TokenKind{
 	"move":      spec.TokMove,
 }
 
-var frameKinds = map[string]bool{
-	"say":     true,
-	"part":    true,
-	"end":     true,
-	"cancel":  true,
-	"which":   true,
-	"clarify": true,
-	"echo":    true,
-	"refer":   true,
-	"teach":   true,
-}
-
-var unitSuffixes = []string{
-	"KiB", "MiB", "GiB", "ms",
-	"s", "m", "h", "d", "k", "M", "G", "%",
-}
+var unitSuffixes = literals.Suffixes()
 
 type delimFrame struct {
 	ch        byte // '(', '{', '['
@@ -772,7 +759,7 @@ func matchFrameKind(src []byte, pos int) int {
 	}
 	if i < len(src) && src[i] == '>' {
 		word := string(src[pos+1 : i])
-		if frameKinds[word] {
+		if ok, err := parsepolicy.FrameKind(word); err == nil && ok {
 			return i + 1
 		}
 	}

@@ -1,0 +1,111 @@
+fari 4
+
+# Chapter 05. Empty which is an abstention. Empty refer remains a vote.
+export decision abstains(is_which: Bool, empty: Bool) -> Bool ! {}
+    return is_which and empty
+end
+
+choice ReplyAction
+    ForeignRound
+    DuplicateSender
+    Abstain
+    CountVote
+end
+
+export decision classify_reply(foreign_round: Bool, duplicate: Bool, is_which: Bool, empty: Bool) -> ReplyAction ! {}
+    return match foreign_round | duplicate | abstains(is_which, empty)
+        true | _    | _    -> ForeignRound
+        _    | true | _    -> DuplicateSender
+        _    | _    | true -> Abstain
+        _    | _    | _    -> CountVote
+    end
+end
+
+# Stopping the parent takes priority, even if a child finished during
+# cancellation. A verified reply with no tokens still counts as a winner.
+choice AnyOutcome
+    Fault
+    NoWinner
+    Winner
+end
+
+export decision settle_any(verified: Bool, terminal_fault: Bool) -> AnyOutcome ! {}
+    return match terminal_fault | verified
+        true  | _     -> Fault
+        false | false -> NoWinner
+        false | true  -> Winner
+    end
+end
+
+# Plain threshold tests in the legacy actor API allow zero. Checked
+# majority and unanimity have a separate positive quorum requirement.
+export decision meets_threshold(votes: UInt, threshold: UInt) -> Bool ! {}
+    return votes >= threshold
+end
+
+choice VoteRule
+    Quorum
+    Majority
+    Unanimity
+end
+
+choice VoteOutcome
+    ZeroQuorum
+    ExcessQuorum
+    Passed
+    Failed
+end
+
+# Use the substantive vote count, excluding abstentions, for quorum.
+# The caller supplies the ordering of the match count relative to
+# floor(voters / 2) and voters without doubling counts or rounding ratios.
+export decision evaluate_vote(
+    rule: VoteRule, present: Bool, q: UInt, members: UInt, voters: UInt,
+    support_rank: UInt, half_rank: UInt, total_rank: UInt
+) -> VoteOutcome ! {}
+    return match q == 0 | present | q > members | voters < q | rule
+        true | _     | _    | _    | _         -> ZeroQuorum
+        _    | false | _    | _    | _         -> Failed
+        _    | _     | true | _    | _         -> ExcessQuorum
+        _    | _     | _    | true | _         -> Failed
+        _    | _     | _    | _    | Quorum    -> Passed
+        _    | _     | _    | _    | Majority  -> if support_rank > half_rank then Passed else Failed
+        _    | _     | _    | _    | Unanimity -> if support_rank == total_rank then Passed else Failed
+    end
+end
+
+# The all operator rejects excess replies before scanning sender identities.
+# A contradictory duplicate defeats agreement even if other peers are missing.
+# An empty round can be tallied, but has no agreed word.
+choice RoundAdmission
+    EmptyRound
+    ExcessReplies
+    Collect
+end
+
+export decision admit_round(members: UInt, received: UInt, require_all: Bool) -> RoundAdmission ! {}
+    return match require_all and members == 0 | received > members
+        true | _    -> EmptyRound
+        _    | true -> ExcessReplies
+        _    | _    -> Collect
+    end
+end
+
+choice Settlement
+    Missing
+    Disagreement
+    Agreed
+end
+
+export decision settle_all(members: UInt, distinct: UInt, conflict: Bool, same_payload: Bool) -> Settlement ! {}
+    return match conflict | distinct < members | same_payload
+        true | _    | _     -> Disagreement
+        _    | true | _     -> Missing
+        _    | _    | false -> Disagreement
+        _    | _    | _     -> Agreed
+    end
+end
+
+export decision has_veto(support: UInt) -> Bool ! {}
+    return meets_threshold(support, 1)
+end

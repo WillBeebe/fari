@@ -5,22 +5,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/syntaxpolicy"
 	"github.com/WillBeebe/fari/wire/grammar"
-)
-
-// valKind tracks the inferred compile-time kind of a Fari 2 value (docs/fari2.md §6.3).
-// Values still erase to canonical symbol slices on the wire with no tag bits.
-type valKind uint8
-
-const (
-	kindUntagged valKind = iota // glyph literal, wire receipt, memory loop binding
-	kindPlain                   // unsigned decimal integer literal (uint64)
-	kindPercent                 // whole percent points (%)
-	kindDuration                // milliseconds (ms, s, m, h, d)
-	kindCount                   // decimal counts (k, M, G)
-	kindSize                    // binary sizes (KiB, MiB, GiB)
-	kindText                    // string literal (including "")
-	kindBool                    // boolean literal or result (<00> false, <01> true)
 )
 
 func (k valKind) String() string {
@@ -42,30 +28,6 @@ func (k valKind) String() string {
 	default:
 		return "untagged word"
 	}
-}
-
-func (k valKind) isNumeric() bool {
-	return k >= kindPlain && k <= kindSize
-}
-
-type unitSpec struct {
-	kind valKind
-	mult uint64
-}
-
-var unitSpecs = map[string]unitSpec{
-	"%":   {kindPercent, 1},
-	"ms":  {kindDuration, 1},
-	"s":   {kindDuration, 1_000},
-	"m":   {kindDuration, 60_000},
-	"h":   {kindDuration, 3_600_000},
-	"d":   {kindDuration, 86_400_000},
-	"k":   {kindCount, 1_000},
-	"M":   {kindCount, 1_000_000},
-	"G":   {kindCount, 1_000_000_000},
-	"KiB": {kindSize, 1024},
-	"MiB": {kindSize, 1048576},
-	"GiB": {kindSize, 1073741824},
 }
 
 type inputForm uint8
@@ -234,28 +196,17 @@ type matchRow struct {
 }
 
 // fari2Reserved holds the 98 reserved keywords under "fari 2" (docs/fari2.md §5.1).
-var fari2Reserved = map[string]bool{
-	"fari": true, "input": true, "memory": true, "codec": true, "gorilla": true,
-	"retain": true, "page": true, "persist": true, "set": true, "phrases": true,
-	"refrain": true, "depth": true, "return": true, "encore": true, "repeat": true,
-	"for": true, "in": true, "last": true, "break": true, "if": true, "else": true,
-	"end": true, "expect": true, "match": true, "fail": true, "serve": true,
-	"remember": true, "recalled": true, "supervisor": true, "under": true,
-	"restarts": true, "spawn": true, "as": true, "when": true, "receives": true,
-	"reply": true, "confident": true, "pause": true, "resume": true, "migrate": true,
-	"to": true, "send": true, "await": true, "all": true, "any": true, "none": true,
-	"count": true, "of": true, "within": true, "replied": true, "members": true,
-	"index": true, "previous": true, "observation": true, "decision": true,
-	"starts": true, "ends": true, "contains": true, "empty": true, "after": true,
-	"and": true, "or": true, "not": true, "plus": true, "minus": true, "times": true,
-	"divided": true, "percent": true, "min": true, "max": true, "between": true,
-	"grant": true, "deny": true, "defer": true, "escalate": true, "unless": true,
-	"because": true, "recourse": true, "prefer": true, "over": true, "best": true,
-	"by": true, "highest": true, "lowest": true, "tiebreak": true, "first": true,
-	"lexical": true, "rest": true, "quorum": true, "majority": true,
-	"unanimous": true, "veto": true, "abstain": true, "tally": true,
-	"true": true, "false": true, "lower": true, "trim": true,
-}
+var fari2Reserved = func() map[string]bool {
+	words, err := syntaxpolicy.ReservedWords()
+	if err != nil {
+		panic(err) // invalid compiled-in constants
+	}
+	reserved := make(map[string]bool, len(words))
+	for _, w := range words {
+		reserved[w] = true
+	}
+	return reserved
+}()
 
 var (
 	singleSegRoute = regexp.MustCompile(`^/([a-z][a-z0-9_]*)$`)
@@ -464,14 +415,4 @@ func (c *compiler) addWork(l line, delta uint64) error {
 	}
 	c.work = int(total)
 	return nil
-}
-
-func (c *compiler) valueCountForKind(vk valKind) int {
-	if vk == kindBool {
-		return 1
-	}
-	if vk.isNumeric() {
-		return 16
-	}
-	return c.lim.InputSymbols
 }

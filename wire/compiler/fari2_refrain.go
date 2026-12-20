@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/syntaxpolicy"
 	"github.com/WillBeebe/fari/wire/grammar"
 )
 
@@ -182,88 +183,53 @@ func (c *compiler) parseRefrain(l line, toks []tok) error {
 }
 
 func rejectRefrainImpureHead(l line) error {
-	if len(l.text) == 0 {
+	head := l.text
+	if i := strings.IndexAny(head, " \t"); i >= 0 {
+		head = head[:i]
+	}
+	return checkRefrainOp(l, head, false, isWordHead(l.text, "if recalled"))
+}
+
+func checkRefrainOp(l line, op string, parsed, recalled bool) error {
+	verdict, err := syntaxpolicy.CheckPurity(op, parsed, recalled)
+	if err != nil && !parsed {
+		// Identifiers and malformed source outside the keyword alphabet
+		// still need the ordinary parser's diagnostics.
 		return nil
 	}
-	switch l.text[0] {
-	case 'm':
-		if isWordHead(l.text, "memory") {
-			return l.err("memory declarations are not allowed inside a refrain")
-		}
-		if isWordHead(l.text, "migrate") {
-			return l.err("actor operation %q is not allowed inside a refrain", "migrate")
-		}
-	case 's':
-		if isWordHead(l.text, "serve") {
-			return l.err("serve is not allowed inside a refrain")
-		}
-		for _, aw := range [3]string{"spawn", "supervisor", "send"} {
-			if isWordHead(l.text, aw) {
-				return l.err("actor operation %q is not allowed inside a refrain", aw)
-			}
-		}
-	case 'r':
-		if isWordHead(l.text, "remember") {
-			return l.err("remember is not allowed inside a refrain")
-		}
-		for _, aw := range [2]string{"reply", "resume"} {
-			if isWordHead(l.text, aw) {
-				return l.err("actor operation %q is not allowed inside a refrain", aw)
-			}
-		}
-	case 'i':
-		if strings.HasPrefix(l.text, "if recalled") && (len(l.text) == len("if recalled") || l.text[len("if recalled")] == ' ' || l.text[len("if recalled")] == '\t') {
-			return l.err("if recalled is not allowed inside a refrain")
-		}
-	case 'w':
-		if isWordHead(l.text, "when") {
-			return l.err("actor operation %q is not allowed inside a refrain", "when")
-		}
-	case 'a':
-		for _, aw := range [2]string{"await", "abstain"} {
-			if isWordHead(l.text, aw) {
-				return l.err("actor operation %q is not allowed inside a refrain", aw)
-			}
-		}
-	case 't':
-		if isWordHead(l.text, "tally") {
-			return l.err("actor operation %q is not allowed inside a refrain", "tally")
-		}
-	case 'p':
-		if isWordHead(l.text, "pause") {
-			return l.err("actor operation %q is not allowed inside a refrain", "pause")
-		}
+	switch verdict {
+	case syntaxpolicy.PurityAllowed:
+		return nil
+	case syntaxpolicy.PurityActorOperation:
+		return l.err("actor operation %q is not allowed inside a refrain", op)
+	case syntaxpolicy.PurityRecall:
+		return l.err("if recalled is not allowed inside a refrain")
+	case syntaxpolicy.PurityFrameSend:
+		return l.err("frame sends are not allowed inside a refrain")
+	case syntaxpolicy.PurityServe:
+		return l.err("serve is not allowed inside a refrain")
+	case syntaxpolicy.PurityMemoryDeclaration:
+		return l.err("memory declarations are not allowed inside a refrain")
+	case syntaxpolicy.PurityRemember:
+		return l.err("remember is not allowed inside a refrain")
+	case syntaxpolicy.PurityRecent:
+		return l.err("for ... in last is not allowed inside a refrain")
+	case syntaxpolicy.PurityRuling:
+		return l.err("rulings are not allowed inside a refrain")
+	case syntaxpolicy.PurityLadder:
+		return l.err("recourse ladders are not allowed inside a refrain")
+	case syntaxpolicy.PurityDecisionBlock:
+		return l.err("decision blocks are not allowed inside a refrain")
+	case syntaxpolicy.PurityNestedRefrain:
+		return l.err("nested refrain declarations are not allowed")
+	default:
+		return l.err("operation %q is not allowed inside a refrain", op)
 	}
-	return nil
 }
 
 func checkRefrainPureInstr(ins *instruction) error {
-	switch ins.op {
-	case "rest", "bind", "match_bind", "match_stmt", "else", "end", "repeat", "break", "expect", "fail", "encore", "return":
-	case "if":
-		if ins.threshold != "" {
-			return ins.err("if recalled is not allowed inside a refrain")
-		}
-	case "send":
-		return ins.err("frame sends are not allowed inside a refrain")
-	case "serve":
-		return ins.err("serve is not allowed inside a refrain")
-	case "memory":
-		return ins.err("memory declarations are not allowed inside a refrain")
-	case "remember":
-		return ins.err("remember is not allowed inside a refrain")
-	case "recent":
-		return ins.err("for ... in last is not allowed inside a refrain")
-	case "ruling":
-		return ins.err("rulings are not allowed inside a refrain")
-	case "recourse_ladder":
-		return ins.err("recourse ladders are not allowed inside a refrain")
-	case "decision":
-		return ins.err("decision blocks are not allowed inside a refrain")
-	case "refrain":
-		return ins.err("nested refrain declarations are not allowed")
-	default:
-		return ins.err("operation %q is not allowed inside a refrain", ins.op)
+	if err := checkRefrainOp(ins.line, ins.op, true, ins.threshold != ""); err != nil {
+		return err
 	}
 	for idx := range ins.matchRows {
 		row := &ins.matchRows[idx]
@@ -317,31 +283,17 @@ func checkNoStrayBreak(ir []*instruction) error {
 }
 
 func stmtTerminates(ins *instruction) (terminates, mayBreak bool) {
-	switch ins.op {
-	case "return":
-		return true, false
-	case "fail":
-		if ins.cond == nil {
-			return true, false
-		}
-	case "break":
-		return false, true
+	exit, err := syntaxpolicy.StatementExit(ins.op, ins.cond != nil)
+	if err != nil {
+		return false, false
 	}
-	return false, false
+	return exit == syntaxpolicy.ExitStops, exit == syntaxpolicy.ExitBreaks
 }
 
 func mustTerminateIR(ir []*instruction) (terminates, mayBreak bool) {
 	for k := 0; k < len(ir); k++ {
 		ins := ir[k]
 		switch ins.op {
-		case "return":
-			return true, mayBreak
-		case "fail":
-			if ins.cond == nil {
-				return true, mayBreak
-			}
-		case "break":
-			return false, true
 		case "if":
 			elseIdx, endIdx := findBlockBounds(ir, k)
 			if elseIdx < 0 {
@@ -392,6 +344,11 @@ func mustTerminateIR(ir []*instruction) (terminates, mayBreak bool) {
 				}
 			} else if bt {
 				return true, mayBreak
+			}
+		default:
+			term, brk := stmtTerminates(ins)
+			if term || brk {
+				return term, mayBreak || brk
 			}
 		}
 	}
@@ -620,20 +577,6 @@ func hasBaseCaseIR(ir []*instruction) (baseCase, mayFall, mayBreak bool) {
 	for k := 0; k < len(ir); k++ {
 		ins := ir[k]
 		switch ins.op {
-		case "return":
-			return exprSelfCalls(ins.expr) == 0, false, mayBreak
-		case "fail":
-			if condSelfCalls(ins.cond) > 0 {
-				return false, false, mayBreak
-			}
-			if exprSelfCalls(ins.expr) == 0 {
-				return true, ins.cond != nil, mayBreak
-			}
-			if ins.cond == nil {
-				return false, false, mayBreak
-			}
-		case "break":
-			return false, false, true
 		case "if":
 			if condSelfCalls(ins.cond) > 0 {
 				return false, false, mayBreak
@@ -728,8 +671,9 @@ func hasBaseCaseIR(ir []*instruction) (baseCase, mayFall, mayBreak bool) {
 				return false, false, mayBreak
 			}
 		default:
-			if exprSelfCalls(ins.expr) > 0 || exprSelfCalls(ins.reason) > 0 || condSelfCalls(ins.cond) > 0 {
-				return false, false, mayBreak
+			base, falls, brk := stmtHasBaseCase(ins)
+			if base || !falls {
+				return base, falls, mayBreak || brk
 			}
 		}
 	}
@@ -737,25 +681,12 @@ func hasBaseCaseIR(ir []*instruction) (baseCase, mayFall, mayBreak bool) {
 }
 
 func stmtHasBaseCase(ins *instruction) (baseCase, mayFall, mayBreak bool) {
-	switch ins.op {
-	case "return":
-		return exprSelfCalls(ins.expr) == 0, false, false
-	case "fail":
-		if condSelfCalls(ins.cond) > 0 {
-			return false, false, false
-		}
-		if exprSelfCalls(ins.expr) == 0 {
-			return true, ins.cond != nil, false
-		}
-		return false, ins.cond != nil, false
-	case "break":
-		return false, false, true
-	default:
-		if exprSelfCalls(ins.expr) > 0 || exprSelfCalls(ins.reason) > 0 || condSelfCalls(ins.cond) > 0 {
-			return false, false, false
-		}
-		return false, true, false
+	paths, err := syntaxpolicy.BasePaths(ins.op, ins.cond != nil, condSelfCalls(ins.cond) != 0,
+		exprSelfCalls(ins.expr) != 0, exprSelfCalls(ins.reason) != 0)
+	if err != nil {
+		return false, false, false
 	}
+	return paths.Base(), paths.Falls(), paths.ExitsLoop()
 }
 
 type refrainCheckState struct {
@@ -794,7 +725,7 @@ func (c *compiler) checkRefrainKinds(callLine line, d *refrainDecl, argKinds []v
 		if err != nil {
 			return kindUntagged, wrap(err)
 		}
-		if rk2 != kindUntagged && rk2 != rk1 {
+		if _, ok := mergeKinds(rk1, rk2); !ok {
 			return kindUntagged, wrap(d.line.err("refrain %q returns incompatible kinds %s and %s", d.name, rk1, rk2))
 		}
 	}
@@ -879,7 +810,7 @@ func (c *compiler) checkRefrainExpr(st *refrainCheckState, l line, env map[strin
 		if err != nil {
 			return kindUntagged, err
 		}
-		if k.isNumeric() || k == kindBool {
+		if !k.canInspectText() {
 			return kindUntagged, l.err("text operator cannot inspect %s", k)
 		}
 		if e.kind == exprCountOf {
@@ -919,14 +850,16 @@ func (c *compiler) checkRefrainExpr(st *refrainCheckState, l line, env map[strin
 			for i, ak := range aks {
 				want := st.argKinds[i]
 				if want != kindUntagged {
-					if ak != kindUntagged && ak != want {
+					if _, ok := mergeKinds(want, ak); !ok {
 						return kindUntagged, l.err("recursive call to refrain %q argument %d has kind %s, expected %s", st.d.name, i+1, ak, want)
 					}
-				} else if ak != kindUntagged {
-					if prev := st.inferredSelfArgs[i]; prev != kindUntagged && prev != ak {
+				} else {
+					prev := st.inferredSelfArgs[i]
+					merged, ok := mergeKinds(prev, ak)
+					if !ok {
 						return kindUntagged, l.err("recursive call to refrain %q argument %d mixes kinds %s and %s", st.d.name, i+1, prev, ak)
 					}
-					st.inferredSelfArgs[i] = ak
+					st.inferredSelfArgs[i] = merged
 				}
 			}
 			return st.selfRet, nil
@@ -972,7 +905,7 @@ func (c *compiler) checkRefrainCond(st *refrainCheckState, l line, env map[strin
 		if err != nil {
 			return err
 		}
-		if xk.isNumeric() || xk == kindBool {
+		if !xk.canInspectText() {
 			return l.err("set test %s cannot inspect %s", cd.op, xk)
 		}
 		return nil
@@ -1013,7 +946,7 @@ func (c *compiler) checkRefrainCells(st *refrainCheckState, l line, env map[stri
 				return err
 			}
 		case cellSet:
-			if ck.isNumeric() || ck == kindBool {
+			if !ck.canInspectText() {
 				return l.err("set test %s cannot inspect %s", cell.op, ck)
 			}
 		}
@@ -1046,12 +979,11 @@ func (c *compiler) checkRefrainStmt(st *refrainCheckState, env map[string]valKin
 		if err != nil {
 			return err
 		}
-		if vk != kindUntagged {
-			if st.retKind != kindUntagged && st.retKind != vk {
-				return ins.line.err("refrain %q returns incompatible kinds %s and %s", st.d.name, st.retKind, vk)
-			}
-			st.retKind = vk
+		merged, ok := mergeKinds(st.retKind, vk)
+		if !ok {
+			return ins.line.err("refrain %q returns incompatible kinds %s and %s", st.d.name, st.retKind, vk)
 		}
+		st.retKind = merged
 	case "fail":
 		if ins.cond != nil {
 			if err := c.checkRefrainCond(st, ins.line, env, ins.cond); err != nil {
@@ -1062,7 +994,7 @@ func (c *compiler) checkRefrainStmt(st *refrainCheckState, env map[string]valKin
 		if err != nil {
 			return err
 		}
-		if mk == kindBool {
+		if !mk.canBeMessage() {
 			return ins.line.err("fail requires text, not bool")
 		}
 	case "expect":
@@ -1074,7 +1006,7 @@ func (c *compiler) checkRefrainStmt(st *refrainCheckState, env map[string]valKin
 			if err != nil {
 				return err
 			}
-			if rk == kindBool {
+			if !rk.canBeMessage() {
 				return ins.line.err("because requires text, not bool")
 			}
 		}
@@ -1101,7 +1033,7 @@ func (c *compiler) checkRefrainStmt(st *refrainCheckState, env map[string]valKin
 				if err != nil {
 					return err
 				}
-				if fk == kindBool {
+				if !fk.canBeMessage() {
 					return row.line.err("fail requires text, not bool")
 				}
 				continue
@@ -1110,15 +1042,14 @@ func (c *compiler) checkRefrainStmt(st *refrainCheckState, env map[string]valKin
 			if err != nil {
 				return err
 			}
-			if vk != kindUntagged {
-				if boundKind != kindUntagged && boundKind != vk {
-					if row.isRecourse {
-						return row.line.err("match recourse returns incompatible kind %s (expected %s)", vk, boundKind)
-					}
-					return row.line.err("match rows return incompatible kinds %s and %s", boundKind, vk)
+			merged, ok := mergeKinds(boundKind, vk)
+			if !ok {
+				if row.isRecourse {
+					return row.line.err("match recourse returns incompatible kind %s (expected %s)", vk, boundKind)
 				}
-				boundKind = vk
+				return row.line.err("match rows return incompatible kinds %s and %s", boundKind, vk)
 			}
+			boundKind = merged
 		}
 		env[ins.name] = boundKind
 	case "match_stmt":

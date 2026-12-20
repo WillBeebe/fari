@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,50 +49,56 @@ func checkTestModule(t *testing.T, src string, target spec.TargetKind) *spec.Mod
 }
 
 func TestTargetCapsForAndEffectMasks(t *testing.T) {
+	jsKeys := []string{"__proto__", "constructor", "prototype"}
+	pyKeys := []string{"__class__", "__dict__"}
+	const motion = EffectBitFail | EffectBitClock | EffectBitPresent | EffectBitPlay
 	cases := []struct {
-		target      spec.TargetKind
-		supported   bool
-		nativeU64   bool
-		boolIsInt   bool
-		switchTable bool
-		reserved    []string
-		allowFail   bool
-		allowSend   bool
+		target                            spec.TargetKind
+		nativeU64, boolIsInt, switchTable bool
+		reserved                          []string
+		mask                              uint32
 	}{
-		{spec.TargetGoLibrary, true, true, false, true, nil, true, false},
-		{spec.TargetGoExec, true, true, false, true, nil, true, true},
-		{spec.TargetGoHTML, true, true, false, true, nil, true, false},
-		{spec.TargetSwift, true, true, false, true, nil, true, false},
-		{spec.TargetJS, true, false, false, true, []string{"__proto__", "constructor", "prototype"}, true, false},
-		{spec.TargetPython, true, true, true, true, []string{"__class__", "__dict__"}, true, false},
-		{spec.TargetWeb, true, false, false, true, []string{"__proto__", "constructor", "prototype"}, true, false},
-		{spec.TargetCSS, true, false, false, false, nil, false, false},
-		{spec.TargetCheck, true, true, false, true, nil, true, true},
-		{spec.TargetRust, false, false, false, false, nil, false, false},
+		{spec.TargetGoLibrary, true, false, true, nil, EffectMaskPureLibrary},
+		{spec.TargetGoExec, true, false, true, nil, EffectMaskGoExec},
+		{spec.TargetGoHTML, true, false, true, nil, EffectMaskPureLibrary},
+		{spec.TargetGoCustody, true, false, false, nil, EffectMaskGoCustody},
+		{spec.TargetSwift, true, false, true, nil, EffectMaskPureLibrary},
+		{spec.TargetJS, false, false, true, jsKeys, EffectMaskPureLibrary},
+		{spec.TargetPython, true, true, true, pyKeys, EffectMaskPureLibrary},
+		{spec.TargetWeb, false, false, true, jsKeys, EffectBitFail | EffectBitPresent},
+		{spec.TargetGame, false, false, true, jsKeys, motion},
+		{spec.TargetCanvas, false, false, true, jsKeys, motion},
+		{spec.TargetAnimation, false, false, true, jsKeys, motion},
+		{spec.TargetCSS, false, false, false, nil, 0},
+		{spec.TargetCheck, true, false, true, nil, EffectMaskAll},
+		{spec.TargetPlay, true, false, true, nil, EffectMaskAll},
+	}
+	// Stable bit order in the public TargetCaps mask.
+	effects := []spec.EffectKind{
+		spec.EffRead, spec.EffPropose, spec.EffCommit, spec.EffSend, spec.EffAwait,
+		spec.EffSupervise, spec.EffClock, spec.EffPresent, spec.EffPlay, spec.EffRecord,
+		spec.EffPublish, spec.EffFail, spec.EffRelease,
 	}
 	for _, tc := range cases {
 		caps, diag := TargetCapsFor(tc.target)
-		if tc.supported && diag != nil {
+		if diag != nil {
 			t.Fatalf("TargetCapsFor(%s) unexpected error: %v", tc.target, diag)
 		}
-		if !tc.supported {
-			if diag == nil || diag.Code != spec.ErrTarget {
-				t.Fatalf("TargetCapsFor(%s) expected ErrTarget, got %v", tc.target, diag)
+		if !caps.Supported || caps.Target != tc.target || caps.HasNativeU64 != tc.nativeU64 ||
+			caps.BoolIsInt != tc.boolIsInt || caps.SupportsSwitchTable != tc.switchTable ||
+			!slices.Equal(caps.ReservedKeys, tc.reserved) || caps.EffectMask != tc.mask {
+			t.Fatalf("TargetCapsFor(%s) caps mismatch: %+v, want %+v", tc.target, caps, tc)
+		}
+		for i, effect := range effects {
+			bit, known := EffectBitOf(effect)
+			if !known || bit != 1<<i {
+				t.Fatalf("effect %s: expected bit %d, got %#x", effect, i, bit)
 			}
-			continue
-		}
-		if caps.HasNativeU64 != tc.nativeU64 || caps.BoolIsInt != tc.boolIsInt || caps.SupportsSwitchTable != tc.switchTable {
-			t.Fatalf("TargetCapsFor(%s) caps mismatch: %+v", tc.target, caps)
-		}
-		if caps.AllowsEffect(spec.EffFail) != tc.allowFail {
-			t.Fatalf("TargetCapsFor(%s) EffFail = %v, want %v", tc.target, caps.AllowsEffect(spec.EffFail), tc.allowFail)
-		}
-		if caps.AllowsEffect(spec.EffSend) != tc.allowSend {
-			t.Fatalf("TargetCapsFor(%s) EffSend = %v, want %v", tc.target, caps.AllowsEffect(spec.EffSend), tc.allowSend)
-		}
-		for _, k := range tc.reserved {
-			if !caps.IsReservedKey(k) {
-				t.Fatalf("TargetCapsFor(%s) missing reserved key %q", tc.target, k)
+			allowed := tc.mask&bit != 0
+			mod := &spec.ModuleIR{Refrains: []spec.RefrainIR{{Name: "probe", Effects: spec.NewEffectRow([]spec.Effect{{Kind: effect}}, "")}}}
+			diag := CheckTargetEffects(mod, caps)
+			if caps.AllowsEffect(effect) != allowed || (diag == nil) != allowed {
+				t.Errorf("target %s, effect %s: want allowed=%t, got %v", tc.target, effect, allowed, diag)
 			}
 		}
 		// Mutating returned ReservedKeys slice must not corrupt future TargetCapsFor calls.
@@ -102,6 +109,31 @@ func TestTargetCapsForAndEffectMasks(t *testing.T) {
 				t.Fatalf("TargetCapsFor(%s) shared mutable ReservedKeys slice", tc.target)
 			}
 		}
+	}
+}
+
+func TestTargetPolicyUnknownNames(t *testing.T) {
+	for _, target := range []spec.TargetKind{spec.TargetRust, "", "unknown", "é", spec.TargetKind(strings.Repeat("x", 33))} {
+		caps, d := TargetCapsFor(target)
+		if d == nil || d.Code != spec.ErrTarget || caps.Supported || caps.Target != target || caps.EffectMask != 0 {
+			t.Fatalf("TargetCapsFor(%q) expected unsupported, got %+v, %v", target, caps, d)
+		}
+		if (target == spec.TargetRust) != strings.Contains(d.Message, "not implemented") {
+			t.Errorf("wrong target diagnostic for %q: %v", target, d)
+		}
+	}
+	// Before self-hosting the direct emitters checked a list of rejected
+	// built-ins. A backend plan instead needs a known, permitted capability.
+	mod := &spec.ModuleIR{Refrains: []spec.RefrainIR{{Name: "probe", Effects: spec.NewEffectRow([]spec.Effect{{Kind: "extension"}}, "")}}}
+	if _, d := CheckTargetAdmission(mod, spec.TargetGoLibrary); d == nil || d.Code != spec.ErrTarget {
+		t.Fatalf("backend plan should reject unknown effect: %v", d)
+	}
+	if d := checkModuleEffects(mod, spec.TargetGoLibrary, "go_library"); d != nil {
+		t.Fatalf("direct emitter should filter built-in effects only: %v", d)
+	}
+	mod.Refrains[0].Effects = spec.NewEffectRow([]spec.Effect{{Kind: spec.EffSend}, {Kind: spec.EffClock}}, "")
+	if _, d := EmitSwiftLibrary(mod, SwiftOptions{}); d == nil || d.Message != `swift_library target does not support effect "clock" in probe` {
+		t.Fatalf("unexpected Swift diagnostic: %v", d)
 	}
 }
 

@@ -219,3 +219,31 @@ func TestScriptTallyUnanimousWithAbstainLateFailAndOverflowSafeMajority(t *testi
 		t.Fatalf("all-abstain must not pass unanimous: got (%v, %v)", ok, err)
 	}
 }
+
+// The legacy API treats an unreachable quorum as false and permits a
+// plain zero threshold. Keep those contracts when sharing the Fari 4 rule.
+func TestActorVoteBoundaries(t *testing.T) {
+	word := []uint16{7}
+	for members := 0; members <= 8; members++ {
+		for cast := 0; cast <= members; cast++ {
+			for yes := 0; yes <= cast; yes++ {
+				tally := Tally{members: members, cast: cast, votes: map[string]int{voteKey(word): yes}}
+				if tally.Veto(word) != (yes > 0) {
+					t.Fatalf("veto with %d votes", yes)
+				}
+				for _, q := range []uint64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ^uint64(0)} {
+					majority, mErr := tally.Majority(word, q)
+					unanimous, uErr := tally.Unanimous(word, q)
+					quorum := uint64(cast) >= q
+					eligible := q > 0 && quorum
+					if tally.Quorum(q) != quorum || tally.QuorumWord(word, q) != (uint64(yes) >= q) ||
+						(mErr != nil) != (q == 0) || (uErr != nil) != (q == 0) ||
+						majority != (eligible && 2*yes > cast) || unanimous != (eligible && yes == cast) {
+						t.Fatalf("members=%d cast=%d yes=%d quorum=%d majority=%t (%v) unanimous=%t (%v)",
+							members, cast, yes, q, majority, mErr, unanimous, uErr)
+					}
+				}
+			}
+		}
+	}
+}

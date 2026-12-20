@@ -1,9 +1,11 @@
 package core
 
 import (
-	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"math"
 	"math/big"
+
+	"github.com/WillBeebe/fari/wire/fari4/core/internal/corepolicy"
+	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
 // prefer, and contains expressions (Chapters 03, 04, 06, 08).
@@ -77,66 +79,97 @@ func (c *checker) checkBinaryExpr(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprI
 	return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: lTy, Span: e.Span}, lTy
 }
 
+// A printable string literal can spell a UTF-8 operand when compared against a
+// UTF-8 value, matching typed bindings and literal patterns. Raw bytes stay distinct.
+func utf8ExpectedForCompare(other spec.Type) spec.Type {
+	if tb, ok := other.(*spec.TBytes); ok && tb.Kind == spec.BytesUtf8 {
+		return tb
+	}
+	return nil
+}
+
 func (c *checker) checkCompareOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, spec.Type) {
-	lIR, lTy := c.synthExpr(e.Left, ctx)
-	rIR, rTy := c.synthExpr(e.Right, ctx)
-	lIn, lLbl := spec.UnwrapLabel(c.resolveType(lTy, ctx.k))
-	rIn, rLbl := spec.UnwrapLabel(c.resolveType(rTy, ctx.k))
+	_, leftStr := e.Left.(*spec.StringLitExpr)
+	_, rightStr := e.Right.(*spec.StringLitExpr)
+
+	var lIR, rIR spec.ExprIR
+	var lTy, rTy spec.Type
+	var lIn, rIn spec.Type
+	var lLbl, rLbl spec.Label
+
+	if leftStr && !rightStr {
+		rIR, rTy = c.synthExpr(e.Right, ctx)
+		rIn, rLbl = spec.UnwrapLabel(c.resolveType(rTy, ctx.k))
+		lIR, lTy = c.elaborateExpr(e.Left, ctx, utf8ExpectedForCompare(rIn))
+		lIn, lLbl = spec.UnwrapLabel(c.resolveType(lTy, ctx.k))
+	} else {
+		lIR, lTy = c.synthExpr(e.Left, ctx)
+		lIn, lLbl = spec.UnwrapLabel(c.resolveType(lTy, ctx.k))
+		var rExpected spec.Type
+		if rightStr {
+			rExpected = utf8ExpectedForCompare(lIn)
+		}
+		rIR, rTy = c.elaborateExpr(e.Right, ctx, rExpected)
+		rIn, rLbl = spec.UnwrapLabel(c.resolveType(rTy, ctx.k))
+		if leftStr && rightStr {
+			if bl, ok := lIn.(*spec.TBytes); ok && bl.Kind == spec.BytesAscii {
+				if exp := utf8ExpectedForCompare(rIn); exp != nil {
+					lIR, lTy = c.elaborateExpr(e.Left, ctx, exp)
+					lIn, lLbl = spec.UnwrapLabel(c.resolveType(lTy, ctx.k))
+				}
+			}
+		}
+	}
 	resLbl := lLbl.Meet(rLbl).Meet(ctx.pc)
 	resTy := spec.WrapLabel(&spec.TPrim{Kind: spec.PrimBool}, resLbl)
 
-	// Chapter 01 line 13: legacy `answer == call` on receipt names elaborates to same_tokens.
-	if e.Op == "==" || e.Op == "!=" {
-		if _, okL := lIn.(*spec.TRef); okL {
-			if _, okR := rIn.(*spec.TRef); okR {
-				op := "same_tokens"
-				if e.Op == "!=" {
-					op = "neq_tokens"
-				}
-				return &spec.IRPrim{Op: op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-			}
-		}
-	}
+	ir := &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}
 
-	// Comparing two Quantities: must have the SAME dimension (T03-08 admit 1s == 1000ms; T03-09 F4-UNIT).
-	if ql, okL := lIn.(*spec.TQuantity); okL {
-		if qr, okR := rIn.(*spec.TQuantity); okR {
-			if d := c.unifyDim(ql.Dim, qr.Dim, e.Span); d != nil {
-				c.addDiag(d)
-			}
-			return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-		}
-	}
-
-	// Comparing two Bytes/Ascii/Utf8 of same BytesKind or two Seqs of compatible elem type.
-	if bl, okL := lIn.(*spec.TBytes); okL {
-		if br, okR := rIn.(*spec.TBytes); okR && bl.Kind == br.Kind {
-			return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-		}
-	}
-	if sl, okL := lIn.(*spec.TSeq); okL {
-		if sr, okR := rIn.(*spec.TSeq); okR {
-			if d := c.unify(sl.Elem, sr.Elem, ctx.k, ctx.facts, e.Span); d == nil {
-				reqPred := spec.PredEq
-				if e.Op != "==" && e.Op != "!=" {
-					reqPred = spec.PredOrd
-				}
-				if !c.typeSatisfiesPredicate(sl.Elem, reqPred) {
-					c.addDiag(spec.NewDiag(spec.ErrKind, e.Span, "sequence element type %s does not satisfy %s", sl.Elem, reqPred))
-				}
-				return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-			}
-		}
-	}
-
-	// General comparison: unify types (distinct opaque TaskId vs ActorId -> F4-TYPE T01-09; 65 vs "A" -> F4-TYPE T06-02).
-	if d := c.unify(lIn, rIn, ctx.k, ctx.facts, e.Span); d != nil {
-		c.addDiag(d)
-		return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
+	_, leftRef := lIn.(*spec.TRef)
+	_, rightRef := rIn.(*spec.TRef)
+	ql, _ := lIn.(*spec.TQuantity)
+	qr, _ := rIn.(*spec.TQuantity)
+	bl, _ := lIn.(*spec.TBytes)
+	br, _ := rIn.(*spec.TBytes)
+	sl, _ := lIn.(*spec.TSeq)
+	sr, _ := rIn.(*spec.TSeq)
+	plan, err := corepolicy.ComparisonRule(e.Op, leftRef && rightRef, ql != nil && qr != nil,
+		bl != nil && br != nil && bl.Kind == br.Kind, sl != nil && sr != nil)
+	if err != nil {
+		c.addDiag(spec.NewDiag(spec.ErrType, e.Span, "invalid comparison operator %q: %v", e.Op, err))
+		return ir, resTy
 	}
 	reqPred := spec.PredEq
-	if e.Op != "==" && e.Op != "!=" {
+	if plan.Ordered() {
 		reqPred = spec.PredOrd
+	}
+	switch plan.Action() {
+	case corepolicy.CompareActionSameTokens:
+		ir.Op = "same_tokens"
+		return ir, resTy
+	case corepolicy.CompareActionDifferentTokens:
+		ir.Op = "neq_tokens"
+		return ir, resTy
+	case corepolicy.CompareActionUnifyDimensions:
+		if d := c.unifyDim(ql.Dim, qr.Dim, e.Span); d != nil {
+			c.addDiag(d)
+		}
+		return ir, resTy
+	case corepolicy.CompareActionCompareBytes:
+		return ir, resTy
+	case corepolicy.CompareActionCompareElements:
+		// Incompatible elements fall through to whole-type unification for diagnostics.
+		if d := c.unify(sl.Elem, sr.Elem, ctx.k, ctx.facts, e.Span); d == nil {
+			if !c.typeSatisfiesPredicate(sl.Elem, reqPred) {
+				c.addDiag(spec.NewDiag(spec.ErrKind, e.Span, "sequence element type %s does not satisfy %s", sl.Elem, reqPred))
+			}
+			return ir, resTy
+		}
+	}
+
+	if d := c.unify(lIn, rIn, ctx.k, ctx.facts, e.Span); d != nil {
+		c.addDiag(d)
+		return ir, resTy
 	}
 	resolved := c.resolveType(lIn, ctx.k)
 	if !c.typeSatisfiesPredicate(resolved, reqPred) {
@@ -147,7 +180,61 @@ func (c *checker) checkCompareOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR
 			resolved, e.Op, reqPred,
 		))
 	}
-	return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
+	return ir, resTy
+}
+
+// Keep symbolic bounds and clock identities on the host. The Fari rule chooses
+// the valid operation, including where a Fin<N> can stand for [0, N-1].
+type arithmeticOperand struct {
+	kind     corepolicy.Operand
+	quantity *spec.TQuantity
+	instant  *spec.TInstant
+}
+
+func arithmeticInput(t spec.Type) arithmeticOperand {
+	switch x := t.(type) {
+	case *spec.TInstant:
+		return arithmeticOperand{kind: corepolicy.OperandTimePoint, instant: x}
+	case *spec.TQuantity:
+		return arithmeticOperand{kind: corepolicy.OperandAmount, quantity: x}
+	case *spec.TFin:
+		return arithmeticOperand{kind: corepolicy.OperandFiniteIndex, quantity: spec.NewRange(spec.NatConst(0), x.N.Sub(spec.NatConst(1)))}
+	default:
+		return arithmeticOperand{kind: corepolicy.OperandNonNumeric}
+	}
+}
+
+// quantityDimension executes the unit rule on symbolic dimensions. The bool
+// tells infix arithmetic whether to continue with interval proofs.
+func (c *checker) quantityDimension(name string, rule corepolicy.Arithmetic, checked bool, left, right spec.Dim, span spec.Span) (spec.Dim, bool) {
+	plan, err := corepolicy.QuantityDimensions(rule, checked, left.IsPercent(), right.IsPercent())
+	if err != nil {
+		c.addDiag(spec.NewDiag(spec.ErrUnit, span, "invalid dimension rule for %q: %v", name, err))
+		return spec.DimOne(), false
+	}
+	switch plan.Action() {
+	case corepolicy.UnitActionUnify:
+		if d := c.unifyDim(left, right, span); d != nil {
+			c.addDiag(d)
+			return left, !plan.StopOnMismatch()
+		}
+		return left, true
+	case corepolicy.UnitActionMultiply:
+		return left.Mul(right), true
+	case corepolicy.UnitActionDivide:
+		return left.Div(right), true
+	case corepolicy.UnitActionScale:
+		if plan.BadLeftPercent() {
+			c.addDiag(spec.NewDiag(spec.ErrUnit, span, "%s requires Percent on left, got %s", name, left))
+		}
+		if plan.BadRightPercent() {
+			c.addDiag(spec.NewDiag(spec.ErrUnit, span, "%s requires an ordinary quantity on right, got Percent", name))
+		}
+		return right, true
+	default:
+		c.addDiag(spec.NewDiag(spec.ErrUnit, span, "no quantity dimension rule for %q", name))
+		return spec.DimOne(), false
+	}
 }
 
 func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, spec.Type) {
@@ -157,49 +244,29 @@ func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, 
 	rIn, rLbl := spec.UnwrapLabel(c.resolveType(rTy, ctx.k))
 	resLbl := lLbl.Meet(rLbl).Meet(ctx.pc)
 
-	// Instant subtraction: Instant<Clock> - Instant<Clock> -> Quantity<ms, ...>
-	if e.Op == "-" {
-		if il, okL := lIn.(*spec.TInstant); okL {
-			if ir, okR := rIn.(*spec.TInstant); okR {
-				if d := c.unifyScope(il.Clock, ir.Clock, e.Span); d != nil {
-					c.addDiag(d)
-				}
-				resTy := spec.WrapLabel(&spec.TQuantity{
-					Dim:  spec.DimBase(spec.DimBaseMS),
-					Low:  spec.NatConst(0),
-					High: spec.NatConst(math.MaxUint64),
-				}, resLbl)
-				return &spec.IRPrim{Op: "-", Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-			}
+	left, right := arithmeticInput(lIn), arithmeticInput(rIn)
+	rule, err := corepolicy.ArithmeticRule(e.Op, left.kind, right.kind)
+	switch rule {
+	case corepolicy.ArithmeticElapsed:
+		if d := c.unifyScope(left.instant.Clock, right.instant.Clock, e.Span); d != nil {
+			c.addDiag(d)
 		}
-	}
-	// Instant + Duration(ms) -> Instant<Clock>
-	if e.Op == "+" {
-		if il, okL := lIn.(*spec.TInstant); okL {
-			if qr, okR := rIn.(*spec.TQuantity); okR {
-				if d := c.unifyDim(qr.Dim, spec.DimBase(spec.DimBaseMS), e.Span); d != nil {
-					c.addDiag(d)
-				}
-				resTy := spec.WrapLabel(il, resLbl)
-				return &spec.IRPrim{Op: "+", Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-			}
+		resTy := spec.WrapLabel(&spec.TQuantity{
+			Dim:  spec.DimBase(spec.DimBaseMS),
+			Low:  spec.NatConst(0),
+			High: spec.NatConst(math.MaxUint64),
+		}, resLbl)
+		return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
+	case corepolicy.ArithmeticAdvance:
+		if d := c.unifyDim(right.quantity.Dim, spec.DimBase(spec.DimBaseMS), e.Span); d != nil {
+			c.addDiag(d)
 		}
+		resTy := spec.WrapLabel(left.instant, resLbl)
+		return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
 	}
 
-	ql, okL := lIn.(*spec.TQuantity)
-	qr, okR := rIn.(*spec.TQuantity)
-	if !okL || !okR {
-		// Allow TFin to decay to Quantity<One, 0, N-1> in arithmetic if needed.
-		if fl, ok := lIn.(*spec.TFin); ok {
-			ql = spec.NewRange(spec.NatConst(0), fl.N.Sub(spec.NatConst(1)))
-			okL = true
-		}
-		if fr, ok := rIn.(*spec.TFin); ok {
-			qr = spec.NewRange(spec.NatConst(0), fr.N.Sub(spec.NatConst(1)))
-			okR = true
-		}
-	}
-	if !okL || !okR {
+	ql, qr := left.quantity, right.quantity
+	if err != nil || rule == corepolicy.ArithmeticInvalid || ql == nil || qr == nil {
 		c.addDiag(spec.NewDiag(
 			spec.ErrType,
 			e.Span,
@@ -210,14 +277,14 @@ func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, 
 		return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: u, Span: e.Span}, u
 	}
 
+	resDim, proceed := c.quantityDimension(e.Op, rule, false, ql.Dim, qr.Dim, e.Span)
+	if !proceed {
+		resTy := spec.WrapLabel(ql, resLbl)
+		return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
+	}
 	var pids []string
-	switch e.Op {
-	case "+":
-		if d := c.unifyDim(ql.Dim, qr.Dim, e.Span); d != nil {
-			c.addDiag(d)
-			resTy := spec.WrapLabel(ql, resLbl)
-			return &spec.IRPrim{Op: "+", Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-		}
+	switch rule {
+	case corepolicy.ArithmeticSum:
 		lo := ql.Low.Add(qr.Low)
 		hi := ql.High.Add(qr.High)
 		// Prove upper bound fits in 0..2^64-1 (T03-12: MaxUint64 + 1 -> F4-BOUND!).
@@ -227,15 +294,10 @@ func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, 
 		} else {
 			pids = append(pids, pid)
 		}
-		resTy := spec.WrapLabel(&spec.TQuantity{Dim: ql.Dim, Low: lo, High: hi}, resLbl)
+		resTy := spec.WrapLabel(&spec.TQuantity{Dim: resDim, Low: lo, High: hi}, resLbl)
 		return &spec.IRPrim{Op: "+", Args: []spec.ExprIR{lIR, rIR}, ProofIDs: pids, Type: resTy, Span: e.Span}, resTy
 
-	case "-":
-		if d := c.unifyDim(ql.Dim, qr.Dim, e.Span); d != nil {
-			c.addDiag(d)
-			resTy := spec.WrapLabel(ql, resLbl)
-			return &spec.IRPrim{Op: "-", Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
-		}
+	case corepolicy.ArithmeticDifference:
 		// Require proof that left >= right (via interval or bivariate facts).
 		goal := spec.CLeq(qr.High, ql.Low)
 		if ln, lok := c.exprToNat(e.Left, ctx); lok {
@@ -257,11 +319,10 @@ func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, 
 		if hv, hok := hi.IsConst(); hok && hv.Sign() < 0 {
 			hi = spec.NatConst(0)
 		}
-		resTy := spec.WrapLabel(&spec.TQuantity{Dim: ql.Dim, Low: lo, High: hi}, resLbl)
+		resTy := spec.WrapLabel(&spec.TQuantity{Dim: resDim, Low: lo, High: hi}, resLbl)
 		return &spec.IRPrim{Op: "-", Args: []spec.ExprIR{lIR, rIR}, ProofIDs: pids, Type: resTy, Span: e.Span}, resTy
 
-	case "*":
-		resDim := ql.Dim.Mul(qr.Dim)
+	case corepolicy.ArithmeticProduct:
 		aLo, aLoC := ql.Low.IsConst()
 		aHi, aHiC := ql.High.IsConst()
 		bLo, bLoC := qr.Low.IsConst()
@@ -296,13 +357,7 @@ func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, 
 		resTy := spec.WrapLabel(&spec.TQuantity{Dim: resDim, Low: lo, High: hi}, resLbl)
 		return &spec.IRPrim{Op: "*", Args: []spec.ExprIR{lIR, rIR}, ProofIDs: pids, Type: resTy, Span: e.Span}, resTy
 
-	case "/", "mod":
-		// G5: mod requires operands to share the same dimension (F4-UNIT).
-		if e.Op == "mod" {
-			if d := c.unifyDim(ql.Dim, qr.Dim, e.Span); d != nil {
-				c.addDiag(d)
-			}
-		}
+	case corepolicy.ArithmeticQuotient, corepolicy.ArithmeticRemainder:
 		// Prove divisor >= 1.
 		divGoal := spec.CLeq(spec.NatConst(1), qr.Low)
 		if rn, rok := c.exprToNat(e.Right, ctx); rok {
@@ -314,31 +369,20 @@ func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, 
 		} else {
 			pids = append(pids, pid)
 		}
-		resDim := ql.Dim.Div(qr.Dim)
-		if e.Op == "mod" {
-			resDim = ql.Dim
-		}
 		lo := spec.NatConst(0)
 		hi := ql.High
 		aLo, aLoC := ql.Low.IsConst()
 		aHi, aHiC := ql.High.IsConst()
 		bLo, bLoC := qr.Low.IsConst()
 		bHi, bHiC := qr.High.IsConst()
-		if e.Op == "/" && aLoC && aHiC && bLoC && bHiC && bLo.Sign() > 0 && bHi.Sign() > 0 {
+		if rule == corepolicy.ArithmeticQuotient && aLoC && aHiC && bLoC && bHiC && bLo.Sign() > 0 && bHi.Sign() > 0 {
 			lo = spec.NatBig(new(big.Int).Quo(aLo, bHi))
 			hi = spec.NatBig(new(big.Int).Quo(aHi, bLo))
 		}
 		resTy := spec.WrapLabel(&spec.TQuantity{Dim: resDim, Low: lo, High: hi}, resLbl)
 		return &spec.IRPrim{Op: e.Op, Args: []spec.ExprIR{lIR, rIR}, ProofIDs: pids, Type: resTy, Span: e.Span}, resTy
 
-	case "percent_of":
-		// Chapter 03: Left must be Percent, right ordinary quantity. Result = [floor(ac/100), floor(bd/100)] in right's Dim.
-		if !ql.Dim.IsPercent() {
-			c.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "percent_of requires Percent on left, got %s", ql.Dim))
-		}
-		if qr.Dim.IsPercent() {
-			c.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "percent_of requires an ordinary quantity on right, got Percent"))
-		}
+	case corepolicy.ArithmeticPercentage:
 		lo := spec.NatConst(0)
 		hi := spec.NatConst(math.MaxUint64)
 		aLo, aLoC := ql.Low.IsConst()
@@ -356,7 +400,7 @@ func (c *checker) checkArithOp(e *spec.BinaryExpr, ctx *checkCtx) (spec.ExprIR, 
 			lo = spec.NatBig(loVal)
 			hi = spec.NatBig(hiVal)
 		}
-		resTy := spec.WrapLabel(&spec.TQuantity{Dim: qr.Dim, Low: lo, High: hi}, resLbl)
+		resTy := spec.WrapLabel(&spec.TQuantity{Dim: resDim, Low: lo, High: hi}, resLbl)
 		return &spec.IRPrim{Op: "percent_of", Args: []spec.ExprIR{lIR, rIR}, Type: resTy, Span: e.Span}, resTy
 	}
 

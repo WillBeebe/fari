@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/internal/literals"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -40,53 +41,18 @@ func ParseUnitLiteral(raw, suffix string, span spec.Span) (*big.Int, spec.Dim, *
 		return nil, spec.Dim{}, spec.NewDiag(spec.ErrBound, span, "invalid unsigned integer literal %q", raw)
 	}
 
-	var mult uint64
-	var dim spec.Dim
-	switch suffix {
-	case "":
-		mult = 1
-		dim = spec.DimOne()
-	case "ms":
-		mult = 1
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "s":
-		mult = 1000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "m":
-		mult = 60_000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "h":
-		mult = 3_600_000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "d":
-		mult = 86_400_000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "k":
-		mult = 1000
-		dim = spec.DimOne()
-	case "M":
-		mult = 1_000_000
-		dim = spec.DimOne()
-	case "G":
-		mult = 1_000_000_000
-		dim = spec.DimOne()
-	case "B", "bytes":
-		mult = 1
-		dim = spec.DimBase(spec.DimBaseBytes)
-	case "KiB":
-		mult = 1024
-		dim = spec.DimBase(spec.DimBaseBytes)
-	case "MiB":
-		mult = 1024 * 1024
-		dim = spec.DimBase(spec.DimBaseBytes)
-	case "GiB":
-		mult = 1024 * 1024 * 1024
-		dim = spec.DimBase(spec.DimBaseBytes)
-	case "%":
-		mult = 1
-		dim = spec.DimBase(spec.DimBasePercent)
-	default:
-		return nil, spec.Dim{}, spec.NewDiag(spec.ErrUnit, span, "unknown unit suffix %q", suffix)
+	mult, dim, ok := literals.Lookup(suffix)
+	if !ok {
+		// The prover also accepts unsuffixed numbers and explicit byte
+		// aliases in its API. These are not source suffixes.
+		switch suffix {
+		case "":
+			mult, dim = 1, spec.DimOne()
+		case "B", "bytes":
+			mult, dim = 1, spec.DimBase(spec.DimBaseBytes)
+		default:
+			return nil, spec.Dim{}, spec.NewDiag(spec.ErrUnit, span, "unknown unit suffix %q", suffix)
+		}
 	}
 
 	norm := new(big.Int).Mul(val, new(big.Int).SetUint64(mult))

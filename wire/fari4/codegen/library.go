@@ -32,8 +32,13 @@ type LibraryOptions struct {
 // EmitGoLibrary lowers a checked Fari 4 ModuleIR into deterministic,
 // gofmt-canonical, stdlib-only Go library source with checked boundary
 // validators, 1-based choice tags (zero value is never valid), and defensive
-// slice copying.
+// slice copying. Fixed PCM chunks are values with signed 16-bit samples in
+// Frames[frame][channel]. The field tag carries the sample rate in Hz.
 func EmitGoLibrary(mod *spec.ModuleIR, opt LibraryOptions) ([]byte, *spec.Diag) {
+	return emitGoLibrary(mod, opt, false)
+}
+
+func emitGoLibrary(mod *spec.ModuleIR, opt LibraryOptions, async bool) ([]byte, *spec.Diag) {
 	if !token.IsIdentifier(opt.Package) || opt.Package == "_" || opt.Package == "main" {
 		return nil, spec.NewDiag(
 			spec.ErrTarget,
@@ -42,10 +47,10 @@ func EmitGoLibrary(mod *spec.ModuleIR, opt LibraryOptions) ([]byte, *spec.Diag) 
 			opt.Package,
 		)
 	}
-	if d := checkModuleEffects(mod, unsupportedLibraryEffects, "go_library"); d != nil {
+	if d := checkModuleEffects(mod, spec.TargetGoLibrary, "go_library"); d != nil {
 		return nil, d
 	}
-	if d := checkNoCustodyIR(mod, spec.TargetGoLibrary); d != nil {
+	if d := checkTargetIR(mod, spec.TargetGoLibrary); d != nil {
 		return nil, d
 	}
 
@@ -54,6 +59,11 @@ func EmitGoLibrary(mod *spec.ModuleIR, opt LibraryOptions) ([]byte, *spec.Diag) 
 		return nil, d
 	}
 
+	if async {
+		e.useImport("context")
+		e.useImport("errors")
+		e.body.WriteString(goActorRuntime)
+	}
 	raw := e.assemble()
 	formatted, err := format.Source(raw)
 	if err != nil {
@@ -196,7 +206,9 @@ func (e *libEmitter) emitAll() *spec.Diag {
 	return nil
 }
 
-func (e *libEmitter) scanPreludeNeeds() {
+// walkLibraryType visits every component that the Go library emitter lowers.
+// Named declarations are visited separately, so recursive names are leaves.
+func walkLibraryType(root spec.Type, visit func(spec.Type)) {
 	var walkType func(t spec.Type)
 	walkType = func(t spec.Type) {
 		if t == nil {
@@ -204,12 +216,11 @@ func (e *libEmitter) scanPreludeNeeds() {
 		}
 		t = spec.Deref(t)
 		t, _ = spec.UnwrapLabel(t)
+		visit(t)
 		switch x := t.(type) {
 		case *spec.TOption:
-			e.needOption = true
 			walkType(x.Elem)
 		case *spec.TResult:
-			e.needResult = true
 			walkType(x.Ok)
 			walkType(x.Err)
 		case *spec.TSeq:
@@ -228,6 +239,24 @@ func (e *libEmitter) scanPreludeNeeds() {
 			}
 			walkType(x.Ret)
 		case *spec.TNominal:
+			for _, a := range x.Args {
+				if a.Kind.Tag == spec.KindType || a.Kind.Tag == spec.KindData {
+					walkType(a.Type)
+				}
+			}
+		}
+	}
+	walkType(root)
+}
+
+func (e *libEmitter) scanPreludeNeeds() {
+	visit := func(t spec.Type) {
+		switch x := t.(type) {
+		case *spec.TOption:
+			e.needOption = true
+		case *spec.TResult:
+			e.needResult = true
+		case *spec.TNominal:
 			switch x.ID.Name {
 			case "Verdict":
 				e.needVerdict = true
@@ -238,13 +267,9 @@ func (e *libEmitter) scanPreludeNeeds() {
 			case "Line":
 				e.needLine = true
 			}
-			for _, a := range x.Args {
-				if a.Kind.Tag == spec.KindType || a.Kind.Tag == spec.KindData {
-					walkType(a.Type)
-				}
-			}
 		}
 	}
+	walkType := func(t spec.Type) { walkLibraryType(t, visit) }
 
 	var walkExpr func(expr spec.ExprIR)
 	walkExpr = func(expr spec.ExprIR) {
@@ -966,30 +991,33 @@ func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
 					paramGo = structFieldGo[fi]
 					useStructScope[fi] = true
 				}
-				params = append(params, fmt.Sprintf("%s %s", lowerIdent(fname), paramGo))
+				params = append(params, fmt.Sprintf("%s %s", e.ctorParamIdent(fname), paramGo))
 			}
 			fmt.Fprintf(&e.body, "// New%s%s constructs a validated %s.%s variant.\nfunc New%s%s%s(%s) (%s, error) {\n",
 				goName, vExp, goName, vExp, goName, vExp, ctorTPDecl, strings.Join(params, ", "), ctorRetType)
 			for fi, f := range v.Fields {
 				fname := variantFieldName(f, fi)
+				paramName := e.ctorParamIdent(fname)
 				if useStructScope[fi] {
 					restore := e.pushTypeParams(cd.Params)
-					e.emitValidationReturnZero(lowerIdent(fname), f.Type, ctorZeroLit, "\t")
+					e.emitValidationReturnZero(paramName, f.Type, ctorZeroLit, "\t")
 					restore()
 				} else {
-					e.emitValidationReturnZero(lowerIdent(fname), f.Type, ctorZeroLit, "\t")
+					e.emitValidationReturnZero(paramName, f.Type, ctorZeroLit, "\t")
 				}
 			}
 			fmt.Fprintf(&e.body, "\treturn %s{\n\t\ttag: %s%s,\n", ctorRetType, tagName, vExp)
 			for fi, f := range v.Fields {
-				ln := lowerIdent(variantFieldName(f, fi))
+				fname := variantFieldName(f, fi)
+				ln := lowerIdent(fname)
+				paramName := e.ctorParamIdent(fname)
 				var copied string
 				if useStructScope[fi] {
 					restore := e.pushTypeParams(cd.Params)
-					copied = e.copyExpr(ln, f.Type)
+					copied = e.copyExpr(paramName, f.Type)
 					restore()
 				} else {
-					copied = e.copyExpr(ln, f.Type)
+					copied = e.copyExpr(paramName, f.Type)
 				}
 				fmt.Fprintf(&e.body, "\t\t%s_%s: %s,\n", vPrefix, ln, copied)
 			}
@@ -1022,17 +1050,18 @@ func (e *libEmitter) emitRecordDef(rd spec.RecordDefIR) {
 
 	params := make([]string, 0, len(rd.Fields))
 	for _, f := range rd.Fields {
-		params = append(params, fmt.Sprintf("%s %s", lowerIdent(f.Name), e.goType(f.Type)))
+		params = append(params, fmt.Sprintf("%s %s", e.ctorParamIdent(f.Name), e.goType(f.Type)))
 	}
 	fmt.Fprintf(&e.body, "// New%s validates all fields and constructs an immutable %s.\nfunc New%s%s(%s) (%s, error) {\n",
 		goName, goName, goName, tpDecl, strings.Join(params, ", "), fullType)
 	for _, f := range rd.Fields {
-		e.emitValidationReturnZero(lowerIdent(f.Name), f.Type, zeroLit, "\t")
+		e.emitValidationReturnZero(e.ctorParamIdent(f.Name), f.Type, zeroLit, "\t")
 	}
 	fmt.Fprintf(&e.body, "\treturn %s{\n", fullType)
 	for _, f := range rd.Fields {
 		ln := lowerIdent(f.Name)
-		fmt.Fprintf(&e.body, "\t\t%s: %s,\n", ln, e.copyExpr(ln, f.Type))
+		paramName := e.ctorParamIdent(f.Name)
+		fmt.Fprintf(&e.body, "\t\t%s: %s,\n", ln, e.copyExpr(paramName, f.Type))
 	}
 	fmt.Fprintf(&e.body, "\t}, nil\n}\n\n")
 
@@ -1073,6 +1102,13 @@ func (e *libEmitter) goType(t spec.Type) string {
 		}
 	case *spec.TQuantity, *spec.TFin:
 		return "uint64"
+	case *spec.TAudio:
+		if x.Kind == "PCM" {
+			// checkTargetIR admits only small constant shapes. A struct tag
+			// makes distinct rates non-assignable without storing extra bytes.
+			return fmt.Sprintf("struct { Frames [%s][%s]int16 `fari:\"pcm,%s\"` }", x.Frames, x.Channels, x.Rate)
+		}
+		return "any"
 	case *spec.TBytes:
 		if x.Kind == spec.BytesRaw {
 			return "[]byte"

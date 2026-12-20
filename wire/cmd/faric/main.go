@@ -23,7 +23,7 @@ import (
 )
 
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
-       faric erlang [-o module.erl] file.fari
+       faric erlang [-async] [-o module.erl] file.fari
        faric wasm [-o file.wasm] file.fari
        faric cabi [-o library.go] file.fari
        faric score [-decision name] [-o score.svg] file.fari
@@ -41,6 +41,7 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric animation [-o file.js] file.fari
        faric go [-trace] [-o file.go] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
+       faric go -async -package name [-o file.go] file.fari
        faric go -html -package name [-o file.go] file.fari
        faric go -custody -package name [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
@@ -85,7 +86,10 @@ func command(args []string) (err error) {
 	}
 	var output, wav, namespace string
 	var cssFiles []string
-	var trace, jsonOut, html, custody, explicitTarget bool
+	var trace, jsonOut, html, custody, explicitTarget, async bool
+	if op == "go" || op == "erlang" {
+		fs.BoolVar(&async, "async", false, "emit a Fari 4 typed asynchronous actor")
+	}
 	if op == "swift" {
 		fs.StringVar(&namespace, "namespace", "", "wrap emitted Swift declarations inside a Swift enum namespace")
 	}
@@ -161,6 +165,9 @@ func command(args []string) (err error) {
 	if namespaceSet && strings.TrimSpace(namespace) == "" {
 		return errors.New("swift -namespace requires a nonempty Swift identifier")
 	}
+	if async && op == "go" && (html || custody || override || trace || library.Package == "") {
+		return errors.New("go -async requires -package and does not accept -html, -custody, -func, -route or -trace")
+	}
 	if html && (override || library.Package == "" || trace) {
 		return errors.New("go -html requires -package and does not accept -func, -route or -trace")
 	}
@@ -229,7 +236,11 @@ func command(args []string) (err error) {
 			if output != "" && output != "-" {
 				module = strings.TrimSuffix(filepath.Base(output), ".erl")
 			}
-			generated, err = compiler.CompileErlang(src, module)
+			if async {
+				generated, err = fari4.CompileAsyncErlang(src, module)
+			} else {
+				generated, err = compiler.CompileErlang(src, module)
+			}
 			ext = ".erl"
 		case "wasm":
 			generated, err = fari4.CompileWasm(src)
@@ -363,7 +374,9 @@ func command(args []string) (err error) {
 		return writeCodeOutput(output, ".json", generated, 0600)
 	case "go":
 		var generated []byte
-		if custody {
+		if async {
+			generated, err = fari4.CompileAsyncGo(src, library.Package)
+		} else if custody {
 			if !syntax.IsFari4(src) {
 				return fmt.Errorf("%s: go -custody requires a fari 4 source file", file)
 			}

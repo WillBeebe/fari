@@ -1,0 +1,107 @@
+fari 4
+
+# Chapter 05. Receipts, permits and proposals stay with the caller. These
+# decisions inspect their provenance and scope before any resource is spent.
+choice LessonAdmission
+    NeedReceipt
+    BadConfidence
+    NeedWritePermit
+    WrongWriteScope
+    AllowLesson
+end
+
+export decision admit_lesson(live: Bool, confidence: UInt, write_permit: Bool, same_scope: Bool) -> LessonAdmission ! {}
+    return match live | confidence > 100 | write_permit | same_scope
+        false | _    | _     | _     -> NeedReceipt
+        _     | true | _     | _     -> BadConfidence
+        _     | _    | false | _     -> NeedWritePermit
+        _     | _    | _     | false -> WrongWriteScope
+        _     | _    | _     | _     -> AllowLesson
+    end
+end
+
+choice CommitAdmission
+    AlreadyCommitted
+    NeedCommitPermit
+    WrongCommitScope
+    AllowCommit
+end
+
+export decision admit_commit(committed: Bool, commit_permit: Bool, same_scope: Bool) -> CommitAdmission ! {}
+    return match committed | commit_permit | same_scope
+        true | _     | _     -> AlreadyCommitted
+        _    | false | _     -> NeedCommitPermit
+        _    | _     | false -> WrongCommitScope
+        _    | _     | _     -> AllowCommit
+    end
+end
+
+# Chapter 08. A capture grant does not open a writer or spend a gesture.
+record Capture
+    allowed : Bool
+    reason  : Ascii<1,64>
+end
+
+export decision decide_recording(enabled: Bool, owner_bound: Bool, private_turn: Bool, private_exchanges: Bool) -> Capture ! {}
+    return match enabled | owner_bound | private_turn | private_exchanges
+        false | _     | _    | _     -> Capture { allowed: false, reason: "recording disabled" }
+        _     | false | _    | _     -> Capture { allowed: false, reason: "owner not bound" }
+        _     | _     | true | false -> Capture { allowed: false, reason: "private exchanges excluded" }
+        _     | _     | _    | _     -> Capture { allowed: true, reason: "granted" }
+    end
+end
+
+choice StartAction
+    Denied
+    NeedOwner
+    NeedGesture
+    SpentGesture
+    WrongStartScope
+    OpenWriter
+end
+
+export decision start_recording(allowed: Bool, active_owner: Bool, has_start: Bool, consumed: Bool, same_scope: Bool) -> StartAction ! {}
+    return match allowed | active_owner | has_start | consumed | same_scope
+        false | _     | _     | _    | _     -> Denied
+        _     | false | _     | _    | _     -> NeedOwner
+        _     | _     | false | _    | _     -> NeedGesture
+        _     | _     | _     | true | _     -> SpentGesture
+        _     | _     | _     | _    | false -> WrongStartScope
+        _     | _     | _     | _    | _     -> OpenWriter
+    end
+end
+
+# Revocation retires a live writer before the next event is inspected.
+# Interrupted writers may still finish once, yielding a partial history.
+choice AppendAction
+    Closed
+    Interrupt
+    Unverified
+    WrongEventScope
+    WriteEvent
+end
+
+export decision append_event(is_open: Bool, sealed: Bool, interrupted: Bool, active_owner: Bool, verified: Bool, same_scope: Bool) -> AppendAction ! {}
+    return match is_open and not sealed and not interrupted | active_owner | verified | same_scope
+        false | _     | _     | _     -> Closed
+        _     | false | _     | _     -> Interrupt
+        _     | _     | false | _     -> Unverified
+        _     | _     | _     | false -> WrongEventScope
+        _     | _     | _     | _     -> WriteEvent
+    end
+end
+
+choice FinishAction
+    InvalidWriter
+    ReturnPartial
+    Seal
+end
+
+export decision finish_recording(is_open: Bool, interrupted: Bool, finished: Bool) -> FinishAction ! {}
+    return match finished | interrupted | is_open
+        true | _    | _    -> InvalidWriter
+        _    | true | _    -> ReturnPartial
+        _    | _    | true -> Seal
+        _    | _    | _    -> InvalidWriter
+    end
+end

@@ -1,0 +1,79 @@
+fari 4
+
+# Fari 4, Chapter 01. Precedence increases with binding strength.
+# Zero ends the current expression. Unary operators bind at level 7.
+type Spelling = Ascii<0,16>
+
+export decision precedence(op: Spelling) -> Range<0,6> ! {}
+    return match op
+        "or"         -> 1
+        "and"        -> 2
+        "prefer"     -> 3
+        "=="         -> 4
+        "!="         -> 4
+        "<"          -> 4
+        "<="         -> 4
+        ">"          -> 4
+        ">="         -> 4
+        "contains"   -> 4
+        "+"          -> 5
+        "-"          -> 5
+        "*"          -> 6
+        "/"          -> 6
+        "mod"        -> 6
+        "percent_of" -> 6
+        _            -> 0
+    end
+end
+
+record Infix
+    name  : Spelling
+    level : Range<0,6>
+    pair  : Bool
+end
+
+# Both "10% of x" and "p percent of x" lower to percent_of.
+# The internal spelling remains an ordinary identifier in source.
+export decision read_infix(raw: Spelling, followed_by_of: Bool) -> Infix ! {}
+    let pair = raw == "percent" and followed_by_of
+    let name = match raw
+        "of"         -> "percent_of"
+        "percent_of" -> ""
+        _            -> if pair then "percent_of" else raw
+    end
+    return Infix {name: name, level: precedence(name), pair: pair}
+end
+
+export decision starts_declaration(word: Spelling) -> Bool ! {}
+    return match word
+        "import"   -> true
+        "export"   -> true
+        "type"     -> true
+        "opaque"   -> true
+        "record"   -> true
+        "choice"   -> true
+        "protocol" -> true
+        "refrain"  -> true
+        "decision" -> true
+        "input"    -> true
+        "pool"     -> true
+        "actor"    -> true
+        "phrases"  -> true
+        _          -> false
+    end
+end
+
+export decision frame_kind(word: Spelling) -> Bool ! {}
+    return match word
+        "say"     -> true
+        "part"    -> true
+        "end"     -> true
+        "cancel"  -> true
+        "which"   -> true
+        "clarify" -> true
+        "echo"    -> true
+        "refer"   -> true
+        "teach"   -> true
+        _         -> false
+    end
+end

@@ -5,23 +5,60 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/bounds"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
+// isReservedGoValueIdent reports whether a lowered Go identifier would collide
+// with emitter temporaries/helpers, standard library imports used by emitted
+// Go code, or Go's predeclared universe identifiers.
+func isReservedGoValueIdent(id string) bool {
+	if strings.HasPrefix(id, "f4v") || strings.HasPrefix(id, "f4_") || strings.HasPrefix(id, "fariTable_") {
+		return true
+	}
+	switch id {
+	case "err", "init", "boolIdx", "f4ValidateAny", "f4Validatable",
+		// Standard library package identifiers imported by emitted Go code.
+		"bits", "bytes", "context", "errors", "fmt", "strings", "utf8",
+		// Go predeclared constants, types, and built-in functions.
+		"true", "false", "iota", "nil",
+		"any", "bool", "byte", "comparable", "complex64", "complex128",
+		"error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
+		"rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+		"append", "cap", "clear", "close", "complex", "copy", "delete", "imag",
+		"len", "make", "max", "min", "new", "panic", "print", "println", "real", "recover":
+		return true
+	}
+	return false
+}
+
 func (e *libEmitter) refrainGoName(name string) string {
 	if ref, ok := e.refrains[name]; ok && !ref.Export && !ref.IsDecision {
-		return lowerIdent(name)
+		id := lowerIdent(name)
+		if isReservedGoValueIdent(id) {
+			return fmt.Sprintf("f4_fn_%x", name)
+		}
+		return id
 	}
 	return exportIdent(name)
 }
 
-// Keep the source spelling of common machine locals, while disambiguating
-// identifiers that collide after case conversion, shadow imports or conflict
-// with generated temporaries. Library targets retain their existing names.
+// Keep the source spelling of ordinary locals and parameters, while
+// disambiguating identifiers that shadow emitter temporaries/helpers, imports,
+// or Go predeclared universe names (and case-conversion collisions on machine
+// targets).
 func (e *libEmitter) localIdent(name string) string {
 	id := lowerIdent(name)
-	if e.machineLocals && (id != name || strings.HasPrefix(id, "f4v") || id == "errors" || id == "err" || id == "nil" || id == "true" || id == "false") {
+	if isReservedGoValueIdent(id) || (e.machineLocals && id != name) {
 		return fmt.Sprintf("f4_local_%x", name)
+	}
+	return id
+}
+
+func (e *libEmitter) ctorParamIdent(name string) string {
+	id := lowerIdent(name)
+	if isReservedGoValueIdent(id) {
+		return fmt.Sprintf("f4_param_%x", name)
 	}
 	return id
 }
@@ -479,7 +516,14 @@ func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string,
 		} else {
 			val = e.convertExpr(val, exprTypeOf(x.Value), x.BindTy, indent, zeroRet)
 			ln := e.localIdent(x.Name)
-			fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, ln, val, indent, ln)
+			if e.isUint64Backed(x.BindTy) {
+				// An untyped literal in a short declaration defaults to Go
+				// int, which loses the checked UInt range and ABI.
+				fmt.Fprintf(&e.body, "%svar %s %s = %s\n", indent, ln, e.goType(x.BindTy), val)
+			} else {
+				fmt.Fprintf(&e.body, "%s%s := %s\n", indent, ln, val)
+			}
+			fmt.Fprintf(&e.body, "%s_ = %s\n", indent, ln)
 		}
 		return e.emitExpr(x.Body, indent, zeroRet)
 	case *spec.IRSeq:
@@ -1261,7 +1305,13 @@ func astLitToGo(expr spec.Expr) (string, bool) {
 	case *spec.BoolLitExpr:
 		return strconv.FormatBool(lit.Value), true
 	case *spec.IntLitExpr:
-		return lit.Raw, true
+		// Patterns retain their source spelling in the IR. Go interprets
+		// a leading zero as octal, while Fari literals are decimal.
+		n, _, d := bounds.ParseUnitLiteral(lit.Raw, lit.Suffix, lit.Span)
+		if d != nil {
+			return "", false
+		}
+		return n.String(), true
 	case *spec.StringLitExpr:
 		return strconv.Quote(lit.Value), true
 	default:

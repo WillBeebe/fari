@@ -1,0 +1,113 @@
+fari 4
+
+# Fari 2/3 syntax and refrain boundaries. A source head may still be an
+# identifier. Once parsed, only the explicitly pure instructions may run.
+choice Purity
+    Allowed
+    ActorOperation
+    Recall
+    MemoryDeclaration
+    Remember
+    Serve
+    FrameSend
+    Recent
+    Ruling
+    Ladder
+    DecisionBlock
+    NestedRefrain
+    UnknownOperation
+end
+
+export decision check_purity(op: Ascii<0,64>, parsed: Bool, recalled: Bool) -> Purity ! {}
+    return match op | parsed
+        "memory"          | _     -> MemoryDeclaration
+        "serve"           | _     -> Serve
+        "remember"        | _     -> Remember
+        "if"              | _     -> if recalled then Recall else Allowed
+        "migrate"         | false -> ActorOperation
+        "spawn"           | false -> ActorOperation
+        "supervisor"      | false -> ActorOperation
+        "send"            | false -> ActorOperation
+        "reply"           | false -> ActorOperation
+        "resume"          | false -> ActorOperation
+        "when"            | false -> ActorOperation
+        "await"           | false -> ActorOperation
+        "abstain"         | false -> ActorOperation
+        "tally"           | false -> ActorOperation
+        "pause"           | false -> ActorOperation
+        _                 | false -> Allowed
+        "send"            | true  -> FrameSend
+        "recent"          | true  -> Recent
+        "ruling"          | true  -> Ruling
+        "recourse_ladder" | true  -> Ladder
+        "decision"        | true  -> DecisionBlock
+        "refrain"         | true  -> NestedRefrain
+        "rest"            | true  -> Allowed
+        "bind"            | true  -> Allowed
+        "match_bind"      | true  -> Allowed
+        "match_stmt"      | true  -> Allowed
+        "else"            | true  -> Allowed
+        "end"             | true  -> Allowed
+        "repeat"          | true  -> Allowed
+        "break"           | true  -> Allowed
+        "expect"          | true  -> Allowed
+        "fail"            | true  -> Allowed
+        "encore"          | true  -> Allowed
+        "return"          | true  -> Allowed
+        _                 | true  -> UnknownOperation
+    end
+end
+
+# A guarded failure can fall through. Any self-call in the guard blocks
+# the base case before the failure message can even be evaluated.
+choice Exit derives Data, Eq
+    Stops
+    Breaks
+    Continues
+end
+
+export decision statement_exit(op: Ascii<1,32>, guarded: Bool) -> Exit ! {}
+    return match op
+        "return" -> Stops
+        "fail"   -> if guarded then Continues else Stops
+        "break"  -> Breaks
+        _        -> Continues
+    end
+end
+
+record Paths
+    base       : Bool
+    falls      : Bool
+    exits_loop : Bool
+end
+
+export decision base_paths(op: Ascii<1,32>, guarded: Bool, recursive_guard: Bool, recursive_value: Bool, recursive_reason: Bool) -> Paths ! {}
+    let exit = statement_exit(op, guarded)
+    let base = match op
+        "return" -> not recursive_value
+        "fail"   -> not recursive_guard and not recursive_value
+        _        -> false
+    end
+    let clean = not recursive_guard and (op == "fail" or not (recursive_value or recursive_reason))
+    return Paths {base: base, falls: exit == Continues and clean, exits_loop: exit == Breaks}
+end
+
+# docs/fari2.md §5.1
+export refrain reserved_words() -> Window<Ascii<1,16>,98> ! {}
+    return [
+        "fari", "input", "memory", "codec", "gorilla", "retain", "page",
+        "persist", "set", "phrases", "refrain", "depth", "return", "encore",
+        "repeat", "for", "in", "last", "break", "if", "else",
+        "end", "expect", "match", "fail", "serve", "remember", "recalled",
+        "supervisor", "under", "restarts", "spawn", "as", "when", "receives",
+        "reply", "confident", "pause", "resume", "migrate", "to", "send",
+        "await", "all", "any", "none", "count", "of", "within",
+        "replied", "members", "index", "previous", "observation", "decision", "starts",
+        "ends", "contains", "empty", "after", "and", "or", "not",
+        "plus", "minus", "times", "divided", "percent", "min", "max",
+        "between", "grant", "deny", "defer", "escalate", "unless", "because",
+        "recourse", "prefer", "over", "best", "by", "highest", "lowest",
+        "tiebreak", "first", "lexical", "rest", "quorum", "majority", "unanimous",
+        "veto", "abstain", "tally", "true", "false", "lower", "trim"
+    ]
+end

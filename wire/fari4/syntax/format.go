@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/syntax/internal/parsepolicy"
 )
 
 // FormatLossless reconstructs the exact original source bytes from f.Tokens,
@@ -731,22 +732,11 @@ func formatFrame(b *strings.Builder, sender, kind string, glyphs []uint16, paylo
 }
 
 func binPrec(op string) int {
-	switch op {
-	case "or":
-		return 1
-	case "and":
-		return 2
-	case "prefer":
-		return 3
-	case "==", "!=", "<", "<=", ">", ">=", "contains":
-		return 4
-	case "+", "-":
-		return 5
-	case "*", "/", "mod", "percent_of":
-		return 6
-	default:
-		return 4
+	level, err := parsepolicy.Precedence(op)
+	if err != nil || level == 0 {
+		return 4 // preserve the comparison-level default for synthetic ASTs
 	}
+	return int(level)
 }
 
 func exprPrec(e spec.Expr) int {

@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 
+	"github.com/WillBeebe/fari/wire/fari4/core/internal/corepolicy"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -740,11 +741,12 @@ func (c *checker) validateOpaqueDerives(d *spec.TypeDecl) {
 		return
 	}
 	for _, name := range d.Derives {
-		pred, ok := parsePredicateKind(name)
+		request, ok := parseDerivation(name)
 		if !ok {
 			c.addDiag(spec.NewDiag(spec.ErrKind, d.Span, "unknown derivable predicate %q on opaque %s", name, d.Name))
 			continue
 		}
+		pred := spec.PredicateKind(name)
 		if !c.typeSatisfiesPredicate(def.Body, pred) {
 			c.addDiag(spec.NewDiag(
 				spec.ErrKind,
@@ -754,7 +756,7 @@ func (c *checker) validateOpaqueDerives(d *spec.TypeDecl) {
 			))
 			continue
 		}
-		addDerivedPred(def.Derives, pred)
+		grantPredicates(def.Derives, request.Grants())
 	}
 	// Sync into c.mod.Types slice.
 	for i := range c.mod.Types {
@@ -769,69 +771,10 @@ func (c *checker) validateRecordDerives(d *spec.RecordDecl) {
 	if def == nil {
 		return
 	}
-	use := spec.UseReusable
-	allData := true
-	allCopy := true
-	allDrop := true
-	allEq := true
-	allOrd := true
-	for _, f := range def.Fields {
-		if f.Type == nil {
-			continue
-		}
-		use = use.Combine(c.typeDiscipline(f.Type))
-		if !c.typeSatisfiesPredicate(f.Type, spec.PredData) {
-			allData = false
-		}
-		if !c.typeSatisfiesPredicate(f.Type, spec.PredCopy) {
-			allCopy = false
-		}
-		if !c.typeSatisfiesPredicate(f.Type, spec.PredDrop) {
-			allDrop = false
-		}
-		if !c.typeSatisfiesPredicate(f.Type, spec.PredEq) {
-			allEq = false
-		}
-		if !c.typeSatisfiesPredicate(f.Type, spec.PredOrd) {
-			allOrd = false
-		}
-	}
-	def.Use = use
-	// Chapter 01: Ordinary transparent records derive Data and their safe use ops automatically.
-	if allData {
-		addDerivedPred(def.Derives, spec.PredData)
-	} else {
-		if allCopy {
-			addDerivedPred(def.Derives, spec.PredCopy)
-		} else if allDrop {
-			addDerivedPred(def.Derives, spec.PredDrop)
-		}
-	}
-	for _, name := range d.Derives {
-		pred, ok := parsePredicateKind(name)
-		if !ok {
-			c.addDiag(spec.NewDiag(spec.ErrKind, d.Span, "unknown derivable predicate %q on record %s", name, d.Name))
-			continue
-		}
-		allowed := false
-		switch pred {
-		case spec.PredData:
-			allowed = allData
-		case spec.PredCopy:
-			allowed = allCopy
-		case spec.PredDrop:
-			allowed = allDrop
-		case spec.PredEq:
-			allowed = allEq
-		case spec.PredOrd:
-			allowed = allOrd
-		}
-		if !allowed {
-			c.addDiag(spec.NewDiag(spec.ErrKind, d.Span, "record %s cannot derive %s", d.Name, pred))
-			continue
-		}
-		addDerivedPred(def.Derives, pred)
-	}
+	var facts fieldFacts
+	facts.add(c, def.Fields)
+	def.Use = facts.use
+	c.validateFieldDerives("record", d.Name, d.Span, d.Derives, facts, def.Derives)
 	for i := range c.mod.Records {
 		if c.mod.Records[i].ID == def.ID {
 			c.mod.Records[i] = *def
@@ -844,70 +787,12 @@ func (c *checker) validateChoiceDerives(d *spec.ChoiceDecl) {
 	if def == nil {
 		return
 	}
-	use := spec.UseReusable
-	allData := true
-	allCopy := true
-	allDrop := true
-	allEq := true
-	allOrd := true
+	var facts fieldFacts
 	for _, v := range def.Variants {
-		for _, f := range v.Fields {
-			if f.Type == nil {
-				continue
-			}
-			use = use.Combine(c.typeDiscipline(f.Type))
-			if !c.typeSatisfiesPredicate(f.Type, spec.PredData) {
-				allData = false
-			}
-			if !c.typeSatisfiesPredicate(f.Type, spec.PredCopy) {
-				allCopy = false
-			}
-			if !c.typeSatisfiesPredicate(f.Type, spec.PredDrop) {
-				allDrop = false
-			}
-			if !c.typeSatisfiesPredicate(f.Type, spec.PredEq) {
-				allEq = false
-			}
-			if !c.typeSatisfiesPredicate(f.Type, spec.PredOrd) {
-				allOrd = false
-			}
-		}
+		facts.add(c, v.Fields)
 	}
-	def.Use = use
-	if allData {
-		addDerivedPred(def.Derives, spec.PredData)
-	} else {
-		if allCopy {
-			addDerivedPred(def.Derives, spec.PredCopy)
-		} else if allDrop {
-			addDerivedPred(def.Derives, spec.PredDrop)
-		}
-	}
-	for _, name := range d.Derives {
-		pred, ok := parsePredicateKind(name)
-		if !ok {
-			c.addDiag(spec.NewDiag(spec.ErrKind, d.Span, "unknown derivable predicate %q on choice %s", name, d.Name))
-			continue
-		}
-		allowed := false
-		switch pred {
-		case spec.PredData:
-			allowed = allData
-		case spec.PredCopy:
-			allowed = allCopy
-		case spec.PredDrop:
-			allowed = allDrop
-		case spec.PredEq:
-			allowed = allEq
-		case spec.PredOrd:
-			allowed = allOrd
-		}
-		if !allowed {
-			c.addDiag(spec.NewDiag(spec.ErrKind, d.Span, "choice %s cannot derive %s", d.Name, pred))
-			continue
-		}
-		addDerivedPred(def.Derives, pred)
-	}
+	def.Use = facts.use
+	c.validateFieldDerives("choice", d.Name, d.Span, d.Derives, facts, def.Derives)
 	for i := range c.mod.Choices {
 		if c.mod.Choices[i].ID == def.ID {
 			c.mod.Choices[i] = *def
@@ -915,36 +800,94 @@ func (c *checker) validateChoiceDerives(d *spec.ChoiceDecl) {
 	}
 }
 
-func parsePredicateKind(name string) (spec.PredicateKind, bool) {
-	switch name {
-	case "Copy":
-		return spec.PredCopy, true
-	case "Drop":
-		return spec.PredDrop, true
-	case "Data":
-		return spec.PredData, true
-	case "Eq":
-		return spec.PredEq, true
-	case "Ord":
-		return spec.PredOrd, true
-	default:
-		return "", false
+// The zero value describes a declaration with no fields. Track failed obligations
+// separately, because a derived predicate can imply other predicates.
+type fieldFacts struct {
+	use         spec.UseDiscipline
+	missingData bool
+	missingCopy bool
+	missingDrop bool
+	missingEq   bool
+	missingOrd  bool
+}
+
+func (f *fieldFacts) add(c *checker, fields []spec.FieldIR) {
+	for _, field := range fields {
+		t := field.Type
+		if t == nil {
+			continue
+		}
+		f.use = f.use.Combine(c.typeDiscipline(t))
+		f.missingData = f.missingData || !c.typeSatisfiesPredicate(t, spec.PredData)
+		f.missingCopy = f.missingCopy || !c.typeSatisfiesPredicate(t, spec.PredCopy)
+		f.missingDrop = f.missingDrop || !c.typeSatisfiesPredicate(t, spec.PredDrop)
+		f.missingEq = f.missingEq || !c.typeSatisfiesPredicate(t, spec.PredEq)
+		f.missingOrd = f.missingOrd || !c.typeSatisfiesPredicate(t, spec.PredOrd)
 	}
 }
 
-func addDerivedPred(m map[spec.PredicateKind]bool, pred spec.PredicateKind) {
-	if m == nil {
+func (c *checker) validateFieldDerives(kind, name string, span spec.Span, requested []string, f fieldFacts, out map[spec.PredicateKind]bool) {
+	fields, err := corepolicy.NewPredicates(!f.missingData, !f.missingCopy, !f.missingDrop, !f.missingEq, !f.missingOrd)
+	if err != nil {
+		c.addDiag(spec.NewDiag(spec.ErrKind, span, "invalid field predicates: %v", err))
 		return
 	}
-	m[pred] = true
-	switch pred {
-	case spec.PredData:
-		m[spec.PredCopy] = true
-		m[spec.PredDrop] = true
-	case spec.PredCopy:
-		m[spec.PredDrop] = true
-	case spec.PredOrd:
-		m[spec.PredEq] = true
+	automatic, err := corepolicy.Automatic(fields)
+	if err != nil {
+		c.addDiag(spec.NewDiag(spec.ErrKind, span, "cannot infer predicates: %v", err))
+		return
+	}
+	grantPredicates(out, automatic)
+	for _, pred := range requested {
+		result, err := corepolicy.Requested(pred, fields)
+		switch {
+		case err != nil || !result.Known():
+			c.addDiag(spec.NewDiag(spec.ErrKind, span, "unknown derivable predicate %q on %s %s", pred, kind, name))
+		case !result.Allowed():
+			c.addDiag(spec.NewDiag(spec.ErrKind, span, "%s %s cannot derive %s", kind, name, pred))
+		default:
+			grantPredicates(out, result.Grants())
+		}
+	}
+}
+
+// For opaque types, check only the requested predicate against the underlying
+// type. Ask for its implications without imposing any field requirements here.
+func parseDerivation(name string) (corepolicy.Derivation, bool) {
+	unrestricted, err := corepolicy.NewPredicates(true, true, true, true, true)
+	if err != nil {
+		return corepolicy.Derivation{}, false
+	}
+	d, err := corepolicy.Requested(name, unrestricted)
+	return d, err == nil && d.Known() && d.Allowed()
+}
+
+func parsePredicateKind(name string) (spec.PredicateKind, bool) {
+	if _, ok := parseDerivation(name); !ok {
+		return "", false
+	}
+	return spec.PredicateKind(name), true
+}
+
+// Reconciliation is additive. Do not erase earlier grants or write false keys.
+func grantPredicates(out map[spec.PredicateKind]bool, p corepolicy.Predicates) {
+	if out == nil {
+		return
+	}
+	if p.IsData() {
+		out[spec.PredData] = true
+	}
+	if p.CanCopy() {
+		out[spec.PredCopy] = true
+	}
+	if p.CanDrop() {
+		out[spec.PredDrop] = true
+	}
+	if p.CanEq() {
+		out[spec.PredEq] = true
+	}
+	if p.CanOrd() {
+		out[spec.PredOrd] = true
 	}
 }
 

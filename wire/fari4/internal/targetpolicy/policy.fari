@@ -1,0 +1,114 @@
+fari 4
+
+# Target names and built-in effect names come from fari4/spec.
+type Name = Ascii<1,32>
+
+choice Profile derives Data, Eq
+    Pure
+    Stream
+    Custody
+    Page
+    Motion
+    Styles
+    Unrestricted
+    Unimplemented
+    Unrecognized
+end
+
+record Capabilities
+    profile      : Profile
+    native_u64   : Bool
+    bool_is_int  : Bool
+    switch_table : Bool
+    reserved     : Window<Name,3>
+end
+
+refrain native(p: Profile) -> Capabilities ! {}
+    return Capabilities { profile: p, native_u64: true, bool_is_int: false, switch_table: p != Custody, reserved: [] }
+end
+
+refrain browser(p: Profile) -> Capabilities ! {}
+    return Capabilities { profile: p, native_u64: false, bool_is_int: false, switch_table: true, reserved: ["__proto__", "constructor", "prototype"] }
+end
+
+refrain minimal(p: Profile) -> Capabilities ! {}
+    return Capabilities { profile: p, native_u64: false, bool_is_int: false, switch_table: false, reserved: [] }
+end
+
+export decision lookup(target: Name) -> Capabilities ! {}
+    return match target
+        "go_library" -> native(Pure)
+        "go_html"    -> native(Pure)
+        "swift"      -> native(Pure)
+        "go_exec"    -> native(Stream)
+        "go_custody" -> native(Custody)
+        "js"         -> browser(Pure)
+        "python"     -> Capabilities { profile: Pure, native_u64: true, bool_is_int: true, switch_table: true, reserved: ["__class__", "__dict__"] }
+        "web"        -> browser(Page)
+        "game"       -> browser(Motion)
+        "canvas"     -> browser(Motion)
+        "animation"  -> browser(Motion)
+        "css"        -> minimal(Styles)
+        "play"       -> native(Unrestricted)
+        "check"      -> native(Unrestricted)
+        "rust"       -> minimal(Unimplemented)
+        _            -> minimal(Unrecognized)
+    end
+end
+
+# The kernel imposes extra restrictions on libraries, executables and custody.
+# Surface and media targets check their effects at backend admission.
+export decision check_effects(p: Profile) -> Bool ! {}
+    return p == Pure or p == Stream or p == Custody
+end
+
+choice Permission
+    Allowed
+    Forbidden
+    UnknownEffect
+end
+
+refrain permit(ok: Bool) -> Permission ! {}
+    return if ok then Allowed else Forbidden
+end
+
+# Unknown names stay distinct. Kernel and legacy emitter checks filter only
+# known effects. Backend plans require an explicit capability for every effect.
+export decision admission(p: Profile, name: Name) -> Permission ! {}
+    let unrestricted = p == Unrestricted
+    let custody = permit(p == Custody or unrestricted)
+    let motion = permit(p == Motion or unrestricted)
+    let live = permit(unrestricted)
+    return match name
+        "fail"      -> permit(p != Styles and p != Unimplemented and p != Unrecognized)
+        "send"      -> permit(p == Stream or unrestricted)
+        "read"      -> custody
+        "propose"   -> custody
+        "commit"    -> custody
+        "release"   -> custody
+        "present"   -> permit(p == Page or p == Motion or unrestricted)
+        "clock"     -> motion
+        "play"      -> motion
+        "await"     -> live
+        "supervise" -> live
+        "record"    -> live
+        "publish"   -> live
+        _           -> UnknownEffect
+    end
+end
+
+# Go passes signed PCM16 chunks by value. Cap a chunk at 64 KiB.
+# Compare by division so even a pair of UInt maxima cannot overflow.
+choice PCMAdmission
+    InvalidShape
+    Oversized(limit: UInt)
+    Fits
+end
+
+export decision go_pcm(rate: UInt, channels: UInt, frames: UInt) -> PCMAdmission ! {}
+    let limit = 32768
+    if rate == 0 or channels == 0 or frames == 0
+        return InvalidShape
+    end
+    return if frames > limit / channels then Oversized(limit) else Fits
+end

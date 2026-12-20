@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/WillBeebe/fari/wire/internal/roundpolicy"
 )
 
 // Tally holds the settled replies of one group round, distinguishing explicit
@@ -31,10 +33,6 @@ func cloneResults(rs []Result) []Result {
 		out[i] = cloneResult(r)
 	}
 	return out
-}
-
-func isAbstention(r Result) bool {
-	return r.Response.Kind == "which" && len(r.Response.Tokens) == 0
 }
 
 func voteKey(tokens []uint16) string {
@@ -68,7 +66,11 @@ func (s *Script) TallyGroup(ticket string, within time.Duration) (Tally, error) 
 		takes:   cloneResults(out.Results),
 	}
 	for _, r := range out.Results {
-		if isAbstention(r) {
+		abstains, err := roundpolicy.Abstains(r.Response.Kind == "which", len(r.Response.Tokens) == 0)
+		if err != nil {
+			return Tally{}, err
+		}
+		if abstains {
 			continue
 		}
 		t.cast++
@@ -97,40 +99,51 @@ func (t Tally) CountWord(word []uint16) uint64 {
 
 // Quorum reports whether substantive votes V >= threshold.
 func (t Tally) Quorum(threshold uint64) bool {
-	return uint64(t.cast) >= threshold
+	ok, err := roundpolicy.MeetsThreshold(t.Cast(), threshold)
+	return err == nil && ok
 }
 
 // QuorumWord reports whether substantive votes matching word >= threshold.
 func (t Tally) QuorumWord(word []uint16, threshold uint64) bool {
-	return uint64(t.votes[voteKey(word)]) >= threshold
+	ok, err := roundpolicy.MeetsThreshold(t.CountWord(word), threshold)
+	return err == nil && ok
 }
 
 // Majority reports whether quorum >= 1, V >= quorum, and count(word) > V/2
 // (equivalent to 2*count(word) > V without uint64 overflow).
 func (t Tally) Majority(word []uint16, quorum uint64) (bool, error) {
-	if quorum == 0 {
-		return false, errors.New("majority quorum must be at least 1")
-	}
-	v := uint64(t.cast)
-	if v < quorum {
-		return false, nil
-	}
-	return uint64(t.votes[voteKey(word)]) > v/2, nil
+	return t.evaluate(roundpolicy.VoteRuleMajority, word, quorum)
 }
 
 // Unanimous reports whether quorum >= 1, V >= quorum, and count(word) == V.
 func (t Tally) Unanimous(word []uint16, quorum uint64) (bool, error) {
-	if quorum == 0 {
+	return t.evaluate(roundpolicy.VoteRuleUnanimity, word, quorum)
+}
+
+func (t Tally) evaluate(rule roundpolicy.VoteRule, word []uint16, quorum uint64) (bool, error) {
+	v := t.Cast()
+	result, err := roundpolicy.EvaluateVote(rule, true, quorum, uint64(t.members), v, t.CountWord(word), v/2, v)
+	if err != nil {
+		return false, err
+	}
+	switch result {
+	case roundpolicy.VoteOutcomeZeroQuorum:
+		if rule == roundpolicy.VoteRuleMajority {
+			return false, errors.New("majority quorum must be at least 1")
+		}
 		return false, errors.New("unanimous quorum must be at least 1")
-	}
-	v := uint64(t.cast)
-	if v < quorum {
+	case roundpolicy.VoteOutcomePassed:
+		return true, nil
+	case roundpolicy.VoteOutcomeFailed, roundpolicy.VoteOutcomeExcessQuorum:
+		// Older scripts treat an unreachable quorum as a failed vote.
 		return false, nil
+	default:
+		return false, errors.New("invalid vote outcome")
 	}
-	return uint64(t.votes[voteKey(word)]) == v, nil
 }
 
 // Veto reports whether at least one substantive reply equaled word.
 func (t Tally) Veto(word []uint16) bool {
-	return t.votes[voteKey(word)] >= 1
+	ok, err := roundpolicy.HasVeto(t.CountWord(word))
+	return err == nil && ok
 }

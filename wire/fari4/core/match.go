@@ -567,7 +567,16 @@ func (c *checker) bindPattern(pat spec.Pattern, scrutTy spec.Type, ctx *checkCtx
 
 	case *spec.LitPat:
 		if p.Expr != nil {
-			_, lt := c.synthExpr(p.Expr, ctx)
+			// A printable string can spell a UTF-8 literal in a typed
+			// pattern, just as it can in a typed binding. Keep its exact
+			// byte length for the subtype check. Raw bytes stay distinct.
+			var expected spec.Type
+			if _, str := p.Expr.(*spec.StringLitExpr); str {
+				if tb, ok := in.(*spec.TBytes); ok && tb.Kind == spec.BytesUtf8 {
+					expected = tb
+				}
+			}
+			_, lt := c.elaborateExpr(p.Expr, ctx, expected)
 			// Check literal compatibility against scrutinee type.
 			lIn := unwrapNoLabel(c.resolveType(lt, ctx.k))
 			if q1, ok1 := lIn.(*spec.TQuantity); ok1 {

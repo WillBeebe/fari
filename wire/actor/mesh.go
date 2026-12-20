@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/fari/wire/internal/roundpolicy"
 	"github.com/WillBeebe/fari/wire/internal/schedule"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/fari/wire/link"
@@ -754,11 +755,19 @@ func (g *GroupFuture) AwaitAny(ctx context.Context, within time.Duration) (Group
 		}
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
+	fault := ctx.Err()
+	outcome, err := roundpolicy.SettleAny(winnerIdx >= 0, fault != nil)
+	if err != nil {
 		return GroupOutcome{Members: n}, err
 	}
-	if winnerIdx == -1 {
-		return GroupOutcome{Replied: 0, Members: n}, nil
+	switch outcome {
+	case roundpolicy.AnyOutcomeFault:
+		return GroupOutcome{Members: n}, fault
+	case roundpolicy.AnyOutcomeNoWinner:
+		return GroupOutcome{Members: n}, nil
+	case roundpolicy.AnyOutcomeWinner:
+	default:
+		return GroupOutcome{Members: n}, errors.New("invalid any outcome")
 	}
 	winner := results[winnerIdx]
 	winner.Group = g.ticket

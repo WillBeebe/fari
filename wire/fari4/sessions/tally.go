@@ -1,7 +1,10 @@
 package sessions
 
 import (
+	"errors"
+
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/internal/roundpolicy"
 )
 
 // VerifiedReply is one verified actor response in a round.
@@ -15,7 +18,8 @@ type VerifiedReply struct {
 // IsAbstention reports whether r is an abstention in a tally:
 // an empty `which` is an abstention; an empty `refer` is substantive.
 func (r VerifiedReply) IsAbstention() bool {
-	return r.Act == "which" && r.Payload == ""
+	abstains, err := roundpolicy.Abstains(r.Act == "which", r.Payload == "")
+	return err == nil && abstains
 }
 
 // AllResult is the outcome of the `all` round settlement operator.
@@ -28,36 +32,51 @@ type AllResult struct {
 // All requires exactly expectedN distinct-sender verified replies to be present
 // and agree on the same payload. Rejects excess replies (> expectedN) and deduplicates Sender.
 func All(replies []VerifiedReply, expectedN int) AllResult {
-	if expectedN <= 0 {
-		return AllResult{Missing: true}
+	members := uint64(max(0, expectedN))
+	admission, err := roundpolicy.AdmitRound(members, uint64(len(replies)), true)
+	if err != nil {
+		return AllResult{}
 	}
-	if len(replies) > expectedN {
-		return AllResult{Agreed: false}
+	switch admission {
+	case roundpolicy.RoundAdmissionEmptyRound:
+		return AllResult{Missing: true}
+	case roundpolicy.RoundAdmissionCollect:
+	default:
+		return AllResult{}
 	}
 	seenSender := make(map[string]string, len(replies))
-	unique := make([]VerifiedReply, 0, len(replies))
+	var first string
+	var distinct uint64
+	conflict, same := false, true
 	for _, r := range replies {
 		if r.Sender != "" {
 			if prev, dup := seenSender[r.Sender]; dup {
 				if prev != r.Payload {
-					return AllResult{Agreed: false}
+					conflict = true
+					break
 				}
 				continue
 			}
 			seenSender[r.Sender] = r.Payload
 		}
-		unique = append(unique, r)
-	}
-	if len(unique) < expectedN {
-		return AllResult{Missing: true}
-	}
-	first := unique[0].Payload
-	for i := 1; i < len(unique); i++ {
-		if unique[i].Payload != first {
-			return AllResult{Agreed: false}
+		if distinct == 0 {
+			first = r.Payload
 		}
+		same = same && r.Payload == first
+		distinct++
 	}
-	return AllResult{Agreed: true, Word: first}
+	settlement, err := roundpolicy.SettleAll(members, distinct, conflict, same)
+	if err != nil {
+		return AllResult{}
+	}
+	switch settlement {
+	case roundpolicy.SettlementAgreed:
+		return AllResult{Agreed: true, Word: first}
+	case roundpolicy.SettlementMissing:
+		return AllResult{Missing: true}
+	default:
+		return AllResult{}
+	}
 }
 
 // AnyResult represents Result<Option<VerifiedReply>, error> for the `any` operator.
@@ -72,14 +91,21 @@ type AnyResult struct {
 // Any settles a round by returning the first verified reply as Some(winner),
 // or None when no winner arrived before deadline without a terminal fault.
 func Any(replies []VerifiedReply, fault error) AnyResult {
-	if fault != nil {
+	outcome, err := roundpolicy.SettleAny(len(replies) != 0, fault != nil)
+	if err != nil {
+		return AnyResult{Fault: err}
+	}
+	switch outcome {
+	case roundpolicy.AnyOutcomeFault:
 		return AnyResult{Fault: fault}
+	case roundpolicy.AnyOutcomeNoWinner:
+		return AnyResult{}
+	case roundpolicy.AnyOutcomeWinner:
+		w := replies[0]
+		return AnyResult{Present: true, Winner: &w}
+	default:
+		return AnyResult{Fault: errors.New("invalid any outcome")}
 	}
-	if len(replies) == 0 {
-		return AnyResult{Present: false}
-	}
-	w := replies[0]
-	return AnyResult{Present: true, Winner: &w}
 }
 
 // Count counts distinct-sender verified replies whose payload equals word (rawMatches <= R).
@@ -119,9 +145,17 @@ func NewTally(roundID spec.ScopeID, members int, replies []VerifiedReply, span s
 		return nil, spec.NewDiag(spec.ErrBound, span,
 			"round member count %d must be non-negative", members)
 	}
-	if len(replies) > members {
+	admission, err := roundpolicy.AdmitRound(uint64(members), uint64(len(replies)), false)
+	if err != nil {
+		return nil, policyFailure(span, err)
+	}
+	switch admission {
+	case roundpolicy.RoundAdmissionExcessReplies:
 		return nil, spec.NewDiag(spec.ErrBound, span,
 			"verified response count %d exceeds round member count %d", len(replies), members)
+	case roundpolicy.RoundAdmissionCollect:
+	default:
+		return nil, policyFailure(span, nil)
 	}
 	t := &Tally{
 		RoundID:   roundID,
@@ -131,23 +165,29 @@ func NewTally(roundID spec.ScopeID, members int, replies []VerifiedReply, span s
 	}
 	seenSender := make(map[string]bool, len(replies))
 	for _, r := range replies {
-		if r.RoundID != "" && r.RoundID != roundID {
+		action, err := roundpolicy.ClassifyReply(r.RoundID != "" && r.RoundID != roundID,
+			seenSender[r.Sender], r.Act == "which", r.Payload == "")
+		if err != nil {
+			return nil, policyFailure(span, err)
+		}
+		switch action {
+		case roundpolicy.ReplyActionForeignRound:
 			return nil, spec.NewDiag(spec.ErrScope, span,
 				"reply from %q belongs to round %q, not tally round %q", r.Sender, r.RoundID, roundID)
+		case roundpolicy.ReplyActionDuplicateSender:
+			return nil, spec.NewDiag(spec.ErrProtocol, span,
+				"duplicate verified reply from sender %q in round %q", r.Sender, roundID)
+		case roundpolicy.ReplyActionAbstain:
+			t.Abstentions++
+		case roundpolicy.ReplyActionCountVote:
+			t.Substantive++
+			t.Counts[r.Payload]++
+		default:
+			return nil, policyFailure(span, nil)
 		}
 		if r.Sender != "" {
-			if seenSender[r.Sender] {
-				return nil, spec.NewDiag(spec.ErrProtocol, span,
-					"duplicate verified reply from sender %q in round %q", r.Sender, roundID)
-			}
 			seenSender[r.Sender] = true
 		}
-		if r.IsAbstention() {
-			t.Abstentions++
-			continue
-		}
-		t.Substantive++
-		t.Counts[r.Payload]++
 	}
 	return t, nil
 }
@@ -160,44 +200,61 @@ func (t *Tally) Matches(word string) int {
 	return t.Counts[word]
 }
 
-// Quorum checks 1 <= q <= N (else F4-BOUND, T05-28) and V >= q.
-func (t *Tally) Quorum(q uint64, span spec.Span) (bool, *spec.Diag) {
-	if q == 0 {
+// voteRank preserves signed int comparison in Fari UInt, even for a manually
+// constructed Tally with negative counts. Quorum uses the original uint64 cast.
+func voteRank(n int) uint64 {
+	return uint64(int64(n)) ^ (1 << 63)
+}
+
+func (t *Tally) evaluate(rule roundpolicy.VoteRule, word string, q uint64, span spec.Span) (bool, *spec.Diag) {
+	var members, voters, support int
+	if t != nil {
+		members, voters = max(0, t.Members), t.Substantive
+		if rule != roundpolicy.VoteRuleQuorum {
+			support = t.Matches(word)
+		}
+	}
+	outcome, err := roundpolicy.EvaluateVote(rule, t != nil, q, uint64(members), uint64(voters),
+		voteRank(support), voteRank(voters/2), voteRank(voters))
+	if err != nil {
+		return false, policyFailure(span, err)
+	}
+	switch outcome {
+	case roundpolicy.VoteOutcomeZeroQuorum:
 		return false, spec.NewDiag(spec.ErrBound, span, "quorum must be positive (got 0)").
 			WithConstraint("q >= 1")
-	}
-	if t == nil {
-		return false, nil
-	}
-	if t.Members < 0 || q > uint64(t.Members) {
+	case roundpolicy.VoteOutcomeExcessQuorum:
 		return false, spec.NewDiag(spec.ErrBound, span,
 			"quorum %d exceeds round member count %d", q, t.Members).
 			WithConstraint("1 <= q <= N")
+	case roundpolicy.VoteOutcomeFailed:
+		return false, nil
+	case roundpolicy.VoteOutcomePassed:
+		return true, nil
+	default:
+		return false, policyFailure(span, nil)
 	}
-	return uint64(t.Substantive) >= q, nil
+}
+
+// Quorum checks 1 <= q <= N (else F4-BOUND, T05-28) and V >= q.
+func (t *Tally) Quorum(q uint64, span spec.Span) (bool, *spec.Diag) {
+	return t.evaluate(roundpolicy.VoteRuleQuorum, "", q, span)
 }
 
 // Majority checks q >= 1 (else F4-BOUND, T05-28), V >= q, and matches > floor(V/2).
 func (t *Tally) Majority(word string, q uint64, span spec.Span) (bool, *spec.Diag) {
-	ok, diag := t.Quorum(q, span)
-	if diag != nil || !ok {
-		return false, diag
-	}
-	return t.Matches(word) > t.Substantive/2, nil
+	return t.evaluate(roundpolicy.VoteRuleMajority, word, q, span)
 }
 
 // Unanimity checks q >= 1 (else F4-BOUND), V >= q, and matches == V.
 func (t *Tally) Unanimity(word string, q uint64, span spec.Span) (bool, *spec.Diag) {
-	ok, diag := t.Quorum(q, span)
-	if diag != nil || !ok {
-		return false, diag
-	}
-	return t.Matches(word) == t.Substantive, nil
+	return t.evaluate(roundpolicy.VoteRuleUnanimity, word, q, span)
 }
 
 // Veto reports whether at least one substantive vote matched word.
 func (t *Tally) Veto(word string) bool {
-	return t.Matches(word) >= 1
+	veto, err := roundpolicy.HasVeto(uint64(max(0, t.Matches(word))))
+	return err == nil && veto
 }
 
 // Ratio returns (t.Matches(word), denom.Substantive) after verifying both tallies

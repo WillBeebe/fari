@@ -2,6 +2,7 @@ package syntax
 
 import (
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/syntax/internal/parsepolicy"
 )
 
 func (p *parser) parseExpr() spec.Expr {
@@ -9,90 +10,31 @@ func (p *parser) parseExpr() spec.Expr {
 		return nil
 	}
 	defer p.leave()
-	return p.parseOrExpr()
+	return p.parseBinary(1)
 }
 
-func (p *parser) parseOrExpr() spec.Expr {
-	left := p.parseAndExpr()
-	for p.cur().Kind == spec.TokOr && !p.limitHit {
-		op := p.advance().Raw
-		right := p.parseAndExpr()
-		left = &spec.BinaryExpr{Op: op, Left: left, Right: right, Span: mergeExprSpan(left, right)}
-	}
-	return left
-}
-
-func (p *parser) parseAndExpr() spec.Expr {
-	left := p.parsePreferExpr()
-	for p.cur().Kind == spec.TokAnd && !p.limitHit {
-		op := p.advance().Raw
-		right := p.parsePreferExpr()
-		left = &spec.BinaryExpr{Op: op, Left: left, Right: right, Span: mergeExprSpan(left, right)}
-	}
-	return left
-}
-
-func (p *parser) parsePreferExpr() spec.Expr {
-	left := p.parseCompareExpr()
-	for p.cur().Kind == spec.TokPrefer && !p.limitHit {
-		op := p.advance().Raw
-		right := p.parseCompareExpr()
-		left = &spec.BinaryExpr{Op: op, Left: left, Right: right, Span: mergeExprSpan(left, right)}
-	}
-	return left
-}
-
-func (p *parser) parseCompareExpr() spec.Expr {
-	left := p.parseAddExpr()
-	for !p.limitHit {
-		switch p.cur().Kind {
-		case spec.TokEqEq, spec.TokNeq, spec.TokLAngle, spec.TokLtEq, spec.TokRAngle, spec.TokGtEq, spec.TokContains:
-			op := p.advance().Raw
-			right := p.parseAddExpr()
-			left = &spec.BinaryExpr{Op: op, Left: left, Right: right, Span: mergeExprSpan(left, right)}
-		default:
-			return left
-		}
-	}
-	return left
-}
-
-func (p *parser) parseAddExpr() spec.Expr {
-	left := p.parseMulExpr()
-	for (p.cur().Kind == spec.TokPlus || p.cur().Kind == spec.TokMinus) && !p.limitHit {
-		op := p.advance().Raw
-		right := p.parseMulExpr()
-		left = &spec.BinaryExpr{Op: op, Left: left, Right: right, Span: mergeExprSpan(left, right)}
-	}
-	return left
-}
-
-func (p *parser) parseMulExpr() spec.Expr {
+// All binary operators associate to the left. Only strictly tighter
+// precedence recurses, so depth is bounded by the number of levels, even
+// for a long flat chain. Parentheses and unary operators use p.enter.
+func (p *parser) parseBinary(minLevel uint64) spec.Expr {
 	left := p.parseUnaryExpr()
 	for !p.limitHit {
-		switch p.cur().Kind {
-		case spec.TokStar, spec.TokSlash, spec.TokMod:
-			op := p.advance().Raw
-			right := p.parseUnaryExpr()
-			left = &spec.BinaryExpr{Op: op, Left: left, Right: right, Span: mergeExprSpan(left, right)}
-		case spec.TokOf:
-			// `10% of x` -> BinaryExpr{Op: "percent_of"}
-			p.advance()
-			right := p.parseUnaryExpr()
-			left = &spec.BinaryExpr{Op: "percent_of", Left: left, Right: right, Span: mergeExprSpan(left, right)}
-		case spec.TokIdentLower:
-			// `p percent of x` (Chapter 03) -> BinaryExpr{Op: "percent_of"}
-			if p.cur().Raw == "percent" && p.peek(1).Kind == spec.TokOf {
-				p.advance() // percent
-				p.advance() // of
-				right := p.parseUnaryExpr()
-				left = &spec.BinaryExpr{Op: "percent_of", Left: left, Right: right, Span: mergeExprSpan(left, right)}
-				continue
-			}
-			return left
-		default:
-			return left
+		tok := p.cur()
+		// An expect code may immediately follow the expression. A long
+		// identifier or string is outside the policy's Spelling domain.
+		if tok.Kind == spec.TokNewline || tok.Kind == spec.TokEOF || len(tok.Raw) > 16 {
+			break
 		}
+		op, err := parsepolicy.ReadInfix(tok.Raw, p.peek(1).Kind == spec.TokOf)
+		if err != nil || op.Level() < minLevel {
+			break
+		}
+		p.advance()
+		if op.Pair() {
+			p.advance()
+		}
+		right := p.parseBinary(op.Level() + 1)
+		left = &spec.BinaryExpr{Op: op.Name(), Left: left, Right: right, Span: mergeExprSpan(left, right)}
 	}
 	return left
 }
@@ -602,7 +544,7 @@ func (p *parser) hasSurplusEnd() bool {
 			break
 		}
 		if k == spec.TokNewline && pDepth == 0 && bDepth == 0 && kDepth == 0 {
-			if i+1 < n && isDeclStarter(p.tokens[i+1].Kind) {
+			if i+1 < n && isDeclStarter(p.tokens[i+1]) {
 				break
 			}
 			continue

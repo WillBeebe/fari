@@ -677,7 +677,7 @@ func (st *actorState) parseActorRuling(l line, kind, restStr string) error {
 		if rep.peek().kind != tokEOF {
 			return l.err("unexpected %q after ruling reason", rep.peek().text)
 		}
-		if reason.vkind == kindBool {
+		if !reason.vkind.canBeMessage() {
 			return l.err("because requires text, not bool")
 		}
 	}

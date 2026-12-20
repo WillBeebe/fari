@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/internal/targetpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -389,65 +390,27 @@ func fallbackInterfaceDigest(mod *spec.ModuleIR, exports []spec.ExportedSig) str
 
 // checkTargetAdmission enforces Chapter 09 target contracts (T09-03: library targets reject live effects).
 func checkTargetAdmission(mod *spec.ModuleIR, prof spec.Profile) []*spec.Diag {
-	var diags []*spec.Diag
-	var disallowed map[spec.EffectKind]bool
-	switch prof.Target {
-	case spec.TargetRust:
-		diags = append(diags, spec.NewDiag(spec.ErrTarget, spec.Span{}, "target %q is not supported in this edition", prof.Target))
-		return diags
-	case spec.TargetGoCustody:
-		disallowed = map[spec.EffectKind]bool{
-			spec.EffSend:      true,
-			spec.EffAwait:     true,
-			spec.EffSupervise: true,
-			spec.EffClock:     true,
-			spec.EffPresent:   true,
-			spec.EffPlay:      true,
-			spec.EffRecord:    true,
-			spec.EffPublish:   true,
-		}
-	case spec.TargetGoLibrary, spec.TargetGoHTML, spec.TargetSwift, spec.TargetJS, spec.TargetPython:
-		disallowed = map[spec.EffectKind]bool{
-			spec.EffSend:      true,
-			spec.EffAwait:     true,
-			spec.EffSupervise: true,
-			spec.EffClock:     true,
-			spec.EffPresent:   true,
-			spec.EffPlay:      true,
-			spec.EffRecord:    true,
-			spec.EffPublish:   true,
-			spec.EffPropose:   true,
-			spec.EffCommit:    true,
-			spec.EffRelease:   true,
-			spec.EffRead:      true,
-		}
-	case spec.TargetGoExec:
-		disallowed = map[spec.EffectKind]bool{
-			spec.EffAwait:     true,
-			spec.EffSupervise: true,
-			spec.EffClock:     true,
-			spec.EffPresent:   true,
-			spec.EffPlay:      true,
-			spec.EffRecord:    true,
-			spec.EffPublish:   true,
-			spec.EffPropose:   true,
-			spec.EffCommit:    true,
-			spec.EffRelease:   true,
-			spec.EffRead:      true,
-		}
-	case spec.TargetCheck, spec.TargetPlay, spec.TargetWeb, spec.TargetGame, spec.TargetCanvas, spec.TargetAnimation, spec.TargetCSS:
-		// Known targets without additional disallowed effect filters here; still reject custody IR.
-	default:
-		diags = append(diags, spec.NewDiag(spec.ErrTarget, spec.Span{}, "unrecognized target %q", prof.Target))
-		return diags
+	policy, err := targetpolicy.Lookup(string(prof.Target))
+	if err != nil || policy.Profile() == targetpolicy.ProfileUnrecognized {
+		return []*spec.Diag{spec.NewDiag(spec.ErrTarget, spec.Span{}, "unrecognized target %q", prof.Target)}
 	}
-	diags = append(diags, checkCustodyModuleAdmission(mod, prof)...)
-	if len(disallowed) == 0 {
+	if policy.Profile() == targetpolicy.ProfileUnimplemented {
+		return []*spec.Diag{spec.NewDiag(spec.ErrTarget, spec.Span{}, "target %q is not supported in this edition", prof.Target)}
+	}
+	diags := checkCustodyModuleAdmission(mod, prof)
+	enforce, err := targetpolicy.CheckEffects(policy.Profile())
+	if err != nil {
+		return append(diags, spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid effect policy for target %q", prof.Target))
+	}
+	if !enforce {
 		return diags
 	}
 	checkRow := func(row spec.EffectRow, owner string, sp spec.Span) {
 		for _, e := range row.Items {
-			if disallowed[e.Kind] {
+			// This pass filters built-ins only. An extension name, including one
+			// outside the policy's ASCII domain, is not a built-in effect.
+			admission, err := targetpolicy.Admission(policy.Profile(), string(e.Kind))
+			if err == nil && admission == targetpolicy.PermissionForbidden {
 				diags = append(diags, spec.NewDiag(
 					spec.ErrTarget,
 					sp,

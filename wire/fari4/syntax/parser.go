@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/syntax/internal/parsepolicy"
 )
 
 // Parse lexes and parses a Fari 4 source file under prof, enforcing UTF-8/no-NUL,
@@ -208,19 +209,17 @@ func (p *parser) syncLine() {
 	}
 }
 
-func isDeclStarter(k spec.TokenKind) bool {
-	switch k {
-	case spec.TokImport, spec.TokExport, spec.TokType, spec.TokOpaque,
-		spec.TokRecord, spec.TokChoice, spec.TokProtocol,
-		spec.TokRefrain, spec.TokDecision, spec.TokInput,
-		spec.TokPool, spec.TokActor, spec.TokPhrases:
-		return true
+func isDeclStarter(tok spec.Token) bool {
+	// Long identifiers are valid here but outside the keyword alphabet.
+	if tok.Kind < spec.TokFari || tok.Kind > spec.TokMove {
+		return false
 	}
-	return false
+	starts, err := parsepolicy.StartsDeclaration(tok.Raw)
+	return err == nil && starts
 }
 
 func (p *parser) isDeclStart() bool {
-	return isDeclStarter(p.cur().Kind)
+	return isDeclStarter(p.cur())
 }
 
 func (p *parser) parseDecl() spec.Decl {

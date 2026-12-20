@@ -58,6 +58,8 @@ Example using the nibble carrier. A choice with tag 0 for `Closed` and tag 1 for
 
 Model four nominal products. `SourceScore` preserves source bytes. `Performance` adds an ordered event spelling and a sustained ending. `PayloadScore` represents raw tokens. `Mix` is what a listener hears through a selected arrangement. `PCM<Rate,Channels,Frames>` describes physical layout, never semantic origin. Force the caller to select the decoder. Some streams can be read under more than one interpretation.
 
+The Go library and executable targets represent a fixed PCM chunk as a value with `Frames[frame][channel]` of signed 16-bit samples. The field tag includes the rate in Hz. For example, `type AudioBlock = PCM<16000,1,320>` generates a Go alias with a `[320][1]int16` field tagged `fari:"pcm,16000"`. Different rates have distinct Go types even at equal size. All three parameters must be positive constants fitting in uint64. The Go target caps each chunk at 32,768 samples (64 KiB), rejecting unsupported layouts with `F4-TARGET`. This is a limit on individual by-value arguments, independent of the file and score limits below. The host is responsible for checking the actual device format, converting byte order and chunking longer recordings.
+
 ```text
 B = number of UTF-8 source bytes
 G = number of nonoverlapping literal byte matches <00> through <63>

@@ -18,10 +18,10 @@ import (
 // or protocols are present, and rejects unsupported actor/effect targets
 // cleanly with F4-TARGET.
 func EmitGoExec(mod *spec.ModuleIR, src []byte, digest string) ([]byte, *spec.Diag) {
-	if d := checkModuleEffects(mod, unsupportedExecEffects, "go_exec"); d != nil {
+	if d := checkModuleEffects(mod, spec.TargetGoExec, "go_exec"); d != nil {
 		return nil, d
 	}
-	if d := checkNoCustodyIR(mod, spec.TargetGoExec); d != nil {
+	if d := checkTargetIR(mod, spec.TargetGoExec); d != nil {
 		return nil, d
 	}
 	if len(src) == 0 && mod.Source != nil {

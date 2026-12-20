@@ -1,0 +1,187 @@
+fari 4
+
+# Chapter 01. The host traverses the fields in declaration order and supplies
+# their common predicates. An explicit request must hold on every field even
+# when a stronger predicate would grant it by implication.
+record Predicates
+    is_data  : Bool
+    can_copy : Bool
+    can_drop : Bool
+    can_eq   : Bool
+    can_ord  : Bool
+end
+
+record Derivation
+    known   : Bool
+    allowed : Bool
+    grants  : Predicates
+end
+
+refrain closure(p: Predicates) -> Predicates ! {}
+    return Predicates {
+        is_data: p.is_data,
+        can_copy: p.is_data or p.can_copy,
+        can_drop: p.is_data or p.can_copy or p.can_drop,
+        can_eq: p.can_eq or p.can_ord,
+        can_ord: p.can_ord
+    }
+end
+
+# Transparent records and choices inherit safe uses automatically. Comparison
+# is always explicit. Opaque declarations skip this step.
+export decision automatic(fields: Predicates) -> Predicates ! {}
+    return closure(Predicates {
+        is_data: fields.is_data,
+        can_copy: fields.can_copy,
+        can_drop: fields.can_drop,
+        can_eq: false,
+        can_ord: false
+    })
+end
+
+export decision requested(name: Ascii<0,4>, fields: Predicates) -> Derivation ! {}
+    let ask = Predicates {
+        is_data: name == "Data",
+        can_copy: name == "Copy",
+        can_drop: name == "Drop",
+        can_eq: name == "Eq",
+        can_ord: name == "Ord"
+    }
+    let known = ask.is_data or ask.can_copy or ask.can_drop or ask.can_eq or ask.can_ord
+    let safe_use = (ask.is_data and fields.is_data) or (ask.can_copy and fields.can_copy) or (ask.can_drop and fields.can_drop)
+    let allowed = safe_use or (ask.can_eq and fields.can_eq) or (ask.can_ord and fields.can_ord)
+    if allowed
+        return Derivation { known: true, allowed: true, grants: closure(ask) }
+    end
+    let empty = Predicates { is_data: false, can_copy: false, can_drop: false, can_eq: false, can_ord: false }
+    return Derivation { known: known, allowed: false, grants: empty }
+end
+
+# Chapters 01 and 03. The checker supplies facts about the resolved operand
+# types and retains responsibility for unification, labels and proof evidence.
+choice CompareAction
+    SameTokens
+    DifferentTokens
+    UnifyDimensions
+    CompareBytes
+    CompareElements
+    UnifyTypes
+end
+
+record Comparison
+    action  : CompareAction
+    ordered : Bool
+end
+
+refrain compare_action(op: Ascii<0,2>, receipts: Bool, quantities: Bool, same_encoding: Bool, sequences: Bool) -> CompareAction ! {}
+    if receipts and op == "=="
+        return SameTokens
+    end
+    if receipts and op == "!="
+        return DifferentTokens
+    end
+    return match quantities | same_encoding | sequences
+        true | _    | _    -> UnifyDimensions
+        _    | true | _    -> CompareBytes
+        _    | _    | true -> CompareElements
+        _    | _    | _    -> UnifyTypes
+    end
+end
+
+export decision comparison_rule(op: Ascii<0,2>, receipts: Bool, quantities: Bool, same_encoding: Bool, sequences: Bool) -> Comparison ! {}
+    return Comparison {
+        action: compare_action(op, receipts, quantities, same_encoding, sequences),
+        ordered: op != "==" and op != "!="
+    }
+end
+
+choice Operand derives Eq
+    Amount
+    FiniteIndex
+    TimePoint
+    NonNumeric
+end
+
+choice Arithmetic derives Eq
+    Invalid
+    Elapsed
+    Advance
+    Sum
+    Difference
+    Product
+    Quotient
+    Remainder
+    Percentage
+end
+
+# A Fin may decay to a plain quantity for infix arithmetic. Neither a clock
+# offset nor a checked operation accepts that implicit conversion.
+export decision arithmetic_rule(op: Ascii<0,18>, a: Operand, b: Operand) -> Arithmetic ! {}
+    if a == TimePoint and b == TimePoint and op == "-"
+        return Elapsed
+    end
+    if a == TimePoint and b == Amount and op == "+"
+        return Advance
+    end
+    if (a != Amount and a != FiniteIndex) or (b != Amount and b != FiniteIndex)
+        return Invalid
+    end
+    return match op
+        "+"                  -> Sum
+        "-"                  -> Difference
+        "*"                  -> Product
+        "/"                  -> Quotient
+        "mod"                -> Remainder
+        "percent_of"         -> Percentage
+        _                    -> if a == Amount and b == Amount
+            match op
+                "checked_add"        -> Sum
+                "checked_sub"        -> Difference
+                "checked_mul"        -> Product
+                "checked_div"        -> Quotient
+                "checked_percent"    -> Percentage
+                "checked_percent_of" -> Percentage
+                _                    -> Invalid
+            end
+        else
+            Invalid
+        end
+    end
+end
+
+# Quantity operators share dimensional rules even when their result bounds
+# differ. Infix addition and subtraction stop before proving bounds if units
+# disagree. Mod still checks its divisor. Only infix percent_of requires an
+# ordinary (non-Percent) right operand.
+choice UnitAction
+    Unify
+    Multiply
+    Divide
+    Scale
+    InvalidUnits
+end
+
+record DimensionPlan
+    action            : UnitAction
+    stop_on_mismatch  : Bool
+    bad_left_percent  : Bool
+    bad_right_percent : Bool
+end
+
+export decision quantity_dimensions(op: Arithmetic, checked: Bool, left_percent: Bool, right_percent: Bool) -> DimensionPlan ! {}
+    let action = match op
+        Sum        -> Unify
+        Difference -> Unify
+        Remainder  -> Unify
+        Product    -> Multiply
+        Quotient   -> Divide
+        Percentage -> Scale
+        _          -> InvalidUnits
+    end
+    return DimensionPlan {
+        action: action,
+        stop_on_mismatch: not checked and (op == Sum or op == Difference),
+        bad_left_percent: op == Percentage and not left_percent,
+        bad_right_percent: op == Percentage and not checked and right_percent
+    }
+end

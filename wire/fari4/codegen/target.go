@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/WillBeebe/fari/wire/fari4/internal/targetpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -52,38 +53,28 @@ const EffectMaskGoExec uint32 = EffectMaskPureLibrary | EffectBitSend
 // recording, publishing, network send/await, supervision, clock, and present.
 const EffectMaskGoCustody uint32 = EffectBitFail | EffectBitRead | EffectBitPropose | EffectBitCommit | EffectBitRelease
 
+// These bits are the Go API and serialized mask layout. The target policy
+// decides which ones to set. Keep the exported mask constants for callers.
+var effectBits = map[spec.EffectKind]uint32{
+	spec.EffRead:      EffectBitRead,
+	spec.EffPropose:   EffectBitPropose,
+	spec.EffCommit:    EffectBitCommit,
+	spec.EffSend:      EffectBitSend,
+	spec.EffAwait:     EffectBitAwait,
+	spec.EffSupervise: EffectBitSupervise,
+	spec.EffClock:     EffectBitClock,
+	spec.EffPresent:   EffectBitPresent,
+	spec.EffPlay:      EffectBitPlay,
+	spec.EffRecord:    EffectBitRecord,
+	spec.EffPublish:   EffectBitPublish,
+	spec.EffFail:      EffectBitFail,
+	spec.EffRelease:   EffectBitRelease,
+}
+
 // EffectBitOf maps a built-in Fari 4 EffectKind to its TargetCaps bitmask flag.
 func EffectBitOf(kind spec.EffectKind) (uint32, bool) {
-	switch kind {
-	case spec.EffRead:
-		return EffectBitRead, true
-	case spec.EffPropose:
-		return EffectBitPropose, true
-	case spec.EffCommit:
-		return EffectBitCommit, true
-	case spec.EffSend:
-		return EffectBitSend, true
-	case spec.EffAwait:
-		return EffectBitAwait, true
-	case spec.EffSupervise:
-		return EffectBitSupervise, true
-	case spec.EffClock:
-		return EffectBitClock, true
-	case spec.EffPresent:
-		return EffectBitPresent, true
-	case spec.EffPlay:
-		return EffectBitPlay, true
-	case spec.EffRecord:
-		return EffectBitRecord, true
-	case spec.EffPublish:
-		return EffectBitPublish, true
-	case spec.EffFail:
-		return EffectBitFail, true
-	case spec.EffRelease:
-		return EffectBitRelease, true
-	default:
-		return 0, false
-	}
+	bit, ok := effectBits[kind]
+	return bit, ok
 }
 
 // TargetCaps encodes host-language capabilities, semantic quirks, reserved
@@ -118,127 +109,38 @@ func (c TargetCaps) IsReservedKey(name string) bool {
 	return name != "" && slices.Contains(c.ReservedKeys, name)
 }
 
+const rustUnsupported = "rust target is not implemented in this Fari 4 compiler release; use go_library, go_exec, swift, js, or python"
+
 // TargetCapsFor returns the canonical TargetCaps for target, or F4-TARGET if
 // target is unsupported or unrecognized.
 func TargetCapsFor(target spec.TargetKind) (TargetCaps, *spec.Diag) {
-	switch target {
-	case spec.TargetGoLibrary:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        true,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			EffectMask:          EffectMaskPureLibrary,
-		}, nil
-	case spec.TargetGoExec:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        true,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			EffectMask:          EffectMaskGoExec,
-		}, nil
-	case spec.TargetGoCustody:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        true,
-			BoolIsInt:           false,
-			SupportsSwitchTable: false,
-			EffectMask:          EffectMaskGoCustody,
-		}, nil
-	case spec.TargetGoHTML:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        true,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			EffectMask:          EffectMaskPureLibrary,
-		}, nil
-	case spec.TargetSwift:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        true,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			EffectMask:          EffectMaskPureLibrary,
-		}, nil
-	case spec.TargetJS:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        false,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			ReservedKeys:        []string{"__proto__", "constructor", "prototype"},
-			EffectMask:          EffectMaskPureLibrary,
-		}, nil
-	case spec.TargetPython:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        true,
-			BoolIsInt:           true,
-			SupportsSwitchTable: true,
-			ReservedKeys:        []string{"__class__", "__dict__"},
-			EffectMask:          EffectMaskPureLibrary,
-		}, nil
-	case spec.TargetWeb:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        false,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			ReservedKeys:        []string{"__proto__", "constructor", "prototype"},
-			EffectMask:          EffectMaskPureLibrary | EffectBitPresent,
-		}, nil
-	case spec.TargetGame, spec.TargetCanvas, spec.TargetAnimation:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        false,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			ReservedKeys:        []string{"__proto__", "constructor", "prototype"},
-			EffectMask:          EffectMaskPureLibrary | EffectBitClock | EffectBitPresent | EffectBitPlay,
-		}, nil
-	case spec.TargetCSS:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        false,
-			BoolIsInt:           false,
-			SupportsSwitchTable: false,
-			EffectMask:          0,
-		}, nil
-	case spec.TargetPlay, spec.TargetCheck:
-		return TargetCaps{
-			Target:              target,
-			Supported:           true,
-			HasNativeU64:        true,
-			BoolIsInt:           false,
-			SupportsSwitchTable: true,
-			EffectMask:          EffectMaskAll,
-		}, nil
-	case spec.TargetRust:
-		return TargetCaps{Target: target, Supported: false}, spec.NewDiag(
-			spec.ErrTarget,
-			spec.Span{},
-			"rust target is not implemented in this Fari 4 compiler release; use go_library, go_exec, swift, js, or python",
-		)
-	default:
-		return TargetCaps{Target: target, Supported: false}, spec.NewDiag(
-			spec.ErrTarget,
-			spec.Span{},
-			"unsupported compilation target %q",
-			target,
-		)
+	caps := TargetCaps{Target: target}
+	policy, err := targetpolicy.Lookup(string(target))
+	if err != nil || policy.Profile() == targetpolicy.ProfileUnrecognized {
+		return caps, spec.NewDiag(spec.ErrTarget, spec.Span{}, "unsupported compilation target %q", target)
 	}
+	if policy.Profile() == targetpolicy.ProfileUnimplemented {
+		return caps, spec.NewDiag(spec.ErrTarget, spec.Span{}, rustUnsupported)
+	}
+	var mask uint32
+	for kind, bit := range effectBits {
+		admission, err := targetpolicy.Admission(policy.Profile(), string(kind))
+		if err != nil || admission == targetpolicy.PermissionUnknownEffect {
+			return caps, spec.NewDiag(spec.ErrTarget, spec.Span{}, "incomplete effect policy for target %q", target)
+		}
+		if admission == targetpolicy.PermissionAllowed {
+			mask |= bit
+		}
+	}
+	return TargetCaps{
+		Target:              target,
+		Supported:           true,
+		HasNativeU64:        policy.NativeU64(),
+		BoolIsInt:           policy.BoolIsInt(),
+		SupportsSwitchTable: policy.SwitchTable(),
+		ReservedKeys:        policy.Reserved(),
+		EffectMask:          mask,
+	}, nil
 }
 
 // CheckTargetEffects validates all effect rows and frame sends in mod against caps.
@@ -264,7 +166,7 @@ func CheckTargetAdmission(mod *spec.ModuleIR, target spec.TargetKind) (TargetCap
 	if d := CheckTargetEffects(mod, caps); d != nil {
 		return caps, d
 	}
-	if d := checkNoCustodyIR(mod, target); d != nil {
+	if d := checkTargetIR(mod, target); d != nil {
 		return caps, d
 	}
 	if d := checkReservedKeys(mod, caps); d != nil {
@@ -273,19 +175,55 @@ func CheckTargetAdmission(mod *spec.ModuleIR, target spec.TargetKind) (TargetCap
 	return caps, nil
 }
 
-// checkNoCustodyIR ensures non-custody backends (go_library, go_exec, html,
-// swift, js, python, web, game, BackendPlan, etc.) reject any module carrying
-// go_custody profile markers, issuer-owned custody types, or custody operations.
-func checkNoCustodyIR(mod *spec.ModuleIR, target spec.TargetKind) *spec.Diag {
+// checkTargetIR rejects custody markers, types and operations outside
+// go_custody and verifies target-specific representations before emission.
+func checkTargetIR(mod *spec.ModuleIR, target spec.TargetKind) *spec.Diag {
 	if target == spec.TargetGoCustody || mod == nil {
 		return nil
 	}
 	if mod.Profile.Target == spec.TargetGoCustody || mod.Profile.Name == spec.CustodyProfileName || mod.Admission.Target == spec.TargetGoCustody {
 		return spec.NewDiag(spec.ErrTarget, spec.Span{}, "target %s forbids go_custody modules; use faric go -custody -package <pkg>", target)
 	}
+	goValues := target == spec.TargetGoLibrary || target == spec.TargetGoExec
 	checkType := func(t spec.Type, sp spec.Span, owner string) *spec.Diag {
 		if spec.ContainsCustodyType(t) {
 			return spec.NewDiag(spec.ErrTarget, sp, "target %s forbids custody type %s in %s", target, t, owner)
+		}
+		if goValues {
+			var diag *spec.Diag
+			walkLibraryType(t, func(part spec.Type) {
+				if a, ok := part.(*spec.TAudio); ok && a.Kind == "PCM" && diag == nil {
+					diag = checkGoPCM(a, sp)
+				}
+			})
+			return diag
+		}
+		return nil
+	}
+	// A type argument can appear only in a generated Go instantiation,
+	// even when all value parameters and results have unrelated types.
+	checkTypeArgs := func(args []spec.StaticVal, sp spec.Span, owner string) *spec.Diag {
+		if !goValues {
+			return nil
+		}
+		for _, a := range args {
+			if isGoTypeKind(a.Kind) {
+				if d := checkType(a.Type, sp, owner); d != nil {
+					return d
+				}
+			}
+		}
+		return nil
+	}
+	checkExprType := func(cur spec.ExprIR, owner string) *spec.Diag {
+		if d := checkType(cur.IRType(), cur.IRSpan(), owner); d != nil || !goValues {
+			return d
+		}
+		switch x := cur.(type) {
+		case *spec.IRApply:
+			return checkTypeArgs(x.TypeArgs, x.Span, owner)
+		case *spec.IRLet:
+			return checkType(x.BindTy, x.Span, owner)
 		}
 		return nil
 	}
@@ -303,6 +241,9 @@ func checkNoCustodyIR(mod *spec.ModuleIR, target spec.TargetKind) *spec.Diag {
 	}
 	for _, cd := range mod.Choices {
 		for _, v := range cd.Variants {
+			if d := checkTypeArgs(v.RetArgs, v.Span, cd.ID.Name+"."+v.Name); d != nil {
+				return d
+			}
 			for _, f := range v.Fields {
 				if d := checkType(f.Type, f.Span, cd.ID.Name+"."+v.Name); d != nil {
 					return d
@@ -325,7 +266,7 @@ func checkNoCustodyIR(mod *spec.ModuleIR, target spec.TargetKind) *spec.Diag {
 			return d
 		}
 		if d := walkExprIR(rf.Body, func(cur spec.ExprIR) *spec.Diag {
-			if dt := checkType(cur.IRType(), cur.IRSpan(), rf.Name); dt != nil {
+			if dt := checkExprType(cur, rf.Name); dt != nil {
 				return dt
 			}
 			if p, ok := cur.(*spec.IRPrim); ok && spec.IsReservedCustodyOp(p.Op) {
@@ -338,7 +279,7 @@ func checkNoCustodyIR(mod *spec.ModuleIR, target spec.TargetKind) *spec.Diag {
 	}
 	for _, tl := range mod.TopLevel {
 		if d := walkExprIR(tl, func(cur spec.ExprIR) *spec.Diag {
-			if dt := checkType(cur.IRType(), cur.IRSpan(), "<top-level>"); dt != nil {
+			if dt := checkExprType(cur, "<top-level>"); dt != nil {
 				return dt
 			}
 			if p, ok := cur.(*spec.IRPrim); ok && spec.IsReservedCustodyOp(p.Op) {
@@ -415,39 +356,6 @@ func checkReservedKeys(mod *spec.ModuleIR, caps TargetCaps) *spec.Diag {
 	return nil
 }
 
-// unsupportedLibraryEffects lists all effects rejected by the pure Go library
-// target (Chapter 09, T09-03).
-var unsupportedLibraryEffects = map[string]bool{
-	"send":      true,
-	"await":     true,
-	"supervise": true,
-	"clock":     true,
-	"present":   true,
-	"play":      true,
-	"record":    true,
-	"publish":   true,
-	"propose":   true,
-	"commit":    true,
-	"release":   true,
-	"read":      true,
-}
-
-// unsupportedExecEffects lists effects rejected by the standalone pure/stream
-// Go executable target (actor supervision, presentation, recording, etc.).
-var unsupportedExecEffects = map[string]bool{
-	"await":     true,
-	"supervise": true,
-	"clock":     true,
-	"present":   true,
-	"play":      true,
-	"record":    true,
-	"publish":   true,
-	"propose":   true,
-	"commit":    true,
-	"release":   true,
-	"read":      true,
-}
-
 // EmitRust rejects Rust target requests with an honest F4-TARGET diagnostic.
 // Per Chapter 09, no Rust target support is implied for the initial Fari 4 edition.
 func EmitRust(mod *spec.ModuleIR) ([]byte, *spec.Diag) {
@@ -455,16 +363,19 @@ func EmitRust(mod *spec.ModuleIR) ([]byte, *spec.Diag) {
 	if mod != nil && mod.Source != nil {
 		span.File = mod.Source.Name
 	}
-	return nil, spec.NewDiag(
-		spec.ErrTarget,
-		span,
-		"rust target is not implemented in this Fari 4 compiler release; use go_library, go_exec, swift, js, or python",
-	)
+	return nil, spec.NewDiag(spec.ErrTarget, span, rustUnsupported)
 }
 
-func checkModuleEffects(mod *spec.ModuleIR, rejected map[string]bool, targetName string) *spec.Diag {
+// Direct emitters historically reject only disallowed built-ins. Preserve that
+// behavior for extension effects while CheckTargetEffects requires an explicit bit.
+func checkModuleEffects(mod *spec.ModuleIR, target spec.TargetKind, targetName string) *spec.Diag {
+	caps, diag := TargetCapsFor(target)
+	if diag != nil {
+		return diag
+	}
 	return checkModuleEffectsPred(mod, func(k spec.EffectKind) bool {
-		return rejected[string(k)]
+		bit, known := EffectBitOf(k)
+		return known && caps.EffectMask&bit == 0
 	}, targetName)
 }
 

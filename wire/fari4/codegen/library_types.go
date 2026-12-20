@@ -6,8 +6,35 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/WillBeebe/fari/wire/fari4/internal/targetpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
+
+func checkGoPCM(a *spec.TAudio, span spec.Span) *spec.Diag {
+	// Zero is an invalid dimension. Use it for unresolved or unrepresentable
+	// values too, so the Fari decision sees only exact uint64 sizes.
+	dimension := func(n spec.NatExpr) uint64 {
+		if v, ok := n.IsConst(); ok && v.IsUint64() {
+			return v.Uint64()
+		}
+		return 0
+	}
+	admission, err := targetpolicy.GoPcm(dimension(a.Rate), dimension(a.Channels), dimension(a.Frames))
+	if err != nil {
+		return spec.NewDiag(spec.ErrTarget, span, "Go PCM admission failed: %v", err)
+	}
+	switch admission.Tag() {
+	case targetpolicy.PCMAdmissionTagInvalidShape:
+		return spec.NewDiag(spec.ErrTarget, span, "Go PCM requires positive, constant uint64 rate, channels and frames, got %s", a)
+	case targetpolicy.PCMAdmissionTagOversized:
+		limit, _ := admission.OversizedLimit()
+		return spec.NewDiag(spec.ErrTarget, span, "Go PCM supports at most %d samples per chunk (channels × frames), got %s", limit, a)
+	case targetpolicy.PCMAdmissionTagFits:
+		return nil
+	default:
+		return spec.NewDiag(spec.ErrTarget, span, "invalid Go PCM admission for %s", a)
+	}
+}
 
 func isGoTypeKind(k spec.Kind) bool {
 	return k.Tag == spec.KindType || k.Tag == spec.KindData

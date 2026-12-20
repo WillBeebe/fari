@@ -68,81 +68,6 @@ func (p *exprParser) parseLiteral() (*expr, error) {
 	}
 }
 
-func (p *exprParser) unifyAnyKind(op string, kinds ...valKind) (valKind, error) {
-	unified := kindUntagged
-	for _, k := range kinds {
-		if k == kindUntagged {
-			continue
-		}
-		if unified != kindUntagged && unified != k {
-			return kindUntagged, p.line.err("operator %s cannot combine %s and %s", op, unified, k)
-		}
-		unified = k
-	}
-	return unified, nil
-}
-
-func (p *exprParser) unifyNumericKind(op string, kinds ...valKind) (valKind, error) {
-	unified := kindUntagged
-	for _, k := range kinds {
-		if k == kindText || k == kindBool {
-			return kindUntagged, p.line.err("operator %s cannot use %s", op, k)
-		}
-		if k == kindUntagged {
-			continue
-		}
-		if unified != kindUntagged && unified != k {
-			return kindUntagged, p.line.err("operator %s cannot combine %s and %s", op, unified, k)
-		}
-		unified = k
-	}
-	return unified, nil
-}
-
-func (p *exprParser) checkBinKind(op string, lk, rk valKind) (valKind, error) {
-	if lk == kindText || lk == kindBool {
-		return kindUntagged, p.line.err("operator %s cannot use %s", op, lk)
-	}
-	if rk == kindText || rk == kindBool {
-		return kindUntagged, p.line.err("operator %s cannot use %s", op, rk)
-	}
-	switch op {
-	case "plus", "minus":
-		return p.unifyNumericKind(op, lk, rk)
-	case "times":
-		if lk == kindPlain {
-			return rk, nil
-		}
-		if rk == kindPlain {
-			return lk, nil
-		}
-		if lk == kindUntagged {
-			return rk, nil
-		}
-		if rk == kindUntagged {
-			return lk, nil
-		}
-		return kindUntagged, p.line.err("operator times cannot multiply %s and %s", lk, rk)
-	case "divided by":
-		if rk == kindPlain {
-			return lk, nil
-		}
-		if lk == kindUntagged || rk == kindUntagged {
-			return kindUntagged, nil
-		}
-		if lk == rk {
-			return kindPlain, nil
-		}
-		return kindUntagged, p.line.err("operator divided by cannot divide %s by %s", lk, rk)
-	case "percent of":
-		if lk != kindPercent && lk != kindPlain && lk != kindUntagged {
-			return kindUntagged, p.line.err("operator percent of requires percent or plain left operand, got %s", lk)
-		}
-		return rk, nil
-	}
-	return kindUntagged, nil
-}
-
 func (p *exprParser) parseValueExpr() (*expr, error) {
 	if p.peek().kind == tokWord && p.peek().text == "prefer" {
 		return p.parsePreferExpr()
@@ -352,7 +277,7 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		if arg.vkind.isNumeric() || arg.vkind == kindBool {
+		if !arg.vkind.canInspectText() {
 			return nil, p.line.err("%s of cannot inspect %s", kw, arg.vkind)
 		}
 		if kw == "first" {
@@ -366,7 +291,7 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		if arg.vkind.isNumeric() || arg.vkind == kindBool {
+		if !arg.vkind.canInspectText() {
 			return nil, p.line.err("after cannot inspect %s", arg.vkind)
 		}
 		return &expr{kind: exprAfter, vkind: kindText, count: arg.count, left: arg}, nil
@@ -377,7 +302,7 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		if arg.vkind.isNumeric() || arg.vkind == kindBool {
+		if !arg.vkind.canInspectText() {
 			return nil, p.line.err("%s cannot inspect %s", kw, arg.vkind)
 		}
 		ek := exprLower
@@ -463,24 +388,8 @@ func isBinaryPredOp(t tok) bool {
 	return false
 }
 
-func (p *exprParser) checkCmpKinds(op string, lk, rk valKind) error {
-	ordered := op == "<" || op == "<=" || op == ">" || op == ">="
-	if ordered {
-		if lk == kindText || rk == kindText {
-			return p.line.err("operator %s cannot compare text", op)
-		}
-		if lk == kindBool || rk == kindBool {
-			return p.line.err("operator %s cannot compare bool", op)
-		}
-	}
-	if lk != kindUntagged && rk != kindUntagged && lk != rk {
-		return p.line.err("operator %s cannot compare %s and %s", op, lk, rk)
-	}
-	return nil
-}
-
 func (p *exprParser) lookupSet(op string, xk valKind, name string, requireWordSet bool) error {
-	if xk.isNumeric() || xk == kindBool {
+	if !xk.canInspectText() {
 		return p.line.err("set test %s cannot inspect %s", op, xk)
 	}
 	ws, ok := p.c.sets[name]

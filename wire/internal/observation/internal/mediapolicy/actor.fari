@@ -1,0 +1,206 @@
+fari 4
+
+# One epoch spans two 20 ms slots. Each lane advances independently.
+type AudioBlock = PCM<16000,1,320>
+
+choice Lane derives Data, Eq
+    Cue
+    Still
+    Video
+    Audio
+    Seal
+    Stop
+end
+
+choice Admission
+    Store
+    Finish
+    Cancelled
+    Late
+    WrongEpoch
+    Invalid
+    Duplicate
+    Gap
+    Full
+end
+
+export decision admit(
+    lane: Lane, closed: Bool, current: Bool, valid: Bool, seq: UInt, next: UInt
+) -> Admission ! {}
+    let limit = if lane == Video or lane == Audio then 2 else 1
+    return match current | closed | valid | lane
+        false | _     | _     | _    -> WrongEpoch
+        _     | true  | _     | _    -> Late
+        _     | _     | false | _    -> Invalid
+        _     | _     | _     | Stop -> Cancelled
+        _     | _     | _     | Seal -> Finish
+        _     | _     | _     | _    -> match seq < next | seq > next | seq >= limit
+            true | _    | _     -> Duplicate
+            _    | true | _     -> Gap
+            _    | _    | true  -> Full
+            _    | _    | false -> Store
+        end
+    end
+end
+
+choice Progress
+    Waiting
+    Ready
+    Incomplete
+    Evaluate
+end
+
+# The end fence closes even a partial window. No result before that fence.
+export decision progress_for(
+    cue_count: UInt, still_count: UInt, video_count: UInt, audio_count: UInt, ending: Bool
+) -> Progress ! {}
+    let complete = cue_count == 1 and still_count == 1 and video_count == 2 and audio_count == 2
+    return match complete | ending
+        false | false -> Waiting
+        true  | false -> Ready
+        false | true  -> Incomplete
+        true  | true  -> Evaluate
+    end
+end
+
+
+# A still image sets the light threshold. Require one flash and one loud slot.
+# Every measurement refers to the source slot, independent of arrival order.
+export decision interpret(
+    cue: Utf8<0,48>, reference: UInt, frame0: UInt, frame1: UInt,
+    pcm0: UInt, pcm1: UInt
+) -> Ascii<1,12> ! {}
+    let light0 = frame0 >= reference
+    let light1 = frame1 >= reference
+    let tone0 = pcm0 >= 1000
+    let tone1 = pcm1 >= 1000
+    let together = light0 == tone0
+    if light0 == light1 or tone0 == tone1
+        return "unclear"
+    end
+    return match cue
+        "together" -> if together then "match" else "mismatch"
+        "apart"    -> if together then "mismatch" else "match"
+        _          -> "unclear"
+    end
+end
+
+# The four producers use one shared source clock. Only measurements
+# cross the mailbox. Invalid samples carry valid=false, never raw bytes.
+record Event
+    epoch : UInt
+    seq   : UInt
+    level : UInt
+    lane  : Lane
+    valid : Bool
+    cue   : Utf8<0,48>
+end
+
+record State
+    epoch     : UInt
+    closed    : Bool
+    cue       : Utf8<0,48>
+    has_still : Bool
+    reference : UInt
+    video     : UInt
+    frame0    : UInt
+    frame1    : UInt
+    audio     : UInt
+    pcm0      : UInt
+    pcm1      : UInt
+end
+
+record Reply
+    status  : Ascii<1,16>
+    verdict : Ascii<0,12>
+end
+
+record Step
+    state : State
+    reply : Reply
+end
+
+export refrain initial(epoch: UInt) -> State ! {}
+    return State {
+        epoch: epoch, closed: false, cue: "", has_still: false, reference: 0,
+        video: 0, frame0: 0, frame1: 0, audio: 0, pcm0: 0, pcm1: 0
+    }
+end
+
+refrain report(s: State, status: Ascii<1,16>) -> Step ! {}
+    return Step { state: s, reply: Reply { status: status, verdict: "" } }
+end
+
+refrain expected(s: State, lane: Lane) -> UInt ! {}
+    let empty: Utf8<0,48> = ""
+    return match lane
+        Cue   -> if s.cue == empty then 0 else 1
+        Still -> if s.has_still then 1 else 0
+        Video -> s.video
+        Audio -> s.audio
+        _     -> 0
+    end
+end
+
+refrain valid_sample(e: Event) -> Bool ! {}
+    let empty: Utf8<0,48> = ""
+    return e.valid and match e.lane
+        Cue   -> e.cue != empty
+        Still -> e.level <= 255
+        Video -> e.level <= 255
+        Audio -> e.level <= 32768
+        _     -> true
+    end
+end
+
+refrain advance(s: State, e: Event, closing: Bool) -> Step ! {}
+    let first = e.seq == 0
+    let next = if first then 1 else 2
+    let v = e.lane == Video
+    let a = e.lane == Audio
+    let updated = State {
+        epoch: s.epoch, closed: closing,
+        cue: if e.lane == Cue then e.cue else s.cue,
+        has_still: s.has_still or e.lane == Still,
+        reference: if e.lane == Still then e.level else s.reference,
+        video: if v then next else s.video,
+        frame0: if v and first then e.level else s.frame0,
+        frame1: if v and not first then e.level else s.frame1,
+        audio: if a then next else s.audio,
+        pcm0: if a and first then e.level else s.pcm0,
+        pcm1: if a and not first then e.level else s.pcm1
+    }
+    if e.lane == Stop
+        return report(updated, "cancelled")
+    end
+    let progress = progress_for(expected(updated, Cue), expected(updated, Still), updated.video, updated.audio, closing)
+    return match progress
+        Waiting    -> report(updated, "waiting")
+        Ready      -> report(updated, "ready")
+        Incomplete -> report(updated, "incomplete")
+        Evaluate   -> Step {
+            state: updated,
+            reply: Reply {
+                status: "complete",
+                verdict: interpret(updated.cue, updated.reference, updated.frame0, updated.frame1, updated.pcm0, updated.pcm1)
+            }
+        }
+    end
+end
+
+# One event, one atomic state change and one reply. Rejected events leave
+# the window untouched. Only the first Seal can publish a final verdict.
+export decision next_turn(s: State, e: Event) -> Step ! {}
+    let action = admit(e.lane, s.closed, e.epoch == s.epoch, valid_sample(e), e.seq, expected(s, e.lane))
+    return match action
+        WrongEpoch -> report(s, "wrong_epoch")
+        Late       -> report(s, "late")
+        Invalid    -> report(s, "invalid")
+        Duplicate  -> report(s, "duplicate")
+        Gap        -> report(s, "gap")
+        Full       -> report(s, "full")
+        Cancelled  -> advance(s, e, true)
+        Finish     -> advance(s, e, true)
+        Store      -> advance(s, e, false)
+    end
+end

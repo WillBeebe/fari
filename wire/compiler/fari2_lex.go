@@ -5,6 +5,8 @@ package compiler
 import (
 	"math/bits"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/internal/kindpolicy"
 )
 
 // encodeUint64 returns the canonical big-endian base-16 nibble encoding of n:
@@ -47,15 +49,15 @@ func parseNumberOrUnit(l line, raw string) (valKind, uint64, []uint16, error) {
 	if err != nil {
 		return kindUntagged, 0, nil, err
 	}
-	us, ok := unitSpecs[suffix]
+	us, ok := kindpolicy.LookupUnit(suffix)
 	if !ok {
 		return kindUntagged, 0, nil, l.err("unknown unit suffix %q in %q", suffix, raw)
 	}
-	hi, scaled := bits.Mul64(n, us.mult)
+	hi, scaled := bits.Mul64(n, us.Factor())
 	if hi != 0 {
 		return kindUntagged, 0, nil, l.err("unit literal %q exceeds uint64 range", raw)
 	}
-	return us.kind, scaled, encodeUint64(scaled), nil
+	return valKind(us.Kind()), scaled, encodeUint64(scaled), nil
 }
 
 func parseDecimalUint64(l line, raw string) (uint64, error) {

@@ -149,7 +149,7 @@ func EmitSwiftSurface(src []byte, namespace string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if d := checkModuleEffects(p.Module, unsupportedLibraryEffects, "swift"); d != nil {
+	if d := checkModuleEffects(p.Module, spec.TargetSwift, "swift"); d != nil {
 		return nil, d
 	}
 	if p.Profile != surface.Profile {

@@ -1,0 +1,47 @@
+fari 4
+
+# Group primitives by base steps and additional steps per element.
+type Primitive = Ascii<1,32>
+record CostGroup
+    steps       : UInt
+    per_element : UInt
+    names       : Window<Primitive,32>
+end
+
+# The custody profile admits only the shared pure subset. Its issuer adds
+# the fixed, typed custody operations separately.
+export decision schedule(custody: Bool) -> Window<CostGroup,10> ! {}
+    let move_only = CostGroup { steps: 0, per_element: 0, names: ["move"] }
+    let constant = CostGroup { steps: 1, per_element: 0, names: [
+        "len", "head", "first_of", "at", "get", "freeze", "fields", "narrow", "eq",
+        "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_percent",
+        "copy", "drop"
+    ] }
+    let linear = CostGroup { steps: 1, per_element: 1, names: [
+        "append", "map", "filter", "partition", "zip", "zip_checked", "zip_shortest"
+    ] }
+    if custody
+        return [move_only, constant, linear]
+    else
+        return [
+            move_only, constant, linear,
+            CostGroup { steps: 1, per_element: 0, names: [
+                "same_receipt", "inspect", "quorum", "majority", "unanimity", "veto",
+                "compose_patch", "preview", "is_ready", "alloc", "free", "mount"
+            ] },
+            CostGroup { steps: 1, per_element: 1, names: [
+                "same_tokens", "same_source", "line", "parse_line", "contains",
+                "contains_question", "reemit", "count"
+            ] },
+            CostGroup { steps: 1, per_element: 2, names: ["encode", "decode", "decode_preserved"] },
+            CostGroup { steps: 2, per_element: 0, names: [
+                "release", "say", "teach", "refer", "echo", "which", "clarify", "part",
+                "end", "cancel", "await", "play_cue", "publish", "append_writer",
+                "finish_writer", "remember", "recalled"
+            ] },
+            CostGroup { steps: 2, per_element: 1, names: ["all", "any", "tally", "checksum", "parse"] },
+            CostGroup { steps: 3, per_element: 0, names: ["submit", "propose", "open_writer"] },
+            CostGroup { steps: 4, per_element: 0, names: ["plan_hedge", "commit"] }
+        ]
+    end
+end

@@ -2,11 +2,13 @@ package core
 
 import (
 	"fmt"
-	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"math"
 	"math/big"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari4/core/internal/corepolicy"
+	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
 // isBuiltinName reports whether name is a recognized Fari 4 primitive operation.
@@ -646,28 +648,15 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 			u := &spec.TResult{Ok: spec.NewUInt(), Err: builtinNominalType("RangeError")}
 			return &spec.IRPrim{Op: tableName, Args: argIRs, Type: u, Span: e.Span}, u
 		}
-		ql, okL := unwrapNoLabel(c.resolveType(argTys[0], ctx.k)).(*spec.TQuantity)
-		qr, okR := unwrapNoLabel(c.resolveType(argTys[1], ctx.k)).(*spec.TQuantity)
+		left := arithmeticInput(unwrapNoLabel(c.resolveType(argTys[0], ctx.k)))
+		right := arithmeticInput(unwrapNoLabel(c.resolveType(argTys[1], ctx.k)))
+		rule, err := corepolicy.ArithmeticRule(name, left.kind, right.kind)
+		ql, qr := left.quantity, right.quantity
 		resDim := spec.DimOne()
-		if !okL || !okR {
+		if err != nil || rule == corepolicy.ArithmeticInvalid || ql == nil || qr == nil {
 			c.addDiag(spec.NewDiag(spec.ErrType, e.Span, "%s requires numeric Quantity arguments", name))
 		} else {
-			switch name {
-			case "checked_add", "checked_sub":
-				if d := c.unifyDim(ql.Dim, qr.Dim, e.Span); d != nil {
-					c.addDiag(d)
-				}
-				resDim = ql.Dim
-			case "checked_mul":
-				resDim = ql.Dim.Mul(qr.Dim)
-			case "checked_div":
-				resDim = ql.Dim.Div(qr.Dim)
-			case "checked_percent", "checked_percent_of":
-				if !ql.Dim.IsPercent() {
-					c.addDiag(spec.NewDiag(spec.ErrUnit, e.Span, "%s requires Percent on left, got %s", name, ql.Dim))
-				}
-				resDim = qr.Dim
-			}
+			resDim, _ = c.quantityDimension(name, rule, true, ql.Dim, qr.Dim, e.Span)
 		}
 		okTy := &spec.TQuantity{Dim: resDim, Low: spec.NatConst(0), High: spec.NatConst(math.MaxUint64)}
 		resTy := spec.WrapLabel(&spec.TResult{Ok: okTy, Err: builtinNominalType("RangeError")}, combinedLbl)

@@ -3,7 +3,9 @@ package core
 import (
 	"fmt"
 	"math/big"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari4/internal/literals"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -78,6 +80,9 @@ func (c *checker) elaborateExpr(e spec.Expr, ctx *checkCtx, expected spec.Type) 
 					bk = eb.Kind
 				}
 			}
+		}
+		if bk == spec.BytesUtf8 && !utf8.ValidString(x.Value) {
+			c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "string literal contains invalid UTF-8"))
 		}
 		ty := &spec.TBytes{Kind: bk, Low: spec.NatConst(n), High: spec.NatConst(n)}
 		return &spec.IRConst{Kind: spec.ConstString, Str: x.Value, Type: ty, Span: x.Span}, ty
@@ -265,42 +270,11 @@ func fallbackParseUnit(raw, suffix string) (*big.Int, spec.Dim) {
 	if !ok {
 		return big.NewInt(0), spec.DimOne()
 	}
-	mul := int64(1)
-	dim := spec.DimOne()
-	switch suffix {
-	case "ms":
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "s":
-		mul = 1000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "m":
-		mul = 60000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "h":
-		mul = 3600000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "d":
-		mul = 86400000
-		dim = spec.DimBase(spec.DimBaseMS)
-	case "k":
-		mul = 1000
-	case "M":
-		mul = 1000000
-	case "G":
-		mul = 1000000000
-	case "KiB":
-		mul = 1024
-		dim = spec.DimBase(spec.DimBaseBytes)
-	case "MiB":
-		mul = 1024 * 1024
-		dim = spec.DimBase(spec.DimBaseBytes)
-	case "GiB":
-		mul = 1024 * 1024 * 1024
-		dim = spec.DimBase(spec.DimBaseBytes)
-	case "%":
-		dim = spec.DimBase(spec.DimBasePercent)
+	mul, dim, ok := literals.Lookup(suffix)
+	if !ok {
+		return v, spec.DimOne()
 	}
-	return new(big.Int).Mul(v, big.NewInt(mul)), dim
+	return new(big.Int).Mul(v, new(big.Int).SetUint64(mul)), dim
 }
 
 func (c *checker) elabIdent(x *spec.IdentExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {

@@ -1,0 +1,132 @@
+fari 4
+# Fari 2/3 inferred kinds (docs/fari2.md §6.3). Untagged is a glyph
+# literal, receipt or as-yet unknown argument. It is not a plain number.
+choice Kind derives Data, Eq
+    Plain
+    Percent
+    DurationValue
+    CountValue
+    SizeValue
+    TextValue
+    BooleanValue
+    Untagged
+end
+
+record Unit
+    suffix : Ascii<1,3>
+    kind   : Kind
+    factor : UInt
+end
+
+# Shared literal suffixes for Fari 2, 3 and 4. Preserve source and -set
+# matching order. Try ms before s. Durations are in ms and sizes in bytes.
+export refrain units() -> Window<Unit,12> ! {}
+    return [
+        Unit {suffix: "KiB", kind: SizeValue,     factor: 1024},
+        Unit {suffix: "MiB", kind: SizeValue,     factor: 1048576},
+        Unit {suffix: "GiB", kind: SizeValue,     factor: 1073741824},
+        Unit {suffix: "ms",  kind: DurationValue, factor: 1},
+        Unit {suffix: "s",   kind: DurationValue, factor: 1000},
+        Unit {suffix: "m",   kind: DurationValue, factor: 60000},
+        Unit {suffix: "h",   kind: DurationValue, factor: 3600000},
+        Unit {suffix: "d",   kind: DurationValue, factor: 86400000},
+        Unit {suffix: "k",   kind: CountValue,    factor: 1000},
+        Unit {suffix: "M",   kind: CountValue,    factor: 1000000},
+        Unit {suffix: "G",   kind: CountValue,    factor: 1000000000},
+        Unit {suffix: "%",   kind: Percent,       factor: 1}
+    ]
+end
+
+choice Verdict derives Data, Eq
+    UseLeft
+    UseRight
+    UsePlain
+    UseUntagged
+    InvalidLeft
+    InvalidRight
+    Incompatible
+    BadProduct
+    BadDivision
+    BadPercent
+end
+
+refrain numeric_operand(k: Kind) -> Bool ! {}
+    return k != TextValue and k != BooleanValue
+end
+
+export decision can_inspect_text(k: Kind) -> Bool ! {}
+    return k == TextValue or k == Untagged
+end
+
+export decision can_be_threshold(k: Kind) -> Bool ! {}
+    return k == Plain or k == Untagged
+end
+
+export decision can_be_message(k: Kind) -> Bool ! {}
+    return k != BooleanValue
+end
+
+# All non-untagged operands must agree. The host folds this over
+# min/max, between, best-of, prefer, match rows and recursive returns.
+export decision unify(a: Kind, b: Kind, numeric: Bool) -> Verdict ! {}
+    return match numeric | numeric_operand(a) | numeric_operand(b)
+        true | false | _     -> InvalidLeft
+        true | _     | false -> InvalidRight
+        _    | _     | _     -> if a == Untagged then UseRight else if b == Untagged or a == b then UseLeft else Incompatible
+    end
+end
+
+export decision binary_kind(op: Ascii<1,16>, a: Kind, b: Kind) -> Verdict ! {}
+    if not numeric_operand(a)
+        return InvalidLeft
+    else
+        if not numeric_operand(b)
+            return InvalidRight
+        else
+            return match op | a | b
+                "plus"       | _        | _        -> unify(a, b, true)
+                "minus"      | _        | _        -> unify(a, b, true)
+                "times"      | Plain    | _        -> UseRight
+                "times"      | _        | Plain    -> UseLeft
+                "times"      | Untagged | _        -> UseRight
+                "times"      | _        | Untagged -> UseLeft
+                "times"      | _        | _        -> BadProduct
+                "divided by" | _        | Plain    -> UseLeft
+                "divided by" | Untagged | _        -> UseUntagged
+                "divided by" | _        | Untagged -> UseUntagged
+                "divided by" | _        | _        -> if a == b then UsePlain else BadDivision
+                "percent of" | Percent  | _        -> UseRight
+                "percent of" | Plain    | _        -> UseRight
+                "percent of" | Untagged | _        -> UseRight
+                "percent of" | _        | _        -> BadPercent
+                _            | _        | _        -> UseUntagged
+            end
+        end
+    end
+end
+
+choice Comparison
+    Allowed
+    OrderedText
+    OrderedBool
+    DifferentKinds
+end
+
+export decision compare_kinds(ordered: Bool, a: Kind, b: Kind) -> Comparison ! {}
+    return match ordered | a | b
+        true | TextValue    | _            -> OrderedText
+        true | _            | TextValue    -> OrderedText
+        true | BooleanValue | _            -> OrderedBool
+        true | _            | BooleanValue -> OrderedBool
+        _    | _            | _            -> if unify(a, b, false) == Incompatible then DifferentKinds else Allowed
+    end
+end
+
+export decision value_width(k: Kind, input_limit: UInt) -> UInt ! {}
+    return match k
+        BooleanValue -> 1
+        Untagged     -> input_limit
+        TextValue    -> input_limit
+        _            -> 16
+    end
+end

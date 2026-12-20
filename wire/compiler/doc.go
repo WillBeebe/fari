@@ -1,6 +1,5 @@
-// Package compiler type-checks Fari 1 and Fari 2 source and emits Go and Rust
-// programs. It never evaluates source as host code, shells out, or opens a
-// handset.
+// Package compiler checks Fari source and emits Go and supported Rust programs.
+// It never evaluates source as host code, shells out, or opens a handset.
 //
 // # Pipeline & Entry Points
 //
@@ -14,7 +13,7 @@
 //   - [Generate] / [GenerateWithOptions]: select Go, Rust, and alignment via
 //     [EmitOptions].
 //   - [CompileGoLibrary]: emit an importable, stdlib-only Go package for
-//     stateless Fari 1 and Fari 2 programs.
+//     stateless programs, including the compiler's own Fari 4 policies.
 //
 // All Go emitters produce gofmt-canonical output directly without calling
 // go/format.Source at compile time (verified by gofmt_parity_test.go).
@@ -33,7 +32,9 @@
 //   - actor_emit.go, actors.rs, runtime.rs: Go/Rust actor emitters and embedded Rust runtimes.
 //
 // Fari 2 frontend (AST, lexing, parsing, refrain analysis):
-//   - fari2.go: AST/IR types, valKind/unitSpecs, reserved words, path merge, ref visitors.
+//   - fari2.go: AST/IR types, reserved word index, path merge, ref visitors.
+//   - fari2_kinds.go: adapt wire/internal/kindpolicy to the parser and diagnostics.
+//   - internal/syntaxpolicy: Fari 2/3 reserved words, refrain purity and control flow.
 //   - fari2_lex.go: line tokenizer, numeric/unit literals, top-level clause scanners.
 //   - fari2_expr.go: exprParser for expressions, conditions, predicates, and match cells.
 //   - fari2_decl.go: inputs, sets, decisions, recourse/encore blocks, and lexical scope guards.

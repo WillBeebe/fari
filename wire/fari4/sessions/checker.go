@@ -16,3 +16,12 @@ var _ spec.SessionChecker = (*Checker)(nil)
 func NewChecker() *Checker {
 	return &Checker{}
 }
+
+// Session decisions accept only closed choices, booleans and counts. A failed
+// evaluation or an unhandled action indicates a compiler/adapter mismatch.
+func policyFailure(span spec.Span, err error) *spec.Diag {
+	if err != nil {
+		return spec.NewDiag(spec.ErrTarget, span, "session policy failed: %v", err)
+	}
+	return spec.NewDiag(spec.ErrTarget, span, "unexpected session policy action")
+}

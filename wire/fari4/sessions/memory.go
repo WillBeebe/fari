@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"github.com/WillBeebe/fari/wire/fari4/sessions/internal/sessionpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -56,21 +57,27 @@ func NewLesson(scope spec.ScopeID, word TimelineWord, confidence uint64, prov Pa
 	if wdiag != nil {
 		return nil, wdiag
 	}
-	if prov != ProvenanceVerifiedLive {
+	admission, err := sessionpolicy.AdmitLesson(prov == ProvenanceVerifiedLive, confidence,
+		permit != nil && permit.Kind == "WritePermit", permit != nil && permit.Scope == scope)
+	if err != nil {
+		return nil, policyFailure(span, err)
+	}
+	switch admission {
+	case sessionpolicy.LessonAdmissionNeedReceipt:
 		return nil, spec.NewDiag(spec.ErrAuth, span,
 			"lesson requires a live verified receipt; missing live evidence")
-	}
-	if confidence > 100 {
+	case sessionpolicy.LessonAdmissionBadConfidence:
 		return nil, spec.NewDiag(spec.ErrBound, span,
 			"lesson confidence %d must be in 0..100", confidence).
 			WithConstraint("0 <= confidence <= 100")
-	}
-	if permit == nil || permit.Kind != "WritePermit" {
+	case sessionpolicy.LessonAdmissionNeedWritePermit:
 		return nil, spec.NewDiag(spec.ErrAuth, span, "lesson construction requires WritePermit")
-	}
-	if permit.Scope != scope {
+	case sessionpolicy.LessonAdmissionWrongWriteScope:
 		return nil, spec.NewDiag(spec.ErrScope, span,
 			"WritePermit scope %q does not match lesson scope %q", permit.Scope, scope)
+	case sessionpolicy.LessonAdmissionAllowLesson:
+	default:
+		return nil, policyFailure(span, nil)
 	}
 	return &Lesson{
 		Scope:      scope,
@@ -112,15 +119,22 @@ func Commit(prop *Proposal, permit *spec.TPermit, prevRev uint64, span spec.Span
 	if prop == nil {
 		return nil, spec.NewDiag(spec.ErrProtocol, span, "cannot commit nil proposal")
 	}
-	if prop.Committed {
+	admission, err := sessionpolicy.AdmitCommit(prop.Committed,
+		permit != nil && permit.Kind == "CommitPermit", permit != nil && permit.Scope == prop.Scope)
+	if err != nil {
+		return nil, policyFailure(span, err)
+	}
+	switch admission {
+	case sessionpolicy.CommitAdmissionAlreadyCommitted:
 		return nil, spec.NewDiag(spec.ErrUse, span, "proposal in scope %q has already been committed", prop.Scope)
-	}
-	if permit == nil || permit.Kind != "CommitPermit" {
+	case sessionpolicy.CommitAdmissionNeedCommitPermit:
 		return nil, spec.NewDiag(spec.ErrAuth, span, "committing a proposal requires CommitPermit")
-	}
-	if permit.Scope != prop.Scope {
+	case sessionpolicy.CommitAdmissionWrongCommitScope:
 		return nil, spec.NewDiag(spec.ErrScope, span,
 			"CommitPermit scope %q does not match proposal scope %q", permit.Scope, prop.Scope)
+	case sessionpolicy.CommitAdmissionAllowCommit:
+	default:
+		return nil, policyFailure(span, nil)
 	}
 	prop.Committed = true
 	return &Head{
@@ -154,16 +168,11 @@ type CaptureDecision struct {
 
 // DecideRecording evaluates recording policy purely from user preferences and host facts.
 func DecideRecording(prefs RecordingPrefs, facts RecordingFacts) CaptureDecision {
-	if !prefs.Enabled {
-		return CaptureDecision{Allowed: false, Reason: "recording disabled", Facts: facts}
+	capture, err := sessionpolicy.DecideRecording(prefs.Enabled, facts.OwnerBound, facts.PrivateTurn, prefs.PrivateExchanges)
+	if err != nil {
+		return CaptureDecision{Reason: "recording policy failed", Facts: facts}
 	}
-	if !facts.OwnerBound {
-		return CaptureDecision{Allowed: false, Reason: "owner not bound", Facts: facts}
-	}
-	if facts.PrivateTurn && !prefs.PrivateExchanges {
-		return CaptureDecision{Allowed: false, Reason: "private exchanges excluded", Facts: facts}
-	}
-	return CaptureDecision{Allowed: true, Reason: "granted", Facts: facts}
+	return CaptureDecision{Allowed: capture.Allowed(), Reason: capture.Reason(), Facts: facts}
 }
 
 // OwnerHandle models a live scoped Owner<S> binding.
@@ -193,25 +202,30 @@ type RecordingWriter struct {
 // OpenRecording requires a live Owner<S>, an unconsumed Start<S> in the same scope,
 // and a granted CaptureDecision (T08-11: missing Start -> F4-AUTH).
 func OpenRecording(owner *OwnerHandle, start *StartToken, decision CaptureDecision, span spec.Span) (*RecordingWriter, *spec.Diag) {
-	if !decision.Allowed {
+	action, err := sessionpolicy.StartRecording(decision.Allowed, owner != nil && owner.Active, start != nil,
+		start != nil && start.Consumed, owner != nil && start != nil && owner.Scope == start.Scope)
+	if err != nil {
+		return nil, policyFailure(span, err)
+	}
+	switch action {
+	case sessionpolicy.StartActionDenied:
 		return nil, spec.NewDiag(spec.ErrAuth, span,
 			"recording policy refused capture: %s", decision.Reason)
-	}
-	if owner == nil || !owner.Active {
+	case sessionpolicy.StartActionNeedOwner:
 		return nil, spec.NewDiag(spec.ErrAuth, span,
 			"opening a recording writer requires an active Owner<S> binding")
-	}
-	if start == nil {
+	case sessionpolicy.StartActionNeedGesture:
 		return nil, spec.NewDiag(spec.ErrAuth, span,
 			"recording policy granted capture, but explicit Start<S> operator gesture is missing")
-	}
-	if start.Consumed {
+	case sessionpolicy.StartActionSpentGesture:
 		return nil, spec.NewDiag(spec.ErrUse, span,
 			"Start<%s> token has already been consumed", start.Scope)
-	}
-	if owner.Scope != start.Scope {
+	case sessionpolicy.StartActionWrongStartScope:
 		return nil, spec.NewDiag(spec.ErrScope, span,
 			"Owner<%s> and Start<%s> belong to different scopes", owner.Scope, start.Scope)
+	case sessionpolicy.StartActionOpenWriter:
+	default:
+		return nil, policyFailure(span, nil)
 	}
 	start.Consumed = true
 	return &RecordingWriter{
@@ -225,38 +239,53 @@ func OpenRecording(owner *OwnerHandle, start *StartToken, decision CaptureDecisi
 // If the owner binding expired or was revoked, the writer retires as Interrupted
 // and reports the partial history count.
 func (w *RecordingWriter) Append(eventScope spec.ScopeID, verified bool, payload string, span spec.Span) (written bool, partialCount int, diag *spec.Diag) {
-	if w == nil || !w.Open || w.Sealed || w.Interrupted {
+	if w == nil {
 		return false, 0, spec.NewDiag(spec.ErrUse, span, "recording writer is not open")
 	}
-	if w.owner == nil || !w.owner.Active {
+	action, err := sessionpolicy.AppendEvent(w.Open, w.Sealed, w.Interrupted,
+		w.owner != nil && w.owner.Active, verified, eventScope == w.Scope)
+	if err != nil {
+		return false, 0, policyFailure(span, err)
+	}
+	switch action {
+	case sessionpolicy.AppendActionClosed:
+		return false, 0, spec.NewDiag(spec.ErrUse, span, "recording writer is not open")
+	case sessionpolicy.AppendActionInterrupt:
 		w.Open = false
 		w.Interrupted = true
 		return false, len(w.Events), nil
-	}
-	if !verified {
+	case sessionpolicy.AppendActionUnverified:
 		return false, len(w.Events), spec.NewDiag(spec.ErrAuth, span,
 			"recording writer requires a VerifiedEvent<%s>", w.Scope)
-	}
-	if eventScope != w.Scope {
+	case sessionpolicy.AppendActionWrongEventScope:
 		return false, len(w.Events), spec.NewDiag(spec.ErrScope, span,
 			"event scope %q does not match writer scope %q", eventScope, w.Scope)
+	case sessionpolicy.AppendActionWriteEvent:
+		w.Events = append(w.Events, payload)
+		return true, len(w.Events), nil
+	default:
+		return false, 0, policyFailure(span, nil)
 	}
-	w.Events = append(w.Events, payload)
-	return true, len(w.Events), nil
 }
 
 // Finish consumes the linear RecordingWriter and returns Sealed or Partial status.
 func (w *RecordingWriter) Finish(span spec.Span) (sealed bool, count int, diag *spec.Diag) {
-	if w == nil || (!w.Open && !w.Interrupted) || w.finished {
+	action, err := sessionpolicy.FinishRecording(w != nil && w.Open, w != nil && w.Interrupted, w != nil && w.finished)
+	if err != nil {
+		return false, 0, policyFailure(span, err)
+	}
+	switch action {
+	case sessionpolicy.FinishActionInvalidWriter:
 		return false, 0, spec.NewDiag(spec.ErrUse, span,
 			"recording writer has already been finished or is invalid")
+	case sessionpolicy.FinishActionReturnPartial:
+		w.Partial = true
+	case sessionpolicy.FinishActionSeal:
+		w.Sealed = true
+	default:
+		return false, 0, policyFailure(span, nil)
 	}
 	w.Open = false
 	w.finished = true
-	if w.Interrupted {
-		w.Partial = true
-		return false, len(w.Events), nil
-	}
-	w.Sealed = true
-	return true, len(w.Events), nil
+	return action == sessionpolicy.FinishActionSeal, len(w.Events), nil
 }

@@ -47,7 +47,7 @@ func EmitGoHTML(src []byte, pkg string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if d := checkModuleEffects(p.Module, unsupportedLibraryEffects, "go_html"); d != nil {
+	if d := checkModuleEffects(p.Module, spec.TargetGoHTML, "go_html"); d != nil {
 		return nil, d
 	}
 	if p.Profile != surface.Profile && p.Profile != surface.ProfileV3 {
@@ -496,9 +496,9 @@ func (e *htmlEmitter) element(n []any) {
 			e.line("}")
 		}
 		e.line("w.WriteByte('>')")
-	if irTag == "svg" {
-		e.line("svgBase:=elements")
-	}
+		if irTag == "svg" {
+			e.line("svgBase:=elements")
+		}
 		e.nodes(n[3].([]any))
 		e.line("w.WriteString(%q)}", "</"+irTag+">")
 		return

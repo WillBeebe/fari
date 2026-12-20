@@ -602,22 +602,38 @@ func (s *Script) AwaitGroupAll(ticket string, within time.Duration) ([]uint16, e
 }
 
 // AwaitGroupAny returns the first verified reply before within, or empty slice
-// if all failed or the deadline expired.
+// if all failed or the deadline expired. Use AwaitGroupAnyResult to distinguish
+// an empty reply from a round with no winner.
 func (s *Script) AwaitGroupAny(ticket string, within time.Duration) ([]uint16, error) {
-	gf, err := s.takeGroup(ticket)
+	winner, present, err := s.AwaitGroupAnyResult(ticket, within)
 	if err != nil {
 		return nil, err
+	}
+	if !present {
+		return []uint16{}, nil
+	}
+	return winner.Response.Tokens, nil
+}
+
+// AwaitGroupAnyResult consumes the group ticket even on error. A verified
+// winner is present even when its payload is empty. The caller owns a copy
+// of both receipts. An expired round or failure of every member yields no
+// winner and no error. Cancellation of the script itself returns an error.
+func (s *Script) AwaitGroupAnyResult(ticket string, within time.Duration) (winner Result, present bool, err error) {
+	gf, err := s.takeGroup(ticket)
+	if err != nil {
+		return Result{}, false, err
 	}
 	out, err := gf.AwaitAny(s.ctx, within)
 	s.groupStats[ticket] = GroupOutcome{Replied: out.Replied, Members: out.Members}
 	if err != nil {
-		return nil, err
+		return Result{}, false, err
+	}
+	if len(out.Results) == 0 {
+		return Result{}, false, nil
 	}
 	s.completed = append(s.completed, out.Results...)
-	if len(out.Results) == 0 {
-		return []uint16{}, nil
-	}
-	return slices.Clone(out.Results[0].Response.Tokens), nil
+	return cloneResult(out.Results[0]), true, nil
 }
 
 // AwaitGroupCount collects verified replies before within, omits failed or
