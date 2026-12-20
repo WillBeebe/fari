@@ -50,20 +50,21 @@ func main() {
 			lanes.Wait()
 			in <- observation.End(epoch)
 		}
-		if *trace {
-			in := make(chan observation.Event, 2)
-			go produce(in)
-			t := observation.Trace{Epoch: epoch}
-			for e := range in {
-				t.Events = append(t.Events, observation.MeasurementOf(e))
-			}
-			if err := json.NewEncoder(os.Stdout).Encode(t); err != nil {
-				log.Fatal(err)
-			}
-			continue
-		}
 		in, out := observation.Open(context.Background(), epoch)
-		go produce(in)
+		t := observation.Trace{Epoch: epoch}
+		// Forward exactly the observed order to the live actor and drain
+		// its replies concurrently, including in trace mode.
+		arrivals := make(chan observation.Event)
+		go produce(arrivals)
+		go func() {
+			defer close(in)
+			for e := range arrivals {
+				in <- e
+				if *trace {
+					t.Events = append(t.Events, observation.MeasurementOf(e))
+				}
+			}
+		}()
 		var verdict string
 		for r := range out {
 			if r.Err != nil {
@@ -73,6 +74,12 @@ func main() {
 		}
 		if verdict == "" {
 			log.Fatal("missing verdict at end of observation")
+		}
+		if *trace {
+			if err := json.NewEncoder(os.Stdout).Encode(t); err != nil {
+				log.Fatal(err)
+			}
+			continue
 		}
 		fmt.Printf("cue=together  audio=[silence tone]  reference=128  video=%v  verdict=%s\n", clip, verdict)
 	}

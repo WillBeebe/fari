@@ -185,6 +185,7 @@ type request struct {
 	dispatch               func(context.Context) (Result, error)
 	taken                  atomic.Bool
 	ready                  chan struct{}
+	round                  *groupCompletion
 	result                 Result
 	err                    error
 }
@@ -199,7 +200,39 @@ type GroupFuture struct {
 	toPool  string
 	members int
 	futures []*Future
-	taken   atomic.Bool
+	round   *groupCompletion
+}
+
+// All copies of a group share a single settlement right. Publish an any
+// winner when verification finishes, even if AwaitAny has not started yet.
+// The first successful publication (or last failure) closes ready.
+type groupCompletion struct {
+	meshDone  <-chan struct{}
+	taken     atomic.Bool
+	mu        sync.Mutex
+	ready     chan struct{}
+	remaining int
+	winner    *request
+	verified  time.Time
+}
+
+func (r *request) publish() {
+	if g := r.round; g != nil {
+		g.mu.Lock()
+		if g.winner == nil {
+			g.remaining--
+			if r.err == nil {
+				g.winner = r
+				g.verified = time.Now()
+			}
+			if g.winner != nil || g.remaining == 0 {
+				close(g.ready)
+			}
+		}
+		g.mu.Unlock()
+	}
+	close(r.ready)
+	r.cancel()
 }
 
 // NewMesh binds a v0 run to the program digest and the caller's lifetime.
@@ -595,6 +628,7 @@ func (m *Mesh) SendGroupWithParent(from, toPool, ticket, kind string, tokens []u
 	}
 	sharedTokens := slices.Clone(tokens)
 	futures := make([]*Future, n)
+	round := &groupCompletion{meshDone: m.ctx.Done(), ready: make(chan struct{}), remaining: n}
 	m.groups[ticket] = true
 	for i := range n {
 		ctx, cancel := context.WithCancel(m.ctx)
@@ -608,12 +642,13 @@ func (m *Mesh) SendGroupWithParent(from, toPool, ticket, kind string, tokens []u
 			parent: parent,
 			tokens: sharedTokens,
 			ready:  make(chan struct{}),
+			round:  round,
 		}
 		m.tickets[memberTickets[i]] = true
 		m.enqueueLocked(memberBoxes[i], req)
 		futures[i] = &Future{req}
 	}
-	return &GroupFuture{ticket: ticket, toPool: toPool, members: n, futures: futures}, nil
+	return &GroupFuture{ticket: ticket, toPool: toPool, members: n, futures: futures, round: round}, nil
 }
 
 // Ticket returns the group ticket name.
@@ -662,7 +697,7 @@ func withRoundTimeout(ctx context.Context, within time.Duration) (context.Contex
 // AwaitAll waits for all N pool members to return verified replies with
 // identical Response.Tokens. Any failure, timeout, or disagreement fails.
 func (g *GroupFuture) AwaitAll(ctx context.Context, within time.Duration) (GroupOutcome, error) {
-	if g == nil || len(g.futures) == 0 || !g.taken.CompareAndSwap(false, true) {
+	if g == nil || g.round == nil || !g.round.taken.CompareAndSwap(false, true) {
 		return GroupOutcome{}, errors.New("missing or consumed actor group future")
 	}
 	defer g.cancelAll()
@@ -721,7 +756,7 @@ func (g *GroupFuture) AwaitAll(ctx context.Context, within time.Duration) (Group
 // AwaitAny waits for the first verified reply before the round deadline,
 // cancels all remaining futures, and returns 1 result (or 0 if none arrived).
 func (g *GroupFuture) AwaitAny(ctx context.Context, within time.Duration) (GroupOutcome, error) {
-	if g == nil || len(g.futures) == 0 || !g.taken.CompareAndSwap(false, true) {
+	if g == nil || g.round == nil || !g.round.taken.CompareAndSwap(false, true) {
 		return GroupOutcome{}, errors.New("missing or consumed actor group future")
 	}
 	defer g.cancelAll()
@@ -732,31 +767,21 @@ func (g *GroupFuture) AwaitAny(ctx context.Context, within time.Duration) (Group
 	defer roundCancel()
 
 	n := len(g.futures)
-	results := make([]Result, n)
-	errs := make([]error, n)
-	done := make(chan int, n)
-	var wg sync.WaitGroup
-	for i, f := range g.futures {
-		wg.Add(1)
-		go func(idx int, fut *Future) {
-			defer wg.Done()
-			res, err := fut.Await(roundCtx)
-			results[idx] = res
-			errs[idx] = err
-			done <- idx
-		}(i, f)
+	select {
+	case <-g.round.ready:
+	case <-g.round.meshDone:
+	case <-roundCtx.Done():
 	}
-	winnerIdx := -1
-	for range n {
-		idx := <-done
-		if winnerIdx == -1 && errs[idx] == nil {
-			winnerIdx = idx
-			roundCancel()
-		}
+	// A timer and a verified reply can both be ready when we wake up.
+	// Compare the recorded completion instant with the round deadline.
+	g.round.mu.Lock()
+	first := g.round.winner
+	if deadline, ok := roundCtx.Deadline(); ok && !g.round.verified.Before(deadline) {
+		first = nil
 	}
-	wg.Wait()
+	g.round.mu.Unlock()
 	fault := ctx.Err()
-	outcome, err := roundpolicy.SettleAny(winnerIdx >= 0, fault != nil)
+	outcome, err := roundpolicy.SettleAny(first != nil, fault != nil)
 	if err != nil {
 		return GroupOutcome{Members: n}, err
 	}
@@ -769,7 +794,7 @@ func (g *GroupFuture) AwaitAny(ctx context.Context, within time.Duration) (Group
 	default:
 		return GroupOutcome{Members: n}, errors.New("invalid any outcome")
 	}
-	winner := results[winnerIdx]
+	winner := first.result
 	winner.Group = g.ticket
 	winner.Await = "any"
 	return GroupOutcome{Results: []Result{winner}, Replied: 1, Members: n}, nil
@@ -782,7 +807,7 @@ func (g *GroupFuture) AwaitSettled(ctx context.Context, within time.Duration) (G
 }
 
 func (g *GroupFuture) awaitSettled(ctx context.Context, within time.Duration, mode string) (GroupOutcome, error) {
-	if g == nil || len(g.futures) == 0 || !g.taken.CompareAndSwap(false, true) {
+	if g == nil || g.round == nil || !g.round.taken.CompareAndSwap(false, true) {
 		return GroupOutcome{}, errors.New("missing or consumed actor group future")
 	}
 	defer g.cancelAll()
@@ -893,8 +918,7 @@ func (m *Mesh) stop() {
 		m.mu.Unlock()
 		for _, req := range drained {
 			req.err = err
-			close(req.ready)
-			req.cancel()
+			req.publish()
 		}
 	})
 }
@@ -923,8 +947,7 @@ func (r *request) run(digest string, version actorVersion, frameSymbols, index i
 		if r.err != nil {
 			r.result = Result{}
 		}
-		close(r.ready)
-		r.cancel()
+		r.publish()
 	}()
 	if r.err = r.ctx.Err(); r.err != nil {
 		return

@@ -151,8 +151,8 @@ func NewCapabilities(profile Profile, nativeU64 bool, boolIsInt bool, switchTabl
 			return Capabilities{}, fmt.Errorf("length %d outside [1,32]", len(f4v1))
 		}
 		for f4v2 := 0; f4v2 < len(f4v1); f4v2++ {
-			if f4v1[f4v2] > 0x7f {
-				return Capabilities{}, errors.New("invalid ASCII string: non-ASCII byte")
+			if f4v1[f4v2] < 32 || f4v1[f4v2] > 126 {
+				return Capabilities{}, errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 	}
@@ -178,8 +178,8 @@ func (r Capabilities) Validate() error {
 			return fmt.Errorf("length %d outside [1,32]", len(f4v3))
 		}
 		for f4v4 := 0; f4v4 < len(f4v3); f4v4++ {
-			if f4v3[f4v4] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if f4v3[f4v4] < 32 || f4v3[f4v4] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 	}
@@ -253,8 +253,8 @@ func Lookup(target string) (Capabilities, error) {
 		return Capabilities{}, fmt.Errorf("length %d outside [1,32]", len(target))
 	}
 	for f4v8 := 0; f4v8 < len(target); f4v8++ {
-		if target[f4v8] > 0x7f {
-			return Capabilities{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if target[f4v8] < 32 || target[f4v8] > 126 {
+			return Capabilities{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v9 := target
@@ -453,8 +453,8 @@ func Admission(p Profile, name string) (Permission, error) {
 		return 0, fmt.Errorf("length %d outside [1,32]", len(name))
 	}
 	for f4v29 := 0; f4v29 < len(name); f4v29++ {
-		if name[f4v29] > 0x7f {
-			return 0, errors.New("invalid ASCII string: non-ASCII byte")
+		if name[f4v29] < 32 || name[f4v29] > 126 {
+			return 0, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	unrestricted := (p == ProfileUnrestricted)

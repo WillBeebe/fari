@@ -28,8 +28,8 @@ func NewCostGroup(steps uint64, perElement uint64, names []string) (CostGroup, e
 			return CostGroup{}, fmt.Errorf("length %d outside [1,32]", len(f4v1))
 		}
 		for f4v2 := 0; f4v2 < len(f4v1); f4v2++ {
-			if f4v1[f4v2] > 0x7f {
-				return CostGroup{}, errors.New("invalid ASCII string: non-ASCII byte")
+			if f4v1[f4v2] < 32 || f4v1[f4v2] > 126 {
+				return CostGroup{}, errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 	}
@@ -50,8 +50,8 @@ func (r CostGroup) Validate() error {
 			return fmt.Errorf("length %d outside [1,32]", len(f4v3))
 		}
 		for f4v4 := 0; f4v4 < len(f4v3); f4v4++ {
-			if f4v3[f4v4] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if f4v3[f4v4] < 32 || f4v3[f4v4] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 	}

@@ -1075,12 +1075,13 @@ func (c *checker) propagateRefrainCosts() {
 		return
 	}
 	r := newRechecker(c.mod, c.deps, c.prof)
+	r.addImports(c.imports)
 	for _, rf := range c.mod.Refrains {
 		r.refrainByName[rf.Name] = rf
 	}
 	for i := range c.mod.Refrains {
 		rf := &c.mod.Refrains[i]
-		irCost := r.computeMinExprCost(rf.Body, rf.Name, map[string]bool{rf.Name: true})
+		irCost := r.refrainBodyCost(*rf, map[string]bool{rf.Name: true})
 		rf.Cost = mergeCostUpper(rf.Cost, irCost)
 		if rf.IsRecursive {
 			if st := costBigOrZero(rf.Cost.Cumulative, "steps"); st.IsUint64() && st.Uint64() > rf.LocalCost {

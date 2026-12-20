@@ -318,8 +318,8 @@ func Requested(name string, fields Predicates) (Derivation, error) {
 		return Derivation{}, fmt.Errorf("length %d outside [0,4]", len(name))
 	}
 	for f4v4 := 0; f4v4 < len(name); f4v4++ {
-		if name[f4v4] > 0x7f {
-			return Derivation{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if name[f4v4] < 32 || name[f4v4] > 126 {
+			return Derivation{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := fields.Validate(); err != nil {
@@ -367,8 +367,8 @@ func compareAction(op string, receipts bool, quantities bool, sameEncoding bool,
 		return 0, fmt.Errorf("length %d outside [0,2]", len(op))
 	}
 	for f4v10 := 0; f4v10 < len(op); f4v10++ {
-		if op[f4v10] > 0x7f {
-			return 0, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v10] < 32 || op[f4v10] > 126 {
+			return 0, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if receipts && (op == "==") {
@@ -419,8 +419,8 @@ func ComparisonRule(op string, receipts bool, quantities bool, sameEncoding bool
 		return Comparison{}, fmt.Errorf("length %d outside [0,2]", len(op))
 	}
 	for f4v16 := 0; f4v16 < len(op); f4v16++ {
-		if op[f4v16] > 0x7f {
-			return Comparison{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v16] < 32 || op[f4v16] > 126 {
+			return Comparison{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v17, err := compareAction(op, receipts, quantities, sameEncoding, sequences)
@@ -440,8 +440,8 @@ func ArithmeticRule(op string, a Operand, b Operand) (Arithmetic, error) {
 		return 0, fmt.Errorf("length %d outside [0,18]", len(op))
 	}
 	for f4v19 := 0; f4v19 < len(op); f4v19++ {
-		if op[f4v19] > 0x7f {
-			return 0, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v19] < 32 || op[f4v19] > 126 {
+			return 0, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := a.Validate(); err != nil {

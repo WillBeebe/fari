@@ -1,0 +1,11 @@
+fari 4
+import "github.com/WillBeebe/fari/wire/internal/roundpolicy" "9fed343287448325f36d730e98944403b209e0c631baabc4beee8a7011f3bdc4"
+
+# This replay has nine members. A checked quorum must be reachable.
+export decision quorum(voters: UInt, required: Range<1,9>) -> Bool ! {}
+    return meets_threshold(voters, required)
+end
+
+export decision veto(support: UInt) -> Bool ! {}
+    return has_veto(support)
+end

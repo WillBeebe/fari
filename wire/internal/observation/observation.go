@@ -110,6 +110,12 @@ func luminance(epoch, slot uint64, lane policy.Lane, src image.Image) Event {
 // AudioBlock is the Fari-declared layout of one 20 ms slot.
 type AudioBlock = policy.AudioBlock
 
+// Pin the host decoder independently. Changing only the PCM rate is an
+// incompatible change even when the generated array shape stays identical.
+var _ struct {
+	Frames [320][1]int16 `fari:"pcm,16000"`
+} = AudioBlock{}
+
 // Audio accepts a dynamic mono PCM16 input at 16 kHz.
 func Audio(epoch, slot uint64, samples []int16) Event {
 	var block AudioBlock

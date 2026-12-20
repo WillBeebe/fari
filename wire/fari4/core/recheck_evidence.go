@@ -298,7 +298,7 @@ func tagMapsEqual(a, b map[uint32]string) bool {
 // verifyRefrainCost independently recomputes minimum CostSummary and Depth from
 // rf.Body and re-checks EvalRecursionBound for recursive refrains against rf.Cost.
 func (r *rechecker) verifyRefrainCost(rf spec.RefrainIR) {
-	bodyCost := r.computeMinExprCost(rf.Body, rf.Name, map[string]bool{rf.Name: true})
+	bodyCost := r.refrainBodyCost(rf, map[string]bool{rf.Name: true})
 	bodyBranching := countIRSelfCallBranching(rf.Body, rf.Name)
 
 	if rf.Cost.Cumulative != nil {
@@ -437,10 +437,32 @@ func costBigOrZero(m map[string]*big.Int, k string) *big.Int {
 	return new(big.Int).Set(m[k])
 }
 
+func (r *rechecker) refrainBodyCost(rf spec.RefrainIR, visiting map[string]bool) spec.CostSummary {
+	body := r.computeMinExprCost(rf.Body, rf.Name, visiting)
+	// Apply the one-step minimum from the local work estimate to callable
+	// Go library bodies too. Otherwise repeatedly composing a function with
+	// no charged primitives can hide arbitrarily large fan-out at zero cost.
+	if r.prof.Target == spec.TargetGoLibrary && costBigOrZero(body.Cumulative, "steps").Sign() == 0 {
+		body.Cumulative["steps"] = big.NewInt(1)
+	}
+	return body
+}
+
 func (r *rechecker) computeRefrainMinCost(rf spec.RefrainIR, visiting map[string]bool) spec.CostSummary {
+	// Imported contracts have no local body. Charge the entire pinned
+	// summary at every call, including calls nested inside local helpers.
+	if cost, imported := r.importCosts[rf.Name]; imported && rf.Body == nil {
+		return cost.Clone()
+	}
+	// A shared helper can occur exponentially many times in a small call
+	// graph. Derive its summary once per pass and charge it at every use.
+	// Mutual recursion is forbidden and self calls use the bound below.
+	if cost, seen := r.calleeCosts[rf.Name]; seen {
+		return cost.Clone()
+	}
 	visiting[rf.Name] = true
 	defer delete(visiting, rf.Name)
-	cBody := r.computeMinExprCost(rf.Body, rf.Name, visiting)
+	cBody := r.refrainBodyCost(rf, visiting)
 	if rf.IsRecursive && rf.Depth != nil {
 		local := uint64(1)
 		if st := costBigOrZero(cBody.Cumulative, "steps"); st.IsUint64() && st.Uint64() > local {
@@ -468,6 +490,7 @@ func (r *rechecker) computeRefrainMinCost(rf spec.RefrainIR, visiting map[string
 			cBody.Cumulative["steps"] = wBig
 		}
 	}
+	r.calleeCosts[rf.Name] = cBody
 	return cBody
 }
 
@@ -553,10 +576,21 @@ func (r *rechecker) computeMinExprCost(ir spec.ExprIR, currentFn string, visitin
 		if len(e.Arms) == 0 {
 			return acc
 		}
-		// Match guards are checked in a cloned context whose cost is not merged in elabMatchExpr.
-		arms := r.computeMinExprCost(e.Arms[0].Body, currentFn, visiting)
-		for i := 1; i < len(e.Arms); i++ {
-			arms = r.costBranch(arms, r.computeMinExprCost(e.Arms[i].Body, currentFn, visiting))
+		// A failed guard still spends its budget before the next arm.
+		// A pattern miss skips the guard, and only one body can run.
+		var arms spec.CostSummary
+		for i := len(e.Arms) - 1; i >= 0; i-- {
+			arm := e.Arms[i]
+			body := r.computeMinExprCost(arm.Body, currentFn, visiting)
+			if i == len(e.Arms)-1 {
+				arms = body
+			} else {
+				arms = r.costBranch(body, arms)
+			}
+			if arm.Guard != nil {
+				guard := r.computeMinExprCost(arm.Guard, currentFn, visiting)
+				arms = r.costSeq(r.costBranch(spec.ZeroCost(), guard), arms)
+			}
 		}
 		return r.costSeq(acc, arms)
 	case *spec.IRHandle:
@@ -801,6 +835,7 @@ func countIRSelfCallBranching(ir spec.ExprIR, fnName string) uint64 {
 		}
 		var maxArm uint64
 		for _, arm := range e.Arms {
+			n = satAddUint64(n, countIRSelfCallBranching(arm.Guard, fnName))
 			if a := countIRSelfCallBranching(arm.Body, fnName); a > maxArm {
 				maxArm = a
 			}

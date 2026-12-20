@@ -5,6 +5,8 @@ go 1.26.0
 require (
 	github.com/WillBeebe/comlink v1.4.1-0.20261216071417-94cd099bd120
 	github.com/WillBeebe/nexum/v3 v3.5.1-0.20261216071147-af947ecbe996
+	github.com/rivo/uniseg v0.4.7
+	golang.org/x/text v0.44.0
 )
 
 require (

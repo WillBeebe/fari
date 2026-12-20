@@ -10,7 +10,8 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
-func checkGoPCM(a *spec.TAudio, span spec.Span) *spec.Diag {
+// CheckGoPCM validates a PCM layout at a Go declaration or module boundary.
+func CheckGoPCM(a *spec.TAudio, span spec.Span) *spec.Diag {
 	// Zero is an invalid dimension. Use it for unresolved or unrepresentable
 	// values too, so the Fari decision sees only exact uint64 sizes.
 	dimension := func(n spec.NatExpr) uint64 {
@@ -347,6 +348,105 @@ func isNullaryChoice(cd spec.ChoiceDefIR) bool {
 		}
 	}
 	return len(cd.Variants) > 0
+}
+
+// Only exported aliases cross a module boundary. Transparent aliases are
+// already expanded in the IR. Keep local nominal types and their constructors
+// in the emitter's private namespace, including lowered variant names.
+func (e *libEmitter) typeIdent(name string) string {
+	if e.opt.Link != nil {
+		_, choice := e.choices[name]
+		_, record := e.records[name]
+		if choice || record || e.types[name].Opaque && name != "Line" {
+			return "f4_type_" + name
+		}
+	}
+	return exportIdent(name)
+}
+
+func constructorIdent(goName string) string {
+	if strings.HasPrefix(goName, "f4_type_") {
+		return "f4_new_" + strings.TrimPrefix(goName, "f4_type_")
+	}
+	return "New" + goName
+}
+
+// Public names form the Go API. Reject collisions at the declaration instead
+// of silently renaming a constructor, variant, accessor or exported function.
+func (e *libEmitter) checkGoNames(async bool) *spec.Diag {
+	names := map[string]bool{"SourceSHA256": e.sourceDigest != ""}
+	if async {
+		names["OpenActor"], names["ErrInvalidEvent"] = true, true
+	}
+	reserve := func(name string, span spec.Span) *spec.Diag {
+		if names[name] {
+			return spec.NewDiag(spec.ErrTarget, span, "duplicate generated Go identifier %q", name)
+		}
+		names[name] = true
+		return nil
+	}
+	for _, td := range e.mod.Types {
+		if e.opt.Link != nil && !td.Export && !td.Opaque {
+			continue
+		}
+		name := e.typeIdent(td.ID.Name)
+		if d := reserve(name, td.Span); d != nil {
+			return d
+		}
+		if _, quantity := spec.Deref(td.Body).(*spec.TQuantity); quantity && e.opt.Link == nil || td.Opaque {
+			if d := reserve(constructorIdent(name), td.Span); d != nil {
+				return d
+			}
+		}
+	}
+	for _, cd := range e.mod.Choices {
+		name := e.typeIdent(cd.ID.Name)
+		if d := reserve(name, cd.Span); d != nil {
+			return d
+		}
+		nullary := isNullaryChoice(cd)
+		prefix := name
+		if !nullary {
+			prefix += "Tag"
+			if d := reserve(prefix, cd.Span); d != nil {
+				return d
+			}
+		}
+		for _, v := range cd.Variants {
+			variant := exportIdent(v.Name)
+			if d := reserve(prefix+variant, v.Span); d != nil {
+				return d
+			}
+			if !nullary {
+				if d := reserve(constructorIdent(name)+variant, v.Span); d != nil {
+					return d
+				}
+			}
+		}
+	}
+	for _, rd := range e.mod.Records {
+		name := e.typeIdent(rd.ID.Name)
+		if d := reserve(name, rd.Span); d != nil {
+			return d
+		}
+		if d := reserve(constructorIdent(name), rd.Span); d != nil {
+			return d
+		}
+		methods := map[string]bool{"Validate": true}
+		for _, f := range rd.Fields {
+			method := exportIdent(f.Name)
+			if methods[method] {
+				return spec.NewDiag(spec.ErrTarget, f.Span, "duplicate generated Go method %s.%s", name, method)
+			}
+			methods[method] = true
+		}
+	}
+	for _, ref := range e.mod.Refrains {
+		if d := reserve(e.refrainGoName(ref.Name), ref.Span); d != nil {
+			return d
+		}
+	}
+	return nil
 }
 
 func exportIdent(s string) string {

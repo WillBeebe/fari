@@ -1,0 +1,83 @@
+fari 4
+
+# A permit belongs to one source and one audience. Derivatives may narrow
+# recording authority but must never introduce it.
+export decision authorized(same_audience: Bool, recording: Bool, recordable: Bool) -> Bool ! {}
+    return same_audience and (not recording or recordable)
+end
+
+# Request another observation only while the producer can still respond.
+export decision request_more(
+    open_track: Bool, seen: Bool, partial: Bool, uncertain: Bool
+) -> Bool ! {}
+    return open_track and (not seen or partial or uncertain)
+end
+
+choice Action
+    Keep
+    Replace
+    Coalesce
+    Drop
+    Pause
+    Duplicate
+    Superseded
+    Late
+    Missing
+end
+
+# Sequence is delivery order. Time is presentation order. A producer may
+# revise one caption until it has certified the start of that interval.
+export decision admit(
+    late: Bool, seq: UInt, next: UInt, recording: Bool,
+    revision: UInt, prior: UInt, revising: Bool, fits: Bool, can_coalesce: Bool
+) -> Action ! {}
+    if late
+        return Late
+    end
+    if seq < next
+        return Duplicate
+    end
+    if recording and seq > next
+        return Missing
+    end
+    if revising and revision <= prior
+        return Superseded
+    end
+    if fits
+        return if revising then Replace else Keep
+    end
+    if recording
+        return Pause
+    end
+    return if can_coalesce then Coalesce else Drop
+end
+
+choice Progress
+    Collect
+    Preview
+    Commit
+    Abstain
+end
+
+# Silence is never interpreted as evidence. A partial caption is useful
+# for a preview but cannot support a final answer.
+export decision progress_for(
+    all_seen: Bool, all_final: Bool, partial: Bool, gaps: UInt,
+    uncertain: Bool, pending: Bool
+) -> Progress ! {}
+    if all_final and not pending
+        if all_seen and not partial and gaps == 0 and not uncertain
+            return Commit
+        end
+        return Abstain
+    end
+    return if all_seen then Preview else Collect
+end
+
+# Perception is a cancellable host operation. Only a result from the
+# requested model, within the declared budget, can join the evidence.
+export decision accept_result(
+    live: Bool, same_model: Bool, cost: UInt, budget: UInt, uncertainty_ppm: UInt
+) -> Bool ! {}
+    return live and same_model and cost <= budget and uncertainty_ppm <= 1000000
+end

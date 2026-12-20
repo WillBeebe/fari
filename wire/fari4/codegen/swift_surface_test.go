@@ -49,7 +49,7 @@ func swiftSurfExtractSwiftConst(t *testing.T, swiftSrc []byte, name string) stri
 func swiftSurfRunSwift(t *testing.T, generatedSwift []byte, harnessSwift string) string {
 	t.Helper()
 	if _, err := exec.LookPath("swiftc"); err != nil {
-		t.Fatalf("swiftc is required on macOS: %v", err)
+		t.Fatalf("Swift 6 is required for native surface tests: %v", err)
 	}
 	dir := t.TempDir()
 	genFile := filepath.Join(dir, "Surface.swift")
@@ -63,6 +63,7 @@ func swiftSurfRunSwift(t *testing.T, generatedSwift []byte, harnessSwift string)
 	}
 	args := []string{
 		"-swift-version", "6",
+		"-module-cache-path", filepath.Join(dir, "modules"),
 		"-warnings-as-errors",
 	}
 	if runtime.GOOS == "darwin" {

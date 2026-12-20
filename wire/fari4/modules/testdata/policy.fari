@@ -1,0 +1,30 @@
+fari 4
+
+export type Clip = PCM<16000,1,320>
+export type Vote = Range<0,9>
+
+export protocol Ping roles caller worker
+    Idle caller -> worker say Text<32> Asked
+    Asked worker -> caller echo Text<32> @ask Done
+    terminal Done
+end
+
+refrain threshold(votes: Vote) -> Bool ! {}
+    return votes >= 2
+end
+
+export decision accepts(votes: Vote) -> Bool ! {}
+    return threshold(votes)
+end
+
+export decision abstains(is_which: Bool, empty: Bool) -> Bool ! {}
+    return is_which and empty
+end
+
+export refrain samples(chunk: Clip) -> Clip ! {}
+    return chunk
+end
+
+export refrain present(text: Ascii<0,8>) -> Bool ! {}
+    return len(text) > 0
+end

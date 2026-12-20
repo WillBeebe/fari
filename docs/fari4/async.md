@@ -25,7 +25,7 @@ gen=$(mktemp -d)
 src=wire/internal/observation/internal/mediapolicy/actor.fari
 go -C wire build -o "$gen/faric" ./cmd/faric
 "$gen/faric" go -async -package mediapolicy -o "$gen/actor.go" "$src"
-"$gen/faric" erlang -async -o "$gen/media_actor.erl" "$src"
+"$gen/faric" erlang -async -elixir "$gen/media_actor.ex" -o "$gen/media_actor.erl" "$src"
 erlc -Werror -o "$gen" "$gen/media_actor.erl"
 ```
 
@@ -44,7 +44,23 @@ Use closed records, nullary choices, booleans, bounded unsigned quantities and b
 
 **Go.** Call the generated `OpenActor(ctx, epoch, project)` with a nonblocking function of `(Reply, error)` returning your preferred result type. Send typed events on the returned input channel and drain replies concurrently. Two buffered events fit. Close the input after the last submission. Cancelling the context stops a blocked actor and can discard pending replies. A malformed event returns `ErrInvalidEvent` and leaves the state unchanged. The [Go adapter](../../wire/internal/observation/observation.go) shows the full boundary.
 
-**Erlang.** Call `media_actor:start_link(Epoch)` and submit maps with `media_actor:send_request(Pid, Event)`. Use the original field atoms, binaries for strings and quoted variant atoms such as `'Video'`. Each request returns a ticket. Collect with `gen_server:wait_response(Ticket, Timeout)` and stop the actor with `media_actor:stop(Pid)`. The response is `{reply,{ok,ReplyMap}}` or `{reply,{error,invalid_event}}`. A wait timeout alone does not cancel submitted work. The [replay caller](../../wire/cmd/observation-replay/observation_runner.erl) limits itself to two in flight. Direct OTP callers must manage their own admission limits.
+**Erlang.** Call `media_actor:start_link(Epoch)` and submit maps with `media_actor:send_request(Pid, Event)`. Use the original field atoms, binaries for strings and quoted variant atoms such as `'Video'`. An admitted request returns a ticket. Check for `{error, overloaded}` or `{error, noproc}` before waiting. Collect with `gen_server:wait_response(Ticket, Timeout)` and stop the actor with `media_actor:stop(Pid)`. The response is `{reply,{ok,ReplyMap}}` or `{reply,{error,invalid_event}}`. A wait timeout alone does not cancel submitted work. The [replay caller](../../wire/cmd/observation-replay/observation_runner.erl) limits itself to two in flight. The default capacity is eight outstanding turns. Use `start_link(Epoch, Capacity)` for a capacity from 1 to 512. An actor-owned ETS table enforces admission before the local send. Completion frees the slot. The actor reclaims slots left by dead clients, and its table dies with it. Limits apply to the generated API among cooperating callers. Direct calls are refused. Raw BEAM sends and transport queues are outside this bound.
+
+**Supervision and Elixir.** The generated Elixir file exposes `Fari.Actor_media_actor`, including message types, a child specification, `send_request/2` and `await/2`. The generated Erlang supervisor caps restarts at three in five seconds. Each replacement gets a new epoch. The parent supplies a fresh epoch range when starting a new tree. It must retire suspended tickets from the previous tree. Supervisor death does not automatically allocate a new range.
+
+```elixir
+alias Fari.Actor_media_actor, as: Client
+{:ok, tree} = Client.start_link(epoch: 7, capacity: 2)
+{:ok, worker, epoch} = Client.worker(tree)
+event = %{epoch: epoch, seq: 0, level: 0, lane: :Stop, valid: true, cue: ""}
+case Client.send_request(worker, event) do
+  {:error, reason} -> {:refused, reason}
+  ticket -> Client.await(ticket, 1_000)
+end
+Supervisor.stop(tree)
+```
+
+For remote workers use `media_actor:request(Pid, Event, TimeoutMs)`. It reserves on the worker node using a bounded `erpc` wait. A timeout or transport failure leaves delivery uncertain. The [coordinator](coordinator.md) models that distinction. Set `FARI_OTP_DISTRIBUTION=1` to run the [two-node loopback test](../../wire/fari4/codegen/async_distribution_test.go) for timeout, overload and disconnection. It uses its own temporary node registry. Durable restart and multi-host network conditions remain outside that test.
 
 ## Reproduce one delivery order
 
@@ -62,7 +78,7 @@ In the companion Cogitamus experiment (`lab/async/verify.sh`), a compiler review
 
 ## Permanent differential testing
 
-Continuous Go/OTP/interpreter differential testing lives directly in Fari:
+Run the differential suite from Fari. Version 2 adds non-ASCII inputs, colliding binder spellings, guarded divisions and choices whose declared order differs from atom ordering. An independent evaluator computes the expected replies from the expression tree. Fixed regressions cover all byte values at the ASCII boundary, already-published and pending group replies, module replacement, coordinator traces and timed media windows. The reducer preserves the failing backend and mismatch class. Set `FARI_DIFF_GENERATOR=v1` to replay the original generator. Set `FARI_REQUIRE_ELIXIR=1` to require the Elixir supervisor test as in CI.
 
 ```sh
 FARI_DIFF_SEED=1 FARI_DIFF_BUDGET=16 ./scripts/check-differential.sh
@@ -78,3 +94,14 @@ Running unmodified `faridiff` with the learned example vocabulary caught two Far
 2. **Go identifier collision on `err` and reserved names ([`wire/fari4/codegen/library_expr.go`](../../wire/fari4/codegen/library_expr.go), [`wire/fari4/codegen/library.go`](../../wire/fari4/codegen/library.go)):** After fixing (1), a follow-up sweep across seeds `1..16` hit `compile` failures on 5 seeds when Cogito sampled valid Fari identifier `err` in `let` bindings and `next_turn` parameters, colliding with the Go emitter's generated `err` while the interpreter and OTP 27 compiled cleanly. Fixed by disambiguating emitter-reserved, imported-package, and Go predeclared identifiers across locals, parameters, private refrains, and record/choice constructor parameters (with 0 diff across all 11 self-hosted policies) and adding native Go + OTP 27 regression tests in [`wire/fari4/codegen/async_test.go`](../../wire/fari4/codegen/async_test.go).
 
 After both fixes, a 32-seed equivalence sweep (`seeds 1..32`, budget `64` each) passed all **2,048 generated actors and 24,576 turns** identically across the interpreter, Go, and OTP 27 with zero divergences.
+
+## Run the native release checks
+
+The full Go suite builds the Rust audio runner and Swift surfaces as well as the async actors. Use Go 1.26+, Rust with a C compiler, Swift 6, Erlang/OTP 27+ and Elixir. The distribution test needs loopback listeners. From the Fari checkout run
+
+```sh
+FARI_REQUIRE_OTP=1 FARI_REQUIRE_ELIXIR=1 FARI_OTP_DISTRIBUTION=1 \
+  go -C wire test -mod=readonly -race -count=1 ./...
+```
+
+The [workflow](../../.github/workflows/differential.yml) runs the dual Go/Rust audio comparison on Ubuntu and the Swift surface tests on macOS. The five Swift programs compile and run on Linux with Foundation. Their platform-specific branches additionally exercise AppKit, SwiftUI and Combine on macOS. Each native Swift harness writes its compiler modules to a private temporary directory.

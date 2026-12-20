@@ -37,9 +37,16 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           otp-version: '27.3'
+          elixir-version: "1.18"
+      - name: Compare native Go and Rust audio
+        run: |
+          rustc --version
+          go -C wire test -count=1 -mod=readonly -v -run '^TestDualFari3FromAudio$' ./cmd/faric
       - name: Replay regressions and compare generated actors
         timeout-minutes: 18
         env:
+          FARI_REQUIRE_ELIXIR: "1"
+          FARI_OTP_DISTRIBUTION: "1"
           FARI_DIFF_SEED: ${{ github.event_name == 'schedule' && github.run_id || inputs.seed || '1' }}
           FARI_DIFF_BUDGET: ${{ github.event_name == 'schedule' && '128' || inputs.budget || '16' }}
           FARI_DIFF_OUT: ${{ runner.temp }}/fari-differential-${{ github.run_id }}-${{ github.run_attempt }}
@@ -52,3 +59,19 @@ jobs:
           path: ${{ runner.temp }}/fari-differential-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: ignore
           retention-days: 14
+
+  swift-surfaces:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: wire/go.mod
+          cache-dependency-path: wire/go.sum
+      - name: Compile and run Swift surfaces with AppKit and SwiftUI
+        run: |
+          swiftc --version
+          go -C wire test -count=1 -mod=readonly -v -run '^TestSwiftSurface' ./fari4/codegen

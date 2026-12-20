@@ -53,3 +53,32 @@ func TestAsyncTargets(t *testing.T) {
 		t.Fatalf("mixed actor library and input: %v", err)
 	}
 }
+
+func TestAsyncElixirClient(t *testing.T) {
+	const actor = "../../internal/observation/internal/mediapolicy/actor.fari"
+	dir := t.TempDir()
+	client, server := filepath.Join(dir, "client.ex"), filepath.Join(dir, "probe.erl")
+	if err := command([]string{"erlang", "-elixir", client, actor}); err == nil {
+		t.Fatal("Elixir client accepted without -async")
+	}
+	run := func(path string) error {
+		return command([]string{"erlang", "-async", "-elixir", path, "-o", server, actor})
+	}
+	if err := run("client.txt"); err == nil {
+		t.Fatal("invalid client path accepted")
+	}
+	if err := run(client); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(client)
+	if err != nil || !bytes.Contains(src, []byte("@server :probe")) {
+		t.Fatalf("client does not target generated module: %v", err)
+	}
+	retry := filepath.Join(dir, "retry.ex")
+	if err := run(retry); err == nil {
+		t.Fatal("overwrote existing server")
+	}
+	if _, err := os.Stat(retry); !os.IsNotExist(err) {
+		t.Fatalf("client should be rolled back after server write failure: %v", err)
+	}
+}

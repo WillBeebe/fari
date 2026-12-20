@@ -37,6 +37,9 @@ func (c *checker) collectDecls() {
 	}
 	seenTypes := map[string]spec.Span{}
 	seenValues := map[string]spec.Span{}
+	for _, rf := range c.imports {
+		seenValues[rf.Name] = rf.Span
+	}
 
 	if c.prof.Target == spec.TargetGoCustody && len(c.file.Stmts) > 0 {
 		c.addDiag(spec.NewDiag(spec.ErrTarget, c.file.Stmts[0].StmtSpan(), "go_custody target forbids top-level statements"))
@@ -55,8 +58,7 @@ func (c *checker) collectDecls() {
 		}
 		switch x := d.(type) {
 		case *spec.ImportDecl:
-			// Locked acyclic imports are validated at package/module boundary;
-			// standalone core records them cleanly.
+			c.addDiag(spec.NewDiag(spec.ErrTarget, x.Span, "unresolved import %q, use -modules with a pinned interface", x.Path))
 		case *spec.TypeDecl:
 			if isReservedCustodyDeclType(x.Name) {
 				c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "cannot redeclare issuer-owned custody type %q", x.Name))

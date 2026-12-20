@@ -1,0 +1,17 @@
+fari 4
+
+# The reference is an actual still. The host compares it to the decoded
+# frames, aligns the audio blocks, and supplies measurements in PTS order.
+export decision answer(
+    cue: Utf8<0,16>, distance0: UInt, distance1: UInt, level0: UInt, level1: UInt
+) -> Ascii<1,10> ! {}
+    if distance0 == distance1 or level0 == level1
+        return "abstain"
+    end
+    let coincide = (distance0 < distance1) == (level0 > level1)
+    return match cue
+        "together" -> if coincide then "yes" else "no"
+        "apart"    -> if coincide then "no" else "yes"
+        _          -> "abstain"
+    end
+end

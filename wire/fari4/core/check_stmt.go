@@ -383,6 +383,7 @@ func (c *checker) countSelfCallsExpr(e spec.Expr, fnName string, k *staticEnv) u
 		}
 		var maxArm uint64
 		for _, arm := range x.Arms {
+			n = satAddUint64(n, c.countSelfCallsExpr(arm.Guard, fnName, k))
 			a := satAddUint64(c.countSelfCallsExpr(arm.Body, fnName, k), c.countSelfCallBranching(arm.Stmts, fnName, k))
 			if a > maxArm {
 				maxArm = a

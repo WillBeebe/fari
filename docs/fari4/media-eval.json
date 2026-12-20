@@ -1,0 +1,142 @@
+{
+  "Folds": 2,
+  "HeldOutScenes": 2,
+  "HeldOutSpeakers": 6,
+  "SpeechExcerpts": 30,
+  "Clean": {
+    "Windows": 480,
+    "Correct": 480,
+    "Abstained": 0,
+    "Revised": 480,
+    "WithPreview": 480,
+    "WithGaps": 0,
+    "WithDrops": 0,
+    "MedianPreviewUS": 596,
+    "MedianFinalUS": 609,
+    "PeakReferencedBytes": 8200
+  },
+  "Skew": {
+    "Windows": 480,
+    "Correct": 0,
+    "Abstained": 480,
+    "Revised": 0,
+    "WithPreview": 480,
+    "WithGaps": 0,
+    "WithDrops": 0,
+    "MedianPreviewUS": 593,
+    "MedianFinalUS": 603,
+    "PeakReferencedBytes": 8200
+  },
+  "Uncertainty": {
+    "Windows": 480,
+    "Correct": 0,
+    "Abstained": 480,
+    "Revised": 0,
+    "WithPreview": 480,
+    "WithGaps": 0,
+    "WithDrops": 0,
+    "MedianPreviewUS": 591,
+    "MedianFinalUS": 599,
+    "PeakReferencedBytes": 8200
+  },
+  "Loss": {
+    "Windows": 480,
+    "Correct": 0,
+    "Abstained": 480,
+    "Revised": 0,
+    "WithPreview": 480,
+    "WithGaps": 480,
+    "WithDrops": 0,
+    "MedianPreviewUS": 588,
+    "MedianFinalUS": 593,
+    "PeakReferencedBytes": 7560
+  },
+  "Overload": {
+    "Windows": 480,
+    "Correct": 0,
+    "Abstained": 480,
+    "Revised": 0,
+    "WithPreview": 480,
+    "WithGaps": 480,
+    "WithDrops": 480,
+    "MedianPreviewUS": 588,
+    "MedianFinalUS": 593,
+    "PeakReferencedBytes": 5896
+  },
+  "Controls": {
+    "audio": {
+      "Pairs": 240,
+      "BothCorrect": 240,
+      "DecisionFlips": 240,
+      "SingleModalityOracleCorrect": 240
+    },
+    "frames": {
+      "Pairs": 240,
+      "BothCorrect": 240,
+      "DecisionFlips": 240,
+      "SingleModalityOracleCorrect": 240
+    },
+    "image": {
+      "Pairs": 240,
+      "BothCorrect": 240,
+      "DecisionFlips": 240,
+      "SingleModalityOracleCorrect": 240
+    },
+    "text": {
+      "Pairs": 240,
+      "BothCorrect": 240,
+      "DecisionFlips": 240,
+      "SingleModalityOracleCorrect": 240
+    }
+  },
+  "Singles": {
+    "audio": {
+      "Windows": 480,
+      "Correct": 240,
+      "Abstained": 0,
+      "Revised": 480,
+      "WithPreview": 480,
+      "WithGaps": 0,
+      "WithDrops": 0,
+      "MedianPreviewUS": 576,
+      "MedianFinalUS": 580,
+      "PeakReferencedBytes": 1280
+    },
+    "frames": {
+      "Windows": 480,
+      "Correct": 240,
+      "Abstained": 0,
+      "Revised": 480,
+      "WithPreview": 480,
+      "WithGaps": 0,
+      "WithDrops": 0,
+      "MedianPreviewUS": 2,
+      "MedianFinalUS": 4,
+      "PeakReferencedBytes": 4608
+    },
+    "image": {
+      "Windows": 480,
+      "Correct": 240,
+      "Abstained": 0,
+      "Revised": 0,
+      "WithPreview": 480,
+      "WithGaps": 0,
+      "WithDrops": 0,
+      "MedianPreviewUS": 2,
+      "MedianFinalUS": 2,
+      "PeakReferencedBytes": 2304
+    },
+    "text": {
+      "Windows": 480,
+      "Correct": 240,
+      "Abstained": 0,
+      "Revised": 0,
+      "WithPreview": 480,
+      "WithGaps": 0,
+      "WithDrops": 0,
+      "MedianPreviewUS": 2,
+      "MedianFinalUS": 4,
+      "PeakReferencedBytes": 8
+    }
+  }
+}

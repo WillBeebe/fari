@@ -104,8 +104,8 @@ func CheckPurity(op string, parsed bool, recalled bool) (Purity, error) {
 		return 0, fmt.Errorf("length %d outside [0,64]", len(op))
 	}
 	for f4v1 := 0; f4v1 < len(op); f4v1++ {
-		if op[f4v1] > 0x7f {
-			return 0, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v1] < 32 || op[f4v1] > 126 {
+			return 0, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v2 := op
@@ -400,8 +400,8 @@ func StatementExit(op string, guarded bool) (Exit, error) {
 		return 0, fmt.Errorf("length %d outside [1,32]", len(op))
 	}
 	for f4v7 := 0; f4v7 < len(op); f4v7++ {
-		if op[f4v7] > 0x7f {
-			return 0, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v7] < 32 || op[f4v7] > 126 {
+			return 0, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v8 := op
@@ -448,8 +448,8 @@ func BasePaths(op string, guarded bool, recursiveGuard bool, recursiveValue bool
 		return Paths{}, fmt.Errorf("length %d outside [1,32]", len(op))
 	}
 	for f4v12 := 0; f4v12 < len(op); f4v12++ {
-		if op[f4v12] > 0x7f {
-			return Paths{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v12] < 32 || op[f4v12] > 126 {
+			return Paths{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v13, err := StatementExit(op, guarded)

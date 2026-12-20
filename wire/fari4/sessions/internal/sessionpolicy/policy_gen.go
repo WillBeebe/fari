@@ -138,8 +138,8 @@ func NewCapture(allowed bool, reason string) (Capture, error) {
 		return Capture{}, fmt.Errorf("length %d outside [1,64]", len(reason))
 	}
 	for f4v1 := 0; f4v1 < len(reason); f4v1++ {
-		if reason[f4v1] > 0x7f {
-			return Capture{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if reason[f4v1] < 32 || reason[f4v1] > 126 {
+			return Capture{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Capture{
@@ -154,8 +154,8 @@ func (r Capture) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.reason))
 	}
 	for f4v2 := 0; f4v2 < len(r.reason); f4v2++ {
-		if r.reason[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.reason[f4v2] < 32 || r.reason[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

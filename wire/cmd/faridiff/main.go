@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +22,7 @@ type reply struct {
 }
 
 type runConfig struct {
+	generator string
 	seed      uint64
 	budget    int
 	outDir    string
@@ -30,17 +33,21 @@ type runConfig struct {
 }
 
 type runSummary struct {
-	Seed    uint64   `json:"seed"`
-	Budget  int      `json:"budget"`
-	Tested  int      `json:"tested"`
-	Turns   int      `json:"turns"`
-	Visits  [4]int   `json:"visits"`
-	Mixed   [4]int   `json:"mixed"`
-	Finding *finding `json:"finding,omitempty"`
-	Witness string   `json:"witness,omitempty"`
+	Generator   string   `json:"generator"`
+	ModelSHA256 string   `json:"model_sha256"`
+	Seed        uint64   `json:"seed"`
+	Budget      int      `json:"budget"`
+	Tested      int      `json:"tested"`
+	Turns       int      `json:"turns"`
+	Visits      [4]int   `json:"visits"`
+	Mixed       [4]int   `json:"mixed"`
+	Finding     *finding `json:"finding,omitempty"`
+	Witness     string   `json:"witness,omitempty"`
 }
 
 type witnessSummary struct {
+	Generator        string   `json:"generator"`
+	ModelSHA256      string   `json:"model_sha256"`
 	Seed             uint64   `json:"seed"`
 	Budget           int      `json:"budget"`
 	Trial            int      `json:"trial"`
@@ -57,6 +64,7 @@ func main() {
 	var seed uint64
 	var budget int
 	var outDir string
+	generator := flag.String("generator", currentGenerator, "generator version (v1 for the original sweep, v2 for expanded coverage)")
 	flag.Uint64Var(&seed, "seed", 1, "unsigned decimal seed for Cogito program synthesis")
 	flag.IntVar(&budget, "budget", 16, "number of programs to check")
 	flag.StringVar(&outDir, "out", "", "directory to write reproducible witness bundle on failure")
@@ -68,6 +76,7 @@ func main() {
 	}
 
 	summary, err := run(runConfig{
+		generator: *generator,
 		seed:      seed,
 		budget:    budget,
 		outDir:    outDir,
@@ -121,6 +130,19 @@ func interpret(src string, epoch uint64, events []event) ([]reply, error) {
 	return out, nil
 }
 
+func referenceFailure(stage string, err error) *finding {
+	class := "check"
+	cause := err
+	if wrapped := errors.Unwrap(err); wrapped != nil {
+		class = "evaluation"
+		cause = wrapped
+	}
+	if code, ok := spec.DiagCodeOf(cause); ok {
+		class += "/" + string(code)
+	}
+	return &finding{Stage: stage, Backend: "interpreter", Class: class, Detail: err.Error()}
+}
+
 func hasBothDecisions(replies []reply) bool {
 	var seenTrue, seenFalse bool
 	for _, r := range replies {
@@ -142,25 +164,26 @@ func hasBothDecisions(replies []reply) bool {
 func checkReference(t trial) ([]reply, *finding) {
 	want, err := interpret(t.Source, t.Epoch, t.Events)
 	if err != nil {
-		return nil, &finding{Stage: "interp", Detail: err.Error()}
+		return nil, referenceFailure("interp", err)
 	}
 	ctrl, err := interpret(t.Control, t.Epoch, t.Events)
 	if err != nil {
-		return want, &finding{Stage: "control", Detail: err.Error()}
+		return want, referenceFailure("control", err)
 	}
-	if !slices.Equal(want, ctrl) {
-		for i := range want {
-			if want[i] != ctrl[i] {
-				return want, &finding{
-					Stage:  "control",
-					Detail: fmt.Sprintf("source %v, control %v", want[i], ctrl[i]),
-					Turn:   i + 1,
-				}
+	for i, r := range want {
+		if r != ctrl[i] {
+			return want, &finding{
+				Stage: "control", Backend: "interpreter", Class: "mismatch",
+				Detail: fmt.Sprintf("source %v, control %v", r, ctrl[i]),
+				Turn:   i + 1,
 			}
 		}
-		return want, &finding{
-			Stage:  "control",
-			Detail: fmt.Sprintf("source %d replies, control %d replies", len(want), len(ctrl)),
+		if t.expected != nil && r != t.expected[i] {
+			return want, &finding{
+				Stage: "oracle", Backend: "interpreter", Class: "mismatch",
+				Detail: fmt.Sprintf("source and control %v, independent evaluation %v", r, t.expected[i]),
+				Turn:   i + 1,
+			}
 		}
 	}
 	return want, nil
@@ -175,6 +198,12 @@ func evaluateTrial(t trial, runNative func(trial, []reply) (*finding, error)) (*
 }
 
 func run(cfg runConfig) (runSummary, error) {
+	if cfg.generator == "" {
+		cfg.generator = currentGenerator
+	}
+	if cfg.generator != "v1" && cfg.generator != currentGenerator {
+		return runSummary{}, fmt.Errorf("unsupported generator %q", cfg.generator)
+	}
 	if cfg.checkRef == nil {
 		cfg.checkRef = checkReference
 	}
@@ -188,9 +217,12 @@ func run(cfg runConfig) (runSummary, error) {
 		cfg.stderr = io.Discard
 	}
 	s := newSampler(cfg.seed)
+	s.generator = cfg.generator
 	summary := runSummary{
-		Seed:   cfg.seed,
-		Budget: cfg.budget,
+		Generator:   cfg.generator,
+		ModelSHA256: fmt.Sprintf("%x", sha256.Sum256(weights)),
+		Seed:        cfg.seed,
+		Budget:      cfg.budget,
 	}
 	for i := 1; i <= cfg.budget; i++ {
 		arm, prog, tr := s.generate()
@@ -216,9 +248,11 @@ func run(cfg runConfig) (runSummary, error) {
 		summary.Mixed = s.mixed
 		if f != nil {
 			summary.Finding = f
-			minProg, minTr, minF := minimize(prog, tr, f, cfg.runNative)
+			_, minTr, minF := minimize(prog, tr, f, cfg.runNative)
 			if cfg.outDir != "" {
 				meta := witnessSummary{
+					Generator:        summary.Generator,
+					ModelSHA256:      summary.ModelSHA256,
 					Seed:             cfg.seed,
 					Budget:           cfg.budget,
 					Trial:            i,
@@ -235,18 +269,17 @@ func run(cfg runConfig) (runSummary, error) {
 				}
 				summary.Witness = cfg.outDir
 			}
-			fmt.Fprintf(cfg.stderr, "faridiff: FAILED seed=%d trial=%d/%d stage=%s turn=%d detail=%s\n",
-				cfg.seed, i, cfg.budget, f.Stage, f.Turn, f.Detail)
+			fmt.Fprintf(cfg.stderr, "faridiff: FAILED seed=%d trial=%d/%d generator=%s model_sha256=%s stage=%s backend=%s class=%s turn=%d detail=%s\n",
+				cfg.seed, i, cfg.budget, summary.Generator, summary.ModelSHA256, f.Stage, f.Backend, f.Class, f.Turn, f.Detail)
 			if cfg.outDir != "" {
 				fmt.Fprintf(cfg.stderr, "faridiff: witness written to %s (minimized stage=%s events=%d->%d)\n",
 					cfg.outDir, minF.Stage, len(tr.Events), len(minTr.Events))
 			}
-			_ = minProg
 			return summary, nil
 		}
 	}
-	fmt.Fprintf(cfg.stdout, "faridiff: PASS seed=%d programs=%d turns=%d visits=%v mixed=%v\n",
-		summary.Seed, summary.Tested, summary.Turns, summary.Visits, summary.Mixed)
+	fmt.Fprintf(cfg.stdout, "faridiff: PASS seed=%d programs=%d turns=%d visits=%v mixed=%v generator=%s model_sha256=%s\n",
+		summary.Seed, summary.Tested, summary.Turns, summary.Visits, summary.Mixed, summary.Generator, summary.ModelSHA256)
 	return summary, nil
 }
 
@@ -281,10 +314,11 @@ func exprCandidates(e expr) []expr {
 
 func buildTrial(p program, epoch uint64, events []event) trial {
 	return trial{
-		Source:  p.render(false),
-		Control: p.render(true),
-		Epoch:   epoch,
-		Events:  slices.Clone(events),
+		Source:   p.render(false),
+		Control:  p.render(true),
+		Epoch:    epoch,
+		Events:   slices.Clone(events),
+		expected: p.body.replies(epoch, events),
 	}
 }
 
@@ -292,12 +326,11 @@ func minimize(origProg program, origTr trial, origF *finding, runNative func(tri
 	bestProg := origProg
 	bestTr := origTr
 	bestF := origF
-	targetStage := origF.Stage
 
 	check := func(p program, epoch uint64, events []event) (trial, *finding, bool) {
 		cand := buildTrial(p, epoch, events)
 		f, err := evaluateTrial(cand, runNative)
-		if err != nil || f == nil || f.Stage != targetStage {
+		if err != nil || !origF.sameFailure(f) {
 			return trial{}, nil, false
 		}
 		return cand, f, true

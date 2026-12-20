@@ -392,8 +392,8 @@ func (e *libEmitter) emitValidation(expr string, t spec.Type, zeroRet, indent st
 		} else if x.Kind == spec.BytesAscii {
 			e.useImport("errors")
 			iv := e.freshTmp()
-			fmt.Fprintf(&e.body, "%sfor %s := 0; %s < len(%s); %s++ {\n%s\tif %s[%s] > 0x7f {\n%s\t\t%s\n%s\t}\n%s}\n",
-				indent, iv, iv, expr, iv, indent, expr, iv, indent, e.retErr(zeroRet, `errors.New("invalid ASCII string: non-ASCII byte")`), indent, indent)
+			fmt.Fprintf(&e.body, "%sfor %s := 0; %s < len(%s); %s++ {\n%s\tif %s[%s] < 32 || %s[%s] > 126 {\n%s\t\t%s\n%s\t}\n%s}\n",
+				indent, iv, iv, expr, iv, indent, expr, iv, expr, iv, indent, e.retErr(zeroRet, `errors.New("invalid ASCII string: expected printable ASCII")`), indent, indent)
 		}
 	case *spec.TSeq:
 		if lo, hi, ok := constUint64Bounds(x.Low, x.High); ok {

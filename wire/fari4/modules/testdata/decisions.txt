@@ -1,0 +1,13 @@
+votes=1 which=false empty=true counted=false refused=false
+votes=1 which=true empty=true counted=false refused=false
+votes=2 which=false empty=true counted=true refused=false
+votes=2 which=true empty=true counted=false refused=false
+votes=9 which=false empty=true counted=true refused=false
+votes=9 which=true empty=true counted=false refused=false
+votes=10 which=false empty=true counted=false refused=true
+votes=10 which=true empty=true counted=false refused=true
+pcm identical=true refused=false
+cue="" pair=false refused=false
+cue="cue" pair=true refused=false
+cue="\t" pair=false refused=true
+cue="123456789" pair=false refused=true

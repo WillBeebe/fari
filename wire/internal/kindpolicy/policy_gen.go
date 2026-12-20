@@ -100,8 +100,8 @@ func NewUnit(suffix string, kind Kind, factor uint64) (Unit, error) {
 		return Unit{}, fmt.Errorf("length %d outside [1,3]", len(suffix))
 	}
 	for f4v1 := 0; f4v1 < len(suffix); f4v1++ {
-		if suffix[f4v1] > 0x7f {
-			return Unit{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if suffix[f4v1] < 32 || suffix[f4v1] > 126 {
+			return Unit{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := kind.Validate(); err != nil {
@@ -120,8 +120,8 @@ func (r Unit) Validate() error {
 		return fmt.Errorf("length %d outside [1,3]", len(r.suffix))
 	}
 	for f4v2 := 0; f4v2 < len(r.suffix); f4v2++ {
-		if r.suffix[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.suffix[f4v2] < 32 || r.suffix[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := r.kind.Validate(); err != nil {
@@ -298,8 +298,8 @@ func BinaryKind(op string, a Kind, b Kind) (Verdict, error) {
 		return 0, fmt.Errorf("length %d outside [1,16]", len(op))
 	}
 	for f4v24 := 0; f4v24 < len(op); f4v24++ {
-		if op[f4v24] > 0x7f {
-			return 0, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v24] < 32 || op[f4v24] > 126 {
+			return 0, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := a.Validate(); err != nil {
