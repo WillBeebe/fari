@@ -1072,7 +1072,186 @@ func TestWebRealSSRAutoHydrateAndSPAE2E(t *testing.T) {
 	mustWrite("v2_spa.mjs", bytes.ReplaceAll(extractInlineScript(t, v2SPA.HTML), []byte("document.addEventListener('DOMContentLoaded'"), []byte("void(0);//")))
 
 	// Pure-JS lightweight HTML-to-DOM harness that parses real SSR HTML (no hardcoded t0/e0!).
-	domHarness := `
+	mustWrite("dom_harness.mjs", []byte(gjsDOMHarnessSource()))
+
+	driver := `
+import { readText, createDOMHarness } from './dom_harness.mjs';
+
+// --- 1. Real todo SSR HTML + auto-start via DOMContentLoaded ---
+const todoHTML = JSON.parse(readText('todo_ssr.json'));
+const todoDoc = createDOMHarness(todoHTML);
+globalThis.document = todoDoc;
+const todoMod = await import('./todo_hydrate.mjs');
+// Fire DOMContentLoaded: auto-hydration MUST attach without calling todoMod.hydrate() manually!
+await todoDoc.dispatchEvent({ type: 'DOMContentLoaded' });
+
+// Verify real DOM has 3 SSR rows in visible todo list (e2, under filter=all)
+const allLists = todoDoc.querySelectorAll('ul[data-fari-hk]');
+const listEl = allLists[2];
+if (!listEl || listEl.children.length !== 3) {
+  throw new Error('expected 3 SSR rows in todo list, got ' + (listEl && listEl.children.length));
+}
+const firstSSRRow = listEl.children[0];
+const firstRowSVG = firstSSRRow.querySelector('svg');
+if (!firstRowSVG) throw new Error('SSR row missing delete/check svg');
+
+// Verify contract mismatch <1ms abort on real SSR HTML.
+const badDoc = createDOMHarness(todoHTML.replace(todoMod.FARI_CONTRACT_SHA256, '0'.repeat(64)));
+const badRes = todoMod.hydrate(badDoc);
+if (badRes.hydrated !== false || badRes.reason !== 'contract_mismatch' || badRes.elapsedMs >= 1.0) {
+  throw new Error('contract mismatch failed or too slow: ' + JSON.stringify(badRes));
+}
+
+// Now drive real form submissions through delegated submit on todoDoc using applyLocalAction transport:
+// Re-hydrate with local transport on a fresh DOM copy to drive real mutations end-to-end.
+const todoDoc2 = createDOMHarness(todoHTML);
+globalThis.document = todoDoc2;
+let snap = null;
+const hyTodo = todoMod.hydrate(todoDoc2, {
+  transport: async (actionPath, params) => {
+    const cur = snap || hyTodo.store.getSnapshot();
+    const res = todoMod.applyLocalAction(cur, actionPath, params);
+    if (res.ok) snap = res.state;
+    return res;
+  }
+});
+const ul2 = todoDoc2.querySelectorAll('ul[data-fari-hk]')[2];
+const row2Ref = ul2.children[1]; // initially done=false
+const toggleForm2 = row2Ref.querySelectorAll('form')[0];
+await toggleForm2.dispatchEvent({ type: 'submit' });
+if (ul2.children[1] !== row2Ref) {
+  throw new Error('SSR row was replaced instead of hydrated in-place!');
+}
+if (!row2Ref.classList.contains('is-done')) {
+  throw new Error('in-place SSR row did not toggle is-done class');
+}
+const checkWrap = row2Ref.querySelector('[data-fari-rhk$="_then"]');
+if (!checkWrap || checkWrap.hidden !== false || !checkWrap.querySelector('svg')) {
+  throw new Error('in-place SSR row checkmark SVG did not become visible');
+}
+
+// Add a new task and verify newly built row preserves SVG delete icon and delegated submit works!
+const addForm = todoDoc2.querySelector('form[action="/add"]');
+addForm.querySelector('input[name="title"]').value = 'Built row';
+await addForm.dispatchEvent({ type: 'submit' });
+if (ul2.children.length !== 4) throw new Error('expected 4 rows after add, got ' + ul2.children.length);
+const newRow = ul2.children[3];
+if (!newRow.querySelector('svg')) throw new Error('newly built row missing SVG icon');
+
+// Delete ALL rows one by one using each row's delegated delete form, and verify 'when' empty-state + footer toggle!
+for (let step = 0; step < 10 && ul2.children.length > 0; step++) {
+  const before = ul2.children.length;
+  const row = ul2.children[0];
+  const forms = row.querySelectorAll('form');
+  const delForm = forms[forms.length - 1];
+  await delForm.dispatchEvent({ type: 'submit' });
+  if (ul2.children.length >= before) {
+    throw new Error('delete did not shrink list: before=' + before + ' after=' + ul2.children.length + ' snap=' + JSON.stringify(snap));
+  }
+}
+if (ul2.children.length !== 0) throw new Error('expected empty list, got ' + ul2.children.length);
+const emptyMsg = todoDoc2.querySelectorAll('p.empty')[2];
+if (!emptyMsg || !emptyMsg.parentNode || emptyMsg.parentNode.hidden !== false) {
+  throw new Error('when empty-state did not become visible after deleting last todo!');
+}
+if (ul2.parentNode.hidden !== true) {
+  throw new Error('when todo-list wrapper did not hide after deleting last todo!');
+}
+
+// --- 2. Real v2 planner SSR HTML + typed route action in row ---
+const v2HTML = JSON.parse(readText('v2_ssr.json'));
+const v2Doc = createDOMHarness(v2HTML);
+globalThis.document = v2Doc;
+const v2Mod = await import('./v2_hydrate.mjs');
+let v2Snap = null;
+const hyV2 = v2Mod.hydrate(v2Doc, {
+  transport: async (actionPath, params) => {
+    const cur = v2Snap || hyV2.store.getSnapshot();
+    const res = v2Mod.applyLocalAction(cur, actionPath, params);
+    if (res.ok) v2Snap = res.state;
+    return res;
+  }
+});
+// Add a task via /add form, verify row retains <a class="task-link"> and toggle works via /tasks/2/toggle
+const v2Add = v2Doc.querySelector('form[action="/add"]');
+v2Add.querySelector('input[name="title"]').value = 'Second';
+v2Add.querySelector('input[name="email"]').value = 'a@b.co';
+v2Add.querySelector('input[name="due"]').value = '2026-12-31';
+await v2Add.dispatchEvent({ type: 'submit' });
+const v2List = v2Doc.querySelector('ul[data-fari-hk]');
+if (v2List.children.length !== 2) throw new Error('v2 expected 2 rows, got ' + v2List.children.length);
+const newV2Row = v2List.children[1];
+const linkEl = newV2Row.querySelector('a.task-link');
+if (!linkEl || linkEl.getAttribute('href') !== '/tasks/2' || linkEl.textContent !== 'Second') {
+  throw new Error('v2 built row lost link: ' + (linkEl && linkEl.getAttribute('href')));
+}
+const rowToggleForm = newV2Row.querySelector('form');
+await rowToggleForm.dispatchEvent({ type: 'submit' });
+if (!newV2Row.classList.contains('is-done')) {
+  throw new Error('v2 typed-route /tasks/2/toggle failed on row!');
+}
+// Out-of-range typed-route action must 404
+const badAct = v2Mod.applyLocalAction(hyV2.store.getSnapshot(), '/tasks/0/toggle', {});
+if (badAct.status !== 404) throw new Error('expected 404 on /tasks/0/toggle, got ' + JSON.stringify(badAct));
+
+// --- 3. Full SPA rendering + multi-page routing + row toggle/delete ---
+globalThis.__FARI_NO_AUTO__ = true;
+const spaTodoDoc = createDOMHarness('');
+globalThis.document = spaTodoDoc;
+await import('./todo_spa.mjs');
+const spaTodo = globalThis.__FARI_APP__.mountSPA(spaTodoDoc.body);
+if (!spaTodoDoc.body.querySelector('nav.filters') || spaTodoDoc.body.querySelectorAll('nav.filters a').length !== 3) {
+  throw new Error('todo SPA missing filter nav links');
+}
+if (!spaTodoDoc.body.querySelector('svg')) throw new Error('todo SPA missing SVG');
+// Navigate to /?filter=active by clicking link
+const activeLink = spaTodoDoc.body.querySelectorAll('nav.filters a')[1];
+await activeLink.dispatchEvent({ type: 'click' });
+if (spaTodo.getContext().query.filter !== 'active') throw new Error('todo SPA link click did not navigate to active');
+// Toggle first active item via delegated form submit inside row
+const spaRowForm = spaTodoDoc.body.querySelector('ul.todo-list form');
+await spaRowForm.dispatchEvent({ type: 'submit' });
+if (spaTodo.store.getSnapshot().stores.todos.filter(r => !r.done).length !== 1) {
+  throw new Error('todo SPA row toggle failed');
+}
+
+const spaV2Doc = createDOMHarness('');
+globalThis.document = spaV2Doc;
+await import('./v2_spa.mjs');
+const spaV2 = globalThis.__FARI_APP__.mountSPA(spaV2Doc.body);
+if (!spaV2Doc.body.querySelector('select[name="priority"]') || !spaV2Doc.body.querySelector('textarea[name="notes"]')) {
+  throw new Error('v2 SPA missing select or textarea');
+}
+if (!spaV2Doc.body.querySelector('svg[role="img"][aria-label="Planner Brand"]')) {
+  throw new Error('v2 SPA missing semantic SVG ARIA');
+}
+// Navigate to detail page /tasks/1 via link click
+const detailLink = spaV2Doc.body.querySelector('a.task-link');
+await detailLink.dispatchEvent({ type: 'click' });
+if (!spaV2Doc.body.textContent.includes('Task #1')) {
+  throw new Error('v2 SPA did not route to /tasks/1: ' + spaV2Doc.body.textContent);
+}
+print('GJS_REAL_E2E_OK');
+`
+	mustWrite("e2e.mjs", []byte(driver))
+	out, err := exec.Command(gjsPath, "-m", filepath.Join(dir, "e2e.mjs")).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "GJS_REAL_E2E_OK") {
+		t.Fatalf("real SSR->hydrate & SPA E2E failed: err=%v\n%s", err, out)
+	}
+}
+
+func extractInlineScript(t *testing.T, htmlBytes []byte) []byte {
+	t.Helper()
+	re := regexp.MustCompile(`(?s)<script>(.*?)</script>`)
+	m := re.FindSubmatch(htmlBytes)
+	if len(m) != 2 {
+		t.Fatalf("missing inline script in SPA HTML")
+	}
+	return m[1]
+}
+
+func gjsDOMHarnessSource() string {
+	return `
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 if (typeof globalThis.performance === 'undefined') {
@@ -1278,7 +1457,6 @@ export function createDOMHarness(htmlStr) {
   };
 
   if (htmlStr) {
-    // Parse real HTML into DOM tree under doc.body (handling raw <script> content).
     const stack = [doc.body];
     let i = 0;
     const decodeEnt = (s) => s.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&');
@@ -1331,181 +1509,266 @@ export function createDOMHarness(htmlStr) {
   return doc;
 }
 `
-	mustWrite("dom_harness.mjs", []byte(domHarness))
+}
 
-	driver := `
+func TestWebReworkRegressions(t *testing.T) {
+	// 1. Dynamic-route idempotency key includes concrete path (/tasks/1/toggle vs /tasks/2/toggle).
+	v2Prog, err := CompileWeb([]byte(webV2App), CompileWebOptions{Mode: ModeHydrate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, v2Base := startCompiledServer(t, v2Prog.Go, "")
+	client := &http.Client{Timeout: 5 * time.Second}
+	addR, err := client.PostForm(v2Base+"/add", url.Values{
+		"title": {"Second"}, "email": {"a@b.co"}, "due": {"2026-12-31"}, "priority": {"med"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addR.Body.Close()
+
+	rpcPost := func(path, idem string) map[string]any {
+		req, _ := http.NewRequest(http.MethodPost, v2Base+path, nil)
+		req.Header.Set("Accept", "application/vnd.fari.v2+json")
+		req.Header.Set("Idempotency-Key", idem)
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	res1 := rpcPost("/tasks/1/toggle", "shared-empty-idem")
+	res2 := rpcPost("/tasks/2/toggle", "shared-empty-idem")
+	if res1["redirect"] != "/tasks/1" || res2["redirect"] != "/tasks/2" {
+		t.Fatalf("idempotency key collided across dynamic paths: res1=%v res2=%v", res1, res2)
+	}
+
+	// 2. Wasm SLEB128 i32.const encoding produces non-negative contract_tag even when bit 27..30 are set.
+	modBytes := buildWebWasmModule("88000000" + strings.Repeat("0", 56))
+	// Check that code section body0 ends with 0x00 before 0x0b (positive sign extension for 0x08000000).
+	if len(modBytes) < 10 || !bytes.HasSuffix(modBytes, []byte{0x00, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x0b}) {
+		t.Fatalf("unexpected SLEB128 wasm bytes: %x", modBytes)
+	}
+
+	// 3. Single-file SPA with -runtime wasm includes FARI_WASM_B64 and 'wasm-unsafe-eval' in CSP.
+	spaWasm, err := CompileWeb([]byte(webV2App), CompileWebOptions{Mode: ModeSPA, Runtime: RuntimeWasm, SingleFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spaWasm.HTML), "&#39;wasm-unsafe-eval&#39;") || !strings.Contains(string(spaWasm.HTML), "FARI_WASM_B64") {
+		t.Fatalf("single-file wasm SPA missing wasm-unsafe-eval or FARI_WASM_B64")
+	}
+
+	// 4. >64 reactive slots (Blocking 1) + non-container/multi-child each rows (Blocking 2) + hydrate progressive enhancement (Blocking 3) + SPA bounds/int validation.
+	var slotsSrc strings.Builder
+	slotsSrc.WriteString("fari 4\nexport web big\n  title \"Big\"\n  state early = \"e0\"\n  state late = \"l0\"\n")
+	slotsSrc.WriteString("  store items limit 10\n    field title text 1..40\n    field done bool false\n  end\n")
+	slotsSrc.WriteString("  seed items title=\"One\" done=false\n")
+	slotsSrc.WriteString("  action /bump\n    set early = \"e1\"\n    set late = \"l1\"\n    redirect /\n  end\n")
+	slotsSrc.WriteString("  action /add_item\n    param title text 1..40\n    param n int\n    param est text 1..10\n    insert items title=title done=false\n    redirect /\n  end\n")
+	slotsSrc.WriteString("  page /\n    main wrap\n")
+	for i := 0; i < 66; i++ {
+		slotsSrc.WriteString("      p \"{early}\"\n")
+	}
+	slotsSrc.WriteString("      div multi-list\n        each it in items\n          p \"{it.title}\"\n          small \"sub\"\n        end\n      end\n")
+	slotsSrc.WriteString("      div leaf-list\n        each it in items\n          p \"{it.title}\"\n        end\n      end\n")
+	slotsSrc.WriteString("      div when-list\n        each it in items\n          when it.done\n            p \"done\"\n          else\n            p \"open\"\n          end\n        end\n      end\n")
+	slotsSrc.WriteString("    end\n  end\n")
+	slotsSrc.WriteString("  page /late\n    main wrap\n      p late-target \"{late}\"\n    end\n  end\nend\n")
+
+	bigProg, err := CompileWeb([]byte(slotsSrc.String()), CompileWebOptions{Mode: ModeHydrate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, bigBase := startCompiledServer(t, bigProg.Go, "")
+	bigResp, err := http.Get(bigBase + "/late")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateHTML, _ := io.ReadAll(bigResp.Body)
+	bigResp.Body.Close()
+
+	homeResp, err := http.Get(bigBase + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeHTML, _ := io.ReadAll(homeResp.Body)
+	homeResp.Body.Close()
+
+	// Also compile a number-bounded action to verify SPA number bounds and int "1e3" rejection.
+	numApp := `fari 4
+export web numapp
+  title "Num"
+  state ok_cnt = 0
+  action /go
+    param qty int
+    param est number 1..10
+    inc ok_cnt
+    redirect /
+  end
+  page /
+    form /go
+      input qty "1" type number min 1 max 10
+      input est "2" type number min 1 max 10
+      button "Go"
+    end
+  end
+end
+`
+	numSPA, err := CompileWeb([]byte(numApp), CompileWebOptions{Mode: ModeSPA, SingleFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gjsPath, err := exec.LookPath("gjs")
+	if err != nil {
+		t.Skip("gjs not installed")
+	}
+	dir := t.TempDir()
+	mustWrite := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("dom_harness.mjs", []byte(gjsDOMHarnessSource()))
+	mustWrite("big_hydrate.mjs", bigProg.ClientJS)
+	mustWrite("big_home.json", func() []byte { b, _ := json.Marshal(string(homeHTML)); return b }())
+	mustWrite("big_late.json", func() []byte { b, _ := json.Marshal(string(lateHTML)); return b }())
+	mustWrite("v2_hydrate.mjs", v2Prog.ClientJS)
+	v2HomeResp, err := http.Get(v2Base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2HomeHTML, _ := io.ReadAll(v2HomeResp.Body)
+	v2HomeResp.Body.Close()
+	mustWrite("v2_home.json", func() []byte { b, _ := json.Marshal(string(v2HomeHTML)); return b }())
+	mustWrite("num_spa.mjs", bytes.ReplaceAll(extractInlineScript(t, numSPA.HTML), []byte("document.addEventListener('DOMContentLoaded'"), []byte("void(0);//")))
+
+	reworkDriver := `
 import { readText, createDOMHarness } from './dom_harness.mjs';
 
-// --- 1. Real todo SSR HTML + auto-start via DOMContentLoaded ---
-const todoHTML = JSON.parse(readText('todo_ssr.json'));
-const todoDoc = createDOMHarness(todoHTML);
-globalThis.document = todoDoc;
-const todoMod = await import('./todo_hydrate.mjs');
-// Fire DOMContentLoaded: auto-hydration MUST attach without calling todoMod.hydrate() manually!
-await todoDoc.dispatchEvent({ type: 'DOMContentLoaded' });
-
-// Verify real DOM has 3 SSR rows in visible todo list (e2, under filter=all)
-const allLists = todoDoc.querySelectorAll('ul[data-fari-hk]');
-const listEl = allLists[2];
-if (!listEl || listEl.children.length !== 3) {
-  throw new Error('expected 3 SSR rows in todo list, got ' + (listEl && listEl.children.length));
-}
-const firstSSRRow = listEl.children[0];
-const firstRowSVG = firstSSRRow.querySelector('svg');
-if (!firstRowSVG) throw new Error('SSR row missing delete/check svg');
-
-// Verify contract mismatch <1ms abort on real SSR HTML.
-const badDoc = createDOMHarness(todoHTML.replace(todoMod.FARI_CONTRACT_SHA256, '0'.repeat(64)));
-const badRes = todoMod.hydrate(badDoc);
-if (badRes.hydrated !== false || badRes.reason !== 'contract_mismatch' || badRes.elapsedMs >= 1.0) {
-  throw new Error('contract mismatch failed or too slow: ' + JSON.stringify(badRes));
+// 1. >64 slots: late slot on page /late (bit >= 66) updates when state 'late' changes!
+const lateHTML = JSON.parse(readText('big_late.json'));
+const lateDoc = createDOMHarness(lateHTML);
+globalThis.document = lateDoc;
+const bigMod = await import('./big_hydrate.mjs');
+const hyLate = bigMod.hydrate(lateDoc, { transport: async () => ({ ok: true, status: 200 }) });
+hyLate.store.replaceState({ state: { early: 'e0', late: 'UPDATED_LATE' }, stores: hyLate.store.getSnapshot().stores });
+const lateEl = lateDoc.querySelector('p.late-target');
+if (!lateEl || lateEl.textContent !== 'UPDATED_LATE') {
+  throw new Error('slot >=64 did not update: ' + (lateEl && lateEl.textContent));
 }
 
-// Now drive real form submissions through delegated submit on todoDoc using applyLocalAction transport:
-// Re-hydrate with local transport on a fresh DOM copy to drive real mutations end-to-end.
-const todoDoc2 = createDOMHarness(todoHTML);
-globalThis.document = todoDoc2;
-let snap = null;
-const hyTodo = todoMod.hydrate(todoDoc2, {
-  transport: async (actionPath, params) => {
-    const cur = snap || hyTodo.store.getSnapshot();
-    const res = todoMod.applyLocalAction(cur, actionPath, params);
-    if (res.ok) snap = res.state;
-    return res;
-  }
+// 2. Non-container and multi-child each rows: SSR key seeding + in-place update + new row preserves all children.
+const homeHTML = JSON.parse(readText('big_home.json'));
+const homeDoc = createDOMHarness(homeHTML);
+globalThis.document = homeDoc;
+const hyHome = bigMod.hydrate(homeDoc, { transport: async () => ({ ok: true, status: 200 }) });
+const multiHost = homeDoc.querySelector('div.multi-list');
+const leafHost = homeDoc.querySelector('div.leaf-list');
+const whenHost = homeDoc.querySelector('div.when-list');
+if (!multiHost.getAttribute('data-fari-hk') || !leafHost.getAttribute('data-fari-hk') || !whenHost.getAttribute('data-fari-hk')) {
+  throw new Error('each host container missing data-fari-hk');
+}
+if (multiHost.children.length !== 1 || leafHost.children.length !== 1 || whenHost.children.length !== 1) {
+  throw new Error('unexpected initial SSR each child counts');
+}
+if (!multiHost.children[0].getAttribute('data-fari-key') || !leafHost.children[0].getAttribute('data-fari-key') || !whenHost.children[0].getAttribute('data-fari-key')) {
+  throw new Error('missing SSR data-fari-key on non-container each row');
+}
+hyHome.store.replaceState({
+  state: hyHome.store.getSnapshot().state,
+  stores: { items: [{ id: 1, title: 'OneEdited', done: true }, { id: 2, title: 'Two', done: false }] }
 });
-const ul2 = todoDoc2.querySelectorAll('ul[data-fari-hk]')[2];
-const row2Ref = ul2.children[1]; // initially done=false
-const toggleForm2 = row2Ref.querySelectorAll('form')[0];
-await toggleForm2.dispatchEvent({ type: 'submit' });
-if (ul2.children[1] !== row2Ref) {
-  throw new Error('SSR row was replaced instead of hydrated in-place!');
+if (multiHost.children.length !== 2 || leafHost.children.length !== 2 || whenHost.children.length !== 2) {
+  throw new Error('SSR rows duplicated or dropped on store update: multi=' + multiHost.children.length + ' leaf=' + leafHost.children.length + ' when=' + whenHost.children.length);
 }
-if (!row2Ref.classList.contains('is-done')) {
-  throw new Error('in-place SSR row did not toggle is-done class');
+if (multiHost.children[1].children.length !== 2 || multiHost.children[1].children[1].textContent !== 'sub') {
+  throw new Error('client-built multi-child each row lost children');
 }
-const checkWrap = row2Ref.querySelector('[data-fari-rhk$="_then"]');
-if (!checkWrap || checkWrap.hidden !== false || !checkWrap.querySelector('svg')) {
-  throw new Error('in-place SSR row checkmark SVG did not become visible');
+if (leafHost.children[0].textContent !== 'OneEdited') {
+  throw new Error('in-place leaf each row did not update');
 }
 
-// Add a new task and verify newly built row preserves SVG delete icon and delegated submit works!
-const addForm = todoDoc2.querySelector('form[action="/add"]');
-addForm.querySelector('input[name="title"]').value = 'Built row';
-await addForm.dispatchEvent({ type: 'submit' });
-if (ul2.children.length !== 4) throw new Error('expected 4 rows after add, got ' + ul2.children.length);
-const newRow = ul2.children[3];
-if (!newRow.querySelector('svg')) throw new Error('newly built row missing SVG icon');
-
-// Delete ALL rows one by one using each row's delegated delete form, and verify 'when' empty-state + footer toggle!
-for (let step = 0; step < 10 && ul2.children.length > 0; step++) {
-  const before = ul2.children.length;
-  const row = ul2.children[0];
-  const forms = row.querySelectorAll('form');
-  const delForm = forms[forms.length - 1];
-  await delForm.dispatchEvent({ type: 'submit' });
-  if (ul2.children.length >= before) {
-    throw new Error('delete did not shrink list: before=' + before + ' after=' + ul2.children.length + ' snap=' + JSON.stringify(snap));
-  }
-}
-if (ul2.children.length !== 0) throw new Error('expected empty list, got ' + ul2.children.length);
-const emptyMsg = todoDoc2.querySelectorAll('p.empty')[2];
-if (!emptyMsg || !emptyMsg.parentNode || emptyMsg.parentNode.hidden !== false) {
-  throw new Error('when empty-state did not become visible after deleting last todo!');
-}
-if (ul2.parentNode.hidden !== true) {
-  throw new Error('when todo-list wrapper did not hide after deleting last todo!');
-}
-
-// --- 2. Real v2 planner SSR HTML + typed route action in row ---
-const v2HTML = JSON.parse(readText('v2_ssr.json'));
+// 3. Hydrate progressive enhancement: redirect navigation, native fallback on 500/throw, no fallback on 422/409, and matching err_<formIdx>_<name>.
+const v2HTML = JSON.parse(readText('v2_home.json'));
 const v2Doc = createDOMHarness(v2HTML);
 globalThis.document = v2Doc;
 const v2Mod = await import('./v2_hydrate.mjs');
-let v2Snap = null;
+const navigations = [];
+let mode = 'ok_redirect';
 const hyV2 = v2Mod.hydrate(v2Doc, {
-  transport: async (actionPath, params) => {
-    const cur = v2Snap || hyV2.store.getSnapshot();
-    const res = v2Mod.applyLocalAction(cur, actionPath, params);
-    if (res.ok) v2Snap = res.state;
-    return res;
+  navigate(url) { navigations.push(url); },
+  transport: async (actionPath, params, meta) => {
+    if (mode === 'throw') throw new Error('network down');
+    if (mode === '500') return { ok: false, status: 500, message: 'boom' };
+    if (mode === '403') return { ok: false, status: 403, message: 'forbidden' };
+    if (mode === '409') return { ok: false, status: 409, revision: meta.revision, message: 'conflict' };
+    if (mode === '422') return { ok: false, status: 422, errors: { email: 'bad email' } };
+    if (mode === 'same_url') return { ok: true, status: 200, redirect: '/', state: hyV2.store.getSnapshot() };
+    return { ok: true, status: 200, redirect: '/tasks/1', state: hyV2.store.getSnapshot() };
   }
 });
-// Add a task via /add form, verify row retains <a class="task-link"> and toggle works via /tasks/2/toggle
-const v2Add = v2Doc.querySelector('form[action="/add"]');
-v2Add.querySelector('input[name="title"]').value = 'Second';
-v2Add.querySelector('input[name="email"]').value = 'a@b.co';
-v2Add.querySelector('input[name="due"]').value = '2026-12-31';
-await v2Add.dispatchEvent({ type: 'submit' });
-const v2List = v2Doc.querySelector('ul[data-fari-hk]');
-if (v2List.children.length !== 2) throw new Error('v2 expected 2 rows, got ' + v2List.children.length);
-const newV2Row = v2List.children[1];
-const linkEl = newV2Row.querySelector('a.task-link');
-if (!linkEl || linkEl.getAttribute('href') !== '/tasks/2' || linkEl.textContent !== 'Second') {
-  throw new Error('v2 built row lost link: ' + (linkEl && linkEl.getAttribute('href')));
-}
-const rowToggleForm = newV2Row.querySelector('form');
-await rowToggleForm.dispatchEvent({ type: 'submit' });
-if (!newV2Row.classList.contains('is-done')) {
-  throw new Error('v2 typed-route /tasks/2/toggle failed on row!');
-}
-// Out-of-range typed-route action must 404
-const badAct = v2Mod.applyLocalAction(hyV2.store.getSnapshot(), '/tasks/0/toggle', {});
-if (badAct.status !== 404) throw new Error('expected 404 on /tasks/0/toggle, got ' + JSON.stringify(badAct));
+const addForm = v2Doc.querySelector('form[action="/add"]');
+let nativeSubmits = 0;
+addForm.submit = () => { nativeSubmits++; };
 
-// --- 3. Full SPA rendering + multi-page routing + row toggle/delete ---
+// Same URL redirect should NOT navigate.
+mode = 'same_url';
+await addForm.dispatchEvent({ type: 'submit' });
+if (navigations.length !== 0) throw new Error('unexpected navigation on same-URL redirect');
+
+// Different URL redirect (/tasks/1) MUST navigate.
+mode = 'ok_redirect';
+await addForm.dispatchEvent({ type: 'submit' });
+if (navigations.length !== 1 || navigations[0] !== '/tasks/1') {
+  throw new Error('expected navigation to /tasks/1, got ' + JSON.stringify(navigations));
+}
+
+// 422 must NOT call form.submit() and must bind err_<formIdx>_<name> matching SSR.
+mode = '422';
+await addForm.dispatchEvent({ type: 'submit' });
+if (nativeSubmits !== 0) throw new Error('422 unexpectedly triggered native submit');
+const emailInput = addForm.querySelector('input[name="email"]');
+if (emailInput.getAttribute('aria-describedby') !== 'err_1_email' || !v2Doc.getElementById('err_1_email')) {
+  throw new Error('client error id mismatch: got ' + emailInput.getAttribute('aria-describedby'));
+}
+
+// 409 must NOT call form.submit().
+mode = '409';
+await addForm.dispatchEvent({ type: 'submit' });
+if (nativeSubmits !== 0) throw new Error('409 unexpectedly triggered native submit');
+
+// 403, 500, and thrown fetch MUST fall back to form.submit().
+for (const m of ['403', '500', 'throw']) {
+  const before = nativeSubmits;
+  mode = m;
+  await addForm.dispatchEvent({ type: 'submit' });
+  if (nativeSubmits !== before + 1) throw new Error(m + ' did not fall back to form.submit()');
+}
+
+// 4. SPA int "1e3" and number bounds parity with server.
 globalThis.__FARI_NO_AUTO__ = true;
-const spaTodoDoc = createDOMHarness('');
-globalThis.document = spaTodoDoc;
-await import('./todo_spa.mjs');
-const spaTodo = globalThis.__FARI_APP__.mountSPA(spaTodoDoc.body);
-if (!spaTodoDoc.body.querySelector('nav.filters') || spaTodoDoc.body.querySelectorAll('nav.filters a').length !== 3) {
-  throw new Error('todo SPA missing filter nav links');
-}
-if (!spaTodoDoc.body.querySelector('svg')) throw new Error('todo SPA missing SVG');
-// Navigate to /?filter=active by clicking link
-const activeLink = spaTodoDoc.body.querySelectorAll('nav.filters a')[1];
-await activeLink.dispatchEvent({ type: 'click' });
-if (spaTodo.getContext().query.filter !== 'active') throw new Error('todo SPA link click did not navigate to active');
-// Toggle first active item via delegated form submit inside row
-const spaRowForm = spaTodoDoc.body.querySelector('ul.todo-list form');
-await spaRowForm.dispatchEvent({ type: 'submit' });
-if (spaTodo.store.getSnapshot().stores.todos.filter(r => !r.done).length !== 1) {
-  throw new Error('todo SPA row toggle failed');
-}
+const numDoc = createDOMHarness('');
+globalThis.document = numDoc;
+await import('./num_spa.mjs');
+const numApp = globalThis.__FARI_APP__;
+const rExp = numApp.applyLocalAction(numApp.defaultState(), '/go', { qty: '1e3', est: '5' });
+if (rExp.status !== 422 || !rExp.errors.qty) throw new Error('SPA int accepted 1e3: ' + JSON.stringify(rExp));
+const rBound = numApp.applyLocalAction(numApp.defaultState(), '/go', { qty: '5', est: '99' });
+if (rBound.status !== 422 || !rBound.errors.est) throw new Error('SPA number ignored bounds: ' + JSON.stringify(rBound));
 
-const spaV2Doc = createDOMHarness('');
-globalThis.document = spaV2Doc;
-await import('./v2_spa.mjs');
-const spaV2 = globalThis.__FARI_APP__.mountSPA(spaV2Doc.body);
-if (!spaV2Doc.body.querySelector('select[name="priority"]') || !spaV2Doc.body.querySelector('textarea[name="notes"]')) {
-  throw new Error('v2 SPA missing select or textarea');
-}
-if (!spaV2Doc.body.querySelector('svg[role="img"][aria-label="Planner Brand"]')) {
-  throw new Error('v2 SPA missing semantic SVG ARIA');
-}
-// Navigate to detail page /tasks/1 via link click
-const detailLink = spaV2Doc.body.querySelector('a.task-link');
-await detailLink.dispatchEvent({ type: 'click' });
-if (!spaV2Doc.body.textContent.includes('Task #1')) {
-  throw new Error('v2 SPA did not route to /tasks/1: ' + spaV2Doc.body.textContent);
-}
-print('GJS_REAL_E2E_OK');
+print('GJS_REWORK_OK');
 `
-	mustWrite("e2e.mjs", []byte(driver))
-	out, err := exec.Command(gjsPath, "-m", filepath.Join(dir, "e2e.mjs")).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "GJS_REAL_E2E_OK") {
-		t.Fatalf("real SSR->hydrate & SPA E2E failed: err=%v\n%s", err, out)
+	mustWrite("rework.mjs", []byte(reworkDriver))
+	out, err := exec.Command(gjsPath, "-m", filepath.Join(dir, "rework.mjs")).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "GJS_REWORK_OK") {
+		t.Fatalf("gjs rework regression check failed: err=%v\n%s", err, out)
 	}
-}
-
-func extractInlineScript(t *testing.T, htmlBytes []byte) []byte {
-	t.Helper()
-	re := regexp.MustCompile(`(?s)<script>(.*?)</script>`)
-	m := re.FindSubmatch(htmlBytes)
-	if len(m) != 2 {
-		t.Fatalf("missing inline script in SPA HTML")
-	}
-	return m[1]
 }
 

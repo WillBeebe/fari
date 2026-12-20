@@ -13,9 +13,9 @@ import (
 )
 
 type slotDepTracker struct {
-	nextBit  int
-	slotMask map[string]uint64 // dependency key -> bitmask (up to 64 bits; fallback words if >64)
-	slots    []reactiveSlot
+	nextBit int
+	depKeys map[string]bool
+	slots   []reactiveSlot
 }
 
 type reactiveSlot struct {
@@ -32,7 +32,7 @@ type reactiveSlot struct {
 }
 
 func newSlotTracker() *slotDepTracker {
-	return &slotDepTracker{slotMask: map[string]uint64{}}
+	return &slotDepTracker{depKeys: map[string]bool{}}
 }
 
 func (t *slotDepTracker) addSlot(hk, kind string, pgIdx int, nd *node, fl *flagMod, deps []string) int {
@@ -47,10 +47,8 @@ func (t *slotDepTracker) addSlot(hk, kind string, pgIdx int, nd *node, fl *flagM
 		fl:    fl,
 		deps:  deps,
 	})
-	if bit < 64 {
-		for _, d := range deps {
-			t.slotMask[d] |= (uint64(1) << bit)
-		}
+	for _, d := range deps {
+		t.depKeys[d] = true
 	}
 	return bit
 }
@@ -451,7 +449,19 @@ func jsSafeQuote(s string) string {
 	return b.String()
 }
 
-func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contractSHA, sourceSHA, wasmPath, embedScope string) (code []byte, sourceMap []byte) {
+func eachRowNeedsWrapper(nd *node) bool {
+	if len(nd.children) != 1 {
+		return true
+	}
+	switch nd.children[0].kind {
+	case "container", "leaf", "link", "a", "form", "submit", "button", "svg":
+		return false
+	default:
+		return true
+	}
+}
+
+func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contractSHA, sourceSHA, wasmPath string, wasmBytes []byte, embedScope string) (code []byte, sourceMap []byte) {
 	var b strings.Builder
 	w := func(f string, args ...any) { fmt.Fprintf(&b, f+"\n", args...) }
 
@@ -488,6 +498,13 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		w("%sconst FARI_WASM_PATH = %s;", exp, jsSafeQuote(wasmPath))
 	} else {
 		w("%sconst FARI_WASM_PATH = \"\";", exp)
+	}
+	wasmB64 := ""
+	if opt.Mode == ModeSPA && len(wasmBytes) > 0 {
+		wasmB64 = base64.StdEncoding.EncodeToString(wasmBytes)
+		w("%sconst FARI_WASM_B64 = %s;", exp, jsSafeQuote(wasmB64))
+	} else {
+		w("%sconst FARI_WASM_B64 = \"\";", exp)
 	}
 	w("")
 
@@ -625,11 +642,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	}
 	w("const _SLOT_WORDS = %d;", wordCount)
 	w("const _DEPS = Object.freeze(Object.assign(Object.create(null), {")
-	depKeys := make([]string, 0, len(tr.slotMask))
-	for k := range tr.slotMask {
-		depKeys = append(depKeys, k)
-	}
-	slices.Sort(depKeys)
+	depKeys := sortedKeys(tr.depKeys)
 	for _, k := range depKeys {
 		words := make([]string, wordCount)
 		for wi := 0; wi < wordCount; wi++ {
@@ -744,10 +757,15 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		}
 		pg := a.pages[sl.pgIdx]
 		nd := sl.nd
+		needsWrap := eachRowNeedsWrapper(nd)
 		w("function _buildRow_%s(row, ctx, opts) {", sl.hk)
 		w("  const updaters = [];")
-		w("  const frag = _buildNodes_%s(row, ctx, opts, updaters);", sl.hk)
-		w("  const root = frag.firstChild || frag;")
+		if needsWrap {
+			w("  const root = _buildNodes_%s(row, ctx, opts, updaters);", sl.hk)
+		} else {
+			w("  const frag = _buildNodes_%s(row, ctx, opts, updaters);", sl.hk)
+			w("  const root = frag.firstChild || frag;")
+		}
 		w("  if (root && typeof root.setAttribute === 'function') root.setAttribute('data-fari-key', String(row.id));")
 		w("  return { node: root, row, _updaters: updaters };")
 		w("}")
@@ -766,7 +784,11 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		w("  if (rec._updaters) { for (let i = 0; i < rec._updaters.length; i++) rec._updaters[i](row, ctx); }")
 		w("}")
 		w("function _buildNodes_%s(row, ctx, opts, updaters) {", sl.hk)
-		w("  const root = document.createDocumentFragment();")
+		if needsWrap {
+			w("  const root = _mkEl('div', false);")
+		} else {
+			w("  const root = document.createDocumentFragment();")
+		}
 		rowSeq := 0
 		emitJSNodeTree(&b, nd.children, pg, nd.loopVar, "root", &rowSeq, true)
 		w("  return root;")
@@ -854,7 +876,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 				w("      if (![%s].includes(%s)) errs[%s] = 'invalid choice';", quoteJoin(pd.choices), vn, pn)
 			case pd.ty == tyInt:
 				w("      const %s = Number(raw_%s);", vn, pd.name)
-				w("      if (!raw_%s || !Number.isSafeInteger(%s)) errs[%s] = 'expected integer';", pd.name, vn, pn)
+				w("      if (!/^-?\\d+$/.test(raw_%s) || !Number.isSafeInteger(%s)) errs[%s] = 'expected integer';", pd.name, vn, pn)
 				if pd.hasNumBounds {
 					w("      else if (%s < %d || %s > %d) errs[%s] = 'out of range [%d..%d]';", vn, int(pd.minNum), vn, int(pd.maxNum), pn, int(pd.minNum), int(pd.maxNum))
 				}
@@ -870,6 +892,9 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 				w("      const %s = raw_%s;", vn, pd.name)
 				w("      const num_%s = Number(%s);", pd.name, vn)
 				w("      if (!raw_%s || !Number.isFinite(num_%s)) errs[%s] = 'expected number';", pd.name, pd.name, pn)
+				if pd.hasNumBounds {
+					w("      else if (num_%s < %s || num_%s > %s) errs[%s] = 'out of range';", pd.name, strconv.FormatFloat(pd.minNum, 'g', -1, 64), pd.name, strconv.FormatFloat(pd.maxNum, 'g', -1, 64), pn)
+				}
 			default:
 				w("      const %s = raw_%s;", vn, pd.name)
 				w("      if (%s.length < %d || %s.length > %d) errs[%s] = 'length must be %d..%d';", vn, pd.minLen, vn, pd.maxLen, pn, pd.minLen, pd.maxLen)
@@ -905,6 +930,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("      if (!errEl && typeof document !== 'undefined' && f.parentNode) {")
 	w("        errEl = document.createElement('span');")
 	w("        errEl.id = errId;")
+	w("        if (typeof errEl.setAttribute === 'function') errEl.setAttribute('id', errId);")
 	w("        errEl.className = 'fari-error';")
 	w("        errEl.setAttribute('role', 'alert');")
 	w("        errEl.setAttribute('aria-live', 'polite');")
@@ -913,7 +939,8 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("      if (errEl) errEl.textContent = String(errMsg);")
 	w("    } else {")
 	w("      f.removeAttribute('aria-invalid');")
-	w("      const errId = f.getAttribute('data-fari-errid');")
+	w("      const errId = f.getAttribute('data-fari-errid') || ('err_' + name);")
+	w("      if (f.getAttribute('aria-describedby') === errId) f.removeAttribute('aria-describedby');")
 	w("      if (errId && typeof document !== 'undefined') {")
 	w("        const errEl = document.getElementById(errId);")
 	w("        if (errEl) errEl.textContent = '';")
@@ -948,8 +975,16 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("}")
 	w("")
 
+	w("function _currentURL(ctx) {")
+	w("  if (typeof location !== 'undefined' && location && typeof location.pathname === 'string') {")
+	w("    return (location.pathname || '/') + (location.search || '');")
+	w("  }")
+	w("  if (ctx && ctx.url) return String(ctx.url);")
+	w("  return (ctx && ctx.prefix ? String(ctx.prefix) : '') + ((ctx && ctx.route) || '/');")
+	w("}")
+	w("")
 	// Emit delegated submit helper shared by hydrate and SPA.
-	w("function _bindDelegatedSubmit(root, store, onSuccess) {")
+	w("function _bindDelegatedSubmit(root, store, onSuccess, allowNativeFallback = true) {")
 	w("  if (!root || typeof root.addEventListener !== 'function') return;")
 	w("  root.addEventListener('submit', async (ev) => {")
 	w("    const form = _findFormOrLink(ev && ev.target, 'data-fari-action', root);")
@@ -959,16 +994,28 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("    const params = _readFormParams(form);")
 	w("    const btn = typeof form.querySelector === 'function' ? form.querySelector('button[type=submit]') : null;")
 	w("    if (btn) btn.setAttribute('aria-busy', 'true');")
+	w("    let fallback = false;")
 	w("    try {")
 	w("      const res = await store.submitAction(actionPath, params, { retryOn409: true });")
-	w("      if (res.status === 422) { _applyFieldErrors(form, res.errors); }")
-	w("      else if (res.ok) {")
+	w("      if (res.skipped) return;")
+	w("      if (res.status === 422) {")
+	w("        _applyFieldErrors(form, res.errors);")
+	w("      } else if (res.status === 409) {")
+	w("        // Leave inline on conflict (409) after retries.")
+	w("      } else if (res.ok) {")
 	w("        _applyFieldErrors(form, null);")
 	w("        if (form.reset && !(form.dataset && form.dataset.fariKeep)) form.reset();")
 	w("        if (typeof onSuccess === 'function') onSuccess(res, form);")
+	w("      } else {")
+	w("        fallback = true;")
 	w("      }")
+	w("    } catch {")
+	w("      fallback = true;")
 	w("    } finally {")
 	w("      if (btn) btn.removeAttribute('aria-busy');")
+	w("    }")
+	w("    if (fallback && allowNativeFallback && typeof form.submit === 'function') {")
+	w("      form.submit();")
 	w("    }")
 	w("  });")
 	w("}")
@@ -1014,14 +1061,28 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("      }")
 	w("    }")
 	w("  }")
-	w("  let prevCtx = { state: initial.state, stores: initial.stores, query: payload.query || Object.create(null), route: payload.route || '/', params: payload.params || Object.create(null), prefix: payload.prefix || '' };")
+	w("  let prevCtx = { state: initial.state, stores: initial.stores, query: payload.query || Object.create(null), route: payload.route || '/', url: payload.url || '', params: payload.params || Object.create(null), prefix: payload.prefix || '' };")
 	w("  store.subscribe((nextSnap) => {")
-	w("    const nextCtx = { state: nextSnap.state, stores: nextSnap.stores, query: prevCtx.query, route: prevCtx.route, params: prevCtx.params, prefix: prevCtx.prefix };")
+	w("    const nextCtx = { state: nextSnap.state, stores: nextSnap.stores, query: prevCtx.query, route: prevCtx.route, url: prevCtx.url, params: prevCtx.params, prefix: prevCtx.prefix };")
 	w("    const mask = computeDirtyMask(prevCtx, nextCtx);")
 	w("    applyDirtyMask(mask, nextCtx, anchors, opts);")
 	w("    prevCtx = nextCtx;")
 	w("  });")
-	w("  _bindDelegatedSubmit(root, store, null);")
+	w("  _bindDelegatedSubmit(root, store, (res) => {")
+	w("    if (res.redirect) {")
+	w("      const target = String(res.redirect);")
+	w("      const cur = _currentURL(prevCtx);")
+	w("      if (target !== cur && target.charCodeAt(0) === 47 && !target.startsWith('//')) {")
+	w("        if (typeof opts.navigate === 'function') {")
+	w("          opts.navigate(target);")
+	w("        } else if (typeof location !== 'undefined' && location && typeof location.assign === 'function') {")
+	w("          location.assign(target);")
+	w("        } else if (typeof location !== 'undefined' && location && 'href' in location) {")
+	w("          location.href = target;")
+	w("        }")
+	w("      }")
+	w("    }")
+	w("  }, opts.allowNativeFallback !== false);")
 	w("  return Object.freeze({ hydrated: true, store, contract: FARI_CONTRACT_SHA256, elapsedMs: chk.elapsedMs, anchors });")
 	w("}")
 	w("")
@@ -1129,8 +1190,8 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("    wasm: opts.wasm || null,")
 	w("    transport: async (actionPath, params) => applyLocalAction(store.getSnapshot(), actionPath, params, opts.routeParams),")
 	w("  });")
-	if wasmPath != "" {
-		w("  if (!store._wasm && typeof WebAssembly !== 'undefined' && typeof fetch === 'function') {")
+	if wasmPath != "" || wasmB64 != "" {
+		w("  if (!store._wasm && typeof WebAssembly !== 'undefined' && (FARI_WASM_B64 || typeof fetch === 'function')) {")
 		w("    initWasm(opts.wasmUrl || FARI_WASM_PATH).then((ex) => { if (ex) store._wasm = ex; }).catch(() => null);")
 		w("  }")
 	}
@@ -1175,7 +1236,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("          navigate(res.redirect);")
 	w("        }")
 	w("      }")
-	w("    });")
+	w("    }, false);")
 	w("    shell.addEventListener('click', (ev) => {")
 	w("      const link = _findFormOrLink(ev && ev.target, 'href', shell);")
 	w("      if (!link) return;")
@@ -1204,11 +1265,20 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	}())
 	w("")
 
-	if wasmPath != "" {
+	if wasmPath != "" || wasmB64 != "" {
 		w("%sasync function initWasm(url = FARI_WASM_PATH) {", exp)
-		w("  if (typeof WebAssembly === 'undefined' || !url || typeof fetch === 'undefined') return null;")
-		w("  const resp = await fetch(url);")
-		w("  const bytes = await resp.arrayBuffer();")
+		w("  if (typeof WebAssembly === 'undefined') return null;")
+		w("  let bytes = null;")
+		w("  if (FARI_WASM_B64 && (!url || url === FARI_WASM_PATH) && typeof atob === 'function') {")
+		w("    const raw = atob(FARI_WASM_B64);")
+		w("    const u8 = new Uint8Array(raw.length);")
+		w("    for (let i = 0; i < raw.length; i++) u8[i] = raw.charCodeAt(i);")
+		w("    bytes = u8.buffer;")
+		w("  } else {")
+		w("    if (!url || typeof fetch === 'undefined') return null;")
+		w("    const resp = await fetch(url);")
+		w("    bytes = await resp.arrayBuffer();")
+		w("  }")
 		w("  const mod = await WebAssembly.instantiate(bytes, Object.create(null));")
 		w("  return mod.instance.exports;")
 		w("}")
@@ -1737,6 +1807,7 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 				w("%s.type = %s; %s.setAttribute('type', %s);", v, jsSafeQuote(it), v, jsSafeQuote(it))
 				w("%s.name = %s; %s.setAttribute('name', %s);", v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.inputName))
 				w("%s.id = %s; %s.setAttribute('id', %s);", v, jsSafeQuote(fid), v, jsSafeQuote(fid))
+				w("%s.setAttribute('data-fari-errid', %s);", v, jsSafeQuote(fmt.Sprintf("err_%d_%s", curFormIdx, nd.inputName)))
 				if nd.placeholder != "" && it != "checkbox" && it != "radio" {
 					w("%s.placeholder = %s; %s.setAttribute('placeholder', %s);", v, jsSafeQuote(nd.placeholder), v, jsSafeQuote(nd.placeholder))
 				}
@@ -1787,6 +1858,7 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 				}
 				w("const %s = _mkEl('textarea', false);", v)
 				w("%s.id = %s; %s.setAttribute('id', %s);", v, jsSafeQuote(fid), v, jsSafeQuote(fid))
+				w("%s.setAttribute('data-fari-errid', %s);", v, jsSafeQuote(fmt.Sprintf("err_%d_%s", curFormIdx, nd.inputName)))
 				w("%s.name = %s; %s.setAttribute('name', %s);", v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.inputName))
 				w("%s.placeholder = %s; %s.setAttribute('placeholder', %s);", v, jsSafeQuote(nd.placeholder), v, jsSafeQuote(nd.placeholder))
 				w("%s.setAttribute('rows', '%d');", v, nd.rows)
@@ -1810,6 +1882,7 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 				}
 				w("const %s = _mkEl('select', false);", v)
 				w("%s.id = %s; %s.setAttribute('id', %s);", v, jsSafeQuote(fid), v, jsSafeQuote(fid))
+				w("%s.setAttribute('data-fari-errid', %s);", v, jsSafeQuote(fmt.Sprintf("err_%d_%s", curFormIdx, nd.inputName)))
 				w("%s.name = %s; %s.setAttribute('name', %s);", v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.inputName))
 				if nd.required {
 					w("%s.required = true; %s.setAttribute('required', '');", v, v)
@@ -2014,7 +2087,7 @@ func buildWebWasmModule(contractSHA string) []byte {
 	for {
 		b := byte(v & 0x7f)
 		v >>= 7
-		if v == 0 {
+		if v == 0 && (b&0x40) == 0 {
 			lebTag = append(lebTag, b)
 			break
 		}
@@ -2170,7 +2243,7 @@ func shortHash12(data []byte) string {
 
 // buildSingleFileSPAHTML emits an offline single-file HTML document with
 // SHA-256 CSP <meta> hashes for inline <style> and <script> (no unsafe-inline).
-func buildSingleFileSPAHTML(a *app, css, jsCode []byte, contractSHA string) []byte {
+func buildSingleFileSPAHTML(a *app, css, jsCode []byte, contractSHA string, hasWasm bool) []byte {
 	title := htmlEscapeStatic(a.title)
 	if len(a.pages) > 0 && a.pages[0].title != "" {
 		title = htmlEscapeStatic(a.pages[0].title)
@@ -2184,7 +2257,11 @@ func buildSingleFileSPAHTML(a *app, css, jsCode []byte, contractSHA string) []by
 		styleCSP = "style-src 'none'; "
 	}
 	scriptHash := sha256Base64([]byte(jsText))
-	csp := fmt.Sprintf("default-src 'none'; %sscript-src 'sha256-%s'; img-src 'self' data:; form-action 'self'; base-uri 'none'", styleCSP, scriptHash)
+	scriptExtra := ""
+	if hasWasm {
+		scriptExtra = " 'wasm-unsafe-eval'"
+	}
+	csp := fmt.Sprintf("default-src 'none'; %sscript-src 'sha256-%s'%s; img-src 'self' data:; form-action 'self'; base-uri 'none'", styleCSP, scriptHash, scriptExtra)
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"%s\"><meta name=\"fari-contract\" content=\"%s\"><title>%s</title>",

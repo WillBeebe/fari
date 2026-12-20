@@ -239,7 +239,7 @@ func CompileWeb(src []byte, opt CompileWebOptions) (*Program, error) {
 	var clientJS, sourceMap []byte
 	var jsHash, jsPath string
 	if opt.Mode != ModeSSR {
-		clientJS, sourceMap = emitWebClientJS(a, tr, opt, contractSHA, digest, wasmPath, embedScope)
+		clientJS, sourceMap = emitWebClientJS(a, tr, opt, contractSHA, digest, wasmPath, wasmBytes, embedScope)
 		jsHash = shortHash12(clientJS)
 		jsPath = "/app." + jsHash + ".mjs"
 		if opt.SourceMap && len(sourceMap) > 0 && !(opt.Mode == ModeSPA && opt.SingleFile) {
@@ -295,9 +295,9 @@ func CompileWeb(src []byte, opt CompileWebOptions) (*Program, error) {
 			// Also prepare single-file IIFE HTML for offline Prog.HTML.
 			iifeOpt := opt
 			iifeOpt.SingleFile = true
-			spaScript, _ = emitWebClientJS(a, tr, iifeOpt, contractSHA, digest, wasmPath, embedScope)
+			spaScript, _ = emitWebClientJS(a, tr, iifeOpt, contractSHA, digest, wasmPath, wasmBytes, embedScope)
 		}
-		prog.HTML = buildSingleFileSPAHTML(a, finalCSS, spaScript, contractSHA)
+		prog.HTML = buildSingleFileSPAHTML(a, finalCSS, spaScript, contractSHA, len(wasmBytes) > 0)
 	}
 
 	if opt.Mode == ModeEmbed || opt.Mode == ModeHydrate || opt.Mode == ModeSPA {
@@ -2993,7 +2993,9 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 			for _, st := range a.stores {
 				w("\tstoresMap[%q] = st.T_%s", st.name, goIdent(st.name))
 			}
-			w("\thydratePayload := map[string]any{\"contract\": FariContractSHA256, \"revision\": st.Revision, \"route\": %q, \"params\": rparams, \"query\": qMap, \"state\": stateMap, \"stores\": storesMap}", pg.path)
+			w("\treqURL := \"/\"")
+			w("\tif r != nil && r.URL != nil { reqURL = r.URL.RequestURI() }")
+			w("\thydratePayload := map[string]any{\"contract\": FariContractSHA256, \"revision\": st.Revision, \"route\": %q, \"url\": applyPrefix(prefix, reqURL), \"params\": rparams, \"query\": qMap, \"state\": stateMap, \"stores\": storesMap}", pg.path)
 			if prog.Mode == ModeEmbed {
 				w("\tif prefix != \"\" { hydratePayload[\"prefix\"] = prefix }")
 			}
@@ -3052,7 +3054,7 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 		w("\tvar idemFullKey, reqDigest string")
 		w("\tif idemKey != \"\" {")
 		w("\t\tif len(idemKey) > 128 { http.Error(w, \"Invalid Idempotency-Key\", http.StatusBadRequest); return }")
-		w("\t\tidemFullKey = %q + \"\\x00\" + idemKey", ac.path)
+		w("\t\tidemFullKey = r.URL.EscapedPath() + \"\\x00\" + idemKey")
 		w("\t\tsum := sha256.Sum256([]byte(r.PostForm.Encode()))")
 		w("\t\treqDigest = hex.EncodeToString(sum[:])")
 		w("\t}")
@@ -3528,6 +3530,13 @@ func (e *nodeEmitter) emitRHK(depth int, rhk string) {
 	}
 }
 
+func (e *nodeEmitter) emitEachKey(depth int) {
+	if e.hydrate && e.eachKeyExpr != "" {
+		e.w(depth, `buf.WriteString(" data-fari-key=\""); buf.WriteString(%s); buf.WriteByte('"')`, e.eachKeyExpr)
+		e.eachKeyExpr = ""
+	}
+}
+
 func (e *nodeEmitter) emitPrefix(depth int) {
 	if e.mode == ModeEmbed {
 		e.w(depth, "buf.WriteString(html.EscapeString(prefix))")
@@ -3565,10 +3574,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		}
 		e.emitHK(depth, hk)
 		e.emitRHK(depth, nd.rhk)
-		if e.hydrate && e.eachKeyExpr != "" {
-			e.w(depth, `buf.WriteString(" data-fari-key=\""); buf.WriteString(%s); buf.WriteByte('"')`, e.eachKeyExpr)
-			e.eachKeyExpr = ""
-		}
+		e.emitEachKey(depth)
 		if nd.ariaLive != "" {
 			e.writeStr(depth, ` aria-live="`+nd.ariaLive+`"`)
 		}
@@ -3585,6 +3591,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.writeStr(depth, "<"+nd.tag)
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
+		e.emitEachKey(depth)
 		if nd.labelFor != "" {
 			fid := fmt.Sprintf("f_%d_%s", e.curFormIdx, nd.labelFor)
 			e.writeStr(depth, ` for="`+fid+`"`)
@@ -3602,6 +3609,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
+		e.emitEachKey(depth)
 		e.emitClasses(depth, nd.classes, nil)
 		e.writeStr(depth, ">")
 		e.emitTemplate(depth, nd.tmpl)
@@ -3613,6 +3621,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
+		e.emitEachKey(depth)
 		if nd.ariaCurrent != nil {
 			e.w(depth, "if %s { buf.WriteString(\" aria-current=\\\"page\\\"\") }", e.condGo(nd.ariaCurrent))
 		}
@@ -3636,6 +3645,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
+		e.emitEachKey(depth)
 		if e.hydrate {
 			e.writeStr(depth, ` data-fari-action="`)
 			e.emitTemplate(depth, nd.actionPath)
@@ -3667,6 +3677,9 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.writeStr(depth, fmt.Sprintf(`<input type="%s" name="%s"`, it, nd.inputName))
 		if nd.inputLabel != "" || e.a.isV2 || e.hydrate {
 			e.writeStr(depth, fmt.Sprintf(` id="%s"`, fid))
+		}
+		if e.hydrate {
+			e.writeStr(depth, fmt.Sprintf(` data-fari-errid="%s"`, errID))
 		}
 		if nd.placeholder != "" && it != "checkbox" && it != "radio" {
 			e.writeStr(depth, fmt.Sprintf(` placeholder="%s"`, htmlEscapeStatic(nd.placeholder)))
@@ -3732,6 +3745,9 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 			e.writeStr(depth, fmt.Sprintf(`<label for="%s">%s</label>`, fid, htmlEscapeStatic(nd.inputLabel)))
 		}
 		e.writeStr(depth, fmt.Sprintf(`<textarea id="%s" name="%s" placeholder="%s" rows="%d"`, fid, nd.inputName, htmlEscapeStatic(nd.placeholder), nd.rows))
+		if e.hydrate {
+			e.writeStr(depth, fmt.Sprintf(` data-fari-errid="%s"`, errID))
+		}
 		if nd.required {
 			e.writeStr(depth, " required")
 		}
@@ -3757,6 +3773,9 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 			e.writeStr(depth, fmt.Sprintf(`<label for="%s">%s</label>`, fid, htmlEscapeStatic(nd.inputLabel)))
 		}
 		e.writeStr(depth, fmt.Sprintf(`<select id="%s" name="%s"`, fid, nd.inputName))
+		if e.hydrate {
+			e.writeStr(depth, fmt.Sprintf(` data-fari-errid="%s"`, errID))
+		}
 		if nd.required {
 			e.writeStr(depth, " required")
 		}
@@ -3792,6 +3811,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.writeStr(depth, "<button type=\"submit\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
+		e.emitEachKey(depth)
 		e.emitClasses(depth, nd.classes, nil)
 		e.writeStr(depth, ">")
 		e.emitTemplate(depth, nd.tmpl)
@@ -3800,6 +3820,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.writeStr(depth, "<button type=\"submit\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
+		e.emitEachKey(depth)
 		e.emitClasses(depth, nd.classes, nd.flags)
 		if nd.aria != "" {
 			e.writeStr(depth, " aria-label=\"")
@@ -3820,9 +3841,13 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 			cls = " class=\"" + strings.Join(nd.classes, " ") + "\""
 		}
 		if nd.svgLabel != "" {
-			e.writeStr(depth, fmt.Sprintf(`<svg width="%s" height="%s" viewBox="0 0 %s %s" role="img" aria-label="%s"%s><title>%s</title>`, nd.svgW, nd.svgH, nd.svgW, nd.svgH, htmlEscapeStatic(nd.svgLabel), cls, htmlEscapeStatic(nd.svgLabel)))
+			e.writeStr(depth, fmt.Sprintf(`<svg width="%s" height="%s" viewBox="0 0 %s %s" role="img" aria-label="%s"%s`, nd.svgW, nd.svgH, nd.svgW, nd.svgH, htmlEscapeStatic(nd.svgLabel), cls))
+			e.emitEachKey(depth)
+			e.writeStr(depth, fmt.Sprintf(`><title>%s</title>`, htmlEscapeStatic(nd.svgLabel)))
 		} else {
-			e.writeStr(depth, fmt.Sprintf(`<svg width="%s" height="%s" viewBox="0 0 %s %s" aria-hidden="true"%s>`, nd.svgW, nd.svgH, nd.svgW, nd.svgH, cls))
+			e.writeStr(depth, fmt.Sprintf(`<svg width="%s" height="%s" viewBox="0 0 %s %s" aria-hidden="true"%s`, nd.svgW, nd.svgH, nd.svgW, nd.svgH, cls))
+			e.emitEachKey(depth)
+			e.writeStr(depth, ">")
 		}
 		for _, ch := range nd.children {
 			e.emit(ch, depth)
@@ -3908,14 +3933,22 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 			e.w(depth+1, "if %s.F_%s != %v { continue }", lv, goIdent(nd.loopField), nd.loopBool)
 		}
 		e.w(depth+1, "_ = %s", lv)
-		prevKeyExpr := e.eachKeyExpr
-		for ci, ch := range nd.children {
-			if ci == 0 && e.hydrate {
-				e.eachKeyExpr = fmt.Sprintf("strconv.Itoa(%s.ID)", lv)
+		if e.hydrate && eachRowNeedsWrapper(nd) {
+			e.w(depth+1, `buf.WriteString("<div data-fari-key=\""); buf.WriteString(strconv.Itoa(%s.ID)); buf.WriteString("\">")`, lv)
+			for _, ch := range nd.children {
+				e.emit(ch, depth+1)
 			}
-			e.emit(ch, depth+1)
+			e.writeStr(depth+1, "</div>")
+		} else {
+			prevKeyExpr := e.eachKeyExpr
+			for ci, ch := range nd.children {
+				if ci == 0 && e.hydrate {
+					e.eachKeyExpr = fmt.Sprintf("strconv.Itoa(%s.ID)", lv)
+				}
+				e.emit(ch, depth+1)
+			}
+			e.eachKeyExpr = prevKeyExpr
 		}
-		e.eachKeyExpr = prevKeyExpr
 		e.w(depth, "}")
 		if e.hydrate && nd.hk != "" && !skipHK {
 			e.writeStr(depth, "</div>")
