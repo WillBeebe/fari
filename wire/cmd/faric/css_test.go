@@ -112,3 +112,61 @@ func TestCSSExplainMetadata(t *testing.T) {
 		t.Fatalf("missing stylesheet explanation fields: %+v", report)
 	}
 }
+
+func TestCSSLayersPropertiesThemesCLI(t *testing.T) {
+	const layeredSrc = `fari 4
+export stylesheet layered_theme
+layer base, tokens, components, utilities
+property --accent <color>
+  inherits = false
+  initial_value = "#10b981"
+end
+layer "tokens"
+  rule ":root"
+    token surface = "#ffffff"
+  end
+  theme dark
+    rule ":root"
+      token surface = "#0f172a"
+    end
+  end
+end
+layer "components"
+  media "(max-width: 720px)"
+    rule ".card"
+      background_color = "var(--surface)"
+    end
+  end
+end
+end
+`
+	dir := t.TempDir()
+	input := filepath.Join(dir, "layered.fari")
+	if err := os.WriteFile(input, []byte(layeredSrc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := captureCommandStdout(t, []string{"css", input})
+	if err != nil {
+		t.Fatalf("faric css failed: %v", err)
+	}
+	for _, want := range []string{
+		"@layer base, tokens, components, utilities;",
+		"@property --accent {",
+		`syntax: "<color>";`,
+		"inherits: false;",
+		"initial-value: #10b981;",
+		"@layer tokens {",
+		"@media (prefers-color-scheme: dark) {",
+		`[data-theme="dark"] {`,
+		"@layer components {",
+		"  @media (max-width: 720px) {",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("missing %q in faric css stdout:\n%s", want, stdout)
+		}
+	}
+	explainOut, err := captureCommandStdout(t, []string{"explain", input})
+	if err != nil || !strings.Contains(explainOut, "stylesheet_entry: layered_theme") {
+		t.Fatalf("faric explain failed: %q, %v", explainOut, err)
+	}
+}

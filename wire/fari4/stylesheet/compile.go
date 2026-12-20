@@ -24,6 +24,8 @@ type Program struct {
 	Entry               string
 	CSS                 []byte
 	Rules, Declarations int
+	Layers              []string
+	Themes              []string
 }
 
 // IsStylesheet uses lexer tokens, so strings and comments cannot impersonate a declaration.
@@ -47,6 +49,7 @@ func IsStylesheet(src []byte) bool {
 
 var ident = regexp.MustCompile(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$`)
 var cssIdent = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,127}$`)
+var customPropName = regexp.MustCompile(`^--[a-zA-Z_][a-zA-Z0-9_-]{0,127}$`)
 var sizeFeature = regexp.MustCompile(`^\((?:(?:min|max)-(?:width|height): [0-9]{1,5}px|(?:width|height) (?:<=|>=|<|>) [0-9]{1,5}px)\)$`)
 var mediaFeature = regexp.MustCompile(`^\((?:prefers-reduced-motion: (?:reduce|no-preference)|prefers-color-scheme: (?:light|dark)|hover: (?:none|hover)|pointer: (?:coarse|fine|none))\)$`)
 var keyframePct = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{1,3})?%$`)
@@ -94,6 +97,29 @@ var properties = func() map[string]bool {
 	return m
 }()
 
+type themeRule struct {
+	selector string
+	decls    []string
+}
+
+type blockFrame struct {
+	kind       string // "layer", "media", "container", "keyframes", "theme"
+	name       string
+	rules      int
+	themeRules []themeRule
+}
+
+type propSpec struct {
+	name         string
+	syntax       string
+	hasSyntax    bool
+	inherits     string
+	hasInherits  bool
+	initialValue string
+	hasInitial   bool
+	decls        int
+}
+
 // Compile parses and checks a complete stylesheet before emitting any CSS.
 func Compile(src []byte) (*Program, error) {
 	if len(src) > maxSource {
@@ -123,10 +149,35 @@ func Compile(src []byte) (*Program, error) {
 	}
 	p := &Program{}
 	state := "header"
-	block := ""
-	blockRules := 0
+	var blocks []blockFrame
+	var curProp *propSpec
 	var out bytes.Buffer
 	var seen map[string]bool
+	seenLayers := map[string]bool{}
+	seenThemes := map[string]bool{}
+
+	recordLayer := func(name string) {
+		if !seenLayers[name] {
+			seenLayers[name] = true
+			p.Layers = append(p.Layers, name)
+		}
+	}
+	recordTheme := func(name string) {
+		if !seenThemes[name] {
+			seenThemes[name] = true
+			p.Themes = append(p.Themes, name)
+		}
+	}
+	topKind := func() string {
+		if len(blocks) == 0 {
+			return ""
+		}
+		return blocks[len(blocks)-1].kind
+	}
+	canNestConditional := func() bool {
+		return len(blocks) == 0 || (len(blocks) == 1 && blocks[0].kind == "layer")
+	}
+
 	for n := 1; n < len(lines); n++ {
 		line := lines[n]
 		if len(line) == 0 {
@@ -143,53 +194,136 @@ func Compile(src []byte) (*Program, error) {
 			state = "body"
 		case "body":
 			if len(line) == 1 && t.Raw == "end" {
-				if block != "" {
-					if blockRules == 0 {
-						if block == "keyframes" {
+				if len(blocks) > 0 {
+					frame := blocks[len(blocks)-1]
+					blocks = blocks[:len(blocks)-1]
+					if frame.rules == 0 {
+						if frame.kind == "keyframes" {
 							return fail(span, "keyframes block requires a stop")
 						}
-						return fail(span, "%s block requires a rule", block)
+						return fail(span, "%s block requires a rule", frame.kind)
 					}
-					out.WriteString("}\n")
-					block = ""
-					blockRules = 0
+					indent := strings.Repeat("  ", len(blocks))
+					if frame.kind == "theme" {
+						writeThemeBlock(&out, indent, frame.name, frame.themeRules)
+					} else {
+						fmt.Fprintf(&out, "%s}\n", indent)
+					}
+					if out.Len() > maxOutput {
+						return nil, spec.NewDiag(spec.ErrLimit, span, "CSS output exceeds limit")
+					}
 				} else {
 					state = "done"
 				}
 				continue
 			}
-			if len(line) == 2 && block == "" {
+
+			// Top-level @layer order statement: `layer base, tokens, components, utilities`
+			if t.Raw == "layer" && len(line) >= 4 {
+				if len(blocks) != 0 {
+					return fail(span, "layer order statement must be at top level")
+				}
+				names, ok := parseLayerOrder(line)
+				if !ok {
+					return fail(span, "invalid layer order statement")
+				}
+				for _, name := range names {
+					recordLayer(name)
+				}
+				fmt.Fprintf(&out, "@layer %s;\n", strings.Join(names, ", "))
+				if out.Len() > maxOutput {
+					return nil, spec.NewDiag(spec.ErrLimit, span, "CSS output exceeds limit")
+				}
+				continue
+			}
+
+			// Top-level @layer block: `layer "components"`
+			if t.Raw == "layer" {
+				if len(blocks) != 0 {
+					return fail(span, "layer block must be at top level")
+				}
+				if len(line) != 2 {
+					return fail(span, "invalid layer declaration")
+				}
+				v, ok := literal(line[1])
+				if !ok || !validLayerName(v) {
+					return fail(span, "invalid layer name")
+				}
+				recordLayer(v)
+				fmt.Fprintf(&out, "@layer %s {\n", v)
+				blocks = append(blocks, blockFrame{kind: "layer", name: v})
+				continue
+			}
+
+			// Top-level @property block: `property --name <syntax>` or `property "--name" "<syntax>"` or `property "--name"`
+			if t.Raw == "property" {
+				if len(blocks) != 0 {
+					return fail(span, "property block must be at top level")
+				}
+				name, syntaxStr, hasSyntax, ok := parsePropertyHeader(line)
+				if !ok {
+					return fail(span, "invalid @property declaration")
+				}
+				curProp = &propSpec{
+					name:      name,
+					syntax:    syntaxStr,
+					hasSyntax: hasSyntax,
+				}
+				state = "property"
+				continue
+			}
+
+			// Conditional blocks: media, container, theme (top-level or 1-level nested inside layer)
+			if len(line) == 2 && canNestConditional() {
 				switch t.Raw {
 				case "media":
 					v, ok := literal(line[1])
 					if !ok || !validMedia(v) {
 						return fail(span, "unsupported media condition")
 					}
-					fmt.Fprintf(&out, "@media %s {\n", v)
-					block = "media"
-					blockRules = 0
+					if len(blocks) > 0 {
+						blocks[len(blocks)-1].rules++
+					}
+					fmt.Fprintf(&out, "%s@media %s {\n", strings.Repeat("  ", len(blocks)), v)
+					blocks = append(blocks, blockFrame{kind: "media"})
 					continue
 				case "container":
 					v, ok := literal(line[1])
 					if !ok || !validContainer(v) {
 						return fail(span, "unsupported container condition")
 					}
-					fmt.Fprintf(&out, "@container %s {\n", v)
-					block = "container"
-					blockRules = 0
-					continue
-				case "keyframes":
-					v, ok := literal(line[1])
-					if !ok || !validKeyframeName(v) {
-						return fail(span, "invalid keyframes name")
+					if len(blocks) > 0 {
+						blocks[len(blocks)-1].rules++
 					}
-					fmt.Fprintf(&out, "@keyframes %s {\n", v)
-					block = "keyframes"
-					blockRules = 0
+					fmt.Fprintf(&out, "%s@container %s {\n", strings.Repeat("  ", len(blocks)), v)
+					blocks = append(blocks, blockFrame{kind: "container"})
+					continue
+				case "theme":
+					v, ok := parseThemeName(line[1])
+					if !ok {
+						return fail(span, "unsupported theme (want dark or light)")
+					}
+					if len(blocks) > 0 {
+						blocks[len(blocks)-1].rules++
+					}
+					recordTheme(v)
+					blocks = append(blocks, blockFrame{kind: "theme", name: v})
 					continue
 				}
 			}
-			if block == "keyframes" {
+
+			// Top-level keyframes block
+			if len(line) == 2 && len(blocks) == 0 && t.Raw == "keyframes" {
+				v, ok := literal(line[1])
+				if !ok || !validKeyframeName(v) {
+					return fail(span, "invalid keyframes name")
+				}
+				fmt.Fprintf(&out, "@keyframes %s {\n", v)
+				blocks = append(blocks, blockFrame{kind: "keyframes", name: v})
+				continue
+			}
+
+			if topKind() == "keyframes" {
 				if len(line) != 2 || t.Raw != "stop" {
 					return fail(span, "expected stop or end")
 				}
@@ -201,14 +335,14 @@ func Compile(src []byte) (*Program, error) {
 				if p.Rules > maxRules {
 					return nil, spec.NewDiag(spec.ErrLimit, span, "too many rules")
 				}
-				blockRules++
-				fmt.Fprintf(&out, "  %s {\n", selector)
+				blocks[len(blocks)-1].rules++
+				fmt.Fprintf(&out, "%s%s {\n", strings.Repeat("  ", len(blocks)), selector)
 				seen = map[string]bool{}
 				state = "rule"
 				continue
 			}
 			if len(line) != 2 || t.Raw != "rule" {
-				return fail(span, "expected rule, media, container, keyframes, or end")
+				return fail(span, "expected rule, layer, property, theme, media, container, keyframes, or end")
 			}
 			selector, ok := literal(line[1])
 			if !ok || !validSelector(selector) {
@@ -218,22 +352,108 @@ func Compile(src []byte) (*Program, error) {
 			if p.Rules > maxRules {
 				return nil, spec.NewDiag(spec.ErrLimit, span, "too many rules")
 			}
-			if block != "" {
-				blockRules++
-				out.WriteString("  ")
+			if len(blocks) > 0 {
+				blocks[len(blocks)-1].rules++
 			}
-			fmt.Fprintf(&out, "%s {\n", selector)
+			if topKind() == "theme" {
+				top := &blocks[len(blocks)-1]
+				top.themeRules = append(top.themeRules, themeRule{selector: selector})
+			} else {
+				fmt.Fprintf(&out, "%s%s {\n", strings.Repeat("  ", len(blocks)), selector)
+			}
 			seen = map[string]bool{}
 			state = "rule"
+		case "property":
+			if len(line) == 1 && t.Raw == "end" {
+				if !curProp.hasSyntax {
+					return fail(span, "property block requires syntax")
+				}
+				if !curProp.hasInherits {
+					return fail(span, "property block requires inherits")
+				}
+				if curProp.syntax != "*" && !curProp.hasInitial {
+					return fail(span, "property block requires initial_value when syntax is not \"*\"")
+				}
+				p.Rules++
+				if p.Rules > maxRules {
+					return nil, spec.NewDiag(spec.ErrLimit, span, "too many rules")
+				}
+				decls := 2
+				if curProp.hasInitial {
+					decls = 3
+				}
+				p.Declarations += decls
+				if p.Declarations > maxDeclarations {
+					return nil, spec.NewDiag(spec.ErrLimit, span, "too many declarations")
+				}
+				fmt.Fprintf(&out, "@property %s {\n", curProp.name)
+				fmt.Fprintf(&out, "  syntax: %q;\n", curProp.syntax)
+				fmt.Fprintf(&out, "  inherits: %s;\n", curProp.inherits)
+				if curProp.hasInitial {
+					fmt.Fprintf(&out, "  initial-value: %s;\n", curProp.initialValue)
+				}
+				out.WriteString("}\n")
+				curProp = nil
+				state = "body"
+				if out.Len() > maxOutput {
+					return nil, spec.NewDiag(spec.ErrLimit, span, "CSS output exceeds limit")
+				}
+				continue
+			}
+			if len(line) != 3 || line[1].Kind != spec.TokEq {
+				return fail(span, "expected property descriptor (syntax, inherits, or initial_value)")
+			}
+			switch line[0].Raw {
+			case "syntax":
+				if curProp.hasSyntax {
+					return fail(span, "duplicate property syntax descriptor")
+				}
+				v, ok := literal(line[2])
+				if !ok || !validPropertySyntax(v) {
+					return fail(line[2].Span, "invalid @property syntax")
+				}
+				curProp.syntax = v
+				curProp.hasSyntax = true
+			case "inherits":
+				if curProp.hasInherits {
+					return fail(span, "duplicate property inherits descriptor")
+				}
+				var v string
+				if line[2].Kind == spec.TokString {
+					var ok bool
+					v, ok = literal(line[2])
+					if !ok {
+						return fail(line[2].Span, "invalid @property inherits value")
+					}
+				} else if line[2].Kind == spec.TokTrue || line[2].Kind == spec.TokFalse {
+					v = line[2].Raw
+				}
+				if v != "true" && v != "false" {
+					return fail(line[2].Span, "invalid @property inherits value (want true or false)")
+				}
+				curProp.inherits = v
+				curProp.hasInherits = true
+			case "initial_value":
+				if curProp.hasInitial {
+					return fail(span, "duplicate property initial_value descriptor")
+				}
+				v, ok := literal(line[2])
+				if !ok || !validValue(v) {
+					return fail(line[2].Span, "invalid @property initial_value")
+				}
+				curProp.initialValue = v
+				curProp.hasInitial = true
+			default:
+				return fail(line[0].Span, "unsupported @property descriptor %q", line[0].Raw)
+			}
 		case "rule":
 			if len(line) == 1 && t.Raw == "end" {
 				if len(seen) == 0 {
 					return fail(span, "rule requires a declaration")
 				}
-				if block != "" {
-					out.WriteString("  ")
+				if topKind() != "theme" {
+					fmt.Fprintf(&out, "%s}\n", strings.Repeat("  ", len(blocks)))
 				}
-				out.WriteString("}\n")
 				state = "body"
 				continue
 			}
@@ -272,13 +492,18 @@ func Compile(src []byte) (*Program, error) {
 			if p.Declarations > maxDeclarations {
 				return nil, spec.NewDiag(spec.ErrLimit, span, "too many declarations")
 			}
-			if block != "" {
-				out.WriteString("  ")
-			}
+			var declLine string
 			if important {
-				fmt.Fprintf(&out, "  %s: %s !important;\n", name, value)
+				declLine = fmt.Sprintf("%s: %s !important;", name, value)
 			} else {
-				fmt.Fprintf(&out, "  %s: %s;\n", name, value)
+				declLine = fmt.Sprintf("%s: %s;", name, value)
+			}
+			if topKind() == "theme" {
+				top := &blocks[len(blocks)-1]
+				r := &top.themeRules[len(top.themeRules)-1]
+				r.decls = append(r.decls, declLine)
+			} else {
+				fmt.Fprintf(&out, "%s  %s\n", strings.Repeat("  ", len(blocks)), declLine)
 			}
 		default:
 			return fail(span, "unexpected content after stylesheet end")
@@ -718,4 +943,284 @@ func selectorList(s string, depth int, relative bool) bool {
 		return false
 	}
 	return have && !needCompound
+}
+
+func isCSSWideKeyword(s string) bool {
+	switch strings.ToLower(s) {
+	case "none", "initial", "inherit", "unset", "revert", "revert-layer":
+		return true
+	}
+	return false
+}
+
+func validLayerName(s string) bool {
+	if s == "" || len(s) > 128 || strings.TrimSpace(s) != s {
+		return false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if !cssIdent.MatchString(part) || isCSSWideKeyword(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseLayerOrder(line []spec.Token) ([]string, bool) {
+	if len(line) < 4 || line[0].Raw != "layer" {
+		return nil, false
+	}
+	var names []string
+	seen := map[string]bool{}
+	i := 1
+	for i < len(line) {
+		if line[i].Kind == spec.TokString || line[i].Kind == spec.TokComma {
+			return nil, false
+		}
+		var b strings.Builder
+		b.WriteString(line[i].Raw)
+		prevEnd := line[i].Span.End.Offset
+		i++
+		for i < len(line) && line[i].Kind != spec.TokComma {
+			if line[i].Kind == spec.TokString || line[i].Span.Start.Offset != prevEnd {
+				return nil, false
+			}
+			b.WriteString(line[i].Raw)
+			prevEnd = line[i].Span.End.Offset
+			i++
+		}
+		name := b.String()
+		if !validLayerName(name) || seen[name] {
+			return nil, false
+		}
+		seen[name] = true
+		names = append(names, name)
+		if len(names) > 32 {
+			return nil, false
+		}
+		if i < len(line) {
+			if line[i].Kind != spec.TokComma || i+1 >= len(line) {
+				return nil, false
+			}
+			i++
+		}
+	}
+	if len(names) < 2 {
+		return nil, false
+	}
+	return names, true
+}
+
+var propertySyntaxTypes = map[string]bool{
+	"<length>":             true,
+	"<number>":             true,
+	"<percentage>":         true,
+	"<length-percentage>":  true,
+	"<color>":              true,
+	"<image>":              true,
+	"<url>":                true,
+	"<integer>":            true,
+	"<angle>":              true,
+	"<time>":               true,
+	"<resolution>":         true,
+	"<transform-function>": true,
+	"<transform-list>":     true,
+	"<custom-ident>":       true,
+}
+
+func validPropertySyntax(s string) bool {
+	if s == "" || len(s) > 256 || strings.TrimSpace(s) != s {
+		return false
+	}
+	if s == "*" {
+		return true
+	}
+	parts := strings.Split(s, "|")
+	if len(parts) > 16 {
+		return false
+	}
+	for _, raw := range parts {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			return false
+		}
+		if strings.HasSuffix(part, "+") || strings.HasSuffix(part, "#") {
+			part = part[:len(part)-1]
+		}
+		if !propertySyntaxTypes[part] {
+			return false
+		}
+	}
+	return true
+}
+
+func parsePropertyHeader(line []spec.Token) (name, syntaxStr string, hasSyntax, ok bool) {
+	if len(line) < 2 || line[0].Raw != "property" {
+		return "", "", false, false
+	}
+	i := 1
+	if line[i].Kind == spec.TokString {
+		var litOK bool
+		name, litOK = literal(line[i])
+		if !litOK {
+			return "", "", false, false
+		}
+		i++
+	} else {
+		var b strings.Builder
+		b.WriteString(line[i].Raw)
+		prevEnd := line[i].Span.End.Offset
+		i++
+		for i < len(line) && line[i].Span.Start.Offset == prevEnd {
+			if line[i].Kind == spec.TokString {
+				return "", "", false, false
+			}
+			b.WriteString(line[i].Raw)
+			prevEnd = line[i].Span.End.Offset
+			i++
+		}
+		name = b.String()
+	}
+	if !customPropName.MatchString(name) {
+		return "", "", false, false
+	}
+	if i == len(line) {
+		return name, "", false, true
+	}
+	if i == len(line)-1 && line[i].Kind == spec.TokString {
+		var litOK bool
+		syntaxStr, litOK = literal(line[i])
+		if !litOK || !validPropertySyntax(syntaxStr) {
+			return "", "", false, false
+		}
+		return name, syntaxStr, true, true
+	}
+	var b strings.Builder
+	prevEnd := -1
+	for j := i; j < len(line); j++ {
+		if line[j].Kind == spec.TokString {
+			return "", "", false, false
+		}
+		if prevEnd >= 0 && line[j].Span.Start.Offset > prevEnd {
+			b.WriteByte(' ')
+		}
+		b.WriteString(line[j].Raw)
+		prevEnd = line[j].Span.End.Offset
+	}
+	syntaxStr = b.String()
+	if !validPropertySyntax(syntaxStr) {
+		return "", "", false, false
+	}
+	return name, syntaxStr, true, true
+}
+
+func parseThemeName(tok spec.Token) (string, bool) {
+	var v string
+	if tok.Kind == spec.TokString {
+		var ok bool
+		v, ok = literal(tok)
+		if !ok {
+			return "", false
+		}
+	} else {
+		v = tok.Raw
+	}
+	if v != "dark" && v != "light" {
+		return "", false
+	}
+	return v, true
+}
+
+func writeThemeBlock(out *bytes.Buffer, indent, theme string, rules []themeRule) {
+	fmt.Fprintf(out, "%s@media (prefers-color-scheme: %s) {\n", indent, theme)
+	for _, r := range rules {
+		fmt.Fprintf(out, "%s  %s {\n", indent, scopeThemeSelector(r.selector, theme, true))
+		for _, d := range r.decls {
+			fmt.Fprintf(out, "%s    %s\n", indent, d)
+		}
+		fmt.Fprintf(out, "%s  }\n", indent)
+	}
+	fmt.Fprintf(out, "%s}\n", indent)
+	for _, r := range rules {
+		fmt.Fprintf(out, "%s%s {\n", indent, scopeThemeSelector(r.selector, theme, false))
+		for _, d := range r.decls {
+			fmt.Fprintf(out, "%s  %s\n", indent, d)
+		}
+		fmt.Fprintf(out, "%s}\n", indent)
+	}
+}
+
+func scopeThemeSelector(selector, theme string, isMedia bool) string {
+	opp := "light"
+	if theme == "light" {
+		opp = "dark"
+	}
+	items := splitSelectorList(selector)
+	scoped := make([]string, len(items))
+	for i, item := range items {
+		isHTMLPrefix := item == "html" || (strings.HasPrefix(item, "html") && len(item) > 4 && strings.ContainsRune(" .#[:>+~", rune(item[4])))
+		if isMedia {
+			switch {
+			case item == ":root":
+				scoped[i] = fmt.Sprintf(`:root:not([data-theme="%s"])`, opp)
+			case isHTMLPrefix:
+				scoped[i] = fmt.Sprintf(`html:not([data-theme="%s"])%s`, opp, item[4:])
+			default:
+				scoped[i] = fmt.Sprintf(`:root:not([data-theme="%s"]) %s`, opp, item)
+			}
+		} else {
+			switch {
+			case item == ":root":
+				scoped[i] = fmt.Sprintf(`[data-theme="%s"]`, theme)
+			case isHTMLPrefix:
+				scoped[i] = fmt.Sprintf(`html[data-theme="%s"]%s`, theme, item[4:])
+			default:
+				scoped[i] = fmt.Sprintf(`[data-theme="%s"] %s`, theme, item)
+			}
+		}
+	}
+	return strings.Join(scoped, ", ")
+}
+
+func splitSelectorList(s string) []string {
+	var parts []string
+	start := 0
+	paren := 0
+	bracket := 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case ',':
+			if paren == 0 && bracket == 0 {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts
 }

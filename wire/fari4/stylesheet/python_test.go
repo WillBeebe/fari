@@ -158,3 +158,74 @@ func TestCompilePythonDiagnosticsAndBadPackage(t *testing.T) {
 		}
 	}
 }
+
+func TestCompilePythonLayersAndThemesRuntime(t *testing.T) {
+	src := []byte(`fari 4
+export stylesheet layered_aurora
+layer base, tokens, components, utilities
+property --accent <color>
+  inherits = false
+  initial_value = "#10b981"
+end
+layer "tokens"
+  rule ":root"
+    token surface = "#ffffff"
+    token space_md = "16px"
+  end
+  theme dark
+    rule ":root"
+      token surface = "#0f172a"
+      token dark_only = "4px"
+    end
+  end
+  theme light
+    rule ":root"
+      token surface = "#f8fafc"
+    end
+  end
+end
+layer "components"
+  container "(width < 480px)"
+    rule ":root"
+      token space_md = "12px"
+      token compact_gap = "0.5rem"
+    end
+  end
+end
+end
+`)
+	got, err := CompilePython(src, "ui.tokens")
+	if err != nil {
+		t.Fatalf("CompilePython failed: %v", err)
+	}
+	stubs, err := CompilePythonStubs(src, "ui.tokens")
+	if err != nil {
+		t.Fatalf("CompilePythonStubs failed: %v", err)
+	}
+	out := runPy3StyleCheck(t, got, stubs, `
+import math
+import tokens as tk
+
+assert tk.LAYERS == ("base", "tokens", "components", "utilities")
+assert tk.THEMES == ("dark", "light")
+assert tk.CSSVars.surface == "--surface"
+assert tk.CSSVars.space_md == "--space-md"
+assert tk.Raw.surface == "#ffffff"
+assert math.isclose(tk.Metrics.space_md, 16.0)
+assert math.isclose(tk.Metrics.compact_gap, 8.0)
+
+assert tk.Themes.dark.Raw.surface == "#0f172a"
+assert tk.Themes.dark.CSSVars.surface == "--surface"
+assert tk.Themes.dark.Colors.surface.css == "#0f172a"
+assert math.isclose(tk.Themes.dark.Metrics.dark_only, 4.0)
+assert tk.Themes.light.Raw.surface == "#f8fafc"
+assert tk.Themes.light.Colors.surface.css == "#f8fafc"
+
+for sym in ("LAYERS", "THEMES", "CSSVars", "Themes"):
+    assert sym in tk.__all__
+print("LAYERS_THEMES_OK")
+`)
+	if !strings.Contains(out, "LAYERS_THEMES_OK") {
+		t.Fatalf("unexpected python output: %s", out)
+	}
+}

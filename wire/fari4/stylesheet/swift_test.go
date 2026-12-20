@@ -166,9 +166,76 @@ func TestCompileSwiftDiagnosticsParity(t *testing.T) {
 	}
 
 	validSrc := []byte("fari 4\nexport stylesheet ok\nrule \":root\"\n  token c = \"#fff\"\nend\nend\n")
-	for _, badNS := range []string{"123bad", "bad name", "enum", "Color", "Raw", "Metrics", "Colors", "String", "_", "Foo{}"} {
+	for _, badNS := range []string{"123bad", "bad name", "enum", "Color", "Raw", "CSSVars", "Metrics", "Colors", "Layers", "Themes", "String", "_", "Foo{}"} {
 		if _, err := CompileSwift(validSrc, badNS); err == nil {
 			t.Errorf("CompileSwift accepted invalid namespace %q", badNS)
+		}
+	}
+}
+
+func TestCompileSwiftLayersAndThemesParity(t *testing.T) {
+	src := []byte(`fari 4
+export stylesheet layered_aurora
+layer base, tokens, components, utilities
+property --accent <color>
+  inherits = false
+  initial_value = "#10b981"
+end
+layer "tokens"
+  rule ":root"
+    token surface = "#ffffff"
+    token space_md = "16px"
+  end
+  theme dark
+    rule ":root"
+      token surface = "#0f172a"
+      token dark_only = "4px"
+    end
+  end
+  theme light
+    rule ":root"
+      token surface = "#f8fafc"
+    end
+  end
+end
+layer "components"
+  media "(max-width: 720px)"
+    rule ":root"
+      token space_md = "12px"
+      token mobile_gap = "0.5rem"
+    end
+  end
+end
+end
+`)
+	got, err := CompileSwift(src, "")
+	if err != nil {
+		t.Fatalf("CompileSwift failed: %v", err)
+	}
+	got2, err := CompileSwift(src, "")
+	if err != nil || !bytes.Equal(got, got2) {
+		t.Fatalf("nondeterministic Swift output: %v", err)
+	}
+	s := string(got)
+	for _, want := range []string{
+		`public enum LayeredAuroraTokens: Sendable {`,
+		`public static let layers: [String] = ["base", "tokens", "components", "utilities"]`,
+		`public enum CSSVars: Sendable {`,
+		`public static let surface: String = "--surface"`,
+		`public static let spaceMd: String = "--space-md"`,
+		`public static let surface: String = "#ffffff"`,
+		`public static let spaceMd: CGFloat = 16`,
+		`public static let mobileGap: CGFloat = 8`,
+		`public enum Themes: Sendable {`,
+		`public static let names: [String] = ["dark", "light"]`,
+		`public enum Dark: Sendable {`,
+		`public static let surface: String = "#0f172a"`,
+		`public static let darkOnly: CGFloat = 4`,
+		`public enum Light: Sendable {`,
+		`public static let surface: String = "#f8fafc"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in Swift output:\n%s", want, s)
 		}
 	}
 }

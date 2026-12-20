@@ -118,3 +118,78 @@ end
 		t.Fatal("expected error for reserved IIFE global")
 	}
 }
+
+func TestCompileJSLayersAndThemesParity(t *testing.T) {
+	src := []byte(`fari 4
+export stylesheet layered_aurora
+layer base, tokens, components, utilities
+property --accent <color>
+  inherits = false
+  initial_value = "#10b981"
+end
+layer "tokens"
+  rule ":root"
+    token surface = "#ffffff"
+    token space_md = "16px"
+  end
+  theme dark
+    rule ":root"
+      token surface = "#0f172a"
+      token dark_only = "4px"
+    end
+  end
+  theme light
+    rule ":root"
+      token surface = "#f8fafc"
+    end
+  end
+end
+layer "components"
+  media "(max-width: 720px)"
+    rule ":root"
+      token space_md = "12px"
+      token mobile_gap = "0.5rem"
+    end
+  end
+end
+end
+`)
+	out, err := CompileJS(src, JSOptions{Format: JSFormatESM, EmitDTS: true, JSDoc: true})
+	if err != nil {
+		t.Fatalf("CompileJS failed: %v", err)
+	}
+	code := string(out.Code)
+	for _, want := range []string{
+		`export const layers = Object.freeze(["base", "tokens", "components", "utilities"]);`,
+		`export const themes = Object.freeze(Object.assign(Object.create(null), {`,
+		`"dark": Object.freeze({`,
+		`"light": Object.freeze({`,
+		`"surface": "#0f172a"`,
+		`"surface": "#f8fafc"`,
+		`"darkOnly": 4`,
+		`"mobileGap": 8`,
+		`const tokens = Object.freeze({ entry, sourceSHA256, raw, cssVars, metrics, colors, layers, themes });`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("missing %q in JS output:\n%s", want, code)
+		}
+	}
+	// Base token must remain #ffffff and 16px in top-level raw/metrics.
+	if !strings.Contains(code, `"surface": "#ffffff"`) || !strings.Contains(code, `"spaceMd": 16`) {
+		t.Errorf("base tokens from layer missing in JS output:\n%s", code)
+	}
+
+	dts := string(out.DTS)
+	for _, want := range []string{
+		`export declare const layers: readonly ["base", "tokens", "components", "utilities"];`,
+		`export declare const themes: Readonly<{`,
+		`readonly "dark": Readonly<{`,
+		`readonly "light": Readonly<{`,
+		`readonly layers: typeof layers;`,
+		`readonly themes: typeof themes;`,
+	} {
+		if !strings.Contains(dts, want) {
+			t.Errorf("missing %q in .d.ts output:\n%s", want, dts)
+		}
+	}
+}
