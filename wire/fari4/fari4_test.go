@@ -515,3 +515,118 @@ end
 		t.Fatalf("VerifyModule(all_pkgs) failed: %v", err)
 	}
 }
+
+func TestExplainDimensionsNominalFnExists(t *testing.T) {
+	// End-to-end Explain on nominal record, choice, opaque, and higher-order Fn.
+	src := `fari 4
+opaque Delay = Quantity<ms, 1, 5000> derives Data
+
+record Budget
+    wait : Quantity<ms, 0, 10000>
+    cap  : Quantity<bytes, 0, 65536>
+end
+
+choice Outcome
+    Timed(latency: Delay)
+    Idle
+end
+
+refrain transform(b: Budget, f: Fn(Quantity<ms, 0, 1000>) -> Quantity<bytes, 0, 4096>) -> Outcome ! {}
+    _ = b
+    _ = f
+    return Idle
+end
+`
+	rep, err := fari4.Explain([]byte(src), "dim_walk.fari", spec.DefaultProfile())
+	if err != nil {
+		t.Fatalf("Explain failed: %v", err)
+	}
+	wantKeys := map[string]string{
+		"param:transform.b.wait":         "Quantity<ms,0,10000>",
+		"param:transform.b.cap":          "Quantity<bytes,0,65536>",
+		"param:transform.f.arg0":         "Quantity<ms,0,1000>",
+		"param:transform.f.ret":          "Quantity<bytes,0,4096>",
+		"return:transform.Timed.latency": "Quantity<ms,1,5000>",
+	}
+	for k, want := range wantKeys {
+		if got := rep.Dimensions[k]; got != want {
+			t.Errorf("Dimensions[%q] = %q, want %q (all=%v)", k, got, want, rep.Dimensions)
+		}
+	}
+
+	// Direct ModuleIR check for TExists, generic TNominal<U: Dim, T: Data>, and recursive nominal cycle safety.
+	msDim := spec.DimBase(spec.DimBaseMS)
+	bytesDim := spec.DimBase(spec.DimBaseBytes)
+	boxID := spec.NominalID{Module: "m", Name: "Box"}
+	nodeID := spec.NominalID{Module: "m", Name: "Node"}
+	mod := &spec.ModuleIR{
+		Module: "m",
+		Records: []spec.RecordDefIR{
+			{
+				ID: boxID,
+				Params: []spec.Binder{
+					{Name: "U", Kind: spec.Kind{Tag: spec.KindDim}},
+					{Name: "T", Kind: spec.Kind{Tag: spec.KindData}},
+				},
+				Fields: []spec.FieldIR{
+					{Name: "measured", Type: &spec.TQuantity{Dim: spec.DimVar("U"), Low: spec.NatConst(0), High: spec.NatConst(50)}},
+					{Name: "payload", Type: &spec.TVar{Name: "T", Kind: spec.Kind{Tag: spec.KindData}}},
+				},
+			},
+			{
+				// Self-referential nominal must terminate without infinite recursion.
+				ID: nodeID,
+				Fields: []spec.FieldIR{
+					{Name: "dur", Type: &spec.TQuantity{Dim: msDim, Low: spec.NatConst(0), High: spec.NatConst(10)}},
+					{Name: "next", Type: &spec.TOption{Elem: &spec.TNominal{ID: nodeID}}},
+				},
+			},
+		},
+		Refrains: []spec.RefrainIR{
+			{
+				Name: "pack",
+				Args: []spec.ParamIR{
+					{
+						Name: "box",
+						Type: &spec.TNominal{
+							ID: boxID,
+							Args: []spec.StaticVal{
+								{Kind: spec.Kind{Tag: spec.KindDim}, Dim: msDim},
+								{Kind: spec.Kind{Tag: spec.KindData}, Type: &spec.TQuantity{Dim: bytesDim, Low: spec.NatConst(1), High: spec.NatConst(64)}},
+							},
+						},
+					},
+					{
+						Name: "node",
+						Type: &spec.TNominal{ID: nodeID},
+					},
+				},
+				Ret: &spec.TExists{
+					Binder: spec.Binder{Name: "N", Kind: spec.Kind{Tag: spec.KindNat}},
+					Body: &spec.TTuple{Elems: []spec.Type{
+						&spec.TQuantity{Dim: msDim, Low: spec.NatConst(0), High: spec.NatVar("N")},
+						&spec.TExists{
+							Binder: spec.Binder{Name: "U", Kind: spec.Kind{Tag: spec.KindDim}},
+							Body:   &spec.TQuantity{Dim: spec.DimVar("U"), Low: spec.NatConst(0), High: spec.NatConst(99)},
+						},
+					}},
+				},
+			},
+		},
+	}
+	rep2 := fari4.ExplainModule(mod)
+	wantKeys2 := map[string]string{
+		"param:pack.box<U>":      "ms",
+		"param:pack.box<T>":      "Quantity<bytes,1,64>",
+		"param:pack.box.measured": "Quantity<ms,0,50>",
+		"param:pack.box.payload":  "Quantity<bytes,1,64>",
+		"param:pack.node.dur":     "Quantity<ms,0,10>",
+		"return:pack.0":           "Quantity<ms,0,N>",
+		"return:pack.1":           "Quantity<U,0,99>",
+	}
+	for k, want := range wantKeys2 {
+		if got := rep2.Dimensions[k]; got != want {
+			t.Errorf("ExplainModule Dimensions[%q] = %q, want %q (all=%v)", k, got, want, rep2.Dimensions)
+		}
+	}
+}

@@ -1,8 +1,13 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"path"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/WillBeebe/fari/wire/fari4/cost"
 	"github.com/WillBeebe/fari/wire/fari4/sessions"
@@ -13,6 +18,7 @@ import (
 // checkFile runs Passes 1–5 on c.file and populates c.mod.
 func (c *checker) checkFile() {
 	defer c.releaseAux()
+	defer c.releaseImportSession()
 
 	// Pass 1: Collect declarations and check basic caps / duplicates.
 	c.collectDecls()
@@ -24,6 +30,10 @@ func (c *checker) checkFile() {
 	// Pass 3: Type-check refrain bodies, input defaults, actor handlers,
 	// and top-level statements; elaborate to explicit ANF ExprIR.
 	c.checkBodies()
+
+	// Record used imported declarations and attach referenced imported IR
+	// definitions (non-exported) so inference-free Recheck remains self-contained.
+	c.attachUsedImportsToModule()
 
 	// Pass 4: Check actor mesh admission, call graph & recursion bounds,
 	// cost admission, causal activation graph, and uses/sessions validation hooks,
@@ -46,6 +56,8 @@ func (c *checker) collectDecls() {
 	}
 	seenTypes := map[string]spec.Span{}
 	seenValues := map[string]spec.Span{}
+	seenImportPaths := map[string]spec.Span{}
+	seenImportAliases := map[string]spec.Span{}
 
 	if c.prof.Target == spec.TargetGoCustody && len(c.file.Stmts) > 0 {
 		c.addDiag(spec.NewDiag(spec.ErrTarget, c.file.Stmts[0].StmtSpan(), "go_custody target forbids top-level statements"))
@@ -64,8 +76,28 @@ func (c *checker) collectDecls() {
 		}
 		switch x := d.(type) {
 		case *spec.ImportDecl:
-			// Locked acyclic imports are validated at package/module boundary;
-			// standalone core records them cleanly.
+			if strings.TrimSpace(x.Path) == "" {
+				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "import path cannot be empty"))
+				continue
+			}
+			if c.mod.Module != "" && x.Path == c.mod.Module {
+				c.addDiag(spec.NewDiag(spec.ErrRecur, x.Span, "cyclic import: module %q cannot import itself", x.Path))
+				continue
+			}
+			if prev, dup := seenImportPaths[x.Path]; dup {
+				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate import %q", x.Path).
+					WithRelated(prev, "previously imported here"))
+				continue
+			}
+			seenImportPaths[x.Path] = x.Span
+			if x.Alias != "" {
+				if prev, dup := seenImportAliases[x.Alias]; dup {
+					c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "duplicate import alias %q", x.Alias).
+						WithRelated(prev, "previously bound here"))
+					continue
+				}
+				seenImportAliases[x.Alias] = x.Span
+			}
 		case *spec.TypeDecl:
 			if isReservedCustodyDeclType(x.Name) {
 				c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "cannot redeclare issuer-owned custody type %q", x.Name))
@@ -159,6 +191,9 @@ func (c *checker) collectDecls() {
 }
 
 func (c *checker) checkDecls() {
+	// Inject exported symbols from resolved acyclic imports (when invoked via CheckWithImports).
+	c.injectImportedDecls()
+
 	// Pre-register protocol shells so State<P> kind references work regardless of order.
 	for _, d := range c.file.Decls {
 		if pd, ok := d.(*spec.ProtocolDecl); ok && pd != nil {
@@ -2021,6 +2056,1295 @@ func (c *checker) validateTopLevelStreamState() {
 		if d := st.Finish(c.file.Header); d != nil {
 			c.addDiag(d)
 		}
+	}
+}
+
+// ModuleResolver resolves an import path to a parsed Fari 4 source file.
+type ModuleResolver func(importPath string) (*spec.File, error)
+
+// MapModuleResolver returns a ModuleResolver backed by an in-memory path->file map.
+func MapModuleResolver(files map[string]*spec.File) ModuleResolver {
+	return func(importPath string) (*spec.File, error) {
+		if f, ok := files[importPath]; ok && f != nil {
+			return f, nil
+		}
+		return nil, fmt.Errorf("module %q not found", importPath)
+	}
+}
+
+// CacheStats reports incremental compilation reuse metrics for DeclInterfaceCache.
+type CacheStats struct {
+	Hits          int
+	Misses        int
+	Invalidations int
+}
+
+type cachedImportBinding struct {
+	Path  string
+	Alias string
+	Hash  string
+}
+
+type cachedModuleEntry struct {
+	RawSourceDigest string
+	ProfileKey      string
+	Imports         []cachedImportBinding
+	UsedImportDecls map[string]map[string]string // importPath -> declKey -> interface digest
+	DeclDigests     map[string]string            // this module's per-decl interface digests
+	Module          *spec.ModuleIR
+}
+
+// DeclInterfaceCache caches checked modules keyed by raw source digest, profile,
+// and the per-declaration interface digests of the imported declarations each
+// module actually references. Comment edits, private body edits, and changes to
+// unreferenced declarations in imported modules hit the cache without rechecking
+// downstream importers.
+type DeclInterfaceCache struct {
+	mu      sync.RWMutex
+	entries map[string]*cachedModuleEntry
+	stats   CacheStats
+}
+
+// NewDeclInterfaceCache constructs an empty per-decl interface-digest cache.
+func NewDeclInterfaceCache() *DeclInterfaceCache {
+	return &DeclInterfaceCache{
+		entries: map[string]*cachedModuleEntry{},
+	}
+}
+
+// Stats returns a snapshot of cache hit, miss, and invalidation counters.
+func (dc *DeclInterfaceCache) Stats() CacheStats {
+	if dc == nil {
+		return CacheStats{}
+	}
+	dc.mu.RLock()
+	defer dc.mu.RUnlock()
+	return dc.stats
+}
+
+// DeclDigests returns a copy of the cached per-declaration interface digests for module.
+func (dc *DeclInterfaceCache) DeclDigests(module string) map[string]string {
+	if dc == nil {
+		return nil
+	}
+	dc.mu.RLock()
+	defer dc.mu.RUnlock()
+	ent, ok := dc.entries[module]
+	if !ok || ent == nil {
+		return nil
+	}
+	out := make(map[string]string, len(ent.DeclDigests))
+	for k, v := range ent.DeclDigests {
+		out[k] = v
+	}
+	return out
+}
+
+// Invalidate drops any cached entry for module.
+func (dc *DeclInterfaceCache) Invalidate(module string) {
+	if dc == nil {
+		return
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if _, ok := dc.entries[module]; ok {
+		delete(dc.entries, module)
+		dc.stats.Invalidations++
+	}
+}
+
+// ComputeDeclInterfaceDigests computes deterministic canonical per-declaration
+// interface digests (domain "fari4.interface.v1") for mod. Implementation bodies,
+// source spans, and comments are excluded so unrelated or internal-only edits
+// keep exported declaration digests stable.
+func ComputeDeclInterfaceDigests(mod *spec.ModuleIR) map[string]string {
+	out := map[string]string{}
+	if mod == nil {
+		return out
+	}
+	derivesCanon := func(m map[spec.PredicateKind]bool) spec.CanonNode {
+		keys := make([]string, 0, len(m))
+		for k, v := range m {
+			if v {
+				keys = append(keys, string(k))
+			}
+		}
+		sort.Strings(keys)
+		ch := make([]spec.CanonNode, len(keys))
+		for i, k := range keys {
+			ch[i] = spec.CText(k)
+		}
+		return spec.CList(ch...)
+	}
+	bindersCanon := func(bs []spec.Binder) spec.CanonNode {
+		ch := make([]spec.CanonNode, len(bs))
+		for i, b := range bs {
+			ch[i] = spec.CList(spec.CText(b.Name), spec.CText(b.Kind.String()))
+		}
+		return spec.CList(ch...)
+	}
+	boolText := func(b bool) spec.CanonNode {
+		if b {
+			return spec.CText("1")
+		}
+		return spec.CText("0")
+	}
+
+	for _, td := range mod.Types {
+		if td.ID.Module != "" && td.ID.Module != mod.Module {
+			continue
+		}
+		ch := []spec.CanonNode{
+			spec.CText("type"),
+			boolText(td.Export),
+			boolText(td.Opaque),
+			spec.CText(td.ID.Module),
+			spec.CText(td.ID.Name),
+			bindersCanon(td.Params),
+			derivesCanon(td.Derives),
+		}
+		// Transparent aliases expose their normalized body; opaques hide private representation.
+		if !td.Opaque && td.Body != nil {
+			ch = append(ch, spec.CText(td.Body.String()))
+		}
+		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
+			out["type:"+td.ID.Name] = h
+		}
+	}
+	for _, rd := range mod.Records {
+		if rd.ID.Module != "" && rd.ID.Module != mod.Module {
+			continue
+		}
+		ch := []spec.CanonNode{
+			spec.CText("record"),
+			boolText(rd.Export),
+			spec.CText(rd.ID.Module),
+			spec.CText(rd.ID.Name),
+			bindersCanon(rd.Params),
+			derivesCanon(rd.Derives),
+			spec.CText(rd.Use.String()),
+		}
+		for _, f := range rd.Fields {
+			ft := ""
+			if f.Type != nil {
+				ft = f.Type.String()
+			}
+			ch = append(ch, spec.CList(spec.CText(f.Name), spec.CText(ft), spec.CUint(uint64(f.FieldID))))
+		}
+		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
+			out["record:"+rd.ID.Name] = h
+		}
+	}
+	for _, cd := range mod.Choices {
+		if cd.ID.Module != "" && cd.ID.Module != mod.Module {
+			continue
+		}
+		ch := []spec.CanonNode{
+			spec.CText("choice"),
+			boolText(cd.Export),
+			spec.CText(cd.ID.Module),
+			spec.CText(cd.ID.Name),
+			bindersCanon(cd.Params),
+			derivesCanon(cd.Derives),
+			spec.CText(cd.Use.String()),
+			boolText(cd.IsGADT),
+		}
+		for _, v := range cd.Variants {
+			vch := []spec.CanonNode{spec.CText(v.Name), spec.CUint(uint64(v.Tag)), bindersCanon(v.Exist)}
+			for _, f := range v.Fields {
+				ft := ""
+				if f.Type != nil {
+					ft = f.Type.String()
+				}
+				vch = append(vch, spec.CList(spec.CText(f.Name), spec.CText(ft), spec.CUint(uint64(f.FieldID))))
+			}
+			for _, ra := range v.RetArgs {
+				vch = append(vch, spec.CText(ra.String()))
+			}
+			ch = append(ch, spec.CList(vch...))
+		}
+		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
+			out["choice:"+cd.ID.Name] = h
+		}
+	}
+	for _, pd := range mod.Protocols {
+		if pd.ID.Module != "" && pd.ID.Module != mod.Module {
+			continue
+		}
+		ch := []spec.CanonNode{
+			spec.CText("protocol"),
+			boolText(pd.Export),
+			spec.CText(pd.ID.Module),
+			spec.CText(pd.ID.Name),
+			bindersCanon(pd.Params),
+			spec.CText(strings.Join(pd.Roles, ",")),
+			spec.CText(strings.Join(pd.Terminals, ",")),
+		}
+		for _, tr := range pd.Transitions {
+			pt := ""
+			if tr.Payload != nil {
+				pt = tr.Payload.String()
+			}
+			ch = append(ch, spec.CList(
+				spec.CText(tr.From),
+				boolText(tr.Deadline),
+				spec.CText(tr.Sender),
+				spec.CText(tr.Receiver),
+				spec.CText(tr.Act),
+				spec.CText(pt),
+				spec.CText(tr.CodecID),
+				spec.CText(tr.RefLabel),
+				spec.CText(tr.To),
+			))
+		}
+		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
+			out["protocol:"+pd.ID.Name] = h
+		}
+	}
+	for _, r := range mod.Refrains {
+		ch := []spec.CanonNode{
+			spec.CText("refrain"),
+			boolText(r.Export),
+			boolText(r.IsDecision),
+			spec.CText(r.Name),
+			bindersCanon(r.Params),
+		}
+		for _, w := range r.Where {
+			if w.Constraint != nil {
+				ch = append(ch, spec.CList(spec.CText("c"), spec.CText(w.Constraint.String())))
+			} else if w.Kind == spec.PredLacks {
+				ch = append(ch, spec.CList(spec.CText("lacks"), spec.CText(w.RowVar), spec.CText(w.Field)))
+			} else {
+				ta := ""
+				if w.TypeArg != nil {
+					ta = w.TypeArg.String()
+				}
+				ch = append(ch, spec.CList(spec.CText(string(w.Kind)), spec.CText(ta)))
+			}
+		}
+		for _, a := range r.Args {
+			at := ""
+			if a.Type != nil {
+				at = a.Type.String()
+			}
+			ch = append(ch, spec.CList(spec.CText(a.Name), spec.CText(at)))
+		}
+		retStr := "Unit"
+		if r.Ret != nil {
+			retStr = r.Ret.String()
+		}
+		ch = append(ch, spec.CText(retStr), spec.CText(r.Effects.String()))
+		if r.Depth != nil {
+			ch = append(ch, spec.CUint(*r.Depth))
+		}
+		ch = append(ch,
+			spec.CText(r.Control.CaptureLabel.String()),
+			spec.CText(r.Control.RequiredSink.String()),
+			boolText(r.Control.HasLatentSink),
+		)
+		if len(r.Cost.Cumulative) > 0 {
+			cks := make([]string, 0, len(r.Cost.Cumulative))
+			for k := range r.Cost.Cumulative {
+				cks = append(cks, k)
+			}
+			sort.Strings(cks)
+			for _, k := range cks {
+				if v := r.Cost.Cumulative[k]; v != nil {
+					ch = append(ch, spec.CList(spec.CText("cost:"+k), spec.CText(v.String())))
+				}
+			}
+		}
+		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(ch...)); err == nil {
+			out["refrain:"+r.Name] = h
+		}
+	}
+	for _, in := range mod.Inputs {
+		it := ""
+		if in.Type != nil {
+			it = in.Type.String()
+		}
+		if h, err := spec.DomainHash(spec.DomainInterface, spec.CList(spec.CText("input"), spec.CText(in.Name), spec.CText(it))); err == nil {
+			out["input:"+in.Name] = h
+		}
+	}
+	return out
+}
+
+type resolvedImport struct {
+	Path        string
+	Alias       string
+	Hash        string
+	Span        spec.Span
+	Mod         *spec.ModuleIR
+	DeclDigests map[string]string
+	ExportRef   map[string]*refrainSig
+	ExportRefIR map[string]*spec.RefrainIR
+	ExportRec   map[string]*spec.RecordDefIR
+	ExportCh    map[string]*spec.ChoiceDefIR
+	ExportTy    map[string]*spec.TypeDefIR
+	ExportProto map[string]*spec.ProtocolDefIR
+	ExportCtors map[string][]*ctorEntry
+	PrivateSyms map[string]bool
+}
+
+type importSession struct {
+	imports     []*resolvedImport
+	byPath      map[string]*resolvedImport
+	byAlias     map[string]*resolvedImport
+	symOrigin   map[string]*resolvedImport // unqualified injected symbol -> source import
+	usedDecls   map[string]map[string]string
+}
+
+var checkerImportStore sync.Map // *checker -> *importSession
+
+func (c *checker) setImportSession(sess *importSession) {
+	if sess != nil {
+		checkerImportStore.Store(c, sess)
+	}
+}
+
+func (c *checker) getImportSession() *importSession {
+	if v, ok := checkerImportStore.Load(c); ok {
+		return v.(*importSession)
+	}
+	return nil
+}
+
+func (c *checker) releaseImportSession() {
+	checkerImportStore.Delete(c)
+}
+
+func (s *importSession) markUsed(imp *resolvedImport, declKey string) {
+	if s == nil || imp == nil || declKey == "" {
+		return
+	}
+	d, ok := imp.DeclDigests[declKey]
+	if !ok {
+		return
+	}
+	if s.usedDecls == nil {
+		s.usedDecls = map[string]map[string]string{}
+	}
+	if s.usedDecls[imp.Path] == nil {
+		s.usedDecls[imp.Path] = map[string]string{}
+	}
+	s.usedDecls[imp.Path][declKey] = d
+}
+
+func defaultImportAlias(impPath string) string {
+	base := path.Base(strings.TrimSuffix(impPath, ".fari"))
+	if base == "" || base == "." || base == "/" {
+		return impPath
+	}
+	return base
+}
+
+func fileModuleKey(file *spec.File) string {
+	if file == nil {
+		return ""
+	}
+	if file.Module != "" {
+		return file.Module
+	}
+	if file.Source != nil && file.Source.Name != "" {
+		return file.Source.Name
+	}
+	return "main"
+}
+
+func rawFileDigest(file *spec.File) string {
+	if file != nil && file.Source != nil {
+		if file.Source.SHA256 != "" {
+			return file.Source.SHA256
+		}
+		if len(file.Source.Bytes) > 0 {
+			sum := sha256.Sum256(file.Source.Bytes)
+			return hex.EncodeToString(sum[:])
+		}
+	}
+	// Fallback structural digest when synthetic AST has no Raw bytes.
+	var b strings.Builder
+	if file != nil {
+		b.WriteString(file.Module)
+		for _, d := range file.Decls {
+			fmt.Fprintf(&b, "|%T", d)
+		}
+		fmt.Fprintf(&b, "|stmts=%d", len(file.Stmts))
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+func profileCacheKey(prof spec.Profile) string {
+	p := effectiveProfile(prof)
+	return fmt.Sprintf("%s|%s|%d|%d|%d|%d", p.Name, p.Target, p.MaxDecls, p.MaxStaticBinders, p.MaxTypeNesting, p.MaxTypeNodes)
+}
+
+// CheckWithImports checks file together with its transitive acyclic ImportDecl
+// graph resolved via resolve. When cache is non-nil, modules whose source bytes,
+// profile, import bindings, and referenced imported per-declaration interface
+// digests are unchanged are reused without rechecking.
+func CheckWithImports(
+	file *spec.File,
+	deps spec.CheckerDeps,
+	prof spec.Profile,
+	resolve ModuleResolver,
+	cache *DeclInterfaceCache,
+) (*spec.ModuleIR, spec.DiagList) {
+	if file == nil {
+		return nil, spec.DiagList{spec.NewDiag(spec.ErrSyntax, spec.Span{}, "nil source file")}
+	}
+	rootKey := fileModuleKey(file)
+	return checkWithImportsDFS(rootKey, file, deps, prof, resolve, cache, map[string]int{}, nil, map[string]*spec.ModuleIR{})
+}
+
+func checkWithImportsDFS(
+	modKey string,
+	file *spec.File,
+	deps spec.CheckerDeps,
+	prof spec.Profile,
+	resolve ModuleResolver,
+	cache *DeclInterfaceCache,
+	state map[string]int, // 0=unvisited, 1=visiting, 2=done
+	stack []string,
+	inRun map[string]*spec.ModuleIR,
+) (*spec.ModuleIR, spec.DiagList) {
+	state[modKey] = 1
+	stack = append(stack, modKey)
+	defer func() {
+		state[modKey] = 2
+	}()
+
+	var diags spec.DiagList
+	var bindings []cachedImportBinding
+	resolved := make([]*resolvedImport, 0)
+	byPath := map[string]*resolvedImport{}
+	byAlias := map[string]*resolvedImport{}
+	seenPaths := map[string]spec.Span{}
+	seenAliases := map[string]spec.Span{}
+
+	for _, d := range file.Decls {
+		imp, ok := d.(*spec.ImportDecl)
+		if !ok || imp == nil {
+			continue
+		}
+		if strings.TrimSpace(imp.Path) == "" {
+			diags.Add(spec.NewDiag(spec.ErrType, imp.Span, "import path cannot be empty"))
+			continue
+		}
+		if prev, dup := seenPaths[imp.Path]; dup {
+			diags.Add(spec.NewDiag(spec.ErrType, imp.Span, "duplicate import %q", imp.Path).
+				WithRelated(prev, "previously imported here"))
+			continue
+		}
+		seenPaths[imp.Path] = imp.Span
+		alias := imp.Alias
+		if alias == "" {
+			alias = defaultImportAlias(imp.Path)
+		}
+		if imp.Alias != "" {
+			if prev, dup := seenAliases[imp.Alias]; dup {
+				diags.Add(spec.NewDiag(spec.ErrType, imp.Span, "duplicate import alias %q", imp.Alias).
+					WithRelated(prev, "previously bound here"))
+				continue
+			}
+			seenAliases[imp.Alias] = imp.Span
+		}
+
+		// Acyclic DFS check (F4-RECUR).
+		if state[imp.Path] == 1 {
+			cycleStart := 0
+			for i, s := range stack {
+				if s == imp.Path {
+					cycleStart = i
+					break
+				}
+			}
+			chain := append(append([]string(nil), stack[cycleStart:]...), imp.Path)
+			diags.Add(spec.NewDiag(spec.ErrRecur, imp.Span, "cyclic module import: %s", strings.Join(chain, " -> ")))
+			continue
+		}
+
+		var impMod *spec.ModuleIR
+		if prevMod, ok := inRun[imp.Path]; ok {
+			impMod = prevMod
+		} else {
+			if resolve == nil {
+				diags.Add(spec.NewDiag(spec.ErrType, imp.Span, "unresolved import %q: no module resolver configured", imp.Path))
+				continue
+			}
+			impFile, err := resolve(imp.Path)
+			if err != nil || impFile == nil {
+				diags.Add(spec.NewDiag(spec.ErrType, imp.Span, "unresolved import %q: %v", imp.Path, err))
+				continue
+			}
+			if impFile.Module == "" {
+				impFile.Module = imp.Path
+			}
+			m, subDiags := checkWithImportsDFS(imp.Path, impFile, deps, prof, resolve, cache, state, stack, inRun)
+			if subDiags.HasErrors() {
+				diags.Add(subDiags...)
+				continue
+			}
+			impMod = m
+			inRun[imp.Path] = impMod
+		}
+
+		// Verify optional locked hash against imported module's InterfaceDigest or SourceDigest.
+		if imp.Hash != "" {
+			if imp.Hash != impMod.Interface.InterfaceDigest && imp.Hash != impMod.Interface.SourceDigest {
+				diags.Add(spec.NewDiag(
+					spec.ErrProof,
+					imp.Span,
+					"import %q hash mismatch: locked %s, got interface %s",
+					imp.Path, imp.Hash, impMod.Interface.InterfaceDigest,
+				))
+				continue
+			}
+		}
+
+		ri := buildResolvedImport(imp, alias, impMod)
+		resolved = append(resolved, ri)
+		byPath[imp.Path] = ri
+		byAlias[alias] = ri
+		bindings = append(bindings, cachedImportBinding{Path: imp.Path, Alias: alias, Hash: imp.Hash})
+	}
+
+	if diags.HasErrors() {
+		return nil, diags.GroupSecondary()
+	}
+
+	rawDigest := rawFileDigest(file)
+	profKey := profileCacheKey(prof)
+
+	// Incremental per-decl interface-digest cache lookup.
+	if cache != nil {
+		cache.mu.Lock()
+		if ent, ok := cache.entries[modKey]; ok && ent != nil {
+			if cacheEntryValid(ent, rawDigest, profKey, bindings, byPath) {
+				cache.stats.Hits++
+				mod := ent.Module
+				cache.mu.Unlock()
+				inRun[modKey] = mod
+				return mod, nil
+			}
+			cache.stats.Invalidations++
+		}
+		cache.stats.Misses++
+		cache.mu.Unlock()
+	}
+
+	sess := &importSession{
+		imports:   resolved,
+		byPath:    byPath,
+		byAlias:   byAlias,
+		symOrigin: map[string]*resolvedImport{},
+		usedDecls: map[string]map[string]string{},
+	}
+
+	c := newChecker(file, deps, prof)
+	c.setImportSession(sess)
+	c.checkFile()
+	c.diags.Sort()
+	if c.diags.HasErrors() {
+		return c.mod, c.diags.GroupSecondary()
+	}
+
+	inRun[modKey] = c.mod
+	if cache != nil {
+		usedCopy := make(map[string]map[string]string, len(sess.usedDecls))
+		for p, dm := range sess.usedDecls {
+			inner := make(map[string]string, len(dm))
+			for k, v := range dm {
+				inner[k] = v
+			}
+			usedCopy[p] = inner
+		}
+		ent := &cachedModuleEntry{
+			RawSourceDigest: rawDigest,
+			ProfileKey:      profKey,
+			Imports:         bindings,
+			UsedImportDecls: usedCopy,
+			DeclDigests:     ComputeDeclInterfaceDigests(c.mod),
+			Module:          c.mod,
+		}
+		cache.mu.Lock()
+		cache.entries[modKey] = ent
+		cache.mu.Unlock()
+	}
+	return c.mod, nil
+}
+
+func cacheEntryValid(
+	ent *cachedModuleEntry,
+	rawDigest, profKey string,
+	bindings []cachedImportBinding,
+	byPath map[string]*resolvedImport,
+) bool {
+	if ent.RawSourceDigest != rawDigest || ent.ProfileKey != profKey {
+		return false
+	}
+	if len(ent.Imports) != len(bindings) {
+		return false
+	}
+	for i := range bindings {
+		if ent.Imports[i] != bindings[i] {
+			return false
+		}
+	}
+	for impPath, used := range ent.UsedImportDecls {
+		ri, ok := byPath[impPath]
+		if !ok {
+			return false
+		}
+		for declKey, wantDigest := range used {
+			if gotDigest, ok := ri.DeclDigests[declKey]; !ok || gotDigest != wantDigest {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func buildResolvedImport(imp *spec.ImportDecl, alias string, mod *spec.ModuleIR) *resolvedImport {
+	ri := &resolvedImport{
+		Path:        imp.Path,
+		Alias:       alias,
+		Hash:        imp.Hash,
+		Span:        imp.Span,
+		Mod:         mod,
+		DeclDigests: ComputeDeclInterfaceDigests(mod),
+		ExportRef:   map[string]*refrainSig{},
+		ExportRefIR: map[string]*spec.RefrainIR{},
+		ExportRec:   map[string]*spec.RecordDefIR{},
+		ExportCh:    map[string]*spec.ChoiceDefIR{},
+		ExportTy:    map[string]*spec.TypeDefIR{},
+		ExportProto: map[string]*spec.ProtocolDefIR{},
+		ExportCtors: map[string][]*ctorEntry{},
+		PrivateSyms: map[string]bool{},
+	}
+	for i := range mod.Types {
+		td := mod.Types[i]
+		if td.Export {
+			cp := td
+			ri.ExportTy[td.ID.Name] = &cp
+		} else if td.ID.Module == mod.Module {
+			ri.PrivateSyms[td.ID.Name] = true
+		}
+	}
+	for i := range mod.Records {
+		rd := mod.Records[i]
+		if rd.Export {
+			cp := rd
+			ri.ExportRec[rd.ID.Name] = &cp
+		} else if rd.ID.Module == mod.Module {
+			ri.PrivateSyms[rd.ID.Name] = true
+		}
+	}
+	for i := range mod.Choices {
+		cd := mod.Choices[i]
+		if cd.Export {
+			cp := cd
+			ri.ExportCh[cd.ID.Name] = &cp
+			for vi := range cp.Variants {
+				vptr := &cp.Variants[vi]
+				ri.ExportCtors[vptr.Name] = append(ri.ExportCtors[vptr.Name], &ctorEntry{Choice: &cp, Variant: vptr})
+			}
+		} else if cd.ID.Module == mod.Module {
+			ri.PrivateSyms[cd.ID.Name] = true
+		}
+	}
+	for i := range mod.Protocols {
+		pd := mod.Protocols[i]
+		if pd.Export {
+			cp := pd
+			ri.ExportProto[pd.ID.Name] = &cp
+		} else if pd.ID.Module == mod.Module {
+			ri.PrivateSyms[pd.ID.Name] = true
+		}
+	}
+	for i := range mod.Refrains {
+		r := mod.Refrains[i]
+		if r.Export || r.IsDecision {
+			cp := r
+			ri.ExportRefIR[r.Name] = &cp
+			ri.ExportRef[r.Name] = &refrainSig{
+				Name:       r.Name,
+				Export:     false,
+				IsDecision: r.IsDecision,
+				Params:     append([]spec.Binder(nil), r.Params...),
+				Where:      append([]spec.Predicate(nil), r.Where...),
+				Args:       append([]spec.ParamIR(nil), r.Args...),
+				Ret:        r.Ret,
+				Effects:    r.Effects,
+				Depth:      r.Depth,
+				Span:       r.Span,
+			}
+		} else {
+			ri.PrivateSyms[r.Name] = true
+		}
+	}
+	return ri
+}
+
+func (c *checker) injectImportedDecls() {
+	sess := c.getImportSession()
+	if sess == nil {
+		return
+	}
+	localTypeName := func(name string) bool {
+		if _, ok := c.typeDecls[name]; ok {
+			return true
+		}
+		if _, ok := c.recordDecls[name]; ok {
+			return true
+		}
+		if _, ok := c.choiceDecls[name]; ok {
+			return true
+		}
+		if _, ok := c.protocolDecls[name]; ok {
+			return true
+		}
+		return false
+	}
+	localValName := func(name string) bool {
+		if _, ok := c.refrainDecls[name]; ok {
+			return true
+		}
+		if _, ok := c.inputDecls[name]; ok {
+			return true
+		}
+		return false
+	}
+
+	for _, ri := range sess.imports {
+		for name, td := range ri.ExportTy {
+			if localTypeName(name) {
+				continue
+			}
+			if _, exists := c.typeDefs[name]; !exists {
+				cp := *td
+				cp.Export = false
+				c.typeDefs[name] = &cp
+				c.typeDecls[name] = &spec.TypeDecl{Name: name, Opaque: cp.Opaque, Span: cp.Span}
+				sess.symOrigin["type:"+name] = ri
+			}
+		}
+		for name, rd := range ri.ExportRec {
+			if localTypeName(name) {
+				continue
+			}
+			if _, exists := c.recordDefs[name]; !exists {
+				cp := *rd
+				cp.Export = false
+				c.recordDefs[name] = &cp
+				sess.symOrigin["record:"+name] = ri
+			}
+		}
+		for name, cd := range ri.ExportCh {
+			if localTypeName(name) {
+				continue
+			}
+			if _, exists := c.choiceDefs[name]; !exists {
+				cp := *cd
+				cp.Export = false
+				c.choiceDefs[name] = &cp
+				sess.symOrigin["choice:"+name] = ri
+				for vi := range cp.Variants {
+					vptr := &cp.Variants[vi]
+					c.ctorIndex[vptr.Name] = append(c.ctorIndex[vptr.Name], &ctorEntry{Choice: &cp, Variant: vptr})
+					sess.symOrigin["ctor:"+vptr.Name] = ri
+				}
+			}
+		}
+		for name, pd := range ri.ExportProto {
+			if localTypeName(name) {
+				continue
+			}
+			if _, exists := c.protocolDefs[name]; !exists {
+				cp := *pd
+				cp.Export = false
+				c.protocolDefs[name] = &cp
+				sess.symOrigin["protocol:"+name] = ri
+			}
+		}
+		for name, sig := range ri.ExportRef {
+			if localValName(name) {
+				continue
+			}
+			if _, exists := c.refrainSigs[name]; !exists {
+				c.refrainSigs[name] = sig
+				sess.symOrigin["refrain:"+name] = ri
+			}
+		}
+	}
+}
+
+// attachUsedImportsToModule records per-decl import dependencies used by c.file/c.mod
+// and embeds non-exported copies of referenced imported declarations (with remapped
+// proof certificates) so inference-free Recheck succeeds on the checked module.
+func (c *checker) attachUsedImportsToModule() {
+	sess := c.getImportSession()
+	if sess == nil {
+		return
+	}
+
+	// 1. Record AST-level type references (including transparent aliases that expand away in IR).
+	var walkASTType func(spec.TypeExpr)
+	walkASTType = func(te spec.TypeExpr) {
+		if te == nil {
+			return
+		}
+		switch x := te.(type) {
+		case *spec.NamedTypeExpr:
+			for _, kind := range []string{"type:", "record:", "choice:", "protocol:"} {
+				if ri := sess.symOrigin[kind+x.Name]; ri != nil {
+					sess.markUsed(ri, kind+x.Name)
+				}
+			}
+			for _, a := range x.Args {
+				walkASTType(a.Type)
+			}
+		case *spec.TupleTypeExpr:
+			for _, e := range x.Elems {
+				walkASTType(e)
+			}
+		case *spec.RecordTypeExpr:
+			for _, f := range x.Fields {
+				walkASTType(f.Type)
+			}
+		case *spec.FnTypeExpr:
+			for _, p := range x.Params {
+				walkASTType(p)
+			}
+			walkASTType(x.Ret)
+		case *spec.LabeledTypeExpr:
+			walkASTType(x.Inner)
+		case *spec.ExistsTypeExpr:
+			walkASTType(x.Body)
+		}
+	}
+	for _, d := range c.file.Decls {
+		switch x := d.(type) {
+		case *spec.TypeDecl:
+			walkASTType(x.Body)
+		case *spec.RecordDecl:
+			for _, f := range x.Fields {
+				walkASTType(f.Type)
+			}
+		case *spec.ChoiceDecl:
+			for _, v := range x.Variants {
+				for _, f := range v.Payload {
+					walkASTType(f.Type)
+				}
+				walkASTType(v.Returns)
+			}
+		case *spec.RefrainDecl:
+			for _, a := range x.Args {
+				walkASTType(a.Type)
+			}
+			walkASTType(x.Ret)
+		case *spec.InputDecl:
+			walkASTType(x.Type)
+		}
+	}
+
+	// 2. Scan checked ModuleIR for referenced imported nominals and refrains.
+	usedRefrains := map[string]bool{}
+	usedNominals := map[spec.NominalID]bool{}
+	var walkType func(spec.Type)
+	walkType = func(t spec.Type) {
+		if t == nil {
+			return
+		}
+		t = spec.Deref(t)
+		t, _ = spec.UnwrapLabel(t)
+		switch x := t.(type) {
+		case *spec.TNominal:
+			usedNominals[x.ID] = true
+			for _, a := range x.Args {
+				if a.Type != nil {
+					walkType(a.Type)
+				}
+				if a.Row != nil {
+					walkType(a.Row)
+				}
+			}
+		case *spec.TOption:
+			walkType(x.Elem)
+		case *spec.TResult:
+			walkType(x.Ok)
+			walkType(x.Err)
+		case *spec.TSeq:
+			walkType(x.Elem)
+		case *spec.TTuple:
+			for _, e := range x.Elems {
+				walkType(e)
+			}
+		case *spec.TRecord:
+			for _, f := range x.Fields {
+				walkType(f.Type)
+			}
+		case *spec.TFn:
+			for _, p := range x.Params {
+				walkType(p)
+			}
+			walkType(x.Ret)
+		case *spec.TExists:
+			walkType(x.Body)
+		}
+	}
+	var walkIR func(spec.ExprIR)
+	walkIR = func(ir spec.ExprIR) {
+		if ir == nil {
+			return
+		}
+		walkType(ir.IRType())
+		switch e := ir.(type) {
+		case *spec.IRApply:
+			if e.FnName != "" {
+				usedRefrains[e.FnName] = true
+			}
+			if v, ok := e.Callee.(*spec.IRVar); ok {
+				usedRefrains[v.Name] = true
+			}
+			walkIR(e.Callee)
+			for _, a := range e.Args {
+				walkIR(a)
+			}
+		case *spec.IRVar:
+			if _, ok := sess.symOrigin["refrain:"+e.Name]; ok {
+				usedRefrains[e.Name] = true
+			}
+		case *spec.IRCtor:
+			usedNominals[e.Choice] = true
+			for _, a := range e.Args {
+				walkIR(a)
+			}
+		case *spec.IRRecord:
+			if e.Nominal != nil {
+				usedNominals[*e.Nominal] = true
+			}
+			for _, f := range e.Fields {
+				walkIR(f.Value)
+			}
+		case *spec.IRLet:
+			walkIR(e.Value)
+			walkIR(e.Body)
+		case *spec.IRSeq:
+			for _, s := range e.Steps {
+				walkIR(s)
+			}
+		case *spec.IRIf:
+			walkIR(e.Cond)
+			walkIR(e.Then)
+			walkIR(e.Else)
+		case *spec.IRCase:
+			for _, sc := range e.Scrutinees {
+				walkIR(sc)
+			}
+			for _, a := range e.Arms {
+				walkIR(a.Guard)
+				walkIR(a.Body)
+			}
+		case *spec.IRPrim:
+			for _, a := range e.Args {
+				walkIR(a)
+			}
+		case *spec.IRTuple:
+			for _, el := range e.Elems {
+				walkIR(el)
+			}
+		case *spec.IRList:
+			for _, el := range e.Elems {
+				walkIR(el)
+			}
+		case *spec.IRField:
+			walkIR(e.Target)
+		case *spec.IRCoerce:
+			walkIR(e.Value)
+		case *spec.IRReturn:
+			walkIR(e.Value)
+		case *spec.IRClosure:
+			walkIR(e.Body)
+		case *spec.IRPack:
+			walkIR(e.Value)
+		case *spec.IROpen:
+			walkIR(e.Target)
+			walkIR(e.Body)
+		case *spec.IRHandle:
+			walkIR(e.Body)
+			walkIR(e.Handler)
+		case *spec.IREncore:
+			walkIR(e.Body)
+			walkIR(e.Handler)
+		case *spec.IRRepeat:
+			walkIR(e.Body)
+		case *spec.IRUsing:
+			walkIR(e.Value)
+			walkIR(e.Body)
+		case *spec.IRScope:
+			walkIR(e.Issuer)
+			walkIR(e.Body)
+		case *spec.IRFail:
+			walkIR(e.Message)
+			walkIR(e.Payload)
+		case *spec.IRFrameSend:
+			walkIR(e.Payload)
+		case *spec.IRServe:
+			walkIR(e.Value)
+		}
+	}
+	for _, r := range c.mod.Refrains {
+		for _, a := range r.Args {
+			walkType(a.Type)
+		}
+		walkType(r.Ret)
+		walkIR(r.Body)
+	}
+	for _, in := range c.mod.Inputs {
+		walkType(in.Type)
+		walkIR(in.Default)
+	}
+	for _, tl := range c.mod.TopLevel {
+		walkIR(tl)
+	}
+	for _, rd := range c.mod.Records {
+		for _, f := range rd.Fields {
+			walkType(f.Type)
+		}
+	}
+	for _, cd := range c.mod.Choices {
+		for _, v := range cd.Variants {
+			for _, f := range v.Fields {
+				walkType(f.Type)
+			}
+		}
+	}
+	for _, td := range c.mod.Types {
+		walkType(td.Body)
+	}
+
+	// Index existing local module IR definitions to avoid duplicates.
+	hasType := map[spec.NominalID]bool{}
+	for _, td := range c.mod.Types {
+		hasType[td.ID] = true
+	}
+	hasRec := map[spec.NominalID]bool{}
+	for _, rd := range c.mod.Records {
+		hasRec[rd.ID] = true
+	}
+	hasCh := map[spec.NominalID]bool{}
+	for _, cd := range c.mod.Choices {
+		hasCh[cd.ID] = true
+	}
+	hasRef := map[string]bool{}
+	for _, r := range c.mod.Refrains {
+		hasRef[r.Name] = true
+	}
+
+	// Transitively close over referenced imported refrains & nominals so Recheck has full definitions.
+	changed := true
+	for changed {
+		changed = false
+		for _, ri := range sess.imports {
+			for _, td := range ri.Mod.Types {
+				if usedNominals[td.ID] {
+					sess.markUsed(ri, "type:"+td.ID.Name)
+					if !hasType[td.ID] {
+						cp := td
+						cp.Export = false
+						c.mod.Types = append(c.mod.Types, cp)
+						hasType[td.ID] = true
+						walkType(cp.Body)
+						changed = true
+					}
+				}
+			}
+			for _, rd := range ri.Mod.Records {
+				if usedNominals[rd.ID] {
+					sess.markUsed(ri, "record:"+rd.ID.Name)
+					if !hasRec[rd.ID] {
+						cp := rd
+						cp.Export = false
+						c.mod.Records = append(c.mod.Records, cp)
+						hasRec[rd.ID] = true
+						for _, f := range cp.Fields {
+							walkType(f.Type)
+						}
+						changed = true
+					}
+				}
+			}
+			for _, cd := range ri.Mod.Choices {
+				if usedNominals[cd.ID] {
+					sess.markUsed(ri, "choice:"+cd.ID.Name)
+					if !hasCh[cd.ID] {
+						cp := cd
+						cp.Export = false
+						c.mod.Choices = append(c.mod.Choices, cp)
+						hasCh[cd.ID] = true
+						for _, v := range cp.Variants {
+							for _, f := range v.Fields {
+								walkType(f.Type)
+							}
+						}
+						changed = true
+					}
+				}
+			}
+			for _, r := range ri.Mod.Refrains {
+				if usedRefrains[r.Name] {
+					sess.markUsed(ri, "refrain:"+r.Name)
+					if !hasRef[r.Name] {
+						cp := r
+						cp.Export = false
+						cp.IsDecision = false
+						// Copy referenced proof certs from imported module without ID collision.
+						if len(ri.Mod.Proofs) > 0 {
+							remap := map[string]string{}
+							for _, pc := range ri.Mod.Proofs {
+								if _, exists := c.proofByID[pc.ID]; exists {
+									c.nextProof++
+									newID := fmt.Sprintf("p%d", c.nextProof)
+									remap[pc.ID] = newID
+									pcCopy := pc
+									pcCopy.ID = newID
+									c.proofs = append(c.proofs, pcCopy)
+									c.proofByID[newID] = pcCopy
+								} else {
+									c.proofs = append(c.proofs, pc)
+									c.proofByID[pc.ID] = pc
+								}
+							}
+							if len(remap) > 0 {
+								cp.Body = remapIRProofIDs(cp.Body, remap)
+							}
+						}
+						c.mod.Refrains = append(c.mod.Refrains, cp)
+						hasRef[r.Name] = true
+						for _, a := range cp.Args {
+							walkType(a.Type)
+						}
+						walkType(cp.Ret)
+						walkIR(cp.Body)
+						changed = true
+					}
+				}
+			}
+		}
+	}
+}
+
+func remapIRProofIDs(ir spec.ExprIR, remap map[string]string) spec.ExprIR {
+	if ir == nil || len(remap) == 0 {
+		return ir
+	}
+	remapSlice := func(ids []string) []string {
+		if len(ids) == 0 {
+			return ids
+		}
+		out := make([]string, len(ids))
+		for i, id := range ids {
+			if n, ok := remap[id]; ok {
+				out[i] = n
+			} else {
+				out[i] = id
+			}
+		}
+		return out
+	}
+	switch e := ir.(type) {
+	case *spec.IRPrim:
+		cp := *e
+		cp.ProofIDs = remapSlice(e.ProofIDs)
+		cp.Args = make([]spec.ExprIR, len(e.Args))
+		for i, a := range e.Args {
+			cp.Args[i] = remapIRProofIDs(a, remap)
+		}
+		return &cp
+	case *spec.IRCoerce:
+		cp := *e
+		cp.Value = remapIRProofIDs(e.Value, remap)
+		return &cp
+	case *spec.IRApply:
+		cp := *e
+		cp.ProofIDs = remapSlice(e.ProofIDs)
+		cp.Callee = remapIRProofIDs(e.Callee, remap)
+		cp.Args = make([]spec.ExprIR, len(e.Args))
+		for i, a := range e.Args {
+			cp.Args[i] = remapIRProofIDs(a, remap)
+		}
+		return &cp
+	case *spec.IRLet:
+		cp := *e
+		cp.Value = remapIRProofIDs(e.Value, remap)
+		cp.Body = remapIRProofIDs(e.Body, remap)
+		return &cp
+	case *spec.IRSeq:
+		cp := *e
+		cp.Steps = make([]spec.ExprIR, len(e.Steps))
+		for i, s := range e.Steps {
+			cp.Steps[i] = remapIRProofIDs(s, remap)
+		}
+		return &cp
+	case *spec.IRIf:
+		cp := *e
+		cp.Cond = remapIRProofIDs(e.Cond, remap)
+		cp.Then = remapIRProofIDs(e.Then, remap)
+		cp.Else = remapIRProofIDs(e.Else, remap)
+		return &cp
+	case *spec.IRReturn:
+		cp := *e
+		cp.Value = remapIRProofIDs(e.Value, remap)
+		return &cp
+	case *spec.IRTuple:
+		cp := *e
+		cp.Elems = make([]spec.ExprIR, len(e.Elems))
+		for i, el := range e.Elems {
+			cp.Elems[i] = remapIRProofIDs(el, remap)
+		}
+		return &cp
+	case *spec.IRList:
+		cp := *e
+		cp.Elems = make([]spec.ExprIR, len(e.Elems))
+		for i, el := range e.Elems {
+			cp.Elems[i] = remapIRProofIDs(el, remap)
+		}
+		return &cp
+	case *spec.IRRecord:
+		cp := *e
+		cp.Fields = make([]spec.IRFieldVal, len(e.Fields))
+		for i, f := range e.Fields {
+			cp.Fields[i] = spec.IRFieldVal{Name: f.Name, Value: remapIRProofIDs(f.Value, remap)}
+		}
+		return &cp
+	case *spec.IRCtor:
+		cp := *e
+		cp.Args = make([]spec.ExprIR, len(e.Args))
+		for i, a := range e.Args {
+			cp.Args[i] = remapIRProofIDs(a, remap)
+		}
+		return &cp
+	case *spec.IRField:
+		cp := *e
+		cp.Target = remapIRProofIDs(e.Target, remap)
+		return &cp
+	case *spec.IRCase:
+		cp := *e
+		cp.Scrutinees = make([]spec.ExprIR, len(e.Scrutinees))
+		for i, sc := range e.Scrutinees {
+			cp.Scrutinees[i] = remapIRProofIDs(sc, remap)
+		}
+		cp.Arms = make([]spec.IRCaseArm, len(e.Arms))
+		for i, a := range e.Arms {
+			cp.Arms[i] = a
+			cp.Arms[i].Guard = remapIRProofIDs(a.Guard, remap)
+			cp.Arms[i].Body = remapIRProofIDs(a.Body, remap)
+		}
+		return &cp
+	default:
+		return ir
 	}
 }
 

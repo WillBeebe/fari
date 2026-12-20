@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"math/big"
+	"sort"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -10,6 +12,48 @@ import (
 // synthExpr synthesizes a type and elaborates e into explicit ANF spec.ExprIR.
 func (c *checker) synthExpr(e spec.Expr, ctx *checkCtx) (spec.ExprIR, spec.Type) {
 	return c.elaborateExpr(e, ctx, nil)
+}
+
+// wrapCoerce wraps ir in an explicit IRCoerce (or an equivalent `+ 0` IRPrim for
+// Fin<N> -> Quantity<One,L,H> so Recheck verifies the interval proof cleanly).
+func (c *checker) wrapCoerce(ir spec.ExprIR, actual, expected spec.Type, pids []string, ctx *checkCtx, span spec.Span) spec.ExprIR {
+	if ir == nil || actual == nil || expected == nil {
+		return ir
+	}
+	var k *staticEnv
+	var facts []spec.Constraint
+	if ctx != nil {
+		k = ctx.k
+		facts = ctx.facts
+	}
+	actRes := c.resolveType(actual, k)
+	expRes := c.resolveType(expected, k)
+	actIn, _ := spec.UnwrapLabel(actRes)
+	expIn, expLbl := spec.UnwrapLabel(expRes)
+	if fs, okF := actIn.(*spec.TFin); okF {
+		if qt, okQ := expIn.(*spec.TQuantity); okQ {
+			zeroTy := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(0)}
+			zeroIR := &spec.IRConst{Kind: spec.ConstInt, Uint: 0, Dim: spec.DimOne(), Type: zeroTy, Span: span}
+			allPids := append([]string(nil), pids...)
+			goal := spec.CLeq(fs.N.Sub(spec.NatConst(1)), spec.NatConst(math.MaxUint64))
+			if pid, okP, _ := c.proveConstraint(facts, goal, span); okP && pid != "" {
+				allPids = append(allPids, pid)
+			}
+			return &spec.IRPrim{
+				Op:       "+",
+				Args:     []spec.ExprIR{ir, zeroIR},
+				ProofIDs: allPids,
+				Type:     spec.WrapLabel(qt, expLbl),
+				Span:     span,
+			}
+		}
+	}
+	return &spec.IRCoerce{
+		Value: ir,
+		From:  actRes,
+		To:    expRes,
+		Span:  span,
+	}
 }
 
 // checkExpr checks e against expected type, inserting explicit IRCoerce when
@@ -25,18 +69,13 @@ func (c *checker) checkExpr(e spec.Expr, expected spec.Type, ctx *checkCtx) spec
 	if ir == nil || actual == nil {
 		return ir
 	}
-	coerced, _, diag := c.isSubtype(actual, expected, ctx.k, ctx.facts, e.ExprSpan())
+	coerced, pids, diag := c.isSubtype(actual, expected, ctx.k, ctx.facts, e.ExprSpan())
 	if diag != nil {
 		c.addDiag(diag)
 		return ir
 	}
 	if coerced {
-		return &spec.IRCoerce{
-			Value: ir,
-			From:  actual,
-			To:    expected,
-			Span:  e.ExprSpan(),
-		}
+		return c.wrapCoerce(ir, actual, expected, pids, ctx, e.ExprSpan())
 	}
 	return ir
 }
@@ -419,13 +458,8 @@ func (c *checker) elabList(x *spec.ListExpr, ctx *checkCtx, expected spec.Type) 
 			etRes := c.resolveType(et, ctx.k)
 			etInner, etLbl := spec.UnwrapLabel(etRes)
 			if !spec.EqualType(etInner, elemInner) {
-				if coerced, _, d := c.isSubtype(etInner, elemInner, ctx.k, ctx.facts, x.Elems[i].ExprSpan()); d == nil && coerced {
-					irs[i] = &spec.IRCoerce{
-						Value: irs[i],
-						From:  etRes,
-						To:    spec.WrapLabel(elemInner, etLbl),
-						Span:  x.Elems[i].ExprSpan(),
-					}
+				if coerced, ep, d := c.isSubtype(etInner, elemInner, ctx.k, ctx.facts, x.Elems[i].ExprSpan()); d == nil && coerced {
+					irs[i] = c.wrapCoerce(irs[i], etRes, spec.WrapLabel(elemInner, etLbl), ep, ctx, x.Elems[i].ExprSpan())
 				}
 			}
 		}
@@ -438,7 +472,7 @@ func (c *checker) elabList(x *spec.ListExpr, ctx *checkCtx, expected spec.Type) 
 }
 
 func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
-	// Named nominal record construction: `Task { id: ..., status: ... }`
+	// Named nominal record construction: `Task { id: ..., status: ... }` or `Task { status: Done, ..base }`.
 	if x.TypeName != "" {
 		def, ok := c.recordDefs[x.TypeName]
 		if !ok {
@@ -455,13 +489,37 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 				expNom = nm
 			}
 		}
+		var spreadIR spec.ExprIR
+		var spreadTy spec.Type
+		spreadLbl := spec.PublicLabel()
+		var spreadNom *spec.TNominal
+		if x.Spread != nil {
+			spreadIR, spreadTy = c.synthExpr(x.Spread, ctx)
+			resSpread := c.resolveType(spreadTy, ctx.k)
+			inS, sLbl := spec.UnwrapLabel(resSpread)
+			spreadLbl = sLbl.Meet(ctx.pc)
+			if nm, okN := inS.(*spec.TNominal); okN && nm.ID == def.ID {
+				spreadNom = nm
+			} else {
+				c.addDiag(spec.NewDiag(spec.ErrType, x.Spread.ExprSpan(), "nominal record spread requires %s, got %s", def.ID.Name, spreadTy))
+			}
+		}
 		for i, p := range def.Params {
 			if expNom != nil && i < len(expNom.Args) {
 				args[i] = expNom.Args[i]
+			} else if spreadNom != nil && i < len(spreadNom.Args) {
+				args[i] = spreadNom.Args[i]
 			} else {
 				args[i] = c.freshStaticVal(p.Kind)
 			}
 			sub.bind(p.Name, args[i])
+		}
+		if spreadNom != nil && expNom != nil {
+			for i := 0; i < len(spreadNom.Args) && i < len(args); i++ {
+				if d := c.unifyStaticVal(spreadNom.Args[i], args[i], ctx.k, ctx.facts, x.Spread.ExprSpan()); d != nil {
+					c.addDiag(d)
+				}
+			}
 		}
 		provided := map[string]spec.RecordFieldInit{}
 		for _, f := range x.Fields {
@@ -471,12 +529,42 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 			}
 			provided[f.Name] = f
 		}
+		var spreadVarName string
+		var spreadOrig spec.OriginID
+		if spreadIR != nil {
+			c.nextOrigin++
+			spreadVarName = fmt.Sprintf("__spread_%d", c.nextOrigin)
+			spreadOrig = spec.OriginID(fmt.Sprintf("spread#%d", c.nextOrigin))
+		}
+		inheritedCount := 0
+		for _, df := range def.Fields {
+			if _, ok := provided[df.Name]; !ok && spreadNom != nil {
+				inheritedCount++
+			}
+		}
+		if spreadNom != nil && inheritedCount > 1 && !c.typeDiscipline(spreadTy).CanCopy() {
+			c.addDiag(spec.NewDiag(spec.ErrUse, x.Spread.ExprSpan(), "record spread inheriting %d fields requires Copy base record %s", inheritedCount, spreadTy))
+		}
 		irFields := make([]spec.IRFieldVal, 0, len(def.Fields))
 		var tempOrigins []spec.OriginID
 		for i, df := range def.Fields {
 			wantTy := sub.applyType(df.Type)
 			init, ok := provided[df.Name]
 			if !ok {
+				if spreadNom != nil {
+					projTy := spec.WrapLabel(wantTy, spreadLbl)
+					if _, _, d := c.isSubtype(projTy, wantTy, ctx.k, ctx.facts, x.Spread.ExprSpan()); d != nil {
+						c.addDiag(d)
+					}
+					projIR := &spec.IRField{
+						Target: &spec.IRVar{Name: spreadVarName, Type: c.resolveType(spreadTy, ctx.k), Span: x.Spread.ExprSpan()},
+						Field:  df.Name,
+						Type:   projTy,
+						Span:   x.Spread.ExprSpan(),
+					}
+					irFields = append(irFields, spec.IRFieldVal{Name: df.Name, Value: projIR})
+					continue
+				}
 				c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "missing required field %q in %s literal", df.Name, def.ID.Name))
 				continue
 			}
@@ -495,25 +583,44 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 			args[i] = c.resolveStaticVal(args[i], ctx.k)
 		}
 		nomID := def.ID
-		ty := &spec.TNominal{
+		ty := spec.WrapLabel(&spec.TNominal{
 			ID:      nomID,
 			Args:    args,
 			Derives: clonePredMap(def.Derives),
 			Use:     def.Use,
+		}, spreadLbl)
+		recIR := &spec.IRRecord{Nominal: &nomID, Fields: irFields, Type: ty, Span: x.Span}
+		if spreadIR != nil {
+			return &spec.IRLet{
+				Name:   spreadVarName,
+				Origin: spreadOrig,
+				BindTy: c.resolveType(spreadTy, ctx.k),
+				Value:  spreadIR,
+				Body:   recIR,
+				Type:   ty,
+				Span:   x.Span,
+			}, ty
 		}
-		return &spec.IRRecord{Nominal: &nomID, Fields: irFields, Type: ty, Span: x.Span}, ty
+		return recIR, ty
 	}
 
 	// Anonymous structural record `{a: 1, b: 2}` or extension/update `{a: 1, ..base}`.
 	var baseFields []spec.RowField
 	var baseTail string
 	var baseTailID int
+	var spreadIR spec.ExprIR
+	var spreadTy spec.Type
+	spreadLbl := spec.PublicLabel()
 	if x.Spread != nil {
-		_, spreadTy := c.synthExpr(x.Spread, ctx)
-		rec, ok := unwrapNoLabel(c.resolveType(spreadTy, ctx.k)).(*spec.TRecord)
+		spreadIR, spreadTy = c.synthExpr(x.Spread, ctx)
+		resSpread := c.resolveType(spreadTy, ctx.k)
+		inS, sLbl := spec.UnwrapLabel(resSpread)
+		spreadLbl = sLbl.Meet(ctx.pc)
+		rec, ok := inS.(*spec.TRecord)
 		if !ok {
 			c.addDiag(spec.NewDiag(spec.ErrRow, x.Spread.ExprSpan(), "record spread requires a structural record, got %s", spreadTy))
 		} else {
+			rec = c.resolveRecord(rec, ctx.k)
 			baseFields = append(baseFields, rec.Fields...)
 			baseTail = rec.Tail
 			baseTailID = rec.TailID
@@ -521,10 +628,10 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 	}
 	fieldMap := map[string]spec.Type{}
 	for _, bf := range baseFields {
-		fieldMap[bf.Name] = bf.Type
+		fieldMap[bf.Name] = spec.WrapLabel(bf.Type, spreadLbl)
 	}
 	seenInit := map[string]bool{}
-	irFields := make([]spec.IRFieldVal, 0, len(x.Fields))
+	irFields := make([]spec.IRFieldVal, 0, len(x.Fields)+len(baseFields))
 	for _, fi := range x.Fields {
 		if seenInit[fi.Name] {
 			c.addDiag(spec.NewDiag(spec.ErrRow, fi.Span, "duplicate field %q in record literal", fi.Name))
@@ -532,13 +639,16 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 		}
 		seenInit[fi.Name] = true
 		valIR, valTy := c.synthExpr(fi.Value, ctx)
+		valTy = c.resolveType(valTy, ctx.k)
 		if !c.typeSatisfiesPredicate(valTy, spec.PredData) {
 			c.addDiag(spec.NewDiag(spec.ErrKind, fi.Span, "structural record field %q must be Data, got %s", fi.Name, valTy))
 		}
 		if existing, exists := fieldMap[fi.Name]; exists {
-			// Chapter 01: Updating an existing field preserves its type.
-			if d := c.unify(valTy, existing, ctx.k, ctx.facts, fi.Span); d != nil {
+			// Chapter 01: Updating an existing field preserves its type (allowing safe subtyping coercion).
+			if coerced, ep, d := c.isSubtype(valTy, existing, ctx.k, ctx.facts, fi.Span); d != nil {
 				c.addDiag(d)
+			} else if coerced {
+				valIR = c.wrapCoerce(valIR, valTy, existing, ep, ctx, fi.Span)
 			}
 		} else {
 			// Extending a row requires absence of the new field on open tail.
@@ -549,16 +659,82 @@ func (c *checker) elabRecord(x *spec.RecordExpr, ctx *checkCtx, expected spec.Ty
 		}
 		irFields = append(irFields, spec.IRFieldVal{Name: fi.Name, Value: valIR})
 	}
+	var spreadVarName string
+	var spreadOrig spec.OriginID
+	if spreadIR != nil {
+		c.nextOrigin++
+		spreadVarName = fmt.Sprintf("__spread_%d", c.nextOrigin)
+		spreadOrig = spec.OriginID(fmt.Sprintf("spread#%d", c.nextOrigin))
+		resSpread := c.resolveType(spreadTy, ctx.k)
+		for _, bf := range baseFields {
+			if seenInit[bf.Name] {
+				continue
+			}
+			projTy := fieldMap[bf.Name]
+			irFields = append(irFields, spec.IRFieldVal{
+				Name: bf.Name,
+				Value: &spec.IRField{
+					Target: &spec.IRVar{Name: spreadVarName, Type: resSpread, Span: x.Spread.ExprSpan()},
+					Field:  bf.Name,
+					Type:   projTy,
+					Span:   x.Spread.ExprSpan(),
+				},
+			})
+		}
+	}
+	sort.Slice(irFields, func(i, j int) bool { return irFields[i].Name < irFields[j].Name })
 	rfs := make([]spec.RowField, 0, len(fieldMap))
 	for n, t := range fieldMap {
 		rfs = append(rfs, spec.RowField{Name: n, Type: t})
 	}
 	sorted, _ := spec.SortRowFields(rfs)
 	ty := &spec.TRecord{Fields: sorted, Tail: baseTail, TailID: baseTailID}
-	return &spec.IRRecord{Fields: irFields, Type: ty, Span: x.Span}, ty
+	recIR := &spec.IRRecord{Fields: irFields, Type: ty, Span: x.Span}
+	if spreadIR != nil {
+		return &spec.IRLet{
+			Name:   spreadVarName,
+			Origin: spreadOrig,
+			BindTy: c.resolveType(spreadTy, ctx.k),
+			Value:  spreadIR,
+			Body:   recIR,
+			Type:   ty,
+			Span:   x.Span,
+		}, ty
+	}
+	return recIR, ty
 }
 
 func (c *checker) elabFieldAccess(x *spec.FieldAccessExpr, ctx *checkCtx) (spec.ExprIR, spec.Type) {
+	// Module-alias qualified access (e.g. `lib.Done` or `lib.helper`) when not shadowed locally.
+	if id, okID := x.Target.(*spec.IdentExpr); okID && id.Prefix == 0 {
+		if _, isLocal := ctx.gamma[id.Name]; !isLocal {
+			if sess := c.getImportSession(); sess != nil {
+				if ri := sess.byAlias[id.Name]; ri != nil {
+					if entries := ri.ExportCtors[x.Field]; len(entries) > 0 {
+						sess.markUsed(ri, "choice:"+entries[0].Choice.ID.Name)
+						return c.elabCtorCall(entries[0].Choice.ID.Name, x.Field, nil, ctx, nil, x.Span)
+					}
+					if sig, okFn := ri.ExportRef[x.Field]; okFn {
+						sess.markUsed(ri, "refrain:"+x.Field)
+						argTys := make([]spec.Type, len(sig.Args))
+						for i, a := range sig.Args {
+							argTys[i] = a.Type
+						}
+						ft := &spec.TFn{Params: argTys, Ret: sig.Ret, Effects: sig.Effects}
+						return &spec.IRVar{Name: sig.Name, Type: ft, Span: x.Span}, ft
+					}
+					if ri.PrivateSyms[x.Field] {
+						c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "declaration %q in module %q is not exported", x.Field, ri.Path))
+					} else {
+						c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "module %q exports no symbol %q", ri.Path, x.Field))
+					}
+					u := &spec.TPrim{Kind: spec.PrimUnit}
+					return &spec.IRConst{Kind: spec.ConstUnit, Type: u, Span: x.Span}, u
+				}
+			}
+		}
+	}
+
 	targetIR, targetTy := c.synthExpr(x.Target, ctx)
 	in, outerLbl := spec.UnwrapLabel(c.resolveType(targetTy, ctx.k))
 	effLbl := outerLbl.Meet(ctx.pc)
@@ -628,6 +804,37 @@ func (c *checker) elabFieldAccess(x *spec.FieldAccessExpr, ctx *checkCtx) (spec.
 }
 
 func (c *checker) elabCall(x *spec.CallExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
+	// 0. Module-alias qualified call: `lib.helper(...)`, `lib.Ctor(...)`, `lib.Rec(...)`
+	if fa, ok := x.Callee.(*spec.FieldAccessExpr); ok {
+		if id, okID := fa.Target.(*spec.IdentExpr); okID && id.Prefix == 0 {
+			if _, isLocal := ctx.gamma[id.Name]; !isLocal {
+				if sess := c.getImportSession(); sess != nil {
+					if ri := sess.byAlias[id.Name]; ri != nil {
+						if sig, okFn := ri.ExportRef[fa.Field]; okFn {
+							sess.markUsed(ri, "refrain:"+fa.Field)
+							return c.elabRefrainCall(sig, x, ctx, expected)
+						}
+						if entries := ri.ExportCtors[fa.Field]; len(entries) > 0 {
+							sess.markUsed(ri, "choice:"+entries[0].Choice.ID.Name)
+							return c.elabCtorCall(entries[0].Choice.ID.Name, fa.Field, x.Args, ctx, expected, x.Span)
+						}
+						if def, okRec := ri.ExportRec[fa.Field]; okRec {
+							sess.markUsed(ri, "record:"+fa.Field)
+							return c.elabPositionalRecordCtor(def, x, ctx, expected)
+						}
+						if ri.PrivateSyms[fa.Field] {
+							c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "declaration %q in module %q is not exported", fa.Field, ri.Path))
+						} else {
+							c.addDiag(spec.NewDiag(spec.ErrType, x.Span, "module %q exports no callable %q", ri.Path, fa.Field))
+						}
+						u := &spec.TPrim{Kind: spec.PrimUnit}
+						return &spec.IRConst{Kind: spec.ConstUnit, Type: u, Span: x.Span}, u
+					}
+				}
+			}
+		}
+	}
+
 	// 1. Qualified constructor call: `Status.Blocked("...")`
 	if qi, ok := x.Callee.(*spec.QualIdentExpr); ok {
 		return c.elabCtorCall(qi.Qualifier, qi.Name, x.Args, ctx, expected, x.Span)
@@ -698,7 +905,7 @@ func (c *checker) elabCall(x *spec.CallExpr, ctx *checkCtx, expected spec.Type) 
 		if d != nil {
 			c.addDiag(d)
 		} else if coerced {
-			argIRs[i] = &spec.IRCoerce{Value: argIRs[i], From: argTys[i], To: fn.Params[i], Span: x.Args[i].ExprSpan()}
+			argIRs[i] = c.wrapCoerce(argIRs[i], argTys[i], fn.Params[i], ep, ctx, x.Args[i].ExprSpan())
 			pids = append(pids, ep...)
 		}
 	}
@@ -1013,7 +1220,7 @@ func (c *checker) elabRefrainCall(sig *refrainSig, x *spec.CallExpr, ctx *checkC
 		} else {
 			pids = append(pids, ep...)
 			if coerced {
-				argIRs[i] = &spec.IRCoerce{Value: argIRs[i], From: argTys[i], To: formal, Span: x.Args[i].ExprSpan()}
+				argIRs[i] = c.wrapCoerce(argIRs[i], argTys[i], formal, ep, ctx, x.Args[i].ExprSpan())
 			}
 		}
 	}

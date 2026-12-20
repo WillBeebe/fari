@@ -2415,3 +2415,747 @@ func TestStage4CoreFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestAcyclicImportsAndIncrementalCache(t *testing.T) {
+	prof := spec.DefaultProfile()
+	deps := testDeps()
+
+	mkLib := func(raw string, usedRetHigh, unusedRetHigh, bodyConst string) *spec.File {
+		return &spec.File{
+			Module: "pkg/lib",
+			Source: spec.NewSourceFile("pkg/lib.fari", []byte(raw)),
+			Decls: []spec.Decl{
+				&spec.TypeDecl{Export: true, Name: "Score", Body: namedT("Range", argN("0"), argN("100")), Span: sp(1)},
+				&spec.RecordDecl{Export: true, Name: "Item", Fields: []spec.FieldAST{
+					{Name: "score", Type: namedT("Score")},
+					{Name: "active", Type: namedT("Bool")},
+				}, Span: sp(2)},
+				&spec.ChoiceDecl{Export: true, Name: "Flag", Variants: []spec.VariantAST{
+					{Name: "Up", Span: sp(3)},
+					{Name: "Down", Span: sp(3)},
+				}, Span: sp(3)},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "used_fn",
+					Args:   []spec.FieldAST{{Name: "x", Type: namedT("Range", argN("0"), argN("10"))}},
+					Ret:    namedT("Range", argN("0"), argN(usedRetHigh)),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit(bodyConst, ""), Span: sp(4)}},
+					Span:   sp(4),
+				},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "unused_fn",
+					Ret:    namedT("Range", argN("0"), argN(unusedRetHigh)),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit("1", ""), Span: sp(5)}},
+					Span:   sp(5),
+				},
+				&spec.RefrainDecl{
+					Export: false,
+					Name:   "secret_fn",
+					Ret:    namedT("Bool"),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: &spec.BoolLitExpr{Value: true, Span: sp(6)}, Span: sp(6)}},
+					Span:   sp(6),
+				},
+			},
+		}
+	}
+
+	mkApp := func(raw, hash string) *spec.File {
+		return &spec.File{
+			Module: "app/main",
+			Source: spec.NewSourceFile("app/main.fari", []byte(raw)),
+			Decls: []spec.Decl{
+				&spec.ImportDecl{Path: "pkg/lib", Alias: "lib", Hash: hash, Span: sp(1)},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "run",
+					Args:   []spec.FieldAST{{Name: "it", Type: namedT("Item")}},
+					Ret:    namedT("Range", argN("0"), argN("20")),
+					Body: []spec.Stmt{
+						&spec.BindStmt{
+							Pattern: &spec.VarPat{Name: "f", Span: sp(2)},
+							Value:   &spec.FieldAccessExpr{Target: ident("lib"), Field: "Up", Span: sp(2)},
+							Span:    sp(2),
+						},
+						&spec.ReturnStmt{
+							Value: &spec.CallExpr{
+								Callee: &spec.FieldAccessExpr{Target: ident("lib"), Field: "used_fn", Span: sp(3)},
+								Args:   []spec.Expr{intLit("5", "")},
+								Span:   sp(3),
+							},
+							Span: sp(3),
+						},
+					},
+					Span: sp(2),
+				},
+			},
+		}
+	}
+
+	// 1. Acyclic multi-module resolution + Recheck + per-decl incremental cache.
+	cache := NewDeclInterfaceCache()
+	libV1 := mkLib("lib-v1", "20", "10", "3")
+	appV1 := mkApp("app-v1", "")
+	files := map[string]*spec.File{"pkg/lib": libV1}
+
+	mod1, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
+	if diags.HasErrors() {
+		t.Fatalf("CheckWithImports initial failed: %s", diags.Error())
+	}
+	if rdiags := Recheck(mod1, deps, prof); rdiags.HasErrors() {
+		t.Fatalf("Recheck on multi-module output failed: %s", rdiags.Error())
+	}
+	st1 := cache.Stats()
+	if st1.Hits != 0 || st1.Misses != 2 {
+		t.Fatalf("expected 0 hits / 2 misses after cold run, got %+v", st1)
+	}
+
+	// Identical re-check hits cache for both lib and app.
+	mod2, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
+	if diags.HasErrors() || mod2 != mod1 {
+		t.Fatalf("expected exact cached module hit, err=%v", diags)
+	}
+	st2 := cache.Stats()
+	if st2.Hits != 2 || st2.Misses != 2 {
+		t.Fatalf("expected 2 hits / 2 misses after warm run, got %+v", st2)
+	}
+
+	// Edit lib's comment, private body of used_fn, AND signature of UNUSED unused_fn:
+	// lib re-checks (miss+invalidation), while app MUST HIT cache because used_fn's
+	// per-decl interface digest and Item/Flag digests are unchanged!
+	files["pkg/lib"] = mkLib("lib-v2-comment-body-and-unused", "20", "99", "7")
+	mod3, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
+	if diags.HasErrors() || mod3 != mod1 {
+		t.Fatalf("expected app cache hit when only lib body/unused decl changed, err=%v", diags)
+	}
+	st3 := cache.Stats()
+	if st3.Hits != 3 || st3.Misses != 3 || st3.Invalidations != 1 {
+		t.Fatalf("expected lib miss+invalidation & app hit (hits=3, misses=3, inv=1), got %+v", st3)
+	}
+
+	// Edit used_fn's exported return bound (20 -> 15): app MUST invalidate and recheck!
+	files["pkg/lib"] = mkLib("lib-v3-used-sig-changed", "15", "99", "7")
+	mod4, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
+	if diags.HasErrors() || mod4 == mod1 {
+		t.Fatalf("expected app invalidation + fresh ModuleIR when used_fn interface changed, err=%v", diags)
+	}
+	st4 := cache.Stats()
+	if st4.Invalidations != 3 || st4.Misses != 5 {
+		t.Fatalf("expected both lib & app invalidations (misses=5, inv=3), got %+v", st4)
+	}
+
+	// 2. Locked hash matching InterfaceDigest admits; wrong locked hash rejects with F4-PROOF.
+	libMod, libDiags := Check(files["pkg/lib"], deps, prof)
+	if libDiags.HasErrors() {
+		t.Fatalf("lib check failed: %s", libDiags.Error())
+	}
+	if _, diags := CheckWithImports(mkApp("app-locked-ok", libMod.Interface.InterfaceDigest), deps, prof, MapModuleResolver(files), nil); diags.HasErrors() {
+		t.Fatalf("locked hash matching InterfaceDigest should admit, got: %s", diags.Error())
+	}
+	if _, diags := CheckWithImports(mkApp("app-locked-bad", strings.Repeat("0", 64)), deps, prof, MapModuleResolver(files), nil); !diags.HasCode(spec.ErrProof) {
+		t.Fatalf("mismatched locked hash should emit F4-PROOF, got: %s", diags.Error())
+	}
+
+	// 3. Accessing non-exported declaration via module alias rejects with F4-AUTH.
+	privApp := &spec.File{
+		Module: "app/priv",
+		Decls: []spec.Decl{
+			&spec.ImportDecl{Path: "pkg/lib", Alias: "lib", Span: sp(1)},
+			&spec.RefrainDecl{
+				Name: "leak",
+				Ret:  namedT("Bool"),
+				Body: []spec.Stmt{
+					&spec.ReturnStmt{Value: &spec.CallExpr{Callee: &spec.FieldAccessExpr{Target: ident("lib"), Field: "secret_fn", Span: sp(2)}, Span: sp(2)}, Span: sp(2)},
+				},
+				Span: sp(2),
+			},
+		},
+	}
+	if _, diags := CheckWithImports(privApp, deps, prof, MapModuleResolver(files), nil); !diags.HasCode(spec.ErrAuth) {
+		t.Fatalf("calling non-exported symbol should emit F4-AUTH, got: %s", diags.Error())
+	}
+
+	// 4. Cyclic imports (A -> B -> A and A -> A) reject with F4-RECUR.
+	cycA := &spec.File{
+		Module: "cyc/a",
+		Decls:  []spec.Decl{&spec.ImportDecl{Path: "cyc/b", Span: sp(1)}},
+	}
+	cycB := &spec.File{
+		Module: "cyc/b",
+		Decls:  []spec.Decl{&spec.ImportDecl{Path: "cyc/a", Span: sp(1)}},
+	}
+	if _, diags := CheckWithImports(cycA, deps, prof, MapModuleResolver(map[string]*spec.File{"cyc/a": cycA, "cyc/b": cycB}), nil); !diags.HasCode(spec.ErrRecur) {
+		t.Fatalf("cyclic A->B->A import must emit F4-RECUR, got: %s", diags.Error())
+	}
+
+	// 5. Standalone single-file Check still admits external imports without resolver,
+	// while rejecting self-import (F4-RECUR) and duplicate imports (F4-TYPE).
+	standaloneOK := &spec.File{
+		Module: "solo",
+		Decls: []spec.Decl{
+			&spec.ImportDecl{Path: "std/prelude", Alias: "pre", Span: sp(1)},
+			&spec.RefrainDecl{Name: "id", Args: []spec.FieldAST{{Name: "b", Type: namedT("Bool")}}, Ret: namedT("Bool"), Body: []spec.Stmt{&spec.ReturnStmt{Value: ident("b"), Span: sp(2)}}, Span: sp(2)},
+		},
+	}
+	assertAdmit(t, standaloneOK, prof)
+	standaloneSelf := &spec.File{
+		Module: "solo",
+		Decls:  []spec.Decl{&spec.ImportDecl{Path: "solo", Span: sp(1)}},
+	}
+	assertReject(t, standaloneSelf, prof, spec.ErrRecur)
+	standaloneDup := &spec.File{
+		Module: "solo",
+		Decls: []spec.Decl{
+			&spec.ImportDecl{Path: "std/a", Span: sp(1)},
+			&spec.ImportDecl{Path: "std/a", Span: sp(2)},
+		},
+	}
+	assertReject(t, standaloneDup, prof, spec.ErrType)
+}
+
+func TestRecordSpreadPreservesBase(t *testing.T) {
+	prof := spec.DefaultProfile()
+	baseRecTy := &spec.RecordTypeExpr{
+		Fields: []spec.FieldAST{
+			{Name: "a", Type: namedT("Range", argN("0"), argN("100"))},
+			{Name: "b", Type: namedT("Bool")},
+		},
+		Span: sp(1),
+	}
+
+	// Closed structural record update preserves non-overridden field `b` in IRRecord (passes Recheck!).
+	fUpdate := &spec.File{
+		Module: "spread_update",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "bump",
+			Args: []spec.FieldAST{{Name: "r", Type: baseRecTy}},
+			Ret:  baseRecTy,
+			Body: []spec.Stmt{&spec.ReturnStmt{
+				Value: &spec.RecordExpr{
+					Fields: []spec.RecordFieldInit{{Name: "a", Value: intLit("42", ""), Span: sp(2)}},
+					Spread: ident("r"),
+					Span:   sp(2),
+				},
+				Span: sp(2),
+			}},
+			Span: sp(1),
+		}},
+	}
+	mod := assertAdmit(t, fUpdate, prof)
+	// Confirm elaborated IR binds spread base via IRLet and preserves field `b` via IRField.
+	retIR, ok := mod.Refrains[0].Body.(*spec.IRReturn)
+	if !ok {
+		t.Fatalf("expected IRReturn, got %T", mod.Refrains[0].Body)
+	}
+	letIR, ok := retIR.Value.(*spec.IRLet)
+	if !ok {
+		t.Fatalf("expected spread IRLet preserving base, got %T", retIR.Value)
+	}
+	recIR, ok := letIR.Body.(*spec.IRRecord)
+	if !ok || len(recIR.Fields) != 2 {
+		t.Fatalf("expected IRRecord with 2 preserved fields, got %T (%+v)", letIR.Body, letIR.Body)
+	}
+
+	// Closed structural record extension preserves base fields + adds `c`.
+	extRecTy := &spec.RecordTypeExpr{
+		Fields: []spec.FieldAST{
+			{Name: "a", Type: namedT("Range", argN("0"), argN("100"))},
+			{Name: "b", Type: namedT("Bool")},
+			{Name: "c", Type: namedT("Bool")},
+		},
+		Span: sp(1),
+	}
+	fExtend := &spec.File{
+		Module: "spread_extend",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "ext",
+			Args: []spec.FieldAST{{Name: "r", Type: baseRecTy}},
+			Ret:  extRecTy,
+			Body: []spec.Stmt{&spec.ReturnStmt{
+				Value: &spec.RecordExpr{
+					Fields: []spec.RecordFieldInit{{Name: "c", Value: &spec.BoolLitExpr{Value: true, Span: sp(2)}, Span: sp(2)}},
+					Spread: ident("r"),
+					Span:   sp(2),
+				},
+				Span: sp(2),
+			}},
+			Span: sp(1),
+		}},
+	}
+	assertAdmit(t, fExtend, prof)
+
+	// Incompatible field override type rejects with F4-TYPE.
+	fBadOverride := &spec.File{
+		Module: "spread_bad_override",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "bad",
+			Args: []spec.FieldAST{{Name: "r", Type: baseRecTy}},
+			Ret:  baseRecTy,
+			Body: []spec.Stmt{&spec.ReturnStmt{
+				Value: &spec.RecordExpr{
+					Fields: []spec.RecordFieldInit{{Name: "a", Value: &spec.BoolLitExpr{Value: true, Span: sp(2)}, Span: sp(2)}},
+					Spread: ident("r"),
+					Span:   sp(2),
+				},
+				Span: sp(2),
+			}},
+			Span: sp(1),
+		}},
+	}
+	assertReject(t, fBadOverride, prof, spec.ErrType)
+
+	// Nominal record spread preserves base fields and passes Recheck.
+	fNom := &spec.File{
+		Module: "spread_nominal",
+		Decls: []spec.Decl{
+			&spec.RecordDecl{Name: "Pair", Fields: []spec.FieldAST{
+				{Name: "x", Type: namedT("Range", argN("0"), argN("10"))},
+				{Name: "y", Type: namedT("Bool")},
+			}, Span: sp(1)},
+			&spec.RefrainDecl{
+				Name: "flip_y",
+				Args: []spec.FieldAST{{Name: "p", Type: namedT("Pair")}},
+				Ret:  namedT("Pair"),
+				Body: []spec.Stmt{&spec.ReturnStmt{
+					Value: &spec.RecordExpr{
+						TypeName: "Pair",
+						Fields:   []spec.RecordFieldInit{{Name: "y", Value: &spec.BoolLitExpr{Value: false, Span: sp(2)}, Span: sp(2)}},
+						Spread:   ident("p"),
+						Span:     sp(2),
+					},
+					Span: sp(2),
+				}},
+				Span: sp(2),
+			},
+		},
+	}
+	assertAdmit(t, fNom, prof)
+}
+
+func TestFinSubtypeQuantity(t *testing.T) {
+	prof := spec.DefaultProfile()
+
+	// Admit Fin<10> <= Range<0, 9> and Fin<10> <= UInt (passes both Check and Recheck).
+	fConstOK := &spec.File{
+		Module: "fin_const_ok",
+		Decls: []spec.Decl{
+			&spec.RefrainDecl{
+				Name: "to_range",
+				Args: []spec.FieldAST{{Name: "i", Type: namedT("Fin", argN("10"))}},
+				Ret:  namedT("Range", argN("0"), argN("9")),
+				Body: []spec.Stmt{&spec.ReturnStmt{Value: ident("i"), Span: sp(1)}},
+				Span: sp(1),
+			},
+			&spec.RefrainDecl{
+				Name: "to_uint",
+				Args: []spec.FieldAST{{Name: "i", Type: namedT("Fin", argN("10"))}},
+				Ret:  namedT("UInt"),
+				Body: []spec.Stmt{&spec.ReturnStmt{Value: ident("i"), Span: sp(2)}},
+				Span: sp(2),
+			},
+		},
+	}
+	assertAdmit(t, fConstOK, prof)
+
+	// Admit symbolic Fin<N> <= Range<0, N> where N <= 100.
+	fSymOK := &spec.File{
+		Module: "fin_sym_ok",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name:   "sym_range",
+			Params: []spec.BinderAST{binder("N", "Nat")},
+			Where:  []spec.PredicateAST{{Left: &spec.NatAST{Op: "var", Value: "N", Span: sp(1)}, Op: "<=", Right: &spec.NatAST{Op: "const", Value: "100", Span: sp(1)}, Span: sp(1)}},
+			Args:   []spec.FieldAST{{Name: "i", Type: namedT("Fin", argNVar("N"))}},
+			Ret:    namedT("Range", argN("0"), argNVar("N")),
+			Body:   []spec.Stmt{&spec.ReturnStmt{Value: ident("i"), Span: sp(1)}},
+			Span:   sp(1),
+		}},
+	}
+	assertAdmit(t, fSymOK, prof)
+
+	// Reject Fin<10> <= Range<1, 9> (L > 0) -> F4-BOUND.
+	fBadLow := &spec.File{
+		Module: "fin_bad_low",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "bad_low",
+			Args: []spec.FieldAST{{Name: "i", Type: namedT("Fin", argN("10"))}},
+			Ret:  namedT("Range", argN("1"), argN("9")),
+			Body: []spec.Stmt{&spec.ReturnStmt{Value: ident("i"), Span: sp(1)}},
+			Span: sp(1),
+		}},
+	}
+	assertReject(t, fBadLow, prof, spec.ErrBound)
+
+	// Reject Fin<10> <= Range<0, 8> (N > H + 1) -> F4-BOUND.
+	fBadHigh := &spec.File{
+		Module: "fin_bad_high",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "bad_high",
+			Args: []spec.FieldAST{{Name: "i", Type: namedT("Fin", argN("10"))}},
+			Ret:  namedT("Range", argN("0"), argN("8")),
+			Body: []spec.Stmt{&spec.ReturnStmt{Value: ident("i"), Span: sp(1)}},
+			Span: sp(1),
+		}},
+	}
+	assertReject(t, fBadHigh, prof, spec.ErrBound)
+
+	// Reject Fin<10> <= Quantity<ms, 0, 10> (dimension mismatch) -> F4-UNIT.
+	fBadUnit := &spec.File{
+		Module: "fin_bad_unit",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "bad_unit",
+			Args: []spec.FieldAST{{Name: "i", Type: namedT("Fin", argN("10"))}},
+			Ret:  namedT("Quantity", argRaw("ms"), argN("0"), argN("10")),
+			Body: []spec.Stmt{&spec.ReturnStmt{Value: ident("i"), Span: sp(1)}},
+			Span: sp(1),
+		}},
+	}
+	assertReject(t, fBadUnit, prof, spec.ErrUnit)
+}
+
+func TestRulingAndRecourseChecks(t *testing.T) {
+	prof := spec.DefaultProfile()
+
+	rulingDecls := func(recourseType spec.TypeExpr) []spec.Decl {
+		return []spec.Decl{
+			&spec.ChoiceDecl{Name: "Step", Variants: []spec.VariantAST{
+				{Name: "Retry", Span: sp(1)},
+				{Name: "EscalateOps", Span: sp(1)},
+			}, Span: sp(1)},
+			&spec.ChoiceDecl{
+				Name:   "Verdict",
+				Params: []spec.BinderAST{binder("G", "Data"), binder("W", "Data"), binder("E", "Data")},
+				Variants: []spec.VariantAST{
+					{Name: "Grant", Payload: []spec.PayloadAST{{Type: namedT("G")}}, Span: sp(2)},
+					{Name: "Deny", Span: sp(2)},
+					{Name: "Defer", Payload: []spec.PayloadAST{{Type: namedT("W")}}, Span: sp(2)},
+					{Name: "Escalate", Payload: []spec.PayloadAST{{Type: namedT("E")}}, Span: sp(2)},
+				},
+				Span: sp(2),
+			},
+			&spec.RecordDecl{
+				Name:   "Ruling",
+				Params: []spec.BinderAST{binder("G", "Data"), binder("W", "Data"), binder("E", "Data"), binder("Next", "Data"), binder("N", "Nat")},
+				Fields: []spec.FieldAST{
+					{Name: "verdict", Type: namedT("Verdict", argT(namedT("G")), argT(namedT("W")), argT(namedT("E")))},
+					{Name: "reason", Type: namedT("Utf8", argN("1"), argN("64"))},
+					{Name: "recourse", Type: recourseType},
+				},
+				Span: sp(3),
+			},
+		}
+	}
+
+	windowRulingRet := namedT("Ruling",
+		argT(namedT("Range", argN("0"), argN("100"))),
+		argT(namedT("Bool")),
+		argT(namedT("Utf8", argN("1"), argN("32"))),
+		argT(namedT("Step")),
+		argN("2"),
+	)
+
+	// 1. Valid ruling with recourse note + grant / deny / defer / escalate admits & passes Recheck.
+	fOK := &spec.File{
+		Module: "ruling_ok",
+		Decls: append(rulingDecls(namedT("Window", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			IsDecision: true,
+			Name:       "judge",
+			Args:       []spec.FieldAST{{Name: "ok", Type: namedT("Bool")}},
+			Ret:        windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.RecourseNoteStmt{Value: ident("Retry"), Span: sp(4)},
+				&spec.IfStmt{
+					Cond: ident("ok"),
+					Then: []spec.Stmt{
+						&spec.RulingStmt{Kind: "grant", Payload: intLit("80", ""), Reason: &spec.StringLitExpr{Value: "approved", Span: sp(5)}, Span: sp(5)},
+					},
+					Else: []spec.Stmt{
+						&spec.RulingStmt{Kind: "deny", Reason: &spec.StringLitExpr{Value: "rejected", Span: sp(6)}, Span: sp(6)},
+					},
+					Span: sp(5),
+				},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertAdmit(t, fOK, prof)
+
+	// 2. Wrong payload type on `grant` -> F4-TYPE.
+	fBadPayload := &spec.File{
+		Module: "ruling_bad_payload",
+		Decls: append(rulingDecls(namedT("Window", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			Name: "judge",
+			Ret:  windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.RulingStmt{Kind: "grant", Payload: &spec.BoolLitExpr{Value: true, Span: sp(4)}, Reason: &spec.StringLitExpr{Value: "bad", Span: sp(4)}, Span: sp(4)},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertReject(t, fBadPayload, prof, spec.ErrType)
+
+	// 3. Payload on nullary `deny` -> F4-TYPE.
+	fDenyPayload := &spec.File{
+		Module: "ruling_deny_payload",
+		Decls: append(rulingDecls(namedT("Window", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			Name: "judge",
+			Ret:  windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.RulingStmt{Kind: "deny", Payload: intLit("1", ""), Reason: &spec.StringLitExpr{Value: "bad", Span: sp(4)}, Span: sp(4)},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertReject(t, fDenyPayload, prof, spec.ErrType)
+
+	// 4. Missing required `because` reason -> F4-TYPE.
+	fMissingReason := &spec.File{
+		Module: "ruling_missing_reason",
+		Decls: append(rulingDecls(namedT("Window", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			Name: "judge",
+			Ret:  windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.RulingStmt{Kind: "deny", Span: sp(4)},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertReject(t, fMissingReason, prof, spec.ErrType)
+
+	// 5. Wrong recourse element type -> F4-TYPE.
+	fBadRecourseElem := &spec.File{
+		Module: "ruling_bad_recourse_elem",
+		Decls: append(rulingDecls(namedT("Window", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			Name: "judge",
+			Ret:  windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.RecourseNoteStmt{Value: &spec.BoolLitExpr{Value: true, Span: sp(4)}, Span: sp(4)},
+				&spec.RulingStmt{Kind: "deny", Reason: &spec.StringLitExpr{Value: "no", Span: sp(5)}, Span: sp(5)},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertReject(t, fBadRecourseElem, prof, spec.ErrType)
+
+	// 6. Recourse count below NonEmpty lower bound (0 < 1) -> F4-BOUND.
+	fNonEmptyUnderflow := &spec.File{
+		Module: "ruling_nonempty_underflow",
+		Decls: append(rulingDecls(namedT("NonEmpty", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			Name: "judge",
+			Ret:  windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.RulingStmt{Kind: "deny", Reason: &spec.StringLitExpr{Value: "no", Span: sp(4)}, Span: sp(4)},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertReject(t, fNonEmptyUnderflow, prof, spec.ErrBound)
+
+	// 7. Recourse count exceeding Window upper bound (3 > 2) -> F4-BOUND.
+	fOverflow := &spec.File{
+		Module: "ruling_recourse_overflow",
+		Decls: append(rulingDecls(namedT("Window", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			Name: "judge",
+			Ret:  windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.RecourseNoteStmt{Value: ident("Retry"), Span: sp(4)},
+				&spec.RecourseNoteStmt{Value: ident("Retry"), Span: sp(5)},
+				&spec.RecourseNoteStmt{Value: ident("EscalateOps"), Span: sp(6)},
+				&spec.RulingStmt{Kind: "deny", Reason: &spec.StringLitExpr{Value: "no", Span: sp(7)}, Span: sp(7)},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertReject(t, fOverflow, prof, spec.ErrBound)
+
+	// 8. IFC leak: secret-conditioned ruling returning into Public Ruling -> F4-FLOW.
+	fFlowLeak := &spec.File{
+		Module: "ruling_flow_leak",
+		Decls: append(rulingDecls(namedT("Window", argT(namedT("Next")), argNVar("N"))), &spec.RefrainDecl{
+			Name: "judge",
+			Args: []spec.FieldAST{{Name: "secret", Type: &spec.LabeledTypeExpr{Inner: namedT("Bool"), Label: spec.LabelAST{Readers: []string{"alice"}, Span: sp(4)}, Span: sp(4)}}},
+			Ret:  windowRulingRet,
+			Body: []spec.Stmt{
+				&spec.IfStmt{
+					Cond: ident("secret"),
+					Then: []spec.Stmt{&spec.RulingStmt{Kind: "grant", Payload: intLit("1", ""), Reason: &spec.StringLitExpr{Value: "ok", Span: sp(5)}, Span: sp(5)}},
+					Else: []spec.Stmt{&spec.RulingStmt{Kind: "deny", Reason: &spec.StringLitExpr{Value: "no", Span: sp(6)}, Span: sp(6)}},
+					Span: sp(5),
+				},
+			},
+			Span: sp(4),
+		}),
+	}
+	assertReject(t, fFlowLeak, prof, spec.ErrFlow)
+}
+
+func TestPartitionCallbackAndLengthSum(t *testing.T) {
+	prof := spec.DefaultProfile()
+	elemTy := namedT("Range", argN("0"), argN("10"))
+	goodPred := &spec.ClosureExpr{
+		Params: []spec.FieldAST{{Name: "x", Type: elemTy}},
+		Body:   &spec.BoolLitExpr{Value: true, Span: sp(2)},
+		Span:   sp(2),
+	}
+
+	// 1. Existential length-sum witness `exists K: Nat where K <= N . (Vec<T, K>, Vec<T, N - K>)`
+	// admitted and rechecked!
+	kLeqN := spec.PredicateAST{
+		Left:  &spec.NatAST{Op: "var", Value: "K", Span: sp(1)},
+		Op:    "<=",
+		Right: &spec.NatAST{Op: "var", Value: "N", Span: sp(1)},
+		Span:  sp(1),
+	}
+	nMinusK := spec.StaticArgAST{
+		Nat: &spec.NatAST{
+			Op:    "-",
+			Left:  &spec.NatAST{Op: "var", Value: "N", Span: sp(1)},
+			Right: &spec.NatAST{Op: "var", Value: "K", Span: sp(1)},
+			Span:  sp(1),
+		},
+		Span: sp(1),
+	}
+	existsPartRet := &spec.ExistsTypeExpr{
+		Binder: binder("K", "Nat"),
+		Where:  []spec.PredicateAST{kLeqN},
+		Body: &spec.TupleTypeExpr{
+			Elems: []spec.TypeExpr{
+				namedT("Vec", argT(elemTy), argNVar("K")),
+				namedT("Vec", argT(elemTy), nMinusK),
+			},
+			Span: sp(1),
+		},
+		Span: sp(1),
+	}
+	fExistsOK := &spec.File{
+		Module: "part_exists_ok",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name:   "split_vec",
+			Params: []spec.BinderAST{binder("N", "Nat")},
+			Args:   []spec.FieldAST{{Name: "xs", Type: namedT("Vec", argT(elemTy), argNVar("N"))}},
+			Ret:    existsPartRet,
+			Body: []spec.Stmt{
+				&spec.ReturnStmt{Value: call("partition", ident("xs"), goodPred), Span: sp(2)},
+			},
+			Span: sp(1),
+		}},
+	}
+	assertAdmit(t, fExistsOK, prof)
+
+	// 2. Tuple-typed partition returning (Window<T, 4>, Window<T, 4>) admits & passes Recheck.
+	fTupleOK := &spec.File{
+		Module: "part_tuple_ok",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "split_win",
+			Args: []spec.FieldAST{{Name: "xs", Type: namedT("Vec", argT(elemTy), argN("4"))}},
+			Ret: &spec.TupleTypeExpr{
+				Elems: []spec.TypeExpr{
+					namedT("Window", argT(elemTy), argN("4")),
+					namedT("Window", argT(elemTy), argN("4")),
+				},
+				Span: sp(1),
+			},
+			Body: []spec.Stmt{
+				&spec.ReturnStmt{Value: call("partition", ident("xs"), goodPred), Span: sp(2)},
+			},
+			Span: sp(1),
+		}},
+	}
+	assertAdmit(t, fTupleOK, prof)
+
+	// 3. Reject wrong length-sum witness `(Vec<T, K>, Vec<T, N>)` instead of `N - K` -> F4-BOUND.
+	badSumRet := &spec.ExistsTypeExpr{
+		Binder: binder("K", "Nat"),
+		Where:  []spec.PredicateAST{kLeqN},
+		Body: &spec.TupleTypeExpr{
+			Elems: []spec.TypeExpr{
+				namedT("Vec", argT(elemTy), argNVar("K")),
+				namedT("Vec", argT(elemTy), argNVar("N")),
+			},
+			Span: sp(1),
+		},
+		Span: sp(1),
+	}
+	fBadSum := &spec.File{
+		Module: "part_bad_sum",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name:   "bad_split",
+			Params: []spec.BinderAST{binder("N", "Nat")},
+			Args:   []spec.FieldAST{{Name: "xs", Type: namedT("Vec", argT(elemTy), argNVar("N"))}},
+			Ret:    badSumRet,
+			Body: []spec.Stmt{
+				&spec.ReturnStmt{Value: call("partition", ident("xs"), goodPred), Span: sp(2)},
+			},
+			Span: sp(1),
+		}},
+	}
+	assertReject(t, fBadSum, prof, spec.ErrBound)
+
+	// 4. Reject Once predicate -> F4-USE.
+	oncePred := &spec.ClosureExpr{
+		Once:   true,
+		Params: []spec.FieldAST{{Name: "x", Type: elemTy}},
+		Body:   &spec.BoolLitExpr{Value: true, Span: sp(2)},
+		Span:   sp(2),
+	}
+	fOnce := &spec.File{
+		Module: "part_once",
+		Decls: []spec.Decl{&spec.RefrainDecl{
+			Name: "bad_once",
+			Args: []spec.FieldAST{{Name: "xs", Type: namedT("Vec", argT(elemTy), argN("4"))}},
+			Ret:  namedT("Unit"),
+			Body: []spec.Stmt{
+				&spec.BindStmt{Pattern: &spec.WildPat{Span: sp(2)}, Value: call("partition", ident("xs"), oncePred), Span: sp(2)},
+			},
+			Span: sp(1),
+		}},
+	}
+	assertReject(t, fOnce, prof, spec.ErrUse)
+
+	// 5. Reject predicate with wrong arity (2 params), wrong param type (Bool), and non-Bool return (UInt) -> F4-TYPE.
+	badPreds := []struct {
+		name string
+		pred *spec.ClosureExpr
+	}{
+		{
+			name: "wrong_arity",
+			pred: &spec.ClosureExpr{
+				Params: []spec.FieldAST{{Name: "x", Type: elemTy}, {Name: "y", Type: elemTy}},
+				Body:   &spec.BoolLitExpr{Value: true, Span: sp(2)},
+				Span:   sp(2),
+			},
+		},
+		{
+			name: "wrong_param_type",
+			pred: &spec.ClosureExpr{
+				Params: []spec.FieldAST{{Name: "x", Type: namedT("Bool")}},
+				Body:   &spec.BoolLitExpr{Value: true, Span: sp(2)},
+				Span:   sp(2),
+			},
+		},
+		{
+			name: "non_bool_return",
+			pred: &spec.ClosureExpr{
+				Params: []spec.FieldAST{{Name: "x", Type: elemTy}},
+				Body:   intLit("1", ""),
+				Span:   sp(2),
+			},
+		},
+	}
+	for _, tc := range badPreds {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &spec.File{
+				Module: "part_" + tc.name,
+				Decls: []spec.Decl{&spec.RefrainDecl{
+					Name: "bad_cb",
+					Args: []spec.FieldAST{{Name: "xs", Type: namedT("Vec", argT(elemTy), argN("4"))}},
+					Ret:  namedT("Unit"),
+					Body: []spec.Stmt{
+						&spec.BindStmt{Pattern: &spec.WildPat{Span: sp(2)}, Value: call("partition", ident("xs"), tc.pred), Span: sp(2)},
+					},
+					Span: sp(1),
+				}},
+			}
+			assertReject(t, f, prof, spec.ErrType)
+		})
+	}
+}
