@@ -2,7 +2,6 @@ package codegen
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -38,6 +37,8 @@ type JSOptions struct {
 	SourceMap bool
 	// SourceFile overrides the source file path recorded in the source map.
 	SourceFile string
+	// OutputFile records the generated filename in the source map "file" field.
+	OutputFile string
 	// SourceDigest optionally overrides the embedded SOURCE_SHA256 digest.
 	SourceDigest string
 	// MaxFiniteEnum overrides the finite lookup table ceiling.
@@ -148,7 +149,7 @@ type jsLibEmitter struct {
 	curRet    spec.Type
 	tmpSeq    int
 
-	srcLines []jsSourceMapEntry
+	sm *SourceMapBuilder
 }
 
 type jsSourceMapEntry struct {
@@ -188,6 +189,19 @@ func newJSLibEmitter(mod *spec.ModuleIR, plan *BackendPlan, opt JSOptions) *jsLi
 	for _, ref := range mod.Refrains {
 		e.refrains[ref.Name] = ref
 	}
+	if opt.SourceMap {
+		srcName := opt.SourceFile
+		if srcName == "" && mod.Source != nil && mod.Source.Name != "" {
+			srcName = mod.Source.Name
+		}
+		if srcName == "" {
+			srcName = "module.fari"
+		}
+		e.sm = NewSourceMapBuilder(srcName)
+		if opt.OutputFile != "" {
+			e.sm.SetFile(opt.OutputFile)
+		}
+	}
 	return e
 }
 
@@ -212,11 +226,23 @@ func (e *jsLibEmitter) freshTmp() string {
 }
 
 func (e *jsLibEmitter) recordMapSpan(sp spec.Span) {
-	if !e.opt.SourceMap || sp.Start.Line <= 0 {
+	e.recordMapSpanNamed(sp, "")
+}
+
+func (e *jsLibEmitter) recordMapSpanNamed(sp spec.Span, name string) {
+	if !e.opt.SourceMap || e.sm == nil || sp.Start.Line <= 0 {
 		return
 	}
-	genLine := bytes.Count(e.body.Bytes(), []byte("\n"))
-	e.srcLines = append(e.srcLines, jsSourceMapEntry{genLine: genLine, srcLine: sp.Start.Line - 1})
+	if e.opt.SourceFile != "" {
+		sp.File = e.opt.SourceFile
+	}
+	b := e.body.Bytes()
+	genLine := bytes.Count(b, []byte("\n"))
+	genCol := len(b)
+	if lastNL := bytes.LastIndexByte(b, '\n'); lastNL >= 0 {
+		genCol = len(b) - lastNL - 1
+	}
+	e.sm.AddSpan(genLine, genCol, sp, name)
 }
 
 func (e *jsLibEmitter) emitAll() *spec.Diag {
@@ -226,6 +252,7 @@ func (e *jsLibEmitter) emitAll() *spec.Diag {
 	e.emitTypesAndRecords()
 	e.emitPacked1Codecs()
 	for _, ref := range e.mod.Refrains {
+		e.recordMapSpanNamed(ref.Span, jsCamelIdent(ref.Name))
 		if d := e.emitRefrain(ref); d != nil {
 			return d
 		}
@@ -313,87 +340,20 @@ func (e *jsLibEmitter) finish() *JSOutput {
 	if e.opt.EmitDTS {
 		res.DTS = e.dts.Bytes()
 	}
-	if e.opt.SourceMap {
-		srcName := e.opt.SourceFile
-		if srcName == "" && e.mod.Source != nil && e.mod.Source.Name != "" {
-			srcName = e.mod.Source.Name
-		}
-		if srcName == "" {
-			srcName = "module.fari"
-		}
-		res.SourceMap = buildVLQSourceMap(srcName, headerLines, e.srcLines)
+	if e.opt.SourceMap && e.sm != nil {
+		res.SourceMap = e.sm.BuildJSON(headerLines)
 	}
 	return res
 }
 
 // buildVLQSourceMap encodes line mappings into a standard Source Map v3 JSON payload.
+// Retained as a thin compatibility wrapper around SourceMapBuilder (sourcemap.go).
 func buildVLQSourceMap(sourceFile string, headerOffset int, entries []jsSourceMapEntry) []byte {
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].genLine < entries[j].genLine
-	})
-	var mappings strings.Builder
-	prevGenLine := 0
-	prevSrcLine := 0
-	firstInLine := true
+	smb := NewSourceMapBuilder(sourceFile)
 	for _, ent := range entries {
-		gl := ent.genLine + headerOffset
-		if gl < prevGenLine {
-			continue
-		}
-		for prevGenLine < gl {
-			mappings.WriteByte(';')
-			prevGenLine++
-			firstInLine = true
-		}
-		if !firstInLine {
-			mappings.WriteByte(',')
-		}
-		// (genCol=0, srcIdx=0, srcLineDelta, srcCol=0)
-		writeVLQ(&mappings, 0)
-		writeVLQ(&mappings, 0)
-		writeVLQ(&mappings, ent.srcLine-prevSrcLine)
-		writeVLQ(&mappings, 0)
-		prevSrcLine = ent.srcLine
-		firstInLine = false
+		smb.AddLineMapping(ent.genLine, ent.srcLine)
 	}
-	payload := struct {
-		Version  int      `json:"version"`
-		Sources  []string `json:"sources"`
-		Names    []string `json:"names"`
-		Mappings string   `json:"mappings"`
-	}{
-		Version:  3,
-		Sources:  []string{sourceFile},
-		Names:    []string{},
-		Mappings: mappings.String(),
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(payload)
-	return buf.Bytes()
-}
-
-const vlqAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-func writeVLQ(b *strings.Builder, v int) {
-	var vlq uint64
-	if v < 0 {
-		vlq = uint64((-v)<<1) | 1
-	} else {
-		vlq = uint64(v) << 1
-	}
-	for {
-		digit := vlq & 31
-		vlq >>= 5
-		if vlq > 0 {
-			digit |= 32
-		}
-		b.WriteByte(vlqAlphabet[digit])
-		if vlq == 0 {
-			break
-		}
-	}
+	return smb.BuildJSON(headerOffset)
 }
 
 func jsQuote(s string) string {

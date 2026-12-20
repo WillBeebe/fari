@@ -125,25 +125,42 @@ func TestEmitJSLibraryStreamPolicyDeterminismAndTables(t *testing.T) {
 			}
 		}
 
-		// Verify valid Source Map v3 JSON with non-empty VLQ mappings.
-		var sm struct {
-			Version  int      `json:"version"`
-			Sources  []string `json:"sources"`
-			Names    []string `json:"names"`
-			Mappings string   `json:"mappings"`
-		}
+		// Verify valid Source Map v3 JSON with decodable VLQ mappings mapped from spec.Span.
+		var sm SourceMapV3
 		if err := json.Unmarshal(out1.SourceMap, &sm); err != nil {
 			t.Fatalf("format=%s invalid sourcemap JSON: %v", format, err)
 		}
 		if sm.Version != 3 || len(sm.Sources) != 1 || sm.Sources[0] != "stream_policy.fari" || sm.Mappings == "" {
 			t.Fatalf("format=%s unexpected sourcemap payload: %+v", format, sm)
 		}
+		segs, err := sm.DecodeMappings()
+		if err != nil {
+			t.Fatalf("format=%s DecodeMappings failed: %v", format, err)
+		}
+		if len(segs) == 0 {
+			t.Fatalf("format=%s expected at least one decoded mapping segment", format)
+		}
+		foundNamed := false
+		for _, seg := range segs {
+			if seg.Span.Start.Line <= 0 || seg.Span.Start.Col <= 0 {
+				t.Fatalf("format=%s invalid decoded span: %+v", format, seg)
+			}
+			if seg.Name == "checkFrame" {
+				foundNamed = true
+			}
+		}
+		if !foundNamed {
+			t.Errorf("format=%s expected named checkFrame segment in source map, got names=%v", format, sm.Names)
+		}
 	}
 
-	// Verify non-LUT mode omits packed TypedArray LUTs and compiles cleanly.
+	// Verify non-LUT mode omits packed TypedArray LUTs, defaults SourceMap off, and compiles cleanly.
 	noLUT, diag := EmitJSLibrary(mod, JSOptions{Format: JSFormatESM, OptimizeTable: false})
 	if diag != nil {
 		t.Fatalf("OptimizeTable=false emit failed: %v", diag)
+	}
+	if len(noLUT.SourceMap) != 0 {
+		t.Fatalf("SourceMap defaulted on; expected empty bytes")
 	}
 	assertSafeJSOutput(t, noLUT.Code)
 	if strings.Contains(string(noLUT.Code), "_LUT_") {
