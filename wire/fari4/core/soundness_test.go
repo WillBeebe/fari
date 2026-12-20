@@ -2085,6 +2085,34 @@ func TestPhase3a4UnifyHullDAGCycleAndWiredHooks(t *testing.T) {
 				t.Fatalf("expected F4-BOUND on step 4 (10 <= ?M after 3 <= ?N pinned ?M=5), got %v", d)
 			}
 		}
+		// Exact 4-step Nat sequence from #103 (Case 1 reading h.lower, curLo <= lhsVal):
+		//   (1) ?M <= ?N; (2) 3 <= ?M; (3) 5 <= ?N (pins ?M=3); (4) 10 <= ?M -> F4-BOUND!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			mMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			mVar := spec.NatVar(fmt.Sprintf("?n%d", mMeta.ID))
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			rM := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: mVar}
+			rN := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			r3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(3)}
+			r5 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(5)}
+			r10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(rM, rN, k, nil, sp(45)); d != nil {
+				t.Fatalf("step 1 (?M <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r3, rM, k, nil, sp(46)); d != nil {
+				t.Fatalf("step 2 (3 <= ?M) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r5, rN, k, nil, sp(47)); d != nil {
+				t.Fatalf("step 3 (5 <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r10, rM, k, nil, sp(48)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND on step 4 (10 <= ?M after 5 <= ?N pinned ?M=3), got %v", d)
+			}
+		}
 
 		// Rework regression 2f (Defect 2): nested-meta hull pinning in constrainLabelFlow.
 		// 4-step sequence (subLbl hull branch checking h.sub <= supVal):
@@ -2145,6 +2173,36 @@ func TestPhase3a4UnifyHullDAGCycleAndWiredHooks(t *testing.T) {
 			}
 			if _, _, d := c2.isSubtype(tBC, tL1, k, nil, sp(44)); d == nil || d.Code != spec.ErrFlow {
 				t.Fatalf("expected F4-FLOW on step 4 (Bool@{bob,carol} <= Bool@?l1 after ?l2 meet pinned ?l1={alice,bob}), got %v", d)
+			}
+		}
+		// Exact 4-step Label sequence from #103:
+		//   (1) Bool@?l1 <= Bool@?l2
+		//   (2) Bool@{alice,bob} <= Bool@?l1
+		//   (3) Bool@{alice,carol} <= Bool@?l2 (pins ?l1 = {alice,bob})
+		//   (4) Bool@{carol} <= Bool@?l1 -> F4-FLOW!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			l1Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			l2Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			b := &spec.TPrim{Kind: spec.PrimBool}
+			tL1 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l1Meta.ID))}
+			tL2 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l2Meta.ID))}
+			tAB := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice", "bob")}
+			tAC := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice", "carol")}
+			tC := &spec.TLabeled{Inner: b, Label: spec.SetLabel("carol")}
+
+			if _, _, d := c2.isSubtype(tL1, tL2, k, nil, sp(49)); d != nil {
+				t.Fatalf("step 1 (Bool@?l1 <= Bool@?l2) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tAB, tL1, k, nil, sp(50)); d != nil {
+				t.Fatalf("step 2 (Bool@{alice,bob} <= Bool@?l1) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tAC, tL2, k, nil, sp(51)); d != nil {
+				t.Fatalf("step 3 (Bool@{alice,carol} <= Bool@?l2) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tC, tL1, k, nil, sp(52)); d == nil || d.Code != spec.ErrFlow {
+				t.Fatalf("expected F4-FLOW on step 4 (Bool@{carol} <= Bool@?l1 after ?l2 meet pinned ?l1={alice,bob}), got %v", d)
 			}
 		}
 	})
