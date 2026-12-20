@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/fari/wire/fari4/internal/guidefixture"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -893,12 +894,7 @@ func TestGuideAdapterSemanticsT08_01_05_06(t *testing.T) {
 }
 
 func TestGuideBundleParity3700(t *testing.T) {
-	bundlePath := "/usr/local/google/home/wbeebe/repos/nectere/internal/modelguide/bundle.json"
-	data, err := os.ReadFile(bundlePath)
-	if err != nil {
-		t.Skipf("Nectere modelguide bundle not present at %s: %v", bundlePath, err)
-	}
-	bundle, err := ParseGuideBundleJSON(data)
+	bundle, err := ParseGuideBundleJSON(guidefixture.Read(t))
 	if err != nil {
 		t.Fatalf("ParseGuideBundleJSON: %v", err)
 	}
