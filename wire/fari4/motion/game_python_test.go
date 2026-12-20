@@ -34,6 +34,7 @@ func TestGamePythonDifferentialParityWithGo(t *testing.T) {
 export game sample
 state cells[4]
 state bias = 1.5
+state n = 7
 fn start()
   set cells(0) = 1
   set cells(1) = -7 % 3
@@ -72,6 +73,36 @@ end
 fn atan2_var_neg_zero(z)
   return atan2(0, -z)
 end
+fn s_n()
+  return n + 1
+end
+fn a_cells()
+  return cells(0) + 2
+end
+fn ceil_neg(x)
+  return ceil(x)
+end
+fn floor_neg_zero(z)
+  return floor(-z)
+end
+fn pow_neg_inf_sign()
+  return choose(pow(0-10, 1001) < 0, 1, 2)
+end
+fn pow_neg_zero_odd_sign(z)
+  return choose(pow(-z, -1) < 0, 1, 2)
+end
+fn min_pow_neg_inf()
+  return min(pow(0-10, 1001), 5)
+end
+fn min_neg_zero(z)
+  return min(-z, 0)
+end
+fn min_pos_neg_zero(z)
+  return min(0, -z)
+end
+fn max_pos_neg_zero(z)
+  return max(0, -z)
+end
 fn div_check(a, b)
   return a / b
 end
@@ -93,10 +124,10 @@ fn empty_blocks(x)
   end
   return x
 end
-fn sum_twice(n)
+fn sum_twice(limit)
   var acc = 0
   repeat i 4
-    when i < n
+    when i < limit
       set acc = acc + i
     end
   end
@@ -204,6 +235,16 @@ func main() {
 	v, e = m.PowNanEdges(0); record(&out, "pow_nan_edges", v, e)
 	v, e = m.Atan2NegZero(0); record(&out, "atan2_neg_zero", v, e)
 	v, e = m.Atan2VarNegZero(0); record(&out, "atan2_var_neg_zero", v, e)
+	v, e = m.SN(); record(&out, "s_n_method", v, e)
+	v, e = m.ACells(); record(&out, "a_cells_method", v, e)
+	v, e = m.CeilNeg(-0.5); record(&out, "ceil_-0.5", v, e)
+	v, e = m.FloorNegZero(0); record(&out, "floor_-z", v, e)
+	v, e = m.PowNegInfSign(); record(&out, "pow_-10_1001_lt0", v, e)
+	v, e = m.PowNegZeroOddSign(0); record(&out, "pow_-z_-1_lt0", v, e)
+	v, e = m.MinPowNegInf(); record(&out, "min_pow_-10_1001", v, e)
+	v, e = m.MinNegZero(0); record(&out, "min_-z_0", v, e)
+	v, e = m.MinPosNegZero(0); record(&out, "min_0_-z", v, e)
+	v, e = m.MaxPosNegZero(0); record(&out, "max_0_-z", v, e)
 	v, e = m.DeepAdd(); record(&out, "deep_add", v, e)
 	v, e = m.DeepAnd(); record(&out, "deep_and", v, e)
 	v, e = m.DeepOr(); record(&out, "deep_or", v, e)
@@ -271,6 +312,16 @@ rec("pow_overflow", lambda: m.safe_pow(10, 400))
 rec("pow_nan_edges", lambda: m.pow_nan_edges(0))
 rec("atan2_neg_zero", lambda: m.atan2_neg_zero(0))
 rec("atan2_var_neg_zero", lambda: m.atan2_var_neg_zero(0))
+rec("s_n_method", lambda: m.s_n())
+rec("a_cells_method", lambda: m.a_cells())
+rec("ceil_-0.5", lambda: m.ceil_neg(-0.5))
+rec("floor_-z", lambda: m.floor_neg_zero(0))
+rec("pow_-10_1001_lt0", lambda: m.pow_neg_inf_sign())
+rec("pow_-z_-1_lt0", lambda: m.pow_neg_zero_odd_sign(0))
+rec("min_pow_-10_1001", lambda: m.min_pow_neg_inf())
+rec("min_-z_0", lambda: m.min_neg_zero(0))
+rec("min_0_-z", lambda: m.min_pos_neg_zero(0))
+rec("max_0_-z", lambda: m.max_pos_neg_zero(0))
 rec("deep_add", lambda: m.deep_add())
 rec("deep_and", lambda: m.deep_and())
 rec("deep_or", lambda: m.deep_or())

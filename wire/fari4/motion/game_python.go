@@ -223,8 +223,8 @@ func (b *pyGameBuilder) line(line string) error {
 				}
 				b.storage += n
 				b.arrays[m[1]] = n
-				b.calls[m[1]] = callable{js: "self.a_" + m[1], arity: 1, array: true}
-				fmt.Fprintf(&b.fields, "        self.a_%s: list[float] = [0.0] * %d\n", m[1], n)
+				b.calls[m[1]] = callable{js: "self._a_" + m[1], arity: 1, array: true}
+				fmt.Fprintf(&b.fields, "        self._a_%s: list[float] = [0.0] * %d\n", m[1], n)
 				return nil
 			}
 			return b.bindState(rest)
@@ -300,7 +300,7 @@ func (b *pyGameBuilder) line(line string) error {
 			if err != nil {
 				return err
 			}
-			b.emitFn("self._put(self.a_%s, %s, %s)", m[1], idx, v)
+			b.emitFn("self._put(self._a_%s, %s, %s)", m[1], idx, v)
 		} else if b.mutable[lhs] {
 			b.emitFn("%s = self._finite(%s)", b.vars[lhs], v)
 		} else {
@@ -348,9 +348,9 @@ func (b *pyGameBuilder) bindState(rest string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(&b.fields, "        self.s_%s: float = 0.0\n", n)
-	fmt.Fprintf(&b.initBody, "        self.s_%s = self._finite(%s)\n", n, x)
-	b.vars[n] = "self.s_" + n
+	fmt.Fprintf(&b.fields, "        self._s_%s: float = 0.0\n", n)
+	fmt.Fprintf(&b.initBody, "        self._s_%s = self._finite(%s)\n", n, x)
+	b.vars[n] = "self._s_" + n
 	b.mutable[n] = true
 	return nil
 }
@@ -503,12 +503,16 @@ def _fmod(a: float, b: float) -> float:
 def _min(a: float, b: float) -> float:
     if math.isnan(a) or math.isnan(b):
         return math.nan
+    if a == b:
+        return a if math.copysign(1.0, a) < math.copysign(1.0, b) else b
     return a if a < b else b
 
 
 def _max(a: float, b: float) -> float:
     if math.isnan(a) or math.isnan(b):
         return math.nan
+    if a == b:
+        return a if math.copysign(1.0, a) > math.copysign(1.0, b) else b
     return a if a > b else b
 
 
@@ -555,13 +559,15 @@ def _sqrt(x: float) -> float:
 def _floor(x: float) -> float:
     if math.isnan(x) or math.isinf(x):
         return x
-    return float(math.floor(x))
+    r = float(math.floor(x))
+    return math.copysign(r, x) if r == 0.0 else r
 
 
 def _ceil(x: float) -> float:
     if math.isnan(x) or math.isinf(x):
         return x
-    return float(math.ceil(x))
+    r = float(math.ceil(x))
+    return math.copysign(r, x) if r == 0.0 else r
 
 
 def _sin(x: float) -> float:
@@ -576,14 +582,24 @@ def _cos(x: float) -> float:
     return math.cos(x)
 
 
+def _is_odd_int(x: float) -> bool:
+    if math.isnan(x) or math.isinf(x) or abs(x) >= 9007199254740992.0:
+        return False
+    return math.trunc(x) == x and (int(x) & 1) == 1
+
+
 def _pow(a: float, b: float) -> float:
     if a == 0.0 and b < 0.0:
+        if math.copysign(1.0, a) < 0.0 and _is_odd_int(b):
+            return -math.inf
         return math.inf
     try:
         return math.pow(a, b)
     except ValueError:
         return math.nan
     except OverflowError:
+        if a < 0.0 and _is_odd_int(b):
+            return -math.inf
         return math.inf
 `
 
