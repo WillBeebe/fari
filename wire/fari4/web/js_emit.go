@@ -201,8 +201,16 @@ func assignHydrationAnchors(a *app) *slotDepTracker {
 					}
 				}
 			case "text":
-				if inLoop && interpRe.MatchString(nd.tmpl) {
-					collectTemplateDeps(nd.tmpl, pg, loopDeps)
+				if interpRe.MatchString(nd.tmpl) {
+					if !inLoop {
+						nd.hk = nextHK("tx")
+						deps := map[string]bool{}
+						collectTemplateDeps(nd.tmpl, pg, deps)
+						tr.addSlot(nd.hk, "text", pgIdx, nd, nil, sortedKeys(deps))
+					} else {
+						nd.rhk = nextRHK()
+						collectTemplateDeps(nd.tmpl, pg, loopDeps)
+					}
 				}
 			case "form":
 				*formIdx++
@@ -286,11 +294,45 @@ func assignHydrationAnchors(a *app) *slotDepTracker {
 				} else {
 					walk(pgIdx, pg, nd.children, true, loopRHK, loopDeps, formIdx)
 				}
-			case "select":
-				if !inLoop {
-					nd.hk = nextHK("sel")
+			case "input":
+				if nd.checked != nil {
+					if !inLoop {
+						nd.hk = nextHK("chk")
+						deps := map[string]bool{}
+						collectCondDeps(nd.checked, pg, deps)
+						tr.addSlot(nd.hk, "checked", pgIdx, nd, nil, sortedKeys(deps))
+					} else {
+						nd.rhk = nextRHK()
+						collectCondDeps(nd.checked, pg, loopDeps)
+					}
 				}
-				walk(pgIdx, pg, nd.children, inLoop, loopRHK, loopDeps, formIdx)
+			case "select":
+				hasSelected := false
+				for _, opt := range nd.options {
+					if opt.selected != nil {
+						hasSelected = true
+						break
+					}
+				}
+				if hasSelected {
+					if !inLoop {
+						nd.hk = nextHK("sel")
+						deps := map[string]bool{}
+						for _, opt := range nd.options {
+							if opt.selected != nil {
+								collectCondDeps(opt.selected, pg, deps)
+							}
+						}
+						tr.addSlot(nd.hk, "selected", pgIdx, nd, nil, sortedKeys(deps))
+					} else {
+						nd.rhk = nextRHK()
+						for _, opt := range nd.options {
+							if opt.selected != nil {
+								collectCondDeps(opt.selected, pg, loopDeps)
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -720,12 +762,25 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 				w("      if (%s) { el.setAttribute('aria-current', 'page'); } else { el.removeAttribute('aria-current'); }", jsCondExpr(sl.nd.ariaCurrent, pg, ""))
 				w("      updated++;")
 			case "href":
-				w("      el.setAttribute('href', _withPrefix(ctx, %s));", jsTemplateExpr(sl.nd.href, pg, ""))
+				w("      el.setAttribute('href', _withPrefix(ctx, %s));", jsHrefTemplateExpr(sl.nd.href, pg, ""))
 				w("      updated++;")
 			case "action":
-				w("      const act = %s;", jsTemplateExpr(sl.nd.actionPath, pg, ""))
+				w("      const act = %s;", jsHrefTemplateExpr(sl.nd.actionPath, pg, ""))
 				w("      el.setAttribute('action', _withPrefix(ctx, act));")
 				w("      el.setAttribute('data-fari-action', act);")
+				w("      updated++;")
+			case "checked":
+				w("      { const on = Boolean(%s); el.checked = on; if (on) el.setAttribute('checked', ''); else el.removeAttribute('checked'); }", jsCondExpr(sl.nd.checked, pg, ""))
+				w("      updated++;")
+			case "selected":
+				w("      { const optsEl = el.options || el.children || [];")
+				for oi, opt := range sl.nd.options {
+					if opt.selected != nil {
+						w("        if (optsEl[%d]) { const on = Boolean(%s); optsEl[%d].selected = on; if (on) { optsEl[%d].setAttribute('selected', ''); el.value = %s; } else optsEl[%d].removeAttribute('selected'); }",
+							oi, jsCondExpr(opt.selected, pg, ""), oi, oi, jsSafeQuote(opt.val), oi)
+					}
+				}
+				w("      }")
 				w("      updated++;")
 			case "each":
 				nd := sl.nd
@@ -1435,6 +1490,26 @@ func jsCondExpr(c *condExpr, pg *pageDecl, loopVar string) string {
 	return fmt.Sprintf("(%s %s %s)", jsValExpr(c.lhs, pg, loopVar), op, jsValExpr(c.rhs, pg, loopVar))
 }
 
+func jsHrefTemplateExpr(tmpl string, pg *pageDecl, loopVar string) string {
+	var parts []string
+	last := 0
+	for _, loc := range interpRe.FindAllStringSubmatchIndex(tmpl, -1) {
+		if loc[0] > last {
+			parts = append(parts, jsSafeQuote(tmpl[last:loc[0]]))
+		}
+		toks, _ := tokenizeLine(tmpl[loc[2]:loc[3]])
+		parts = append(parts, "encodeURIComponent(String("+jsInterpExpr(toks, pg, loopVar)+"))")
+		last = loc[1]
+	}
+	if last < len(tmpl) {
+		parts = append(parts, jsSafeQuote(tmpl[last:]))
+	}
+	if len(parts) == 0 {
+		return `""`
+	}
+	return strings.Join(parts, " + ")
+}
+
 func jsTemplateExpr(tmpl string, pg *pageDecl, loopVar string) string {
 	var parts []string
 	last := 0
@@ -1582,7 +1657,7 @@ func emitJSNodeUpdaters(b *strings.Builder, elVar string, nd *node, pg *pageDecl
 		}
 	case "a":
 		if interpRe.MatchString(nd.href) {
-			w("    %s.setAttribute('href', _withPrefix(ctx, %s));", elVar, jsTemplateExpr(nd.href, pg, loopVar))
+			w("    %s.setAttribute('href', _withPrefix(ctx, %s));", elVar, jsHrefTemplateExpr(nd.href, pg, loopVar))
 		}
 		for _, fl := range nd.flags {
 			w("    if (%s.classList) %s.classList.toggle(%s, Boolean(%s));", elVar, elVar, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
@@ -1590,13 +1665,13 @@ func emitJSNodeUpdaters(b *strings.Builder, elVar string, nd *node, pg *pageDecl
 		if nd.ariaCurrent != nil {
 			w("    if (%s) %s.setAttribute('aria-current', 'page'); else %s.removeAttribute('aria-current');", jsCondExpr(nd.ariaCurrent, pg, loopVar), elVar, elVar)
 		}
-	case "leaf":
+	case "leaf", "text":
 		if interpRe.MatchString(nd.tmpl) {
 			w("    %s.textContent = %s;", elVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
 		}
 	case "link":
 		if interpRe.MatchString(nd.href) {
-			w("    %s.setAttribute('href', _withPrefix(ctx, %s));", elVar, jsTemplateExpr(nd.href, pg, loopVar))
+			w("    %s.setAttribute('href', _withPrefix(ctx, %s));", elVar, jsHrefTemplateExpr(nd.href, pg, loopVar))
 		}
 		if interpRe.MatchString(nd.tmpl) {
 			w("    %s.textContent = %s;", elVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
@@ -1606,10 +1681,23 @@ func emitJSNodeUpdaters(b *strings.Builder, elVar string, nd *node, pg *pageDecl
 		}
 	case "form":
 		if interpRe.MatchString(nd.actionPath) {
-			w("    const act = %s;", jsTemplateExpr(nd.actionPath, pg, loopVar))
+			w("    const act = %s;", jsHrefTemplateExpr(nd.actionPath, pg, loopVar))
 			w("    %s.setAttribute('action', _withPrefix(ctx, act));", elVar)
 			w("    %s.setAttribute('data-fari-action', act);", elVar)
 		}
+	case "input":
+		if nd.checked != nil {
+			w("    { const on = Boolean(%s); %s.checked = on; if (on) %s.setAttribute('checked', ''); else %s.removeAttribute('checked'); }", jsCondExpr(nd.checked, pg, loopVar), elVar, elVar, elVar)
+		}
+	case "select":
+		w("    { const optsEl = %s.options || %s.children || [];", elVar, elVar)
+		for oi, opt := range nd.options {
+			if opt.selected != nil {
+				w("      if (optsEl[%d]) { const on = Boolean(%s); optsEl[%d].selected = on; if (on) { optsEl[%d].setAttribute('selected', ''); %s.value = %s; } else optsEl[%d].removeAttribute('selected'); }",
+					oi, jsCondExpr(opt.selected, pg, loopVar), oi, oi, elVar, jsSafeQuote(opt.val), oi)
+			}
+		}
+		w("    }")
 	case "hidden":
 		if interpRe.MatchString(nd.tmpl) {
 			w("    const hv = %s; %s.value = hv; %s.setAttribute('value', hv);", jsTemplateExpr(nd.tmpl, pg, loopVar), elVar, elVar)
@@ -1722,10 +1810,23 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 				w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, loopVar))
 				w("%s.appendChild(%s);", pVar, v)
 			case "text":
-				w("%s.appendChild(document.createTextNode(%s));", pVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
+				if (!inRow && nd.hk != "") || (inRow && nd.rhk != "") {
+					w("const %s = _mkEl('span', false);", v)
+					if !inRow && nd.hk != "" {
+						w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+					}
+					if inRow && nd.rhk != "" {
+						w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+						emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+					}
+					w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, loopVar))
+					w("%s.appendChild(%s);", pVar, v)
+				} else {
+					w("%s.appendChild(document.createTextNode(%s));", pVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
+				}
 			case "link":
 				w("const %s = _mkEl('a', false);", v)
-				w("%s.setAttribute('href', _withPrefix(ctx, %s));", v, jsTemplateExpr(nd.href, pg, loopVar))
+				w("%s.setAttribute('href', _withPrefix(ctx, %s));", v, jsHrefTemplateExpr(nd.href, pg, loopVar))
 				if len(nd.classes) > 0 {
 					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
@@ -1743,7 +1844,7 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 				w("%s.appendChild(%s);", pVar, v)
 			case "a":
 				w("const %s = _mkEl('a', false);", v)
-				w("%s.setAttribute('href', _withPrefix(ctx, %s));", v, jsTemplateExpr(nd.href, pg, loopVar))
+				w("%s.setAttribute('href', _withPrefix(ctx, %s));", v, jsHrefTemplateExpr(nd.href, pg, loopVar))
 				if len(nd.classes) > 0 {
 					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
@@ -1765,7 +1866,7 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 			case "form":
 				w("const %s = _mkEl('form', false);", v)
 				w("%s.setAttribute('method', 'post');", v)
-				w("{ const act = %s; %s.setAttribute('action', _withPrefix(ctx, act)); %s.setAttribute('data-fari-action', act); }", jsTemplateExpr(nd.actionPath, pg, loopVar), v, v)
+				w("{ const act = %s; %s.setAttribute('action', _withPrefix(ctx, act)); %s.setAttribute('data-fari-action', act); }", jsHrefTemplateExpr(nd.actionPath, pg, loopVar), v, v)
 				if len(nd.classes) > 0 {
 					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
@@ -1847,6 +1948,13 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 				if len(nd.classes) > 0 {
 					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
+				if !inRow && nd.hk != "" {
+					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+				}
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
 				w("%s.appendChild(%s);", pVar, v)
 			case "textarea":
 				fid := fmt.Sprintf("f_%d_%s", curFormIdx, nd.inputName)
@@ -1890,12 +1998,19 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 				if len(nd.classes) > 0 {
 					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
+				if !inRow && nd.hk != "" {
+					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+				}
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
 				for oi, opt := range nd.options {
 					ov := fmt.Sprintf("%s_o%d", v, oi)
 					w("const %s = _mkEl('option', false);", ov)
 					w("%s.value = %s; %s.setAttribute('value', %s); %s.textContent = %s;", ov, jsSafeQuote(opt.val), ov, jsSafeQuote(opt.val), ov, jsSafeQuote(opt.label))
 					if opt.selected != nil {
-						w("if (%s) { %s.selected = true; %s.setAttribute('selected', ''); }", jsCondExpr(opt.selected, pg, loopVar), ov, ov)
+						w("if (%s) { %s.selected = true; %s.setAttribute('selected', ''); %s.value = %s; }", jsCondExpr(opt.selected, pg, loopVar), ov, ov, v, jsSafeQuote(opt.val))
 					}
 					w("%s.appendChild(%s);", v, ov)
 				}

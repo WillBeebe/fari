@@ -187,6 +187,11 @@ func CompileWeb(src []byte, opt CompileWebOptions) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
+	if opt.Mode != ModeSSR {
+		if nested := findNestedEach(a); nested != nil {
+			return nil, spec.NewDiag(spec.ErrTarget, nested.span, "nested each loops are not supported in %s mode (supported in ssr mode only)", opt.Mode)
+		}
+	}
 	digest := opt.SourceSHA256
 	if digest == "" {
 		sum := sha256.Sum256(src)
@@ -3601,11 +3606,20 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.emitTemplate(depth, nd.tmpl)
 		e.writeStr(depth, "</"+nd.tag+">")
 	case "text":
-		e.emitTemplate(depth, nd.tmpl)
+		if e.hydrate && (nd.hk != "" || nd.rhk != "") {
+			e.writeStr(depth, "<span")
+			e.emitHK(depth, nd.hk)
+			e.emitRHK(depth, nd.rhk)
+			e.writeStr(depth, ">")
+			e.emitTemplate(depth, nd.tmpl)
+			e.writeStr(depth, "</span>")
+		} else {
+			e.emitTemplate(depth, nd.tmpl)
+		}
 	case "link":
 		e.writeStr(depth, "<a href=\"")
 		e.emitPrefix(depth)
-		e.emitTemplate(depth, nd.href)
+		e.emitHrefTemplate(depth, nd.href)
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
@@ -3617,7 +3631,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 	case "a":
 		e.writeStr(depth, "<a href=\"")
 		e.emitPrefix(depth)
-		e.emitTemplate(depth, nd.href)
+		e.emitHrefTemplate(depth, nd.href)
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
@@ -3641,14 +3655,14 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.curFormAct = actKey
 		e.writeStr(depth, "<form method=\"post\" action=\"")
 		e.emitPrefix(depth)
-		e.emitTemplate(depth, nd.actionPath)
+		e.emitHrefTemplate(depth, nd.actionPath)
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
 		e.emitRHK(depth, nd.rhk)
 		e.emitEachKey(depth)
 		if e.hydrate {
 			e.writeStr(depth, ` data-fari-action="`)
-			e.emitTemplate(depth, nd.actionPath)
+			e.emitHrefTemplate(depth, nd.actionPath)
 			e.writeStr(depth, `"`)
 		}
 		e.emitClasses(depth, nd.classes, nil)
@@ -3675,6 +3689,8 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 			e.writeStr(depth, fmt.Sprintf(`<label for="%s">%s</label>`, fid, htmlEscapeStatic(nd.inputLabel)))
 		}
 		e.writeStr(depth, fmt.Sprintf(`<input type="%s" name="%s"`, it, nd.inputName))
+		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		if nd.inputLabel != "" || e.a.isV2 || e.hydrate {
 			e.writeStr(depth, fmt.Sprintf(` id="%s"`, fid))
 		}
@@ -3773,6 +3789,8 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 			e.writeStr(depth, fmt.Sprintf(`<label for="%s">%s</label>`, fid, htmlEscapeStatic(nd.inputLabel)))
 		}
 		e.writeStr(depth, fmt.Sprintf(`<select id="%s" name="%s"`, fid, nd.inputName))
+		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		if e.hydrate {
 			e.writeStr(depth, fmt.Sprintf(` data-fari-errid="%s"`, errID))
 		}
@@ -3990,6 +4008,55 @@ func (e *nodeEmitter) condGo(c *condExpr) string {
 		return e.valGo(c.atom)
 	}
 	return fmt.Sprintf("(%s %s %s)", e.valGo(c.lhs), c.op, e.valGo(c.rhs))
+}
+
+func findNestedEach(a *app) *node {
+	var walk func(ns []*node, inLoop bool) *node
+	walk = func(ns []*node, inLoop bool) *node {
+		for _, nd := range ns {
+			if nd.kind == "each" {
+				if inLoop {
+					return nd
+				}
+				if hit := walk(nd.children, true); hit != nil {
+					return hit
+				}
+				continue
+			}
+			if hit := walk(nd.children, inLoop); hit != nil {
+				return hit
+			}
+			if hit := walk(nd.elseNodes, inLoop); hit != nil {
+				return hit
+			}
+		}
+		return nil
+	}
+	for _, pg := range a.pages {
+		if hit := walk(pg.nodes, false); hit != nil {
+			return hit
+		}
+	}
+	return nil
+}
+
+func (e *nodeEmitter) emitHrefTemplate(depth int, tmpl string) {
+	last := 0
+	for _, loc := range interpRe.FindAllStringSubmatchIndex(tmpl, -1) {
+		if loc[0] > last {
+			e.writeStr(depth, htmlEscapeStatic(tmpl[last:loc[0]]))
+		}
+		inner, _ := tokenizeLine(tmpl[loc[2]:loc[3]])
+		escFn := "url.PathEscape"
+		if strings.Contains(tmpl[:loc[0]], "?") {
+			escFn = "url.QueryEscape"
+		}
+		e.w(depth, "buf.WriteString(html.EscapeString(%s(%s)))", escFn, e.interpGo(inner))
+		last = loc[1]
+	}
+	if last < len(tmpl) {
+		e.writeStr(depth, htmlEscapeStatic(tmpl[last:]))
+	}
 }
 
 func (e *nodeEmitter) emitTemplate(depth int, tmpl string) {
