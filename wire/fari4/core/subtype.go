@@ -102,6 +102,289 @@ func evalConstConstraint(con spec.Constraint) bool {
 	return false
 }
 
+func (c *checker) isHullNatMeta(name string) bool {
+	if !isMetaName(name) {
+		return false
+	}
+	if h := c.aux().natHulls[name]; h != nil {
+		return !h.pinned
+	}
+	_, solved := c.natMetaSol[name]
+	return !solved
+}
+
+func (c *checker) isHullLabelMeta(name string) bool {
+	if !isMetaName(name) {
+		return false
+	}
+	if h := c.aux().labelHulls[name]; h != nil {
+		return !h.pinned
+	}
+	_, solved := c.lblMetaSol[name]
+	return !solved
+}
+
+// constrainLabelFlow solves subLbl <= supLbl (reader set shrinking), computing
+// the covariant reader-set Meet hull when a label meta appears in multiple
+// subtyping constraints and checking compatibility with any upper sink bounds.
+func (c *checker) constrainLabelFlow(subLbl, supLbl spec.Label, subStr, supStr string, span spec.Span) (bool, *spec.Diag) {
+	a := c.aux()
+	// Follow meta-to-meta links without collapsing active hull metas.
+	for iter := 0; iter < 16 && supLbl.Kind == spec.LabelVar && isMetaName(supLbl.Var) && !c.isHullLabelMeta(supLbl.Var); iter++ {
+		sol, ok := c.lblMetaSol[supLbl.Var]
+		if !ok {
+			break
+		}
+		supLbl = sol
+	}
+	for iter := 0; iter < 16 && subLbl.Kind == spec.LabelVar && isMetaName(subLbl.Var) && !c.isHullLabelMeta(subLbl.Var); iter++ {
+		sol, ok := c.lblMetaSol[subLbl.Var]
+		if !ok {
+			break
+		}
+		subLbl = sol
+	}
+
+	if supLbl.Kind == spec.LabelVar && c.isHullLabelMeta(supLbl.Var) {
+		mv := supLbl.Var
+		subVal := c.resolveLabel(subLbl)
+		if subVal.Kind == spec.LabelVar && subVal.Var == mv {
+			return false, nil
+		}
+		lvl := c.namedMetaLevel(mv)
+		if d := c.checkLabelSkolemEscape(lvl, subVal, span); d != nil {
+			return false, d
+		}
+		if subVal.Kind == spec.LabelVar && isMetaName(subVal.Var) {
+			c.lowerNamedMetaLevel(subVal.Var, lvl)
+		}
+		h := a.labelHulls[mv]
+		if h == nil {
+			h = &labelHullState{}
+			a.labelHulls[mv] = h
+		}
+		nextSub := subVal
+		if h.hasSub {
+			nextSub = c.resolveLabel(h.sub).Meet(subVal)
+		}
+		if h.hasSup {
+			supBound := c.resolveLabel(h.sup)
+			if !nextSub.FlowsTo(supBound) {
+				return false, spec.NewDiag(
+					spec.ErrFlow,
+					span,
+					"information flow violation: cannot widen reader set from %s to %s",
+					nextSub, supBound,
+				).WithExpectedInferred(supStr, subStr)
+			}
+		}
+		h.hasSub = true
+		h.sub = nextSub
+		c.lblMetaSol[mv] = nextSub
+		return !subVal.Equal(nextSub), nil
+	}
+
+	if subLbl.Kind == spec.LabelVar && c.isHullLabelMeta(subLbl.Var) {
+		mv := subLbl.Var
+		supVal := c.resolveLabel(supLbl)
+		if supVal.Kind == spec.LabelVar && supVal.Var == mv {
+			return false, nil
+		}
+		lvl := c.namedMetaLevel(mv)
+		if d := c.checkLabelSkolemEscape(lvl, supVal, span); d != nil {
+			return false, d
+		}
+		if supVal.Kind == spec.LabelVar && isMetaName(supVal.Var) {
+			c.lowerNamedMetaLevel(supVal.Var, lvl)
+		}
+		h := a.labelHulls[mv]
+		if h == nil {
+			h = &labelHullState{}
+			a.labelHulls[mv] = h
+		}
+		nextSup := supVal
+		if h.hasSup {
+			nextSup = unionSinkLabels(c.resolveLabel(h.sup), supVal)
+		}
+		if h.hasSub {
+			subBound := c.resolveLabel(h.sub)
+			if !subBound.FlowsTo(nextSup) {
+				return false, spec.NewDiag(
+					spec.ErrFlow,
+					span,
+					"information flow violation: cannot widen reader set from %s to %s",
+					subBound, nextSup,
+				).WithExpectedInferred(supStr, subStr)
+			}
+		}
+		h.hasSup = true
+		h.sup = nextSup
+		if !h.hasSub {
+			c.lblMetaSol[mv] = nextSup
+		}
+		cur := c.resolveLabel(spec.VarLabel(mv))
+		return !cur.Equal(supVal), nil
+	}
+
+	subLbl = c.resolveLabel(subLbl)
+	supLbl = c.resolveLabel(supLbl)
+	if !subLbl.FlowsTo(supLbl) {
+		return false, spec.NewDiag(
+			spec.ErrFlow,
+			span,
+			"information flow violation: cannot widen reader set from %s to %s",
+			subLbl, supLbl,
+		).WithExpectedInferred(supStr, subStr)
+	}
+	return !subLbl.Equal(supLbl), nil
+}
+
+func (c *checker) natOrderedLeq(a, b spec.NatExpr, facts []spec.Constraint, span spec.Span) (bool, string) {
+	if a.Equal(b) {
+		return true, ""
+	}
+	if evalConstConstraint(spec.CLeq(a, b)) {
+		return true, ""
+	}
+	if c.deps.Bounds != nil {
+		cert, proved, _ := c.deps.Bounds.Prove(facts, spec.CLeq(a, b), c.prof, span)
+		if proved {
+			return true, c.registerProof(cert, facts, spec.CLeq(a, b))
+		}
+	}
+	return false, ""
+}
+
+// constrainNatLeq solves lhs <= rhs, performing covariant/contravariant Nat
+// interval hull solving when either side is a hull-flexible Nat meta.
+func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []spec.Constraint, span spec.Span) (bool, []string, *spec.Diag) {
+	a := c.aux()
+	// Case 1: rhs is a hull-flexible Nat meta (?hi): lower-bound hull max(lo_i) <= ?hi.
+	if mv, ok := singleNatMeta(rhs); ok && c.isHullNatMeta(mv) {
+		lhsVal := c.resolveNat(lhs, k)
+		if lmv, lok := singleNatMeta(lhsVal); lok && lmv == mv {
+			return false, nil, nil
+		}
+		if natMentions(lhsVal, mv) {
+			return false, nil, spec.NewDiag(spec.ErrBound, span, "cyclic Nat bound %s <= %s", lhsVal, mv)
+		}
+		lvl := c.namedMetaLevel(mv)
+		if d := c.checkNatSkolemEscape(lvl, lhsVal, span); d != nil {
+			return false, nil, d
+		}
+		c.lowerNatMetas(lhsVal, lvl)
+		h := a.natHulls[mv]
+		if h == nil {
+			h = &natHullState{}
+			a.natHulls[mv] = h
+		}
+		var pids []string
+		nextLower := lhsVal
+		if h.hasLower {
+			curLo := c.resolveNat(h.lower, k)
+			if curLo.Equal(lhsVal) {
+				nextLower = curLo
+			} else if ok1, pid := c.natOrderedLeq(curLo, lhsVal, facts, span); ok1 {
+				nextLower = lhsVal
+				if pid != "" {
+					pids = append(pids, pid)
+				}
+			} else if ok2, pid := c.natOrderedLeq(lhsVal, curLo, facts, span); ok2 {
+				nextLower = curLo
+				if pid != "" {
+					pids = append(pids, pid)
+				}
+			} else {
+				return false, nil, spec.NewDiag(spec.ErrBound, span, "cannot form affine upper hull of %s and %s for %s", curLo, lhsVal, mv)
+			}
+		}
+		if h.hasUpper {
+			curHi := c.resolveNat(h.upper, k)
+			if !nextLower.Equal(curHi) {
+				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(nextLower, curHi), span)
+				if !okP {
+					return false, nil, diag
+				}
+				pids = append(pids, pid)
+			}
+		}
+		h.hasLower = true
+		h.lower = nextLower
+		c.natMetaSol[mv] = nextLower
+		return !lhsVal.Equal(nextLower), pids, nil
+	}
+
+	// Case 2: lhs is a hull-flexible Nat meta (?lo): upper-bound hull ?lo <= min(hi_j).
+	if mv, ok := singleNatMeta(lhs); ok && c.isHullNatMeta(mv) {
+		rhsVal := c.resolveNat(rhs, k)
+		if rmv, rok := singleNatMeta(rhsVal); rok && rmv == mv {
+			return false, nil, nil
+		}
+		if natMentions(rhsVal, mv) {
+			return false, nil, spec.NewDiag(spec.ErrBound, span, "cyclic Nat bound %s <= %s", mv, rhsVal)
+		}
+		lvl := c.namedMetaLevel(mv)
+		if d := c.checkNatSkolemEscape(lvl, rhsVal, span); d != nil {
+			return false, nil, d
+		}
+		c.lowerNatMetas(rhsVal, lvl)
+		h := a.natHulls[mv]
+		if h == nil {
+			h = &natHullState{}
+			a.natHulls[mv] = h
+		}
+		var pids []string
+		nextUpper := rhsVal
+		if h.hasUpper {
+			curHi := c.resolveNat(h.upper, k)
+			if curHi.Equal(rhsVal) {
+				nextUpper = curHi
+			} else if ok1, pid := c.natOrderedLeq(rhsVal, curHi, facts, span); ok1 {
+				nextUpper = rhsVal
+				if pid != "" {
+					pids = append(pids, pid)
+				}
+			} else if ok2, pid := c.natOrderedLeq(curHi, rhsVal, facts, span); ok2 {
+				nextUpper = curHi
+				if pid != "" {
+					pids = append(pids, pid)
+				}
+			} else {
+				// Fall back conservatively to 0 for lower-bound interval hull if non-comparable.
+				nextUpper = spec.NatConst(0)
+			}
+		}
+		if h.hasLower {
+			curLo := c.resolveNat(h.lower, k)
+			if !curLo.Equal(nextUpper) {
+				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(curLo, nextUpper), span)
+				if !okP {
+					return false, nil, diag
+				}
+				pids = append(pids, pid)
+			}
+		}
+		h.hasUpper = true
+		h.upper = nextUpper
+		if !h.hasLower {
+			c.natMetaSol[mv] = nextUpper
+		}
+		cur := c.natMetaSol[mv]
+		return !cur.Equal(rhsVal), pids, nil
+	}
+
+	l := c.resolveNat(lhs, k)
+	r := c.resolveNat(rhs, k)
+	if l.Equal(r) {
+		return false, nil, nil
+	}
+	pid, okP, diag := c.proveConstraint(facts, spec.CLeq(l, r), span)
+	if !okP {
+		return false, nil, diag
+	}
+	return true, []string{pid}, nil
+}
+
 // isSubtype implements ONLY the Chapter 02 implicit safe subtyping rules:
 //   - Reflexivity & transitivity
 //   - Never <= T
@@ -114,38 +397,22 @@ func evalConstConstraint(con spec.Constraint) bool {
 //   - Invariant user nominals/GADTs, refs, fns, scopes, codecs, rights, states
 //   - No implicit record width conversion
 func (c *checker) isSubtype(sub, sup spec.Type, k *staticEnv, facts []spec.Constraint, span spec.Span) (bool, []string, *spec.Diag) {
-	sub = c.resolveType(sub, k)
-	sup = c.resolveType(sup, k)
+	sub = c.derefHead(sub, k)
+	sup = c.derefHead(sup, k)
 	if sub == nil || sup == nil {
 		return false, nil, nil
 	}
 
-	// Unwrap labels and check reader set shrinking (T04-11).
+	// Unwrap labels and check reader set shrinking with covariant hull solving (T04-11).
 	subInner, subLbl := spec.UnwrapLabel(sub)
 	supInner, supLbl := spec.UnwrapLabel(sup)
-	subLbl = c.resolveLabel(subLbl)
-	supLbl = c.resolveLabel(supLbl)
-
-	labelCoerced := false
-	if supLbl.Kind == spec.LabelVar && isMetaName(supLbl.Var) {
-		c.lblMetaSol[supLbl.Var] = subLbl
-		supLbl = subLbl
-	} else if subLbl.Kind == spec.LabelVar && isMetaName(subLbl.Var) {
-		c.lblMetaSol[subLbl.Var] = supLbl
-		subLbl = supLbl
-	} else if !subLbl.FlowsTo(supLbl) {
-		return false, nil, spec.NewDiag(
-			spec.ErrFlow,
-			span,
-			"information flow violation: cannot widen reader set from %s to %s",
-			subLbl, supLbl,
-		).WithExpectedInferred(sup.String(), sub.String())
-	} else if !subLbl.Equal(supLbl) {
-		labelCoerced = true
+	labelCoerced, lblDiag := c.constrainLabelFlow(subLbl, supLbl, sub.String(), sup.String(), span)
+	if lblDiag != nil {
+		return false, nil, lblDiag
 	}
 
-	subInner = c.resolveType(subInner, k)
-	supInner = c.resolveType(supInner, k)
+	subInner = c.derefHead(subInner, k)
+	supInner = c.derefHead(supInner, k)
 
 	// Reject passing offline DecodedEvent or SimulatedReceipt as a live receipt (T06-15).
 	if _, isDec := subInner.(*spec.TDecodedEvent); isDec {
@@ -169,8 +436,8 @@ func (c *checker) isSubtype(sub, sup spec.Type, k *staticEnv, facts []spec.Const
 		}
 	}
 
-	// Reflexivity.
-	if spec.EqualType(subInner, supInner) {
+	// Reflexivity (pointer identity or resolved structural equality when no hull metas are active).
+	if subInner == supInner {
 		return labelCoerced, nil, nil
 	}
 
@@ -209,46 +476,29 @@ func (c *checker) isSubtype(sub, sup spec.Type, k *staticEnv, facts []spec.Const
 	if qs, ok := subInner.(*spec.TQuantity); ok {
 		// Checking a plain Quantity against Fin<N>: requires H + 1 <= N (T03-07).
 		if fin, okFin := supInner.(*spec.TFin); okFin {
-			if !qs.Dim.IsOne() {
+			if !c.resolveDim(qs.Dim).IsOne() {
 				return false, nil, spec.NewDiag(spec.ErrUnit, span, "Fin index must be dimensionless, got %s", qs.Dim)
 			}
-			goal := spec.CLt(qs.High, fin.N)
-			pid, okP, diag := c.proveConstraint(facts, goal, span)
-			if !okP {
+			_, pids, diag := c.constrainNatLeq(qs.High.Add(spec.NatConst(1)), fin.N, k, facts, span)
+			if diag != nil {
 				return false, nil, diag
 			}
-			return true, []string{pid}, nil
+			return true, pids, nil
 		}
 		if qt, ok2 := supInner.(*spec.TQuantity); ok2 {
 			if d := c.unifyDim(qs.Dim, qt.Dim, span); d != nil {
 				return false, nil, d
 			}
-			lo2 := c.resolveNat(qt.Low, k)
-			hi2 := c.resolveNat(qt.High, k)
-			if mv, isM := singleNatMeta(lo2); isM {
-				c.natMetaSol[mv] = qs.Low
-				lo2 = qs.Low
+			loC, loPids, diag := c.constrainNatLeq(qt.Low, qs.Low, k, facts, span)
+			if diag != nil {
+				return false, nil, diag
 			}
-			if mv, isM := singleNatMeta(hi2); isM {
-				c.natMetaSol[mv] = qs.High
-				hi2 = qs.High
+			hiC, hiPids, diag := c.constrainNatLeq(qs.High, qt.High, k, facts, span)
+			if diag != nil {
+				return false, nil, diag
 			}
-			var pids []string
-			if !lo2.Equal(qs.Low) {
-				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(lo2, qs.Low), span)
-				if !okP {
-					return false, nil, diag
-				}
-				pids = append(pids, pid)
-			}
-			if !qs.High.Equal(hi2) {
-				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(qs.High, hi2), span)
-				if !okP {
-					return false, nil, diag
-				}
-				pids = append(pids, pid)
-			}
-			return true, pids, nil
+			pids := append(loPids, hiPids...)
+			return loC || hiC || labelCoerced || !c.resolveNat(qs.Low, k).Equal(c.resolveNat(qt.Low, k)) || !c.resolveNat(qs.High, k).Equal(c.resolveNat(qt.High, k)), pids, nil
 		}
 	}
 
@@ -273,35 +523,18 @@ func (c *checker) isSubtype(sub, sup spec.Type, k *staticEnv, facts []spec.Const
 			if !c.typeSatisfiesPredicate(c.resolveType(ss.Elem, k), spec.PredData) {
 				return false, nil, spec.NewDiag(spec.ErrKind, span, "Seq element type %s fails Data", ss.Elem)
 			}
-			lo2 := c.resolveNat(st.Low, k)
-			hi2 := c.resolveNat(st.High, k)
-			if mv, isM := singleNatMeta(lo2); isM {
-				c.natMetaSol[mv] = ss.Low
-				lo2 = ss.Low
+			loC, loPids, diag := c.constrainNatLeq(st.Low, ss.Low, k, facts, span)
+			if diag != nil {
+				return false, nil, diag
 			}
-			if mv, isM := singleNatMeta(hi2); isM {
-				c.natMetaSol[mv] = ss.High
-				hi2 = ss.High
+			hiC, hiPids, diag := c.constrainNatLeq(ss.High, st.High, k, facts, span)
+			if diag != nil {
+				return false, nil, diag
 			}
 			pids := append([]string(nil), elemPids...)
-			boundsCoerced := false
-			if !lo2.Equal(ss.Low) {
-				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(lo2, ss.Low), span)
-				if !okP {
-					return false, nil, diag
-				}
-				pids = append(pids, pid)
-				boundsCoerced = true
-			}
-			if !ss.High.Equal(hi2) {
-				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(ss.High, hi2), span)
-				if !okP {
-					return false, nil, diag
-				}
-				pids = append(pids, pid)
-				boundsCoerced = true
-			}
-			return elemCoerce || boundsCoerced || labelCoerced, pids, nil
+			pids = append(pids, loPids...)
+			pids = append(pids, hiPids...)
+			return elemCoerce || loC || hiC || labelCoerced, pids, nil
 		}
 	}
 
@@ -316,32 +549,16 @@ func (c *checker) isSubtype(sub, sup spec.Type, k *staticEnv, facts []spec.Const
 					bs, bt,
 				).WithExpectedInferred(bt.String(), bs.String())
 			}
-			lo2 := c.resolveNat(bt.Low, k)
-			hi2 := c.resolveNat(bt.High, k)
-			if mv, isM := singleNatMeta(lo2); isM {
-				c.natMetaSol[mv] = bs.Low
-				lo2 = bs.Low
+			loC, loPids, diag := c.constrainNatLeq(bt.Low, bs.Low, k, facts, span)
+			if diag != nil {
+				return false, nil, diag
 			}
-			if mv, isM := singleNatMeta(hi2); isM {
-				c.natMetaSol[mv] = bs.High
-				hi2 = bs.High
+			hiC, hiPids, diag := c.constrainNatLeq(bs.High, bt.High, k, facts, span)
+			if diag != nil {
+				return false, nil, diag
 			}
-			var pids []string
-			if !lo2.Equal(bs.Low) {
-				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(lo2, bs.Low), span)
-				if !okP {
-					return false, nil, diag
-				}
-				pids = append(pids, pid)
-			}
-			if !bs.High.Equal(hi2) {
-				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(bs.High, hi2), span)
-				if !okP {
-					return false, nil, diag
-				}
-				pids = append(pids, pid)
-			}
-			return true, pids, nil
+			pids := append(loPids, hiPids...)
+			return loC || hiC || labelCoerced || !c.resolveNat(bs.Low, k).Equal(c.resolveNat(bt.Low, k)) || !c.resolveNat(bs.High, k).Equal(c.resolveNat(bt.High, k)), pids, nil
 		}
 	}
 
@@ -456,9 +673,9 @@ func (c *checker) joinTypes(a, b spec.Type, k *staticEnv, facts []spec.Constrain
 			if d := c.unifyDim(qa.Dim, qb.Dim, span); d != nil {
 				return nil, d
 			}
-			lo, hi, okHull := intervalHull(qa.Low, qa.High, qb.Low, qb.High)
+			lo, hi, okHull := c.intervalHullWithFacts(qa.Low, qa.High, qb.Low, qb.High, k, facts, span)
 			if okHull {
-				return spec.WrapLabel(&spec.TQuantity{Dim: qa.Dim, Low: lo, High: hi}, joinedLbl), nil
+				return spec.WrapLabel(&spec.TQuantity{Dim: c.resolveDim(qa.Dim), Low: lo, High: hi}, joinedLbl), nil
 			}
 		}
 	}
@@ -470,7 +687,7 @@ func (c *checker) joinTypes(a, b spec.Type, k *staticEnv, facts []spec.Constrain
 			if d != nil {
 				return nil, d
 			}
-			lo, hi, okHull := intervalHull(sa.Low, sa.High, sb.Low, sb.High)
+			lo, hi, okHull := c.intervalHullWithFacts(sa.Low, sa.High, sb.Low, sb.High, k, facts, span)
 			if okHull {
 				return spec.WrapLabel(&spec.TSeq{Elem: el, Low: lo, High: hi}, joinedLbl), nil
 			}
@@ -480,7 +697,7 @@ func (c *checker) joinTypes(a, b spec.Type, k *staticEnv, facts []spec.Constrain
 	// Bytes hull within same BytesKind.
 	if ba, ok := aIn.(*spec.TBytes); ok {
 		if bb, ok2 := bIn.(*spec.TBytes); ok2 && ba.Kind == bb.Kind {
-			lo, hi, okHull := intervalHull(ba.Low, ba.High, bb.Low, bb.High)
+			lo, hi, okHull := c.intervalHullWithFacts(ba.Low, ba.High, bb.Low, bb.High, k, facts, span)
 			if okHull {
 				return spec.WrapLabel(&spec.TBytes{Kind: ba.Kind, Low: lo, High: hi}, joinedLbl), nil
 			}
@@ -545,6 +762,36 @@ func (c *checker) joinTypes(a, b spec.Type, k *staticEnv, facts []spec.Constrain
 		return nil, d
 	}
 	return spec.WrapLabel(c.resolveType(aIn, k), joinedLbl), nil
+}
+
+func (c *checker) intervalHullWithFacts(lo1, hi1, lo2, hi2 spec.NatExpr, k *staticEnv, facts []spec.Constraint, span spec.Span) (spec.NatExpr, spec.NatExpr, bool) {
+	lo1 = c.resolveNat(lo1, k)
+	hi1 = c.resolveNat(hi1, k)
+	lo2 = c.resolveNat(lo2, k)
+	hi2 = c.resolveNat(hi2, k)
+	if lo, hi, ok := intervalHull(lo1, hi1, lo2, hi2); ok {
+		return lo, hi, true
+	}
+	var lo, hi spec.NatExpr
+	if lo1.Equal(lo2) {
+		lo = lo1
+	} else if ok, _ := c.natOrderedLeq(lo1, lo2, facts, span); ok {
+		lo = lo1
+	} else if ok, _ := c.natOrderedLeq(lo2, lo1, facts, span); ok {
+		lo = lo2
+	} else {
+		lo = spec.NatConst(0)
+	}
+	if hi1.Equal(hi2) {
+		hi = hi1
+	} else if ok, _ := c.natOrderedLeq(hi2, hi1, facts, span); ok {
+		hi = hi1
+	} else if ok, _ := c.natOrderedLeq(hi1, hi2, facts, span); ok {
+		hi = hi2
+	} else {
+		return spec.NatExpr{}, spec.NatExpr{}, false
+	}
+	return lo, hi, true
 }
 
 func intervalHull(lo1, hi1, lo2, hi2 spec.NatExpr) (spec.NatExpr, spec.NatExpr, bool) {

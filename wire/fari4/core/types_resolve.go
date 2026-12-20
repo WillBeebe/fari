@@ -18,7 +18,9 @@ func (c *checker) resolveTypeExpr(te spec.TypeExpr, k *staticEnv, depth int) spe
 		))
 		return &spec.TPrim{Kind: spec.PrimUnit}
 	}
-	c.chargeTypeNode(1, te.TypeSpan())
+	if !c.chargeTypeNode(1, te.TypeSpan()) {
+		return &spec.TPrim{Kind: spec.PrimUnit}
+	}
 
 	switch x := te.(type) {
 	case *spec.LabeledTypeExpr:
@@ -184,7 +186,10 @@ func (c *checker) resolveNamedType(x *spec.NamedTypeExpr, k *staticEnv, depth in
 				Use:     opaqueUseFromDerives(def.Derives),
 			}
 		}
-		// Transparent alias expansion with cycle detection + nesting limit.
+		// Transparent alias expansion with cycle detection + DAG-budgeted node & nesting caps.
+		if c.typeNodes > c.prof.MaxTypeNodes {
+			return &spec.TPrim{Kind: spec.PrimUnit}
+		}
 		if c.aliasExpanding[name] {
 			c.addDiag(spec.NewDiag(
 				spec.ErrRecur,
@@ -214,17 +219,46 @@ func (c *checker) resolveNamedType(x *spec.NamedTypeExpr, k *staticEnv, depth in
 			body = c.resolveTypeExpr(td.Body, ak, depth+1)
 			def.Body = body
 		}
-		expanded := sub.applyType(body)
-		if expanded != nil && typeNesting(expanded)+depth > c.prof.MaxTypeNesting {
+		if body == nil {
+			return nil
+		}
+		remBudget := c.prof.MaxTypeNodes - c.typeNodes
+		if remBudget < 0 {
+			remBudget = 0
+		}
+		var expanded spec.Type
+		var expandedNodes int
+		var expandedDepth int
+		if len(def.Params) == 0 {
+			// Parameterless transparent alias: preserve DAG sharing while charging exact
+			// unrolled tree size in O(V+E) time via pointer-memoized DAG budgeting.
+			expanded = body
+			expandedNodes = dagCountTypeNodesBudgeted(body, remBudget+1)
+			expandedDepth = dagTypeNesting(body)
+		} else {
+			var exceededDepth bool
+			expanded, expandedNodes, expandedDepth, exceededDepth = c.applySubstDAGBudgeted(sub, body, depth, remBudget+1)
+			if exceededDepth {
+				c.addDiag(spec.NewDiag(
+					spec.ErrLimit,
+					x.Span,
+					"expanded type %q exceeds type nesting cap %d",
+					name, c.prof.MaxTypeNesting,
+				))
+				return &spec.TPrim{Kind: spec.PrimUnit}
+			}
+		}
+		if expandedDepth+depth > c.prof.MaxTypeNesting {
 			c.addDiag(spec.NewDiag(
 				spec.ErrLimit,
 				x.Span,
 				"expanded type %q exceeds type nesting cap %d",
 				name, c.prof.MaxTypeNesting,
 			))
+			return &spec.TPrim{Kind: spec.PrimUnit}
 		}
-		if expanded != nil {
-			c.chargeTypeNode(countTypeNodes(expanded), x.Span)
+		if !c.chargeTypeNode(expandedNodes, x.Span) {
+			return &spec.TPrim{Kind: spec.PrimUnit}
 		}
 		// Verify no duplicate labels were introduced by substituting a Row into a TRecord.
 		c.validateSubstitutedRows(expanded, x.Span)
@@ -289,11 +323,413 @@ func (c *checker) resolveNamedType(x *spec.NamedTypeExpr, k *staticEnv, depth in
 	return c.resolveBuiltinType(x, k, depth)
 }
 
+// dagCountTypeNodesBudgeted computes the unrolled structural node count of t
+// in O(unique DAG nodes) time by memoizing per-pointer sizes, saturating at limit.
+func dagCountTypeNodesBudgeted(t spec.Type, limit int) int {
+	if t == nil || limit <= 0 {
+		return 0
+	}
+	memo := map[spec.Type]int{}
+	addCap := func(a, b int) int {
+		if a >= limit || b >= limit || a+b >= limit {
+			return limit
+		}
+		return a + b
+	}
+	var walk func(spec.Type) int
+	walk = func(cur spec.Type) int {
+		if cur == nil {
+			return 0
+		}
+		cur = spec.Deref(cur)
+		if cur == nil {
+			return 0
+		}
+		if v, ok := memo[cur]; ok {
+			return v
+		}
+		// Guard against cycles if any malformed pointer graph exists.
+		memo[cur] = limit
+		sum := 1
+		switch x := cur.(type) {
+		case *spec.TSeq:
+			sum = addCap(sum, walk(x.Elem))
+		case *spec.TTuple:
+			for _, e := range x.Elems {
+				sum = addCap(sum, walk(e))
+				if sum >= limit {
+					break
+				}
+			}
+		case *spec.TRecord:
+			for _, f := range x.Fields {
+				sum = addCap(sum, walk(f.Type))
+				if sum >= limit {
+					break
+				}
+			}
+		case *spec.TOption:
+			sum = addCap(sum, walk(x.Elem))
+		case *spec.TResult:
+			sum = addCap(sum, walk(x.Ok))
+			sum = addCap(sum, walk(x.Err))
+		case *spec.TNominal:
+			for _, a := range x.Args {
+				if a.Kind.Tag == spec.KindType || a.Kind.Tag == spec.KindData {
+					sum = addCap(sum, walk(a.Type))
+				} else if a.Kind.Tag == spec.KindRow {
+					sum = addCap(sum, walk(a.Row))
+				} else {
+					sum = addCap(sum, 1)
+				}
+				if sum >= limit {
+					break
+				}
+			}
+		case *spec.TFn:
+			sum = addCap(sum, walk(x.Ret))
+			for _, p := range x.Params {
+				sum = addCap(sum, walk(p))
+				if sum >= limit {
+					break
+				}
+			}
+		case *spec.TExists:
+			sum = addCap(sum, walk(x.Body))
+		case *spec.TLabeled:
+			sum = addCap(sum, walk(x.Inner))
+		case *spec.TIndex:
+			sum = addCap(sum, walk(x.Key))
+			sum = addCap(sum, walk(x.Value))
+		case *spec.TSet:
+			sum = addCap(sum, walk(x.Key))
+		case *spec.TTree:
+			sum = addCap(sum, walk(x.Elem))
+		case *spec.TTicket:
+			sum = addCap(sum, walk(x.Payload))
+		case *spec.TRound:
+			sum = addCap(sum, walk(x.Payload))
+		case *spec.TReply:
+			sum = addCap(sum, walk(x.Payload))
+		case *spec.TSnapshot:
+			sum = addCap(sum, walk(x.Elem))
+		case *spec.TPatch:
+			sum = addCap(sum, walk(x.Elem))
+		case *spec.TEvent:
+			sum = addCap(sum, walk(x.Elem))
+		case *spec.TCodec:
+			sum = addCap(sum, walk(x.Elem))
+			sum = addCap(sum, walk(x.Alphabet))
+		case *spec.TPreserved:
+			sum = addCap(sum, walk(x.Elem))
+		}
+		memo[cur] = sum
+		return sum
+	}
+	return walk(t)
+}
+
+// dagTypeNesting computes the maximum nesting depth of t in O(unique DAG nodes) time.
+func dagTypeNesting(t spec.Type) int {
+	if t == nil {
+		return 0
+	}
+	memo := map[spec.Type]int{}
+	var walk func(spec.Type) int
+	walk = func(cur spec.Type) int {
+		if cur == nil {
+			return 0
+		}
+		cur = spec.Deref(cur)
+		if cur == nil {
+			return 0
+		}
+		if v, ok := memo[cur]; ok {
+			return v
+		}
+		memo[cur] = 0
+		maxChild := 0
+		bump := func(ch spec.Type) {
+			if d := walk(ch); d > maxChild {
+				maxChild = d
+			}
+		}
+		switch x := cur.(type) {
+		case *spec.TSeq:
+			bump(x.Elem)
+		case *spec.TTuple:
+			for _, e := range x.Elems {
+				bump(e)
+			}
+		case *spec.TRecord:
+			for _, f := range x.Fields {
+				bump(f.Type)
+			}
+		case *spec.TOption:
+			bump(x.Elem)
+		case *spec.TResult:
+			bump(x.Ok)
+			bump(x.Err)
+		case *spec.TNominal:
+			for _, a := range x.Args {
+				if a.Kind.Tag == spec.KindType || a.Kind.Tag == spec.KindData {
+					bump(a.Type)
+				} else if a.Kind.Tag == spec.KindRow {
+					bump(a.Row)
+				}
+			}
+		case *spec.TFn:
+			for _, p := range x.Params {
+				bump(p)
+			}
+			bump(x.Ret)
+		case *spec.TExists:
+			bump(x.Body)
+		case *spec.TLabeled:
+			bump(x.Inner)
+		case *spec.TIndex:
+			bump(x.Key)
+			bump(x.Value)
+		case *spec.TSet:
+			bump(x.Key)
+		case *spec.TTree:
+			bump(x.Elem)
+		case *spec.TTicket:
+			bump(x.Payload)
+		case *spec.TRound:
+			bump(x.Payload)
+		case *spec.TReply:
+			bump(x.Payload)
+		case *spec.TSnapshot:
+			bump(x.Elem)
+		case *spec.TPatch:
+			bump(x.Elem)
+		case *spec.TEvent:
+			bump(x.Elem)
+		case *spec.TCodec:
+			bump(x.Elem)
+			bump(x.Alphabet)
+		case *spec.TPreserved:
+			bump(x.Elem)
+		}
+		res := 1 + maxChild
+		memo[cur] = res
+		return res
+	}
+	return walk(t)
+}
+
+// applySubstDAGBudgeted pre-estimates the substituted DAG node count and nesting
+// depth in O(unique DAG nodes) time BEFORE materializing sub.applyType(body),
+// preventing exponential memory blowup on diamond parameterized type aliases.
+func (c *checker) applySubstDAGBudgeted(sub *substMap, body spec.Type, baseDepth, limit int) (spec.Type, int, int, bool) {
+	type est struct {
+		nodes int
+		depth int
+	}
+	argEst := make(map[string]est, len(sub.Types))
+	for name, ty := range sub.Types {
+		argEst[name] = est{
+			nodes: dagCountTypeNodesBudgeted(ty, limit),
+			depth: dagTypeNesting(ty),
+		}
+	}
+	rowEst := make(map[string]est, len(sub.Rows))
+	for name, r := range sub.Rows {
+		rowEst[name] = est{
+			nodes: dagCountTypeNodesBudgeted(r, limit),
+			depth: dagTypeNesting(r),
+		}
+	}
+
+	memo := map[spec.Type]est{}
+	addCap := func(a, b int) int {
+		if a >= limit || b >= limit || a+b >= limit {
+			return limit
+		}
+		return a + b
+	}
+	maxNest := c.prof.MaxTypeNesting
+	var estimate func(spec.Type) est
+	estimate = func(cur spec.Type) est {
+		if cur == nil {
+			return est{}
+		}
+		cur = spec.Deref(cur)
+		if cur == nil {
+			return est{}
+		}
+		if e, ok := memo[cur]; ok {
+			return e
+		}
+		memo[cur] = est{nodes: limit, depth: maxNest + 1}
+		res := est{nodes: 1, depth: 1}
+		mergeChild := func(ch est) {
+			res.nodes = addCap(res.nodes, ch.nodes)
+			if ch.depth+1 > res.depth {
+				res.depth = ch.depth + 1
+			}
+		}
+		switch x := cur.(type) {
+		case *spec.TVar:
+			if ae, ok := argEst[x.Name]; ok {
+				res = ae
+			}
+		case *spec.TSeq:
+			mergeChild(estimate(x.Elem))
+		case *spec.TTuple:
+			for _, el := range x.Elems {
+				mergeChild(estimate(el))
+				if res.nodes >= limit {
+					break
+				}
+			}
+		case *spec.TRecord:
+			for _, f := range x.Fields {
+				mergeChild(estimate(f.Type))
+				if res.nodes >= limit {
+					break
+				}
+			}
+			if x.Tail != "" {
+				if re, ok := rowEst[x.Tail]; ok {
+					res.nodes = addCap(res.nodes, re.nodes)
+					if re.depth > res.depth {
+						res.depth = re.depth
+					}
+				}
+			}
+		case *spec.TOption:
+			mergeChild(estimate(x.Elem))
+		case *spec.TResult:
+			mergeChild(estimate(x.Ok))
+			mergeChild(estimate(x.Err))
+		case *spec.TNominal:
+			for _, a := range x.Args {
+				switch a.Kind.Tag {
+				case spec.KindType, spec.KindData:
+					mergeChild(estimate(a.Type))
+				case spec.KindRow:
+					mergeChild(estimate(a.Row))
+				default:
+					res.nodes = addCap(res.nodes, 1)
+				}
+				if res.nodes >= limit {
+					break
+				}
+			}
+		case *spec.TFn:
+			for _, p := range x.Params {
+				mergeChild(estimate(p))
+				if res.nodes >= limit {
+					break
+				}
+			}
+			mergeChild(estimate(x.Ret))
+		case *spec.TExists:
+			mergeChild(estimate(x.Body))
+		case *spec.TLabeled:
+			mergeChild(estimate(x.Inner))
+		case *spec.TIndex:
+			mergeChild(estimate(x.Key))
+			mergeChild(estimate(x.Value))
+		case *spec.TSet:
+			mergeChild(estimate(x.Key))
+		case *spec.TTree:
+			mergeChild(estimate(x.Elem))
+		case *spec.TTicket:
+			mergeChild(estimate(x.Payload))
+		case *spec.TRound:
+			mergeChild(estimate(x.Payload))
+		case *spec.TReply:
+			mergeChild(estimate(x.Payload))
+		case *spec.TSnapshot:
+			mergeChild(estimate(x.Elem))
+		case *spec.TPatch:
+			mergeChild(estimate(x.Elem))
+		case *spec.TEvent:
+			mergeChild(estimate(x.Elem))
+		case *spec.TCodec:
+			mergeChild(estimate(x.Elem))
+			mergeChild(estimate(x.Alphabet))
+		case *spec.TPreserved:
+			mergeChild(estimate(x.Elem))
+		}
+		memo[cur] = res
+		return res
+	}
+
+	e := estimate(body)
+	if e.depth+baseDepth > maxNest {
+		return &spec.TPrim{Kind: spec.PrimUnit}, e.nodes, e.depth, true
+	}
+	if e.nodes >= limit {
+		return &spec.TPrim{Kind: spec.PrimUnit}, e.nodes, e.depth, false
+	}
+	// Within budget: materialize with pointer-memoized DAG sharing so repeated
+	// subtrees in body do not duplicate work.
+	expanded := applySubstDAG(sub, body)
+	return expanded, e.nodes, e.depth, false
+}
+
+func applySubstDAG(sub *substMap, t spec.Type) spec.Type {
+	if sub == nil || t == nil {
+		return t
+	}
+	cache := map[spec.Type]spec.Type{}
+	var walk func(spec.Type) spec.Type
+	walk = func(cur spec.Type) spec.Type {
+		if cur == nil {
+			return nil
+		}
+		cur = spec.Deref(cur)
+		if cur == nil {
+			return nil
+		}
+		if res, ok := cache[cur]; ok {
+			return res
+		}
+		var out spec.Type
+		switch x := cur.(type) {
+		case *spec.TTuple:
+			elems := make([]spec.Type, len(x.Elems))
+			for i, el := range x.Elems {
+				elems[i] = walk(el)
+			}
+			out = &spec.TTuple{Elems: elems}
+		case *spec.TSeq:
+			out = &spec.TSeq{Elem: walk(x.Elem), Low: sub.applyNat(x.Low), High: sub.applyNat(x.High)}
+		case *spec.TOption:
+			out = &spec.TOption{Elem: walk(x.Elem)}
+		case *spec.TResult:
+			out = &spec.TResult{Ok: walk(x.Ok), Err: walk(x.Err)}
+		case *spec.TLabeled:
+			out = spec.WrapLabel(walk(x.Inner), sub.applyLabel(x.Label))
+		case *spec.TExists:
+			// Preserve capture-avoidance from substMap.applyType for binders.
+			out = sub.applyType(x)
+		default:
+			out = sub.applyType(cur)
+		}
+		cache[cur] = out
+		return out
+	}
+	return walk(t)
+}
+
 func (c *checker) validateSubstitutedRows(t spec.Type, span spec.Span) {
+	c.validateSubstitutedRowsVisited(t, span, map[spec.Type]bool{})
+}
+
+func (c *checker) validateSubstitutedRowsVisited(t spec.Type, span spec.Span, seen map[spec.Type]bool) {
 	if t == nil {
 		return
 	}
 	t = spec.Deref(t)
+	if t == nil || seen[t] {
+		return
+	}
+	seen[t] = true
 	switch x := t.(type) {
 	case *spec.TRecord:
 		for i := 1; i < len(x.Fields); i++ {
@@ -308,26 +744,26 @@ func (c *checker) validateSubstitutedRows(t spec.Type, span spec.Span) {
 			}
 		}
 		for _, f := range x.Fields {
-			c.validateSubstitutedRows(f.Type, span)
+			c.validateSubstitutedRowsVisited(f.Type, span, seen)
 		}
 	case *spec.TTuple:
 		for _, e := range x.Elems {
-			c.validateSubstitutedRows(e, span)
+			c.validateSubstitutedRowsVisited(e, span, seen)
 		}
 	case *spec.TSeq:
-		c.validateSubstitutedRows(x.Elem, span)
+		c.validateSubstitutedRowsVisited(x.Elem, span, seen)
 	case *spec.TOption:
-		c.validateSubstitutedRows(x.Elem, span)
+		c.validateSubstitutedRowsVisited(x.Elem, span, seen)
 	case *spec.TResult:
-		c.validateSubstitutedRows(x.Ok, span)
-		c.validateSubstitutedRows(x.Err, span)
+		c.validateSubstitutedRowsVisited(x.Ok, span, seen)
+		c.validateSubstitutedRowsVisited(x.Err, span, seen)
 	case *spec.TFn:
 		for _, p := range x.Params {
-			c.validateSubstitutedRows(p, span)
+			c.validateSubstitutedRowsVisited(p, span, seen)
 		}
-		c.validateSubstitutedRows(x.Ret, span)
+		c.validateSubstitutedRowsVisited(x.Ret, span, seen)
 	case *spec.TLabeled:
-		c.validateSubstitutedRows(x.Inner, span)
+		c.validateSubstitutedRowsVisited(x.Inner, span, seen)
 	}
 }
 

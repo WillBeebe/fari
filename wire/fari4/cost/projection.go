@@ -227,8 +227,87 @@ func NewSurface(id, initial string) *Surface {
 	}
 }
 
+func rectContains(a, b Rect) bool {
+	return b.X >= a.X && b.Y >= a.Y && b.X+b.W <= a.X+a.W && b.Y+b.H <= a.Y+a.H
+}
+
+func rectsCanCoalesce(a, b Rect) bool {
+	ax2, ay2 := a.X+a.W, a.Y+a.H
+	bx2, by2 := b.X+b.W, b.Y+b.H
+	// Overlapping interior.
+	if a.X < bx2 && b.X < ax2 && a.Y < by2 && b.Y < ay2 {
+		return true
+	}
+	// Exact horizontal adjacency (same Y and H, touching X edges).
+	if a.Y == b.Y && a.H == b.H && (ax2 == b.X || bx2 == a.X) {
+		return true
+	}
+	// Exact vertical adjacency (same X and W, touching Y edges).
+	if a.X == b.X && a.W == b.W && (ay2 == b.Y || by2 == a.Y) {
+		return true
+	}
+	return false
+}
+
+func rectUnion(a, b Rect) Rect {
+	x1 := a.X
+	if b.X < x1 {
+		x1 = b.X
+	}
+	y1 := a.Y
+	if b.Y < y1 {
+		y1 = b.Y
+	}
+	x2 := a.X + a.W
+	if bx2 := b.X + b.W; bx2 > x2 {
+		x2 = bx2
+	}
+	y2 := a.Y + a.H
+	if by2 := b.Y + b.H; by2 > y2 {
+		y2 = by2
+	}
+	return Rect{X: x1, Y: y1, W: x2 - x1, H: y2 - y1}
+}
+
+// coalesceRects preserves all prior pending damage rects and merges incoming
+// rects that are duplicate, contained, overlapping, or edge-adjacent without
+// losing any damaged area.
+func coalesceRects(existing, incoming []Rect) []Rect {
+	out := make([]Rect, 0, len(existing)+len(incoming))
+	addRect := func(r Rect) {
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		for {
+			merged := false
+			for i := 0; i < len(out); i++ {
+				if rectContains(out[i], r) {
+					return
+				}
+				if rectContains(r, out[i]) || rectsCanCoalesce(out[i], r) {
+					r = rectUnion(out[i], r)
+					out = append(out[:i], out[i+1:]...)
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				out = append(out, r)
+				return
+			}
+		}
+	}
+	for _, r := range existing {
+		addRect(r)
+	}
+	for _, r := range incoming {
+		addRect(r)
+	}
+	return out
+}
+
 // Stage queues a replacement value for the current generation, coalescing any
-// prior pending replacement before the next tick.
+// prior pending replacement and its damage rects before the next tick.
 func (s *Surface) Stage(gen uint64, value string, damage ...Rect) bool {
 	if s.Detached || gen != s.Generation {
 		return false
@@ -236,10 +315,14 @@ func (s *Surface) Stage(gen uint64, value string, damage ...Rect) bool {
 	if s.Hidden {
 		s.DirtyMarker = true
 	}
+	var prevDamage []Rect
+	if s.Pending != nil && s.Pending.Generation == gen {
+		prevDamage = s.Pending.Damage
+	}
 	s.Pending = &PendingReplacement{
 		Generation: gen,
 		Value:      value,
-		Damage:     append([]Rect(nil), damage...),
+		Damage:     coalesceRects(prevDamage, damage),
 	}
 	return true
 }
@@ -305,15 +388,14 @@ func (s *Surface) Tick(nowNS int64) bool {
 		})
 	}
 	for _, r := range due {
-		var dmg []Rect
-		if s.Pending != nil {
-			dmg = append(dmg, s.Pending.Damage...)
+		var prevDamage []Rect
+		if s.Pending != nil && s.Pending.Generation == r.Generation {
+			prevDamage = s.Pending.Damage
 		}
-		dmg = append(dmg, r.Damage...)
 		s.Pending = &PendingReplacement{
 			Generation: r.Generation,
 			Value:      r.Value,
-			Damage:     dmg,
+			Damage:     coalesceRects(prevDamage, r.Damage),
 		}
 		if s.Hidden {
 			s.DirtyMarker = true

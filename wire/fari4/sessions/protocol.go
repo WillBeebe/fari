@@ -388,40 +388,137 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 		diags.Add(d)
 	}
 
-	// 5. Product check with base 9-act StreamState machine along reachable paths.
-	snapshotPending := func(st *StreamState) map[string]uint64 {
-		out := make(map[string]uint64, len(st.Pending))
-		for peer, p := range st.Pending {
-			if p != nil {
-				out[peer] = p.MaxAcc
+	// 4b. SCC net-positive <part> cycle check: for each peer, build the non-closing
+	//     subgraph over reachable states (excluding that peer's <end>/<cancel> resets)
+	//     and run Tarjan's SCC. Any <part> edge whose endpoints lie in the same SCC
+	//     forms an unbounded <part> accumulation cycle -> F4-SIZE.
+	reachableStates := slices.Sorted(maps.Keys(reachable))
+	for _, peer := range []string{"a", "b"} {
+		adj := make(map[string][]string, len(reachableStates))
+		var partEdges []int
+		for i, tr := range proto.Transitions {
+			if !reachable[tr.From] {
+				continue
+			}
+			if !tr.Deadline && roleToPeer[tr.Sender] == peer && (tr.Act == "end" || tr.Act == "cancel") {
+				// Closing the stream resets accumulated <part> length to 0.
+				continue
+			}
+			adj[tr.From] = append(adj[tr.From], tr.To)
+			if !tr.Deadline && roleToPeer[tr.Sender] == peer && tr.Act == "part" {
+				partEdges = append(partEdges, i)
 			}
 		}
-		return out
-	}
-	clonePathPending := func(src map[string]map[string]uint64) map[string]map[string]uint64 {
-		out := make(map[string]map[string]uint64, len(src))
-		for st, m := range src {
-			out[st] = maps.Clone(m)
+		if len(partEdges) == 0 {
+			continue
 		}
-		return out
+		for st := range adj {
+			slices.Sort(adj[st])
+		}
+		sccOf := protocolTarjanSCC(reachableStates, adj)
+		reportedSCC := make(map[int]bool)
+		for _, idx := range partEdges {
+			tr := proto.Transitions[idx]
+			if sccOf[tr.From] == sccOf[tr.To] && !reportedSCC[sccOf[tr.From]] {
+				reportedSCC[sccOf[tr.From]] = true
+				diags.Add(spec.NewDiag(spec.ErrSize, tr.Span,
+					"protocol cycle through state %q accumulates unbounded <part> stream for peer %q (exceeds stream limit %d)",
+					tr.To, peer, lim.StreamSymbols))
+			}
+		}
+	}
+	if diags.HasErrors() {
+		diags.Sort()
+		return diags
 	}
 
-	type pathNode struct {
-		state       string
-		stream      *StreamState
-		labels      map[string]string
-		lastID      string
-		stepNum     int
-		visited     map[string]int
-		pathPending map[string]map[string]uint64
+	// 5. Memoized BFS product check over abstract product states with the base
+	//    9-act StreamState machine. Merging equivalent abstract states avoids
+	//    exponential blowup on diamond protocols while preserving exact tail
+	//    accumulation, citation validity, and affine Answer tracking.
+	citedLabelSet := make(map[string]struct{})
+	hasCitations := false
+	for _, tr := range proto.Transitions {
+		if tr.Deadline {
+			continue
+		}
+		if tr.RefLabel != "" {
+			clean := strings.TrimPrefix(tr.RefLabel, "@")
+			citedLabelSet[clean] = struct{}{}
+			citedLabelSet[strings.ToLower(clean)] = struct{}{}
+			hasCitations = true
+		}
+		if tr.Act == "refer" || tr.Act == "echo" || tr.Act == "which" || tr.Act == "clarify" {
+			hasCitations = true
+		}
+	}
+	citedLabels := slices.Sorted(maps.Keys(citedLabelSet))
+
+	absFrameClass := func(st *StreamState, id string) string {
+		if id == "" {
+			return ""
+		}
+		rec, ok := st.Seen[id]
+		if !ok || rec == nil {
+			return ""
+		}
+		cls := "c"
+		switch rec.Kind {
+		case "which":
+			cls = "w"
+		case "part":
+			cls = "p"
+		case "cancel":
+			cls = "x"
+		}
+		ans := "0"
+		if rec.Answered {
+			ans = "1"
+		}
+		return rec.Sender + ":" + cls + ":" + ans
+	}
+
+	abstractKey := func(state string, st *StreamState, labels map[string]string, lastID string) string {
+		var b strings.Builder
+		b.WriteString(state)
+		for _, peer := range []string{"a", "b"} {
+			b.WriteByte('|')
+			if pend := st.Pending[peer]; pend != nil {
+				fmt.Fprintf(&b, "1:%d", pend.MaxAcc)
+			} else {
+				b.WriteByte('0')
+			}
+		}
+		if hasCitations {
+			b.WriteByte('|')
+			b.WriteString(absFrameClass(st, lastID))
+			for _, lbl := range citedLabels {
+				b.WriteByte('|')
+				id := labels[lbl]
+				if id == "" {
+					id = labels[strings.ToLower(lbl)]
+				}
+				b.WriteString(absFrameClass(st, id))
+			}
+		}
+		return b.String()
+	}
+
+	type bfsNode struct {
+		state   string
+		stream  *StreamState
+		labels  map[string]string
+		lastID  string
+		stepNum int
 	}
 	rootStream := NewStreamState(spec.ScopeID("proto:"+proto.ID.String()), lim)
-	stack := []pathNode{{
-		state:       initState,
-		stream:      rootStream,
-		labels:      make(map[string]string),
-		visited:     map[string]int{initState: 1},
-		pathPending: map[string]map[string]uint64{initState: {}},
+	rootLabels := make(map[string]string)
+	initKey := abstractKey(initState, rootStream, rootLabels, "")
+	visitedAbs := map[string]bool{initKey: true}
+	queue := []bfsNode{{
+		state:  initState,
+		stream: rootStream,
+		labels: rootLabels,
 	}}
 	maxExplored := 512
 	if prof.MaxExpandedSteps > 0 && prof.MaxExpandedSteps < uint64(maxExplored) {
@@ -429,9 +526,9 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 	}
 	explored := 0
 
-	for len(stack) > 0 && explored < maxExplored {
-		cur := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
+	for len(queue) > 0 && explored < maxExplored {
+		cur := queue[0]
+		queue = queue[1:]
 		explored++
 
 		if terminals[cur.state] {
@@ -451,35 +548,15 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 					}
 					continue
 				}
-				if prevPend, onPath := cur.pathPending[tr.To]; onPath {
-					cycleGrows := false
-					for _, p := range slices.Sorted(maps.Keys(nextStream.Pending)) {
-						if pend := nextStream.Pending[p]; pend != nil && pend.MaxAcc > prevPend[p] {
-							diags.Add(spec.NewDiag(spec.ErrSize, tr.Span,
-								"protocol cycle through state %q accumulates unbounded <part> stream for peer %q (exceeds stream limit %d)",
-								tr.To, p, lim.StreamSymbols))
-							cycleGrows = true
-						}
-					}
-					if cycleGrows {
-						continue
-					}
-				}
-				nextVisited := maps.Clone(cur.visited)
-				nextVisited[tr.To]++
-				if nextVisited[tr.To] <= 2 {
-					nextPP := clonePathPending(cur.pathPending)
-					if _, exists := nextPP[tr.To]; !exists {
-						nextPP[tr.To] = snapshotPending(nextStream)
-					}
-					stack = append(stack, pathNode{
-						state:       tr.To,
-						stream:      nextStream,
-						labels:      maps.Clone(cur.labels),
-						lastID:      cur.lastID,
-						stepNum:     cur.stepNum,
-						visited:     nextVisited,
-						pathPending: nextPP,
+				key := abstractKey(tr.To, nextStream, cur.labels, cur.lastID)
+				if !visitedAbs[key] {
+					visitedAbs[key] = true
+					queue = append(queue, bfsNode{
+						state:   tr.To,
+						stream:  nextStream,
+						labels:  maps.Clone(cur.labels),
+						lastID:  cur.lastID,
+						stepNum: cur.stepNum,
 					})
 				}
 				continue
@@ -525,59 +602,96 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 				continue
 			}
 
-			// Cycle-safe <part> accumulation check: any cycle that returns to an already-visited
-			// state with a strictly larger pending <part> stream can repeat unboundedly past StreamSymbols.
-			if prevPend, onPath := cur.pathPending[tr.To]; onPath {
-				cycleGrows := false
-				for _, p := range slices.Sorted(maps.Keys(nextStream.Pending)) {
-					if pend := nextStream.Pending[p]; pend != nil && pend.MaxAcc > prevPend[p] {
-						diags.Add(spec.NewDiag(spec.ErrSize, tr.Span,
-							"protocol cycle through state %q accumulates unbounded <part> stream for peer %q (exceeds stream limit %d)",
-							tr.To, p, lim.StreamSymbols))
-						cycleGrows = true
-					}
-				}
-				if cycleGrows {
-					continue
-				}
-			}
-
 			// Bind state names and act name as symbolic labels for downstream citations.
 			nextLabels[tr.To] = frameID
 			nextLabels[strings.ToLower(tr.To)] = frameID
 			nextLabels[tr.From] = frameID
 			nextLabels[tr.Act] = frameID
 
-			nextVisited := maps.Clone(cur.visited)
-			nextVisited[tr.To]++
-			// Bound internal loops to 2 unrollings to check base product without infinite expansion.
-			if nextVisited[tr.To] <= 2 {
-				nextPP := clonePathPending(cur.pathPending)
-				if _, exists := nextPP[tr.To]; !exists {
-					nextPP[tr.To] = snapshotPending(nextStream)
+			if terminals[tr.To] {
+				if d := nextStream.Finish(tr.Span); d != nil {
+					diags.Add(d)
 				}
-				stack = append(stack, pathNode{
-					state:       tr.To,
-					stream:      nextStream,
-					labels:      nextLabels,
-					lastID:      frameID,
-					stepNum:     stepNum,
-					visited:     nextVisited,
-					pathPending: nextPP,
+				continue
+			}
+
+			key := abstractKey(tr.To, nextStream, nextLabels, frameID)
+			if !visitedAbs[key] {
+				visitedAbs[key] = true
+				queue = append(queue, bfsNode{
+					state:   tr.To,
+					stream:  nextStream,
+					labels:  nextLabels,
+					lastID:  frameID,
+					stepNum: stepNum,
 				})
 			}
 		}
 	}
 
-	if len(stack) > 0 {
+	if len(queue) > 0 {
 		diags.Add(spec.NewDiag(spec.ErrLimit, proto.Span,
 			"protocol %q product exploration exceeded limit of %d states (%d remaining)",
-			proto.ID, maxExplored, len(stack)).
+			proto.ID, maxExplored, len(queue)).
 			WithConstraint(fmt.Sprintf("explored <= %d", maxExplored)))
 	}
 
 	diags.Sort()
 	return diags
+}
+
+// protocolTarjanSCC computes strongly connected components over sorted states
+// in deterministic order and returns a map from state name to SCC ID.
+func protocolTarjanSCC(states []string, adj map[string][]string) map[string]int {
+	index := 0
+	sccID := 0
+	indices := make(map[string]int, len(states))
+	lowlink := make(map[string]int, len(states))
+	onStack := make(map[string]bool, len(states))
+	sccOf := make(map[string]int, len(states))
+	var stack []string
+
+	var strongConnect func(v string)
+	strongConnect = func(v string) {
+		index++
+		indices[v] = index
+		lowlink[v] = index
+		stack = append(stack, v)
+		onStack[v] = true
+
+		for _, w := range adj[v] {
+			if indices[w] == 0 {
+				strongConnect(w)
+				if lowlink[w] < lowlink[v] {
+					lowlink[v] = lowlink[w]
+				}
+			} else if onStack[w] {
+				if indices[w] < lowlink[v] {
+					lowlink[v] = indices[w]
+				}
+			}
+		}
+
+		if lowlink[v] == indices[v] {
+			sccID++
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				sccOf[w] = sccID
+				if w == v {
+					break
+				}
+			}
+		}
+	}
+
+	for _, st := range states {
+		if indices[st] == 0 {
+			strongConnect(st)
+		}
+	}
+	return sccOf
 }
 
 type wirePrefixShape struct {
