@@ -151,3 +151,60 @@ func benchmarkStream(b *testing.B, s Store, base Head, tail []Event) {
 	b.ReportMetric(float64(base.FileBytes), "prefix-B")
 	b.ReportMetric(float64(base.Blocks), "prefix-blocks")
 }
+
+func BenchmarkStoreIncremental(b *testing.B) {
+	rng := rand.New(rand.NewPCG(99, 77))
+	seed := make([]Event, 65536)
+	var ts uint64
+	for i := range seed {
+		ts += 1000
+		seed[i] = Event{ts, uint64(i % 101), uint64(i % 29), rng.Float64()}
+	}
+	b.Run("AppendIndexedChain", func(b *testing.B) {
+		s := Store{Dir: b.TempDir(), Seat: "inc"}
+		head, err := s.AppendIndexedV1("", seed, 1024)
+		if err != nil {
+			b.Fatal(err)
+		}
+		batch := []Event{{Time: head.Last + 1, Observation: 42, Decision: 7, Confidence: 0.9}}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			batch[0].Time++
+			head, err = s.AppendIndexedV1(head.Digest, batch, 1024)
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("WindowReopen", func(b *testing.B) {
+		s := Store{Dir: b.TempDir(), Seat: "win"}
+		var head Head
+		for i := 0; i < len(seed); i += 4096 {
+			var err error
+			head, err = s.AppendIndexed(head.Digest, seed[i:i+4096], 256)
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			w, err := s.Window(256)
+			if err != nil || w.Head != head {
+				b.Fatal(w, err)
+			}
+		}
+	})
+	b.Run("EncodeEarlyRaw65536", func(b *testing.B) {
+		randomRows := makeIncompressibleEvents(65536, 1, 101)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			ver, blob, err := encodeOrRaw(randomRows, true)
+			if err != nil || ver != "FTR2" || len(blob) != 32*len(randomRows) {
+				b.Fatal(ver, len(blob), err)
+			}
+		}
+	})
+}

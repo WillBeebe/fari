@@ -168,3 +168,64 @@ func TestBusyQueueCompactsAndReleasesJobs(t *testing.T) {
 		}
 	}
 }
+
+func TestWideLaneImmediateWakeupAndDrainPreservesActive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		started := make(chan int, 8)
+		release := make(chan struct{})
+		p := New(&mu, 4, func(n int) {
+			started <- n
+			<-release
+		})
+		mu.Lock()
+		for i := range 6 {
+			p.Push("wide", 4, i)
+		}
+		if p.running != 4 {
+			t.Fatalf("wide-lane Push woke %d workers, want 4", p.running)
+		}
+		mu.Unlock()
+		synctest.Wait()
+
+		mu.Lock()
+		p.Push("idle", 1, 99)
+		if p.busy != 4 || p.Pending("wide") != 2 || p.Pending("idle") != 1 {
+			t.Fatalf("busy=%d pending(wide)=%d pending(idle)=%d", p.busy, p.Pending("wide"), p.Pending("idle"))
+		}
+		drained := p.Drain()
+		slices.Sort(drained)
+		if !slices.Equal(drained, []int{4, 5, 99}) {
+			t.Fatalf("drained=%v, want [4 5 99]", drained)
+		}
+		if p.lanes["wide"] == nil || p.lanes["wide"].active != 4 {
+			t.Fatalf("Drain dropped active lane: %+v", p.lanes["wide"])
+		}
+		if p.lanes["idle"] != nil {
+			t.Fatalf("Drain kept idle lane: %+v", p.lanes["idle"])
+		}
+		mu.Unlock()
+
+		close(release)
+		p.Wait()
+		mu.Lock()
+		if len(p.lanes) != 0 {
+			t.Fatalf("lanes not cleaned after Wait: %d", len(p.lanes))
+		}
+		mu.Unlock()
+	})
+}
+
+func BenchmarkScheduleWideLane(b *testing.B) {
+	var mu sync.Mutex
+	p := New(&mu, 4, func(int) {})
+	b.ReportAllocs()
+	for b.Loop() {
+		mu.Lock()
+		for i := range 64 {
+			p.Push("wide", 4, i)
+		}
+		mu.Unlock()
+		p.Wait()
+	}
+}

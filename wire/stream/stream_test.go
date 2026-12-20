@@ -468,3 +468,82 @@ func ExampleStream() {
 	fmt.Println(frame.Kind, frame.Tokens, right.Root() == left.Root())
 	// Output: clarify [3] true
 }
+
+func TestPackUnpackTokens(t *testing.T) {
+	cases := [][]uint16{
+		{},
+		{0, 1, 15, 63, 127},
+		{128, 255, 16383, 16384, 65535},
+		{0, 63, 127, 128, 16383, 16384, 65535, 7},
+	}
+	for _, tc := range cases {
+		packed := fari.PackTokens(tc)
+		got, err := fari.UnpackTokens(packed, len(tc))
+		if err != nil || !slices.Equal(got, tc) {
+			t.Fatalf("Pack/Unpack(%v): got=%v err=%v", tc, got, err)
+		}
+	}
+	// Fari 0..63 symbols pack to 1 byte each.
+	syms := make([]uint16, 64)
+	for i := range syms {
+		syms[i] = uint16(i)
+	}
+	if p := fari.PackTokens(syms); len(p) != 64 {
+		t.Fatalf("packed 64 symbols to %d bytes, want 64", len(p))
+	}
+	for _, bad := range [][]byte{
+		{0x80},             // truncated
+		{0x80, 0x00},       // overlong 2-byte varint
+		{0x80, 0x80},       // truncated 3-byte
+		{0x80, 0x80, 0x00}, // overlong 3-byte
+		{0x80, 0x80, 0x04}, // > 65535
+	} {
+		if _, err := fari.UnpackTokens(bad, 10); err == nil {
+			t.Fatalf("accepted invalid packed tokens %x", bad)
+		}
+	}
+	if _, err := fari.UnpackTokens([]byte{1, 2, 3}, 2); err == nil {
+		t.Fatal("accepted count exceeding maxTokens")
+	}
+}
+
+func BenchmarkStreamSignOpen(b *testing.B) {
+	k0, _ := nex.NewIdentity()
+	k1, _ := nex.NewIdentity()
+	p0, _ := k0.Public()
+	p1, _ := k1.Public()
+	bundle := nex.Hash("bench-bundle")
+	tx, _ := fari.NewV1("bench", bundle, p0, p1)
+	rx, _ := fari.NewV1("bench", bundle, p0, p1)
+	tokens := slices.Repeat([]uint16{0, 5, 12, 63}, 16)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		raw, err := tx.Sign(k0, "say", tokens, "")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := rx.Open(p0.ID(), raw); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkPackUnpackTokens(b *testing.B) {
+	tokens := slices.Repeat([]uint16{0, 15, 63, 128, 4095, 65535}, 64)
+	b.Run("Pack", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = fari.PackTokens(tokens)
+		}
+	})
+	packed := fari.PackTokens(tokens)
+	b.Run("Unpack", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := fari.UnpackTokens(packed, len(tokens)); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

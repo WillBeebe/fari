@@ -89,6 +89,16 @@ func BenchmarkSpell(b *testing.B) {
 			_ = Spell(mixed)
 		}
 	})
+	all64 := make([]uint16, 256)
+	for i := range all64 {
+		all64[i] = uint16(i % 64)
+	}
+	b.Run("256_symbols_64", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = Spell(all64)
+		}
+	})
 }
 
 func BenchmarkParse(b *testing.B) {
