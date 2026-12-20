@@ -61,6 +61,8 @@ var jsUnsafeTokenKeys = map[string]bool{
 	"cssVars":      true,
 	"metrics":      true,
 	"colors":       true,
+	"layers":       true,
+	"themes":       true,
 	"tokens":       true,
 }
 
@@ -69,9 +71,14 @@ type jsToken struct {
 	jsName string
 }
 
+type jsThemeTokens struct {
+	name   string
+	tokens []jsToken
+}
+
 // CompileJS checks src via Compile and emits deterministic, zero-dependency
 // ES2022 design tokens exposing entry, sourceSHA256, raw, cssVars, metrics,
-// and colors (plus optional TypeScript .d.ts declarations).
+// colors, layers, and themes (plus optional TypeScript .d.ts declarations).
 func CompileJS(src []byte, opt JSOptions) (*JSOutput, error) {
 	prog, err := Compile(src)
 	if err != nil {
@@ -94,8 +101,15 @@ func CompileJS(src []byte, opt JSOptions) (*JSOutput, error) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid JS global identifier %q", opt.Global)
 	}
 
-	rawTokens := extractTokens(src)
-	tokens := assignJSNames(rawTokens)
+	model := extractStylesheetModel(src)
+	tokens := assignJSNames(model.tokens)
+	jsThemes := make([]jsThemeTokens, len(model.themes))
+	for i, th := range model.themes {
+		jsThemes[i] = jsThemeTokens{
+			name:   th.name,
+			tokens: assignJSNames(th.tokens),
+		}
+	}
 
 	sum := sha256.Sum256(src)
 	shaHex := hex.EncodeToString(sum[:])
@@ -149,8 +163,10 @@ func CompileJS(src []byte, opt JSOptions) (*JSOutput, error) {
 			formatSwiftFloat(t.colorVal.a),
 		), true
 	})
+	writeJSLayersArray(&out, exp, opt.JSDoc, model.layers)
+	writeJSThemesObject(&out, exp, opt.JSDoc, jsThemes)
 
-	out.WriteString("const tokens = Object.freeze({ entry, sourceSHA256, raw, cssVars, metrics, colors });\n")
+	out.WriteString("const tokens = Object.freeze({ entry, sourceSHA256, raw, cssVars, metrics, colors, layers, themes });\n")
 	switch format {
 	case JSFormatESM:
 		out.WriteString("export default tokens;\n")
@@ -171,9 +187,85 @@ func CompileJS(src []byte, opt JSOptions) (*JSOutput, error) {
 		SourceSHA256: shaHex,
 	}
 	if opt.EmitDTS {
-		res.DTS = emitStylesheetDTS(prog.Entry, shaHex, tokens)
+		res.DTS = emitStylesheetDTS(prog.Entry, shaHex, tokens, model.layers, jsThemes)
 	}
 	return res, nil
+}
+
+func writeJSLayersArray(out *bytes.Buffer, exp string, jsdoc bool, layers []string) {
+	if jsdoc {
+		out.WriteString("/** @type {ReadonlyArray<string>} */\n")
+	}
+	if len(layers) == 0 {
+		fmt.Fprintf(out, "%sconst layers = Object.freeze([]);\n\n", exp)
+		return
+	}
+	quoted := make([]string, len(layers))
+	for i, l := range layers {
+		quoted[i] = quoteJSString(l)
+	}
+	fmt.Fprintf(out, "%sconst layers = Object.freeze([%s]);\n\n", exp, strings.Join(quoted, ", "))
+}
+
+func writeJSThemesObject(out *bytes.Buffer, exp string, jsdoc bool, themes []jsThemeTokens) {
+	if jsdoc {
+		out.WriteString("/** @type {Readonly<Record<string, Readonly<{ raw: Readonly<Record<string, string>>, cssVars: Readonly<Record<string, string>>, metrics: Readonly<Record<string, number>>, colors: Readonly<Record<string, Readonly<{ raw: string, r: number, g: number, b: number, a: number }>>> }>>>} */\n")
+	}
+	if len(themes) == 0 {
+		fmt.Fprintf(out, "%sconst themes = Object.freeze(Object.create(null));\n\n", exp)
+		return
+	}
+	fmt.Fprintf(out, "%sconst themes = Object.freeze(Object.assign(Object.create(null), {\n", exp)
+	for _, th := range themes {
+		fmt.Fprintf(out, "  %s: Object.freeze({\n", quoteJSString(th.name))
+		writeJSInlineMap(out, "    ", "raw", th.tokens, func(t jsToken) (string, bool) {
+			return quoteJSString(t.rawValue), true
+		})
+		writeJSInlineMap(out, "    ", "cssVars", th.tokens, func(t jsToken) (string, bool) {
+			return quoteJSString(t.cssName), true
+		})
+		writeJSInlineMap(out, "    ", "metrics", th.tokens, func(t jsToken) (string, bool) {
+			if t.kind != kindMetric {
+				return "", false
+			}
+			return formatSwiftFloat(t.metricVal), true
+		})
+		writeJSInlineMap(out, "    ", "colors", th.tokens, func(t jsToken) (string, bool) {
+			if t.kind != kindColor {
+				return "", false
+			}
+			return fmt.Sprintf("Object.freeze({ raw: %s, r: %s, g: %s, b: %s, a: %s })",
+				quoteJSString(t.rawValue),
+				formatSwiftFloat(t.colorVal.r),
+				formatSwiftFloat(t.colorVal.g),
+				formatSwiftFloat(t.colorVal.b),
+				formatSwiftFloat(t.colorVal.a),
+			), true
+		})
+		out.WriteString("  }),\n")
+	}
+	out.WriteString("}));\n\n")
+}
+
+func writeJSInlineMap(out *bytes.Buffer, indent, key string, tokens []jsToken, valFn func(jsToken) (string, bool)) {
+	var entries []string
+	for _, t := range tokens {
+		v, ok := valFn(t)
+		if !ok {
+			continue
+		}
+		entries = append(entries, fmt.Sprintf("%s  %s: %s,", indent, quoteJSString(t.jsName), v))
+	}
+	if len(entries) == 0 {
+		fmt.Fprintf(out, "%s%s: Object.freeze(Object.create(null)),\n", indent, key)
+		return
+	}
+	fmt.Fprintf(out, "%s%s: Object.freeze(Object.assign(Object.create(null), {\n", indent, key)
+	for _, line := range entries {
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	fmt.Fprintf(out, "%s})),\n", indent)
 }
 
 func writeJSMapObject(out *bytes.Buffer, exp, name string, jsdoc bool, jsdocType string, tokens []jsToken, valFn func(jsToken) (string, bool)) {
@@ -200,7 +292,7 @@ func writeJSMapObject(out *bytes.Buffer, exp, name string, jsdoc bool, jsdocType
 	out.WriteString("}));\n\n")
 }
 
-func emitStylesheetDTS(entry, shaHex string, tokens []jsToken) []byte {
+func emitStylesheetDTS(entry, shaHex string, tokens []jsToken, layers []string, themes []jsThemeTokens) []byte {
 	var b bytes.Buffer
 	b.WriteString("// Code generated by fari4/stylesheet.CompileJS; DO NOT EDIT.\n")
 	fmt.Fprintf(&b, "// Source SHA256: %s\n\n", shaHex)
@@ -214,32 +306,66 @@ func emitStylesheetDTS(entry, shaHex string, tokens []jsToken) []byte {
 	fmt.Fprintf(&b, "export declare const entry: %s;\n", quoteJSString(entry))
 	fmt.Fprintf(&b, "export declare const sourceSHA256: %s;\n\n", quoteJSString(shaHex))
 
-	writeDTSRecord := func(name string, filter func(jsToken) (string, bool)) {
-		fmt.Fprintf(&b, "export declare const %s: Readonly<{\n", name)
-		for _, t := range tokens {
+	writeDTSRecord := func(indent, name string, toks []jsToken, filter func(jsToken) (string, bool), top bool) {
+		if top {
+			fmt.Fprintf(&b, "export declare const %s: Readonly<{\n", name)
+		} else {
+			fmt.Fprintf(&b, "%sreadonly %s: Readonly<{\n", indent, name)
+		}
+		for _, t := range toks {
 			ty, ok := filter(t)
 			if !ok {
 				continue
 			}
-			fmt.Fprintf(&b, "  readonly %s: %s;\n", quoteJSString(t.jsName), ty)
+			fmt.Fprintf(&b, "%s  readonly %s: %s;\n", indent, quoteJSString(t.jsName), ty)
 		}
-		b.WriteString("}>;\n\n")
+		if top {
+			b.WriteString("}>;\n\n")
+		} else {
+			fmt.Fprintf(&b, "%s}>;\n", indent)
+		}
 	}
 
-	writeDTSRecord("raw", func(t jsToken) (string, bool) { return quoteJSString(t.rawValue), true })
-	writeDTSRecord("cssVars", func(t jsToken) (string, bool) { return quoteJSString(t.cssName), true })
-	writeDTSRecord("metrics", func(t jsToken) (string, bool) {
+	rawFilter := func(t jsToken) (string, bool) { return quoteJSString(t.rawValue), true }
+	varFilter := func(t jsToken) (string, bool) { return quoteJSString(t.cssName), true }
+	metricFilter := func(t jsToken) (string, bool) {
 		if t.kind != kindMetric {
 			return "", false
 		}
 		return "number", true
-	})
-	writeDTSRecord("colors", func(t jsToken) (string, bool) {
+	}
+	colorFilter := func(t jsToken) (string, bool) {
 		if t.kind != kindColor {
 			return "", false
 		}
 		return "FariColorToken", true
-	})
+	}
+
+	writeDTSRecord("", "raw", tokens, rawFilter, true)
+	writeDTSRecord("", "cssVars", tokens, varFilter, true)
+	writeDTSRecord("", "metrics", tokens, metricFilter, true)
+	writeDTSRecord("", "colors", tokens, colorFilter, true)
+
+	if len(layers) == 0 {
+		b.WriteString("export declare const layers: readonly string[];\n\n")
+	} else {
+		quoted := make([]string, len(layers))
+		for i, l := range layers {
+			quoted[i] = quoteJSString(l)
+		}
+		fmt.Fprintf(&b, "export declare const layers: readonly [%s];\n\n", strings.Join(quoted, ", "))
+	}
+
+	b.WriteString("export declare const themes: Readonly<{\n")
+	for _, th := range themes {
+		fmt.Fprintf(&b, "  readonly %s: Readonly<{\n", quoteJSString(th.name))
+		writeDTSRecord("    ", "raw", th.tokens, rawFilter, false)
+		writeDTSRecord("    ", "cssVars", th.tokens, varFilter, false)
+		writeDTSRecord("    ", "metrics", th.tokens, metricFilter, false)
+		writeDTSRecord("    ", "colors", th.tokens, colorFilter, false)
+		b.WriteString("  }>;\n")
+	}
+	b.WriteString("}>;\n\n")
 
 	b.WriteString("declare const tokens: Readonly<{\n")
 	b.WriteString("  readonly entry: typeof entry;\n")
@@ -248,6 +374,8 @@ func emitStylesheetDTS(entry, shaHex string, tokens []jsToken) []byte {
 	b.WriteString("  readonly cssVars: typeof cssVars;\n")
 	b.WriteString("  readonly metrics: typeof metrics;\n")
 	b.WriteString("  readonly colors: typeof colors;\n")
+	b.WriteString("  readonly layers: typeof layers;\n")
+	b.WriteString("  readonly themes: typeof themes;\n")
 	b.WriteString("}>;\n")
 	b.WriteString("export default tokens;\n")
 	return b.Bytes()

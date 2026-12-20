@@ -224,3 +224,161 @@ end
 		}
 	}
 }
+
+func TestCompileLayersPropertiesThemesGolden(t *testing.T) {
+	src := `fari 4
+export stylesheet layered_aurora
+layer base, tokens, components, utilities
+property --accent <color>
+  inherits = false
+  initial_value = "#10b981"
+end
+property "--radius" "<length>"
+  inherits = "true"
+  initial_value = "8px"
+end
+property "--custom-any"
+  syntax = "*"
+  inherits = "false"
+end
+layer "tokens"
+  rule ":root"
+    token surface = "#ffffff"
+    token space_md = "16px"
+  end
+  theme dark
+    rule ":root"
+      token surface = "#0f172a"
+      color_scheme = "dark"
+    end
+  end
+  theme "light"
+    rule ":root"
+      token surface = "#f8fafc"
+      color_scheme = "light"
+    end
+  end
+end
+layer "components"
+  rule ".card"
+    background_color = "var(--surface)"
+    border_radius = "var(--radius)"
+  end
+  media "(max-width: 720px)"
+    rule ".card"
+      padding = "8px"
+    end
+  end
+  container "card (width < 480px)"
+    rule ".card"
+      display = "block"
+    end
+  end
+end
+end
+`
+	wantCSS := `@layer base, tokens, components, utilities;
+@property --accent {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #10b981;
+}
+@property --radius {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 8px;
+}
+@property --custom-any {
+  syntax: "*";
+  inherits: false;
+}
+@layer tokens {
+  :root {
+    --surface: #ffffff;
+    --space-md: 16px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --surface: #0f172a;
+      color-scheme: dark;
+    }
+  }
+  [data-theme="dark"] {
+    --surface: #0f172a;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --surface: #f8fafc;
+      color-scheme: light;
+    }
+  }
+  [data-theme="light"] {
+    --surface: #f8fafc;
+    color-scheme: light;
+  }
+}
+@layer components {
+  .card {
+    background-color: var(--surface);
+    border-radius: var(--radius);
+  }
+  @media (max-width: 720px) {
+    .card {
+      padding: 8px;
+    }
+  }
+  @container card (width < 480px) {
+    .card {
+      display: block;
+    }
+  }
+}
+`
+	p, err := Compile([]byte(src))
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	if string(p.CSS) != wantCSS {
+		t.Fatalf("golden CSS mismatch:\ngot:\n%s\nwant:\n%s", p.CSS, wantCSS)
+	}
+	if strings.Join(p.Layers, ",") != "base,tokens,components,utilities" {
+		t.Fatalf("Layers = %v, want [base tokens components utilities]", p.Layers)
+	}
+	if strings.Join(p.Themes, ",") != "dark,light" {
+		t.Fatalf("Themes = %v, want [dark light]", p.Themes)
+	}
+	p2, err := Compile([]byte(src))
+	if err != nil || string(p.CSS) != string(p2.CSS) {
+		t.Fatalf("nondeterministic CSS output: %v", err)
+	}
+}
+
+func TestRejectLayersPropertiesThemes(t *testing.T) {
+	cases := []string{
+		"layer base, base\nrule \".x\"\n  color = \"red\"\nend\n",
+		"layer base, initial\nrule \".x\"\n  color = \"red\"\nend\n",
+		"layer base,\nrule \".x\"\n  color = \"red\"\nend\n",
+		"layer \"initial\"\n  rule \".x\"\n    color = \"red\"\n  end\nend\n",
+		"layer \"empty\"\nend\n",
+		"layer \"a\"\n  layer \"b\"\n    rule \".x\"\n      color = \"red\"\n    end\n  end\nend\n",
+		"layer \"a\"\n  layer b, c\n  rule \".x\"\n    color = \"red\"\n  end\nend\n",
+		"layer \"a\"\n  media \"(max-width: 720px)\"\n    container \"(width < 400px)\"\n      rule \".x\"\n        color = \"red\"\n      end\n    end\n  end\nend\n",
+		"property \"accent\" \"<color>\"\n  inherits = \"false\"\n  initial_value = \"#fff\"\nend\n",
+		"property \"--accent\" \"<evil>\"\n  inherits = \"false\"\n  initial_value = \"#fff\"\nend\n",
+		"property \"--accent\" \"<color>\"\n  initial_value = \"#fff\"\nend\n",
+		"property \"--accent\" \"<color>\"\n  inherits = \"false\"\nend\n",
+		"property \"--accent\" \"<color>\"\n  inherits = \"maybe\"\n  initial_value = \"#fff\"\nend\n",
+		"property \"--accent\" \"<color>\"\n  inherits = \"false\"\n  unknown = \"1\"\n  initial_value = \"#fff\"\nend\n",
+		"layer \"a\"\n  property \"--accent\" \"<color>\"\n    inherits = \"false\"\n    initial_value = \"#fff\"\n  end\nend\n",
+		"theme neon\n  rule \":root\"\n    color = \"red\"\n  end\nend\n",
+		"theme dark\nend\n",
+		"media \"(max-width: 720px)\"\n  theme dark\n    rule \":root\"\n      color = \"red\"\n    end\n  end\nend\n",
+	}
+	for _, body := range cases {
+		src := "fari 4\nexport stylesheet bad\n" + body + "end\n"
+		if _, err := Compile([]byte(src)); err == nil {
+			t.Errorf("accepted invalid stylesheet:\n%s", body)
+		}
+	}
+}

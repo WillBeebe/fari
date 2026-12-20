@@ -27,14 +27,33 @@ var pyStyleKeywords = map[string]bool{
 }
 
 var pyStyleReserved = map[string]bool{
-	"Color": true, "Colors": true, "ENTRY": true, "FARI_PACKAGE": true,
-	"FARI_TARGET": true, "Final": true, "Literal": true, "Metrics": true,
-	"Raw": true, "SOURCE_SHA256": true, "TOKENS": true, "dataclass": true,
+	"CSSVars": true, "Color": true, "Colors": true, "ENTRY": true, "FARI_PACKAGE": true,
+	"FARI_TARGET": true, "Final": true, "LAYERS": true, "Literal": true, "Metrics": true,
+	"Raw": true, "SOURCE_SHA256": true, "THEMES": true, "TOKENS": true, "Themes": true, "dataclass": true,
 }
 
 type pyStyleToken struct {
 	swiftToken
 	pyName string
+}
+
+type pyThemeTokens struct {
+	name   string
+	tokens []pyStyleToken
+}
+
+func pyStyleTuple(items []string) string {
+	if len(items) == 0 {
+		return "()"
+	}
+	if len(items) == 1 {
+		return "(" + pyStyleQuote(items[0]) + ",)"
+	}
+	quoted := make([]string, len(items))
+	for i, s := range items {
+		quoted[i] = pyStyleQuote(s)
+	}
+	return "(" + strings.Join(quoted, ", ") + ")"
 }
 
 func validPythonPackage(pkg string) bool {
@@ -143,7 +162,8 @@ func assignPyStyleNames(tokens []swiftToken) []pyStyleToken {
 }
 
 // CompilePython checks src using Compile and emits deterministic, stdlib-only
-// Python 3.11+ design tokens (Raw, Metrics, Colors, plus top-level constants).
+// Python 3.11+ design tokens (Raw, CSSVars, Metrics, Colors, LAYERS, THEMES,
+// Themes, plus top-level constants).
 func CompilePython(src []byte, pkg string) ([]byte, error) {
 	prog, err := Compile(src)
 	if err != nil {
@@ -153,7 +173,17 @@ func CompilePython(src []byte, pkg string) ([]byte, error) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid Python package %q", pkg)
 	}
 
-	tokens := assignPyStyleNames(extractTokens(src))
+	model := extractStylesheetModel(src)
+	tokens := assignPyStyleNames(model.tokens)
+	pyThemes := make([]pyThemeTokens, len(model.themes))
+	themeNames := make([]string, len(model.themes))
+	for i, th := range model.themes {
+		themeNames[i] = th.name
+		pyThemes[i] = pyThemeTokens{
+			name:   th.name,
+			tokens: assignPyStyleNames(th.tokens),
+		}
+	}
 	sum := sha256.Sum256(src)
 	shaHex := hex.EncodeToString(sum[:])
 
@@ -169,7 +199,9 @@ func CompilePython(src []byte, pkg string) ([]byte, error) {
 		fmt.Fprintf(&out, "FARI_PACKAGE: Final[str] = %s\n", pyStyleQuote(pkg))
 	}
 	fmt.Fprintf(&out, "ENTRY: Final[str] = %s\n", pyStyleQuote(prog.Entry))
-	fmt.Fprintf(&out, "SOURCE_SHA256: Final[str] = %s\n\n", pyStyleQuote(shaHex))
+	fmt.Fprintf(&out, "SOURCE_SHA256: Final[str] = %s\n", pyStyleQuote(shaHex))
+	fmt.Fprintf(&out, "LAYERS: Final[tuple[str, ...]] = %s\n", pyStyleTuple(model.layers))
+	fmt.Fprintf(&out, "THEMES: Final[tuple[str, ...]] = %s\n\n", pyStyleTuple(themeNames))
 
 	out.WriteString(`@dataclass(frozen=True, slots=True)
 class Color:
@@ -193,6 +225,17 @@ class Color:
 		for _, tok := range tokens {
 			fmt.Fprintf(&out, "    # %s\n", tok.cssName)
 			fmt.Fprintf(&out, "    %s: Final[str] = %s\n", tok.pyName, pyStyleQuote(tok.rawValue))
+		}
+		out.WriteString("\n\n")
+	}
+
+	// CSSVars namespace
+	out.WriteString("class CSSVars:\n")
+	if len(tokens) == 0 {
+		out.WriteString("    pass\n\n\n")
+	} else {
+		for _, tok := range tokens {
+			fmt.Fprintf(&out, "    %s: Final[str] = %s\n", tok.pyName, pyStyleQuote(tok.cssName))
 		}
 		out.WriteString("\n\n")
 	}
@@ -237,8 +280,59 @@ class Color:
 		out.WriteString("\n\n")
 	}
 
+	// Themes namespace
+	out.WriteString("class Themes:\n")
+	if len(pyThemes) == 0 {
+		out.WriteString("    pass\n\n\n")
+	} else {
+		for _, th := range pyThemes {
+			fmt.Fprintf(&out, "    class %s:\n", th.name)
+			out.WriteString("        class Raw:\n")
+			if len(th.tokens) == 0 {
+				out.WriteString("            pass\n")
+			} else {
+				for _, tok := range th.tokens {
+					fmt.Fprintf(&out, "            %s: Final[str] = %s\n", tok.pyName, pyStyleQuote(tok.rawValue))
+				}
+			}
+			out.WriteString("        class CSSVars:\n")
+			if len(th.tokens) == 0 {
+				out.WriteString("            pass\n")
+			} else {
+				for _, tok := range th.tokens {
+					fmt.Fprintf(&out, "            %s: Final[str] = %s\n", tok.pyName, pyStyleQuote(tok.cssName))
+				}
+			}
+			out.WriteString("        class Metrics:\n")
+			wroteM := false
+			for _, tok := range th.tokens {
+				if tok.kind == kindMetric {
+					fmt.Fprintf(&out, "            %s: Final[float] = %s\n", tok.pyName, pyStyleFloat(tok.metricVal))
+					wroteM = true
+				}
+			}
+			if !wroteM {
+				out.WriteString("            pass\n")
+			}
+			out.WriteString("        class Colors:\n")
+			wroteC := false
+			for _, tok := range th.tokens {
+				if tok.kind == kindColor {
+					c := tok.colorVal
+					fmt.Fprintf(&out, "            %s: Final[Color] = Color(r=%s, g=%s, b=%s, a=%s, css=%s)\n",
+						tok.pyName, pyStyleFloat(c.r), pyStyleFloat(c.g), pyStyleFloat(c.b), pyStyleFloat(c.a), pyStyleQuote(tok.rawValue))
+					wroteC = true
+				}
+			}
+			if !wroteC {
+				out.WriteString("            pass\n")
+			}
+		}
+		out.WriteString("\n\n")
+	}
+
 	// Top-level convenience constants & exports
-	exports := []string{"FARI_TARGET", "ENTRY", "SOURCE_SHA256", "Color", "Raw", "Metrics", "Colors"}
+	exports := []string{"FARI_TARGET", "ENTRY", "SOURCE_SHA256", "LAYERS", "THEMES", "Color", "Raw", "CSSVars", "Metrics", "Colors", "Themes"}
 	if pkg != "" {
 		exports = append(exports, "FARI_PACKAGE")
 	}
@@ -279,7 +373,15 @@ func CompilePythonStubs(src []byte, pkg string) ([]byte, error) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid Python package %q", pkg)
 	}
 	_ = prog
-	tokens := assignPyStyleNames(extractTokens(src))
+	model := extractStylesheetModel(src)
+	tokens := assignPyStyleNames(model.tokens)
+	pyThemes := make([]pyThemeTokens, len(model.themes))
+	for i, th := range model.themes {
+		pyThemes[i] = pyThemeTokens{
+			name:   th.name,
+			tokens: assignPyStyleNames(th.tokens),
+		}
+	}
 	sum := sha256.Sum256(src)
 	shaHex := hex.EncodeToString(sum[:])
 
@@ -294,10 +396,22 @@ func CompilePythonStubs(src []byte, pkg string) ([]byte, error) {
 		out.WriteString("FARI_PACKAGE: Final[str]\n")
 	}
 	out.WriteString("ENTRY: Final[str]\n")
-	out.WriteString("SOURCE_SHA256: Final[str]\n\n")
+	out.WriteString("SOURCE_SHA256: Final[str]\n")
+	out.WriteString("LAYERS: Final[tuple[str, ...]]\n")
+	out.WriteString("THEMES: Final[tuple[str, ...]]\n\n")
 	out.WriteString("@dataclass(frozen=True, slots=True)\nclass Color:\n    r: float\n    g: float\n    b: float\n    a: float\n    css: str\n    def rgba_tuple(self) -> tuple[float, float, float, float]: ...\n\n")
 
 	out.WriteString("class Raw:\n")
+	if len(tokens) == 0 {
+		out.WriteString("    ...\n\n")
+	} else {
+		for _, tok := range tokens {
+			fmt.Fprintf(&out, "    %s: Final[str]\n", tok.pyName)
+		}
+		out.WriteByte('\n')
+	}
+
+	out.WriteString("class CSSVars:\n")
 	if len(tokens) == 0 {
 		out.WriteString("    ...\n\n")
 	} else {
@@ -332,6 +446,54 @@ func CompilePythonStubs(src []byte, pkg string) ([]byte, error) {
 		out.WriteString("    ...\n")
 	}
 	out.WriteByte('\n')
+
+	out.WriteString("class Themes:\n")
+	if len(pyThemes) == 0 {
+		out.WriteString("    ...\n\n")
+	} else {
+		for _, th := range pyThemes {
+			fmt.Fprintf(&out, "    class %s:\n", th.name)
+			out.WriteString("        class Raw:\n")
+			if len(th.tokens) == 0 {
+				out.WriteString("            ...\n")
+			} else {
+				for _, tok := range th.tokens {
+					fmt.Fprintf(&out, "            %s: Final[str]\n", tok.pyName)
+				}
+			}
+			out.WriteString("        class CSSVars:\n")
+			if len(th.tokens) == 0 {
+				out.WriteString("            ...\n")
+			} else {
+				for _, tok := range th.tokens {
+					fmt.Fprintf(&out, "            %s: Final[str]\n", tok.pyName)
+				}
+			}
+			out.WriteString("        class Metrics:\n")
+			wroteTM := false
+			for _, tok := range th.tokens {
+				if tok.kind == kindMetric {
+					fmt.Fprintf(&out, "            %s: Final[float]\n", tok.pyName)
+					wroteTM = true
+				}
+			}
+			if !wroteTM {
+				out.WriteString("            ...\n")
+			}
+			out.WriteString("        class Colors:\n")
+			wroteTC := false
+			for _, tok := range th.tokens {
+				if tok.kind == kindColor {
+					fmt.Fprintf(&out, "            %s: Final[Color]\n", tok.pyName)
+					wroteTC = true
+				}
+			}
+			if !wroteTC {
+				out.WriteString("            ...\n")
+			}
+		}
+		out.WriteByte('\n')
+	}
 
 	for _, tok := range tokens {
 		switch tok.kind {

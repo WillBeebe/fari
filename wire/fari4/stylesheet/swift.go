@@ -26,37 +26,44 @@ var (
 var forbiddenNamespaces = map[string]bool{
 	"_":            true,
 	"CGFloat":      true,
+	"CSSVars":      true,
 	"Color":        true,
 	"Colors":       true,
 	"CoreGraphics": true,
 	"Double":       true,
 	"Foundation":   true,
+	"Layers":       true,
 	"Metrics":      true,
 	"Raw":          true,
 	"Sendable":     true,
 	"String":       true,
 	"Swift":        true,
 	"SwiftUI":      true,
+	"Themes":       true,
 }
 
 // Member names that cannot be cleanly used on dot-lookup or collide with
 // generated namespace metadata and sub-enums.
 var unsafeMemberNames = map[string]bool{
+	"CSSVars":      true,
 	"Colors":       true,
 	"Metrics":      true,
 	"Protocol":     true,
 	"Raw":          true,
 	"Self":         true,
+	"Themes":       true,
 	"Type":         true,
 	"deinit":       true,
 	"entry":        true,
 	"false":        true,
 	"init":         true,
+	"layers":       true,
 	"nil":          true,
 	"self":         true,
 	"sourceSHA256": true,
 	"subscript":    true,
 	"super":        true,
+	"themes":       true,
 	"true":         true,
 }
 
@@ -154,18 +161,30 @@ type swiftToken struct {
 	colorVal  swiftColor
 }
 
+type themeTokens struct {
+	name   string
+	tokens []swiftToken
+}
+
+type stylesheetModel struct {
+	tokens []swiftToken
+	layers []string
+	themes []themeTokens
+}
+
 // CompileSwift checks src using Compile first and emits deterministic,
 // zero-dependency Swift 6 design tokens wrapped in `public enum <Namespace>`.
 // When namespace is empty, it defaults to PascalCase(entry) + "Tokens".
 //
 // Declared stylesheet tokens (`token name = "value"`) are exposed as:
-//   - `entry` and `sourceSHA256` metadata constants,
-//   - `Raw.<token>` string constants for every declared token,
+//   - `entry`, `sourceSHA256`, and `layers` metadata constants,
+//   - `Raw.<token>` and `CSSVars.<token>` string constants for every declared token,
 //   - top-level `String` constants for string/font tokens,
 //   - `CGFloat` constants (and `Metrics.<token>`, falling back to `Double` when
 //     CoreGraphics is unavailable) for `px`, `rem` (16pt base), and unitless numbers,
 //   - `#if canImport(SwiftUI)` `Color` properties (and `Colors.<token>`) for
-//     `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, and `rgba(...)`.
+//     `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, and `rgba(...)`,
+//   - `Themes` enum containing declared `dark`/`light` theme token namespaces.
 func CompileSwift(src []byte, namespace string) ([]byte, error) {
 	prog, err := Compile(src)
 	if err != nil {
@@ -178,8 +197,11 @@ func CompileSwift(src []byte, namespace string) ([]byte, error) {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid Swift namespace %q", namespace)
 	}
 
-	tokens := extractTokens(src)
-	assignSwiftNames(tokens)
+	model := extractStylesheetModel(src)
+	assignSwiftNames(model.tokens)
+	for i := range model.themes {
+		assignSwiftNames(model.themes[i].tokens)
+	}
 
 	sum := sha256.Sum256(src)
 	shaHex := hex.EncodeToString(sum[:])
@@ -190,18 +212,32 @@ func CompileSwift(src []byte, namespace string) ([]byte, error) {
 	out.WriteString("#if canImport(SwiftUI)\nimport SwiftUI\n#endif\n\n")
 	fmt.Fprintf(&out, "public enum %s: Sendable {\n", ns)
 	fmt.Fprintf(&out, "    public static let entry: String = %s\n", quoteSwiftString(prog.Entry))
-	fmt.Fprintf(&out, "    public static let sourceSHA256: String = %s\n\n", quoteSwiftString(shaHex))
+	fmt.Fprintf(&out, "    public static let sourceSHA256: String = %s\n", quoteSwiftString(shaHex))
+	fmt.Fprintf(&out, "    public static let layers: [String] = %s\n\n", formatSwiftStringArray(model.layers))
 
-	writeRawSection(&out, tokens)
-	writeStringSection(&out, tokens)
-	writeMetricSection(&out, tokens)
-	writeColorSection(&out, tokens)
+	writeRawSection(&out, model.tokens)
+	writeCSSVarsSection(&out, model.tokens)
+	writeStringSection(&out, model.tokens)
+	writeMetricSection(&out, model.tokens)
+	writeColorSection(&out, model.tokens)
+	writeThemesSection(&out, model.themes)
 
 	out.WriteString("}\n")
 	if out.Len() > maxOutput {
 		return nil, spec.NewDiag(spec.ErrLimit, spec.Span{}, "Swift output exceeds limit")
 	}
 	return out.Bytes(), nil
+}
+
+func formatSwiftStringArray(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	quoted := make([]string, len(items))
+	for i, s := range items {
+		quoted[i] = quoteSwiftString(s)
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 func writeRawSection(out *bytes.Buffer, tokens []swiftToken) {
@@ -213,6 +249,18 @@ func writeRawSection(out *bytes.Buffer, tokens []swiftToken) {
 	for _, tok := range tokens {
 		fmt.Fprintf(out, "        // %s\n", tok.cssName)
 		fmt.Fprintf(out, "        public static let %s: String = %s\n", tok.declName, quoteSwiftString(tok.rawValue))
+	}
+	out.WriteString("    }\n")
+}
+
+func writeCSSVarsSection(out *bytes.Buffer, tokens []swiftToken) {
+	if len(tokens) == 0 {
+		out.WriteString("\n    public enum CSSVars: Sendable {}\n")
+		return
+	}
+	out.WriteString("\n    public enum CSSVars: Sendable {\n")
+	for _, tok := range tokens {
+		fmt.Fprintf(out, "        public static let %s: String = %s\n", tok.declName, quoteSwiftString(tok.cssName))
 	}
 	out.WriteString("    }\n")
 }
@@ -292,7 +340,86 @@ func writeColorSection(out *bytes.Buffer, tokens []swiftToken) {
 	out.WriteString("    #endif\n")
 }
 
+func writeThemesSection(out *bytes.Buffer, themes []themeTokens) {
+	if len(themes) == 0 {
+		out.WriteString("\n    public enum Themes: Sendable {}\n")
+		return
+	}
+	names := make([]string, len(themes))
+	for i, th := range themes {
+		names[i] = th.name
+	}
+	out.WriteString("\n    public enum Themes: Sendable {\n")
+	fmt.Fprintf(out, "        public static let names: [String] = %s\n", formatSwiftStringArray(names))
+	for _, th := range themes {
+		fmt.Fprintf(out, "\n        public enum %s: Sendable {\n", pascalCase(th.name))
+		if len(th.tokens) == 0 {
+			out.WriteString("            public enum Raw: Sendable {}\n")
+			out.WriteString("            public enum CSSVars: Sendable {}\n")
+			out.WriteString("            public enum Metrics: Sendable {}\n")
+			out.WriteString("            #if canImport(SwiftUI)\n")
+			out.WriteString("            public enum Colors: Sendable {}\n")
+			out.WriteString("            #endif\n")
+			out.WriteString("        }\n")
+			continue
+		}
+		out.WriteString("            public enum Raw: Sendable {\n")
+		for _, tok := range th.tokens {
+			fmt.Fprintf(out, "                public static let %s: String = %s\n", tok.declName, quoteSwiftString(tok.rawValue))
+		}
+		out.WriteString("            }\n")
+		out.WriteString("            public enum CSSVars: Sendable {\n")
+		for _, tok := range th.tokens {
+			fmt.Fprintf(out, "                public static let %s: String = %s\n", tok.declName, quoteSwiftString(tok.cssName))
+		}
+		out.WriteString("            }\n")
+		var metrics, colors []swiftToken
+		for _, tok := range th.tokens {
+			switch tok.kind {
+			case kindMetric:
+				metrics = append(metrics, tok)
+			case kindColor:
+				colors = append(colors, tok)
+			}
+		}
+		if len(metrics) == 0 {
+			out.WriteString("            public enum Metrics: Sendable {}\n")
+		} else {
+			out.WriteString("            #if canImport(CoreGraphics)\n")
+			out.WriteString("            public enum Metrics: Sendable {\n")
+			for _, tok := range metrics {
+				fmt.Fprintf(out, "                public static let %s: CGFloat = %s\n", tok.declName, formatSwiftFloat(tok.metricVal))
+			}
+			out.WriteString("            }\n")
+			out.WriteString("            #else\n")
+			out.WriteString("            public enum Metrics: Sendable {\n")
+			for _, tok := range metrics {
+				fmt.Fprintf(out, "                public static let %s: Double = %s\n", tok.declName, formatSwiftFloat(tok.metricVal))
+			}
+			out.WriteString("            }\n")
+			out.WriteString("            #endif\n")
+		}
+		out.WriteString("            #if canImport(SwiftUI)\n")
+		if len(colors) == 0 {
+			out.WriteString("            public enum Colors: Sendable {}\n")
+		} else {
+			out.WriteString("            public enum Colors: Sendable {\n")
+			for _, tok := range colors {
+				fmt.Fprintf(out, "                public static var %s: Color {\n                    %s\n                }\n", tok.declName, formatSwiftColor(tok.colorVal))
+			}
+			out.WriteString("            }\n")
+		}
+		out.WriteString("            #endif\n")
+		out.WriteString("        }\n")
+	}
+	out.WriteString("    }\n")
+}
+
 func extractTokens(src []byte) []swiftToken {
+	return extractStylesheetModel(src).tokens
+}
+
+func extractStylesheetModel(src []byte) stylesheetModel {
 	ts, _ := syntax.Lex(spec.NewSourceFile("", src), spec.DefaultProfile())
 	var lines [][]spec.Token
 	for _, t := range ts {
@@ -310,8 +437,37 @@ func extractTokens(src []byte) []swiftToken {
 	seenBase := map[string]bool{}
 	seenOverride := map[string]bool{}
 
+	var layers []string
+	seenLayers := map[string]bool{}
+	recordLayer := func(name string) {
+		if !seenLayers[name] {
+			seenLayers[name] = true
+			layers = append(layers, name)
+		}
+	}
+
+	var themeOrder []string
+	themeToks := map[string][]swiftToken{}
+	themeSeen := map[string]map[string]bool{}
+	recordTheme := func(name string) {
+		if _, ok := themeSeen[name]; !ok {
+			themeOrder = append(themeOrder, name)
+			themeSeen[name] = map[string]bool{}
+		}
+	}
+
 	state := "header"
-	block := ""
+	var blocks []blockFrame
+	topKind := func() string {
+		if len(blocks) == 0 {
+			return ""
+		}
+		return blocks[len(blocks)-1].kind
+	}
+	canNestConditional := func() bool {
+		return len(blocks) == 0 || (len(blocks) == 1 && blocks[0].kind == "layer")
+	}
+
 	for n := 1; n < len(lines); n++ {
 		line := lines[n]
 		if len(line) == 0 {
@@ -323,21 +479,50 @@ func extractTokens(src []byte) []swiftToken {
 			state = "body"
 		case "body":
 			if len(line) == 1 && t.Raw == "end" {
-				if block != "" {
-					block = ""
+				if len(blocks) > 0 {
+					blocks = blocks[:len(blocks)-1]
 				} else {
 					state = "done"
 				}
 				continue
 			}
-			if len(line) == 2 && block == "" {
+			if t.Raw == "layer" && len(line) >= 4 && len(blocks) == 0 {
+				if names, ok := parseLayerOrder(line); ok {
+					for _, name := range names {
+						recordLayer(name)
+					}
+				}
+				continue
+			}
+			if t.Raw == "layer" && len(line) == 2 && len(blocks) == 0 {
+				if v, ok := literal(line[1]); ok {
+					recordLayer(v)
+					blocks = append(blocks, blockFrame{kind: "layer", name: v})
+				}
+				continue
+			}
+			if t.Raw == "property" && len(blocks) == 0 {
+				state = "property"
+				continue
+			}
+			if len(line) == 2 && canNestConditional() {
 				switch t.Raw {
-				case "media", "container", "keyframes":
-					block = t.Raw
+				case "media", "container":
+					blocks = append(blocks, blockFrame{kind: t.Raw})
+					continue
+				case "theme":
+					if v, ok := parseThemeName(line[1]); ok {
+						recordTheme(v)
+						blocks = append(blocks, blockFrame{kind: "theme", name: v})
+					}
 					continue
 				}
 			}
-			if block == "keyframes" {
+			if len(line) == 2 && len(blocks) == 0 && t.Raw == "keyframes" {
+				blocks = append(blocks, blockFrame{kind: "keyframes"})
+				continue
+			}
+			if topKind() == "keyframes" {
 				if len(line) == 2 && t.Raw == "stop" {
 					state = "rule"
 				}
@@ -345,6 +530,10 @@ func extractTokens(src []byte) []swiftToken {
 			}
 			if len(line) == 2 && t.Raw == "rule" {
 				state = "rule"
+			}
+		case "property":
+			if len(line) == 1 && t.Raw == "end" {
+				state = "body"
 			}
 		case "rule":
 			if len(line) == 1 && t.Raw == "end" {
@@ -355,13 +544,23 @@ func extractTokens(src []byte) []swiftToken {
 				rawName := line[1].Raw
 				val, _ := literal(line[3])
 				tok := classifyToken(rawName, val)
-				switch block {
-				case "":
+				switch topKind() {
+				case "", "layer":
 					if !seenBase[rawName] {
 						seenBase[rawName] = true
 						baseTokens = append(baseTokens, tok)
 					}
 				case "media", "container":
+					if !seenOverride[rawName] {
+						seenOverride[rawName] = true
+						overrideTokens = append(overrideTokens, tok)
+					}
+				case "theme":
+					thName := blocks[len(blocks)-1].name
+					if !themeSeen[thName][rawName] {
+						themeSeen[thName][rawName] = true
+						themeToks[thName] = append(themeToks[thName], tok)
+					}
 					if !seenOverride[rawName] {
 						seenOverride[rawName] = true
 						overrideTokens = append(overrideTokens, tok)
@@ -378,7 +577,16 @@ func extractTokens(src []byte) []swiftToken {
 			out = append(out, tok)
 		}
 	}
-	return out
+
+	themes := make([]themeTokens, len(themeOrder))
+	for i, name := range themeOrder {
+		themes[i] = themeTokens{name: name, tokens: themeToks[name]}
+	}
+	return stylesheetModel{
+		tokens: out,
+		layers: layers,
+		themes: themes,
+	}
 }
 
 func classifyToken(rawName, val string) swiftToken {
