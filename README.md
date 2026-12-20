@@ -250,6 +250,8 @@ The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `716
 
 ## Tests & Website
 
+The [native checks](scripts/check_native.py) fail if a required test is missing or a selected test skips. Run `python3 scripts/check_native.py linux` with Rust, GJS and Node.js for audio, model guides, JavaScript rendering and the two 10,000-actor tests. The timed round runs separately from the race suite and must finish within 30 seconds. Run `python3 scripts/check_native.py macos` with Swift 6 and the macOS SDK for the library, surface, stylesheet and CLI checks. The [compiler workflow](.github/workflows/differential.yml) runs both.
+
 ```sh
 (cd wire && go build -mod=readonly -o wire . && go test -race ./... && go vet ./...)
 go -C wire run -mod=readonly ./internal/selfhost

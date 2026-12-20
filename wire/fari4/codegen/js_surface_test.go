@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -475,10 +476,6 @@ func mustPickStatusAll() surf.Intent {
 		}
 	}
 
-	gjsPath, err := exec.LookPath("gjs")
-	if err != nil {
-		t.Skip("gjs not installed; skipping JS ESM runtime verification")
-	}
 	jsDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(jsDir, "surf.mjs"), esmCode, 0600); err != nil {
 		t.Fatal(err)
@@ -590,13 +587,37 @@ const dismissBind = frame.bindings.find(b => b.event === 'dismiss');
 store.dispatch(S.resolveBinding(dismissBind));
 if (store.getSnapshot().tag !== 'Closed') throw new Error('expected Closed state');
 
-print('JS_V3_OK');
+if (typeof print === 'function') print('JS_V3_OK');
+else console.log('JS_V3_OK');
 `
-	if err := os.WriteFile(filepath.Join(jsDir, "driver.mjs"), []byte(driver), 0600); err != nil {
+	driverPath := filepath.Join(jsDir, "driver.mjs")
+	if err := os.WriteFile(driverPath, []byte(driver), 0600); err != nil {
 		t.Fatal(err)
 	}
-	gjsOut, err := exec.Command(gjsPath, "-m", filepath.Join(jsDir, "driver.mjs")).CombinedOutput()
-	if err != nil || !strings.Contains(string(gjsOut), "JS_V3_OK") {
-		t.Fatalf("gjs v3 runtime test failed: err=%v\n%s", err, gjsOut)
+	// Exercise the same ES module on every available engine. A failure on
+	// one runtime must remain visible even if the other succeeds.
+	ran := false
+	for _, engine := range []string{"gjs", "node"} {
+		path, err := exec.LookPath(engine)
+		if errors.Is(err, exec.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran = true
+		t.Run(engine, func(t *testing.T) {
+			args := []string{driverPath}
+			if engine == "gjs" {
+				args = []string{"-m", driverPath}
+			}
+			out, err := exec.Command(path, args...).CombinedOutput()
+			if err != nil || !bytes.Contains(out, []byte("JS_V3_OK")) {
+				t.Fatalf("%s v3 runtime test failed: err=%v\n%s", engine, err, out)
+			}
+		})
+	}
+	if !ran {
+		t.Skip("JS ESM runtime verification requires gjs or node")
 	}
 }

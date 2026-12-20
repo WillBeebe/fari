@@ -18,6 +18,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4"
 	"github.com/WillBeebe/fari/wire/fari4/bounds"
 	"github.com/WillBeebe/fari/wire/fari4/codegen"
+	"github.com/WillBeebe/fari/wire/fari4/internal/guidefixture"
 	"github.com/WillBeebe/fari/wire/fari4/interp"
 	"github.com/WillBeebe/fari/wire/fari4/sessions"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
@@ -1184,10 +1185,10 @@ func TestNectereGuideBundleParity(t *testing.T) {
 
 	bundlePath := filepath.Join(repoRoot(t), "..", "nectere", "internal", "modelguide", "bundle.json")
 	data, err := os.ReadFile(bundlePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			t.Skipf("sibling Nectere guide bundle not present at %s", bundlePath)
-		}
+	if os.IsNotExist(err) {
+		t.Log("Running against the pinned Nectere bundle in this standalone checkout")
+		data = guidefixture.Read(t)
+	} else if err != nil {
 		t.Fatalf("read %s: %v", bundlePath, err)
 	}
 

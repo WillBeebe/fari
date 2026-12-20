@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -24,12 +23,9 @@ import (
 
 func swiftLibTestCompileAndRun(t *testing.T, libSrc []byte, mainSrc string) string {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("macOS swiftc compile-and-run check requires darwin")
-	}
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil {
-		t.Fatalf("swiftc not found on darwin: %v", err)
+		t.Fatalf("Swift 6 is required for native library tests: %v", err)
 	}
 	dir := t.TempDir()
 	libPath := filepath.Join(dir, "Library.swift")
@@ -41,7 +37,8 @@ func swiftLibTestCompileAndRun(t *testing.T, libSrc []byte, mainSrc string) stri
 	if err := os.WriteFile(mainPath, []byte(mainSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	compileCmd := exec.Command(swiftc, "-swift-version", "6", "-warnings-as-errors", libPath, mainPath, "-o", binPath)
+	compileCmd := exec.Command(swiftc, "-swift-version", "6", "-warnings-as-errors",
+		"-module-cache-path", filepath.Join(dir, "modules"), libPath, mainPath, "-o", binPath)
 	compileOut, err := compileCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("swiftc -swift-version 6 failed: %v\n%s\n--- Library.swift ---\n%s\n--- main.swift ---\n%s",
