@@ -340,6 +340,31 @@ func replaySteps(
 						return diag
 					}
 				}
+			} else if step.Note == "int_split" {
+				// Integer dichotomy split: Var <= Lower  OR  Lower+1 <= Var (sound over Z and Nat).
+				if len(step.Indices) != 0 || len(step.Branches) != 2 {
+					return spec.NewDiag(spec.ErrProof, span, "step %d: int_split requires 0 indices and 2 branches", si)
+				}
+				splitK := big.NewInt(step.Lower)
+				if splitK.BitLen() > maxCoeffBits {
+					return spec.NewDiag(spec.ErrLimit, span, "step %d: int_split bound exceeds MaxCoeffBits (%d)", si, maxCoeffBits)
+				}
+				splitKPlus1 := new(big.Int).Add(splitK, bigOne)
+				if splitKPlus1.BitLen() > maxCoeffBits {
+					return spec.NewDiag(spec.ErrLimit, span, "step %d: int_split upper bound exceeds MaxCoeffBits (%d)", si, maxCoeffBits)
+				}
+				assumptions := [2]spec.Constraint{
+					spec.CLeq(spec.NatVar(step.Var), spec.NatBig(splitK)),
+					spec.CLeq(spec.NatBig(splitKPlus1), spec.NatVar(step.Var)),
+				}
+				for bi, assumption := range assumptions {
+					subFacts := make([]spec.Constraint, len(facts)+1)
+					copy(subFacts, facts)
+					subFacts[len(facts)] = assumption
+					if diag := replaySteps(premises, goal, subFacts, step.Branches[bi], maxCoeffBits, maxConstraints, maxSteps, stepsUsed, depth+1); diag != nil {
+						return diag
+					}
+				}
 			} else {
 				// Integer range split on Var in [Lower, Upper].
 				if len(step.Indices) != 2 || step.Upper < step.Lower {

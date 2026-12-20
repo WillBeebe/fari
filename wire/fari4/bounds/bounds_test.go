@@ -809,3 +809,55 @@ func TestPlanHedgeDeterministicID(t *testing.T) {
 		t.Fatalf("expected distinct PlanIDs for distinct spans, both got %q", r3.PlanID)
 	}
 }
+
+func TestProverFarkasAndBasisWitnessReplay(t *testing.T) {
+	p := NewProver()
+	prof := spec.DefaultProfile()
+	x, y := spec.NatVar("x"), spec.NatVar("y")
+
+	// Multi-constraint rational Farkas synthesis + replay.
+	premises := []spec.Constraint{
+		spec.CLeq(x.Scale(big.NewInt(2)).Add(y), spec.NatConst(10)),
+		spec.CLeq(x.Add(y.Scale(big.NewInt(2))), spec.NatConst(11)),
+	}
+	goal := spec.CLeq(x.Add(y), spec.NatConst(7))
+	cert, ok, diag := p.Prove(premises, goal, prof, spec.Span{})
+	if !ok || diag != nil {
+		t.Fatalf("expected proved via Farkas, got ok=%v diag=%v", ok, diag)
+	}
+	if vd := p.VerifyProof(cert, prof); vd != nil {
+		t.Fatalf("VerifyProof failed: %v", vd)
+	}
+	if !hasRule(cert.Steps, spec.RuleNonNegComb) {
+		t.Fatalf("expected RuleNonNegComb step in Farkas proof")
+	}
+
+	// Unprovable large-constant goal must produce an exact verified basis witness.
+	largeGoal := spec.CLeq(x.Add(y), spec.NatConst(6))
+	_, okL, diagL := p.Prove(premises, largeGoal, prof, spec.Span{})
+	if okL || diagL == nil || diagL.Code != spec.ErrBound {
+		t.Fatalf("expected F4-BOUND, got ok=%v diag=%v", okL, diagL)
+	}
+	assertWitnessValid(t, premises, largeGoal, diagL.Witness)
+}
+
+func BenchmarkProverSimplexWeightedBounds(b *testing.B) {
+	p := NewProver()
+	prof := spec.DefaultProfile()
+	x, y := spec.NatVar("x"), spec.NatVar("y")
+	premises := []spec.Constraint{
+		spec.CLeq(x.Scale(big.NewInt(2)).Add(y), spec.NatConst(1000)),
+		spec.CLeq(x.Add(y.Scale(big.NewInt(2))), spec.NatConst(1100)),
+	}
+	goal := spec.CLeq(x.Add(y), spec.NatConst(700))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		cert, ok, diag := p.Prove(premises, goal, prof, spec.Span{})
+		if !ok || diag != nil {
+			b.Fatalf("Prove failed: ok=%v diag=%v", ok, diag)
+		}
+		if vd := p.VerifyProof(cert, prof); vd != nil {
+			b.Fatalf("VerifyProof failed: %v", vd)
+		}
+	}
+}
