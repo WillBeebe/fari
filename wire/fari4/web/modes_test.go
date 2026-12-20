@@ -1116,9 +1116,16 @@ const hyTodo = todoMod.hydrate(todoDoc2, {
   }
 });
 const ul2 = todoDoc2.querySelectorAll('ul[data-fari-hk]')[2];
+const navChips = todoDoc2.querySelectorAll('nav.filters a');
+if (navChips.length !== 3 || navChips[0].textContent !== 'All (3)' || navChips[1].textContent !== 'Active (2)' || navChips[2].textContent !== 'Done (1)') {
+  throw new Error('unexpected initial todo chips: ' + navChips.map(c => c.textContent).join(', '));
+}
 const row2Ref = ul2.children[1]; // initially done=false
 const toggleForm2 = row2Ref.querySelectorAll('form')[0];
 await toggleForm2.dispatchEvent({ type: 'submit' });
+if (navChips[0].textContent !== 'All (3)' || navChips[1].textContent !== 'Active (1)' || navChips[2].textContent !== 'Done (2)') {
+  throw new Error('todo chips did not update live after toggle: ' + navChips.map(c => c.textContent).join(', '));
+}
 if (ul2.children[1] !== row2Ref) {
   throw new Error('SSR row was replaced instead of hydrated in-place!');
 }
@@ -1135,6 +1142,9 @@ const addForm = todoDoc2.querySelector('form[action="/add"]');
 addForm.querySelector('input[name="title"]').value = 'Built row';
 await addForm.dispatchEvent({ type: 'submit' });
 if (ul2.children.length !== 4) throw new Error('expected 4 rows after add, got ' + ul2.children.length);
+if (navChips[0].textContent !== 'All (4)' || navChips[1].textContent !== 'Active (2)' || navChips[2].textContent !== 'Done (2)') {
+  throw new Error('todo chips did not update live after add: ' + navChips.map(c => c.textContent).join(', '));
+}
 const newRow = ul2.children[3];
 if (!newRow.querySelector('svg')) throw new Error('newly built row missing SVG icon');
 
@@ -1213,6 +1223,10 @@ const spaRowForm = spaTodoDoc.body.querySelector('ul.todo-list form');
 await spaRowForm.dispatchEvent({ type: 'submit' });
 if (spaTodo.store.getSnapshot().stores.todos.filter(r => !r.done).length !== 1) {
   throw new Error('todo SPA row toggle failed');
+}
+const spaChips = spaTodoDoc.body.querySelectorAll('nav.filters a');
+if (spaChips[0].textContent !== 'All (3)' || spaChips[1].textContent !== 'Active (1)' || spaChips[2].textContent !== 'Done (2)') {
+  throw new Error('todo SPA chips did not update live after toggle: ' + spaChips.map(c => c.textContent).join(', '));
 }
 
 const spaV2Doc = createDOMHarness('');
@@ -1333,6 +1347,7 @@ export function createDOMHarness(htmlStr) {
         attrs.delete(k);
         if (k === 'hidden') this.hidden = false;
         else if (k === 'checked') this.checked = false;
+        else if (k === 'selected') this.selected = false;
       },
       appendChild(ch) {
         if (ch.tagName === '#FRAG') {
@@ -1769,6 +1784,238 @@ print('GJS_REWORK_OK');
 	out, err := exec.Command(gjsPath, "-m", filepath.Join(dir, "rework.mjs")).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "GJS_REWORK_OK") {
 		t.Fatalf("gjs rework regression check failed: err=%v\n%s", err, out)
+	}
+}
+
+func TestWebP3A1FixRegressions(t *testing.T) {
+	// 1. Nested `each`: allowed in SSR mode, rejected with clear compile-time diagnostic in hydrate/spa/embed.
+	nestedSrc := `fari 4
+export web nested
+  title "Nested"
+  store groups limit 10
+    field name text 1..40
+  end
+  store items limit 10
+    field label text 1..40
+  end
+  seed groups name="G1"
+  seed items label="I1"
+  page /
+    ul outer
+      each g in groups
+        li group-item
+          span "{g.name}"
+          ul inner
+            each it in items
+              li
+                span "{it.label}"
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+`
+	if _, err := CompileWeb([]byte(nestedSrc), CompileWebOptions{Mode: ModeSSR}); err != nil {
+		t.Fatalf("nested each should still compile in ssr mode, got: %v", err)
+	}
+	for _, m := range []WebMode{ModeHydrate, ModeSPA, ModeEmbed} {
+		_, err := CompileWeb([]byte(nestedSrc), CompileWebOptions{Mode: m})
+		if err == nil {
+			t.Fatalf("expected compile-time error for nested each in %s mode", m)
+		}
+		if !strings.Contains(err.Error(), "nested each") {
+			t.Fatalf("unexpected diagnostic for nested each in %s mode: %v", m, err)
+		}
+	}
+
+	// 2. Reactive in-row `text "{t.f}"`, href interpolation path-escaping (no //evil.example),
+	//    and reactive `checked` / `selected` slots across SSR, hydrate, and SPA.
+	fixApp := `fari 4
+export web fixcheck
+  title "Fix Check"
+  state slug = "/evil.example"
+  state is_on = false
+  state cur_mode = "a"
+
+  store items limit 10
+    field title text 1..80
+    field slug text 1..80
+  end
+
+  seed items title="Alpha" slug="/evil.example"
+
+  action /mutate
+    param slug text 1..80
+    set slug = slug
+    set is_on = true
+    set cur_mode = "b"
+    redirect /
+  end
+
+  action /rename
+    param id int
+    param title text 1..80
+    param slug text 1..80
+    set_field items id title = title
+    set_field items id slug = slug
+    redirect /
+  end
+
+  page /
+    main wrap
+      link "/{slug}" top-link "Top"
+      a "/go/{slug}" top-a
+        text "Slug: {slug}"
+      end
+      form /mutate cfg-form
+        input slug "slug" type text
+        input flag_in "Flag" type checkbox checked is_on
+        select mode
+          option "a" "A" selected cur_mode == "a"
+          option "b" "B" selected cur_mode == "b"
+        end
+        button "Save"
+      end
+      ul item-list
+        each it in items
+          li item-row
+            text "Row: {it.title}"
+            link "/{it.slug}" row-link "Open"
+          end
+        end
+      end
+    end
+  end
+end
+`
+	// Verify SSR HTML path-escapes leading `/` so `href="//evil.example"` NEVER appears.
+	for _, mode := range []WebMode{ModeSSR, ModeHydrate} {
+		prog, err := CompileWeb([]byte(fixApp), CompileWebOptions{Mode: mode})
+		if err != nil {
+			t.Fatalf("CompileWeb(%s): %v", mode, err)
+		}
+		_, base := startCompiledServer(t, prog.Go, "")
+		resp, err := http.Get(base + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		body := string(raw)
+		if strings.Contains(body, `href="//evil.example"`) {
+			t.Fatalf("%s SSR emitted protocol-relative off-site href:\n%s", mode, body)
+		}
+		if !strings.Contains(body, `href="/%2Fevil.example"`) || !strings.Contains(body, `href="/go/%2Fevil.example"`) {
+			t.Fatalf("%s SSR missing path-escaped hrefs:\n%s", mode, body)
+		}
+		if mode == ModeSSR && strings.Contains(body, `data-fari-hk`) {
+			t.Fatalf("SSR mode unexpectedly emitted hydration anchors")
+		}
+		if mode == ModeHydrate {
+			if !strings.Contains(body, `<span data-fari-hk="tx`) || !strings.Contains(body, `<span data-fari-rhk="r`) {
+				t.Fatalf("hydrate SSR missing wrapped reactive text spans:\n%s", body)
+			}
+			// Run gjs end-to-end check on real hydrated SSR HTML + SPA.
+			gjsPath, err := exec.LookPath("gjs")
+			if err != nil {
+				continue
+			}
+			spaProg, err := CompileWeb([]byte(fixApp), CompileWebOptions{Mode: ModeSPA, SingleFile: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			mustWrite := func(name string, data []byte) {
+				if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustWrite("dom_harness.mjs", []byte(gjsDOMHarnessSource()))
+			mustWrite("fix_hydrate.mjs", prog.ClientJS)
+			mustWrite("fix_ssr.json", func() []byte { b, _ := json.Marshal(body); return b }())
+			mustWrite("fix_spa.mjs", bytes.ReplaceAll(extractInlineScript(t, spaProg.HTML), []byte("document.addEventListener('DOMContentLoaded'"), []byte("void(0);//")))
+
+			driver := `
+import { readText, createDOMHarness } from './dom_harness.mjs';
+
+// 1. Hydrate mode: in-row text, top-level text, href escaping, checked, selected.
+const ssrHTML = JSON.parse(readText('fix_ssr.json'));
+const doc = createDOMHarness(ssrHTML);
+globalThis.document = doc;
+const mod = await import('./fix_hydrate.mjs');
+let snap = null;
+const hy = mod.hydrate(doc, {
+  transport: async (actionPath, params) => {
+    const cur = snap || hy.store.getSnapshot();
+    const res = mod.applyLocalAction(cur, actionPath, params);
+    if (res.ok) snap = res.state;
+    return res;
+  }
+});
+// Verify initial SSR state.
+const topLink = doc.querySelector('a.top-link');
+const topA = doc.querySelector('a.top-a');
+const chk = doc.querySelector('input[type="checkbox"]');
+const sel = doc.querySelector('select[name="mode"]');
+const row = doc.querySelector('li.item-row');
+if (topLink.getAttribute('href') !== '/%2Fevil.example') throw new Error('bad initial topLink href: ' + topLink.getAttribute('href'));
+if (chk.checked !== false) throw new Error('expected initial checkbox unchecked');
+if (sel.children[0].selected !== true || sel.children[1].selected !== false) throw new Error('unexpected initial select options');
+
+// Trigger /mutate with another leading-slash payload -> updates href, text, checked, selected live!
+const rMut = await hy.store.submitAction('/mutate', { slug: '/other.evil' });
+if (!rMut.ok) throw new Error('mutate failed: ' + JSON.stringify(rMut));
+if (topLink.getAttribute('href') !== '/%2Fother.evil') throw new Error('client href not path-escaped: ' + topLink.getAttribute('href'));
+if (topA.getAttribute('href') !== '/go/%2Fother.evil') throw new Error('client a href not path-escaped: ' + topA.getAttribute('href'));
+if (topA.textContent !== 'Slug: /other.evil') throw new Error('reactive top-level text node did not update: ' + topA.textContent);
+if (chk.checked !== true || chk.getAttribute('checked') === null) throw new Error('reactive checked slot did not update');
+if (sel.children[0].selected !== false || sel.children[1].selected !== true || sel.value !== 'b') {
+  throw new Error('reactive selected slot did not update: v=' + sel.value + ' s0=' + sel.children[0].selected + ' s1=' + sel.children[1].selected);
+}
+
+// Trigger /rename on row 1 -> updates in-row text "{it.title}" and in-row path-escaped href live!
+const rRen = await hy.store.submitAction('/rename', { id: '1', title: 'Beta', slug: '/row.evil' });
+if (!rRen.ok) throw new Error('rename failed: ' + JSON.stringify(rRen));
+const rowTextSpan = row.querySelector('span[data-fari-rhk]');
+const rowLink = row.querySelector('a.row-link');
+if (!rowTextSpan || rowTextSpan.textContent !== 'Row: Beta') {
+  throw new Error('in-row text node did not update live: ' + (rowTextSpan && rowTextSpan.textContent));
+}
+if (!rowLink || rowLink.getAttribute('href') !== '/%2Frow.evil') {
+  throw new Error('in-row href not path-escaped: ' + (rowLink && rowLink.getAttribute('href')));
+}
+
+// 2. SPA mode: verify initial render & live updates for href escaping, text, checked, selected.
+globalThis.__FARI_NO_AUTO__ = true;
+const spaDoc = createDOMHarness('');
+globalThis.document = spaDoc;
+await import('./fix_spa.mjs');
+const spa = globalThis.__FARI_APP__.mountSPA(spaDoc.body);
+const spaTopLink = spaDoc.body.querySelector('a.top-link');
+const spaRowLink = spaDoc.body.querySelector('a.row-link');
+if (spaTopLink.getAttribute('href') !== '/%2Fevil.example' || spaRowLink.getAttribute('href') !== '/%2Fevil.example') {
+  throw new Error('SPA initial href not path-escaped: ' + spaTopLink.getAttribute('href') + ' ' + spaRowLink.getAttribute('href'));
+}
+await spa.store.submitAction('/mutate', { slug: '/spa.evil' });
+await spa.store.submitAction('/rename', { id: '1', title: 'Gamma', slug: '/spa-row.evil' });
+if (spaTopLink.getAttribute('href') !== '/%2Fspa.evil') throw new Error('SPA updated href not path-escaped');
+if (spaDoc.body.querySelector('a.top-a').textContent !== 'Slug: /spa.evil') throw new Error('SPA top text did not update');
+if (spaDoc.body.querySelector('input[type="checkbox"]').checked !== true) throw new Error('SPA checkbox did not update');
+if (spaDoc.body.querySelector('select[name="mode"]').value !== 'b') throw new Error('SPA select did not update');
+if (spaDoc.body.querySelector('li.item-row span[data-fari-rhk]').textContent !== 'Row: Gamma') throw new Error('SPA in-row text did not update');
+if (spaRowLink.getAttribute('href') !== '/%2Fspa-row.evil') throw new Error('SPA in-row href not path-escaped');
+
+print('GJS_P3A1_FIX_OK');
+`
+			mustWrite("fix.mjs", []byte(driver))
+			out, err := exec.Command(gjsPath, "-m", filepath.Join(dir, "fix.mjs")).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "GJS_P3A1_FIX_OK") {
+				t.Fatalf("gjs p3_a1_fix verification failed: err=%v\n%s", err, out)
+			}
+		}
 	}
 }
 
