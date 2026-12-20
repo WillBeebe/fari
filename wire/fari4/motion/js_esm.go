@@ -97,34 +97,36 @@ func (b *gameBuilder) snapshotSize() int {
 
 func (b *gameBuilder) finishGameESM() error {
 	total := b.snapshotSize()
-	fmt.Fprintf(&b.body, "  const _snapshotSize = %d;\n", total)
-	b.body.WriteString("  function _snapshot() {\n")
-	b.body.WriteString("    const _snap = new Float64Array(_snapshotSize);\n")
+	// Use $-prefixed names so internal helpers and locals are disjoint from
+	// user identifiers (which are limited to [a-z][a-zA-Z0-9_]* and emitted as _<name>).
+	fmt.Fprintf(&b.body, "  const $snapshotSize = %d;\n", total)
+	b.body.WriteString("  function $snapshot() {\n")
+	b.body.WriteString("    const $snap = new Float64Array($snapshotSize);\n")
 	off := 0
 	for _, name := range b.stateScalars {
-		fmt.Fprintf(&b.body, "    _snap[%d] = _%s;\n", off, name)
+		fmt.Fprintf(&b.body, "    $snap[%d] = _%s;\n", off, name)
 		off++
 	}
 	for _, vec := range b.stateVectors {
-		fmt.Fprintf(&b.body, "    for (let _i = 0; _i < %d; _i++) _snap[%d + _i] = _%s(_i);\n", vec.size, off, vec.name)
+		fmt.Fprintf(&b.body, "    for (let $i = 0; $i < %d; $i++) $snap[%d + $i] = _%s($i);\n", vec.size, off, vec.name)
 		off += vec.size
 	}
-	b.body.WriteString("    return _snap;\n")
+	b.body.WriteString("    return $snap;\n")
 	b.body.WriteString("  }\n")
 
-	b.body.WriteString("  function _restore(_snap) {\n")
-	b.body.WriteString("    if (!(_snap instanceof Float64Array)) throw new TypeError('expected Float64Array snapshot');\n")
-	b.body.WriteString("    if (_snap.length !== _snapshotSize) throw new RangeError('snapshot length ' + _snap.length + ' !== ' + _snapshotSize);\n")
-	b.body.WriteString("    for (let _i = 0; _i < _snapshotSize; _i++) {\n")
-	b.body.WriteString("      if (!Number.isFinite(_snap[_i])) throw new RangeError('nonfinite value in snapshot');\n")
+	b.body.WriteString("  function $restore($snap) {\n")
+	b.body.WriteString("    if (!($snap instanceof Float64Array)) throw new TypeError('expected Float64Array snapshot');\n")
+	b.body.WriteString("    if ($snap.length !== $snapshotSize) throw new RangeError('snapshot length ' + $snap.length + ' !== ' + $snapshotSize);\n")
+	b.body.WriteString("    for (let $i = 0; $i < $snapshotSize; $i++) {\n")
+	b.body.WriteString("      if (!Number.isFinite($snap[$i])) throw new RangeError('nonfinite value in snapshot');\n")
 	b.body.WriteString("    }\n")
 	off = 0
 	for _, name := range b.stateScalars {
-		fmt.Fprintf(&b.body, "    _%s = _snap[%d];\n", name, off)
+		fmt.Fprintf(&b.body, "    _%s = $snap[%d];\n", name, off)
 		off++
 	}
 	for _, vec := range b.stateVectors {
-		fmt.Fprintf(&b.body, "    for (let _i = 0; _i < %d; _i++) _%s.put(_i, _snap[%d + _i]);\n", vec.size, vec.name, off)
+		fmt.Fprintf(&b.body, "    for (let $i = 0; $i < %d; $i++) _%s.put($i, $snap[%d + $i]);\n", vec.size, vec.name, off)
 		off += vec.size
 	}
 	b.body.WriteString("  }\n")
@@ -138,18 +140,18 @@ func (b *gameBuilder) finishGameESM() error {
 		fmt.Fprintf(&b.body, "    %s: (...a) => {\n", n)
 		b.body.WriteString("      fuel = 0;\n")
 		fmt.Fprintf(&b.body, "      if (a.length !== %d) throw new TypeError('arity');\n", arity)
-		b.body.WriteString("      const _args = a.map(finite);\n")
-		b.body.WriteString("      const _rollback = _snapshot();\n")
+		b.body.WriteString("      const $args = a.map(finite);\n")
+		b.body.WriteString("      const $rollback = $snapshot();\n")
 		b.body.WriteString("      try {\n")
-		fmt.Fprintf(&b.body, "        return _%s(..._args);\n", n)
-		b.body.WriteString("      } catch (_err) {\n")
-		b.body.WriteString("        _restore(_rollback);\n")
-		b.body.WriteString("        throw _err;\n")
+		fmt.Fprintf(&b.body, "        return _%s(...$args);\n", n)
+		b.body.WriteString("      } catch ($err) {\n")
+		b.body.WriteString("        $restore($rollback);\n")
+		b.body.WriteString("        throw $err;\n")
 		b.body.WriteString("      }\n")
 		b.body.WriteString("    },\n")
 	}
-	b.body.WriteString("    snapshot: _snapshot,\n")
-	b.body.WriteString("    restore: _restore,\n")
+	b.body.WriteString("    snapshot: $snapshot,\n")
+	b.body.WriteString("    restore: $restore,\n")
 	if b.scene {
 		b.body.WriteString("    mount,\n")
 	}

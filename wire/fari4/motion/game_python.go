@@ -432,7 +432,7 @@ const pyMachineMethods = `    def _tick(self) -> None:
 
     def _index(self, i: float, size: int) -> int:
         if math.isnan(i) or math.isinf(i) or math.trunc(i) != i or i < 0.0 or i >= float(size):
-            raise GameFault(f"index {i:g} out of {size}")
+            raise GameFault(f"index {_fmt_g(i)} out of {size}")
         return int(i)
 
     def _get(self, a: list[float], i: float) -> float:
@@ -444,6 +444,38 @@ const pyMachineMethods = `    def _tick(self) -> None:
 
 const pyGameHelpers = `class GameFault(RuntimeError):
     """Raised on step-limit exhaustion, non-finite numbers, or out-of-bounds access."""
+
+
+def _fmt_g(x: float) -> str:
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "-Inf" if x < 0.0 else "+Inf"
+    if x == 0.0:
+        return "-0" if math.copysign(1.0, x) < 0.0 else "0"
+    sign = "-" if x < 0.0 else ""
+    s = repr(-x if x < 0.0 else x)
+    if "e" in s or "E" in s:
+        m, e_str = s.lower().split("e")
+        exp = int(e_str)
+    else:
+        m, exp = s, 0
+    if "." in m:
+        int_p, frac_p = m.split(".")
+    else:
+        int_p, frac_p = m, ""
+    raw = int_p + frac_p
+    lead = len(raw) - len(raw.lstrip("0"))
+    exp += len(int_p) - 1 - lead
+    digits = raw.lstrip("0").rstrip("0")
+    if exp < -4 or exp >= 6:
+        mant = digits[0] if len(digits) == 1 else f"{digits[0]}.{digits[1:]}"
+        return f"{sign}{mant}e{exp:+03d}"
+    if exp >= len(digits) - 1:
+        return sign + digits + "0" * (exp - len(digits) + 1)
+    if exp >= 0:
+        return sign + digits[: exp + 1] + "." + digits[exp + 1 :]
+    return sign + "0." + "0" * (-exp - 1) + digits
 
 
 def _truthy(x: float) -> bool:
@@ -545,8 +577,6 @@ def _cos(x: float) -> float:
 
 
 def _pow(a: float, b: float) -> float:
-    if math.isnan(a) or math.isnan(b):
-        return math.nan
     if a == 0.0 and b < 0.0:
         return math.inf
     try:
@@ -567,6 +597,24 @@ type pyExprParser struct {
 	tok                string
 }
 
+type pyExpr struct {
+	code     string
+	prec     int
+	boolOp   string
+	boolBody string
+}
+
+func (e pyExpr) wrap(need int) string {
+	if e.prec < need {
+		return "(" + e.code + ")"
+	}
+	return e.code
+}
+
+func isPyZeroLiteral(s string) bool {
+	return s == "0.0"
+}
+
 func compileExprPython(source string, vars map[string]string, calls map[string]callable) (string, error) {
 	if len(source) > maxExprSource {
 		return "", fmt.Errorf("expression too long")
@@ -582,7 +630,7 @@ func compileExprPython(source string, vars map[string]string, calls map[string]c
 	if p.tok != "" {
 		return "", fmt.Errorf("unexpected token %q", p.tok)
 	}
-	return value, nil
+	return value.code, nil
 }
 
 func (p *pyExprParser) next() error {
@@ -618,15 +666,15 @@ func (p *pyExprParser) next() error {
 	return nil
 }
 
-func (p *pyExprParser) parse(min int) (string, error) {
+func (p *pyExprParser) parse(min int) (pyExpr, error) {
 	p.depth++
 	defer func() { p.depth-- }()
 	if p.depth > maxExprDepth {
-		return "", fmt.Errorf("expression nesting too deep")
+		return pyExpr{}, fmt.Errorf("expression nesting too deep")
 	}
 	left, err := p.primary()
 	if err != nil {
-		return "", err
+		return pyExpr{}, err
 	}
 	for {
 		op := p.tok
@@ -635,90 +683,115 @@ func (p *pyExprParser) parse(min int) (string, error) {
 			break
 		}
 		if err = p.next(); err != nil {
-			return "", err
+			return pyExpr{}, err
 		}
 		right, e := p.parse(prec + 1)
 		if e != nil {
-			return "", e
+			return pyExpr{}, e
 		}
 		switch op {
 		case "&&":
-			left = "_b2f(_truthy(" + left + ") and _truthy(" + right + "))"
+			lb := "_truthy(" + left.code + ")"
+			if left.boolOp == "and" {
+				lb = left.boolBody
+			}
+			rb := "_truthy(" + right.code + ")"
+			if right.boolOp == "and" {
+				rb = right.boolBody
+			}
+			body := lb + " and " + rb
+			left = pyExpr{code: "_b2f(" + body + ")", prec: 8, boolOp: "and", boolBody: body}
 		case "||":
-			left = "_b2f(_truthy(" + left + ") or _truthy(" + right + "))"
+			lb := "_truthy(" + left.code + ")"
+			if left.boolOp == "or" {
+				lb = left.boolBody
+			}
+			rb := "_truthy(" + right.code + ")"
+			if right.boolOp == "or" {
+				rb = right.boolBody
+			}
+			body := lb + " or " + rb
+			left = pyExpr{code: "_b2f(" + body + ")", prec: 8, boolOp: "or", boolBody: body}
 		case "<", ">", "<=", ">=", "==", "!=":
-			left = "_b2f((" + left + ") " + op + " (" + right + "))"
+			left = pyExpr{code: "_b2f(" + left.code + " " + op + " " + right.code + ")", prec: 8}
 		case "/":
-			left = "_div(" + left + ", " + right + ")"
+			left = pyExpr{code: "_div(" + left.code + ", " + right.code + ")", prec: 8}
 		case "%":
-			left = "_fmod(" + left + ", " + right + ")"
+			left = pyExpr{code: "_fmod(" + left.code + ", " + right.code + ")", prec: 8}
+		case "+", "-":
+			left = pyExpr{code: left.wrap(5) + " " + op + " " + right.wrap(6), prec: 5}
+		case "*":
+			left = pyExpr{code: left.wrap(6) + " * " + right.wrap(7), prec: 6}
 		default:
-			left = "((" + left + ") " + op + " (" + right + "))"
+			left = pyExpr{code: "(" + left.code + " " + op + " " + right.code + ")", prec: 8}
 		}
 	}
 	return left, nil
 }
 
-func (p *pyExprParser) primary() (string, error) {
+func (p *pyExprParser) primary() (pyExpr, error) {
 	t := p.tok
 	if t == "" {
-		return "", fmt.Errorf("expected expression")
+		return pyExpr{}, fmt.Errorf("expected expression")
 	}
 	if t == "+" || t == "-" || t == "!" {
 		if err := p.next(); err != nil {
-			return "", err
+			return pyExpr{}, err
 		}
 		v, err := p.parse(7)
 		if err != nil {
-			return "", err
+			return pyExpr{}, err
 		}
 		if t == "!" {
-			return "_b2f(not _truthy(" + v + "))", nil
+			return pyExpr{code: "_b2f(not _truthy(" + v.code + "))", prec: 8}, nil
 		}
-		return "(" + t + "(" + v + "))", nil
+		if t == "-" && isPyZeroLiteral(v.code) {
+			return pyExpr{code: "0.0", prec: 8}, nil
+		}
+		return pyExpr{code: t + v.wrap(8), prec: 7}, nil
 	}
 	if t == "(" {
 		if err := p.next(); err != nil {
-			return "", err
+			return pyExpr{}, err
 		}
 		v, err := p.parse(1)
 		if err != nil {
-			return "", err
+			return pyExpr{}, err
 		}
 		if p.tok != ")" {
-			return "", fmt.Errorf("expected )")
+			return pyExpr{}, fmt.Errorf("expected )")
 		}
 		if err := p.next(); err != nil {
-			return "", err
+			return pyExpr{}, err
 		}
-		return "(" + v + ")", nil
+		return pyExpr{code: v.code, prec: v.prec}, nil
 	}
 	if exprDigit(t[0]) || t[0] == '.' {
 		f, err := strconv.ParseFloat(t, 64)
 		if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
-			return "", fmt.Errorf("invalid numeric literal %q", t)
+			return pyExpr{}, fmt.Errorf("invalid numeric literal %q", t)
 		}
 		if err := p.next(); err != nil {
-			return "", err
+			return pyExpr{}, err
 		}
 		lit := strconv.FormatFloat(f, 'g', -1, 64)
 		if !strings.ContainsAny(lit, ".eE") {
 			lit += ".0"
 		}
-		return lit, nil
+		return pyExpr{code: lit, prec: 8}, nil
 	}
 	if !exprLetter(t[0]) {
-		return "", fmt.Errorf("unexpected token %q", t)
+		return pyExpr{}, fmt.Errorf("unexpected token %q", t)
 	}
 	if err := p.next(); err != nil {
-		return "", err
+		return pyExpr{}, err
 	}
 	if p.tok != "(" {
 		v, ok := p.vars[t]
 		if !ok {
-			return "", fmt.Errorf("unknown identifier %q", t)
+			return pyExpr{}, fmt.Errorf("unknown identifier %q", t)
 		}
-		return v, nil
+		return pyExpr{code: v, prec: 8}, nil
 	}
 	arity := map[string]int{"sin": 1, "cos": 1, "abs": 1, "exp": 1, "log": 1, "floor": 1, "round": 1, "ceil": 1, "sqrt": 1, "atan2": 2, "hypot": 2, "min": 2, "max": 2, "pow": 2, "clamp": 3, "choose": 3}
 	n, ok := arity[t]
@@ -727,72 +800,72 @@ func (p *pyExprParser) primary() (string, error) {
 		n, ok = call.arity, true
 	}
 	if !ok {
-		return "", fmt.Errorf("unknown function %q", t)
+		return pyExpr{}, fmt.Errorf("unknown function %q", t)
 	}
 	if err := p.next(); err != nil {
-		return "", err
+		return pyExpr{}, err
 	}
 	args := make([]string, 0, n)
 	if p.tok != ")" {
 		for {
 			v, err := p.parse(1)
 			if err != nil {
-				return "", err
+				return pyExpr{}, err
 			}
-			args = append(args, v)
+			args = append(args, v.code)
 			if len(args) > n {
-				return "", fmt.Errorf("wrong arity for %s", t)
+				return pyExpr{}, fmt.Errorf("wrong arity for %s", t)
 			}
 			if p.tok != "," {
 				break
 			}
 			if err := p.next(); err != nil {
-				return "", err
+				return pyExpr{}, err
 			}
 		}
 	}
 	if p.tok != ")" || len(args) != n {
-		return "", fmt.Errorf("wrong arity or missing ) for %s", t)
+		return pyExpr{}, fmt.Errorf("wrong arity or missing ) for %s", t)
 	}
 	if err := p.next(); err != nil {
-		return "", err
+		return pyExpr{}, err
 	}
 	if custom {
 		if call.array {
-			return "self._get(" + call.js + ", " + args[0] + ")", nil
+			return pyExpr{code: "self._get(" + call.js + ", " + args[0] + ")", prec: 8}, nil
 		}
-		return call.js + "(" + strings.Join(args, ", ") + ")", nil
+		return pyExpr{code: call.js + "(" + strings.Join(args, ", ") + ")", prec: 8}, nil
 	}
 	switch t {
 	case "choose":
-		return "((" + args[1] + ") if _truthy(" + args[0] + ") else (" + args[2] + "))", nil
+		return pyExpr{code: "((" + args[1] + ") if _truthy(" + args[0] + ") else (" + args[2] + "))", prec: 8}, nil
 	case "clamp":
-		return "_clamp(" + strings.Join(args, ", ") + ")", nil
+		return pyExpr{code: "_clamp(" + strings.Join(args, ", ") + ")", prec: 8}, nil
 	case "round":
-		return "_round(" + args[0] + ")", nil
+		return pyExpr{code: "_round(" + args[0] + ")", prec: 8}, nil
 	case "min":
-		return "_min(" + args[0] + ", " + args[1] + ")", nil
+		return pyExpr{code: "_min(" + args[0] + ", " + args[1] + ")", prec: 8}, nil
 	case "max":
-		return "_max(" + args[0] + ", " + args[1] + ")", nil
+		return pyExpr{code: "_max(" + args[0] + ", " + args[1] + ")", prec: 8}, nil
 	case "exp":
-		return "_exp(" + args[0] + ")", nil
+		return pyExpr{code: "_exp(" + args[0] + ")", prec: 8}, nil
 	case "log":
-		return "_log(" + args[0] + ")", nil
+		return pyExpr{code: "_log(" + args[0] + ")", prec: 8}, nil
 	case "sqrt":
-		return "_sqrt(" + args[0] + ")", nil
+		return pyExpr{code: "_sqrt(" + args[0] + ")", prec: 8}, nil
 	case "pow":
-		return "_pow(" + args[0] + ", " + args[1] + ")", nil
+		return pyExpr{code: "_pow(" + args[0] + ", " + args[1] + ")", prec: 8}, nil
 	case "abs":
-		return "math.fabs(" + args[0] + ")", nil
+		return pyExpr{code: "math.fabs(" + args[0] + ")", prec: 8}, nil
 	case "floor":
-		return "_floor(" + args[0] + ")", nil
+		return pyExpr{code: "_floor(" + args[0] + ")", prec: 8}, nil
 	case "ceil":
-		return "_ceil(" + args[0] + ")", nil
+		return pyExpr{code: "_ceil(" + args[0] + ")", prec: 8}, nil
 	case "sin":
-		return "_sin(" + args[0] + ")", nil
+		return pyExpr{code: "_sin(" + args[0] + ")", prec: 8}, nil
 	case "cos":
-		return "_cos(" + args[0] + ")", nil
+		return pyExpr{code: "_cos(" + args[0] + ")", prec: 8}, nil
 	default:
-		return "math." + t + "(" + strings.Join(args, ", ") + ")", nil
+		return pyExpr{code: "math." + t + "(" + strings.Join(args, ", ") + ")", prec: 8}, nil
 	}
 }

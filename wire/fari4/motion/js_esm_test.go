@@ -98,14 +98,14 @@ end
 		"export const SNAPSHOT_LENGTH = 4;",
 		"export function createGame()",
 		"export function step(game, a0)",
-		"function _snapshot()",
-		"new Float64Array(_snapshotSize)",
-		"function _restore(_snap)",
-		"if (!(_snap instanceof Float64Array)) throw new TypeError",
-		"const _rollback = _snapshot();",
-		"_restore(_rollback);",
-		"snapshot: _snapshot,",
-		"restore: _restore,",
+		"function $snapshot()",
+		"new Float64Array($snapshotSize)",
+		"function $restore($snap)",
+		"if (!($snap instanceof Float64Array)) throw new TypeError",
+		"const $rollback = $snapshot();",
+		"$restore($rollback);",
+		"snapshot: $snapshot,",
+		"restore: $restore,",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("game ESM missing %q", want)
@@ -167,6 +167,73 @@ end
 		`
 		if b, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput(); err != nil {
 			t.Fatalf("node ESM rollback test failed: %v\n%s", err, b)
+		}
+	}
+}
+
+func TestGameESMIdentifierCollisions(t *testing.T) {
+	// User state names matching internal helper concepts must not collide with $-prefixed ESM helpers.
+	stateSrc := []byte(`fari 4
+export game names
+state snapshot = 1
+state restore = 2
+state snapshotSize = 3
+state snap = 4
+state i = 5
+state args = 6
+state rollback = 7
+state err = 8
+state vec[2]
+fn sum()
+  return snapshot + restore + snapshotSize + snap + i + args + rollback + err + vec(0)
+end
+end
+`)
+	out, err := CompileGameESM(stateSrc)
+	if err != nil {
+		t.Fatalf("expected state names to compile cleanly in ESM mode, got: %v", err)
+	}
+	if out.StateSize != 10 {
+		t.Fatalf("StateSize = %d, want 10", out.StateSize)
+	}
+	code := string(out.Code)
+	for _, forbidden := range []string{
+		"function _snapshot(",
+		"function _restore(",
+		"const _snapshotSize",
+		"const _snap =",
+		"for (let _i =",
+		"const _rollback =",
+		"const _args =",
+		"catch (_err)",
+	} {
+		if strings.Contains(code, forbidden) {
+			t.Errorf("ESM output contains colliding helper identifier %q", forbidden)
+		}
+	}
+	for _, want := range []string{
+		"const $snapshotSize = 10;",
+		"function $snapshot()",
+		"function $restore($snap)",
+		"$snap[0] = _snapshot;",
+		"$snap[1] = _restore;",
+		"$snap[2] = _snapshotSize;",
+		"$snap[3] = _snap;",
+		"$snap[4] = _i;",
+		"for (let $i = 0; $i < 2; $i++) $snap[8 + $i] = _vec($i);",
+		"snapshot: $snapshot,",
+		"restore: $restore,",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("ESM output missing %q", want)
+		}
+	}
+
+	// fn snapshot() and fn restore() must be rejected in ESM mode to prevent duplicate object literal keys.
+	for _, fnName := range []string{"snapshot", "restore"} {
+		fnSrc := []byte("fari 4\nexport game collide\nfn " + fnName + "()\n  return 1\nend\nend\n")
+		if _, err := CompileGameESM(fnSrc); err == nil {
+			t.Errorf("ESM mode unexpectedly accepted fn %s()", fnName)
 		}
 	}
 }

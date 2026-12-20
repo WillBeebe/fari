@@ -63,6 +63,15 @@ end
 fn safe_pow(a, b)
   return pow(a, b)
 end
+fn pow_nan_edges(b)
+  return pow(b / b, 0) + pow(1, b / b)
+end
+fn atan2_neg_zero(z)
+  return atan2(0, -0)
+end
+fn atan2_var_neg_zero(z)
+  return atan2(0, -z)
+end
 fn div_check(a, b)
   return a / b
 end
@@ -101,6 +110,15 @@ fn blow_budget()
     repeat j 4096
     end
   end
+end
+fn deep_add()
+  return ` + strings.Repeat("1+", 250) + `1
+end
+fn deep_and()
+  return ` + strings.Repeat("1&&", 250) + `1
+end
+fn deep_or()
+  return ` + strings.Repeat("0||", 250) + `1
 end
 end
 `)
@@ -183,12 +201,21 @@ func main() {
 	v, e = m.SafePow(0, 0); record(&out, "pow_0_0", v, e)
 	v, e = m.SafePow(-2, 0.5); record(&out, "pow_neg_half", v, e)
 	v, e = m.SafePow(10, 400); record(&out, "pow_overflow", v, e)
+	v, e = m.PowNanEdges(0); record(&out, "pow_nan_edges", v, e)
+	v, e = m.Atan2NegZero(0); record(&out, "atan2_neg_zero", v, e)
+	v, e = m.Atan2VarNegZero(0); record(&out, "atan2_var_neg_zero", v, e)
+	v, e = m.DeepAdd(); record(&out, "deep_add", v, e)
+	v, e = m.DeepAnd(); record(&out, "deep_and", v, e)
+	v, e = m.DeepOr(); record(&out, "deep_or", v, e)
 	v, e = m.DivCheck(7, 2); record(&out, "div_7_2", v, e)
 	v, e = m.DivCheck(1, 0); record(&out, "div_1_0", v, e)
 	v, e = m.ShortCircuit(1); record(&out, "sc_1", v, e)
 	v, e = m.EmptyBlocks(9); record(&out, "empty_9", v, e)
 	v, e = m.SumTwice(3); record(&out, "sum_3", v, e)
 	v, e = m.AddCell(4, 1); record(&out, "oob_4", v, e)
+	v, e = m.AddCell(1234567, 1); record(&out, "oob_1234567", v, e)
+	v, e = m.AddCell(123456, 1); record(&out, "oob_123456", v, e)
+	v, e = m.AddCell(0.00001, 1); record(&out, "oob_1e-5", v, e)
 	v, e = m.AddCell(0.5, 1); record(&out, "frac_idx", v, e)
 	v, e = m.AddCell(0, math.NaN()); record(&out, "nan_arg", v, e)
 	v, e = m.AddCell(0, math.Inf(1)); record(&out, "inf_arg", v, e)
@@ -241,12 +268,21 @@ rec("pow_2_10", lambda: m.safe_pow(2, 10))
 rec("pow_0_0", lambda: m.safe_pow(0, 0))
 rec("pow_neg_half", lambda: m.safe_pow(-2, 0.5))
 rec("pow_overflow", lambda: m.safe_pow(10, 400))
+rec("pow_nan_edges", lambda: m.pow_nan_edges(0))
+rec("atan2_neg_zero", lambda: m.atan2_neg_zero(0))
+rec("atan2_var_neg_zero", lambda: m.atan2_var_neg_zero(0))
+rec("deep_add", lambda: m.deep_add())
+rec("deep_and", lambda: m.deep_and())
+rec("deep_or", lambda: m.deep_or())
 rec("div_7_2", lambda: m.div_check(7, 2))
 rec("div_1_0", lambda: m.div_check(1, 0))
 rec("sc_1", lambda: m.short_circuit(1))
 rec("empty_9", lambda: m.empty_blocks(9))
 rec("sum_3", lambda: m.sum_twice(3))
 rec("oob_4", lambda: m.add_cell(4, 1))
+rec("oob_1234567", lambda: m.add_cell(1234567, 1))
+rec("oob_123456", lambda: m.add_cell(123456, 1))
+rec("oob_1e-5", lambda: m.add_cell(0.00001, 1))
 rec("frac_idx", lambda: m.add_cell(0.5, 1))
 rec("nan_arg", lambda: m.add_cell(0, math.nan))
 rec("inf_arg", lambda: m.add_cell(0, math.inf))

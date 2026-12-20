@@ -154,7 +154,7 @@ func TestGameCLIHelpersAndAudioWorklet(t *testing.T) {
 		t.Fatalf("RunGameCommand -format esm -dts failed: %v", err)
 	}
 	esmBytes, err := os.ReadFile(esmOut)
-	if err != nil || !strings.Contains(string(esmBytes), "export function createGame()") || !strings.Contains(string(esmBytes), "snapshot: _snapshot") {
+	if err != nil || !strings.Contains(string(esmBytes), "export function createGame()") || !strings.Contains(string(esmBytes), "snapshot: $snapshot") {
 		t.Fatalf("unexpected ESM output: err=%v", err)
 	}
 	dtsBytes, err := os.ReadFile(filepath.Join(dir, "counter.d.ts"))

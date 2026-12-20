@@ -46,6 +46,7 @@ func TestEmitAudioWorkletDeterminismAndSafety(t *testing.T) {
 	for _, forbidden := range []string{
 		"SharedArrayBuffer",
 		"Atomics",
+		"Object.freeze(new ",
 		"eval(",
 		"new Function(",
 		"innerHTML",
@@ -98,7 +99,7 @@ func TestEmitAudioWorkletExactNotationTables(t *testing.T) {
 	code := string(out.Code)
 
 	// Extract and verify all 64 millihertz values against notation.Frequency.
-	hzRe := regexp.MustCompile(`(?s)FARI_MILLIHZ = Object\.freeze\(new Uint32Array\(\[(.*?)\]\)\);`)
+	hzRe := regexp.MustCompile(`(?s)FARI_MILLIHZ = Object\.freeze\(\[(.*?)\]\);`)
 	hm := hzRe.FindStringSubmatch(code)
 	if hm == nil {
 		t.Fatal("failed to locate FARI_MILLIHZ table")
@@ -197,6 +198,8 @@ func TestEmitAudioWorkletExactNotationTables(t *testing.T) {
 			import * as aw from %q;
 			assert.equal(aw.FARI_SAMPLE_RATE, 32000);
 			assert.equal(aw.FARI_SAMPLES_PER_SYMBOL, 128);
+			assert.equal(aw.FARI_MILLIHZ.length, 64);
+			assert.equal(Object.isFrozen(aw.FARI_MILLIHZ), true);
 			for (let s = 0; s < 64; s++) {
 				const a = aw.soundOf(s);
 				const b = aw.synthesizeSymbol(s);

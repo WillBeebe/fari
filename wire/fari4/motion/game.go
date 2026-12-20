@@ -195,7 +195,7 @@ func (b *gameBuilder) line(line string) error {
 			return b.bind(rest, true)
 		case "fn":
 			m := signature.FindStringSubmatch(rest)
-			if m == nil || !b.fresh(m[1]) {
+			if m == nil || !b.fresh(m[1]) || (b.esm && (m[1] == "snapshot" || m[1] == "restore")) {
 				return fmt.Errorf("expected unique fn name(arguments)")
 			}
 			b.current = m[1]

@@ -79,7 +79,7 @@ func EmitAudioWorklet(opt AudioWorkletOptions) (*AudioWorkletOutput, *spec.Diag)
 	fmt.Fprintf(&buf, "export const FARI_MAX_SYMBOL = %d;\n", notation.MaxSymbol64)
 	fmt.Fprintf(&buf, "export const FARI_PROCESSOR_NAME = %q;\n\n", procName)
 
-	buf.WriteString("export const FARI_MILLIHZ = Object.freeze(new Uint32Array([\n")
+	buf.WriteString("export const FARI_MILLIHZ = Object.freeze([\n")
 	for row := 0; row < symbolCount; row += 8 {
 		buf.WriteString("  ")
 		for col := 0; col < 8 && row+col < symbolCount; col++ {
@@ -90,7 +90,7 @@ func EmitAudioWorklet(opt AudioWorkletOptions) (*AudioWorkletOutput, *spec.Diag)
 		}
 		buf.WriteString(",\n")
 	}
-	buf.WriteString("]));\n\n")
+	buf.WriteString("]);\n\n")
 
 	buf.WriteString("const _SOUNDS_FLAT = new Int16Array([\n")
 	for sym := 0; sym < symbolCount; sym++ {
