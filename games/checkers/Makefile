@@ -23,10 +23,15 @@ train: $(ENGINE) train.fari train.cjs $(FARIC) | build
 	node train.cjs ./build/train.cjs >build/weights.fari
 	cp build/weights.fari weights.fari
 
-test: all
+score_policy.cjs: score_policy.fari $(FARIC)
+	rm -f $@
+	$(FARIC) js -format cjs -table -o $@ $<
+
+test: all score_policy.cjs
 	cat $(PLAY) fixtures.fari scene.fari >build/test.fari
 	$(FARIC) game build/test.fari >build/test.cjs
 	node test.cjs
+	node --test score_test.cjs
 
 .PHONY: replay
 replay: test

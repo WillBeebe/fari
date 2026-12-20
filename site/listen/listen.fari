@@ -1,0 +1,346 @@
+fari 4
+export stylesheet fari_listen
+  rule ":root"
+    color_scheme = "dark"
+    token accent = "#5edfff"
+    token dim = "#a7bed2"
+    token rule = "#244055"
+    token mono = "ui-monospace,Menlo,Consolas,monospace"
+    font = "15px/1.5 \"Avenir Next\",system-ui,sans-serif"
+    color = "#eff7ff"
+    background = "#060d16"
+  end
+  rule "*"
+    box_sizing = "border-box"
+  end
+  rule "body"
+    margin = "0"
+    min_height = "100vh"
+    background = "radial-gradient(ellipse at 85% 33%,#102338,transparent 64%),radial-gradient(ellipse at 15% 80%,#0b1929,transparent 64%)"
+  end
+  rule "main"
+    width = "min(1350px,93%)"
+    margin = "auto"
+    padding = "clamp(14px,3vh,40px) 0 36px"
+  end
+  rule "a"
+    color = "inherit"
+    text_decoration = "none"
+  end
+  rule "a:hover, summary:hover"
+    color = "var(--accent)"
+  end
+  rule "button, input"
+    font = "inherit"
+    color = "inherit"
+    cursor = "pointer"
+    border = "none"
+    padding = "0"
+    background = "none"
+    margin = "0"
+  end
+  rule "button"
+    display = "grid"
+    place_items = "center"
+    min_height = "38px"
+    font_size = "14px"
+    font_weight = "550"
+  end
+  rule "button:hover"
+    color = "white"
+  end
+  rule "svg"
+    width = "22px"
+    height = "22px"
+    fill = "none"
+    stroke = "currentColor"
+    stroke_width = "1.9"
+    stroke_linecap = "round"
+    stroke_linejoin = "round"
+  end
+  rule "button:focus-visible, a:focus-visible, summary:focus-visible, .scrub:focus-within"
+    outline = "2px solid var(--accent)"
+    outline_offset = "3px"
+  end
+  rule "header, h1, h1 a, .modes, .info, .controls, nav"
+    display = "flex"
+    align_items = "center"
+  end
+  rule "header, .info"
+    justify_content = "space-between"
+  end
+  rule "h1"
+    font_size = "clamp(20px,2.35vw,32px)"
+    font_weight = "500"
+    letter_spacing = "-.035em"
+    margin = "0"
+  end
+  rule "h1 a"
+    font_weight = "650"
+    line_height = "1"
+    font_size = "1.1em"
+    padding_right = ".52em"
+    border_right = "1px solid #5a748a"
+    margin_right = ".52em"
+  end
+  rule "h1 svg"
+    width = "1.2em"
+    height = "1em"
+    margin_right = ".32em"
+    color = "var(--accent)"
+    stroke_width = "2.4"
+  end
+  rule ".modes"
+    background = "#07121ecc"
+    border_radius = "11px"
+    border = "1px solid #2e495e"
+    padding = "3px"
+    color = "var(--dim)"
+  end
+  rule ".modes button"
+    white_space = "nowrap"
+    padding = "0 .95em"
+    border_radius = "8px"
+  end
+  rule "[aria-pressed=true]"
+    color = "var(--accent)"
+    background = "color-mix(in srgb,var(--accent) 15%,transparent)"
+  end
+  rule ".info"
+    font = "12px/1.4 var(--mono)"
+    letter_spacing = ".095em"
+    text_transform = "uppercase"
+    padding = "12px 0"
+    color = "var(--dim)"
+  end
+  rule "#sound, #phase, nav [aria-current]"
+    color = "var(--accent)"
+  end
+  rule "canvas"
+    display = "block"
+    width = "100%"
+  end
+  rule "#graph"
+    height = "clamp(365px,52svh,595px)"
+    border_top = "1px solid var(--rule)"
+    border_bottom = "1px solid var(--rule)"
+    background = "radial-gradient(#546c8526 .65px,transparent .95px) 0 0 / 14px 14px"
+  end
+  rule "#caption"
+    margin = "0"
+    font_size = "clamp(19px,2.15vw,29px)"
+    line_height = "1.25"
+    min_height = "2.5em"
+    letter_spacing = "-.018em"
+    font_weight = "500"
+  end
+  rule ".controls"
+    gap = "clamp(8px,1.35vw,22px)"
+    padding_bottom = "12px"
+  end
+  rule "#play"
+    border_radius = "50%"
+    width = "46px"
+    height = "46px"
+    flex = "none"
+    color = "#06111e"
+    background = "var(--accent)"
+  end
+  rule "#play svg"
+    fill = "currentColor"
+    stroke = "none"
+  end
+  rule "#play:hover"
+    filter = "brightness(1.17)"
+  end
+  rule "#play:not(.on) svg + svg, #play.on svg:first-child, #mute.on path:nth-child(2), #mute:not(.on) path:last-child"
+    display = "none"
+  end
+  rule "time"
+    font = "15px var(--mono)"
+  end
+  rule "time:last-of-type"
+    color = "var(--dim)"
+  end
+  rule ".scrub"
+    position = "relative"
+    flex = "1"
+    height = "46px"
+  end
+  rule "#density, #seek"
+    position = "absolute"
+    inset = "0"
+    width = "100%"
+    height = "100%"
+  end
+  rule "#seek"
+    opacity = "0"
+    appearance = "none"
+  end
+  rule "#seek::-webkit-slider-thumb"
+    appearance = "none"
+    width = "1px"
+  end
+  rule "#seek::-moz-range-thumb"
+    width = "1px"
+  end
+  rule "#needle"
+    width = "2px"
+    background = "var(--accent)"
+    height = "100%"
+    position = "absolute"
+    margin_left = "-1px"
+    box_shadow = "0 0 9px var(--accent)"
+  end
+  rule "#needle::before"
+    content = "\"\""
+    position = "absolute"
+    top = "50%"
+    left = "50%"
+    transform = "translate(-50%,-50%)"
+    padding = "4px"
+    background = "var(--accent)"
+    border_radius = "50%"
+  end
+  rule "nav"
+    border_top = "1px solid var(--rule)"
+    justify_content = "space-between"
+    color = "var(--dim)"
+  end
+  rule "nav button"
+    display = "flex"
+    gap = "10px"
+    min_height = "47px"
+  end
+  rule "nav button::before"
+    content = "attr(data-time)"
+    font = "12px var(--mono)"
+    opacity = ".86"
+  end
+  rule "footer"
+    font_size = "14px"
+    color = "var(--dim)"
+    max_width = "82ch"
+  end
+  rule "p"
+    margin = "12px 0"
+  end
+  rule "details"
+    margin_bottom = "13px"
+  end
+  rule "summary"
+    cursor = "pointer"
+    color = "#e4f2fc"
+  end
+  rule "#notice:empty"
+    display = "none"
+  end
+  rule "[hidden]"
+    display = "none" important
+  end
+  rule "#stage"
+    position = "relative"
+  end
+  rule "#stage.film"
+    background = "#04060a"
+    border_radius = "5px"
+    overflow = "hidden"
+  end
+  rule ".film #diagram"
+    visibility = "hidden"
+  end
+  rule "#stage video"
+    position = "absolute"
+    inset = "0"
+    width = "100%"
+    height = "100%"
+    object_fit = "contain"
+    cursor = "pointer"
+  end
+  rule ".film + .controls"
+    padding_top = "6px"
+    padding_bottom = "6px"
+  end
+  rule "video:fullscreen"
+    background = "#000"
+  end
+  rule "#notice"
+    color = "var(--dim)"
+  end
+  media "(max-width: 1150px)"
+    rule "header"
+      flex_direction = "column"
+      gap = "14px"
+    end
+  end
+  media "(max-width: 835px)"
+    rule ".modes"
+      width = "100%"
+      justify_content = "space-around"
+    end
+    rule ".modes button"
+      padding_inline = ".45em"
+      flex = "auto"
+    end
+    rule "#graph"
+      height = "clamp(354px,48svh,475px)"
+    end
+    rule "nav button"
+      flex_direction = "column"
+      gap = "2px"
+      padding = "8px 0"
+    end
+    rule "h1"
+      font_size = "clamp(19px,5.2vw,25px)"
+    end
+  end
+  media "(max-width: 740px)"
+    rule ".film #diagram"
+      display = "none"
+    end
+    rule "#stage.film"
+      aspect_ratio = "16 / 9"
+    end
+  end
+  media "(max-width: 600px)"
+    rule ".modes"
+      display = "grid"
+      grid_template_columns = "repeat(6, minmax(0, 1fr))"
+    end
+    rule ".modes button"
+      grid_column = "span 2"
+      padding = "0"
+    end
+    rule ".modes button:nth-child(n+4)"
+      grid_column = "span 3"
+    end
+    rule ".info"
+      font_size = "10px"
+      letter_spacing = ".035em"
+      padding = "9px 0"
+    end
+    rule "#caption"
+      font_size = "18px"
+      min_height = "3.8em"
+    end
+    rule "#play"
+      width = "40px"
+      height = "40px"
+    end
+    rule "button"
+      font_size = "clamp(11px,3.35vw,14px)"
+    end
+    rule "time, nav button::before"
+      font_size = "11px"
+    end
+    rule ".controls svg"
+      width = "19px"
+    end
+    rule "#reset"
+      display = "none"
+    end
+    rule "footer"
+      font_size = "13px"
+    end
+  end
+end

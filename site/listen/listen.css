@@ -14,8 +14,7 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: radial-gradient(ellipse at 85% 33%,#102338,transparent 64%),radial-gradient(ellipse at 15%
-    80%,#0b1929,transparent 64%);
+  background: radial-gradient(ellipse at 85% 33%,#102338,transparent 64%),radial-gradient(ellipse at 15% 80%,#0b1929,transparent 64%);
 }
 main {
   width: min(1350px,93%);
@@ -26,12 +25,10 @@ a {
   color: inherit;
   text-decoration: none;
 }
-a:hover,
-summary:hover {
+a:hover, summary:hover {
   color: var(--accent);
 }
-button,
-input {
+button, input {
   font: inherit;
   color: inherit;
   cursor: pointer;
@@ -59,25 +56,15 @@ svg {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-button:focus-visible,
-a:focus-visible,
-summary:focus-visible,
-.scrub:focus-within {
+button:focus-visible, a:focus-visible, summary:focus-visible, .scrub:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-header,
-h1,
-h1 a,
-.modes,
-.info,
-.controls,
-nav {
+header, h1, h1 a, .modes, .info, .controls, nav {
   display: flex;
   align-items: center;
 }
-header,
-.info {
+header, .info {
   justify-content: space-between;
 }
 h1 {
@@ -124,9 +111,7 @@ h1 svg {
   padding: 12px 0;
   color: var(--dim);
 }
-#sound,
-#phase,
-nav [aria-current] {
+#sound, #phase, nav [aria-current] {
   color: var(--accent);
 }
 canvas {
@@ -135,7 +120,8 @@ canvas {
 }
 #graph {
   height: clamp(365px,52svh,595px);
-  border-block: 1px solid var(--rule);
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
   background: radial-gradient(#546c8526 .65px,transparent .95px) 0 0 / 14px 14px;
 }
 #caption {
@@ -145,7 +131,6 @@ canvas {
   min-height: 2.5em;
   letter-spacing: -.018em;
   font-weight: 500;
-  text-wrap: pretty;
 }
 .controls {
   gap: clamp(8px,1.35vw,22px);
@@ -166,10 +151,7 @@ canvas {
 #play:hover {
   filter: brightness(1.17);
 }
-#play:not(.on) svg + svg,
-#play.on svg:first-child,
-#mute.on path:nth-child(2),
-#mute:not(.on) path:last-child {
+#play:not(.on) svg + svg, #play.on svg:first-child, #mute.on path:nth-child(2), #mute:not(.on) path:last-child {
   display: none;
 }
 time {
@@ -183,8 +165,7 @@ time:last-of-type {
   flex: 1;
   height: 46px;
 }
-#density,
-#seek {
+#density, #seek {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -267,8 +248,6 @@ summary {
   visibility: hidden;
 }
 #stage video {
-  /* Keep the soundtrack switcher in view on direct links to films. */
-  scroll-margin-top: 100vh;
   position: absolute;
   inset: 0;
   width: 100%;
@@ -286,13 +265,13 @@ video:fullscreen {
 #notice {
   color: var(--dim);
 }
-@media (max-width:1150px) {
+@media (max-width: 1150px) {
   header {
     flex-direction: column;
     gap: 14px;
   }
 }
-@media (max-width:835px) {
+@media (max-width: 835px) {
   .modes {
     width: 100%;
     justify-content: space-around;
@@ -313,7 +292,7 @@ video:fullscreen {
     font-size: clamp(19px,5.2vw,25px);
   }
 }
-@media (max-width:740px) {
+@media (max-width: 740px) {
   .film #diagram {
     display: none;
   }
@@ -321,7 +300,7 @@ video:fullscreen {
     aspect-ratio: 16 / 9;
   }
 }
-@media (max-width:600px) {
+@media (max-width: 600px) {
   .modes {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -349,8 +328,7 @@ video:fullscreen {
   button {
     font-size: clamp(11px,3.35vw,14px);
   }
-  time,
-  nav button::before {
+  time, nav button::before {
     font-size: 11px;
   }
   .controls svg {

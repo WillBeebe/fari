@@ -1,0 +1,72 @@
+fari 4
+
+export type RootId = Range<0, 22>
+export type Glyph = Range<0, 15>
+export type DupCount = Range<1, 4>
+export type VoterCount = Range<0, 4>
+export type ErrorCount = Range<0, 48>
+
+export choice RevisionQuorum derives Data, Eq
+    Skip
+    Vote3
+    Vote4
+end
+
+export decision root_is_independent(root: RootId, prior: RootId, dup_count: DupCount) -> Bool ! {}
+    return root != prior and dup_count == 1
+end
+
+export decision revision_quorum(independent_count: VoterCount, has_mask: Bool) -> RevisionQuorum ! {}
+    return match independent_count | has_mask
+        0..2 | _     -> RevisionQuorum.Skip
+        3    | false -> RevisionQuorum.Skip
+        4    | false -> RevisionQuorum.Skip
+        3    | true  -> RevisionQuorum.Vote3
+        4    | true  -> RevisionQuorum.Vote4
+    end
+end
+
+refrain eq_bit(a: Glyph, b: Glyph) -> Range<0, 1> ! {}
+    if a == b
+        return 1
+    else
+        return 0
+    end
+end
+
+export decision majority_of_3(v0: Glyph, v1: Glyph, v2: Glyph) -> Option<Glyph> ! {}
+    if v0 == v1 or v0 == v2
+        return Some(v0)
+    else
+        if v1 == v2
+            return Some(v1)
+        else
+            return None
+        end
+    end
+end
+
+refrain count_matches_4(target: Glyph, v0: Glyph, v1: Glyph, v2: Glyph, v3: Glyph) -> Range<0, 4> ! {}
+    return eq_bit(target, v0) + eq_bit(target, v1) + eq_bit(target, v2) + eq_bit(target, v3)
+end
+
+export decision majority_of_4(v0: Glyph, v1: Glyph, v2: Glyph, v3: Glyph) -> Option<Glyph> ! {}
+    if count_matches_4(v0, v0, v1, v2, v3) >= 3
+        return Some(v0)
+    else
+        if count_matches_4(v1, v0, v1, v2, v3) >= 3
+            return Some(v1)
+        else
+            return None
+        end
+    end
+end
+
+export decision accept_column_revision(
+    col_masked: Bool,
+    all_resolved: Bool,
+    old_errors: ErrorCount,
+    new_errors: ErrorCount
+) -> Bool ! {}
+    return col_masked and all_resolved and old_errors >= new_errors + 3
+end

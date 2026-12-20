@@ -1,5 +1,7 @@
 import numpy as np
 
+from . import _beat_choice_policy as _policy
+
 
 def _array(value, kinds):
     try:
@@ -16,7 +18,7 @@ def _array(value, kinds):
 
 
 def fit(x, y, k):
-    if type(k) is not int or k < 2:
+    if type(k) is not int or k < 0 or not _policy.is_valid_class_count(k):
         raise ValueError("k must be a Python int of at least 2")
     x = _array(x, "iuf")
     y = _array(y, "iu")
@@ -39,18 +41,51 @@ def choose(pulls, rewards, order):
     order = _array(order, "iu")
     if any(a.shape != (3,) for a in (pulls, rewards, order)):
         raise ValueError("each input must have shape (3,)")
-    if sorted(order.tolist()) != [0, 1, 2]:
+
+    order_list = [int(v) for v in order.tolist()]
+    order_valid = all(0 <= v <= 2 for v in order_list) and _policy.is_valid_order(
+        order_list[0], order_list[1], order_list[2]
+    )
+    pulls_list = [int(v) for v in pulls.tolist()]
+    rewards_list = [float(v) for v in rewards.tolist()]
+    pulls_nonneg = all(n >= 0 for n in pulls_list)
+    rewards_finite = bool(np.all(np.isfinite(rewards)))
+    rewards_in_bounds = rewards_finite and all(
+        0 <= r <= n for r, n in zip(rewards_list, pulls_list)
+    )
+    verdict = _policy.validate_choose_inputs(
+        order_valid, pulls_nonneg, rewards_finite, rewards_in_bounds
+    )
+    if verdict == _policy.ChoiceValidation.InvalidOrder:
         raise ValueError("order must be a permutation of 0, 1, 2")
-    if np.any(pulls < 0) or not np.all(np.isfinite(rewards)):
+    if verdict == _policy.ChoiceValidation.InvalidCountsOrRewards:
         raise ValueError("invalid counts or rewards")
-    if any(not 0 <= r <= n for r, n in zip(rewards.tolist(), pulls.tolist())):
+    if verdict == _policy.ChoiceValidation.RewardOutOfBounds:
         raise ValueError("total rewards must lie between zero and pulls")
 
-    for arm in order:
-        if pulls[arm] == 0:
-            return int(arm)
+    o0, o1, o2 = order_list
+    untried = _policy.select_untried(
+        pulls_list[0] == 0,
+        pulls_list[1] == 0,
+        pulls_list[2] == 0,
+        o0,
+        o1,
+        o2,
+    )
+    if isinstance(untried, _policy.UntriedAction_PickUntried):
+        return int(untried.arm)
 
     counts = pulls.astype(np.float64)
     scores = rewards / counts + 0.32 * np.sqrt(np.log1p(counts.sum()) / counts)
     best = scores.max()
-    return next(int(arm) for arm in order if best - scores[arm] <= 1e-10)
+    picked = _policy.select_best_by_order(
+        bool(best - scores[0] <= 1e-10),
+        bool(best - scores[1] <= 1e-10),
+        bool(best - scores[2] <= 1e-10),
+        o0,
+        o1,
+        o2,
+    )
+    if not isinstance(picked, _policy.Some):
+        raise ValueError("failed to select winning arm")
+    return int(picked.value)

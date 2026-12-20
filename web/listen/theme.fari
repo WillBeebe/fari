@@ -1,0 +1,279 @@
+fari 4
+export stylesheet listen_studio_theme
+
+rule ":root"
+  token ink = "#213632"
+  token paper = "#f6f2e7"
+  token paper_alt = "#ebe6d7"
+  token card = "#e6e9dc"
+  token rust = "#a73916"
+  token teal = "#286762"
+  token edge = "#c9ccc0"
+  token code_bg = "#172d2c"
+  token code_fg = "#f9f8e6"
+  color_scheme = "light"
+end
+
+rule "*, *::before, *::after"
+  box_sizing = "border-box"
+end
+
+rule "body"
+  margin = "0 auto"
+  max_width = "1040px"
+  padding = "clamp(16px, 4vw, 48px)"
+  background = "var(--paper)"
+  color = "var(--ink)"
+  font = "16px/1.55 system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+end
+
+rule ".shell"
+  display = "flex"
+  flex_direction = "column"
+  gap = "24px"
+end
+
+rule ".hero"
+  display = "flex"
+  justify_content = "space-between"
+  align_items = "center"
+  gap = "16px"
+  flex_wrap = "wrap"
+  border_bottom = "1px solid var(--ink)"
+  padding_bottom = "22px"
+end
+
+rule ".hero-copy"
+  display = "flex"
+  flex_direction = "column"
+  gap = "6px"
+end
+
+rule ".tag"
+  font = "600 12px/1.6 ui-monospace, monospace"
+  letter_spacing = "0.08em"
+  text_transform = "uppercase"
+  color = "var(--rust)"
+end
+
+rule ".heading"
+  margin = "0"
+  font = "normal clamp(38px, 6vw, 68px)/1.06 Georgia, serif"
+  letter_spacing = "-0.04em"
+end
+
+rule ".subtitle"
+  margin = "0"
+  font = "13px/1.5 ui-monospace, monospace"
+  color = "var(--teal)"
+end
+
+rule ".emblem"
+  fill = "none"
+  stroke = "var(--rust)"
+  stroke_width = "2.5"
+end
+
+rule ".filters"
+  display = "flex"
+  gap = "8px"
+  flex_wrap = "wrap"
+end
+
+rule ".chip"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "7px 13px"
+  border_radius = "999px"
+  border = "1px solid var(--edge)"
+  color = "var(--ink)"
+  text_decoration = "none"
+  font_size = "14px"
+  font_weight = "500"
+end
+
+rule ".chip:hover"
+  background = "var(--paper-alt)"
+end
+
+rule ".chip.is-active"
+  background = "var(--ink)"
+  border_color = "var(--ink)"
+  color = "#ffffff"
+end
+
+rule ".panel"
+  display = "flex"
+  flex_direction = "column"
+  gap = "14px"
+end
+
+rule ".work-list"
+  list_style = "none"
+  margin = "0"
+  padding = "0"
+  display = "flex"
+  flex_direction = "column"
+  gap = "14px"
+end
+
+rule ".work-card"
+  padding = "18px 20px"
+  border_radius = "10px"
+  background = "var(--card)"
+  border = "1px solid var(--edge)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "10px"
+end
+
+rule ".work-card.is-listened"
+  border_left = "4px solid var(--teal)"
+end
+
+rule ".work-head"
+  display = "flex"
+  justify_content = "space-between"
+  align_items = "center"
+  gap = "12px"
+  flex_wrap = "wrap"
+end
+
+rule ".work-title"
+  margin = "0"
+  font = "normal clamp(20px, 2.5vw, 26px)/1.2 Georgia, serif"
+  letter_spacing = "-0.02em"
+end
+
+rule ".work-actions"
+  display = "flex"
+  gap = "6px"
+  flex_wrap = "wrap"
+end
+
+rule ".inline-form"
+  margin = "0"
+end
+
+rule ".action-btn, .delete-btn, .ghost-btn, .add-btn"
+  font = "500 13px/1.3 system-ui, sans-serif"
+  color = "var(--ink)"
+  background = "transparent"
+  border = "1px solid var(--edge)"
+  border_radius = "6px"
+  padding = "6px 11px"
+  cursor = "pointer"
+end
+
+rule ".action-btn:hover, .ghost-btn:hover"
+  background = "var(--paper-alt)"
+end
+
+rule ".action-btn[aria-pressed=\"true\"]"
+  background = "var(--ink)"
+  border_color = "var(--ink)"
+  color = "#ffffff"
+end
+
+rule ".delete-btn"
+  color = "var(--rust)"
+end
+
+rule ".delete-btn:hover"
+  background = "var(--paper-alt)"
+  border_color = "var(--rust)"
+end
+
+rule ".work-code"
+  margin = "0"
+  padding = "10px 14px"
+  border_radius = "8px"
+  background = "var(--code-bg)"
+  color = "var(--code-fg)"
+  font = "14px/1.5 ui-monospace, monospace"
+end
+
+rule ".work-note"
+  margin = "0"
+  font_size = "15px"
+  max_width = "68ch"
+end
+
+rule ".empty"
+  margin = "0"
+  padding = "24px"
+  text_align = "center"
+  border_radius = "10px"
+  border = "1px dashed var(--edge)"
+  color = "var(--teal)"
+end
+
+rule ".composer"
+  padding = "20px"
+  border_radius = "10px"
+  border = "1px solid var(--edge)"
+  background = "var(--paper-alt)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "12px"
+end
+
+rule ".composer-title"
+  margin = "0"
+  font = "normal 22px/1.2 Georgia, serif"
+end
+
+rule ".add-form"
+  display = "grid"
+  grid_template_columns = "1fr 1fr"
+  gap = "10px"
+end
+
+rule ".field-input"
+  width = "100%"
+  padding = "10px 12px"
+  border_radius = "6px"
+  border = "1px solid var(--edge)"
+  background = "#ffffff"
+  color = "var(--ink)"
+  font = "14px/1.4 system-ui, sans-serif"
+end
+
+rule ".add-btn"
+  background = "var(--ink)"
+  border_color = "var(--ink)"
+  color = "#ffffff"
+  padding = "10px 16px"
+  justify_self = "start"
+end
+
+rule ".add-btn:hover"
+  background = "var(--teal)"
+  border_color = "var(--teal)"
+end
+
+rule ".bar"
+  display = "flex"
+  justify_content = "space-between"
+  align_items = "center"
+  gap = "12px"
+  flex_wrap = "wrap"
+  border_top = "1px solid var(--edge)"
+  padding_top = "18px"
+  font_size = "13px"
+end
+
+rule ".meta"
+  font = "12px/1.5 ui-monospace, monospace"
+  color = "var(--teal)"
+end
+
+media "(max-width: 720px)"
+  rule ".add-form"
+    grid_template_columns = "1fr"
+  end
+  rule ".work-card"
+    padding = "14px"
+  end
+end
+end

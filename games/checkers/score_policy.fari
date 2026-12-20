@@ -1,0 +1,209 @@
+fari 4
+
+export type QuarterScore = Range<0, 200000>
+export type Depth = Range<0, 8>
+export type PositiveDepth = Range<1, 8>
+
+export choice Side derives Data, Eq
+    Red
+    Ivory
+end
+
+export choice ResultCode derives Data, Eq
+    RedWin
+    IvoryWin
+    Draw
+    Ongoing
+end
+
+export choice OutcomeBucket derives Data, Eq
+    BucketEmber
+    BucketOpponent
+    BucketDraw
+    BucketInvalid
+end
+
+export choice SearchAction derives Data, Eq
+    EvalLeaf
+    ExpandNode
+end
+
+export choice LatencyBucket derives Data, Eq
+    LatencyIgnore
+    LatencyEmber
+    LatencyOpponent
+end
+
+export choice ReplayAction derives Data, Eq
+    ReplayLocalPolicy
+    ReplayAdvance
+end
+
+export choice PerspectiveSign derives Data, Eq
+    KeepSign
+    InvertSign
+end
+
+export record AlphaBetaStep derives Data, Eq
+    best  : QuarterScore
+    alpha : QuarterScore
+    beta  : QuarterScore
+    prune : Bool
+end
+
+export record PositionTally derives Data, Eq
+    is_tied        : Bool
+    count_position : Bool
+    opp_agrees     : Bool
+    ember_agrees   : Bool
+    greedy_agrees  : Bool
+end
+
+export decision expected_remote_side(game_is_odd: Bool) -> Side ! {}
+    return match game_is_odd
+        true  -> Side.Ivory
+        false -> Side.Red
+    end
+end
+
+export decision classify_result(result: ResultCode, remote: Side) -> OutcomeBucket ! {}
+    return match result | remote
+        Draw     | _     -> OutcomeBucket.BucketDraw
+        RedWin   | Red   -> OutcomeBucket.BucketOpponent
+        RedWin   | Ivory -> OutcomeBucket.BucketEmber
+        IvoryWin | Ivory -> OutcomeBucket.BucketOpponent
+        IvoryWin | Red   -> OutcomeBucket.BucketEmber
+        Ongoing  | _     -> OutcomeBucket.BucketInvalid
+    end
+end
+
+export decision initial_best(side: Side) -> QuarterScore ! {}
+    return match side
+        Red   -> 0
+        Ivory -> 200000
+    end
+end
+
+export decision perspective_sign(remote: Side) -> PerspectiveSign ! {}
+    return match remote
+        Red   -> PerspectiveSign.KeepSign
+        Ivory -> PerspectiveSign.InvertSign
+    end
+end
+
+export decision search_action(depth: Depth, has_result: Bool) -> SearchAction ! {}
+    if depth == 0 or has_result
+        return SearchAction.EvalLeaf
+    else
+        return SearchAction.ExpandNode
+    end
+end
+
+export decision next_search_depth(depth: PositiveDepth, side_changed: Bool) -> Depth ! {}
+    return match depth | side_changed
+        1 | true  -> 0
+        2 | true  -> 1
+        3 | true  -> 2
+        4 | true  -> 3
+        5 | true  -> 4
+        6 | true  -> 5
+        7 | true  -> 6
+        8 | true  -> 7
+        _ | false -> depth
+    end
+end
+
+refrain max_score(a: QuarterScore, b: QuarterScore) -> QuarterScore ! {}
+    if a >= b
+        return a
+    else
+        return b
+    end
+end
+
+refrain min_score(a: QuarterScore, b: QuarterScore) -> QuarterScore ! {}
+    if a <= b
+        return a
+    else
+        return b
+    end
+end
+
+export decision alpha_beta_update(
+    side: Side,
+    score: QuarterScore,
+    best: QuarterScore,
+    alpha: QuarterScore,
+    beta: QuarterScore
+) -> AlphaBetaStep ! {}
+    return match side
+        Red -> AlphaBetaStep {
+            best: max_score(best, score),
+            alpha: max_score(alpha, max_score(best, score)),
+            beta: beta,
+            prune: max_score(alpha, max_score(best, score)) >= beta
+        }
+        Ivory -> AlphaBetaStep {
+            best: min_score(best, score),
+            alpha: alpha,
+            beta: min_score(beta, min_score(best, score)),
+            prune: alpha >= min_score(beta, min_score(best, score))
+        }
+    end
+end
+
+export decision require_timing_check(is_local_route: Bool, is_remote: Bool) -> Bool ! {}
+    return match is_local_route | is_remote
+        false | _     -> true
+        true  | false -> true
+        true  | true  -> false
+    end
+end
+
+export decision require_remote_order_check(is_local_route: Bool) -> Bool ! {}
+    return match is_local_route
+        false -> true
+        true  -> false
+    end
+end
+
+export decision latency_bucket(is_forced: Bool, is_remote: Bool, has_ms: Bool) -> LatencyBucket ! {}
+    return match is_forced | is_remote | has_ms
+        true  | _     | _     -> LatencyBucket.LatencyIgnore
+        false | _     | false -> LatencyBucket.LatencyIgnore
+        false | true  | true  -> LatencyBucket.LatencyOpponent
+        false | false | true  -> LatencyBucket.LatencyEmber
+    end
+end
+
+export decision replay_action(is_forced: Bool, is_remote: Bool) -> ReplayAction ! {}
+    return match is_forced | is_remote
+        false | false -> ReplayAction.ReplayLocalPolicy
+        _     | _     -> ReplayAction.ReplayAdvance
+    end
+end
+
+export decision evaluate_position_agreement(
+    all_equal: Bool,
+    opp_best: Bool,
+    ember_best: Bool,
+    greedy_best: Bool
+) -> PositionTally ! {}
+    if all_equal
+        return PositionTally {
+            is_tied: true,
+            count_position: false,
+            opp_agrees: false,
+            ember_agrees: false,
+            greedy_agrees: false
+        }
+    else
+        return PositionTally {
+            is_tied: false,
+            count_position: true,
+            opp_agrees: opp_best,
+            ember_agrees: ember_best,
+            greedy_agrees: greedy_best
+        }
+    end
+end

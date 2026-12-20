@@ -1,0 +1,92 @@
+fari 4
+
+export type ArmId = Range<0, 2>
+
+export choice ChoiceValidation derives Data, Eq
+    Valid
+    InvalidOrder
+    InvalidCountsOrRewards
+    RewardOutOfBounds
+end
+
+export choice UntriedAction derives Data, Eq
+    PickUntried(arm: ArmId)
+    AllArmsTried
+end
+
+export decision is_valid_order(o0: ArmId, o1: ArmId, o2: ArmId) -> Bool ! {}
+    return o0 != o1 and o0 != o2 and o1 != o2
+end
+
+export decision is_valid_class_count(k: UInt) -> Bool ! {}
+    return k >= 2
+end
+
+export decision validate_choose_inputs(
+    order_valid: Bool,
+    pulls_nonneg: Bool,
+    rewards_finite: Bool,
+    rewards_in_bounds: Bool
+) -> ChoiceValidation ! {}
+    return match order_valid | pulls_nonneg | rewards_finite | rewards_in_bounds
+        false | _     | _     | _     -> ChoiceValidation.InvalidOrder
+        true  | false | _     | _     -> ChoiceValidation.InvalidCountsOrRewards
+        true  | true  | false | _     -> ChoiceValidation.InvalidCountsOrRewards
+        true  | true  | true  | false -> ChoiceValidation.RewardOutOfBounds
+        true  | true  | true  | true  -> ChoiceValidation.Valid
+    end
+end
+
+refrain flag_for_arm(arm: ArmId, f0: Bool, f1: Bool, f2: Bool) -> Bool ! {}
+    return match arm
+        0 -> f0
+        1 -> f1
+        2 -> f2
+    end
+end
+
+export decision select_untried(
+    untried0: Bool,
+    untried1: Bool,
+    untried2: Bool,
+    o0: ArmId,
+    o1: ArmId,
+    o2: ArmId
+) -> UntriedAction ! {}
+    if flag_for_arm(o0, untried0, untried1, untried2)
+        return UntriedAction.PickUntried(o0)
+    else
+        if flag_for_arm(o1, untried0, untried1, untried2)
+            return UntriedAction.PickUntried(o1)
+        else
+            if flag_for_arm(o2, untried0, untried1, untried2)
+                return UntriedAction.PickUntried(o2)
+            else
+                return UntriedAction.AllArmsTried
+            end
+        end
+    end
+end
+
+export decision select_best_by_order(
+    tied0: Bool,
+    tied1: Bool,
+    tied2: Bool,
+    o0: ArmId,
+    o1: ArmId,
+    o2: ArmId
+) -> Option<ArmId> ! {}
+    if flag_for_arm(o0, tied0, tied1, tied2)
+        return Some(o0)
+    else
+        if flag_for_arm(o1, tied0, tied1, tied2)
+            return Some(o1)
+        else
+            if flag_for_arm(o2, tied0, tied1, tied2)
+                return Some(o2)
+            else
+                return None
+            end
+        end
+    end
+end

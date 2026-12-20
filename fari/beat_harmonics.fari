@@ -1,0 +1,94 @@
+fari 4
+
+export type PitchChannel = Range<0, 2>
+export type NoteLabel = Range<0, 3>
+export type NDim = Range<0, 8>
+
+export choice HarmonicBand derives Data, Eq
+    Unchanged
+    DropFundamentals
+    DropOvertones
+end
+
+export choice AmplitudeVerdict derives Data, Eq
+    Valid
+    InvalidShape
+    InvalidValues
+end
+
+export choice LabelVerdict derives Data, Eq
+    LabelsValid
+    InvalidLabels
+end
+
+export record BandMask derives Data, Eq
+    keep_fundamental : Bool
+    keep_overtone    : Bool
+end
+
+export record HarmonicSlot derives Data, Eq
+    fundamental_idx : Range<0, 2>
+    overtone_idx    : Range<3, 5>
+    max_idx         : Range<6, 8>
+end
+
+export decision band_mask(band: HarmonicBand) -> BandMask ! {}
+    return match band
+        Unchanged        -> BandMask { keep_fundamental: true, keep_overtone: true }
+        DropFundamentals -> BandMask { keep_fundamental: false, keep_overtone: true }
+        DropOvertones    -> BandMask { keep_fundamental: true, keep_overtone: false }
+    end
+end
+
+export decision harmonic_slot(pitch: PitchChannel) -> HarmonicSlot ! {}
+    return match pitch
+        0 -> HarmonicSlot { fundamental_idx: 0, overtone_idx: 3, max_idx: 6 }
+        1 -> HarmonicSlot { fundamental_idx: 1, overtone_idx: 4, max_idx: 7 }
+        2 -> HarmonicSlot { fundamental_idx: 2, overtone_idx: 5, max_idx: 8 }
+    end
+end
+
+export decision validate_amplitudes(
+    ndim: NDim,
+    last_dim_is_six: Bool,
+    nonempty: Bool,
+    require_2d: Bool,
+    valid_values: Bool
+) -> AmplitudeVerdict ! {}
+    if not last_dim_is_six or not nonempty
+        return AmplitudeVerdict.InvalidShape
+    else
+        if require_2d
+            if ndim != 2
+                return AmplitudeVerdict.InvalidShape
+            else
+                if valid_values
+                    return AmplitudeVerdict.Valid
+                else
+                    return AmplitudeVerdict.InvalidValues
+                end
+            end
+        else
+            if ndim != 1 and ndim != 2
+                return AmplitudeVerdict.InvalidShape
+            else
+                if valid_values
+                    return AmplitudeVerdict.Valid
+                else
+                    return AmplitudeVerdict.InvalidValues
+                end
+            end
+        end
+    end
+end
+
+export decision validate_labels(
+    shape_matches: Bool,
+    integer_dtype: Bool,
+    in_range: Bool
+) -> LabelVerdict ! {}
+    return match shape_matches | integer_dtype | in_range
+        true | true | true -> LabelVerdict.LabelsValid
+        _    | _    | _    -> LabelVerdict.InvalidLabels
+    end
+end

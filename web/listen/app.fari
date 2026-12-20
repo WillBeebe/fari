@@ -1,0 +1,289 @@
+fari 4
+export web listen
+  title "First voices · Fari Listening Studio"
+  style "theme.fari"
+
+  store works limit 128
+    field title text 1..120
+    field note text 1..200
+    field source text 1..180
+    field bookmarked bool false
+    field listened bool false
+  end
+
+  seed works title="first · Low middle note and echo" note="Listen for the low middle note, then its echo on the right." source="first.fari · <00><07><00>" bookmarked=true listened=true
+  seed works title="encore · Twist and echo" note="Five symbols go out. Two come back. The first handset takes the final phrase." source="encore.fari · <07><11><03><09><14>" bookmarked=true listened=false
+  seed works title="actors · Two-voice exchange" note="Pair of handsets trading short D Dorian motifs across left mallet and right reed." source="actors.fari · left mallet / right reed" bookmarked=false listened=false
+  seed works title="choir · Six-voice ensemble" note="Six voices enter in staggered order and resolve onto a shared cadence." source="choir.fari · 6 voices · 300 ms beat" bookmarked=false listened=false
+  seed works title="quorum · Consensus cadence" note="Three of five voices agree before emitting the closing confirmation tone." source="quorum.fari · 3/5 threshold" bookmarked=true listened=false
+  seed works title="repair · Self-healing phrase" note="Detects a dropped symbol in the sequence and replays the corrected phrase." source="repair.fari · fault recovery" bookmarked=false listened=false
+
+  action /add
+    param title text 1..120
+    param note text 1..200
+    param source text 1..180
+    insert works title=title note=note source=source bookmarked=false listened=false
+    redirect /
+  end
+
+  action /bookmark
+    param id int
+    param filter choice all bookmarked listened unheard default all
+    toggle works id bookmarked
+    redirect "/?filter={filter}"
+  end
+
+  action /listen
+    param id int
+    param filter choice all bookmarked listened unheard default all
+    toggle works id listened
+    redirect "/?filter={filter}"
+  end
+
+  action /delete
+    param id int
+    param filter choice all bookmarked listened unheard default all
+    delete works id
+    redirect "/?filter={filter}"
+  end
+
+  action /clear-listened
+    param filter choice all bookmarked listened unheard default all
+    delete_where works listened == true
+    redirect "/?filter={filter}"
+  end
+
+  page /
+    query filter choice all bookmarked listened unheard default all
+    main shell
+      header hero
+        div hero-copy
+          span tag "FARI 4 · LISTENING STUDIO"
+          h1 heading "First voices"
+          p subtitle "{count works} programs · {count works bookmarked} bookmarked · {count works listened} listened"
+        end
+        svg 158 58 emblem
+          circle 42 29 27
+          circle 54 29 21
+          circle 66 29 15
+          circle 116 29 27
+          circle 104 29 21
+          circle 92 29 15
+        end
+      end
+
+      nav filters
+        a "/?filter=all" chip
+          flag is-active filter == "all"
+          text "All ({count works})"
+        end
+        a "/?filter=bookmarked" chip
+          flag is-active filter == "bookmarked"
+          text "Bookmarked ({count works bookmarked})"
+        end
+        a "/?filter=listened" chip
+          flag is-active filter == "listened"
+          text "Listened ({count works listened})"
+        end
+        a "/?filter=unheard" chip
+          flag is-active filter == "unheard"
+          text "Unheard ({count works !listened})"
+        end
+      end
+
+      section panel
+        when filter == "bookmarked"
+          when count works bookmarked == 0
+            p empty "No bookmarked programs yet."
+          else
+            ul work-list
+              each item in works where bookmarked == true
+                li work-card
+                  flag is-listened item.listened
+                  div work-head
+                    h2 work-title "{item.title}"
+                    div work-actions
+                      form /bookmark inline-form
+                        hidden id "{item.id}"
+                        hidden filter "{filter}"
+                        submit action-btn "Toggle bookmark"
+                          pressed item.bookmarked
+                          text "Saved"
+                        end
+                      end
+                      form /listen inline-form
+                        hidden id "{item.id}"
+                        hidden filter "{filter}"
+                        submit action-btn "Toggle listened"
+                          pressed item.listened
+                          text "Listened"
+                        end
+                      end
+                      form /delete inline-form
+                        hidden id "{item.id}"
+                        hidden filter "{filter}"
+                        submit delete-btn "Remove program"
+                          text "Remove"
+                        end
+                      end
+                    end
+                  end
+                  p work-code "{item.source}"
+                  p work-note "{item.note}"
+                end
+              end
+            end
+          end
+        else
+          when filter == "listened"
+            when count works listened == 0
+              p empty "No programs marked as listened yet."
+            else
+              ul work-list
+                each item in works where listened == true
+                  li work-card is-listened
+                    div work-head
+                      h2 work-title "{item.title}"
+                      div work-actions
+                        form /bookmark inline-form
+                          hidden id "{item.id}"
+                          hidden filter "{filter}"
+                          submit action-btn "Toggle bookmark"
+                            pressed item.bookmarked
+                            text "Save"
+                          end
+                        end
+                        form /listen inline-form
+                          hidden id "{item.id}"
+                          hidden filter "{filter}"
+                          submit action-btn "Toggle listened"
+                            pressed item.listened
+                            text "Heard"
+                          end
+                        end
+                        form /delete inline-form
+                          hidden id "{item.id}"
+                          hidden filter "{filter}"
+                          submit delete-btn "Remove program"
+                            text "Remove"
+                          end
+                        end
+                      end
+                    end
+                    p work-code "{item.source}"
+                    p work-note "{item.note}"
+                  end
+                end
+              end
+            end
+          else
+            when filter == "unheard"
+              when count works !listened == 0
+                p empty "Every program in this edition has been heard."
+              else
+                ul work-list
+                  each item in works where listened == false
+                    li work-card
+                      div work-head
+                        h2 work-title "{item.title}"
+                        div work-actions
+                          form /bookmark inline-form
+                            hidden id "{item.id}"
+                            hidden filter "{filter}"
+                            submit action-btn "Toggle bookmark"
+                              pressed item.bookmarked
+                              text "Save"
+                            end
+                          end
+                          form /listen inline-form
+                            hidden id "{item.id}"
+                            hidden filter "{filter}"
+                            submit action-btn "Mark listened"
+                              pressed item.listened
+                              text "Listen"
+                            end
+                          end
+                          form /delete inline-form
+                            hidden id "{item.id}"
+                            hidden filter "{filter}"
+                            submit delete-btn "Remove program"
+                              text "Remove"
+                            end
+                          end
+                        end
+                      end
+                      p work-code "{item.source}"
+                      p work-note "{item.note}"
+                    end
+                  end
+                end
+              end
+            else
+              when count works == 0
+                p empty "No programs loaded. Add a program below."
+              else
+                ul work-list
+                  each item in works
+                    li work-card
+                      flag is-listened item.listened
+                      div work-head
+                        h2 work-title "{item.title}"
+                        div work-actions
+                          form /bookmark inline-form
+                            hidden id "{item.id}"
+                            hidden filter "{filter}"
+                            submit action-btn "Toggle bookmark"
+                              pressed item.bookmarked
+                              text "Save"
+                            end
+                          end
+                          form /listen inline-form
+                            hidden id "{item.id}"
+                            hidden filter "{filter}"
+                            submit action-btn "Toggle listened"
+                              pressed item.listened
+                              text "Heard"
+                            end
+                          end
+                          form /delete inline-form
+                            hidden id "{item.id}"
+                            hidden filter "{filter}"
+                            submit delete-btn "Remove program"
+                              text "Remove"
+                            end
+                          end
+                        end
+                      end
+                      p work-code "{item.source}"
+                      p work-note "{item.note}"
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+
+      section composer
+        h2 composer-title "Add program to studio catalog"
+        form /add add-form
+          input title "Program title (e.g. signal · Echo study)" required max 120 field-input
+          input source "Source & motif (e.g. signal.fari · <01><04><09>)" required max 180 field-input
+          input note "Listening note" required max 200 field-input
+          button add-btn "Add program"
+        end
+      end
+
+      footer bar
+        span meta "Left · mallet / Right · reed · Zero JavaScript · script-src 'none'"
+        when count works listened > 0
+          form /clear-listened inline-form
+            hidden filter "{filter}"
+            button ghost-btn "Clear listened ({count works listened})"
+          end
+        end
+      end
+    end
+  end
+end

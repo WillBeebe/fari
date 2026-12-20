@@ -1,5 +1,6 @@
 import numpy as np
 
+from . import _revision_policy as _policy
 from .heritage_fit import fit, predict
 
 
@@ -48,25 +49,52 @@ def revise(state, x, mask, prior, roots, readings, order):
 
     new = state.copy()
     changed = np.zeros(3, dtype=bool)
-    unique = (roots[:, None] == roots[None, :]).sum(axis=1) == 1
-    independent = unique & (roots != int(prior))
-    votes = readings[independent]
-
-    if len(votes) < 3 or not mask.any():
+    prior_id = int(prior)
+    root_ids = [int(r) for r in roots.tolist()]
+    dup_counts = [root_ids.count(r) for r in root_ids]
+    independent = [
+        i
+        for i in range(4)
+        if _policy.root_is_independent(root_ids[i], prior_id, dup_counts[i])
+    ]
+    quorum = _policy.revision_quorum(len(independent), bool(mask.any()))
+    if quorum == _policy.RevisionQuorum.Skip:
         return new, changed
 
     inherited = predict(state, x)
-    glyphs = np.arange(16, dtype=np.uint8)
-    counts = (votes[..., None] == glyphs).sum(axis=0)
-    resolved = counts.max(axis=-1) * 2 > len(votes)
-    targets = counts.argmax(axis=-1).astype(np.uint8)
-    targets[~resolved] = inherited[~resolved]
+    targets = inherited.copy()
+    resolved = np.zeros((48, 3), dtype=bool)
+    for row in range(48):
+        for col in range(3):
+            if quorum == _policy.RevisionQuorum.Vote3:
+                outcome = _policy.majority_of_3(
+                    int(readings[independent[0], row, col]),
+                    int(readings[independent[1], row, col]),
+                    int(readings[independent[2], row, col]),
+                )
+            else:
+                outcome = _policy.majority_of_4(
+                    int(readings[independent[0], row, col]),
+                    int(readings[independent[1], row, col]),
+                    int(readings[independent[2], row, col]),
+                    int(readings[independent[3], row, col]),
+                )
+            if isinstance(outcome, _policy.Some):
+                targets[row, col] = outcome.value
+                resolved[row, col] = True
 
     candidate = fit(x, targets, order)
     proposed = predict(candidate, x)
     old_errors = np.count_nonzero(inherited != targets, axis=0)
     new_errors = np.count_nonzero(proposed != targets, axis=0)
 
-    changed = mask.any(axis=0) & resolved.all(axis=0) & (old_errors - new_errors >= 3)
-    new[changed] = candidate[changed]
+    for col in range(3):
+        if _policy.accept_column_revision(
+            bool(mask[:, col].any()),
+            bool(resolved[:, col].all()),
+            int(old_errors[col]),
+            int(new_errors[col]),
+        ):
+            changed[col] = True
+            new[col] = candidate[col]
     return new, changed

@@ -1,0 +1,83 @@
+fari 4
+
+export type RootId = Range<0, 22>
+export type FlagBit = Range<0, 1>
+export type Glyph = Range<0, 15>
+export type VoterCount = Range<0, 6>
+export type DupCount = Range<1, 6>
+
+export choice QuorumTier derives Data, Eq
+    Abstain
+    Quorum3
+    Quorum5
+end
+
+export decision voter_eligible(root: RootId, prior: RootId, dup_count: DupCount, flag: FlagBit) -> Bool ! {}
+    return root != prior and dup_count == 1 and flag == 1
+end
+
+export decision quorum_tier(eligible_count: VoterCount) -> QuorumTier ! {}
+    return match eligible_count
+        0..2 -> QuorumTier.Abstain
+        3..4 -> QuorumTier.Quorum3
+        5..6 -> QuorumTier.Quorum5
+    end
+end
+
+export decision quorum_voter_limit(tier: QuorumTier) -> Range<0, 5> ! {}
+    return match tier
+        Abstain -> 0
+        Quorum3 -> 3
+        Quorum5 -> 5
+    end
+end
+
+export decision majority_of_3(v0: Glyph, v1: Glyph, v2: Glyph) -> Option<Glyph> ! {}
+    if v0 == v1 or v0 == v2
+        return Some(v0)
+    else
+        if v1 == v2
+            return Some(v1)
+        else
+            return None
+        end
+    end
+end
+
+refrain eq_bit(a: Glyph, b: Glyph) -> Range<0, 1> ! {}
+    if a == b
+        return 1
+    else
+        return 0
+    end
+end
+
+refrain count_matches_5(target: Glyph, v0: Glyph, v1: Glyph, v2: Glyph, v3: Glyph, v4: Glyph) -> Range<0, 5> ! {}
+    return eq_bit(target, v0) + eq_bit(target, v1) + eq_bit(target, v2) + eq_bit(target, v3) + eq_bit(target, v4)
+end
+
+export decision majority_of_5(v0: Glyph, v1: Glyph, v2: Glyph, v3: Glyph, v4: Glyph) -> Option<Glyph> ! {}
+    if count_matches_5(v0, v0, v1, v2, v3, v4) >= 3
+        return Some(v0)
+    else
+        if count_matches_5(v1, v0, v1, v2, v3, v4) >= 3
+            return Some(v1)
+        else
+            if count_matches_5(v2, v0, v1, v2, v3, v4) >= 3
+                return Some(v2)
+            else
+                return None
+            end
+        end
+    end
+end
+
+export decision column_available(tier: QuorumTier, all_rows_resolved: Bool) -> Bool ! {}
+    return match tier | all_rows_resolved
+        Abstain | _     -> false
+        Quorum3 | true  -> true
+        Quorum3 | false -> false
+        Quorum5 | true  -> true
+        Quorum5 | false -> false
+    end
+end
