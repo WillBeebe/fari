@@ -131,10 +131,20 @@ func (b *gameBuilder) finishGameESM() error {
 	}
 	b.body.WriteString("  }\n")
 
+	hasUserSnapshot := false
+	hasUserRestore := false
+	for _, n := range b.functions {
+		if n == "snapshot" {
+			hasUserSnapshot = true
+		} else if n == "restore" {
+			hasUserRestore = true
+		}
+	}
+
 	if c, ok := b.calls["start"]; ok && c.arity == 0 {
 		b.emit("_start();")
 	}
-	b.emit("return Object.freeze({")
+	b.emit("const $game = Object.freeze({")
 	for _, n := range b.functions {
 		arity := b.calls[n].arity
 		fmt.Fprintf(&b.body, "    %s: (...a) => {\n", n)
@@ -150,13 +160,21 @@ func (b *gameBuilder) finishGameESM() error {
 		b.body.WriteString("      }\n")
 		b.body.WriteString("    },\n")
 	}
-	b.body.WriteString("    snapshot: $snapshot,\n")
-	b.body.WriteString("    restore: $restore,\n")
+	if !hasUserSnapshot {
+		b.body.WriteString("    snapshot: $snapshot,\n")
+	}
+	if !hasUserRestore {
+		b.body.WriteString("    restore: $restore,\n")
+	}
 	if b.scene {
 		b.body.WriteString("    mount,\n")
 	}
 	b.emit("});")
+	b.emit("$handles.set($game, { snapshot: $snapshot, restore: $restore });")
+	b.emit("return $game;")
 	b.body.WriteString("}\n")
+	b.body.WriteString("export function snapshot(game) {\n  const $h = $handles.get(game);\n  if (!$h) throw new TypeError('expected game instance');\n  return $h.snapshot();\n}\n")
+	b.body.WriteString("export function restore(game, snap) {\n  const $h = $handles.get(game);\n  if (!$h) throw new TypeError('expected game instance');\n  $h.restore(snap);\n}\n")
 	fmt.Fprintf(&b.body, "export const SNAPSHOT_LENGTH = %d;\n", total)
 	quotedFns := make([]string, len(b.functions))
 	for i, n := range b.functions {
@@ -215,6 +233,15 @@ func renderGameDTS(b *gameBuilder, stateSize int) string {
 		quotedFns[i] = fmt.Sprintf("%q", n)
 	}
 	fmt.Fprintf(&out, "export declare const EXPORTS: readonly [%s];\n\n", strings.Join(quotedFns, ", "))
+	hasUserSnapshot := false
+	hasUserRestore := false
+	for _, n := range b.functions {
+		if n == "snapshot" {
+			hasUserSnapshot = true
+		} else if n == "restore" {
+			hasUserRestore = true
+		}
+	}
 	fmt.Fprintf(&out, "export interface %s {\n", iface)
 	for _, n := range b.functions {
 		params := b.fnParams[n]
@@ -224,13 +251,19 @@ func renderGameDTS(b *gameBuilder, stateSize int) string {
 		}
 		fmt.Fprintf(&out, "  readonly %s: (%s) => number;\n", n, strings.Join(sig, ", "))
 	}
-	out.WriteString("  readonly snapshot: () => Float64Array;\n")
-	out.WriteString("  readonly restore: (snap: Float64Array) => void;\n")
+	if !hasUserSnapshot {
+		out.WriteString("  readonly snapshot: () => Float64Array;\n")
+	}
+	if !hasUserRestore {
+		out.WriteString("  readonly restore: (snap: Float64Array) => void;\n")
+	}
 	if b.scene {
 		out.WriteString("  readonly mount: (root: HTMLElement) => () => void;\n")
 	}
 	out.WriteString("}\n\n")
 	fmt.Fprintf(&out, "export declare function createGame(): %s;\n", iface)
+	fmt.Fprintf(&out, "export declare function snapshot(game: %s): Float64Array;\n", iface)
+	fmt.Fprintf(&out, "export declare function restore(game: %s, snap: Float64Array): void;\n", iface)
 	if _, ok := b.calls["step"]; ok {
 		params := b.fnParams["step"]
 		sig := make([]string, 0, len(params)+1)

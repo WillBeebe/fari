@@ -229,11 +229,39 @@ end
 		}
 	}
 
-	// fn snapshot() and fn restore() must be rejected in ESM mode to prevent duplicate object literal keys.
-	for _, fnName := range []string{"snapshot", "restore"} {
-		fnSrc := []byte("fari 4\nexport game collide\nfn " + fnName + "()\n  return 1\nend\nend\n")
-		if _, err := CompileGameESM(fnSrc); err == nil {
-			t.Errorf("ESM mode unexpectedly accepted fn %s()", fnName)
+	// fn snapshot() and fn restore() (e.g. games/checkers/features.fari) must compile cleanly in ESM mode
+	// without duplicate object literal keys; top-level snapshot(game)/restore(game, snap) remain available.
+	collideSrc := []byte("fari 4\nexport game collide\nstate x = 1\nfn snapshot(a)\n  return a + x\nend\nfn restore(a, b)\n  set x = a + b\n  return x\nend\nend\n")
+	colOut, err := CompileGameESM(collideSrc)
+	if err != nil {
+		t.Fatalf("ESM mode rejected game with user fn snapshot/restore: %v", err)
+	}
+	colCode := string(colOut.Code)
+	if strings.Contains(colCode, "    snapshot: $snapshot,\n") || strings.Contains(colCode, "    restore: $restore,\n") {
+		t.Errorf("ESM output emitted colliding instance snapshot/restore keys alongside user functions")
+	}
+	for _, want := range []string{
+		"export function snapshot(game)",
+		"export function restore(game, snap)",
+		"    snapshot: (...a) => {",
+		"    restore: (...a) => {",
+	} {
+		if !strings.Contains(colCode, want) {
+			t.Errorf("colliding ESM output missing %q", want)
 		}
+	}
+	colDTS := string(colOut.DTS)
+	for _, want := range []string{
+		"  readonly snapshot: (a: number) => number;",
+		"  readonly restore: (a: number, b: number) => number;",
+		"export declare function snapshot(game: CollideGame): Float64Array;",
+		"export declare function restore(game: CollideGame, snap: Float64Array): void;",
+	} {
+		if !strings.Contains(colDTS, want) {
+			t.Errorf("colliding ESM .d.ts missing %q", want)
+		}
+	}
+	if strings.Contains(colDTS, "  readonly snapshot: () => Float64Array;") || strings.Contains(colDTS, "  readonly restore: (snap: Float64Array) => void;") {
+		t.Errorf("colliding ESM .d.ts emitted duplicate instance snapshot/restore signatures")
 	}
 }
