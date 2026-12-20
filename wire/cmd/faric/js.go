@@ -170,6 +170,10 @@ func commandJS(args []string, stdout, stderr io.Writer) (err error) {
 		return err
 	}
 
+	outFile := ""
+	if writeToFile {
+		outFile = filepath.Base(output)
+	}
 	out, err := fari4.CompileJS(src, codegen.JSOptions{
 		Format:        format,
 		Global:        globalName,
@@ -178,6 +182,7 @@ func commandJS(args []string, stdout, stderr io.Writer) (err error) {
 		OptimizeTable: tableOpt,
 		SourceMap:     sourceMap,
 		SourceFile:    filepath.Base(file),
+		OutputFile:    outFile,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
