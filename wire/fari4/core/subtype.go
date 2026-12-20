@@ -174,9 +174,15 @@ func (c *checker) constrainLabelFlow(subLbl, supLbl spec.Label, subStr, supStr s
 		}
 		nextSub := subVal
 		if h.hasSub {
+			if d := c.pinLabelHullsIn(h.sub, mv, span); d != nil {
+				return false, d
+			}
 			nextSub = c.resolveLabel(h.sub).Meet(subVal)
 		}
 		if h.hasSup {
+			if d := c.pinLabelHullsIn(h.sup, mv, span); d != nil {
+				return false, d
+			}
 			supBound := c.resolveLabel(h.sup)
 			if !nextSub.FlowsTo(supBound) {
 				return false, spec.NewDiag(
@@ -216,9 +222,15 @@ func (c *checker) constrainLabelFlow(subLbl, supLbl spec.Label, subStr, supStr s
 		}
 		nextSup := supVal
 		if h.hasSup {
+			if d := c.pinLabelHullsIn(h.sup, mv, span); d != nil {
+				return false, d
+			}
 			nextSup = unionSinkLabels(c.resolveLabel(h.sup), supVal)
 		}
 		if h.hasSub {
+			if d := c.pinLabelHullsIn(h.sub, mv, span); d != nil {
+				return false, d
+			}
 			subBound := c.resolveLabel(h.sub)
 			if !subBound.FlowsTo(nextSup) {
 				return false, spec.NewDiag(
@@ -305,6 +317,9 @@ func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []s
 		var pids []string
 		nextLower := lhsVal
 		if h.hasLower {
+			if d := c.pinNatHullsIn(h.lower, mv, k, facts, span); d != nil {
+				return false, nil, d
+			}
 			curLo := c.resolveNat(h.lower, k)
 			if curLo.Equal(lhsVal) {
 				nextLower = curLo
@@ -323,6 +338,9 @@ func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []s
 			}
 		}
 		if h.hasUpper {
+			if d := c.pinNatHullsIn(h.upper, mv, k, facts, span); d != nil {
+				return false, nil, d
+			}
 			curHi := c.resolveNat(h.upper, k)
 			if !nextLower.Equal(curHi) {
 				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(nextLower, curHi), span)
@@ -363,6 +381,9 @@ func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []s
 		var pids []string
 		nextUpper := rhsVal
 		if h.hasUpper {
+			if d := c.pinNatHullsIn(h.upper, mv, k, facts, span); d != nil {
+				return false, nil, d
+			}
 			curHi := c.resolveNat(h.upper, k)
 			if curHi.Equal(rhsVal) {
 				nextUpper = curHi
@@ -382,6 +403,9 @@ func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []s
 			}
 		}
 		if h.hasLower {
+			if d := c.pinNatHullsIn(h.lower, mv, k, facts, span); d != nil {
+				return false, nil, d
+			}
 			curLo := c.resolveNat(h.lower, k)
 			if !curLo.Equal(nextUpper) {
 				pid, okP, diag := c.proveConstraint(facts, spec.CLeq(curLo, nextUpper), span)
