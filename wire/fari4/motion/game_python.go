@@ -405,7 +405,7 @@ func (b *pyGameBuilder) render(src []byte) []byte {
 			}
 			used[pn] = true
 			sig = append(sig, pn+": float")
-			checks = append(checks, fmt.Sprintf("        %s = self._finite(float(%s))\n", pn, pn))
+			checks = append(checks, fmt.Sprintf("        %s = self._finite(%s * 1.0)\n", pn, pn))
 			args = append(args, pn)
 		}
 		fmt.Fprintf(&out, "    def %s(%s) -> float:\n        self._fuel = 0\n", fn.name, strings.Join(sig, ", "))

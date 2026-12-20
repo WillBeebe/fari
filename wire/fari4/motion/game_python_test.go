@@ -47,6 +47,9 @@ end
 fn keyword_params(class, def, self, return_val)
   return class + def + self + return_val
 end
+fn scale(float)
+  return float * 2
+end
 fn math_check(x)
   let r = round(x)
   let c = clamp(x, -2, 2)
@@ -222,6 +225,9 @@ func main() {
 	v, e := m.AddCell(0, 2); record(&out, "add_0_2", v, e)
 	v, e = m.AddCell(1, 0); record(&out, "add_1_0", v, e)
 	v, e = m.KeywordParams(1, 2, 3, 4); record(&out, "kw", v, e)
+	v, e = m.Scale(2); record(&out, "scale_float_param", v, e)
+	v, e = m.Scale(math.Copysign(0, -1)); record(&out, "scale_float_param_zero", v, e)
+	v, e = m.Scale(math.NaN()); record(&out, "scale_float_param_nan", v, e)
 	v, e = m.MathCheck(-1.5); record(&out, "math_-1.5", v, e)
 	v, e = m.MathCheck(0.49999999999999994); record(&out, "math_0.5ulp", v, e)
 	v, e = m.RoundSign(-0.25); record(&out, "round_negzero", v, e)
@@ -299,6 +305,9 @@ def rec(name, fn):
 rec("add_0_2", lambda: m.add_cell(0, 2))
 rec("add_1_0", lambda: m.add_cell(1, 0))
 rec("kw", lambda: m.keyword_params(1, 2, 3, 4))
+rec("scale_float_param", lambda: m.scale(2.0))
+rec("scale_float_param_zero", lambda: m.scale(float=-0.0))
+rec("scale_float_param_nan", lambda: m.scale(math.nan))
 rec("math_-1.5", lambda: m.math_check(-1.5))
 rec("math_0.5ulp", lambda: m.math_check(0.49999999999999994))
 rec("round_negzero", lambda: m.round_sign(-0.25))
