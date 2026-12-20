@@ -303,7 +303,7 @@ end
       color-scheme: dark;
     }
   }
-  [data-theme="dark"] {
+  :root[data-theme="dark"] {
     --surface: #0f172a;
     color-scheme: dark;
   }
@@ -313,7 +313,7 @@ end
       color-scheme: light;
     }
   }
-  [data-theme="light"] {
+  :root[data-theme="light"] {
     --surface: #f8fafc;
     color-scheme: light;
   }
@@ -354,6 +354,101 @@ end
 	}
 }
 
+func TestThemeSelectorScopingGolden(t *testing.T) {
+	src := `fari 4
+export stylesheet theme_scoping
+theme dark
+  rule ":root .card"
+    color = "#e2e8f0"
+  end
+  rule ":root > body"
+    background_color = "#020617"
+  end
+  rule ":root[data-density=compact]"
+    padding = "4px"
+  end
+  rule ":root:has(.x)"
+    opacity = "0.95"
+  end
+  rule ":root.compact"
+    margin = "0"
+  end
+  rule ".card"
+    border_color = "#334155"
+  end
+  rule "html.compact .card, :root .pill"
+    display = "flex"
+  end
+end
+theme light
+  rule ":root .card"
+    color = "#0f172a"
+  end
+end
+end
+`
+	wantCSS := `@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .card {
+    color: #e2e8f0;
+  }
+  :root:not([data-theme="light"]) > body {
+    background-color: #020617;
+  }
+  :root:not([data-theme="light"])[data-density=compact] {
+    padding: 4px;
+  }
+  :root:not([data-theme="light"]):has(.x) {
+    opacity: 0.95;
+  }
+  :root:not([data-theme="light"]).compact {
+    margin: 0;
+  }
+  :root:not([data-theme="light"]) .card {
+    border-color: #334155;
+  }
+  html:not([data-theme="light"]).compact .card, :root:not([data-theme="light"]) .pill {
+    display: flex;
+  }
+}
+:root[data-theme="dark"] .card {
+  color: #e2e8f0;
+}
+:root[data-theme="dark"] > body {
+  background-color: #020617;
+}
+:root[data-theme="dark"][data-density=compact] {
+  padding: 4px;
+}
+:root[data-theme="dark"]:has(.x) {
+  opacity: 0.95;
+}
+:root[data-theme="dark"].compact {
+  margin: 0;
+}
+[data-theme="dark"] .card {
+  border-color: #334155;
+}
+html[data-theme="dark"].compact .card, :root[data-theme="dark"] .pill {
+  display: flex;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .card {
+    color: #0f172a;
+  }
+}
+:root[data-theme="light"] .card {
+  color: #0f172a;
+}
+`
+	p, err := Compile([]byte(src))
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	if string(p.CSS) != wantCSS {
+		t.Fatalf("theme scoping golden mismatch:\ngot:\n%s\nwant:\n%s", p.CSS, wantCSS)
+	}
+}
+
 func TestRejectLayersPropertiesThemes(t *testing.T) {
 	cases := []string{
 		"layer base, base\nrule \".x\"\n  color = \"red\"\nend\n",
@@ -370,6 +465,7 @@ func TestRejectLayersPropertiesThemes(t *testing.T) {
 		"property \"--accent\" \"<color>\"\n  inherits = \"false\"\nend\n",
 		"property \"--accent\" \"<color>\"\n  inherits = \"maybe\"\n  initial_value = \"#fff\"\nend\n",
 		"property \"--accent\" \"<color>\"\n  inherits = \"false\"\n  unknown = \"1\"\n  initial_value = \"#fff\"\nend\n",
+		"property \"--accent\" \"<color>\"\n  inherits = \"false\"\n  initial_value = \"var(--other)\"\nend\n",
 		"layer \"a\"\n  property \"--accent\" \"<color>\"\n    inherits = \"false\"\n    initial_value = \"#fff\"\n  end\nend\n",
 		"theme neon\n  rule \":root\"\n    color = \"red\"\n  end\nend\n",
 		"theme dark\nend\n",

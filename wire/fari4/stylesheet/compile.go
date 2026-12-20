@@ -374,6 +374,9 @@ func Compile(src []byte) (*Program, error) {
 				if curProp.syntax != "*" && !curProp.hasInitial {
 					return fail(span, "property block requires initial_value when syntax is not \"*\"")
 				}
+				if curProp.hasInitial && curProp.syntax != "*" && strings.Contains(strings.ToLower(curProp.initialValue), "var(") {
+					return fail(span, "property initial_value must not reference var() when syntax is not \"*\"")
+				}
 				p.Rules++
 				if p.Rules > maxRules {
 					return nil, spec.NewDiag(spec.ErrLimit, span, "too many rules")
@@ -1057,6 +1060,9 @@ func validPropertySyntax(s string) bool {
 	return true
 }
 
+// parsePropertyHeader parses `property --name <syntax>`, `property "--name" "<syntax>"`,
+// or `property "--name"`. Note that `#`-multiplied syntaxes (e.g. `"<length>#"`) must be
+// quoted because `#` begins a Fari line comment.
 func parsePropertyHeader(line []spec.Token) (name, syntaxStr string, hasSyntax, ok bool) {
 	if len(line) < 2 || line[0].Raw != "property" {
 		return "", "", false, false
@@ -1161,11 +1167,13 @@ func scopeThemeSelector(selector, theme string, isMedia bool) string {
 	items := splitSelectorList(selector)
 	scoped := make([]string, len(items))
 	for i, item := range items {
-		isHTMLPrefix := item == "html" || (strings.HasPrefix(item, "html") && len(item) > 4 && strings.ContainsRune(" .#[:>+~", rune(item[4])))
+		lower := strings.ToLower(item)
+		isRootPrefix := lower == ":root" || (strings.HasPrefix(lower, ":root") && len(item) > 5 && strings.ContainsRune(" .#[:>+~", rune(item[5])))
+		isHTMLPrefix := lower == "html" || (strings.HasPrefix(lower, "html") && len(item) > 4 && strings.ContainsRune(" .#[:>+~", rune(item[4])))
 		if isMedia {
 			switch {
-			case item == ":root":
-				scoped[i] = fmt.Sprintf(`:root:not([data-theme="%s"])`, opp)
+			case isRootPrefix:
+				scoped[i] = fmt.Sprintf(`:root:not([data-theme="%s"])%s`, opp, item[5:])
 			case isHTMLPrefix:
 				scoped[i] = fmt.Sprintf(`html:not([data-theme="%s"])%s`, opp, item[4:])
 			default:
@@ -1173,8 +1181,8 @@ func scopeThemeSelector(selector, theme string, isMedia bool) string {
 			}
 		} else {
 			switch {
-			case item == ":root":
-				scoped[i] = fmt.Sprintf(`[data-theme="%s"]`, theme)
+			case isRootPrefix:
+				scoped[i] = fmt.Sprintf(`:root[data-theme="%s"]%s`, theme, item[5:])
 			case isHTMLPrefix:
 				scoped[i] = fmt.Sprintf(`html[data-theme="%s"]%s`, theme, item[4:])
 			default:
