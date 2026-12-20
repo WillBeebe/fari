@@ -163,6 +163,7 @@ func Lex(sf *spec.SourceFile, prof spec.Profile) ([]spec.Token, spec.DiagList) {
 	angleDepth := 0
 	var delimStack []delimFrame
 	var whereStack []whereFrame
+	var angleCache spacedAngleCache
 	var prevKind, prevPrevKind spec.TokenKind
 	sawNewline := false
 
@@ -460,7 +461,7 @@ func Lex(sf *spec.SourceFile, prof spec.Profile) ([]spec.Token, spec.DiagList) {
 					// Tight `Text<32>` or already inside a type-arg list `Option<Vec <Int,N>>`.
 					// With leading whitespace at angleDepth == 0, confirm it looks like `<...>`
 					// so `if Trivial < Complex` is not mislexed as a type-arg opener.
-					if len(leading) == 0 || angleDepth > 0 || looksLikeSpacedTypeArgs(src, pos) {
+					if len(leading) == 0 || angleDepth > 0 || angleCache.looksLikeSpacedTypeArgs(src, pos) {
 						enteringTypeArgs = true
 					}
 				case prevKind == spec.TokIdentLower && prevPrevKind == spec.TokRefrain:
@@ -692,72 +693,139 @@ func Lex(sf *spec.SourceFile, prof spec.Profile) ([]spec.Token, spec.DiagList) {
 	return tokens, diags
 }
 
-// looksLikeSpacedTypeArgs scans forward from `<` on the current line to distinguish
-// spaced type applications (`Text < 32 >`) from comparisons (`if Trivial < Complex`).
-func looksLikeSpacedTypeArgs(src []byte, pos int) bool {
+type openAngleEntry struct {
+	pos        int
+	delimDepth int
+	inWhere    bool
+}
+
+// spacedAngleCache lazily scans each source line at most once in O(lineLen)
+// using a delimiter-aware angle stack so repeated `<` tokens on one line
+// cannot degrade Lex to O(N^2) EOL rescans.
+type spacedAngleCache struct {
+	valid     bool
+	lineStart int
+	lineEnd   int
+	matched   map[int]bool
+}
+
+func (c *spacedAngleCache) looksLikeSpacedTypeArgs(src []byte, pos int) bool {
+	if c.valid && pos >= c.lineStart && pos < c.lineEnd {
+		return c.matched[pos]
+	}
 	n := len(src)
-	i := pos + 1
+	lineEnd := pos
+	for lineEnd < n && src[lineEnd] != '\n' {
+		lineEnd++
+	}
+	c.valid = true
+	c.lineStart = pos
+	c.lineEnd = lineEnd
+	if c.matched == nil {
+		c.matched = make(map[int]bool)
+	} else {
+		clear(c.matched)
+	}
+
+	var stack []openAngleEntry
 	delimD := 0
-	angleD := 0
-	inWhere := false
-	for i < n {
-		c := src[i]
-		if c == '\n' || c == '#' || c == ';' || c == '"' {
-			return false
+	i := pos
+	for i < lineEnd {
+		ch := src[i]
+		if ch == '#' {
+			break
 		}
-		if c == ' ' || c == '\t' || c == '\r' {
+		if ch == ';' {
+			stack = stack[:0]
+			delimD = 0
 			i++
 			continue
 		}
-		if isIdentStart(c) {
+		if ch == '"' {
+			stack = stack[:0]
+			i++
+			for i < lineEnd {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' {
+			i++
+			continue
+		}
+		if isIdentStart(ch) {
 			j := i
-			for j < n && isIdentCont(src[j]) {
+			for j < lineEnd && isIdentCont(src[j]) {
 				j++
 			}
-			word := string(src[i:j])
-			if delimD == 0 && angleD == 0 {
+			if len(stack) > 0 && stack[len(stack)-1].delimDepth == delimD {
+				word := string(src[i:j])
 				switch word {
 				case "and", "or", "then", "else", "end", "prefer", "contains", "in", "by", "as":
-					return false
+					for len(stack) > 0 && stack[len(stack)-1].delimDepth == delimD {
+						stack = stack[:len(stack)-1]
+					}
 				case "where":
-					inWhere = true
+					stack[len(stack)-1].inWhere = true
 				}
 			}
 			i = j
 			continue
 		}
-		switch c {
+		switch ch {
 		case '(', '{', '[':
 			delimD++
 		case ')', '}', ']':
 			if delimD == 0 {
-				return false
+				stack = stack[:0]
+			} else {
+				delimD--
+				for len(stack) > 0 && stack[len(stack)-1].delimDepth > delimD {
+					stack = stack[:len(stack)-1]
+				}
 			}
-			delimD--
 		case '.':
-			if delimD == 0 && angleD == 0 && inWhere && (i+1 >= n || src[i+1] != '.') {
-				inWhere = false
+			if len(stack) > 0 && stack[len(stack)-1].delimDepth == delimD &&
+				stack[len(stack)-1].inWhere && (i+1 >= lineEnd || src[i+1] != '.') {
+				stack[len(stack)-1].inWhere = false
 			}
 		case '>':
-			if delimD == 0 && angleD == 0 && inWhere {
-				if i+1 < n && src[i+1] == '=' {
-					i++
+			if len(stack) > 0 && stack[len(stack)-1].delimDepth == delimD {
+				top := &stack[len(stack)-1]
+				if top.inWhere {
+					if i+1 < lineEnd && src[i+1] == '=' {
+						i++
+					}
+				} else {
+					c.matched[top.pos] = true
+					stack = stack[:len(stack)-1]
 				}
-			} else if angleD > 0 {
-				angleD--
-			} else if delimD == 0 {
-				return true
 			}
 		case '<':
-			if i+1 < n && src[i+1] == '=' {
+			if i+1 < lineEnd && src[i+1] == '=' {
 				i++
-			} else if !(delimD == 0 && angleD == 0 && inWhere) {
-				angleD++
+			} else if !(len(stack) > 0 && stack[len(stack)-1].delimDepth == delimD && stack[len(stack)-1].inWhere) {
+				stack = append(stack, openAngleEntry{pos: i, delimDepth: delimD})
 			}
 		}
 		i++
 	}
-	return false
+	return c.matched[pos]
+}
+
+// looksLikeSpacedTypeArgs scans forward from `<` on the current line to distinguish
+// spaced type applications (`Text < 32 >`) from comparisons (`if Trivial < Complex`).
+func looksLikeSpacedTypeArgs(src []byte, pos int) bool {
+	var cache spacedAngleCache
+	return cache.looksLikeSpacedTypeArgs(src, pos)
 }
 
 func isLowerOrKeyword(k spec.TokenKind) bool {
