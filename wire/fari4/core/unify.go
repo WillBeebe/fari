@@ -268,8 +268,8 @@ func (c *checker) resolveNat(n spec.NatExpr, k *staticEnv) spec.NatExpr {
 			cur = cur.Subst(env)
 		}
 	}
-	// Path-compress single nat meta chains when no local GADT eqs interfered.
-	if k == nil {
+	// Path-compress single nat meta chains when no local GADT eqs or hull metas interfered.
+	if k == nil && len(c.aux().natHulls) == 0 {
 		if mv, ok := singleNatMeta(n); ok && !cur.Equal(n) {
 			if prev, exists := c.natMetaSol[mv]; exists && !prev.Equal(cur) {
 				c.natMetaSol[mv] = cur
@@ -346,7 +346,7 @@ func (c *checker) resolveLabel(l spec.Label) spec.Label {
 		l = sol
 		hops++
 	}
-	if hops > 1 {
+	if hops > 1 && len(c.aux().labelHulls) == 0 {
 		c.lblMetaSol[orig] = l
 	}
 	return l
@@ -1079,16 +1079,25 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		return c.solveMeta(mb, a, k, span)
 	}
 
-	// Unwrap TLabeled when its resolved label is Public so unification works symmetrically.
-	if la, ok := a.(*spec.TLabeled); ok {
-		if c.resolveLabel(la.Label).Kind == spec.LabelPublic {
-			return c.unify(la.Inner, b, k, facts, span)
+	// Handle TLabeled unification symmetrically via unifyLabel so unpinned
+	// label hulls with provisional Public solutions are pinned rather than unwrapped.
+	if la, okA := a.(*spec.TLabeled); okA {
+		if lb, okB := b.(*spec.TLabeled); okB {
+			if d := c.unifyLabel(la.Label, lb.Label, span); d != nil {
+				return d
+			}
+			return c.unify(la.Inner, lb.Inner, k, facts, span)
 		}
+		if d := c.unifyLabel(la.Label, spec.PublicLabel(), span); d != nil {
+			return d
+		}
+		return c.unify(la.Inner, b, k, facts, span)
 	}
-	if lb, ok := b.(*spec.TLabeled); ok {
-		if c.resolveLabel(lb.Label).Kind == spec.LabelPublic {
-			return c.unify(a, lb.Inner, k, facts, span)
+	if lb, okB := b.(*spec.TLabeled); okB {
+		if d := c.unifyLabel(spec.PublicLabel(), lb.Label, span); d != nil {
+			return d
 		}
+		return c.unify(a, lb.Inner, k, facts, span)
 	}
 
 	switch x := a.(type) {
@@ -2413,19 +2422,328 @@ func (c *checker) unifyDim(a, b spec.Dim, span spec.Span) *spec.Diag {
 	).WithExpectedInferred(b.String(), a.String())
 }
 
-func (c *checker) unifyNat(a, b spec.NatExpr, k *staticEnv, facts []spec.Constraint, span spec.Span) *spec.Diag {
-	// If either side is a hull-flexible Nat meta, pin it consistently against its accumulated hull.
-	if mv, ok := singleNatMeta(a); ok {
-		if h := c.aux().natHulls[mv]; h != nil && !h.pinned {
-			rb := c.resolveNat(b, k)
-			return c.pinNatHull(mv, h, rb, k, facts, span)
+func (c *checker) isUnsolvedSingleNatMeta(n spec.NatExpr) bool {
+	mv, ok := singleNatMeta(n)
+	if !ok {
+		return false
+	}
+	if h := c.aux().natHulls[mv]; h != nil {
+		return false
+	}
+	_, solved := c.natMetaSol[mv]
+	return !solved
+}
+
+// pinNatHullsIn pins every unpinned Nat hull meta (except `except`) that
+// resolveNat(n, k) would substitute, freezing each to its current provisional
+// solution so later subtyping bounds cannot invalidate compound equations or proofs.
+func (c *checker) pinNatHullsIn(n spec.NatExpr, except string, k *staticEnv, facts []spec.Constraint, span spec.Span) *spec.Diag {
+	if len(n.Terms) == 0 || len(c.aux().natHulls) == 0 {
+		return nil
+	}
+	return c.pinNatHullsWalk(n, except, k, facts, span, map[string]bool{})
+}
+
+func (c *checker) pinNatHullsWalk(n spec.NatExpr, except string, k *staticEnv, facts []spec.Constraint, span spec.Span, visited map[string]bool) *spec.Diag {
+	a := c.aux()
+	for _, t := range n.Terms {
+		v := t.Var
+		if v == except || visited[v] {
+			continue
+		}
+		visited[v] = true
+		if sol, ok := c.natMetaSol[v]; ok {
+			if d := c.pinNatHullsWalk(sol, except, k, facts, span, visited); d != nil {
+				return d
+			}
+			if h := a.natHulls[v]; h != nil && !h.pinned {
+				cur := c.resolveNat(sol, k)
+				if d := c.pinNatHull(v, h, cur, k, facts, span); d != nil {
+					return d
+				}
+			}
+		} else if k != nil {
+			if eq, ok := k.natEqs[v]; ok {
+				if d := c.pinNatHullsWalk(eq, except, k, facts, span, visited); d != nil {
+					return d
+				}
+			}
 		}
 	}
-	if mv, ok := singleNatMeta(b); ok {
-		if h := c.aux().natHulls[mv]; h != nil && !h.pinned {
-			ra := c.resolveNat(a, k)
-			return c.pinNatHull(mv, h, ra, k, facts, span)
+	return nil
+}
+
+func (c *checker) isUnsolvedSingleLabelMeta(l spec.Label) bool {
+	if l.Kind != spec.LabelVar || !isMetaName(l.Var) {
+		return false
+	}
+	if h := c.aux().labelHulls[l.Var]; h != nil {
+		return false
+	}
+	_, solved := c.lblMetaSol[l.Var]
+	return !solved
+}
+
+// pinLabelHullsIn pins every unpinned Label hull meta (except `except`) that
+// resolveLabel(l) would substitute so later Meets cannot invalidate a consumed label.
+func (c *checker) pinLabelHullsIn(l spec.Label, except string, span spec.Span) *spec.Diag {
+	if l.Kind != spec.LabelVar || len(c.aux().labelHulls) == 0 {
+		return nil
+	}
+	return c.pinLabelHullsWalk(l, except, span, map[string]bool{})
+}
+
+func (c *checker) pinLabelHullsWalk(l spec.Label, except string, span spec.Span, visited map[string]bool) *spec.Diag {
+	if l.Kind != spec.LabelVar || l.Var == except || visited[l.Var] {
+		return nil
+	}
+	visited[l.Var] = true
+	sol, ok := c.lblMetaSol[l.Var]
+	if !ok {
+		return nil
+	}
+	if d := c.pinLabelHullsWalk(sol, except, span, visited); d != nil {
+		return d
+	}
+	if h := c.aux().labelHulls[l.Var]; h != nil && !h.pinned {
+		cur := c.resolveLabel(sol)
+		if d := c.pinLabelHull(l.Var, h, cur, span); d != nil {
+			return d
 		}
+	}
+	return nil
+}
+
+// pinHullsInType pins all unpinned Nat and Label hull metas reachable in t
+// before resolveType/joinTypes bakes their provisional solutions into a result type.
+func (c *checker) pinHullsInType(t spec.Type, k *staticEnv, facts []spec.Constraint, span spec.Span) *spec.Diag {
+	a := c.aux()
+	if t == nil || (len(a.natHulls) == 0 && len(a.labelHulls) == 0) {
+		return nil
+	}
+	t = c.derefHead(t, k)
+	switch x := t.(type) {
+	case *spec.TVar, *spec.TMeta, *spec.TPrim:
+		return nil
+	case *spec.TQuantity:
+		if d := c.pinNatHullsIn(x.Low, "", k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.High, "", k, facts, span)
+	case *spec.TFin:
+		return c.pinNatHullsIn(x.N, "", k, facts, span)
+	case *spec.TSeq:
+		if d := c.pinHullsInType(x.Elem, k, facts, span); d != nil {
+			return d
+		}
+		if d := c.pinNatHullsIn(x.Low, "", k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.High, "", k, facts, span)
+	case *spec.TBytes:
+		if d := c.pinNatHullsIn(x.Low, "", k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.High, "", k, facts, span)
+	case *spec.TTuple:
+		for _, e := range x.Elems {
+			if d := c.pinHullsInType(e, k, facts, span); d != nil {
+				return d
+			}
+		}
+		return nil
+	case *spec.TRecord:
+		r := c.resolveRecordHead(x, k)
+		for _, f := range r.Fields {
+			if d := c.pinHullsInType(f.Type, k, facts, span); d != nil {
+				return d
+			}
+		}
+		return nil
+	case *spec.TOption:
+		return c.pinHullsInType(x.Elem, k, facts, span)
+	case *spec.TResult:
+		if d := c.pinHullsInType(x.Ok, k, facts, span); d != nil {
+			return d
+		}
+		return c.pinHullsInType(x.Err, k, facts, span)
+	case *spec.TNominal:
+		for _, arg := range x.Args {
+			switch arg.Kind.Tag {
+			case spec.KindType, spec.KindData:
+				if d := c.pinHullsInType(arg.Type, k, facts, span); d != nil {
+					return d
+				}
+			case spec.KindNat:
+				if d := c.pinNatHullsIn(arg.Nat, "", k, facts, span); d != nil {
+					return d
+				}
+			case spec.KindRow:
+				if arg.Row != nil {
+					if d := c.pinHullsInType(arg.Row, k, facts, span); d != nil {
+						return d
+					}
+				}
+			case spec.KindLabel:
+				if d := c.pinLabelHullsIn(arg.Label, "", span); d != nil {
+					return d
+				}
+			}
+		}
+		return nil
+	case *spec.TFn:
+		for _, p := range x.Params {
+			if d := c.pinHullsInType(p, k, facts, span); d != nil {
+				return d
+			}
+		}
+		if d := c.pinHullsInType(x.Ret, k, facts, span); d != nil {
+			return d
+		}
+		if d := c.pinLabelHullsIn(x.Control.CaptureLabel, "", span); d != nil {
+			return d
+		}
+		return c.pinLabelHullsIn(x.Control.RequiredSink, "", span)
+	case *spec.TLabeled:
+		if d := c.pinLabelHullsIn(x.Label, "", span); d != nil {
+			return d
+		}
+		return c.pinHullsInType(x.Inner, k, facts, span)
+	case *spec.TIndex:
+		if d := c.pinHullsInType(x.Key, k, facts, span); d != nil {
+			return d
+		}
+		if d := c.pinHullsInType(x.Value, k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.Cap, "", k, facts, span)
+	case *spec.TSet:
+		if d := c.pinHullsInType(x.Key, k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.Cap, "", k, facts, span)
+	case *spec.TTree:
+		if d := c.pinHullsInType(x.Elem, k, facts, span); d != nil {
+			return d
+		}
+		if d := c.pinNatHullsIn(x.Depth, "", k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.Nodes, "", k, facts, span)
+	case *spec.TPermit:
+		return c.pinLabelHullsIn(x.Audience, "", span)
+	case *spec.TCodec:
+		if d := c.pinHullsInType(x.Elem, k, facts, span); d != nil {
+			return d
+		}
+		if d := c.pinHullsInType(x.Alphabet, k, facts, span); d != nil {
+			return d
+		}
+		if d := c.pinNatHullsIn(x.Low, "", k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.High, "", k, facts, span)
+	case *spec.TPreserved:
+		return c.pinHullsInType(x.Elem, k, facts, span)
+	case *spec.TSnapshot:
+		return c.pinHullsInType(x.Elem, k, facts, span)
+	case *spec.TPatch:
+		return c.pinHullsInType(x.Elem, k, facts, span)
+	case *spec.TEvent:
+		return c.pinHullsInType(x.Elem, k, facts, span)
+	case *spec.TTicket:
+		return c.pinHullsInType(x.Payload, k, facts, span)
+	case *spec.TRound:
+		if d := c.pinHullsInType(x.Payload, k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.N, "", k, facts, span)
+	case *spec.TReply:
+		return c.pinHullsInType(x.Payload, k, facts, span)
+	case *spec.TTally:
+		return c.pinNatHullsIn(x.N, "", k, facts, span)
+	case *spec.TTail:
+		return c.pinNatHullsIn(x.AccLen, "", k, facts, span)
+	case *spec.TRef:
+		if d := c.pinNatHullsIn(x.Low, "", k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHullsIn(x.High, "", k, facts, span)
+	case *spec.TAudio:
+		if x.Kind == "PCM" {
+			if d := c.pinNatHullsIn(x.Rate, "", k, facts, span); d != nil {
+				return d
+			}
+			if d := c.pinNatHullsIn(x.Channels, "", k, facts, span); d != nil {
+				return d
+			}
+			return c.pinNatHullsIn(x.Frames, "", k, facts, span)
+		}
+		return nil
+	}
+	return nil
+}
+
+func (c *checker) unifyNat(a, b spec.NatExpr, k *staticEnv, facts []spec.Constraint, span spec.Span) *spec.Diag {
+	if a.Equal(b) {
+		return nil
+	}
+	// If either side is a hull-flexible Nat meta, pin it consistently against its accumulated hull.
+	mvA, okA := singleNatMeta(a)
+	mvB, okB := singleNatMeta(b)
+	var hA, hB *natHullState
+	if okA {
+		if h := c.aux().natHulls[mvA]; h != nil && !h.pinned {
+			hA = h
+		}
+	}
+	if okB {
+		if h := c.aux().natHulls[mvB]; h != nil && !h.pinned {
+			hB = h
+		}
+	}
+	if hA != nil && hB != nil {
+		if mvA == mvB {
+			return nil
+		}
+		if d := c.pinNatHullsIn(c.natMetaSol[mvA], mvA, k, facts, span); d != nil {
+			return d
+		}
+		if d := c.pinNatHullsIn(c.natMetaSol[mvB], mvB, k, facts, span); d != nil {
+			return d
+		}
+		va := c.resolveNat(c.natMetaSol[mvA], k)
+		vb := c.resolveNat(c.natMetaSol[mvB], k)
+		target := va
+		if ok, _ := c.natOrderedLeq(va, vb, facts, span); ok {
+			target = vb
+		}
+		if d := c.pinNatHull(mvA, hA, target, k, facts, span); d != nil {
+			return d
+		}
+		return c.pinNatHull(mvB, hB, target, k, facts, span)
+	}
+	if hA != nil && !c.isUnsolvedSingleNatMeta(b) {
+		if d := c.pinNatHullsIn(b, mvA, k, facts, span); d != nil {
+			return d
+		}
+		rb := c.resolveNat(b, k)
+		return c.pinNatHull(mvA, hA, rb, k, facts, span)
+	}
+	if hB != nil && !c.isUnsolvedSingleNatMeta(a) {
+		if d := c.pinNatHullsIn(a, mvB, k, facts, span); d != nil {
+			return d
+		}
+		ra := c.resolveNat(a, k)
+		return c.pinNatHull(mvB, hB, ra, k, facts, span)
+	}
+	// Pin any unpinned hull metas that resolveNat will substitute into compound
+	// expressions (or when pairing a hull meta with a fresh unsolved meta).
+	if d := c.pinNatHullsIn(a, "", k, facts, span); d != nil {
+		return d
+	}
+	if d := c.pinNatHullsIn(b, "", k, facts, span); d != nil {
+		return d
 	}
 	a = c.resolveNat(a, k)
 	b = c.resolveNat(b, k)
@@ -2471,11 +2789,21 @@ func (c *checker) pinNatHull(mv string, h *natHullState, target spec.NatExpr, k 
 	if natMentions(target, mv) {
 		return spec.NewDiag(spec.ErrBound, span, "cyclic Nat equation %s == %s", mv, target)
 	}
+	if d := c.pinNatHullsIn(target, mv, k, facts, span); d != nil {
+		return d
+	}
+	target = c.resolveNat(target, k)
+	if natMentions(target, mv) {
+		return spec.NewDiag(spec.ErrBound, span, "cyclic Nat equation %s == %s", mv, target)
+	}
 	lvl := c.namedMetaLevel(mv)
 	if d := c.checkNatSkolemEscape(lvl, target, span); d != nil {
 		return d
 	}
 	if h.hasLower {
+		if d := c.pinNatHullsIn(h.lower, mv, k, facts, span); d != nil {
+			return d
+		}
 		lo := c.resolveNat(h.lower, k)
 		if !lo.Equal(target) && !evalConstConstraint(spec.CLeq(lo, target)) {
 			if _, ok, diag := c.proveConstraint(facts, spec.CLeq(lo, target), span); !ok {
@@ -2484,6 +2812,9 @@ func (c *checker) pinNatHull(mv string, h *natHullState, target spec.NatExpr, k 
 		}
 	}
 	if h.hasUpper {
+		if d := c.pinNatHullsIn(h.upper, mv, k, facts, span); d != nil {
+			return d
+		}
 		hi := c.resolveNat(h.upper, k)
 		if !target.Equal(hi) && !evalConstConstraint(spec.CLeq(target, hi)) {
 			if _, ok, diag := c.proveConstraint(facts, spec.CLeq(target, hi), span); !ok {
@@ -2507,15 +2838,53 @@ func singleNatMeta(n spec.NatExpr) (string, bool) {
 }
 
 func (c *checker) unifyLabel(a, b spec.Label, span spec.Span) *spec.Diag {
+	if a.Equal(b) {
+		return nil
+	}
+	var hA, hB *labelHullState
 	if a.Kind == spec.LabelVar && isMetaName(a.Var) {
 		if h := c.aux().labelHulls[a.Var]; h != nil && !h.pinned {
-			return c.pinLabelHull(a.Var, h, c.resolveLabel(b), span)
+			hA = h
 		}
 	}
 	if b.Kind == spec.LabelVar && isMetaName(b.Var) {
 		if h := c.aux().labelHulls[b.Var]; h != nil && !h.pinned {
-			return c.pinLabelHull(b.Var, h, c.resolveLabel(a), span)
+			hB = h
 		}
+	}
+	if hA != nil && hB != nil {
+		if a.Var == b.Var {
+			return nil
+		}
+		if d := c.pinLabelHullsIn(c.lblMetaSol[a.Var], a.Var, span); d != nil {
+			return d
+		}
+		if d := c.pinLabelHullsIn(c.lblMetaSol[b.Var], b.Var, span); d != nil {
+			return d
+		}
+		target := c.resolveLabel(c.lblMetaSol[a.Var]).Meet(c.resolveLabel(c.lblMetaSol[b.Var]))
+		if d := c.pinLabelHull(a.Var, hA, target, span); d != nil {
+			return d
+		}
+		return c.pinLabelHull(b.Var, hB, target, span)
+	}
+	if hA != nil && !c.isUnsolvedSingleLabelMeta(b) {
+		if d := c.pinLabelHullsIn(b, a.Var, span); d != nil {
+			return d
+		}
+		return c.pinLabelHull(a.Var, hA, c.resolveLabel(b), span)
+	}
+	if hB != nil && !c.isUnsolvedSingleLabelMeta(a) {
+		if d := c.pinLabelHullsIn(a, b.Var, span); d != nil {
+			return d
+		}
+		return c.pinLabelHull(b.Var, hB, c.resolveLabel(a), span)
+	}
+	if d := c.pinLabelHullsIn(a, "", span); d != nil {
+		return d
+	}
+	if d := c.pinLabelHullsIn(b, "", span); d != nil {
+		return d
 	}
 	a = c.resolveLabel(a)
 	b = c.resolveLabel(b)
@@ -2545,15 +2914,29 @@ func (c *checker) unifyLabel(a, b spec.Label, span spec.Span) *spec.Diag {
 }
 
 func (c *checker) pinLabelHull(mv string, h *labelHullState, target spec.Label, span spec.Span) *spec.Diag {
+	if d := c.pinLabelHullsIn(target, mv, span); d != nil {
+		return d
+	}
+	target = c.resolveLabel(target)
 	lvl := c.namedMetaLevel(mv)
 	if d := c.checkLabelSkolemEscape(lvl, target, span); d != nil {
 		return d
 	}
-	if h.hasSub && !c.resolveLabel(h.sub).FlowsTo(target) {
-		return spec.NewDiag(spec.ErrFlow, span, "information flow violation: cannot pin label %s to %s (must accept %s)", mv, target, h.sub)
+	if h.hasSub {
+		if d := c.pinLabelHullsIn(h.sub, mv, span); d != nil {
+			return d
+		}
+		if !c.resolveLabel(h.sub).FlowsTo(target) {
+			return spec.NewDiag(spec.ErrFlow, span, "information flow violation: cannot pin label %s to %s (must accept %s)", mv, target, h.sub)
+		}
 	}
-	if h.hasSup && !target.FlowsTo(c.resolveLabel(h.sup)) {
-		return spec.NewDiag(spec.ErrFlow, span, "information flow violation: cannot pin label %s to %s (must flow to %s)", mv, target, h.sup)
+	if h.hasSup {
+		if d := c.pinLabelHullsIn(h.sup, mv, span); d != nil {
+			return d
+		}
+		if !target.FlowsTo(c.resolveLabel(h.sup)) {
+			return spec.NewDiag(spec.ErrFlow, span, "information flow violation: cannot pin label %s to %s (must flow to %s)", mv, target, h.sup)
+		}
 	}
 	if target.Kind == spec.LabelVar && isMetaName(target.Var) {
 		c.lowerNamedMetaLevel(target.Var, lvl)

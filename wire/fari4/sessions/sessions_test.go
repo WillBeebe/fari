@@ -1146,6 +1146,50 @@ func TestPhase3a4SCCPartCycles(t *testing.T) {
 			t.Fatalf("expected closed <part>-><end> cycle to be admitted, got %v", diags)
 		}
 	})
+
+	t.Run("bfs_stale_tail_same_maxacc_F4_USE", func(t *testing.T) {
+		// Path 1 (Idle -> Join): single 4-unit part; @idle is the LIVE tail (MaxAcc=4).
+		// Path 2 (Idle -> Mid -> Join): two 2-unit parts; @idle is a STALE tail (MaxAcc=4).
+		// Join -> Done: caller end @idle. BFS must NOT merge Path 2 into Path 1 and must emit F4-USE.
+		tailCodecs := &fakeCodecRegistry{descs: map[string]spec.CodecDescriptor{
+			"Part4": {Family: "Packed1", TypeName: "Part4", Carrier: "nibbles", MinUnits: 4, MaxUnits: 4, Digest: "sha256:p4", Tags: map[uint32]string{1: "P4"}},
+			"Part2": {Family: "Packed1", TypeName: "Part2", Carrier: "nibbles", MinUnits: 2, MaxUnits: 2, Digest: "sha256:p2", Tags: map[uint32]string{2: "P2"}},
+		}}
+		part4 := &spec.TNominal{ID: spec.NominalID{Name: "Part4"}}
+		part2 := &spec.TNominal{ID: spec.NominalID{Name: "Part2"}}
+		p := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "StaleTailDiamond"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part4, To: "Join", Span: sp},
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Mid", Span: sp},
+				{From: "Mid", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Join", Span: sp},
+				{From: "Join", Sender: "caller", Receiver: "worker", Act: "end", RefLabel: "@Idle", Payload: part2, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(p, tailCodecs, prof); !spec.DiagList(diags).HasCode(spec.ErrUse) {
+			t.Fatalf("expected F4-USE for stale tail @idle on equal-MaxAcc diamond path, got %v", diags)
+		}
+
+		// Positive control: closing the implicit latest live tail on both diamond paths is admitted.
+		pOK := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "LiveTailDiamond"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part4, To: "Join", Span: sp},
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Mid", Span: sp},
+				{From: "Mid", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Join", Span: sp},
+				{From: "Join", Sender: "caller", Receiver: "worker", Act: "end", Payload: part2, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(pOK, tailCodecs, prof); len(diags) != 0 {
+			t.Fatalf("expected live-tail diamond protocol to be admitted, got %v", diags)
+		}
+	})
 }
 
 type carrierSpyCodecRegistry struct {

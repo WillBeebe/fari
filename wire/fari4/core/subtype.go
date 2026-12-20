@@ -128,6 +128,9 @@ func (c *checker) isHullLabelMeta(name string) bool {
 // the covariant reader-set Meet hull when a label meta appears in multiple
 // subtyping constraints and checking compatibility with any upper sink bounds.
 func (c *checker) constrainLabelFlow(subLbl, supLbl spec.Label, subStr, supStr string, span spec.Span) (bool, *spec.Diag) {
+	if subLbl.Equal(supLbl) {
+		return false, nil
+	}
 	a := c.aux()
 	// Follow meta-to-meta links without collapsing active hull metas.
 	for iter := 0; iter < 16 && supLbl.Kind == spec.LabelVar && isMetaName(supLbl.Var) && !c.isHullLabelMeta(supLbl.Var); iter++ {
@@ -144,9 +147,15 @@ func (c *checker) constrainLabelFlow(subLbl, supLbl spec.Label, subStr, supStr s
 		}
 		subLbl = sol
 	}
+	if subLbl.Equal(supLbl) {
+		return false, nil
+	}
 
 	if supLbl.Kind == spec.LabelVar && c.isHullLabelMeta(supLbl.Var) {
 		mv := supLbl.Var
+		if d := c.pinLabelHullsIn(subLbl, mv, span); d != nil {
+			return false, d
+		}
 		subVal := c.resolveLabel(subLbl)
 		if subVal.Kind == spec.LabelVar && subVal.Var == mv {
 			return false, nil
@@ -186,6 +195,9 @@ func (c *checker) constrainLabelFlow(subLbl, supLbl spec.Label, subStr, supStr s
 
 	if subLbl.Kind == spec.LabelVar && c.isHullLabelMeta(subLbl.Var) {
 		mv := subLbl.Var
+		if d := c.pinLabelHullsIn(supLbl, mv, span); d != nil {
+			return false, d
+		}
 		supVal := c.resolveLabel(supLbl)
 		if supVal.Kind == spec.LabelVar && supVal.Var == mv {
 			return false, nil
@@ -226,6 +238,12 @@ func (c *checker) constrainLabelFlow(subLbl, supLbl spec.Label, subStr, supStr s
 		return !cur.Equal(supVal), nil
 	}
 
+	if d := c.pinLabelHullsIn(subLbl, "", span); d != nil {
+		return false, d
+	}
+	if d := c.pinLabelHullsIn(supLbl, "", span); d != nil {
+		return false, d
+	}
 	subLbl = c.resolveLabel(subLbl)
 	supLbl = c.resolveLabel(supLbl)
 	if !subLbl.FlowsTo(supLbl) {
@@ -258,9 +276,15 @@ func (c *checker) natOrderedLeq(a, b spec.NatExpr, facts []spec.Constraint, span
 // constrainNatLeq solves lhs <= rhs, performing covariant/contravariant Nat
 // interval hull solving when either side is a hull-flexible Nat meta.
 func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []spec.Constraint, span spec.Span) (bool, []string, *spec.Diag) {
+	if lhs.Equal(rhs) {
+		return false, nil, nil
+	}
 	a := c.aux()
 	// Case 1: rhs is a hull-flexible Nat meta (?hi): lower-bound hull max(lo_i) <= ?hi.
-	if mv, ok := singleNatMeta(rhs); ok && c.isHullNatMeta(mv) {
+	if mv, ok := singleNatMeta(rhs); ok && c.isHullNatMeta(mv) && !natMentions(lhs, mv) {
+		if d := c.pinNatHullsIn(lhs, mv, k, facts, span); d != nil {
+			return false, nil, d
+		}
 		lhsVal := c.resolveNat(lhs, k)
 		if lmv, lok := singleNatMeta(lhsVal); lok && lmv == mv {
 			return false, nil, nil
@@ -315,7 +339,10 @@ func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []s
 	}
 
 	// Case 2: lhs is a hull-flexible Nat meta (?lo): upper-bound hull ?lo <= min(hi_j).
-	if mv, ok := singleNatMeta(lhs); ok && c.isHullNatMeta(mv) {
+	if mv, ok := singleNatMeta(lhs); ok && c.isHullNatMeta(mv) && !natMentions(rhs, mv) {
+		if d := c.pinNatHullsIn(rhs, mv, k, facts, span); d != nil {
+			return false, nil, d
+		}
 		rhsVal := c.resolveNat(rhs, k)
 		if rmv, rok := singleNatMeta(rhsVal); rok && rmv == mv {
 			return false, nil, nil
@@ -373,6 +400,14 @@ func (c *checker) constrainNatLeq(lhs, rhs spec.NatExpr, k *staticEnv, facts []s
 		return !cur.Equal(rhsVal), pids, nil
 	}
 
+	// Pin any unpinned hull metas consumed into compound or non-hull bounds so
+	// subsequent subtyping constraints cannot move them and invalidate this proof.
+	if d := c.pinNatHullsIn(lhs, "", k, facts, span); d != nil {
+		return false, nil, d
+	}
+	if d := c.pinNatHullsIn(rhs, "", k, facts, span); d != nil {
+		return false, nil, d
+	}
 	l := c.resolveNat(lhs, k)
 	r := c.resolveNat(rhs, k)
 	if l.Equal(r) {
@@ -626,6 +661,14 @@ func isLiveReceiptTarget(t spec.Type) bool {
 // joinTypes computes the least safe hull of two branch result types when no
 // expected type is supplied (Chapter 02).
 func (c *checker) joinTypes(a, b spec.Type, k *staticEnv, facts []spec.Constraint, span spec.Span) (spec.Type, *spec.Diag) {
+	// Pin any unpinned Nat/Label hull metas before resolveType/resolveLabel bakes
+	// their provisional values into the joined result type.
+	if d := c.pinHullsInType(a, k, facts, span); d != nil {
+		return nil, d
+	}
+	if d := c.pinHullsInType(b, k, facts, span); d != nil {
+		return nil, d
+	}
 	a = c.resolveType(a, k)
 	b = c.resolveType(b, k)
 	if a == nil {

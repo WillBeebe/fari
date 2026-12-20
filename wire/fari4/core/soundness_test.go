@@ -1879,6 +1879,122 @@ func TestPhase3a4UnifyHullDAGCycleAndWiredHooks(t *testing.T) {
 		if _, _, d := c.isSubtype(targetLbl, pubBool, k, nil, sp(6)); d == nil || d.Code != spec.ErrFlow {
 			t.Fatalf("expected F4-FLOW for label hull {alice} <= Public, got %v", d)
 		}
+
+		// Rework regression 2a: compound Nat expression (N+1) consuming an unpinned Nat hull
+		// must pin ?N so a later bound cannot move ?N and invalidate earlier equalities/proofs.
+		// Trigger: f<N>(a: Int<0,N>, v: Vec<Bool,N+1>, b: Int<0,N>) with a=3, len(v)=4, b=10 -> F4-BOUND!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			nPlus1 := nVar.Add(spec.NatConst(1))
+			int0N := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			vecN1 := &spec.TSeq{Elem: &spec.TPrim{Kind: spec.PrimBool}, Low: nPlus1, High: nPlus1}
+
+			a3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(3), High: spec.NatConst(3)}
+			v4 := &spec.TSeq{Elem: &spec.TPrim{Kind: spec.PrimBool}, Low: spec.NatConst(4), High: spec.NatConst(4)}
+			b10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(10), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(a3, int0N, k, nil, sp(10)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?N> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(v4, vecN1, k, nil, sp(11)); d != nil {
+				t.Fatalf("v:Vec<Bool,4> <= Vec<Bool,?N+1> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0N, k, nil, sp(12)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND when b=10 tries to raise ?N after ?N+1 pinned ?N=3, got %v", d)
+			}
+			if got := c2.resolveNat(nVar, k); !got.Equal(spec.NatConst(3)) {
+				t.Fatalf("expected ?N to remain pinned at 3, got %s", got)
+			}
+		}
+
+		// Rework regression 2b: unifyNat on compound expression (?N+1 == 4) pins ?N so later b=10 fails F4-BOUND.
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			nPlus1 := nVar.Add(spec.NatConst(1))
+			int0N := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			a3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(3), High: spec.NatConst(3)}
+			b10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(10), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(a3, int0N, k, nil, sp(13)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?N> failed: %v", d)
+			}
+			if d := c2.unifyNat(spec.NatConst(4), nPlus1, k, nil, sp(14)); d != nil {
+				t.Fatalf("unifyNat(4, ?N+1) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0N, k, nil, sp(15)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND after unifyNat(4, ?N+1) pinned ?N=3, got %v", d)
+			}
+		}
+
+		// Rework regression 2c: Int<N+1,100> with c=5 after a=3 must pin ?N=3 so b=10 fails F4-BOUND
+		// (cannot accept 5 as Int<11,100>), and Fin check Range<0,?N> <= Fin<4> also pins ?N=3.
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			int0N := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			intN1_100 := &spec.TQuantity{Dim: spec.DimOne(), Low: nVar.Add(spec.NatConst(1)), High: spec.NatConst(100)}
+			a3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(3), High: spec.NatConst(3)}
+			c5 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(5), High: spec.NatConst(5)}
+			b10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(10), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(a3, int0N, k, nil, sp(16)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?N> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(c5, intN1_100, k, nil, sp(17)); d != nil {
+				t.Fatalf("c=5 <= Int<?N+1,100> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0N, k, nil, sp(18)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND when b=10 tries to raise ?N after c=5 <= Int<?N+1,100>, got %v", d)
+			}
+
+			// Fin check: Range<0,?M> <= Fin<4> pins ?M=3 so later 10 <= ?M fails F4-BOUND.
+			mMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			mVar := spec.NatVar(fmt.Sprintf("?n%d", mMeta.ID))
+			int0M := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: mVar}
+			if _, _, d := c2.isSubtype(a3, int0M, k, nil, sp(19)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?M> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(int0M, &spec.TFin{N: spec.NatConst(4)}, k, nil, sp(20)); d != nil {
+				t.Fatalf("Int<0,?M> <= Fin<4> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0M, k, nil, sp(21)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND when b=10 tries to raise ?M after Int<0,?M> <= Fin<4>, got %v", d)
+			}
+		}
+
+		// Rework regression 2d: joinTypes baking an unpinned Label hull must pin it so a later
+		// Meet cannot narrow the hull below the already-returned wider reader set.
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			lm := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			lHull := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.VarLabel(fmt.Sprintf("?l%d", lm.ID))}
+			ab2 := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.SetLabel("alice", "bob")}
+			ac2 := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.SetLabel("alice", "carol")}
+			if _, _, d := c2.isSubtype(ab2, lHull, k, nil, sp(22)); d != nil {
+				t.Fatalf("first label hull subtype failed: %v", d)
+			}
+			joined, d := c2.joinTypes(lHull, ab2, k, nil, sp(23))
+			if d != nil {
+				t.Fatalf("joinTypes on label hull failed: %v", d)
+			}
+			_, jLbl := spec.UnwrapLabel(joined)
+			if !jLbl.Equal(spec.SetLabel("alice", "bob")) {
+				t.Fatalf("expected joined label {alice,bob}, got %s", jLbl)
+			}
+			// Now ?l is pinned to {alice,bob}; narrowing with {alice,carol} must fail F4-FLOW!
+			if _, _, d := c2.isSubtype(ac2, lHull, k, nil, sp(24)); d == nil || d.Code != spec.ErrFlow {
+				t.Fatalf("expected F4-FLOW trying to narrow label hull after joinTypes baked {alice,bob}, got %v", d)
+			}
+		}
 	})
 
 	// 3. DAG-budgeted alias expansion rejects exponential diamond aliases with F4-LIMIT in O(V+E).

@@ -454,7 +454,7 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 	}
 	citedLabels := slices.Sorted(maps.Keys(citedLabelSet))
 
-	absFrameClass := func(st *StreamState, id string) string {
+	absFrameClass := func(st *StreamState, id string, idToSlot map[string]int) string {
 		if id == "" {
 			return ""
 		}
@@ -475,7 +475,18 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 		if rec.Answered {
 			ans = "1"
 		}
-		return rec.Sender + ":" + cls + ":" + ans
+		liveTail := "0"
+		if rec.Kind == "part" {
+			if pend := st.Pending[rec.Sender]; pend != nil && pend.TailID == rec.ID {
+				liveTail = "1"
+			}
+		}
+		slot, exists := idToSlot[rec.ID]
+		if !exists {
+			slot = len(idToSlot) + 1
+			idToSlot[rec.ID] = slot
+		}
+		return fmt.Sprintf("%s:%s:%s:%s#%d", rec.Sender, cls, ans, liveTail, slot)
 	}
 
 	abstractKey := func(state string, st *StreamState, labels map[string]string, lastID string) string {
@@ -490,15 +501,16 @@ func (c *Checker) CheckProtocol(proto spec.ProtocolDefIR, codecs spec.CodecRegis
 			}
 		}
 		if hasCitations {
+			idToSlot := make(map[string]int, len(citedLabels)+1)
 			b.WriteByte('|')
-			b.WriteString(absFrameClass(st, lastID))
+			b.WriteString(absFrameClass(st, lastID, idToSlot))
 			for _, lbl := range citedLabels {
 				b.WriteByte('|')
 				id := labels[lbl]
 				if id == "" {
 					id = labels[strings.ToLower(lbl)]
 				}
-				b.WriteString(absFrameClass(st, id))
+				b.WriteString(absFrameClass(st, id, idToSlot))
 			}
 		}
 		return b.String()
