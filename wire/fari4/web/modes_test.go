@@ -447,6 +447,10 @@ func TestWebHydrateModeContractMismatchAndGJSRuntime(t *testing.T) {
 	stateJSON := m[1]
 
 	driver := `
+import GLib from 'gi://GLib';
+if (typeof globalThis.performance === 'undefined') {
+  globalThis.performance = { now: () => GLib.get_monotonic_time() / 1000 };
+}
 import * as app from './app.mjs';
 
 function makeMockDOM(stateText) {
@@ -540,7 +544,7 @@ const abortRes = app.hydrate(globalThis.document);
 if (abortRes.hydrated !== false || abortRes.reason !== 'contract_mismatch') {
   throw new Error('expected contract_mismatch abort: ' + JSON.stringify(abortRes));
 }
-if (abortRes.elapsedMs >= 5.0) {
+if (abortRes.elapsedMs >= 1.0) {
   throw new Error('contract mismatch check too slow: ' + abortRes.elapsedMs);
 }
 if (domBad.formNode.listenerCount('submit') !== 0) {
@@ -731,8 +735,11 @@ func TestWebEmbedModeComposablePackage(t *testing.T) {
 
 import (
 	"embedhost/todowidget"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -745,11 +752,46 @@ func TestHostEmbed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/widget/", nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "data-fari-scope=") {
-		t.Fatalf("unexpected embed response: %d %s", rec.Code, rec.Body.String())
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "data-fari-scope=") {
+		t.Fatalf("unexpected embed response: %d %s", rec.Code, body)
 	}
-	if frag := app.RenderFragment(httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(frag, "data-fari-hk=") {
-		t.Fatalf("unexpected fragment: %s", frag)
+	if !strings.Contains(body, "action=\"/widget/add\"") || !strings.Contains(body, "href=\"/widget/?filter=all\"") {
+		t.Fatalf("embed HTML missing /widget prefix on forms/links:\n%s", body)
+	}
+	jsMatch := regexp.MustCompile("src=\"(/widget/app\\.[0-9a-f]+\\.mjs)\"").FindStringSubmatch(body)
+	cssMatch := regexp.MustCompile("href=\"(/widget/style\\.[0-9a-f]+\\.css)\"").FindStringSubmatch(body)
+	if len(jsMatch) != 2 || len(cssMatch) != 2 {
+		t.Fatalf("embed HTML missing prefixed JS or CSS asset URLs:\n%s", body)
+	}
+	for _, asset := range []string{jsMatch[1], cssMatch[1]} {
+		ar := httptest.NewRecorder()
+		mux.ServeHTTP(ar, httptest.NewRequest(http.MethodGet, asset, nil))
+		if ar.Code != 200 || ar.Body.Len() == 0 {
+			t.Fatalf("GET %s = %d len=%d", asset, ar.Code, ar.Body.Len())
+		}
+	}
+	// Verify POST /widget/add PRG redirect stays under /widget/
+	postReq := httptest.NewRequest(http.MethodPost, "/widget/add", strings.NewReader(url.Values{"title": {"Embedded item"}}.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusSeeOther || postRec.Header().Get("Location") != "/widget/" {
+		t.Fatalf("POST /widget/add got %d loc=%q", postRec.Code, postRec.Header().Get("Location"))
+	}
+	// Verify JSON RPC POST /widget/add returns prefixed redirect.
+	rpcReq := httptest.NewRequest(http.MethodPost, "/widget/add", strings.NewReader(url.Values{"title": {"Embedded RPC"}}.Encode()))
+	rpcReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rpcReq.Header.Set("Accept", "application/vnd.fari.v2+json")
+	rpcRec := httptest.NewRecorder()
+	mux.ServeHTTP(rpcRec, rpcReq)
+	var rpcOut map[string]any
+	if err := json.Unmarshal(rpcRec.Body.Bytes(), &rpcOut); rpcRec.Code != 200 || err != nil || rpcOut["redirect"] != "/widget/" {
+		t.Fatalf("RPC /widget/add got %d err=%v body=%s", rpcRec.Code, err, rpcRec.Body.String())
+	}
+	frag := app.RenderFragment(httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(frag, "data-fari-hk=") || !strings.Contains(frag, cssMatch[1]) {
+		t.Fatalf("RenderFragment missing hk or prefixed CSS link: %s", frag)
 	}
 	if len(app.CSS()) == 0 || len(app.ClientJS()) == 0 || len(app.ManifestJSON()) == 0 {
 		t.Fatal("missing embedded assets")
@@ -780,8 +822,8 @@ func TestWebRuntimesWasmAndHybrid(t *testing.T) {
 		if len(prog.Wasm) < 8 || !bytes.Equal(prog.Wasm[:4], []byte{0x00, 0x61, 0x73, 0x6d}) {
 			t.Fatalf("%s invalid wasm header: %x", rt, prog.Wasm)
 		}
-		if !strings.Contains(string(prog.ClientJS), "initWasm") {
-			t.Errorf("%s ClientJS missing initWasm", rt)
+		if !strings.Contains(string(prog.ClientJS), "initWasm") || !strings.Contains(string(prog.ClientJS), "initWasm(") {
+			t.Errorf("%s ClientJS missing initWasm definition or call", rt)
 		}
 		if prog.WasmPath == "" || prog.Files[strings.TrimPrefix(prog.WasmPath, "/")] == nil {
 			t.Errorf("%s missing wasm file in Program.Files", rt)
@@ -838,6 +880,10 @@ func TestWebXSSCSPAndProtoPollutionFuzz(t *testing.T) {
 		t.Fatal(err)
 	}
 	fuzzJS := `
+import GLib from 'gi://GLib';
+if (typeof globalThis.performance === 'undefined') {
+  globalThis.performance = { now: () => GLib.get_monotonic_time() / 1000 };
+}
 import * as app from './app.mjs';
 const payloads = [
   '{"__proto__":{"pwn":1}}',
@@ -870,5 +916,596 @@ print('GJS_FUZZ_OK');
 	if err != nil || !strings.Contains(string(out), "GJS_FUZZ_OK") {
 		t.Fatalf("gjs fuzz failed: err=%v\n%s", err, out)
 	}
+}
+
+func TestWebConcurrent409AndIdempotency(t *testing.T) {
+	todoSrc, err := os.ReadFile("../../../web/todo/app.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog, err := CompileWeb(todoSrc, CompileWebOptions{Mode: ModeHydrate, SourceMap: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify SourceMap has multi-line VLQ mappings (not constant "AAAA").
+	var sm struct {
+		Version  int    `json:"version"`
+		Mappings string `json:"mappings"`
+	}
+	if err := json.Unmarshal(prog.SourceMap, &sm); err != nil || sm.Version != 3 || !strings.Contains(sm.Mappings, ";") {
+		t.Fatalf("expected multi-line VLQ sourcemap, got %s", prog.SourceMap)
+	}
+
+	_, base := startCompiledServer(t, prog.Go, "")
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Race 10 concurrent POSTs with the same X-Fari-Revision: 1 -> exactly 1 succeeds (200), 9 get 409.
+	const n = 10
+	codes := make(chan int, n)
+	for i := 0; i < n; i++ {
+		go func(idx int) {
+			req, _ := http.NewRequest(http.MethodPost, base+"/add", strings.NewReader(url.Values{"title": {"Concurrent"}}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Accept", "application/vnd.fari.v2+json")
+			req.Header.Set("X-Fari-Revision", "1")
+			r, err := client.Do(req)
+			if err != nil {
+				codes <- -1
+				return
+			}
+			r.Body.Close()
+			codes <- r.StatusCode
+		}(i)
+	}
+	okCount, conflictCount := 0, 0
+	for i := 0; i < n; i++ {
+		c := <-codes
+		switch c {
+		case 200:
+			okCount++
+		case 409:
+			conflictCount++
+		default:
+			t.Fatalf("unexpected status code in revision race: %d", c)
+		}
+	}
+	if okCount != 1 || conflictCount != n-1 {
+		t.Fatalf("revision race: ok=%d conflict=%d, want 1 and %d", okCount, conflictCount, n-1)
+	}
+
+	// 2. Race 10 concurrent POSTs with the same Idempotency-Key and X-Fari-Revision: 2 -> all replay 200 with rev 3 and only 1 row added.
+	type idemRes struct {
+		code int
+		rev  string
+	}
+	idemCh := make(chan idemRes, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			req, _ := http.NewRequest(http.MethodPost, base+"/add", strings.NewReader(url.Values{"title": {"IdemRace"}}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Accept", "application/vnd.fari.v2+json")
+			req.Header.Set("X-Fari-Revision", "2")
+			req.Header.Set("Idempotency-Key", "race-idem-key")
+			r, err := client.Do(req)
+			if err != nil {
+				idemCh <- idemRes{-1, ""}
+				return
+			}
+			r.Body.Close()
+			idemCh <- idemRes{r.StatusCode, r.Header.Get("X-Fari-Revision")}
+		}()
+	}
+	for i := 0; i < n; i++ {
+		res := <-idemCh
+		if res.code != 200 || res.rev != "3" {
+			t.Fatalf("idempotency race got code=%d rev=%q, want 200 rev=3", res.code, res.rev)
+		}
+	}
+	// Verify only 2 items were added total (3 seeds + 1 from rev race + 1 from idem race = 5).
+	pageResp, err := client.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageRaw, _ := io.ReadAll(pageResp.Body)
+	pageResp.Body.Close()
+	if !strings.Contains(string(pageRaw), "5 total") {
+		t.Fatalf("expected 5 total after atomic races, got:\n%s", pageRaw)
+	}
+}
+
+func TestWebRealSSRAutoHydrateAndSPAE2E(t *testing.T) {
+	gjsPath, err := exec.LookPath("gjs")
+	if err != nil {
+		t.Skip("gjs not installed")
+	}
+	todoSrc, err := os.ReadFile("../../../web/todo/app.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Compile todo & v2 in hydrate mode, start real servers, and fetch real SSR HTML.
+	todoProg, err := CompileWeb(todoSrc, CompileWebOptions{Mode: ModeHydrate, CSS: []byte("body{margin:0}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, todoBase := startCompiledServer(t, todoProg.Go, "")
+	todoResp, err := http.Get(todoBase + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	todoHTML, _ := io.ReadAll(todoResp.Body)
+	todoResp.Body.Close()
+
+	v2Prog, err := CompileWeb([]byte(webV2App), CompileWebOptions{Mode: ModeHydrate, CSS: []byte("body{margin:0}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, v2Base := startCompiledServer(t, v2Prog.Go, "")
+	v2Resp, err := http.Get(v2Base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2HTML, _ := io.ReadAll(v2Resp.Body)
+	v2Resp.Body.Close()
+
+	// 2. Compile todo & v2 in SPA single-file mode.
+	todoSPA, err := CompileWeb(todoSrc, CompileWebOptions{Mode: ModeSPA, SingleFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2SPA, err := CompileWeb([]byte(webV2App), CompileWebOptions{Mode: ModeSPA, SingleFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	mustWrite := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("todo_hydrate.mjs", todoProg.ClientJS)
+	mustWrite("todo_ssr.json", func() []byte { b, _ := json.Marshal(string(todoHTML)); return b }())
+	mustWrite("v2_hydrate.mjs", v2Prog.ClientJS)
+	mustWrite("v2_ssr.json", func() []byte { b, _ := json.Marshal(string(v2HTML)); return b }())
+	mustWrite("todo_spa.mjs", bytes.ReplaceAll(extractInlineScript(t, todoSPA.HTML), []byte("document.addEventListener('DOMContentLoaded'"), []byte("void(0);//")))
+	mustWrite("v2_spa.mjs", bytes.ReplaceAll(extractInlineScript(t, v2SPA.HTML), []byte("document.addEventListener('DOMContentLoaded'"), []byte("void(0);//")))
+
+	// Pure-JS lightweight HTML-to-DOM harness that parses real SSR HTML (no hardcoded t0/e0!).
+	domHarness := `
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+if (typeof globalThis.performance === 'undefined') {
+  globalThis.performance = { now: () => GLib.get_monotonic_time() / 1000 };
+}
+
+export function readText(rel) {
+  const f = Gio.File.new_for_uri(import.meta.url).get_parent().get_child(rel);
+  const [, bytes] = f.load_contents(null);
+  return new TextDecoder().decode(bytes);
+}
+
+export function createDOMHarness(htmlStr) {
+  const voidTags = new Set(['meta', 'link', 'input', 'br', 'hr']);
+  function makeNode(tag, ns = null) {
+    const attrs = new Map();
+    const children = [];
+    const listeners = new Map();
+    const classSet = new Set();
+    let _text = '';
+    const node = {
+      tagName: tag.toUpperCase(),
+      namespaceURI: ns,
+      children,
+      parentNode: null,
+      get firstChild() { return children[0] || null; },
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.children.indexOf(this);
+        return (i >= 0 && i + 1 < this.parentNode.children.length) ? this.parentNode.children[i + 1] : null;
+      },
+      get textContent() {
+        if (tag === '#text' || tag === 'script' || tag === 'style' || tag === 'title') return _text;
+        if (children.length === 0) return _text;
+        return children.map(c => c.textContent).join('');
+      },
+      set textContent(v) {
+        _text = String(v);
+        if (tag !== '#text' && tag !== 'script') {
+          for (const c of children) c.parentNode = null;
+          children.length = 0;
+        }
+      },
+      get className() { return Array.from(classSet).join(' '); },
+      set className(v) {
+        classSet.clear();
+        for (const c of String(v).split(/\s+/)) if (c) classSet.add(c);
+        attrs.set('class', Array.from(classSet).join(' '));
+      },
+      hidden: false,
+      checked: false,
+      selected: false,
+      required: false,
+      value: '',
+      name: '',
+      type: '',
+      dataset: {},
+      classList: {
+        toggle(c, on) {
+          const want = on === undefined ? !classSet.has(c) : Boolean(on);
+          if (want) classSet.add(c); else classSet.delete(c);
+          attrs.set('class', Array.from(classSet).join(' '));
+        },
+        contains(c) { return classSet.has(c); }
+      },
+      setAttribute(k, v) {
+        const s = String(v);
+        attrs.set(k, s);
+        if (k === 'class') { classSet.clear(); for (const c of s.split(/\s+/)) if (c) classSet.add(c); }
+        else if (k === 'hidden') this.hidden = true;
+        else if (k === 'checked') this.checked = true;
+        else if (k === 'selected') this.selected = true;
+        else if (k === 'value') this.value = s;
+        else if (k === 'name') this.name = s;
+        else if (k === 'type') this.type = s;
+      },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) {
+        attrs.delete(k);
+        if (k === 'hidden') this.hidden = false;
+        else if (k === 'checked') this.checked = false;
+      },
+      appendChild(ch) {
+        if (ch.tagName === '#FRAG') {
+          for (const sub of ch.children.slice()) this.appendChild(sub);
+          return ch;
+        }
+        if (ch.parentNode) ch.parentNode.removeChild(ch);
+        ch.parentNode = this;
+        children.push(ch);
+        return ch;
+      },
+      insertBefore(ch, ref) {
+        if (ch.parentNode) ch.parentNode.removeChild(ch);
+        ch.parentNode = this;
+        if (!ref) { children.push(ch); return ch; }
+        const idx = children.indexOf(ref);
+        if (idx < 0) children.push(ch); else children.splice(idx, 0, ch);
+        return ch;
+      },
+      removeChild(ch) {
+        const idx = children.indexOf(ch);
+        if (idx >= 0) children.splice(idx, 1);
+        ch.parentNode = null;
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      async dispatchEvent(ev) {
+        if (!ev.target) ev.target = this;
+        ev.preventDefault = () => { ev.defaultPrevented = true; };
+        let cur = this;
+        while (cur) {
+          const list = cur._listeners.get(ev.type) || [];
+          for (const fn of list) await fn(ev);
+          cur = cur.parentNode;
+        }
+      },
+      _listeners: listeners,
+      matches(sel) {
+        const matchSimple = (n, s) => {
+          let rem = s.trim();
+          const tagM = /^[a-zA-Z0-9*]+/.exec(rem);
+          if (tagM) {
+            if (tagM[0] !== '*' && n.tagName !== tagM[0].toUpperCase()) return false;
+            rem = rem.slice(tagM[0].length);
+          }
+          while (rem.length > 0) {
+            if (rem[0] === '.') {
+              const cm = /^\.([a-zA-Z0-9_-]+)/.exec(rem);
+              if (!cm || !n.classList.contains(cm[1])) return false;
+              rem = rem.slice(cm[0].length);
+            } else if (rem[0] === '[') {
+              const am = /^\[([a-zA-Z0-9_-]+)(?:(\$?=)(?:"([^"]*)"|([^\]\s]+)))?\]/.exec(rem);
+              if (!am) return false;
+              if (am[1] === 'hidden') return Boolean(this.hidden) || attrs.has('hidden');
+              const val = n.getAttribute(am[1]);
+              if (val === null) return false;
+              const want = am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : '');
+              if (am[2] === '=' && val !== want) return false;
+              if (am[2] === '$=' && !val.endsWith(want)) return false;
+              rem = rem.slice(am[0].length);
+            } else {
+              return false;
+            }
+          }
+          return true;
+        };
+        const segs = sel.trim().match(/(?:[^\s"]+|"[^"]*")+/g) || [];
+        if (!matchSimple(this, segs[segs.length - 1])) return false;
+        let cur = this.parentNode;
+        for (let si = segs.length - 2; si >= 0; si--) {
+          while (cur && !matchSimple(cur, segs[si])) cur = cur.parentNode;
+          if (!cur) return false;
+          cur = cur.parentNode;
+        }
+        return true;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const parts = sel.split(',').map(s => s.trim());
+        function walk(n) {
+          for (const ch of n.children) {
+            if (parts.some(p => ch.matches(p))) out.push(ch);
+            walk(ch);
+          }
+        }
+        walk(this);
+        return out;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      reset() {},
+    };
+    return node;
+  }
+
+  const doc = makeNode('document');
+  doc.readyState = 'loading';
+  doc.body = makeNode('body');
+  doc.appendChild(doc.body);
+  doc.createElement = (t) => makeNode(t, null);
+  doc.createElementNS = (ns, t) => makeNode(t, ns);
+  doc.createTextNode = (t) => { const n = makeNode('#text'); n.textContent = t; return n; };
+  doc.createDocumentFragment = () => makeNode('#frag');
+  doc.getElementById = (id) => {
+    let found = null;
+    function walk(n) {
+      if (found) return;
+      if (n.getAttribute('id') === id) { found = n; return; }
+      for (const ch of n.children) walk(ch);
+    }
+    walk(doc);
+    return found;
+  };
+
+  if (htmlStr) {
+    // Parse real HTML into DOM tree under doc.body (handling raw <script> content).
+    const stack = [doc.body];
+    let i = 0;
+    const decodeEnt = (s) => s.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&');
+    while (i < htmlStr.length) {
+      if (htmlStr[i] === '<') {
+        if (htmlStr.slice(i, i + 9).toLowerCase() === '<!doctype') {
+          i = htmlStr.indexOf('>', i) + 1; continue;
+        }
+        if (htmlStr[i + 1] === '/') {
+          const end = htmlStr.indexOf('>', i);
+          if (stack.length > 1) stack.pop();
+          i = end + 1; continue;
+        }
+        const end = htmlStr.indexOf('>', i);
+        const rawTag = htmlStr.slice(i + 1, end);
+        const sp = rawTag.search(/\s/);
+        const tname = (sp < 0 ? rawTag : rawTag.slice(0, sp)).toLowerCase();
+        const attrStr = sp < 0 ? '' : rawTag.slice(sp + 1);
+        const ns = (tname === 'svg' || stack[stack.length - 1].namespaceURI === 'http://www.w3.org/2000/svg') ? 'http://www.w3.org/2000/svg' : null;
+        const el = makeNode(tname, ns);
+        const attrRe = /([a-zA-Z0-9_-]+)(?:="([^"]*)")?/g;
+        let m;
+        while ((m = attrRe.exec(attrStr)) !== null) {
+          el.setAttribute(m[1], m[2] !== undefined ? decodeEnt(m[2]) : '');
+        }
+        stack[stack.length - 1].appendChild(el);
+        i = end + 1;
+        if (tname === 'script' || tname === 'style') {
+          const closeIdx = htmlStr.toLowerCase().indexOf('</' + tname + '>', i);
+          if (closeIdx >= 0) {
+            el.textContent = htmlStr.slice(i, closeIdx);
+            i = closeIdx + tname.length + 3;
+          }
+          continue;
+        }
+        if (!voidTags.has(tname) && !rawTag.endsWith('/')) {
+          stack.push(el);
+        }
+      } else {
+        const next = htmlStr.indexOf('<', i);
+        const txt = next < 0 ? htmlStr.slice(i) : htmlStr.slice(i, next);
+        if (txt) {
+          const tn = doc.createTextNode(decodeEnt(txt));
+          stack[stack.length - 1].appendChild(tn);
+        }
+        i = next < 0 ? htmlStr.length : next;
+      }
+    }
+  }
+  return doc;
+}
+`
+	mustWrite("dom_harness.mjs", []byte(domHarness))
+
+	driver := `
+import { readText, createDOMHarness } from './dom_harness.mjs';
+
+// --- 1. Real todo SSR HTML + auto-start via DOMContentLoaded ---
+const todoHTML = JSON.parse(readText('todo_ssr.json'));
+const todoDoc = createDOMHarness(todoHTML);
+globalThis.document = todoDoc;
+const todoMod = await import('./todo_hydrate.mjs');
+// Fire DOMContentLoaded: auto-hydration MUST attach without calling todoMod.hydrate() manually!
+await todoDoc.dispatchEvent({ type: 'DOMContentLoaded' });
+
+// Verify real DOM has 3 SSR rows in visible todo list (e2, under filter=all)
+const allLists = todoDoc.querySelectorAll('ul[data-fari-hk]');
+const listEl = allLists[2];
+if (!listEl || listEl.children.length !== 3) {
+  throw new Error('expected 3 SSR rows in todo list, got ' + (listEl && listEl.children.length));
+}
+const firstSSRRow = listEl.children[0];
+const firstRowSVG = firstSSRRow.querySelector('svg');
+if (!firstRowSVG) throw new Error('SSR row missing delete/check svg');
+
+// Verify contract mismatch <1ms abort on real SSR HTML.
+const badDoc = createDOMHarness(todoHTML.replace(todoMod.FARI_CONTRACT_SHA256, '0'.repeat(64)));
+const badRes = todoMod.hydrate(badDoc);
+if (badRes.hydrated !== false || badRes.reason !== 'contract_mismatch' || badRes.elapsedMs >= 1.0) {
+  throw new Error('contract mismatch failed or too slow: ' + JSON.stringify(badRes));
+}
+
+// Now drive real form submissions through delegated submit on todoDoc using applyLocalAction transport:
+// Re-hydrate with local transport on a fresh DOM copy to drive real mutations end-to-end.
+const todoDoc2 = createDOMHarness(todoHTML);
+globalThis.document = todoDoc2;
+let snap = null;
+const hyTodo = todoMod.hydrate(todoDoc2, {
+  transport: async (actionPath, params) => {
+    const cur = snap || hyTodo.store.getSnapshot();
+    const res = todoMod.applyLocalAction(cur, actionPath, params);
+    if (res.ok) snap = res.state;
+    return res;
+  }
+});
+const ul2 = todoDoc2.querySelectorAll('ul[data-fari-hk]')[2];
+const row2Ref = ul2.children[1]; // initially done=false
+const toggleForm2 = row2Ref.querySelectorAll('form')[0];
+await toggleForm2.dispatchEvent({ type: 'submit' });
+if (ul2.children[1] !== row2Ref) {
+  throw new Error('SSR row was replaced instead of hydrated in-place!');
+}
+if (!row2Ref.classList.contains('is-done')) {
+  throw new Error('in-place SSR row did not toggle is-done class');
+}
+const checkWrap = row2Ref.querySelector('[data-fari-rhk$="_then"]');
+if (!checkWrap || checkWrap.hidden !== false || !checkWrap.querySelector('svg')) {
+  throw new Error('in-place SSR row checkmark SVG did not become visible');
+}
+
+// Add a new task and verify newly built row preserves SVG delete icon and delegated submit works!
+const addForm = todoDoc2.querySelector('form[action="/add"]');
+addForm.querySelector('input[name="title"]').value = 'Built row';
+await addForm.dispatchEvent({ type: 'submit' });
+if (ul2.children.length !== 4) throw new Error('expected 4 rows after add, got ' + ul2.children.length);
+const newRow = ul2.children[3];
+if (!newRow.querySelector('svg')) throw new Error('newly built row missing SVG icon');
+
+// Delete ALL rows one by one using each row's delegated delete form, and verify 'when' empty-state + footer toggle!
+for (let step = 0; step < 10 && ul2.children.length > 0; step++) {
+  const before = ul2.children.length;
+  const row = ul2.children[0];
+  const forms = row.querySelectorAll('form');
+  const delForm = forms[forms.length - 1];
+  await delForm.dispatchEvent({ type: 'submit' });
+  if (ul2.children.length >= before) {
+    throw new Error('delete did not shrink list: before=' + before + ' after=' + ul2.children.length + ' snap=' + JSON.stringify(snap));
+  }
+}
+if (ul2.children.length !== 0) throw new Error('expected empty list, got ' + ul2.children.length);
+const emptyMsg = todoDoc2.querySelectorAll('p.empty')[2];
+if (!emptyMsg || !emptyMsg.parentNode || emptyMsg.parentNode.hidden !== false) {
+  throw new Error('when empty-state did not become visible after deleting last todo!');
+}
+if (ul2.parentNode.hidden !== true) {
+  throw new Error('when todo-list wrapper did not hide after deleting last todo!');
+}
+
+// --- 2. Real v2 planner SSR HTML + typed route action in row ---
+const v2HTML = JSON.parse(readText('v2_ssr.json'));
+const v2Doc = createDOMHarness(v2HTML);
+globalThis.document = v2Doc;
+const v2Mod = await import('./v2_hydrate.mjs');
+let v2Snap = null;
+const hyV2 = v2Mod.hydrate(v2Doc, {
+  transport: async (actionPath, params) => {
+    const cur = v2Snap || hyV2.store.getSnapshot();
+    const res = v2Mod.applyLocalAction(cur, actionPath, params);
+    if (res.ok) v2Snap = res.state;
+    return res;
+  }
+});
+// Add a task via /add form, verify row retains <a class="task-link"> and toggle works via /tasks/2/toggle
+const v2Add = v2Doc.querySelector('form[action="/add"]');
+v2Add.querySelector('input[name="title"]').value = 'Second';
+v2Add.querySelector('input[name="email"]').value = 'a@b.co';
+v2Add.querySelector('input[name="due"]').value = '2026-12-31';
+await v2Add.dispatchEvent({ type: 'submit' });
+const v2List = v2Doc.querySelector('ul[data-fari-hk]');
+if (v2List.children.length !== 2) throw new Error('v2 expected 2 rows, got ' + v2List.children.length);
+const newV2Row = v2List.children[1];
+const linkEl = newV2Row.querySelector('a.task-link');
+if (!linkEl || linkEl.getAttribute('href') !== '/tasks/2' || linkEl.textContent !== 'Second') {
+  throw new Error('v2 built row lost link: ' + (linkEl && linkEl.getAttribute('href')));
+}
+const rowToggleForm = newV2Row.querySelector('form');
+await rowToggleForm.dispatchEvent({ type: 'submit' });
+if (!newV2Row.classList.contains('is-done')) {
+  throw new Error('v2 typed-route /tasks/2/toggle failed on row!');
+}
+// Out-of-range typed-route action must 404
+const badAct = v2Mod.applyLocalAction(hyV2.store.getSnapshot(), '/tasks/0/toggle', {});
+if (badAct.status !== 404) throw new Error('expected 404 on /tasks/0/toggle, got ' + JSON.stringify(badAct));
+
+// --- 3. Full SPA rendering + multi-page routing + row toggle/delete ---
+globalThis.__FARI_NO_AUTO__ = true;
+const spaTodoDoc = createDOMHarness('');
+globalThis.document = spaTodoDoc;
+await import('./todo_spa.mjs');
+const spaTodo = globalThis.__FARI_APP__.mountSPA(spaTodoDoc.body);
+if (!spaTodoDoc.body.querySelector('nav.filters') || spaTodoDoc.body.querySelectorAll('nav.filters a').length !== 3) {
+  throw new Error('todo SPA missing filter nav links');
+}
+if (!spaTodoDoc.body.querySelector('svg')) throw new Error('todo SPA missing SVG');
+// Navigate to /?filter=active by clicking link
+const activeLink = spaTodoDoc.body.querySelectorAll('nav.filters a')[1];
+await activeLink.dispatchEvent({ type: 'click' });
+if (spaTodo.getContext().query.filter !== 'active') throw new Error('todo SPA link click did not navigate to active');
+// Toggle first active item via delegated form submit inside row
+const spaRowForm = spaTodoDoc.body.querySelector('ul.todo-list form');
+await spaRowForm.dispatchEvent({ type: 'submit' });
+if (spaTodo.store.getSnapshot().stores.todos.filter(r => !r.done).length !== 1) {
+  throw new Error('todo SPA row toggle failed');
+}
+
+const spaV2Doc = createDOMHarness('');
+globalThis.document = spaV2Doc;
+await import('./v2_spa.mjs');
+const spaV2 = globalThis.__FARI_APP__.mountSPA(spaV2Doc.body);
+if (!spaV2Doc.body.querySelector('select[name="priority"]') || !spaV2Doc.body.querySelector('textarea[name="notes"]')) {
+  throw new Error('v2 SPA missing select or textarea');
+}
+if (!spaV2Doc.body.querySelector('svg[role="img"][aria-label="Planner Brand"]')) {
+  throw new Error('v2 SPA missing semantic SVG ARIA');
+}
+// Navigate to detail page /tasks/1 via link click
+const detailLink = spaV2Doc.body.querySelector('a.task-link');
+await detailLink.dispatchEvent({ type: 'click' });
+if (!spaV2Doc.body.textContent.includes('Task #1')) {
+  throw new Error('v2 SPA did not route to /tasks/1: ' + spaV2Doc.body.textContent);
+}
+print('GJS_REAL_E2E_OK');
+`
+	mustWrite("e2e.mjs", []byte(driver))
+	out, err := exec.Command(gjsPath, "-m", filepath.Join(dir, "e2e.mjs")).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "GJS_REAL_E2E_OK") {
+		t.Fatalf("real SSR->hydrate & SPA E2E failed: err=%v\n%s", err, out)
+	}
+}
+
+func extractInlineScript(t *testing.T, htmlBytes []byte) []byte {
+	t.Helper()
+	re := regexp.MustCompile(`(?s)<script>(.*?)</script>`)
+	m := re.FindSubmatch(htmlBytes)
+	if len(m) != 2 {
+		t.Fatalf("missing inline script in SPA HTML")
+	}
+	return m[1]
 }
 

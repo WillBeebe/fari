@@ -402,6 +402,7 @@ export class MachineStore {
     this._transport = typeof opts.transport === 'function' ? opts.transport : null;
     this._storage = opts.storage || null;
     this._storageKey = opts.storageKey || '';
+    this._wasm = opts.wasm || null;
   }
 
   getSnapshot() {
@@ -446,6 +447,8 @@ export class MachineStore {
     this._state = nextState;
     if (typeof nextRevision === 'number' && nextRevision > 0) {
       this._revision = nextRevision;
+    } else if (this._wasm && typeof this._wasm.next_revision === 'function') {
+      this._revision = this._wasm.next_revision(this._revision);
     } else {
       this._revision += 1;
     }
@@ -529,29 +532,31 @@ export function loadBoundedStorage(storage, key, fallbackState) {
   }
 }
 
-export function checkHydrationContract(expectedContract) {
-  const t0 = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+export function checkHydrationContract(expectedContract, scopeRoot = null) {
+  const nowFn = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? () => performance.now() : () => Date.now();
+  const t0 = nowFn();
   if (typeof document === 'undefined') {
-    const t1 = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-    return { ok: false, reason: 'no_document', elapsedMs: t1 - t0 };
+    return { ok: false, reason: 'no_document', elapsedMs: nowFn() - t0 };
   }
-  const el = document.getElementById('__fari_state');
+  let el = null;
+  if (scopeRoot && scopeRoot !== document && typeof scopeRoot.querySelector === 'function') {
+    el = scopeRoot.querySelector('script[id="__fari_state"]');
+  }
+  if (!el && typeof document.getElementById === 'function') {
+    el = document.getElementById('__fari_state');
+  }
   if (!el) {
-    const t1 = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-    return { ok: false, reason: 'missing_state', elapsedMs: t1 - t0 };
+    return { ok: false, reason: 'missing_state', elapsedMs: nowFn() - t0 };
   }
   let payload;
   try {
     payload = parseStrictJSON(el.textContent || '');
   } catch {
-    const t1 = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-    return { ok: false, reason: 'invalid_state_json', elapsedMs: t1 - t0 };
+    return { ok: false, reason: 'invalid_state_json', elapsedMs: nowFn() - t0 };
   }
   if (!payload || payload.contract !== expectedContract) {
-    const t1 = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-    return { ok: false, reason: 'contract_mismatch', elapsedMs: t1 - t0 };
+    return { ok: false, reason: 'contract_mismatch', elapsedMs: nowFn() - t0 };
   }
-  const t1 = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-  return { ok: true, payload, elapsedMs: t1 - t0 };
+  return { ok: true, payload, elapsedMs: nowFn() - t0 };
 }
 `

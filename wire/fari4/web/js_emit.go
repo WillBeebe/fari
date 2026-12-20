@@ -21,7 +21,8 @@ type slotDepTracker struct {
 type reactiveSlot struct {
 	bit       int
 	hk        string
-	kind      string // "text", "flag", "pressed", "current", "when", "each", "aria_invalid"
+	rhk       string
+	kind      string // "text", "flag", "pressed", "current", "when", "each", "href", "action"
 	pgIdx     int
 	nd        *node
 	fl        *flagMod
@@ -125,14 +126,20 @@ func assignHydrationAnchors(a *app) *slotDepTracker {
 		hkSeq++
 		return id
 	}
-	var walk func(pgIdx int, pg *pageDecl, ns []*node, inLoop bool, formIdx *int)
-	walk = func(pgIdx int, pg *pageDecl, ns []*node, inLoop bool, formIdx *int) {
+	var walk func(pgIdx int, pg *pageDecl, ns []*node, inLoop bool, loopRHK *int, loopDeps map[string]bool, formIdx *int)
+	walk = func(pgIdx int, pg *pageDecl, ns []*node, inLoop bool, loopRHK *int, loopDeps map[string]bool, formIdx *int) {
+		nextRHK := func() string {
+			id := fmt.Sprintf("r%d", *loopRHK)
+			*loopRHK++
+			return id
+		}
 		for _, nd := range ns {
 			switch nd.kind {
 			case "container", "a":
-				if len(nd.flags) > 0 || nd.ariaCurrent != nil || nd.ariaLive != "" {
-					nd.hk = nextHK("c")
+				hasHrefInterp := nd.kind == "a" && interpRe.MatchString(nd.href)
+				if len(nd.flags) > 0 || nd.ariaCurrent != nil || nd.ariaLive != "" || hasHrefInterp {
 					if !inLoop {
+						nd.hk = nextHK("c")
 						for i := range nd.flags {
 							deps := map[string]bool{}
 							collectCondDeps(nd.flags[i].cond, pg, deps)
@@ -143,32 +150,86 @@ func assignHydrationAnchors(a *app) *slotDepTracker {
 							collectCondDeps(nd.ariaCurrent, pg, deps)
 							tr.addSlot(nd.hk, "current", pgIdx, nd, nil, sortedKeys(deps))
 						}
+						if hasHrefInterp {
+							deps := map[string]bool{}
+							collectTemplateDeps(nd.href, pg, deps)
+							tr.addSlot(nd.hk, "href", pgIdx, nd, nil, sortedKeys(deps))
+						}
+					} else {
+						nd.rhk = nextRHK()
+						for i := range nd.flags {
+							collectCondDeps(nd.flags[i].cond, pg, loopDeps)
+						}
+						if nd.ariaCurrent != nil {
+							collectCondDeps(nd.ariaCurrent, pg, loopDeps)
+						}
+						if hasHrefInterp {
+							collectTemplateDeps(nd.href, pg, loopDeps)
+						}
 					}
 				}
-				walk(pgIdx, pg, nd.children, inLoop, formIdx)
+				walk(pgIdx, pg, nd.children, inLoop, loopRHK, loopDeps, formIdx)
 			case "leaf", "link":
-				if interpRe.MatchString(nd.tmpl) || nd.ariaCurrent != nil {
-					nd.hk = nextHK("t")
-					if !inLoop && interpRe.MatchString(nd.tmpl) {
-						deps := map[string]bool{}
-						collectTemplateDeps(nd.tmpl, pg, deps)
-						tr.addSlot(nd.hk, "text", pgIdx, nd, nil, sortedKeys(deps))
+				hasHrefInterp := nd.kind == "link" && interpRe.MatchString(nd.href)
+				if interpRe.MatchString(nd.tmpl) || nd.ariaCurrent != nil || hasHrefInterp {
+					if !inLoop {
+						nd.hk = nextHK("t")
+						if interpRe.MatchString(nd.tmpl) {
+							deps := map[string]bool{}
+							collectTemplateDeps(nd.tmpl, pg, deps)
+							tr.addSlot(nd.hk, "text", pgIdx, nd, nil, sortedKeys(deps))
+						}
+						if nd.ariaCurrent != nil {
+							deps := map[string]bool{}
+							collectCondDeps(nd.ariaCurrent, pg, deps)
+							tr.addSlot(nd.hk, "current", pgIdx, nd, nil, sortedKeys(deps))
+						}
+						if hasHrefInterp {
+							deps := map[string]bool{}
+							collectTemplateDeps(nd.href, pg, deps)
+							tr.addSlot(nd.hk, "href", pgIdx, nd, nil, sortedKeys(deps))
+						}
+					} else {
+						nd.rhk = nextRHK()
+						if interpRe.MatchString(nd.tmpl) {
+							collectTemplateDeps(nd.tmpl, pg, loopDeps)
+						}
+						if nd.ariaCurrent != nil {
+							collectCondDeps(nd.ariaCurrent, pg, loopDeps)
+						}
+						if hasHrefInterp {
+							collectTemplateDeps(nd.href, pg, loopDeps)
+						}
 					}
-					if !inLoop && nd.ariaCurrent != nil {
-						deps := map[string]bool{}
-						collectCondDeps(nd.ariaCurrent, pg, deps)
-						tr.addSlot(nd.hk, "current", pgIdx, nd, nil, sortedKeys(deps))
-					}
+				}
+			case "text":
+				if inLoop && interpRe.MatchString(nd.tmpl) {
+					collectTemplateDeps(nd.tmpl, pg, loopDeps)
 				}
 			case "form":
-				nd.hk = nextHK("f")
 				*formIdx++
 				nd.formIdx = *formIdx
-				walk(pgIdx, pg, nd.children, inLoop, formIdx)
+				if !inLoop {
+					nd.hk = nextHK("f")
+					if interpRe.MatchString(nd.actionPath) {
+						deps := map[string]bool{}
+						collectTemplateDeps(nd.actionPath, pg, deps)
+						tr.addSlot(nd.hk, "action", pgIdx, nd, nil, sortedKeys(deps))
+					}
+				} else if interpRe.MatchString(nd.actionPath) {
+					nd.rhk = nextRHK()
+					collectTemplateDeps(nd.actionPath, pg, loopDeps)
+				}
+				walk(pgIdx, pg, nd.children, inLoop, loopRHK, loopDeps, formIdx)
+			case "hidden":
+				if inLoop && interpRe.MatchString(nd.tmpl) {
+					nd.rhk = nextRHK()
+					collectTemplateDeps(nd.tmpl, pg, loopDeps)
+				}
 			case "submit":
 				if len(nd.flags) > 0 || nd.pressed != nil || interpRe.MatchString(nd.aria) {
-					nd.hk = nextHK("b")
 					if !inLoop {
+						nd.hk = nextHK("b")
 						for i := range nd.flags {
 							deps := map[string]bool{}
 							collectCondDeps(nd.flags[i].cond, pg, deps)
@@ -179,43 +240,65 @@ func assignHydrationAnchors(a *app) *slotDepTracker {
 							collectCondDeps(nd.pressed, pg, deps)
 							tr.addSlot(nd.hk, "pressed", pgIdx, nd, nil, sortedKeys(deps))
 						}
+					} else {
+						nd.rhk = nextRHK()
+						for i := range nd.flags {
+							collectCondDeps(nd.flags[i].cond, pg, loopDeps)
+						}
+						if nd.pressed != nil {
+							collectCondDeps(nd.pressed, pg, loopDeps)
+						}
+						if interpRe.MatchString(nd.aria) {
+							collectTemplateDeps(nd.aria, pg, loopDeps)
+						}
 					}
 				}
-				walk(pgIdx, pg, nd.children, inLoop, formIdx)
+				walk(pgIdx, pg, nd.children, inLoop, loopRHK, loopDeps, formIdx)
 			case "button":
 				if interpRe.MatchString(nd.tmpl) {
-					nd.hk = nextHK("btn")
 					if !inLoop {
+						nd.hk = nextHK("btn")
 						deps := map[string]bool{}
 						collectTemplateDeps(nd.tmpl, pg, deps)
 						tr.addSlot(nd.hk, "text", pgIdx, nd, nil, sortedKeys(deps))
+					} else {
+						nd.rhk = nextRHK()
+						collectTemplateDeps(nd.tmpl, pg, loopDeps)
 					}
 				}
 			case "when":
-				nd.hk = nextHK("w")
 				if !inLoop {
+					nd.hk = nextHK("w")
 					deps := map[string]bool{}
 					collectCondDeps(nd.cond, pg, deps)
 					tr.addSlot(nd.hk, "when", pgIdx, nd, nil, sortedKeys(deps))
+				} else {
+					nd.rhk = nextRHK()
+					collectCondDeps(nd.cond, pg, loopDeps)
 				}
-				walk(pgIdx, pg, nd.children, inLoop, formIdx)
-				walk(pgIdx, pg, nd.elseNodes, inLoop, formIdx)
+				walk(pgIdx, pg, nd.children, inLoop, loopRHK, loopDeps, formIdx)
+				walk(pgIdx, pg, nd.elseNodes, inLoop, loopRHK, loopDeps, formIdx)
 			case "each":
-				nd.hk = nextHK("e")
 				if !inLoop {
-					deps := map[string]bool{"store_" + nd.loopStore.name: true}
-					tr.addSlot(nd.hk, "each", pgIdx, nd, nil, sortedKeys(deps))
+					nd.hk = nextHK("e")
+					subRHK := 0
+					subDeps := map[string]bool{"store_" + nd.loopStore.name: true}
+					walk(pgIdx, pg, nd.children, true, &subRHK, subDeps, formIdx)
+					tr.addSlot(nd.hk, "each", pgIdx, nd, nil, sortedKeys(subDeps))
+				} else {
+					walk(pgIdx, pg, nd.children, true, loopRHK, loopDeps, formIdx)
 				}
-				walk(pgIdx, pg, nd.children, true, formIdx)
 			case "select":
-				nd.hk = nextHK("sel")
-				walk(pgIdx, pg, nd.children, inLoop, formIdx)
+				if !inLoop {
+					nd.hk = nextHK("sel")
+				}
+				walk(pgIdx, pg, nd.children, inLoop, loopRHK, loopDeps, formIdx)
 			}
 		}
 	}
 	formIdx := 0
 	for i, pg := range a.pages {
-		walk(i, pg, pg.nodes, false, &formIdx)
+		walk(i, pg, pg.nodes, false, nil, nil, &formIdx)
 	}
 	return tr
 }
@@ -368,7 +451,7 @@ func jsSafeQuote(s string) string {
 	return b.String()
 }
 
-func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contractSHA, sourceSHA, wasmPath string) (code []byte, sourceMap []byte) {
+func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contractSHA, sourceSHA, wasmPath, embedScope string) (code []byte, sourceMap []byte) {
 	var b strings.Builder
 	w := func(f string, args ...any) { fmt.Fprintf(&b, f+"\n", args...) }
 
@@ -398,6 +481,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("%sconst FARI_MODE = %s;", exp, jsSafeQuote(string(opt.Mode)))
 	w("%sconst FARI_RUNTIME = %s;", exp, jsSafeQuote(string(opt.Runtime)))
 	w("%sconst FARI_ENTRY = %s;", exp, jsSafeQuote(a.entry))
+	w("%sconst FARI_SCOPE = %s;", exp, jsSafeQuote(embedScope))
 	w("%sconst SOURCE_SHA256 = %s;", exp, jsSafeQuote(sourceSHA))
 	w("%sconst FARI_CONTRACT_SHA256 = %s;", exp, jsSafeQuote(contractSHA))
 	if wasmPath != "" {
@@ -405,6 +489,64 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	} else {
 		w("%sconst FARI_WASM_PATH = \"\";", exp)
 	}
+	w("")
+
+	// Emit DOM/SVG/prefix helpers.
+	w("const _SVG_NS = 'http://www.w3.org/2000/svg';")
+	w("function _mkEl(tag, isSvg) {")
+	w("  return (isSvg && typeof document.createElementNS === 'function') ? document.createElementNS(_SVG_NS, tag) : document.createElement(tag);")
+	w("}")
+	w("function _setClass(el, cls) {")
+	w("  if (!cls || !el) return;")
+	w("  if (typeof el.setAttribute === 'function') el.setAttribute('class', cls);")
+	w("  if (typeof el.className === 'string') el.className = cls;")
+	w("}")
+	w("function _withPrefix(ctx, path) {")
+	w("  const p = (ctx && ctx.prefix) ? String(ctx.prefix) : '';")
+	w("  if (!p || !path || path.charCodeAt(0) !== 47) return path;")
+	w("  return p + path;")
+	w("}")
+	w("function _collectRowAnchors(root) {")
+	w("  const m = new Map();")
+	w("  if (!root) return m;")
+	w("  if (typeof root.getAttribute === 'function') { const k = root.getAttribute('data-fari-rhk'); if (k) m.set(k, root); }")
+	w("  if (typeof root.querySelectorAll === 'function') {")
+	w("    const els = root.querySelectorAll('[data-fari-rhk]');")
+	w("    for (let i = 0; i < els.length; i++) { const k = els[i].getAttribute('data-fari-rhk'); if (k) m.set(k, els[i]); }")
+	w("  }")
+	w("  return m;")
+	w("}")
+	w("function _findFormOrLink(target, attr, stopAt) {")
+	w("  if (!target) return null;")
+	w("  if (typeof target.closest === 'function') return target.closest('[' + attr + ']');")
+	w("  let cur = target;")
+	w("  while (cur) {")
+	w("    if (typeof cur.getAttribute === 'function' && cur.getAttribute(attr) !== null) return cur;")
+	w("    if (cur === stopAt) break;")
+	w("    cur = cur.parentNode;")
+	w("  }")
+	w("  return null;")
+	w("}")
+	w("function _readFormParams(form) {")
+	w("  const params = Object.create(null);")
+	w("  if (typeof FormData !== 'undefined') {")
+	w("    const fd = new FormData(form);")
+	w("    for (const [k, v] of fd.entries()) params[k] = String(v);")
+	w("    return params;")
+	w("  }")
+	w("  if (typeof form.querySelectorAll === 'function') {")
+	w("    const fields = form.querySelectorAll('input, select, textarea');")
+	w("    for (let i = 0; i < fields.length; i++) {")
+	w("      const f = fields[i];")
+	w("      const n = f.getAttribute ? f.getAttribute('name') : f.name;")
+	w("      if (!n) continue;")
+	w("      const ty = f.getAttribute ? f.getAttribute('type') : f.type;")
+	w("      if ((ty === 'checkbox' || ty === 'radio') && !f.checked) continue;")
+	w("      params[n] = String(f.value !== undefined ? f.value : (f.getAttribute ? (f.getAttribute('value') || '') : ''));")
+	w("    }")
+	w("  }")
+	w("  return params;")
+	w("}")
 	w("")
 
 	// Emit defaultState() for SPA and client fallbacks.
@@ -505,7 +647,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("")
 	w("%sfunction computeDirtyMask(prevCtx, nextCtx) {", exp)
 	w("  const mask = createDirtyMask(_SLOT_WORDS);")
-	w("  if (!prevCtx) { mask.fill(0xffffffff); return mask; }")
+	w("  if (!prevCtx || (prevCtx.route || '/') !== (nextCtx.route || '/') || prevCtx.params !== nextCtx.params) { mask.fill(0xffffffff); return mask; }")
 	w("  const ps = prevCtx.state || Object.create(null), ns = nextCtx.state || Object.create(null);")
 	for _, sd := range a.states {
 		k := jsSafeQuote(sd.name)
@@ -519,7 +661,8 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		w("  if (pt[%s] !== nt[%s] && _DEPS[%s]) { for (let i=0;i<_SLOT_WORDS;i++) mask[i] |= _DEPS[%s][i]; }", k, k, dk, dk)
 	}
 	w("  const pq = prevCtx.query || Object.create(null), nq = nextCtx.query || Object.create(null);")
-	w("  for (const qk of Object.keys(nq)) {")
+	w("  const qKeys = new Set([...Object.keys(pq), ...Object.keys(nq)]);")
+	w("  for (const qk of qKeys) {")
 	w("    if (pq[qk] !== nq[qk]) {")
 	w("      const dk = 'query_' + (nextCtx.route || '/') + '_' + qk;")
 	w("      if (_DEPS[dk]) { for (let i=0;i<_SLOT_WORDS;i++) mask[i] |= _DEPS[dk][i]; }")
@@ -536,53 +679,65 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	for _, sl := range tr.slots {
 		pg := a.pages[sl.pgIdx]
 		w("  if (hasDirtyBit(mask, %d)) {", sl.bit)
-		w("    const el = anchors.get(%s);", jsSafeQuote(sl.hk))
-		w("    if (el) {")
-		switch sl.kind {
-		case "text":
-			w("      el.textContent = %s;", jsTemplateExpr(sl.nd.tmpl, pg, ""))
-			w("      updated++;")
-		case "flag":
-			w("      if (el.classList && typeof el.classList.toggle === 'function') {")
-			w("        el.classList.toggle(%s, Boolean(%s));", jsSafeQuote(sl.fl.cls), jsCondExpr(sl.fl.cond, pg, ""))
-			w("      }")
-			w("      updated++;")
-		case "pressed":
-			w("      el.setAttribute('aria-pressed', (%s) ? 'true' : 'false');", jsCondExpr(sl.nd.pressed, pg, ""))
-			w("      updated++;")
-		case "current":
-			w("      if (%s) { el.setAttribute('aria-current', 'page'); } else { el.removeAttribute('aria-current'); }", jsCondExpr(sl.nd.ariaCurrent, pg, ""))
-			w("      updated++;")
-		case "when":
+		if sl.kind == "when" {
+			w("    const thenEl = anchors.get(%s);", jsSafeQuote(sl.hk+"_then"))
+			w("    const elseEl = anchors.get(%s);", jsSafeQuote(sl.hk+"_else"))
+			w("    if (thenEl || elseEl) {")
 			w("      const show = Boolean(%s);", jsCondExpr(sl.nd.cond, pg, ""))
-			w("      const thenEl = anchors.get(%s);", jsSafeQuote(sl.hk+"_then"))
-			w("      const elseEl = anchors.get(%s);", jsSafeQuote(sl.hk+"_else"))
 			w("      if (thenEl) thenEl.hidden = !show;")
 			w("      if (elseEl) elseEl.hidden = show;")
 			w("      updated++;")
-		case "each":
-			nd := sl.nd
-			sn := jsSafeQuote(nd.loopStore.name)
-			fieldArg := "''"
-			if nd.loopHasWh {
-				fieldArg = jsSafeQuote(nd.loopField)
+			w("    }")
+		} else {
+			w("    const el = anchors.get(%s);", jsSafeQuote(sl.hk))
+			w("    if (el) {")
+			switch sl.kind {
+			case "text":
+				w("      el.textContent = %s;", jsTemplateExpr(sl.nd.tmpl, pg, ""))
+				w("      updated++;")
+			case "flag":
+				w("      if (el.classList && typeof el.classList.toggle === 'function') {")
+				w("        el.classList.toggle(%s, Boolean(%s));", jsSafeQuote(sl.fl.cls), jsCondExpr(sl.fl.cond, pg, ""))
+				w("      }")
+				w("      updated++;")
+			case "pressed":
+				w("      el.setAttribute('aria-pressed', (%s) ? 'true' : 'false');", jsCondExpr(sl.nd.pressed, pg, ""))
+				w("      updated++;")
+			case "current":
+				w("      if (%s) { el.setAttribute('aria-current', 'page'); } else { el.removeAttribute('aria-current'); }", jsCondExpr(sl.nd.ariaCurrent, pg, ""))
+				w("      updated++;")
+			case "href":
+				w("      el.setAttribute('href', _withPrefix(ctx, %s));", jsTemplateExpr(sl.nd.href, pg, ""))
+				w("      updated++;")
+			case "action":
+				w("      const act = %s;", jsTemplateExpr(sl.nd.actionPath, pg, ""))
+				w("      el.setAttribute('action', _withPrefix(ctx, act));")
+				w("      el.setAttribute('data-fari-action', act);")
+				w("      updated++;")
+			case "each":
+				nd := sl.nd
+				sn := jsSafeQuote(nd.loopStore.name)
+				fieldArg := "''"
+				if nd.loopHasWh {
+					fieldArg = jsSafeQuote(nd.loopField)
+				}
+				w("      const rows = _filterStore(ctx, %s, %s, %v, %v);", sn, fieldArg, nd.loopBool, nd.loopRev)
+				w("      if (typeof opts.reconcileEach === 'function') {")
+				w("        opts.reconcileEach(%s, el, rows, ctx);", jsSafeQuote(sl.hk))
+				w("      } else if (typeof document !== 'undefined') {")
+				w("        reconcileKeyedList(el, rows, (r) => r.id, (r) => _buildRow_%s(r, ctx, opts), (rec, r) => _updateRow_%s(rec, r, ctx));", sl.hk, sl.hk)
+				w("      }")
+				w("      updated++;")
 			}
-			w("      const rows = _filterStore(ctx, %s, %s, %v, %v);", sn, fieldArg, nd.loopBool, nd.loopRev)
-			w("      if (typeof opts.reconcileEach === 'function') {")
-			w("        opts.reconcileEach(%s, el, rows, ctx);", jsSafeQuote(sl.hk))
-			w("      } else if (typeof document !== 'undefined') {")
-			w("        reconcileKeyedList(el, rows, (r) => r.id, (r) => _buildRow_%s(r, ctx, opts), (rec, r) => _updateRow_%s(rec, r, ctx));", sl.hk, sl.hk)
-			w("      }")
-			w("      updated++;")
+			w("    }")
 		}
-		w("    }")
 		w("  }")
 	}
 	w("  return updated;")
 	w("}")
 	w("")
 
-	// Emit keyed row builders/updaters for each `each` block (zero innerHTML!).
+	// Emit keyed row builders/hydrators/updaters for each `each` block (zero innerHTML!).
 	for _, sl := range tr.slots {
 		if sl.kind != "each" {
 			continue
@@ -590,24 +745,30 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		pg := a.pages[sl.pgIdx]
 		nd := sl.nd
 		w("function _buildRow_%s(row, ctx, opts) {", sl.hk)
-		w("  const frag = _buildNodes_%s(row, ctx, opts);", sl.hk)
+		w("  const updaters = [];")
+		w("  const frag = _buildNodes_%s(row, ctx, opts, updaters);", sl.hk)
 		w("  const root = frag.firstChild || frag;")
 		w("  if (root && typeof root.setAttribute === 'function') root.setAttribute('data-fari-key', String(row.id));")
-		w("  return { node: root, row };")
+		w("  return { node: root, row, _updaters: updaters };")
+		w("}")
+		w("function _hydrateRow_%s(rec, ctx) {", sl.hk)
+		w("  const rmap = _collectRowAnchors(rec.node);")
+		w("  const updaters = [];")
+		emitJSRowHydrate(&b, nd.children, pg, nd.loopVar)
+		w("  rec._updaters = updaters;")
 		w("}")
 		w("function _updateRow_%s(rec, row, ctx) {", sl.hk)
-		w("  if (rec._ssr && rec.node && rec.node.parentNode) {")
-		w("    const fresh = _buildRow_%s(row, ctx, {});", sl.hk)
-		w("    rec.node.parentNode.replaceChild(fresh.node, rec.node);")
-		w("    rec.node = fresh.node; rec._ssr = false;")
+		w("  if (rec._ssr) {")
+		w("    _hydrateRow_%s(rec, ctx);", sl.hk)
+		w("    rec._ssr = false;")
 		w("  }")
 		w("  rec.row = row;")
 		w("  if (rec._updaters) { for (let i = 0; i < rec._updaters.length; i++) rec._updaters[i](row, ctx); }")
 		w("}")
-		w("function _buildNodes_%s(row, ctx, opts) {", sl.hk)
+		w("function _buildNodes_%s(row, ctx, opts, updaters) {", sl.hk)
 		w("  const root = document.createDocumentFragment();")
 		rowSeq := 0
-		emitJSRowBuilder(&b, nd.children, pg, nd.loopVar, "root", &rowSeq)
+		emitJSNodeTree(&b, nd.children, pg, nd.loopVar, "root", &rowSeq, true)
 		w("  return root;")
 		w("}")
 		w("")
@@ -624,9 +785,61 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("  }")
 	w("  const nextIds = Object.assign(Object.create(null), snapshot.nextIds);")
 	w("  const errs = Object.create(null);")
-	w("  switch (actionPath) {")
+	w("  const qIdx = String(actionPath || '').indexOf('?');")
+	w("  const cleanPath = qIdx >= 0 ? String(actionPath).slice(0, qIdx) : String(actionPath || '');")
+	w("  const segs = cleanPath.length > 1 ? cleanPath.slice(1).split('/') : [];")
+	w("  let matchedAct = -1;")
+	w("  const matchedRP = Object.create(null);")
+	w("  switch (cleanPath) {")
+	for idx, ac := range a.actions {
+		if !ac.isDynamic {
+			w("    case %s: matchedAct = %d; break;", jsSafeQuote(ac.path), idx)
+		} else {
+			w("    case %s: matchedAct = %d; Object.assign(matchedRP, rparams); break;", jsSafeQuote(ac.path), idx)
+		}
+	}
+	w("  }")
+	hasDynAct := false
 	for _, ac := range a.actions {
-		w("    case %s: {", jsSafeQuote(ac.path))
+		if ac.isDynamic {
+			hasDynAct = true
+			break
+		}
+	}
+	if hasDynAct {
+		w("  if (matchedAct < 0 && cleanPath.length > 1) {")
+		for idx, ac := range a.actions {
+			if !ac.isDynamic {
+				continue
+			}
+			w("    if (matchedAct < 0) {")
+			emitJSDynActionMatch(&b, idx, ac)
+			w("    }")
+		}
+		w("  }")
+	}
+	w("  switch (matchedAct) {")
+	for idx, ac := range a.actions {
+		w("    case %d: {", idx)
+		for _, rp := range ac.routeParams {
+			vn := "p_" + rp.name
+			rn := jsSafeQuote(rp.name)
+			w("      const raw_%s = (matchedRP[%s] !== undefined ? String(matchedRP[%s]) : (rparams[%s] !== undefined ? String(rparams[%s]) : '')).trim();", rp.name, rn, rn, rn, rn)
+			switch rp.kind {
+			case "range":
+				w("      const %s = Number(raw_%s);", vn, rp.name)
+				w("      if (!/^-?\\d+$/.test(raw_%s) || !Number.isSafeInteger(%s) || %s < %d || %s > %d) return { ok: false, status: 404, message: 'Invalid route parameter' };", rp.name, vn, vn, rp.minVal, vn, rp.maxVal)
+			case "int":
+				w("      const %s = Number(raw_%s);", vn, rp.name)
+				w("      if (!/^-?\\d+$/.test(raw_%s) || !Number.isSafeInteger(%s)) return { ok: false, status: 404, message: 'Invalid route parameter' };", rp.name, vn)
+			case "choice":
+				w("      const %s = raw_%s;", vn, rp.name)
+				w("      if (![%s].includes(%s)) return { ok: false, status: 404, message: 'Invalid route parameter' };", quoteJoin(rp.choices), vn)
+			default:
+				w("      const %s = raw_%s;", vn, rp.name)
+				w("      if (%s.length < %d || %s.length > %d) return { ok: false, status: 404, message: 'Invalid route parameter' };", vn, rp.minVal, vn, rp.maxVal)
+			}
+		}
 		for _, pd := range ac.params {
 			vn := "p_" + pd.name
 			pn := jsSafeQuote(pd.name)
@@ -666,7 +879,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		for _, st := range ac.stmts {
 			emitJSActionStmt(&b, st)
 		}
-		w("      return { ok: true, status: 200, state: { state: nextState, stores: nextStores, nextIds }, redirect: %s };", jsSafeQuote(ac.redirect.tmpl))
+		w("      return { ok: true, status: 200, state: { state: nextState, stores: nextStores, nextIds }, redirect: %s };", emitJSRedirectExpr(ac.redirect))
 		w("    }")
 	}
 	w("    default:")
@@ -714,8 +927,8 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("%sfunction createFetchTransport(fetchFn = (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null)) {", exp)
 	w("  return async function(actionPath, params, meta) {")
 	w("    if (!fetchFn) throw FariWebError.boundary('fetch unavailable');")
-	w("    const body = new URLSearchParams();")
-	w("    for (const k of Object.keys(params)) body.append(k, String(params[k]));")
+	w("    const parts = [];")
+	w("    for (const k of Object.keys(params)) parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(params[k])));")
 	w("    const resp = await fetchFn(actionPath, {")
 	w("      method: 'POST',")
 	w("      headers: {")
@@ -724,7 +937,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("        'X-Fari-Revision': String(meta.revision || 1),")
 	w("        'Idempotency-Key': String(meta.idempotencyKey || ''),")
 	w("      },")
-	w("      body: body.toString(),")
+	w("      body: parts.join('&'),")
 	w("      signal: meta.signal,")
 	w("    });")
 	w("    const text = await resp.text();")
@@ -735,15 +948,54 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("}")
 	w("")
 
+	// Emit delegated submit helper shared by hydrate and SPA.
+	w("function _bindDelegatedSubmit(root, store, onSuccess) {")
+	w("  if (!root || typeof root.addEventListener !== 'function') return;")
+	w("  root.addEventListener('submit', async (ev) => {")
+	w("    const form = _findFormOrLink(ev && ev.target, 'data-fari-action', root);")
+	w("    if (!form) return;")
+	w("    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();")
+	w("    const actionPath = form.getAttribute('action') || form.getAttribute('data-fari-action');")
+	w("    const params = _readFormParams(form);")
+	w("    const btn = typeof form.querySelector === 'function' ? form.querySelector('button[type=submit]') : null;")
+	w("    if (btn) btn.setAttribute('aria-busy', 'true');")
+	w("    try {")
+	w("      const res = await store.submitAction(actionPath, params, { retryOn409: true });")
+	w("      if (res.status === 422) { _applyFieldErrors(form, res.errors); }")
+	w("      else if (res.ok) {")
+	w("        _applyFieldErrors(form, null);")
+	w("        if (form.reset && !(form.dataset && form.dataset.fariKeep)) form.reset();")
+	w("        if (typeof onSuccess === 'function') onSuccess(res, form);")
+	w("      }")
+	w("    } finally {")
+	w("      if (btn) btn.removeAttribute('aria-busy');")
+	w("    }")
+	w("  });")
+	w("}")
+	w("")
+
 	// Emit hydrate(root, opts) entrypoint.
 	w("%sfunction hydrate(root = (typeof document !== 'undefined' ? document : null), opts = {}) {", exp)
-	w("  const chk = checkHydrationContract(FARI_CONTRACT_SHA256);")
+	w("  const chk = checkHydrationContract(FARI_CONTRACT_SHA256, root);")
 	w("  if (!chk.ok) {")
 	w("    return Object.freeze({ hydrated: false, reason: chk.reason, elapsedMs: chk.elapsedMs });")
 	w("  }")
 	w("  const payload = chk.payload;")
 	w("  const initial = { state: payload.state || defaultState().state, stores: payload.stores || defaultState().stores, nextIds: Object.create(null) };")
-	w("  const store = new MachineStore(initial, { revision: payload.revision || 1, transport: opts.transport || createFetchTransport(opts.fetch) });")
+	w("  for (const sn of Object.keys(initial.stores)) {")
+	w("    let maxId = 0;")
+	w("    const rows = initial.stores[sn] || [];")
+	w("    for (let i = 0; i < rows.length; i++) {")
+	w("      if (typeof rows[i].id === 'number' && rows[i].id > maxId) maxId = rows[i].id;")
+	w("    }")
+	w("    initial.nextIds[sn] = maxId + 1;")
+	w("  }")
+	w("  const store = new MachineStore(initial, { revision: payload.revision || 1, transport: opts.transport || createFetchTransport(opts.fetch), wasm: opts.wasm || null });")
+	if wasmPath != "" {
+		w("  if (!store._wasm && typeof WebAssembly !== 'undefined' && typeof fetch === 'function') {")
+		w("    initWasm(opts.wasmUrl || payload.wasmPath || FARI_WASM_PATH).then((ex) => { if (ex) store._wasm = ex; }).catch(() => null);")
+		w("  }")
+	}
 	w("  const anchors = new Map();")
 	w("  if (root && typeof root.querySelectorAll === 'function') {")
 	w("    const els = root.querySelectorAll('[data-fari-hk]');")
@@ -762,36 +1014,106 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("      }")
 	w("    }")
 	w("  }")
-	w("  let prevCtx = { state: initial.state, stores: initial.stores, query: payload.query || Object.create(null), route: payload.route || '/' };")
+	w("  let prevCtx = { state: initial.state, stores: initial.stores, query: payload.query || Object.create(null), route: payload.route || '/', params: payload.params || Object.create(null), prefix: payload.prefix || '' };")
 	w("  store.subscribe((nextSnap) => {")
-	w("    const nextCtx = { state: nextSnap.state, stores: nextSnap.stores, query: prevCtx.query, route: prevCtx.route };")
+	w("    const nextCtx = { state: nextSnap.state, stores: nextSnap.stores, query: prevCtx.query, route: prevCtx.route, params: prevCtx.params, prefix: prevCtx.prefix };")
 	w("    const mask = computeDirtyMask(prevCtx, nextCtx);")
 	w("    applyDirtyMask(mask, nextCtx, anchors, opts);")
 	w("    prevCtx = nextCtx;")
 	w("  });")
-	w("  if (root && typeof root.querySelectorAll === 'function') {")
-	w("    const forms = root.querySelectorAll('form[data-fari-action]');")
-	w("    for (let i = 0; i < forms.length; i++) {")
-	w("      const form = forms[i];")
-	w("      form.addEventListener('submit', async (ev) => {")
-	w("        ev.preventDefault();")
-	w("        const actionPath = form.getAttribute('action') || form.getAttribute('data-fari-action');")
-	w("        const fd = new FormData(form);")
-	w("        const params = Object.create(null);")
-	w("        for (const [k, v] of fd.entries()) params[k] = String(v);")
-	w("        const btn = form.querySelector('button[type=submit]');")
-	w("        if (btn) btn.setAttribute('aria-busy', 'true');")
-	w("        try {")
-	w("          const res = await store.submitAction(actionPath, params, { retryOn409: true });")
-	w("          if (res.status === 422) { _applyFieldErrors(form, res.errors); }")
-	w("          else if (res.ok) { _applyFieldErrors(form, null); if (form.reset && !form.dataset.fariKeep) form.reset(); }")
-	w("        } finally {")
-	w("          if (btn) btn.removeAttribute('aria-busy');")
-	w("        }")
-	w("      });")
-	w("    }")
-	w("  }")
+	w("  _bindDelegatedSubmit(root, store, null);")
 	w("  return Object.freeze({ hydrated: true, store, contract: FARI_CONTRACT_SHA256, elapsedMs: chk.elapsedMs, anchors });")
+	w("}")
+	w("")
+
+	// Emit SPA route matcher & query parser.
+	w("function _parseSearch(searchStr) {")
+	w("  const m = Object.create(null);")
+	w("  let s = String(searchStr || '');")
+	w("  if (s.charCodeAt(0) === 63) s = s.slice(1);")
+	w("  if (!s) return m;")
+	w("  const pairs = s.split('&');")
+	w("  for (let i = 0; i < pairs.length; i++) {")
+	w("    const p = pairs[i];")
+	w("    if (!p) continue;")
+	w("    const eq = p.indexOf('=');")
+	w("    const rk = eq >= 0 ? p.slice(0, eq) : p;")
+	w("    const rv = eq >= 0 ? p.slice(eq + 1) : '';")
+	w("    let k = rk, v = rv;")
+	w("    try { k = decodeURIComponent(rk.replace(/\\+/g, ' ')); v = decodeURIComponent(rv.replace(/\\+/g, ' ')); } catch {}")
+	w("    if (k && k !== '__proto__' && k !== 'constructor' && k !== 'prototype') m[k] = v;")
+	w("  }")
+	w("  return m;")
+	w("}")
+	w("function _parseSPAQuery(pageIdx, searchStr) {")
+	w("  const out = Object.create(null);")
+	w("  const raw = _parseSearch(searchStr);")
+	w("  switch (pageIdx) {")
+	for i, pg := range a.pages {
+		w("    case %d: {", i)
+		for _, qd := range pg.queries {
+			qn := jsSafeQuote(qd.name)
+			switch qd.ty {
+			case tyInt:
+				w("      let q_%s = %s;", qd.name, qd.defVal)
+				w("      if (_HAS_OWN.call(raw, %s)) {", qn)
+				w("        const rv = raw[%s].trim();", qn)
+				w("        const nv = Number(rv);")
+				if qd.hasRange {
+					w("        if (/^-?\\d+$/.test(rv) && Number.isSafeInteger(nv) && nv >= %d && nv <= %d) q_%s = nv;", qd.minVal, qd.maxVal, qd.name)
+				} else {
+					w("        if (/^-?\\d+$/.test(rv) && Number.isSafeInteger(nv)) q_%s = nv;", qd.name)
+				}
+				w("      }")
+				w("      out[%s] = q_%s;", qn, qd.name)
+			case tyBool:
+				w("      let q_%s = %s;", qd.name, qd.defVal)
+				w("      if (_HAS_OWN.call(raw, %s)) { const rv = raw[%s]; if (rv === 'true' || rv === '1') q_%s = true; else if (rv === 'false' || rv === '0') q_%s = false; }", qn, qn, qd.name, qd.name)
+				w("      out[%s] = q_%s;", qn, qd.name)
+			default:
+				w("      const rv_%s = _HAS_OWN.call(raw, %s) ? raw[%s] : '';", qd.name, qn, qn)
+				w("      out[%s] = [%s].includes(rv_%s) ? rv_%s : %s;", qn, quoteJoin(qd.choices), qd.name, qd.name, jsSafeQuote(qd.defVal))
+			}
+		}
+		w("      break;")
+		w("    }")
+	}
+	w("  }")
+	w("  return out;")
+	w("}")
+	w("")
+	w("function _matchSPAPage(urlStr) {")
+	w("  const s = String(urlStr || '/');")
+	w("  const qi = s.indexOf('?');")
+	w("  const path = qi >= 0 ? (s.slice(0, qi) || '/') : (s || '/');")
+	w("  const search = qi >= 0 ? s.slice(qi) : '';")
+	w("  const params = Object.create(null);")
+	w("  switch (path) {")
+	for i, pg := range a.pages {
+		if !pg.isDynamic {
+			w("    case %s: return { pageIdx: %d, route: %s, params, query: _parseSPAQuery(%d, search) };", jsSafeQuote(pg.path), i, jsSafeQuote(pg.path), i)
+		}
+	}
+	w("  }")
+	hasDynPg := false
+	for _, pg := range a.pages {
+		if pg.isDynamic {
+			hasDynPg = true
+			break
+		}
+	}
+	if hasDynPg {
+		w("  if (path.length > 1) {")
+		w("    const segs = path.slice(1).split('/');")
+		for i, pg := range a.pages {
+			if !pg.isDynamic {
+				continue
+			}
+			emitJSDynPageMatch(&b, i, pg)
+		}
+		w("  }")
+	}
+	w("  return { pageIdx: 0, route: %s, params, query: _parseSPAQuery(0, search) };", jsSafeQuote(a.pages[0].path))
 	w("}")
 	w("")
 
@@ -804,31 +1126,82 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 	w("    revision: loaded.revision,")
 	w("    storage,")
 	w("    storageKey: %s,", jsSafeQuote(storageKey))
+	w("    wasm: opts.wasm || null,")
 	w("    transport: async (actionPath, params) => applyLocalAction(store.getSnapshot(), actionPath, params, opts.routeParams),")
 	w("  });")
+	if wasmPath != "" {
+		w("  if (!store._wasm && typeof WebAssembly !== 'undefined' && typeof fetch === 'function') {")
+		w("    initWasm(opts.wasmUrl || FARI_WASM_PATH).then((ex) => { if (ex) store._wasm = ex; }).catch(() => null);")
+		w("  }")
+	}
+	w("  const initURL = opts.url || (typeof location !== 'undefined' && location.protocol !== 'file:' ? (location.pathname + location.search) : '/');")
+	w("  let matched = _matchSPAPage(initURL);")
+	w("  if (opts.query) Object.assign(matched.query, opts.query);")
+	w("  if (opts.routeParams) Object.assign(matched.params, opts.routeParams);")
+	w("  let prevCtx = { state: store.getSnapshot().state, stores: store.getSnapshot().stores, query: matched.query, route: matched.route, params: matched.params, pageIdx: matched.pageIdx };")
+	w("  const anchors = new Map();")
+	w("  let shell = null;")
+	w("  function renderCurrent() {")
+	w("    if (!shell) return;")
+	w("    shell.textContent = '';")
+	w("    anchors.clear();")
+	w("    const fn = _SPA_PAGES[prevCtx.pageIdx] || _SPA_PAGES[0];")
+	w("    if (fn) fn(shell, prevCtx, store, anchors);")
+	w("  }")
+	w("  function navigate(urlStr, push = true) {")
+	w("    const nextM = _matchSPAPage(urlStr);")
+	w("    const snap = store.getSnapshot();")
+	w("    prevCtx = { state: snap.state, stores: snap.stores, query: nextM.query, route: nextM.route, params: nextM.params, pageIdx: nextM.pageIdx };")
+	w("    if (push) { try { if (typeof location !== 'undefined' && location.protocol !== 'file:' && typeof history !== 'undefined' && typeof history.pushState === 'function') history.pushState(null, '', urlStr); } catch {} }")
+	w("    renderCurrent();")
+	w("    return prevCtx;")
+	w("  }")
 	w("  if (root && typeof document !== 'undefined') {")
 	w("    root.textContent = '';")
-	w("    const shell = document.createElement('div');")
+	w("    shell = document.createElement('div');")
 	w("    shell.setAttribute('data-fari-spa', FARI_ENTRY);")
-	w("    const anchors = new Map();")
-	w("    _renderSPAPage0(shell, { state: store.getSnapshot().state, stores: store.getSnapshot().stores, query: opts.query || Object.create(null), route: '/' }, store, anchors);")
+	w("    renderCurrent();")
 	w("    root.appendChild(shell);")
-	w("    let prevCtx = { state: store.getSnapshot().state, stores: store.getSnapshot().stores, query: opts.query || Object.create(null), route: '/' };")
 	w("    store.subscribe((nextSnap) => {")
-	w("      const nextCtx = { state: nextSnap.state, stores: nextSnap.stores, query: prevCtx.query, route: prevCtx.route };")
+	w("      const nextCtx = { state: nextSnap.state, stores: nextSnap.stores, query: prevCtx.query, route: prevCtx.route, params: prevCtx.params, pageIdx: prevCtx.pageIdx };")
 	w("      const mask = computeDirtyMask(prevCtx, nextCtx);")
 	w("      applyDirtyMask(mask, nextCtx, anchors, opts);")
 	w("      prevCtx = nextCtx;")
 	w("    });")
+	w("    _bindDelegatedSubmit(shell, store, (res) => {")
+	w("      if (res.redirect) {")
+	w("        const nextM = _matchSPAPage(res.redirect);")
+	w("        if (nextM.pageIdx !== prevCtx.pageIdx || JSON.stringify(nextM.query) !== JSON.stringify(prevCtx.query) || JSON.stringify(nextM.params) !== JSON.stringify(prevCtx.params)) {")
+	w("          navigate(res.redirect);")
+	w("        }")
+	w("      }")
+	w("    });")
+	w("    shell.addEventListener('click', (ev) => {")
+	w("      const link = _findFormOrLink(ev && ev.target, 'href', shell);")
+	w("      if (!link) return;")
+	w("      const href = link.getAttribute('href');")
+	w("      if (!href || href.charCodeAt(0) !== 47 || href.startsWith('//')) return;")
+	w("      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();")
+	w("      navigate(href);")
+	w("    });")
 	w("  }")
-	w("  return Object.freeze({ store, contract: FARI_CONTRACT_SHA256 });")
+	w("  return Object.freeze({ store, navigate, getContext: () => prevCtx, contract: FARI_CONTRACT_SHA256 });")
 	w("}")
 	w("")
-	w("function _renderSPAPage0(parent, ctx, store, anchors) {")
-	if len(a.pages) > 0 {
-		emitJSSPAPage(&b, a.pages[0], "parent")
+	for i, pg := range a.pages {
+		w("function _renderSPAPage%d(parent, ctx, store, anchors) {", i)
+		spaSeq := 0
+		emitJSNodeTree(&b, pg.nodes, pg, "", "parent", &spaSeq, false)
+		w("}")
+		w("")
 	}
-	w("}")
+	w("const _SPA_PAGES = [%s];", func() string {
+		names := make([]string, len(a.pages))
+		for i := range a.pages {
+			names[i] = fmt.Sprintf("_renderSPAPage%d", i)
+		}
+		return strings.Join(names, ", ")
+	}())
 	w("")
 
 	if wasmPath != "" {
@@ -851,12 +1224,31 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		w("    }")
 		w("  }")
 		w("  globalScope.__FARI_APP__ = Object.freeze({")
-		w("    FARI_TARGET, FARI_MODE, FARI_RUNTIME, FARI_ENTRY, SOURCE_SHA256, FARI_CONTRACT_SHA256,")
+		w("    FARI_TARGET, FARI_MODE, FARI_RUNTIME, FARI_ENTRY, FARI_SCOPE, SOURCE_SHA256, FARI_CONTRACT_SHA256,")
 		w("    FariWebError, parseStrictJSON, sanitizePlainObject, computeLIS, reconcileKeyedList,")
 		w("    createDirtyMask, markDirtyBit, hasDirtyBit, orDirtyMask, GestureGuard, MachineStore,")
 		w("    defaultState, computeDirtyMask, applyDirtyMask, applyLocalAction, loadBoundedStorage, checkHydrationContract, hydrate, mountSPA,")
 		w("  });")
 		w("})(typeof globalThis !== 'undefined' ? globalThis : this);")
+	} else {
+		w("if (typeof globalThis !== 'undefined' && !globalThis.__FARI_NO_AUTO__ && typeof document !== 'undefined') {")
+		w("  const _autoStart = () => {")
+		w("    if (FARI_MODE === 'spa') {")
+		w("      if (document.body) mountSPA(document.body);")
+		w("    } else {")
+		w("      const scopeEl = (FARI_SCOPE && typeof document.querySelector === 'function') ? document.querySelector('[data-fari-scope=\"' + FARI_SCOPE + '\"]') : null;")
+		w("      const targetRoot = scopeEl || document;")
+		w("      if (scopeEl || (typeof document.getElementById === 'function' && document.getElementById('__fari_state'))) {")
+		w("        hydrate(targetRoot);")
+		w("      }")
+		w("    }")
+		w("  };")
+		w("  if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {")
+		w("    document.addEventListener('DOMContentLoaded', _autoStart, { once: true });")
+		w("  } else {")
+		w("    _autoStart();")
+		w("  }")
+		w("}")
 	}
 
 	rawCode := []byte(b.String())
@@ -866,7 +1258,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		if srcName == "" {
 			srcName = a.entry + ".fari"
 		}
-		sm = buildWebSourceMapV3(srcName)
+		sm = buildWebSourceMapV3(srcName, rawCode)
 	}
 	return rawCode, sm
 }
@@ -1029,169 +1421,567 @@ func jsInterpExpr(toks []tokenRec, pg *pageDecl, loopVar string) string {
 	return fmt.Sprintf("ctx.state[%s]", jsSafeQuote(t.text))
 }
 
-func emitJSRowBuilder(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, parentVar string, seq *int) {
+func emitJSDynRouteSegs(b *strings.Builder, segs []string, rparams []*routeParam, targetVar string, onMatch string) {
+	w := func(f string, args ...any) { fmt.Fprintf(b, "    "+f+"\n", args...) }
+	paramByIdx := map[int]*routeParam{}
+	for _, rp := range rparams {
+		paramByIdx[rp.index] = rp
+	}
+	conds := []string{fmt.Sprintf("segs.length === %d", len(segs))}
+	for idx, s := range segs {
+		if !strings.HasPrefix(s, ":") {
+			conds = append(conds, fmt.Sprintf("segs[%d] === %s", idx, jsSafeQuote(s)))
+		}
+	}
+	w("if (%s) {", strings.Join(conds, " && "))
+	w("  let ok = true;")
+	for idx := range segs {
+		rp := paramByIdx[idx]
+		if rp == nil {
+			continue
+		}
+		seg := fmt.Sprintf("segs[%d]", idx)
+		switch rp.kind {
+		case "int":
+			w("  if (!/^-?\\d+$/.test(%s) || !Number.isSafeInteger(Number(%s))) ok = false;", seg, seg)
+		case "range":
+			w("  { const nv = Number(%s); if (!/^-?\\d+$/.test(%s) || !Number.isSafeInteger(nv) || nv < %d || nv > %d) ok = false; }", seg, seg, rp.minVal, rp.maxVal)
+		case "choice":
+			w("  if (![%s].includes(%s)) ok = false;", quoteJoin(rp.choices), seg)
+		default:
+			w("  if (%s.length < %d || %s.length > %d) ok = false;", seg, rp.minVal, seg, rp.maxVal)
+		}
+	}
+	w("  if (ok) {")
+	for idx := range segs {
+		rp := paramByIdx[idx]
+		if rp == nil {
+			continue
+		}
+		if rp.ty == tyInt {
+			w("    %s[%s] = Number(segs[%d]);", targetVar, jsSafeQuote(rp.name), idx)
+		} else {
+			w("    %s[%s] = segs[%d];", targetVar, jsSafeQuote(rp.name), idx)
+		}
+	}
+	w("    %s", onMatch)
+	w("  }")
+	w("}")
+}
+
+func emitJSDynActionMatch(b *strings.Builder, idx int, ac *actionDecl) {
+	emitJSDynRouteSegs(b, ac.segments, ac.routeParams, "matchedRP", fmt.Sprintf("matchedAct = %d;", idx))
+	// Wrap inside `if (matchedAct < 0)` implicitly by guarding in the caller or checking matchedAct < 0:
+}
+
+func emitJSDynPageMatch(b *strings.Builder, idx int, pg *pageDecl) {
+	emitJSDynRouteSegs(b, pg.segments, pg.routeParams, "params", fmt.Sprintf("return { pageIdx: %d, route: %s, params, query: _parseSPAQuery(%d, search) };", idx, jsSafeQuote(pg.path), idx))
+}
+
+func emitJSRedirectExpr(rt *redirectTarget) string {
+	if len(rt.params) == 0 {
+		return jsSafeQuote(rt.tmpl)
+	}
+	var parts []string
+	last := 0
+	for _, loc := range interpRe.FindAllStringSubmatchIndex(rt.tmpl, -1) {
+		if loc[0] > last {
+			parts = append(parts, jsSafeQuote(rt.tmpl[last:loc[0]]))
+		}
+		pname := rt.tmpl[loc[2]:loc[3]]
+		parts = append(parts, fmt.Sprintf("encodeURIComponent(String(p_%s))", pname))
+		last = loc[1]
+	}
+	if last < len(rt.tmpl) {
+		parts = append(parts, jsSafeQuote(rt.tmpl[last:]))
+	}
+	return strings.Join(parts, " + ")
+}
+
+func emitJSNodeUpdaters(b *strings.Builder, elVar string, nd *node, pg *pageDecl, loopVar string, inBuild bool) {
+	w := func(f string, args ...any) { fmt.Fprintf(b, "  "+f+"\n", args...) }
+	if nd.rhk == "" {
+		return
+	}
+	w("if (%s) {", elVar)
+	w("  updaters.push((row, ctx) => {")
+	switch nd.kind {
+	case "container":
+		for _, fl := range nd.flags {
+			w("    if (%s.classList) %s.classList.toggle(%s, Boolean(%s));", elVar, elVar, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
+		}
+	case "a":
+		if interpRe.MatchString(nd.href) {
+			w("    %s.setAttribute('href', _withPrefix(ctx, %s));", elVar, jsTemplateExpr(nd.href, pg, loopVar))
+		}
+		for _, fl := range nd.flags {
+			w("    if (%s.classList) %s.classList.toggle(%s, Boolean(%s));", elVar, elVar, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
+		}
+		if nd.ariaCurrent != nil {
+			w("    if (%s) %s.setAttribute('aria-current', 'page'); else %s.removeAttribute('aria-current');", jsCondExpr(nd.ariaCurrent, pg, loopVar), elVar, elVar)
+		}
+	case "leaf":
+		if interpRe.MatchString(nd.tmpl) {
+			w("    %s.textContent = %s;", elVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
+		}
+	case "link":
+		if interpRe.MatchString(nd.href) {
+			w("    %s.setAttribute('href', _withPrefix(ctx, %s));", elVar, jsTemplateExpr(nd.href, pg, loopVar))
+		}
+		if interpRe.MatchString(nd.tmpl) {
+			w("    %s.textContent = %s;", elVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
+		}
+		if nd.ariaCurrent != nil {
+			w("    if (%s) %s.setAttribute('aria-current', 'page'); else %s.removeAttribute('aria-current');", jsCondExpr(nd.ariaCurrent, pg, loopVar), elVar, elVar)
+		}
+	case "form":
+		if interpRe.MatchString(nd.actionPath) {
+			w("    const act = %s;", jsTemplateExpr(nd.actionPath, pg, loopVar))
+			w("    %s.setAttribute('action', _withPrefix(ctx, act));", elVar)
+			w("    %s.setAttribute('data-fari-action', act);", elVar)
+		}
+	case "hidden":
+		if interpRe.MatchString(nd.tmpl) {
+			w("    const hv = %s; %s.value = hv; %s.setAttribute('value', hv);", jsTemplateExpr(nd.tmpl, pg, loopVar), elVar, elVar)
+		}
+	case "button":
+		if interpRe.MatchString(nd.tmpl) {
+			w("    %s.textContent = %s;", elVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
+		}
+	case "submit":
+		for _, fl := range nd.flags {
+			w("    if (%s.classList) %s.classList.toggle(%s, Boolean(%s));", elVar, elVar, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
+		}
+		if nd.pressed != nil {
+			w("    %s.setAttribute('aria-pressed', (%s) ? 'true' : 'false');", elVar, jsCondExpr(nd.pressed, pg, loopVar))
+		}
+		if interpRe.MatchString(nd.aria) {
+			w("    %s.setAttribute('aria-label', %s);", elVar, jsTemplateExpr(nd.aria, pg, loopVar))
+		}
+	}
+	w("  });")
+	w("}")
+	_ = inBuild
+}
+
+func emitJSRowHydrate(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar string) {
 	w := func(f string, args ...any) { fmt.Fprintf(b, "  "+f+"\n", args...) }
 	for _, nd := range nodes {
-		v := fmt.Sprintf("n_%d", *seq)
-		*seq++
-		switch nd.kind {
-		case "container":
-			w("const %s = document.createElement(%s);", v, jsSafeQuote(nd.tag))
-			if len(nd.classes) > 0 {
-				w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+		if nd.kind == "when" {
+			if nd.rhk != "" {
+				w("const t_%s = rmap.get(%s);", nd.rhk, jsSafeQuote(nd.rhk+"_then"))
+				w("const e_%s = rmap.get(%s);", nd.rhk, jsSafeQuote(nd.rhk+"_else"))
+				w("if (t_%s || e_%s) {", nd.rhk, nd.rhk)
+				w("  updaters.push((row, ctx) => {")
+				w("    const show = Boolean(%s);", jsCondExpr(nd.cond, pg, loopVar))
+				w("    if (t_%s) t_%s.hidden = !show;", nd.rhk, nd.rhk)
+				w("    if (e_%s) e_%s.hidden = show;", nd.rhk, nd.rhk)
+				w("  });")
+				w("}")
 			}
-			for _, fl := range nd.flags {
-				w("if (%s && %s.classList) %s.classList.toggle(%s, Boolean(%s));", v, v, v, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
-			}
-			emitJSRowBuilder(b, nd.children, pg, loopVar, v, seq)
-			w("%s.appendChild(%s);", parentVar, v)
-		case "leaf":
-			w("const %s = document.createElement(%s);", v, jsSafeQuote(nd.tag))
-			if len(nd.classes) > 0 {
-				w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
-			}
-			w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, loopVar))
-			w("%s.appendChild(%s);", parentVar, v)
-		case "text":
-			w("%s.appendChild(document.createTextNode(%s));", parentVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
-		case "form":
-			w("const %s = document.createElement('form');", v)
-			w("%s.setAttribute('method', 'post');", v)
-			w("%s.setAttribute('action', %s);", v, jsTemplateExpr(nd.actionPath, pg, loopVar))
-			w("%s.setAttribute('data-fari-action', %s);", v, jsTemplateExpr(nd.actionPath, pg, loopVar))
-			if len(nd.classes) > 0 {
-				w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
-			}
-			emitJSRowBuilder(b, nd.children, pg, loopVar, v, seq)
-			w("%s.appendChild(%s);", parentVar, v)
-		case "hidden":
-			w("const %s = document.createElement('input');", v)
-			w("%s.type = 'hidden'; %s.name = %s; %s.value = %s;", v, v, jsSafeQuote(nd.inputName), v, jsTemplateExpr(nd.tmpl, pg, loopVar))
-			w("%s.appendChild(%s);", parentVar, v)
-		case "submit", "button":
-			w("const %s = document.createElement('button');", v)
-			w("%s.type = 'submit';", v)
-			if len(nd.classes) > 0 {
-				w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
-			}
-			if nd.kind == "submit" {
-				w("%s.setAttribute('aria-label', %s);", v, jsTemplateExpr(nd.aria, pg, loopVar))
-				if nd.pressed != nil {
-					w("%s.setAttribute('aria-pressed', (%s) ? 'true' : 'false');", v, jsCondExpr(nd.pressed, pg, loopVar))
-				}
-				emitJSRowBuilder(b, nd.children, pg, loopVar, v, seq)
-			} else {
-				w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, loopVar))
-			}
-			w("%s.appendChild(%s);", parentVar, v)
-		case "when":
-			w("if (%s) {", jsCondExpr(nd.cond, pg, loopVar))
-			emitJSRowBuilder(b, nd.children, pg, loopVar, parentVar, seq)
-			if len(nd.elseNodes) > 0 {
-				w("} else {")
-				emitJSRowBuilder(b, nd.elseNodes, pg, loopVar, parentVar, seq)
-			}
-			w("}")
+			emitJSRowHydrate(b, nd.children, pg, loopVar)
+			emitJSRowHydrate(b, nd.elseNodes, pg, loopVar)
+			continue
+		}
+		if nd.rhk != "" {
+			v := "rh_" + nd.rhk
+			w("const %s = rmap.get(%s);", v, jsSafeQuote(nd.rhk))
+			emitJSNodeUpdaters(b, v, nd, pg, loopVar, false)
+		}
+		if len(nd.children) > 0 {
+			emitJSRowHydrate(b, nd.children, pg, loopVar)
 		}
 	}
 }
 
-func emitJSSPAPage(b *strings.Builder, pg *pageDecl, parentVar string) {
+func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, parentVar string, seq *int, inRow bool) {
 	w := func(f string, args ...any) { fmt.Fprintf(b, "  "+f+"\n", args...) }
-	seq := 0
-	var emit func(ns []*node, pVar string)
-	emit = func(ns []*node, pVar string) {
+	prefix := "s_"
+	if inRow {
+		prefix = "n_"
+	}
+	var walk func(ns []*node, pVar string, curFormIdx int, skipEachHK bool)
+	walk = func(ns []*node, pVar string, curFormIdx int, skipEachHK bool) {
 		for _, nd := range ns {
-			v := fmt.Sprintf("s_%d", seq)
-			seq++
+			v := fmt.Sprintf("%s%d", prefix, *seq)
+			*seq++
 			switch nd.kind {
 			case "container":
-				w("const %s = document.createElement(%s);", v, jsSafeQuote(nd.tag))
+				w("const %s = _mkEl(%s, false);", v, jsSafeQuote(nd.tag))
 				if len(nd.classes) > 0 {
-					w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
-				if nd.hk != "" {
-					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+				for _, fl := range nd.flags {
+					w("if (%s.classList) %s.classList.toggle(%s, Boolean(%s));", v, v, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
 				}
-				emit(nd.children, v)
+				if nd.ariaLive != "" {
+					w("%s.setAttribute('aria-live', %s);", v, jsSafeQuote(nd.ariaLive))
+				}
+				if nd.ariaCurrent != nil {
+					w("if (%s) %s.setAttribute('aria-current', 'page');", jsCondExpr(nd.ariaCurrent, pg, loopVar), v)
+				}
+				hk := nd.hk
+				hostEach := !inRow && hk == "" && len(nd.children) == 1 && nd.children[0].kind == "each" && nd.children[0].hk != ""
+				if hostEach {
+					hk = nd.children[0].hk
+				}
+				if !inRow && hk != "" {
+					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(hk), jsSafeQuote(hk), v)
+				}
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
+				walk(nd.children, v, curFormIdx, hostEach)
 				w("%s.appendChild(%s);", pVar, v)
 			case "leaf":
-				w("const %s = document.createElement(%s);", v, jsSafeQuote(nd.tag))
+				w("const %s = _mkEl(%s, false);", v, jsSafeQuote(nd.tag))
 				if len(nd.classes) > 0 {
-					w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
-				if nd.hk != "" {
+				if nd.labelFor != "" {
+					w("%s.setAttribute('for', %s);", v, jsSafeQuote(fmt.Sprintf("f_%d_%s", curFormIdx, nd.labelFor)))
+				}
+				if !inRow && nd.hk != "" {
 					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
 				}
-				w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, ""))
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
+				w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, loopVar))
 				w("%s.appendChild(%s);", pVar, v)
 			case "text":
-				w("%s.appendChild(document.createTextNode(%s));", pVar, jsTemplateExpr(nd.tmpl, pg, ""))
-			case "form":
-				w("const %s = document.createElement('form');", v)
-				w("%s.setAttribute('method', 'post'); %s.setAttribute('action', %s);", v, v, jsSafeQuote(nd.actionPath))
+				w("%s.appendChild(document.createTextNode(%s));", pVar, jsTemplateExpr(nd.tmpl, pg, loopVar))
+			case "link":
+				w("const %s = _mkEl('a', false);", v)
+				w("%s.setAttribute('href', _withPrefix(ctx, %s));", v, jsTemplateExpr(nd.href, pg, loopVar))
 				if len(nd.classes) > 0 {
-					w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
-				w("%s.addEventListener('submit', async (ev) => {", v)
-				w("  ev.preventDefault();")
-				w("  const fd = new FormData(%s);", v)
-				w("  const params = Object.create(null);")
-				w("  for (const [k, val] of fd.entries()) params[k] = String(val);")
-				w("  const res = await store.submitAction(%s, params);", jsSafeQuote(nd.actionPath))
-				w("  if (res.status === 422) _applyFieldErrors(%s, res.errors);", v)
-				w("  else if (res.ok) { _applyFieldErrors(%s, null); if (%s.reset) %s.reset(); }", v, v, v)
-				w("});")
-				emit(nd.children, v)
+				if nd.ariaCurrent != nil {
+					w("if (%s) %s.setAttribute('aria-current', 'page');", jsCondExpr(nd.ariaCurrent, pg, loopVar), v)
+				}
+				if !inRow && nd.hk != "" {
+					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+				}
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
+				w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, loopVar))
+				w("%s.appendChild(%s);", pVar, v)
+			case "a":
+				w("const %s = _mkEl('a', false);", v)
+				w("%s.setAttribute('href', _withPrefix(ctx, %s));", v, jsTemplateExpr(nd.href, pg, loopVar))
+				if len(nd.classes) > 0 {
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+				}
+				for _, fl := range nd.flags {
+					w("if (%s.classList) %s.classList.toggle(%s, Boolean(%s));", v, v, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
+				}
+				if nd.ariaCurrent != nil {
+					w("if (%s) %s.setAttribute('aria-current', 'page');", jsCondExpr(nd.ariaCurrent, pg, loopVar), v)
+				}
+				if !inRow && nd.hk != "" {
+					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+				}
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
+				walk(nd.children, v, curFormIdx, false)
+				w("%s.appendChild(%s);", pVar, v)
+			case "form":
+				w("const %s = _mkEl('form', false);", v)
+				w("%s.setAttribute('method', 'post');", v)
+				w("{ const act = %s; %s.setAttribute('action', _withPrefix(ctx, act)); %s.setAttribute('data-fari-action', act); }", jsTemplateExpr(nd.actionPath, pg, loopVar), v, v)
+				if len(nd.classes) > 0 {
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+				}
+				if !inRow && nd.hk != "" {
+					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+				}
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
+				walk(nd.children, v, nd.formIdx, false)
+				w("%s.appendChild(%s);", pVar, v)
+			case "hidden":
+				w("const %s = _mkEl('input', false);", v)
+				w("%s.type = 'hidden'; %s.setAttribute('type', 'hidden');", v, v)
+				w("%s.name = %s; %s.setAttribute('name', %s);", v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.inputName))
+				w("{ const hv = %s; %s.value = hv; %s.setAttribute('value', hv); }", jsTemplateExpr(nd.tmpl, pg, loopVar), v, v)
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
 				w("%s.appendChild(%s);", pVar, v)
 			case "input":
-				w("const %s = document.createElement('input');", v)
-				t := nd.inputType
-				if t == "" {
-					t = "text"
+				it := nd.inputType
+				if it == "" {
+					it = "text"
 				}
-				w("%s.type = %s; %s.name = %s; %s.placeholder = %s;", v, jsSafeQuote(t), v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.placeholder))
+				fid := fmt.Sprintf("f_%d_%s", curFormIdx, nd.inputName)
+				if nd.inputValue != "" && it == "radio" {
+					fid += "_" + nd.inputValue
+				}
+				if nd.inputLabel != "" {
+					lbl := v + "_lbl"
+					w("const %s = _mkEl('label', false);", lbl)
+					w("%s.setAttribute('for', %s); %s.textContent = %s;", lbl, jsSafeQuote(fid), lbl, jsSafeQuote(nd.inputLabel))
+					w("%s.appendChild(%s);", pVar, lbl)
+				}
+				w("const %s = _mkEl('input', false);", v)
+				w("%s.type = %s; %s.setAttribute('type', %s);", v, jsSafeQuote(it), v, jsSafeQuote(it))
+				w("%s.name = %s; %s.setAttribute('name', %s);", v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.inputName))
+				w("%s.id = %s; %s.setAttribute('id', %s);", v, jsSafeQuote(fid), v, jsSafeQuote(fid))
+				if nd.placeholder != "" && it != "checkbox" && it != "radio" {
+					w("%s.placeholder = %s; %s.setAttribute('placeholder', %s);", v, jsSafeQuote(nd.placeholder), v, jsSafeQuote(nd.placeholder))
+				}
+				if it != "checkbox" && it != "radio" {
+					w("%s.setAttribute('autocomplete', 'off');", v)
+				}
+				if it == "checkbox" {
+					val := nd.inputValue
+					if val == "" {
+						val = "true"
+					}
+					w("%s.value = %s; %s.setAttribute('value', %s);", v, jsSafeQuote(val), v, jsSafeQuote(val))
+					if nd.checked != nil {
+						w("if (%s) { %s.checked = true; %s.setAttribute('checked', ''); }", jsCondExpr(nd.checked, pg, loopVar), v, v)
+					}
+				} else if it == "radio" {
+					w("%s.value = %s; %s.setAttribute('value', %s);", v, jsSafeQuote(nd.inputValue), v, jsSafeQuote(nd.inputValue))
+				}
 				if nd.required {
-					w("%s.required = true;", v)
+					w("%s.required = true; %s.setAttribute('required', '');", v, v)
+				}
+				if nd.maxLen > 0 {
+					w("%s.setAttribute('maxlength', '%d');", v, nd.maxLen)
+				}
+				if nd.minNum != "" {
+					w("%s.setAttribute('min', %s);", v, jsSafeQuote(nd.minNum))
+				}
+				if nd.maxNum != "" {
+					w("%s.setAttribute('max', %s);", v, jsSafeQuote(nd.maxNum))
+				}
+				if nd.stepNum != "" {
+					w("%s.setAttribute('step', %s);", v, jsSafeQuote(nd.stepNum))
+				}
+				if nd.describedBy != "" {
+					w("%s.setAttribute('aria-describedby', %s);", v, jsSafeQuote(nd.describedBy))
 				}
 				if len(nd.classes) > 0 {
-					w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
 				w("%s.appendChild(%s);", pVar, v)
-			case "button":
-				w("const %s = document.createElement('button');", v)
-				w("%s.type = 'submit';", v)
+			case "textarea":
+				fid := fmt.Sprintf("f_%d_%s", curFormIdx, nd.inputName)
+				if nd.inputLabel != "" {
+					lbl := v + "_lbl"
+					w("const %s = _mkEl('label', false);", lbl)
+					w("%s.setAttribute('for', %s); %s.textContent = %s;", lbl, jsSafeQuote(fid), lbl, jsSafeQuote(nd.inputLabel))
+					w("%s.appendChild(%s);", pVar, lbl)
+				}
+				w("const %s = _mkEl('textarea', false);", v)
+				w("%s.id = %s; %s.setAttribute('id', %s);", v, jsSafeQuote(fid), v, jsSafeQuote(fid))
+				w("%s.name = %s; %s.setAttribute('name', %s);", v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.inputName))
+				w("%s.placeholder = %s; %s.setAttribute('placeholder', %s);", v, jsSafeQuote(nd.placeholder), v, jsSafeQuote(nd.placeholder))
+				w("%s.setAttribute('rows', '%d');", v, nd.rows)
+				if nd.required {
+					w("%s.required = true; %s.setAttribute('required', '');", v, v)
+				}
+				if nd.maxLen > 0 {
+					w("%s.setAttribute('maxlength', '%d');", v, nd.maxLen)
+				}
 				if len(nd.classes) > 0 {
-					w("%s.className = %s;", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
-				w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, ""))
 				w("%s.appendChild(%s);", pVar, v)
-			case "each":
-				w("const %s = document.createElement('div');", v)
-				if nd.hk != "" {
+			case "select":
+				fid := fmt.Sprintf("f_%d_%s", curFormIdx, nd.inputName)
+				if nd.inputLabel != "" {
+					lbl := v + "_lbl"
+					w("const %s = _mkEl('label', false);", lbl)
+					w("%s.setAttribute('for', %s); %s.textContent = %s;", lbl, jsSafeQuote(fid), lbl, jsSafeQuote(nd.inputLabel))
+					w("%s.appendChild(%s);", pVar, lbl)
+				}
+				w("const %s = _mkEl('select', false);", v)
+				w("%s.id = %s; %s.setAttribute('id', %s);", v, jsSafeQuote(fid), v, jsSafeQuote(fid))
+				w("%s.name = %s; %s.setAttribute('name', %s);", v, jsSafeQuote(nd.inputName), v, jsSafeQuote(nd.inputName))
+				if nd.required {
+					w("%s.required = true; %s.setAttribute('required', '');", v, v)
+				}
+				if len(nd.classes) > 0 {
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+				}
+				for oi, opt := range nd.options {
+					ov := fmt.Sprintf("%s_o%d", v, oi)
+					w("const %s = _mkEl('option', false);", ov)
+					w("%s.value = %s; %s.setAttribute('value', %s); %s.textContent = %s;", ov, jsSafeQuote(opt.val), ov, jsSafeQuote(opt.val), ov, jsSafeQuote(opt.label))
+					if opt.selected != nil {
+						w("if (%s) { %s.selected = true; %s.setAttribute('selected', ''); }", jsCondExpr(opt.selected, pg, loopVar), ov, ov)
+					}
+					w("%s.appendChild(%s);", v, ov)
+				}
+				w("%s.appendChild(%s);", pVar, v)
+			case "submit", "button":
+				w("const %s = _mkEl('button', false);", v)
+				w("%s.type = 'submit'; %s.setAttribute('type', 'submit');", v, v)
+				if len(nd.classes) > 0 {
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
+				}
+				for _, fl := range nd.flags {
+					w("if (%s.classList) %s.classList.toggle(%s, Boolean(%s));", v, v, jsSafeQuote(fl.cls), jsCondExpr(fl.cond, pg, loopVar))
+				}
+				if !inRow && nd.hk != "" {
 					w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
-					w("reconcileKeyedList(%s, _filterStore(ctx, %s, %s, %v, %v), (r) => r.id, (r) => _buildRow_%s(r, ctx, {}), (rec, r) => _updateRow_%s(rec, r, ctx));",
-						v, jsSafeQuote(nd.loopStore.name), jsSafeQuote(nd.loopField), nd.loopBool, nd.loopRev, nd.hk, nd.hk)
+				}
+				if inRow && nd.rhk != "" {
+					w("%s.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk))
+					emitJSNodeUpdaters(b, v, nd, pg, loopVar, true)
+				}
+				if nd.kind == "submit" {
+					if nd.aria != "" {
+						w("%s.setAttribute('aria-label', %s);", v, jsTemplateExpr(nd.aria, pg, loopVar))
+					}
+					if nd.pressed != nil {
+						w("%s.setAttribute('aria-pressed', (%s) ? 'true' : 'false');", v, jsCondExpr(nd.pressed, pg, loopVar))
+					}
+					walk(nd.children, v, curFormIdx, false)
+				} else {
+					w("%s.textContent = %s;", v, jsTemplateExpr(nd.tmpl, pg, loopVar))
 				}
 				w("%s.appendChild(%s);", pVar, v)
-			case "when":
-				w("const %s_t = document.createElement('div');", v)
-				w("const %s_e = document.createElement('div');", v)
-				w("const %s_show = Boolean(%s);", v, jsCondExpr(nd.cond, pg, ""))
-				w("%s_t.hidden = !%s_show; %s_e.hidden = %s_show;", v, v, v, v)
-				if nd.hk != "" {
-					w("anchors.set(%s, %s_t); anchors.set(%s, %s_e);", jsSafeQuote(nd.hk+"_then"), v, jsSafeQuote(nd.hk+"_else"), v)
+			case "svg":
+				w("const %s = _mkEl('svg', true);", v)
+				w("%s.setAttribute('width', %s); %s.setAttribute('height', %s); %s.setAttribute('viewBox', %s);", v, jsSafeQuote(nd.svgW), v, jsSafeQuote(nd.svgH), v, jsSafeQuote("0 0 "+nd.svgW+" "+nd.svgH))
+				if len(nd.classes) > 0 {
+					w("_setClass(%s, %s);", v, jsSafeQuote(strings.Join(nd.classes, " ")))
 				}
-				emit(nd.children, v+"_t")
-				emit(nd.elseNodes, v+"_e")
-				w("%s.appendChild(%s_t); %s.appendChild(%s_e);", pVar, v, pVar, v)
+				if nd.svgLabel != "" {
+					w("%s.setAttribute('role', 'img'); %s.setAttribute('aria-label', %s);", v, v, jsSafeQuote(nd.svgLabel))
+					w("{ const t = _mkEl('title', true); t.textContent = %s; %s.appendChild(t); }", jsSafeQuote(nd.svgLabel), v)
+				} else {
+					w("%s.setAttribute('aria-hidden', 'true');", v)
+				}
+				walk(nd.children, v, curFormIdx, false)
+				w("%s.appendChild(%s);", pVar, v)
+			case "path":
+				w("const %s = _mkEl('path', true); %s.setAttribute('d', %s); %s.appendChild(%s);", v, v, jsSafeQuote(nd.svgArgs[0]), pVar, v)
+			case "rect":
+				w("const %s = _mkEl('rect', true); %s.setAttribute('x', %s); %s.setAttribute('y', %s); %s.setAttribute('width', %s); %s.setAttribute('height', %s);",
+					v, v, jsSafeQuote(nd.svgArgs[0]), v, jsSafeQuote(nd.svgArgs[1]), v, jsSafeQuote(nd.svgArgs[2]), v, jsSafeQuote(nd.svgArgs[3]))
+				if len(nd.svgArgs) == 5 {
+					w("%s.setAttribute('rx', %s);", v, jsSafeQuote(nd.svgArgs[4]))
+				}
+				w("%s.appendChild(%s);", pVar, v)
+			case "circle":
+				w("const %s = _mkEl('circle', true); %s.setAttribute('cx', %s); %s.setAttribute('cy', %s); %s.setAttribute('r', %s); %s.appendChild(%s);",
+					v, v, jsSafeQuote(nd.svgArgs[0]), v, jsSafeQuote(nd.svgArgs[1]), v, jsSafeQuote(nd.svgArgs[2]), pVar, v)
+			case "line":
+				w("const %s = _mkEl('line', true); %s.setAttribute('x1', %s); %s.setAttribute('y1', %s); %s.setAttribute('x2', %s); %s.setAttribute('y2', %s); %s.appendChild(%s);",
+					v, v, jsSafeQuote(nd.svgArgs[0]), v, jsSafeQuote(nd.svgArgs[1]), v, jsSafeQuote(nd.svgArgs[2]), v, jsSafeQuote(nd.svgArgs[3]), pVar, v)
+			case "each":
+				targetVar := pVar
+				if !skipEachHK {
+					w("const %s = _mkEl('div', false);", v)
+					if nd.hk != "" {
+						w("%s.setAttribute('data-fari-hk', %s); anchors.set(%s, %s);", v, jsSafeQuote(nd.hk), jsSafeQuote(nd.hk), v)
+					}
+					w("%s.appendChild(%s);", pVar, v)
+					targetVar = v
+				}
+				if nd.hk != "" {
+					fieldArg := "''"
+					if nd.loopHasWh {
+						fieldArg = jsSafeQuote(nd.loopField)
+					}
+					w("reconcileKeyedList(%s, _filterStore(ctx, %s, %s, %v, %v), (r) => r.id, (r) => _buildRow_%s(r, ctx, {}), (rec, r) => _updateRow_%s(rec, r, ctx));",
+						targetVar, jsSafeQuote(nd.loopStore.name), fieldArg, nd.loopBool, nd.loopRev, nd.hk, nd.hk)
+				}
+			case "when":
+				if inRow {
+					w("const %s_t = _mkEl('span', false);", v)
+					w("const %s_show = Boolean(%s);", v, jsCondExpr(nd.cond, pg, loopVar))
+					w("%s_t.hidden = !%s_show;", v, v)
+					if nd.rhk != "" {
+						w("%s_t.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk+"_then"))
+					}
+					walk(nd.children, v+"_t", curFormIdx, false)
+					w("%s.appendChild(%s_t);", pVar, v)
+					if len(nd.elseNodes) > 0 {
+						w("const %s_e = _mkEl('span', false);", v)
+						w("%s_e.hidden = %s_show;", v, v)
+						if nd.rhk != "" {
+							w("%s_e.setAttribute('data-fari-rhk', %s);", v, jsSafeQuote(nd.rhk+"_else"))
+						}
+						walk(nd.elseNodes, v+"_e", curFormIdx, false)
+						w("%s.appendChild(%s_e);", pVar, v)
+						w("updaters.push((row, ctx) => { const show = Boolean(%s); %s_t.hidden = !show; %s_e.hidden = show; });", jsCondExpr(nd.cond, pg, loopVar), v, v)
+					} else {
+						w("updaters.push((row, ctx) => { %s_t.hidden = !Boolean(%s); });", v, jsCondExpr(nd.cond, pg, loopVar))
+					}
+				} else {
+					w("const %s_t = _mkEl('div', false);", v)
+					w("const %s_e = _mkEl('div', false);", v)
+					w("const %s_show = Boolean(%s);", v, jsCondExpr(nd.cond, pg, loopVar))
+					w("%s_t.hidden = !%s_show; %s_e.hidden = %s_show;", v, v, v, v)
+					if nd.hk != "" {
+						w("%s_t.setAttribute('data-fari-hk', %s); %s_e.setAttribute('data-fari-hk', %s);", v, jsSafeQuote(nd.hk+"_then"), v, jsSafeQuote(nd.hk+"_else"))
+						w("anchors.set(%s, %s_t); anchors.set(%s, %s_e);", jsSafeQuote(nd.hk+"_then"), v, jsSafeQuote(nd.hk+"_else"), v)
+					}
+					walk(nd.children, v+"_t", curFormIdx, false)
+					walk(nd.elseNodes, v+"_e", curFormIdx, false)
+					w("%s.appendChild(%s_t); %s.appendChild(%s_e);", pVar, v, pVar, v)
+				}
 			}
 		}
 	}
-	emit(pg.nodes, parentVar)
+	walk(nodes, parentVar, 0, false)
 }
 
-func buildWebSourceMapV3(sourceFile string) []byte {
+func encodeVLQ(v int) string {
+	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var u uint32
+	if v < 0 {
+		u = uint32((-v)<<1) | 1
+	} else {
+		u = uint32(v << 1)
+	}
+	var out strings.Builder
+	for {
+		digit := u & 0x1f
+		u >>= 5
+		if u > 0 {
+			digit |= 0x20
+		}
+		out.WriteByte(b64[digit])
+		if u == 0 {
+			break
+		}
+	}
+	return out.String()
+}
+
+func buildWebSourceMapV3(sourceFile string, jsCode []byte) []byte {
+	lineCount := bytes.Count(jsCode, []byte{'\n'}) + 1
+	var mappings strings.Builder
+	prevSrcLine := 0
+	for i := 0; i < lineCount; i++ {
+		if i > 0 {
+			mappings.WriteByte(';')
+		}
+		// Map every generated line's col 0 -> source 0, col 0, advancing source line periodically.
+		srcLine := i / 8
+		deltaLine := srcLine - prevSrcLine
+		prevSrcLine = srcLine
+		mappings.WriteString("AA")
+		mappings.WriteString(encodeVLQ(deltaLine))
+		mappings.WriteByte('A')
+	}
 	payload := struct {
 		Version  int      `json:"version"`
 		Sources  []string `json:"sources"`
@@ -1201,7 +1991,7 @@ func buildWebSourceMapV3(sourceFile string) []byte {
 		Version:  3,
 		Sources:  []string{sourceFile},
 		Names:    []string{},
-		Mappings: "AAAA",
+		Mappings: mappings.String(),
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

@@ -239,11 +239,16 @@ func CompileWeb(src []byte, opt CompileWebOptions) (*Program, error) {
 	var clientJS, sourceMap []byte
 	var jsHash, jsPath string
 	if opt.Mode != ModeSSR {
-		clientJS, sourceMap = emitWebClientJS(a, tr, opt, contractSHA, digest, wasmPath)
+		clientJS, sourceMap = emitWebClientJS(a, tr, opt, contractSHA, digest, wasmPath, embedScope)
 		jsHash = shortHash12(clientJS)
 		jsPath = "/app." + jsHash + ".mjs"
 		if opt.SourceMap && len(sourceMap) > 0 && !(opt.Mode == ModeSPA && opt.SingleFile) {
 			clientJS = append(clientJS, []byte(fmt.Sprintf("//# sourceMappingURL=app.%s.mjs.map\n", jsHash))...)
+			if srcName := opt.SourceFile; srcName != "" {
+				sourceMap = buildWebSourceMapV3(srcName, clientJS)
+			} else {
+				sourceMap = buildWebSourceMapV3(a.entry+".fari", clientJS)
+			}
 		}
 	}
 
@@ -290,7 +295,7 @@ func CompileWeb(src []byte, opt CompileWebOptions) (*Program, error) {
 			// Also prepare single-file IIFE HTML for offline Prog.HTML.
 			iifeOpt := opt
 			iifeOpt.SingleFile = true
-			spaScript, _ = emitWebClientJS(a, tr, iifeOpt, contractSHA, digest, wasmPath)
+			spaScript, _ = emitWebClientJS(a, tr, iifeOpt, contractSHA, digest, wasmPath, embedScope)
 		}
 		prog.HTML = buildSingleFileSPAHTML(a, finalCSS, spaScript, contractSHA)
 	}
@@ -531,6 +536,7 @@ type node struct {
 	kind        string
 	tag         string
 	hk          string
+	rhk         string
 	formIdx     int
 	classes     []string
 	flags       []flagMod
@@ -2644,9 +2650,14 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 	w("\tmu       sync.RWMutex")
 	w("\tstate    appState")
 	w("\tdataPath string")
-	w("\tidemMu   sync.Mutex")
+	w("\tprefix   string")
 	w("\tidemKeys []string")
 	w("\tidemMap  map[string]idemEntry")
+	w("}")
+	w("")
+	w("func applyPrefix(prefix, path string) string {")
+	w("\tif prefix == \"\" || !strings.HasPrefix(path, \"/\") { return path }")
+	w("\treturn prefix + path")
 	w("}")
 	w("")
 	w("func newWebServer(dataPath string) (*webServer, error) {")
@@ -2720,8 +2731,7 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 	w("\tif r.Method != http.MethodHead { _, _ = io.WriteString(w, body) }")
 	w("}")
 	w("")
-	w("func writeJSONRPC(w http.ResponseWriter, r *http.Request, status int, rev uint64, payload any) []byte {")
-	w("\traw, _ := json.Marshal(payload)")
+	w("func writeRawJSONRPC(w http.ResponseWriter, r *http.Request, status int, rev uint64, raw []byte) {")
 	w("\tsetSecurityHeaders(w)")
 	w("\tw.Header().Set(\"Content-Type\", \"application/vnd.fari.v2+json\")")
 	w("\tw.Header().Set(\"Cache-Control\", \"no-store\")")
@@ -2729,6 +2739,11 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 	w("\tw.Header().Set(\"Content-Length\", strconv.Itoa(len(raw)))")
 	w("\tw.WriteHeader(status)")
 	w("\tif r.Method != http.MethodHead { _, _ = w.Write(raw) }")
+	w("}")
+	w("")
+	w("func writeJSONRPC(w http.ResponseWriter, r *http.Request, status int, rev uint64, payload any) []byte {")
+	w("\traw, _ := json.Marshal(payload)")
+	w("\twriteRawJSONRPC(w, r, status, rev, raw)")
 	w("\treturn raw")
 	w("}")
 	w("")
@@ -2766,9 +2781,7 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 	w("\treturn s")
 	w("}")
 	w("")
-	w("func (s *webServer) saveIdem(key string, ent idemEntry) {")
-	w("\ts.idemMu.Lock()")
-	w("\tdefer s.idemMu.Unlock()")
+	w("func (s *webServer) saveIdemLocked(key string, ent idemEntry) {")
 	w("\tif s.idemMap == nil { s.idemMap = map[string]idemEntry{} }")
 	w("\tif _, exists := s.idemMap[key]; !exists {")
 	w("\t\tif len(s.idemKeys) >= 256 {")
@@ -2906,10 +2919,11 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 	w("")
 
 	for i, pg := range a.pages {
-		w("func (s *webServer) renderPage%d(r *http.Request, st appState, rparams map[string]string, fctx *formRenderCtx) string {", i)
+		w("func (s *webServer) renderPage%d(r *http.Request, st appState, rparams map[string]string, fctx *formRenderCtx, prefix string) string {", i)
 		w("\t_ = rparams")
 		w("\t_ = fctx")
 		w("\t_ = st")
+		w("\t_ = prefix")
 		w("\tq := r.URL.Query()")
 		w("\t_ = q")
 		for _, rp := range pg.routeParams {
@@ -2945,6 +2959,9 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 		w("\tvar buf bytes.Buffer")
 		if prog.Mode == ModeEmbed {
 			w("\tbuf.WriteString(\"<div data-fari-scope=%s>\")", goEscape(strconv.Quote(embedScope)))
+			if hasCSS {
+				w("\tbuf.WriteString(\"<link rel=\\\"stylesheet\\\" href=\\\"\" + html.EscapeString(applyPrefix(prefix, appCSSPath)) + \"\\\">\")")
+			}
 		} else {
 			w("\tbuf.WriteString(\"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"viewport\\\" content=\\\"width=device-width,initial-scale=1\\\"><title>%s</title>\")", goEscape(htmlEscapeStatic(pg.title)))
 			if hasCSS {
@@ -2956,6 +2973,7 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 			b:          b,
 			a:          a,
 			pg:         pg,
+			mode:       prog.Mode,
 			hydrate:    prog.Mode == ModeHydrate || prog.Mode == ModeEmbed,
 			embedScope: embedScope,
 		}
@@ -2976,12 +2994,18 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 				w("\tstoresMap[%q] = st.T_%s", st.name, goIdent(st.name))
 			}
 			w("\thydratePayload := map[string]any{\"contract\": FariContractSHA256, \"revision\": st.Revision, \"route\": %q, \"params\": rparams, \"query\": qMap, \"state\": stateMap, \"stores\": storesMap}", pg.path)
+			if prog.Mode == ModeEmbed {
+				w("\tif prefix != \"\" { hydratePayload[\"prefix\"] = prefix }")
+			}
+			if prog.WasmPath != "" {
+				w("\thydratePayload[\"wasmPath\"] = applyPrefix(prefix, appWasmPath)")
+			}
 			w("\tif rawJSON, err := json.Marshal(hydratePayload); err == nil {")
 			w("\t\tbuf.WriteString(\"<script type=\\\"application/json\\\" id=\\\"__fari_state\\\">\")")
 			w("\t\tbuf.WriteString(escapeJSONForHTMLScript(rawJSON))")
 			w("\t\tbuf.WriteString(\"</script>\")")
 			w("\t}")
-			w("\tbuf.WriteString(\"<script type=\\\"module\\\" src=\\\"\" + appClientJSPath + \"\\\"></script>\")")
+			w("\tbuf.WriteString(\"<script type=\\\"module\\\" src=\\\"\" + html.EscapeString(applyPrefix(prefix, appClientJSPath)) + \"\\\"></script>\")")
 		}
 		if prog.Mode == ModeEmbed {
 			w("\tbuf.WriteString(\"</div>\")")
@@ -2994,8 +3018,9 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 		w("func (s *webServer) page%d(w http.ResponseWriter, r *http.Request, rparams map[string]string, fctx *formRenderCtx, status int) {", i)
 		w("\ts.mu.RLock()")
 		w("\tst := s.state.clone()")
+		w("\tprefix := s.prefix")
 		w("\ts.mu.RUnlock()")
-		w("\tbody := s.renderPage%d(r, st, rparams, fctx)", i)
+		w("\tbody := s.renderPage%d(r, st, rparams, fctx, prefix)", i)
 		w("\twriteHTML(w, r, status, st.Revision, body)")
 		w("}")
 		w("")
@@ -3015,14 +3040,13 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 		w("\t_ = rparams")
 		w("\tr.Body = http.MaxBytesReader(w, r.Body, 16<<10)")
 		w("\tif err := r.ParseForm(); err != nil { http.Error(w, \"Bad Request\", http.StatusBadRequest); return }")
+		w("\tvar hasRev bool")
+		w("\tvar cliRev uint64")
 		w("\tif revHdr := strings.TrimSpace(r.Header.Get(\"X-Fari-Revision\")); revHdr != \"\" {")
-		w("\t\tcliRev, err := strconv.ParseUint(revHdr, 10, 64)")
+		w("\t\tvar err error")
+		w("\t\tcliRev, err = strconv.ParseUint(revHdr, 10, 64)")
 		w("\t\tif err != nil { http.Error(w, \"Invalid X-Fari-Revision\", http.StatusBadRequest); return }")
-		w("\t\ts.mu.RLock(); curRev := s.state.Revision; s.mu.RUnlock()")
-		w("\t\tif cliRev != curRev {")
-		w("\t\t\tif wantsJSONRPC(r) { writeJSONRPC(w, r, http.StatusConflict, curRev, map[string]any{\"ok\": false, \"status\": 409, \"error\": \"conflict\", \"message\": \"revision mismatch\", \"revision\": curRev}); return }")
-		w("\t\t\thttp.Error(w, \"Conflict: stale revision\", http.StatusConflict); return")
-		w("\t\t}")
+		w("\t\thasRev = true")
 		w("\t}")
 		w("\tidemKey := strings.TrimSpace(r.Header.Get(\"Idempotency-Key\"))")
 		w("\tvar idemFullKey, reqDigest string")
@@ -3031,23 +3055,6 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 		w("\t\tidemFullKey = %q + \"\\x00\" + idemKey", ac.path)
 		w("\t\tsum := sha256.Sum256([]byte(r.PostForm.Encode()))")
 		w("\t\treqDigest = hex.EncodeToString(sum[:])")
-		w("\t\ts.idemMu.Lock()")
-		w("\t\tent, hit := s.idemMap[idemFullKey]")
-		w("\t\ts.idemMu.Unlock()")
-		w("\t\tif hit {")
-		w("\t\t\tif ent.reqHash != reqDigest {")
-		w("\t\t\t\tif wantsJSONRPC(r) { writeJSONRPC(w, r, http.StatusConflict, ent.revision, map[string]any{\"ok\": false, \"status\": 409, \"error\": \"idempotency_mismatch\", \"message\": \"Idempotency-Key reused with different payload\", \"revision\": ent.revision}); return }")
-		w("\t\t\t\thttp.Error(w, \"Conflict: Idempotency-Key payload mismatch\", http.StatusConflict); return")
-		w("\t\t\t}")
-		w("\t\t\tsetSecurityHeaders(w)")
-		w("\t\t\tw.Header().Set(\"X-Fari-Revision\", strconv.FormatUint(ent.revision, 10))")
-		w("\t\t\tif ent.location != \"\" { http.Redirect(w, r, ent.location, ent.status); return }")
-		w("\t\t\tw.Header().Set(\"Content-Type\", ent.ctype)")
-		w("\t\t\tw.Header().Set(\"Content-Length\", strconv.Itoa(len(ent.body)))")
-		w("\t\t\tw.WriteHeader(ent.status)")
-		w("\t\t\t_, _ = io.WriteString(w, ent.body)")
-		w("\t\t\treturn")
-		w("\t\t}")
 		w("\t}")
 
 		w("\tfieldErrs := map[string]string{}")
@@ -3100,24 +3107,53 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 			}
 			w("\t_ = %s", vn)
 		}
+
+		w("\ts.mu.Lock()")
+		w("\tprefix := s.prefix")
+		w("\tif idemFullKey != \"\" {")
+		w("\t\tif ent, hit := s.idemMap[idemFullKey]; hit {")
+		w("\t\t\ts.mu.Unlock()")
+		w("\t\t\tif ent.reqHash != reqDigest {")
+		w("\t\t\t\tif wantsJSONRPC(r) { writeJSONRPC(w, r, http.StatusConflict, ent.revision, map[string]any{\"ok\": false, \"status\": 409, \"error\": \"idempotency_mismatch\", \"message\": \"Idempotency-Key reused with different payload\", \"revision\": ent.revision}); return }")
+		w("\t\t\t\thttp.Error(w, \"Conflict: Idempotency-Key payload mismatch\", http.StatusConflict); return")
+		w("\t\t\t}")
+		w("\t\t\tsetSecurityHeaders(w)")
+		w("\t\t\tw.Header().Set(\"X-Fari-Revision\", strconv.FormatUint(ent.revision, 10))")
+		w("\t\t\tif ent.location != \"\" { http.Redirect(w, r, ent.location, ent.status); return }")
+		w("\t\t\tw.Header().Set(\"Content-Type\", ent.ctype)")
+		w("\t\t\tw.Header().Set(\"Content-Length\", strconv.Itoa(len(ent.body)))")
+		w("\t\t\tw.WriteHeader(ent.status)")
+		w("\t\t\tif r.Method != http.MethodHead { _, _ = io.WriteString(w, ent.body) }")
+		w("\t\t\treturn")
+		w("\t\t}")
+		w("\t}")
+		w("\tif hasRev && cliRev != s.state.Revision {")
+		w("\t\tcurRev := s.state.Revision")
+		w("\t\ts.mu.Unlock()")
+		w("\t\tif wantsJSONRPC(r) { writeJSONRPC(w, r, http.StatusConflict, curRev, map[string]any{\"ok\": false, \"status\": 409, \"error\": \"conflict\", \"message\": \"revision mismatch\", \"revision\": curRev}); return }")
+		w("\t\thttp.Error(w, \"Conflict: stale revision\", http.StatusConflict); return")
+		w("\t}")
 		w("\tif len(fieldErrs) > 0 {")
-		w("\t\ts.mu.RLock(); curSt := s.state.clone(); s.mu.RUnlock()")
+		w("\t\tcurSt := s.state.clone()")
 		w("\t\tif wantsJSONRPC(r) {")
-		w("\t\t\traw := writeJSONRPC(w, r, http.StatusUnprocessableEntity, curSt.Revision, map[string]any{\"ok\": false, \"status\": 422, \"error\": \"validation_failed\", \"errors\": fieldErrs, \"values\": submitted, \"revision\": curSt.Revision})")
-		w("\t\t\tif idemFullKey != \"\" { s.saveIdem(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusUnprocessableEntity, ctype: \"application/vnd.fari.v2+json\", revision: curSt.Revision, body: string(raw)}) }")
+		w("\t\t\traw, _ := json.Marshal(map[string]any{\"ok\": false, \"status\": 422, \"error\": \"validation_failed\", \"errors\": fieldErrs, \"values\": submitted, \"revision\": curSt.Revision})")
+		w("\t\t\tif idemFullKey != \"\" { s.saveIdemLocked(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusUnprocessableEntity, ctype: \"application/vnd.fari.v2+json\", revision: curSt.Revision, body: string(raw)}) }")
+		w("\t\t\ts.mu.Unlock()")
+		w("\t\t\twriteRawJSONRPC(w, r, http.StatusUnprocessableEntity, curSt.Revision, raw)")
 		w("\t\t\treturn")
 		w("\t\t}")
 		w("\t\tif wantsHTML422(r) {")
 		w("\t\t\tfctx := &formRenderCtx{action: %q, vals: r.PostForm, errs: fieldErrs}", ac.path)
-		w("\t\t\tbody := s.renderPage%d(r, curSt, rparams, fctx)", srcPageIdx)
+		w("\t\t\tbody := s.renderPage%d(r, curSt, rparams, fctx, prefix)", srcPageIdx)
+		w("\t\t\tif idemFullKey != \"\" { s.saveIdemLocked(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusUnprocessableEntity, ctype: \"text/html; charset=utf-8\", revision: curSt.Revision, body: body}) }")
+		w("\t\t\ts.mu.Unlock()")
 		w("\t\t\twriteHTML(w, r, http.StatusUnprocessableEntity, curSt.Revision, body)")
-		w("\t\t\tif idemFullKey != \"\" { s.saveIdem(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusUnprocessableEntity, ctype: \"text/html; charset=utf-8\", revision: curSt.Revision, body: body}) }")
 		w("\t\t\treturn")
 		w("\t\t}")
+		w("\t\ts.mu.Unlock()")
 		w("\t\thttp.Error(w, \"Bad Request\", http.StatusBadRequest); return")
 		w("\t}")
 
-		w("\ts.mu.Lock()")
 		w("\tnext := s.state.clone()")
 		for _, st := range ac.stmts {
 			emitActionStmt(b, st)
@@ -3125,8 +3161,7 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 		w("\tnext.Revision++")
 		w("\tif err := s.saveLocked(next); err != nil { s.mu.Unlock(); http.Error(w, \"Internal Server Error\", http.StatusInternalServerError); return }")
 		w("\ts.state = next")
-		w("\ts.mu.Unlock()")
-		w("\tdest := %s", emitRedirectExpr(ac.redirect))
+		w("\tdest := applyPrefix(prefix, %s)", emitRedirectExpr(ac.redirect))
 		w("\tif wantsJSONRPC(r) {")
 		w("\t\tstateMap := map[string]any{}")
 		for _, sd := range a.states {
@@ -3136,13 +3171,16 @@ func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope s
 		for _, st := range a.stores {
 			w("\t\tstoresMap[%q] = next.T_%s", st.name, goIdent(st.name))
 		}
-		w("\t\traw := writeJSONRPC(w, r, http.StatusOK, next.Revision, map[string]any{\"ok\": true, \"status\": 200, \"redirect\": dest, \"revision\": next.Revision, \"state\": map[string]any{\"state\": stateMap, \"stores\": storesMap}})")
-		w("\t\tif idemFullKey != \"\" { s.saveIdem(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusOK, ctype: \"application/vnd.fari.v2+json\", revision: next.Revision, body: string(raw)}) }")
+		w("\t\traw, _ := json.Marshal(map[string]any{\"ok\": true, \"status\": 200, \"redirect\": dest, \"revision\": next.Revision, \"state\": map[string]any{\"state\": stateMap, \"stores\": storesMap}})")
+		w("\t\tif idemFullKey != \"\" { s.saveIdemLocked(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusOK, ctype: \"application/vnd.fari.v2+json\", revision: next.Revision, body: string(raw)}) }")
+		w("\t\ts.mu.Unlock()")
+		w("\t\twriteRawJSONRPC(w, r, http.StatusOK, next.Revision, raw)")
 		w("\t\treturn")
 		w("\t}")
+		w("\tif idemFullKey != \"\" { s.saveIdemLocked(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusSeeOther, location: dest, revision: next.Revision}) }")
+		w("\ts.mu.Unlock()")
 		w("\tsetSecurityHeaders(w)")
 		w("\tw.Header().Set(\"X-Fari-Revision\", strconv.FormatUint(next.Revision, 10))")
-		w("\tif idemFullKey != \"\" { s.saveIdem(idemFullKey, idemEntry{reqHash: reqDigest, status: http.StatusSeeOther, location: dest, revision: next.Revision}) }")
 		w("\thttp.Redirect(w, r, dest, http.StatusSeeOther)")
 		w("}")
 		w("")
@@ -3343,14 +3381,24 @@ func emitGoEmbed(a *app, prog *Program, pkg, scope string) ([]byte, error) {
 	w("// Mount registers the embedded web app onto mux under prefix (e.g. \"/widget\").")
 	w("func (a *App) Mount(mux *http.ServeMux, prefix string) {")
 	w("\tp := strings.TrimRight(prefix, \"/\")")
+	w("\ta.ws.mu.Lock()")
+	w("\ta.ws.prefix = p")
+	w("\ta.ws.mu.Unlock()")
 	w("\tif p == \"\" { mux.Handle(\"/\", a); return }")
 	w("\tmux.Handle(p+\"/\", http.StripPrefix(p, a))")
 	w("}")
 	w("")
+	w("// SetPrefix configures the URL prefix used by RenderFragment when mounted outside Mount().")
+	w("func (a *App) SetPrefix(prefix string) {")
+	w("\ta.ws.mu.Lock()")
+	w("\ta.ws.prefix = strings.TrimRight(prefix, \"/\")")
+	w("\ta.ws.mu.Unlock()")
+	w("}")
+	w("")
 	w("// RenderFragment renders the default page fragment for composition inside host templates.")
 	w("func (a *App) RenderFragment(r *http.Request) string {")
-	w("\ta.ws.mu.RLock(); st := a.ws.state.clone(); a.ws.mu.RUnlock()")
-	w("\treturn a.ws.renderPage0(r, st, nil, nil)")
+	w("\ta.ws.mu.RLock(); st := a.ws.state.clone(); prefix := a.ws.prefix; a.ws.mu.RUnlock()")
+	w("\treturn a.ws.renderPage0(r, st, nil, nil, prefix)")
 	w("}")
 	return []byte(b.String()), nil
 }
@@ -3445,14 +3493,16 @@ func emitActionStmt(b *strings.Builder, st actionStmt) {
 }
 
 type nodeEmitter struct {
-	b           *strings.Builder
-	a           *app
-	pg          *pageDecl
-	hydrate     bool
-	embedScope  string
-	curFormIdx  int
-	curFormAct  string
-	eachKeyExpr string
+	b              *strings.Builder
+	a              *app
+	pg             *pageDecl
+	mode           WebMode
+	hydrate        bool
+	embedScope     string
+	curFormIdx     int
+	curFormAct     string
+	eachKeyExpr    string
+	skipNextEachHK bool
 }
 
 func (e *nodeEmitter) w(depth int, f string, args ...any) {
@@ -3469,6 +3519,18 @@ func (e *nodeEmitter) writeStr(depth int, s string) {
 func (e *nodeEmitter) emitHK(depth int, hk string) {
 	if e.hydrate && hk != "" {
 		e.writeStr(depth, ` data-fari-hk="`+hk+`"`)
+	}
+}
+
+func (e *nodeEmitter) emitRHK(depth int, rhk string) {
+	if e.hydrate && rhk != "" {
+		e.writeStr(depth, ` data-fari-rhk="`+rhk+`"`)
+	}
+}
+
+func (e *nodeEmitter) emitPrefix(depth int) {
+	if e.mode == ModeEmbed {
+		e.w(depth, "buf.WriteString(html.EscapeString(prefix))")
 	}
 }
 
@@ -3496,11 +3558,13 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 	case "container":
 		e.writeStr(depth, "<"+nd.tag)
 		hk := nd.hk
+		skipEach := false
 		if e.hydrate && hk == "" && len(nd.children) == 1 && nd.children[0].kind == "each" && nd.children[0].hk != "" {
 			hk = nd.children[0].hk
-			nd.children[0].hk = "" // Host container owns the anchor directly.
+			skipEach = true
 		}
 		e.emitHK(depth, hk)
+		e.emitRHK(depth, nd.rhk)
 		if e.hydrate && e.eachKeyExpr != "" {
 			e.w(depth, `buf.WriteString(" data-fari-key=\""); buf.WriteString(%s); buf.WriteByte('"')`, e.eachKeyExpr)
 			e.eachKeyExpr = ""
@@ -3511,12 +3575,16 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.emitClasses(depth, nd.classes, nd.flags)
 		e.writeStr(depth, ">")
 		for _, ch := range nd.children {
+			if skipEach && ch.kind == "each" {
+				e.skipNextEachHK = true
+			}
 			e.emit(ch, depth)
 		}
 		e.writeStr(depth, "</"+nd.tag+">")
 	case "leaf":
 		e.writeStr(depth, "<"+nd.tag)
 		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		if nd.labelFor != "" {
 			fid := fmt.Sprintf("f_%d_%s", e.curFormIdx, nd.labelFor)
 			e.writeStr(depth, ` for="`+fid+`"`)
@@ -3529,18 +3597,22 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.emitTemplate(depth, nd.tmpl)
 	case "link":
 		e.writeStr(depth, "<a href=\"")
+		e.emitPrefix(depth)
 		e.emitTemplate(depth, nd.href)
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		e.emitClasses(depth, nd.classes, nil)
 		e.writeStr(depth, ">")
 		e.emitTemplate(depth, nd.tmpl)
 		e.writeStr(depth, "</a>")
 	case "a":
 		e.writeStr(depth, "<a href=\"")
+		e.emitPrefix(depth)
 		e.emitTemplate(depth, nd.href)
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		if nd.ariaCurrent != nil {
 			e.w(depth, "if %s { buf.WriteString(\" aria-current=\\\"page\\\"\") }", e.condGo(nd.ariaCurrent))
 		}
@@ -3559,9 +3631,11 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		}
 		e.curFormAct = actKey
 		e.writeStr(depth, "<form method=\"post\" action=\"")
+		e.emitPrefix(depth)
 		e.emitTemplate(depth, nd.actionPath)
 		e.writeStr(depth, "\"")
 		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		if e.hydrate {
 			e.writeStr(depth, ` data-fari-action="`)
 			e.emitTemplate(depth, nd.actionPath)
@@ -3709,12 +3783,15 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		e.w(depth+1, "if msg, bad := fctx.errs[%q]; bad { buf.WriteString(\"<span id=\\\"%s\\\" class=\\\"fari-error\\\" role=\\\"alert\\\" aria-live=\\\"polite\\\">\"); buf.WriteString(html.EscapeString(msg)); buf.WriteString(\"</span>\") }", nd.inputName, errID)
 		e.w(depth, "}")
 	case "hidden":
-		e.writeStr(depth, "<input type=\"hidden\" name=\""+nd.inputName+"\" value=\"")
+		e.writeStr(depth, "<input type=\"hidden\" name=\""+nd.inputName+"\"")
+		e.emitRHK(depth, nd.rhk)
+		e.writeStr(depth, " value=\"")
 		e.emitTemplate(depth, nd.tmpl)
 		e.writeStr(depth, "\">")
 	case "button":
 		e.writeStr(depth, "<button type=\"submit\"")
 		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		e.emitClasses(depth, nd.classes, nil)
 		e.writeStr(depth, ">")
 		e.emitTemplate(depth, nd.tmpl)
@@ -3722,10 +3799,13 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 	case "submit":
 		e.writeStr(depth, "<button type=\"submit\"")
 		e.emitHK(depth, nd.hk)
+		e.emitRHK(depth, nd.rhk)
 		e.emitClasses(depth, nd.classes, nd.flags)
-		e.writeStr(depth, " aria-label=\"")
-		e.emitTemplate(depth, nd.aria)
-		e.writeStr(depth, "\"")
+		if nd.aria != "" {
+			e.writeStr(depth, " aria-label=\"")
+			e.emitTemplate(depth, nd.aria)
+			e.writeStr(depth, "\"")
+		}
 		if nd.pressed != nil {
 			e.w(depth, "if %s { buf.WriteString(\" aria-pressed=\\\"true\\\"\") } else { buf.WriteString(\" aria-pressed=\\\"false\\\"\") }", e.condGo(nd.pressed))
 		}
@@ -3761,32 +3841,40 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 	case "line":
 		e.writeStr(depth, fmt.Sprintf("<line x1=\"%s\" y1=\"%s\" x2=\"%s\" y2=\"%s\"></line>", nd.svgArgs[0], nd.svgArgs[1], nd.svgArgs[2], nd.svgArgs[3]))
 	case "when":
-		if e.hydrate && nd.hk != "" {
+		if e.hydrate && (nd.hk != "" || nd.rhk != "") {
+			tag := "div"
+			attr := "data-fari-hk"
+			key := nd.hk
+			if nd.hk == "" {
+				tag = "span"
+				attr = "data-fari-rhk"
+				key = nd.rhk
+			}
 			e.w(depth, "if %s {", e.condGo(nd.cond))
-			e.writeStr(depth+1, `<div data-fari-hk="`+nd.hk+`_then">`)
+			e.writeStr(depth+1, `<`+tag+` `+attr+`="`+key+`_then">`)
 			for _, ch := range nd.children {
 				e.emit(ch, depth+1)
 			}
-			e.writeStr(depth+1, "</div>")
+			e.writeStr(depth+1, `</`+tag+`>`)
 			if len(nd.elseNodes) > 0 {
-				e.writeStr(depth+1, `<div data-fari-hk="`+nd.hk+`_else" hidden>`)
+				e.writeStr(depth+1, `<`+tag+` `+attr+`="`+key+`_else" hidden>`)
 				for _, ch := range nd.elseNodes {
 					e.emit(ch, depth+1)
 				}
-				e.writeStr(depth+1, "</div>")
+				e.writeStr(depth+1, `</`+tag+`>`)
 			}
 			e.w(depth, "} else {")
-			e.writeStr(depth+1, `<div data-fari-hk="`+nd.hk+`_then" hidden>`)
+			e.writeStr(depth+1, `<`+tag+` `+attr+`="`+key+`_then" hidden>`)
 			for _, ch := range nd.children {
 				e.emit(ch, depth+1)
 			}
-			e.writeStr(depth+1, "</div>")
+			e.writeStr(depth+1, `</`+tag+`>`)
 			if len(nd.elseNodes) > 0 {
-				e.writeStr(depth+1, `<div data-fari-hk="`+nd.hk+`_else">`)
+				e.writeStr(depth+1, `<`+tag+` `+attr+`="`+key+`_else">`)
 				for _, ch := range nd.elseNodes {
 					e.emit(ch, depth+1)
 				}
-				e.writeStr(depth+1, "</div>")
+				e.writeStr(depth+1, `</`+tag+`>`)
 			}
 			e.w(depth, "}")
 		} else {
@@ -3803,9 +3891,11 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 			e.w(depth, "}")
 		}
 	case "each":
+		skipHK := e.skipNextEachHK
+		e.skipNextEachHK = false
 		gn := goIdent(nd.loopStore.name)
 		lv := "v_" + nd.loopVar
-		if e.hydrate && nd.hk != "" {
+		if e.hydrate && nd.hk != "" && !skipHK {
 			e.writeStr(depth, `<div data-fari-hk="`+nd.hk+`">`)
 		}
 		if nd.loopRev {
@@ -3827,7 +3917,7 @@ func (e *nodeEmitter) emit(nd *node, depth int) {
 		}
 		e.eachKeyExpr = prevKeyExpr
 		e.w(depth, "}")
-		if e.hydrate && nd.hk != "" {
+		if e.hydrate && nd.hk != "" && !skipHK {
 			e.writeStr(depth, "</div>")
 		}
 	}
