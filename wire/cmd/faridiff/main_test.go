@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +38,7 @@ func TestSamplerDeterministic(t *testing.T) {
 		if arm1 != arm2 || p1.names != p2.names || tr1.Source != tr2.Source || tr1.Control != tr2.Control || tr1.Epoch != tr2.Epoch || !slices.Equal(tr1.Events, tr2.Events) {
 			t.Fatalf("trial %d: non-deterministic sampler output", i)
 		}
-		seen := map[string]bool{"updated": true, "initial": true, "next_turn": true}
+		seen := map[string]bool{"updated": true, "initial": true, "next_turn": true, "len": true}
 		for _, name := range p1.names {
 			if seen[name] {
 				t.Fatalf("trial %d: duplicate or reserved binder %q", i, name)
@@ -47,6 +49,71 @@ func TestSamplerDeterministic(t *testing.T) {
 				t.Fatalf("trial %d: invalid lowercase identifier %q", i, name)
 			}
 		}
+	}
+}
+
+func TestOriginalSweepReplay(t *testing.T) {
+	// Computed with the original generator at 2992a41. This covers source,
+	// canonical control, event order, and the adaptive sampler trajectory.
+	h := sha256.New()
+	summary, err := run(runConfig{
+		generator: "v1", seed: 1, budget: 64,
+		runNative: func(tr trial, _ []reply) (*finding, error) {
+			return nil, json.NewEncoder(h).Encode(tr)
+		},
+	})
+	if err != nil || summary.Finding != nil {
+		t.Fatalf("replay: %v, %+v", err, summary.Finding)
+	}
+	if got := fmt.Sprintf("%x", h.Sum(nil)); got != "91fce18168e8b117162daf064ccd4a3f45c7891cb10b5f29425bf940c2ad1a58" {
+		t.Fatalf("seed 1 no longer reproduces the original sweep: %s", got)
+	}
+	if _, err := run(runConfig{generator: "unknown"}); err == nil {
+		t.Fatal("unknown generator silently selected a different trajectory")
+	}
+}
+
+func TestExpandedGenerator(t *testing.T) {
+	// In v1, seed 10765 made the first helper's UInt parameter shadow len().
+	s := newSampler(10765)
+	seen := map[string]bool{}
+	var visit func(expr)
+	visit = func(e expr) {
+		seen[e.op] = true
+		for _, child := range e.kids {
+			visit(child)
+		}
+	}
+	for i := 0; i < 64; i++ {
+		_, p, tr := s.generate()
+		if _, f := checkReference(tr); f != nil {
+			t.Fatalf("trial %d: %+v\n%s", i+1, f, tr.Source)
+		}
+		if slices.Contains(p.names[:], "len") || !slices.ContainsFunc(tr.Events, func(ev event) bool {
+			return strings.IndexFunc(ev.Text, func(r rune) bool { return r > 127 }) >= 0
+		}) {
+			t.Fatalf("trial %d: reserved binder or missing Unicode probe", i+1)
+		}
+		visit(p.body)
+	}
+	for _, op := range []string{"guardAnd", "guardOr", "capture", "ordinal"} {
+		if !seen[op] {
+			t.Errorf("missing %s", op)
+		}
+	}
+}
+
+func TestIndependentOracleDetectsSharedError(t *testing.T) {
+	p := program{names: canonical, body: expr{op: "==", left: "length", right: "2"}}
+	tr := buildTrial(p, 7, []event{{Value: 99, Text: "é"}})
+	if _, f := checkReference(tr); f != nil {
+		t.Fatal(f)
+	}
+	// Simulate a shared byte-length error in both Fari spellings.
+	tr.Source = strings.Replace(tr.Source, "== 2", "== 1", 1)
+	tr.Control = tr.Source
+	if _, f := checkReference(tr); f == nil || f.Stage != "oracle" || f.Turn != 1 {
+		t.Fatalf("common-mode fault escaped: %+v", f)
 	}
 }
 
@@ -237,6 +304,9 @@ func TestMinimizeAndWitnessBundle(t *testing.T) {
 	if err := json.Unmarshal(rawSummary, &meta); err != nil {
 		t.Fatal(err)
 	}
+	if meta.Generator != currentGenerator || meta.ModelSHA256 != fmt.Sprintf("%x", sha256.Sum256(weights)) {
+		t.Fatalf("incorrect replay metadata: %+v", meta)
+	}
 	if meta.MinimizedEvents != 1 {
 		t.Fatalf("expected minimized events = 1, got %d (orig %d)", meta.MinimizedEvents, meta.OriginalEvents)
 	}
@@ -270,6 +340,34 @@ func TestMinimizeAndWitnessBundle(t *testing.T) {
 	f, err := evaluateTrial(reproTr, fault)
 	if err != nil || f == nil || f.Stage != "reply" {
 		t.Fatalf("minimized witness did not reproduce: f=%+v err=%v", f, err)
+	}
+}
+
+func TestMinimizePreservesBackendAndClass(t *testing.T) {
+	p := program{names: canonical, body: expr{op: "not", kids: []expr{{left: "flag"}}}}
+	tr := buildTrial(p, 1, []event{{Value: 1, Flag: true}})
+	for _, tc := range []struct{ goText, otpText string }{
+		{"1 true\n", "1 false\n"},  // OTP mismatch
+		{"bad line\n", "1 true\n"}, // Go malformed reply
+		{"", "1 true\n"},           // Go missing reply
+	} {
+		faults := func(tr trial, want []reply) (*finding, error) {
+			if len(want) == 0 {
+				return nil, nil
+			}
+			if strings.Contains(tr.Source, "not ") {
+				return compare(want, "1 true\n", "1 false\n")
+			}
+			return compare(want, tc.goText, tc.otpText)
+		}
+		orig, err := evaluateTrial(tr, faults)
+		if err != nil || orig == nil || orig.Backend != "go" || orig.Class != "mismatch" {
+			t.Fatalf("expected Go mismatch: %+v, %v", orig, err)
+		}
+		_, reduced, f := minimize(p, tr, orig, faults)
+		if !strings.Contains(reduced.Source, "not ") || f.Backend != "go" || f.Class != "mismatch" {
+			t.Fatalf("minimizer switched failures: %+v -> %+v", orig, f)
+		}
 	}
 }
 
@@ -349,5 +447,16 @@ func TestNativeDifferential(t *testing.T) {
 	}
 	if f, err := native(textTr, textWant); err != nil || f != nil {
 		t.Fatalf("native text match failed: f=%+v err=%v", f, err)
+	}
+}
+
+func TestStorageErrorsAreNotCounterexamples(t *testing.T) {
+	for _, msg := range []string{"go: mapping output file failed: disk quota exceeded", "erlc: error writing file: No space left on device"} {
+		if !isInfraErr(fmt.Errorf("compile: %s", msg)) {
+			t.Fatal(msg)
+		}
+	}
+	if isInfraErr(fmt.Errorf("sample.go: unexpected token")) {
+		t.Fatal("compiler failure suppressed")
 	}
 }

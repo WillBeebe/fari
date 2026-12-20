@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/bounds"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -747,9 +748,9 @@ func (rt *Runtime) matchLitExpr(expr spec.Expr, val Value) bool {
 
 func litUint(expr spec.Expr) (uint64, bool) {
 	if il, ok := expr.(*spec.IntLitExpr); ok {
-		var u uint64
-		_, err := fmt.Sscanf(il.Raw, "%d", &u)
-		return u, err == nil
+		if n, _, d := bounds.ParseUnitLiteral(il.Raw, il.Suffix, il.Span); d == nil {
+			return n.Uint64(), true
+		}
 	}
 	return 0, false
 }

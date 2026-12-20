@@ -27,6 +27,20 @@ type LibraryOptions struct {
 	MaxFiniteEnum int
 	// SourceDigest optionally overrides the embedded source SHA-256 hex digest.
 	SourceDigest string
+	// Link is set only by the checked module loader.
+	Link *GoLink
+}
+
+// GoLink binds compiled calls to separately built Go packages. Referencing a
+// versioned exported symbol makes a stale dependency fail at go build time.
+type GoLink struct {
+	InterfaceDigest string
+	Imports         []GoImport
+}
+
+type GoImport struct {
+	Path, InterfaceDigest string
+	Functions             []string
 }
 
 // EmitGoLibrary lowers a checked Fari 4 ModuleIR into deterministic,
@@ -55,6 +69,14 @@ func emitGoLibrary(mod *spec.ModuleIR, opt LibraryOptions, async bool) ([]byte, 
 	}
 
 	e := newLibEmitter(mod, opt)
+	if opt.Link != nil {
+		if d := e.linkImports(); d != nil {
+			return nil, d
+		}
+	}
+	if d := e.checkGoNames(async); d != nil {
+		return nil, d
+	}
 	if d := e.emitAll(); d != nil {
 		return nil, d
 	}
@@ -83,8 +105,9 @@ type libEmitter struct {
 	maxEnum      int
 	sourceDigest string
 
-	imports map[string]bool
-	body    bytes.Buffer
+	imports  map[string]bool
+	external map[string]string
+	body     bytes.Buffer
 
 	// Lookup tables by nominal name.
 	records  map[string]spec.RecordDefIR
@@ -107,6 +130,12 @@ type libEmitter struct {
 	typeParams    map[string]bool
 	curRet        spec.Type
 	machineLocals bool
+
+	// Source bindings can shadow one another or share a Go spelling.
+	refrainIDs map[string]bool
+	localIDs   map[string]string
+	usedIDs    map[string]bool
+	bindings   []localBinding
 }
 
 func newLibEmitter(mod *spec.ModuleIR, opt LibraryOptions) *libEmitter {
@@ -149,6 +178,10 @@ func newLibEmitter(mod *spec.ModuleIR, opt LibraryOptions) *libEmitter {
 	for _, ref := range mod.Refrains {
 		e.refrains[ref.Name] = ref
 	}
+	e.refrainIDs = make(map[string]bool, len(mod.Refrains))
+	for _, ref := range mod.Refrains {
+		e.refrainIDs[e.refrainGoName(ref.Name)] = true
+	}
 	return e
 }
 
@@ -186,6 +219,9 @@ func (e *libEmitter) emitAll() *spec.Diag {
 	e.emitPrelude()
 
 	for _, td := range e.mod.Types {
+		if e.opt.Link != nil && !td.Export && !td.Opaque {
+			continue
+		}
 		e.emitTypeDef(td)
 	}
 	for _, cd := range e.mod.Choices {
@@ -778,7 +814,7 @@ func (l %s) Validate() error {
 
 func (e *libEmitter) emitTypeDef(td spec.TypeDefIR) {
 	defer e.pushTypeParams(td.Params)()
-	goName := exportIdent(td.ID.Name)
+	goName := e.typeIdent(td.ID.Name)
 	body := spec.Deref(td.Body)
 	body, _ = spec.UnwrapLabel(body)
 
@@ -801,7 +837,10 @@ func (e *libEmitter) emitTypeDef(td spec.TypeDefIR) {
 		return
 	}
 
-	if q, ok := body.(*spec.TQuantity); ok {
+	// A module's transparent Range alias must be directly assignable to
+	// the uint64 signature of a separately compiled caller. Every entry
+	// point still checks its original inclusive bounds.
+	if q, ok := body.(*spec.TQuantity); ok && e.opt.Link == nil {
 		fmt.Fprintf(&e.body, "// %s is a bounded integer type (%s).\ntype %s uint64\n\n", goName, q.String(), goName)
 		if loU, hiU, ok := constUint64Bounds(q.Low, q.High); ok {
 			cond := uint64RangeCond("v", loU, hiU)
@@ -844,7 +883,7 @@ func (e *libEmitter) emitOpaqueType(goName string, td spec.TypeDefIR, body spec.
 		lenCondRaw := uint64RangeCond("uint64(len(v.raw))", lo, hi)
 		if b.Kind == spec.BytesRaw {
 			fmt.Fprintf(&e.body, "// %s is an opaque bounded byte slice (%d..%d bytes).\ntype %s%s struct {\n\traw   []byte\n\tvalid bool\n}\n\n", goName, lo, hi, goName, tpDecl)
-			fmt.Fprintf(&e.body, "// New%s validates and defensively copies b.\nfunc New%s%s(b []byte) (%s, error) {\n", goName, goName, tpDecl, fullType)
+			fmt.Fprintf(&e.body, "// %s validates and defensively copies b.\nfunc %s%s(b []byte) (%s, error) {\n", constructorIdent(goName), constructorIdent(goName), tpDecl, fullType)
 			if lenCondB != "" {
 				e.useImport("fmt")
 				fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn %s, fmt.Errorf(\"invalid %s: length %%d outside [%d,%d]\", len(b))\n\t}\n", lenCondB, zeroLit, goName, lo, hi)
@@ -863,7 +902,7 @@ func (e *libEmitter) emitOpaqueType(goName string, td spec.TypeDefIR, body spec.
 			return
 		}
 		fmt.Fprintf(&e.body, "// %s is an opaque validated string (%d..%d bytes).\ntype %s%s struct {\n\traw   string\n\tvalid bool\n}\n\n", goName, lo, hi, goName, tpDecl)
-		fmt.Fprintf(&e.body, "func New%s%s(s string) (%s, error) {\n", goName, tpDecl, fullType)
+		fmt.Fprintf(&e.body, "func %s%s(s string) (%s, error) {\n", constructorIdent(goName), tpDecl, fullType)
 		if lenCondS != "" {
 			e.useImport("fmt")
 			fmt.Fprintf(&e.body, "\tif %s {\n\t\treturn %s, fmt.Errorf(\"invalid %s: length %%d outside [%d,%d]\", len(s))\n\t}\n", lenCondS, zeroLit, goName, lo, hi)
@@ -872,7 +911,7 @@ func (e *libEmitter) emitOpaqueType(goName string, td spec.TypeDefIR, body spec.
 			e.useImport("unicode/utf8")
 			fmt.Fprintf(&e.body, "\tif !utf8.ValidString(s) {\n\t\treturn %s, errors.New(\"invalid %s: not valid UTF-8\")\n\t}\n", zeroLit, goName)
 		} else if b.Kind == spec.BytesAscii {
-			fmt.Fprintf(&e.body, "\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] > 0x7f {\n\t\t\treturn %s, errors.New(\"invalid %s: non-ASCII byte\")\n\t\t}\n\t}\n", zeroLit, goName)
+			fmt.Fprintf(&e.body, "\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] < 32 || s[i] > 126 {\n\t\t\treturn %s, errors.New(\"invalid %s: expected printable ASCII\")\n\t\t}\n\t}\n", zeroLit, goName)
 		}
 		fmt.Fprintf(&e.body, "\treturn %s{raw: s, valid: true}, nil\n}\n\nfunc (v %s) String() string { return v.raw }\n", fullType, fullType)
 		fmt.Fprintf(&e.body, "func (v %s) IsValid() bool {\n\tif !v.valid {\n\t\treturn false\n\t}\n", fullType)
@@ -882,13 +921,13 @@ func (e *libEmitter) emitOpaqueType(goName string, td spec.TypeDefIR, body spec.
 		if b.Kind == spec.BytesUtf8 {
 			fmt.Fprintf(&e.body, "\tif !utf8.ValidString(v.raw) {\n\t\treturn false\n\t}\n")
 		} else if b.Kind == spec.BytesAscii {
-			fmt.Fprintf(&e.body, "\tfor i := 0; i < len(v.raw); i++ {\n\t\tif v.raw[i] > 0x7f {\n\t\t\treturn false\n\t\t}\n\t}\n")
+			fmt.Fprintf(&e.body, "\tfor i := 0; i < len(v.raw); i++ {\n\t\tif v.raw[i] < 32 || v.raw[i] > 126 {\n\t\t\treturn false\n\t\t}\n\t}\n")
 		}
 		fmt.Fprintf(&e.body, "\treturn true\n}\n\nfunc (v %s) Validate() error {\n\tif !v.IsValid() {\n\t\treturn errors.New(\"invalid %s\")\n\t}\n\treturn nil\n}\n\n", fullType, goName)
 	default:
 		goTy := e.goType(body)
-		fmt.Fprintf(&e.body, "// %s is an opaque nominal type.\ntype %s%s struct {\n\traw   %s\n\tvalid bool\n}\n\nfunc New%s%s(v %s) (%s, error) {\n",
-			goName, goName, tpDecl, goTy, goName, tpDecl, goTy, fullType)
+		fmt.Fprintf(&e.body, "// %s is an opaque nominal type.\ntype %s%s struct {\n\traw   %s\n\tvalid bool\n}\n\nfunc %s%s(v %s) (%s, error) {\n",
+			goName, goName, tpDecl, goTy, constructorIdent(goName), tpDecl, goTy, fullType)
 		e.emitValidationReturnZero("v", body, zeroLit, "\t")
 		fmt.Fprintf(&e.body, "\treturn %s{raw: %s, valid: true}, nil\n}\n\nfunc (v %s) Value() %s { return %s }\nfunc (v %s) IsValid() bool { return v.valid }\nfunc (v %s) Validate() error {\n\tif !v.valid {\n\t\treturn errors.New(\"invalid %s\")\n\t}\n",
 			fullType, e.copyExpr("v", body), fullType, goTy, e.copyExpr("v.raw", body), fullType, fullType, goName)
@@ -899,7 +938,7 @@ func (e *libEmitter) emitOpaqueType(goName string, td spec.TypeDefIR, body spec.
 
 func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
 	defer e.pushTypeParams(cd.Params)()
-	goName := exportIdent(cd.ID.Name)
+	goName := e.typeIdent(cd.ID.Name)
 	tagName := goName + "Tag"
 	tpDecl := typeParamDecl(cd.Params)
 	fullType := goName + typeParamArgs(cd.Params)
@@ -993,8 +1032,9 @@ func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
 				}
 				params = append(params, fmt.Sprintf("%s %s", e.ctorParamIdent(fname), paramGo))
 			}
-			fmt.Fprintf(&e.body, "// New%s%s constructs a validated %s.%s variant.\nfunc New%s%s%s(%s) (%s, error) {\n",
-				goName, vExp, goName, vExp, goName, vExp, ctorTPDecl, strings.Join(params, ", "), ctorRetType)
+			ctor := constructorIdent(goName) + vExp
+			fmt.Fprintf(&e.body, "// %s constructs a validated %s.%s variant.\nfunc %s%s(%s) (%s, error) {\n",
+				ctor, goName, vExp, ctor, ctorTPDecl, strings.Join(params, ", "), ctorRetType)
 			for fi, f := range v.Fields {
 				fname := variantFieldName(f, fi)
 				paramName := e.ctorParamIdent(fname)
@@ -1037,7 +1077,7 @@ func (e *libEmitter) emitChoiceDef(cd spec.ChoiceDefIR) {
 
 func (e *libEmitter) emitRecordDef(rd spec.RecordDefIR) {
 	defer e.pushTypeParams(rd.Params)()
-	goName := exportIdent(rd.ID.Name)
+	goName := e.typeIdent(rd.ID.Name)
 	tpDecl := typeParamDecl(rd.Params)
 	fullType := goName + typeParamArgs(rd.Params)
 	zeroLit := fullType + "{}"
@@ -1052,8 +1092,8 @@ func (e *libEmitter) emitRecordDef(rd spec.RecordDefIR) {
 	for _, f := range rd.Fields {
 		params = append(params, fmt.Sprintf("%s %s", e.ctorParamIdent(f.Name), e.goType(f.Type)))
 	}
-	fmt.Fprintf(&e.body, "// New%s validates all fields and constructs an immutable %s.\nfunc New%s%s(%s) (%s, error) {\n",
-		goName, goName, goName, tpDecl, strings.Join(params, ", "), fullType)
+	fmt.Fprintf(&e.body, "// %s validates all fields and constructs an immutable %s.\nfunc %s%s(%s) (%s, error) {\n",
+		constructorIdent(goName), goName, constructorIdent(goName), tpDecl, strings.Join(params, ", "), fullType)
 	for _, f := range rd.Fields {
 		e.emitValidationReturnZero(e.ctorParamIdent(f.Name), f.Type, zeroLit, "\t")
 	}
@@ -1137,7 +1177,7 @@ func (e *libEmitter) goType(t spec.Type) string {
 	case *spec.TResult:
 		return fmt.Sprintf("Result[%s, %s]", e.goType(x.Ok), e.goType(x.Err))
 	case *spec.TNominal:
-		name := exportIdent(x.ID.Name)
+		name := e.typeIdent(x.ID.Name)
 		if len(x.Args) == 0 {
 			return name
 		}
@@ -1206,6 +1246,29 @@ func (e *libEmitter) zeroValue(t spec.Type) string {
 	}
 }
 
+func (e *libEmitter) linkImports() *spec.Diag {
+	valid := func(s string) bool {
+		_, err := hex.DecodeString(s)
+		return len(s) == sha256.Size*2 && err == nil
+	}
+	if !valid(e.opt.Link.InterfaceDigest) {
+		return spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid module interface digest")
+	}
+	e.external = make(map[string]string)
+	for i, dep := range e.opt.Link.Imports {
+		if !valid(dep.InterfaceDigest) {
+			return spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid interface digest for %q", dep.Path)
+		}
+		for _, fn := range dep.Functions {
+			if _, local := e.refrains[fn]; local || e.external[fn] != "" {
+				return spec.NewDiag(spec.ErrTarget, spec.Span{}, "ambiguous imported function %q", fn)
+			}
+			e.external[fn] = fmt.Sprintf("f4_dep_%d.%s", i, exportIdent(fn))
+		}
+	}
+	return nil
+}
+
 func (e *libEmitter) assemble() []byte {
 	var out bytes.Buffer
 	out.WriteString("// Code generated by faric from Fari source 4. DO NOT EDIT.\n")
@@ -1231,6 +1294,16 @@ func (e *libEmitter) assemble() []byte {
 		}
 	}
 
+	if link := e.opt.Link; link != nil {
+		for i, dep := range link.Imports {
+			fmt.Fprintf(&out, "import f4_dep_%d %q\n", i, dep.Path)
+		}
+		fmt.Fprintf(&out, "\nconst FariInterface_%s = %q\n", link.InterfaceDigest, link.InterfaceDigest)
+		for i, dep := range link.Imports {
+			fmt.Fprintf(&out, "const _ = f4_dep_%d.FariInterface_%s\n", i, dep.InterfaceDigest)
+		}
+		out.WriteByte('\n')
+	}
 	e.writeHelpers(&out)
 	out.Write(e.body.Bytes())
 	return out.Bytes()

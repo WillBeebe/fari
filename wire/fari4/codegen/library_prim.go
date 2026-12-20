@@ -65,15 +65,71 @@ func (e *libEmitter) emitEq(a, b string, lt, rt spec.Type, neg bool, indent, zer
 	return fmt.Sprintf("(%s == %s)", a, b)
 }
 
-func (e *libEmitter) emitOrd(op, a, b string, lt, rt spec.Type) string {
+func (e *libEmitter) emitOrd(op, a, b string, lt, rt spec.Type, span spec.Span) (string, bool, *spec.Diag) {
+	// Go orders integer-backed choice tags by declaration position. It has
+	// no relational operators on bool, where Fari orders false before true.
+	if p, ok := e.unwrapAlias(lt).(*spec.TPrim); ok && p.Kind == spec.PrimBool {
+		switch op {
+		case "<":
+			return fmt.Sprintf("(!(%s) && (%s))", a, b), false, nil
+		case "<=":
+			return fmt.Sprintf("(!(%s) || (%s))", a, b), false, nil
+		case ">":
+			return fmt.Sprintf("((%s) && !(%s))", a, b), false, nil
+		case ">=":
+			return fmt.Sprintf("((%s) || !(%s))", a, b), false, nil
+		}
+	}
+	if n, ok := e.unwrapAlias(lt).(*spec.TNominal); ok {
+		if _, record := e.records[n.ID.Name]; record {
+			return "", false, spec.NewDiag(spec.ErrTarget, span, "go_library does not support ordering record %s", n.ID.Name)
+		}
+	}
 	if e.isUint64Backed(lt) && e.isUint64Backed(rt) && e.goType(lt) != e.goType(rt) {
 		a = fmt.Sprintf("uint64(%s)", a)
 		b = fmt.Sprintf("uint64(%s)", b)
 	}
-	return fmt.Sprintf("(%s %s %s)", a, op, b)
+	return fmt.Sprintf("(%s %s %s)", a, op, b), false, nil
+}
+
+// A proof for the right operand may depend on the left operand. Keep any
+// emitted checks, calls and early returns inside the short-circuit branch.
+func (e *libEmitter) emitShortCircuit(x *spec.IRPrim, indent, zeroRet string) (string, bool, *spec.Diag) {
+	left, exited, d := e.emitExpr(x.Args[0], indent, zeroRet)
+	if d != nil || exited {
+		return "", exited, d
+	}
+	var right string
+	body := e.captureBody(func() {
+		right, exited, d = e.emitExpr(x.Args[1], indent+"\t", zeroRet)
+	})
+	if d != nil {
+		return "", false, d
+	}
+	op, negate := "&&", ""
+	if x.Op == "or" || x.Op == "||" {
+		op, negate = "||", "!"
+	}
+	if len(body) == 0 && !exited {
+		return fmt.Sprintf("(%s %s %s)", left, op, right), false, nil
+	}
+	result := e.freshTmp()
+	fmt.Fprintf(&e.body, "%s%s := %s\n%sif %s%s {\n", indent, result, left, indent, negate, result)
+	e.body.Write(body)
+	if !exited {
+		fmt.Fprintf(&e.body, "%s\t%s = %s\n", indent, result, right)
+	}
+	fmt.Fprintf(&e.body, "%s}\n", indent)
+	return result, false, nil
 }
 
 func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, bool, *spec.Diag) {
+	switch x.Op {
+	case "and", "&&", "or", "||":
+		if len(x.Args) == 2 {
+			return e.emitShortCircuit(x, indent, zeroRet)
+		}
+	}
 	args := make([]string, len(x.Args))
 	for i, a := range x.Args {
 		v, exited, d := e.emitExpr(a, indent, zeroRet)
@@ -119,19 +175,19 @@ func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, b
 		}
 	case "lt", "<":
 		if len(args) == 2 {
-			return e.emitOrd("<", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1])), false, nil
+			return e.emitOrd("<", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1]), x.Span)
 		}
 	case "lte", "<=":
 		if len(args) == 2 {
-			return e.emitOrd("<=", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1])), false, nil
+			return e.emitOrd("<=", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1]), x.Span)
 		}
 	case "gt", ">":
 		if len(args) == 2 {
-			return e.emitOrd(">", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1])), false, nil
+			return e.emitOrd(">", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1]), x.Span)
 		}
 	case "gte", ">=":
 		if len(args) == 2 {
-			return e.emitOrd(">=", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1])), false, nil
+			return e.emitOrd(">=", args[0], args[1], exprTypeOf(x.Args[0]), exprTypeOf(x.Args[1]), x.Span)
 		}
 	case "/":
 		if len(args) == 2 && e.isUint64Backed(exprTypeOf(x.Args[0])) && e.isUint64Backed(exprTypeOf(x.Args[1])) {
@@ -142,14 +198,6 @@ func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, b
 			fmt.Fprintf(&e.body, "%s%s := uint64(%s)\n", indent, divisor, args[1])
 			fmt.Fprintf(&e.body, "%sif %s == 0 { return %s, errors.New(\"division by zero\") }\n", indent, divisor, zeroRet)
 			return fmt.Sprintf("(uint64(%s) / %s)", args[0], divisor), false, nil
-		}
-	case "and", "&&":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s && %s)", args[0], args[1]), false, nil
-		}
-	case "or", "||":
-		if len(args) == 2 {
-			return fmt.Sprintf("(%s || %s)", args[0], args[1]), false, nil
 		}
 	case "not", "!":
 		if len(args) == 1 {

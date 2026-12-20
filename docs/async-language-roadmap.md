@@ -4,6 +4,16 @@ Give Fari ownership of the rules of a conversation. A program should be able to 
 
 V3, V4 and V5 below are **architecture milestones**. The [Fari 3 source edition](fari3.md), [Fari 4 type system](fari4/README.md), HTML surface profiles and wire versions have their own compatibility contracts. This plan requires no new source header.
 
+## Executable scope
+
+| Milestone | Implemented profile | Remaining boundary |
+| --- | --- | --- |
+| V3 | [Pinned library interfaces](fari4/modules.md), two downstream builds, provider replacement and protocol, effect and PCM refusal | A pure Go library ABI with reusable closed values. Unsupported exported representations fail explicitly. |
+| V4 | [Two-peer coordinator](fari4/coordinator.md), [OTP and Elixir](fari4/async.md), and a checked voice turn in Nectere | Go and OTP run live two-peer calls and replay the same transitions. The host authenticates receipts and supplies fresh authority. |
+| V5 | [Timed media](fari4/media.md) and [paired evaluation](fari4/media-eval.md) on two clips and six voices | The timing task uses constructed pairs and revised prompts. The fit and evaluation sets separate speakers and scenes. Broader perception quality remains open. |
+
+Run `go -C wire run ./internal/selfhost` and `./scripts/check-differential.sh` to check the generated libraries and all three profiles. The cross-repository voice demo is exercised with `go test -race ./internal/voicegraph/... ./internal/server -run 'Voice|Draft'` from the Nectere checkout.
+
 ## Run the first experiment
 
 From the Fari root run

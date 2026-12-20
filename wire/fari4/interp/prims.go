@@ -1,6 +1,8 @@
 package interp
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -46,7 +48,8 @@ func (rt *Runtime) evalPrim(e *spec.IRPrim) (stepOutcome, error) {
 		}
 	}
 
-	// Evaluate arguments left-to-right.
+	// Evaluate arguments left-to-right. The checker assumes the left
+	// condition when proving that the right operand is safe to evaluate.
 	args := make([]Value, 0, len(e.Args))
 	for _, a := range e.Args {
 		out, err := rt.eval(a)
@@ -58,6 +61,18 @@ func (rt *Runtime) evalPrim(e *spec.IRPrim) (stepOutcome, error) {
 				return stepOutcome{}, derr
 			}
 			return out, nil
+		}
+		if len(e.Args) == 2 && len(args) == 0 && out.val.Kind == ValBool {
+			switch e.Op {
+			case "and", "&&":
+				if !out.val.Bool {
+					return normalOutcome(BoolVal(false)), nil
+				}
+			case "or", "||":
+				if out.val.Bool {
+					return normalOutcome(BoolVal(true)), nil
+				}
+			}
 		}
 		args = append(args, out.val)
 	}
@@ -205,20 +220,20 @@ func (rt *Runtime) evalPrim(e *spec.IRPrim) (stepOutcome, error) {
 		return normalOutcome(BoolVal(!args[0].Equal(args[1]))), nil
 
 	case "<", "<=", ">", ">=":
-		a, b, err := expectTwoSameDimUints(e.Op, args, e.Span)
+		order, err := rt.compareOrdered(e.Op, args, e.Span)
 		if err != nil {
 			return stepOutcome{}, err
 		}
 		var res bool
 		switch e.Op {
 		case "<":
-			res = a.Uint < b.Uint
+			res = order < 0
 		case "<=":
-			res = a.Uint <= b.Uint
+			res = order <= 0
 		case ">":
-			res = a.Uint > b.Uint
+			res = order > 0
 		case ">=":
-			res = a.Uint >= b.Uint
+			res = order >= 0
 		}
 		return normalOutcome(BoolVal(res)), nil
 
@@ -826,6 +841,54 @@ func expectTwoUints(op string, args []Value, span spec.Span) (Value, Value, erro
 		return Value{}, Value{}, spec.NewDiag(spec.ErrType, span, "%s expects 2 Uint args", op)
 	}
 	return args[0], args[1], nil
+}
+
+func (rt *Runtime) compareOrdered(op string, args []Value, span spec.Span) (int, error) {
+	if len(args) != 2 || args[0].Kind != args[1].Kind {
+		return 0, spec.NewDiag(spec.ErrType, span, "%s expects two values of the same ordered type", op)
+	}
+	a, b := args[0], args[1]
+	switch a.Kind {
+	case ValUint:
+		if !a.Dim.Equal(b.Dim) {
+			return 0, spec.NewDiag(spec.ErrUnit, span, "dimension mismatch in %s: %s vs %s", op, a.Dim, b.Dim)
+		}
+		return cmp.Compare(a.Uint, b.Uint), nil
+	case ValString:
+		return strings.Compare(a.Str, b.Str), nil
+	case ValBytes:
+		return bytes.Compare(a.Bytes, b.Bytes), nil
+	case ValBool:
+		if a.Bool == b.Bool {
+			return 0, nil
+		}
+		if a.Bool {
+			return 1, nil
+		}
+		return -1, nil
+	case ValCtor:
+		// Explicit wire tags can differ from constructor declaration order.
+		if rt.mod != nil && a.Choice == b.Choice && len(a.Elems) == 0 && len(b.Elems) == 0 {
+			for _, c := range rt.mod.Choices {
+				if c.ID != a.Choice {
+					continue
+				}
+				i, j := -1, -1
+				for k, v := range c.Variants {
+					if v.Name == a.Variant {
+						i = k
+					}
+					if v.Name == b.Variant {
+						j = k
+					}
+				}
+				if i >= 0 && j >= 0 {
+					return cmp.Compare(i, j), nil
+				}
+			}
+		}
+	}
+	return 0, spec.NewDiag(spec.ErrType, span, "unsupported %s operands for %s", a.Kind, op)
 }
 
 func expectTwoSameDimUints(op string, args []Value, span spec.Span) (Value, Value, error) {

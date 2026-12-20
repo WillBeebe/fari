@@ -615,6 +615,7 @@ type ExplainReport struct {
 	Module            string            `json:"module"`
 	SourceDigest      string            `json:"source_digest"`
 	InterfaceDigest   string            `json:"interface_digest"`
+	Imports           map[string]string `json:"imports,omitempty"`
 	Dimensions        map[string]string `json:"dimensions,omitempty"`
 	InferredEffects   map[string]string `json:"inferred_effects,omitempty"`
 	Ownership         []OwnershipEvent  `json:"ownership,omitempty"`

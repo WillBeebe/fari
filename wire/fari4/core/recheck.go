@@ -25,6 +25,8 @@ type rechecker struct {
 	recordsByName  map[string]spec.RecordDefIR
 	choicesByName  map[string]spec.ChoiceDefIR
 	refrainByName  map[string]spec.RefrainIR
+	importCosts    map[string]spec.CostSummary
+	calleeCosts    map[string]spec.CostSummary
 	refrainControl map[string]spec.ControlSummary
 	inputByName    map[string]spec.InputDefIR
 	expectedCodecs map[string]spec.CodecDescriptor
@@ -241,6 +243,7 @@ func newRechecker(mod *spec.ModuleIR, deps spec.CheckerDeps, prof spec.Profile) 
 		recordsByName:  map[string]spec.RecordDefIR{},
 		choicesByName:  map[string]spec.ChoiceDefIR{},
 		refrainByName:  map[string]spec.RefrainIR{},
+		calleeCosts:    map[string]spec.CostSummary{},
 		refrainControl: map[string]spec.ControlSummary{},
 		inputByName:    map[string]spec.InputDefIR{},
 		expectedCodecs: map[string]spec.CodecDescriptor{},

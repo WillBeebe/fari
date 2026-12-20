@@ -282,16 +282,16 @@ func NewReply(status string, verdict string) (Reply, error) {
 		return Reply{}, fmt.Errorf("length %d outside [1,16]", len(status))
 	}
 	for f4v1 := 0; f4v1 < len(status); f4v1++ {
-		if status[f4v1] > 0x7f {
-			return Reply{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if status[f4v1] < 32 || status[f4v1] > 126 {
+			return Reply{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(verdict)) > 12 {
 		return Reply{}, fmt.Errorf("length %d outside [0,12]", len(verdict))
 	}
 	for f4v2 := 0; f4v2 < len(verdict); f4v2++ {
-		if verdict[f4v2] > 0x7f {
-			return Reply{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if verdict[f4v2] < 32 || verdict[f4v2] > 126 {
+			return Reply{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Reply{
@@ -306,16 +306,16 @@ func (r Reply) Validate() error {
 		return fmt.Errorf("length %d outside [1,16]", len(r.status))
 	}
 	for f4v3 := 0; f4v3 < len(r.status); f4v3++ {
-		if r.status[f4v3] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.status[f4v3] < 32 || r.status[f4v3] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.verdict)) > 12 {
 		return fmt.Errorf("length %d outside [0,12]", len(r.verdict))
 	}
 	for f4v4 := 0; f4v4 < len(r.verdict); f4v4++ {
-		if r.verdict[f4v4] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.verdict[f4v4] < 32 || r.verdict[f4v4] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil
@@ -595,8 +595,8 @@ func report(s State, status string) (Step, error) {
 		return Step{}, fmt.Errorf("length %d outside [1,16]", len(status))
 	}
 	for f4v27 := 0; f4v27 < len(status); f4v27++ {
-		if status[f4v27] > 0x7f {
-			return Step{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if status[f4v27] < 32 || status[f4v27] > 126 {
+			return Step{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v28, err := NewReply(status, "")
@@ -677,42 +677,46 @@ func validSample(e Event) (bool, error) {
 	}
 	empty := ""
 	_ = empty
-	f4v35 := e.lane
-	_ = f4v35
-	var f4v36 bool
-	f4v37 := false
-	if !f4v37 {
-		if f4v35 == LaneCue {
-			f4v36 = (e.cue != empty)
+	f4v38 := e.valid
+	if f4v38 {
+		f4v35 := e.lane
+		_ = f4v35
+		var f4v36 bool
+		f4v37 := false
+		if !f4v37 {
+			if f4v35 == LaneCue {
+				f4v36 = (e.cue != empty)
+				f4v37 = true
+			}
+		}
+		if !f4v37 {
+			if f4v35 == LaneStill {
+				f4v36 = (e.level <= 255)
+				f4v37 = true
+			}
+		}
+		if !f4v37 {
+			if f4v35 == LaneVideo {
+				f4v36 = (e.level <= 255)
+				f4v37 = true
+			}
+		}
+		if !f4v37 {
+			if f4v35 == LaneAudio {
+				f4v36 = (e.level <= 32768)
+				f4v37 = true
+			}
+		}
+		if !f4v37 {
+			f4v36 = true
 			f4v37 = true
 		}
-	}
-	if !f4v37 {
-		if f4v35 == LaneStill {
-			f4v36 = (e.level <= 255)
-			f4v37 = true
+		if !f4v37 {
+			return false, errors.New("non-exhaustive match")
 		}
+		f4v38 = f4v36
 	}
-	if !f4v37 {
-		if f4v35 == LaneVideo {
-			f4v36 = (e.level <= 255)
-			f4v37 = true
-		}
-	}
-	if !f4v37 {
-		if f4v35 == LaneAudio {
-			f4v36 = (e.level <= 32768)
-			f4v37 = true
-		}
-	}
-	if !f4v37 {
-		f4v36 = true
-		f4v37 = true
-	}
-	if !f4v37 {
-		return false, errors.New("non-exhaustive match")
-	}
-	return (e.valid && f4v36), nil
+	return f4v38, nil
 }
 
 // advance evaluates the Fari 4 refrain "advance" with checked inbound validation.
@@ -725,149 +729,149 @@ func advance(s State, e Event, closing bool) (Step, error) {
 	}
 	first := (e.seq == 0)
 	_ = first
-	var f4v38 uint64
+	var f4v39 uint64
 	if first {
-		f4v38 = 1
+		f4v39 = 1
 	} else {
-		f4v38 = 2
+		f4v39 = 2
 	}
-	var next uint64 = f4v38
+	var next uint64 = f4v39
 	_ = next
 	v := (e.lane == LaneVideo)
 	_ = v
 	a := (e.lane == LaneAudio)
 	_ = a
-	var f4v39 string
+	var f4v40 string
 	if e.lane == LaneCue {
-		f4v39 = e.cue
+		f4v40 = e.cue
 	} else {
-		f4v39 = s.cue
-	}
-	var f4v40 uint64
-	if e.lane == LaneStill {
-		f4v40 = e.level
-	} else {
-		f4v40 = s.reference
+		f4v40 = s.cue
 	}
 	var f4v41 uint64
-	if v {
-		f4v41 = next
+	if e.lane == LaneStill {
+		f4v41 = e.level
 	} else {
-		f4v41 = s.video
+		f4v41 = s.reference
 	}
 	var f4v42 uint64
-	if v && first {
-		f4v42 = e.level
+	if v {
+		f4v42 = next
 	} else {
-		f4v42 = s.frame0
+		f4v42 = s.video
 	}
 	var f4v43 uint64
-	if v && (!first) {
+	if v && first {
 		f4v43 = e.level
 	} else {
-		f4v43 = s.frame1
+		f4v43 = s.frame0
 	}
 	var f4v44 uint64
-	if a {
-		f4v44 = next
+	if v && (!first) {
+		f4v44 = e.level
 	} else {
-		f4v44 = s.audio
+		f4v44 = s.frame1
 	}
 	var f4v45 uint64
-	if a && first {
-		f4v45 = e.level
+	if a {
+		f4v45 = next
 	} else {
-		f4v45 = s.pcm0
+		f4v45 = s.audio
 	}
 	var f4v46 uint64
-	if a && (!first) {
+	if a && first {
 		f4v46 = e.level
 	} else {
-		f4v46 = s.pcm1
+		f4v46 = s.pcm0
 	}
-	f4v47, err := NewState(s.epoch, closing, f4v39, (s.hasStill || (e.lane == LaneStill)), f4v40, f4v41, f4v42, f4v43, f4v44, f4v45, f4v46)
+	var f4v47 uint64
+	if a && (!first) {
+		f4v47 = e.level
+	} else {
+		f4v47 = s.pcm1
+	}
+	f4v48, err := NewState(s.epoch, closing, f4v40, (s.hasStill || (e.lane == LaneStill)), f4v41, f4v42, f4v43, f4v44, f4v45, f4v46, f4v47)
 	if err != nil {
 		return Step{}, err
 	}
-	updated := f4v47
+	updated := f4v48
 	_ = updated
 	if e.lane == LaneStop {
-		f4v48, err := report(updated, "cancelled")
+		f4v49, err := report(updated, "cancelled")
 		if err != nil {
 			return Step{}, err
 		}
-		return f4v48, nil
+		return f4v49, nil
 	}
-	f4v49, err := expected(updated, LaneCue)
+	f4v50, err := expected(updated, LaneCue)
 	if err != nil {
 		return Step{}, err
 	}
-	f4v50, err := expected(updated, LaneStill)
+	f4v51, err := expected(updated, LaneStill)
 	if err != nil {
 		return Step{}, err
 	}
-	f4v51, err := ProgressFor(f4v49, f4v50, updated.video, updated.audio, closing)
+	f4v52, err := ProgressFor(f4v50, f4v51, updated.video, updated.audio, closing)
 	if err != nil {
 		return Step{}, err
 	}
-	progress := f4v51
+	progress := f4v52
 	_ = progress
-	f4v52 := progress
-	_ = f4v52
-	var f4v53 Step
-	f4v54 := false
-	if !f4v54 {
-		if f4v52 == ProgressWaiting {
-			f4v55, err := report(updated, "waiting")
+	f4v53 := progress
+	_ = f4v53
+	var f4v54 Step
+	f4v55 := false
+	if !f4v55 {
+		if f4v53 == ProgressWaiting {
+			f4v56, err := report(updated, "waiting")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v53 = f4v55
-			f4v54 = true
+			f4v54 = f4v56
+			f4v55 = true
 		}
 	}
-	if !f4v54 {
-		if f4v52 == ProgressReady {
-			f4v56, err := report(updated, "ready")
+	if !f4v55 {
+		if f4v53 == ProgressReady {
+			f4v57, err := report(updated, "ready")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v53 = f4v56
-			f4v54 = true
+			f4v54 = f4v57
+			f4v55 = true
 		}
 	}
-	if !f4v54 {
-		if f4v52 == ProgressIncomplete {
-			f4v57, err := report(updated, "incomplete")
+	if !f4v55 {
+		if f4v53 == ProgressIncomplete {
+			f4v58, err := report(updated, "incomplete")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v53 = f4v57
-			f4v54 = true
+			f4v54 = f4v58
+			f4v55 = true
 		}
 	}
-	if !f4v54 {
-		if f4v52 == ProgressEvaluate {
-			f4v58, err := Interpret(updated.cue, updated.reference, updated.frame0, updated.frame1, updated.pcm0, updated.pcm1)
+	if !f4v55 {
+		if f4v53 == ProgressEvaluate {
+			f4v59, err := Interpret(updated.cue, updated.reference, updated.frame0, updated.frame1, updated.pcm0, updated.pcm1)
 			if err != nil {
 				return Step{}, err
 			}
-			f4v59, err := NewReply("complete", f4v58)
+			f4v60, err := NewReply("complete", f4v59)
 			if err != nil {
 				return Step{}, err
 			}
-			f4v60, err := NewStep(updated, f4v59)
+			f4v61, err := NewStep(updated, f4v60)
 			if err != nil {
 				return Step{}, err
 			}
-			f4v53 = f4v60
-			f4v54 = true
+			f4v54 = f4v61
+			f4v55 = true
 		}
 	}
-	if !f4v54 {
+	if !f4v55 {
 		return Step{}, errors.New("non-exhaustive match")
 	}
-	return f4v53, nil
+	return f4v54, nil
 }
 
 // NextTurn evaluates the Fari 4 decision "next_turn" with checked inbound validation.
@@ -878,118 +882,118 @@ func NextTurn(s State, e Event) (Step, error) {
 	if err := e.Validate(); err != nil {
 		return Step{}, err
 	}
-	f4v61, err := validSample(e)
+	f4v62, err := validSample(e)
 	if err != nil {
 		return Step{}, err
 	}
-	f4v62, err := expected(s, e.lane)
+	f4v63, err := expected(s, e.lane)
 	if err != nil {
 		return Step{}, err
 	}
-	f4v63, err := Admit(e.lane, s.closed, (e.epoch == s.epoch), f4v61, e.seq, f4v62)
+	f4v64, err := Admit(e.lane, s.closed, (e.epoch == s.epoch), f4v62, e.seq, f4v63)
 	if err != nil {
 		return Step{}, err
 	}
-	action := f4v63
+	action := f4v64
 	_ = action
-	f4v64 := action
-	_ = f4v64
-	var f4v65 Step
-	f4v66 := false
-	if !f4v66 {
-		if f4v64 == AdmissionWrongEpoch {
-			f4v67, err := report(s, "wrong_epoch")
+	f4v65 := action
+	_ = f4v65
+	var f4v66 Step
+	f4v67 := false
+	if !f4v67 {
+		if f4v65 == AdmissionWrongEpoch {
+			f4v68, err := report(s, "wrong_epoch")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v67
-			f4v66 = true
+			f4v66 = f4v68
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
-		if f4v64 == AdmissionLate {
-			f4v68, err := report(s, "late")
+	if !f4v67 {
+		if f4v65 == AdmissionLate {
+			f4v69, err := report(s, "late")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v68
-			f4v66 = true
+			f4v66 = f4v69
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
-		if f4v64 == AdmissionInvalid {
-			f4v69, err := report(s, "invalid")
+	if !f4v67 {
+		if f4v65 == AdmissionInvalid {
+			f4v70, err := report(s, "invalid")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v69
-			f4v66 = true
+			f4v66 = f4v70
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
-		if f4v64 == AdmissionDuplicate {
-			f4v70, err := report(s, "duplicate")
+	if !f4v67 {
+		if f4v65 == AdmissionDuplicate {
+			f4v71, err := report(s, "duplicate")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v70
-			f4v66 = true
+			f4v66 = f4v71
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
-		if f4v64 == AdmissionGap {
-			f4v71, err := report(s, "gap")
+	if !f4v67 {
+		if f4v65 == AdmissionGap {
+			f4v72, err := report(s, "gap")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v71
-			f4v66 = true
+			f4v66 = f4v72
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
-		if f4v64 == AdmissionFull {
-			f4v72, err := report(s, "full")
+	if !f4v67 {
+		if f4v65 == AdmissionFull {
+			f4v73, err := report(s, "full")
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v72
-			f4v66 = true
+			f4v66 = f4v73
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
-		if f4v64 == AdmissionCancelled {
-			f4v73, err := advance(s, e, true)
-			if err != nil {
-				return Step{}, err
-			}
-			f4v65 = f4v73
-			f4v66 = true
-		}
-	}
-	if !f4v66 {
-		if f4v64 == AdmissionFinish {
+	if !f4v67 {
+		if f4v65 == AdmissionCancelled {
 			f4v74, err := advance(s, e, true)
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v74
-			f4v66 = true
+			f4v66 = f4v74
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
-		if f4v64 == AdmissionStore {
-			f4v75, err := advance(s, e, false)
+	if !f4v67 {
+		if f4v65 == AdmissionFinish {
+			f4v75, err := advance(s, e, true)
 			if err != nil {
 				return Step{}, err
 			}
-			f4v65 = f4v75
-			f4v66 = true
+			f4v66 = f4v75
+			f4v67 = true
 		}
 	}
-	if !f4v66 {
+	if !f4v67 {
+		if f4v65 == AdmissionStore {
+			f4v76, err := advance(s, e, false)
+			if err != nil {
+				return Step{}, err
+			}
+			f4v66 = f4v76
+			f4v67 = true
+		}
+	}
+	if !f4v67 {
 		return Step{}, errors.New("non-exhaustive match")
 	}
-	return f4v65, nil
+	return f4v66, nil
 }
 
 // SourceSHA256 is the exact SHA-256 digest of the Fari 4 source.

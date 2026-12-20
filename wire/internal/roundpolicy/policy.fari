@@ -1,5 +1,8 @@
 fari 4
 
+# Explicit exports form the reusable scalar module interface. The standalone
+# Go library also exposes choice-valued decisions for the existing adapters.
+
 # Chapter 05. Empty which is an abstention. Empty refer remains a vote.
 export decision abstains(is_which: Bool, empty: Bool) -> Bool ! {}
     return is_which and empty
@@ -12,7 +15,7 @@ choice ReplyAction
     CountVote
 end
 
-export decision classify_reply(foreign_round: Bool, duplicate: Bool, is_which: Bool, empty: Bool) -> ReplyAction ! {}
+decision classify_reply(foreign_round: Bool, duplicate: Bool, is_which: Bool, empty: Bool) -> ReplyAction ! {}
     return match foreign_round | duplicate | abstains(is_which, empty)
         true | _    | _    -> ForeignRound
         _    | true | _    -> DuplicateSender
@@ -29,7 +32,7 @@ choice AnyOutcome
     Winner
 end
 
-export decision settle_any(verified: Bool, terminal_fault: Bool) -> AnyOutcome ! {}
+decision settle_any(verified: Bool, terminal_fault: Bool) -> AnyOutcome ! {}
     return match terminal_fault | verified
         true  | _     -> Fault
         false | false -> NoWinner
@@ -59,7 +62,7 @@ end
 # Use the substantive vote count, excluding abstentions, for quorum.
 # The caller supplies the ordering of the match count relative to
 # floor(voters / 2) and voters without doubling counts or rounding ratios.
-export decision evaluate_vote(
+decision evaluate_vote(
     rule: VoteRule, present: Bool, q: UInt, members: UInt, voters: UInt,
     support_rank: UInt, half_rank: UInt, total_rank: UInt
 ) -> VoteOutcome ! {}
@@ -83,7 +86,7 @@ choice RoundAdmission
     Collect
 end
 
-export decision admit_round(members: UInt, received: UInt, require_all: Bool) -> RoundAdmission ! {}
+decision admit_round(members: UInt, received: UInt, require_all: Bool) -> RoundAdmission ! {}
     return match require_all and members == 0 | received > members
         true | _    -> EmptyRound
         _    | true -> ExcessReplies
@@ -97,7 +100,7 @@ choice Settlement
     Agreed
 end
 
-export decision settle_all(members: UInt, distinct: UInt, conflict: Bool, same_payload: Bool) -> Settlement ! {}
+decision settle_all(members: UInt, distinct: UInt, conflict: Bool, same_payload: Bool) -> Settlement ! {}
     return match conflict | distinct < members | same_payload
         true | _    | _     -> Disagreement
         _    | true | _     -> Missing

@@ -24,8 +24,8 @@ func NewInfix(name string, level uint64, pair bool) (Infix, error) {
 		return Infix{}, fmt.Errorf("length %d outside [0,16]", len(name))
 	}
 	for f4v1 := 0; f4v1 < len(name); f4v1++ {
-		if name[f4v1] > 0x7f {
-			return Infix{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if name[f4v1] < 32 || name[f4v1] > 126 {
+			return Infix{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if level > 6 {
@@ -44,8 +44,8 @@ func (r Infix) Validate() error {
 		return fmt.Errorf("length %d outside [0,16]", len(r.name))
 	}
 	for f4v2 := 0; f4v2 < len(r.name); f4v2++ {
-		if r.name[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.name[f4v2] < 32 || r.name[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if r.level > 6 {
@@ -75,8 +75,8 @@ func Precedence(op string) (uint64, error) {
 		return 0, fmt.Errorf("length %d outside [0,16]", len(op))
 	}
 	for f4v3 := 0; f4v3 < len(op); f4v3++ {
-		if op[f4v3] > 0x7f {
-			return 0, errors.New("invalid ASCII string: non-ASCII byte")
+		if op[f4v3] < 32 || op[f4v3] > 126 {
+			return 0, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v4 := op
@@ -195,8 +195,8 @@ func ReadInfix(raw string, followedByOf bool) (Infix, error) {
 		return Infix{}, fmt.Errorf("length %d outside [0,16]", len(raw))
 	}
 	for f4v7 := 0; f4v7 < len(raw); f4v7++ {
-		if raw[f4v7] > 0x7f {
-			return Infix{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if raw[f4v7] < 32 || raw[f4v7] > 126 {
+			return Infix{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	pair := ((raw == "percent") && followedByOf)
@@ -249,8 +249,8 @@ func StartsDeclaration(word string) (bool, error) {
 		return false, fmt.Errorf("length %d outside [0,16]", len(word))
 	}
 	for f4v14 := 0; f4v14 < len(word); f4v14++ {
-		if word[f4v14] > 0x7f {
-			return false, errors.New("invalid ASCII string: non-ASCII byte")
+		if word[f4v14] < 32 || word[f4v14] > 126 {
+			return false, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v15 := word
@@ -351,8 +351,8 @@ func FrameKind(word string) (bool, error) {
 		return false, fmt.Errorf("length %d outside [0,16]", len(word))
 	}
 	for f4v18 := 0; f4v18 < len(word); f4v18++ {
-		if word[f4v18] > 0x7f {
-			return false, errors.New("invalid ASCII string: non-ASCII byte")
+		if word[f4v18] < 32 || word[f4v18] > 126 {
+			return false, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	f4v19 := word

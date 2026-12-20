@@ -147,3 +147,71 @@ func TestAsyncErlangNative(t *testing.T) {
         ok = sample:stop(P),
         halt().`)
 }
+
+func TestAsyncOTPSupervisionAndElixir(t *testing.T) {
+	for _, tool := range []string{"erlc", "erl", "elixir"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			if os.Getenv("FARI_REQUIRE_ELIXIR") == "1" {
+				t.Fatal(err)
+			}
+			t.Skipf("requires %s", tool)
+		}
+	}
+	m := checkTestModule(t, otpTestSource, spec.TargetGoLibrary)
+	dir := t.TempDir()
+	for ext, emit := range map[string]func(*spec.ModuleIR, string) ([]byte, *spec.Diag){"erl": EmitAsyncErlang, "ex": EmitAsyncElixir} {
+		src, d := emit(m, "sample")
+		if d != nil {
+			t.Fatal(d)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "sample."+ext), src, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	run := func(cmd string, args ...string) {
+		t.Helper()
+		c := exec.CommandContext(ctx, cmd, args...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", cmd, err, out)
+		}
+	}
+	run("erlc", "-Werror", "sample.erl")
+	run("elixir", "--erl", "+S 2:2", "-pa", ".", "-r", "sample.ex", "-e", `
+ alias Fari.Actor_sample, as: Client
+ {:error, :invalid_capacity} = :sample.start_link(1, 0)
+ {:ok, parent} = Supervisor.start_link([{Client, epoch: 41, capacity: 2}], strategy: :one_for_one)
+ [{_, tree, :supervisor, _}] = Supervisor.which_children(parent)
+ {:ok, p, 41} = Client.worker(tree)
+ event = %{id: 10, enabled: true, action: :Store, label: %{key: "a", text: "é"}}
+ read = %{event | action: :Read}
+ :ok = :sys.suspend(p)
+ a = Client.send_request(p, event)
+ b = Client.send_request(p, read)
+ :timeout = Client.await(a,0)
+ for _ <- 1..30, do: ({:error, :overloaded} = Client.send_request(p, read))
+ {:message_queue_len, 2} = Process.info(p,:message_queue_len)
+ :ok = :sys.resume(p)
+ {:reply, {:ok, %{id: 10}}} = Client.await(b,3000)
+ {:reply, {:ok, %{id: 10}}} = Client.await(a,3000)
+ {:reply, {:ok, %{id: 10}}} = :sample.request(p,read,3000)
+ {:error, :unadmitted} = GenServer.call(p, event)
+ :ok = :sys.suspend(p)
+ t = Client.send_request(p, read)
+ Process.exit(p,:kill)
+ {:error, _} = Client.await(t,3000)
+ {:error, :noproc} = Client.send_request(p,read)
+ q = Enum.find_value(1..100, fn _ ->
+   case Client.worker(tree) do
+     {:ok, q, 42} -> q
+     _ -> Process.sleep(10); nil
+   end
+ end)
+ true = is_pid(q) and q != p
+ {:reply, {:ok, %{id: 42}}} = Client.await(Client.send_request(q, read),3000)
+ :ok = Supervisor.stop(parent)
+ false = Process.alive?(q)
+ `)
+}

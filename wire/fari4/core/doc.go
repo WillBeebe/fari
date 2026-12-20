@@ -13,11 +13,21 @@ import "github.com/WillBeebe/fari/wire/fari4/spec"
 // elaboration from a parsed surface AST into an explicit spec.ModuleIR.
 // Diagnostics are returned deterministically sorted by source span.
 func Check(file *spec.File, deps spec.CheckerDeps, prof spec.Profile) (*spec.ModuleIR, spec.DiagList) {
+	return CheckWithImports(file, deps, prof, nil)
+}
+
+// CheckWithImports checks a resolved file against the public signatures read
+// by the module loader. No implementation bodies enter the caller's scope.
+func CheckWithImports(file *spec.File, deps spec.CheckerDeps, prof spec.Profile, imports []spec.RefrainIR) (*spec.ModuleIR, spec.DiagList) {
 	c := newChecker(file, deps, prof)
 	if file == nil {
 		c.addDiag(spec.NewDiag(spec.ErrSyntax, spec.Span{}, "nil source file"))
 		c.diags.Sort()
 		return nil, c.diags
+	}
+	c.imports = imports
+	for _, rf := range imports {
+		c.refrainSigs[rf.Name] = &refrainSig{Name: rf.Name, Args: rf.Args, Ret: rf.Ret, Effects: rf.Effects, IsDecision: rf.IsDecision, Span: rf.Span}
 	}
 	c.checkFile()
 	c.diags.Sort()
@@ -30,15 +40,34 @@ func Check(file *spec.File, deps spec.CheckerDeps, prof spec.Profile) (*spec.Mod
 // linear/affine uses, effects, scopes, exits, primitive work table entries,
 // and target admission, and populates Interface, ExplainReport, and AdmissionReport.
 func Recheck(mod *spec.ModuleIR, deps spec.CheckerDeps, prof spec.Profile) spec.DiagList {
+	return RecheckWithImports(mod, deps, prof, nil)
+}
+
+// RecheckWithImports replays argument, effect and resource checks against
+// the resolved declarations, independent of the elaborator's symbol tables.
+func RecheckWithImports(mod *spec.ModuleIR, deps spec.CheckerDeps, prof spec.Profile, imports []spec.RefrainIR) spec.DiagList {
 	r := newRechecker(mod, deps, prof)
 	if mod == nil {
 		r.addDiag(spec.NewDiag(spec.ErrProof, spec.Span{}, "nil ModuleIR"))
 		r.diags.Sort()
 		return r.diags
 	}
+	r.addImports(imports)
 	r.recheckModule()
 	r.diags.Sort()
 	return r.diags
+}
+
+func (r *rechecker) addImports(imports []spec.RefrainIR) {
+	if len(imports) == 0 {
+		return
+	}
+	r.importCosts = make(map[string]spec.CostSummary, len(imports))
+	for _, rf := range imports {
+		r.refrainByName[rf.Name] = rf
+		r.refrainControl[rf.Name] = rf.Control
+		r.importCosts[rf.Name] = rf.Cost
+	}
 }
 
 // effectiveProfile normalizes zero numeric ceilings from prof using Chapter 09

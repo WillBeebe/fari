@@ -33,7 +33,9 @@ func isReservedGoValueIdent(id string) bool {
 }
 
 func (e *libEmitter) refrainGoName(name string) string {
-	if ref, ok := e.refrains[name]; ok && !ref.Export && !ref.IsDecision {
+	// Only explicit exports belong to a pinned module. Legacy standalone
+	// libraries also expose decisions used by their existing Go adapters.
+	if ref, ok := e.refrains[name]; ok && !ref.Export && (!ref.IsDecision || e.opt.Link != nil) {
 		id := lowerIdent(name)
 		if isReservedGoValueIdent(id) {
 			return fmt.Sprintf("f4_fn_%x", name)
@@ -43,16 +45,38 @@ func (e *libEmitter) refrainGoName(name string) string {
 	return exportIdent(name)
 }
 
-// Keep the source spelling of ordinary locals and parameters, while
-// disambiguating identifiers that shadow emitter temporaries/helpers, imports,
-// or Go predeclared universe names (and case-conversion collisions on machine
-// targets).
-func (e *libEmitter) localIdent(name string) string {
+type localBinding struct {
+	name, previous string
+}
+
+// Allocate once per binding. A match binder named firstId must never capture
+// a reference to first_id, even though both lower to firstId. Go declarations
+// may outlive their source scope when we flatten nested expressions.
+func (e *libEmitter) bindLocal(name string) string {
 	id := lowerIdent(name)
 	if isReservedGoValueIdent(id) || (e.machineLocals && id != name) {
-		return fmt.Sprintf("f4_local_%x", name)
+		id = fmt.Sprintf("f4_local_%x", name)
 	}
+	if e.usedIDs[id] || e.refrainIDs[id] {
+		id = e.freshTmp()
+	}
+	e.usedIDs[id] = true
+	e.bindings = append(e.bindings, localBinding{name, e.localIDs[name]})
+	e.localIDs[name] = id
 	return id
+}
+
+func (e *libEmitter) restoreLocals(depth int) {
+	for len(e.bindings) > depth {
+		i := len(e.bindings) - 1
+		b := e.bindings[i]
+		e.bindings = e.bindings[:i]
+		e.localIDs[b.name] = b.previous
+	}
+}
+
+func (e *libEmitter) localIdent(name string) string {
+	return e.localIDs[name]
 }
 
 func (e *libEmitter) ctorParamIdent(name string) string {
@@ -78,9 +102,12 @@ func (e *libEmitter) emitRefrainNamed(ref spec.RefrainIR, goName string) *spec.D
 	retTy := e.goType(ref.Ret)
 	zeroRet := e.zeroValue(ref.Ret)
 
+	e.localIDs = make(map[string]string)
+	e.usedIDs = make(map[string]bool)
+	e.bindings = e.bindings[:0]
 	params := make([]string, 0, len(ref.Args))
 	for _, a := range ref.Args {
-		params = append(params, fmt.Sprintf("%s %s", e.localIdent(a.Name), e.goType(a.Type)))
+		params = append(params, fmt.Sprintf("%s %s", e.bindLocal(a.Name), e.goType(a.Type)))
 	}
 
 	if e.opt.OptimizeTable && ref.IsDecision {
@@ -374,7 +401,7 @@ func (e *libEmitter) constExprToGo(expr spec.ExprIR) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		goName := exportIdent(cd.ID.Name)
+		goName := e.typeIdent(cd.ID.Name)
 		vExp := exportIdent(x.Variant)
 		if isNullaryChoice(cd) {
 			return fmt.Sprintf("%s%s", goName, vExp), true
@@ -512,10 +539,14 @@ func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string,
 			return "", exited, d
 		}
 		if x.Name == "" || x.Name == "_" {
+			if e.isUint64Backed(x.BindTy) {
+				val = fmt.Sprintf("%s(%s)", e.goType(x.BindTy), val)
+			}
 			fmt.Fprintf(&e.body, "%s_ = %s\n", indent, val)
 		} else {
 			val = e.convertExpr(val, exprTypeOf(x.Value), x.BindTy, indent, zeroRet)
-			ln := e.localIdent(x.Name)
+			defer e.restoreLocals(len(e.bindings))
+			ln := e.bindLocal(x.Name)
 			if e.isUint64Backed(x.BindTy) {
 				// An untyped literal in a short declaration defaults to Go
 				// int, which loses the checked UInt range and ABI.
@@ -528,10 +559,19 @@ func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string,
 		return e.emitExpr(x.Body, indent, zeroRet)
 	case *spec.IRSeq:
 		last := "struct{}{}"
-		for _, s := range x.Steps {
+		for i, s := range x.Steps {
 			v, exited, d := e.emitExpr(s, indent, zeroRet)
 			if d != nil || exited {
 				return "", exited, d
+			}
+			// A partially returning if can produce a Unit temporary. A
+			// non-final expression still evaluates even when its result is
+			// discarded. Explicitly consume it before emitting the next step.
+			if i+1 < len(x.Steps) && v != "struct{}{}" && v != "" {
+				if t := exprTypeOf(s); e.isUint64Backed(t) {
+					v = fmt.Sprintf("%s(%s)", e.goType(t), v)
+				}
+				fmt.Fprintf(&e.body, "%s_ = %s\n", indent, v)
 			}
 			last = v
 		}
@@ -652,6 +692,9 @@ func (e *libEmitter) emitExpr(expr spec.ExprIR, indent, zeroRet string) (string,
 			args[i] = av
 		}
 		fnName := e.refrainGoName(x.FnName)
+		if imported := e.external[x.FnName]; imported != "" {
+			fnName = imported
+		}
 		if callee, ok := e.refrains[x.FnName]; ok {
 			sub := makeParamSubst(callee.Params, x.TypeArgs)
 			if nParams := len(typeParamBinders(callee.Params)); nParams > 0 {
@@ -786,7 +829,7 @@ func (e *libEmitter) emitRecordExpr(x *spec.IRRecord, indent, zeroRet string) (s
 		}
 		args[i] = v
 	}
-	goName := exportIdent(x.Nominal.Name)
+	goName := e.typeIdent(x.Nominal.Name)
 	if hasNom {
 		if rdDefined {
 			if nParams := len(typeParamBinders(rd.Params)); nParams > 0 {
@@ -806,8 +849,8 @@ func (e *libEmitter) emitRecordExpr(x *spec.IRRecord, indent, zeroRet string) (s
 		}
 	}
 	tmp := e.freshTmp()
-	fmt.Fprintf(&e.body, "%s%s, err := New%s(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
-		indent, tmp, goName, strings.Join(args, ", "), indent, indent, zeroRet, indent)
+	fmt.Fprintf(&e.body, "%s%s, err := %s(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
+		indent, tmp, constructorIdent(goName), strings.Join(args, ", "), indent, indent, zeroRet, indent)
 	return tmp, false, nil
 }
 
@@ -853,7 +896,7 @@ func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (strin
 		args[i] = v
 	}
 	if cd, ok := e.choices[x.Choice.Name]; ok {
-		goName := exportIdent(cd.ID.Name)
+		goName := e.typeIdent(cd.ID.Name)
 		vExp := exportIdent(x.Variant)
 		if isNullaryChoice(cd) {
 			return fmt.Sprintf("%s%s", goName, vExp), false, nil
@@ -865,7 +908,7 @@ func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (strin
 				break
 			}
 		}
-		callName := fmt.Sprintf("New%s%s", goName, vExp)
+		callName := constructorIdent(goName) + vExp
 		if vIR != nil {
 			sub := e.ctorSubst(cd, *vIR, x.Type, x.Args)
 			ctorBinders := choiceCtorBinders(cd, *vIR)
@@ -993,6 +1036,11 @@ func (e *libEmitter) emitCaseExpr(x *spec.IRCase, indent, zeroRet string) (strin
 			return "", exited, d
 		}
 		tmp := e.freshTmp()
+		// A numeric literal defaults to Go int in a short declaration.
+		// Retain its checked type for comparisons and pattern bindings.
+		if c, ok := s.(*spec.IRConst); ok && c.Kind == spec.ConstInt {
+			sv = fmt.Sprintf("%s(%s)", e.goType(c.Type), sv)
+		}
 		fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, tmp, sv, indent, tmp)
 		scVars[i] = tmp
 		if s != nil {
@@ -1011,6 +1059,7 @@ func (e *libEmitter) emitCaseExpr(x *spec.IRCase, indent, zeroRet string) (strin
 	var armDiag *spec.Diag
 	armsBytes := e.captureBody(func() {
 		for _, arm := range x.Arms {
+			scope := len(e.bindings)
 			fmt.Fprintf(&e.body, "%sif !%s {\n", indent, matchedVar)
 			curIndent := indent + "\t"
 			closes := 0
@@ -1061,6 +1110,7 @@ func (e *libEmitter) emitCaseExpr(x *spec.IRCase, indent, zeroRet string) (strin
 				fmt.Fprintf(&e.body, "%s}\n", indent+strings.Repeat("\t", c))
 			}
 			fmt.Fprintf(&e.body, "%s}\n", indent)
+			e.restoreLocals(scope)
 		}
 	})
 	if armDiag != nil {
@@ -1089,7 +1139,7 @@ func (e *libEmitter) emitPattern(valExpr string, valType spec.Type, pat spec.Pat
 		return indent, 0, nil
 	case *spec.VarPat:
 		if pt.Name != "" && pt.Name != "_" {
-			vn := e.localIdent(pt.Name)
+			vn := e.bindLocal(pt.Name)
 			fmt.Fprintf(&e.body, "%s%s := %s\n%s_ = %s\n", indent, vn, valExpr, indent, vn)
 		}
 		return indent, 0, nil
@@ -1158,7 +1208,7 @@ func (e *libEmitter) emitCtorPattern(valExpr string, valType spec.Type, pt *spec
 
 	// User-defined choice.
 	if cd, ok := e.choices[choiceName]; ok {
-		goName := exportIdent(cd.ID.Name)
+		goName := e.typeIdent(cd.ID.Name)
 		vExp := exportIdent(pt.Name)
 		if isNullaryChoice(cd) {
 			if len(pt.Args) > 0 {
@@ -1327,7 +1377,7 @@ func (e *libEmitter) constToGo(c *spec.IRConst) string {
 		return strconv.FormatBool(c.Bool)
 	case spec.ConstInt:
 		if nom, ok := spec.Deref(c.Type).(*spec.TNominal); ok {
-			return fmt.Sprintf("%s(%d)", exportIdent(nom.ID.Name), c.Uint)
+			return fmt.Sprintf("%s(%d)", e.typeIdent(nom.ID.Name), c.Uint)
 		}
 		return strconv.FormatUint(c.Uint, 10)
 	case spec.ConstString:

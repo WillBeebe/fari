@@ -1,0 +1,31 @@
+fari 4
+
+# One bounded brightness feature per invocation. Uncertainty is a fixed
+# margin heuristic, in parts per million. It is not a calibrated probability.
+record State
+    token : UInt
+end
+record Event
+    brightness : UInt
+end
+record Reply
+    token : UInt
+    value : UInt
+    uncertainty : UInt
+    cost : UInt
+end
+record Step
+    state : State
+    reply : Reply
+end
+
+export refrain initial(epoch: UInt) -> State ! {}
+    return State(epoch)
+end
+
+export decision next_turn(s: State, e: Event) -> Step ! {}
+    let n = e.brightness
+    let bright = if n >= 128 then 1 else 0
+    let uncertain = if n >= 120 and n < 136 then 1000000 else if n >= 96 and n < 160 then 500000 else 100000
+    return Step(s, Reply(s.token, bright, uncertain, 1))
+end

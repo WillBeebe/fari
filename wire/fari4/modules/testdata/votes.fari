@@ -1,0 +1,6 @@
+fari 4
+import "example.org/replay/policy" "69e943f5802bf0bcbeb4870133b2bd27a69e5c9368847aed6e7656a631a1ee77"
+
+export decision counted(votes: Vote, is_which: Bool, empty: Bool) -> Bool ! {}
+    return accepts(votes) and not abstains(is_which, empty)
+end

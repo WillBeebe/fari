@@ -193,7 +193,7 @@ func checkTargetIR(mod *spec.ModuleIR, target spec.TargetKind) *spec.Diag {
 			var diag *spec.Diag
 			walkLibraryType(t, func(part spec.Type) {
 				if a, ok := part.(*spec.TAudio); ok && a.Kind == "PCM" && diag == nil {
-					diag = checkGoPCM(a, sp)
+					diag = CheckGoPCM(a, sp)
 				}
 			})
 			return diag

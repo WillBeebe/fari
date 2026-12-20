@@ -1,0 +1,10 @@
+fari 4
+import "github.com/WillBeebe/fari/wire/internal/roundpolicy" "9fed343287448325f36d730e98944403b209e0c631baabc4beee8a7011f3bdc4"
+
+export decision quorum(voters: UInt, required: UInt) -> Bool ! {}
+    return meets_threshold(voters, required)
+end
+
+export decision counted(is_which: Bool, empty: Bool) -> Bool ! {}
+    return not abstains(is_which, empty)
+end

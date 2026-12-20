@@ -1,0 +1,10 @@
+fari 4
+import "example.org/replay/policy" "69e943f5802bf0bcbeb4870133b2bd27a69e5c9368847aed6e7656a631a1ee77"
+
+export refrain echo_chunk(chunk: Clip) -> Clip ! {}
+    return samples(chunk)
+end
+
+export decision has_pair(first: Ascii<0,8>, second: Ascii<0,8>) -> Bool ! {}
+    return present(first) and present(second)
+end

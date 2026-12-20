@@ -16,6 +16,8 @@ import (
 //go:embed cogito.model
 var weights []byte
 
+const currentGenerator = "v2"
+
 type distribution map[string]int
 
 type model struct {
@@ -26,14 +28,15 @@ type model struct {
 
 type sampler struct {
 	model
-	r *rand.Rand
+	r         *rand.Rand
+	generator string
 	// Beta(1,1) posteriors for the chance that an expression makes
 	// both decisions on one conversation. No native results enter here.
 	visits, mixed [4]int
 }
 
 func newSampler(seed uint64) *sampler {
-	s := &sampler{r: rand.New(rand.NewPCG(seed, 1))}
+	s := &sampler{r: rand.New(rand.NewPCG(seed, 1)), generator: currentGenerator}
 	if err := json.Unmarshal(weights, &s.model); err != nil || s.Format != "cogito.fari/1" {
 		panic("invalid embedded Cogito model")
 	}
@@ -87,10 +90,11 @@ type event struct {
 }
 
 type trial struct {
-	Source  string  `json:"source"`
-	Control string  `json:"control"`
-	Epoch   uint64  `json:"epoch"`
-	Events  []event `json:"events"`
+	Source   string  `json:"source"`
+	Control  string  `json:"control"`
+	Epoch    uint64  `json:"epoch"`
+	Events   []event `json:"events"`
+	expected []reply // Independently evaluated from the unrendered expression.
 }
 
 type expr struct {
@@ -118,6 +122,30 @@ func (e expr) render(a, b string, control bool) string {
 		return "(" + sub(0) + " " + e.op + " " + sub(1) + ")"
 	case "if":
 		return "(if " + sub(0) + " then " + sub(1) + " else " + sub(2) + ")"
+	case "guardAnd", "guardOr":
+		test := "((" + b + ".value / " + a + ") > 1)"
+		if control {
+			return "(if " + a + " == 0 then " + strconv.FormatBool(e.op == "guardOr") + " else " + test + ")"
+		}
+		if e.op == "guardAnd" {
+			return "((" + a + " != 0) and " + test + ")"
+		}
+		return "((" + a + " == 0) or " + test + ")"
+	case "ordinal":
+		if control {
+			return b + ".flag"
+		}
+		return "((if " + b + ".flag then Zulu else Alpha) < Alpha)"
+	case "capture":
+		if control {
+			return "(" + a + " == " + b + ".value)"
+		}
+		// Distinct source binders can have identical camel-case spellings.
+		binder := a + "_"
+		if binder == b {
+			binder += "_"
+		}
+		return "(match " + b + ".value\n        " + binder + " -> " + a + " == " + binder + "\n    end)"
 	case "match":
 		if !control {
 			return "(match " + term(e.left) + "\n        " + e.right + " -> true\n        _ -> false\n    end)"
@@ -128,6 +156,10 @@ func (e expr) render(a, b string, control bool) string {
 	default:
 		return "(" + term(e.left) + " " + e.op + " " + term(e.right) + ")"
 	}
+}
+
+func (e expr) hasOrdinal() bool {
+	return e.op == "ordinal" || slices.ContainsFunc(e.kids, expr.hasOrdinal)
 }
 
 type program struct {
@@ -144,9 +176,13 @@ func (p program) render(control bool) string {
 	if control {
 		n = canonical
 	}
+	decls := ""
+	if !control && p.body.hasOrdinal() {
+		decls = "choice Rank derives Data, Eq, Ord\n    Zulu\n    Alpha\nend\n\n"
+	}
 	return fmt.Sprintf(`fari 4
 
-record State
+%[9]srecord State
     %[5]s : UInt
 end
 record Event
@@ -179,13 +215,19 @@ export decision next_turn(%[6]s: State, %[7]s: Event) -> Step ! {}
         reply: Reply { value: updated, flag: %[4]s }
     }
 end
-`, n[0], n[1], n[2], n[3], n[4], n[5], n[6], p.body.render(n[1], n[2], control))
+`, n[0], n[1], n[2], n[3], n[4], n[5], n[6], p.body.render(n[1], n[2], control), decls)
 }
 
 func (s *sampler) generate() (int, program, trial) {
 	var p program
-	var t trial
+	// Keep the original draw sequence available for replay of the published
+	// v1 sweep. New probes are explicit additions to the learned vocabulary.
+	extended := s.generator != "v1"
 	used := map[string]bool{"updated": true, "initial": true, "next_turn": true}
+	if extended {
+		// A parameter or refrain called len shadows the builtin used below.
+		used["len"] = true
+	}
 	for i, after := range []string{"refrain", "", "", "let", "record", "next_turn", ""} {
 		if after == "" {
 			after = p.names[i-1]
@@ -208,14 +250,24 @@ func (s *sampler) generate() (int, program, trial) {
 	text := s.draw(s.Texts)
 	n, _ := strconv.ParseUint(number, 10, 64)
 	pick := func(ss ...string) string { return ss[s.r.IntN(len(ss))] }
+	var unicodeProbe string
+	if extended {
+		unicodeProbe = pick("é", "e\u0301", "音", "🎵")
+		if s.r.IntN(3) == 0 {
+			text = unicodeProbe
+		}
+	}
 	var tree func(int, int) expr
 	tree = func(depth, kind int) expr {
 		if depth == 0 {
+			if extended && s.r.IntN(4) == 0 {
+				return expr{op: pick("capture", "guardAnd", "guardOr", "ordinal")}
+			}
 			switch s.r.IntN(4) {
 			case 0:
 				return expr{left: "flag"}
 			case 1:
-				return expr{op: pick("==", "!="), left: "text", right: strconv.Quote(text)}
+				return expr{op: pick("==", "!="), left: "text", right: strconv.QuoteToASCII(text)}
 			default:
 				return expr{op: s.draw(ops), left: pick("value", "old", "length"), right: pick("value", "old", number)}
 			}
@@ -224,7 +276,7 @@ func (s *sampler) generate() (int, program, trial) {
 		switch kind {
 		case 0:
 			if s.r.IntN(2) == 0 {
-				return expr{op: "match", left: "text", right: strconv.Quote(text)}
+				return expr{op: "match", left: "text", right: strconv.QuoteToASCII(text)}
 			}
 			return expr{op: "match", left: pick("old", "value"), right: number}
 		case 1:
@@ -236,14 +288,19 @@ func (s *sampler) generate() (int, program, trial) {
 		}
 	}
 	p.body = tree(1+s.r.IntN(3), arm)
-	t.Source = p.render(false)
-	t.Control = p.render(true)
-	t.Epoch = s.r.Uint64()
+	epoch := s.r.Uint64()
+	var events []event
 	for _, value := range []uint64{n, n - 1, n + 1, 0, ^uint64(0), s.r.Uint64()} {
 		for _, flag := range []bool{false, true} {
-			t.Events = append(t.Events, event{value, flag, pick(text, "", s.draw(s.Texts))})
+			events = append(events, event{value, flag, pick(text, "", s.draw(s.Texts))})
 		}
 	}
-	s.r.Shuffle(len(t.Events), func(i, j int) { t.Events[i], t.Events[j] = t.Events[j], t.Events[i] })
-	return arm, p, t
+	if extended {
+		events[0].Text = unicodeProbe
+		if s.r.IntN(2) == 0 {
+			epoch = 0
+		}
+	}
+	s.r.Shuffle(len(events), func(i, j int) { events[i], events[j] = events[j], events[i] })
+	return arm, p, buildTrial(p, epoch, events)
 }

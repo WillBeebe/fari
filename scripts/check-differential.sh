@@ -13,6 +13,11 @@ uint_le() {
 
 seed=${FARI_DIFF_SEED:-1}
 budget=${FARI_DIFF_BUDGET:-16}
+generator=${FARI_DIFF_GENERATOR:-v2}
+if [[ $generator != v1 && $generator != v2 ]]; then
+    echo 'Use FARI_DIFF_GENERATOR=v2 or v1 to replay the original generator.' >&2
+    exit 2
+fi
 if ! [[ $seed =~ ^(0|[1-9][0-9]*)$ && $budget =~ ^[1-9][0-9]*$ ]] ||
     ! uint_le "$seed" 18446744073709551615 ||
     ! uint_le "$budget" 2147483647; then
@@ -37,7 +42,7 @@ cd -- "$root"
 export FARI_REQUIRE_OTP=1
 export GOWORK=off
 {
-    echo "Differential check with seed $seed and budget $budget. Results in $out"
+    echo "Differential check with generator $generator, seed $seed and budget $budget. Results in $out"
     for tool in go erl erlc; do
         command -v "$tool" >/dev/null || { echo "Missing $tool"; exit 1; }
     done
@@ -49,7 +54,10 @@ export GOWORK=off
         echo "Erlang/OTP 27+ required. Found $release"
         exit 1
     fi
-    go -C wire test -mod=readonly -count=1 ./cmd/observation-replay ./internal/observation ./cmd/faridiff
-    go -C wire test -mod=readonly -count=1 -run Async ./cmd/faric ./fari4/codegen
-    go -C wire run -mod=readonly ./cmd/faridiff -seed "$seed" -budget "$budget" -out "$out/witness"
+    go -C wire version
+    echo "Erlang/OTP $release"
+    go -C wire test -mod=readonly -count=1 ./cmd/observation-replay ./internal/observation ./cmd/faridiff \
+        ./fari4/coordinator/... ./fari4/media/... ./cmd/media-eval ./fari4/modules
+    go -C wire test -mod=readonly -count=1 -run 'Async|TextLiteral|AwaitGroupAnyFirstVerified' ./cmd/faric ./fari4 ./fari4/codegen ./actor
+    go -C wire run -mod=readonly ./cmd/faridiff -generator "$generator" -seed "$seed" -budget "$budget" -out "$out/witness"
 } 2>&1 | tee "$out/run.log"

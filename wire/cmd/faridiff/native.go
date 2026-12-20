@@ -79,16 +79,47 @@ end,Events),
 ok = sample:stop(P), halt().`
 
 type finding struct {
-	Stage  string `json:"stage"`
-	Detail string `json:"detail"`
-	Turn   int    `json:"turn,omitempty"`
+	Stage   string `json:"stage"`
+	Backend string `json:"backend"`
+	Class   string `json:"class"`
+	Detail  string `json:"detail"`
+	Turn    int    `json:"turn,omitempty"`
+}
+
+// A shorter example must still expose the same kind of discrepancy on
+// the same target. The first failing turn can change when events are deleted.
+func (f *finding) sameFailure(other *finding) bool {
+	return other != nil && f.Stage == other.Stage && f.Backend == other.Backend && f.Class == other.Class &&
+		(f.Class != "" || f.Detail == other.Detail)
+}
+
+func backends(goFailed, otpFailed bool) string {
+	if goFailed && otpFailed {
+		return "go+otp"
+	}
+	if goFailed {
+		return "go"
+	}
+	return "otp"
+}
+
+func nativeFailure(stage string, goErr, otpErr error) *finding {
+	return &finding{
+		Stage: stage, Backend: backends(goErr != nil, otpErr != nil), Class: "error",
+		Detail: fmt.Sprintf("Go %v, OTP %v", goErr, otpErr),
+	}
 }
 
 func isInfraErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	return errors.Is(err, exec.ErrNotFound) ||
+	// Both go build and erlc reduce host storage errors to exit status 1.
+	// They cannot serve as evidence of a compiler discrepancy.
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "disk quota exceeded") ||
+		strings.Contains(msg, "no space left on device") ||
+		errors.Is(err, exec.ErrNotFound) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, context.Canceled)
 }
@@ -130,7 +161,7 @@ func native(t trial, want []reply) (*finding, error) {
 	goSrc, goErr := fari4.CompileAsyncGo(src, "sample")
 	erlSrc, erlErr := fari4.CompileAsyncErlang(src, "sample")
 	if goErr != nil || erlErr != nil {
-		return &finding{Stage: "emit", Detail: fmt.Sprintf("Go %v, OTP %v", goErr, erlErr)}, nil
+		return nativeFailure("emit", goErr, erlErr), nil
 	}
 	dir, err := os.MkdirTemp("", "faridiff-")
 	if err != nil {
@@ -156,7 +187,7 @@ func native(t trial, want []reply) (*finding, error) {
 			return nil, err
 		}
 	}
-	_, gerr := execute(dir, nil, "go", "build", "-mod=readonly", "-o", "actor", ".")
+	_, gerr := execute(dir, nil, "go", "build", "-mod=readonly", "-buildvcs=false", "-o", "actor", ".")
 	_, eerr := execute(dir, nil, "erlc", "sample.erl")
 	if isInfraErr(gerr) {
 		return nil, fmt.Errorf("native compilation: Go %w", gerr)
@@ -165,7 +196,7 @@ func native(t trial, want []reply) (*finding, error) {
 		return nil, fmt.Errorf("native compilation: OTP %w", eerr)
 	}
 	if gerr != nil || eerr != nil {
-		return &finding{Stage: "compile", Detail: fmt.Sprintf("Go %v, OTP %v", gerr, eerr)}, nil
+		return nativeFailure("compile", gerr, eerr), nil
 	}
 	g, gerr := execute(dir, data, filepath.Join(dir, "actor"))
 	e, eerr := execute(dir, nil, "erl", "+S", "2:2", "-noshell", "-pa", dir, "-eval", otpDriver)
@@ -176,50 +207,55 @@ func native(t trial, want []reply) (*finding, error) {
 		return nil, fmt.Errorf("native run: OTP %w", eerr)
 	}
 	if gerr != nil || eerr != nil {
-		return &finding{Stage: "run", Detail: fmt.Sprintf("Go %v, OTP %v", gerr, eerr)}, nil
+		return nativeFailure("run", gerr, eerr), nil
 	}
 	return compare(want, g, e)
 }
 
 func compare(want []reply, goText, otpText string) (*finding, error) {
-	parse := func(text string) ([]reply, error) {
+	parse := func(backend, text string) ([]reply, *finding) {
+		bad := func(class, detail string) *finding {
+			return &finding{Stage: "reply", Backend: backend, Class: class, Detail: detail}
+		}
 		if len(want) == 0 {
 			if text == "" {
 				return nil, nil
 			}
-			return nil, fmt.Errorf("expected 0 replies, got %q", text)
+			return nil, bad("count", fmt.Sprintf("expected 0 replies, got %q", text))
 		}
 		trimmed := strings.TrimSuffix(text, "\n")
 		if trimmed == "" {
-			return nil, fmt.Errorf("expected %d replies, got 0", len(want))
+			return nil, bad("count", fmt.Sprintf("expected %d replies, got 0", len(want)))
 		}
 		lines := strings.Split(trimmed, "\n")
 		if len(lines) != len(want) {
-			return nil, fmt.Errorf("expected %d replies, got %d", len(want), len(lines))
+			return nil, bad("count", fmt.Sprintf("expected %d replies, got %d", len(want), len(lines)))
 		}
 		out := make([]reply, len(want))
 		for i, line := range lines {
 			r := &out[i]
 			if _, err := fmt.Sscan(line, &r.Value, &r.Flag); err != nil || fmt.Sprint(r.Value, " ", r.Flag) != line {
-				return nil, fmt.Errorf("malformed reply %q", line)
+				return nil, bad("malformed", fmt.Sprintf("malformed reply %q", line))
 			}
 		}
 		return out, nil
 	}
-	g, err := parse(goText)
-	if err != nil {
-		return &finding{Stage: "reply", Detail: fmt.Sprintf("Go: %v", err)}, nil
+	g, f := parse("go", goText)
+	if f != nil {
+		return f, nil
 	}
-	e, err := parse(otpText)
-	if err != nil {
-		return &finding{Stage: "reply", Detail: fmt.Sprintf("OTP: %v", err)}, nil
+	e, f := parse("otp", otpText)
+	if f != nil {
+		return f, nil
 	}
 	for i, r := range want {
 		if g[i] != r || e[i] != r {
 			return &finding{
-				Stage:  "reply",
-				Detail: fmt.Sprintf("interpreter %v, Go %v, OTP %v", r, g[i], e[i]),
-				Turn:   i + 1,
+				Stage:   "reply",
+				Backend: backends(g[i] != r, e[i] != r),
+				Class:   "mismatch",
+				Detail:  fmt.Sprintf("interpreter %v, Go %v, OTP %v", r, g[i], e[i]),
+				Turn:    i + 1,
 			}, nil
 		}
 	}

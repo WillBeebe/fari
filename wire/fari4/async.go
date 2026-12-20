@@ -44,3 +44,8 @@ func compileAsync(src []byte, name string, emit func(*spec.ModuleIR, string) ([]
 	}
 	return out, nil
 }
+
+// CompileAsyncElixir builds an OTP client and message types for the named server.
+func CompileAsyncElixir(src []byte, module string) ([]byte, error) {
+	return compileAsync(src, module, codegen.EmitAsyncElixir)
+}

@@ -274,6 +274,7 @@ func FormatExplain(rep spec.ExplainReport) string {
 	}
 	fmt.Fprintf(&b, "proof_count: %d\n", rep.ProofCount)
 
+	writeSortedMap(&b, "imports", rep.Imports)
 	writeSortedMap(&b, "dimensions", rep.Dimensions)
 	writeSortedMap(&b, "inferred_effects", rep.InferredEffects)
 

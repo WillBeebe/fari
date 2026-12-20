@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/WillBeebe/fari/wire/compiler"
 	"github.com/WillBeebe/fari/wire/fari4"
 	"github.com/WillBeebe/fari/wire/fari4/codegen"
+	"github.com/WillBeebe/fari/wire/fari4/modules"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	artifacts "github.com/WillBeebe/fari/wire/internal/output"
@@ -23,7 +25,10 @@ import (
 )
 
 const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
-       faric erlang [-async] [-o module.erl] file.fari
+       faric check|explain -module path [-modules dir] [-interfaces-only] file.fari
+       faric interface -module path [-modules dir] [-o contract.json] file.fari
+       faric go -module path [-modules dir] -package name [-o file.go] file.fari
+       faric erlang [-async [-elixir client.ex]] [-o module.erl] file.fari
        faric wasm [-o file.wasm] file.fari
        faric cabi [-o library.go] file.fari
        faric score [-decision name] [-o score.svg] file.fari
@@ -84,11 +89,23 @@ func command(args []string) (err error) {
 	if op == "midi" {
 		fs.BoolVar(&voices, "voices", false, "include a track per executed speaker")
 	}
-	var output, wav, namespace string
+	var output, wav, namespace, elixir string
+	var moduleID, moduleRoot string
+	var interfacesOnly bool
+	if op == "interface" || op == "check" || op == "explain" || op == "go" {
+		fs.StringVar(&moduleID, "module", "", "logical Go import path for the Fari module")
+		fs.StringVar(&moduleRoot, "modules", "", "directory containing pinned dependency interfaces and sources")
+	}
+	if op == "check" || op == "explain" {
+		fs.BoolVar(&interfacesOnly, "interfaces-only", false, "check against pinned interfaces without loading dependency bodies")
+	}
 	var cssFiles []string
 	var trace, jsonOut, html, custody, explicitTarget, async bool
 	if op == "go" || op == "erlang" {
 		fs.BoolVar(&async, "async", false, "emit a Fari 4 typed asynchronous actor")
+	}
+	if op == "erlang" {
+		fs.StringVar(&elixir, "elixir", "", "also emit an Elixir client for the -async server")
 	}
 	if op == "swift" {
 		fs.StringVar(&namespace, "namespace", "", "wrap emitted Swift declarations inside a Swift enum namespace")
@@ -120,7 +137,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "web", "table", "canvas", "animation", "game":
+	case "interface", "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "web", "table", "canvas", "animation", "game":
 		fs.StringVar(&output, "o", "", "output path")
 		if op == "web" || op == "build" {
 			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
@@ -148,13 +165,18 @@ func command(args []string) (err error) {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	var libraryMode, override, namespaceSet bool
+	var libraryMode, override, namespaceSet, elixirSet bool
+	moduleMode := op == "interface"
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "target":
 			explicitTarget = true
 		case "namespace":
 			namespaceSet = true
+		case "elixir":
+			elixirSet = true
+		case "module", "modules", "interfaces-only":
+			moduleMode = true
 		case "func", "route":
 			override = true
 			fallthrough
@@ -164,6 +186,15 @@ func command(args []string) (err error) {
 	})
 	if namespaceSet && strings.TrimSpace(namespace) == "" {
 		return errors.New("swift -namespace requires a nonempty Swift identifier")
+	}
+	if elixirSet && (!async || filepath.Ext(elixir) != ".ex") {
+		return errors.New("erlang -elixir requires -async and a .ex output file")
+	}
+	if moduleMode && moduleID == "" {
+		return errors.New("module compilation requires -module followed by a Go import path")
+	}
+	if moduleMode && op == "go" && (async || html || custody || override || trace || library.Package == "") {
+		return errors.New("go -module requires -package and does not accept -async, -html, -custody, -func, -route or -trace")
 	}
 	if async && op == "go" && (html || custody || override || trace || library.Package == "") {
 		return errors.New("go -async requires -package and does not accept -html, -custody, -func, -route or -trace")
@@ -215,6 +246,22 @@ func command(args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	var linked *modules.Result
+	if moduleMode {
+		opts := modules.Options{Module: moduleID, Package: library.Package, InterfacesOnly: interfacesOnly}
+		if moduleRoot != "" {
+			root, openErr := os.OpenRoot(moduleRoot)
+			if openErr != nil {
+				return openErr
+			}
+			defer root.Close()
+			opts.Root = root.FS()
+		}
+		linked, err = modules.Compile(src, file, opts)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+	}
 	motionTarget := compiler.DetectMotionTarget(src)
 	if motionTarget != "" && op != "check" && op != "explain" && op != "midi" && op != motionTarget {
 		return fmt.Errorf("Fari motion target is %s; use faric %s", motionTarget, motionTarget)
@@ -227,6 +274,12 @@ func command(args []string) (err error) {
 		return fmt.Errorf("%s: expected an export web Fari 4 file", file)
 	}
 	switch op {
+	case "interface":
+		data, err := json.MarshalIndent(linked.Interface, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeCodeOutput(output, ".json", append(data, '\n'), 0600)
 	case "erlang", "wasm", "cabi", "score":
 		var generated []byte
 		var ext string
@@ -238,6 +291,20 @@ func command(args []string) (err error) {
 			}
 			if async {
 				generated, err = fari4.CompileAsyncErlang(src, module)
+				if err == nil && elixirSet {
+					client, clientErr := fari4.CompileAsyncElixir(src, module)
+					if clientErr != nil {
+						return fmt.Errorf("%s: %w", file, clientErr)
+					}
+					info, writeErr := artifacts.Create(elixir, 0600, func(w io.Writer) error {
+						_, e := w.Write(client)
+						return e
+					})
+					if writeErr != nil {
+						return writeErr
+					}
+					defer artifacts.RemoveOnError(elixir, info, &err)
+				}
 			} else {
 				generated, err = compiler.CompileErlang(src, module)
 			}
@@ -258,7 +325,9 @@ func command(args []string) (err error) {
 		return writeCodeOutput(output, ext, generated, 0600)
 	case "check", "midi":
 		var checkErr error
-		if isWeb {
+		if linked != nil {
+			// Module resolution already checked the file and target.
+		} else if isWeb {
 			_, checkErr = compiler.CompileWeb(src, nil)
 			if checkErr == nil && filepath.Ext(file) == ".fari" && op == "check" {
 				_, checkErr = resolveWebCSS(file, src, cssFiles)
@@ -323,7 +392,9 @@ func command(args []string) (err error) {
 		return writeCodeOutput(output, ext, generated, 0600)
 	case "explain":
 		var rep spec.ExplainReport
-		if syntax.IsFari4(src) {
+		if linked != nil {
+			rep = linked.Explain
+		} else if syntax.IsFari4(src) {
 			rep, err = fari4.Explain(src, file, spec.DefaultProfile())
 			if err != nil {
 				return fmt.Errorf("%s: %w", file, err)
@@ -374,7 +445,9 @@ func command(args []string) (err error) {
 		return writeCodeOutput(output, ".json", generated, 0600)
 	case "go":
 		var generated []byte
-		if async {
+		if linked != nil {
+			generated = linked.Go
+		} else if async {
 			generated, err = fari4.CompileAsyncGo(src, library.Package)
 		} else if custody {
 			if !syntax.IsFari4(src) {

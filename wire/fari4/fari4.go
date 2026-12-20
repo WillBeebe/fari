@@ -193,16 +193,21 @@ func checkWithProfile(src []byte, name string, prof spec.Profile, admit func(*sp
 			return nil, err
 		}
 	}
-	normalizeProtocolCitations(file)
+	return CheckResolved(file, p, nil)
+}
 
+// CheckResolved elaborates and independently rechecks a parsed module using
+// only the body-free signatures resolved by the pinned module loader.
+func CheckResolved(file *spec.File, p spec.Profile, imports []spec.RefrainIR) (*spec.ModuleIR, error) {
+	normalizeProtocolCitations(file)
 	deps := DefaultDeps()
-	mod, checkDiags := core.Check(file, deps, p)
+	mod, checkDiags := core.CheckWithImports(file, deps, p, imports)
 	if checkDiags.HasErrors() {
 		return nil, checkDiags.Err()
 	}
 
 	registerModuleCodecs(deps.Codecs, mod)
-	if recheckDiags := core.Recheck(mod, deps, p); recheckDiags.HasErrors() {
+	if recheckDiags := core.RecheckWithImports(mod, deps, p, imports); recheckDiags.HasErrors() {
 		return nil, recheckDiags.Err()
 	}
 	return mod, nil

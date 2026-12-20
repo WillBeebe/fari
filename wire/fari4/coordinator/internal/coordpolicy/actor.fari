@@ -1,0 +1,372 @@
+fari 4
+
+# Closed specialization of Request<Status> and Request<Bool>. The two
+# unsigned halves carry the original 16 TaskId bytes in network order.
+choice Operation derives Data, Eq
+    StatusOf
+    IsReady
+end
+choice Payload derives Data, Eq
+    Empty
+    Ready
+    Blocked
+    Done
+    Yes
+    No
+end
+record Answer derives Data, Eq
+    value : Payload
+    reason : Ascii<0,192>
+end
+choice Join derives Data, Eq
+    FirstVerified
+    AllAgree
+end
+record Call derives Data, Eq
+    epoch : UInt
+    invocation : UInt
+    operation : Operation
+    task_hi : UInt
+    task_lo : UInt
+    join : Join
+    work_by : UInt
+    drain_by : UInt
+end
+record Binding derives Data, Eq
+    peer : UInt
+    channel : UInt
+    attempt : UInt
+    permit : UInt
+end
+
+choice Signal derives Data, Eq
+    Start
+    Accepted
+    Refused
+    Uncertain
+    Retry
+    GiveUp
+    Response
+    Fault
+    Timeout
+    Cancel
+    Replaced
+    Restart
+    Tick
+    Drained
+end
+record Event
+    signal : Signal
+    call : Call
+    at : UInt
+    binding : Binding
+    other : Binding
+    seq : UInt
+    request_receipt : UInt
+    response_receipt : UInt
+    verified : Bool
+    answer : Answer
+end
+
+# Offered reserves capacity. Live owns one admitted ticket. Draining holds
+# capacity until a host acknowledgement or the hard retirement boundary.
+choice Phase derives Data, Eq
+    Offered
+    Live
+    Restored
+    Retired
+    Answered
+    Failed
+    Draining
+    Settled
+end
+record Ticket
+    binding : Binding
+    phase : Phase
+    seq : UInt
+    retried : Bool
+    unspent : Bool
+    request_receipt : UInt
+    response_receipt : UInt
+    answer : Answer
+end
+choice Continuation derives Data, Eq
+    Idle
+    Collect
+    Drain
+    Finished
+end
+choice Outcome derives Data, Eq
+    Pending
+    LeftWon
+    RightWon
+    Agreement
+    Disagreement
+    NoWinner
+    Deadline
+    Cancelled
+    Restarted
+    ChannelChanged
+end
+record State
+    call : Call
+    at : UInt
+    continuation : Continuation
+    outcome : Outcome
+    left : Ticket
+    right : Ticket
+end
+
+choice Effect derives Data, Eq
+    NoEffect
+    Submit
+    RestorePermit
+    RetireAttempt
+    CancelAndDrain
+    ForceRetire
+end
+choice Decision derives Data, Eq
+    Applied
+    Capacity
+    Stale
+    BadSequence
+    Invalid
+    NoAuthority
+    RetryLimit
+    Unverified
+    WrongAnswer
+    Closed
+    Expired
+end
+record Reply
+    decision : Decision
+    left_effect : Effect
+    right_effect : Effect
+    snapshot : State
+end
+record Step
+    state : State
+    reply : Reply
+end
+
+refrain empty_answer() -> Answer ! {}
+    return Answer(Empty, "")
+end
+refrain offer(b: Binding, retried: Bool) -> Ticket ! {}
+    return Ticket(b, Offered, 1, retried, false, 0, 0, empty_answer())
+end
+export refrain initial(epoch: UInt) -> State ! {}
+    let c = Call(epoch, 0, StatusOf, 0, 0, FirstVerified, 0, 0)
+    let empty = Ticket(Binding(0, 0, 0, 0), Settled, 0, false, false, 0, 0, empty_answer())
+    return State(c, 0, Idle, Pending, empty, empty)
+end
+refrain emit_step(s: State, d: Decision, l: Effect, r: Effect) -> Step ! {}
+    return Step(s, Reply(d, l, r, s))
+end
+refrain unchanged(s: State, d: Decision) -> Step ! {}
+    return emit_step(s, d, NoEffect, NoEffect)
+end
+refrain bound(b: Binding) -> Bool ! {}
+    return b.peer > 0 and b.channel > 0 and b.attempt > 0 and b.permit > 0
+end
+refrain begin_call(s: State, e: Event) -> Step ! {}
+    if s.continuation == Collect or s.continuation == Drain
+        return unchanged(s, Capacity)
+    end
+    let c = e.call
+    if (s.continuation == Idle and c.epoch != s.call.epoch) or (s.continuation == Finished and c.epoch <= s.call.epoch)
+        return unchanged(s, Stale)
+    end
+    if e.seq != 0 or c.invocation == 0 or not bound(e.binding) or not bound(e.other) or e.binding.peer == e.other.peer
+        return unchanged(s, Invalid)
+    end
+    if e.at >= c.work_by or c.work_by >= c.drain_by or c.drain_by > 60000
+        return unchanged(s, Invalid)
+    end
+    let next = State(c, e.at, Collect, Pending, offer(e.binding, false), offer(e.other, false))
+    return emit_step(next, Applied, Submit, Submit)
+end
+refrain typed_answer(op: Operation, a: Answer) -> Bool ! {}
+    if a.value == Blocked
+        return op == StatusOf and len(a.reason) > 0
+    end
+    if len(a.reason) > 0
+        return false
+    end
+    return a.value == Empty or (op == IsReady and (a.value == Yes or a.value == No)) or (op == StatusOf and (a.value == Ready or a.value == Done))
+end
+
+# A cancel request and a drain acknowledgement are distinct events.
+# Never roll back a completed reply, receipt or consumed permit.
+refrain busy(t: Ticket) -> Bool ! {}
+    return t.phase == Offered or t.phase == Live or t.phase == Draining
+end
+refrain retire(t: Ticket, hard: Bool) -> Ticket ! {}
+    if not busy(t)
+        return t
+    end
+    let phase = if hard then Settled else Draining
+    return Ticket(t.binding, phase, t.seq, t.retried, false, t.request_receipt, 0, empty_answer())
+end
+refrain cleanup(t: Ticket, requested: Effect, hard: Bool) -> Effect ! {}
+    if not busy(t)
+        return requested
+    end
+    if hard
+        return ForceRetire
+    end
+    return if t.phase == Draining then NoEffect else CancelAndDrain
+end
+refrain conclude(s: State, at: UInt, result: Outcome, why: Decision, l: Effect, r: Effect) -> Step ! {}
+    let hard = at >= s.call.drain_by
+    let left = retire(s.left, hard)
+    let right = retire(s.right, hard)
+    let k = if busy(left) or busy(right) then Drain else Finished
+    let next = State(s.call, at, k, result, left, right)
+    return emit_step(next, why, cleanup(s.left, l, hard), cleanup(s.right, r, hard))
+end
+refrain joined(mode: Join, left: Ticket, right: Ticket) -> Outcome ! {}
+    if mode == FirstVerified
+        if left.phase == Answered
+            return LeftWon
+        end
+        if right.phase == Answered
+            return RightWon
+        end
+        return if left.phase == Failed and right.phase == Failed then NoWinner else Pending
+    end
+    if left.phase == Failed or right.phase == Failed
+        return NoWinner
+    end
+    if left.phase == Answered and right.phase == Answered
+        return if left.answer == right.answer then Agreement else Disagreement
+    end
+    return Pending
+end
+refrain resume_turn(s: State, e: Event, t: Ticket, action: Effect) -> Step ! {}
+    let first = e.binding.peer == s.left.binding.peer
+    let left = if first then t else s.left
+    let right = if first then s.right else t
+    let l = if first then action else NoEffect
+    let r = if first then NoEffect else action
+    let updated = State(s.call, e.at, s.continuation, s.outcome, left, right)
+    if s.continuation == Drain
+        return conclude(updated, e.at, s.outcome, Applied, l, r)
+    end
+    if e.at >= s.call.work_by
+        return conclude(updated, e.at, Deadline, Expired, l, r)
+    end
+    let result = joined(s.call.join, left, right)
+    if result != Pending
+        return conclude(updated, e.at, result, Applied, l, r)
+    end
+    return emit_step(updated, Applied, l, r)
+end
+
+refrain retry_turn(s: State, e: Event, t: Ticket) -> Step ! {}
+    if t.retried
+        return unchanged(s, RetryLimit)
+    end
+    if t.phase != Restored and t.phase != Retired
+        return unchanged(s, Invalid)
+    end
+    let b = e.other
+    let old = t.binding
+    if b.peer != old.peer or b.channel != old.channel or b.attempt <= old.attempt
+        return unchanged(s, Stale)
+    end
+    if b.permit < old.permit or (not t.unspent and b.permit == old.permit)
+        return unchanged(s, NoAuthority)
+    end
+    return resume_turn(s, e, offer(b, true), Submit)
+end
+refrain member_turn(s: State, e: Event, t: Ticket) -> Step ! {}
+    if e.binding != t.binding
+        return unchanged(s, Stale)
+    end
+    if e.seq != t.seq
+        return unchanged(s, BadSequence)
+    end
+    if s.continuation == Drain
+        if e.signal != Drained or t.phase != Draining
+            return unchanged(s, Closed)
+        end
+        return resume_turn(s, e, retire(t, true), NoEffect)
+    end
+    if t.phase == Answered or t.phase == Failed
+        return unchanged(s, Closed)
+    end
+    if e.signal == Replaced
+        return conclude(s, e.at, ChannelChanged, Applied, NoEffect, NoEffect)
+    end
+    if e.signal == Retry
+        return retry_turn(s, e, t)
+    end
+    let retryable = t.phase == Restored or t.phase == Retired
+    if (retryable and e.signal == GiveUp) or (not retryable and (e.signal == Fault or e.signal == Timeout))
+        let failed = Ticket(t.binding, Failed, t.seq, t.retried, t.unspent, t.request_receipt, 0, empty_answer())
+        return resume_turn(s, e, failed, NoEffect)
+    end
+    if t.phase == Live and e.signal == Response
+        if not e.verified or e.request_receipt != t.request_receipt or e.response_receipt == 0
+            return unchanged(s, Unverified)
+        end
+        if not typed_answer(s.call.operation, e.answer)
+            return unchanged(s, WrongAnswer)
+        end
+        let done = Ticket(t.binding, Answered, 2, t.retried, false, t.request_receipt, e.response_receipt, e.answer)
+        return resume_turn(s, e, done, NoEffect)
+    end
+    return unchanged(s, Invalid)
+end
+
+export decision next_turn(s: State, e: Event) -> Step ! {}
+    if e.signal == Start
+        return begin_call(s, e)
+    end
+    if e.call != s.call or e.at < s.at
+        return unchanged(s, Stale)
+    end
+    if s.continuation == Idle or s.continuation == Finished
+        return unchanged(s, Closed)
+    end
+    # A late acknowledgement cannot override hard retirement or reissue
+    # authority after the transport missed the entire cleanup budget.
+    if e.at >= s.call.drain_by
+        let result = if s.continuation == Collect then Deadline else s.outcome
+        return conclude(s, e.at, result, Expired, NoEffect, NoEffect)
+    end
+    # A shutdown can race submission. Process its exact acknowledgement
+    # once, even at the work cutoff. It cannot reopen a decided group.
+    let target = if e.binding.peer == s.left.binding.peer then s.left else s.right
+    let awaiting = target.phase == Offered or target.phase == Draining
+    let acknowledges = awaiting and target.seq == 1 and e.seq == 1 and e.binding == target.binding
+    if acknowledges and e.signal == Accepted and e.request_receipt > 0
+        let phase = if s.continuation == Drain then Draining else Live
+        let live = Ticket(target.binding, phase, 2, target.retried, false, e.request_receipt, 0, empty_answer())
+        return resume_turn(s, e, live, NoEffect)
+    end
+    if acknowledges and (e.signal == Refused or e.signal == Uncertain)
+        let safe = e.signal == Refused
+        let phase = if target.retried then Failed else if safe then Restored else Retired
+        let settled = Ticket(target.binding, phase, 2, target.retried, safe, 0, 0, empty_answer())
+        return resume_turn(s, e, settled, if safe then RestorePermit else RetireAttempt)
+    end
+    if s.continuation == Collect and e.at >= s.call.work_by
+        return conclude(s, e.at, Deadline, Expired, NoEffect, NoEffect)
+    end
+    if e.signal == Tick or e.signal == Cancel or e.signal == Restart
+        if e.seq != 0
+            return unchanged(s, BadSequence)
+        end
+        if e.signal == Tick
+            return unchanged(State(s.call, e.at, s.continuation, s.outcome, s.left, s.right), Applied)
+        end
+        if s.continuation == Drain
+            return unchanged(s, Closed)
+        end
+        let result = if e.signal == Restart then Restarted else Cancelled
+        return conclude(s, e.at, result, Applied, NoEffect, NoEffect)
+    end
+    return member_turn(s, e, target)
+end

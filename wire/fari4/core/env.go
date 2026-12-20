@@ -56,6 +56,7 @@ type checker struct {
 	choiceDefs   map[string]*spec.ChoiceDefIR
 	protocolDefs map[string]*spec.ProtocolDefIR
 	refrainSigs  map[string]*refrainSig
+	imports      []spec.RefrainIR
 	inputTypes   map[string]spec.Type
 
 	// Constructor lookup: variantName -> list of owning choices (unqualified resolution).
