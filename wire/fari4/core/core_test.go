@@ -2520,28 +2520,99 @@ func TestAcyclicImportsAndIncrementalCache(t *testing.T) {
 		t.Fatalf("expected 2 hits / 2 misses after warm run, got %+v", st2)
 	}
 
-	// Edit lib's comment, private body of used_fn, AND signature of UNUSED unused_fn:
-	// lib re-checks (miss+invalidation), while app MUST HIT cache because used_fn's
-	// per-decl interface digest and Item/Flag digests are unchanged!
-	files["pkg/lib"] = mkLib("lib-v2-comment-body-and-unused", "20", "99", "7")
+	findRefrainReturnUint := func(t *testing.T, mod *spec.ModuleIR, refName string) uint64 {
+		t.Helper()
+		for _, r := range mod.Refrains {
+			if r.Name != refName {
+				continue
+			}
+			var findConst func(spec.ExprIR) (uint64, bool)
+			findConst = func(ir spec.ExprIR) (uint64, bool) {
+				switch e := ir.(type) {
+				case *spec.IRConst:
+					if e.Kind == spec.ConstInt {
+						return e.Uint, true
+					}
+				case *spec.IRReturn:
+					return findConst(e.Value)
+				case *spec.IRCoerce:
+					return findConst(e.Value)
+				case *spec.IRSeq:
+					for i := len(e.Steps) - 1; i >= 0; i-- {
+						if v, ok := findConst(e.Steps[i]); ok {
+							return v, true
+						}
+					}
+				}
+				return 0, false
+			}
+			if v, ok := findConst(r.Body); ok {
+				return v
+			}
+			t.Fatalf("refrain %q in %q did not contain expected IRConst(ConstInt) body: %T", refName, mod.Module, r.Body)
+		}
+		t.Fatalf("refrain %q not found in module %q", refName, mod.Module)
+		return 0
+	}
+
+	if got := findRefrainReturnUint(t, mod1, "pkg/lib::used_fn"); got != 3 {
+		t.Fatalf("expected embedded pkg/lib::used_fn to return 3 initially, got %d", got)
+	}
+
+	// Edit lib's comment AND signature of UNUSED unused_fn (keeping used_fn body = 3):
+	// lib re-checks (miss+invalidation), while app MUST HIT cache with exact pointer reuse!
+	files["pkg/lib"] = mkLib("lib-v2-comment-and-unused", "20", "99", "3")
+	mod2b, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
+	if diags.HasErrors() || mod2b != mod1 {
+		t.Fatalf("expected exact app cache hit when only lib comment/unused decl changed, err=%v", diags)
+	}
+	st2b := cache.Stats()
+	if st2b.Hits != 3 || st2b.Misses != 3 || st2b.Invalidations != 1 {
+		t.Fatalf("expected lib miss+invalidation & app exact hit (hits=3, misses=3, inv=1), got %+v", st2b)
+	}
+
+	// Edit ONLY used_fn's body (3 -> 7) while keeping its interface digest unchanged:
+	// lib re-checks, app hits cache via embedding refresh (no Passes 1-3 recheck) and
+	// MUST return a fresh ModuleIR carrying `return 7` matching a clean build (never stale `3`)!
+	files["pkg/lib"] = mkLib("lib-v3-used-body-changed", "20", "99", "7")
 	mod3, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
-	if diags.HasErrors() || mod3 != mod1 {
-		t.Fatalf("expected app cache hit when only lib body/unused decl changed, err=%v", diags)
+	if diags.HasErrors() {
+		t.Fatalf("CheckWithImports after body-only edit failed: %s", diags.Error())
+	}
+	if mod3 == mod1 {
+		t.Fatalf("body-only edit of used import must refresh embedded ModuleIR, not return stale mod1")
+	}
+	if rdiags := Recheck(mod3, deps, prof); rdiags.HasErrors() {
+		t.Fatalf("Recheck on refreshed multi-module output failed: %s", rdiags.Error())
+	}
+	if got := findRefrainReturnUint(t, mod3, "pkg/lib::used_fn"); got != 7 {
+		t.Fatalf("refreshed app ModuleIR still carries stale body %d, want 7", got)
+	}
+	if got := findRefrainReturnUint(t, mod1, "pkg/lib::used_fn"); got != 3 {
+		t.Fatalf("previous mod1 was mutated by refresh: got %d, want 3", got)
 	}
 	st3 := cache.Stats()
-	if st3.Hits != 3 || st3.Misses != 3 || st3.Invalidations != 1 {
-		t.Fatalf("expected lib miss+invalidation & app hit (hits=3, misses=3, inv=1), got %+v", st3)
+	if st3.Hits != 4 || st3.Misses != 4 || st3.Invalidations != 2 {
+		t.Fatalf("expected lib miss+invalidation & app refresh-hit (hits=4, misses=4, inv=2), got %+v", st3)
+	}
+	// Repeat identical check -> exact pointer hit against refreshed mod3.
+	mod3b, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
+	if diags.HasErrors() || mod3b != mod3 {
+		t.Fatalf("expected exact cached pointer hit after refresh, err=%v", diags)
 	}
 
 	// Edit used_fn's exported return bound (20 -> 15): app MUST invalidate and recheck!
-	files["pkg/lib"] = mkLib("lib-v3-used-sig-changed", "15", "99", "7")
+	files["pkg/lib"] = mkLib("lib-v4-used-sig-changed", "15", "99", "7")
 	mod4, diags := CheckWithImports(appV1, deps, prof, MapModuleResolver(files), cache)
-	if diags.HasErrors() || mod4 == mod1 {
+	if diags.HasErrors() || mod4 == mod3 {
 		t.Fatalf("expected app invalidation + fresh ModuleIR when used_fn interface changed, err=%v", diags)
 	}
+	if rdiags := Recheck(mod4, deps, prof); rdiags.HasErrors() {
+		t.Fatalf("Recheck on invalidated rebuild failed: %s", rdiags.Error())
+	}
 	st4 := cache.Stats()
-	if st4.Invalidations != 3 || st4.Misses != 5 {
-		t.Fatalf("expected both lib & app invalidations (misses=5, inv=3), got %+v", st4)
+	if st4.Invalidations != 4 || st4.Misses != 6 {
+		t.Fatalf("expected both lib & app invalidations (misses=6, inv=4), got %+v", st4)
 	}
 
 	// 2. Locked hash matching InterfaceDigest admits; wrong locked hash rejects with F4-PROOF.
@@ -2814,6 +2885,284 @@ func TestAcyclicImportsAndIncrementalCache(t *testing.T) {
 		trFiles["tr/b"] = mkB("b-v2-linear", true)
 		if _, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(trFiles), trCache); !diags.HasCode(spec.ErrUse) {
 			t.Fatalf("expected F4-USE after C.R became linear, got: %v", diags)
+		}
+	})
+
+	// 8. Qualified refrain resolution & collision-safe module-qualified embedding:
+	// A imports x then y; x has a PRIVATE `helper` (Bool) & `inner` (Bool),
+	// y exports `helper` (Range<0,10> -> Range<0,10>) calling y's private `inner` (with proof),
+	// and A ALSO declares its own local `helper` (calling y.helper) and local `inner` (Bool),
+	// plus takes `y.helper` as a first-class value!
+	t.Run("qualified_refrain_collision_and_recheck", func(t *testing.T) {
+		fileX := &spec.File{
+			Module: "col/x",
+			Source: spec.NewSourceFile("col/x.fari", []byte("col-x-v1")),
+			Decls: []spec.Decl{
+				&spec.RefrainDecl{
+					Export: false,
+					Name:   "helper",
+					Ret:    namedT("Bool"),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: &spec.BoolLitExpr{Value: true, Span: sp(1)}, Span: sp(1)}},
+					Span:   sp(1),
+				},
+				&spec.RefrainDecl{
+					Export: false,
+					Name:   "inner",
+					Ret:    namedT("Bool"),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: &spec.BoolLitExpr{Value: false, Span: sp(2)}, Span: sp(2)}},
+					Span:   sp(2),
+				},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "x_only",
+					Ret:    namedT("Bool"),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: call("helper"), Span: sp(3)},},
+					Span:   sp(3),
+				},
+			},
+		}
+		fileY := &spec.File{
+			Module: "col/y",
+			Source: spec.NewSourceFile("col/y.fari", []byte("col-y-v1")),
+			Decls: []spec.Decl{
+				&spec.RefrainDecl{
+					Export: false,
+					Name:   "inner",
+					Args:   []spec.FieldAST{{Name: "n", Type: namedT("Range", argN("0"), argN("5"))}},
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body: []spec.Stmt{
+						&spec.ReturnStmt{
+							Value: &spec.BinaryExpr{Op: "+", Left: ident("n"), Right: intLit("2", ""), Span: sp(1)},
+							Span:  sp(1),
+						},
+					},
+					Span: sp(1),
+				},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "helper",
+					Args:   []spec.FieldAST{{Name: "n", Type: namedT("Range", argN("0"), argN("5"))}},
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body: []spec.Stmt{
+						&spec.ReturnStmt{
+							Value: call("inner", ident("n")),
+							Span:  sp(2),
+						},
+					},
+					Span: sp(2),
+				},
+			},
+		}
+		fileA := &spec.File{
+			Module: "col/a",
+			Source: spec.NewSourceFile("col/a.fari", []byte("col-a-v1")),
+			Decls: []spec.Decl{
+				&spec.ImportDecl{Path: "col/x", Alias: "x", Span: sp(1)},
+				&spec.ImportDecl{Path: "col/y", Alias: "y", Span: sp(2)},
+				&spec.RefrainDecl{
+					Export: false,
+					Name:   "inner",
+					Ret:    namedT("Bool"),
+					Body:   []spec.Stmt{&spec.ReturnStmt{Value: &spec.BoolLitExpr{Value: true, Span: sp(3)}, Span: sp(3)}},
+					Span:   sp(3),
+				},
+				// Local `helper` calls `y.helper(4)` — must NOT collide or be flagged as self-recursion!
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "helper",
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body: []spec.Stmt{
+						&spec.ReturnStmt{
+							Value: &spec.CallExpr{
+								Callee: &spec.FieldAccessExpr{Target: ident("y"), Field: "helper", Span: sp(4)},
+								Args:   []spec.Expr{intLit("4", "")},
+								Span:   sp(4),
+							},
+							Span: sp(4),
+						},
+					},
+					Span: sp(4),
+				},
+				// First-class value reference `let f = y.helper; return f(3)`.
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "via_first_class",
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body: []spec.Stmt{
+						&spec.BindStmt{
+							Pattern: &spec.VarPat{Name: "f", Span: sp(5)},
+							Value:   &spec.FieldAccessExpr{Target: ident("y"), Field: "helper", Span: sp(5)},
+							Span:    sp(5),
+						},
+						&spec.ReturnStmt{
+							Value: call("f", intLit("3", "")),
+							Span:  sp(6),
+						},
+					},
+					Span: sp(5),
+				},
+				// Also call x.x_only() whose body calls x's private `helper` -> both x::helper and y::helper coexist!
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "call_x_too",
+					Ret:    namedT("Bool"),
+					Body: []spec.Stmt{
+						&spec.ReturnStmt{
+							Value: &spec.CallExpr{
+								Callee: &spec.FieldAccessExpr{Target: ident("x"), Field: "x_only", Span: sp(7)},
+								Span:   sp(7),
+							},
+							Span: sp(7),
+						},
+					},
+					Span: sp(7),
+				},
+			},
+		}
+		colFiles := map[string]*spec.File{"col/x": fileX, "col/y": fileY}
+		mod, diags := CheckWithImports(fileA, deps, prof, MapModuleResolver(colFiles), nil)
+		if diags.HasErrors() {
+			t.Fatalf("qualified collision CheckWithImports failed: %s", diags.Error())
+		}
+		if rdiags := Recheck(mod, deps, prof); rdiags.HasErrors() {
+			t.Fatalf("Recheck on qualified collision module failed: %s", rdiags.Error())
+		}
+		refs := map[string]spec.RefrainIR{}
+		for _, r := range mod.Refrains {
+			refs[r.Name] = r
+		}
+		for _, want := range []string{"helper", "inner", "col/y::helper", "col/y::inner", "col/x::x_only", "col/x::helper"} {
+			if _, ok := refs[want]; !ok {
+				t.Fatalf("expected refrain %q in checked ModuleIR, got keys: %v", want, refs)
+			}
+		}
+		if refs["helper"].IsRecursive {
+			t.Fatalf("local helper calling y.helper must not be marked self-recursive")
+		}
+		if _, leaked := refs["col/x::inner"]; leaked {
+			t.Fatalf("unused private col/x::inner should not be embedded")
+		}
+	})
+
+	// 9. Transitive 3-level body edit (top -> mid -> leaf):
+	// editing leaf's body (3 -> 8) must refresh embedded copies all the way up to top.
+	t.Run("transitive_body_edit_refreshes_3level_cache", func(t *testing.T) {
+		t3Cache := NewDeclInterfaceCache()
+		mkLeaf := func(raw, bodyVal string) *spec.File {
+			return &spec.File{
+				Module: "t3/leaf",
+				Source: spec.NewSourceFile("t3/leaf.fari", []byte(raw)),
+				Decls: []spec.Decl{
+					&spec.RefrainDecl{
+						Export: true,
+						Name:   "leaf_fn",
+						Ret:    namedT("Range", argN("0"), argN("10")),
+						Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit(bodyVal, ""), Span: sp(1)}},
+						Span:   sp(1),
+					},
+				},
+			}
+		}
+		fileMid := &spec.File{
+			Module: "t3/mid",
+			Source: spec.NewSourceFile("t3/mid.fari", []byte("mid-v1")),
+			Decls: []spec.Decl{
+				&spec.ImportDecl{Path: "t3/leaf", Alias: "leaf", Span: sp(1)},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "mid_fn",
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body: []spec.Stmt{
+						&spec.ReturnStmt{
+							Value: &spec.CallExpr{Callee: &spec.FieldAccessExpr{Target: ident("leaf"), Field: "leaf_fn", Span: sp(2)}, Span: sp(2)},
+							Span:  sp(2),
+						},
+					},
+					Span: sp(2),
+				},
+			},
+		}
+		fileTop := &spec.File{
+			Module: "t3/top",
+			Source: spec.NewSourceFile("t3/top.fari", []byte("top-v1")),
+			Decls: []spec.Decl{
+				&spec.ImportDecl{Path: "t3/mid", Alias: "mid", Span: sp(1)},
+				&spec.RefrainDecl{
+					Export: true,
+					Name:   "top_fn",
+					Ret:    namedT("Range", argN("0"), argN("10")),
+					Body: []spec.Stmt{
+						&spec.ReturnStmt{
+							Value: &spec.CallExpr{Callee: &spec.FieldAccessExpr{Target: ident("mid"), Field: "mid_fn", Span: sp(2)}, Span: sp(2)},
+							Span:  sp(2),
+						},
+					},
+					Span: sp(2),
+				},
+			},
+		}
+		t3Files := map[string]*spec.File{
+			"t3/leaf": mkLeaf("leaf-v1", "3"),
+			"t3/mid":  fileMid,
+		}
+		top1, diags := CheckWithImports(fileTop, deps, prof, MapModuleResolver(t3Files), t3Cache)
+		if diags.HasErrors() {
+			t.Fatalf("t3 initial check failed: %s", diags.Error())
+		}
+		if rdiags := Recheck(top1, deps, prof); rdiags.HasErrors() {
+			t.Fatalf("t3 initial Recheck failed: %s", rdiags.Error())
+		}
+		if got := findRefrainReturnUint(t, top1, "t3/leaf::leaf_fn"); got != 3 {
+			t.Fatalf("expected t3/leaf::leaf_fn body 3, got %d", got)
+		}
+
+		// Edit leaf_fn body 3 -> 8: both mid and top refresh-hit and top carries 8!
+		t3Files["t3/leaf"] = mkLeaf("leaf-v2", "8")
+		top2, diags := CheckWithImports(fileTop, deps, prof, MapModuleResolver(t3Files), t3Cache)
+		if diags.HasErrors() {
+			t.Fatalf("t3 body-edit check failed: %s", diags.Error())
+		}
+		if rdiags := Recheck(top2, deps, prof); rdiags.HasErrors() {
+			t.Fatalf("t3 body-edit Recheck failed: %s", rdiags.Error())
+		}
+		if got := findRefrainReturnUint(t, top2, "t3/leaf::leaf_fn"); got != 8 {
+			t.Fatalf("expected refreshed t3/leaf::leaf_fn body 8, got %d", got)
+		}
+		if got := findRefrainReturnUint(t, top1, "t3/leaf::leaf_fn"); got != 3 {
+			t.Fatalf("top1 should remain immutable with 3, got %d", got)
+		}
+	})
+
+	// 10. Source-less synthetic AST edits must invalidate cache (rawFileDigest fallback).
+	t.Run("sourceless_ast_edit_invalidates_cache", func(t *testing.T) {
+		slCache := NewDeclInterfaceCache()
+		mkSynth := func(bodyVal string) *spec.File {
+			return &spec.File{
+				Module: "synth/mod",
+				Decls: []spec.Decl{
+					&spec.RefrainDecl{
+						Export: true,
+						Name:   "f",
+						Ret:    namedT("Range", argN("0"), argN("10")),
+						Body:   []spec.Stmt{&spec.ReturnStmt{Value: intLit(bodyVal, ""), Span: sp(1)}},
+						Span:   sp(1),
+					},
+				},
+			}
+		}
+		m1, diags := CheckWithImports(mkSynth("3"), deps, prof, nil, slCache)
+		if diags.HasErrors() {
+			t.Fatalf("synth v1 failed: %s", diags.Error())
+		}
+		m2, diags := CheckWithImports(mkSynth("7"), deps, prof, nil, slCache)
+		if diags.HasErrors() {
+			t.Fatalf("synth v2 failed: %s", diags.Error())
+		}
+		if m2 == m1 {
+			t.Fatalf("editing Source-less synthetic AST must invalidate cache, not return stale m1")
+		}
+		if got := findRefrainReturnUint(t, m2, "f"); got != 7 {
+			t.Fatalf("expected synth v2 body 7, got %d", got)
 		}
 	})
 }

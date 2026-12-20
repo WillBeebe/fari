@@ -394,7 +394,45 @@ func (c *checker) elabIdent(x *spec.IdentExpr, ctx *checkCtx, expected spec.Type
 		}
 	}
 
+	// Unqualified imported refrain referenced as a first-class function value.
+	if x.Prefix == 0 && !hasLexicalVar(ctx, x.Name) {
+		if _, okIn := c.inputTypes[x.Name]; !okIn {
+			if _, isLocalRef := c.refrainDecls[x.Name]; !isLocalRef {
+				if sess := c.getImportSession(); sess != nil {
+					if ri := sess.symOrigin["refrain:"+x.Name]; ri != nil {
+						if sig, okFn := ri.ExportRef[x.Name]; okFn {
+							return c.elabImportedRefrainValue(sess, ri, x.Name, sig, x.Span)
+						}
+					}
+				}
+			}
+		}
+	}
+
 	return c.useVar(ctx, x.Name, x.Span)
+}
+
+func (c *checker) elabImportedRefrainValue(sess *importSession, ri *resolvedImport, name string, sig *refrainSig, span spec.Span) (spec.ExprIR, spec.Type) {
+	sess.markUsedRefrain(ri, name)
+	if len(sig.Params) > 0 {
+		c.addDiag(spec.NewDiag(
+			spec.ErrInfer,
+			span,
+			"polymorphic refrain %q requires explicit call or instantiation",
+			name,
+		))
+	}
+	ps := make([]spec.Type, len(sig.Args))
+	for i, a := range sig.Args {
+		ps[i] = a.Type
+	}
+	ft := &spec.TFn{
+		Params:  ps,
+		Ret:     sig.Ret,
+		Effects: sig.Effects,
+		Control: c.refrainControlFor(sig.Name, ri),
+	}
+	return &spec.IRVar{Name: importedRefrainName(ri.Path, sig.Name), Type: ft, Span: span}, ft
 }
 
 func (c *checker) elabQualIdent(x *spec.QualIdentExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
@@ -732,13 +770,7 @@ func (c *checker) elabFieldAccess(x *spec.FieldAccessExpr, ctx *checkCtx) (spec.
 						return c.elabCtorCall(entries[0].Choice.ID.Name, x.Field, nil, ctx, nil, x.Span)
 					}
 					if sig, okFn := ri.ExportRef[x.Field]; okFn {
-						sess.markUsed(ri, "refrain:"+x.Field)
-						argTys := make([]spec.Type, len(sig.Args))
-						for i, a := range sig.Args {
-							argTys[i] = a.Type
-						}
-						ft := &spec.TFn{Params: argTys, Ret: sig.Ret, Effects: sig.Effects}
-						return &spec.IRVar{Name: sig.Name, Type: ft, Span: x.Span}, ft
+						return c.elabImportedRefrainValue(sess, ri, x.Field, sig, x.Span)
 					}
 					if ri.PrivateSyms[x.Field] {
 						c.addDiag(spec.NewDiag(spec.ErrAuth, x.Span, "declaration %q in module %q is not exported", x.Field, ri.Path))
@@ -828,8 +860,8 @@ func (c *checker) elabCall(x *spec.CallExpr, ctx *checkCtx, expected spec.Type) 
 				if sess := c.getImportSession(); sess != nil {
 					if ri := sess.byAlias[id.Name]; ri != nil {
 						if sig, okFn := ri.ExportRef[fa.Field]; okFn {
-							sess.markUsed(ri, "refrain:"+fa.Field)
-							return c.elabRefrainCall(sig, x, ctx, expected)
+							sess.markUsedRefrain(ri, fa.Field)
+							return c.elabRefrainCallFrom(sig, ri, x, ctx, expected)
 						}
 						if entries := ri.ExportCtors[fa.Field]; len(entries) > 0 {
 							sess.markUsed(ri, "choice:"+entries[0].Choice.ID.Name)
@@ -895,7 +927,16 @@ func (c *checker) elabCall(x *spec.CallExpr, ctx *checkCtx, expected spec.Type) 
 		// 5. Named top-level refrain/decision call (with rank-1 instantiation + ::<...>).
 		if _, isLocal := ctx.gamma[id.Name]; !isLocal {
 			if sig, okFn := c.refrainSigs[id.Name]; okFn {
-				return c.elabRefrainCall(sig, x, ctx, expected)
+				var imp *resolvedImport
+				if _, isLocalDecl := c.refrainDecls[id.Name]; !isLocalDecl {
+					if sess := c.getImportSession(); sess != nil {
+						imp = sess.symOrigin["refrain:"+id.Name]
+						if imp != nil {
+							sess.markUsedRefrain(imp, id.Name)
+						}
+					}
+				}
+				return c.elabRefrainCallFrom(sig, imp, x, ctx, expected)
 			}
 		}
 	}
@@ -1177,12 +1218,20 @@ func (c *checker) elabPositionalRecordCtor(def *spec.RecordDefIR, x *spec.CallEx
 }
 
 func (c *checker) elabRefrainCall(sig *refrainSig, x *spec.CallExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
+	return c.elabRefrainCallFrom(sig, nil, x, ctx, expected)
+}
+
+func (c *checker) elabRefrainCallFrom(sig *refrainSig, imp *resolvedImport, x *spec.CallExpr, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
+	irName := sig.Name
+	if imp != nil {
+		irName = importedRefrainName(imp.Path, sig.Name)
+	}
 	// Record call graph edge.
 	if c.currentFn != "" {
 		if c.callEdges[c.currentFn] == nil {
 			c.callEdges[c.currentFn] = map[string]spec.Span{}
 		}
-		c.callEdges[c.currentFn][sig.Name] = x.Span
+		c.callEdges[c.currentFn][irName] = x.Span
 	}
 
 	// Instantiate rank-1 static binders.
@@ -1292,7 +1341,7 @@ func (c *checker) elabRefrainCall(sig *refrainSig, x *spec.CallExpr, ctx *checkC
 			}
 		}
 		if allClosed {
-			key := closedInstanceKey(sig.Name, targs)
+			key := closedInstanceKey(irName, targs)
 			if !c.instanceSeen[key] {
 				c.instanceSeen[key] = true
 				c.instances++
@@ -1309,7 +1358,7 @@ func (c *checker) elabRefrainCall(sig *refrainSig, x *spec.CallExpr, ctx *checkC
 	}
 
 	// Record self-call instantiation for polymorphic recursion check (T03-17)!
-	if sig.Name == c.currentFn {
+	if imp == nil && sig.Name == c.currentFn {
 		c.selfCalls[sig.Name] = append(c.selfCalls[sig.Name], selfCallInfo{
 			TypeArgs: append([]spec.StaticVal(nil), targs...),
 			Span:     x.Span,
@@ -1319,7 +1368,7 @@ func (c *checker) elabRefrainCall(sig *refrainSig, x *spec.CallExpr, ctx *checkC
 	// Check & propagate callee effects and control summary.
 	eff := c.resolveEffectRowVal(sub.applyEffects(sig.Effects))
 	c.recordEffectRow(ctx, eff, x.Span)
-	ctrl := c.refrainControl(sig.Name)
+	ctrl := c.refrainControlFor(sig.Name, imp)
 	if ctrl.HasLatentSink {
 		ctrl.RequiredSink = c.resolveLabel(sub.applyLabel(ctrl.RequiredSink))
 	}
@@ -1330,7 +1379,7 @@ func (c *checker) elabRefrainCall(sig *refrainSig, x *spec.CallExpr, ctx *checkC
 	retTy = c.resolveType(sub.applyType(sig.Ret), ctx.k)
 	retTy = spec.WrapLabel(retTy, callLbl)
 	return &spec.IRApply{
-		FnName:   sig.Name,
+		FnName:   irName,
 		TypeArgs: targs,
 		Args:     argIRs,
 		Effects:  eff,
