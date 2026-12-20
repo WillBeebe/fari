@@ -61,6 +61,6 @@ func (e *htmlEmitter) emitMachineTextCheck(cd spec.ChoiceDefIR, arg, state strin
 func (e *htmlEmitter) emitMachineDecoder(kind, name string) {
 	e.line("// Decode%s reads the plan's closed, tagged JSON form.", kind)
 	e.line("func Decode%s(raw []byte)(%s,error){var v %s", kind, name, name)
-	e.line("if len(raw)>%d{return v,errors.New(%q)}", surface.MaxMachineBytes, "machine value exceeds byte limit")
+	e.line("if len(raw)>%d{return v,errors.New(%q)}", e.limits.MaxMachineBytes, "machine value exceeds byte limit")
 	e.line("err:=json.Unmarshal(raw,&v);return v,err}")
 }

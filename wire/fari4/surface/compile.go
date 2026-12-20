@@ -6,6 +6,7 @@ package surface
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 
 	"github.com/WillBeebe/fari/wire/fari4/bounds"
 	"github.com/WillBeebe/fari/wire/fari4/core"
@@ -20,10 +21,12 @@ import (
 const (
 	ABI             = "fari.html/1"
 	MachineABI      = "fari.html/2"
+	SurfaceV3ABI    = "fari.html/3"
 	MaxMachineBytes = 32 << 10
 	MaxMachinePairs = 256
 	MaxMachineDepth = 8
 	Profile         = "dashboard-v1"
+	ProfileV3       = "surface-v3"
 	MaxPlan         = 32 << 10
 	MaxModel        = 256 << 10
 	MaxModelValues  = 8192
@@ -35,12 +38,87 @@ const (
 	MaxDepth        = 8
 	MaxWindow       = 64
 	MaxLabel        = 256
+	MaxText         = 4096
+	MaxLoops        = 8
+	MaxSvgChildren  = 64
 )
+
+// ProfileLimits holds the static compile-time and runtime resource ceilings
+// associated with a surface profile ("dashboard-v1" or "surface-v3").
+type ProfileLimits struct {
+	Profile         string
+	MaxPlan         int
+	MaxModel        int
+	MaxModelValues  int
+	MaxIntentValues int
+	MaxHTML         int
+	MaxBindings     int
+	MaxElements     int
+	MaxActions      int
+	MaxDepth        int
+	MaxWindow       int
+	MaxLoops        int
+	MaxLabel        int
+	MaxText         int
+	MaxSvgChildren  int
+	MaxMachineBytes int
+	MaxMachinePairs int
+	MaxMachineDepth int
+}
+
+// LimitsFor returns the resource limits for profile. Unrecognized profiles
+// fall back to the conservative dashboard-v1 limits.
+func LimitsFor(profile string) ProfileLimits {
+	if profile == ProfileV3 {
+		return ProfileLimits{
+			Profile:         ProfileV3,
+			MaxPlan:         64 << 10,
+			MaxModel:        MaxModel,
+			MaxModelValues:  16384,
+			MaxIntentValues: MaxIntentValues,
+			MaxHTML:         512 << 10,
+			MaxBindings:     128 << 10,
+			MaxElements:     512,
+			MaxActions:      256,
+			MaxDepth:        16,
+			MaxWindow:       MaxWindow,
+			MaxLoops:        MaxLoops,
+			MaxLabel:        MaxLabel,
+			MaxText:         MaxText,
+			MaxSvgChildren:  MaxSvgChildren,
+			MaxMachineBytes: MaxMachineBytes,
+			MaxMachinePairs: MaxMachinePairs,
+			MaxMachineDepth: MaxMachineDepth,
+		}
+	}
+	return ProfileLimits{
+		Profile:         Profile,
+		MaxPlan:         MaxPlan,
+		MaxModel:        MaxModel,
+		MaxModelValues:  MaxModelValues,
+		MaxIntentValues: MaxIntentValues,
+		MaxHTML:         MaxHTML,
+		MaxBindings:     MaxBindings,
+		MaxElements:     MaxElements,
+		MaxActions:      MaxActions,
+		MaxDepth:        MaxDepth,
+		MaxWindow:       MaxWindow,
+		MaxLoops:        1,
+		MaxLabel:        MaxLabel,
+		MaxText:         MaxLabel,
+		MaxSvgChildren:  0,
+		MaxMachineBytes: MaxMachineBytes,
+		MaxMachinePairs: MaxMachinePairs,
+		MaxMachineDepth: MaxMachineDepth,
+	}
+}
 
 // Program retains the exact pure Fari prefix and its independently rechecked
 // core module. PlanJSON contains no runtime model or host-specific bindings.
 type Program struct {
 	ABI                  string
+	Profile              string
+	Limits               ProfileLimits
 	Machine              *Machine
 	Base, PlanJSON       []byte
 	Entry, Input, Intent string
@@ -62,13 +140,15 @@ type plan struct {
 
 type compiler struct {
 	plan           plan
+	limits         ProfileLimits
 	ts             []spec.Token
 	pos            int
 	defs           map[string]spec.Decl
 	types          map[string]*typ
 	helpers        map[string]*spec.RefrainDecl
 	tableInput     map[string]*typ
-	usedLoop       bool
+	inLoop         bool
+	loopCount      int
 	components     map[string]component
 	componentStack map[string]bool
 	expansions     int
@@ -148,6 +228,7 @@ func Compile(src []byte) (result *Program, err error) {
 	p := &compiler{
 		ts:         ts[n:],
 		plan:       plan{ABI: ABI, Profile: Profile, Types: map[string]any{}, Tables: map[string]map[string]string{}},
+		limits:     LimitsFor(Profile),
 		defs:       map[string]spec.Decl{},
 		types:      map[string]*typ{},
 		helpers:    map[string]*spec.RefrainDecl{},
@@ -174,23 +255,45 @@ func Compile(src []byte) (result *Program, err error) {
 		p.plan.ABI = MachineABI
 		p.plan.Machine = p.machineHeader()
 	}
+	if p.take("profile") {
+		tok := p.cur()
+		if tok.Kind != spec.TokString {
+			fail(spec.ErrSyntax, tok.Span, "expected surface profile string literal")
+		}
+		p.pos++
+		profName, e := strconv.Unquote(tok.Raw)
+		if e != nil {
+			fail(spec.ErrSyntax, tok.Span, "invalid surface profile string")
+		}
+		switch profName {
+		case Profile:
+			p.plan.Profile = Profile
+			p.limits = LimitsFor(Profile)
+		case ProfileV3:
+			p.plan.Profile = ProfileV3
+			p.plan.ABI = SurfaceV3ABI
+			p.limits = LimitsFor(ProfileV3)
+		default:
+			fail(spec.ErrTarget, tok.Span, "unsupported surface profile %q", profName)
+		}
+	}
 	p.newline()
 	in := p.named(p.plan.Input, ts[n].Span, 0)
 	out := p.named(p.plan.Intent, ts[n].Span, 0)
 	if in.kind != "record" || out.kind != "choice" {
 		fail(spec.ErrType, ts[n].Span, "surface requires a record input and a closed intent choice")
 	}
-	if in.size > MaxModel {
-		fail(spec.ErrBudget, ts[n].Span, "encoded input may exceed %d bytes", MaxModel)
+	if in.size > p.limits.MaxModel {
+		fail(spec.ErrBudget, ts[n].Span, "encoded input may exceed %d bytes", p.limits.MaxModel)
 	}
-	if in.values > MaxModelValues || out.values > MaxIntentValues {
-		fail(spec.ErrBudget, ts[n].Span, "surface exceeds %d model values or %d intent values", MaxModelValues, MaxIntentValues)
+	if in.values > p.limits.MaxModelValues || out.values > p.limits.MaxIntentValues {
+		fail(spec.ErrBudget, ts[n].Span, "surface exceeds %d model values or %d intent values", p.limits.MaxModelValues, p.limits.MaxIntentValues)
 	}
 	if p.plan.Machine != nil {
 		p.lowerMachine(out)
 	}
 	env := scope{param: {"m", in}}
-	body, b := p.block(env, 0, 0)
+	body, b := p.block(env, 0, 0, "")
 	p.expect("end")
 	p.skip()
 	if p.cur().Kind != spec.TokEOF {
@@ -198,26 +301,33 @@ func Compile(src []byte) (result *Program, err error) {
 	}
 	p.validateComponents()
 	p.plan.Body = body
-	b.check(ts[n].Span)
-	if d := checkAdapter(ts[n].Span, b.Actions > 0, p.plan.Machine != nil); d != nil {
+	b.check(ts[n].Span, p.limits)
+	if d := checkAdapter(ts[n].Span, b.Actions > 0, p.plan.Machine != nil, p.plan.Profile, b.EventMask); d != nil {
 		return nil, d
 	}
 	data, e := json.Marshal(p.plan)
 	if e != nil {
 		return nil, e
 	}
-	if len(data) > MaxPlan {
-		fail(spec.ErrBudget, ts[n].Span, "surface plan exceeds %d bytes", MaxPlan)
+	if len(data) > p.limits.MaxPlan {
+		fail(spec.ErrBudget, ts[n].Span, "surface plan exceeds %d bytes", p.limits.MaxPlan)
 	}
 	return &Program{
-		ABI: p.plan.ABI, Machine: p.plan.Machine, Base: base, PlanJSON: data, Module: mod, Bounds: b.Bounds,
+		ABI: p.plan.ABI, Profile: p.plan.Profile, Limits: p.limits,
+		Machine: p.plan.Machine, Base: base, PlanJSON: data, Module: mod, Bounds: b.Bounds,
 		Entry: p.plan.Entry, Input: p.plan.Input, Intent: p.plan.Intent,
 	}, nil
 }
 
-// The only reactions offered by dashboard-v1. Activation starts at a real
-// user gesture. A renderer can never synthesize a new input from a commit.
-func checkAdapter(sp spec.Span, actions, machine bool) *spec.Diag {
+const (
+	evActivate uint8 = 1 << iota
+	evInput
+	evChange
+	evSubmit
+	evDismiss
+)
+
+func buildAdapterGraph(sp spec.Span, actions, machine bool, profile string, eventMask uint8) ([]spec.ActivationNode, []spec.ActivationEdge) {
 	nodes := []spec.ActivationNode{{ID: "tick"}, {ID: "commit"}}
 	edges := []spec.ActivationEdge{{From: "tick", To: "commit", FanOut: 1}}
 	for _, root := range []string{"attach", "input", "show", "loss"} {
@@ -225,8 +335,30 @@ func checkAdapter(sp spec.Span, actions, machine bool) *spec.Diag {
 		edges = append(edges, spec.ActivationEdge{From: root, To: "tick", FanOut: 1})
 	}
 	if actions {
-		nodes = append(nodes, spec.ActivationNode{ID: "activate", ExternalRoot: true}, spec.ActivationNode{ID: "intent"})
-		edges = append(edges, spec.ActivationEdge{From: "activate", To: "intent", FanOut: 1})
+		nodes = append(nodes, spec.ActivationNode{ID: "intent"})
+		if profile != ProfileV3 {
+			nodes = append(nodes, spec.ActivationNode{ID: "activate", ExternalRoot: true})
+			edges = append(edges, spec.ActivationEdge{From: "activate", To: "intent", FanOut: 1})
+		} else {
+			if eventMask == 0 || (eventMask&evActivate) != 0 {
+				nodes = append(nodes, spec.ActivationNode{ID: "activate", ExternalRoot: true})
+				edges = append(edges, spec.ActivationEdge{From: "activate", To: "intent", FanOut: 1})
+			}
+			for _, ev := range []struct {
+				bit uint8
+				id  string
+			}{
+				{evInput, "event:input"},
+				{evChange, "event:change"},
+				{evSubmit, "event:submit"},
+				{evDismiss, "event:dismiss"},
+			} {
+				if (eventMask & ev.bit) != 0 {
+					nodes = append(nodes, spec.ActivationNode{ID: ev.id, ExternalRoot: true})
+					edges = append(edges, spec.ActivationEdge{From: ev.id, To: "intent", FanOut: 1})
+				}
+			}
+		}
 	}
 	if machine {
 		// A user gesture or a separately accepted external event can change
@@ -237,6 +369,13 @@ func checkAdapter(sp spec.Span, actions, machine bool) *spec.Diag {
 			edges = append(edges, spec.ActivationEdge{From: "intent", To: "transition", FanOut: 1})
 		}
 	}
+	return nodes, edges
+}
+
+// The only reactions offered by dashboard-v1 / surface-v3. Activation starts at
+// a real user gesture. A renderer can never synthesize a new input from a commit.
+func checkAdapter(sp spec.Span, actions, machine bool, profile string, eventMask uint8) *spec.Diag {
+	nodes, edges := buildAdapterGraph(sp, actions, machine, profile, eventMask)
 	return cost.NewAnalyzer().CheckCausalGraph(nodes, edges, sp)
 }
 

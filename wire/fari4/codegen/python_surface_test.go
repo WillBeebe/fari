@@ -246,3 +246,177 @@ print("TOGGLE_OK")
 		t.Fatalf("unexpected toggle output: %s", resTog)
 	}
 }
+
+func TestPythonSurfaceV3ParityAndRuntime(t *testing.T) {
+	src := []byte(testSurfaceV3Fixture)
+
+	out1, d1 := EmitPythonSurface(src, PythonOptions{Package: "ui.v3", Stubs: true, Async: true})
+	if d1 != nil {
+		t.Fatalf("EmitPythonSurface(v3): %v", d1)
+	}
+	out2, d2 := EmitPythonSurface(src, PythonOptions{Package: "ui.v3", Stubs: true, Async: true})
+	if d2 != nil {
+		t.Fatalf("EmitPythonSurface(v3 repeat): %v", d2)
+	}
+	if !bytes.Equal(out1.Code, out2.Code) || !bytes.Equal(out1.Stubs, out2.Stubs) {
+		t.Fatal("Python v3 output non-deterministic")
+	}
+
+	goSrc, err := EmitGoHTML(src, "surf")
+	if err != nil {
+		t.Fatalf("EmitGoHTML(v3): %v", err)
+	}
+	goMatch := goHTMLContractRe.FindSubmatch(goSrc)
+	if goMatch == nil || out1.FARIContractSHA256 != string(goMatch[1]) {
+		t.Fatalf("Python v3 FARI_CONTRACT_SHA256 mismatch vs Go HTML")
+	}
+
+	res := pyTestCompileAndRun(t, out1.Code, out1.Stubs, `
+import json
+import fari_mod as m
+
+assert m.FARI_ABI == "fari.html/3"
+assert m.FARI_PROFILE == "surface-v3"
+
+model = m.decode_model(json.dumps({
+    "query": "hello",
+    "brightness": 120,
+    "from_date": "2026-01-01",
+    "machine": "m1",
+    "machines": [{"value": "m1", "label": "Machine 1", "disabled": False}],
+    "status": "Active",
+    "include_children": True,
+    "goal_open": True,
+    "modal_open": True,
+    "is_current": True,
+    "disabled_input": False,
+    "long_prompt": "A" * 4096,
+    "code_snip": "code()",
+    "status_msg": "Ready",
+    "sort_dir": "Ascending",
+    "route_params": {"swarm": "sw-1"},
+    "rows": [{"id": "shared", "title": "Row 1"}],
+    "pills": [{"id": "shared", "label": "Pill 1"}],
+    "svg_d": "M0 0 L10 10",
+}))
+raw_bytes = m.encode_model(model)
+assert m.decode_model(raw_bytes) == model
+
+frame = m.render(model)
+kinds = set()
+def walk(ns):
+    for n in ns:
+        kinds.add(str(n.kind))
+        walk(n.children)
+walk(frame.nodes)
+for k in (
+    "landmark", "heading", "status", "form", "label", "input", "select",
+    "checkbox", "disclosure", "pre", "code", "button", "slot", "table",
+    "thead", "tbody", "tr", "th", "td", "link", "svg", "svg_g",
+    "svg_rect", "svg_circle", "svg_line", "svg_path", "svg_text", "dialog",
+):
+    assert k in kinds, f"missing kind {k}"
+
+b_keys = [b.key for b in frame.bindings]
+assert "0:shared" in b_keys and "1:shared" in b_keys, f"missing loop keys: {b_keys}"
+
+search_b = next(b for b in frame.bindings if b.event == "input" and b.intent.tag == "SearchInput")
+assert search_b.value_field == "q"
+resolved_q = m.resolve_binding(search_b, "new query")
+assert resolved_q.q == "new query"
+assert m.resolve_binding(search_b) == search_b.intent
+try:
+    m.resolve_binding(search_b, None)
+    raise AssertionError("expected FariError when explicit None passed to resolve_binding")
+except m.FariError:
+    pass
+
+# Nullary enum literal intent args and select(value=EnumLit) must render and resolve cleanly.
+fixed_sel_b = next(b for b in frame.bindings if b.event == "change" and b.value_field == "st" and b.intent.st is m.StatusEnum.All)
+btn_all_b = next(b for b in frame.bindings if b.event == "activate" and b.intent.tag == "PickStatus" and b.intent.st is m.StatusEnum.All)
+assert btn_all_b.intent == m.Intent_PickStatus(st=m.StatusEnum.All)
+assert m.resolve_binding(fixed_sel_b) == fixed_sel_b.intent
+assert m.resolve_binding(fixed_sel_b, m.StatusEnum.Active).st is m.StatusEnum.Active
+assert m.resolve_binding(fixed_sel_b, "Completed").st is m.StatusEnum.Completed
+for bad_st in ("Bogus", None):
+    try:
+        m.resolve_binding(fixed_sel_b, bad_st)
+        raise AssertionError(f"expected FariError for status {bad_st!r}")
+    except m.FariError:
+        pass
+
+# Sanitized keyword field name ('from' -> 'from_') must keep JSON valueField and work in resolve_binding.
+date_b = next(b for b in frame.bindings if b.event == "change" and b.value_field == "from")
+assert date_b.to_json_obj()["valueField"] == "from"
+assert m.resolve_binding(date_b, "2026-03-01").from_ == "2026-03-01"
+try:
+    m.resolve_binding(date_b, None)
+    raise AssertionError("expected FariError for date None")
+except m.FariError:
+    pass
+
+# Node.to_json_obj() and Frame.to_json_obj() must preserve all v3 fields and serialize to JSON.
+frame_json_obj = frame.to_json_obj()
+frame_json_roundtrip = json.loads(json.dumps(frame_json_obj))
+flat_nodes = []
+def collect_json_nodes(ns):
+    for nj in ns:
+        flat_nodes.append(nj)
+        collect_json_nodes(nj["children"])
+collect_json_nodes(frame_json_roundtrip["nodes"])
+
+search_nj = next(n for n in flat_nodes if n["kind"] == "input" and n["input_kind"] == "search")
+assert "input" in search_nj["event_slots"] and "submit" in search_nj["event_slots"]
+fixed_sel_nj = next(n for n in flat_nodes if n["kind"] == "select" and n["label"] == "Fixed")
+assert fixed_sel_nj["value"] == "All"
+assert [o["value"] for o in fixed_sel_nj["options"]] == ["All", "Active", "Completed"]
+link_nj = next(n for n in flat_nodes if n["kind"] == "link" and n["route"] == "archive")
+assert link_nj["params"] == {"swarm": "sw-1"}
+assert link_nj["current"] is True and link_nj["external"] is False
+dlg_nj = next(n for n in flat_nodes if n["kind"] == "dialog")
+assert dlg_nj["open"] is True and dlg_nj["modal"] is True
+main_nj = next(n for n in flat_nodes if n["kind"] == "landmark")
+assert main_nj["role"] == "main"
+h1_nj = next(n for n in flat_nodes if n["kind"] == "heading")
+assert h1_nj["level"] == 1
+slot_nj = next(n for n in flat_nodes if n["kind"] == "slot" and n["slot_name"] == "model_badge")
+assert slot_nj["slot_param"] == "argon"
+svg_nj = next(n for n in flat_nodes if n["kind"] == "svg")
+assert svg_nj["view_box"] == "0 0 120 40" and svg_nj["hidden"] is True
+path_nj = next(n for n in flat_nodes if n["kind"] == "svg_path")
+assert path_nj["d"] == "M0 0 L10 10"
+exp_btn_nj = next(n for n in flat_nodes if n["kind"] == "button" and n["label"] == "Expand")
+assert exp_btn_nj["expanded"] is True
+disc_nj = next(n for n in flat_nodes if n["kind"] == "disclosure")
+assert disc_nj["summary"] == "GoalSpec" and disc_nj["open"] is True
+chk_nj = next(n for n in flat_nodes if n["kind"] == "checkbox")
+assert chk_nj["checked"] is True
+lbl_nj = next(n for n in flat_nodes if n["kind"] == "label")
+assert lbl_nj["for_key"] == "q"
+th_nj = next(n for n in flat_nodes if n["kind"] == "th" and n["sort"] is not None)
+assert th_nj["scope"] == "col" and th_nj["sort"] == "ascending"
+
+range_b = next(b for b in frame.bindings if b.event == "input" and b.intent.tag == "PickBrightness")
+assert m.resolve_binding(range_b, 150).val == 150
+
+for bad_val in (999, True):
+    try:
+        m.resolve_binding(range_b, bad_val)
+        raise AssertionError(f"expected validation error for {bad_val!r}")
+    except m.FariError:
+        pass
+
+store = m.MachineStore()
+sub_b = next(b for b in frame.bindings if b.event == "submit")
+store.send(m.resolve_binding(sub_b))
+assert store.state.tag == "Open"
+dis_b = next(b for b in frame.bindings if b.event == "dismiss")
+store.send(m.resolve_binding(dis_b))
+assert store.state.tag == "Closed"
+
+print("PY_V3_OK")
+`)
+	if !strings.Contains(res, "PY_V3_OK") {
+		t.Fatalf("unexpected Python v3 test output: %s", res)
+	}
+}

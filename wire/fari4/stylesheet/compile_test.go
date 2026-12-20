@@ -3,6 +3,8 @@ package stylesheet
 import (
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
 func TestCompile(t *testing.T) {
@@ -476,5 +478,130 @@ func TestRejectLayersPropertiesThemes(t *testing.T) {
 		if _, err := Compile([]byte(src)); err == nil {
 			t.Errorf("accepted invalid stylesheet:\n%s", body)
 		}
+	}
+}
+
+func TestVendorBoxClampProperties(t *testing.T) {
+	src := `fari 4
+export stylesheet clamp_cards
+rule ".prompt-text"
+  display = "-webkit-box"
+  webkit_line_clamp = "3"
+  webkit_box_orient = "vertical"
+end
+rule ".prompt-text.expanded"
+  display = "block"
+  webkit_line_clamp = "unset" important
+end
+end
+`
+	p, err := Compile([]byte(src))
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	css := string(p.CSS)
+	for _, want := range []string{
+		"display: -webkit-box;",
+		"-webkit-line-clamp: 3;",
+		"-webkit-box-orient: vertical;",
+		"-webkit-line-clamp: unset !important;",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("missing %q in:\n%s", want, css)
+		}
+	}
+
+	reject := []string{
+		"webkit_line_clamp = \"2\"\nwebkit_line_clamp = \"3\"",
+		"webkit_box_orient = \"vertical\"\nwebkit_box_orient = \"horizontal\"",
+		"-webkit-line-clamp = \"2\"",
+		"-webkit-box-orient = \"vertical\"",
+		"webkit_unknown = \"1\"",
+	}
+	for _, decl := range reject {
+		bad := "fari 4\nexport stylesheet bad\nrule \".x\"\n" + decl + "\nend\nend\n"
+		if _, err := Compile([]byte(bad)); err == nil {
+			t.Errorf("accepted invalid declaration:\n%s", decl)
+		}
+	}
+}
+
+func TestUnicodeScalarEscapes(t *testing.T) {
+	src := `fari 4
+export stylesheet lock_badge
+rule ".lock::before"
+  content = "\"\U0001f512 \""
+end
+rule ".mixed::before"
+  content = "\"\U0001F512 \u00b7 \U0001D400\U00000020\""
+end
+end
+`
+	p, err := Compile([]byte(src))
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	css := string(p.CSS)
+	for _, want := range []string{
+		"content: \"🔒 \";",
+		"content: \"🔒 · 𝐀 \";",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("missing %q in:\n%s", want, css)
+		}
+	}
+
+	validLiterals := []struct {
+		raw  string
+		want string
+	}{
+		{raw: `"\U00000020"`, want: " "},
+		{raw: `"\U0000007e"`, want: "~"},
+		{raw: `"\U0000d7ff"`, want: "\ud7ff"},
+		{raw: `"\U0000e000"`, want: "\ue000"},
+		{raw: `"\U0001f512"`, want: "\U0001f512"},
+		{raw: `"\U0010ffff"`, want: "\U0010ffff"},
+	}
+	for _, tc := range validLiterals {
+		got, ok := literal(spec.Token{Kind: spec.TokString, Raw: tc.raw})
+		if !ok || got != tc.want {
+			t.Errorf("literal(%s) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	invalidEscapes := []string{
+		`"\U0001f51"`,
+		`"\U0001f51 "`,
+		`"\U0001f51z"`,
+		`"\U+001f512"`,
+		`"\U-001f512"`,
+		`"\U0001_512"`,
+		`"\U00000000"`,
+		`"\U0000001f"`,
+		`"\U0000007f"`,
+		`"\U0000d800"`,
+		`"\U0000dbff"`,
+		`"\U0000dc00"`,
+		`"\U0000dfff"`,
+		`"\U00110000"`,
+		`"\Uffffffff"`,
+		`"\\U0001f512"`,
+	}
+	for _, raw := range invalidEscapes {
+		if got, ok := literal(spec.Token{Kind: spec.TokString, Raw: raw}); ok {
+			t.Errorf("literal(%s) succeeded with %q, want failure", raw, got)
+		}
+		bad := "fari 4\nexport stylesheet bad\nrule \".x\"\n  content = " + raw + "\nend\nend\n"
+		if _, err := Compile([]byte(bad)); err == nil {
+			t.Errorf("Compile accepted invalid escape %s", raw)
+		}
+		quoted := `"\"` + raw[1:len(raw)-1] + `\""`
+		badQuoted := "fari 4\nexport stylesheet bad\nrule \".x\"\n  content = " + quoted + "\nend\nend\n"
+		if _, err := Compile([]byte(badQuoted)); err == nil {
+			t.Errorf("Compile accepted invalid quoted escape %s", quoted)
+		}
+	}
+	if _, err := Compile([]byte("fari 4\nexport stylesheet bad\nrule \".x\"\n  content = \"\\\"\\U00000080\\\"\"\nend\nend\n")); err == nil {
+		t.Errorf("Compile accepted non-printable C1 control U+0080")
 	}
 }

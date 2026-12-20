@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -871,5 +872,19 @@ func TestSwiftSurfaceRejectsInvalidNamesAndComponents(t *testing.T) {
 	// Verify surface.Program plan matches.
 	if _, err := surface.Compile([]byte(expanded)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSwiftSurfaceV3ReturnsErrUnsupportedProfile(t *testing.T) {
+	_, err := EmitSwiftSurface([]byte(testSurfaceV3Fixture), "")
+	if err == nil {
+		t.Fatal("expected error for surface-v3 on Swift target")
+	}
+	if !errors.Is(err, ErrUnsupportedProfile) {
+		t.Fatalf("expected errors.Is(err, ErrUnsupportedProfile), got %v", err)
+	}
+	var up *UnsupportedProfileError
+	if !errors.As(err, &up) || up.Profile != surface.ProfileV3 || up.ABI != surface.SurfaceV3ABI {
+		t.Fatalf("unexpected UnsupportedProfileError: %#v", up)
 	}
 }

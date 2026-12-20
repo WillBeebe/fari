@@ -86,13 +86,22 @@ func (p *compiler) readComponents() {
 		p.newline()
 		start := p.pos
 		depth := 0
+		parenDepth := 0
 		lineStart := true
 		for {
 			tok := p.cur()
 			if tok.Kind == spec.TokEOF {
 				fail(spec.ErrSyntax, tok.Span, "unterminated component %s", name)
 			}
-			if lineStart {
+			switch tok.Kind {
+			case spec.TokLParen:
+				parenDepth++
+			case spec.TokRParen:
+				if parenDepth > 0 {
+					parenDepth--
+				}
+			}
+			if lineStart && parenDepth == 0 {
 				switch tok.Raw {
 				case "end":
 					if depth == 0 {
@@ -104,7 +113,8 @@ func (p *compiler) readComponents() {
 						goto next
 					}
 					depth--
-				case "group", "when", "each", "match":
+				case "group", "when", "each", "match",
+					"landmark", "disclosure", "form", "table", "thead", "tbody", "tr", "td", "dialog", "svg", "svg_g":
 					depth++
 				}
 			}
@@ -115,7 +125,7 @@ func (p *compiler) readComponents() {
 	}
 }
 
-func (p *compiler) useComponent(env scope, depth, keyBytes int, sp spec.Span) ([]any, work) {
+func (p *compiler) useComponent(env scope, depth, keyBytes int, parentKind string, sp spec.Span) ([]any, work) {
 	name := p.ident(false)
 	c, ok := p.components[name]
 	if !ok {
@@ -135,10 +145,10 @@ func (p *compiler) useComponent(env scope, depth, keyBytes int, sp spec.Span) ([
 	if len(args) != len(c.params) {
 		fail(spec.ErrType, sp, "component %s expects %d arguments", name, len(c.params))
 	}
-	return p.expandComponent(name, c, args, env, depth, keyBytes, sp)
+	return p.expandComponent(name, c, args, env, depth, keyBytes, parentKind, sp)
 }
 
-func (p *compiler) expandComponent(name string, c component, args []ref, caller scope, depth, keyBytes int, sp spec.Span) ([]any, work) {
+func (p *compiler) expandComponent(name string, c component, args []ref, caller scope, depth, keyBytes int, parentKind string, sp spec.Span) ([]any, work) {
 	if p.componentStack[name] {
 		fail(spec.ErrType, sp, "recursive component %s", name)
 	}
@@ -162,7 +172,7 @@ func (p *compiler) expandComponent(name string, c component, args []ref, caller 
 	oldTS, oldPos := p.ts, p.pos
 	p.ts, p.pos = c.body, 0
 	p.componentStack[name] = true
-	nodes, w := p.block(env, depth, keyBytes)
+	nodes, w := p.block(env, depth, keyBytes, parentKind)
 	if p.cur().Kind != spec.TokEOF {
 		fail(spec.ErrSyntax, p.cur().Span, "unexpected token in component")
 	}
@@ -175,20 +185,21 @@ func (p *compiler) expandComponent(name string, c component, args []ref, caller 
 // generated schema and lookup tables so unused declarations do not affect ABI.
 func (p *compiler) validateComponents() {
 	oldTypes, oldSchema, oldTables, oldInputs := p.types, p.plan.Types, p.plan.Tables, p.tableInput
-	oldLoop, oldExpansions := p.usedLoop, p.expansions
+	oldInLoop, oldLoopCount, oldExpansions := p.inLoop, p.loopCount, p.expansions
 	p.types = maps.Clone(p.types)
 	p.plan.Types = maps.Clone(p.plan.Types)
 	p.plan.Tables = maps.Clone(p.plan.Tables)
 	p.tableInput = maps.Clone(p.tableInput)
 	for _, name := range slices.Sorted(maps.Keys(p.components)) {
 		c := p.components[name]
-		p.usedLoop = false
+		p.inLoop = false
+		p.loopCount = 0
 		args := make([]ref, len(c.params))
 		for i, param := range c.params {
 			args[i] = ref{param.name, p.named(param.typeName, param.span, 0)}
 		}
-		p.expandComponent(name, c, args, nil, 0, 0, c.span)
+		p.expandComponent(name, c, args, nil, 0, 0, "*", c.span)
 	}
 	p.types, p.plan.Types, p.plan.Tables, p.tableInput = oldTypes, oldSchema, oldTables, oldInputs
-	p.usedLoop, p.expansions = oldLoop, oldExpansions
+	p.inLoop, p.loopCount, p.expansions = oldInLoop, oldLoopCount, oldExpansions
 }

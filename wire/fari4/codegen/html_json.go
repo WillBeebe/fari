@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
-	"github.com/WillBeebe/fari/wire/fari4/surface"
 )
 
 // Generate the public plan's record, enum, and tagged-choice encodings. The
@@ -43,7 +42,7 @@ func (e *htmlEmitter) emitHTMLCodecs() {
 		}
 		e.line("func (v *%s) UnmarshalJSON(raw []byte) error {", name)
 		if machineValue {
-			e.line("if err:=f4Boundary(raw,%d);err!=nil{return err}", surface.MaxMachineBytes)
+			e.line("if err:=f4Boundary(raw,%d);err!=nil{return err}", e.limits.MaxMachineBytes)
 		}
 		e.line("var tag string")
 		if tagged {

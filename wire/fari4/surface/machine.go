@@ -43,12 +43,12 @@ func (p *compiler) machineHeader() *Machine {
 	return &Machine{State: state, Update: name, Initial: map[string]any{"tag": initial}, Cases: map[string]map[string]any{}}
 }
 
-func machineTags(t *typ, sp spec.Span) []string {
+func machineTags(t *typ, sp spec.Span, limits ProfileLimits) []string {
 	if t.kind != "choice" {
 		fail(spec.ErrType, sp, "state and event must be tagged choices")
 	}
-	if t.size > MaxMachineBytes || t.values > MaxIntentValues {
-		fail(spec.ErrBudget, sp, "state or event exceeds %d bytes or %d values", MaxMachineBytes, MaxIntentValues)
+	if t.size > limits.MaxMachineBytes || t.values > limits.MaxIntentValues {
+		fail(spec.ErrBudget, sp, "state or event exceeds %d bytes or %d values", limits.MaxMachineBytes, limits.MaxIntentValues)
 	}
 	names := slices.Sorted(maps.Keys(t.cases))
 	for _, tag := range names {
@@ -69,9 +69,9 @@ func (p *compiler) lowerMachine(event *typ) {
 	m := p.plan.Machine
 	d := p.helpers[m.Update]
 	state := p.named(m.State, d.Span, 0)
-	states, events := machineTags(state, d.Span), machineTags(event, d.Span)
-	if len(states) > MaxMachinePairs/len(events) {
-		fail(spec.ErrBudget, d.Span, "state/event product exceeds %d pairs", MaxMachinePairs)
+	states, events := machineTags(state, d.Span, p.limits), machineTags(event, d.Span, p.limits)
+	if len(states) > p.limits.MaxMachinePairs/len(events) {
+		fail(spec.ErrBudget, d.Span, "state/event product exceeds %d pairs", p.limits.MaxMachinePairs)
 	}
 	if fs, ok := state.cases[m.Initial["tag"].(string)]; !ok || len(fs) != 0 {
 		fail(spec.ErrType, d.Span, "initial state must be a nullary constructor of %s", m.State)
@@ -93,12 +93,12 @@ func (p *compiler) lowerMachine(event *typ) {
 	for _, s := range states {
 		m.Cases[s] = map[string]any{}
 	}
-	remaining := MaxPlan
+	remaining := p.limits.MaxPlan
 	for _, arm := range match.Arms {
 		if len(arm.Patterns) != 2 || arm.Guard != nil || arm.Body == nil {
 			fail(spec.ErrType, arm.Span, "expected two unguarded constructor or wildcard patterns")
 		}
-		ctx := transition{state: state, args: d.Args, vars: scope{}}
+		ctx := transition{state: state, args: d.Args, vars: scope{}, maxDepth: p.limits.MaxMachineDepth}
 		ss := ctx.pattern(arm.Patterns[0], state, states, "state")
 		es := ctx.pattern(arm.Patterns[1], event, events, "event")
 		result := ctx.result(arm.Body, 0)
@@ -116,7 +116,7 @@ func (p *compiler) lowerMachine(event *typ) {
 				}
 				remaining -= len(encoded) + len(e) + 3
 				if remaining < 0 {
-					fail(spec.ErrBudget, arm.Span, "expanded transition table exceeds %d bytes", MaxPlan)
+					fail(spec.ErrBudget, arm.Span, "expanded transition table exceeds %d bytes", p.limits.MaxPlan)
 				}
 				m.Cases[s][e] = result
 				added = true
@@ -136,9 +136,10 @@ func (p *compiler) lowerMachine(event *typ) {
 }
 
 type transition struct {
-	state *typ
-	args  []spec.FieldAST
-	vars  scope
+	state    *typ
+	args     []spec.FieldAST
+	vars     scope
+	maxDepth int
 }
 
 func (c transition) pattern(pat spec.Pattern, choice *typ, tags []string, root string) []string {
@@ -193,8 +194,8 @@ func (c transition) result(x spec.Expr, depth int) []any {
 	var args []spec.Expr
 	switch v := x.(type) {
 	case *spec.IfExpr:
-		if depth >= MaxMachineDepth {
-			fail(spec.ErrBudget, v.Span, "transition comparison depth exceeds %d", MaxMachineDepth)
+		if depth >= c.maxDepth {
+			fail(spec.ErrBudget, v.Span, "transition comparison depth exceeds %d", c.maxDepth)
 		}
 		cond, ok := v.Cond.(*spec.BinaryExpr)
 		if !ok || cond.Op != "==" {

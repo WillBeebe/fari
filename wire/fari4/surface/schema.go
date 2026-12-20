@@ -207,8 +207,8 @@ func (p *compiler) resolve(x spec.TypeExpr, depth int) *typ {
 	hi := nat(t.Args[1])
 	switch t.Name {
 	case "Window":
-		if hi > MaxWindow {
-			fail(spec.ErrBudget, t.Span, "window exceeds %d items", MaxWindow)
+		if hi > p.limits.MaxWindow {
+			fail(spec.ErrBudget, t.Span, "window exceeds %d items", p.limits.MaxWindow)
 		}
 		elem := p.resolve(t.Args[0].Type, depth+1)
 		return &typ{kind: "window", high: hi, elem: elem, wire: []any{"window", elem.wire, hi}, size: sat(2 + hi*(elem.size+1)), values: sat(1 + hi*elem.values)}
@@ -220,8 +220,8 @@ func (p *compiler) resolve(x spec.TypeExpr, depth int) *typ {
 		kind := strings.ToLower(t.Name)
 		size := len(strconv.Itoa(hi))
 		if kind != "range" {
-			if hi > MaxLabel {
-				fail(spec.ErrBudget, t.Span, "surface text exceeds %d bytes", MaxLabel)
+			if hi > p.limits.MaxText {
+				fail(spec.ErrBudget, t.Span, "surface text exceeds %d bytes", p.limits.MaxText)
 			}
 			size = sat(2 + 6*hi)
 		}
@@ -264,7 +264,7 @@ func (p *compiler) table(tok spec.Token, input *typ) int {
 			}
 			c, _ := arm.Patterns[0].(*spec.CtorPat)
 			s, _ := arm.Body.(*spec.StringLitExpr)
-			if c == nil || s == nil || !classToken.MatchString(s.Value) || len(s.Value) > MaxLabel {
+			if c == nil || s == nil || !classToken.MatchString(s.Value) || len(s.Value) > p.limits.MaxLabel {
 				fail(spec.ErrType, arm.Span, "expected enum case returning one literal class token")
 			}
 			if _, ok := input.cases[c.Name]; !ok {

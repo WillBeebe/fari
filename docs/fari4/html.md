@@ -123,3 +123,27 @@ Use distinct state and event choices, a starting variant with no fields and an e
 Use one final `export surface` with a record input and a closed intent choice. The [task strip](../../wire/fari4/surface/testdata/task_steps.fari) demonstrates a keyed window, a choice match and pure enum helpers for CSS classes. The elements are `group`, `progress`, `button`, `image` and `text`. The image element is a labeled span for a CSS glyph. The compiler rejects raw markup, inline handlers and effectful helpers.
 
 The `dashboard-v1` profile permits one loop, up to 64 items and actions, 80 elements and depth 8. Use unique ASCII keys of 1–96 bytes without an initial `@`. Run `faric explain -json` for the plan, inferred effects and work bounds. Ordinary executable and library targets reject surfaces. The HTML target requires an importable package and rejects `-route`, `-func` and `-trace`.
+
+## Opt-in `surface-v3` profile (`fari.html/3`)
+
+Add `profile "surface-v3"` at the end of the `export surface` header (after `emits <Intent>` and any optional `using <dec> from <Init>`) to opt in to `fari.html/3` while keeping `dashboard-v1` (`fari.html/1` and `fari.html/2`) unchanged when omitted:
+
+```fari
+export surface archive_v3(model: Model) emits Intent using reduce from Closed profile "surface-v3"
+```
+
+The `surface-v3` profile expands compile-time and runtime budgets to:
+
+- `512` emitted elements, depth `16`, and `256` action bindings
+- `512 KiB` rendered HTML, `128 KiB` bindings JSON, `64 KiB` plan JSON, and `256 KiB` / `16,384` model JSON values
+- Keyed window limit `64` and up to `8` sequential non-nested `each` loops (bindings qualify item keys with the zero-based loop ordinal `${loopOrdinal}:${itemKey}`)
+- Accessible labels up to `256` bytes, long text up to `4,096` bytes (`Ascii` or `Utf8` on `text`, `pre`, and `code`), and up to `64` children inside each `svg` element
+
+It also enables sixteen semantic element families beyond `dashboard-v1`:
+
+- Structure and text: `landmark`, `heading`, `pre`, `code`, `status`, `disclosure`, and composition `slot` (with optional `expanded` on `button`)
+- Navigation and forms: `link`, `form`, `label`, `input`, `select`, `checkbox`, and `dialog`
+- Tables and inline vector graphics: `table` (`thead`, `tbody`, `tr`, `th`, `td`) and `svg` (`svg_g`, `svg_rect`, `svg_circle`, `svg_line`, `svg_path`, `svg_text`)
+
+Interactive controls may emit typed value events (`input`, `change`, `submit`, `dismiss`) alongside `activate`. A handler binding the live control value passes `value` in its intent constructor, which generated ESM code records as `valueField` on the binding and resolves at runtime with `resolveBinding(binding, rawValue)`. In causal effect graphs, event external roots are namespaced as `"event:input"`, `"event:change"`, `"event:submit"`, and `"event:dismiss"` so they remain distinct from the top-level `"input"` model root.
+

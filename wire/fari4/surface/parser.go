@@ -83,9 +83,13 @@ func (p *compiler) path(env scope) ref {
 	return v
 }
 
-func (p *compiler) block(env scope, depth, keyBytes int) ([]any, work) {
-	if depth >= MaxDepth {
-		fail(spec.ErrBudget, p.cur().Span, "plan depth exceeds %d", MaxDepth)
+func (p *compiler) block(env scope, depth, keyBytes int, parentKind string) ([]any, work) {
+	return p.blockOpt(env, depth, keyBytes, parentKind, false)
+}
+
+func (p *compiler) blockOpt(env scope, depth, keyBytes int, parentKind string, allowEmpty bool) ([]any, work) {
+	if depth >= p.limits.MaxDepth {
+		fail(spec.ErrBudget, p.cur().Span, "plan depth exceeds %d", p.limits.MaxDepth)
 	}
 	var nodes []any
 	var total work
@@ -96,7 +100,7 @@ func (p *compiler) block(env scope, depth, keyBytes int) ([]any, work) {
 		var expanded []any
 		switch {
 		case p.take("use"):
-			expanded, w = p.useComponent(env, depth, keyBytes, tok.Span)
+			expanded, w = p.useComponent(env, depth, keyBytes, parentKind, tok.Span)
 		case p.take("when"):
 			op := "when"
 			if p.take("nonempty") {
@@ -111,17 +115,27 @@ func (p *compiler) block(env scope, depth, keyBytes int) ([]any, work) {
 				fail(spec.ErrType, tok.Span, "invalid %s condition", op)
 			}
 			p.newline()
-			body, b := p.block(env, depth+1, keyBytes)
+			body, b := p.block(env, depth+1, keyBytes, parentKind)
 			p.expect("end")
 			node = []any{op, v.path, body}
 			w = b
 			w.minRoots = 0
 			w.Steps++
 		case p.take("each"):
-			if p.usedLoop {
-				fail(spec.ErrBudget, tok.Span, "only one non-nested window is permitted")
+			if p.inLoop {
+				if p.limits.MaxLoops <= 1 {
+					fail(spec.ErrBudget, tok.Span, "only one non-nested window is permitted")
+				}
+				fail(spec.ErrBudget, tok.Span, "nested windows are not permitted")
 			}
-			p.usedLoop = true
+			p.loopCount++
+			if p.loopCount > p.limits.MaxLoops {
+				if p.limits.MaxLoops <= 1 {
+					fail(spec.ErrBudget, tok.Span, "only one non-nested window is permitted")
+				}
+				fail(spec.ErrBudget, tok.Span, "surface exceeds %d loops", p.limits.MaxLoops)
+			}
+			p.inLoop = true
 			item := p.ident(false)
 			p.expect("in")
 			window := p.path(env)
@@ -139,10 +153,15 @@ func (p *compiler) block(env scope, depth, keyBytes int) ([]any, work) {
 				fail(spec.ErrType, tok.Span, "expected a nonempty ASCII item key up to 96 bytes")
 			}
 			p.newline()
-			body, b := p.block(nested, depth+1, key.t.size)
+			body, b := p.block(nested, depth+1, key.t.size, parentKind)
+			p.inLoop = false
 			p.expect("end")
-			if b.minRoots != 1 || b.maxRoots != 1 || b.Actions > 1 {
-				fail(spec.ErrType, tok.Span, "each requires one root and at most one action per item on every path")
+			if p.plan.Profile != ProfileV3 {
+				if b.minRoots != 1 || b.maxRoots != 1 || b.Actions > 1 {
+					fail(spec.ErrType, tok.Span, "each requires one root and at most one action per item on every path")
+				}
+			} else if b.maxRoots == 0 {
+				fail(spec.ErrType, tok.Span, "each requires at least one root on some path")
 			}
 			node = []any{"each", window.path, item, key.path, body}
 			b.Steps++ // key validation
@@ -188,7 +207,7 @@ func (p *compiler) block(env scope, depth, keyBytes int) ([]any, work) {
 				}
 				p.expect("->")
 				p.newline()
-				body, b := p.block(nested, depth+1, keyBytes)
+				body, b := p.block(nested, depth+1, keyBytes, parentKind)
 				if len(arms) == 0 {
 					w = b
 				} else {
@@ -203,7 +222,7 @@ func (p *compiler) block(env scope, depth, keyBytes int) ([]any, work) {
 			node = []any{"match", v.path, arms}
 			w.Steps++
 		default:
-			node, w = p.element(env, depth, keyBytes)
+			node, w = p.element(env, depth, keyBytes, parentKind)
 		}
 		if expanded != nil {
 			nodes = append(nodes, expanded...)
@@ -211,10 +230,10 @@ func (p *compiler) block(env scope, depth, keyBytes int) ([]any, work) {
 			nodes = append(nodes, node)
 		}
 		total = total.sum(w)
-		total.check(tok.Span)
+		total.check(tok.Span, p.limits)
 		p.newline()
 	}
-	if len(nodes) == 0 {
+	if len(nodes) == 0 && !allowEmpty {
 		fail(spec.ErrSyntax, p.cur().Span, "empty surface block")
 	}
 	return nodes, total

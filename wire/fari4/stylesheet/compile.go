@@ -58,8 +58,11 @@ var nth = regexp.MustCompile(`^(?:odd|even|[+-]?[0-9]+|[+-]?[0-9]*n(?: *[+-] *[0
 var attr = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_-]*(?:[~|^$*]?=(?:[a-zA-Z0-9_-]+|\"[a-zA-Z0-9_.:/() -]*\"|'[a-zA-Z0-9_.:/() -]*'))?$")
 
 var vendorProperties = map[string]string{
-	"webkit-appearance":     "-webkit-appearance",
-	"webkit-font-smoothing": "-webkit-font-smoothing",
+	"webkit-appearance":      "-webkit-appearance",
+	"webkit-backdrop-filter": "-webkit-backdrop-filter",
+	"webkit-box-orient":      "-webkit-box-orient",
+	"webkit-font-smoothing":  "-webkit-font-smoothing",
+	"webkit-line-clamp":      "-webkit-line-clamp",
 }
 
 var properties = func() map[string]bool {
@@ -76,20 +79,21 @@ var properties = func() map[string]bool {
 		border-top-width border-width bottom box-shadow box-sizing caption-side caret-color clear clip clip-path color
 		color-scheme column-gap contain contain-intrinsic-size container-name container-type content
 		content-visibility cursor display empty-cells field-sizing fill fill-opacity filter flex flex-basis flex-direction
-		flex-flow flex-grow flex-shrink flex-wrap float font font-family font-size font-style
-		font-variant-numeric font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows
+		flex-flow flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-synthesis
+		font-variant-ligatures font-variant-numeric font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows
 		grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template
-		grid-template-areas grid-template-columns grid-template-rows height image-rendering inset justify-content
+		grid-template-areas grid-template-columns grid-template-rows height image-rendering inset isolation justify-content
 		justify-items justify-self left letter-spacing line-height list-style margin margin-block margin-bottom
 		margin-inline margin-inline-start margin-left margin-right margin-top max-height max-width min-height
 		min-width object-fit opacity order outline outline-color outline-offset outline-style outline-width
 		overflow overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x padding
 		padding-block padding-bottom padding-inline padding-left padding-right padding-top place-items
-		pointer-events position resize right rotate row-gap rx ry scale scrollbar-color scrollbar-width
-		shape-rendering stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap
-		stroke-linejoin stroke-opacity stroke-width table-layout text-align text-decoration text-overflow text-shadow
-		text-transform text-underline-offset top touch-action transform transform-box transform-origin transition
-		transition-delay transition-duration transition-property transition-timing-function user-select
+		pointer-events position resize right rotate row-gap rx ry scale scroll-behavior scroll-margin-top
+		scroll-padding-top scrollbar-color scrollbar-width shape-rendering stop-color stop-opacity stroke
+		stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-opacity stroke-width tab-size
+		table-layout text-align text-decoration text-overflow text-shadow text-transform text-underline-offset
+		text-wrap top touch-action transform transform-box transform-origin transition transition-delay
+		transition-duration transition-property transition-timing-function user-select vector-effect
 		vertical-align visibility white-space width will-change word-break word-spacing z-index
 	`) {
 		m[s] = true
@@ -522,8 +526,9 @@ func Compile(src []byte) (*Program, error) {
 	return p, nil
 }
 
-// literal decodes a Fari string token, permitting only \" and \uXXXX (non-control,
-// non-surrogate) so Fari sources stay printable ASCII without allowing raw escapes.
+// literal decodes a Fari string token, permitting only \", \uXXXX, and
+// \UXXXXXXXX (non-control, non-surrogate scalar values up to 0x10ffff) so
+// Fari sources stay printable ASCII without allowing raw escapes.
 func literal(t spec.Token) (string, bool) {
 	if t.Kind != spec.TokString || len(t.Raw) < 2 || t.Raw[0] != '"' || t.Raw[len(t.Raw)-1] != '"' {
 		return "", false
@@ -550,21 +555,48 @@ func literal(t spec.Token) (string, bool) {
 		case '"':
 			b.WriteByte('"')
 			i++
-		case 'u':
-			if i+6 > len(s) {
+		case 'u', 'U':
+			digits := 4
+			if s[i+1] == 'U' {
+				digits = 8
+			}
+			if i+2+digits > len(s) {
 				return "", false
 			}
-			code, err := strconv.ParseUint(s[i+2:i+6], 16, 32)
-			if err != nil || code < 0x20 || code == 0x7f || (code >= 0xd800 && code <= 0xdfff) {
+			r, ok := parseHexEscape(s[i+2 : i+2+digits])
+			if !ok {
 				return "", false
 			}
-			b.WriteRune(rune(code))
-			i += 5
+			b.WriteRune(r)
+			i += 1 + digits
 		default:
 			return "", false
 		}
 	}
 	return b.String(), true
+}
+
+func parseHexEscape(s string) (rune, bool) {
+	var code uint32
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			return 0, false
+		}
+		code = (code << 4) | d
+	}
+	if code < 0x20 || code == 0x7f || (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff {
+		return 0, false
+	}
+	return rune(code), true
 }
 
 func validLocalAssetPath(p string) bool {

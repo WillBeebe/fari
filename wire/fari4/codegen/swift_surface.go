@@ -152,6 +152,9 @@ func EmitSwiftSurface(src []byte, namespace string) ([]byte, error) {
 	if d := checkModuleEffects(p.Module, unsupportedLibraryEffects, "swift"); d != nil {
 		return nil, d
 	}
+	if p.Profile != surface.Profile {
+		return nil, &UnsupportedProfileError{Target: "swift", Profile: p.Profile, ABI: p.ABI}
+	}
 	ns := namespace
 	if ns == "" {
 		ns = swiftSurfPascal(p.Entry)
@@ -328,7 +331,7 @@ func (e *swiftSurfEmitter) emitHeader() {
 func (e *swiftSurfEmitter) emitMetadata() {
 	e.line("    public static let fariTarget: Swift.String = \"swift\"")
 	e.line("    public static let fariABI: Swift.String = %s", swiftSurfQuote(e.prog.ABI))
-	e.line("    public static let fariProfile: Swift.String = %s", swiftSurfQuote(surface.Profile))
+	e.line("    public static let fariProfile: Swift.String = %s", swiftSurfQuote(e.prog.Profile))
 	e.line("    public static let fariContractSHA256: Swift.String = %s", swiftSurfQuote(e.planDigest))
 	e.line("    public static let sourceSHA256: Swift.String = %s", swiftSurfQuote(e.sourceDigest))
 	e.line("    public static let planJSON: Swift.String = %s", swiftSurfQuote(string(e.prog.PlanJSON)))
@@ -466,7 +469,7 @@ func (e *swiftSurfEmitter) emitValidateExpr(expr string, t spec.Type, label, ind
 	case *spec.TBytes:
 		lo, hi, ok := constUint64Bounds(x.Low, x.High)
 		if !ok {
-			lo, hi = 0, surface.MaxLabel
+			lo, hi = 0, uint64(e.prog.Limits.MaxText)
 		}
 		if x.Kind == spec.BytesAscii {
 			e.line("%stry _validateAscii(%s, minBytes: %d, maxBytes: %d, field: %s)", indent, expr, lo, hi, swiftSurfQuote(label))
@@ -476,7 +479,7 @@ func (e *swiftSurfEmitter) emitValidateExpr(expr string, t spec.Type, label, ind
 	case *spec.TSeq:
 		lo, hi, ok := constUint64Bounds(x.Low, x.High)
 		if !ok {
-			lo, hi = 0, surface.MaxWindow
+			lo, hi = 0, uint64(e.prog.Limits.MaxWindow)
 		}
 		e.line("%sif %s.count < %d || %s.count > %d {", indent, expr, lo, expr, hi)
 		e.line("%s    throw SurfaceError.validation(\"%s count \\(%s.count) outside [%d,%d]\")", indent, label, expr, lo, hi)
@@ -844,7 +847,7 @@ func (e *swiftSurfEmitter) emitBoundaryCodecs() {
 	intentName := e.prog.Intent
 
 	e.line("    public static func decodeModel(_ data: Foundation.Data) throws -> %s {", inName)
-	e.line("        let raw = try _parseStrictJSON(data, limit: %d)", surface.MaxModel)
+	e.line("        let raw = try _parseStrictJSON(data, limit: %d)", e.prog.Limits.MaxModel)
 	e.line("        return try %s._decodeStrict(raw)", inName)
 	e.line("    }")
 	e.line("")
@@ -856,13 +859,13 @@ func (e *swiftSurfEmitter) emitBoundaryCodecs() {
 	e.line("        var out = \"\"")
 	e.line("        try model._encodeJSON(into: &out)")
 	e.line("        let data = Foundation.Data(out.utf8)")
-	e.line("        if data.count > %d { throw SurfaceError.budget(\"encoded model exceeds %d bytes\") }", surface.MaxModel, surface.MaxModel)
+	e.line("        if data.count > %d { throw SurfaceError.budget(\"encoded model exceeds %d bytes\") }", e.prog.Limits.MaxModel, e.prog.Limits.MaxModel)
 	e.line("        return data")
 	e.line("    }")
 	e.line("")
 
 	e.line("    public static func decodeIntent(_ data: Foundation.Data) throws -> %s {", intentName)
-	e.line("        let raw = try _parseStrictJSON(data, limit: %d)", surface.MaxMachineBytes)
+	e.line("        let raw = try _parseStrictJSON(data, limit: %d)", e.prog.Limits.MaxMachineBytes)
 	e.line("        return try %s._decodeStrict(raw)", intentName)
 	e.line("    }")
 	e.line("")
@@ -874,7 +877,7 @@ func (e *swiftSurfEmitter) emitBoundaryCodecs() {
 	e.line("        var out = \"\"")
 	e.line("        try intent._encodeJSON(into: &out)")
 	e.line("        let data = Foundation.Data(out.utf8)")
-	e.line("        if data.count > %d { throw SurfaceError.budget(\"encoded intent exceeds %d bytes\") }", surface.MaxMachineBytes, surface.MaxMachineBytes)
+	e.line("        if data.count > %d { throw SurfaceError.budget(\"encoded intent exceeds %d bytes\") }", e.prog.Limits.MaxMachineBytes, e.prog.Limits.MaxMachineBytes)
 	e.line("        return data")
 	e.line("    }")
 	e.line("")
@@ -882,7 +885,7 @@ func (e *swiftSurfEmitter) emitBoundaryCodecs() {
 	if e.prog.Machine != nil {
 		stName := e.prog.Machine.State
 		e.line("    public static func decodeState(_ data: Foundation.Data) throws -> %s {", stName)
-		e.line("        let raw = try _parseStrictJSON(data, limit: %d)", surface.MaxMachineBytes)
+		e.line("        let raw = try _parseStrictJSON(data, limit: %d)", e.prog.Limits.MaxMachineBytes)
 		e.line("        return try %s._decodeStrict(raw)", stName)
 		e.line("    }")
 		e.line("")
@@ -894,7 +897,7 @@ func (e *swiftSurfEmitter) emitBoundaryCodecs() {
 		e.line("        var out = \"\"")
 		e.line("        try state._encodeJSON(into: &out)")
 		e.line("        let data = Foundation.Data(out.utf8)")
-		e.line("        if data.count > %d { throw SurfaceError.budget(\"encoded state exceeds %d bytes\") }", surface.MaxMachineBytes, surface.MaxMachineBytes)
+		e.line("        if data.count > %d { throw SurfaceError.budget(\"encoded state exceeds %d bytes\") }", e.prog.Limits.MaxMachineBytes, e.prog.Limits.MaxMachineBytes)
 		e.line("        return data")
 		e.line("    }")
 		e.line("")
