@@ -57,3 +57,20 @@ func TestSixBitWords(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkSoundSymbol(b *testing.B) {
+	waves := make([]Sound, 64)
+	for i := range waves {
+		waves[i], _ = SoundOf(uint16(i))
+	}
+	b.ReportAllocs()
+	var sink uint16
+	for i := 0; i < b.N; i++ {
+		sym, err := waves[i&63].Symbol()
+		if err != nil {
+			b.Fatal(err)
+		}
+		sink += sym
+	}
+	_ = sink
+}

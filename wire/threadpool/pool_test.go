@@ -216,3 +216,57 @@ func TestPoolBoundsPanicsAndClose(t *testing.T) {
 		t.Fatalf("expected ErrPoolClosed, got %v", err)
 	}
 }
+
+func TestPoolWideWakeup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool, err := fari.NewPool(ctx, 4, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	var arrived atomic.Int32
+	allReady := make(chan struct{})
+	futs := make([]*fari.Future, 4)
+	for i := range 4 {
+		futs[i], err = pool.Submit(func(ctx context.Context) error {
+			if arrived.Add(1) == 4 {
+				close(allReady)
+			}
+			select {
+			case <-allReady:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range futs {
+		if err := f.Await(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkThreadPoolSubmit(b *testing.B) {
+	pool, err := fari.NewPool(b.Context(), 4, 256)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer pool.Close()
+	fn := func(context.Context) error { return nil }
+	b.ReportAllocs()
+	for b.Loop() {
+		f, err := pool.Submit(fn)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := f.Await(b.Context()); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

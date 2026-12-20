@@ -323,7 +323,7 @@ func (g *tier1Go) isPureExpr(e *expr, lookup func(string) string, constVals map[
 		return true
 	case exprMinMax:
 		for _, a := range e.args {
-			if g.inferExprRep(a, lookup, constVals) != repUint64 || !g.isPureExpr(a, lookup, constVals) {
+			if !g.isSafeUint64Expr(a, lookup, constVals) || !g.isPureExpr(a, lookup, constVals) {
 				return false
 			}
 		}
@@ -369,8 +369,43 @@ func (g *tier1Go) isPureCond(cd *cond, lookup func(string) string, constVals map
 	return false
 }
 
+func (g *tier1Go) isSafeUint64Expr(e *expr, lookup func(string) string, constVals map[string]*expr) bool {
+	if e == nil {
+		return false
+	}
+	if lookup != nil || e.kind != exprIdent {
+		return g.inferExprRep(e, lookup, constVals) == repUint64
+	}
+	if !e.vkind.isNumeric() {
+		return false
+	}
+	if rep, ok := g.varReps["p_"+e.name]; ok && rep == repSlice {
+		return false
+	}
+	prefix := "l_" + e.name + "_"
+	for k, rep := range g.varReps {
+		if strings.HasPrefix(k, prefix) && rep == repSlice {
+			return false
+		}
+	}
+	return true
+}
+
+func withExprKind(e *expr, vk valKind) *expr {
+	if e.vkind == vk {
+		return e
+	}
+	ne := *e
+	ne.vkind = vk
+	return &ne
+}
+
 func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
-	if e == nil || g.tracePkg != "" {
+	return g.foldExprWithLookup(e, constVals, nil)
+}
+
+func (g *tier1Go) foldExprWithLookup(e *expr, constVals map[string]*expr, lookup func(string) string) *expr {
+	if e == nil {
 		return e
 	}
 	switch e.kind {
@@ -382,8 +417,8 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 		}
 		return e
 	case exprBin:
-		l := g.foldExpr(e.left, constVals)
-		r := g.foldExpr(e.right, constVals)
+		l := g.foldExprWithLookup(e.left, constVals, lookup)
+		r := g.foldExprWithLookup(e.right, constVals, lookup)
 		if l.kind == exprLit && l.isNum && r.kind == exprLit && r.isNum {
 			a, b := l.numVal, r.numVal
 			switch e.op {
@@ -411,6 +446,52 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 				}
 			}
 		}
+		switch e.op {
+		case "plus":
+			if r.kind == exprLit && r.isNum && r.numVal == 0 && g.isSafeUint64Expr(l, lookup, constVals) {
+				return withExprKind(l, e.vkind)
+			}
+			if l.kind == exprLit && l.isNum && l.numVal == 0 && g.isSafeUint64Expr(r, lookup, constVals) {
+				return withExprKind(r, e.vkind)
+			}
+		case "minus":
+			if r.kind == exprLit && r.isNum && r.numVal == 0 && g.isSafeUint64Expr(l, lookup, constVals) {
+				return withExprKind(l, e.vkind)
+			}
+		case "times":
+			if r.kind == exprLit && r.isNum && g.isSafeUint64Expr(l, lookup, constVals) {
+				if r.numVal == 1 {
+					return withExprKind(l, e.vkind)
+				}
+				if r.numVal == 0 && g.isPureExpr(l, lookup, constVals) {
+					return litNumExpr(e.vkind, 0)
+				}
+			}
+			if l.kind == exprLit && l.isNum && g.isSafeUint64Expr(r, lookup, constVals) {
+				if l.numVal == 1 {
+					return withExprKind(r, e.vkind)
+				}
+				if l.numVal == 0 && g.isPureExpr(r, lookup, constVals) {
+					return litNumExpr(e.vkind, 0)
+				}
+			}
+		case "divided by":
+			if r.kind == exprLit && r.isNum && r.numVal == 1 && g.isSafeUint64Expr(l, lookup, constVals) {
+				return withExprKind(l, e.vkind)
+			}
+		case "percent of":
+			if r.kind == exprLit && r.isNum && g.isSafeUint64Expr(l, lookup, constVals) && g.isPureExpr(l, lookup, constVals) && r.numVal == 0 {
+				return litNumExpr(e.vkind, 0)
+			}
+			if l.kind == exprLit && l.isNum && g.isSafeUint64Expr(r, lookup, constVals) {
+				if l.numVal == 100 {
+					return withExprKind(r, e.vkind)
+				}
+				if l.numVal == 0 && g.isPureExpr(r, lookup, constVals) {
+					return litNumExpr(e.vkind, 0)
+				}
+			}
+		}
 		if l != e.left || r != e.right {
 			ne := *e
 			ne.left, ne.right = l, r
@@ -422,7 +503,7 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 		allNum := true
 		changed := false
 		for i, a := range e.args {
-			fa := g.foldExpr(a, constVals)
+			fa := g.foldExprWithLookup(a, constVals, lookup)
 			args[i] = fa
 			if fa != a {
 				changed = true
@@ -447,7 +528,7 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 		}
 		return e
 	case exprFirstOf, exprAfter, exprCountOf, exprLower, exprTrim:
-		l := g.foldExpr(e.left, constVals)
+		l := g.foldExprWithLookup(e.left, constVals, lookup)
 		if l.kind == exprLit && l.isStr {
 			switch e.kind {
 			case exprFirstOf:
@@ -470,9 +551,9 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 		return e
 	case exprPrefer:
 		if e.preferCond != nil {
-			fc, known, val := g.foldCond(e.preferCond, constVals, nil)
-			a0 := g.foldExpr(e.args[0], constVals)
-			a1 := g.foldExpr(e.args[1], constVals)
+			fc, known, val := g.foldCondInternal(e.preferCond, constVals, lookup, true)
+			a0 := g.foldExprWithLookup(e.args[0], constVals, lookup)
+			a1 := g.foldExprWithLookup(e.args[1], constVals, lookup)
 			if known {
 				takeFirst := val != e.preferUnless
 				if !takeFirst {
@@ -497,7 +578,7 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 		kept := make([]*expr, 0, len(e.args))
 		changed := false
 		for _, a := range e.args {
-			fa := g.foldExpr(a, constVals)
+			fa := g.foldExprWithLookup(a, constVals, lookup)
 			if fa != a {
 				changed = true
 			}
@@ -535,8 +616,8 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 		allLitCand, allLitScore := true, true
 		changed := false
 		for i := range e.args {
-			args[i] = g.foldExpr(e.args[i], constVals)
-			scores[i] = g.foldExpr(e.scores[i], constVals)
+			args[i] = g.foldExprWithLookup(e.args[i], constVals, lookup)
+			scores[i] = g.foldExprWithLookup(e.scores[i], constVals, lookup)
 			if args[i] != e.args[i] || scores[i] != e.scores[i] {
 				changed = true
 			}
@@ -598,7 +679,7 @@ func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 		args := make([]*expr, len(e.args))
 		changed := false
 		for i, a := range e.args {
-			args[i] = g.foldExpr(a, constVals)
+			args[i] = g.foldExprWithLookup(a, constVals, lookup)
 			if args[i] != a {
 				changed = true
 			}
@@ -647,19 +728,36 @@ func evalLitCmp(op string, l, r *expr) (known bool, val bool) {
 	return false, false
 }
 
+func litCondExpr(val bool) *cond {
+	if val {
+		return &cond{kind: condCmp, op: "==", left: litNumExpr(kindPlain, 1), right: litNumExpr(kindPlain, 1)}
+	}
+	return &cond{kind: condCmp, op: "==", left: litNumExpr(kindPlain, 1), right: litNumExpr(kindPlain, 0)}
+}
+
 func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(string) string) (*cond, bool, bool) {
-	if cd == nil || g.tracePkg != "" {
+	return g.foldCondInternal(cd, constVals, lookup, g.tracePkg == "")
+}
+
+func (g *tier1Go) foldCondInternal(cd *cond, constVals map[string]*expr, lookup func(string) string, allowKnown bool) (*cond, bool, bool) {
+	if cd == nil {
 		return cd, false, false
+	}
+	retConst := func(orig *cond, val bool) (*cond, bool, bool) {
+		if allowKnown {
+			return orig, true, val
+		}
+		return litCondExpr(val), false, false
 	}
 	switch cd.kind {
 	case condEmpty:
-		fl := g.foldExpr(cd.left, constVals)
+		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
 		if k, emp := isLitEmpty(fl); k {
-			return cd, true, emp
+			return retConst(cd, emp)
 		}
 		rep := g.inferExprRep(fl, lookup, constVals)
 		if (rep == repUint64 || rep == repBool) && g.isPureExpr(fl, lookup, constVals) {
-			return cd, true, false
+			return retConst(cd, false)
 		}
 		if fl != cd.left {
 			nc := *cd
@@ -668,46 +766,46 @@ func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(str
 		}
 		return cd, false, false
 	case condCmp:
-		fl := g.foldExpr(cd.left, constVals)
-		fr := g.foldExpr(cd.right, constVals)
+		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
+		fr := g.foldExprWithLookup(cd.right, constVals, lookup)
 		if k, v := evalLitCmp(cd.op, fl, fr); k {
-			return cd, true, v
+			return retConst(cd, v)
 		}
 		lRep := g.inferExprRep(fl, lookup, constVals)
 		rRep := g.inferExprRep(fr, lookup, constVals)
 		if lRep == repUint64 && fr.kind == exprLit && fr.isNum && g.isPureExpr(fl, lookup, constVals) {
 			if fr.numVal == 0 {
 				if cd.op == ">=" {
-					return cd, true, true
+					return retConst(cd, true)
 				}
 				if cd.op == "<" {
-					return cd, true, false
+					return retConst(cd, false)
 				}
 			}
 			if fr.numVal == ^uint64(0) {
 				if cd.op == "<=" {
-					return cd, true, true
+					return retConst(cd, true)
 				}
 				if cd.op == ">" {
-					return cd, true, false
+					return retConst(cd, false)
 				}
 			}
 		}
 		if rRep == repUint64 && fl.kind == exprLit && fl.isNum && g.isPureExpr(fr, lookup, constVals) {
 			if fl.numVal == 0 {
 				if cd.op == "<=" {
-					return cd, true, true
+					return retConst(cd, true)
 				}
 				if cd.op == ">" {
-					return cd, true, false
+					return retConst(cd, false)
 				}
 			}
 			if fl.numVal == ^uint64(0) {
 				if cd.op == ">=" {
-					return cd, true, true
+					return retConst(cd, true)
 				}
 				if cd.op == "<" {
-					return cd, true, false
+					return retConst(cd, false)
 				}
 			}
 		}
@@ -718,11 +816,11 @@ func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(str
 		}
 		return cd, false, false
 	case condBetween:
-		fl := g.foldExpr(cd.left, constVals)
-		flo := g.foldExpr(cd.lo, constVals)
-		fhi := g.foldExpr(cd.hi, constVals)
+		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
+		flo := g.foldExprWithLookup(cd.lo, constVals, lookup)
+		fhi := g.foldExprWithLookup(cd.hi, constVals, lookup)
 		if fl.kind == exprLit && fl.isNum && flo.kind == exprLit && flo.isNum && fhi.kind == exprLit && fhi.isNum && flo.numVal <= fhi.numVal {
-			return cd, true, fl.numVal >= flo.numVal && fl.numVal <= fhi.numVal
+			return retConst(cd, fl.numVal >= flo.numVal && fl.numVal <= fhi.numVal)
 		}
 		if fl != cd.left || flo != cd.lo || fhi != cd.hi {
 			nc := *cd
@@ -731,9 +829,9 @@ func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(str
 		}
 		return cd, false, false
 	case condSet:
-		fl := g.foldExpr(cd.left, constVals)
+		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
 		if fl.kind == exprLit && fl.isStr {
-			return cd, true, evalSetStr(cd.op, fl.strVal, g.sets[cd.setName].members)
+			return retConst(cd, evalSetStr(cd.op, fl.strVal, g.sets[cd.setName].members))
 		}
 		if fl != cd.left {
 			nc := *cd
@@ -742,9 +840,9 @@ func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(str
 		}
 		return cd, false, false
 	case condNot:
-		fa, k, v := g.foldCond(cd.a, constVals, lookup)
+		fa, k, v := g.foldCondInternal(cd.a, constVals, lookup, true)
 		if k {
-			return cd, true, !v
+			return retConst(cd, !v)
 		}
 		if fa != cd.a {
 			nc := *cd
@@ -753,16 +851,21 @@ func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(str
 		}
 		return cd, false, false
 	case condAnd:
-		fa, ka, va := g.foldCond(cd.a, constVals, lookup)
+		fa, ka, va := g.foldCondInternal(cd.a, constVals, lookup, true)
 		if ka {
 			if !va {
-				return cd, true, false
+				return retConst(cd, false)
 			}
-			return g.foldCond(cd.b, constVals, lookup)
+			return g.foldCondInternal(cd.b, constVals, lookup, allowKnown)
 		}
-		fb, kb, vb := g.foldCond(cd.b, constVals, lookup)
-		if kb && vb {
-			return fa, false, false
+		fb, kb, vb := g.foldCondInternal(cd.b, constVals, lookup, true)
+		if kb {
+			if vb {
+				return fa, false, false
+			}
+			if g.isPureCond(fa, lookup, constVals) {
+				return retConst(cd, false)
+			}
 		}
 		if fa != cd.a || fb != cd.b {
 			nc := *cd
@@ -771,16 +874,21 @@ func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(str
 		}
 		return cd, false, false
 	case condOr:
-		fa, ka, va := g.foldCond(cd.a, constVals, lookup)
+		fa, ka, va := g.foldCondInternal(cd.a, constVals, lookup, true)
 		if ka {
 			if va {
-				return cd, true, true
+				return retConst(cd, true)
 			}
-			return g.foldCond(cd.b, constVals, lookup)
+			return g.foldCondInternal(cd.b, constVals, lookup, allowKnown)
 		}
-		fb, kb, vb := g.foldCond(cd.b, constVals, lookup)
-		if kb && !vb {
-			return fa, false, false
+		fb, kb, vb := g.foldCondInternal(cd.b, constVals, lookup, true)
+		if kb {
+			if !vb {
+				return fa, false, false
+			}
+			if g.isPureCond(fa, lookup, constVals) {
+				return retConst(cd, true)
+			}
 		}
 		if fa != cd.a || fb != cd.b {
 			nc := *cd

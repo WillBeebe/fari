@@ -126,3 +126,19 @@ func TestAcousticErrors(t *testing.T) {
 type shortPCM struct{}
 
 func (shortPCM) Write(b []byte) (int, error) { return len(b) - 1, nil }
+
+func BenchmarkAcousticReadSource(b *testing.B) {
+	var buf bytes.Buffer
+	p := NewPerformance("fari 2\ninput n 5\nexpect n > 0\ngrant \"ok\"\n")
+	if err := p.Render(&buf, nil); err != nil {
+		b.Fatal(err)
+	}
+	wav := buf.Bytes()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := ReadSource(bytes.NewReader(wav)); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

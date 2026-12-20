@@ -7,6 +7,12 @@ import (
 	"os"
 )
 
+type windowSlot struct {
+	index  *Index
+	legacy []Event
+	rows   int
+}
+
 // Window owns a bounded suffix of immutable compressed frames. The oldest
 // frame may overlap the cutoff. No query may reveal expired rows.
 // Use one reader per window. All queries share one decoded page. Decoded
@@ -15,36 +21,58 @@ type Window struct {
 	Head       Head
 	Decoded    int
 	frames     []*Index
+	pending    []windowSlot
 	cache      pageCache
 	keep, rows int
 }
 
-func (w *Window) push(x *Index) {
-	if w.keep == 0 || x.Len() == 0 {
+func (w *Window) pushSlot(x *Index, legacy []Event, n int) {
+	if w.keep == 0 || n == 0 {
 		return
 	}
-	w.frames = append(w.frames, x)
-	w.rows += x.Len()
-	for w.rows-w.frames[0].Len() >= w.keep {
-		w.rows -= w.frames[0].Len()
-		w.frames[0] = nil
-		w.frames = w.frames[1:]
+	w.pending = append(w.pending, windowSlot{index: x, legacy: legacy, rows: n})
+	w.rows += n
+	for w.rows-w.pending[0].rows >= w.keep {
+		w.rows -= w.pending[0].rows
+		w.pending[0] = windowSlot{}
+		w.pending = w.pending[1:]
 	}
 }
+
+func (w *Window) push(x *Index) {
+	w.pushSlot(x, nil, x.Len())
+}
+
 func (w *Window) legacy(events []Event) error {
 	w.Decoded += len(events)
 	if w.keep == 0 {
 		return nil
 	}
-	data, err := Pack(events, 32)
-	if err != nil {
-		return err
+	w.pushSlot(nil, events, len(events))
+	return nil
+}
+
+func (w *Window) finalize() error {
+	if len(w.pending) == 0 {
+		return nil
 	}
-	x, err := OpenIndex(data)
-	if err != nil {
-		return err
+	w.frames = make([]*Index, 0, len(w.pending))
+	for _, slot := range w.pending {
+		if slot.index != nil {
+			w.frames = append(w.frames, slot.index)
+			continue
+		}
+		data, err := Pack(slot.legacy, 32)
+		if err != nil {
+			return err
+		}
+		x, err := OpenIndex(data)
+		if err != nil {
+			return err
+		}
+		w.frames = append(w.frames, x)
 	}
-	w.push(x)
+	w.pending = nil
 	return nil
 }
 
@@ -74,6 +102,11 @@ func (s Store) WindowContext(ctx context.Context, retain int) (*Window, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if st, ok := s.tryLoadCachedState(f, false); ok {
+		if err := s.populateWindowFromState(ctx, f, st, w); err == nil {
+			return w, nil
+		}
+	}
 	w.Head, err = s.walk(ctx, f, nil, w)
 	if err != nil {
 		return nil, err
@@ -179,19 +212,19 @@ func (s Store) appendIndexed(expected string, events []Event, page int, v1 bool)
 		return Head{}, err
 	}
 	defer f.Close()
-	head, err := s.walk(context.Background(), f, nil, &Window{})
+	st, err := s.loadVerifiedState(context.Background(), f, false)
 	if err != nil {
 		return Head{}, err
 	}
-	if head.Digest != expected {
+	if st.head.Digest != expected {
 		return Head{}, errors.New("timeline advanced since recall")
 	}
-	if len(events) > 0 && events[0].Time < head.Last {
+	if len(events) > 0 && events[0].Time < st.head.Last {
 		return Head{}, errors.New("time moved backwards")
 	}
 	version := "FTG1"
 	if v1 {
 		version = "FTG2"
 	}
-	return s.writeFrame(f, head, events, version, blob)
+	return s.writeFrameWithState(f, st, events, version, blob)
 }

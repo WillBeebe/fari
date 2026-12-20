@@ -299,3 +299,24 @@ func TestWindowContextCancellationBetweenFrames(t *testing.T) {
 		t.Fatalf("canceled scan exposed partial state: %v, %v, visits %d", partial, err, visits)
 	}
 }
+
+func TestWindowLegacySkipsPackBeforeEvictionAndCacheHit(t *testing.T) {
+	s := Store{Dir: t.TempDir(), Seat: "legacywin"}
+	rows := windowEvents(64)
+	var head Head
+	for i := 0; i < len(rows); i += 16 {
+		var err error
+		head, err = s.Append(head.Digest, rows[i:i+16])
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := s.Window(12)
+	if err != nil || w.Head != head || len(w.frames) != 1 || w.Decoded != 16 {
+		t.Fatalf("cached tail window: head=%+v frames=%d decoded=%d err=%v", w.Head, len(w.frames), w.Decoded, err)
+	}
+	recent, err := w.Recent(12)
+	if err != nil || !slices.Equal(recent, rows[52:]) {
+		t.Fatalf("recent=%v err=%v", recent, err)
+	}
+}

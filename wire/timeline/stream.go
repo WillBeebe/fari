@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -42,16 +43,22 @@ func (s Store) stream(expected string, batch int, r io.Reader, ack func(Head) er
 		return err
 	}
 	defer f.Close()
-	head, err := s.scan(f, nil)
+	st, err := s.loadVerifiedState(context.Background(), f, false)
 	if err != nil {
 		return err
 	}
-	if head.Digest != expected {
+	if st.head.Digest != expected {
 		return errors.New("timeline advanced since recall")
 	}
-	if err := ack(head); err != nil {
+	if err := ack(st.head); err != nil {
 		return err
 	}
+	path, _ := s.path()
+	defer func() {
+		if st != nil && path != "" && st.head.FileBytes >= 32<<10 {
+			s.saveIndexFile(path, st)
+		}
+	}()
 	buf := make([]byte, 32*batch)
 	for {
 		if _, err := io.ReadFull(r, buf); err != nil {
@@ -64,15 +71,23 @@ func (s Store) stream(expected string, batch int, r io.Reader, ack func(Head) er
 		if err != nil {
 			return err
 		}
-		encoded, err := encode(rows, true, v1)
+		version, encoded, err := encodeOrRaw(rows, v1)
 		if err != nil {
 			return err
 		}
-		head, err = s.write(f, head, rows, encoded, v1)
+		if len(rows) > 0 && rows[0].Time < st.head.Last {
+			return errors.New("time moved backwards")
+		}
+		nextHead, err := s.writeFrameWithStateOpts(f, st, rows, version, encoded, false)
 		if err != nil {
 			return err
 		}
-		if err := ack(head); err != nil {
+		if updated, ok := tlCacheGet(path); ok {
+			st = updated
+		} else {
+			st = &timelineState{owner: st.owner, head: nextHead, fullAudited: st.fullAudited}
+		}
+		if err := ack(nextHead); err != nil {
 			return err
 		}
 	}
