@@ -1191,10 +1191,15 @@ func TestFari2GofmtCanonicality(t *testing.T) {
 		})
 		t.Run("example_lib_"+name, func(t *testing.T) {
 			out, err := CompileGoLibrary(raw, GoLibraryOptions{Package: "example"})
-			if err != nil {
-				if strings.Contains(err.Error(), "actor programs require the executable target") {
-					t.Skip(err)
+			// These two examples spawn actors. Their executable output is
+			// checked above, and the stateless library target must reject them.
+			if name == "hedge_host.fari" || name == "hedge_scripted.fari" {
+				if err == nil || err.Error() != "actor programs require the executable target" || len(out) != 0 {
+					t.Fatalf("CompileGoLibrary %s: expected actor rejection with no output, got %v and %d bytes", name, err, len(out))
 				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("CompileGoLibrary %s: %v", name, err)
 			}
 			assertGofmt(t, name+" lib", out)

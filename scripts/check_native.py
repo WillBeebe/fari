@@ -46,6 +46,9 @@ def main():
         js = "TestEmitJSSurfaceV3AllElementsEventsAndGoHTMLParity"
         check("./fari4/codegen", "TestGuideBundleParity3700", js, js + "/gjs", js + "/node")
         check("./fari4/conformance", "TestNectereGuideBundleParity")
+        gofmt = "TestFari2GofmtCanonicality"
+        check("./compiler", gofmt, gofmt + "/example_lib_hedge_host.fari",
+              gofmt + "/example_lib_hedge_scripted.fari")
         # Run the timed round in isolation, without race instrumentation.
         check(
             "./actor", "TestMeshV1TenThousandActorBar",
