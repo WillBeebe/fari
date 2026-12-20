@@ -569,6 +569,21 @@ func (c *checker) isSubtype(sub, sup spec.Type, k *staticEnv, facts []spec.Const
 			}
 			return labelCoerced, nil, nil
 		}
+		if qt, ok2 := supInner.(*spec.TQuantity); ok2 {
+			if d := c.unifyDim(spec.DimOne(), qt.Dim, span); d != nil {
+				return false, nil, d
+			}
+			_, loPids, diag := c.constrainNatLeq(qt.Low, spec.NatConst(0), k, facts, span)
+			if diag != nil {
+				return false, nil, diag
+			}
+			_, hiPids, diag := c.constrainNatLeq(fs.N, qt.High.Add(spec.NatConst(1)), k, facts, span)
+			if diag != nil {
+				return false, nil, diag
+			}
+			pids := append(loPids, hiPids...)
+			return true, pids, nil
+		}
 	}
 
 	// Seq<A, L, H> <= Seq<B, I, J> when I <= L <= H <= J and A <= B pointwise.
