@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Speak in frames agents can verify.</strong><br />
-  A compact protocol, notation tokenizer, acoustic spelling, Gorilla <code>.ftm</code> timelines, and the <code>faric</code> compiler (Fari 1–4).
+  A compact protocol, notation tokenizer, acoustic spelling, Gorilla <code>.ftm</code> timelines, and the <code>faric</code> compiler (Fari 1–5).
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@
 Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames (`say`, `part`, `end`, `cancel`, `which`, `clarify`, `echo`, `refer`, `teach`). A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose. The compiler and runtime live directly in [`github.com/WillBeebe/fari/wire`](wire) (`wire/cmd/faric`; no separate `faric` repository).
 
 > [!NOTE]
-> **Layer 03 · Core · Fari 1–4 · Experimental** · **[Apache-2.0](LICENSE)** · Go `1.26+` (+ `rustc`/cgo only for dual Go/Rust comparison). Fari’s Gorilla XOR `.ftm`/`FGI1` timeline engine lives exclusively in this repository—not in Nectere, Nexum, or Comlink. You can build `faric` and generate standalone Go packages offline.
+> **Layer 03 · Core · Fari 1–5 · Experimental** · **[Apache-2.0](LICENSE)** · Go `1.26+` (+ `rustc`/cgo only for dual Go/Rust comparison). Fari’s Gorilla XOR `.ftm`/`FGI1` timeline engine lives exclusively in this repository—not in Nectere, Nexum, or Comlink. You can build `faric` and generate standalone Go packages offline.
 
 ```fari
 fari 1
@@ -192,6 +192,7 @@ Use `faric js` or `faric python` for supported JavaScript and Python modules. Th
 | [Fari 4 HTML surfaces](docs/fari4/html.md) | `faric go -html -package name` | Unsupported |
 | [Fari 4 web servers](docs/fari4/web.md) | `faric web` | Unsupported |
 | [Fari 4 Swift 6](docs/fari4/swift.md) | `faric swift [-namespace Name]` | Unsupported |
+| [Fari 5 conversations](docs/fari5.md) | `faric go -package name` or `faric run` with a replay | Unsupported |
 
 ```sh
 mkdir -p bin
@@ -200,13 +201,24 @@ bin/faric run -target go examples/fari2/task_tier.fari -plan
 bin/faric run examples/hello.fari -plan
 ```
 
-The default `build` produces both binaries. The default `run` builds a separate [comparison runner](wire/internal/compare) on demand. It normalizes per-run IDs, compares traces and publishes one result after both executions agree. Use `-target go` for a single Go execution without Rust.
+For dual-target programs the default `build` produces both binaries. The default `run` builds a separate [comparison runner](wire/internal/compare) on demand. It normalizes per-run IDs, compares traces and publishes one result after both executions agree. Use `-target go` for a single Go execution without Rust.
+
+## Fari 5 conversations
+
+The [release candidate](docs/ship.md#fari-5-release-candidate) checks audio, images, video and revised captions in one program. The [timing example](examples/fari5/timing.fari) matches two speech blocks to video frames and uses a reference still to select one. Only the final answer may be offered to the host as evidence. The host retains all permissions.
+
+Try the [corrected caption](docs/fari5.md) from the repository root. Fari 5 defaults to an offline Go replay. Its Erlang target emits an OTP actor for verified inputs.
+
+```sh
+export FARI_WIRE="$PWD/wire"
+go -C wire run ./cmd/faric run ../examples/fari5/caption.fari < examples/fari5/caption.json
+```
 
 ## Scheduling
 
 Run `go -C wire run ./cmd/observation-demo` to see four concurrent producers ask whether a flash coincides with a tone. Use [typed local actors](docs/fari4/async.md) to compile the same Fari 4 conversation to Go and Erlang/OTP and replay each delivery order. The [asynchronous language roadmap](docs/async-language-roadmap.md) explains how the demo, the actor runtime and Fari 4 fit together.
 
-Permanent Go/OTP/interpreter differential testing runs via [`wire/cmd/faridiff`](wire/cmd/faridiff), [`scripts/check-differential.sh`](scripts/check-differential.sh), and [`.github/workflows/differential.yml`](.github/workflows/differential.yml) using the Cogito synthesis model verified by `cogitamus/lab/synthesis/verify.sh`. Using only the learned example vocabulary, `faridiff` caught two Fari 4 compiler discrepancies—a `Utf8` literal comparison asymmetry in [`wire/fari4/core/ops.go`](wire/fari4/core/ops.go) and Go reserved-identifier collisions (`err`, imports, builtins) in [`wire/fari4/codegen/library_expr.go`](wire/fari4/codegen/library_expr.go) and [`wire/fari4/codegen/library.go`](wire/fari4/codegen/library.go)—and passed 32 seeds (`2,048` generated actors, `24,576` turns) cleanly across the interpreter, Go, and OTP 27 after both fixes.
+Permanent Go/OTP/interpreter differential testing runs via [`wire/cmd/faridiff`](wire/cmd/faridiff), [`faricheck differential`](wire/cmd/faricheck/differential.go), and [`.github/workflows/differential.yml`](.github/workflows/differential.yml) using the Cogito synthesis model verified by `cogitamus/lab/synthesis/verify.sh`. Using only the learned example vocabulary, `faridiff` caught two Fari 4 compiler discrepancies—a `Utf8` literal comparison asymmetry in [`wire/fari4/core/ops.go`](wire/fari4/core/ops.go) and Go reserved-identifier collisions (`err`, imports, builtins) in [`wire/fari4/codegen/library_expr.go`](wire/fari4/codegen/library_expr.go) and [`wire/fari4/codegen/library.go`](wire/fari4/codegen/library.go)—and passed 32 seeds (`2,048` generated actors, `24,576` turns) cleanly across the interpreter, Go, and OTP 27 after both fixes.
 
 Actors process their mailboxes serially by default. `pool stage threads 2` shares two handler slots across actors placed `in stage`. `threads N` on a spawn permits up to `N` stateless handlers for that recipient. The actor runtime and the public [Go worker pool](wire/threadpool) use the same [lazy scheduler](wire/internal/schedule) with separate queues and concurrency budgets. See [Threads and thread pools](docs/threads.md).
 
@@ -250,12 +262,12 @@ The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `716
 
 ## Tests & Website
 
-The [native checks](scripts/check_native.py) fail if a required test is missing or a selected test skips. Run `python3 scripts/check_native.py linux` with Rust, GJS and Node.js for audio, model guides, JavaScript rendering and the two 10,000-actor tests. The timed round runs separately from the race suite and must finish within 30 seconds. Run `python3 scripts/check_native.py macos` with Swift 6 and the macOS SDK for the library, surface, stylesheet and CLI checks. The [compiler workflow](.github/workflows/differential.yml) runs both.
+The [native checks](wire/cmd/faricheck) fail if a required test is missing or a selected test skips. Run `go -C wire run ./cmd/faricheck native linux` with Rust, GJS and Node.js for audio, model guides, JavaScript rendering and the two 10,000-actor tests. The timed round runs separately from the race suite and must finish within 30 seconds. Run `go -C wire run ./cmd/faricheck native macos` with Swift 6 and the macOS SDK for the library, surface, stylesheet and CLI checks. The [compiler workflow](.github/workflows/differential.yml) runs both.
 
 ```sh
 (cd wire && go build -mod=readonly -o wire . && go test -race ./... && go vet ./...)
 go -C wire run -mod=readonly ./internal/selfhost
-./scripts/check-differential.sh
+go -C wire run ./cmd/faricheck differential
 python3 -B -m unittest discover -s tests -p test_tokenizer_preview.py -v
 python3 site/build.py --check
 python3 site/build.py

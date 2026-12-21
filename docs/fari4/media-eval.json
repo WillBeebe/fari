@@ -1,4 +1,20 @@
 {
+  "Provenance": {
+    "DatasetRevision": "26eb9aaf76e81b692f806f9140c2d2777410d7a1",
+    "CompilerRevision": "cc6b3d73540857cf6e0d1680315be4cffad77f07",
+    "GoVersion": "go1.27.4",
+    "SourceSHA256": "2094bde92c8536ca1e3bbdb08e33a99d8cc09b6f7877ca1ac9ef95c44f4f1b25",
+    "InterfaceSHA256": "681e0a16dba63486e0b7bc7c02de5c2feb9ae7c837683c2ef657365a9a0c8a1a",
+    "Dependencies": {
+      "github.com/WillBeebe/comlink": "v1.5.0",
+      "github.com/WillBeebe/nexum/v3": "v3.7.0",
+      "github.com/rivo/uniseg": "v0.4.7",
+      "golang.org/x/sys": "v0.49.0",
+      "golang.org/x/text": "v0.44.0"
+    }
+  },
+  "OrderSeed": 20261221,
+  "ReferenceSeed": 2048,
   "Folds": 2,
   "HeldOutScenes": 2,
   "HeldOutSpeakers": 6,
@@ -11,8 +27,8 @@
     "WithPreview": 480,
     "WithGaps": 0,
     "WithDrops": 0,
-    "MedianPreviewUS": 596,
-    "MedianFinalUS": 609,
+    "MedianPreviewUS": 1066,
+    "MedianFinalUS": 1122,
     "PeakReferencedBytes": 8200
   },
   "Skew": {
@@ -23,8 +39,8 @@
     "WithPreview": 480,
     "WithGaps": 0,
     "WithDrops": 0,
-    "MedianPreviewUS": 593,
-    "MedianFinalUS": 603,
+    "MedianPreviewUS": 1051,
+    "MedianFinalUS": 1090,
     "PeakReferencedBytes": 8200
   },
   "Uncertainty": {
@@ -35,8 +51,8 @@
     "WithPreview": 480,
     "WithGaps": 0,
     "WithDrops": 0,
-    "MedianPreviewUS": 591,
-    "MedianFinalUS": 599,
+    "MedianPreviewUS": 1044,
+    "MedianFinalUS": 1072,
     "PeakReferencedBytes": 8200
   },
   "Loss": {
@@ -47,8 +63,8 @@
     "WithPreview": 480,
     "WithGaps": 480,
     "WithDrops": 0,
-    "MedianPreviewUS": 588,
-    "MedianFinalUS": 593,
+    "MedianPreviewUS": 1041,
+    "MedianFinalUS": 1056,
     "PeakReferencedBytes": 7560
   },
   "Overload": {
@@ -59,9 +75,15 @@
     "WithPreview": 480,
     "WithGaps": 480,
     "WithDrops": 480,
-    "MedianPreviewUS": 588,
-    "MedianFinalUS": 593,
+    "MedianPreviewUS": 1041,
+    "MedianFinalUS": 1060,
     "PeakReferencedBytes": 5896
+  },
+  "PayloadChecks": {
+    "Windows": 480,
+    "SilenceAbstentions": 480,
+    "AudioReversals": 480,
+    "RenamedUnchanged": 480
   },
   "Controls": {
     "audio": {
@@ -98,8 +120,8 @@
       "WithPreview": 480,
       "WithGaps": 0,
       "WithDrops": 0,
-      "MedianPreviewUS": 576,
-      "MedianFinalUS": 580,
+      "MedianPreviewUS": 770,
+      "MedianFinalUS": 780,
       "PeakReferencedBytes": 1280
     },
     "frames": {
@@ -110,8 +132,8 @@
       "WithPreview": 480,
       "WithGaps": 0,
       "WithDrops": 0,
-      "MedianPreviewUS": 2,
-      "MedianFinalUS": 4,
+      "MedianPreviewUS": 4,
+      "MedianFinalUS": 8,
       "PeakReferencedBytes": 4608
     },
     "image": {
@@ -122,8 +144,8 @@
       "WithPreview": 480,
       "WithGaps": 0,
       "WithDrops": 0,
-      "MedianPreviewUS": 2,
-      "MedianFinalUS": 2,
+      "MedianPreviewUS": 5,
+      "MedianFinalUS": 6,
       "PeakReferencedBytes": 2304
     },
     "text": {
@@ -134,8 +156,8 @@
       "WithPreview": 480,
       "WithGaps": 0,
       "WithDrops": 0,
-      "MedianPreviewUS": 2,
-      "MedianFinalUS": 4,
+      "MedianPreviewUS": 5,
+      "MedianFinalUS": 9,
       "PeakReferencedBytes": 8
     }
   }

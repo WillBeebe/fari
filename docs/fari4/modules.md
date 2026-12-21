@@ -10,10 +10,12 @@ Run the offline comparison and the independent adapter checks from the Fari chec
 
 ```sh
 go -C wire test -count=1 ./fari4/modules ./actor ./fari4/sessions \
-    -run 'AsyncModulesRoundPolicyReplay|ActorVoteBoundaries|TallyDecisionMatrix|RoundAdmissionAndSettlement'
+    -run 'AsyncModulesRoundPolicyReplay|ActorVoteBoundaries|TallyRoundPolicyReplay|TallyDecisionMatrix|RoundAdmissionAndSettlement'
 ```
 
 The [legacy](../../wire/fari4/modules/testdata/round/legacy.fari) and [checked](../../wire/fari4/modules/testdata/round/checked.fari) test callers pin the same production source under its real Go import path. For a nine-member round, the legacy caller permits a zero threshold. The checked caller requires a quorum between one and nine. The [offline host](../../wire/fari4/modules/testdata/round/replay.go) checks both against independent rules across 120 voter and threshold pairs, ten veto counts and four abstention cases. It includes unreachable thresholds and the largest unsigned 64-bit input. Two clean builds must reproduce the interfaces, Go packages and all 134 decision records byte for byte. No live request or effect runs during replay.
+
+The [production adapter test](../../wire/fari4/sessions/policy_test.go) repeats the matrix through `NewTally` with distinct verified senders. Nine substantive replies satisfy quorum nine. The test checks invalid thresholds against the diagnostic code and source location.
 
 ## Build the two example consumers
 
@@ -64,6 +66,8 @@ Use the same `-module` identity across machines. The supported path format is a 
 - Each direct dependency's logical path and pin, which in turn bind its own imports
 
 A comment or a private implementation change that preserves the contract leaves the pin unchanged. A compatible replacement can change a decision. Run a behavior replay before deploying it. A changed bound, PCM layout, protocol or resource summary requires an explicit pin update. Added effects are rejected in this ABI. Source provenance in an old JSON file describes the version that published it. Rebuild the provider from the intended source when deploying a compatible replacement.
+
+In module mode, generated prelude types and constructors stay private. An exported function named `option` still has the Go name `Option` when a replacement starts using `Some(x)` internally. The [replacement test](../../wire/fari4/modules/modules_test.go) runs both Boolean inputs through the original caller before and after replacing the provider.
 
 ## Admission and scope
 

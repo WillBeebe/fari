@@ -8,7 +8,7 @@ From the Fari root, with Bash, Go 1.26+ and OTP 27+ installed, run
 
 ```sh
 out=$(mktemp -d)
-./scripts/build-observation.sh "$out"
+go -C wire run ./cmd/faricheck observation "$out"
 go -C wire run ./cmd/observation-demo -trace | "$out/clean"
 ```
 
@@ -81,12 +81,12 @@ In the companion Cogitamus experiment (`lab/async/verify.sh`), a compiler review
 Run the differential suite from Fari. Version 2 adds non-ASCII inputs, colliding binder spellings, guarded divisions and choices whose declared order differs from atom ordering. An independent evaluator computes the expected replies from the expression tree. Fixed regressions cover all byte values at the ASCII boundary, already-published and pending group replies, module replacement, coordinator traces and timed media windows. The reducer preserves the failing backend and mismatch class. Set `FARI_DIFF_GENERATOR=v1` to replay the original generator. Set `FARI_REQUIRE_ELIXIR=1` to require the Elixir supervisor test as in CI.
 
 ```sh
-FARI_DIFF_SEED=1 FARI_DIFF_BUDGET=16 ./scripts/check-differential.sh
+FARI_DIFF_SEED=1 FARI_DIFF_BUDGET=16 go -C wire run ./cmd/faricheck differential
 ```
 
 - [`wire/cmd/faridiff`](../../wire/cmd/faridiff) embeds the Cogito synthesis model (`cogito.model`, reproducibly verified against its pinned Memoria observation by `cogitamus/lab/synthesis/verify.sh`). It synthesizes bounded `fari.async/1` actors and canonical controls, checks both through `fari4.Check`, `core.Recheck`, and `fari4/interp`, compares native Go (`CompileAsyncGo`) and Erlang/OTP 27 (`CompileAsyncErlang`) replies turn-for-turn, updates its advisory posteriors strictly from reference-interpreter outcomes, and writes minimized witness bundles on failure.
-- [`scripts/check-differential.sh`](../../scripts/check-differential.sh) enforces OTP 27+ and `FARI_REQUIRE_OTP=1`, runs the fixed regressions (`./cmd/observation-replay`, `./internal/observation`, `./cmd/faridiff`, and `-run Async` on `./cmd/faric` and `./fari4/codegen`), and then runs `faridiff` with validated `FARI_DIFF_SEED`, `FARI_DIFF_BUDGET`, and fresh `FARI_DIFF_OUT`.
-- [`.github/workflows/differential.yml`](../../.github/workflows/differential.yml) runs `scripts/check-differential.sh` on `push` to `main` and `pull_request` (budget `16`), weekly `schedule` (`17 4 * * 1`, seed `github.run_id`, budget `128`), and `workflow_dispatch`, uploading any failure witness and `run.log` as an artifact.
+- [`faricheck differential`](../../wire/cmd/faricheck/differential.go) requires OTP 27+, sets `FARI_REQUIRE_OTP=1`, runs the fixed regressions, and then runs `faridiff` with the selected generator, seed and budget. Set `FARI_DIFF_OUT` to a new directory for the log and any failure witness. When using `go -C wire`, relative paths start in `wire`. The [differential](../../scripts/check-differential.sh) and [observation](../../scripts/build-observation.sh) shell launchers preserve paths relative to their caller.
+- [The workflow](../../.github/workflows/differential.yml) runs the Go checker on pushes to `main` and pull requests (budget `16`), weekly (`17 4 * * 1`, seed `github.run_id`, budget `128`), and on manual dispatch. It uploads any failure witness and `run.log` as an artifact.
 
 Running unmodified `faridiff` with the learned example vocabulary caught two Fari 4 compiler discrepancies without hand-written test cases:
 
@@ -104,4 +104,4 @@ FARI_REQUIRE_OTP=1 FARI_REQUIRE_ELIXIR=1 FARI_OTP_DISTRIBUTION=1 \
   go -C wire test -mod=readonly -race -count=1 ./...
 ```
 
-The [workflow](../../.github/workflows/differential.yml) runs the dual Go/Rust audio comparison on Ubuntu and the Swift surface tests on macOS. The five Swift programs compile and run on Linux with Foundation. Their platform-specific branches additionally exercise AppKit, SwiftUI and Combine on macOS. Each native Swift harness writes its compiler modules to a private temporary directory.
+The [native runner](../../wire/cmd/faricheck/native.go) reads Go test events, checks individual required passes and fails on any selected skip. Run `go -C wire run ./cmd/faricheck native linux` for Go/Rust audio, model guides, JavaScript surfaces with GJS and Node.js, and the two 10,000-actor checks. The scale tests run separately from the race suite. Run `go -C wire run ./cmd/faricheck native macos` on macOS for Swift libraries, surfaces, the CLI and stylesheets using AppKit, SwiftUI and Combine.
