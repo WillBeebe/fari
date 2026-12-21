@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" fill="none">
-  <style>
-    .a { stroke: #b04019; }
-    .b { stroke: #0b7365; }
-    @media (prefers-color-scheme: dark) {
-      .a { stroke: #f29a68; }
-      .b { stroke: #59d4be; }
-    }
-  </style>
-  <circle class="a" cx="11.5" cy="18" r="9.5" stroke-width="2.7"/>
-  <circle class="a" cx="14.2" cy="18" r="5.2" stroke-width="2.3"/>
-  <circle class="b" cx="24.5" cy="18" r="9.5" stroke-width="2.7"/>
-  <circle class="b" cx="21.8" cy="18" r="5.2" stroke-width="2.3"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Fari"><title>Fari</title><defs><linearGradient id="cid-fari-fav-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#57213a"/><stop offset="55%" stop-color="#d14037"/><stop offset="100%" stop-color="#ffd68e"/></linearGradient></defs><rect x="2.50" y="2.50" width="59.00" height="59.00" rx="14" fill="url(#cid-fari-fav-g)" stroke="#ff8646" stroke-width="3.0"/><rect x="11" y="25" width="5" height="16" rx="2" fill="#fff0d0"/><rect x="19" y="18" width="5" height="30" rx="2" fill="#fff0d0"/><rect x="30" y="10" width="4.8" height="44" rx="2" fill="#1c1421"/><rect x="41" y="22" width="5" height="22" rx="2" fill="#2d192c"/><rect x="49" y="27" width="5" height="12" rx="2" fill="#2d192c"/></svg>

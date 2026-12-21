@@ -5,8 +5,16 @@
 <h1 align="center">Fari</h1>
 
 <p align="center">
-  <strong>Speak in frames agents can verify.</strong><br />
-  A compact protocol, notation tokenizer, acoustic spelling, Gorilla <code>.ftm</code> timelines, and the <code>faric</code> compiler (Fari 1–4).
+  <em>fā·rī</em> (Lat. “to speak”) — <strong>“That one.” — Conversations that abstain on doubt.</strong><br />
+  Grammar-checked frames, acoustic spelling, Gorilla <code>.ftm</code> timelines, the <code>faric</code> compiler, and shared Fari 5 timelines.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
+    <img src="assets/stack-dark.svg" width="840" height="176" alt="Fari dark header plate: The optical soundtrack — sunset filmstrip waveform with moving playhead and abstention interval" />
+  </picture>
 </p>
 
 <p align="center">
@@ -21,18 +29,17 @@
   <a href="docs/fari4/README.md">Fari 4</a> ·
   <a href="tokenizer/README.md">Tokenizer</a> ·
   <a href="docs/ship.md">Boundaries</a> ·
-  <a href="https://catena.fyi">Catena</a> ·
+  <a href="https://catena.fyi">Catena 1.0</a> ·
+  <a href="https://catena.fyi/atlas.html">Atlas</a> ·
   <a href="https://github.com/WillBeebe/catena/blob/main/ROADMAP.md">Roadmap</a> ·
   <a href="site/agents.md">Agent Brief</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
-    <img src="assets/stack-light.svg" width="840" alt="Catena four-layer stack blueprint highlighting Fari and faric (Layer 03): Comlink transport, Nexum agreements, Fari frames and compiler, and Nectere swarms" />
-  </picture>
-</p>
+> A hand moves between two photographs. A voice says two words. The caption catches up.
+>
+> Which photograph did she mean?
+>
+> Fari 5 brings stills, video, sound, and revisable captions onto a shared timeline. Move the voice just far enough that either gesture could fit, and the answer changes: I can't tell.
 
 ---
 

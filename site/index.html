@@ -4,33 +4,35 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#080b13" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
-<title>Fari — Speak in frames agents can verify</title>
+<meta name="theme-color" content="#1c1421" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbf3e4" media="(prefers-color-scheme: light)">
+<title>Fari — The optical soundtrack · Conversations that abstain on doubt</title>
 <script>
 try {
   var t = localStorage.getItem("catena.siteTheme.v1") || localStorage.getItem("fari-theme");
   document.documentElement.setAttribute("data-theme", (t === "light" || t === "dark") ? t : "dark");
 } catch (e) {}
 </script>
-<meta name="description" content="A compact protocol, notation tokenizer, and bounded language for signed machine dialogue over Comlink and Nexum, paired with the faric dual-target compiler.">
+<meta name="description" content="“That one.” Conversations that abstain on doubt. Grammar-checked frames, acoustic spelling, faric dual-target compiler, and shared Fari 5 timelines over Comlink and Nexum.">
 <link rel="canonical" href="https://fari.fyi/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://fari.fyi/">
-<meta property="og:title" content="Fari — Speak in frames agents can verify">
-<meta property="og:description" content="Streaming, back-references, and explicit clarification built into a compact, grammar-checked protocol over Comlink and Nexum.">
+<meta property="og:title" content="Fari — The optical soundtrack · Conversations that abstain on doubt">
+<meta property="og:description" content="“That one.” Grammar-checked frames, faric compiler, and shared Fari 5 timelines that abstain when timing is ambiguous.">
 <meta property="og:image" content="https://fari.fyi/favicon.png">
 <meta name="twitter:card" content="summary">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="icon" type="image/png" href="/favicon.png" sizes="128x128">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/identity.css">
 <script src="/player/examples.js" defer></script>
 <script src="/player/syntax.js" defer></script>
 <script src="/player/execution.js" defer></script>
 <script src="/site.js" defer></script>
+<script src="/identity.js" defer></script>
 </head>
-<body>
+<body data-world="fari">
 <a href="#main" class="skip">Skip to content</a>
 
 <svg class="svg-sprite" aria-hidden="true" focusable="false">
@@ -56,7 +58,7 @@ try {
 <header>
   <div class="wrap top">
     <a class="brand" href="#dialogue" aria-label="Fari home">
-      <svg aria-hidden="true"><use href="#mark-fari"/></svg><span>Fari</span><span class="layer-num">L3</span>
+      <img src="/logo.svg" width="28" height="28" alt="" aria-hidden="true"><span>Fari</span><span class="layer-num">v5.0.0-rc.1</span>
     </a>
     <nav class="network eco-rail" aria-label="Catena ecosystem">
       <a class="eco-rail-link" href="https://catena.fyi/"><span class="eco-dot eco-dot-catena" aria-hidden="true"></span>Catena</a>
@@ -284,24 +286,67 @@ actor/hedge programs.
 
   <main id="main" tabindex="-1">
     <!-- 1. DIALOGUE -->
-    <section class="view" id="dialogue" aria-labelledby="dialogue-title">
+    <section class="view" id="dialogue" aria-labelledby="cid-fari-title">
       <div class="hero-band">
-        <div class="hero-grid">
-          <div>
-            <div class="hero-kicker-row">
-              <div class="eyebrow lead">Layer 03 · Protocol &amp; language / <span id="sc-protocol">fari/stream/v0 · v1</span></div>
-              <span class="meta-pill is-accent">fari 1 – 4</span>
-              <span class="meta-pill is-teal">faric AOT</span>
-              <span class="meta-pill">64 pitches</span>
+        <div class="cid-hero">
+          <div class="cid-hero-in">
+            <div>
+              <div class="cid-eyebrow">
+                <span>03 · <em>fā·rī</em> (to speak)</span>
+                <span class="cid-pill">v5.0.0-rc.1</span>
+                <span>Layer 03 · Grammar &amp; timelines</span>
+              </div>
+              <h1 id="cid-fari-title" class="cid-title" tabindex="-1">Fari — The optical soundtrack</h1>
+              <p class="cid-headline">“That one.”</p>
+              <div class="cid-lead">
+                <p>A hand moves between two photographs. A voice says two words. The caption catches up.</p>
+                <p>Which photograph did she mean?</p>
+                <p>Fari 5 brings stills, video, sound, and revisable captions onto a shared timeline. Move the voice just far enough that either gesture could fit, and the answer changes: I can't tell.</p>
+              </div>
+              <p class="cid-turn">Hear the same words twice and lose certainty the second time: conversations that abstain on doubt.</p>
+              <div class="hero-actions">
+                <a class="action" href="/engineering.html">Engineering blueprints →</a>
+                <a class="btn-ghost" href="/player/">Run Fari in Player →</a>
+                <a class="btn-ghost" href="#faric">faric compiler</a>
+                <a class="btn-plain" href="#guide">Design &amp; quick start →</a>
+              </div>
+              <div class="cid-device-row">
+                <div class="cid-device-mark" data-cid-device="fari"></div>
+                <div class="cid-device-meta"><strong>Cut waveform</strong><br>Caption break or playback marker · Grammar-checked frames, <code>faric</code> compiler, and shared Fari 5 timelines</div>
+              </div>
             </div>
-            <h1 id="dialogue-title" tabindex="-1">Speak in frames agents can verify.</h1>
-            <p class="deck" id="dialogue-intro">Fari is a compact protocol, acoustic notation tokenizer, and bounded language for machine dialogue. Comlink encrypts the call. Nexum binds each turn to its author and causal history. <a class="more" href="#dialogue/nectere/1">Try a Nectere clarification →</a></p>
-            <p class="deck" id="nectere-intro" hidden>A coordinator left the unit off a retry interval. Follow the worker’s question through three signed frames recorded on a local Comlink call. This replay stays in your browser. <a class="more" href="https://nectere.fyi/#fari">How Nectere uses Fari ↗</a></p>
-            <div class="hero-actions">
-              <a class="action" href="/engineering.html">Engineering blueprints →</a>
-              <a class="btn-ghost" href="/player/">Run Fari in Player →</a>
-              <a class="btn-ghost" href="#faric">faric compiler</a>
-              <a class="btn-plain" href="#guide">Design &amp; quick start →</a>
+            <div class="cid-stage-card">
+              <div class="cid-stage-head">
+                <h2>Slip the voice track</h2>
+                <span class="cid-stage-archetype">Optical cinema filmstrip · dusk amber &amp; silence</span>
+              </div>
+              <p class="cid-stage-help">Drag the voice between A and B. Inside the uncertain interval the words give way to an ellipsis. This timing sketch illustrates abstention, not gesture recognition.</p>
+              <div id="cid-fari-mount" data-cid-mount="fari"></div>
+              <noscript><div class="cid-noscript"><strong>Fari — The optical soundtrack:</strong> Slip the voice track. Drag the voice between A and B. Inside the uncertain interval the words give way to an ellipsis. This timing sketch illustrates abstention, not gesture recognition. Hear the same words twice and lose certainty the second time: conversations that abstain on doubt.</div></noscript>
+            </div>
+          </div>
+        </div>
+        <div class="cid-profile-strip">
+          <div class="kpi-strip" aria-label="Key specifications">
+            <div class="kpi">
+              <span class="kpi-val">64 notes</span>
+              <span class="kpi-label">Concert notation range</span>
+              <span class="kpi-sub">130.8 Hz C3 to 2349.3 Hz D7</span>
+            </div>
+            <div class="kpi">
+              <span class="kpi-val">9 kinds</span>
+              <span class="kpi-label">Grammar-checked frames</span>
+              <span class="kpi-sub">say, which, clarify, refer, echo</span>
+            </div>
+            <div class="kpi">
+              <span class="kpi-val">255× seek</span>
+              <span class="kpi-label">Gorilla Memory FGI1 index</span>
+              <span class="kpi-sub">169.8 µs vs 43.3 ms linear scan</span>
+            </div>
+            <div class="kpi">
+              <span class="kpi-val">Stdlib Go</span>
+              <span class="kpi-label">Ahead-of-time codegen</span>
+              <span class="kpi-sub">Zero runtime deps · dual-run parity</span>
             </div>
           </div>
           <aside class="hero-snapshot" aria-label="Architecture snapshot">
@@ -316,28 +361,13 @@ actor/hedge programs.
             </ul>
           </aside>
         </div>
-        <div class="kpi-strip" aria-label="Key specifications">
-          <div class="kpi">
-            <span class="kpi-val">64 notes</span>
-            <span class="kpi-label">Concert notation range</span>
-            <span class="kpi-sub">130.8 Hz C3 to 2349.3 Hz D7</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-val">9 kinds</span>
-            <span class="kpi-label">Grammar-checked frames</span>
-            <span class="kpi-sub">say, which, clarify, refer, echo</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-val">255× seek</span>
-            <span class="kpi-label">Gorilla Memory FGI1 index</span>
-            <span class="kpi-sub">169.8 µs vs 43.3 ms linear scan</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-val">Stdlib Go</span>
-            <span class="kpi-label">Ahead-of-time codegen</span>
-            <span class="kpi-sub">Zero runtime deps · dual-run parity</span>
-          </div>
-        </div>
+      </div>
+
+      <div class="cid-dialogue-head">
+        <div class="eyebrow lead">Interactive wire dialogue &nbsp; / &nbsp; <span id="sc-protocol">fari/stream/v0 · v1</span></div>
+        <h2 id="dialogue-title" tabindex="-1">Speak in frames agents can verify.</h2>
+        <p class="deck" id="dialogue-intro">Fari is a compact protocol, acoustic notation tokenizer, and bounded language for machine dialogue. Comlink encrypts the call. Nexum binds each turn to its author and causal history. <a class="more" href="#dialogue/nectere/1">Try a Nectere clarification →</a></p>
+        <p class="deck" id="nectere-intro" hidden>A coordinator left the unit off a retry interval. Follow the worker’s question through three signed frames recorded on a local Comlink call. This replay stays in your browser. <a class="more" href="https://nectere.fyi/#fari">How Nectere uses Fari ↗</a></p>
       </div>
 
       <div class="panel">
@@ -861,10 +891,11 @@ GOPROXY=off go build "$out/tier.go"</code></pre>
 
   <footer>
     <nav class="network" aria-label="Resources">
-      <a href="https://catena.fyi/">Catena ↗</a>
+      <a href="https://catena.fyi/">Catena 1.0 ↗</a>
       <a href="https://comlink.fyi/">Comlink ↗</a>
       <a href="https://nexum.fyi/">Nexum ↗</a>
       <a href="https://nectere.fyi/#fari">Nectere ↗</a>
+      <a href="https://catena.fyi/atlas.html">Atlas ↗</a>
       <a href="/engineering.html">Engineering</a>
       <a href="/player/">Player</a>
       <a href="/listen/">Listen</a>
@@ -873,7 +904,7 @@ GOPROXY=off go build "$out/tier.go"</code></pre>
       <a href="/agents.md">agents.md</a>
     </nav>
     <div class="footer-right">
-      <span>Experimental · fari/stream/v0 &amp; v1 · faric in wire/cmd/faric</span>
+      <span>03 · The optical soundtrack · fari/stream/v0 &amp; v1 · faric in wire/cmd/faric</span>
     </div>
   </footer>
 </div>

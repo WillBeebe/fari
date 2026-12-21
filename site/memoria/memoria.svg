@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none" role="img" aria-label="Memoria">
-  <rect width="108" height="108" rx="26" fill="#112827"/>
-  <g stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M20 72V40L37 29L54 40L71 29L88 40V72" stroke="#90e4ce"/>
-    <path d="M37 70V49L54 60L71 49V70L54 81Z" stroke="#F5C480"/>
-    <path d="M54 60V81" stroke="#F5C480"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" fill="none" role="img" aria-label="Memoria"><title>Memoria</title><defs><linearGradient id="cid-memoria-tile-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#071423"/><stop offset="60%" stop-color="#1f414b"/><stop offset="100%" stop-color="#547c80"/></linearGradient><clipPath id="cid-memoria-tile-cp"><rect x="3" y="3" width="102" height="102" rx="24"/></clipPath></defs><rect x="2.50" y="2.50" width="103.00" height="103.00" rx="26" fill="#0d2430" stroke="#8ab8ae" stroke-width="3.0"/><g clip-path="url(#cid-memoria-tile-cp)"><rect x="3" y="3" width="102" height="58" fill="url(#cid-memoria-tile-sky)"/><circle cx="54" cy="36" r="23" stroke="#e1edde" stroke-opacity="0.30" stroke-width="1.5"/><circle cx="54" cy="36" r="15.5" fill="#e1edde"/><path d="M3 55 Q24 44 48 52 T105 49 V63 H3 Z" fill="#21474f"/><path d="M3 59 Q32 50 56 57 T105 55 V64 H3 Z" fill="#112f39"/><rect x="3" y="61" width="102" height="44" fill="#0a202a"/><line x1="34" y1="67" x2="74" y2="67" stroke="#e1edde" stroke-width="2.8" stroke-linecap="round"/><ellipse cx="54" cy="76" rx="18" ry="4.2" stroke="#a0eed3" stroke-width="2.6"/><ellipse cx="54" cy="82" rx="31" ry="7.2" stroke="#a0eed3" stroke-opacity="0.78" stroke-width="2.2"/><ellipse cx="54" cy="89" rx="43" ry="10.2" stroke="#8ab8ae" stroke-opacity="0.50" stroke-width="1.8"/></g></svg>

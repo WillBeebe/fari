@@ -22,11 +22,30 @@ import build  # noqa: E402
 
 class FariSiteTest(unittest.TestCase):
     def test_asset_inventory_includes_engineering_and_shared_assets(self) -> None:
-        self.assertEqual(len(build.ASSETS), 48)
-        for name in ("engineering.html", "tokens.css", "shell.css", "blueprint.css", "ecosystem.js"):
+        self.assertEqual(len(build.ASSETS), 59)
+        for name in (
+            "engineering.html",
+            "tokens.css",
+            "shell.css",
+            "blueprint.css",
+            "ecosystem.js",
+            "identity.css",
+            "identity.js",
+            "device-dark.svg",
+            "device-light.svg",
+            "memoria/identity.css",
+            "memoria/identity.js",
+            "memoria/device-dark.svg",
+            "memoria/device-light.svg",
+            "memoria/favicon.svg",
+        ):
             self.assertIn(name, build.ASSETS)
             self.assertIn(name, build.TEXT_ASSETS)
             self.assertTrue((SITE_DIR / name).is_file(), f"missing {name}")
+        for binary in ("memoria/favicon.png", "memoria/favicon.ico"):
+            self.assertIn(binary, build.ASSETS)
+            self.assertNotIn(binary, build.TEXT_ASSETS)
+            self.assertTrue((SITE_DIR / binary).is_file(), f"missing {binary}")
 
     def test_homepage_preserves_views_and_catena_rail(self) -> None:
         src = (SITE_DIR / "index.html").read_text(encoding="utf-8")
@@ -76,6 +95,9 @@ class FariSiteTest(unittest.TestCase):
         mem = (SITE_DIR / "memoria" / "index.html").read_text(encoding="utf-8")
         self.assertIn('<base href="/memoria/">', mem)
         self.assertIn('<div class="rail">', mem)
+        self.assertIn('data-world="memoria"', mem)
+        self.assertIn('data-cid-mount="memoria"', mem)
+        self.assertNotRegex(mem, r'@[a-z]+@')
         self.assertIn("https://catena.fyi/engineering.html", mem)
         for target in ("./replay.html", "./pulse.html", "./speculate.html", "./neighborhood.html", "./partners.html", "./balance.html", "./invite.html"):
             self.assertIn(target, mem)
@@ -93,7 +115,7 @@ class FariSiteTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("OK (48 assets verified)", res.stdout)
+        self.assertIn("OK (59 assets verified)", res.stdout)
 
         # Build once in-repo cleanly? No, run build in a temporary clone so repo workspace stays clean.
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,90 +4,104 @@
 <meta charset="utf-8">
 <base href="/memoria/">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#080b13" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#071423">
 <title>Memoria · Shared predictive memory for Fari</title>
-<meta name="description" content="Learn from shared observations, try an interactive forecast and see how small models use a versioned Fari memory.">
+<meta name="description" content="Memoria forecasts from shared counts, not conversations. Wake a moonlit lake, try the replay and explore the studies behind Fari’s predictive memory.">
 <link rel="canonical" href="https://fari.fyi/memoria/">
-<link rel="icon" href="./memoria.svg" type="image/svg+xml">
-<style>
-:root{color-scheme:light dark;--bg:light-dark(#f4f6fa,#080b13);--surface:light-dark(#fff,#151820);--layer:light-dark(#edf0f6,#202531);--line:light-dark(#d4dce9,#2a303d);--ink:light-dark(#141c2f,#e8eaed);--dim:light-dark(#506078,#adb8cc);--accent:light-dark(#0f766e,#98e9cc)}
-*{box-sizing:border-box}
-body{margin:0;font:16px/1.6 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-.wrap{width:min(1100px,90%);margin:auto}
-header{color:#f4f6fa;background:radial-gradient(ellipse at 95% 65%,#174541,transparent 63%),#0e2523}
-nav,footer,.links,.mark,.top,.end{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
-header nav{min-height:82px;padding:14px 0;border-bottom:1px solid #ffffff29;font-size:14px}
-.rail{background:var(--layer);border-bottom:1px solid var(--line);color:var(--dim)}.rail nav{justify-content:flex-start;padding-block:5px;font-size:.8125rem;font-weight:550;gap:4px clamp(12px,2vw,24px)}.rail a{display:inline-flex;align-items:center;min-height:32px}.rail a:first-child{font-weight:700;color:var(--ink)}.rail .engineering{margin-left:auto;color:var(--accent);font-weight:650}
-.mark{font-weight:700;gap:10px;font-size:18px;letter-spacing:-.04em}
-a{color:inherit;text-underline-offset:4px}
-nav a,.cta{text-decoration:none}
-a:hover{text-decoration:underline}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:clamp(30px,6vw,85px);align-items:center;padding:clamp(42px,7vw,92px) 0}
-h1,h2,p{margin:0}
-h1,h2{font:normal clamp(64px,9vw,116px)/1 Georgia,serif;letter-spacing:-.06em}
-h1{margin:12px 0 20px}
-h2{font-size:clamp(36px,4.2vw,56px);line-height:1.05;margin:12px 0 20px}
-.intro{font-size:clamp(17px,1.6vw,20px);max-width:43ch;color:#d4e0da}
-.actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px;margin-top:32px;font-size:15px}
-.cta{background:#98e9cc;color:#10332a;font-weight:650;padding:13px 20px;border-radius:8px}
-.tag,.top,.end,legend{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.11em;text-transform:uppercase}
-.tag{color:var(--accent)}
-header .tag,.end b{color:#9aeaca}
-.panel{background:#0e211fe3;border:1px solid #b6dfce40;border-radius:20px;padding:clamp(18px,3vw,34px);box-shadow:0 16px 48px #041d192b}
-.top,.end{color:#b9cfc7;gap:5px}
-.top b{color:#f8c887;letter-spacing:.18em;font-size:15px}
-fieldset{position:relative;border:0;margin:26px 0 0;padding:0;min-width:0}
-legend{padding:0 0 10px;color:#b9cfc7}
-.options{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
-input{position:absolute;opacity:0;width:1px;height:1px}
-label{background:#ffffff0c;border:1px solid #ffffff22;border-radius:7px;cursor:pointer;text-align:center;padding:9px 0;font-weight:600}
-label:hover{border-color:#9aeaca}
-.rates{display:none;grid-template-columns:1em 5ch 1fr 10ch;align-items:center;gap:16px 12px;font:15px/1.4 ui-monospace,monospace;margin:25px 0;color:#c6d6d1}
-.rates strong,.rates span{text-align:right}
-.rates strong{color:white}
-.rates b,.rates i{color:#93e5c9}
-.rates :nth-child(n+5){--shade:#f8c887}
-.rates :nth-child(n+9){--shade:#b6b6ef}
-.rates b,.rates i{color:var(--shade,#93e5c9)}
-.rates i{height:8px;background:linear-gradient(to right,currentColor var(--n),#ffffff1a var(--n));border-radius:10px}
-.end{border-top:1px solid #ffffff26;padding-top:18px}
-main .grid{border-bottom:1px solid var(--line)}
-main p{color:var(--dim)}
-main p a{color:var(--accent);font-weight:550}
-main p+p{margin-top:12px}
-table{font-variant-numeric:tabular-nums;border-collapse:collapse;font-size:15px;width:100%;text-align:right}
-td,th{border-bottom:1px solid var(--line);padding:8px 4px}
-th:first-child{text-align:left}
-thead{font-size:12px}
-caption{text-align:left;padding:0 0 12px;font-weight:600}
-small{display:block;margin-top:10px;color:var(--dim)}
-footer{padding:24px 0 40px;font-size:14px;color:var(--dim)}
-#p0:checked~.options [for=p0]{color:#102824;background:#9aeaca}#p0:checked~.readings .d0{display:grid}#p0:focus-visible~.options [for=p0]{outline:3px solid #ffc577}
+<link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="./favicon.png" type="image/png" sizes="128x128">
+<link rel="icon" href="./favicon.svg" type="image/svg+xml" sizes="any">
+<link rel="stylesheet" href="./identity.css">
+<style>#p0:checked~.options [for=p0]{color:#102824;background:#9aeaca}#p0:checked~.readings .d0{display:grid}#p0:focus-visible~.options [for=p0]{outline:3px solid #ffc577}
 #p1:checked~.options [for=p1]{color:#102824;background:#9aeaca}#p1:checked~.readings .d1{display:grid}#p1:focus-visible~.options [for=p1]{outline:3px solid #ffc577}
 #p2:checked~.options [for=p2]{color:#102824;background:#9aeaca}#p2:checked~.readings .d2{display:grid}#p2:focus-visible~.options [for=p2]{outline:3px solid #ffc577}
 #p3:checked~.options [for=p3]{color:#102824;background:#9aeaca}#p3:checked~.readings .d3{display:grid}#p3:focus-visible~.options [for=p3]{outline:3px solid #ffc577}
 #p4:checked~.options [for=p4]{color:#102824;background:#9aeaca}#p4:checked~.readings .d4{display:grid}#p4:focus-visible~.options [for=p4]{outline:3px solid #ffc577}
-#p5:checked~.options [for=p5]{color:#102824;background:#9aeaca}#p5:checked~.readings .d5{display:grid}#p5:focus-visible~.options [for=p5]{outline:3px solid #ffc577}
-@media(max-width:840px){.grid{grid-template-columns:1fr;gap:32px}.wrap{width:min(90%,590px)}.links{gap:15px}.rates{font-size:14px}.mark{font-size:16px}}
-@media(max-width:640px){.rail nav{justify-content:center;gap:0 12px;font-size:.75rem}.rail .engineering{margin-left:0}}
-@media(max-width:420px){.rates{gap:16px 6px;font-size:13px}header nav{gap:10px}.links{gap:12px;font-size:13px}td,th{padding:8px 2px}thead{font-size:11px}.actions{gap:14px}.end,.top{letter-spacing:.04em}}
-</style>
+#p5:checked~.options [for=p5]{color:#102824;background:#9aeaca}#p5:checked~.readings .d5{display:grid}#p5:focus-visible~.options [for=p5]{outline:3px solid #ffc577}</style>
+<script defer src="./identity.js"></script>
 </head>
-<body>
-<div class="rail"><nav class="wrap" aria-label="Ecosystem"><a href="https://catena.fyi/">Catena</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/">Fari</a><a href="https://nectere.fyi/">Nectere</a><a class="engineering" href="https://catena.fyi/engineering.html">Engineering</a><a href="https://catena.fyi/#collection">Collection</a></nav></div>
-<header>
-<div class="wrap">
-<nav aria-label="Project"><a class="mark" href="./"><img width="40" height="40" src="./memoria.svg" alt="">Memoria</a>
-<div class="links"><a href="https://fari.fyi/">Fari</a><a href="#study">Study</a><a href="https://github.com/WillBeebe/memoria">GitHub ↗</a></div></nav>
-<div class="grid">
-<div>
-<p class="tag">Shared predictive memory for Fari</p>
-<h1>Memoria</h1>
-<p class="intro">What can a new agent predict on its first turn? Give it the outcomes other agents observed, then switch rooms and watch its forecast change.</p>
-<div class="actions"><a class="cta" href="./replay.html">Try the replay →</a><a href="./pulse.html">Try asynchronous curiosity</a><a href="https://github.com/WillBeebe/memoria#try-it-in-a-minute">Run locally</a></div>
+<body data-world="memoria">
+<div class="rail">
+<nav class="wrap" aria-label="Catena ecosystem">
+<a href="https://catena.fyi/">Catena</a>
+<a href="https://comlink.fyi/">Comlink</a>
+<a href="https://nexum.fyi/">Nexum</a>
+<a href="https://fari.fyi/">Fari</a>
+<a href="https://nectere.fyi/">Nectere</a>
+<a class="engineering" href="https://catena.fyi/engineering.html">Engineering</a>
+<a href="https://catena.fyi/#collection">Collection</a>
+<button type="button" data-eco-theme-toggle aria-pressed="false" hidden>Light mode</button>
+</nav>
 </div>
+<header>
+<nav aria-label="Project">
+  <a class="mark" href="./"><img width="44" height="44" src="./memoria.svg" alt="">Memoria</a>
+  <div class="links"><a href="https://fari.fyi/">Fari</a><a href="#study">Study</a><a href="./replay.html">Replay</a><a href="https://github.com/WillBeebe/memoria">GitHub ↗</a></div>
+</nav>
+</header>
+<main>
+<section class="cid-hero" aria-labelledby="cid-memoria-title">
+  <div class="wrap">
+    <p class="tag">06 · Shared predictive memory for Fari</p>
+    <h1 id="cid-memoria-title">I remember the slowdown. <em>I don't remember what you said.</em></h1>
+  </div>
+  <div data-cid-mount="memoria">
+    <button type="button" class="cid-stage cid-hold" data-cid-stage="memoria" aria-label="Hold to wake the water" aria-describedby="cid-memoria-help" disabled>
+      <svg class="cid-art" viewBox="-1200 0 3200 480" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <title>Memoria · The sleeping lake</title>
+        <desc>Moonlight falls across five ridges. Seven ripples spread out when a familiar slowdown returns.</desc>
+        <g class="stars" fill="currentColor"></g>
+        <g class="moon">
+          <circle cx="401" cy="183" r="106" fill="none" stroke="currentColor" opacity=".23"/>
+          <circle cx="401" cy="183" r="100" fill="none" stroke="currentColor" opacity=".34"/>
+          <circle cx="401" cy="183" r="69" fill="currentColor"/>
+        </g>
+        <g class="ridges">
+          <path fill="#547c80" d="M-1200 174L0 133 205 187 410 202 710 154 925 173 2000 120V293H-1200Z"/>
+          <path fill="#385d65" d="M-1200 220L-160 122 170 205 428 240 804 157 2000 177V293H-1200Z"/>
+          <path fill="#21474f" d="M-1200 280L-180 155 305 230 480 245 978 150 2000 132V293H-1200Z"/>
+          <path fill="#112f39" d="M-1200 188L-44 168 300 254 500 268 865 203 2000 140V293H-1200Z"/>
+          <path fill="#0b222c" d="M-1200 165L-30 217 240 265 461 282 890 210 2000 194V293H-1200Z"/>
+        </g>
+        <rect x="-1200" y="292" width="3200" height="188" fill="#0a202a"/>
+        <g class="water" stroke="#a9c6b7"></g>
+        <g class="reflection" stroke="currentColor" stroke-width="1.6">
+          <path d="M357 298h87m-64 6h49m-71 9h73m-40 11h26m-42 17h47m-27 22h18"/>
+        </g>
+        <g class="wake" stroke="#a0eed3" stroke-width="1.8" fill="none"></g>
+      </svg>
+    </button>
+    <div class="wrap caption">
+      <div data-cid-controls="memoria" class="cid-controls" hidden>
+        <button type="button" class="cid-btn cid-btn-strong">Wake the water</button>
+        <button type="button" class="cid-btn" data-cid-reset="true">Reset</button>
+      </div>
+      <p id="cid-memoria-help">Hold the lake to raise a forecast. Release to let it settle.</p>
+      <p class="cid-reply" data-cid-reply="memoria" aria-live="polite" aria-atomic="true">The water is still.</p>
+      <noscript><p class="cid-noscript">A moonlit lake mirrors the sky. A familiar slowdown would send ripples across the water, a warning to take a look. The forecast below works without JavaScript.</p></noscript>
+      <p class="cid-disclosure">Illustrative reflection — not a live execution. Memoria is strictly advisory. It never reassigns or approves work.</p>
+    </div>
+  </div>
+</section>
+<div class="wrap">
+  <div class="story">
+    <p>A new agent starts its first shift. Somewhere else, other agents have seen this pattern before.</p>
+    <p>Most of the time, Memoria sleeps. When a signal is worth waking for, it can pass along a forecast drawn from shared observations. No conversation transcript comes with it.</p>
+    <div class="device" aria-hidden="true">
+      <img class="night" src="./device-dark.svg" width="96" height="56" alt="">
+      <img class="day" src="./device-light.svg" width="96" height="56" alt="">
+    </div>
+    <p><em>You may want to take a look.</em></p>
+    <p>That’s where the warning stops. A memory can change what an agent expects without deciding what happens next.</p>
+  </div>
+  <section class="grid forecast">
+    <div>
+      <p class="tag">The first turn</p>
+      <h2>What comes after AC?</h2>
+      <p>Other agents saw this pair 5,470 times. A new agent sees just three counts: how often A, B or C followed. Switch rooms in the replay and watch its forecast change.</p>
+      <div class="actions"><a class="cta" href="./replay.html">Try the replay →</a><a href="./pulse.html">Try asynchronous curiosity</a><a href="https://github.com/WillBeebe/memoria#try-it-in-a-minute">Run locally</a></div>
+    </div>
 <section class="panel" aria-label="Forecast for the sequence CABBAC">
 <div class="top">After the last pair <b>CABB<em>AC</em></b></div>
 <fieldset><legend>Decimal places</legend>
@@ -112,10 +126,7 @@ footer{padding:24px 0 40px;font-size:14px;color:var(--dim)}
 </fieldset>
 <div class="end"><span>5,470 observations</span><b>Forecast A</b></div>
 </section>
-</div>
-</div>
-</header>
-<main class="wrap">
+  </section>
 <section class="grid" id="study">
 <div>
 <p class="tag">01 / The precision study</p>
@@ -166,6 +177,7 @@ footer{padding:24px 0 40px;font-size:14px;color:var(--dim)}
 <div><p>Let each neighborhood learn when to ask for help. Compare two ways to learn with working alone and consulting on every search.</p>
 <p><a href="./invite.html">Compare the decisions →</a></p></div>
 </section>
+</div>
 </main>
 <footer class="wrap"><span>Memoria · A <a href="https://fari.fyi/">Fari</a> &amp; <a href="https://catena.fyi/">Catena</a> research project</span><nav class="links" aria-label="Related projects"><a href="https://catena.fyi/">Catena</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/">Fari</a><a href="https://nectere.fyi/">Nectere</a><a href="https://catena.fyi/engineering.html">Engineering</a><a href="https://catena.fyi/#collection">Collection</a><a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">Agent guide</a></nav></footer>
 </body></html>
