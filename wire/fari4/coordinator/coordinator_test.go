@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -243,6 +244,34 @@ func TestRunRejectsMisdirectedDelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkFinished(t, tr, NoWinner)
+	}
+}
+
+func TestRunLostSubmitterRetiresAuthority(t *testing.T) {
+	tr, err := Run(t.Context(), startEvent(), func(context.Context, Call, Binding) Submission {
+		runtime.Goexit()
+		return Submission{}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFinished(t, tr, NoWinner)
+	retired := 0
+	for i, r := range tr.Replies {
+		for _, e := range []Effect{r.LeftEffect(), r.RightEffect()} {
+			if e == RestorePermit {
+				t.Fatal("restored a permit without proof of refusal")
+			}
+			if e == RetireAttempt {
+				if tr.Events[i].Signal != Uncertain {
+					t.Fatalf("retired on %+v", tr.Events[i])
+				}
+				retired++
+			}
+		}
+	}
+	if retired != 2 {
+		t.Fatalf("retired %d attempts, want 2", retired)
 	}
 }
 

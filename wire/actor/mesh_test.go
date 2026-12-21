@@ -311,6 +311,15 @@ func TestMeshPairCancellation(t *testing.T) {
 }
 
 func TestGroupAwaitBoundedGoroutines(t *testing.T) {
+	for _, members := range []int{32, 64} {
+		t.Run(fmt.Sprint(members), func(t *testing.T) {
+			checkGroupWaiters(t, members, false)
+		})
+	}
+	t.Run("cancel", func(t *testing.T) { checkGroupWaiters(t, 64, true) })
+}
+
+func checkGroupWaiters(t *testing.T, members int, cancelWait bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	m, err := NewMeshV1(ctx, meshTestDigest)
@@ -321,11 +330,16 @@ func TestGroupAwaitBoundedGoroutines(t *testing.T) {
 	if err := m.Spawn("lead", meshEcho); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.AddPool("workers", 4); err != nil {
+	const width = 4
+	if err := m.AddPool("workers", width); err != nil {
 		t.Fatal(err)
 	}
+	ready := make(chan struct{}, members)
 	gate := make(chan struct{})
-	if err := m.SpawnPoolWith("choir", 64, SpawnOptions{Pool: "workers", Threads: 4}, func(ctx context.Context, msg Message) (Reply, error) {
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	if err := m.SpawnPoolWith("choir", members, SpawnOptions{Pool: "workers", Threads: width}, func(ctx context.Context, msg Message) (Reply, error) {
+		ready <- struct{}{}
 		<-gate
 		return Reply{Kind: "echo", Tokens: msg.Receipt.Tokens, Line: 1}, nil
 	}); err != nil {
@@ -335,20 +349,55 @@ func TestGroupAwaitBoundedGoroutines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The scheduler starts workers and their transports lazily. Measure
+	// only the wait once all lanes that can be running are at the gate.
+	for range width {
+		select {
+		case <-ready:
+		case i := <-gf.done:
+			t.Fatalf("member %d finished before the barrier: %v", i, gf.futures[i].req.err)
+		case <-ctx.Done():
+			t.Fatal("workers never reached barrier", ctx.Err())
+		}
+	}
 	before := runtime.NumGoroutine()
+	wait, stop := context.WithCancel(ctx)
+	defer stop()
 	done := make(chan error, 1)
 	go func() {
-		_, err := gf.AwaitAll(ctx, 5*time.Second)
+		_, err := gf.AwaitAll(wait, 5*time.Second)
 		done <- err
 	}()
 	time.Sleep(10 * time.Millisecond)
 	during := runtime.NumGoroutine()
-	close(gate)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
 	if delta := during - before; delta > 16 {
-		t.Fatalf("AwaitAll spawned %d goroutines for 64 members (want bounded <= 16)", delta)
+		t.Fatalf("AwaitAll spawned %d goroutines for %d members (want bounded <= 16)", delta, members)
+	}
+	if !cancelWait {
+		release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	// Leave every lane occupied until the waiter has returned. Each active
+	// or queued member must then be able to publish exactly once.
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled wait: %v", err)
+	}
+	release()
+	seen := make([]bool, members)
+	for range members {
+		select {
+		case i := <-gf.done:
+			if seen[i] || !gf.futures[i].req.taken.Load() {
+				t.Fatalf("duplicate or unconsumed member %d", i)
+			}
+			seen[i] = true
+		case <-ctx.Done():
+			t.Fatal("members did not drain after cancellation")
+		}
 	}
 }
 

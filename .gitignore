@@ -10,6 +10,9 @@ __pycache__/
 *.json
 !site/vercel.json
 !/docs/fari4/media-eval.json
+!/examples/fari5/caption.json
+!/wire/fari5/testdata/reject.json
+!/wire/fari5/testdata/traces.json
 !wire/cmd/observation-replay/testdata/decimal-trace.json
 .env*
 wire/wire

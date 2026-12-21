@@ -1,0 +1,31 @@
+fari 5
+
+# Match each block to exactly one frame in presentation time.
+export conversation timing
+    window pts audience reader events 8 bytes 16384 deadline 2000 ms
+    track still Image<64,36,gray8> count 1 from reference clock pts read reader
+    track frames Video<64,36,gray8> count 2 from clip clock pts read reader
+    track speech PCM<16000,1,320> count 2 from comlink clock pcm read reader
+    track caption Utf8<0,16> count 1 from prompt clock pts read reader
+    map pcm to pts error 250 ms
+    join speech to frames unique
+    measure cue = text caption 0
+    measure distance0 = distance frames 0 still
+    measure distance1 = distance frames 1 still
+    measure level0 = amplitude speech 0
+    measure level1 = amplitude speech 1
+    preview answer
+    final answer after all
+end
+
+decision answer
+    if distance0 == distance1 or level0 == level1
+        return Abstain
+    end
+    let coincide = (distance0 < distance1) == (level0 > level1)
+    return match cue
+        "together" -> if coincide then Yes else No
+        "apart"    -> if coincide then No else Yes
+        _          -> Abstain
+    end
+end

@@ -146,6 +146,50 @@ func TestAsyncModulesCleanRebuildAndReplacement(t *testing.T) {
 	}
 }
 
+func TestAsyncModulesReplacementAddsPrelude(t *testing.T) {
+	const initial = `fari 4
+export decision option(x: Bool) -> Bool ! {}
+    return x
+end
+`
+	first, root := repository(t, initial)
+	caller := fmt.Sprintf(`fari 4
+import %q %q
+export decision choose(x: Bool) -> Bool ! {}
+    return option(x)
+end
+`, policy, first.Interface.InterfaceDigest)
+	old := build(t, caller, "caller", root)
+	dir := t.TempDir()
+	put(t, dir, "go.mod", []byte("module example.org/replay\n\ngo 1.26.0\n"))
+	put(t, dir, "caller/caller.go", old.Go)
+	put(t, dir, "policy/policy.go", first.Go)
+	put(t, dir, "main.go", []byte(`package main
+import "example.org/replay/caller"
+func main() {
+    for _, x := range []bool{false, true} {
+        if got, err := caller.Choose(x); err != nil || got != x { panic("wrong result") }
+    }
+}
+`))
+	native(t, dir, true)
+
+	next := strings.Replace(initial, "return x", `return match Some(x)
+        Some(flag) -> flag
+        None -> false
+    end`, 1)
+	replacement := build(t, next, "policy", nil)
+	if replacement.Interface.InterfaceDigest != first.Interface.InterfaceDigest || replacement.Interface.SourceDigest == first.Interface.SourceDigest {
+		t.Fatal("expected a body change with an unchanged pin")
+	}
+	root[policy+".fari"].Data = []byte(next)
+	if !bytes.Equal(build(t, caller, "caller", root).Go, old.Go) {
+		t.Fatal("provider implementation affected caller")
+	}
+	put(t, dir, "policy/policy.go", replacement.Go)
+	native(t, dir, true)
+}
+
 func TestAsyncModulesRoundPolicyReplay(t *testing.T) {
 	// Use exactly the production source, including the adapter-only decisions
 	// with choice results. Only the scalar API may cross a module boundary.

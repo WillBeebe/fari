@@ -86,12 +86,13 @@ func TestGofmtParityAndAPIAllExamples(t *testing.T) {
 				t.Fatalf("%s: CompileGo != Generate().Go:\n%s", rel, firstByteDiff(goOut, gen.Go))
 			}
 
-			if gen.SourceVersion == 4 {
-				if !strings.Contains(gen.RustUnsupported, "F4-TARGET") {
-					t.Fatalf("%s: expected RustUnsupported containing F4-TARGET, got %q", rel, gen.RustUnsupported)
+			refusal := fmt.Sprintf("F%d-TARGET", gen.SourceVersion)
+			if gen.SourceVersion == 4 || gen.SourceVersion == 5 {
+				if !strings.Contains(gen.RustUnsupported, refusal) {
+					t.Fatalf("%s: expected RustUnsupported containing %s, got %q", rel, refusal, gen.RustUnsupported)
 				}
-				if _, err := CompileRust(src); err == nil || !strings.Contains(err.Error(), "F4-TARGET") {
-					t.Fatalf("%s: CompileRust expected F4-TARGET error, got %v", rel, err)
+				if _, err := CompileRust(src); err == nil || !strings.Contains(err.Error(), refusal) {
+					t.Fatalf("%s: CompileRust expected %s error, got %v", rel, refusal, err)
 				}
 			} else {
 				rustOut, err := CompileRust(src)
@@ -120,9 +121,9 @@ func TestGofmtParityAndAPIAllExamples(t *testing.T) {
 				t.Fatalf("%s: EmitOptions{Go:true} mismatch", rel)
 			}
 
-			if gen.SourceVersion == 4 {
-				if _, err := GenerateWithOptions(src, EmitOptions{Rust: true}); err == nil || !strings.Contains(err.Error(), "F4-TARGET") {
-					t.Fatalf("%s: EmitOptions{Rust:true} expected F4-TARGET error, got %v", rel, err)
+			if gen.SourceVersion == 4 || gen.SourceVersion == 5 {
+				if _, err := GenerateWithOptions(src, EmitOptions{Rust: true}); err == nil || !strings.Contains(err.Error(), refusal) {
+					t.Fatalf("%s: EmitOptions{Rust:true} expected %s error, got %v", rel, refusal, err)
 				}
 			} else {
 				rustOnly, err := GenerateWithOptions(src, EmitOptions{Rust: true})

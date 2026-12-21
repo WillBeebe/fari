@@ -595,14 +595,16 @@ func fileStampOf(info os.FileInfo) (fileStamp, bool) {
 	if !ok {
 		return fileStamp{}, false
 	}
+	mtime := info.ModTime()
+	ctimeSec, ctimeNsec := changeTime(st)
 	return fileStamp{
 		dev:       uint64(st.Dev),
 		ino:       uint64(st.Ino),
 		size:      info.Size(),
-		mtimeSec:  int64(st.Mtim.Sec),
-		mtimeNsec: int64(st.Mtim.Nsec),
-		ctimeSec:  int64(st.Ctim.Sec),
-		ctimeNsec: int64(st.Ctim.Nsec),
+		mtimeSec:  mtime.Unix(),
+		mtimeNsec: int64(mtime.Nanosecond()),
+		ctimeSec:  ctimeSec,
+		ctimeNsec: ctimeNsec,
 	}, true
 }
 

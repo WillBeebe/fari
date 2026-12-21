@@ -24,6 +24,42 @@ func readFile(t *testing.T, s Store) []byte {
 	return data
 }
 
+func TestReplacedTimelineInvalidatesCacheAndIndex(t *testing.T) {
+	s := Store{Dir: t.TempDir(), Seat: "reader"}
+	head, err := s.Append("", windowEvents(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tlCacheGet(path); !ok {
+		t.Fatal("missing initial cache entry")
+	}
+	// Keep size and mtime unchanged, but replace the original with a
+	// different, damaged file. Neither cached state may authorize an append.
+	replacement := path + ".next"
+	data := readFile(t, s)
+	data[len(data)-1] ^= 1
+	if err := os.WriteFile(replacement, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(head.Digest, []Event{{Time: head.Last + 1}}); err == nil {
+		t.Fatal("cache or index survived a damaged file replacement")
+	}
+}
+
 func TestStoreResumePrefix(t *testing.T) {
 	s := Store{Dir: filepath.Join(t.TempDir(), "memory"), Seat: "ada"}
 	if h, err := s.Read(nil); err != nil || h != (Head{}) {

@@ -360,6 +360,9 @@ func (e *libEmitter) typeIdent(name string) string {
 		if choice || record || e.types[name].Opaque && name != "Line" {
 			return "f4_type_" + name
 		}
+		if !e.types[name].Export && (name == "Line" || name == "Ruling" || name == "Verdict") {
+			return e.prelude("@") + name
+		}
 	}
 	return exportIdent(name)
 }
@@ -367,6 +370,9 @@ func (e *libEmitter) typeIdent(name string) string {
 func constructorIdent(goName string) string {
 	if strings.HasPrefix(goName, "f4_type_") {
 		return "f4_new_" + strings.TrimPrefix(goName, "f4_type_")
+	}
+	if strings.HasPrefix(goName, "f4_builtin_") {
+		return "f4_builtin_New" + strings.TrimPrefix(goName, "f4_builtin_")
 	}
 	return "New" + goName
 }

@@ -309,7 +309,7 @@ func TestCompilerGateAndLegacyErrorPreservation(t *testing.T) {
 	const wantLegacyErr = "expected 'fari 1', 'fari 2' or 'fari 3' as the first instruction"
 	for _, bad := range []string{
 		"",
-		"fari 5\nx = a <say><00>\n",
+		"fari 6\nx = a <say><00>\n",
 		"fari 4 extra\nx = a <say><00>\n",
 	} {
 		if err := compiler.Check([]byte(bad)); err == nil || err.Error() != wantLegacyErr {

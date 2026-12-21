@@ -155,7 +155,11 @@ func (w *worker) stopped(c Call, t Ticket, k Continuation) (Event, bool) {
 			e.Signal, e.Other = Retry, w.retry
 			w.retry = Binding{}
 		}
-	case Offered, Live:
+	case Offered:
+		// The submitter exited before it acknowledged delivery. Preserve
+		// uncertainty even if it used runtime.Goexit instead of returning.
+		e.Signal = Uncertain
+	case Live:
 	default:
 		return Event{}, false
 	}

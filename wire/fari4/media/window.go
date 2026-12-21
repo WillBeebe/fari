@@ -1,6 +1,8 @@
 package media
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -11,15 +13,16 @@ import (
 )
 
 var (
-	ErrPermit       = errors.New("media: invalid permit")
-	ErrEpoch        = errors.New("media: wrong epoch")
-	ErrClosed       = errors.New("media: window already settled")
-	ErrLate         = errors.New("media: producer already passed this time")
-	ErrOutside      = errors.New("media: observation outside window")
-	ErrDuplicate    = errors.New("media: sequence already consumed")
-	ErrSequence     = errors.New("media: record the missing sequence first")
-	ErrSuperseded   = errors.New("media: caption revision already superseded")
-	ErrBackpressure = errors.New("media: retry or declare a gap before advancing")
+	ErrPermit        = errors.New("media: invalid permit")
+	ErrEpoch         = errors.New("media: wrong epoch")
+	ErrClosed        = errors.New("media: window already settled")
+	ErrLate          = errors.New("media: producer already passed this time")
+	ErrOutside       = errors.New("media: observation outside window")
+	ErrDuplicate     = errors.New("media: sequence already consumed")
+	ErrSequence      = errors.New("media: record the missing sequence first")
+	ErrSuperseded    = errors.New("media: caption revision already superseded")
+	ErrBackpressure  = errors.New("media: retry or declare a gap before advancing")
+	ErrRetryMismatch = errors.New("media: retry differs from refused recording delivery")
 )
 
 type Config struct {
@@ -64,6 +67,7 @@ type stream struct {
 	Track
 	next           uint64
 	retryThrough   uint64 // highest recording sequence refused for loss or capacity
+	gapThrough     uint64 // unpinned deliveries through here require explicit gaps
 	watermark      int64
 	advanced, done bool
 	captionsLost   bool // cannot safely preview after revision history overflow
@@ -74,12 +78,36 @@ type captionKey struct {
 	span  Interval
 }
 
+// Each stream belongs to one window and epoch. Keep a fixed-size fingerprint,
+// never the refused payload or a pointer into caller-owned metadata.
+type retryKey struct {
+	track *stream
+	seq   uint64
+}
+
+type retryIdentity struct {
+	span   Interval
+	digest [sha256.Size]byte
+}
+
+func identifyRetry(m Measurement) (retryIdentity, error) {
+	// Admission has already validated and bounded all fields and supplied the
+	// source identity and derived caption boundaries. Results must be empty.
+	m.Results = nil
+	b, err := json.Marshal(m)
+	if err != nil {
+		return retryIdentity{}, err
+	}
+	return retryIdentity{m.Interval, sha256.Sum256(b)}, nil
+}
+
 type window struct {
 	mu      sync.Mutex
 	cfg     Config
 	tracks  map[string]*stream
 	events  []Measurement
 	revoked map[captionKey]uint64 // latest dropped revision per interval
+	retries map[retryKey]retryIdentity
 
 	revision, retained, peak, gaps, dropped, superseded uint64
 	closed, sealed, recordable                          bool
@@ -295,6 +323,18 @@ func (w *Window) Observe(p Permit, m Measurement) (Update, error) {
 	if err != nil {
 		return Update{}, err
 	}
+	retry := retryKey{t, m.Seq}
+	if wanted, ok := w.retries[retry]; ok {
+		got, err := identifyRetry(m)
+		if err != nil {
+			return Update{}, err
+		}
+		if got != wanted {
+			return Update{}, ErrRetryMismatch
+		}
+	} else if m.Seq >= t.next && m.Seq <= t.gapThrough {
+		return Update{}, ErrBackpressure
+	}
 	switch action {
 	case windowpolicy.ActionLate:
 		return Update{}, ErrLate
@@ -302,11 +342,26 @@ func (w *Window) Observe(p Permit, m Measurement) (Update, error) {
 		return Update{}, ErrDuplicate
 	case windowpolicy.ActionSuperseded:
 		return Update{}, ErrSuperseded
-	case windowpolicy.ActionMissing:
+	case windowpolicy.ActionMissing, windowpolicy.ActionPause:
 		t.retryThrough = max(t.retryThrough, m.Seq)
-		return Update{}, ErrSequence
-	case windowpolicy.ActionPause:
-		t.retryThrough = max(t.retryThrough, m.Seq)
+		if _, pinned := w.retries[retry]; !pinned {
+			if uint64(len(w.retries)) >= w.cfg.MaxEvents {
+				// Never forget a refusal and later accept unrelated evidence.
+				t.gapThrough = max(t.gapThrough, m.Seq)
+				return Update{}, ErrBackpressure
+			}
+			id, err := identifyRetry(m)
+			if err != nil {
+				return Update{}, err
+			}
+			if w.retries == nil {
+				w.retries = make(map[retryKey]retryIdentity)
+			}
+			w.retries[retry] = id
+		}
+		if action == windowpolicy.ActionMissing {
+			return Update{}, ErrSequence
+		}
 		return Update{}, ErrBackpressure
 	case windowpolicy.ActionReplace:
 		if replace >= 0 {
@@ -328,6 +383,7 @@ func (w *Window) Observe(p Permit, m Measurement) (Update, error) {
 		return Update{}, ErrInvalid
 	}
 	w.gap(m.Seq - t.next)
+	delete(w.retries, retry)
 	t.next = m.Seq + 1
 	if action != windowpolicy.ActionDrop {
 		if replace >= 0 {
@@ -362,7 +418,22 @@ func (w *Window) Gap(p Permit, epoch, seq uint64, span Interval) (Update, error)
 	if _, err := w.mapSpan(t, span); err != nil {
 		return Update{}, err
 	}
+	retry := retryKey{t, seq}
+	id, pinned := w.retries[retry]
+	if pinned && id.span != span {
+		return Update{}, ErrRetryMismatch
+	}
+	delete(w.retries, retry)
 	if t.Kind == Text {
+		if !pinned && seq <= t.gapThrough {
+			// Retry history overflowed. Any retained caption on this track
+			// could be the one corrected by a missing delivery.
+			for i := len(w.events) - 1; i >= 0; i-- {
+				if old := w.events[i]; old.Track == t.ID {
+					w.revokeCaption(t, captionKey{t.ID, old.Interval}, math.MaxUint64, i)
+				}
+			}
+		}
 		// An explicit gap carries no revision. No later delivery can prove
 		// it supersedes the missing caption for this exact interval.
 		replace := slices.IndexFunc(w.events, func(m Measurement) bool {
@@ -482,6 +553,7 @@ func (w *window) close() {
 	}
 	w.events = nil
 	w.revoked = nil
+	w.retries = nil
 	w.retained = 0
 	for op := range w.pending {
 		op.cancel()

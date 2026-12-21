@@ -2,9 +2,9 @@ name: Compiler differential tests
 on:
   push:
     branches: [main]
-    paths: ['wire/**', 'examples/**', 'scripts/build-observation.sh', 'scripts/check-differential.sh', 'scripts/check_native.py', 'tests/test_check_native.py', '.github/workflows/differential.yml']
+    paths: ['wire/**', 'examples/**', 'scripts/build-observation.sh', 'scripts/check-differential.sh', '.github/workflows/differential.yml']
   pull_request:
-    paths: ['wire/**', 'examples/**', 'scripts/build-observation.sh', 'scripts/check-differential.sh', 'scripts/check_native.py', 'tests/test_check_native.py', '.github/workflows/differential.yml']
+    paths: ['wire/**', 'examples/**', 'scripts/build-observation.sh', 'scripts/check-differential.sh', '.github/workflows/differential.yml']
   schedule:
     - cron: '17 4 * * 1'
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
           otp-version: '27.3'
           elixir-version: "1.18"
       - name: Verify that missing, skipped and failing tests block the native checks
-        run: python3 -B -m unittest discover -s tests -p test_check_native.py -v
+        run: go -C wire test -mod=readonly -count=1 -v ./cmd/faricheck
       - name: Run audio, guide, JavaScript and 10,000-actor checks
         run: |
           sudo apt-get update
@@ -47,7 +47,7 @@ jobs:
           gjs --version
           node --version
           rustc --version
-          python3 scripts/check_native.py linux
+          go -C wire run -mod=readonly ./cmd/faricheck native linux
       - name: Replay regressions and compare generated actors
         timeout-minutes: 18
         env:
@@ -56,7 +56,7 @@ jobs:
           FARI_DIFF_SEED: ${{ github.event_name == 'schedule' && github.run_id || inputs.seed || '1' }}
           FARI_DIFF_BUDGET: ${{ github.event_name == 'schedule' && '128' || inputs.budget || '16' }}
           FARI_DIFF_OUT: ${{ runner.temp }}/fari-differential-${{ github.run_id }}-${{ github.run_attempt }}
-        run: ./scripts/check-differential.sh
+        run: go -C wire run -mod=readonly ./cmd/faricheck differential
       - name: Upload failure witness and log
         uses: actions/upload-artifact@v7
         if: failure()
@@ -77,7 +77,9 @@ jobs:
         with:
           go-version-file: wire/go.mod
           cache-dependency-path: wire/go.sum
-      - name: Run Swift libraries, surfaces, stylesheets and CLI with AppKit and SwiftUI
+      - name: Check Darwin timeline, Fari 5 compiler and Go replay, and Swift with AppKit and SwiftUI
         run: |
+          sw_vers
+          go version
           swiftc --version
-          python3 scripts/check_native.py macos
+          go -C wire run -mod=readonly ./cmd/faricheck native macos

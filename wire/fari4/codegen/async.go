@@ -112,6 +112,12 @@ func CheckAsyncModule(mod *spec.ModuleIR) *spec.Diag {
 				return bad(r.Span, "expected export next_turn(State, Event) -> Step")
 			}
 			turn = true
+		case "actor_epoch":
+			// An actor that can advance its epoch while alive exposes the
+			// committed value to its restart supervisor through this hook.
+			if r.Export && (len(r.Args) != 1 || !isRecord(r.Args[0].Type, "State") || !spec.EqualType(r.Ret, spec.NewUInt())) {
+				return bad(r.Span, "expected export actor_epoch(State) -> UInt")
+			}
 		}
 	}
 	if !initial || !turn {

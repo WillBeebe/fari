@@ -57,10 +57,84 @@ run(#{call := Call, binding := Left, other := Right} = Start) ->
     Owner = self(),
     Ref = make_ref(),
     check(Start, 'Cancelled', fun(_,B,_) ->
-        case B of Left -> fari_coordinator:cancel(Owner, Ref); _ -> ok end,
+        case B of
+            Left -> [fari_coordinator:cancel(Owner, Ref) || _ <- lists:seq(1,64)];
+            _ -> ok
+        end,
         blocked()
     end, Ref),
+    receive {cancel, Ref} -> error(stale_cancel) after 0 -> ok end,
+    queued_response(Start),
+    restart_after_advancing_epoch(Start),
     ok.
+
+%% Suspend the serial owner only. Verify that the response reaches the
+%% bounded queue before the deadline, and the tick arrives before resume.
+queued_response(#{call := Call, binding := Left, answer := Answer} = Start) ->
+    Parent = self(),
+    S = Start#{call := Call#{work_by := 400, drain_by := 2000}},
+    Submit = fun(C,B,_) ->
+        {accepted, 1, fun(_) ->
+            Parent ! {ready, B, self()},
+            receive respond -> {response, C, B, 1, 2, true, Answer} end
+        end}
+    end,
+    Runner = spawn_link(fun() -> Parent ! {self(), fari_coordinator:run(S, Submit)} end),
+    Pid = receive {ready, Left, L} -> L after 1000 -> error(left_not_ready) end,
+    receive {ready, _, _} -> ok after 1000 -> error(right_not_ready) end,
+    {links, [Tree]} = process_info(Pid, links),
+    {dictionary, Dict} = process_info(Tree, dictionary),
+    [Owner | _] = proplists:get_value('$ancestors', Dict),
+    true = erlang:suspend_process(Owner),
+    try
+        Pid ! respond,
+        wait_until(fun() ->
+            {messages, Queue} = process_info(Owner, messages),
+            lists:any(fun({_,_,tick}) -> true; (_) -> false end, Queue)
+        end, 500),
+        {messages, Messages} = process_info(Owner, messages),
+        [At] = [T || {_, T, {left, P, #{signal := 'Response'}, _}} <- Messages, P =:= Pid],
+        true = At < 400
+    after
+        erlang:resume_process(Owner)
+    end,
+    {ok, Trace} = receive {Runner, Result} -> Result after 2000 -> error(no_result) end,
+    {_, #{snapshot := #{outcome := 'LeftWon'}}} = lists:last(Trace).
+
+wait_until(_, 0) -> error(condition_timeout);
+wait_until(F, N) ->
+    case F() of true -> ok; false -> timer:sleep(2), wait_until(F, N-1) end.
+
+restart_after_advancing_epoch(#{call := #{epoch := Epoch} = Call, other := Right} = Start) ->
+    {ok, Tree} = coord:start_supervisor(Epoch, 2),
+    {ok, Pid, Epoch} = coord:worker(Tree),
+    {reply,{ok,#{decision := 'Applied'}}} = coord:request(Pid, Start, 1000),
+    Fault = Start#{signal := 'Fault', seq := 1},
+    {reply,{ok,#{decision := 'Applied'}}} = coord:request(Pid, Fault, 1000),
+    {reply,{ok,#{snapshot := #{continuation := 'Finished'}}}} =
+        coord:request(Pid, Fault#{binding := Right}, 1000),
+    Next = Epoch + 1,
+    S = Start#{call := Call#{epoch := Next}},
+    A = S#{signal := 'Accepted', seq := 1, request_receipt := 11},
+    D = A#{signal := 'Response', seq := 2, verified := true, response_receipt := 111},
+    {reply,{ok,#{left_effect := 'Submit', right_effect := 'Submit'}}} = coord:request(Pid,S,1000),
+    {reply,{ok,#{decision := 'Applied'}}} = coord:request(Pid,A,1000),
+    {reply,{ok,#{snapshot := #{outcome := 'LeftWon'}}}} = coord:request(Pid,D,1000),
+    {ok, Pid, Next} = coord:worker(Tree),
+    exit(Pid, kill),
+    wait_until(fun() ->
+        case coord:worker(Tree) of {ok, Q, _} when Q =/= Pid -> true; _ -> false end
+    end, 200),
+    Fresh = Next + 1,
+    {ok, Replacement, Fresh} = coord:worker(Tree),
+    lists:foreach(fun(E) ->
+        {reply,{ok,#{decision := 'Stale', left_effect := 'NoEffect', right_effect := 'NoEffect',
+                     snapshot := #{continuation := 'Idle', left := #{response_receipt := 0}}}}} =
+            coord:request(Replacement, E, 1000)
+    end, [S,A,D]),
+    {reply,{ok,#{decision := 'Applied'}}} =
+        coord:request(Replacement, S#{call := Call#{epoch := Fresh}}, 1000),
+    ok = gen_server:stop(Tree).
 
 %% Re-run the recorded order with no submitter. Monitor completion also
 %% implies all temporary workers have terminated, including on forced drain.
