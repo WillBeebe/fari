@@ -1,83 +1,311 @@
 name: Compiler differential tests
+
 on:
   push:
     branches: [main]
-    paths: ['wire/**', 'examples/**', 'scripts/build-observation.sh', 'scripts/check-differential.sh', 'scripts/check_native.py', 'tests/test_check_native.py', '.github/workflows/differential.yml']
+    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check_native.py", "tests/test_check_native.py", ".github/workflows/differential.yml"]
   pull_request:
-    paths: ['wire/**', 'examples/**', 'scripts/build-observation.sh', 'scripts/check-differential.sh', 'scripts/check_native.py', 'tests/test_check_native.py', '.github/workflows/differential.yml']
+    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check_native.py", "tests/test_check_native.py", ".github/workflows/differential.yml"]
   schedule:
-    - cron: '17 4 * * 1'
+    - cron: "17 4 * * 1"
   workflow_dispatch:
     inputs:
       seed:
         description: Unsigned decimal seed
-        default: '1'
+        default: "1"
         type: string
       budget:
         description: Number of programs
-        default: '16'
+        default: "16"
         type: string
-permissions:
-  contents: read
+
+permissions: {}
+
 concurrency:
-  group: differential-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: differential-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  check:
+  native-gate-tests:
+    name: Native gate unit tests
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    permissions:
+      contents: read
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: wire/go.mod
           cache-dependency-path: wire/go.sum
-      - uses: erlef/setup-beam@v1
-        with:
-          otp-version: '27.3'
-          elixir-version: "1.18"
       - name: Verify that missing, skipped and failing tests block the native checks
         run: python3 -B -m unittest discover -s tests -p test_check_native.py -v
+
+  native-linux:
+    name: Linux native, JS and scale checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: wire/go.mod
+          cache-dependency-path: wire/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
       - name: Run audio, guide, JavaScript and 10,000-actor checks
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gjs
           gjs --version
           node --version
           rustc --version
           python3 scripts/check_native.py linux
-      - name: Replay regressions and compare generated actors
-        timeout-minutes: 18
+
+  differential-regressions:
+    name: Differential Go & OTP/Elixir regressions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: wire/go.mod
+          cache-dependency-path: wire/go.sum
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: "27.3"
+          elixir-version: "1.18"
+      - name: Run fixed Go and OTP/Elixir differential regressions
         env:
+          FARI_REQUIRE_OTP: "1"
           FARI_REQUIRE_ELIXIR: "1"
           FARI_OTP_DISTRIBUTION: "1"
+        run: |
+          set -euo pipefail
+          bash -n scripts/check-differential.sh
+          for tool in go erl erlc; do
+            command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+          done
+          release=$(erl +S 2:2 -noshell -eval 'io:put_chars(erlang:system_info(otp_release)), halt().')
+          if ! [[ $release =~ ^[1-9][0-9]*$ ]] || (( 10#$release < 27 )); then
+            echo "Erlang/OTP 27+ required. Found $release" >&2
+            exit 1
+          fi
+          go -C wire version
+          echo "Erlang/OTP $release"
+          go -C wire test -mod=readonly -count=1 ./cmd/observation-replay ./internal/observation ./cmd/faridiff \
+            ./fari4/coordinator/... ./fari4/media/... ./cmd/media-eval ./fari4/modules
+          go -C wire test -mod=readonly -count=1 -run 'Async|TextLiteral|AwaitGroupAnyFirstVerified' \
+            ./cmd/faric ./fari4 ./fari4/codegen ./actor
+
+  differential-search:
+    name: Differential search (Shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: wire/go.mod
+          cache-dependency-path: wire/go.sum
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: "27.3"
+          elixir-version: "1.18"
+      - name: Run sharded differential actor search
+        timeout-minutes: 15
+        env:
+          FARI_REQUIRE_OTP: "1"
+          FARI_REQUIRE_ELIXIR: "1"
+          FARI_OTP_DISTRIBUTION: "1"
+          FARI_DIFF_GENERATOR: "v2"
           FARI_DIFF_SEED: ${{ github.event_name == 'schedule' && github.run_id || inputs.seed || '1' }}
           FARI_DIFF_BUDGET: ${{ github.event_name == 'schedule' && '128' || inputs.budget || '16' }}
-          FARI_DIFF_OUT: ${{ runner.temp }}/fari-differential-${{ github.run_id }}-${{ github.run_attempt }}
-        run: ./scripts/check-differential.sh
+          FARI_DIFF_OUT: ${{ runner.temp }}/fari-differential-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: "4"
+        run: |
+          set -euo pipefail
+          for tool in go erl erlc; do
+            command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+          done
+          release=$(erl +S 2:2 -noshell -eval 'io:put_chars(erlang:system_info(otp_release)), halt().')
+          if ! [[ $release =~ ^[1-9][0-9]*$ ]] || (( 10#$release < 27 )); then
+            echo "Erlang/OTP 27+ required. Found $release" >&2
+            exit 1
+          fi
+          go -C wire version
+          echo "Erlang/OTP $release"
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          UINT64_MAX = (1 << 64) - 1
+          INT32_MAX = (1 << 31) - 1
+
+          generator = os.environ.get("FARI_DIFF_GENERATOR", "v2")
+          seed_raw = os.environ["FARI_DIFF_SEED"]
+          budget_raw = os.environ["FARI_DIFF_BUDGET"]
+          shard_index = int(os.environ["SHARD_INDEX"])
+          shard_total = int(os.environ["SHARD_TOTAL"])
+          out_dir = pathlib.Path(os.environ["FARI_DIFF_OUT"])
+
+          if generator not in ("v1", "v2"):
+              raise SystemExit(f"Invalid FARI_DIFF_GENERATOR: {generator!r}")
+          if not re.fullmatch(r"0|[1-9][0-9]*", seed_raw):
+              raise SystemExit(f"Invalid unsigned decimal FARI_DIFF_SEED: {seed_raw!r}")
+          base_seed = int(seed_raw)
+          if base_seed > UINT64_MAX:
+              raise SystemExit(f"FARI_DIFF_SEED exceeds uint64: {seed_raw}")
+          if not re.fullmatch(r"[1-9][0-9]*", budget_raw):
+              raise SystemExit(f"Invalid positive FARI_DIFF_BUDGET: {budget_raw!r}")
+          total_budget = int(budget_raw)
+          if total_budget > INT32_MAX:
+              raise SystemExit(f"FARI_DIFF_BUDGET exceeds int32: {budget_raw}")
+          if not (0 <= shard_index < shard_total):
+              raise SystemExit(f"Invalid shard {shard_index}/{shard_total}")
+
+          all_seeds = [(base_seed + i) & UINT64_MAX for i in range(shard_total)]
+          all_budgets = [
+              max(1, (total_budget // shard_total) + (1 if i < (total_budget % shard_total) else 0))
+              for i in range(shard_total)
+          ]
+          if len(set(all_seeds)) != shard_total:
+              raise SystemExit("Derived shard seeds are not distinct")
+          if sum(all_budgets) < total_budget:
+              raise SystemExit(f"Shard budgets {all_budgets} sum below total {total_budget}")
+
+          shard_seed = all_seeds[shard_index]
+          shard_budget = all_budgets[shard_index]
+
+          out_dir.parent.mkdir(parents=True, exist_ok=True)
+          out_dir.mkdir(exist_ok=False)
+
+          print(
+              f"Differential search shard {shard_index}/{shard_total}: generator={generator} seed={shard_seed} (base={base_seed}) budget={shard_budget} (aggregate={sum(all_budgets)}, requested={total_budget}) out={out_dir}",
+              flush=True,
+          )
+          cmd = [
+              "go",
+              "-C",
+              "wire",
+              "run",
+              "-mod=readonly",
+              "./cmd/faridiff",
+              "-generator",
+              generator,
+              "-seed",
+              str(shard_seed),
+              "-budget",
+              str(shard_budget),
+              "-out",
+              str(out_dir / "witness"),
+          ]
+          with (out_dir / "run.log").open("w", encoding="utf-8") as lf:
+              proc = subprocess.Popen(
+                  cmd,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              assert proc.stdout is not None
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  lf.write(line)
+              rc = proc.wait()
+          if rc != 0:
+              raise SystemExit(rc)
+          PY
       - name: Upload failure witness and log
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: differential-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/fari-differential-${{ github.run_id }}-${{ github.run_attempt }}
+          name: differential-failure-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fari-differential-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: ignore
           retention-days: 14
 
   swift-surfaces:
     runs-on: macos-15
+    permissions:
+      contents: read
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: wire/go.mod
           cache-dependency-path: wire/go.sum
       - name: Run Swift libraries, surfaces, stylesheets and CLI with AppKit and SwiftUI
         run: |
+          set -euo pipefail
           swiftc --version
           python3 scripts/check_native.py macos
+
+  check:
+    name: check
+    needs: [native-gate-tests, native-linux, differential-regressions, differential-search, swift-surfaces]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Enforce all native and differential checks succeeded
+        env:
+          RES_NATIVE_GATE: ${{ needs.native-gate-tests.result }}
+          RES_NATIVE_LINUX: ${{ needs.native-linux.result }}
+          RES_REGRESSIONS: ${{ needs.differential-regressions.result }}
+          RES_SEARCH: ${{ needs.differential-search.result }}
+          RES_SWIFT: ${{ needs.swift-surfaces.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "native-gate-tests:${RES_NATIVE_GATE}" \
+            "native-linux:${RES_NATIVE_LINUX}" \
+            "differential-regressions:${RES_REGRESSIONS}" \
+            "differential-search:${RES_SEARCH}" \
+            "swift-surfaces:${RES_SWIFT}"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [[ "$res" != "success" ]]; then
+              echo "::error::Required job ${name} did not succeed (result=${res})"
+              failed=1
+            fi
+          done
+          exit "$failed"
