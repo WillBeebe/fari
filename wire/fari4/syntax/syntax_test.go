@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -791,4 +792,55 @@ end
 			}
 		})
 	}
+}
+
+func TestPhase3a4LexerLinearSpacedAngleScan(t *testing.T) {
+	t.Run("linear_scaling_20k_spaced_angles", func(t *testing.T) {
+		prof := spec.DefaultProfile()
+		prof.MaxTokensPerFile = 200000
+		prof.Wire.SourceBytes = 1 << 20
+
+		// 20,000 repeated `A < ` on one line would trigger O(N^2) ~1.6e9 byte rescans
+		// without line-level precomputation. Both unclosed and closed forms must stay fast.
+		for _, tc := range []struct {
+			name   string
+			suffix string
+		}{
+			{"unclosed", "B\n"},
+			{"trailing_rangle", "B" + strings.Repeat(" >", 50) + "\n"},
+		} {
+			src := "fari 4\nx = " + strings.Repeat("A < ", 20000) + tc.suffix
+			sf := spec.NewSourceFile("linear_"+tc.name+".fari", []byte(src))
+			start := time.Now()
+			toks, diags := Lex(sf, prof)
+			elapsed := time.Since(start)
+			if diags.HasErrors() {
+				t.Fatalf("%s: unexpected lex diagnostics: %v", tc.name, diags)
+			}
+			if len(toks) < 40000 {
+				t.Fatalf("%s: expected >40k tokens, got %d", tc.name, len(toks))
+			}
+			if elapsed > 2*time.Second {
+				t.Fatalf("%s: lexing 20k spaced '<' took %v (expected linear time <2s)", tc.name, elapsed)
+			}
+		}
+	})
+
+	t.Run("spaced_angle_strings_and_keywords_edge_cases", func(t *testing.T) {
+		src := `fari 4
+type T = Option < Vec < Int , 4 > >
+a = f("x > y") + A < B
+b = if A < B and C < D then 1 else 0
+`
+		f, diags := Parse([]byte(src), "edge_spaced.fari", spec.DefaultProfile())
+		if diags.HasErrors() {
+			t.Fatalf("unexpected diagnostics: %v", diags)
+		}
+		if len(f.Decls) != 1 || len(f.Stmts) != 2 {
+			t.Fatalf("expected 1 decl and 2 stmts, got %d, %d", len(f.Decls), len(f.Stmts))
+		}
+		if bin, ok := f.Stmts[0].(*spec.BindStmt).Value.(*spec.BinaryExpr); !ok || bin.Op != "<" {
+			t.Fatalf("expected BinaryExpr(<) for f(\"x > y\") + A < B, got %#v", f.Stmts[0].(*spec.BindStmt).Value)
+		}
+	})
 }

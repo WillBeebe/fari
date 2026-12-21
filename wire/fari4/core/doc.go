@@ -13,12 +13,12 @@ import "github.com/WillBeebe/fari/wire/fari4/spec"
 // elaboration from a parsed surface AST into an explicit spec.ModuleIR.
 // Diagnostics are returned deterministically sorted by source span.
 func Check(file *spec.File, deps spec.CheckerDeps, prof spec.Profile) (*spec.ModuleIR, spec.DiagList) {
-	return CheckWithImports(file, deps, prof, nil)
+	return CheckWithImportedRefrains(file, deps, prof, nil)
 }
 
-// CheckWithImports checks a resolved file against the public signatures read
+// CheckWithImportedRefrains checks a resolved file against the public signatures read
 // by the module loader. No implementation bodies enter the caller's scope.
-func CheckWithImports(file *spec.File, deps spec.CheckerDeps, prof spec.Profile, imports []spec.RefrainIR) (*spec.ModuleIR, spec.DiagList) {
+func CheckWithImportedRefrains(file *spec.File, deps spec.CheckerDeps, prof spec.Profile, imports []spec.RefrainIR) (*spec.ModuleIR, spec.DiagList) {
 	c := newChecker(file, deps, prof)
 	if file == nil {
 		c.addDiag(spec.NewDiag(spec.ErrSyntax, spec.Span{}, "nil source file"))

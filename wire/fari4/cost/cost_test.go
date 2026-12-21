@@ -637,3 +637,134 @@ func TestCheckWindowedSearch(t *testing.T) {
 		t.Fatalf("MaxUint64 stride=2: got %v, want F4-BOUND", diag)
 	}
 }
+
+func TestPhase3a4FaulhaberDepthAndRectCoalescing(t *testing.T) {
+	t.Run("faulhaber_closed_form_polynomial_and_nested_sums", func(t *testing.T) {
+		// sum_{i=0}^{999999} i^2 = 999999 * 1000000 * 1999999 / 6 = 333332833333500000.
+		lim1M := spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(1_000_000)}
+		sumSq := spec.CostExpr{
+			Tag:      spec.CostSum,
+			BoundVar: "i",
+			Limit:    &lim1M,
+			Children: []spec.CostExpr{{
+				Tag: spec.CostMul,
+				Children: []spec.CostExpr{
+					{Tag: spec.CostVar, Var: "i"},
+					{Tag: spec.CostVar, Var: "i"},
+				},
+			}},
+		}
+		gotSq := EvalCostExpr(sumSq, nil, 400_000_000_000_000_000)
+		wantSq := int64(333332833333500000)
+		if gotSq.Low.Int64() != wantSq || gotSq.High.Int64() != wantSq {
+			t.Fatalf("sum i^2: got [%v, %v], want [%d, %d]", gotSq.Low, gotSq.High, wantSq, wantSq)
+		}
+
+		// sum_{i=0}^{999} i^3 = (999 * 1000 / 2)^2 = 249500250000.
+		lim1k := spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(1000)}
+		sumCube := spec.CostExpr{
+			Tag:      spec.CostSum,
+			BoundVar: "i",
+			Limit:    &lim1k,
+			Children: []spec.CostExpr{{
+				Tag: spec.CostMul,
+				Children: []spec.CostExpr{
+					{Tag: spec.CostVar, Var: "i"},
+					{Tag: spec.CostVar, Var: "i"},
+					{Tag: spec.CostVar, Var: "i"},
+				},
+			}},
+		}
+		gotCube := EvalCostExpr(sumCube, nil, 1_000_000_000_000)
+		wantCube := int64(249500250000)
+		if gotCube.Low.Int64() != wantCube || gotCube.High.Int64() != wantCube {
+			t.Fatalf("sum i^3: got [%v, %v], want [%d, %d]", gotCube.Low, gotCube.High, wantCube, wantCube)
+		}
+
+		// Nested polynomial sum: sum_{i=0}^{999} sum_{j=0}^{i-1} j = C(1000, 3) = 166167000.
+		limI := spec.CostExpr{Tag: spec.CostVar, Var: "i"}
+		nestedPoly := spec.CostExpr{
+			Tag:      spec.CostSum,
+			BoundVar: "i",
+			Limit:    &lim1k,
+			Children: []spec.CostExpr{{
+				Tag:      spec.CostSum,
+				BoundVar: "j",
+				Limit:    &limI,
+				Children: []spec.CostExpr{{Tag: spec.CostVar, Var: "j"}},
+			}},
+		}
+		gotNested := EvalCostExpr(nestedPoly, nil, 200_000_000)
+		wantNested := int64(166167000)
+		if gotNested.Low.Int64() != wantNested || gotNested.High.Int64() != wantNested {
+			t.Fatalf("nested sum: got [%v, %v], want [%d, %d]", gotNested.Low, gotNested.High, wantNested, wantNested)
+		}
+
+		// Non-polynomial index-dependent CostMax sum respects shared step budget and returns sound saturated bound.
+		limBig := spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(100000)}
+		nonPoly := spec.CostExpr{
+			Tag:      spec.CostSum,
+			BoundVar: "i",
+			Limit:    &limBig,
+			Children: []spec.CostExpr{{
+				Tag: spec.CostMax,
+				Children: []spec.CostExpr{
+					{Tag: spec.CostVar, Var: "i"},
+					{Tag: spec.CostConst, Const: big.NewInt(10)},
+				},
+			}},
+		}
+		gotNonPoly := EvalCostExpr(nonPoly, nil, 1_000_000_000)
+		if gotNonPoly.High.Int64() != 1_000_000_001 {
+			t.Fatalf("non-poly budgeted sum high: got %v, want cap+1 (1000000001)", gotNonPoly.High)
+		}
+	})
+
+	t.Run("check_admission_enforces_cs_depth", func(t *testing.T) {
+		an := NewAnalyzer()
+		prof := spec.CompactProfile() // MaxExpandedSteps = 4096
+		cs := spec.ZeroCost()
+		cs.Depth = prof.MaxExpandedSteps + 1
+		diag := an.CheckAdmission(cs, prof, spec.Span{})
+		if diag == nil || diag.Code != spec.ErrBudget {
+			t.Fatalf("expected F4-BUDGET for cs.Depth > MaxExpandedSteps, got %v", diag)
+		}
+		if !strings.Contains(diag.Message, "depth") {
+			t.Fatalf("expected depth dimension in message, got %q", diag.Message)
+		}
+		cs.Depth = prof.MaxExpandedSteps
+		if diag := an.CheckAdmission(cs, prof, spec.Span{}); diag != nil {
+			t.Fatalf("expected cs.Depth == MaxExpandedSteps to pass, got %v", diag)
+		}
+	})
+
+	t.Run("surface_stage_coalesces_damage_rects", func(t *testing.T) {
+		s := NewSurface("dmg", "v0")
+		g := s.Generation
+		// Two disjoint rects plus one overlapping and one edge-adjacent rect before Tick.
+		s.Stage(g, "v1", Rect{0, 0, 10, 10})
+		s.Stage(g, "v2", Rect{5, 0, 10, 10})   // overlaps -> [0,0,15,10]
+		s.Stage(g, "v3", Rect{15, 0, 5, 10})   // horizontally adjacent -> [0,0,20,10]
+		s.Stage(g, "v4", Rect{100, 100, 8, 8}) // disjoint -> preserved alongside [0,0,20,10]
+		if s.Pending == nil || len(s.Pending.Damage) != 2 {
+			t.Fatalf("expected 2 coalesced pending rects, got %+v", s.Pending)
+		}
+		if !s.Tick(100) || s.Displayed != "v4" || len(s.Damage) != 2 {
+			t.Fatalf("expected commit with 2 coalesced rects, got displayed=%q damage=%+v", s.Displayed, s.Damage)
+		}
+		wantA := Rect{0, 0, 20, 10}
+		wantB := Rect{100, 100, 8, 8}
+		hasA, hasB := false, false
+		for _, r := range s.Damage {
+			if r == wantA {
+				hasA = true
+			}
+			if r == wantB {
+				hasB = true
+			}
+		}
+		if !hasA || !hasB {
+			t.Fatalf("missing expected coalesced rects %+v and %+v in %+v", wantA, wantB, s.Damage)
+		}
+	})
+}

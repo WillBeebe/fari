@@ -149,11 +149,11 @@ func (c *checker) checkRefrainDecl(d *spec.RefrainDecl) {
 						c.addDiag(d)
 					}
 				}
-				coerced, _, diag := c.isSubtype(bodyTy, sig.Ret, k, ctx.facts, d.Span)
+				coerced, pids, diag := c.isSubtype(bodyTy, sig.Ret, k, ctx.facts, d.Span)
 				if diag != nil {
 					c.addDiag(diag)
 				} else if coerced {
-					bodyIR = &spec.IRCoerce{Value: bodyIR, From: bodyTy, To: sig.Ret, Span: d.Span}
+					bodyIR = c.wrapCoerce(bodyIR, bodyTy, sig.Ret, pids, ctx, d.Span)
 				}
 			}
 		}
@@ -628,9 +628,7 @@ func (c *checker) checkStmt(st spec.Stmt, ctx *checkCtx, expected spec.Type) (sp
 		return c.checkRecourseOnExits(bodyIR, bodyTy, s, ctx)
 
 	case *spec.RecourseNoteStmt:
-		valIR, valTy := c.synthExpr(s.Value, ctx)
-		ctx.recourseList = append(ctx.recourseList, valIR)
-		return valIR, valTy
+		return c.checkRecourseNoteStmt(s, ctx)
 
 	case *spec.UsingStmt:
 		return c.checkUsingStmt(s, ctx, expected)
@@ -684,32 +682,7 @@ func (c *checker) checkStmt(st spec.Stmt, ctx *checkCtx, expected spec.Type) (sp
 		return &spec.IRServe{Route: s.Route, Value: valIR, Type: u, Span: s.Span}, u
 
 	case *spec.RulingStmt:
-		var payIR, reasonIR spec.ExprIR
-		if s.Payload != nil {
-			payIR, _ = c.synthExpr(s.Payload, ctx)
-		}
-		if s.Reason != nil {
-			reasonIR, _ = c.synthExpr(s.Reason, ctx)
-		}
-		var args []spec.ExprIR
-		if payIR != nil {
-			args = append(args, payIR)
-		}
-		if reasonIR != nil {
-			args = append(args, reasonIR)
-		}
-		resTy := expected
-		if resTy == nil {
-			resTy = ctx.retType
-		}
-		if resTy == nil {
-			resTy = u
-		}
-		cleanupSt := ctx.snapshotExitState(ctx.pc)
-		c.applyUsingCleanups(&cleanupSt, ctx.usingSlots, s.Span)
-		c.addExit(ctx, spec.ReturnExit(), cleanupSt, s.Span)
-		ctx.unreachable = true
-		return &spec.IRPrim{Op: "ruling_" + s.Kind, Args: args, Type: resTy, Span: s.Span}, never
+		return c.checkRulingStmt(s, ctx, expected)
 
 	case *spec.FailStmt:
 		var msgIR spec.ExprIR
@@ -761,10 +734,12 @@ func (c *checker) checkIfStmt(s *spec.IfStmt, ctx *checkCtx, expected spec.Type)
 	branchPC := ctx.pc.Meet(condLbl)
 
 	thenCtx := ctx.clone()
+	thenCtx.recourseList = append([]spec.ExprIR(nil), ctx.recourseList...)
 	thenCtx.pc = branchPC
 	thenCtx.facts = append(thenCtx.facts, tFacts...)
 
 	elseCtx := ctx.clone()
+	elseCtx.recourseList = append([]spec.ExprIR(nil), ctx.recourseList...)
 	elseCtx.pc = branchPC
 	elseCtx.facts = append(elseCtx.facts, fFacts...)
 
@@ -782,6 +757,13 @@ func (c *checker) checkIfStmt(s *spec.IfStmt, ctx *checkCtx, expected spec.Type)
 	// Chapter 04: After a secret-dependent early exit (one arm unreachable), the
 	// surviving control path remains restricted by branchPC!
 	c.mergeBranches(ctx, thenCtx, elseCtx, s.Span)
+	if !thenCtx.unreachable && elseCtx.unreachable {
+		ctx.recourseList = thenCtx.recourseList
+	} else if thenCtx.unreachable && !elseCtx.unreachable {
+		ctx.recourseList = elseCtx.recourseList
+	} else if !thenCtx.unreachable && !elseCtx.unreachable && len(thenCtx.recourseList) == len(elseCtx.recourseList) {
+		ctx.recourseList = thenCtx.recourseList
+	}
 
 	resTy := &spec.TPrim{Kind: spec.PrimUnit}
 	if !thenCtx.unreachable && !elseCtx.unreachable && expected != nil {
@@ -1434,6 +1416,339 @@ func (c *checker) checkOpenStmt(s *spec.OpenStmt, ctx *checkCtx, expected spec.T
 		Type:    bodyTy,
 		Span:    s.Span,
 	}, bodyTy
+}
+
+type rulingShape struct {
+	verdictChoice *spec.ChoiceDefIR
+	verdictArgs   []spec.StaticVal
+	hasReason     bool
+	reasonTy      spec.Type
+	recourseSeq   *spec.TSeq
+	retLbl        spec.Label
+}
+
+func rulingVariantName(kind string) string {
+	switch kind {
+	case "grant":
+		return "Grant"
+	case "deny":
+		return "Deny"
+	case "defer":
+		return "Defer"
+	case "escalate":
+		return "Escalate"
+	default:
+		return kind
+	}
+}
+
+func isVerdictChoice(ch *spec.ChoiceDefIR) bool {
+	if ch == nil {
+		return false
+	}
+	for _, v := range ch.Variants {
+		switch v.Name {
+		case "Grant", "Deny", "Defer", "Escalate":
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) lookupChoiceByNominal(nm *spec.TNominal) *spec.ChoiceDefIR {
+	if nm == nil {
+		return nil
+	}
+	if def, ok := c.choiceDefs[nm.ID.Name]; ok && def.ID == nm.ID {
+		return def
+	}
+	for _, def := range c.choiceDefs {
+		if def.ID == nm.ID {
+			return def
+		}
+	}
+	return nil
+}
+
+func (c *checker) resolveRulingShape(retTy spec.Type, ctx *checkCtx) *rulingShape {
+	if retTy == nil {
+		return nil
+	}
+	resolved := c.resolveType(retTy, ctx.k)
+	in, retLbl := spec.UnwrapLabel(resolved)
+	if opt, ok := in.(*spec.TOption); ok && opt.Elem != nil {
+		in, _ = spec.UnwrapLabel(c.resolveType(opt.Elem, ctx.k))
+	}
+	inspectFields := func(fields []spec.RowField) *rulingShape {
+		var rs rulingShape
+		rs.retLbl = retLbl
+		for _, f := range fields {
+			ft := c.resolveType(f.Type, ctx.k)
+			fIn, _ := spec.UnwrapLabel(ft)
+			switch f.Name {
+			case "verdict":
+				if vNom, okV := fIn.(*spec.TNominal); okV {
+					if ch := c.lookupChoiceByNominal(vNom); isVerdictChoice(ch) {
+						rs.verdictChoice = ch
+						rs.verdictArgs = vNom.Args
+					}
+				}
+			case "reason":
+				rs.hasReason = true
+				rs.reasonTy = ft
+			case "recourse":
+				if sq, okS := fIn.(*spec.TSeq); okS {
+					rs.recourseSeq = sq
+				}
+			}
+		}
+		if rs.verdictChoice != nil {
+			return &rs
+		}
+		return nil
+	}
+
+	switch t := in.(type) {
+	case *spec.TNominal:
+		if flds, ok := c.instantiateRecordFields(t); ok {
+			rfs := make([]spec.RowField, len(flds))
+			for i, f := range flds {
+				rfs[i] = spec.RowField{Name: f.Name, Type: f.Type}
+			}
+			return inspectFields(rfs)
+		}
+		if ch := c.lookupChoiceByNominal(t); isVerdictChoice(ch) {
+			return &rulingShape{
+				verdictChoice: ch,
+				verdictArgs:   t.Args,
+				retLbl:        retLbl,
+			}
+		}
+	case *spec.TRecord:
+		rec := c.resolveRecord(t, ctx.k)
+		return inspectFields(rec.Fields)
+	}
+	return nil
+}
+
+func isUnitType(t spec.Type) bool {
+	if t == nil {
+		return false
+	}
+	p, ok := unwrapNoLabel(t).(*spec.TPrim)
+	return ok && p.Kind == spec.PrimUnit
+}
+
+func (c *checker) checkRecourseNoteStmt(s *spec.RecourseNoteStmt, ctx *checkCtx) (spec.ExprIR, spec.Type) {
+	u := &spec.TPrim{Kind: spec.PrimUnit}
+	shape := c.resolveRulingShape(ctx.retType, ctx)
+	if shape == nil || shape.recourseSeq == nil {
+		valIR, _ := c.synthExpr(s.Value, ctx)
+		c.addDiag(spec.NewDiag(
+			spec.ErrType,
+			s.Span,
+			"recourse note requires a ruling return type with a recourse sequence field, got %s",
+			ctx.retType,
+		))
+		ctx.recourseList = append(ctx.recourseList, valIR)
+		return valIR, u
+	}
+
+	elemTy := c.resolveType(shape.recourseSeq.Elem, ctx.k)
+	if !c.typeSatisfiesPredicate(elemTy, spec.PredData) {
+		c.addDiag(spec.NewDiag(spec.ErrKind, s.Span, "recourse element type %s fails Data", elemTy))
+	}
+	valIR := c.checkExpr(s.Value, elemTy, ctx)
+	_, valLbl := spec.UnwrapLabel(c.resolveType(valIR.IRType(), ctx.k))
+	if d := c.checkFlow(valLbl, ctx.pc, shape.retLbl, s.Span, "recourse note"); d != nil {
+		c.addDiag(d)
+	}
+	ctx.recourseList = append(ctx.recourseList, valIR)
+	return valIR, valIR.IRType()
+}
+
+func (c *checker) checkRulingStmt(s *spec.RulingStmt, ctx *checkCtx, expected spec.Type) (spec.ExprIR, spec.Type) {
+	u := &spec.TPrim{Kind: spec.PrimUnit}
+	never := &spec.TPrim{Kind: spec.PrimNever}
+
+	resTy := ctx.retType
+	if resTy == nil {
+		resTy = expected
+	}
+	if resTy == nil {
+		resTy = u
+	}
+	shape := c.resolveRulingShape(resTy, ctx)
+	var payIR, reasonIR spec.ExprIR
+	var pids []string
+
+	if shape == nil {
+		c.addDiag(spec.NewDiag(
+			spec.ErrType,
+			s.Span,
+			"ruling %q requires a declared ruling record or Verdict choice return type, got %s",
+			s.Kind, resTy,
+		))
+		if s.Payload != nil {
+			payIR, _ = c.synthExpr(s.Payload, ctx)
+		}
+		if s.Reason != nil {
+			reasonIR, _ = c.synthExpr(s.Reason, ctx)
+		}
+	} else {
+		// 1. Validate payload against the matching Verdict variant.
+		wantVar := rulingVariantName(s.Kind)
+		var matched *spec.VariantIR
+		for i := range shape.verdictChoice.Variants {
+			if shape.verdictChoice.Variants[i].Name == wantVar {
+				matched = &shape.verdictChoice.Variants[i]
+				break
+			}
+		}
+		if matched == nil {
+			c.addDiag(spec.NewDiag(
+				spec.ErrType,
+				s.Span,
+				"verdict choice %s has no %q variant for ruling %q",
+				shape.verdictChoice.ID.Name, wantVar, s.Kind,
+			))
+			if s.Payload != nil {
+				payIR, _ = c.synthExpr(s.Payload, ctx)
+			}
+		} else {
+			sub := newSubstMap()
+			for i, p := range shape.verdictChoice.Params {
+				if i < len(shape.verdictArgs) {
+					sub.bind(p.Name, shape.verdictArgs[i])
+				}
+			}
+			switch len(matched.Fields) {
+			case 0:
+				if s.Payload != nil {
+					var pTy spec.Type
+					payIR, pTy = c.synthExpr(s.Payload, ctx)
+					if !isUnitType(c.resolveType(pTy, ctx.k)) {
+						c.addDiag(spec.NewDiag(
+							spec.ErrType,
+							s.Payload.ExprSpan(),
+							"ruling %q takes no payload (variant %s is nullary), got %s",
+							s.Kind, wantVar, pTy,
+						))
+					}
+				}
+			case 1:
+				wantPay := c.resolveType(sub.applyType(matched.Fields[0].Type), ctx.k)
+				if s.Payload == nil {
+					if !isUnitType(wantPay) {
+						c.addDiag(spec.NewDiag(
+							spec.ErrType,
+							s.Span,
+							"ruling %q requires a payload of type %s",
+							s.Kind, wantPay,
+						))
+					}
+				} else {
+					payIR = c.checkExpr(s.Payload, wantPay, ctx)
+					_, pLbl := spec.UnwrapLabel(c.resolveType(payIR.IRType(), ctx.k))
+					if d := c.checkFlow(pLbl, ctx.pc, shape.retLbl, s.Payload.ExprSpan(), "ruling payload"); d != nil {
+						c.addDiag(d)
+					}
+				}
+			default:
+				elems := make([]spec.Type, len(matched.Fields))
+				for i, f := range matched.Fields {
+					elems[i] = c.resolveType(sub.applyType(f.Type), ctx.k)
+				}
+				tupTy := &spec.TTuple{Elems: elems}
+				if s.Payload == nil {
+					c.addDiag(spec.NewDiag(
+						spec.ErrType,
+						s.Span,
+						"ruling %q requires a %d-tuple payload of type %s",
+						s.Kind, len(elems), tupTy,
+					))
+				} else {
+					payIR = c.checkExpr(s.Payload, tupTy, ctx)
+					_, pLbl := spec.UnwrapLabel(c.resolveType(payIR.IRType(), ctx.k))
+					if d := c.checkFlow(pLbl, ctx.pc, shape.retLbl, s.Payload.ExprSpan(), "ruling payload"); d != nil {
+						c.addDiag(d)
+					}
+				}
+			}
+		}
+
+		// 2. Validate optional/required `because` reason clause.
+		if shape.hasReason {
+			wantReason := c.resolveType(shape.reasonTy, ctx.k)
+			if s.Reason != nil {
+				reasonIR = c.checkExpr(s.Reason, wantReason, ctx)
+				_, rLbl := spec.UnwrapLabel(c.resolveType(reasonIR.IRType(), ctx.k))
+				if d := c.checkFlow(rLbl, ctx.pc, shape.retLbl, s.Reason.ExprSpan(), "ruling reason"); d != nil {
+					c.addDiag(d)
+				}
+			} else {
+				_, isOpt := unwrapNoLabel(wantReason).(*spec.TOption)
+				if !isUnitType(wantReason) && !isOpt {
+					c.addDiag(spec.NewDiag(
+						spec.ErrType,
+						s.Span,
+						"ruling %q requires a 'because' reason of type %s",
+						s.Kind, wantReason,
+					))
+				}
+			}
+		} else if s.Reason != nil {
+			reasonIR, _ = c.synthExpr(s.Reason, ctx)
+			c.addDiag(spec.NewDiag(
+				spec.ErrType,
+				s.Reason.ExprSpan(),
+				"ruling %q provides a 'because' reason, but return type %s has no reason field",
+				s.Kind, resTy,
+			))
+		}
+
+		// 3. Validate accumulated recourse ladder count bounds [Low, High].
+		recCount := uint64(len(ctx.recourseList))
+		if shape.recourseSeq != nil {
+			cntNat := spec.NatConst(recCount)
+			if pid, okP, diag := c.proveConstraint(ctx.facts, spec.CLeq(shape.recourseSeq.Low, cntNat), s.Span); !okP {
+				c.addDiag(diag)
+			} else if pid != "" {
+				pids = append(pids, pid)
+			}
+			if pid, okP, diag := c.proveConstraint(ctx.facts, spec.CLeq(cntNat, shape.recourseSeq.High), s.Span); !okP {
+				c.addDiag(diag)
+			} else if pid != "" {
+				pids = append(pids, pid)
+			}
+		} else if recCount > 0 {
+			c.addDiag(spec.NewDiag(
+				spec.ErrType,
+				s.Span,
+				"ruling %q accumulated %d recourse note(s), but return type %s has no recourse sequence field",
+				s.Kind, recCount, resTy,
+			))
+		}
+
+		// 4. Implicit-flow check: pc must flow to ruling return audience.
+		if d := c.checkFlow(spec.PublicLabel(), ctx.pc, shape.retLbl, s.Span, "ruling "+s.Kind); d != nil {
+			c.addDiag(d)
+		}
+	}
+
+	var args []spec.ExprIR
+	if payIR != nil {
+		args = append(args, payIR)
+	}
+	if reasonIR != nil {
+		args = append(args, reasonIR)
+	}
+	cleanupSt := ctx.snapshotExitState(ctx.pc)
+	c.applyUsingCleanups(&cleanupSt, ctx.usingSlots, s.Span)
+	c.addExit(ctx, spec.ReturnExit(), cleanupSt, s.Span)
+	ctx.unreachable = true
+	primIR := &spec.IRPrim{Op: "ruling_" + s.Kind, Args: args, ProofIDs: pids, Type: resTy, Span: s.Span}
+	return &spec.IRReturn{Value: primIR, Type: resTy, Span: s.Span}, never
 }
 
 var _ = big.NewInt // ensure math/big stays cleanly available if needed

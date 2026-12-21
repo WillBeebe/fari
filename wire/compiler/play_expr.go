@@ -6,6 +6,7 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/WillBeebe/fari/wire/notation"
 )
@@ -352,6 +353,61 @@ func (p *player) between(w []uint16, lo, hi *expr) (bool, error) {
 	return a <= n && n <= b, nil
 }
 
+type inSetCacheKey struct {
+	ptr *string
+	n   int
+}
+
+type cachedInSet struct {
+	members    []string
+	set        map[string]struct{}
+	totalBytes int
+}
+
+const maxInSetCacheEntries = 128
+
+var inSetCache struct {
+	mu      sync.RWMutex
+	entries map[inSetCacheKey]*cachedInSet
+	order   []inSetCacheKey
+}
+
+func getCachedInSet(members []string) *cachedInSet {
+	key := inSetCacheKey{ptr: &members[0], n: len(members)}
+	inSetCache.mu.RLock()
+	if entry, ok := inSetCache.entries[key]; ok && len(entry.members) == len(members) && &entry.members[0] == &members[0] {
+		inSetCache.mu.RUnlock()
+		return entry
+	}
+	inSetCache.mu.RUnlock()
+
+	set := make(map[string]struct{}, len(members))
+	total := 0
+	for _, member := range members {
+		total += len(member)
+		set[member] = struct{}{}
+	}
+	entry := &cachedInSet{members: members, set: set, totalBytes: total}
+
+	inSetCache.mu.Lock()
+	if inSetCache.entries == nil {
+		inSetCache.entries = make(map[inSetCacheKey]*cachedInSet, 16)
+	}
+	if existing, ok := inSetCache.entries[key]; ok && len(existing.members) == len(members) && &existing.members[0] == &members[0] {
+		inSetCache.mu.Unlock()
+		return existing
+	}
+	if len(inSetCache.order) >= maxInSetCacheEntries {
+		evict := inSetCache.order[0]
+		inSetCache.order = inSetCache.order[1:]
+		delete(inSetCache.entries, evict)
+	}
+	inSetCache.order = append(inSetCache.order, key)
+	inSetCache.entries[key] = entry
+	inSetCache.mu.Unlock()
+	return entry
+}
+
 func (p *player) inSet(w []uint16, op, name string) (bool, error) {
 	members := p.sets[name].members
 	if err := p.spend(len(w) + len(members)); err != nil {
@@ -363,26 +419,61 @@ func (p *player) inSet(w []uint16, op, name string) (bool, error) {
 	}
 	switch op {
 	case "in":
-		return slices.Contains(members, s), nil
+		if len(members) == 0 {
+			return false, nil
+		}
+		if len(members) == 1 {
+			return s == members[0], nil
+		}
+		entry := getCachedInSet(members)
+		_, ok := entry.set[s]
+		return ok, nil
 	case "any_in", "none_in", "all_in":
-		set := make(map[string]bool, len(members))
-		for _, member := range members {
-			if err := p.spend(len(member)); err != nil {
+		if len(members) == 0 {
+			return op == "none_in", nil
+		}
+		var entry *cachedInSet
+		if len(members) == 1 {
+			if err := p.spend(len(members[0])); err != nil {
 				return false, err
 			}
-			set[member] = true
-		}
-		fields := strings.Fields(s)
-		for _, f := range fields {
-			if op == "all_in" {
-				if !set[f] {
-					return false, nil
-				}
-			} else if set[f] {
-				return op == "any_in", nil
+		} else {
+			entry = getCachedInSet(members)
+			if err := p.spend(entry.totalBytes); err != nil {
+				return false, err
 			}
 		}
-		return op == "none_in" || op == "all_in" && len(fields) > 0, nil
+		// playText guarantees printable ASCII 32..126, so ' ' is the only whitespace.
+		hasWord := false
+		for i, n := 0, len(s); i < n; {
+			for i < n && s[i] == ' ' {
+				i++
+			}
+			if i == n {
+				break
+			}
+			hasWord = true
+			j := i + 1
+			for j < n && s[j] != ' ' {
+				j++
+			}
+			word := s[i:j]
+			var in bool
+			if entry == nil {
+				in = word == members[0]
+			} else {
+				_, in = entry.set[word]
+			}
+			if op == "all_in" {
+				if !in {
+					return false, nil
+				}
+			} else if in {
+				return op == "any_in", nil
+			}
+			i = j + 1
+		}
+		return op == "none_in" || (op == "all_in" && hasWord), nil
 	case "starts", "ends", "contains":
 		for _, member := range members {
 			if err := p.spend(len(s)); err != nil {

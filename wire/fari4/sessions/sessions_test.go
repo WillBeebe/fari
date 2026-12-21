@@ -796,13 +796,14 @@ func TestProtocolDeadlinesLimitsReachabilityAndDeterminism(t *testing.T) {
 		}
 	})
 
-	t.Run("exploration_cap_returns_F4_LIMIT", func(t *testing.T) {
-		// 10-stage binary diamond yields 2^10 = 1024 paths, exceeding maxExplored=512.
+	t.Run("diamond_memoized_bfs_and_exploration_cap_F4_LIMIT", func(t *testing.T) {
+		// 20-stage binary diamond has 2^20 paths, but only 21 abstract product states
+		// under memoized BFS -> admitted cleanly without exponential blowup.
 		var trs []spec.ProtocolTransitionIR
-		for i := 0; i < 10; i++ {
+		for i := 0; i < 20; i++ {
 			from := fmt.Sprintf("S%d", i)
 			to := fmt.Sprintf("S%d", i+1)
-			if i == 9 {
+			if i == 19 {
 				to = "Done"
 			}
 			trs = append(trs,
@@ -811,15 +812,23 @@ func TestProtocolDeadlinesLimitsReachabilityAndDeterminism(t *testing.T) {
 			)
 		}
 		p := spec.ProtocolDefIR{
-			ID:          spec.NominalID{Module: "main", Name: "Diamond10"},
+			ID:          spec.NominalID{Module: "main", Name: "Diamond20"},
 			Roles:       []string{"caller", "worker"},
 			Transitions: trs,
 			Terminals:   []string{"Done"},
 			Span:        sp,
 		}
-		diags := chk.CheckProtocol(p, codecs, prof)
+		if diags := chk.CheckProtocol(p, codecs, prof); len(diags) != 0 {
+			t.Fatalf("expected memoized BFS to admit 20-stage diamond cleanly, got %v", diags)
+		}
+
+		// Tight MaxExpandedSteps cap still deterministically triggers F4-LIMIT
+		// when distinct abstract states exceed the cap.
+		tightProf := prof
+		tightProf.MaxExpandedSteps = 5
+		diags := chk.CheckProtocol(p, codecs, tightProf)
 		if !spec.DiagList(diags).HasCode(spec.ErrLimit) {
-			t.Fatalf("expected F4-LIMIT when exploration exceeds cap, got %v", diags)
+			t.Fatalf("expected F4-LIMIT when abstract state count exceeds cap, got %v", diags)
 		}
 	})
 
@@ -1075,6 +1084,110 @@ func TestPhase1a2SessionsSoundness(t *testing.T) {
 		}
 		if _, d := tl.Majority("yes", 3, sp); d == nil || d.Code != spec.ErrBound {
 			t.Fatalf("expected F4-BOUND for majority quorum 3 > members 2, got %v", d)
+		}
+	})
+}
+
+func TestPhase3a4SCCPartCycles(t *testing.T) {
+	chk := sessions.NewChecker()
+	prof := spec.DefaultProfile()
+	sp := spec.Span{File: "scc_part.fari"}
+	codecs := &fakeCodecRegistry{descs: map[string]spec.CodecDescriptor{}}
+
+	t.Run("multi_state_scc_part_cycle_F4_SIZE", func(t *testing.T) {
+		p := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "MultiStatePartCycle"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "S1", Span: sp},
+				{From: "S1", Sender: "worker", Receiver: "caller", Act: "say", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "S2", Span: sp},
+				{From: "S2", Sender: "caller", Receiver: "worker", Act: "part", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "S1", Span: sp},
+				{From: "S2", Sender: "caller", Receiver: "worker", Act: "end", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(p, codecs, prof); !spec.DiagList(diags).HasCode(spec.ErrSize) {
+			t.Fatalf("expected F4-SIZE on multi-state SCC <part> cycle, got %v", diags)
+		}
+	})
+
+	t.Run("deadline_scc_part_cycle_F4_SIZE", func(t *testing.T) {
+		p := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "DeadlinePartCycle"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "S1", Span: sp},
+				{From: "S1", Deadline: true, To: "S2", Span: sp},
+				{From: "S2", Sender: "worker", Receiver: "caller", Act: "say", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Idle", Span: sp},
+				{From: "S1", Sender: "caller", Receiver: "worker", Act: "end", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(p, codecs, prof); !spec.DiagList(diags).HasCode(spec.ErrSize) {
+			t.Fatalf("expected F4-SIZE on deadline-assisted SCC <part> cycle, got %v", diags)
+		}
+	})
+
+	t.Run("closed_part_end_cycle_admitted", func(t *testing.T) {
+		p := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "ClosedPartEndCycle"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Streaming", Span: sp},
+				{From: "Streaming", Sender: "caller", Receiver: "worker", Act: "end", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Idle", Span: sp},
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "say", Payload: &spec.TPrim{Kind: spec.PrimBool}, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(p, codecs, prof); len(diags) != 0 {
+			t.Fatalf("expected closed <part>-><end> cycle to be admitted, got %v", diags)
+		}
+	})
+
+	t.Run("bfs_stale_tail_same_maxacc_F4_USE", func(t *testing.T) {
+		// Path 1 (Idle -> Join): single 4-unit part; @idle is the LIVE tail (MaxAcc=4).
+		// Path 2 (Idle -> Mid -> Join): two 2-unit parts; @idle is a STALE tail (MaxAcc=4).
+		// Join -> Done: caller end @idle. BFS must NOT merge Path 2 into Path 1 and must emit F4-USE.
+		tailCodecs := &fakeCodecRegistry{descs: map[string]spec.CodecDescriptor{
+			"Part4": {Family: "Packed1", TypeName: "Part4", Carrier: "nibbles", MinUnits: 4, MaxUnits: 4, Digest: "sha256:p4", Tags: map[uint32]string{1: "P4"}},
+			"Part2": {Family: "Packed1", TypeName: "Part2", Carrier: "nibbles", MinUnits: 2, MaxUnits: 2, Digest: "sha256:p2", Tags: map[uint32]string{2: "P2"}},
+		}}
+		part4 := &spec.TNominal{ID: spec.NominalID{Name: "Part4"}}
+		part2 := &spec.TNominal{ID: spec.NominalID{Name: "Part2"}}
+		p := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "StaleTailDiamond"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part4, To: "Join", Span: sp},
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Mid", Span: sp},
+				{From: "Mid", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Join", Span: sp},
+				{From: "Join", Sender: "caller", Receiver: "worker", Act: "end", RefLabel: "@Idle", Payload: part2, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(p, tailCodecs, prof); !spec.DiagList(diags).HasCode(spec.ErrUse) {
+			t.Fatalf("expected F4-USE for stale tail @idle on equal-MaxAcc diamond path, got %v", diags)
+		}
+
+		// Positive control: closing the implicit latest live tail on both diamond paths is admitted.
+		pOK := spec.ProtocolDefIR{
+			ID:    spec.NominalID{Module: "main", Name: "LiveTailDiamond"},
+			Roles: []string{"caller", "worker"},
+			Transitions: []spec.ProtocolTransitionIR{
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part4, To: "Join", Span: sp},
+				{From: "Idle", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Mid", Span: sp},
+				{From: "Mid", Sender: "caller", Receiver: "worker", Act: "part", Payload: part2, To: "Join", Span: sp},
+				{From: "Join", Sender: "caller", Receiver: "worker", Act: "end", Payload: part2, To: "Done", Span: sp},
+			},
+			Terminals: []string{"Done"},
+			Span:      sp,
+		}
+		if diags := chk.CheckProtocol(pOK, tailCodecs, prof); len(diags) != 0 {
+			t.Fatalf("expected live-tail diamond protocol to be admitted, got %v", diags)
 		}
 	})
 }

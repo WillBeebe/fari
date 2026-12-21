@@ -186,6 +186,8 @@ type request struct {
 	taken                  atomic.Bool
 	ready                  chan struct{}
 	round                  *groupCompletion
+	groupDone              chan<- int
+	groupIdx               int
 	result                 Result
 	err                    error
 }
@@ -201,6 +203,7 @@ type GroupFuture struct {
 	members int
 	futures []*Future
 	round   *groupCompletion
+	done    chan int
 }
 
 // All copies of a group share a single settlement right. Publish an any
@@ -233,6 +236,9 @@ func (r *request) publish() {
 	}
 	close(r.ready)
 	r.cancel()
+	if r.groupDone != nil {
+		r.groupDone <- r.groupIdx
+	}
 }
 
 // NewMesh binds a v0 run to the program digest and the caller's lifetime.
@@ -629,26 +635,29 @@ func (m *Mesh) SendGroupWithParent(from, toPool, ticket, kind string, tokens []u
 	sharedTokens := slices.Clone(tokens)
 	futures := make([]*Future, n)
 	round := &groupCompletion{meshDone: m.ctx.Done(), ready: make(chan struct{}), remaining: n}
+	groupDone := make(chan int, n)
 	m.groups[ticket] = true
 	for i := range n {
 		ctx, cancel := context.WithCancel(m.ctx)
 		req := &request{
-			ctx:    ctx,
-			cancel: cancel,
-			from:   from,
-			to:     memberNames[i],
-			ticket: memberTickets[i],
-			kind:   kind,
-			parent: parent,
-			tokens: sharedTokens,
-			ready:  make(chan struct{}),
-			round:  round,
+			ctx:       ctx,
+			cancel:    cancel,
+			from:      from,
+			to:        memberNames[i],
+			ticket:    memberTickets[i],
+			kind:      kind,
+			parent:    parent,
+			tokens:    sharedTokens,
+			ready:     make(chan struct{}),
+			round:     round,
+			groupDone: groupDone,
+			groupIdx:  i,
 		}
 		m.tickets[memberTickets[i]] = true
 		m.enqueueLocked(memberBoxes[i], req)
 		futures[i] = &Future{req}
 	}
-	return &GroupFuture{ticket: ticket, toPool: toPool, members: n, futures: futures, round: round}, nil
+	return &GroupFuture{ticket: ticket, toPool: toPool, members: n, futures: futures, round: round, done: groupDone}, nil
 }
 
 // Ticket returns the group ticket name.
@@ -709,35 +718,27 @@ func (g *GroupFuture) AwaitAll(ctx context.Context, within time.Duration) (Group
 
 	n := len(g.futures)
 	results := make([]Result, n)
-	errs := make([]error, n)
-	done := make(chan int, n)
-	var wg sync.WaitGroup
-	for i, f := range g.futures {
-		wg.Add(1)
-		go func(idx int, fut *Future) {
-			defer wg.Done()
-			res, err := fut.Await(roundCtx)
-			results[idx] = res
-			errs[idx] = err
-			done <- idx
-		}(i, f)
-	}
 	var firstErr error
 	replied := 0
-	for range n {
-		idx := <-done
-		if errs[idx] != nil {
-			if firstErr == nil {
-				firstErr = errs[idx]
-				roundCancel()
+	for completed := 0; completed < n && firstErr == nil; {
+		select {
+		case <-roundCtx.Done():
+			firstErr = roundCtx.Err()
+		case idx := <-g.done:
+			completed++
+			req := g.futures[idx].req
+			req.taken.Store(true)
+			if req.err != nil {
+				firstErr = req.err
+			} else {
+				res := req.result
+				res.Group = g.ticket
+				res.Await = "all"
+				results[idx] = res
+				replied++
 			}
-		} else {
-			results[idx].Group = g.ticket
-			results[idx].Await = "all"
-			replied++
 		}
 	}
-	wg.Wait()
 	if firstErr != nil {
 		return GroupOutcome{Replied: replied, Members: n}, fmt.Errorf("await %s all: %w", g.ticket, firstErr)
 	}
@@ -818,31 +819,34 @@ func (g *GroupFuture) awaitSettled(ctx context.Context, within time.Duration, mo
 	defer roundCancel()
 
 	n := len(g.futures)
-	results := make([]Result, n)
-	errs := make([]error, n)
-	var wg sync.WaitGroup
-	for i, f := range g.futures {
-		wg.Add(1)
-		go func(idx int, fut *Future) {
-			defer wg.Done()
-			res, err := fut.Await(roundCtx)
-			results[idx] = res
-			errs[idx] = err
-		}(i, f)
+	settled := make([]bool, n)
+	for completed := 0; completed < n; {
+		select {
+		case <-roundCtx.Done():
+			goto done
+		case idx := <-g.done:
+			completed++
+			settled[idx] = true
+			g.futures[idx].req.taken.Store(true)
+		}
 	}
-	wg.Wait()
+done:
 	if err := ctx.Err(); err != nil {
 		return GroupOutcome{Members: n}, err
 	}
 	verified := make([]Result, 0, n)
 	for i := range n {
-		if errs[i] != nil {
-			if mode == "tally" && IsWireError(errs[i]) {
-				return GroupOutcome{Members: n}, errs[i]
+		if !settled[i] {
+			continue
+		}
+		req := g.futures[i].req
+		if req.err != nil {
+			if mode == "tally" && IsWireError(req.err) {
+				return GroupOutcome{Members: n}, req.err
 			}
 			continue
 		}
-		r := results[i]
+		r := req.result
 		r.Group = g.ticket
 		r.Await = mode
 		verified = append(verified, r)

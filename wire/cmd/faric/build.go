@@ -61,38 +61,77 @@ func buildTool(module, tool string, args ...string) error {
 	return runBuildTool(module, os.Stderr, nil, tool, args...)
 }
 
-func libfarirtCacheKey(module string) (string, error) {
+var libfarirtSourceRoots = []string{
+	"actor",
+	"cmd/farirt",
+	"grammar",
+	"internal/output",
+	"internal/schedule",
+	"internal/transcript",
+	"limits",
+	"link",
+	"mailbox",
+	"notation",
+	"score",
+	"stage",
+	"supervise",
+	"timeline",
+}
+
+var compareRunnerSourceRoots = []string{
+	"actor",
+	"grammar",
+	"internal/compare",
+	"internal/output",
+	"internal/schedule",
+	"internal/transcript",
+	"limits",
+	"link",
+	"mailbox",
+	"notation",
+	"score",
+	"stage",
+	"supervise",
+	"timeline",
+}
+
+func scopedModuleCacheKey(module, tag string, roots []string, includeCGO bool) (string, error) {
 	h := sha256.New()
-	writeField := func(tag, val string) {
+	writeField := func(k, val string) {
 		var lenBuf [8]byte
-		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(tag)))
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(k)))
 		h.Write(lenBuf[:])
-		h.Write([]byte(tag))
+		h.Write([]byte(k))
 		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(val)))
 		h.Write(lenBuf[:])
 		h.Write([]byte(val))
 	}
+	writeField("target", tag)
 	writeField("goos", runtime.GOOS)
 	writeField("goarch", runtime.GOARCH)
 	writeField("goversion", runtime.Version())
 
-	envKeys := []string{"CC", "AR"}
-	for _, entry := range os.Environ() {
-		k, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(k, "CGO_") {
-			envKeys = append(envKeys, k)
+	if includeCGO {
+		envKeys := []string{"CC", "AR"}
+		for _, entry := range os.Environ() {
+			k, _, _ := strings.Cut(entry, "=")
+			if strings.HasPrefix(k, "CGO_") {
+				envKeys = append(envKeys, k)
+			}
 		}
-	}
-	sort.Strings(envKeys)
-	for _, k := range envKeys {
-		writeField("env:"+k, os.Getenv(k))
-	}
-	if runtime.GOOS == "darwin" {
-		mdt := os.Getenv("MACOSX_DEPLOYMENT_TARGET")
-		if mdt == "" {
-			mdt = "13.0"
+		sort.Strings(envKeys)
+		for _, k := range envKeys {
+			writeField("env:"+k, os.Getenv(k))
 		}
-		writeField("env:MACOSX_DEPLOYMENT_TARGET", mdt)
+		if runtime.GOOS == "darwin" {
+			mdt := os.Getenv("MACOSX_DEPLOYMENT_TARGET")
+			if mdt == "" {
+				mdt = "13.0"
+			}
+			writeField("env:MACOSX_DEPLOYMENT_TARGET", mdt)
+		}
+	} else {
+		writeField("env:CGO_ENABLED", os.Getenv("CGO_ENABLED"))
 	}
 
 	hashFile := func(rel, abs string) error {
@@ -123,33 +162,47 @@ func libfarirtCacheKey(module string) (string, error) {
 			return "", err
 		}
 	}
-	err := filepath.WalkDir(module, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		name := d.Name()
-		if d.IsDir() {
-			if path != module && (name == ".git" || strings.HasPrefix(name, ".")) {
-				return filepath.SkipDir
+	for _, root := range roots {
+		absRoot := filepath.Join(module, filepath.FromSlash(root))
+		err := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if os.IsNotExist(walkErr) {
+					return nil
+				}
+				return walkErr
 			}
-			return nil
-		}
-		if strings.HasSuffix(name, "_test.go") {
-			return nil
-		}
-		if !strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, ".c") && !strings.HasSuffix(name, ".h") {
-			return nil
-		}
-		rel, err := filepath.Rel(module, path)
+			name := d.Name()
+			if d.IsDir() {
+				if path != absRoot && (name == ".git" || strings.HasPrefix(name, ".")) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+			if !strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, ".c") && !strings.HasSuffix(name, ".h") {
+				return nil
+			}
+			rel, err := filepath.Rel(module, path)
+			if err != nil {
+				return err
+			}
+			return hashFile(filepath.ToSlash(rel), path)
+		})
 		if err != nil {
-			return err
+			return "", err
 		}
-		return hashFile(filepath.ToSlash(rel), path)
-	})
-	if err != nil {
-		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func libfarirtCacheKey(module string) (string, error) {
+	return scopedModuleCacheKey(module, "libfarirt", libfarirtSourceRoots, true)
+}
+
+func compareRunnerCacheKey(module string) (string, error) {
+	return scopedModuleCacheKey(module, "compare-runner", compareRunnerSourceRoots, false)
 }
 
 func buildLibfarirtArchive(outPath, module string, stderr *bytes.Buffer) error {
@@ -271,11 +324,51 @@ func native(files *compiler.Sources, target, tmp, module string) (string, string
 	return goExe, rustExe, nil
 }
 
+func buildCompareRunner(outPath, module string) error {
+	return buildTool(module, "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", outPath, "./internal/compare/runner")
+}
+
+func ensureCompareRunner(tmp, module string) (string, error) {
+	name := "compare"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if key, err := compareRunnerCacheKey(module); err == nil {
+		if cacheBase, err := os.UserCacheDir(); err == nil {
+			cacheDir := filepath.Join(cacheBase, "faric", "compare-"+key)
+			runnerPath := filepath.Join(cacheDir, name)
+			if st, err := os.Stat(runnerPath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+				return runnerPath, nil
+			}
+			if err := os.MkdirAll(cacheDir, 0755); err == nil {
+				if tf, err := os.CreateTemp(cacheDir, ".compare-*"); err == nil {
+					tmpRunner := tf.Name()
+					_ = tf.Close()
+					if err := buildCompareRunner(tmpRunner, module); err != nil {
+						_ = os.Remove(tmpRunner)
+						return "", err
+					}
+					_ = os.Chmod(tmpRunner, 0755)
+					if err := os.Rename(tmpRunner, runnerPath); err == nil {
+						return runnerPath, nil
+					}
+					_ = os.Remove(tmpRunner)
+				}
+			}
+		}
+	}
+	runner := filepath.Join(tmp, name)
+	if err := buildCompareRunner(runner, module); err != nil {
+		return "", err
+	}
+	return runner, nil
+}
+
 // Only a dual-target run needs the transport, timeline and audio machinery
 // used to compare two native programs. Keep these out of the compiler CLI.
 func compareNative(files *compiler.Sources, module, tmp, goExe, rustExe string, args []string) error {
-	runner := filepath.Join(tmp, "compare")
-	if err := buildTool(module, "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", runner, "./internal/compare/runner"); err != nil {
+	runner, err := ensureCompareRunner(tmp, module)
+	if err != nil {
 		return err
 	}
 	mode := "stream"

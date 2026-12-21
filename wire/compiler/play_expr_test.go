@@ -1,7 +1,9 @@
 package compiler
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/WillBeebe/fari/wire/limits"
@@ -112,5 +114,148 @@ func TestPlayMatchRow(t *testing.T) {
 	cols[1], cols[4] = playASCII("auth"), nil
 	if ok, err := p.matches(cols, cells); ok || err != nil {
 		t.Fatalf("row should skip invalid last column: %v", err)
+	}
+}
+
+func TestFoldAlgebraicIdentitiesAndTraceFolding(t *testing.T) {
+	src := `fari 2
+input n 7
+a = (n plus 0) plus (0 plus 0)
+b = (n minus 0) times 1
+c = 1 times (n divided by 1)
+d = (min(n, 3) times 0) plus (0 times count of "a b")
+e = 100% percent of n
+f = 0% percent of n
+if (n >= 0 and (1 == 2))
+    fail "dead"
+end
+if (n >= 0 or (1 == 1))
+    grant e because "ok"
+end
+deny "bad"
+`
+	goSrc, err := CompileGo([]byte(src))
+	if err != nil {
+		t.Fatalf("CompileGo: %v", err)
+	}
+	out := string(goSrc)
+	if strings.Contains(out, `fail "dead"`) || strings.Contains(out, `deny "bad"`) {
+		t.Fatalf("pure && false or pure || true did not fold:\n%s", out)
+	}
+	if strings.Contains(out, "bits.Add64") || strings.Contains(out, "bits.Sub64") || strings.Contains(out, "bits.Mul64") || strings.Contains(out, "bits.Div64") {
+		t.Fatalf("algebraic identities did not fold arithmetic ops:\n%s", out)
+	}
+	// Impure expressions must preserve runtime errors.
+	impure := `fari 2
+input n 7
+x = (1 divided by 0) times 0
+if (1 divided by 0 == 1 and 1 == 2)
+    grant "unreachable"
+end
+grant "ok"
+`
+	impSrc, err := CompileGo([]byte(impure))
+	if err != nil {
+		t.Fatalf("CompileGo impure: %v", err)
+	}
+	if !strings.Contains(string(impSrc), `"division by zero"`) {
+		t.Fatalf("impure * 0 or impure && false dropped division-by-zero check:\n%s", impSrc)
+	}
+
+	// -trace folding folds expressions while retaining TraceStep and TraceTest.
+	traced, err := GenerateWithOptions([]byte(src), EmitOptions{Go: true, Format: true, Trace: true})
+	if err != nil {
+		t.Fatalf("GenerateWithOptions(Trace): %v", err)
+	}
+	tOut := string(traced.Go)
+	if !strings.Contains(tOut, "stage.TraceStep(") || !strings.Contains(tOut, "stage.TraceTest(") {
+		t.Fatalf("-trace dropped TraceStep/TraceTest:\n%s", tOut)
+	}
+	if strings.Contains(tOut, "bits.Add64") || strings.Contains(tOut, "bits.Mul64") {
+		t.Fatalf("-trace did not fold algebraic identities:\n%s", tOut)
+	}
+}
+
+func TestRefrainMutualSpecializationUnboxing(t *testing.T) {
+	// Polymorphic recursive refrain creating mutually recursive refSpecs (f:wu <-> f:uu).
+	src := `fari 2
+input mode 1
+refrain f(x, step) depth 6
+    if step == 0
+        return 42
+    end
+    if step == 1
+        return f(1, 2)
+    end
+    return f(<01>, 0)
+end
+res = f(<01>, mode)
+if res == 42
+    grant "ok"
+end
+deny "bad"
+`
+	goSrc, err := CompileGo([]byte(src))
+	if err != nil {
+		t.Fatalf("CompileGo mutual spec: %v", err)
+	}
+	out := string(goSrc)
+	if !strings.Contains(out, "func fari_ref_f_uu(depth int, p_x uint64, p_step uint64) (uint64, error)") ||
+		!strings.Contains(out, "func fari_ref_f_wu(depth int, p_x []uint16, p_step uint64) (uint64, error)") {
+		t.Fatalf("mutually recursive specializations were boxed instead of uint64:\n%s", out)
+	}
+
+	// Direct refCollector test covering mutual-recursion cycle A <-> B where B has no own base case.
+	g := newTier1Go("fari_", "", nil, nil)
+	var dA, dB *refrainDecl
+	dA = &refrainDecl{
+		name:      "a",
+		params:    []string{"x"},
+		depth:     4,
+		recursive: true,
+	}
+	dB = &refrainDecl{
+		name:      "b",
+		params:    []string{"x"},
+		depth:     4,
+		recursive: true,
+	}
+	dA.body = []*instruction{
+		{op: "if", cond: &cond{kind: condCmp, op: "==", left: &expr{kind: exprIdent, name: "x"}, right: litNumExpr(kindPlain, 0)}},
+		{op: "return", expr: litNumExpr(kindPlain, 7)},
+		{op: "end"},
+		{op: "return", expr: &expr{kind: exprCall, name: "b", callTarget: dB, args: []*expr{{kind: exprIdent, name: "x"}}}},
+	}
+	dB.body = []*instruction{
+		{op: "return", expr: &expr{kind: exprCall, name: "a", callTarget: dA, args: []*expr{litNumExpr(kindPlain, 0)}}},
+	}
+	rc := newRefCollector(g, false)
+	sp := rc.ensureSpec(dA, []goRep{repUint64})
+	if sp.retRep != repUint64 || rc.refMap[refSpecKey(dB, []goRep{repUint64})].retRep != repUint64 {
+		t.Fatalf("mutual recursion unboxing failed: a=%v b=%v", sp.retRep, rc.refMap[refSpecKey(dB, []goRep{repUint64})].retRep)
+	}
+}
+
+func BenchmarkPlayInSet(b *testing.B) {
+	members := make([]string, 128)
+	for i := range members {
+		members[i] = fmt.Sprintf("word_%03d", i)
+	}
+	c := compiler{version: 2, lim: limits.V1, sets: map[string]wordSet{
+		"large": {members: members},
+	}}
+	p := player{sets: c.sets}
+	cd, err := c.parseCondLine(line{}, playTokens(&testing.T{}, `any "miss_a miss_b word_120" in large`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		p.work = 0
+		ok, err := p.test(cd)
+		if err != nil || !ok {
+			b.Fatal(ok, err)
+		}
 	}
 }

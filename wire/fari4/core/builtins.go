@@ -382,11 +382,72 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 		if fn.Once {
 			c.addDiag(spec.NewDiag(spec.ErrUse, e.Args[1].ExprSpan(), "partition requires a reusable Fn predicate"))
 		}
+		if len(fn.Params) != 1 {
+			c.addDiag(spec.NewDiag(spec.ErrType, e.Args[1].ExprSpan(), "partition predicate expects 1 parameter, got %d", len(fn.Params)))
+		} else if _, _, d := c.isSubtype(sq.Elem, fn.Params[0], ctx.k, ctx.facts, e.Args[1].ExprSpan()); d != nil {
+			c.addDiag(d)
+		}
+		retIn, retLbl := spec.UnwrapLabel(c.resolveType(fn.Ret, ctx.k))
+		if d := c.unify(retIn, &spec.TPrim{Kind: spec.PrimBool}, ctx.k, ctx.facts, e.Args[1].ExprSpan()); d != nil {
+			c.addDiag(d)
+		}
+		combinedLbl = combinedLbl.Meet(retLbl)
 		c.recordEffectRow(ctx, fn.Effects, e.Span)
 		c.checkClosureInvocationControl(fn, combinedLbl, ctx, e.Span)
 		c.chargePrimCost(ctx, tableName, maxConstUint64(sq.High), e.Span)
-		win := &spec.TSeq{Elem: sq.Elem, Low: spec.NatConst(0), High: sq.High}
-		resTy := spec.WrapLabel(&spec.TTuple{Elems: []spec.Type{win, win}}, combinedLbl)
+
+		// When caller expects a plain 2-tuple (e.g. (Window<T,H>, Window<T,H>)),
+		// synthesize the bounded window pair directly; otherwise return the Chapter 03
+		// existential length-sum witness `exists K: Nat where K <= len . (Vec<T,K>, Vec<T,len-K>)`.
+		if expected != nil {
+			if _, isTup := unwrapNoLabel(c.resolveType(expected, ctx.k)).(*spec.TTuple); isTup {
+				win := &spec.TSeq{Elem: sq.Elem, Low: spec.NatConst(0), High: sq.High}
+				resTy := spec.WrapLabel(&spec.TTuple{Elems: []spec.Type{win, win}}, combinedLbl)
+				return &spec.IRPrim{Op: "partition", Args: argIRs, Effects: fn.Effects, Type: resTy, Span: e.Span}, resTy
+			}
+		}
+
+		kName := "K"
+		wantWindowRight := false
+		if expected != nil {
+			if expEx, okEx := unwrapNoLabel(c.resolveType(expected, ctx.k)).(*spec.TExists); okEx {
+				if expEx.Binder.Kind.Tag == spec.KindNat && expEx.Binder.Name != "" {
+					kName = expEx.Binder.Name
+				}
+				if tup, okT := unwrapNoLabel(expEx.Body).(*spec.TTuple); okT && len(tup.Elems) == 2 {
+					if rSeq, okR := unwrapNoLabel(tup.Elems[1]).(*spec.TSeq); okR {
+						if lo, isC := rSeq.Low.IsConst(); isC && lo.Sign() == 0 && !rSeq.Low.Equal(rSeq.High) {
+							wantWindowRight = true
+						}
+					}
+				}
+			}
+		}
+		kVar := spec.NatVar(kName)
+		inLen, _, _ := c.seqLenExpr(e.Args[0], argTys[0], ctx)
+		var con spec.Constraint
+		var rightSeq *spec.TSeq
+		if sq.Low.Equal(sq.High) {
+			con = spec.CLeq(kVar, sq.High)
+			rem := sq.High.Sub(kVar)
+			rightSeq = &spec.TSeq{Elem: sq.Elem, Low: rem, High: rem}
+		} else if wantWindowRight || inLen.Equal(sq.Low) {
+			con = spec.CLeq(kVar, sq.High)
+			rightSeq = &spec.TSeq{Elem: sq.Elem, Low: spec.NatConst(0), High: sq.High.Sub(kVar)}
+		} else {
+			con = spec.CLeq(kVar, inLen)
+			rem := inLen.Sub(kVar)
+			rightSeq = &spec.TSeq{Elem: sq.Elem, Low: rem, High: rem}
+		}
+		ex := &spec.TExists{
+			Binder: spec.Binder{Name: kName, Kind: spec.Kind{Tag: spec.KindNat}, Span: e.Span},
+			Where:  []spec.Predicate{{Constraint: &con, Span: e.Span}},
+			Body: &spec.TTuple{Elems: []spec.Type{
+				&spec.TSeq{Elem: sq.Elem, Low: kVar, High: kVar},
+				rightSeq,
+			}},
+		}
+		resTy := spec.WrapLabel(ex, combinedLbl)
 		return &spec.IRPrim{Op: "partition", Args: argIRs, Effects: fn.Effects, Type: resTy, Span: e.Span}, resTy
 
 	case "zip":

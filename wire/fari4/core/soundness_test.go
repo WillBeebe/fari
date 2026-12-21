@@ -1,11 +1,15 @@
 package core
 
 import (
+	"fmt"
 	"math/big"
 	"testing"
 
 	"github.com/WillBeebe/fari/wire/fari4/bounds"
+	"github.com/WillBeebe/fari/wire/fari4/cost"
+	"github.com/WillBeebe/fari/wire/fari4/sessions"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/uses"
 )
 
 func TestG1toG5SoundnessAndInterpParity(t *testing.T) {
@@ -631,6 +635,7 @@ func TestPhase1aTypesLinearitySoundness(t *testing.T) {
 
 		// Skolem escape in unify: outer TMeta (level 0) unified against inner open skolem (level 1) -> F4-ESCAPE.
 		c := newChecker(nil, testDeps(), prof)
+		defer c.releaseAux()
 		outerMeta := c.freshMeta(spec.Kind{Tag: spec.KindType})
 		c.skolemDepth++
 		sk := c.freshSkolem("S")
@@ -1530,6 +1535,7 @@ func TestPhase1a2IFCRecheckSessionsSoundness(t *testing.T) {
 	// 8a. unify compares previously ignored discriminant fields on TRef/TAnswer/TTail/TEndpoint/TRound/TReply/TPermit.
 	t.Run("8a_unify_discriminant_fields", func(t *testing.T) {
 		chk := newChecker(&spec.File{Module: "u"}, deps, prof)
+		defer chk.releaseAux()
 		k := newStaticEnv(nil)
 		unit := &spec.TPrim{Kind: spec.PrimUnit}
 		cases := []struct {
@@ -1747,6 +1753,7 @@ func TestPhase1a2IFCRecheckSessionsSoundness(t *testing.T) {
 
 		// (c) Fin<0> closed empty domain [0, -1] in Check & Recheck.
 		chk := newChecker(&spec.File{Module: "fin0_chk"}, realDeps, prof)
+		defer chk.releaseAux()
 		col := chk.buildCoverageColumn(&spec.TFin{N: spec.NatConst(0)}, newStaticEnv(nil), nil)
 		if col.IsOpen || !col.HasRange || col.RangeLow.Sign() != 0 || col.RangeHigh.Cmp(big.NewInt(-1)) != 0 {
 			t.Fatalf("expected Check buildCoverageColumn(Fin<0>) to return closed empty range [0, -1], got %+v", col)
@@ -1765,4 +1772,749 @@ func (s *stepBudgetCost) CheckAdmission(cs spec.CostSummary, prof spec.Profile, 
 		}
 	}
 	return s.fakeCost.CheckAdmission(cs, prof, span)
+}
+
+func TestPhase3a4UnifyHullDAGCycleAndWiredHooks(t *testing.T) {
+	prof := spec.DefaultProfile()
+	realDeps := testDeps()
+	realDeps.Bounds = bounds.NewProver()
+	realDeps.Cost = cost.NewAnalyzer()
+	realDeps.Uses = uses.NewChecker()
+	realDeps.Sessions = sessions.NewChecker()
+
+	// 1. Indexed union-find + path compression + O(1) skolem-level escape & level lowering.
+	t.Run("1_union_find_chain_and_o1_skolem_escape", func(t *testing.T) {
+		c := newChecker(nil, realDeps, prof)
+		defer c.releaseAux()
+		k := newStaticEnv(nil)
+
+		const chainLen = 2000
+		metas := make([]*spec.TMeta, chainLen)
+		for i := 0; i < chainLen; i++ {
+			metas[i] = c.freshMeta(spec.Kind{Tag: spec.KindType})
+		}
+		for i := 0; i < chainLen-1; i++ {
+			if d := c.unify(metas[i], metas[i+1], k, nil, sp(1)); d != nil {
+				t.Fatalf("unify chain step %d failed: %v", i, d)
+			}
+		}
+		if d := c.unify(metas[chainLen-1], &spec.TPrim{Kind: spec.PrimBool}, k, nil, sp(1)); d != nil {
+			t.Fatalf("unify chain tail failed: %v", d)
+		}
+		for _, idx := range []int{0, chainLen / 2, chainLen - 1} {
+			got := c.resolveType(metas[idx], k)
+			if p, ok := got.(*spec.TPrim); !ok || p.Kind != spec.PrimBool {
+				t.Fatalf("resolveType(metas[%d]) = %v, want Bool", idx, got)
+			}
+		}
+
+		// O(1) skolem escape with 500 registered inner skolems and level lowering across meta-meta union.
+		outer := c.freshMeta(spec.Kind{Tag: spec.KindType}) // level 0
+		c.skolemDepth++
+		inner := c.freshMeta(spec.Kind{Tag: spec.KindType}) // level 1
+		var lastSk string
+		for i := 0; i < 500; i++ {
+			lastSk = c.freshSkolem(fmt.Sprintf("SK%d", i))
+			c.registerSkolem(lastSk, c.skolemDepth)
+		}
+		// Unifying outer (level 0) with inner (level 1) lowers inner's root level to 0.
+		if d := c.unify(outer, inner, k, nil, sp(2)); d != nil {
+			t.Fatalf("unify(outer, inner) failed: %v", d)
+		}
+		skVar := &spec.TVar{Name: lastSk, Kind: spec.Kind{Tag: spec.KindType}, Skolem: true}
+		if d := c.unify(inner, skVar, k, nil, sp(3)); d == nil || d.Code != spec.ErrEscape {
+			t.Fatalf("expected F4-ESCAPE unifying lowered inner meta with inner skolem, got %v", d)
+		}
+	})
+
+	// 2. Covariant Nat interval hull and Label reader-set Meet hull solving in subtype.go.
+	t.Run("2_covariant_nat_and_label_hull_solving", func(t *testing.T) {
+		c := newChecker(nil, realDeps, prof)
+		defer c.releaseAux()
+		k := newStaticEnv(nil)
+
+		// Nat hull: Range<5,10> <= Range<?lo,?hi> and Range<2,20> <= Range<?lo,?hi> -> Range<2,20>.
+		loMeta := c.freshMeta(spec.Kind{Tag: spec.KindNat})
+		hiMeta := c.freshMeta(spec.Kind{Tag: spec.KindNat})
+		target := &spec.TQuantity{
+			Dim:  spec.DimOne(),
+			Low:  spec.NatVar(fmt.Sprintf("?n%d", loMeta.ID)),
+			High: spec.NatVar(fmt.Sprintf("?n%d", hiMeta.ID)),
+		}
+		r1 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(5), High: spec.NatConst(10)}
+		r2 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(2), High: spec.NatConst(20)}
+		if _, _, d := c.isSubtype(r1, target, k, nil, sp(1)); d != nil {
+			t.Fatalf("first hull subtype failed: %v", d)
+		}
+		if _, _, d := c.isSubtype(r2, target, k, nil, sp(2)); d != nil {
+			t.Fatalf("second hull subtype failed: %v", d)
+		}
+		resolved := c.resolveType(target, k).(*spec.TQuantity)
+		if !resolved.Low.Equal(spec.NatConst(2)) || !resolved.High.Equal(spec.NatConst(20)) {
+			t.Fatalf("expected hull Range<2,20>, got %s", resolved)
+		}
+		// Hull [2,20] must NOT fit inside [3,15].
+		narrow := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(3), High: spec.NatConst(15)}
+		if _, _, d := c.isSubtype(target, narrow, k, nil, sp(3)); d == nil || d.Code != spec.ErrBound {
+			t.Fatalf("expected F4-BOUND for hull Range<2,20> <= Range<3,15>, got %v", d)
+		}
+
+		// Label hull: Bool@{alice,bob} <= Bool@?l and Bool@{alice,carol} <= Bool@?l -> Bool@{alice}.
+		lMeta := c.freshMeta(spec.Kind{Tag: spec.KindLabel})
+		targetLbl := &spec.TLabeled{
+			Inner: &spec.TPrim{Kind: spec.PrimBool},
+			Label: spec.VarLabel(fmt.Sprintf("?l%d", lMeta.ID)),
+		}
+		ab := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.SetLabel("alice", "bob")}
+		ac := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.SetLabel("alice", "carol")}
+		if _, _, d := c.isSubtype(ab, targetLbl, k, nil, sp(4)); d != nil {
+			t.Fatalf("first label hull subtype failed: %v", d)
+		}
+		if _, _, d := c.isSubtype(ac, targetLbl, k, nil, sp(5)); d != nil {
+			t.Fatalf("second label hull subtype failed: %v", d)
+		}
+		resLbl := c.resolveType(targetLbl, k).(*spec.TLabeled)
+		if !resLbl.Label.Equal(spec.SetLabel("alice")) {
+			t.Fatalf("expected label hull {alice}, got %s", resLbl.Label)
+		}
+		// {alice} must NOT flow to Public.
+		pubBool := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.PublicLabel()}
+		if _, _, d := c.isSubtype(targetLbl, pubBool, k, nil, sp(6)); d == nil || d.Code != spec.ErrFlow {
+			t.Fatalf("expected F4-FLOW for label hull {alice} <= Public, got %v", d)
+		}
+
+		// Rework regression 2a: compound Nat expression (N+1) consuming an unpinned Nat hull
+		// must pin ?N so a later bound cannot move ?N and invalidate earlier equalities/proofs.
+		// Trigger: f<N>(a: Int<0,N>, v: Vec<Bool,N+1>, b: Int<0,N>) with a=3, len(v)=4, b=10 -> F4-BOUND!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			nPlus1 := nVar.Add(spec.NatConst(1))
+			int0N := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			vecN1 := &spec.TSeq{Elem: &spec.TPrim{Kind: spec.PrimBool}, Low: nPlus1, High: nPlus1}
+
+			a3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(3), High: spec.NatConst(3)}
+			v4 := &spec.TSeq{Elem: &spec.TPrim{Kind: spec.PrimBool}, Low: spec.NatConst(4), High: spec.NatConst(4)}
+			b10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(10), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(a3, int0N, k, nil, sp(10)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?N> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(v4, vecN1, k, nil, sp(11)); d != nil {
+				t.Fatalf("v:Vec<Bool,4> <= Vec<Bool,?N+1> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0N, k, nil, sp(12)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND when b=10 tries to raise ?N after ?N+1 pinned ?N=3, got %v", d)
+			}
+			if got := c2.resolveNat(nVar, k); !got.Equal(spec.NatConst(3)) {
+				t.Fatalf("expected ?N to remain pinned at 3, got %s", got)
+			}
+		}
+
+		// Rework regression 2b: unifyNat on compound expression (?N+1 == 4) pins ?N so later b=10 fails F4-BOUND.
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			nPlus1 := nVar.Add(spec.NatConst(1))
+			int0N := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			a3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(3), High: spec.NatConst(3)}
+			b10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(10), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(a3, int0N, k, nil, sp(13)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?N> failed: %v", d)
+			}
+			if d := c2.unifyNat(spec.NatConst(4), nPlus1, k, nil, sp(14)); d != nil {
+				t.Fatalf("unifyNat(4, ?N+1) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0N, k, nil, sp(15)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND after unifyNat(4, ?N+1) pinned ?N=3, got %v", d)
+			}
+		}
+
+		// Rework regression 2c: Int<N+1,100> with c=5 after a=3 must pin ?N=3 so b=10 fails F4-BOUND
+		// (cannot accept 5 as Int<11,100>), and Fin check Range<0,?N> <= Fin<4> also pins ?N=3.
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			int0N := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			intN1_100 := &spec.TQuantity{Dim: spec.DimOne(), Low: nVar.Add(spec.NatConst(1)), High: spec.NatConst(100)}
+			a3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(3), High: spec.NatConst(3)}
+			c5 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(5), High: spec.NatConst(5)}
+			b10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(10), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(a3, int0N, k, nil, sp(16)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?N> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(c5, intN1_100, k, nil, sp(17)); d != nil {
+				t.Fatalf("c=5 <= Int<?N+1,100> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0N, k, nil, sp(18)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND when b=10 tries to raise ?N after c=5 <= Int<?N+1,100>, got %v", d)
+			}
+
+			// Fin check: Range<0,?M> <= Fin<4> pins ?M=3 so later 10 <= ?M fails F4-BOUND.
+			mMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			mVar := spec.NatVar(fmt.Sprintf("?n%d", mMeta.ID))
+			int0M := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: mVar}
+			if _, _, d := c2.isSubtype(a3, int0M, k, nil, sp(19)); d != nil {
+				t.Fatalf("a=3 <= Int<0,?M> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(int0M, &spec.TFin{N: spec.NatConst(4)}, k, nil, sp(20)); d != nil {
+				t.Fatalf("Int<0,?M> <= Fin<4> failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(b10, int0M, k, nil, sp(21)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND when b=10 tries to raise ?M after Int<0,?M> <= Fin<4>, got %v", d)
+			}
+		}
+
+		// Rework regression 2d: joinTypes baking an unpinned Label hull must pin it so a later
+		// Meet cannot narrow the hull below the already-returned wider reader set.
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			lm := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			lHull := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.VarLabel(fmt.Sprintf("?l%d", lm.ID))}
+			ab2 := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.SetLabel("alice", "bob")}
+			ac2 := &spec.TLabeled{Inner: &spec.TPrim{Kind: spec.PrimBool}, Label: spec.SetLabel("alice", "carol")}
+			if _, _, d := c2.isSubtype(ab2, lHull, k, nil, sp(22)); d != nil {
+				t.Fatalf("first label hull subtype failed: %v", d)
+			}
+			joined, d := c2.joinTypes(lHull, ab2, k, nil, sp(23))
+			if d != nil {
+				t.Fatalf("joinTypes on label hull failed: %v", d)
+			}
+			_, jLbl := spec.UnwrapLabel(joined)
+			if !jLbl.Equal(spec.SetLabel("alice", "bob")) {
+				t.Fatalf("expected joined label {alice,bob}, got %s", jLbl)
+			}
+			// Now ?l is pinned to {alice,bob}; narrowing with {alice,carol} must fail F4-FLOW!
+			if _, _, d := c2.isSubtype(ac2, lHull, k, nil, sp(24)); d == nil || d.Code != spec.ErrFlow {
+				t.Fatalf("expected F4-FLOW trying to narrow label hull after joinTypes baked {alice,bob}, got %v", d)
+			}
+		}
+
+		// Rework regression 2e (Defect 1): nested-meta hull pinning in constrainNatLeq Cases 1/2.
+		// 4-step sequence (Case 2 reading h.lower):
+		//   (1) ?M <= ?N; (2) 3 <= ?M; (3) ?N <= 5 (pins ?M=3); (4) 10 <= ?M -> F4-BOUND!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			mMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			mVar := spec.NatVar(fmt.Sprintf("?n%d", mMeta.ID))
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			rM := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: mVar}
+			rN := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			r3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(3)}
+			r5 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(5)}
+			r10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(rM, rN, k, nil, sp(25)); d != nil {
+				t.Fatalf("step 1 (?M <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r3, rM, k, nil, sp(26)); d != nil {
+				t.Fatalf("step 2 (3 <= ?M) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(rN, r5, k, nil, sp(27)); d != nil {
+				t.Fatalf("step 3 (?N <= 5) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r10, rM, k, nil, sp(28)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND on step 4 (10 <= ?M after ?N <= 5 pinned ?M=3), got %v", d)
+			}
+		}
+		// 4-step sequence (Case 1 reading h.upper):
+		//   (1) ?N <= ?M+1; (2) ?M <= 10; (3) 5 <= ?N (pins ?M=10); (4) ?M <= 2 -> F4-BOUND!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			mMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			mVar := spec.NatVar(fmt.Sprintf("?n%d", mMeta.ID))
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			loM := &spec.TQuantity{Dim: spec.DimOne(), Low: mVar, High: spec.NatConst(100)}
+			loMPlus1 := &spec.TQuantity{Dim: spec.DimOne(), Low: mVar.Add(spec.NatConst(1)), High: spec.NatConst(100)}
+			loN := &spec.TQuantity{Dim: spec.DimOne(), Low: nVar, High: spec.NatConst(100)}
+			lo10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(10), High: spec.NatConst(100)}
+			lo5 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(5), High: spec.NatConst(100)}
+			lo2 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(2), High: spec.NatConst(100)}
+
+			if _, _, d := c2.isSubtype(loMPlus1, loN, k, nil, sp(29)); d != nil {
+				t.Fatalf("step 1 (?N <= ?M+1) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(lo10, loM, k, nil, sp(30)); d != nil {
+				t.Fatalf("step 2 (?M <= 10) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(loN, lo5, k, nil, sp(31)); d != nil {
+				t.Fatalf("step 3 (5 <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(lo2, loM, k, nil, sp(32)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND on step 4 (?M <= 2 after 5 <= ?N pinned ?M=10), got %v", d)
+			}
+		}
+		// 4-step sequence (Case 1 reading h.lower):
+		//   (1) ?M <= ?N; (2) 5 <= ?M; (3) 3 <= ?N (pins ?M=5); (4) 10 <= ?M -> F4-BOUND!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			mMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			mVar := spec.NatVar(fmt.Sprintf("?n%d", mMeta.ID))
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			rM := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: mVar}
+			rN := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			r5 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(5)}
+			r3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(3)}
+			r10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(rM, rN, k, nil, sp(33)); d != nil {
+				t.Fatalf("step 1 (?M <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r5, rM, k, nil, sp(34)); d != nil {
+				t.Fatalf("step 2 (5 <= ?M) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r3, rN, k, nil, sp(35)); d != nil {
+				t.Fatalf("step 3 (3 <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r10, rM, k, nil, sp(36)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND on step 4 (10 <= ?M after 3 <= ?N pinned ?M=5), got %v", d)
+			}
+		}
+		// Exact 4-step Nat sequence from #103 (Case 1 reading h.lower, curLo <= lhsVal):
+		//   (1) ?M <= ?N; (2) 3 <= ?M; (3) 5 <= ?N (pins ?M=3); (4) 10 <= ?M -> F4-BOUND!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			mMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			nMeta := c2.freshMeta(spec.Kind{Tag: spec.KindNat})
+			mVar := spec.NatVar(fmt.Sprintf("?n%d", mMeta.ID))
+			nVar := spec.NatVar(fmt.Sprintf("?n%d", nMeta.ID))
+			rM := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: mVar}
+			rN := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: nVar}
+			r3 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(3)}
+			r5 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(5)}
+			r10 := &spec.TQuantity{Dim: spec.DimOne(), Low: spec.NatConst(0), High: spec.NatConst(10)}
+
+			if _, _, d := c2.isSubtype(rM, rN, k, nil, sp(45)); d != nil {
+				t.Fatalf("step 1 (?M <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r3, rM, k, nil, sp(46)); d != nil {
+				t.Fatalf("step 2 (3 <= ?M) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r5, rN, k, nil, sp(47)); d != nil {
+				t.Fatalf("step 3 (5 <= ?N) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(r10, rM, k, nil, sp(48)); d == nil || d.Code != spec.ErrBound {
+				t.Fatalf("expected F4-BOUND on step 4 (10 <= ?M after 5 <= ?N pinned ?M=3), got %v", d)
+			}
+		}
+
+		// Rework regression 2f (Defect 2): nested-meta hull pinning in constrainLabelFlow.
+		// 4-step sequence (subLbl hull branch checking h.sub <= supVal):
+		//   (1) Bool@?l1 <= Bool@?l2
+		//   (2) Bool@{alice,bob} <= Bool@?l1
+		//   (3) Bool@?l2 <= Bool@{alice}   (pins ?l1 = {alice,bob})
+		//   (4) Bool@{bob,carol} <= Bool@?l1 -> F4-FLOW!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			l1Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			l2Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			b := &spec.TPrim{Kind: spec.PrimBool}
+			tL1 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l1Meta.ID))}
+			tL2 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l2Meta.ID))}
+			tAB := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice", "bob")}
+			tA := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice")}
+			tBC := &spec.TLabeled{Inner: b, Label: spec.SetLabel("bob", "carol")}
+
+			if _, _, d := c2.isSubtype(tL1, tL2, k, nil, sp(37)); d != nil {
+				t.Fatalf("step 1 (Bool@?l1 <= Bool@?l2) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tAB, tL1, k, nil, sp(38)); d != nil {
+				t.Fatalf("step 2 (Bool@{alice,bob} <= Bool@?l1) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tL2, tA, k, nil, sp(39)); d != nil {
+				t.Fatalf("step 3 (Bool@?l2 <= Bool@{alice}) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tBC, tL1, k, nil, sp(40)); d == nil || d.Code != spec.ErrFlow {
+				t.Fatalf("expected F4-FLOW on step 4 (Bool@{bob,carol} <= Bool@?l1 after ?l2 <= {alice} pinned ?l1={alice,bob}), got %v", d)
+			}
+		}
+		// 4-step sequence (supLbl hull branch meeting h.sub with subVal):
+		//   (1) Bool@?l1 <= Bool@?l2
+		//   (2) Bool@{alice,bob} <= Bool@?l1
+		//   (3) Bool@{alice,carol} <= Bool@?l2 (pins ?l1 = {alice,bob})
+		//   (4) Bool@{bob,carol} <= Bool@?l1 -> F4-FLOW!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			l1Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			l2Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			b := &spec.TPrim{Kind: spec.PrimBool}
+			tL1 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l1Meta.ID))}
+			tL2 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l2Meta.ID))}
+			tAB := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice", "bob")}
+			tAC := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice", "carol")}
+			tBC := &spec.TLabeled{Inner: b, Label: spec.SetLabel("bob", "carol")}
+
+			if _, _, d := c2.isSubtype(tL1, tL2, k, nil, sp(41)); d != nil {
+				t.Fatalf("step 1 (Bool@?l1 <= Bool@?l2) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tAB, tL1, k, nil, sp(42)); d != nil {
+				t.Fatalf("step 2 (Bool@{alice,bob} <= Bool@?l1) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tAC, tL2, k, nil, sp(43)); d != nil {
+				t.Fatalf("step 3 (Bool@{alice,carol} <= Bool@?l2) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tBC, tL1, k, nil, sp(44)); d == nil || d.Code != spec.ErrFlow {
+				t.Fatalf("expected F4-FLOW on step 4 (Bool@{bob,carol} <= Bool@?l1 after ?l2 meet pinned ?l1={alice,bob}), got %v", d)
+			}
+		}
+		// Exact 4-step Label sequence from #103:
+		//   (1) Bool@?l1 <= Bool@?l2
+		//   (2) Bool@{alice,bob} <= Bool@?l1
+		//   (3) Bool@{alice,carol} <= Bool@?l2 (pins ?l1 = {alice,bob})
+		//   (4) Bool@{carol} <= Bool@?l1 -> F4-FLOW!
+		{
+			c2 := newChecker(nil, realDeps, prof)
+			defer c2.releaseAux()
+			l1Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			l2Meta := c2.freshMeta(spec.Kind{Tag: spec.KindLabel})
+			b := &spec.TPrim{Kind: spec.PrimBool}
+			tL1 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l1Meta.ID))}
+			tL2 := &spec.TLabeled{Inner: b, Label: spec.VarLabel(fmt.Sprintf("?l%d", l2Meta.ID))}
+			tAB := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice", "bob")}
+			tAC := &spec.TLabeled{Inner: b, Label: spec.SetLabel("alice", "carol")}
+			tC := &spec.TLabeled{Inner: b, Label: spec.SetLabel("carol")}
+
+			if _, _, d := c2.isSubtype(tL1, tL2, k, nil, sp(49)); d != nil {
+				t.Fatalf("step 1 (Bool@?l1 <= Bool@?l2) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tAB, tL1, k, nil, sp(50)); d != nil {
+				t.Fatalf("step 2 (Bool@{alice,bob} <= Bool@?l1) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tAC, tL2, k, nil, sp(51)); d != nil {
+				t.Fatalf("step 3 (Bool@{alice,carol} <= Bool@?l2) failed: %v", d)
+			}
+			if _, _, d := c2.isSubtype(tC, tL1, k, nil, sp(52)); d == nil || d.Code != spec.ErrFlow {
+				t.Fatalf("expected F4-FLOW on step 4 (Bool@{carol} <= Bool@?l1 after ?l2 meet pinned ?l1={alice,bob}), got %v", d)
+			}
+		}
+	})
+
+	// 3. DAG-budgeted alias expansion rejects exponential diamond aliases with F4-LIMIT in O(V+E).
+	t.Run("3_dag_budgeted_alias_bombs_F4_LIMIT", func(t *testing.T) {
+		// Parameterless diamond: A0 = Bool; Ai = (A_{i-1}, A_{i-1}) for i = 1..25 (2^25 leaves).
+		decls := []spec.Decl{
+			&spec.TypeDecl{Name: "A0", Body: namedT("Bool"), Span: sp(1)},
+		}
+		for i := 1; i <= 25; i++ {
+			prev := fmt.Sprintf("A%d", i-1)
+			decls = append(decls, &spec.TypeDecl{
+				Name: fmt.Sprintf("A%d", i),
+				Body: &spec.TupleTypeExpr{Elems: []spec.TypeExpr{namedT(prev), namedT(prev)}, Span: sp(i + 1)},
+				Span: sp(i + 1),
+			})
+		}
+		fPlain := &spec.File{Module: "alias_bomb_plain", Decls: decls}
+		if _, d := Check(fPlain, realDeps, prof); !d.HasCode(spec.ErrLimit) {
+			t.Fatalf("expected F4-LIMIT on parameterless diamond alias bomb, got: %s", d.Error())
+		}
+
+		// Parameterized diamond: type Pair<T: Type> = (T, T); P0 = Pair<Bool>; P_i = Pair<P_{i-1}> for i=1..20.
+		pdecls := []spec.Decl{
+			&spec.TypeDecl{
+				Name:   "Pair",
+				Params: []spec.BinderAST{binder("T", "Type")},
+				Body:   &spec.TupleTypeExpr{Elems: []spec.TypeExpr{namedT("T"), namedT("T")}, Span: sp(1)},
+				Span:   sp(1),
+			},
+			&spec.TypeDecl{Name: "P0", Body: namedT("Pair", argT(namedT("Bool"))), Span: sp(2)},
+		}
+		for i := 1; i <= 20; i++ {
+			prev := fmt.Sprintf("P%d", i-1)
+			pdecls = append(pdecls, &spec.TypeDecl{
+				Name: fmt.Sprintf("P%d", i),
+				Body: namedT("Pair", argT(namedT(prev))),
+				Span: sp(i + 2),
+			})
+		}
+		fParam := &spec.File{Module: "alias_bomb_param", Decls: pdecls}
+		if _, d := Check(fParam, realDeps, prof); !d.HasCode(spec.ErrLimit) {
+			t.Fatalf("expected F4-LIMIT on parameterized diamond alias bomb, got: %s", d.Error())
+		}
+	})
+
+	// 4. Cyclic nominal rejection through parameterized wrappers, opaque wrappers, and non-empty Vec.
+	t.Run("4_cyclic_nominal_wrappers_and_nonempty_vec_F4_TYPE", func(t *testing.T) {
+		fParamWrap := &spec.File{
+			Module: "cyc_param_wrap",
+			Decls: []spec.Decl{
+				&spec.RecordDecl{
+					Name:   "Box",
+					Params: []spec.BinderAST{binder("T", "Type")},
+					Fields: []spec.FieldAST{{Name: "v", Type: namedT("T")}},
+					Span:   sp(1),
+				},
+				&spec.RecordDecl{
+					Name:   "Loop",
+					Fields: []spec.FieldAST{{Name: "b", Type: namedT("Box", argT(namedT("Loop")))}},
+					Span:   sp(2),
+				},
+			},
+		}
+		assertReject(t, fParamWrap, prof, spec.ErrType)
+
+		fOpaqueWrap := &spec.File{
+			Module: "cyc_opaque_wrap",
+			Decls: []spec.Decl{
+				&spec.TypeDecl{Name: "Wrap", Opaque: true, Body: namedT("RecLoop"), Span: sp(1)},
+				&spec.RecordDecl{Name: "RecLoop", Fields: []spec.FieldAST{{Name: "w", Type: namedT("Wrap")}}, Span: sp(2)},
+			},
+		}
+		assertReject(t, fOpaqueWrap, prof, spec.ErrType)
+
+		fCyclicResult := &spec.File{
+			Module: "cyc_result",
+			Decls: []spec.Decl{
+				&spec.RecordDecl{
+					Name:   "BadRes",
+					Fields: []spec.FieldAST{{Name: "r", Type: namedT("Result", argT(namedT("BadRes")), argT(namedT("BadRes")))}},
+					Span:   sp(1),
+				},
+			},
+		}
+		assertReject(t, fCyclicResult, prof, spec.ErrType)
+
+		// Non-empty TSeq (Low >= 1) self-cycle rejected by checkNominalCycles with F4-TYPE,
+		// while empty-allowing TSeq (Low == 0) is well-founded and admitted.
+		cSeq := newChecker(&spec.File{
+			Module: "cyc_seq",
+			Decls:  []spec.Decl{&spec.RecordDecl{Name: "InfVec", Span: sp(1)}},
+		}, realDeps, prof)
+		defer cSeq.releaseAux()
+		infID := spec.NominalID{Module: "cyc_seq", Name: "InfVec"}
+		cSeq.recordDefs["InfVec"] = &spec.RecordDefIR{
+			ID: infID,
+			Fields: []spec.FieldIR{{
+				Name: "elems",
+				Type: &spec.TSeq{Elem: &spec.TNominal{ID: infID}, Low: spec.NatConst(1), High: spec.NatConst(1)},
+			}},
+			Span: sp(1),
+		}
+		cSeq.checkNominalCycles()
+		if !cSeq.diags.HasCode(spec.ErrType) {
+			t.Fatalf("expected F4-TYPE for non-empty Vec<InfVec, 1> cycle, got: %s", cSeq.diags.Error())
+		}
+		cSeqOK := newChecker(&spec.File{
+			Module: "cyc_seq_ok",
+			Decls:  []spec.Decl{&spec.RecordDecl{Name: "WinNode", Span: sp(1)}},
+		}, realDeps, prof)
+		defer cSeqOK.releaseAux()
+		okID := spec.NominalID{Module: "cyc_seq_ok", Name: "WinNode"}
+		cSeqOK.recordDefs["WinNode"] = &spec.RecordDefIR{
+			ID: okID,
+			Fields: []spec.FieldIR{{
+				Name: "kids",
+				Type: &spec.TSeq{Elem: &spec.TNominal{ID: okID}, Low: spec.NatConst(0), High: spec.NatConst(4)},
+			}},
+			Span: sp(1),
+		}
+		cSeqOK.checkNominalCycles()
+		if cSeqOK.diags.HasErrors() {
+			t.Fatalf("expected empty-allowing Window<WinNode, 4> to be well-founded, got: %s", cSeqOK.diags.Error())
+		}
+	})
+
+	// 5. Wired hooks in core.Check: CheckCausalGraph (F4-CAUSE), EvalCostExpr (F4-BUDGET), uses & sessions hooks.
+	t.Run("5_wired_cost_uses_sessions_hooks", func(t *testing.T) {
+		// Unrooted ambient-clock refrain -> F4-CAUSE via wired cost.Analyzer.CheckCausalGraph.
+		fUnrootedClock := &spec.File{
+			Module: "wired_clock_unrooted",
+			Decls: []spec.Decl{&spec.RefrainDecl{
+				Name:    "tick_only",
+				Ret:     namedT("Unit"),
+				Effects: &spec.EffectRowAST{Items: []spec.EffectAST{{Kind: "clock"}}},
+				Body:    []spec.Stmt{&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(2)}, Span: sp(2)}},
+				Span:    sp(1),
+			}},
+		}
+		if _, d := Check(fUnrootedClock, realDeps, prof); !d.HasCode(spec.ErrCause) {
+			t.Fatalf("expected F4-CAUSE for unrooted clock refrain, got: %s", d.Error())
+		}
+
+		// Rooted clock refrain (called from an exported external-root caller) -> admitted.
+		fRootedClock := &spec.File{
+			Module: "wired_clock_rooted",
+			Decls: []spec.Decl{
+				&spec.RefrainDecl{
+					Name:    "driver",
+					Export:  true,
+					Ret:     namedT("Unit"),
+					Effects: &spec.EffectRowAST{Items: []spec.EffectAST{{Kind: "clock"}}},
+					Body: []spec.Stmt{
+						&spec.ExprStmt{Expr: call("tick_worker"), Span: sp(2)},
+						&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(3)}, Span: sp(3)},
+					},
+					Span: sp(1),
+				},
+				&spec.RefrainDecl{
+					Name:    "tick_worker",
+					Ret:     namedT("Unit"),
+					Effects: &spec.EffectRowAST{Items: []spec.EffectAST{{Kind: "clock"}}},
+					Body:    []spec.Stmt{&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(5)}, Span: sp(5)}},
+					Span:    sp(4),
+				},
+			},
+		}
+		if _, d := Check(fRootedClock, realDeps, prof); d.HasErrors() {
+			t.Fatalf("expected rooted clock refrain to be admitted, got: %s", d.Error())
+		}
+
+		// Compact profile with repeat 5000 exceeds MaxExpandedSteps=4096 via wired EvalCostExpr + CheckAdmission.
+		fBudget := &spec.File{
+			Module: "wired_eval_cost_budget",
+			Decls: []spec.Decl{&spec.RefrainDecl{
+				Name: "too_many_steps",
+				Ret:  namedT("Unit"),
+				Body: []spec.Stmt{
+					&spec.RepeatStmt{
+						Count: &spec.NatAST{Op: "const", Value: "5000", Span: sp(2)},
+						Body: []spec.Stmt{
+							&spec.BindStmt{Pattern: &spec.WildPat{Span: sp(3)}, Value: intLit("1", ""), Span: sp(3)},
+						},
+						Span: sp(2),
+					},
+					&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(4)}, Span: sp(4)},
+				},
+				Span: sp(1),
+			}},
+		}
+		if _, d := Check(fBudget, realDeps, spec.CompactProfile()); !d.HasCode(spec.ErrBudget) {
+			t.Fatalf("expected F4-BUDGET from wired cost.EvalCostExpr + CheckAdmission, got: %s", d.Error())
+		}
+
+		// Wired sessions.HandlerContext rejects `previous` in threaded actor with F4-ROLE.
+		fThreadedPrev := &spec.File{
+			Module: "wired_sessions_threaded_prev",
+			Decls: []spec.Decl{
+				&spec.ActorDecl{
+					Role:    "worker",
+					Mode:    "threaded",
+					Threads: 2,
+					Handlers: []spec.HandlerAST{{
+						Act: "say",
+						Arg: "msg",
+						Body: []spec.Stmt{
+							&spec.BindStmt{Pattern: &spec.VarPat{Name: "p", Span: sp(2)}, Value: &spec.PreviousExpr{Sender: "worker", Span: sp(2)}, Span: sp(2)},
+							&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(3)}, Span: sp(3)},
+						},
+						Span: sp(2),
+					}},
+					Span: sp(1),
+				},
+			},
+		}
+		if _, d := Check(fThreadedPrev, realDeps, prof); !d.HasCode(spec.ErrRole) {
+			t.Fatalf("expected F4-ROLE for previous in threaded actor via wired sessions.HandlerContext, got: %s", d.Error())
+		}
+
+		// Wired uses.Checker rejects Credential captured by escaping closure -> F4-FLOW/F4-USE.
+		fCredClosure := &spec.File{
+			Module: "wired_uses_cred_closure",
+			Decls: []spec.Decl{&spec.RefrainDecl{
+				Name: "escape_cred",
+				Args: []spec.FieldAST{{Name: "cred", Type: namedT("Credential")}},
+				Ret: &spec.FnTypeExpr{
+					Ret:  namedT("Unit"),
+					Span: sp(1),
+				},
+				Body: []spec.Stmt{
+					&spec.ReturnStmt{
+						Value: &spec.ClosureExpr{
+							Ret: namedT("Unit"),
+							Stmts: []spec.Stmt{
+								&spec.BindStmt{Pattern: &spec.WildPat{Span: sp(2)}, Value: ident("cred"), Span: sp(2)},
+								&spec.ReturnStmt{Value: &spec.UnitLitExpr{Span: sp(3)}, Span: sp(3)},
+							},
+							Span: sp(2),
+						},
+						Span: sp(2),
+					},
+				},
+				Span: sp(1),
+			}},
+		}
+		if _, d := Check(fCredClosure, realDeps, prof); !d.HasErrors() {
+			t.Fatalf("expected error capturing Credential in escaping closure via wired uses hook, got nil")
+		}
+	})
+
+	// 6. Verify checkerAuxStore / releaseAux has zero memory leak across Check calls.
+	t.Run("6_checker_aux_store_zero_leak", func(t *testing.T) {
+		countAux := func() int {
+			n := 0
+			checkerAuxStore.Range(func(_, _ any) bool {
+				n++
+				return true
+			})
+			return n
+		}
+		before := countAux()
+
+		validFile := &spec.File{
+			Module: "aux_leak_ok",
+			Decls: []spec.Decl{
+				&spec.TypeDecl{Name: "AliasBool", Body: namedT("Bool"), Span: sp(1)},
+				&spec.RefrainDecl{
+					Name: "id_branch",
+					Args: []spec.FieldAST{
+						{Name: "flag", Type: namedT("Bool")},
+						{Name: "x", Type: namedT("Quantity", argRaw("One"), argN("1"), argN("3"))},
+					},
+					Ret: namedT("Quantity", argRaw("One"), argN("0"), argN("10")),
+					Body: []spec.Stmt{
+						&spec.IfStmt{
+							Cond: ident("flag"),
+							Then: []spec.Stmt{&spec.ReturnStmt{Value: ident("x"), Span: sp(3)}},
+							Else: []spec.Stmt{&spec.ReturnStmt{Value: intLit("5", ""), Span: sp(4)}},
+							Span: sp(2),
+						},
+					},
+					Span: sp(1),
+				},
+			},
+		}
+		errFile := &spec.File{
+			Module: "aux_leak_err",
+			Decls: []spec.Decl{&spec.RefrainDecl{
+				Name: "bad_ret",
+				Ret:  namedT("Bool"),
+				Body: []spec.Stmt{&spec.ReturnStmt{Value: intLit("1", ""), Span: sp(2)}},
+				Span: sp(1),
+			}},
+		}
+
+		for i := 0; i < 10; i++ {
+			if _, d := Check(nil, realDeps, prof); !d.HasErrors() {
+				t.Fatalf("expected nil file Check error")
+			}
+			if _, d := Check(validFile, realDeps, prof); d.HasErrors() {
+				t.Fatalf("expected validFile Check admit, got: %s", d.Error())
+			}
+			if _, d := Check(errFile, realDeps, prof); !d.HasErrors() {
+				t.Fatalf("expected errFile Check error")
+			}
+		}
+
+		after := countAux()
+		if after != before {
+			t.Fatalf("checkerAuxStore leaked entries across Check calls: before=%d after=%d", before, after)
+		}
+	})
 }

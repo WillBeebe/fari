@@ -68,17 +68,24 @@ func refSpecFnName(prefix string, d *refrainDecl, argReps []goRep) string {
 }
 
 type refCollector struct {
-	g       *tier1Go
-	inExec  bool
-	refMap  map[string]*refSpec
-	refList []*refSpec
+	g          *tier1Go
+	inExec     bool
+	refMap     map[string]*refSpec
+	refList    []*refSpec
+	inferStack []*refSpec
+	inferSet   map[string]bool
+	hasRetMap  map[string]bool
+	hitCycle   map[string]bool
 }
 
 func newRefCollector(g *tier1Go, inExec bool) *refCollector {
 	return &refCollector{
-		g:      g,
-		inExec: inExec,
-		refMap: map[string]*refSpec{},
+		g:         g,
+		inExec:    inExec,
+		refMap:    map[string]*refSpec{},
+		inferSet:  map[string]bool{},
+		hasRetMap: map[string]bool{},
+		hitCycle:  map[string]bool{},
 	}
 }
 
@@ -87,6 +94,8 @@ func (rc *refCollector) ensureSpec(d *refrainDecl, argReps []goRep) *refSpec {
 	if sp, ok := rc.refMap[key]; ok {
 		return sp
 	}
+	compStart := len(rc.refList)
+	isRoot := len(rc.inferStack) == 0
 	sp := &refSpec{
 		decl:    d,
 		argReps: slices.Clone(argReps),
@@ -95,12 +104,60 @@ func (rc *refCollector) ensureSpec(d *refrainDecl, argReps []goRep) *refSpec {
 		retRep:  repSlice,
 	}
 	rc.refMap[key] = sp
-	sp.retRep = rc.inferSpecReturn(sp)
+	rc.inferStack = append(rc.inferStack, sp)
+	rc.inferSet[key] = true
+	retRep, hasConcrete := rc.inferSpecReturn(sp)
+	sp.retRep = retRep
+	rc.hasRetMap[key] = hasConcrete
+	delete(rc.inferSet, key)
+	rc.inferStack = rc.inferStack[:len(rc.inferStack)-1]
 	rc.refList = append(rc.refList, sp)
+	if isRoot {
+		rc.refineComponent(rc.refList[compStart:])
+	}
 	return sp
 }
 
-func (rc *refCollector) inferSpecReturn(sp *refSpec) goRep {
+func (rc *refCollector) refineComponent(comp []*refSpec) {
+	if len(comp) == 0 {
+		return
+	}
+	needRefine := len(comp) > 1 || rc.hitCycle[comp[0].key] || comp[0].decl.recursive
+	if !needRefine {
+		if !rc.hasRetMap[comp[0].key] {
+			comp[0].retRep = repSlice
+		}
+		return
+	}
+	maxIters := len(comp)*2 + 2
+	for range maxIters {
+		changed := false
+		for _, cand := range comp {
+			nextRep, hasRet := rc.inferSpecPass(cand, false)
+			if !hasRet {
+				continue
+			}
+			if !rc.hasRetMap[cand.key] {
+				cand.retRep = nextRep
+				rc.hasRetMap[cand.key] = true
+				changed = true
+			} else if cand.retRep != repSlice && nextRep != cand.retRep {
+				cand.retRep = repSlice
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	for _, cand := range comp {
+		if !rc.hasRetMap[cand.key] {
+			cand.retRep = repSlice
+		}
+	}
+}
+
+func (rc *refCollector) inferSpecPass(sp *refSpec, selfUnknown bool) (goRep, bool) {
 	env := make(map[string]goRep, len(sp.decl.params))
 	consts := map[string]*expr{}
 	for i, pn := range sp.decl.params {
@@ -121,7 +178,7 @@ func (rc *refCollector) inferSpecReturn(sp *refSpec) goRep {
 			unified = repSlice
 		}
 	}
-	rc.walkSpecSeq(sp, sp.decl.body, env, consts, true, recordRet)
+	rc.walkSpecSeq(sp, sp.decl.body, env, consts, selfUnknown, recordRet)
 	if sp.decl.recourse != nil {
 		recEnv := maps.Clone(env)
 		recConsts := maps.Clone(consts)
@@ -129,40 +186,16 @@ func (rc *refCollector) inferSpecReturn(sp *refSpec) goRep {
 			recEnv[sp.decl.recourse.errVar] = repString
 			delete(recConsts, sp.decl.recourse.errVar)
 		}
-		rc.walkSpecSeq(sp, sp.decl.recourse.body, recEnv, recConsts, true, recordRet)
+		rc.walkSpecSeq(sp, sp.decl.recourse.body, recEnv, recConsts, selfUnknown, recordRet)
 	}
 	if !hasRet {
-		return repSlice
+		return repSlice, false
 	}
-	if sp.decl.recursive && unified != repSlice {
-		sp.retRep = unified
-		hasRet2 := false
-		var unified2 goRep
-		recordRet2 := func(r goRep, unknownSelf bool) {
-			if unknownSelf {
-				return
-			}
-			if !hasRet2 {
-				unified2 = r
-				hasRet2 = true
-			} else if unified2 != r {
-				unified2 = repSlice
-			}
-		}
-		rc.walkSpecSeq(sp, sp.decl.body, maps.Clone(env), maps.Clone(consts), false, recordRet2)
-		if sp.decl.recourse != nil {
-			recEnv := maps.Clone(env)
-			recConsts := maps.Clone(consts)
-			if sp.decl.recourse.errVar != "" {
-				recEnv[sp.decl.recourse.errVar] = repString
-			}
-			rc.walkSpecSeq(sp, sp.decl.recourse.body, recEnv, recConsts, false, recordRet2)
-		}
-		if hasRet2 && unified2 != unified {
-			return repSlice
-		}
-	}
-	return unified
+	return unified, true
+}
+
+func (rc *refCollector) inferSpecReturn(sp *refSpec) (goRep, bool) {
+	return rc.inferSpecPass(sp, true)
 }
 
 func (rc *refCollector) inferExpr(sp *refSpec, e *expr, env map[string]goRep, consts map[string]*expr, selfUnknown bool) (goRep, bool) {
@@ -268,7 +301,20 @@ func (rc *refCollector) inferExpr(sp *refSpec, e *expr, env map[string]goRep, co
 				}
 				return sp.retRep, false
 			}
+			if rc.inferSet[key] {
+				if sp != nil {
+					rc.hitCycle[sp.key] = true
+				}
+				rc.hitCycle[key] = true
+				if selfUnknown {
+					return repSlice, true
+				}
+				return rc.refMap[key].retRep, false
+			}
 			spec := rc.ensureSpec(target, argReps)
+			if selfUnknown && !rc.hasRetMap[key] {
+				return repSlice, true
+			}
 			return spec.retRep, false
 		}
 		return repSlice, false

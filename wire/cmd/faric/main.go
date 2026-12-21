@@ -39,9 +39,10 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
        faric swift [-namespace Name] [-o file.swift] file.fari
        faric js [-format esm|cjs|iife] [-global Name] [-dts [file.d.ts]] [-jsdoc] [-table] [-sourcemap] [-o file.mjs] file.fari
        faric python|py [-package name] [-stubs] [-async] [-route-adapter wsgi|asgi|http] [-optimize-table] [-o file.py] file.fari
-       faric web [-css file.fari] [-o server.go] file.fari
+       faric web [-mode ssr|hydrate|spa|embed] [-runtime js|wasm|hybrid] [-css file.fari] [-single-file] [-sourcemap] [-outdir dir] [-package name] [-o server.go|app.html] file.fari
        faric table [-o file.json] file.fari
-       faric game [-package name] [-o file.js|file.go] file.fari
+       faric game [-package name | -python | -format cjs|esm [-dts[=file.d.ts]]] [-o file.js|file.mjs|file.go|file.py] file.fari
+       faric audio-worklet [-processor name] [-o fari-audio-worklet.mjs]
        faric canvas [-o file.js] file.fari
        faric animation [-o file.js] file.fari
        faric go [-trace] [-o file.go] file.fari
@@ -79,6 +80,16 @@ func command(args []string) (err error) {
 		} else {
 			return err
 		}
+	case "web":
+		if err := runWebCommand(args[1:], os.Stdout, os.Stderr); errors.Is(err, flag.ErrHelp) {
+			return nil
+		} else {
+			return err
+		}
+	case "game":
+		return RunGameCommand(args[1:], os.Stdout, os.Stderr)
+	case "audio-worklet":
+		return RunAudioWorkletCommand(args[1:], os.Stdout, os.Stderr)
 	}
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var decision string
@@ -126,8 +137,6 @@ func command(args []string) (err error) {
 		fs.StringVar(&library.Package, "package", "", "emit an importable Go package")
 		fs.StringVar(&library.Function, "func", "Run", "Go library function name")
 		fs.StringVar(&library.Route, "route", "", "Fari route to return from the Go function")
-	} else if op == "game" {
-		fs.StringVar(&library.Package, "package", "", "emit an importable Go package instead of JavaScript")
 	}
 	target := "both"
 	if op == "build" || op == "run" {
@@ -137,9 +146,9 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "interface", "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "web", "table", "canvas", "animation", "game":
+	case "interface", "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "table", "canvas", "animation":
 		fs.StringVar(&output, "o", "", "output path")
-		if op == "web" || op == "build" {
+		if op == "build" {
 			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
 				if strings.TrimSpace(v) == "" {
 					return errors.New("empty -css path")
@@ -373,15 +382,9 @@ func command(args []string) (err error) {
 		}
 		fmt.Println(file, "OK")
 		return nil
-	case "canvas", "animation", "game":
+	case "canvas", "animation":
 		var generated []byte
-		ext := ".js"
-		if op == "game" && libraryMode {
-			generated, err = compiler.CompileGameGo(src, library.Package)
-			ext = ".go"
-		} else if op == "game" {
-			generated, err = compiler.CompileGame(src)
-		} else if op == "canvas" {
+		if op == "canvas" {
 			generated, err = compiler.CompileCanvas(src)
 		} else {
 			generated, err = compiler.CompileAnimation(src)
@@ -389,7 +392,7 @@ func command(args []string) (err error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
-		return writeCodeOutput(output, ext, generated, 0600)
+		return writeCodeOutput(output, ".js", generated, 0600)
 	case "explain":
 		var rep spec.ExplainReport
 		if linked != nil {
@@ -415,16 +418,6 @@ func command(args []string) (err error) {
 		}
 		_, err = io.WriteString(os.Stdout, fari4.FormatExplain(rep))
 		return err
-	case "web":
-		cssBytes, err := resolveWebCSS(file, src, cssFiles)
-		if err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-		generated, err := compiler.CompileWeb(src, cssBytes)
-		if err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-		return writeCodeOutput(output, ".go", generated, 0600)
 	case "css":
 		generated, err := compiler.CompileCSS(src)
 		if err != nil {

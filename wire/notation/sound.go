@@ -1,6 +1,9 @@
 package notation
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // A sound lasts four milliseconds in 32 kHz signed PCM.
 const (
@@ -57,7 +60,28 @@ func soundTable() [MaxSymbol64 + 1]Sound {
 	return sounds
 }
 
-var sounds = soundTable()
+var (
+	sounds              = soundTable()
+	soundIndex          = buildSoundIndex(sounds)
+	errUnrecognizedSound = errors.New("unrecognized Fari sound")
+)
+
+func soundSlotHash(s *Sound) uint8 {
+	h := uint32(uint16(s[17]))*0x9e3779b1 ^ uint32(uint16(s[53]))*0x85ebca6b ^ uint32(uint16(s[91]))*0xc2b2ae35
+	return uint8(h >> 24)
+}
+
+func buildSoundIndex(table [MaxSymbol64 + 1]Sound) [256]uint8 {
+	var idx [256]uint8
+	for i := range table {
+		h := soundSlotHash(&table[i])
+		for idx[h] != 0 {
+			h++
+		}
+		idx[h] = uint8(i + 1)
+	}
+	return idx
+}
 
 // SoundOf and Sound.Symbol are exact inverses for all 64 Fari symbols.
 func SoundOf(symbol uint16) (Sound, error) {
@@ -69,10 +93,16 @@ func SoundOf(symbol uint16) (Sound, error) {
 
 // Symbol decodes a canonical cell. Resampling or editing the cell invalidates it.
 func (s Sound) Symbol() (uint16, error) {
-	for i, wave := range sounds {
-		if s == wave {
-			return uint16(i), nil
+	h := soundSlotHash(&s)
+	for {
+		slot := soundIndex[h]
+		if slot == 0 {
+			return 0, errUnrecognizedSound
 		}
+		sym := uint16(slot - 1)
+		if s == sounds[sym] {
+			return sym, nil
+		}
+		h++
 	}
-	return 0, fmt.Errorf("unrecognized Fari sound")
 }

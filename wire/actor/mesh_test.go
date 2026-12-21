@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -306,5 +307,94 @@ func TestMeshPairCancellation(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestGroupAwaitBoundedGoroutines(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	m, err := NewMeshV1(ctx, meshTestDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.Spawn("lead", meshEcho); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AddPool("workers", 4); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	if err := m.SpawnPoolWith("choir", 64, SpawnOptions{Pool: "workers", Threads: 4}, func(ctx context.Context, msg Message) (Reply, error) {
+		<-gate
+		return Reply{Kind: "echo", Tokens: msg.Receipt.Tokens, Line: 1}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gf, err := m.SendGroup("lead", "choir", "round", "say", []uint16{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := runtime.NumGoroutine()
+	done := make(chan error, 1)
+	go func() {
+		_, err := gf.AwaitAll(ctx, 5*time.Second)
+		done <- err
+	}()
+	time.Sleep(10 * time.Millisecond)
+	during := runtime.NumGoroutine()
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if delta := during - before; delta > 16 {
+		t.Fatalf("AwaitAll spawned %d goroutines for 64 members (want bounded <= 16)", delta)
+	}
+}
+
+func BenchmarkGroupAwait(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		any  bool
+	}{
+		{"AwaitAll_32", false},
+		{"AwaitAny_32", true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			ctx := b.Context()
+			m, err := NewMeshV1(ctx, meshTestDigest)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer m.Close()
+			if err := m.Spawn("lead", meshEcho); err != nil {
+				b.Fatal(err)
+			}
+			if err := m.AddPool("tp", 8); err != nil {
+				b.Fatal(err)
+			}
+			if err := m.SpawnPoolWith("choir", 32, SpawnOptions{Pool: "tp", Threads: 8}, meshEcho); err != nil {
+				b.Fatal(err)
+			}
+			tokens := []uint16{1, 2, 3, 4}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				ticket := fmt.Sprintf("r%d", i)
+				gf, err := m.SendGroup("lead", "choir", ticket, "say", tokens)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if tc.any {
+					if _, err := gf.AwaitAny(ctx, 5*time.Second); err != nil {
+						b.Fatal(err)
+					}
+				} else {
+					if _, err := gf.AwaitAll(ctx, 5*time.Second); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
 	}
 }

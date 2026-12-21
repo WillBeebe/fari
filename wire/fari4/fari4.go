@@ -201,7 +201,7 @@ func checkWithProfile(src []byte, name string, prof spec.Profile, admit func(*sp
 func CheckResolved(file *spec.File, p spec.Profile, imports []spec.RefrainIR) (*spec.ModuleIR, error) {
 	normalizeProtocolCitations(file)
 	deps := DefaultDeps()
-	mod, checkDiags := core.CheckWithImports(file, deps, p, imports)
+	mod, checkDiags := core.CheckWithImportedRefrains(file, deps, p, imports)
 	if checkDiags.HasErrors() {
 		return nil, checkDiags.Err()
 	}

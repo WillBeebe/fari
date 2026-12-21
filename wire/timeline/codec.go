@@ -269,6 +269,79 @@ func EncodeV2(events []Event) ([]byte, error) { return encode(events, true, fals
 // non-empty. An empty block is encoded as four zero bytes.
 func EncodeV3(events []Event) ([]byte, error) { return encode(events, true, true) }
 
+// encodeOrRaw selects Gorilla (FTM2/FTM3) or Raw (FTR1/FTR2) in one pass,
+// bailing out of Gorilla bit-packing as soon as output reaches 32*len(events).
+func encodeOrRaw(events []Event, wide bool) (version string, blob []byte, err error) {
+	version, rawVersion := "FTM2", "FTR1"
+	countSize := 2
+	if wide {
+		version, rawVersion = "FTM3", "FTR2"
+		if len(events) > MaxBlockV1 {
+			return "", nil, errSizeV1
+		}
+		if len(events) == 0 {
+			return version, make([]byte, 4), nil
+		}
+		countSize = 4
+	} else if len(events) == 0 || len(events) > MaxBlock {
+		return "", nil, errSize
+	}
+	prev := events[0]
+	if !prev.valid() {
+		return "", nil, errEvent
+	}
+	// A single event's Gorilla header (34 or 36 bytes) always exceeds 32 raw bytes.
+	if len(events) == 1 {
+		return rawVersion, Raw(events), nil
+	}
+	rawLimit := 32 * len(events)
+	hdr := countSize + 32
+	buf := make([]byte, hdr, min(rawLimit, hdr+(len(events)-1)*8))
+	if wide {
+		binary.BigEndian.PutUint32(buf, uint32(len(events)))
+	} else {
+		binary.BigEndian.PutUint16(buf, uint16(len(events)))
+	}
+	binary.BigEndian.PutUint64(buf[countSize:], prev.Time)
+	binary.BigEndian.PutUint64(buf[countSize+8:], prev.Observation)
+	binary.BigEndian.PutUint64(buf[countSize+16:], prev.Decision)
+	binary.BigEndian.PutUint64(buf[countSize+24:], math.Float64bits(prev.Confidence))
+	w := bitWriter{dst: buf}
+	var obs, decision, confidence window
+	var lastDelta int64
+	for i := 1; i < len(events); i++ {
+		e := events[i]
+		if !e.valid() || e.Time < prev.Time {
+			return "", nil, errEvent
+		}
+		if len(w.dst)+int((w.used+7)/8) >= rawLimit {
+			for j := i + 1; j < len(events); j++ {
+				if !events[j].valid() || events[j].Time < e.Time {
+					return "", nil, errEvent
+				}
+				e = events[j]
+			}
+			return rawVersion, Raw(events), nil
+		}
+		delta := int64(e.Time - prev.Time)
+		if i == 1 {
+			w.put(uint64(delta), 63)
+		} else {
+			w.clock(delta-lastDelta, true)
+		}
+		lastDelta = delta
+		w.xor(e.Observation^prev.Observation, &obs)
+		w.xor(e.Decision^prev.Decision, &decision)
+		w.xor(math.Float64bits(e.Confidence)^math.Float64bits(prev.Confidence), &confidence)
+		prev = e
+	}
+	blob = w.finish()
+	if len(blob) >= rawLimit {
+		return rawVersion, Raw(events), nil
+	}
+	return version, blob, nil
+}
+
 func encode(events []Event, v2, wide bool) ([]byte, error) {
 	countSize := 2
 	if wide {

@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -279,7 +280,385 @@ func satBig(v, sat *big.Int) *big.Int {
 	return new(big.Int).Set(v)
 }
 
-const maxSumUnroll uint64 = 65536
+const (
+	// Shared evaluation step budget across an entire EvalCostExpr call tree
+	// so nested symbolic CostSums cannot cause exponential blowup.
+	maxCostEvalSteps = 4096
+	// Maximum univariate polynomial degree supported by closed-form Faulhaber summation.
+	maxFaulhaberDegree = 16
+	// Small budgeted fallback unroll cap used only for non-polynomial bodies (e.g. index-dependent CostMax).
+	smallFallbackUnroll uint64 = 256
+)
+
+var (
+	bernoulliOnce sync.Once
+	bernoulliNums []*big.Rat
+)
+
+// initBernoulli precomputes first Bernoulli numbers B_0 .. B_{maxFaulhaberDegree+1}
+// with B_1 = -1/2 for exact Faulhaber summation sum_{i=0}^{N-1} i^d.
+func initBernoulli() {
+	bernoulliOnce.Do(func() {
+		n := maxFaulhaberDegree + 2
+		bernoulliNums = make([]*big.Rat, n)
+		bernoulliNums[0] = big.NewRat(1, 1)
+		for m := 1; m < n; m++ {
+			sum := new(big.Rat)
+			for k := 0; k < m; k++ {
+				binom := new(big.Int).Binomial(int64(m+1), int64(k))
+				term := new(big.Rat).Mul(new(big.Rat).SetInt(binom), bernoulliNums[k])
+				sum.Add(sum, term)
+			}
+			sum.Neg(sum)
+			sum.Quo(sum, big.NewRat(int64(m+1), 1))
+			bernoulliNums[m] = sum
+		}
+	})
+}
+
+// ratPoly represents sum_{d=0}^{len-1} coeffs[d] * x^d with exact rational coefficients.
+type ratPoly []*big.Rat
+
+func trimRatPoly(p ratPoly) ratPoly {
+	for len(p) > 0 && (p[len(p)-1] == nil || p[len(p)-1].Sign() == 0) {
+		p = p[:len(p)-1]
+	}
+	return p
+}
+
+func ratPolyConst(v *big.Int) ratPoly {
+	if v == nil || v.Sign() == 0 {
+		return nil
+	}
+	return ratPoly{new(big.Rat).SetInt(v)}
+}
+
+func ratPolyAdd(a, b ratPoly) ratPoly {
+	n := len(a)
+	if len(b) > n {
+		n = len(b)
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make(ratPoly, n)
+	for i := 0; i < n; i++ {
+		r := new(big.Rat)
+		if i < len(a) && a[i] != nil {
+			r.Add(r, a[i])
+		}
+		if i < len(b) && b[i] != nil {
+			r.Add(r, b[i])
+		}
+		out[i] = r
+	}
+	return trimRatPoly(out)
+}
+
+func ratPolyScale(p ratPoly, c *big.Rat) ratPoly {
+	if len(p) == 0 || c == nil || c.Sign() == 0 {
+		return nil
+	}
+	out := make(ratPoly, len(p))
+	for i, coeff := range p {
+		if coeff != nil && coeff.Sign() != 0 {
+			out[i] = new(big.Rat).Mul(coeff, c)
+		} else {
+			out[i] = new(big.Rat)
+		}
+	}
+	return trimRatPoly(out)
+}
+
+func ratPolyMul(a, b ratPoly, maxDeg int) (ratPoly, bool) {
+	a = trimRatPoly(a)
+	b = trimRatPoly(b)
+	if len(a) == 0 || len(b) == 0 {
+		return nil, true
+	}
+	deg := (len(a) - 1) + (len(b) - 1)
+	if deg > maxDeg {
+		return nil, false
+	}
+	out := make(ratPoly, deg+1)
+	for i := range out {
+		out[i] = new(big.Rat)
+	}
+	tmp := new(big.Rat)
+	for i, ca := range a {
+		if ca == nil || ca.Sign() == 0 {
+			continue
+		}
+		for j, cb := range b {
+			if cb == nil || cb.Sign() == 0 {
+				continue
+			}
+			tmp.Mul(ca, cb)
+			out[i+j].Add(out[i+j], tmp)
+		}
+	}
+	return trimRatPoly(out), true
+}
+
+// ratPolyCompose returns outer(inner(x)) via Horner's method.
+func ratPolyCompose(outer, inner ratPoly, maxDeg int) (ratPoly, bool) {
+	outer = trimRatPoly(outer)
+	inner = trimRatPoly(inner)
+	if len(outer) == 0 {
+		return nil, true
+	}
+	if len(outer) == 1 {
+		return ratPoly{new(big.Rat).Set(outer[0])}, true
+	}
+	if (len(outer)-1)*max(0, len(inner)-1) > maxDeg {
+		return nil, false
+	}
+	acc := ratPoly{new(big.Rat).Set(outer[len(outer)-1])}
+	for i := len(outer) - 2; i >= 0; i-- {
+		var ok bool
+		acc, ok = ratPolyMul(acc, inner, maxDeg)
+		if !ok {
+			return nil, false
+		}
+		if outer[i] != nil && outer[i].Sign() != 0 {
+			acc = ratPolyAdd(acc, ratPoly{new(big.Rat).Set(outer[i])})
+		}
+	}
+	return trimRatPoly(acc), true
+}
+
+// faulhaberPowerPoly returns the closed-form polynomial S_d(N) = sum_{i=0}^{N-1} i^d.
+func faulhaberPowerPoly(d int) ratPoly {
+	initBernoulli()
+	out := make(ratPoly, d+2)
+	for i := range out {
+		out[i] = new(big.Rat)
+	}
+	invD1 := big.NewRat(1, int64(d+1))
+	for k := 0; k <= d; k++ {
+		bk := bernoulliNums[k]
+		if bk.Sign() == 0 {
+			continue
+		}
+		binom := new(big.Int).Binomial(int64(d+1), int64(k))
+		c := new(big.Rat).SetInt(binom)
+		c.Mul(c, bk)
+		c.Mul(c, invD1)
+		out[d+1-k].Add(out[d+1-k], c)
+	}
+	return trimRatPoly(out)
+}
+
+// faulhaberSumPoly returns R(N) = sum_{i=0}^{N-1} P(i) in closed form.
+func faulhaberSumPoly(p ratPoly, maxDeg int) (ratPoly, bool) {
+	p = trimRatPoly(p)
+	if len(p) == 0 {
+		return nil, true
+	}
+	if len(p) > maxDeg {
+		return nil, false
+	}
+	var acc ratPoly
+	for d, c := range p {
+		if c == nil || c.Sign() == 0 {
+			continue
+		}
+		sd := faulhaberPowerPoly(d)
+		acc = ratPolyAdd(acc, ratPolyScale(sd, c))
+	}
+	return trimRatPoly(acc), true
+}
+
+// evalRatPolyAtInt evaluates p(n) via Horner's method and returns the exact integer result.
+func evalRatPolyAtInt(p ratPoly, n *big.Int) (*big.Int, bool) {
+	p = trimRatPoly(p)
+	if len(p) == 0 {
+		return big.NewInt(0), true
+	}
+	nr := new(big.Rat).SetInt(n)
+	acc := new(big.Rat).Set(p[len(p)-1])
+	for i := len(p) - 2; i >= 0; i-- {
+		acc.Mul(acc, nr)
+		if p[i] != nil {
+			acc.Add(acc, p[i])
+		}
+	}
+	if !acc.IsInt() {
+		return nil, false
+	}
+	return new(big.Int).Set(acc.Num()), true
+}
+
+func exprMentionsFreeVar(expr spec.CostExpr, name string) bool {
+	switch expr.Tag {
+	case spec.CostVar:
+		return expr.Var == name
+	case spec.CostAdd, spec.CostMul, spec.CostMax:
+		for _, ch := range expr.Children {
+			if exprMentionsFreeVar(ch, name) {
+				return true
+			}
+		}
+	case spec.CostSum:
+		if expr.Limit != nil && exprMentionsFreeVar(*expr.Limit, name) {
+			return true
+		}
+		if expr.BoundVar != name {
+			for _, ch := range expr.Children {
+				if exprMentionsFreeVar(ch, name) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// extractPolyExpr attempts to represent expr as a univariate polynomial in
+// varName under pointEnv (where all non-varName free variables are concrete
+// integers), charging every node against the shared step budget.
+func extractPolyExpr(expr spec.CostExpr, varName string, pointEnv map[string]*big.Int, budget *int) (ratPoly, bool) {
+	if *budget <= 0 {
+		return nil, false
+	}
+	*budget--
+
+	switch expr.Tag {
+	case spec.CostConst:
+		return ratPolyConst(nonNegBig(expr.Const)), true
+
+	case spec.CostVar:
+		if expr.Var == varName {
+			return ratPoly{big.NewRat(0, 1), big.NewRat(1, 1)}, true
+		}
+		if v, ok := pointEnv[expr.Var]; ok && v != nil {
+			return ratPolyConst(v), true
+		}
+		return nil, false
+
+	case spec.CostAdd:
+		var acc ratPoly
+		for _, ch := range expr.Children {
+			p, ok := extractPolyExpr(ch, varName, pointEnv, budget)
+			if !ok {
+				return nil, false
+			}
+			acc = ratPolyAdd(acc, p)
+		}
+		return acc, true
+
+	case spec.CostMul:
+		acc := ratPolyConst(big.NewInt(1))
+		for _, ch := range expr.Children {
+			p, ok := extractPolyExpr(ch, varName, pointEnv, budget)
+			if !ok {
+				// If a later factor is identically zero, 0 * anything == 0.
+				for _, rest := range expr.Children {
+					if rest.Tag == spec.CostConst && nonNegBig(rest.Const).Sign() == 0 {
+						return nil, true
+					}
+				}
+				return nil, false
+			}
+			if len(p) == 0 {
+				return nil, true
+			}
+			var mulOK bool
+			acc, mulOK = ratPolyMul(acc, p, maxFaulhaberDegree)
+			if !mulOK {
+				return nil, false
+			}
+		}
+		return acc, true
+
+	case spec.CostMax:
+		if len(expr.Children) == 0 {
+			return nil, true
+		}
+		var maxVal *big.Int
+		for _, ch := range expr.Children {
+			p, ok := extractPolyExpr(ch, varName, pointEnv, budget)
+			if !ok || len(p) > 1 {
+				return nil, false
+			}
+			var v *big.Int
+			if len(p) == 0 {
+				v = big.NewInt(0)
+			} else if p[0].IsInt() {
+				v = p[0].Num()
+			} else {
+				return nil, false
+			}
+			if maxVal == nil || v.Cmp(maxVal) > 0 {
+				maxVal = new(big.Int).Set(v)
+			}
+		}
+		return ratPolyConst(maxVal), true
+
+	case spec.CostSum:
+		if expr.Limit == nil || len(expr.Children) == 0 {
+			return nil, true
+		}
+		limPoly, ok := extractPolyExpr(*expr.Limit, varName, pointEnv, budget)
+		if !ok {
+			return nil, false
+		}
+		if len(limPoly) == 0 {
+			return nil, true
+		}
+		body := expr.Children[0]
+		// If varName does not appear free in the inner body, extract body as a
+		// polynomial in BoundVar, apply Faulhaber's formula, and compose with limPoly.
+		if expr.BoundVar == varName || !exprMentionsFreeVar(body, varName) {
+			innerPoly, okBody := extractPolyExpr(body, expr.BoundVar, pointEnv, budget)
+			if !okBody {
+				return nil, false
+			}
+			sumPoly, okSum := faulhaberSumPoly(innerPoly, maxFaulhaberDegree)
+			if !okSum {
+				return nil, false
+			}
+			return ratPolyCompose(sumPoly, limPoly, maxFaulhaberDegree)
+		}
+		return nil, false
+
+	default:
+		return nil, false
+	}
+}
+
+// evalFaulhaberCapped evaluates sum_{i=0}^{limit-1} bodyPoly(i) via Faulhaber's
+// closed-form polynomial formula, saturating cleanly at bound without computing
+// huge powers when limit exceeds bound + deg(bodyPoly) + 1.
+func evalFaulhaberCapped(bodyPoly ratPoly, limit, bound *big.Int) (val *big.Int, exceeded bool, ok bool) {
+	bodyPoly = trimRatPoly(bodyPoly)
+	if len(bodyPoly) == 0 || limit == nil || limit.Sign() <= 0 {
+		return big.NewInt(0), false, true
+	}
+	// Since every CostExpr takes nonnegative integer values on nonnegative integer i,
+	// a nonzero polynomial of degree d has at most d roots, so for limit >= bound+d+1
+	// at least bound+1 terms are >= 1, guaranteeing sum >= bound+1 > bound.
+	deg := len(bodyPoly) - 1
+	thresh := new(big.Int).Add(bound, big.NewInt(int64(deg+1)))
+	if limit.Cmp(thresh) >= 0 {
+		return new(big.Int).Set(bound), true, true
+	}
+	sumPoly, okSum := faulhaberSumPoly(bodyPoly, maxFaulhaberDegree+1)
+	if !okSum {
+		return nil, false, false
+	}
+	res, okEval := evalRatPolyAtInt(sumPoly, limit)
+	if !okEval {
+		return nil, false, false
+	}
+	if res.Sign() < 0 {
+		res.SetInt64(0)
+	}
+	if res.Cmp(bound) > 0 {
+		return new(big.Int).Set(bound), true, true
+	}
+	return res, false, true
+}
 
 // exactInterval tracks a nonnegative interval [low, high] where unboundedHigh
 // represents +infinity. When evaluating with a bound B >= 1, low is clamped to
@@ -382,7 +761,8 @@ func EvalCostExpr(expr spec.CostExpr, env map[string]Interval, cap uint64) Inter
 		exactEnv[k] = exactInterval{low: lo, high: hi}
 	}
 
-	res := evalCostExprExact(expr, exactEnv, sat)
+	budget := maxCostEvalSteps
+	res := evalCostExprExact(expr, exactEnv, sat, &budget)
 	lo := satBig(res.low, sat)
 	if res.unboundedHigh {
 		return Interval{Low: lo, High: new(big.Int).Set(sat)}
@@ -390,7 +770,12 @@ func EvalCostExpr(expr spec.CostExpr, env map[string]Interval, cap uint64) Inter
 	return Interval{Low: lo, High: satBig(res.high, sat)}
 }
 
-func evalCostExprExact(expr spec.CostExpr, env map[string]exactInterval, bound *big.Int) exactInterval {
+func evalCostExprExact(expr spec.CostExpr, env map[string]exactInterval, bound *big.Int, budget *int) exactInterval {
+	if *budget <= 0 {
+		return exactInterval{low: big.NewInt(0), unboundedHigh: true}
+	}
+	*budget--
+
 	switch expr.Tag {
 	case spec.CostConst:
 		v := nonNegBig(expr.Const)
@@ -406,14 +791,14 @@ func evalCostExprExact(expr spec.CostExpr, env map[string]exactInterval, bound *
 	case spec.CostAdd:
 		acc := exactInterval{low: big.NewInt(0), high: big.NewInt(0)}
 		for _, ch := range expr.Children {
-			acc = addExact(acc, evalCostExprExact(ch, env, bound), bound)
+			acc = addExact(acc, evalCostExprExact(ch, env, bound, budget), bound)
 		}
 		return acc
 
 	case spec.CostMul:
 		acc := exactInterval{low: big.NewInt(1), high: big.NewInt(1)}
 		for _, ch := range expr.Children {
-			acc = mulExact(acc, evalCostExprExact(ch, env, bound), bound)
+			acc = mulExact(acc, evalCostExprExact(ch, env, bound, budget), bound)
 		}
 		return acc.clamp(bound)
 
@@ -421,9 +806,9 @@ func evalCostExprExact(expr spec.CostExpr, env map[string]exactInterval, bound *
 		if len(expr.Children) == 0 {
 			return exactInterval{low: big.NewInt(0), high: big.NewInt(0)}
 		}
-		acc := evalCostExprExact(expr.Children[0], env, bound)
+		acc := evalCostExprExact(expr.Children[0], env, bound, budget)
 		for _, ch := range expr.Children[1:] {
-			acc = maxExact(acc, evalCostExprExact(ch, env, bound), bound)
+			acc = maxExact(acc, evalCostExprExact(ch, env, bound, budget), bound)
 		}
 		return acc
 
@@ -432,37 +817,101 @@ func evalCostExprExact(expr spec.CostExpr, env map[string]exactInterval, bound *
 		if expr.Limit == nil || len(expr.Children) == 0 {
 			return exactInterval{low: big.NewInt(0), high: big.NewInt(0)}
 		}
-		// Do not prematurely saturate Limit at bound when bound <= maxSumUnroll;
-		// ensure we can distinguish every exact limit up to maxSumUnroll from > maxSumUnroll.
-		limitBound := new(big.Int).SetUint64(maxSumUnroll + 1)
-		if bound.Cmp(limitBound) > 0 {
-			limitBound = new(big.Int).Set(bound)
+		// Evaluate Limit with a bound strictly above bound+maxFaulhaberDegree+2 (and uint64 max)
+		// so limits are never prematurely saturated before Faulhaber summation.
+		limitBound := new(big.Int).SetUint64(math.MaxUint64)
+		limitBound.Add(limitBound, big.NewInt(2))
+		minLim := new(big.Int).Add(bound, big.NewInt(int64(maxFaulhaberDegree+2)))
+		if minLim.Cmp(limitBound) > 0 {
+			limitBound = minLim
 		}
-		lim := evalCostExprExact(*expr.Limit, env, limitBound)
+		lim := evalCostExprExact(*expr.Limit, env, limitBound, budget)
+		if lim.isZero() {
+			return exactInterval{low: big.NewInt(0), high: big.NewInt(0)}
+		}
 
+		body := expr.Children[0]
 		subEnv := make(map[string]exactInterval, len(env)+1)
+		lowPoint := make(map[string]*big.Int, len(env))
+		highPoint := make(map[string]*big.Int, len(env))
 		for k, v := range env {
 			subEnv[k] = v
+			if k != expr.BoundVar {
+				lowPoint[k] = v.low
+				if !v.unboundedHigh && v.high != nil {
+					highPoint[k] = v.high
+				}
+			}
 		}
 
-		// Exact unrolling when the upper limit is finite and <= maxSumUnroll.
-		if !lim.unboundedHigh && lim.high.IsUint64() && lim.high.Uint64() <= maxSumUnroll {
+		// 1. Closed-form polynomial summation via Faulhaber's formulas (O(deg^2), zero unrolling).
+		//    Because all CostExpr operations are monotonically nondecreasing, evaluating
+		//    the polynomial at lowPoint/lim.low and highPoint/lim.high yields exact bounds.
+		var loSum *big.Int
+		haveLo := false
+		if lowPoly, okPoly := extractPolyExpr(body, expr.BoundVar, lowPoint, budget); okPoly {
+			if val, _, okEval := evalFaulhaberCapped(lowPoly, lim.low, bound); okEval {
+				loSum = val
+				haveLo = true
+			}
+		}
+
+		var hiSum *big.Int
+		hiUnbounded := false
+		haveHi := false
+		if lim.unboundedHigh {
+			// Check whether body is identically zero even for unbounded index (0 * N == 0).
+			subEnv[expr.BoundVar] = exactInterval{low: big.NewInt(0), unboundedHigh: true}
+			bodyInf := evalCostExprExact(body, subEnv, bound, budget)
+			if bodyInf.isZero() {
+				hiSum = big.NewInt(0)
+				hiUnbounded = false
+				haveHi = true
+			} else {
+				hiSum = new(big.Int).Set(bound)
+				hiUnbounded = true
+				haveHi = true
+			}
+		} else if highPoly, okPoly := extractPolyExpr(body, expr.BoundVar, highPoint, budget); okPoly {
+			if val, exc, okEval := evalFaulhaberCapped(highPoly, lim.high, bound); okEval {
+				hiSum = val
+				hiUnbounded = exc
+				haveHi = true
+			}
+		}
+
+		if haveLo && haveHi {
+			return exactInterval{low: loSum, high: hiSum, unboundedHigh: hiUnbounded}.clamp(bound)
+		}
+
+		// 2. Fallback for non-polynomial bodies (e.g. index-dependent CostMax or degree > cap):
+		//    bounded small unroll under the shared step budget, or sound interval bound.
+		if !lim.unboundedHigh && lim.high.IsUint64() && lim.high.Uint64() <= smallFallbackUnroll && *budget > 0 {
 			loCount := lim.low.Uint64()
 			hiCount := lim.high.Uint64()
-			loSum := big.NewInt(0)
-			hiSum := big.NewInt(0)
-			hiUnbounded := false
+			if !haveLo {
+				loSum = big.NewInt(0)
+			}
+			if !haveHi {
+				hiSum = big.NewInt(0)
+			}
 			for i := uint64(0); i < hiCount; i++ {
+				if *budget <= 0 {
+					if !haveHi {
+						hiUnbounded = true
+					}
+					break
+				}
 				idx := new(big.Int).SetUint64(i)
 				subEnv[expr.BoundVar] = exactInterval{low: idx, high: new(big.Int).Set(idx)}
-				bodyIv := evalCostExprExact(expr.Children[0], subEnv, bound)
-				if i < loCount && loSum.Cmp(bound) < 0 {
+				bodyIv := evalCostExprExact(body, subEnv, bound, budget)
+				if !haveLo && i < loCount && loSum.Cmp(bound) < 0 {
 					loSum.Add(loSum, bodyIv.low)
 					if loSum.Cmp(bound) > 0 {
 						loSum = new(big.Int).Set(bound)
 					}
 				}
-				if !hiUnbounded {
+				if !haveHi && !hiUnbounded {
 					if bodyIv.unboundedHigh {
 						hiUnbounded = true
 					} else {
@@ -472,9 +921,10 @@ func evalCostExprExact(expr spec.CostExpr, env map[string]exactInterval, bound *
 						}
 					}
 				}
-				hiAtBound := hiUnbounded || hiSum.Cmp(bound) >= 0
-				if hiAtBound && (loSum.Cmp(bound) >= 0 || i+1 >= loCount) {
-					if i+1 < hiCount {
+				hiAtBound := haveHi || hiUnbounded || hiSum.Cmp(bound) >= 0
+				loAtBound := haveLo || loSum.Cmp(bound) >= 0 || i+1 >= loCount
+				if hiAtBound && loAtBound {
+					if !haveHi && i+1 < hiCount {
 						hiUnbounded = true
 					}
 					break
@@ -483,48 +933,35 @@ func evalCostExprExact(expr spec.CostExpr, env map[string]exactInterval, bound *
 			return exactInterval{low: loSum, high: hiSum, unboundedHigh: hiUnbounded}.clamp(bound)
 		}
 
-		// Large or unbounded upper limit:
-		// 1. Accumulate a sound lower bound by unrolling up to min(lim.low, maxSumUnroll),
-		//    then applying a conservative lower bound over [maxSumUnroll, lim.low-1].
-		loSum := big.NewInt(0)
-		unrollLo := maxSumUnroll
-		if lim.low.IsUint64() && lim.low.Uint64() < unrollLo {
-			unrollLo = lim.low.Uint64()
-		}
-		for i := uint64(0); i < unrollLo && loSum.Cmp(bound) < 0; i++ {
-			idx := new(big.Int).SetUint64(i)
-			subEnv[expr.BoundVar] = exactInterval{low: idx, high: new(big.Int).Set(idx)}
-			bodyIv := evalCostExprExact(expr.Children[0], subEnv, bound)
-			loSum.Add(loSum, bodyIv.low)
-			if loSum.Cmp(bound) > 0 {
-				loSum = new(big.Int).Set(bound)
+		// Sound conservative interval evaluation over the full index range.
+		if !haveLo {
+			loSum = big.NewInt(0)
+			if lim.low.Sign() > 0 {
+				maxLoIdx := new(big.Int).Sub(lim.low, big.NewInt(1))
+				subEnv[expr.BoundVar] = exactInterval{low: big.NewInt(0), high: maxLoIdx}
+				loBody := evalCostExprExact(body, subEnv, bound, budget)
+				loSum = new(big.Int).Mul(lim.low, loBody.low)
+				if loSum.Cmp(bound) > 0 {
+					loSum = new(big.Int).Set(bound)
+				}
 			}
 		}
-		maxUnrollBig := new(big.Int).SetUint64(maxSumUnroll)
-		if loSum.Cmp(bound) < 0 && lim.low.Cmp(maxUnrollBig) > 0 {
-			rem := new(big.Int).Sub(lim.low, maxUnrollBig)
-			maxLoIdx := new(big.Int).Sub(lim.low, big.NewInt(1))
-			subEnv[expr.BoundVar] = exactInterval{low: maxUnrollBig, high: maxLoIdx}
-			remBody := evalCostExprExact(expr.Children[0], subEnv, bound)
-			loSum.Add(loSum, new(big.Int).Mul(rem, remBody.low))
-			if loSum.Cmp(bound) > 0 {
-				loSum = new(big.Int).Set(bound)
+		if !haveHi {
+			if lim.unboundedHigh {
+				subEnv[expr.BoundVar] = exactInterval{low: big.NewInt(0), unboundedHigh: true}
+			} else {
+				maxIdx := new(big.Int).Sub(lim.high, big.NewInt(1))
+				if maxIdx.Sign() < 0 {
+					maxIdx.SetInt64(0)
+				}
+				subEnv[expr.BoundVar] = exactInterval{low: big.NewInt(0), high: maxIdx}
 			}
+			bodyIv := evalCostExprExact(body, subEnv, bound, budget)
+			hiTotal := mulExact(lim, bodyIv, bound)
+			hiSum = hiTotal.high
+			hiUnbounded = hiTotal.unboundedHigh
 		}
-
-		// 2. Compute a sound upper bound by evaluating the body over the full index range.
-		if lim.unboundedHigh {
-			subEnv[expr.BoundVar] = exactInterval{low: big.NewInt(0), unboundedHigh: true}
-		} else {
-			maxIdx := new(big.Int).Sub(lim.high, big.NewInt(1))
-			if maxIdx.Sign() < 0 {
-				maxIdx.SetInt64(0)
-			}
-			subEnv[expr.BoundVar] = exactInterval{low: big.NewInt(0), high: maxIdx}
-		}
-		bodyIv := evalCostExprExact(expr.Children[0], subEnv, bound)
-		hiTotal := mulExact(lim, bodyIv, bound)
-		return exactInterval{low: loSum, high: hiTotal.high, unboundedHigh: hiTotal.unboundedHigh}.clamp(bound)
+		return exactInterval{low: loSum, high: hiSum, unboundedHigh: hiUnbounded}.clamp(bound)
 
 	default:
 		return exactInterval{low: big.NewInt(0), unboundedHigh: true}
@@ -543,6 +980,9 @@ func (an *Analyzer) CheckAdmission(cs spec.CostSummary, prof spec.Profile, span 
 	var checks []check
 	if prof.MaxExpandedSteps > 0 {
 		checks = append(checks, check{"steps", "cumulative", bigOrZero(cs.Cumulative, "steps"), prof.MaxExpandedSteps})
+		if cs.Depth > 0 {
+			checks = append(checks, check{"depth", "critical_path", new(big.Int).SetUint64(cs.Depth), prof.MaxExpandedSteps})
+		}
 	}
 	if prof.MaxPeakAllocBytes > 0 {
 		checks = append(checks, check{"alloc_bytes", "peak", bigOrZero(cs.Peak, "alloc_bytes"), prof.MaxPeakAllocBytes})

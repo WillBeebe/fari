@@ -6,8 +6,14 @@ import (
 	"math/big"
 	"sort"
 
+	"github.com/WillBeebe/fari/wire/fari4/cost"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
+
+type usesEffectHook interface {
+	CheckEffect(required spec.Effect, declared spec.EffectRow, span spec.Span) *spec.Diag
+	CheckEffectRow(required, declared spec.EffectRow, span spec.Span) *spec.Diag
+}
 
 type varBinding struct {
 	Name      string
@@ -344,8 +350,27 @@ func (c *checker) checkScopeEscape(scope spec.ScopeID, t spec.Type, eff spec.Eff
 }
 
 func (c *checker) recordEffect(ctx *checkCtx, eff spec.Effect, span spec.Span) {
+	if isMetaName(eff.Index) {
+		if sc, ok := c.scpMetaSol[eff.Index]; ok {
+			eff.Index = string(c.resolveScope(sc))
+		}
+	}
 	row := spec.NewEffectRow([]spec.Effect{eff}, "")
-	c.recordEffectRow(ctx, row, span)
+	if u, ok := ctx.observedEff.Union(row); ok {
+		ctx.observedEff = u
+	}
+	allowed := c.resolveEffectRowVal(ctx.allowedEff)
+	if !isMetaName(eff.Index) && !effHasMeta(allowed) {
+		if eh, ok := c.deps.Uses.(usesEffectHook); ok && eh != nil {
+			if d := eh.CheckEffect(eff, allowed, span); d != nil {
+				c.addDiag(d)
+			}
+			return
+		}
+	}
+	if d := c.subEffectRow(row, ctx.allowedEff, span); d != nil {
+		c.addDiag(d)
+	}
 }
 
 func (c *checker) recordEffectRow(ctx *checkCtx, eff spec.EffectRow, span spec.Span) {
@@ -355,6 +380,15 @@ func (c *checker) recordEffectRow(ctx *checkCtx, eff spec.EffectRow, span spec.S
 	}
 	if u, ok := ctx.observedEff.Union(eff); ok {
 		ctx.observedEff = u
+	}
+	allowed := c.resolveEffectRowVal(ctx.allowedEff)
+	if !effHasMeta(eff) && !effHasMeta(allowed) {
+		if eh, ok := c.deps.Uses.(usesEffectHook); ok && eh != nil {
+			if d := eh.CheckEffectRow(eff, allowed, span); d != nil {
+				c.addDiag(d)
+			}
+			return
+		}
 	}
 	if d := c.subEffectRow(eff, ctx.allowedEff, span); d != nil {
 		c.addDiag(d)
@@ -1068,8 +1102,9 @@ func (c *checker) propagateRefrainControls() {
 }
 
 // propagateRefrainCosts folds non-self callee CostSummaries (order-independently,
-// using the exact Recheck IR cost evaluator) into every refrain's Cost and LocalCost
-// before Pass 4 evaluates EvalRecursionBound and Cost.CheckAdmission.
+// using the exact Recheck IR cost evaluator and symbolic cost.EvalCostExpr) into
+// every refrain's Cost and LocalCost before Pass 4 evaluates EvalRecursionBound
+// and Cost.CheckAdmission.
 func (c *checker) propagateRefrainCosts() {
 	if len(c.mod.Refrains) == 0 {
 		return
@@ -1083,6 +1118,18 @@ func (c *checker) propagateRefrainCosts() {
 		rf := &c.mod.Refrains[i]
 		irCost := r.refrainBodyCost(*rf, map[string]bool{rf.Name: true})
 		rf.Cost = mergeCostUpper(rf.Cost, irCost)
+
+		// Also lower rf.Body into a symbolic spec.CostExpr (with CostSum for repeats/retries)
+		// and evaluate via cost.EvalCostExpr so closed-form Faulhaber bounds enforce admission.
+		ce := buildIRCostExpr(r, rf.Body, rf.Name, map[string]bool{rf.Name: true})
+		iv := cost.EvalCostExpr(ce, nil, c.prof.MaxExpandedSteps)
+		if iv.High != nil && iv.High.Sign() > 0 {
+			curSteps := costBigOrZero(rf.Cost.Cumulative, "steps")
+			if iv.High.Cmp(curSteps) > 0 {
+				rf.Cost.Cumulative["steps"] = new(big.Int).Set(iv.High)
+			}
+		}
+
 		if rf.IsRecursive {
 			if st := costBigOrZero(rf.Cost.Cumulative, "steps"); st.IsUint64() && st.Uint64() > rf.LocalCost {
 				rf.LocalCost = st.Uint64()
@@ -1099,6 +1146,195 @@ func (c *checker) propagateRefrainCosts() {
 			c.explainCosts[rf.Name] = fmt.Sprintf("steps<=%d, depth<=%d", steps, rf.Cost.Depth)
 		}
 	}
+}
+
+func costExprConst(v *big.Int) spec.CostExpr {
+	if v == nil || v.Sign() <= 0 {
+		return spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(0)}
+	}
+	return spec.CostExpr{Tag: spec.CostConst, Const: new(big.Int).Set(v)}
+}
+
+func costExprAdd(children ...spec.CostExpr) spec.CostExpr {
+	var nonZero []spec.CostExpr
+	for _, ch := range children {
+		if ch.Tag == spec.CostConst && (ch.Const == nil || ch.Const.Sign() == 0) {
+			continue
+		}
+		nonZero = append(nonZero, ch)
+	}
+	if len(nonZero) == 0 {
+		return spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(0)}
+	}
+	if len(nonZero) == 1 {
+		return nonZero[0]
+	}
+	return spec.CostExpr{Tag: spec.CostAdd, Children: nonZero}
+}
+
+func costExprMax(children ...spec.CostExpr) spec.CostExpr {
+	if len(children) == 0 {
+		return spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(0)}
+	}
+	if len(children) == 1 {
+		return children[0]
+	}
+	return spec.CostExpr{Tag: spec.CostMax, Children: children}
+}
+
+// buildIRCostExpr lowers an elaborated ExprIR into a symbolic spec.CostExpr
+// evaluated by cost.EvalCostExpr (using CostSum for IRRepeat/IREncore).
+func buildIRCostExpr(r *rechecker, ir spec.ExprIR, currentFn string, visiting map[string]bool) spec.CostExpr {
+	if ir == nil {
+		return spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(0)}
+	}
+	switch e := ir.(type) {
+	case *spec.IRLet:
+		return costExprAdd(
+			buildIRCostExpr(r, e.Value, currentFn, visiting),
+			buildIRCostExpr(r, e.Body, currentFn, visiting),
+		)
+	case *spec.IRSeq:
+		ch := make([]spec.CostExpr, 0, len(e.Steps))
+		for _, s := range e.Steps {
+			ch = append(ch, buildIRCostExpr(r, s, currentFn, visiting))
+		}
+		return costExprAdd(ch...)
+	case *spec.IRTuple:
+		ch := make([]spec.CostExpr, 0, len(e.Elems))
+		for _, el := range e.Elems {
+			ch = append(ch, buildIRCostExpr(r, el, currentFn, visiting))
+		}
+		return costExprAdd(ch...)
+	case *spec.IRList:
+		ch := make([]spec.CostExpr, 0, len(e.Elems))
+		for _, el := range e.Elems {
+			ch = append(ch, buildIRCostExpr(r, el, currentFn, visiting))
+		}
+		return costExprAdd(ch...)
+	case *spec.IRRecord:
+		ch := make([]spec.CostExpr, 0, len(e.Fields))
+		for _, f := range e.Fields {
+			ch = append(ch, buildIRCostExpr(r, f.Value, currentFn, visiting))
+		}
+		return costExprAdd(ch...)
+	case *spec.IRCtor:
+		ch := make([]spec.CostExpr, 0, len(e.Args))
+		for _, a := range e.Args {
+			ch = append(ch, buildIRCostExpr(r, a, currentFn, visiting))
+		}
+		return costExprAdd(ch...)
+	case *spec.IRField:
+		return buildIRCostExpr(r, e.Target, currentFn, visiting)
+	case *spec.IRCoerce:
+		return buildIRCostExpr(r, e.Value, currentFn, visiting)
+	case *spec.IRPack:
+		return buildIRCostExpr(r, e.Value, currentFn, visiting)
+	case *spec.IROpen:
+		return costExprAdd(
+			buildIRCostExpr(r, e.Target, currentFn, visiting),
+			buildIRCostExpr(r, e.Body, currentFn, visiting),
+		)
+	case *spec.IRIf:
+		return costExprAdd(
+			buildIRCostExpr(r, e.Cond, currentFn, visiting),
+			costExprMax(
+				buildIRCostExpr(r, e.Then, currentFn, visiting),
+				buildIRCostExpr(r, e.Else, currentFn, visiting),
+			),
+		)
+	case *spec.IRCase:
+		ch := make([]spec.CostExpr, 0, len(e.Scrutinees)+1)
+		for _, sc := range e.Scrutinees {
+			ch = append(ch, buildIRCostExpr(r, sc, currentFn, visiting))
+		}
+		if len(e.Arms) > 0 {
+			arms := make([]spec.CostExpr, len(e.Arms))
+			for i, a := range e.Arms {
+				arms[i] = buildIRCostExpr(r, a.Body, currentFn, visiting)
+			}
+			ch = append(ch, costExprMax(arms...))
+		}
+		return costExprAdd(ch...)
+	case *spec.IRHandle:
+		bc := buildIRCostExpr(r, e.Body, currentFn, visiting)
+		hc := buildIRCostExpr(r, e.Handler, currentFn, visiting)
+		return costExprMax(bc, costExprAdd(bc, hc))
+	case *spec.IREncore:
+		bodyCE := buildIRCostExpr(r, e.Body, currentFn, visiting)
+		lim := spec.CostExpr{Tag: spec.CostConst, Const: new(big.Int).SetUint64(e.Retries + 1)}
+		loopCE := spec.CostExpr{
+			Tag:      spec.CostSum,
+			BoundVar: "$retry",
+			Limit:    &lim,
+			Children: []spec.CostExpr{bodyCE},
+		}
+		if e.Handler != nil {
+			return costExprAdd(loopCE, buildIRCostExpr(r, e.Handler, currentFn, visiting))
+		}
+		return loopCE
+	case *spec.IRRepeat:
+		bodyCE := buildIRCostExpr(r, e.Body, currentFn, visiting)
+		lim := spec.CostExpr{Tag: spec.CostConst, Const: new(big.Int).SetUint64(e.Count)}
+		return spec.CostExpr{
+			Tag:      spec.CostSum,
+			BoundVar: "$iter",
+			Limit:    &lim,
+			Children: []spec.CostExpr{bodyCE},
+		}
+	case *spec.IRUsing:
+		return costExprAdd(
+			buildIRCostExpr(r, e.Value, currentFn, visiting),
+			buildIRCostExpr(r, e.Body, currentFn, visiting),
+		)
+	case *spec.IRScope:
+		return costExprAdd(
+			buildIRCostExpr(r, e.Issuer, currentFn, visiting),
+			buildIRCostExpr(r, e.Body, currentFn, visiting),
+		)
+	case *spec.IRReturn:
+		return buildIRCostExpr(r, e.Value, currentFn, visiting)
+	case *spec.IRFail:
+		return costExprAdd(
+			buildIRCostExpr(r, e.Message, currentFn, visiting),
+			buildIRCostExpr(r, e.Payload, currentFn, visiting),
+		)
+	case *spec.IRFrameSend:
+		delta := r.primTableDelta(e.Kind, 0)
+		return costExprAdd(
+			costExprConst(costBigOrZero(delta.Cumulative, "steps")),
+			buildIRCostExpr(r, e.Payload, currentFn, visiting),
+		)
+	case *spec.IRServe:
+		return buildIRCostExpr(r, e.Value, currentFn, visiting)
+	case *spec.IRPrim:
+		ch := make([]spec.CostExpr, 0, len(e.Args)+1)
+		for _, a := range e.Args {
+			ch = append(ch, buildIRCostExpr(r, a, currentFn, visiting))
+		}
+		delta := r.recheckPrimCost(e)
+		ch = append(ch, costExprConst(costBigOrZero(delta.Cumulative, "steps")))
+		return costExprAdd(ch...)
+	case *spec.IRApply:
+		ch := make([]spec.CostExpr, 0, len(e.Args)+2)
+		ch = append(ch, buildIRCostExpr(r, e.Callee, currentFn, visiting))
+		for _, a := range e.Args {
+			ch = append(ch, buildIRCostExpr(r, a, currentFn, visiting))
+		}
+		if v, ok := e.Callee.(*spec.IRVar); ok {
+			if callee, exists := r.refrainByName[v.Name]; exists && v.Name != currentFn && !visiting[v.Name] {
+				if callee.IsRecursive {
+					ch = append(ch, costExprConst(costBigOrZero(callee.Cost.Cumulative, "steps")))
+				} else {
+					visiting[v.Name] = true
+					ch = append(ch, buildIRCostExpr(r, callee.Body, callee.Name, visiting))
+					delete(visiting, v.Name)
+				}
+			}
+		}
+		return costExprAdd(ch...)
+	}
+	return spec.CostExpr{Tag: spec.CostConst, Const: big.NewInt(0)}
 }
 
 func mergeCostUpper(a, b spec.CostSummary) spec.CostSummary {

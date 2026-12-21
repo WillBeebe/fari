@@ -35,6 +35,15 @@ var unitsByKind = func() map[valKind][]kindpolicy.Unit {
 	return byKind
 }()
 
+func (k valKind) isNumeric() bool {
+	switch k {
+	case kindPlain, kindPercent, kindDuration, kindCount, kindSize:
+		return true
+	default:
+		return false
+	}
+}
+
 func (k valKind) canInspectText() bool {
 	ok, err := kindpolicy.CanInspectText(k.policyKind())
 	return err == nil && ok

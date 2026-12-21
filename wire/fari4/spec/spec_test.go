@@ -94,3 +94,72 @@ func TestDiagCodesAndProfile(t *testing.T) {
 		t.Fatalf("unexpected default profile: %+v", p)
 	}
 }
+
+func TestDiagCausalPrecedenceAndSecondaryGrouping(t *testing.T) {
+	// Verify normative Chapter 09 causal precedence ordering across all 26 codes.
+	expectedOrder := append([]DiagCode{ErrSyntax}, AllDiagCodes()...)
+	for i := 1; i < len(expectedOrder); i++ {
+		prev, cur := expectedOrder[i-1], expectedOrder[i]
+		if DiagPrecedence(prev) >= DiagPrecedence(cur) {
+			t.Fatalf("precedence violation: %s (%d) should precede %s (%d)", prev, DiagPrecedence(prev), cur, DiagPrecedence(cur))
+		}
+		if DiagTier(prev) > DiagTier(cur) {
+			t.Fatalf("tier violation: %s (%d) should not have higher tier than %s (%d)", prev, DiagTier(prev), cur, DiagTier(cur))
+		}
+	}
+
+	spanA := Span{File: "a.fari", Start: Pos{Offset: 10, Line: 2, Col: 1}, End: Pos{Offset: 25, Line: 2, Col: 16}}
+	spanB := Span{File: "a.fari", Start: Pos{Offset: 40, Line: 4, Col: 1}, End: Pos{Offset: 55, Line: 4, Col: 16}}
+	spanEarly := Span{File: "a.fari", Start: Pos{Offset: 2, Line: 1, Col: 1}, End: Pos{Offset: 8, Line: 1, Col: 7}}
+	spanOtherFile := Span{File: "b.fari", Start: Pos{Offset: 50, Line: 5, Col: 1}, End: Pos{Offset: 60, Line: 5, Col: 11}}
+
+	// Unsorted diagnostics: later-tier error at earlier offset, plus earlier-tier error at spanA,
+	// plus downstream secondary errors at spanB (and zero-span proof error), plus unrelated file error.
+	var dl DiagList
+	dl.Add(
+		NewDiag(ErrProof, Span{}, "proof replay failed downstream"),
+		NewDiag(ErrEffect, spanB, "missing effect downstream"),
+		NewDiag(ErrBound, spanA, "bound failure on invalid expression"),
+		NewDiag(ErrType, spanA, "incompatible operand types"),
+		NewDiag(ErrType, spanA, "incompatible operand types"), // exact duplicate
+		NewDiag(ErrUse, spanEarly, "earlier linear misuse before type error"),
+		NewDiag(ErrFlow, spanOtherFile, "independent flow error in other file"),
+	)
+
+	// Primary() must return the earliest causal premise even before Sort().
+	if p := dl.Primary(); p == nil || p.Code != ErrType {
+		t.Fatalf("expected Primary() = F4-TYPE, got %v", p)
+	}
+
+	// Err() sorts by Chapter 09 precedence and groups downstream secondary errors.
+	err := dl.Err()
+	grouped, ok := err.(DiagList)
+	if !ok {
+		t.Fatalf("expected DiagList from Err(), got %T", err)
+	}
+	// Expect 3 top-level primaries:
+	// 1. F4-TYPE at spanA (with secondary F4-BOUND@spanA, F4-EFFECT@spanB, F4-PROOF@zero)
+	// 2. F4-USE at spanEarly (precedes spanA in a.fari, so not downstream of spanA)
+	// 3. F4-FLOW at spanOtherFile (different file, independent)
+	if len(grouped) != 3 {
+		t.Fatalf("expected 3 grouped primary diagnostics, got %d:\n%s", len(grouped), grouped.Error())
+	}
+	if grouped[0].Code != ErrType || grouped[1].Code != ErrUse || grouped[2].Code != ErrFlow {
+		t.Fatalf("unexpected primary order: %s, %s, %s", grouped[0].Code, grouped[1].Code, grouped[2].Code)
+	}
+	if len(grouped[0].Secondary) != 3 {
+		t.Fatalf("expected 3 downstream secondaries grouped under F4-TYPE, got %d: %+v", len(grouped[0].Secondary), grouped[0].Secondary)
+	}
+	if grouped[0].Secondary[0].Code != ErrBound || grouped[0].Secondary[1].Code != ErrEffect || grouped[0].Secondary[2].Code != ErrProof {
+		t.Fatalf("unexpected secondary causal order: %s, %s, %s", grouped[0].Secondary[0].Code, grouped[0].Secondary[1].Code, grouped[0].Secondary[2].Code)
+	}
+	if len(grouped[0].Related) != 3 {
+		t.Fatalf("expected 3 RelatedSpan notes attached for secondaries, got %d", len(grouped[0].Related))
+	}
+	if !grouped.HasCode(ErrEffect) || !grouped.HasCode(ErrProof) || !grouped.HasCode(ErrBound) {
+		t.Fatalf("HasCode must report grouped secondary codes")
+	}
+	if code, ok := DiagCodeOf(err); !ok || code != ErrType {
+		t.Fatalf("DiagCodeOf = (%q, %v), want (F4-TYPE, true)", code, ok)
+	}
+}
