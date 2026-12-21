@@ -67,7 +67,7 @@ class FariSiteTest(unittest.TestCase):
         rail = re.search(r'<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>', src, re.DOTALL)
         self.assertIsNotNone(rail, "missing Catena ecosystem rail")
         labels = re.findall(r'<a\b[^>]*>(?:<span[^>]*></span>)?([^<]+)</a>', rail.group(1))
-        self.assertEqual(labels, ["Catena", "Comlink", "Nexum", "Fari", "Nectere"])
+        self.assertEqual(labels, ["Catena", "Comlink", "Nexum", "Fari", "Nectere", "Cogitamus"])
 
     def test_engineering_page_contracts_and_sound_frequencies(self) -> None:
         eng = (SITE_DIR / "engineering.html").read_text(encoding="utf-8")

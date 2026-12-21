@@ -300,6 +300,9 @@ body[data-page="guide"] .brand {
 .eco-dot-nectere {
   background: var(--nc);
 }
+.eco-dot-cogitamus {
+  background: #ff8e55;
+}
 .top-actions {
   display: flex;
   align-items: center;
