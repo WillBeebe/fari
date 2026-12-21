@@ -102,7 +102,7 @@ func TestFarisiteCheckRealSite(t *testing.T) {
 	if err := run([]string{"-check", "-site", siteDir}, &out); err != nil {
 		t.Fatalf("farisite -check failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "OK (48 assets verified)") {
+	if !strings.Contains(out.String(), "OK (59 assets verified)") {
 		t.Fatalf("unexpected check output: %q", out.String())
 	}
 }
@@ -115,7 +115,7 @@ func TestFarisiteBuildAndPythonParity(t *testing.T) {
 	if err := run([]string{"-site", siteDir, "-out", goDist}, &out); err != nil {
 		t.Fatalf("farisite build failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "(48 assets)") {
+	if !strings.Contains(out.String(), "(59 assets)") {
 		t.Fatalf("unexpected build output: %q", out.String())
 	}
 
@@ -198,7 +198,7 @@ func TestFarisiteBriefSyncAndHTMLParity(t *testing.T) {
 	if err := run([]string{"-sync", "-check", "-site", siteDir}, &out); err != nil {
 		t.Fatalf("farisite -sync -check failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "Synced #agent-instructions") || !strings.Contains(out.String(), "OK (48 assets verified)") {
+	if !strings.Contains(out.String(), "Synced #agent-instructions") || !strings.Contains(out.String(), "OK (59 assets verified)") {
 		t.Fatalf("unexpected sync output: %q", out.String())
 	}
 
