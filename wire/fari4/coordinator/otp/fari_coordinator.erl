@@ -6,44 +6,78 @@
 -export([run/2, run/3, cancel/2]).
 -export([init/1, start_attempt/1]).
 
--record(run, {origin, parent, tree, actor, actor_monitor, submit, state,
-              jobs = #{}, trace = []}).
+-record(run, {origin, inbox, tree, actor, actor_monitor, submit, state,
+              observed = 0, jobs = #{}, trace = []}).
 
 run(Start, Submit) -> run(Start, Submit, make_ref()).
 
 %% Isolate publications and monitors from the caller's mailbox. Forward
 %% at most one cancellation. Caller death also cancels the whole call.
-run(#{signal := 'Start', at := 0, call := #{epoch := Epoch, drain_by := Hard}} = Start, Submit, Ref)
+run(#{signal := 'Start', at := 0, call := #{epoch := Epoch, work_by := Work, drain_by := Hard}} = Start, Submit, Ref)
   when is_function(Submit, 3), is_reference(Ref),
        is_integer(Epoch), Epoch >= 0, Epoch =< 18446744073709551615,
-       is_integer(Hard), Hard > 0, Hard =< 60000 ->
+       is_integer(Work), Work > 0, is_integer(Hard), Hard > Work, Hard =< 60000 ->
     Parent = self(),
     Origin = erlang:monotonic_time(millisecond),
     {Pid, Monitor} = spawn_monitor(fun() ->
         ParentMon = monitor(process, Parent),
-        Result = case supervisor:start_link(?MODULE, Epoch) of
-            {ok, Tree} ->
-                try
-                    [{actor, Actor, worker, _}] = supervisor:which_children(Tree),
-                    R = #run{origin = Origin, parent = ParentMon, tree = Tree,
-                             actor = Actor, actor_monitor = monitor(process, Actor),
-                             submit = Submit},
-                    turn(Start, R)
-                after gen_server:stop(Tree) end;
-            {error, _} -> {error, invalid_start}
-        end,
-        Parent ! {self(), Result}
+        Inbox = self(),
+        Owner = spawn_link(fun() ->
+            Result = case supervisor:start_link(?MODULE, Epoch) of
+                {ok, Tree} ->
+                    try
+                        [{actor, Actor, worker, _}] = supervisor:which_children(Tree),
+                        R = #run{origin = Origin, inbox = Inbox, tree = Tree,
+                                 actor = Actor, actor_monitor = monitor(process, Actor),
+                                 submit = Submit},
+                        turn(Start, R)
+                    after gen_server:stop(Tree) end;
+                {error, _} -> {error, invalid_start}
+            end,
+            Inbox ! {self(), Result}
+        end),
+        [erlang:send_after(Origin + T, Inbox, tick, [{abs, true}]) || T <- [Work, Hard]],
+        inbox(Origin, Owner, Parent, ParentMon)
     end),
-    wait(Pid, Monitor, Ref);
+    wait(Pid, Monitor, Ref, false);
 run(_, _, _) -> {error, invalid_start}.
 
 cancel(Pid, Ref) -> Pid ! {cancel, Ref}, ok.
 
-wait(Pid, Monitor, Ref) ->
+wait(Pid, Monitor, Ref, Sent) ->
     receive
-        {Pid, Result} -> demonitor(Monitor, [flush]), Result;
-        {'DOWN', Monitor, process, Pid, Reason} -> {error, {owner_down, Reason}};
-        {cancel, Ref} when is_reference(Ref) -> Pid ! cancel, wait(Pid, Monitor, undefined)
+        {Pid, Result} -> demonitor(Monitor, [flush]), flush_cancel(Ref), Result;
+        {'DOWN', Monitor, process, Pid, Reason} -> flush_cancel(Ref), {error, {owner_down, Reason}};
+        {cancel, Ref} ->
+            case Sent of false -> Pid ! cancel; true -> ok end,
+            wait(Pid, Monitor, Ref, true)
+    end.
+
+flush_cancel(Ref) ->
+    receive {cancel, Ref} -> flush_cancel(Ref) after 0 -> ok end.
+
+%% The inbox is the sole publisher into the serial owner's queue. Stamp
+%% admission, delivery, stop and both deadlines in this process, so the
+%% owner can be descheduled without losing a timely verified reply.
+%% Monitoring before launch preserves per-attempt ordering through DOWN.
+inbox(Origin, Owner, Parent, ParentMon) ->
+    receive
+        {Owner, Result} -> Parent ! {self(), Result};
+        {launch, Pid} ->
+            monitor(process, Pid),
+            Pid ! launch,
+            inbox(Origin, Owner, Parent, ParentMon);
+        Message ->
+            Item = case Message of
+                %% Parent death after explicit cancellation must not add
+                %% a second cancellation to the bounded publication queue.
+                cancel -> demonitor(ParentMon, [flush]), cancel;
+                {'DOWN', ParentMon, process, Parent, _} -> cancel;
+                {'DOWN', _, process, Pid, _} -> {stopped, Pid};
+                _ -> Message
+            end,
+            Owner ! {self(), erlang:monotonic_time(millisecond) - Origin, Item},
+            inbox(Origin, Owner, Parent, ParentMon)
     end.
 
 init(Epoch) ->
@@ -74,21 +108,19 @@ turn(#{call := Call} = Event, #run{actor = Actor, trace = Trace} = R) ->
         _ -> {error, actor_unavailable}
     end.
 
-effect(Slot, 'Submit', #run{state = S, tree = Tree, jobs = Jobs, submit = Submit} = R) ->
+effect(Slot, 'Submit', #run{state = S, tree = Tree, jobs = Jobs, submit = Submit, inbox = Inbox} = R) ->
     #{call := Call, Slot := #{binding := B}} = S,
-    Owner = self(),
     End = R#run.origin + maps:get(work_by, Call),
-    F = fun() -> attempt(Owner, Slot, Submit, End, Call, B) end,
+    F = fun() -> attempt(Inbox, Slot, Submit, End, Call, B) end,
     Child = #{id => make_ref(), restart => temporary, shutdown => brutal_kill,
               start => {?MODULE, start_attempt, [F]}},
     {ok, Pid} = supervisor:start_child(Tree, Child),
-    Monitor = monitor(process, Pid),
-    Pid ! launch,
-    R#run{jobs = Jobs#{Slot => {Pid, Monitor, none}}};
+    Inbox ! {launch, Pid},
+    R#run{jobs = Jobs#{Slot => {Pid, none}}};
 effect(Slot, Action, #run{jobs = Jobs} = R)
   when Action =:= 'CancelAndDrain'; Action =:= 'ForceRetire' ->
     case maps:find(Slot, Jobs) of
-        {ok, {Pid, _, _}} -> exit(Pid, case Action of 'ForceRetire' -> kill; _ -> shutdown end);
+        {ok, {Pid, _}} -> exit(Pid, case Action of 'ForceRetire' -> kill; _ -> shutdown end);
         error -> ok
     end,
     R;
@@ -104,8 +136,8 @@ event(C, B, Seq, Signal) ->
       request_receipt => 0, response_receipt => 0, verified => false,
       answer => #{value => 'Empty', reason => <<>>}}.
 
-attempt(Owner, Slot, Submit, End, C, B) ->
-    Send = fun(Event, Retry) -> Owner ! {Slot, self(), Event, Retry} end,
+attempt(Inbox, Slot, Submit, End, C, B) ->
+    Send = fun(Event, Retry) -> Inbox ! {Slot, self(), Event, Retry} end,
     Remaining = End - erlang:monotonic_time(millisecond),
     Admission = case Remaining > 0 of
         true -> Submit(C, B, Remaining);
@@ -132,7 +164,7 @@ attempt(Owner, Slot, Submit, End, C, B) ->
         _ -> Send(event(C,B,1,'Uncertain'), none)
     end.
 
-publish(E, R) -> turn(E#{at => elapsed(R)}, R).
+publish(E, R) -> turn(E#{at => R#run.observed}, R).
 
 %% A DOWN can coincide with the work cutoff, or propose an invalid retry.
 %% Complete any remaining obligation without waiting for a second DOWN.
@@ -142,24 +174,20 @@ next(#run{state = #{call := C, continuation := K} = S, jobs = Jobs} = R) ->
                P =:= 'Draining' orelse (K =:= 'Collect' andalso lists:member(P, ['Restored','Retired']))] of
         [#{phase := 'Draining', binding := B, seq := Seq} | _] -> publish(event(C,B,Seq,'Drained'), R);
         [#{binding := B, seq := Seq} | _] -> publish(event(C,B,Seq,'GiveUp'), R);
-        [] -> receive_event(C, K, R)
+        [] -> receive_event(C, R)
     end.
 
-receive_event(C, K, #run{jobs = Jobs, parent = Parent, actor_monitor = Actor} = R) ->
-    Cutoff = maps:get(case K of 'Collect' -> work_by; 'Drain' -> drain_by end, C),
+receive_event(C, #run{jobs = Jobs, inbox = Inbox, actor_monitor = Actor} = R) ->
     receive
-        cancel -> publish(event(C,blank(),0,'Cancel'), R);
-        {'DOWN', Parent, process, _, _} -> publish(event(C,blank(),0,'Cancel'), R);
+        {Inbox, At, cancel} -> publish(event(C,blank(),0,'Cancel'), R#run{observed = At});
+        {Inbox, At, tick} -> publish(event(C,blank(),0,'Tick'), R#run{observed = At});
         {'DOWN', Actor, process, _, _} -> {error, actor_unavailable};
-        {'DOWN', Mon, process, Pid, _} ->
-            [{Slot, Retry}] = [{K0, A} || {K0, {P, M, A}} <- maps:to_list(Jobs),
-                                           P =:= Pid, M =:= Mon],
-            stopped(Slot, Retry, R#run{jobs = maps:remove(Slot, Jobs)});
-        {Slot, Pid, Event, Retry} ->
-            {Pid, Mon, _} = maps:get(Slot, Jobs),
-            publish(Event, R#run{jobs = Jobs#{Slot := {Pid, Mon, Retry}}})
-    after max(0, Cutoff - elapsed(R)) ->
-        publish(event(C,blank(),0,'Tick'), R)
+        {Inbox, At, {stopped, Pid}} ->
+            [{Slot, Retry}] = [{K0, A} || {K0, {P, A}} <- maps:to_list(Jobs), P =:= Pid],
+            stopped(Slot, Retry, R#run{observed = At, jobs = maps:remove(Slot, Jobs)});
+        {Inbox, At, {Slot, Pid, Event, Retry}} ->
+            {Pid, _} = maps:get(Slot, Jobs),
+            publish(Event, R#run{observed = At, jobs = Jobs#{Slot := {Pid, Retry}}})
     end.
 
 stopped(Slot, Retry, #run{state = S} = R) ->

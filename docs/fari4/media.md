@@ -9,7 +9,7 @@ FARI_REQUIRE_OTP=1 go -C wire test -race -count=1 ./fari4/media/...
 go -C wire run ./internal/selfhost
 ```
 
-The [recorded experiment](media-eval.md) includes the source split, paired swaps and fault controls. The [evaluation driver](../../wire/cmd/media-eval/trial.go) uses a still image, timed frames, two blocks of Comlink audio and a revised caption. Its decision depends on the measured features and their alignment. The window's own finality check requires at least one observation per track and all watermarks. Applications with stricter sampling requirements check their own counts and overlap rules.
+The [recorded experiment](media-eval.md) includes the source split, paired swaps and fault controls. The [evaluation driver](../../wire/cmd/media-eval/trial.go) binds a still image, timed frames, two blocks of Comlink audio and a revised caption to a [compiled Fari 5 conversation](../../examples/fari5/timing.fari). Its decision depends on the measured features and their alignment. The window's own finality check requires at least one observation per track and all watermarks. Applications with stricter sampling requirements check their own counts and overlap rules.
 
 ## Source identity and permission
 
@@ -47,7 +47,9 @@ Each update identifies its epoch, destination clock and interval. `Update.Overla
 
 A preview can replace an older frame on the same track to reclaim space. A skipped delivery, coalesced frame or dropped observation counts as a gap. A dropped caption correction also invalidates the old caption. The window keeps the latest dropped revision for up to `MaxEvents` caption intervals. Replaying that or an older revision fails. A newer fitting caption can restore a preview, and the gap still forces final abstention. If that history fills and a further interval needs a record, the affected track drops subsequent captions for the rest of the window.
 
-A recording returns `ErrBackpressure` on overload and `ErrSequence` for missing deliveries. The caller must retry or call `Gap` for every outstanding sequence in order, through the highest refused delivery, before advancing. An explicit text gap has an unknown revision and revokes every caption for that interval until the next window. If the bounded revision history fills, further intervals requiring a record trigger backpressure on that track. Every recorded gap remains visible at finality.
+A recording returns `ErrBackpressure` on overload and `ErrSequence` for missing deliveries. The caller must retry or call `Gap` for every outstanding sequence in order, through the highest refused delivery, before advancing. The window binds each refused delivery to its track, epoch, sequence, interval and a fingerprint of the validated measurement. Changing the buffer reference, revision, caption content or other metadata during a retry returns `ErrRetryMismatch`. A gap for a known refusal must match its original interval.
+
+The window keeps at most `MaxEvents` retry fingerprints across all tracks. It releases each when the exact retry or gap succeeds and clears the table on close. If this table fills, the track returns `ErrBackpressure` and requires explicit gaps for untracked deliveries through the overflow sequence. A text gap revokes every caption for that interval until the next window. If the missing interval cannot be identified after retry overflow, all retained captions on that track are revoked. If the bounded revision history fills, further intervals requiring a record trigger backpressure on that track. Every recorded gap remains visible at finality.
 
 ## Cancellable perception
 

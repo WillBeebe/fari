@@ -64,6 +64,7 @@ func TestAsyncRejectsIncompatibleContracts(t *testing.T) {
 		{"initial(epoch: UInt)", "initial(epoch: Range<0,10>)"},
 		{"next_turn(s: State, e: Event)", "next_turn(e: Event, s: State)"},
 		{"export decision next_turn", "export decision other"},
+		{"export decision next_turn", "export refrain actor_epoch(s: State) -> Bool ! {}\n    return true\nend\nexport decision next_turn"},
 		{"key : Ascii<1,3>", "key : Bytes<1,3>"},
 		{"key : Ascii<1,3>", "key : PCM<16000,1,320>"},
 		{"key : Ascii<1,3>", "key : Window<UInt,4>"},

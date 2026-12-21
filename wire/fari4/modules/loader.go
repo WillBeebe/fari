@@ -180,22 +180,46 @@ func (l *loader) compile(src []byte, name, id, pkg string) (*Result, error) {
 	return &Result{Interface: iface, Explain: rep, Go: source}, nil
 }
 
-// load verifies the pinned descriptor even when a source file is present.
-// Verification of a provider body is a separate compilation, so private
-// names, local binders and source paths never become caller declarations.
-func (l *loader) load(importer string, pin Pin, span spec.Span) (Contract, error) {
+func validateEdge(importer string, pin Pin) error {
 	id := pin.Module
 	if !validPath(id) {
-		return Contract{}, fmt.Errorf("invalid module path %q", id)
+		return fmt.Errorf("invalid module path %q", id)
 	}
 	// Go restricts access to the subtree above the last internal segment.
 	// This is an edge property, so check even when the provider is cached.
 	if i := strings.LastIndex(id+"/", "/internal/"); i >= 0 && !strings.HasPrefix(importer+"/", id[:i+1]) {
-		return Contract{}, fmt.Errorf("%q cannot import Go internal package %q", importer, id)
+		return fmt.Errorf("%q cannot import Go internal package %q", importer, id)
 	}
 	if !hexDigest.MatchString(pin.Digest) {
-		return Contract{}, fmt.Errorf("expected a pinned lowercase SHA-256 interface digest")
+		return fmt.Errorf("expected a pinned lowercase SHA-256 interface digest")
 	}
+	return nil
+}
+
+func (l *loader) readDescriptor(id string, iface any) error {
+	data, err := l.read(id+".json", maxInterfaceBytes)
+	if err != nil {
+		return err
+	}
+	decode := json.NewDecoder(bytes.NewReader(data))
+	decode.DisallowUnknownFields()
+	if err := decode.Decode(iface); err != nil {
+		return fmt.Errorf("invalid interface: %w", err)
+	}
+	if decode.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("trailing data after interface")
+	}
+	return nil
+}
+
+// load verifies the pinned descriptor even when a source file is present.
+// Verification of a provider body is a separate compilation, so private
+// names, local binders and source paths never become caller declarations.
+func (l *loader) load(importer string, pin Pin, span spec.Span) (Contract, error) {
+	if err := validateEdge(importer, pin); err != nil {
+		return Contract{}, err
+	}
+	id := pin.Module
 	if l.active[id] {
 		return Contract{}, fmt.Errorf("cyclic import of %q", id)
 	}
@@ -214,18 +238,9 @@ func (l *loader) load(importer string, pin Pin, span spec.Span) (Contract, error
 	}
 	l.active[id] = true
 	defer delete(l.active, id)
-	data, err := l.read(id+".json", maxInterfaceBytes)
-	if err != nil {
-		return Contract{}, err
-	}
 	var iface Interface
-	decode := json.NewDecoder(bytes.NewReader(data))
-	decode.DisallowUnknownFields()
-	if err := decode.Decode(&iface); err != nil {
-		return Contract{}, fmt.Errorf("invalid interface: %w", err)
-	}
-	if decode.Decode(new(any)) != io.EOF {
-		return Contract{}, fmt.Errorf("trailing data after interface")
+	if err := l.readDescriptor(id, &iface); err != nil {
+		return Contract{}, err
 	}
 	c := iface.Contract
 	if c.Module != id || c.ABI != ABI || c.Ownership != "reusable" || c.Target != l.profile.Target || c.Profile != l.profile.Name || c.ProfileDigest != digest(l.profile) {

@@ -4,6 +4,8 @@ Give Fari ownership of the rules of a conversation. A program should be able to 
 
 V3, V4 and V5 below are **architecture milestones**. The [Fari 3 source edition](fari3.md), [Fari 4 type system](fari4/README.md), HTML surface profiles and wire versions have their own compatibility contracts. This plan requires no new source header.
 
+The experimental [Fari 5 source edition](fari5.md) builds on these milestones. Its [implementation plan](fari5-plan.md) tracks the compiler, the live Comlink and Nectere demonstration and the release checks for Catena 1.0.
+
 ## Executable scope
 
 | Milestone | Implemented profile | Remaining boundary |

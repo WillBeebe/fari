@@ -1,0 +1,23 @@
+fari 5
+
+# One signed 20 ms block and a revisable description of it.
+export conversation caption_check
+    window pts audience reader events 2 bytes 1024 deadline 2000 ms
+    track speech PCM<16000,1,320> count 1 from comlink clock pcm read reader
+    track caption Utf8<0,16> count 1 from prompt clock pts read reader
+    map pcm to pts error 0 ms
+    join speech to caption unique
+    measure level = amplitude speech 0
+    measure cue = text caption 0
+    preview answer
+    final answer after all
+end
+
+decision answer
+    let loud = level >= 128
+    return match cue
+        "loud"  -> if loud then Yes else No
+        "quiet" -> if loud then No else Yes
+        _       -> Abstain
+    end
+end

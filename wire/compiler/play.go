@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
+	"github.com/WillBeebe/fari/wire/fari5"
 	"github.com/WillBeebe/fari/wire/grammar"
 )
 
@@ -52,6 +53,12 @@ func Play(src []byte, decision string) ([]PlayEvent, error) {
 }
 
 func play(src []byte, decision string, score *conversationTrace) ([]PlayEvent, error) {
+	if fari5.IsFari5(src) {
+		if err := Check(src); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("F5-TARGET: a conversation needs timed host events, use faric run -target go with a replay")
+	}
 	if syntax.IsFari4(src) {
 		return playFari4(src, decision, score)
 	}

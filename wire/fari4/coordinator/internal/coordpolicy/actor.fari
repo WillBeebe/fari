@@ -160,6 +160,9 @@ export refrain initial(epoch: UInt) -> State ! {}
     let empty = Ticket(Binding(0, 0, 0, 0), Settled, 0, false, false, 0, 0, empty_answer())
     return State(c, 0, Idle, Pending, empty, empty)
 end
+export refrain actor_epoch(s: State) -> UInt ! {}
+    return s.call.epoch
+end
 refrain emit_step(s: State, d: Decision, l: Effect, r: Effect) -> Step ! {}
     return Step(s, Reply(d, l, r, s))
 end

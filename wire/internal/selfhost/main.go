@@ -36,6 +36,10 @@ func policies() ([]policy, error) {
 		}
 		if filepath.Base(filepath.Dir(path)) == "internal" && strings.HasSuffix(d.Name(), "policy") {
 			source := filepath.Join(path, "policy.fari")
+			if path == filepath.FromSlash("cmd/media-eval/internal/evalpolicy") {
+				// The recorded evaluation builds the published example itself.
+				source = "../examples/fari5/timing.fari"
+			}
 			actor := filepath.Join(path, "actor.fari")
 			if _, err := os.Stat(actor); err == nil {
 				if _, err := os.Stat(source); !os.IsNotExist(err) {

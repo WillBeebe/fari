@@ -556,6 +556,23 @@ func TestValidators(t *testing.T) {
 `
 	runGeneratedLibTest(t, "valmod", src, driver)
 
+	// Pinned modules keep all helpers private. Exercise the whole prelude
+	// together with nested type references, validators and defensive copies.
+	linked, diag := EmitGoLibrary(mod, LibraryOptions{
+		Package: "linked", Link: &GoLink{InterfaceDigest: strings.Repeat("a", 64)},
+	})
+	if diag != nil {
+		t.Fatal(diag)
+	}
+	runGeneratedLibTest(t, "linked", linked, `package linked
+var (
+	Option, OptionTag, Some, None, OptionTagNone, OptionTagSome bool
+	Result, ResultTag, Ok, Err, ResultTagOk, ResultTagErr bool
+	Line, NewLine, ParseLine, Ruling, NewRuling bool
+	Verdict, VerdictTag, VerdictDeny, VerdictGrant, VerdictDefer, VerdictEscalate bool
+)
+`)
+
 	// Nullary-only choice module must compile cleanly with no unused imports.
 	nullMod := &spec.ModuleIR{
 		Module: "null_only",

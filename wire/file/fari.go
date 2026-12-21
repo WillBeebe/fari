@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"unicode/utf8"
-)
 
-var utf8BOM = []byte{0xef, 0xbb, 0xbf}
+	"github.com/WillBeebe/fari/wire/internal/canonical"
+)
 
 // CanonicalizeFari validates and canonicalizes a UTF-8 .fari text source:
 //  1. Rejects inputs exceeding MaxFileBytes, invalid UTF-8, or any NUL (0x00) byte.
@@ -27,24 +27,7 @@ func CanonicalizeFari(src []byte) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("%w: .fari input contains NUL byte", ErrInvalidFormat)
 	}
 
-	trimmed := bytes.TrimPrefix(src, utf8BOM)
-
-	out := make([]byte, 0, len(trimmed)+1)
-	for i := 0; i < len(trimmed); i++ {
-		b := trimmed[i]
-		if b == '\r' {
-			out = append(out, '\n')
-			if i+1 < len(trimmed) && trimmed[i+1] == '\n' {
-				i++
-			}
-			continue
-		}
-		out = append(out, b)
-	}
-
-	if len(out) > 0 && out[len(out)-1] != '\n' {
-		out = append(out, '\n')
-	}
+	out := canonical.Text(src)
 	if len(out) > MaxFileBytes {
 		return nil, "", fmt.Errorf("%w: canonical .fari size %d exceeds max %d bytes", ErrInvalidFormat, len(out), MaxFileBytes)
 	}

@@ -466,6 +466,18 @@ func f4ValidateAny(v any) error {
 	}
 }
 
+// Only standalone libraries expose prelude types and constructors. In a
+// linked module these names must stay private even if a replacement body
+// introduces a helper with the same spelling as a pinned export. Expand
+// markers in static templates before substituting any user-supplied text.
+func (e *libEmitter) prelude(template string) string {
+	prefix := ""
+	if e.opt.Link != nil {
+		prefix = "f4_builtin_"
+	}
+	return strings.ReplaceAll(template, "@", prefix)
+}
+
 func (e *libEmitter) emitPrelude() {
 	if e.needOption || e.needResult || e.needVerdict || e.needRuling {
 		e.needValidateAny = true
@@ -473,44 +485,44 @@ func (e *libEmitter) emitPrelude() {
 
 	if e.needOption {
 		e.useImport("errors")
-		e.body.WriteString(`// OptionTag is a 1-based tag for Option[T]; zero value is invalid.
-type OptionTag uint8
+		e.body.WriteString(e.prelude(`// OptionTag is a 1-based tag for Option[T]; zero value is invalid.
+type @OptionTag uint8
 
 const (
-	OptionTagNone OptionTag = 1
-	OptionTagSome OptionTag = 2
+	@OptionTagNone @OptionTag = 1
+	@OptionTagSome @OptionTag = 2
 )
 
 // Option represents an explicit optional value. Its zero value is invalid.
-type Option[T any] struct {
-	tag   OptionTag
+type @Option[T any] struct {
+	tag   @OptionTag
 	value T
 }
 
 // None constructs an empty Option[T].
-func None[T any]() Option[T] {
-	return Option[T]{tag: OptionTagNone}
+func @None[T any]() @Option[T] {
+	return @Option[T]{tag: @OptionTagNone}
 }
 
 // Some constructs a populated Option[T].
-func Some[T any](v T) Option[T] {
-	return Option[T]{tag: OptionTagSome, value: v}
+func @Some[T any](v T) @Option[T] {
+	return @Option[T]{tag: @OptionTagSome, value: v}
 }
 
 // Tag returns the 1-based OptionTag.
-func (o Option[T]) Tag() OptionTag { return o.tag }
+func (o @Option[T]) Tag() @OptionTag { return o.tag }
 
 // IsValid reports whether o was constructed with a valid non-zero tag.
-func (o Option[T]) IsValid() bool {
-	return o.tag == OptionTagNone || o.tag == OptionTagSome
+func (o @Option[T]) IsValid() bool {
+	return o.tag == @OptionTagNone || o.tag == @OptionTagSome
 }
 
 // Validate checks that o has a valid non-zero tag and, when Some, a valid inner payload.
-func (o Option[T]) Validate() error {
+func (o @Option[T]) Validate() error {
 	switch o.tag {
-	case OptionTagNone:
+	case @OptionTagNone:
 		return nil
-	case OptionTagSome:
+	case @OptionTagSome:
 		return f4ValidateAny(o.value)
 	default:
 		return errors.New("invalid Option: uninitialized zero tag")
@@ -518,58 +530,58 @@ func (o Option[T]) Validate() error {
 }
 
 // Unwrap returns the contained value and true iff o is Some.
-func (o Option[T]) Unwrap() (T, bool) {
-	if o.tag == OptionTagSome {
+func (o @Option[T]) Unwrap() (T, bool) {
+	if o.tag == @OptionTagSome {
 		return o.value, true
 	}
 	var zero T
 	return zero, false
 }
 
-`)
+`))
 	}
 
 	if e.needResult {
 		e.useImport("errors")
-		e.body.WriteString(`// ResultTag is a 1-based tag for Result[T, E]; zero value is invalid.
-type ResultTag uint8
+		e.body.WriteString(e.prelude(`// ResultTag is a 1-based tag for Result[T, E]; zero value is invalid.
+type @ResultTag uint8
 
 const (
-	ResultTagOk  ResultTag = 1
-	ResultTagErr ResultTag = 2
+	@ResultTagOk  @ResultTag = 1
+	@ResultTagErr @ResultTag = 2
 )
 
 // Result represents an explicit Ok/Err sum. Its zero value is invalid.
-type Result[T any, E any] struct {
-	tag ResultTag
+type @Result[T any, E any] struct {
+	tag @ResultTag
 	ok  T
 	err E
 }
 
 // Ok constructs a successful Result[T, E].
-func Ok[T any, E any](v T) Result[T, E] {
-	return Result[T, E]{tag: ResultTagOk, ok: v}
+func @Ok[T any, E any](v T) @Result[T, E] {
+	return @Result[T, E]{tag: @ResultTagOk, ok: v}
 }
 
 // Err constructs a failed Result[T, E].
-func Err[T any, E any](e E) Result[T, E] {
-	return Result[T, E]{tag: ResultTagErr, err: e}
+func @Err[T any, E any](e E) @Result[T, E] {
+	return @Result[T, E]{tag: @ResultTagErr, err: e}
 }
 
 // Tag returns the 1-based ResultTag.
-func (r Result[T, E]) Tag() ResultTag { return r.tag }
+func (r @Result[T, E]) Tag() @ResultTag { return r.tag }
 
 // IsValid reports whether r was constructed with a valid non-zero tag.
-func (r Result[T, E]) IsValid() bool {
-	return r.tag == ResultTagOk || r.tag == ResultTagErr
+func (r @Result[T, E]) IsValid() bool {
+	return r.tag == @ResultTagOk || r.tag == @ResultTagErr
 }
 
 // Validate checks that r has a valid non-zero tag and a valid active payload.
-func (r Result[T, E]) Validate() error {
+func (r @Result[T, E]) Validate() error {
 	switch r.tag {
-	case ResultTagOk:
+	case @ResultTagOk:
 		return f4ValidateAny(r.ok)
-	case ResultTagErr:
+	case @ResultTagErr:
 		return f4ValidateAny(r.err)
 	default:
 		return errors.New("invalid Result: uninitialized zero tag")
@@ -577,8 +589,8 @@ func (r Result[T, E]) Validate() error {
 }
 
 // OkValue returns the Ok payload and true iff r is Ok.
-func (r Result[T, E]) OkValue() (T, bool) {
-	if r.tag == ResultTagOk {
+func (r @Result[T, E]) OkValue() (T, bool) {
+	if r.tag == @ResultTagOk {
 		return r.ok, true
 	}
 	var zero T
@@ -586,15 +598,15 @@ func (r Result[T, E]) OkValue() (T, bool) {
 }
 
 // ErrValue returns the Err payload and true iff r is Err.
-func (r Result[T, E]) ErrValue() (E, bool) {
-	if r.tag == ResultTagErr {
+func (r @Result[T, E]) ErrValue() (E, bool) {
+	if r.tag == @ResultTagErr {
 		return r.err, true
 	}
 	var zero E
 	return zero, false
 }
 
-`)
+`))
 	}
 
 	if e.needLine {
@@ -603,114 +615,114 @@ func (r Result[T, E]) ErrValue() (E, bool) {
 
 	if e.needVerdict {
 		e.useImport("errors")
-		e.body.WriteString(`// VerdictTag is a 1-based tag for Verdict[G, W, E]; zero value is invalid.
-type VerdictTag uint8
+		e.body.WriteString(e.prelude(`// VerdictTag is a 1-based tag for Verdict[G, W, E]; zero value is invalid.
+type @VerdictTag uint8
 
 const (
-	VerdictTagGrant    VerdictTag = 1
-	VerdictTagDeny     VerdictTag = 2
-	VerdictTagDefer    VerdictTag = 3
-	VerdictTagEscalate VerdictTag = 4
+	@VerdictTagGrant    @VerdictTag = 1
+	@VerdictTagDeny     @VerdictTag = 2
+	@VerdictTagDefer    @VerdictTag = 3
+	@VerdictTagEscalate @VerdictTag = 4
 )
 
 // Verdict is a closed 4-way ruling outcome. Denial is a valid value distinct from error.
-type Verdict[G any, W any, E any] struct {
-	tag      VerdictTag
+type @Verdict[G any, W any, E any] struct {
+	tag      @VerdictTag
 	grant    G
 	deferVal W
 	escalate E
 }
 
-func VerdictGrant[G any, W any, E any](g G) Verdict[G, W, E] {
-	return Verdict[G, W, E]{tag: VerdictTagGrant, grant: g}
+func @VerdictGrant[G any, W any, E any](g G) @Verdict[G, W, E] {
+	return @Verdict[G, W, E]{tag: @VerdictTagGrant, grant: g}
 }
 
-func VerdictDeny[G any, W any, E any]() Verdict[G, W, E] {
-	return Verdict[G, W, E]{tag: VerdictTagDeny}
+func @VerdictDeny[G any, W any, E any]() @Verdict[G, W, E] {
+	return @Verdict[G, W, E]{tag: @VerdictTagDeny}
 }
 
-func VerdictDefer[G any, W any, E any](w W) Verdict[G, W, E] {
-	return Verdict[G, W, E]{tag: VerdictTagDefer, deferVal: w}
+func @VerdictDefer[G any, W any, E any](w W) @Verdict[G, W, E] {
+	return @Verdict[G, W, E]{tag: @VerdictTagDefer, deferVal: w}
 }
 
-func VerdictEscalate[G any, W any, E any](e E) Verdict[G, W, E] {
-	return Verdict[G, W, E]{tag: VerdictTagEscalate, escalate: e}
+func @VerdictEscalate[G any, W any, E any](e E) @Verdict[G, W, E] {
+	return @Verdict[G, W, E]{tag: @VerdictTagEscalate, escalate: e}
 }
 
-func (v Verdict[G, W, E]) Tag() VerdictTag { return v.tag }
+func (v @Verdict[G, W, E]) Tag() @VerdictTag { return v.tag }
 
-func (v Verdict[G, W, E]) IsValid() bool {
-	return v.tag >= VerdictTagGrant && v.tag <= VerdictTagEscalate
+func (v @Verdict[G, W, E]) IsValid() bool {
+	return v.tag >= @VerdictTagGrant && v.tag <= @VerdictTagEscalate
 }
 
 // Validate checks that v has a valid tag and a valid active branch payload.
-func (v Verdict[G, W, E]) Validate() error {
+func (v @Verdict[G, W, E]) Validate() error {
 	switch v.tag {
-	case VerdictTagGrant:
+	case @VerdictTagGrant:
 		return f4ValidateAny(v.grant)
-	case VerdictTagDeny:
+	case @VerdictTagDeny:
 		return nil
-	case VerdictTagDefer:
+	case @VerdictTagDefer:
 		return f4ValidateAny(v.deferVal)
-	case VerdictTagEscalate:
+	case @VerdictTagEscalate:
 		return f4ValidateAny(v.escalate)
 	default:
 		return errors.New("invalid Verdict: uninitialized zero tag")
 	}
 }
 
-func (v Verdict[G, W, E]) GrantValue() (G, bool) {
-	if v.tag == VerdictTagGrant {
+func (v @Verdict[G, W, E]) GrantValue() (G, bool) {
+	if v.tag == @VerdictTagGrant {
 		return v.grant, true
 	}
 	var zero G
 	return zero, false
 }
 
-func (v Verdict[G, W, E]) DeferValue() (W, bool) {
-	if v.tag == VerdictTagDefer {
+func (v @Verdict[G, W, E]) DeferValue() (W, bool) {
+	if v.tag == @VerdictTagDefer {
 		return v.deferVal, true
 	}
 	var zero W
 	return zero, false
 }
 
-func (v Verdict[G, W, E]) EscalateValue() (E, bool) {
-	if v.tag == VerdictTagEscalate {
+func (v @Verdict[G, W, E]) EscalateValue() (E, bool) {
+	if v.tag == @VerdictTagEscalate {
 		return v.escalate, true
 	}
 	var zero E
 	return zero, false
 }
 
-`)
+`))
 	}
 
 	if e.needRuling {
-		e.body.WriteString(`// Ruling pairs a Verdict with a validated Line reason and defensive-copied recourse ladder.
-type Ruling[G any, W any, E any, Next any] struct {
-	verdict  Verdict[G, W, E]
-	reason   Line
+		e.body.WriteString(e.prelude(`// Ruling pairs a Verdict with a validated Line reason and defensive-copied recourse ladder.
+type @Ruling[G any, W any, E any, Next any] struct {
+	verdict  @Verdict[G, W, E]
+	reason   @Line
 	recourse []Next
 }
 
 // NewRuling constructs a validated Ruling, copying and validating the recourse slice.
-func NewRuling[G any, W any, E any, Next any](verdict Verdict[G, W, E], reason Line, recourse []Next) (Ruling[G, W, E, Next], error) {
+func @NewRuling[G any, W any, E any, Next any](verdict @Verdict[G, W, E], reason @Line, recourse []Next) (@Ruling[G, W, E, Next], error) {
 	var cp []Next
 	if len(recourse) > 0 {
 		cp = make([]Next, len(recourse))
 		copy(cp, recourse)
 	}
-	r := Ruling[G, W, E, Next]{verdict: verdict, reason: reason, recourse: cp}
+	r := @Ruling[G, W, E, Next]{verdict: verdict, reason: reason, recourse: cp}
 	if err := r.Validate(); err != nil {
-		return Ruling[G, W, E, Next]{}, err
+		return @Ruling[G, W, E, Next]{}, err
 	}
 	return r, nil
 }
 
-func (r Ruling[G, W, E, Next]) Verdict() Verdict[G, W, E] { return r.verdict }
-func (r Ruling[G, W, E, Next]) Reason() Line              { return r.reason }
-func (r Ruling[G, W, E, Next]) Recourse() []Next {
+func (r @Ruling[G, W, E, Next]) Verdict() @Verdict[G, W, E] { return r.verdict }
+func (r @Ruling[G, W, E, Next]) Reason() @Line              { return r.reason }
+func (r @Ruling[G, W, E, Next]) Recourse() []Next {
 	if len(r.recourse) == 0 {
 		return nil
 	}
@@ -720,7 +732,7 @@ func (r Ruling[G, W, E, Next]) Recourse() []Next {
 }
 
 // Validate checks verdict, reason, and every element of recourse.
-func (r Ruling[G, W, E, Next]) Validate() error {
+func (r @Ruling[G, W, E, Next]) Validate() error {
 	if err := r.verdict.Validate(); err != nil {
 		return err
 	}
@@ -735,7 +747,7 @@ func (r Ruling[G, W, E, Next]) Validate() error {
 	return nil
 }
 
-`)
+`))
 	}
 }
 
@@ -744,34 +756,34 @@ func (e *libEmitter) emitLineType(name string, lo, hi uint64) {
 	e.useImport("fmt")
 	e.useImport("strings")
 	e.useImport("unicode/utf8")
-	fmt.Fprintf(&e.body, `// %s is an opaque validated UTF-8 single-line string (%d..%d bytes, no NUL/CR/LF).
+	fmt.Fprintf(&e.body, e.prelude(`// @%s is an opaque validated UTF-8 single-line string (%d..%d bytes, no NUL/CR/LF).
 // Its zero value is invalid.
-type %s struct {
+type @%s struct {
 	raw   string
 	valid bool
 }
 
 // Parse%s validates s and constructs a %s.
-func Parse%s(s string) (%s, error) {
+func @Parse%s(s string) (@%s, error) {
 	if uint64(len(s)) < %d || uint64(len(s)) > %d {
-		return %s{}, fmt.Errorf("invalid %s: byte length %%d outside [%d,%d]", len(s))
+		return @%s{}, fmt.Errorf("invalid %s: byte length %%d outside [%d,%d]", len(s))
 	}
 	if !utf8.ValidString(s) {
-		return %s{}, errors.New("invalid %s: not valid UTF-8")
+		return @%s{}, errors.New("invalid %s: not valid UTF-8")
 	}
 	if strings.ContainsAny(s, "\x00\r\n") {
-		return %s{}, errors.New("invalid %s: contains forbidden NUL, CR, or LF")
+		return @%s{}, errors.New("invalid %s: contains forbidden NUL, CR, or LF")
 	}
-	return %s{raw: s, valid: true}, nil
+	return @%s{raw: s, valid: true}, nil
 }
 
 // New%s is an alias for Parse%s.
-func New%s(s string) (%s, error) {
-	return Parse%s(s)
+func @New%s(s string) (@%s, error) {
+	return @Parse%s(s)
 }
 
-func must%s(s string) %s {
-	v, err := Parse%s(s)
+func @must%s(s string) @%s {
+	v, err := @Parse%s(s)
 	if err != nil {
 		panic(err)
 	}
@@ -779,10 +791,10 @@ func must%s(s string) %s {
 }
 
 // String returns the validated string value.
-func (l %s) String() string { return l.raw }
+func (l @%s) String() string { return l.raw }
 
 // IsValid reports whether l is a valid %s.
-func (l %s) IsValid() bool {
+func (l @%s) IsValid() bool {
 	if !l.valid {
 		return false
 	}
@@ -796,14 +808,14 @@ func (l %s) IsValid() bool {
 }
 
 // Validate returns an error if l is invalid or zero-initialized.
-func (l %s) Validate() error {
+func (l @%s) Validate() error {
 	if !l.IsValid() {
 		return errors.New("invalid %s")
 	}
 	return nil
 }
 
-`, name, lo, hi, name,
+`), name, lo, hi, name,
 		name, name, name, name, lo, hi, name, name, lo, hi,
 		name, name, name, name, name,
 		name, name, name, name, name,
@@ -828,7 +840,7 @@ func (e *libEmitter) emitTypeDef(td spec.TypeDefIR) {
 				hi = c.Uint64()
 			}
 		}
-		e.emitLineType(goName, lo, hi)
+		e.emitLineType("Line", lo, hi)
 		return
 	}
 
@@ -1173,9 +1185,9 @@ func (e *libEmitter) goType(t spec.Type) string {
 	case *spec.TSeq:
 		return "[]" + e.goType(x.Elem)
 	case *spec.TOption:
-		return fmt.Sprintf("Option[%s]", e.goType(x.Elem))
+		return fmt.Sprintf(e.prelude("@Option[%s]"), e.goType(x.Elem))
 	case *spec.TResult:
-		return fmt.Sprintf("Result[%s, %s]", e.goType(x.Ok), e.goType(x.Err))
+		return fmt.Sprintf(e.prelude("@Result[%s, %s]"), e.goType(x.Ok), e.goType(x.Err))
 	case *spec.TNominal:
 		name := e.typeIdent(x.ID.Name)
 		if len(x.Args) == 0 {

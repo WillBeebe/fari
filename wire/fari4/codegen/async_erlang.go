@@ -46,19 +46,28 @@ func EmitAsyncErlang(mod *spec.ModuleIR, module string) ([]byte, *spec.Diag) {
 	fmt.Fprintf(&out, "source_sha256() -> %s.\n", otpBinary(mod.Interface.SourceDigest))
 	out.WriteString(`
 start_link(Epoch) -> start_link(Epoch, 8).
-start_link(Epoch, Capacity) when is_integer(Epoch), Epoch >= 0, Epoch =< 18446744073709551615 ->
+start_link(Epoch, Capacity) -> start_link(Epoch, Capacity, undefined).
+start_link(Epoch, Capacity, Counter) when is_integer(Epoch), Epoch >= 0, Epoch =< 18446744073709551615 ->
     case is_integer(Capacity) andalso Capacity >= 1 andalso Capacity =< 512 of
-        true -> gen_server:start_link(?MODULE, {actor, Epoch, Capacity}, []);
+        true ->
+            reserve_epoch(Counter, Epoch),
+            gen_server:start_link(?MODULE, {actor, Epoch, Capacity, Counter}, []);
         false -> {error, invalid_capacity}
     end;
-start_link(_, _) -> {error, invalid_epoch}.
+start_link(_, _, _) -> {error, invalid_epoch}.
 
 %% A fresh supervisor must be given a fresh epoch range by its owner.
 %% The counter belongs to the supervisor and survives worker crashes.
 start_supervisor(Epoch, Capacity) ->
     supervisor:start_link(?MODULE, {tree, Epoch, Capacity}).
-start_child(Epoch, Capacity, Counter) ->
-    start_link(Epoch + atomics:add_get(Counter, 1, 1) - 1, Capacity).
+start_child(Seed, Capacity, Counter) ->
+    %% The first slot distinguishes an unused range from epoch zero.
+    %% Add in Erlang so exhaustion fails validation instead of wrapping.
+    Epoch = case atomics:exchange(Counter, 1, 1) of
+        0 -> Seed;
+        1 -> atomics:get(Counter, 2) + 1
+    end,
+    start_link(Epoch, Capacity, Counter).
 worker(Supervisor) ->
     case supervisor:which_children(Supervisor) of
         [{actor, Pid, worker, _}] when is_pid(Pid) ->
@@ -106,14 +115,18 @@ request(Pid, Event, Timeout) when is_pid(Pid), is_integer(Timeout), Timeout >= 0
 stop(Pid) -> gen_server:stop(Pid).
 
 init({tree, Epoch, Capacity}) ->
-    Counter = atomics:new(1, []),
+    Counter = atomics:new(2, [{signed, false}]),
     Child = #{id => actor, start => {?MODULE, start_child, [Epoch, Capacity, Counter]}},
     {ok, {#{strategy => one_for_one, intensity => 3, period => 5}, [Child]}};
-init({actor, Epoch, Capacity}) ->
+init({actor, Epoch, Capacity, Counter}) ->
     Slots = ets:new(fari_slots, [public, set]),
+    put(fari_supervision, Counter),
     put(fari_admission, {?MODULE, Epoch, Slots, Capacity}),
     erlang:send_after(1000, self(), reclaim),
     {ok, f_initial(Epoch)}.
+
+reserve_epoch(undefined, _) -> ok;
+reserve_epoch(Counter, Epoch) -> atomics:put(Counter, 2, Epoch).
 
 handle_call({turn, {I, Caller, _} = Token, Event}, {Caller, _}, State) ->
     {_, _, Slots, _} = get(fari_admission),
@@ -122,6 +135,7 @@ handle_call({turn, {I, Caller, _} = Token, Event}, {Caller, _}, State) ->
             Result = case valid_Event(Event) of
                 true ->
                     #{state := Next, reply := Reply} = f_next_turn(State, Event),
+                    record_epoch(Next),
                     {reply, {ok, Reply}, Next};
                 false -> {reply, {error, invalid_event}, State}
             end,
@@ -165,6 +179,29 @@ handle_cast(_, State) -> {noreply, State}.
 	}
 	mark("initial")
 	mark("next_turn")
+	epochHook := false
+	for _, r := range mod.Refrains {
+		if r.Name == "actor_epoch" && r.Export {
+			epochHook = true
+			mark("actor_epoch")
+		}
+	}
+	if epochHook {
+		out.WriteString(`
+%% Advance the supervisor's high-water mark before publishing any effects.
+%% Rejected events leave the committed state and its epoch unchanged.
+record_epoch(State) ->
+    {_, Epoch, Slots, N} = get(fari_admission),
+    case f_actor_epoch(State) of
+        New when New > Epoch ->
+            reserve_epoch(get(fari_supervision), New),
+            put(fari_admission, {?MODULE, New, Slots, N});
+        _ -> ok
+    end.
+`)
+	} else {
+		out.WriteString("\nrecord_epoch(_) -> ok.\n")
+	}
 	for _, r := range mod.Refrains {
 		if len(r.Args) > 255 {
 			return nil, spec.NewDiag(spec.ErrTarget, r.Span, "Erlang supports at most 255 arguments in %q", r.Name)

@@ -435,7 +435,7 @@ func (e *libEmitter) constExprToGo(expr spec.ExprIR) (string, bool) {
 	case *spec.IRPrim:
 		if x.Op == "line" && len(x.Args) == 1 {
 			if c, ok := x.Args[0].(*spec.IRConst); ok && c.Kind == spec.ConstString {
-				return fmt.Sprintf("mustLine(%q)", c.Str), true
+				return fmt.Sprintf(e.prelude("@mustLine(%q)"), c.Str), true
 			}
 		}
 		return "", false
@@ -843,7 +843,7 @@ func (e *libEmitter) emitRecordExpr(x *spec.IRRecord, indent, zeroRet string) (s
 			}
 		} else if x.Nominal.Name == "Ruling" {
 			if targs := typeArgsOf(nom); len(targs) >= 4 {
-				goName = fmt.Sprintf("Ruling[%s, %s, %s, %s]",
+				goName = fmt.Sprintf("%s[%s, %s, %s, %s]", goName,
 					e.goType(targs[0]), e.goType(targs[1]), e.goType(targs[2]), e.goType(targs[3]))
 			}
 		}
@@ -952,13 +952,13 @@ func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (strin
 			if len(args) != 0 {
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Option.None expects 0 arguments, got %d", len(args))
 			}
-			return fmt.Sprintf("None[%s]()", elemGo), false, nil
+			return fmt.Sprintf(e.prelude("@None[%s]()"), elemGo), false, nil
 		case "Some":
 			if len(args) != 1 {
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Option.Some expects 1 argument, got %d", len(args))
 			}
 			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), elemTy, indent, zeroRet)
-			return fmt.Sprintf("Some[%s](%s)", elemGo, pv), false, nil
+			return fmt.Sprintf(e.prelude("@Some[%s](%s)"), elemGo, pv), false, nil
 		}
 	}
 	if resTy, ok := u.(*spec.TResult); ok || x.Choice.Name == "Result" {
@@ -974,13 +974,13 @@ func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (strin
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Result.Ok expects 1 argument, got %d", len(args))
 			}
 			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), okTy, indent, zeroRet)
-			return fmt.Sprintf("Ok[%s, %s](%s)", okGo, errGo, pv), false, nil
+			return fmt.Sprintf(e.prelude("@Ok[%s, %s](%s)"), okGo, errGo, pv), false, nil
 		case "Err":
 			if len(args) != 1 {
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Result.Err expects 1 argument, got %d", len(args))
 			}
 			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), errTy, indent, zeroRet)
-			return fmt.Sprintf("Err[%s, %s](%s)", okGo, errGo, pv), false, nil
+			return fmt.Sprintf(e.prelude("@Err[%s, %s](%s)"), okGo, errGo, pv), false, nil
 		}
 	}
 	if x.Choice.Name == "Verdict" {
@@ -1004,24 +1004,24 @@ func (e *libEmitter) emitCtorExpr(x *spec.IRCtor, indent, zeroRet string) (strin
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Grant expects 1 argument, got %d", len(args))
 			}
 			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), argTy(0), indent, zeroRet)
-			return fmt.Sprintf("VerdictGrant[%s, %s, %s](%s)", gGo, wGo, eGo, pv), false, nil
+			return fmt.Sprintf(e.prelude("@VerdictGrant[%s, %s, %s](%s)"), gGo, wGo, eGo, pv), false, nil
 		case "Deny":
 			if len(args) != 0 {
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Deny expects 0 arguments, got %d", len(args))
 			}
-			return fmt.Sprintf("VerdictDeny[%s, %s, %s]()", gGo, wGo, eGo), false, nil
+			return fmt.Sprintf(e.prelude("@VerdictDeny[%s, %s, %s]()"), gGo, wGo, eGo), false, nil
 		case "Defer":
 			if len(args) != 1 {
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Defer expects 1 argument, got %d", len(args))
 			}
 			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), argTy(1), indent, zeroRet)
-			return fmt.Sprintf("VerdictDefer[%s, %s, %s](%s)", gGo, wGo, eGo, pv), false, nil
+			return fmt.Sprintf(e.prelude("@VerdictDefer[%s, %s, %s](%s)"), gGo, wGo, eGo, pv), false, nil
 		case "Escalate":
 			if len(args) != 1 {
 				return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "Verdict.Escalate expects 1 argument, got %d", len(args))
 			}
 			pv := e.validatePreludePayload(args[0], exprTypeOf(x.Args[0]), argTy(2), indent, zeroRet)
-			return fmt.Sprintf("VerdictEscalate[%s, %s, %s](%s)", gGo, wGo, eGo, pv), false, nil
+			return fmt.Sprintf(e.prelude("@VerdictEscalate[%s, %s, %s](%s)"), gGo, wGo, eGo, pv), false, nil
 		}
 	}
 	return "", false, spec.NewDiag(spec.ErrTarget, x.Span, "unknown choice %q in codegen", x.Choice.Name)
@@ -1262,7 +1262,7 @@ func (e *libEmitter) emitCtorPattern(valExpr string, valType spec.Type, pt *spec
 			if len(pt.Args) != 0 {
 				return "", 0, spec.NewDiag(spec.ErrTarget, pt.Span, "Option.None takes 0 arguments")
 			}
-			fmt.Fprintf(&e.body, "%sif %s.Tag() == OptionTagNone {\n", indent, valExpr)
+			fmt.Fprintf(&e.body, e.prelude("%sif %s.Tag() == @OptionTagNone {\n"), indent, valExpr)
 			return indent + "\t", 1, nil
 		case "Some":
 			if len(pt.Args) != 1 {
@@ -1318,7 +1318,7 @@ func (e *libEmitter) emitCtorPattern(valExpr string, valType spec.Type, pt *spec
 			if len(pt.Args) != 0 {
 				return "", 0, spec.NewDiag(spec.ErrTarget, pt.Span, "Verdict.Deny takes 0 arguments")
 			}
-			fmt.Fprintf(&e.body, "%sif %s.Tag() == VerdictTagDeny {\n", indent, valExpr)
+			fmt.Fprintf(&e.body, e.prelude("%sif %s.Tag() == @VerdictTagDeny {\n"), indent, valExpr)
 			return indent + "\t", 1, nil
 		case "Grant":
 			if len(pt.Args) != 1 {

@@ -450,6 +450,111 @@ func TestRecordingGapRevokesCaption(t *testing.T) {
 	}
 }
 
+func TestRecordingCorrectionPinsIdentityUntilGap(t *testing.T) {
+	c := config(Track{ID: "cue", Kind: Text, Source: "captions", Recordable: true})
+	c.MaxBytes, c.Recording = 5, true
+	w, ps := open(t, c)
+	p := ps["cue"]
+	m := sample(Text)
+	m.Text.UTF8 = "old"
+	mustUpdate(w.Observe(p, m))
+	m.Seq, m.Ref, m.Text.Revision, m.Text.UTF8 = 2, "correction", 2, "oversized"
+	for range 2 {
+		if _, err := w.Observe(p, m); err != ErrBackpressure {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []func(*Measurement){
+		func(x *Measurement) { x.Ref = "other" },
+		func(x *Measurement) { x.Interval = Interval{20, 40} },
+		func(x *Measurement) { x.Text.Revision++ },
+		func(x *Measurement) { x.Text.UTF8 = "x" },
+		func(x *Measurement) { x.Text.Partial = true },
+		func(x *Measurement) { x.Text.Spans = []Span{{0, 1}} },
+		func(x *Measurement) { x.Bytes = 30 },
+		func(x *Measurement) { x.Value++ },
+	} {
+		x := m.clone()
+		change(&x)
+		if _, err := w.Observe(p, x); err != ErrRetryMismatch {
+			t.Fatalf("accepted alternate delivery %+v: %v", x, err)
+		}
+	}
+	if _, err := w.Gap(p, 1, 2, Interval{20, 40}); err != ErrRetryMismatch {
+		t.Fatal(err)
+	}
+	if u, err := w.Advance(p, 1, 100); err != ErrBackpressure || u.Final {
+		t.Fatal(u, err)
+	}
+	mustUpdate(w.Gap(p, 1, 2, m.Interval))
+	if u := mustUpdate(w.Advance(p, 1, 100)); !u.Final || !u.Abstain || u.Gaps != 1 || len(u.Evidence) != 0 || len(w.retries) != 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestRecordingIdenticalRetryAfterSpaceReleased(t *testing.T) {
+	c := config(Track{ID: "cue", Kind: Text, Source: "captions", Recordable: true}, Track{ID: "other", Kind: Text, Source: "other", Recordable: true})
+	c.Recording, c.MaxBytes = true, 10
+	w, ps := open(t, c)
+	m := sample(Text)
+	for _, p := range ps {
+		mustUpdate(w.Observe(p, m))
+	}
+	m.Seq, m.Text.Revision, m.Text.UTF8 = 2, 2, "corrected"
+	if _, err := w.Observe(ps["cue"], m); err != ErrBackpressure {
+		t.Fatal(err)
+	}
+	m.Text.UTF8 = "x"
+	mustUpdate(w.Observe(ps["other"], m))
+	if _, err := w.Observe(ps["cue"], m); err != ErrRetryMismatch {
+		t.Fatal(err)
+	}
+	m.Text.UTF8 = "corrected"
+	u := mustUpdate(w.Observe(ps["cue"], m))
+	if !u.Preview || len(w.retries) != 0 || u.RetainedBytes != 10 {
+		t.Fatal(u)
+	}
+	mustUpdate(w.Advance(ps["other"], 1, 100))
+	if u := mustUpdate(w.Advance(ps["cue"], 1, 100)); !u.Final || u.Abstain || u.Gaps != 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestRecordingOutOfOrderRetryAndOverflow(t *testing.T) {
+	c := config(Track{ID: "cue", Kind: Text, Source: "captions", Recordable: true})
+	c.Recording, c.MaxEvents = true, 1
+	w, ps := open(t, c)
+	p := ps["cue"]
+	m := sample(Text)
+	mustUpdate(w.Observe(p, m))
+	m.Seq, m.Text.Revision = 3, 3
+	if _, err := w.Observe(p, m); err != ErrSequence {
+		t.Fatal(err)
+	}
+	m.Text.Revision = 4
+	if _, err := w.Observe(p, m); err != ErrRetryMismatch {
+		t.Fatal(err)
+	}
+	m.Seq = 4
+	if _, err := w.Observe(p, m); err != ErrBackpressure || len(w.retries) != 1 {
+		t.Fatal(err)
+	}
+	// Overflow cannot be repaired by substituting another delivery, even
+	// after retrying all the lower sequences. A gap revokes every possible
+	// antecedent of a correction whose identity could not be retained.
+	mustUpdate(w.Gap(p, 1, 2, Interval{20, 40}))
+	m.Seq, m.Text.Revision = 3, 3
+	mustUpdate(w.Gap(p, 1, 3, m.Interval))
+	m.Seq, m.Interval = 4, Interval{40, 60}
+	if _, err := w.Observe(p, m); err != ErrBackpressure {
+		t.Fatal(err)
+	}
+	mustUpdate(w.Gap(p, 1, 4, m.Interval))
+	if u := mustUpdate(w.Advance(p, 1, 100)); !u.Final || !u.Abstain || len(u.Evidence) != 0 {
+		t.Fatal(u)
+	}
+}
+
 func TestSingleTerminalEvent(t *testing.T) {
 	w, p := open(t, config(Track{ID: "mic", Kind: Audio, Source: "audio"}))
 	mustUpdate(w.Observe(p["mic"], sample(Audio)))

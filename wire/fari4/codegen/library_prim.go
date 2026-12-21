@@ -149,19 +149,19 @@ func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, b
 	switch x.Op {
 	case "line":
 		if len(args) == 1 {
-			return fmt.Sprintf("mustLine(%s)", args[0]), false, nil
+			return fmt.Sprintf(e.prelude("@mustLine(%s)"), args[0]), false, nil
 		}
 	case "parse_line":
 		if len(args) == 1 {
 			if resTy, ok := e.unwrapAlias(x.Type).(*spec.TResult); ok && e.goType(resTy.Err) == "string" {
 				tmp := e.freshTmp()
 				lv := e.freshTmp()
-				fmt.Fprintf(&e.body, "%svar %s Result[Line, string]\n%sif %s, err := ParseLine(%s); err != nil {\n%s\t%s = Err[Line, string](err.Error())\n%s} else {\n%s\t%s = Ok[Line, string](%s)\n%s}\n",
+				fmt.Fprintf(&e.body, e.prelude("%svar %s @Result[@Line, string]\n%sif %s, err := @ParseLine(%s); err != nil {\n%s\t%s = @Err[@Line, string](err.Error())\n%s} else {\n%s\t%s = @Ok[@Line, string](%s)\n%s}\n"),
 					indent, tmp, indent, lv, args[0], indent, tmp, indent, indent, tmp, lv, indent)
 				return tmp, false, nil
 			}
 			tmp := e.freshTmp()
-			fmt.Fprintf(&e.body, "%s%s, err := ParseLine(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n",
+			fmt.Fprintf(&e.body, e.prelude("%s%s, err := @ParseLine(%s)\n%sif err != nil {\n%s\treturn %s, err\n%s}\n"),
 				indent, tmp, args[0], indent, indent, zeroRet, indent)
 			return tmp, false, nil
 		}
@@ -223,7 +223,7 @@ func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, b
 			elemGo := e.goType(elemTy)
 			sv := e.freshTmp()
 			rv := e.freshTmp()
-			fmt.Fprintf(&e.body, "%s%s := %s\n%s%s := None[%s]()\n%sif len(%s) > 0 {\n%s\t%s = Some[%s](%s)\n%s}\n",
+			fmt.Fprintf(&e.body, e.prelude("%s%s := %s\n%s%s := @None[%s]()\n%sif len(%s) > 0 {\n%s\t%s = @Some[%s](%s)\n%s}\n"),
 				indent, sv, args[0], indent, rv, elemGo, indent, sv, indent, rv, elemGo, e.copyExpr(fmt.Sprintf("%s[0]", sv), elemTy), indent)
 			return rv, false, nil
 		}
@@ -259,7 +259,7 @@ func (e *libEmitter) emitPrim(x *spec.IRPrim, indent, zeroRet string) (string, b
 			sv := e.freshTmp()
 			iv := e.freshTmp()
 			rv := e.freshTmp()
-			fmt.Fprintf(&e.body, "%s%s := %s\n%s%s := uint64(%s)\n%s%s := None[%s]()\n%sif %s < uint64(len(%s)) {\n%s\t%s = Some[%s](%s)\n%s}\n",
+			fmt.Fprintf(&e.body, e.prelude("%s%s := %s\n%s%s := uint64(%s)\n%s%s := @None[%s]()\n%sif %s < uint64(len(%s)) {\n%s\t%s = @Some[%s](%s)\n%s}\n"),
 				indent, sv, args[0], indent, iv, args[1], indent, rv, elemGo, indent, iv, sv, indent, rv, elemGo, e.copyExpr(fmt.Sprintf("%s[%s]", sv, iv), elemTy), indent)
 			return rv, false, nil
 		}
