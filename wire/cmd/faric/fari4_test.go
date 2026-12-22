@@ -77,16 +77,30 @@ func captureCommandStdout(t *testing.T, args []string) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Stdout = w
-	cmdErr := command(args)
-	_ = w.Close()
-	os.Stdout = orig
-	data, readErr := io.ReadAll(r)
-	_ = r.Close()
-	if readErr != nil {
-		t.Fatal(readErr)
+	type readRes struct {
+		data []byte
+		err  error
 	}
-	return string(data), cmdErr
+	done := make(chan readRes, 1)
+	go func() {
+		data, readErr := io.ReadAll(r)
+		done <- readRes{data: data, err: readErr}
+	}()
+	os.Stdout = w
+	var cmdErr error
+	func() {
+		defer func() {
+			_ = w.Close()
+			os.Stdout = orig
+		}()
+		cmdErr = command(args)
+	}()
+	res := <-done
+	_ = r.Close()
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	return string(res.data), cmdErr
 }
 
 func TestFaricFari4CheckWavCopyAndErrors(t *testing.T) {
