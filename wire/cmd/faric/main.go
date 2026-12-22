@@ -20,6 +20,8 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/fari5"
+	"github.com/WillBeebe/fari/wire/fari5app/frontend"
+	"github.com/WillBeebe/fari/wire/fari5app/ir"
 	artifacts "github.com/WillBeebe/fari/wire/internal/output"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/fari/wire/score"
@@ -59,6 +61,9 @@ const usage = `usage: faric version
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
+       faric app -experimental-app [-caps-json | -profile go|js|python|otp|service|workflow|store|protocol|cli|client|ui|swift] [-o file | -outdir dir] file.fari
+       faric test [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-json] file.fari
+       faric assess [-root dir] [-workspace] [-target all|fari50|app] [-json] [-o report] [dir]
 
 Every command also accepts a Fari WAV as source. Treat it as code.
 -wav contains recoverable source, including comments. Run audio also records inputs and results.
@@ -103,6 +108,33 @@ func command(args []string) (err error) {
 		return RunGameCommand(args[1:], os.Stdout, os.Stderr)
 	case "audio-worklet":
 		return RunAudioWorkletCommand(args[1:], os.Stdout, os.Stderr)
+	case "-experimental-app", "--experimental-app":
+		if len(args) >= 2 && args[1] == "app" {
+			if err := runAppCommand(args[2:], true, os.Stderr); errors.Is(err, flag.ErrHelp) {
+				return nil
+			} else {
+				return err
+			}
+		}
+		return errors.New(usage)
+	case "app":
+		if err := runAppCommand(args[1:], false, os.Stderr); errors.Is(err, flag.ErrHelp) {
+			return nil
+		} else {
+			return err
+		}
+	case "test":
+		if err := runTestCommand(args[1:], os.Stderr); errors.Is(err, flag.ErrHelp) {
+			return nil
+		} else {
+			return err
+		}
+	case "assess":
+		if err := runAssessCommand(args[1:], os.Stderr); errors.Is(err, flag.ErrHelp) {
+			return nil
+		} else {
+			return err
+		}
 	}
 	fs := flag.NewFlagSet("faric "+op, flag.ContinueOnError)
 	var decision string
@@ -269,6 +301,84 @@ func command(args []string) (err error) {
 	}
 	if err != nil {
 		return err
+	}
+	if frontend.IsApplication(src) {
+		if op == "fmt" {
+			formatted, diags := frontend.Format(src)
+			if diags.HasErrors() {
+				return fmt.Errorf("%s: %s", file, diags.Error())
+			}
+			return writeCodeOutput(output, ".fari", formatted, 0600)
+		}
+		if html || custody || override || trace || elixirSet || len(cssFiles) > 0 {
+			return errors.New("F5-TARGET: unsupported option for an application")
+		}
+		switch op {
+		case "check", "explain", "interface":
+			res, diags := frontend.Compile(file, src)
+			if diags.HasErrors() || res == nil || res.Program == nil {
+				return fmt.Errorf("%s: %s", file, diags.Error())
+			}
+			if op == "interface" {
+				if err := checkApplicationDependencies(res.Program, moduleID, moduleRoot, interfacesOnly); err != nil {
+					return fmt.Errorf("%s: %w", file, err)
+				}
+				iface, err := modules.DescribeApplication(moduleID, res.Program)
+				if err != nil {
+					return fmt.Errorf("%s: %w", file, err)
+				}
+				data, err := json.MarshalIndent(iface, "", "  ")
+				if err != nil {
+					return err
+				}
+				return writeCodeOutput(output, ".json", append(data, '\n'), 0600)
+			}
+			if moduleID != "" {
+				if _, err := modules.DescribeApplication(moduleID, res.Program); err != nil {
+					return fmt.Errorf("%s: %w", file, err)
+				}
+			}
+			if err := checkApplicationDependencies(res.Program, moduleID, moduleRoot, interfacesOnly); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			if op == "check" {
+				if wav != "" {
+					info, errWrite := writeSourceAudio(wav, src)
+					if errWrite != nil {
+						return errWrite
+					}
+					defer artifacts.RemoveOnError(wav, info, &err)
+				}
+				if output != "" {
+					if err := writeNew(output, src, 0600); err != nil {
+						return err
+					}
+				}
+				fmt.Println(file, "OK")
+				return nil
+			}
+			rep, err := ir.Explain(res.Program)
+			if err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			if moduleID != "" {
+				cp := *rep
+				cp.Module = moduleID
+				rep = &cp
+			}
+			if jsonOut {
+				data, err := json.MarshalIndent(rep, "", "  ")
+				if err != nil {
+					return err
+				}
+				_, err = os.Stdout.Write(append(data, '\n'))
+				return err
+			}
+			_, err = io.WriteString(os.Stdout, formatAppExplain(rep))
+			return err
+		default:
+			return fmt.Errorf("F5-TARGET: unsupported application target %s (use faric app -experimental-app)", op)
+		}
 	}
 	if op == "fmt" {
 		f, err := fari5.Parse(src, file)

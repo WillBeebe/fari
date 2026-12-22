@@ -1,0 +1,158 @@
+package modules
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/WillBeebe/fari/wire/fari4/core"
+	"github.com/WillBeebe/fari/wire/fari5"
+	"github.com/WillBeebe/fari/wire/fari5app/frontend"
+)
+
+func TestApplicationPinsAndDisjointABIs(t *testing.T) {
+	const appID = "example.org/apps/health_fold"
+	appSrc, err := os.ReadFile("../../fari5app/examples/health_fold.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, diags := frontend.Compile(appID+".fari", appSrc)
+	if diags.HasErrors() || res == nil || res.Program == nil {
+		t.Fatalf("frontend.Compile failed: %s", diags.Error())
+	}
+	iface, err := DescribeApplication(appID, res.Program)
+	if err != nil {
+		t.Fatalf("DescribeApplication failed: %v", err)
+	}
+	if iface.ABI != ApplicationABI || iface.ABI == "fari.conversation/1" || iface.ABI == ABI {
+		t.Fatalf("expected distinct fari.application/1 ABI, got %q", iface.ABI)
+	}
+	appJSON, err := json.MarshalIndent(iface, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := fstest.MapFS{
+		appID + ".json": {Data: appJSON},
+		appID + ".fari": {Data: appSrc},
+	}
+
+	// 1. Valid application loads cleanly.
+	loaded, err := LoadApplication(root, "example.org/apps/consumer", iface.Pin)
+	if err != nil {
+		t.Fatalf("LoadApplication failed: %v", err)
+	}
+	if loaded.Module != "health_fold" || loaded.ABI != ApplicationABI {
+		t.Fatalf("unexpected loaded program: module=%q abi=%q", loaded.Module, loaded.ABI)
+	}
+
+	// 2. Comment and interface-compatible private constant edits stay loadable under pinned interface digest.
+	commentSrc := append([]byte("# interface-compatible comment\n"), appSrc...)
+	root[appID+".fari"].Data = commentSrc
+	if _, err := LoadApplication(root, "example.org/apps/consumer", iface.Pin); err != nil {
+		t.Fatalf("comment edit unexpectedly invalidated application pin: %v", err)
+	}
+
+	// Private literal change in empty_summary / checked_score keeps InterfaceDigest stable.
+	bodyEdit := bytes.Replace(appSrc, []byte("base + delta"), []byte("delta + base"), 1)
+	if bytes.Equal(bodyEdit, appSrc) {
+		t.Fatal("failed to construct body edit fixture")
+	}
+	root[appID+".fari"].Data = bodyEdit
+	if _, err := LoadApplication(root, "example.org/apps/consumer", iface.Pin); err != nil {
+		t.Fatalf("interface-compatible body edit unexpectedly rejected: %v", err)
+	}
+
+	// 3. Interface-breaking edits MUST be rejected.
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{"return_type", ") -> Int64 ! {fail}", ") -> Int32 ! {fail}"},
+		{"profile_step", "max_loop_steps 4096", "max_loop_steps 2048"},
+		{"effect_row", "-> Int64 ! {fail}", "-> Int64 ! {pure}"},
+	} {
+		badSrc := bytes.Replace(appSrc, []byte(tc.from), []byte(tc.to), 1)
+		if bytes.Equal(badSrc, appSrc) {
+			t.Fatalf("bad replacement for %s", tc.name)
+		}
+		root[appID+".fari"].Data = badSrc
+		if _, err := LoadApplication(root, "example.org/apps/consumer", iface.Pin); err == nil {
+			t.Fatalf("interface edit %s was not rejected", tc.name)
+		}
+	}
+	root[appID+".fari"].Data = appSrc
+
+	// 4. Tampered descriptor metadata (PlanDigest / ProfileDigest / ABI) MUST be rejected.
+	var tampered ApplicationInterface
+	_ = json.Unmarshal(appJSON, &tampered)
+	tampered.Profile.MaxCallDepth++
+	badJSON, _ := json.Marshal(tampered)
+	root[appID+".json"].Data = badJSON
+	if _, err := LoadApplication(root, "example.org/apps/consumer", iface.Pin); err == nil {
+		t.Fatal("accepted descriptor with tampered profile")
+	}
+	root[appID+".json"].Data = appJSON
+
+	// 5. Cross-ABI substitution MUST fail in all directions:
+	//    - LoadApplication rejects fari.conversation/1 and fari.go_library/1 descriptors/sources
+	//    - LoadConversation rejects fari.application/1 descriptors
+	//    - Pure library loader rejects fari.application/1 descriptors
+	convSrc, err := os.ReadFile("../../../examples/fari5/caption.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	convProg, err := fari5.Compile(convSrc, "caption.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const convID = "example.org/media/caption"
+	convIface, err := DescribeConversation(convID, convProg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convJSON, _ := json.Marshal(convIface)
+
+	libSrc := fixture(t, "policy.fari")
+	libRes, err := Compile([]byte(libSrc), "policy.fari", Options{Module: "example.org/replay/policy", Package: "policy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	libJSON, _ := json.Marshal(libRes.Interface)
+
+	crossRoot := fstest.MapFS{
+		appID + ".json":                     {Data: appJSON},
+		appID + ".fari":                     {Data: appSrc},
+		convID + ".json":                    {Data: convJSON},
+		convID + ".fari":                    {Data: convSrc},
+		"example.org/replay/policy.json":    {Data: libJSON},
+		"example.org/replay/policy.fari":    {Data: []byte(libSrc)},
+	}
+	if _, err := LoadApplication(crossRoot, "example.org/client", convIface.Pin); err == nil {
+		t.Fatal("LoadApplication must reject fari.conversation/1 descriptor")
+	}
+	if _, err := LoadApplication(crossRoot, "example.org/client", Pin{Module: "example.org/replay/policy", Digest: libRes.Interface.InterfaceDigest}); err == nil {
+		t.Fatal("LoadApplication must reject fari.go_library/1 descriptor")
+	}
+	cache := core.NewDeclInterfaceCache()
+	if _, err := LoadConversation(crossRoot, "example.org/client", iface.Pin, cache); err == nil {
+		t.Fatal("LoadConversation must reject fari.application/1 descriptor")
+	}
+	libImporter := "fari 4\nexport go library\nimport \"" + appID + "\" sha256:" + iface.Pin.Digest + "\n"
+	if _, err := Compile([]byte(libImporter), "importer.fari", Options{Module: "example.org/replay/importer", Package: "importer", Root: crossRoot}); err == nil {
+		t.Fatal("pure library loader must reject fari.application/1 import")
+	}
+
+	// 6. Internal visibility and pin mismatch checks.
+	const internalMod = "example.org/apps/internal/secret_app"
+	crossRoot[internalMod+".json"] = &fstest.MapFile{Data: appJSON}
+	crossRoot[internalMod+".fari"] = &fstest.MapFile{Data: appSrc}
+	if _, err := LoadApplication(crossRoot, "example.org/other/caller", iface.Pin); err != nil {
+		t.Fatalf("public app load failed unexpectedly: %v", err)
+	}
+	if _, err := LoadApplication(crossRoot, "example.org/other/caller", Pin{Module: internalMod, Digest: iface.Pin.Digest}); err == nil || !strings.Contains(err.Error(), "internal") {
+		t.Fatalf("expected internal visibility rejection, got: %v", err)
+	}
+}
