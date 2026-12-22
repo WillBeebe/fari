@@ -616,15 +616,15 @@ export function authoredPart(x, y) {
 	}
 }
 
-func TestReadOnlySmokeFariV5Moonshot(t *testing.T) {
-	// Locate fari-v5-moonshot root relative to wire/fari5app/assess
+func TestReadOnlySmokeRepository(t *testing.T) {
+	// Locate repository root relative to wire/fari5app/assess
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
 	repoRoot := filepath.Clean(filepath.Join(wd, "..", "..", ".."))
 	if _, err := os.Stat(filepath.Join(repoRoot, "wire", "go.mod")); err != nil {
-		t.Skipf("fari-v5-moonshot root not found at %s: %v", repoRoot, err)
+		t.Skipf("repository root not found at %s: %v", repoRoot, err)
 	}
 
 	beforeStatus := gitOutput(t, repoRoot, "status", "--porcelain=v1", "--", "wire/fari5app/assess")
@@ -635,7 +635,7 @@ func TestReadOnlySmokeFariV5Moonshot(t *testing.T) {
 		Target:   ProfileAll,
 	})
 	if err != nil {
-		t.Fatalf("Assess(fari-v5-moonshot) failed: %v", err)
+		t.Fatalf("Assess(repository) failed: %v", err)
 	}
 
 	afterStatus := gitOutput(t, repoRoot, "status", "--porcelain=v1", "--", "wire/fari5app/assess")
@@ -647,7 +647,7 @@ func TestReadOnlySmokeFariV5Moonshot(t *testing.T) {
 		t.Fatalf("expected git HEAD %q, got %+v", expectedHead, m.Repositories)
 	}
 	if m.Summary.Totals.Files < 100 {
-		t.Fatalf("expected >=100 tracked files in fari-v5-moonshot, got %d", m.Summary.Totals.Files)
+		t.Fatalf("expected >=100 tracked files in repository, got %d", m.Summary.Totals.Files)
 	}
 
 	// Conservation invariant: sum of ByCategory == Totals.
