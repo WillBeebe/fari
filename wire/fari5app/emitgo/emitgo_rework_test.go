@@ -808,3 +808,191 @@ func TestChoiceJSONRoundtrip(t *testing.T) {
 		t.Fatalf("go test on generated Choice package failed: %v\n%s", err, string(testOut))
 	}
 }
+
+func TestEmitGoTicketValueCopyDelayedAwaitRace(t *testing.T) {
+	sp := testSpan("tkrace.fari", 10, 1)
+	p := ir.NewProgram("tkrace")
+	resT := ir.TRecord("",
+		ir.FieldDecl{Name: "code", Type: ir.TInt64(), Span: sp},
+		ir.FieldDecl{Name: "note", Type: ir.TUtf8(0, 64), Span: sp},
+	)
+	p.Types = []ir.TypeDecl{
+		{Name: "JobResult", Export: true, Body: resT, Span: sp},
+	}
+	p.Effects = []ir.EffectDecl{
+		{
+			Name: "job_api", Kind: ir.EffAwait, RequestType: ir.TInt64(), ResultType: ir.TNamed("JobResult"),
+			RequiredCapability: "jobs.run", MaxCalls: 16, MaxRequestBytes: 256, MaxResultBytes: 512, DeadlineMS: 500,
+			Delivery: ir.DeliveryAtLeastOnceIdempotent, Idempotent: true, Span: sp,
+		},
+	}
+	p.Functions = []ir.FuncDecl{
+		{
+			Name: "sm_init", Params: []ir.ParamDecl{{Name: "seed", Type: ir.TInt64(), Span: sp}}, Return: ir.TInt64(),
+			Body: ir.EVar("seed", ir.TInt64(), sp), Span: sp,
+		},
+		{
+			Name: "sm_step", Effects: ir.NewEffectRow("job_api", string(ir.EffCheckpoint)),
+			Params: []ir.ParamDecl{{Name: "st", Type: ir.TInt64(), Span: sp}, {Name: "req", Type: ir.TInt64(), Span: sp}},
+			Return: ir.TTuple(ir.TInt64(), ir.TTicket("job_api", ir.TNamed("JobResult"))),
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{Kind: ir.StmtLet, Name: "tk", Type: ir.TTicket("job_api", ir.TNamed("JobResult")), Value: &ir.Expr{
+						Kind: ir.ExprPerform, Effect: "job_api", Value: ir.EVar("req", ir.TInt64(), sp),
+						ContinuationID: "cont_job", Type: ir.TTicket("job_api", ir.TNamed("JobResult")), Span: sp,
+					}, Span: sp},
+					{Kind: ir.StmtLet, Name: "tk_copy", Type: ir.TTicket("job_api", ir.TNamed("JobResult")), Value: ir.EVar("tk", ir.TTicket("job_api", ir.TNamed("JobResult")), sp), Span: sp},
+				},
+				Body: &ir.Expr{Kind: ir.ExprTuple, Args: []*ir.Expr{
+					ir.EBinary(ir.OpAdd, ir.EVar("st", ir.TInt64(), sp), ir.EInt(1, ir.TInt64(), sp), ir.TInt64(), sp),
+					ir.EVar("tk_copy", ir.TTicket("job_api", ir.TNamed("JobResult")), sp),
+				}, Span: sp},
+				Span: sp,
+			},
+			Span: sp,
+		},
+	}
+	p.StateMachine = &ir.StateMachineSpec{
+		InitFn: "sm_init", StepFn: "sm_step",
+		InputType: ir.TInt64(), StateType: ir.TInt64(), EventType: ir.TInt64(), ReplyType: ir.TTicket("job_api", ir.TNamed("JobResult")),
+		Budget:     ir.BudgetSpec{MaxSteps: 8, MaxCalls: 8, MaxPendingTickets: 4, Span: sp},
+		Checkpoint: ir.CheckpointSchema{StateType: ir.TInt64(), PendingTicketsBound: 4, RequireExactPins: true, Span: sp},
+		Continuations: []ir.ContinuationDecl{{
+			ID: "cont_job", Name: "cont_job", PendingEffect: "job_api",
+			ResumeParam: "v", ResumeType: ir.TNamed("JobResult"), Body: ir.EVar("v", ir.TNamed("JobResult"), sp), Span: sp,
+		}},
+		Span: sp,
+	}
+
+	out, err := emitgo.Emit(p, emitgo.Options{Package: "tkrace", Target: caps.TargetGoApp})
+	if err != nil {
+		t.Fatalf("Emit failed: %v", err)
+	}
+	assertStdlibOnlyAndGofmt(t, out)
+
+	driver := `package tkrace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestTicketValueCopyDelayedAwaitPreservesPayloadAndError(t *testing.T) {
+	handlers := &F5EffectHandlers{
+		OnJobApi: func(ctx context.Context, req int64) (JobResult, error) {
+			// Delay completion so target = _tk_N and caller value copies execute
+			// BEFORE the goroutine finishes writing completion state.
+			time.Sleep(18 * time.Millisecond)
+			if req < 0 {
+				return JobResult{}, errors.New("delayed-boom")
+			}
+			return JobResult{Code: req*100 + 7, Note: fmt.Sprintf("ok-%d", req)}, nil
+		},
+	}
+
+	m, err := InitStateMachine(0, F5Limits{MaxSteps: 8, MaxCalls: 8, MaxPendingTickets: 4}, handlers)
+	if err != nil {
+		t.Fatalf("InitStateMachine: %v", err)
+	}
+	defer m.Close()
+
+	// 1. Delayed non-zero payload case across multiple value copies + concurrent Await().
+	out1, err := m.Step(42, nil)
+	if err != nil {
+		t.Fatalf("Step(42): %v", err)
+	}
+	target := out1.Reply
+	copyA := target
+	copyB := copyA
+	if target.ID != "tk_1" || target.Effect != "job_api" {
+		t.Fatalf("unexpected ticket metadata: %+v", target)
+	}
+
+	type awaitOutcome struct {
+		res JobResult
+		err error
+	}
+	results := make(chan awaitOutcome, 3)
+	var wg sync.WaitGroup
+	for _, tk := range []F5Ticket[JobResult]{target, copyA, copyB} {
+		tk := tk
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, e := tk.Await()
+			results <- awaitOutcome{res: r, err: e}
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	for item := range results {
+		if item.err != nil {
+			t.Fatalf("expected nil error on delayed payload, got %v", item.err)
+		}
+		if item.res.Code != 4207 || item.res.Note != "ok-42" {
+			t.Fatalf("lost or corrupted ticket payload on value copy: got %+v, want {Code:4207 Note:ok-42}", item.res)
+		}
+	}
+
+	// Re-awaiting already-completed copy remains deterministic.
+	again, err := copyB.Await()
+	if err != nil || again.Code != 4207 || again.Note != "ok-42" {
+		t.Fatalf("re-Await mismatch: (%+v, %v)", again, err)
+	}
+
+	// 2. Delayed error case across value copy preserves exact error (no lost error).
+	outErr, err := m.Step(-5, nil)
+	if err != nil {
+		t.Fatalf("Step(-5): %v", err)
+	}
+	errCopy := outErr.Reply
+	gotVal, gotErr := errCopy.Await()
+	if gotErr == nil || !strings.Contains(gotErr.Error(), "delayed-boom") {
+		t.Fatalf("expected delayed-boom error on value copy, got val=%+v err=%v", gotVal, gotErr)
+	}
+	if gotVal != (JobResult{}) {
+		t.Fatalf("expected zero payload on error, got %+v", gotVal)
+	}
+	gotVal2, gotErr2 := outErr.Reply.Await()
+	if gotErr2 == nil || !strings.Contains(gotErr2.Error(), "delayed-boom") || gotVal2 != (JobResult{}) {
+		t.Fatalf("original ticket error mismatch: val=%+v err=%v", gotVal2, gotErr2)
+	}
+}
+`
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/tkracetest\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	pkgDir := filepath.Join(dir, "tkrace")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatalf("mkdir pkgDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "tkrace.go"), out.Code, 0o600); err != nil {
+		t.Fatalf("write tkrace.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "tkrace_driver_test.go"), []byte(driver), 0o600); err != nil {
+		t.Fatalf("write driver test: %v", err)
+	}
+
+	vetCmd := exec.Command("go", "vet", "./...")
+	vetCmd.Dir = dir
+	vetCmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
+	if vetOut, err := vetCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go vet on generated ticket package failed: %v\n%s\n--- source ---\n%s", err, string(vetOut), string(out.Code))
+	}
+
+	testCmd := exec.Command("go", "test", "-v", "-race", "-count=1", "./...")
+	testCmd.Dir = dir
+	testCmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
+	if testOut, err := testCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test -race on generated ticket package failed: %v\n%s", err, string(testOut))
+	}
+}

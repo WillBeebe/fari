@@ -111,14 +111,18 @@ type F5EffectSpec struct {
 	Backoff         string
 }
 
+type f5TicketState[T any] struct {
+	mu    ` + f5sync + `.Mutex
+	ready bool
+	val   T
+	err   error
+}
+
 type F5Ticket[T any] struct {
 	ID     string ` + "`json:\"id\"`" + `
 	Effect string ` + "`json:\"effect\"`" + `
 	doneCh chan struct{}
-	mu     *` + f5sync + `.Mutex
-	ready  bool
-	val    T
-	err    error
+	state  *f5TicketState[T]
 	cancel ` + f5ctx + `.CancelFunc
 }
 
@@ -126,8 +130,13 @@ func (t F5Ticket[T]) DoneCh() <-chan struct{} { return t.doneCh }
 func (t F5Ticket[T]) Cancel()                 { if t.cancel != nil { t.cancel() } }
 func (t F5Ticket[T]) Await() (T, error) {
 	if t.doneCh != nil { <-t.doneCh }
-	if t.mu != nil { t.mu.Lock(); defer t.mu.Unlock() }
-	return t.val, t.err
+	if t.state == nil {
+		var zero T
+		return zero, nil
+	}
+	t.state.mu.Lock()
+	defer t.state.mu.Unlock()
+	return t.state.val, t.state.err
 }
 
 type F5Continuation[T any] struct {
@@ -869,20 +878,23 @@ func (c *exprCompiler) emitP2ExprTo(scope *lexScope, target string, e *ir.Expr, 
 			reqV = v
 		}
 		if rtOut != nil && rtOut.Kind == ir.TypeTicket {
-			f5sync := c.em.useImport("f5sync", "sync")
 			f5ctx := c.em.useImport("f5ctx", "context")
 			resGo := c.em.goType(rtOut.Elem)
 			tkVar := fmt.Sprintf("_tk_%d", c.em.allocID())
+			doneVar := fmt.Sprintf("_tkDone_%d", c.em.allocID())
+			stVar := fmt.Sprintf("_tkState_%d", c.em.allocID())
 			fmt.Fprintf(c.out, "var %s F5Ticket[%s]\n{\n", tkVar, resGo)
 			fmt.Fprintf(c.out, "\ttctx, tcancel := %s.WithCancel(f5rt.ctx)\n", f5ctx)
-			fmt.Fprintf(c.out, "\t%s = F5Ticket[%s]{ID: f5rt.nextTicketID(), Effect: %q, doneCh: make(chan struct{}), mu: &%s.Mutex{}, cancel: tcancel}\n",
-				tkVar, resGo, e.Effect, f5sync)
+			fmt.Fprintf(c.out, "\t%s := make(chan struct{})\n", doneVar)
+			fmt.Fprintf(c.out, "\t%s := &f5TicketState[%s]{}\n", stVar, resGo)
+			fmt.Fprintf(c.out, "\t%s = F5Ticket[%s]{ID: f5rt.nextTicketID(), Effect: %q, doneCh: %s, state: %s, cancel: tcancel}\n",
+				tkVar, resGo, e.Effect, doneVar, stVar)
 			fmt.Fprintf(c.out, "\tf5rt.shared.mu.Lock(); f5rt.shared.pending = append(f5rt.shared.pending, F5PendingTicket{ID: %s.ID, Effect: %q, ContinuationID: %q}); f5rt.shared.mu.Unlock()\n",
 				tkVar, e.Effect, e.ContinuationID)
-			fmt.Fprintf(c.out, "\tf5rt.shared.wg.Add(1)\n\tgo func() {\n\t\tdefer f5rt.shared.wg.Done()\n\t\tdefer close(%s.doneCh)\n\t\tvar res %s\n", tkVar, resGo)
+			fmt.Fprintf(c.out, "\tf5rt.shared.wg.Add(1)\n\tgo func() {\n\t\tdefer f5rt.shared.wg.Done()\n\t\tdefer tcancel()\n\t\tdefer close(%s)\n\t\tvar res %s\n", doneVar, resGo)
 			fmt.Fprintf(c.out, "\t\t_, err := f5rt.performEffect(tctx, f5EffectSpecs[%q], %s, &res, %d, %q)\n",
 				e.Effect, reqV, e.TimeoutMS, e.ContinuationID)
-			fmt.Fprintf(c.out, "\t\t%s.mu.Lock(); %s.val = res; %s.err = err; %s.ready = true; %s.mu.Unlock()\n\t}()\n}\n", tkVar, tkVar, tkVar, tkVar, tkVar)
+			fmt.Fprintf(c.out, "\t\t%s.mu.Lock(); %s.val = res; %s.err = err; %s.ready = true; %s.mu.Unlock()\n\t}()\n}\n", stVar, stVar, stVar, stVar, stVar)
 			fmt.Fprintf(c.out, "%s = %s\n", target, tkVar)
 			return false
 		}

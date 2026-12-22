@@ -151,108 +151,6 @@ func (e *emitter) emitFunc(out *strings.Builder, fn ir.FuncDecl) {
 	fmt.Fprintf(out, "f_%s(%s) ->\n    %s.\n\n", fn.Name, strings.Join(args, ", "), body)
 }
 
-func (e *emitter) emitActors(out *strings.Builder) {
-	if len(e.prog.Actors) == 0 && e.prog.StateMachine == nil {
-		out.WriteString("init_app_state(_Opts) -> #{}.\n\n")
-		out.WriteString("dispatch_app_turn(Event, State) ->\n    {#{status => <<\"ok\">>, effect => <<\"none\">>, payload => maps:get(payload, Event, ok), receipt => maps:get(receipt, State), revision => maps:get(revision, State), epoch => maps:get(epoch, State), steps_used => maps:get(steps_used, State), tickets => maps:get(tickets, State)}, State}.\n\n")
-		return
-	}
-
-	// Emit init_app_state/1 and per-actor init/handlers.
-	var initClauses []string
-	var handlerClauses []string
-	var smFallback string
-
-	for _, a := range e.prog.Actors {
-		e.vars = make(map[string]string)
-		initVal := "ok"
-		if a.InitExpr != nil {
-			initVal = e.expr(a.InitExpr, true)
-		}
-		aSan := sanitizeErlIdent(a.Name)
-		fmt.Fprintf(out, "actor_%s_init() ->\n    %s.\n\n", aSan, initVal)
-		initClauses = append(initClauses, fmt.Sprintf("init_app_state(#{actor := %s}) -> actor_%s_init()", otpAtom(a.Name), aSan))
-
-		for _, h := range a.Handlers {
-			e.vars = make(map[string]string)
-			e.earlyRet = false
-			e.propCatch = false
-			stVar := e.bind("state")
-			pName := h.ParamName
-			if pName == "" {
-				pName = "msg"
-			}
-			msgVar := e.bind(pName)
-			hBody := "ok"
-			if h.Body != nil {
-				hBody = e.expr(h.Body, true)
-			}
-			if e.propCatch {
-				hBody = "try " + hBody + " catch throw:{fari_propagate, _PropErr} -> _PropErr end"
-			}
-			if e.earlyRet {
-				hBody = "try " + hBody + " catch throw:{fari_return, _RetVal} -> _RetVal end"
-			}
-			fmt.Fprintf(out, "actor_%s_handle_%s(%s, %s) ->\n    %s.\n\n", aSan, sanitizeErlIdent(h.Name), stVar, msgVar, hBody)
-			msgAtom := h.MessageName
-			if msgAtom == "" {
-				msgAtom = h.Name
-			}
-			handlerClauses = append(handlerClauses, fmt.Sprintf(`        %s ->
-            NextApp = actor_%s_handle_%s(maps:get(app_state, State), _HandlerArg),
-            {#{status => <<"accepted">>, effect => <<"handle">>, reply => NextApp, app_state => NextApp, receipt => maps:get(receipt, State), revision => maps:get(revision, State), epoch => maps:get(epoch, State), steps_used => maps:get(steps_used, State), tickets => maps:get(tickets, State)}, State#{app_state := NextApp}}`,
-				otpAtom(msgAtom), aSan, sanitizeErlIdent(h.Name)))
-		}
-	}
-
-	if e.prog.StateMachine != nil {
-		sm := e.prog.StateMachine
-		initClauses = append(initClauses, fmt.Sprintf("init_app_state(_Opts) -> f_%s()", sm.InitFn))
-		stepFn := e.funcs[sm.StepFn]
-		if stepFn != nil && len(stepFn.Params) >= 2 {
-			smFallback = fmt.Sprintf(`            NextApp = f_%s(maps:get(app_state, State), maps:get(payload, Event, Event)),
-            {#{status => <<"accepted">>, effect => <<"step">>, reply => NextApp, app_state => NextApp, receipt => maps:get(receipt, State), revision => maps:get(revision, State), epoch => maps:get(epoch, State), steps_used => maps:get(steps_used, State), tickets => maps:get(tickets, State)}, State#{app_state := NextApp}}`, sm.StepFn)
-		} else if stepFn != nil && len(stepFn.Params) == 1 {
-			smFallback = fmt.Sprintf(`            NextApp = f_%s(maps:get(app_state, State)),
-            {#{status => <<"accepted">>, effect => <<"step">>, reply => NextApp, app_state => NextApp, receipt => maps:get(receipt, State), revision => maps:get(revision, State), epoch => maps:get(epoch, State), steps_used => maps:get(steps_used, State), tickets => maps:get(tickets, State)}, State#{app_state := NextApp}}`, sm.StepFn)
-		}
-	} else {
-		initClauses = append(initClauses, fmt.Sprintf("init_app_state(_Opts) -> actor_%s_init()", sanitizeErlIdent(e.prog.Actors[0].Name)))
-	}
-
-	out.WriteString(strings.Join(initClauses, ";\n") + ".\n\n")
-	if len(handlerClauses) == 0 && smFallback == "" {
-		out.WriteString("dispatch_app_turn(Event, State) ->\n    {#{status => <<\"accepted\">>, effect => <<\"none\">>, payload => maps:get(payload, Event, ok), app_state => maps:get(app_state, State), receipt => maps:get(receipt, State), revision => maps:get(revision, State), epoch => maps:get(epoch, State), steps_used => maps:get(steps_used, State), tickets => maps:get(tickets, State)}, State}.\n\n")
-	} else if len(handlerClauses) == 0 {
-		fmt.Fprintf(out, "dispatch_app_turn(Event, State) ->\n%s.\n\n", smFallback)
-	} else {
-		defaultBody := "            {#{status => <<\"accepted\">>, effect => <<\"none\">>, payload => _Payload, app_state => maps:get(app_state, State), receipt => maps:get(receipt, State), revision => maps:get(revision, State), epoch => maps:get(epoch, State), steps_used => maps:get(steps_used, State), tickets => maps:get(tickets, State)}, State}"
-		if smFallback != "" {
-			defaultBody = smFallback
-		}
-		out.WriteString(`dispatch_app_turn(Event, State) ->
-    _Payload = maps:get(payload, Event, ok),
-    {_HandlerTag, _HandlerArg} = case maps:find(handler, Event) of
-        {ok, _H} -> {_H, _Payload};
-        error ->
-            case maps:find(message, Event) of
-                {ok, _M} -> {_M, _Payload};
-                error ->
-                    case _Payload of
-                        {_TagAtom, _SingleArg} when is_atom(_TagAtom) -> {_TagAtom, _SingleArg};
-                        _TagAtom when is_atom(_TagAtom) -> {_TagAtom, ok};
-                        _ when is_tuple(_Payload), tuple_size(_Payload) >= 2 -> {element(1, _Payload), _Payload};
-                        _ -> {undefined, _Payload}
-                    end
-            end
-    end,
-    case _HandlerTag of
-`)
-		out.WriteString(strings.Join(handlerClauses, ";\n") + ";\n")
-		fmt.Fprintf(out, "        _ ->\n%s\n    end.\n\n", defaultBody)
-	}
-}
-
 func (e *emitter) expr(ex *ir.Expr, tail bool) string {
 	if ex == nil {
 		return "ok"
@@ -1179,7 +1077,7 @@ func (e *emitter) quorumExpr(ex *ir.Expr) string {
 func (e *emitter) emitHelperLib(out *strings.Builder) {
 	out.WriteString(`%% --- Bounded Collections, String, JSON & P3 Concurrency Helpers ---
 -compile({nowarn_unused_function, [
-    fari_fold/4, fari_repeat/3, fari_repeat_loop/4, fari_distinct/1, fari_distinct/3,
+    fari_fold/4, fari_fold_loop/5, fari_repeat/3, fari_repeat_loop/4, fari_distinct/1, fari_distinct/3,
     fari_pqueue_push/2, fari_pqueue_pop/1, fari_pqueue_peek/1,
     fari_arena_alloc/2, fari_arena_get/2, fari_arena_set/3,
     fari_scalar_at/2, fari_starts_with/2, fari_ends_with/2, fari_json_presence/2,
