@@ -2,7 +2,7 @@
 
 `export application` defines a bounded program with the `fari.application/1` interface. It is separate from [`export conversation`](fari5.md). A conversation does not need a new flag, and the application compiler does not change the conversation format.
 
-Opt in with `-experimental-app` before or after the command name, or set `FARI_EXPERIMENTAL_APP=1` for the commands that handle application source: `app`, `test`, `check`, `fmt`, `explain` and `interface`. For applications with imports, pass `-modules dir` to resolve pinned dependencies. `assess` does not require opt-in.
+Opt in with `-experimental-app` before or after the command name, or set `FARI_EXPERIMENTAL_APP=1` for the commands that handle application source: `app`, `test`, `check`, `fmt`, `explain` and `interface`. For applications with imports, pass `-modules dir` to resolve pinned dependencies. For `internal/` dependencies, identify the importing module explicitly: `-importer` on `app` and `test`, or `-module` on `check`, `explain` and `interface`. `assess` does not require opt-in.
 
 ## Try it offline
 
@@ -49,6 +49,8 @@ The [job service](../wire/fari5app/examples/job_service.fari) declares six relat
 `bundle` emits the declared service, workflow, store, protocol, CLI and client profiles together with shared types and a manifest. Request a single named profile instead when only that surface is needed. Each of these profiles needs `-outdir` for its complete set of files or `-o manifest.json` for metadata alone; a single Go file is not a complete bundle. The compiler refuses to overwrite existing output files. The inspector uses the HTML and companion assets together; serve the output directory at a site root. Interactive output requires explicit opt-in. Rendering a view does not open a network connection or authorize a backend operation.
 
 The host still owns listeners, credentials, durable storage, schema approval and external execution. Checkpointing is not a promise of exactly-once delivery. Reconcile uncertain requests before retrying them. See [dispatch recovery](../wire/fari5app/examples/dispatch_recovery.fari) for the state-machine example and [quorum orchestration](../wire/fari5app/examples/quorum_orch.fari) for actors. The optional [Nexum bridge](../wire/fari5app/nexumbridge) is for checking replay evidence, not granting permission to act.
+
+For OTP, use `-profile otp -outdir dir` for the complete output. A supervised application needs both its worker and supervisor modules. With `-o name.erl`, keep the sibling supervisor module alongside the worker; stdout alone cannot carry both.
 
 ## Evaluate candidates and run the gate
 

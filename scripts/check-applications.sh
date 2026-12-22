@@ -40,6 +40,8 @@ fi
 "$faric" app -profile go -target go_lib -outdir "$out/health" "$examples/health_fold.fari"
 "$faric" app -profile bundle -outdir "$out/bundle" "$service"
 "$faric" app -profile ui -interactive -outdir "$out/ui" "$service"
+"$faric" app -profile otp -o "$out/quorum_orch.erl" "$examples/quorum_orch.fari"
+erlc -Werror -o "$out" "$out/quorum_orch.erl" "$out/quorum_orch_sup.erl"
 
 # Check the manifest against the actual artifacts, including the files referenced
 # from the HTML. This catches both missing siblings and partially emitted builds.
