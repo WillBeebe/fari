@@ -103,7 +103,7 @@ func (ev *evalSession) evalJsonLit(env *envFrame, e *ir.Expr) (Value, error) {
 			if err != nil {
 				return Value{}, err
 			}
-			jv, err := valueToJsonVal(ev.prog, av, a.Span)
+			jv, err := valueToJsonValTyped(ev.prog, a.Type, av, a.Span)
 			if err != nil {
 				return Value{}, err
 			}
@@ -121,7 +121,7 @@ func (ev *evalSession) evalJsonLit(env *envFrame, e *ir.Expr) (Value, error) {
 			if err != nil {
 				return Value{}, err
 			}
-			jv, err := valueToJsonVal(ev.prog, fv, f.Span)
+			jv, err := valueToJsonValTyped(ev.prog, f.Value.Type, fv, f.Span)
 			if err != nil {
 				return Value{}, err
 			}
@@ -156,7 +156,16 @@ func (ev *evalSession) evalJsonOp(env *envFrame, e *ir.Expr) (Value, error) {
 			okRT = resolveNamed(ev.prog, outRT.Elem)
 			errT = outRT.Err
 		}
-		jv, err := valueToJsonVal(ev.prog, ops[0], e.Span)
+		var inType *ir.Type
+		switch {
+		case e.Target != nil:
+			inType = e.Target.Type
+		case e.Value != nil:
+			inType = e.Value.Type
+		case len(e.Args) > 0 && e.Args[0] != nil:
+			inType = e.Args[0].Type
+		}
+		jv, err := valueToJsonValTyped(ev.prog, inType, ops[0], e.Span)
 		if err != nil {
 			if outRT != nil && outRT.Kind == ir.TypeResult {
 				return ResultErr(makeErrorValue(ev.prog, errT, ErrJsonInvalid, err.Error())), nil
@@ -290,6 +299,14 @@ func (ev *evalSession) evalJsonOp(env *envFrame, e *ir.Expr) (Value, error) {
 }
 
 func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
+	return valueToJsonValTyped(prog, nil, v, sp)
+}
+
+func valueToJsonValTyped(prog *ir.Program, typ *ir.Type, v Value, sp ir.Span) (*JsonVal, error) {
+	var rt *ir.Type
+	if typ != nil {
+		rt = resolveNamed(prog, typ)
+	}
 	switch v.Kind {
 	case ValUnit:
 		return &JsonVal{Kind: ir.JsonNull}, nil
@@ -315,7 +332,15 @@ func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
 	case ValSeq, ValSet, ValQueue, ValTuple:
 		arr := make([]*JsonVal, len(v.Elems))
 		for i, el := range v.Elems {
-			jv, err := valueToJsonVal(prog, el, sp)
+			var elT *ir.Type
+			if rt != nil {
+				if v.Kind == ValTuple && rt.Kind == ir.TypeTuple && i < len(rt.Elems) {
+					elT = rt.Elems[i]
+				} else if rt.Kind == ir.TypeSeq || rt.Kind == ir.TypeSet || rt.Kind == ir.TypeQueue {
+					elT = rt.Elem
+				}
+			}
+			jv, err := valueToJsonValTyped(prog, elT, el, sp)
 			if err != nil {
 				return nil, err
 			}
@@ -323,13 +348,17 @@ func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
 		}
 		return &JsonVal{Kind: ir.JsonArray, Array: arr}, nil
 	case ValMap:
+		var valT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeMap {
+			valT = rt.Elem
+		}
 		fields := make([]JsonField, len(v.Entries))
 		for i, ent := range v.Entries {
 			kStr := ent.Key.StrVal
 			if ent.Key.Kind != ValString {
 				kStr = ent.Key.String()
 			}
-			jv, err := valueToJsonVal(prog, ent.Value, sp)
+			jv, err := valueToJsonValTyped(prog, valT, ent.Value, sp)
 			if err != nil {
 				return nil, err
 			}
@@ -340,7 +369,9 @@ func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
 	case ValRecord:
 		// Respect FieldDecl.JsonName and OmitIfMissing when record declaration is known.
 		var recT *ir.Type
-		if prog != nil && v.TypeName != "" {
+		if rt != nil && rt.Kind == ir.TypeRecord {
+			recT = rt
+		} else if prog != nil && v.TypeName != "" {
 			if td := prog.LookupType(v.TypeName); td != nil {
 				recT = resolveNamed(prog, td.Body)
 			}
@@ -364,7 +395,7 @@ func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
 			if decl.JsonName != "" {
 				jName = decl.JsonName
 			}
-			jv, err := valueToJsonVal(prog, f.Value, sp)
+			jv, err := valueToJsonValTyped(prog, decl.Type, f.Value, sp)
 			if err != nil {
 				return nil, err
 			}
@@ -373,14 +404,51 @@ func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
 		sort.Slice(fields, func(i, j int) bool { return fields[i].Key < fields[j].Key })
 		return &JsonVal{Kind: ir.JsonObject, Object: fields}, nil
 	case ValChoice:
+		var chT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeChoice {
+			chT = rt
+		} else if prog != nil && v.TypeName != "" {
+			if td := prog.LookupType(v.TypeName); td != nil {
+				chT = resolveNamed(prog, td.Body)
+			}
+		}
+		var matched *ir.VariantDecl
+		if chT != nil && chT.Kind == ir.TypeChoice {
+			for i := range chT.Variants {
+				if chT.Variants[i].Name == v.Variant {
+					matched = &chT.Variants[i]
+					break
+				}
+			}
+		}
+		fieldDecls := make(map[string]ir.FieldDecl)
+		if matched != nil {
+			for _, df := range matched.Fields {
+				fieldDecls[df.Name] = df
+			}
+		}
 		fields := make([]JsonField, 0, len(v.Fields)+1)
 		fields = append(fields, JsonField{Key: "variant", Value: &JsonVal{Kind: ir.JsonString, Str: v.Variant}})
 		for _, f := range v.Fields {
-			jv, err := valueToJsonVal(prog, f.Value, sp)
+			decl := fieldDecls[f.Name]
+			if f.Value.Kind == ValJsonPresence && f.Value.Presence == ir.JsonMissing {
+				continue
+			}
+			if decl.OmitIfMissing && f.Value.Kind == ValOption && !f.Value.IsSome {
+				continue
+			}
+			jName := f.Name
+			if decl.JsonName != "" {
+				jName = decl.JsonName
+			}
+			if jName == "variant" {
+				return nil, newErr(ErrJsonInvalid, sp, "Choice variant %s field %q collides with discriminator \"variant\"", v.Variant, f.Name)
+			}
+			jv, err := valueToJsonValTyped(prog, decl.Type, f.Value, sp)
 			if err != nil {
 				return nil, err
 			}
-			fields = append(fields, JsonField{Key: f.Name, Value: jv})
+			fields = append(fields, JsonField{Key: jName, Value: jv})
 		}
 		sort.Slice(fields, func(i, j int) bool { return fields[i].Key < fields[j].Key })
 		return &JsonVal{Kind: ir.JsonObject, Object: fields}, nil
@@ -388,16 +456,25 @@ func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
 		if !v.IsSome {
 			return &JsonVal{Kind: ir.JsonNull}, nil
 		}
-		return valueToJsonVal(prog, *v.Inner, sp)
+		var elemT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeOption {
+			elemT = rt.Elem
+		}
+		return valueToJsonValTyped(prog, elemT, *v.Inner, sp)
 	case ValResult:
+		var elemT, errT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeResult {
+			elemT = rt.Elem
+			errT = rt.Err
+		}
 		if v.IsOk {
-			inner, err := valueToJsonVal(prog, *v.Inner, sp)
+			inner, err := valueToJsonValTyped(prog, elemT, *v.Inner, sp)
 			if err != nil {
 				return nil, err
 			}
 			return &JsonVal{Kind: ir.JsonObject, Object: []JsonField{{Key: "ok", Value: inner}}}, nil
 		}
-		inner, err := valueToJsonVal(prog, *v.Inner, sp)
+		inner, err := valueToJsonValTyped(prog, errT, *v.Inner, sp)
 		if err != nil {
 			return nil, err
 		}
@@ -408,7 +485,11 @@ func valueToJsonVal(prog *ir.Program, v Value, sp ir.Span) (*JsonVal, error) {
 		if v.Presence == ir.JsonMissing || v.Presence == ir.JsonNull {
 			return &JsonVal{Kind: ir.JsonNull}, nil
 		}
-		return valueToJsonVal(prog, *v.Inner, sp)
+		var elemT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeJsonPresence {
+			elemT = rt.Elem
+		}
+		return valueToJsonValTyped(prog, elemT, *v.Inner, sp)
 	case ValRef:
 		return &JsonVal{Kind: ir.JsonNumber, Number: strconv.FormatUint(v.RefIndex, 10)}, nil
 	default:
@@ -569,6 +650,25 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 	if rt == nil {
 		return Value{}, newErr(ErrJsonInvalid, sp, "%s: unresolved target type", path)
 	}
+	resolvedName := rt.Name
+	if resolvedName == "" {
+		seen := make(map[string]bool)
+		for cur := typ; cur != nil && cur.Kind == ir.TypeNamed; {
+			if seen[cur.Name] {
+				break
+			}
+			seen[cur.Name] = true
+			resolvedName = cur.Name
+			if prog == nil {
+				break
+			}
+			td := prog.LookupType(cur.Name)
+			if td == nil {
+				break
+			}
+			cur = td.Body
+		}
+	}
 	if j == nil {
 		return Value{}, newErr(ErrJsonInvalid, sp, "%s: nil JSON value", path)
 	}
@@ -682,6 +782,27 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 			return Value{}, err
 		}
 		return OptionSome(inner), nil
+	case ir.TypeResult:
+		if j.Kind != ir.JsonObject || len(j.Object) != 1 {
+			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected single-key JSON object (\"ok\" or \"err\") for Result", path)
+		}
+		f := j.Object[0]
+		switch f.Key {
+		case "ok":
+			inner, err := jsonValToTypedValue(prog, rt.Elem, f.Value, path+".ok", sp)
+			if err != nil {
+				return Value{}, err
+			}
+			return ResultOk(inner), nil
+		case "err":
+			inner, err := jsonValToTypedValue(prog, rt.Err, f.Value, path+".err", sp)
+			if err != nil {
+				return Value{}, err
+			}
+			return ResultErr(inner), nil
+		default:
+			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected Result key \"ok\" or \"err\", got %q", path, f.Key)
+		}
 	case ir.TypeSeq:
 		if j.Kind != ir.JsonArray {
 			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected JSON array for Seq", path)
@@ -745,7 +866,7 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 			}
 			fields[i] = NamedValue{Name: df.Name, Value: fv}
 		}
-		return RecordVal(rt.Name, fields...), nil
+		return RecordVal(resolvedName, fields...), nil
 	case ir.TypeChoice:
 		if j.Kind != ir.JsonObject {
 			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected JSON object for Choice %s", path, rt.Name)
@@ -768,11 +889,38 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 		if matched == nil {
 			return Value{}, newErr(ErrJsonInvalid, sp, "%s: unknown Choice variant %q on %s", path, vNode.Str, rt.Name)
 		}
+		hasTagJsonField := false
+		for _, df := range matched.Fields {
+			jKey := df.Name
+			if df.JsonName != "" {
+				jKey = df.JsonName
+			}
+			if jKey == "tag" {
+				hasTagJsonField = true
+				break
+			}
+		}
+		if _, hasTag := byKey["tag"]; hasTag && !hasTagJsonField {
+			return Value{}, newErr(ErrJsonInvalid, sp, "%s: undeclared Choice key \"tag\" on %s.%s (use \"variant\" discriminator)", path, rt.Name, matched.Name)
+		}
 		fields := make([]NamedValue, len(matched.Fields))
 		for i, df := range matched.Fields {
-			rawF, ok := byKey[df.Name]
-			if !ok {
-				return Value{}, newErr(ErrJsonInvalid, sp, "%s: missing variant field %q", path, df.Name)
+			jKey := df.Name
+			if df.JsonName != "" {
+				jKey = df.JsonName
+			}
+			rawF, exists := byKey[jKey]
+			ft := resolveNamed(prog, df.Type)
+			if !exists {
+				if ft != nil && ft.Kind == ir.TypeJsonPresence {
+					fields[i] = NamedValue{Name: df.Name, Value: JsonPresenceMissing()}
+					continue
+				}
+				if df.OmitIfMissing && ft != nil && ft.Kind == ir.TypeOption {
+					fields[i] = NamedValue{Name: df.Name, Value: OptionNone()}
+					continue
+				}
+				return Value{}, newErr(ErrJsonInvalid, sp, "%s: missing variant field %q", path, jKey)
 			}
 			fv, err := jsonValToTypedValue(prog, df.Type, rawF, path+"."+matched.Name+"."+df.Name, sp)
 			if err != nil {
@@ -780,7 +928,7 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 			}
 			fields[i] = NamedValue{Name: df.Name, Value: fv}
 		}
-		return ChoiceVal(rt.Name, matched.Name, matched.Tag, fields...), nil
+		return ChoiceVal(resolvedName, matched.Name, matched.Tag, fields...), nil
 	case ir.TypeMap:
 		if j.Kind != ir.JsonObject {
 			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected JSON object for Map", path)

@@ -535,9 +535,7 @@ func (e *emitter) emitRecordDecl(goName string, t *ir.Type, typeParams []string)
 				fmt.Fprintf(&b, "\t\tm[%q] = raw\n", jName)
 				b.WriteString("\t}\n")
 			} else {
-				fmt.Fprintf(&b, "\traw, err := %s.Marshal(r.%s)\n", f5json, goF)
-				b.WriteString("\tif err != nil { return nil, err }\n")
-				fmt.Fprintf(&b, "\tm[%q] = raw\n", jName)
+				fmt.Fprintf(&b, "\tif raw, err := %s.Marshal(r.%s); err != nil {\n\t\treturn nil, err\n\t} else {\n\t\tm[%q] = raw\n\t}\n", f5json, goF, jName)
 			}
 		}
 		fmt.Fprintf(&b, "\treturn %s.Marshal(m)\n", f5json)

@@ -816,9 +816,15 @@ func (c *exprCompiler) emitJsonLitTo(scope *lexScope, target string, e *ir.Expr,
 		f5strconv := c.em.useImport("f5strconv", "strconv")
 		if vt.Kind == ir.TypeFixed {
 			c.em.useHelper("fixed")
-			valExpr = fmt.Sprintf("F5JsonValue{Kind: F5JsonKindNumber, NumRaw: f5FormatFixed(int64(%s), %d), Num: f5FixedToFloat64(int64(%s), %d)}", v, vt.Scale, v, vt.Scale)
+			c.em.useHelper("app_json_fixed")
+			valExpr = fmt.Sprintf("F5JsonValue{Kind: F5JsonKindNumber, NumRaw: f5AppJsonFormatFixed(int64(%s), %d), Num: f5FixedToFloat64(int64(%s), %d)}", v, vt.Scale, v, vt.Scale)
 		} else if vt.Kind == ir.TypeFloat64 {
-			valExpr = fmt.Sprintf("F5JsonValue{Kind: F5JsonKindNumber, NumRaw: %s.FormatFloat(%s, 'g', -1, 64), Num: %s}", f5strconv, v, v)
+			f5math := c.em.useImport("f5math", "math")
+			c.em.useHelper("trap")
+			fv := fmt.Sprintf("_jfn_%d", c.em.allocID())
+			fmt.Fprintf(c.out, "%s := float64(%s)\n", fv, v)
+			fmt.Fprintf(c.out, "if %s.IsNaN(%s) || %s.IsInf(%s, 0) { panic(F5TrapError{Code: %q, Message: \"non-finite Float64 cannot be represented in JSON\"}) }\n", f5math, fv, f5math, fv, string(ir.ErrSerializable))
+			valExpr = fmt.Sprintf("F5JsonValue{Kind: F5JsonKindNumber, NumRaw: %s.FormatFloat(%s, 'g', -1, 64), Num: %s}", f5strconv, fv, fv)
 		} else {
 			valExpr = fmt.Sprintf("F5JsonValue{Kind: F5JsonKindNumber, NumRaw: %s.Sprint(%s), Num: float64(%s)}", f5fmt, v, v)
 		}
@@ -840,8 +846,15 @@ func (c *exprCompiler) emitJsonLitTo(scope *lexScope, target string, e *ir.Expr,
 			at := c.exprType(scope, a)
 			if c.em.resolveAlias(at).Kind == ir.TypeJsonValue {
 				elems[i] = av
+			} else if encFn := c.em.ensureAppJsonEncoder(at, a.Span); encFn != "" {
+				c.em.useHelper("trap")
+				jeV := fmt.Sprintf("_jlit_%d", c.em.allocID())
+				jeE := fmt.Sprintf("_jlite_%d", c.em.allocID())
+				fmt.Fprintf(c.out, "%s, %s := %s(%s)\n", jeV, jeE, encFn, av)
+				fmt.Fprintf(c.out, "if %s != nil { panic(F5TrapError{Code: %q, Message: %s.Error()}) }\n", jeE, string(ir.ErrSerializable), jeE)
+				elems[i] = jeV
 			} else {
-				elems[i] = fmt.Sprintf("f5ToJsonValue(%s)", av)
+				return false
 			}
 		}
 		valExpr = fmt.Sprintf("F5JsonValue{Kind: F5JsonKindArray, Array: []F5JsonValue{%s}}", strings.Join(elems, ", "))
@@ -853,17 +866,38 @@ func (c *exprCompiler) emitJsonLitTo(scope *lexScope, target string, e *ir.Expr,
 			if term {
 				return true
 			}
-			rft := c.em.resolveAlias(c.exprType(scope, f.Value))
+			ft := c.exprType(scope, f.Value)
+			rft := c.em.resolveAlias(ft)
 			switch {
 			case rft != nil && rft.Kind == ir.TypeJsonPresence:
-				fmt.Fprintf(c.out, "if %s.State == F5JsonPresentNull {\n", fv)
+				fmt.Fprintf(c.out, "if %s.State == F5JsonPresentMissing || %s.State == F5JsonPresentNull {\n", fv, fv)
 				fmt.Fprintf(c.out, "%s = append(%s, F5JsonKV{Key: %q, Val: F5JsonValue{Kind: F5JsonKindNull}})\n", kvs, kvs, f.Name)
 				fmt.Fprintf(c.out, "} else if %s.State == F5JsonPresentValue {\n", fv)
-				fmt.Fprintf(c.out, "%s = append(%s, F5JsonKV{Key: %q, Val: f5ToJsonValue(%s.Val)})\n}\n", kvs, kvs, f.Name, fv)
+				if c.em.resolveAlias(rft.Elem).Kind == ir.TypeJsonValue {
+					fmt.Fprintf(c.out, "%s = append(%s, F5JsonKV{Key: %q, Val: %s.Val})\n}\n", kvs, kvs, f.Name, fv)
+				} else if encFn := c.em.ensureAppJsonEncoder(rft.Elem, f.Span); encFn != "" {
+					c.em.useHelper("trap")
+					jeV := fmt.Sprintf("_jlit_%d", c.em.allocID())
+					jeE := fmt.Sprintf("_jlite_%d", c.em.allocID())
+					fmt.Fprintf(c.out, "%s, %s := %s(%s.Val)\n", jeV, jeE, encFn, fv)
+					fmt.Fprintf(c.out, "if %s != nil { panic(F5TrapError{Code: %q, Message: %s.Error()}) }\n", jeE, string(ir.ErrSerializable), jeE)
+					fmt.Fprintf(c.out, "%s = append(%s, F5JsonKV{Key: %q, Val: %s})\n}\n", kvs, kvs, f.Name, jeV)
+				} else {
+					return false
+				}
 			case rft != nil && rft.Kind == ir.TypeJsonValue:
 				fmt.Fprintf(c.out, "%s = append(%s, F5JsonKV{Key: %q, Val: %s})\n", kvs, kvs, f.Name, fv)
 			default:
-				fmt.Fprintf(c.out, "%s = append(%s, F5JsonKV{Key: %q, Val: f5ToJsonValue(%s)})\n", kvs, kvs, f.Name, fv)
+				if encFn := c.em.ensureAppJsonEncoder(ft, f.Span); encFn != "" {
+					c.em.useHelper("trap")
+					jeV := fmt.Sprintf("_jlit_%d", c.em.allocID())
+					jeE := fmt.Sprintf("_jlite_%d", c.em.allocID())
+					fmt.Fprintf(c.out, "%s, %s := %s(%s)\n", jeV, jeE, encFn, fv)
+					fmt.Fprintf(c.out, "if %s != nil { panic(F5TrapError{Code: %q, Message: %s.Error()}) }\n", jeE, string(ir.ErrSerializable), jeE)
+					fmt.Fprintf(c.out, "%s = append(%s, F5JsonKV{Key: %q, Val: %s})\n", kvs, kvs, f.Name, jeV)
+				} else {
+					return false
+				}
 			}
 		}
 		valExpr = fmt.Sprintf("f5MakeJsonObject(%s)", kvs)
@@ -875,10 +909,15 @@ func (c *exprCompiler) emitJsonLitTo(scope *lexScope, target string, e *ir.Expr,
 		} else if scalarVal != "" && c.em.canonicalTypeKey(scalarType) == c.em.canonicalTypeKey(elemRT) {
 			fmt.Fprintf(c.out, "%s = F5JsonPresence[%s]{State: F5JsonPresentValue, Val: %s}\n", target, c.em.goType(rt.Elem), scalarVal)
 		} else {
+			decFn := c.em.ensureAppJsonDecoder(rt.Elem, e.Span)
+			if decFn == "" {
+				return false
+			}
 			c.em.useHelper("trap")
 			jpV := fmt.Sprintf("_jpv_%d", c.em.allocID())
-			fmt.Fprintf(c.out, "var %s %s\n", jpV, c.em.goType(rt.Elem))
-			fmt.Fprintf(c.out, "if err := f5DecodeFromJsonValue(%s, &%s); err != nil { panic(F5TrapError{Code: %q, Message: err.Error()}) }\n", valExpr, jpV, string(ir.ErrSerializable))
+			jpE := fmt.Sprintf("_jpe_%d", c.em.allocID())
+			fmt.Fprintf(c.out, "%s, %s := %s(%s)\n", jpV, jpE, decFn, valExpr)
+			fmt.Fprintf(c.out, "if %s != nil { panic(F5TrapError{Code: %q, Message: %s.Error()}) }\n", jpE, string(ir.ErrSerializable), jpE)
 			fmt.Fprintf(c.out, "%s = F5JsonPresence[%s]{State: F5JsonPresentValue, Val: %s}\n", target, c.em.goType(rt.Elem), jpV)
 		}
 		return false
@@ -889,23 +928,43 @@ func (c *exprCompiler) emitJsonLitTo(scope *lexScope, target string, e *ir.Expr,
 
 func (c *exprCompiler) emitJsonOpTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
 	c.em.useHelper("json")
-	f5json := c.em.useImport("f5json", "encoding/json")
 	ops, term := c.collectOrderedOperands(scope, e)
 	if term {
 		return true
+	}
+	var inExpr *ir.Expr
+	switch {
+	case e.Target != nil:
+		inExpr = e.Target
+	case e.Value != nil:
+		inExpr = e.Value
+	case len(e.Args) > 0:
+		inExpr = e.Args[0]
 	}
 	rtOut := c.em.resolveAlias(targetType)
 	switch e.JsonOp {
 	case ir.JsonEncode:
 		c.em.useHelper("result")
+		c.em.useHelper("app_json")
+		inT := c.exprType(scope, inExpr)
+		encFn := c.em.ensureAppJsonEncoder(inT, e.Span)
+		if encFn == "" {
+			return false
+		}
 		okT := c.em.resolveAlias(rtOut.Elem)
-		lim := okT.Max
-		if e.Capacity > 0 && (lim == 0 || e.Capacity < lim) {
+		lim := uint64(4096)
+		if okT != nil && okT.Max > 0 {
+			lim = okT.Max
+		}
+		if e.Capacity > 0 && e.Capacity < lim {
 			lim = e.Capacity
 		}
+		jv := fmt.Sprintf("_jval_%d", c.em.allocID())
 		jb := fmt.Sprintf("_jraw_%d", c.em.allocID())
 		je := fmt.Sprintf("_jerr_%d", c.em.allocID())
-		fmt.Fprintf(c.out, "%s, %s := %s.Marshal(%s)\n", jb, je, f5json, ops[0])
+		fmt.Fprintf(c.out, "%s, %s := %s(%s)\n", jv, je, encFn, ops[0])
+		fmt.Fprintf(c.out, "var %s []byte\n", jb)
+		fmt.Fprintf(c.out, "if %s == nil { %s, %s = f5AppJsonMarshalCanonical(%s) }\n", je, jb, je, jv)
 		fmt.Fprintf(c.out, "if %s != nil || (%d > 0 && uint64(len(%s)) > uint64(%d)) {\n", je, lim, jb, lim)
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: false, Err: %s}\n", target, c.em.goType(rtOut.Elem), c.em.goType(rtOut.Err), c.em.defaultErrExpr(rtOut.Err, "json_encode failed or exceeded capacity"))
 		c.out.WriteString("} else {\n")
@@ -916,21 +975,26 @@ func (c *exprCompiler) emitJsonOpTo(scope *lexScope, target string, e *ir.Expr, 
 		}
 	case ir.JsonDecode:
 		c.em.useHelper("result")
-		srcT := c.em.resolveAlias(c.exprType(scope, e.Target))
-		if srcT == nil && e.Value != nil {
-			srcT = c.em.resolveAlias(c.exprType(scope, e.Value))
+		c.em.useHelper("app_json")
+		decFn := c.em.ensureAppJsonDecoder(rtOut.Elem, e.Span)
+		if decFn == "" {
+			return false
 		}
+		srcT := c.em.resolveAlias(c.exprType(scope, inExpr))
 		decTarget := fmt.Sprintf("_jdec_%d", c.em.allocID())
-		fmt.Fprintf(c.out, "var %s %s\n", decTarget, c.em.goType(rtOut.Elem))
 		errV := fmt.Sprintf("_jde_%d", c.em.allocID())
+		fmt.Fprintf(c.out, "var %s %s\n", decTarget, c.em.goType(rtOut.Elem))
+		fmt.Fprintf(c.out, "var %s error\n", errV)
 		if srcT != nil && srcT.Kind == ir.TypeJsonValue {
-			fmt.Fprintf(c.out, "%s := f5DecodeFromJsonValue(%s, &%s)\n", errV, ops[0], decTarget)
+			fmt.Fprintf(c.out, "%s, %s = %s(%s)\n", decTarget, errV, decFn, ops[0])
 		} else {
-			fmt.Fprintf(c.out, "%s := f5StrictJsonDecode([]byte(%s), &%s)\n", errV, ops[0], decTarget)
-		}
-		vFn := c.em.ensureValidator(rtOut.Elem)
-		if vFn != "" {
-			fmt.Fprintf(c.out, "if %s == nil { %s = %s(%s) }\n", errV, errV, vFn, decTarget)
+			astV := fmt.Sprintf("_jast_%d", c.em.allocID())
+			if srcT != nil && srcT.Kind == ir.TypeBytes {
+				fmt.Fprintf(c.out, "%s, %s := f5AppJsonParseStrict(%s)\n", astV, errV, ops[0])
+			} else {
+				fmt.Fprintf(c.out, "%s, %s := f5AppJsonParseStrict([]byte(%s))\n", astV, errV, ops[0])
+			}
+			fmt.Fprintf(c.out, "if %s == nil { %s, %s = %s(%s) }\n", errV, decTarget, errV, decFn, astV)
 		}
 		fmt.Fprintf(c.out, "if %s != nil {\n", errV)
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: false, Err: %s}\n", target, c.em.goType(rtOut.Elem), c.em.goType(rtOut.Err), c.em.defaultErrExpr(rtOut.Err, "json_decode failed"))
@@ -942,15 +1006,27 @@ func (c *exprCompiler) emitJsonOpTo(scope *lexScope, target string, e *ir.Expr, 
 			fieldExpr = ops[1]
 		}
 		if rtOut.Kind == ir.TypeJsonPresence {
-			elGo := c.em.goType(rtOut.Elem)
 			if c.em.resolveAlias(rtOut.Elem).Kind == ir.TypeJsonValue {
 				fmt.Fprintf(c.out, "%s = f5JsonPresenceField(%s, %s)\n", target, ops[0], fieldExpr)
 			} else {
-				fmt.Fprintf(c.out, "%s = f5JsonPresenceTyped[%s](%s, %s)\n", target, elGo, ops[0], fieldExpr)
+				decFn := c.em.ensureAppJsonDecoder(rtOut.Elem, e.Span)
+				if decFn == "" {
+					return false
+				}
+				c.em.useHelper("app_json")
+				c.em.useHelper("app_json_presence")
+				c.em.useHelper("trap")
+				fmt.Fprintf(c.out, "%s = f5AppJsonPresenceTyped(%s, %s, %s)\n", target, ops[0], fieldExpr, decFn)
 			}
 		} else if rtOut.Kind == ir.TypeOption {
+			decFn := c.em.ensureAppJsonDecoder(rtOut.Elem, e.Span)
+			if decFn == "" {
+				return false
+			}
 			c.em.useHelper("option")
-			fmt.Fprintf(c.out, "%s = f5JsonOptionField[%s](%s, %s)\n", target, c.em.goType(rtOut.Elem), ops[0], fieldExpr)
+			c.em.useHelper("app_json")
+			c.em.useHelper("app_json_option")
+			fmt.Fprintf(c.out, "%s = f5AppJsonOptionField(%s, %s, %s)\n", target, ops[0], fieldExpr, decFn)
 		} else {
 			fmt.Fprintf(c.out, "%s = f5JsonGetValue(%s, %s)\n", target, ops[0], fieldExpr)
 		}

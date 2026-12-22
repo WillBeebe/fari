@@ -67,6 +67,14 @@ func (e *emitter) emitElixir() ([]byte, ir.DiagList) {
     @server.start_supervisor(epoch, cap_or_opts)
   end
 
+  @spec start_supervisor(atom(), non_neg_integer(), map()) :: {:ok, pid()} | {:error, term()}
+  def start_supervisor(sup_name, epoch, opts \\ %{}) when is_atom(sup_name) and is_integer(epoch) do
+    @server.start_supervisor(sup_name, epoch, opts)
+  end
+
+  @spec supervisors() :: [atom()]
+  def supervisors, do: @server.supervisors()
+
   @spec start_link(non_neg_integer(), map()) :: {:ok, pid()} | {:error, term()}
   def start_link(epoch, opts \\ %{}), do: @server.start_link(epoch, opts)
 
@@ -111,6 +119,15 @@ func (e *emitter) emitElixir() ([]byte, ir.DiagList) {
 
   @spec restore(pid(), map()) :: {:ok, :restored} | {:error, atom()}
   def restore(pid, ckpt), do: @server.restore(pid, ckpt)
+
+  @spec resume(pid(), term(), term(), term()) :: term()
+  def resume(pid, cont_id, captures, val), do: @server.resume(pid, cont_id, captures, val)
+
+  @spec with_effect_handler((-> term()), (-> term())) :: term()
+  def with_effect_handler(handler, fun), do: @server.with_effect_handler(handler, fun)
+
+  @spec with_effect_handler((-> term()), [binary()], (-> term())) :: term()
+  def with_effect_handler(handler, caps, fun), do: @server.with_effect_handler(handler, caps, fun)
 
   @spec stop(pid()) :: :ok
   def stop(pid), do: @server.stop(pid)
@@ -174,6 +191,14 @@ func elixirTypeSpec(t *ir.Type) string {
 		return "%{" + elixirTypeSpec(t.Key) + " => " + elixirTypeSpec(t.Elem) + "}"
 	case ir.TypeSet, ir.TypeQueue:
 		return "[" + elixirTypeSpec(t.Elem) + "]"
+	case ir.TypePQueue, ir.TypeArena:
+		return "map()"
+	case ir.TypeRef, ir.TypeTicket, ir.TypeActorRef:
+		return "term()"
+	case ir.TypeJsonValue:
+		return "term()"
+	case ir.TypeJsonPresence:
+		return ":missing | :null | {:value, " + elixirTypeSpec(t.Elem) + "}"
 	case ir.TypeOption:
 		return ":none | {:some, " + elixirTypeSpec(t.Elem) + "}"
 	case ir.TypeResult:

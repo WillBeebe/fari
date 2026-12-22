@@ -1094,14 +1094,44 @@ func (a *F5Arena[T]) UnmarshalJSON(data []byte) error {
 		f5io := e.useImport("f5io", "io")
 		f5fmt := e.useImport("f5fmt", "fmt")
 		f5strconv := e.useImport("f5strconv", "strconv")
-		b.WriteString(emitJsonRuntimeHelpers(f5json, f5bytes, f5sort, f5io, f5fmt, f5strconv))
+		b.WriteString(emitJsonRuntimeHelpers(f5json, f5bytes, f5sort, f5io, f5fmt, f5strconv, e.helpers["option"]))
+		if e.helpers["app_json"] {
+			f5math := e.useImport("f5math", "math")
+			f5utf8 := e.useImport("f5utf8", "unicode/utf8")
+			b.WriteString(emitAppJsonRuntimeHelpers(f5json, f5bytes, f5sort, f5io, f5fmt, f5math, f5strconv, f5utf8))
+			if e.helpers["app_json_presence"] {
+				b.WriteString(emitAppJsonPresenceHelper())
+			}
+			if e.helpers["app_json_option"] {
+				b.WriteString(emitAppJsonOptionHelper())
+			}
+		}
+		if e.helpers["app_json_fixed"] {
+			f5big := e.useImport("f5big", "math/big")
+			f5strings := e.useImport("f5strings", "strings")
+			b.WriteString(emitAppJsonFixedHelpers(f5big, f5fmt, f5strconv, f5strings))
+		}
 	}
 
 	b.WriteString(p2p3RT)
 	return b.String()
 }
 
-func emitJsonRuntimeHelpers(f5json, f5bytes, f5sort, f5io, f5fmt, f5strconv string) string {
+func emitJsonRuntimeHelpers(f5json, f5bytes, f5sort, f5io, f5fmt, f5strconv string, withOption bool) string {
+	optFn := ""
+	if withOption {
+		optFn = `func f5JsonOptionField[T any](v F5JsonValue, field string) F5Option[T] {
+	fv, ok := f5JsonLookup(v, field)
+	if !ok || fv.Kind == F5JsonKindNull { return F5Option[T]{Some: false} }
+	var out T
+	if err := f5DecodeFromJsonValue(fv, &out); err != nil {
+		return F5Option[T]{Some: false}
+	}
+	return F5Option[T]{Some: true, Val: out}
+}
+
+`
+	}
 	return `type F5JsonKind string
 
 const (
@@ -1304,19 +1334,9 @@ func f5JsonPresenceTyped[T any](v F5JsonValue, field string) F5JsonPresence[T] {
 	return F5JsonPresence[T]{State: F5JsonPresentValue, Val: out}
 }
 
-func f5JsonOptionField[T any](v F5JsonValue, field string) F5Option[T] {
+` + optFn + `func f5JsonGetValue(v F5JsonValue, field string) F5JsonValue {
 	fv, ok := f5JsonLookup(v, field)
-	if !ok || fv.Kind == F5JsonKindNull { return F5Option[T]{Some: false} }
-	var out T
-	if err := f5DecodeFromJsonValue(fv, &out); err != nil {
-		return F5Option[T]{Some: false}
-	}
-	return F5Option[T]{Some: true, Val: out}
-}
-
-func f5JsonGetValue(v F5JsonValue, field string) F5JsonValue {
-	fv, ok := f5JsonLookup(v, field)
-	if !ok { return F5JsonValue{Kind: F5JsonKindMissing} }
+	if !ok { return F5JsonValue{Kind: F5JsonKindNull} }
 	return fv
 }
 

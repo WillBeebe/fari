@@ -14,11 +14,11 @@ func (e *emitter) emitErlang() ([]byte, ir.DiagList) {
 	fmt.Fprintf(&out, "-module('%s').\n", e.module)
 	out.WriteString("-behaviour(gen_server).\n")
 	out.WriteString("-export([source_sha256/0, interface_sha256/0, plan_sha256/0]).\n")
-	out.WriteString("-export([start_link/1, start_link/2, start_link/3, start_supervisor/1, start_supervisor/2, start_child/2, start_child/3]).\n")
-	out.WriteString("-export([worker/1, worker/2, supervisor_stats/1, send_request/2, request/3, submit/4, quorum_dispatch/3, worker_reply/3, worker_reply/4, cancel/2, compensate/3, stats/1, checkpoint/1, restore/2, stop/1]).\n")
+	out.WriteString("-export([start_link/1, start_link/2, start_link/3, start_supervisor/1, start_supervisor/2, start_supervisor/3, supervisors/0, start_child/2, start_child/3]).\n")
+	out.WriteString("-export([worker/1, worker/2, supervisor_stats/1, send_request/2, request/3, submit/4, quorum_dispatch/3, worker_reply/3, worker_reply/4, cancel/2, compensate/3, stats/1, checkpoint/1, restore/2, resume/4, stop/1, with_effect_handler/2, with_effect_handler/3]).\n")
 	out.WriteString("-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).\n")
 
-	// Export all compiled pure/application functions and type validators.
+	// Export all compiled pure/application functions, type validators, protocols, and actors.
 	var fnExports []string
 	funcs := make([]ir.FuncDecl, len(e.prog.Functions))
 	copy(funcs, e.prog.Functions)
@@ -30,6 +30,12 @@ func (e *emitter) emitErlang() ([]byte, ir.DiagList) {
 		if td.Body != nil {
 			fnExports = append(fnExports, fmt.Sprintf("valid_%s/1", sanitizeErlIdent(td.Name)))
 		}
+	}
+	for _, pr := range e.prog.Protocols {
+		pSan := sanitizeErlIdent(pr.Name)
+		fnExports = append(fnExports, fmt.Sprintf("proto_%s_initial/0", pSan))
+		fnExports = append(fnExports, fmt.Sprintf("proto_%s_is_terminal/1", pSan))
+		fnExports = append(fnExports, fmt.Sprintf("proto_%s_step/4", pSan))
 	}
 	for _, a := range e.prog.Actors {
 		fnExports = append(fnExports, fmt.Sprintf("actor_%s_init/0", sanitizeErlIdent(a.Name)))
@@ -137,8 +143,9 @@ default_actor_opts() ->
 	// Emit compiled actor init and message handlers.
 	e.emitActors(&out)
 
-	// Emit helper runtime functions (collections, strings, orchestration).
+	// Emit helper runtime functions (collections, strings, numeric, JSON, effects & P3 orchestration).
 	e.emitHelperLib(&out)
+	e.emitHelperP3Lib(&out)
 
 	if e.diags.HasErrors() {
 		return nil, e.diags.Sort()
@@ -147,26 +154,47 @@ default_actor_opts() ->
 }
 
 func (e *emitter) emitSupervisorErlang(supMod string) []byte {
-	supStrategy := "one_for_one"
-	supMaxRestarts := uint64(3)
-	supWindowMS := uint64(5000)
 	type childCfg struct {
 		ID         string
 		Actor      string
 		Restart    string
 		ShutdownMS uint64
+		MaxSteps   uint64
+		MaxPending uint64
 	}
-	var children []childCfg
-	if len(e.prog.Supervisors) > 0 {
-		sp := e.prog.Supervisors[0]
+	type supCfg struct {
+		Name        string
+		Strategy    string
+		MaxRestarts uint64
+		WindowMS    uint64
+		EpochInc    bool
+		OnExhausted string
+		Children    []childCfg
+	}
+	var sups []supCfg
+	for _, sp := range e.prog.Supervisors {
+		cfg := supCfg{
+			Name:        sp.Name,
+			Strategy:    "one_for_one",
+			MaxRestarts: 3,
+			WindowMS:    5000,
+			EpochInc:    sp.EpochIncrementOnRestart,
+			OnExhausted: "escalate",
+		}
+		if cfg.Name == "" {
+			cfg.Name = "default"
+		}
 		if sp.Strategy != "" {
-			supStrategy = string(sp.Strategy)
+			cfg.Strategy = string(sp.Strategy)
 		}
 		if sp.MaxRestarts > 0 {
-			supMaxRestarts = sp.MaxRestarts
+			cfg.MaxRestarts = sp.MaxRestarts
 		}
 		if sp.WindowMS > 0 {
-			supWindowMS = sp.WindowMS
+			cfg.WindowMS = sp.WindowMS
+		}
+		if sp.OnExhausted != "" {
+			cfg.OnExhausted = sp.OnExhausted
 		}
 		for _, ch := range sp.Children {
 			rst := string(ch.Restart)
@@ -177,58 +205,152 @@ func (e *emitter) emitSupervisorErlang(supMod string) []byte {
 			if sd == 0 {
 				sd = 2000
 			}
-			children = append(children, childCfg{
+			cfg.Children = append(cfg.Children, childCfg{
 				ID:         ch.Name,
 				Actor:      ch.Actor,
 				Restart:    rst,
 				ShutdownMS: sd,
+				MaxSteps:   ch.BudgetShare.MaxSteps,
+				MaxPending: ch.BudgetShare.MaxPendingTickets,
 			})
 		}
+		if len(cfg.Children) == 0 {
+			actorName := ""
+			if len(e.prog.Actors) > 0 {
+				actorName = e.prog.Actors[0].Name
+			}
+			cfg.Children = append(cfg.Children, childCfg{ID: "actor", Actor: actorName, Restart: "permanent", ShutdownMS: 2000})
+		}
+		sups = append(sups, cfg)
 	}
-	if len(children) == 0 {
+	if len(sups) == 0 {
 		actorName := ""
 		if len(e.prog.Actors) > 0 {
 			actorName = e.prog.Actors[0].Name
 		}
-		children = append(children, childCfg{ID: "actor", Actor: actorName, Restart: "permanent", ShutdownMS: 2000})
+		sups = append(sups, supCfg{
+			Name:        "default",
+			Strategy:    "one_for_one",
+			MaxRestarts: 3,
+			WindowMS:    5000,
+			EpochInc:    true,
+			OnExhausted: "escalate",
+			Children:    []childCfg{{ID: "actor", Actor: actorName, Restart: "permanent", ShutdownMS: 2000}},
+		})
 	}
-	periodSec := (supWindowMS + 999) / 1000
-	if periodSec == 0 {
-		periodSec = 1
+
+	supAtoms := make([]string, len(sups))
+	for i, s := range sups {
+		supAtoms[i] = otpAtom(s.Name)
 	}
 
 	var out strings.Builder
 	fmt.Fprintf(&out, "%%%% Generated by faric (fari.application/1 P3 OTP supervisor). DO NOT EDIT.\n")
 	fmt.Fprintf(&out, "-module('%s').\n", supMod)
 	out.WriteString("-behaviour(supervisor).\n")
-	out.WriteString("-export([start_link/1, start_link/2, child_pids/1, init/1]).\n\n")
+	out.WriteString("-export([start_link/1, start_link/2, start_link/3, supervisors/0, child_pids/1, init/1]).\n\n")
+	fmt.Fprintf(&out, "supervisors() -> [%s].\n\n", strings.Join(supAtoms, ", "))
 	out.WriteString("start_link(Epoch) ->\n    start_link(Epoch, #{}).\n\n")
-	out.WriteString("start_link(Epoch, Opts) when is_integer(Epoch), Epoch >= 0, is_map(Opts) ->\n")
-	out.WriteString("    Counter = atomics:new(3, [{signed, false}]),\n")
-	out.WriteString("    supervisor:start_link(?MODULE, {Epoch, Opts, Counter}).\n\n")
+	fmt.Fprintf(&out, "start_link(Epoch, Opts) when is_integer(Epoch), Epoch >= 0, is_map(Opts) ->\n    start_link(%s, Epoch, Opts).\n\n", supAtoms[0])
+	out.WriteString("start_link(SupName, Epoch, Opts) when is_atom(SupName), is_integer(Epoch), Epoch >= 0, is_map(Opts) ->\n")
+	out.WriteString("    case lists:member(SupName, supervisors()) of\n")
+	out.WriteString("        true -> supervisor:start_link(?MODULE, {SupName, Epoch, Opts});\n")
+	out.WriteString("        false -> {error, {unknown_supervisor, SupName}}\n")
+	out.WriteString("    end.\n\n")
 	out.WriteString("child_pids(Sup) ->\n")
 	out.WriteString("    [{Id, Pid} || {Id, Pid, worker, _} <- supervisor:which_children(Sup), is_pid(Pid)].\n\n")
-	out.WriteString("init({Epoch, Opts, Counter}) ->\n")
-	fmt.Fprintf(&out, "    SupFlags = #{strategy => %s, intensity => %d, period => %d},\n", otpAtom(supStrategy), supMaxRestarts, periodSec)
-	var specs []string
-	for _, ch := range children {
-		childOpts := "Opts"
-		if ch.Actor != "" {
-			childOpts = fmt.Sprintf("Opts#{actor => %s}", otpAtom(ch.Actor))
-		}
-		specs = append(specs, fmt.Sprintf(`        #{
+
+	var initClauses []string
+	for _, sp := range sups {
+		var cb strings.Builder
+		fmt.Fprintf(&cb, "init({%s, Epoch, Opts}) ->\n", otpAtom(sp.Name))
+		fmt.Fprintf(&cb, "    Strategy = maps:get(strategy, Opts, %s),\n", otpAtom(sp.Strategy))
+		fmt.Fprintf(&cb, "    MaxRestarts = maps:get(max_restarts, Opts, %d),\n", sp.MaxRestarts)
+		fmt.Fprintf(&cb, "    WindowMS = maps:get(window_ms, Opts, %d),\n", sp.WindowMS)
+		cb.WriteString("    PeriodSec = max(1, (WindowMS + 999) div 1000),\n")
+		cb.WriteString("    WinSlots = max(1, (PeriodSec * 1000 + max(1, WindowMS) - 1) div max(1, WindowMS)),\n")
+		cb.WriteString("    SupIntensity = case WindowMS < PeriodSec * 1000 of\n")
+		cb.WriteString("        true -> min(1000, max(MaxRestarts, (MaxRestarts + 1) * WinSlots));\n")
+		cb.WriteString("        false -> MaxRestarts\n")
+		cb.WriteString("    end,\n")
+		cb.WriteString("    SupFlags = #{strategy => Strategy, intensity => SupIntensity, period => PeriodSec},\n")
+		cb.WriteString("    SharedRestarts = ets:new(fari_sup_restarts, [public, ordered_set]),\n")
+		var specs []string
+		for i, ch := range sp.Children {
+			eVar := fmt.Sprintf("ChildEpoch_%d", i)
+			rVar := fmt.Sprintf("ChildRestarts_%d", i)
+			cVar := fmt.Sprintf("ChildCounter_%d", i)
+			fmt.Fprintf(&cb, "    %s = atomics:new(2, [{signed, false}]),\n", eVar)
+			fmt.Fprintf(&cb, "    %s = case Strategy of one_for_one -> SharedRestarts; _ -> ets:new(fari_child_restarts, [public, ordered_set]) end,\n", rVar)
+			fmt.Fprintf(&cb, "    %s = {%s, %s},\n", cVar, eVar, rVar)
+			defaults := []string{
+				fmt.Sprintf("max_restarts => %d", sp.MaxRestarts),
+				fmt.Sprintf("window_ms => %d", sp.WindowMS),
+				fmt.Sprintf("epoch_increment => %t", sp.EpochInc),
+				fmt.Sprintf("on_exhausted => %s", otpAtom(sp.OnExhausted)),
+			}
+			if ch.MaxSteps > 0 {
+				defaults = append(defaults, fmt.Sprintf("max_steps => %d", ch.MaxSteps))
+			}
+			if ch.MaxPending > 0 {
+				defaults = append(defaults, fmt.Sprintf("max_pending_tickets => %d", ch.MaxPending))
+			}
+			mergedChildOpts := fmt.Sprintf("maps:merge(#{%s}, Opts)", strings.Join(defaults, ", "))
+			if ch.Actor != "" {
+				mergedChildOpts = fmt.Sprintf("(%s)#{actor => %s}", mergedChildOpts, otpAtom(ch.Actor))
+			}
+			specs = append(specs, fmt.Sprintf(`        #{
             id => %s,
-            start => {%s, start_child, [Epoch, %s, Counter]},
+            start => {%s, start_child, [Epoch, %s, %s]},
             restart => %s,
             shutdown => %d,
             type => worker
-        }`, otpAtom(ch.ID), otpAtom(e.module), childOpts, otpAtom(ch.Restart), ch.ShutdownMS))
+        }`, otpAtom(ch.ID), otpAtom(e.module), mergedChildOpts, cVar, otpAtom(ch.Restart), ch.ShutdownMS))
+		}
+		fmt.Fprintf(&cb, "    Children = [\n%s\n    ],\n    {ok, {SupFlags, Children}}", strings.Join(specs, ",\n"))
+		initClauses = append(initClauses, cb.String())
 	}
-	fmt.Fprintf(&out, "    Children = [\n%s\n    ],\n    {ok, {SupFlags, Children}}.\n", strings.Join(specs, ",\n"))
+	// Backwards-compatible 2-tuple init({Epoch, Opts}) delegates to primary supervisor.
+	initClauses = append(initClauses, fmt.Sprintf("init({Epoch, Opts}) ->\n    init({%s, Epoch, Opts})", supAtoms[0]))
+	out.WriteString(strings.Join(initClauses, ";\n") + ".\n")
 	return []byte(out.String())
 }
 
 func (e *emitter) emitOTPRuntime(out *strings.Builder) {
+	var supNames []string
+	for _, sp := range e.prog.Supervisors {
+		name := sp.Name
+		if name == "" {
+			name = "default"
+		}
+		supNames = append(supNames, otpAtom(name))
+	}
+	fmt.Fprintf(out, "supervisors() -> [%s].\n\n", strings.Join(supNames, ", "))
+	for _, sp := range e.prog.Supervisors {
+		name := sp.Name
+		if name == "" {
+			name = "default"
+		}
+		st := "one_for_one"
+		if sp.Strategy != "" {
+			st = string(sp.Strategy)
+		}
+		mr := uint64(3)
+		if sp.MaxRestarts > 0 {
+			mr = sp.MaxRestarts
+		}
+		wm := uint64(5000)
+		if sp.WindowMS > 0 {
+			wm = sp.WindowMS
+		}
+		oe := "escalate"
+		if sp.OnExhausted != "" {
+			oe = sp.OnExhausted
+		}
+		fmt.Fprintf(out, "supervisor_default_opts(%s) -> #{strategy => %s, max_restarts => %d, window_ms => %d, epoch_increment => %t, on_exhausted => %s};\n",
+			otpAtom(name), otpAtom(st), mr, wm, sp.EpochIncrementOnRestart, otpAtom(oe))
+	}
+	out.WriteString("supervisor_default_opts(_) -> #{}.\n\n")
 	out.WriteString(`%% --- Bounded OTP Actor, Supervisor & Ticket Runtime ---
 
 start_link(Epoch) ->
@@ -242,17 +364,28 @@ start_link(Epoch, Opts) when is_map(Opts) ->
 start_link(Epoch, Capacity, Counter) when is_integer(Capacity) ->
     start_link(Epoch, #{capacity => Capacity, mailbox_limit => Capacity}, Counter);
 start_link(Epoch, Opts, Counter) when is_integer(Epoch), Epoch >= 0, Epoch =< 18446744073709551615, is_map(Opts) ->
-    Merged = maps:merge(default_actor_opts(), Opts),
+    TargetActor = maps:get(actor, Opts, maps:get(actor, default_actor_opts(), undefined)),
+    BaseOpts = actor_default_opts(TargetActor),
+    Merged = maps:merge(BaseOpts, Opts),
     Cap = maps:get(mailbox_limit, Merged, maps:get(capacity, Merged, 64)),
-    case is_integer(Cap) andalso Cap >= 1 andalso Cap =< 65536 of
-        true ->
+    ReqMaxPending = maps:get(max_pending_tickets, Merged, 0),
+    case {is_integer(Cap) andalso Cap >= 1 andalso Cap =< 65536, is_integer(ReqMaxPending) andalso ReqMaxPending >= 0} of
+        {true, true} ->
             reserve_epoch(Counter, Epoch),
             gen_server:start_link(?MODULE, {actor, Epoch, Merged#{mailbox_limit => Cap}, Counter}, []);
-        false ->
-            {error, invalid_capacity}
+        {false, _} ->
+            {error, invalid_capacity};
+        {_, false} ->
+            {error, invalid_budget}
     end;
 start_link(_, _, _) ->
     {error, invalid_epoch}.
+
+with_effect_handler(Handler, Fun) ->
+    fari_with_effect_handler(Handler, Fun).
+
+with_effect_handler(Handler, Opts, Fun) ->
+    fari_with_effect_handler(Handler, Opts, Fun).
 
 start_supervisor(Epoch) ->
     start_supervisor(Epoch, #{}).
@@ -261,27 +394,43 @@ start_supervisor(Epoch, CapacityOrOpts) when is_integer(CapacityOrOpts) ->
     start_supervisor(Epoch, #{capacity => CapacityOrOpts, mailbox_limit => CapacityOrOpts});
 start_supervisor(Epoch, Opts) when is_integer(Epoch), Epoch >= 0, is_map(Opts) ->
     Merged = maps:merge(default_actor_opts(), Opts),
-    %% Counter slot 1: initialized flag (0=fresh, 1=restarting)
-    %% Counter slot 2: monotonic epoch high-water mark
-    %% Counter slot 3: restart count
-    Counter = atomics:new(3, [{signed, false}]),
-    supervisor:start_link(?MODULE, {tree, Epoch, Merged, Counter}).
+    supervisor:start_link(?MODULE, {tree, Epoch, Merged}).
+
+start_supervisor(SupName, Epoch, Opts) when is_atom(SupName), is_integer(Epoch), Epoch >= 0, is_map(Opts) ->
+    SupMod = list_to_atom(atom_to_list(?MODULE) ++ "_sup"),
+    case code:ensure_loaded(SupMod) of
+        {module, SupMod} ->
+            SupMod:start_link(SupName, Epoch, Opts);
+        _ ->
+            case lists:member(SupName, supervisors()) of
+                true ->
+                    Merged = maps:merge(maps:merge(default_actor_opts(), supervisor_default_opts(SupName)), Opts),
+                    supervisor:start_link(?MODULE, {tree, Epoch, Merged});
+                false ->
+                    {error, {unknown_supervisor, SupName}}
+            end
+    end.
 
 start_child(Seed, Opts) ->
     start_child(Seed, Opts, undefined).
 
-start_child(Seed, Opts, Counter) when Counter =/= undefined ->
-    Merged = maps:merge(default_actor_opts(), Opts),
+start_child(Seed, Opts, {Atomics, RestartsTab} = Counter) ->
+    TargetActor = maps:get(actor, Opts, maps:get(actor, default_actor_opts(), undefined)),
+    Merged = maps:merge(actor_default_opts(TargetActor), Opts),
     MaxRestarts = maps:get(max_restarts, Merged, 3),
+    WindowMS = maps:get(window_ms, Merged, 5000),
     EpochInc = maps:get(epoch_increment, Merged, true),
-    Epoch = case atomics:exchange(Counter, 1, 1) of
+    Epoch = case atomics:exchange(Atomics, 1, 1) of
         0 -> Seed;
         1 ->
-            Restarts = atomics:add_get(Counter, 3, 1),
-            case Restarts > MaxRestarts of
+            NowMS = erlang:monotonic_time(millisecond),
+            Cutoff = NowMS - max(0, WindowMS),
+            ets:select_delete(RestartsTab, [{{'$1', '_'}, [{'<', '$1', Cutoff}], [true]}]),
+            case ets:info(RestartsTab, size) >= MaxRestarts of
                 true -> exhausted;
                 false ->
-                    Cur = atomics:get(Counter, 2),
+                    ets:insert(RestartsTab, {NowMS, erlang:unique_integer([monotonic])}),
+                    Cur = atomics:get(Atomics, 2),
                     case EpochInc of
                         true -> Cur + 1;
                         false -> Cur
@@ -324,6 +473,7 @@ supervisor_stats(Supervisor) ->
     end.
 
 reserve_epoch(undefined, _) -> ok;
+reserve_epoch({Atomics, _RestartsTab}, Epoch) -> atomics:put(Atomics, 2, Epoch);
 reserve_epoch(Counter, Epoch) -> atomics:put(Counter, 2, Epoch).
 
 %% Bounded ETS slot admission: checks capacity BEFORE sending to actor mailbox.
@@ -352,7 +502,7 @@ reserve(Pid, Slots, I, BP, Event) ->
             reserve(Pid, Slots, I - 1, BP, Event)
     end.
 
-request(Pid, Event, Timeout) when is_pid(Pid), is_integer(Timeout), Timeout >= 0, Timeout =< 4294967295 ->
+request(Pid, Event, Timeout) when is_pid(Pid), (Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0 andalso Timeout =< 4294967295)) ->
     case node(Pid) =:= node() of
         true ->
             case send_request(Pid, Event) of
@@ -391,16 +541,26 @@ checkpoint(Pid) ->
 restore(Pid, Ckpt) ->
     gen_server:call(Pid, {restore, Ckpt}, 5000).
 
+resume(Pid, ContId, Captures, ResumeVal) ->
+    gen_server:call(Pid, {resume_cont, ContId, Captures, ResumeVal}, 5000).
+
 stop(Pid) ->
     gen_server:stop(Pid).
 
 %% --- OTP Callbacks ---
 
-init({tree, Epoch, Opts, Counter}) ->
+init({tree, Epoch, Opts}) ->
     Strategy = maps:get(strategy, Opts, one_for_one),
     MaxRestarts = maps:get(max_restarts, Opts, 3),
     WindowMS = maps:get(window_ms, Opts, 5000),
     PeriodSec = max(1, (WindowMS + 999) div 1000),
+    WinSlots = max(1, (PeriodSec * 1000 + max(1, WindowMS) - 1) div max(1, WindowMS)),
+    SupIntensity = case WindowMS < PeriodSec * 1000 of
+        true -> min(1000, max(MaxRestarts, (MaxRestarts + 1) * WinSlots));
+        false -> MaxRestarts
+    end,
+    %% Sliding restart-window tracker owned by supervisor process (reclaimed on supervisor exit).
+    Counter = {atomics:new(2, [{signed, false}]), ets:new(fari_sup_restarts, [public, ordered_set])},
     Child = #{
         id => actor,
         start => {?MODULE, start_child, [Epoch, Opts, Counter]},
@@ -408,20 +568,40 @@ init({tree, Epoch, Opts, Counter}) ->
         shutdown => 2000,
         type => worker
     },
-    {ok, {#{strategy => Strategy, intensity => MaxRestarts, period => PeriodSec}, [Child]}};
+    {ok, {#{strategy => Strategy, intensity => SupIntensity, period => PeriodSec}, [Child]}};
 init({actor, Epoch, Opts, Counter}) ->
     Slots = ets:new(fari_slots, [public, set]),
     put(fari_supervision, Counter),
     put(fari_admission, {?MODULE, Epoch, Slots, Opts}),
+    case maps:find(effect_handler, Opts) of
+        {ok, EH} -> put(fari_effect_handler, EH);
+        error -> ok
+    end,
+    case maps:find(capabilities, Opts) of
+        {ok, Caps} -> put(fari_capabilities, Caps);
+        error -> ok
+    end,
+    case maps:find(reconcile_handler, Opts) of
+        {ok, RH} -> put(fari_reconcile_handler, RH);
+        error -> ok
+    end,
     erlang:send_after(1000, self(), reclaim),
-    InitAppState = init_app_state(Opts),
+    InitAppState = case maps:find(init_state, Opts) of
+        {ok, CustomInit} -> CustomInit;
+        error -> init_app_state(Opts)
+    end,
     ProfileCap = profile_max_pending_tickets(),
-    RequestedCap = maps:get(max_pending_tickets, Opts, ProfileCap),
+    ActorCap = case maps:get(actor, Opts, undefined) of
+        undefined -> ProfileCap;
+        AName -> min(ProfileCap, maps:get(max_pending_tickets, actor_default_opts(AName), ProfileCap))
+    end,
+    RequestedCap = maps:get(max_pending_tickets, Opts, ActorCap),
     MaxPending = case is_integer(RequestedCap) andalso RequestedCap >= 0 of
-        true -> min(ProfileCap, RequestedCap);
-        false -> ProfileCap
+        true -> min(ActorCap, RequestedCap);
+        false -> ActorCap
     end,
     State = #{
+        actor => maps:get(actor, Opts, undefined),
         epoch => Epoch,
         revision => 0,
         receipt => 0,
@@ -436,6 +616,8 @@ init({actor, Epoch, Opts, Counter}) ->
         next_quorum_id => 1,
         quorums => #{},
         compensations => [],
+        ready_replies => queue:new(),
+        ready_waiters => [],
         closed => false,
         app_state => InitAppState
     },
@@ -443,6 +625,27 @@ init({actor, Epoch, Opts, Counter}) ->
 
 handle_call(stats, _From, State) ->
     {reply, {ok, State}, State};
+handle_call(pop_ready, _From, State) ->
+    RQ = maps:get(ready_replies, State, queue:new()),
+    case queue:out(RQ) of
+        {{value, V}, RQ1} ->
+            {reply, {ready, V}, State#{ready_replies := RQ1}};
+        {empty, _} ->
+            {reply, empty, State}
+    end;
+handle_call({select_sub, SRef, CallerPid}, _From, State) ->
+    RQ = maps:get(ready_replies, State, queue:new()),
+    case queue:out(RQ) of
+        {{value, V}, RQ1} ->
+            CallerPid ! {fari_select_ready, SRef, self(), V},
+            {reply, ok, State#{ready_replies := RQ1}};
+        {empty, _} ->
+            Waiters = maps:get(ready_waiters, State, []),
+            {reply, ok, State#{ready_waiters := Waiters ++ [{CallerPid, SRef}]}}
+    end;
+handle_call({resume_cont, ContId, Captures, ResumeVal}, _From, State) ->
+    Res = sm_resume_cont(ContId, Captures, ResumeVal),
+    {reply, Res, State};
 handle_call(checkpoint, _From, State) ->
     Ckpt = #{
         source_sha256 => source_sha256(),
@@ -502,8 +705,26 @@ handle_call({turn, {I, Caller, _} = Token, Event}, {Caller, _}, State) ->
     {_, _, Slots, _} = get(fari_admission),
     Result = case ets:lookup(Slots, I) of
         [Token] when is_map(Event) ->
-            {Reply, NextState} = process_turn(Event, State),
-            {reply, {ok, Reply}, NextState};
+            case process_turn(Event, State) of
+                {fari_actor_fail, Reason} ->
+                    {stop, {fari_actor_failed, Reason}, {error, handler_failed}, State};
+                {Reply, NextState0} ->
+                    NextState1 = case {maps:get(notify_ready, Event, false), maps:get(status, Reply, undefined)} of
+                        {true, <<"accepted">>} ->
+                            RVal = maps:get(reply_value, Reply, maps:get(reply, Reply, ok)),
+                            case maps:get(ready_waiters, NextState0, []) of
+                                [{WPid, SRef} | RestW] ->
+                                    WPid ! {fari_select_ready, SRef, self(), RVal},
+                                    NextState0#{ready_waiters := RestW};
+                                [] ->
+                                    RQ = maps:get(ready_replies, NextState0, queue:new()),
+                                    NextState0#{ready_replies := queue:in(RVal, RQ)}
+                            end;
+                        _ ->
+                            NextState0
+                    end,
+                    {reply, {ok, Reply}, NextState1}
+            end;
         [Token] ->
             {reply, {error, invalid_event}, State};
         _ ->
@@ -514,6 +735,9 @@ handle_call({turn, {I, Caller, _} = Token, Event}, {Caller, _}, State) ->
 handle_call(_, _, State) ->
     {reply, {error, unadmitted}, State}.
 
+handle_cast({select_unsub, SRef}, State) ->
+    Waiters = [W || {_P, R} = W <- maps:get(ready_waiters, State, []), R =/= SRef],
+    {noreply, State#{ready_waiters := Waiters}};
 handle_cast(_, State) -> {noreply, State}.
 
 handle_info(reclaim, State) ->
@@ -532,8 +756,13 @@ handle_info({release, {_, Owner, _} = Token}, State) when is_pid(Owner), node(Ow
 handle_info(_, State) -> {noreply, State}.
 
 terminate(_Reason, State) ->
-    %% Ensure all pending tickets are marked retired on termination.
+    %% Ensure all pending tickets are marked retired and cancel any live async workers on termination.
     _ = maps:map(fun(_K, T) ->
+        case maps:get(worker_pid, T, undefined) of
+            WPid when is_pid(WPid) ->
+                catch WPid ! {cancel, maps:get(ref, T, undefined)};
+            _ -> ok
+        end,
         case maps:get(status, T, active) of
             active -> T#{status => retired, retired => true};
             _ -> T
@@ -580,13 +809,17 @@ check_sender_order(Event, State) ->
                 Seq =/= Last + 1 ->
                     {late_reply(<<"out_of_order">>, State), State};
                 true ->
-                    {Reply, NextState} = execute_turn_op(Event, State),
-                    case is_turn_committed(Reply) of
-                        true ->
-                            S1 = NextState#{sender_seqs := (maps:get(sender_seqs, NextState))#{Sender => Seq}},
-                            {Reply, S1};
-                        false ->
-                            {Reply, State}
+                    case execute_turn_op(Event, State) of
+                        {fari_actor_fail, Reason} ->
+                            {fari_actor_fail, Reason};
+                        {Reply, NextState} ->
+                            case is_turn_committed(Reply) of
+                                true ->
+                                    S1 = NextState#{sender_seqs := (maps:get(sender_seqs, NextState))#{Sender => Seq}},
+                                    {Reply, S1};
+                                false ->
+                                    {Reply, State}
+                            end
                     end
             end;
         {true, {ok, _}, {ok, _}} ->
@@ -596,10 +829,14 @@ check_sender_order(Event, State) ->
     end.
 
 execute_turn_op(Event, State) ->
-    {Reply, NextState} = apply_turn_op(Event, State),
-    case is_turn_committed(Reply) of
-        true -> {Reply, NextState};
-        false -> {Reply, State}
+    case apply_turn_op(Event, State) of
+        {fari_actor_fail, Reason} ->
+            {fari_actor_fail, Reason};
+        {Reply, NextState} ->
+            case is_turn_committed(Reply) of
+                true -> {Reply, NextState};
+                false -> {Reply, State}
+            end
     end.
 
 is_turn_committed(#{status := <<"rejected">>}) -> false;
@@ -714,6 +951,11 @@ apply_turn_op(Event, State) ->
                 {ok, #{epoch := TEpoch}} when TEpoch =/= CurEpoch ->
                     {late_reply(<<"stale_ticket_epoch">>, State), State};
                 {ok, #{status := active} = T0} ->
+                    case {maps:find(worker_pid, T0), maps:find(ref, T0)} of
+                        {{ok, WPid}, {ok, TRef}} when is_pid(WPid) ->
+                            WPid ! {cancel, TRef};
+                        _ -> ok
+                    end,
                     T1 = T0#{status := retired, retired := true},
                     Tickets1 = Tickets0#{TId => T1},
                     cancel_quorums(TId, S0#{tickets := Tickets1});

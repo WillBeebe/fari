@@ -79,6 +79,89 @@ func buildResultTupleActorProgram(mod string) *ir.Program {
 	return prog
 }
 
+func buildNestedErrReplyActorProgram(mod string) *ir.Program {
+	prog := ir.NewProgram(mod)
+	prog.Source = ir.NewSourceFile(mod+".fari", []byte("// nested Result::Err reply tuple test\nmodule "+mod+"\n"))
+
+	stT := ir.TRecord("", ir.FieldDecl{Name: "sum", Type: ir.TInt64()}, ir.FieldDecl{Name: "bad", Type: ir.TInt64()})
+	repT := ir.TResult(ir.TInt64(), ir.TUtf8(0, 32))
+	prog.Types = []ir.TypeDecl{
+		{Name: "NestedState", Export: true, Body: stT, Span: sp(mod+".fari", 1, 1)},
+	}
+	stVar := ir.EVar("state", ir.TNamed("NestedState"), ir.Span{})
+	curSum := &ir.Expr{Kind: ir.ExprField, Type: ir.TInt64(), Target: stVar, Field: "sum"}
+	curBad := &ir.Expr{Kind: ir.ExprField, Type: ir.TInt64(), Target: stVar, Field: "bad"}
+	nextSum := ir.EBinary(ir.OpAdd, curSum, ir.EVar("n", ir.TInt64(), ir.Span{}), ir.TInt64(), ir.Span{})
+	nextBad := ir.EBinary(ir.OpAdd, curBad, ir.EInt(1, ir.TInt64(), ir.Span{}), ir.TInt64(), ir.Span{})
+
+	retPairT := ir.TTuple(ir.TNamed("NestedState"), repT)
+	badPair := &ir.Expr{
+		Kind: ir.ExprTuple, Type: retPairT,
+		Args: []*ir.Expr{
+			{Kind: ir.ExprRecord, Type: ir.TNamed("NestedState"), TypeName: "NestedState", Fields: []ir.FieldInit{{Name: "sum", Value: curSum}, {Name: "bad", Value: nextBad}}},
+			{Kind: ir.ExprResultErr, Type: repT, Value: ir.EStr("neg_delta", 32, ir.Span{})},
+		},
+	}
+	okPair := &ir.Expr{
+		Kind: ir.ExprTuple, Type: retPairT,
+		Args: []*ir.Expr{
+			{Kind: ir.ExprRecord, Type: ir.TNamed("NestedState"), TypeName: "NestedState", Fields: []ir.FieldInit{{Name: "sum", Value: nextSum}, {Name: "bad", Value: curBad}}},
+			{Kind: ir.ExprResultOk, Type: repT, Value: nextSum},
+		},
+	}
+
+	prog.Actors = []ir.ActorDecl{
+		{
+			Name:            "NestedErrActor",
+			Export:          true,
+			StateType:       ir.TNamed("NestedState"),
+			InitExpr:        &ir.Expr{Kind: ir.ExprRecord, Type: ir.TNamed("NestedState"), TypeName: "NestedState", Fields: []ir.FieldInit{{Name: "sum", Value: ir.EInt(0, ir.TInt64(), ir.Span{})}, {Name: "bad", Value: ir.EInt(0, ir.TInt64(), ir.Span{})}}},
+			MessageType:     ir.TInt64(),
+			ReplyType:       repT,
+			MailboxLimit:    4,
+			Backpressure:    ir.BackpressureReject,
+			PerSenderOrder:  true,
+			RestartEpochPin: true,
+			Effects:         ir.NewEffectRow(string(ir.EffPure)),
+			Budget:          ir.BudgetSpec{MaxSteps: 16, MaxCalls: 8, MaxPendingTickets: 4},
+			Handlers: []ir.ActorHandler{
+				{
+					Name: "add", MessageName: "add", ParamName: "n", ParamType: ir.TInt64(),
+					Effects: ir.NewEffectRow(string(ir.EffPure)),
+					// End with StmtReturn (TypeNever block!) to also exercise #336.1.
+					Body: &ir.Expr{
+						Kind: ir.ExprBlock, Type: ir.TNever(),
+						Stmts: []*ir.Stmt{
+							{
+								Kind: ir.StmtIf,
+								Cond: ir.EBinary(ir.OpLt, ir.EVar("n", ir.TInt64(), ir.Span{}), ir.EInt(0, ir.TInt64(), ir.Span{}), ir.TBool(), ir.Span{}),
+								Then: []*ir.Stmt{{Kind: ir.StmtReturn, Value: badPair}},
+							},
+							{Kind: ir.StmtReturn, Value: okPair},
+						},
+					},
+					Span: sp(mod+".fari", 2, 1),
+				},
+			},
+			Span: sp(mod+".fari", 2, 1),
+		},
+	}
+	return prog
+}
+
+func buildReturnNeverResultActorProgram(mod string) *ir.Program {
+	prog := buildResultTupleActorProgram(mod)
+	// Wrap body in a block ending in StmtReturn (body.Type == TypeNever, #336.1).
+	h := &prog.Actors[0].Handlers[0]
+	orig := h.Body
+	h.Body = &ir.Expr{
+		Kind:  ir.ExprBlock,
+		Type:  ir.TNever(),
+		Stmts: []*ir.Stmt{{Kind: ir.StmtReturn, Value: orig}},
+	}
+	return prog
+}
+
 func buildTupleStateDirectActorProgram(mod string) *ir.Program {
 	prog := ir.NewProgram(mod)
 	prog.Source = ir.NewSourceFile(mod+".fari", []byte("// tuple state_type direct return test\nmodule "+mod+"\n"))
@@ -86,17 +169,17 @@ func buildTupleStateDirectActorProgram(mod string) *ir.Program {
 	pairT := ir.TTuple(ir.TInt64(), ir.TInt64())
 	prog.Actors = []ir.ActorDecl{
 		{
-			Name:        "PairActor",
-			Export:      true,
-			StateType:   pairT,
-			InitExpr:    &ir.Expr{Kind: ir.ExprTuple, Type: pairT, Args: []*ir.Expr{ir.EInt(0, ir.TInt64(), ir.Span{}), ir.EInt(0, ir.TInt64(), ir.Span{})}},
-			MessageType: ir.TInt64(),
-			ReplyType:   pairT,
-			MailboxLimit: 4,
-			Backpressure: ir.BackpressureReject,
+			Name:           "PairActor",
+			Export:         true,
+			StateType:      pairT,
+			InitExpr:       &ir.Expr{Kind: ir.ExprTuple, Type: pairT, Args: []*ir.Expr{ir.EInt(0, ir.TInt64(), ir.Span{}), ir.EInt(0, ir.TInt64(), ir.Span{})}},
+			MessageType:    ir.TInt64(),
+			ReplyType:      pairT,
+			MailboxLimit:   4,
+			Backpressure:   ir.BackpressureReject,
 			PerSenderOrder: true,
-			Effects:     ir.NewEffectRow(string(ir.EffPure)),
-			Budget:      ir.BudgetSpec{MaxSteps: 16, MaxCalls: 8, MaxPendingTickets: 4},
+			Effects:        ir.NewEffectRow(string(ir.EffPure)),
+			Budget:         ir.BudgetSpec{MaxSteps: 16, MaxCalls: 8, MaxPendingTickets: 4},
 			Handlers: []ir.ActorHandler{
 				{
 					Name:        "bump",
@@ -217,6 +300,14 @@ end
 	if err != nil {
 		t.Fatalf("emitotp.Emit accum_result_tuple failed: %v", err)
 	}
+	outNested, err := emitotp.Emit(buildNestedErrReplyActorProgram("accum_nested_err"), emitotp.Options{Module: "accum_nested_err"})
+	if err != nil {
+		t.Fatalf("emitotp.Emit accum_nested_err failed: %v", err)
+	}
+	outNeverRet, err := emitotp.Emit(buildReturnNeverResultActorProgram("accum_never_ret"), emitotp.Options{Module: "accum_never_ret"})
+	if err != nil {
+		t.Fatalf("emitotp.Emit accum_never_ret failed: %v", err)
+	}
 	outPair, err := emitotp.Emit(buildTupleStateDirectActorProgram("accum_pair_state"), emitotp.Options{Module: "accum_pair_state"})
 	if err != nil {
 		t.Fatalf("emitotp.Emit accum_pair_state failed: %v", err)
@@ -227,6 +318,8 @@ end
 		"accum_tuple_app.erl":     outApp.Erlang,
 		"accum_tuple_app_sup.erl": outApp.SupervisorErlang,
 		"accum_result_tuple.erl":  outRes.Erlang,
+		"accum_nested_err.erl":    outNested.Erlang,
+		"accum_never_ret.erl":     outNeverRet.Erlang,
 		"accum_pair_state.erl":    outPair.Erlang,
 	}
 	var srcPaths []string
@@ -283,24 +376,56 @@ run() ->
     receive {'EXIT', Sup, _} -> ok after 1000 -> ok end,
     io:format("TRACE accum_tuple_app turns=4 restored_total=42 count=4 ok=true~n"),
 
-    %% B. Result<(NextState, Reply), Err> handler: Ok unpacks state, Err preserves prior state & seq, Turn 3 accumulates!
+    %% B. Decision #339: Actor handler OUTER Result::Err fails the turn without committing state or
+    %% disclosing raw private values, terminating abnormally and restarting via OTP supervision (epoch 1 -> 2).
     RMod = accum_result_tuple,
-    {ok, RPid} = RMod:start_link(1),
-    {reply, {ok, R1}} = RMod:request(RPid, #{op => submit, handler => add, sender => <<"r">>, seq => 1, payload => 10}, 5000),
+    {ok, RSup} = RMod:start_supervisor(1),
+    {ok, RPid1, 1} = RMod:worker(RSup),
+    {reply, {ok, R1}} = RMod:request(RPid1, #{op => submit, handler => add, sender => <<"r">>, seq => 1, payload => 10}, 5000),
     <<"accepted">> = maps:get(status, R1),
     #{sum := 10} = maps:get(app_state, R1),
     10 = maps:get(reply_value, R1),
-    {reply, {ok, R2}} = RMod:request(RPid, #{op => submit, handler => add, sender => <<"r">>, seq => 2, payload => -1}, 5000),
-    <<"rejected">> = maps:get(status, R2),
-    <<"handler_error">> = maps:get(reason, R2),
-    <<"negative">> = maps:get(error, R2),
-    #{sum := 10} = maps:get(app_state, R2),
-    {reply, {ok, R3}} = RMod:request(RPid, #{op => submit, handler => add, sender => <<"r">>, seq => 2, payload => 5}, 5000),
+    RRef1 = monitor(process, RPid1),
+    {reply, {error, handler_failed}} = RMod:request(RPid1, #{op => submit, handler => add, sender => <<"r">>, seq => 2, payload => -1}, 5000),
+    receive {'DOWN', RRef1, process, RPid1, {fari_actor_failed, handler_err}} -> ok after 2000 -> erlang:error(expected_actor_fail) end,
+    {ok, RPid2, 2} = wait_worker(RMod, RSup, RPid1, 50),
+    {reply, {ok, R3}} = RMod:request(RPid2, #{op => submit, handler => add, sender => <<"r">>, seq => 1, payload => 5}, 5000),
     <<"accepted">> = maps:get(status, R3),
-    #{sum := 15} = maps:get(app_state, R3),
-    15 = maps:get(reply_value, R3),
-    ok = RMod:stop(RPid),
-    io:format("TRACE accum_result_tuple ok=10 err_preserved=10 retry_sum=15~n"),
+    #{sum := 5} = maps:get(app_state, R3),
+    5 = maps:get(reply_value, R3),
+    exit(RSup, shutdown),
+    receive {'EXIT', RSup, _} -> ok after 1000 -> ok end,
+    io:format("TRACE accum_result_tuple ok=10 outer_err_restarted_epoch=2 fresh_sum=5~n"),
+
+    %% B2. Decision #339 + #336.1: Nested Result::Err reply inside a successful (NextState, Reply) tuple
+    %% (returned via StmtReturn / TypeNever block!) commits NextState, stays alive, and delivers {err, <<"neg_delta">>}.
+    NMod = accum_nested_err,
+    {ok, NPid} = NMod:start_link(1),
+    {reply, {ok, N1}} = NMod:request(NPid, #{op => submit, handler => add, sender => <<"n">>, seq => 1, payload => 10}, 5000),
+    #{sum := 10, bad := 0} = maps:get(app_state, N1),
+    {ok, 10} = maps:get(reply_value, N1),
+    {reply, {ok, N2}} = NMod:request(NPid, #{op => submit, handler => add, sender => <<"n">>, seq => 2, payload => -1}, 5000),
+    true = is_process_alive(NPid),
+    #{sum := 10, bad := 1} = maps:get(app_state, N2),
+    {err, <<"neg_delta">>} = maps:get(reply_value, N2),
+    {reply, {ok, N3}} = NMod:request(NPid, #{op => submit, handler => add, sender => <<"n">>, seq => 3, payload => 5}, 5000),
+    #{sum := 15, bad := 1} = maps:get(app_state, N3),
+    {ok, 15} = maps:get(reply_value, N3),
+    ok = NMod:stop(NPid),
+    io:format("TRACE accum_nested_err alive=true bad=1 final_sum=15~n"),
+
+    %% B3. #336.1: Result<(NextState, Reply), Err> handler whose body ends in return (TypeNever)
+    %% MUST unwrap {ok, {Next, Reply}} and preserve updated state across turns.
+    VMod = accum_never_ret,
+    {ok, VPid} = VMod:start_link(1),
+    {reply, {ok, V1}} = VMod:request(VPid, #{op => submit, handler => add, sender => <<"v">>, seq => 1, payload => 7}, 5000),
+    #{sum := 7} = maps:get(app_state, V1),
+    7 = maps:get(reply_value, V1),
+    {reply, {ok, V2}} = VMod:request(VPid, #{op => submit, handler => add, sender => <<"v">>, seq => 2, payload => 8}, 5000),
+    #{sum := 15} = maps:get(app_state, V2),
+    15 = maps:get(reply_value, V2),
+    ok = VMod:stop(VPid),
+    io:format("TRACE accum_never_ret sum=15 ok=true~n"),
 
     %% C. 2-tuple StateType (Int64, Int64) returning NextState directly must NOT tear StateType apart!
     PMod = accum_pair_state,
@@ -341,7 +466,9 @@ wait_worker(Mod, Sup, OldPid, Attempts) ->
 
 	for _, want := range []string{
 		"TRACE accum_tuple_app turns=4 restored_total=42 count=4 ok=true",
-		"TRACE accum_result_tuple ok=10 err_preserved=10 retry_sum=15",
+		"TRACE accum_result_tuple ok=10 outer_err_restarted_epoch=2 fresh_sum=5",
+		"TRACE accum_nested_err alive=true bad=1 final_sum=15",
+		"TRACE accum_never_ret sum=15 ok=true",
 		"TRACE accum_pair_state t1={10,1} t2={25,2} ok=true",
 	} {
 		if !strings.Contains(string(erlOut), want) {

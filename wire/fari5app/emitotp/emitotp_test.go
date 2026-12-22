@@ -18,11 +18,7 @@ func beamTool(name string) (string, error) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}
-	candidate := filepath.Join("/usr/local/google/home/wbeebe/.local/bin", name)
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate, nil
-	}
-	return "", fmt.Errorf("%s not found in PATH or ~/.local/bin", name)
+	return "", fmt.Errorf("%s not found in PATH", name)
 }
 
 func sp(file string, line, col int) ir.Span {
@@ -445,6 +441,22 @@ func baseAppProgram(mod string) *ir.Program {
 					},
 					Span: sp(mod+".fari", 11, 1),
 				},
+				{
+					Name:        "eval",
+					MessageName: "Eval",
+					ParamName:   "delta",
+					ParamType:   ir.TInt64(),
+					Effects:     ir.NewEffectRow(string(ir.EffPure)),
+					Body: &ir.Expr{
+						Kind: ir.ExprTuple,
+						Type: ir.TTuple(ir.TNamed("Point"), ir.TInt64()),
+						Args: []*ir.Expr{
+							ir.EVar("state", ir.TNamed("Point"), ir.Span{}),
+							ir.EVar("delta", ir.TInt64(), ir.Span{}),
+						},
+					},
+					Span: sp(mod+".fari", 11, 20),
+				},
 			},
 			Span: sp(mod+".fari", 12, 1),
 		},
@@ -624,8 +636,19 @@ run() ->
     false = M:valid_Point(#{x => <<"bad">>, y => 2}),
     P3Res = M:f_orchestrate_p3(5),
     true = length(P3Res) >= 2 andalso lists:all(fun(V) -> V >= 15 end, P3Res),
-    107 = M:f_select_check(3, 7),
-    20 = M:f_select_check(20, 7),
+    {ok, Sel1} = M:start_link(1),
+    {ok, Sel2} = M:start_link(1),
+    SelRef1 = {actor_ref, Sel1, 1, quorum_worker},
+    SelRef2 = {actor_ref, Sel2, 1, quorum_worker},
+    {'EXIT', {{fari_select_error, invalid_source, 3}, _}} = (catch M:f_select_check(3, 7)),
+    {reply, {ok, #{status := <<"accepted">>, reply_value := 3}}} = M:request(Sel1, #{op => submit, handler => 'Eval', payload => 3, notify_ready => true}, 5000),
+    {reply, {ok, #{status := <<"accepted">>, reply_value := 7}}} = M:request(Sel2, #{op => submit, handler => 'Eval', payload => 7, notify_ready => true}, 5000),
+    107 = M:f_select_check(SelRef1, SelRef2),
+    {reply, {ok, #{status := <<"accepted">>, reply_value := 20}}} = M:request(Sel1, #{op => submit, handler => 'Eval', payload => 20, notify_ready => true}, 5000),
+    {reply, {ok, #{status := <<"accepted">>, reply_value := 7}}} = M:request(Sel2, #{op => submit, handler => 'Eval', payload => 7, notify_ready => true}, 5000),
+    20 = M:f_select_check(SelRef1, SelRef2),
+    ok = M:stop(Sel1),
+    ok = M:stop(Sel2),
     {ok, ExtSup} = fari_otp_p3_test_sup:start_link(10, #{mailbox_limit => 4}),
     [{actor, ExtPid}] = fari_otp_p3_test_sup:child_pids(ExtSup),
     {ok, #{epoch := 10}} = M:stats(ExtPid),
@@ -743,25 +766,28 @@ run() ->
 
     %% 7. Capacity exhaustion: bounded mailbox saturation (sys:suspend deterministic admission cap=3)
     ok = sys:suspend(W2),
-    ReqA = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 1, payload => 'Reset'}),
-    ReqB = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 2, payload => 'Reset'}),
-    ReqC = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 3, payload => 'Reset'}),
+    ReqA = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 1, payload => {'Inc', 1}}),
+    ReqB = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 2, payload => {'Inc', 1}}),
+    ReqC = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 3, payload => {'Inc', 1}}),
     false = is_tuple(ReqA) andalso element(1, ReqA) =:= error,
     false = is_tuple(ReqB) andalso element(1, ReqB) =:= error,
     false = is_tuple(ReqC) andalso element(1, ReqC) =:= error,
-    {error, capacity_exhausted} = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 4, payload => 'Reset'}),
+    {error, capacity_exhausted} = M:send_request(W2, #{op => submit, sender => sender_cap, seq => 4, payload => {'Inc', 1}}),
     ok = sys:resume(W2),
-    {reply, {ok, _}} = gen_server:receive_response(ReqA, 5000),
-    {reply, {ok, _}} = gen_server:receive_response(ReqB, 5000),
-    {reply, {ok, _}} = gen_server:receive_response(ReqC, 5000),
+    {reply, {ok, #{status := <<"accepted">>}}} = gen_server:receive_response(ReqA, 5000),
+    {reply, {ok, #{status := <<"accepted">>}}} = gen_server:receive_response(ReqB, 5000),
+    {reply, {ok, #{status := <<"accepted">>}}} = gen_server:receive_response(ReqC, 5000),
     io:format("TRACE step=7 mailbox_exhausted=capacity_exhausted limit=3~n"),
 
-    %% 8. Step budget exhaustion on dedicated actor (max_steps=2)
+    %% 8. Unknown handler fails closed (no silent placeholder acceptance) + step budget exhaustion (max_steps=2)
     {ok, BudPid} = M:start_link(1, #{max_steps => 2, mailbox_limit => 2, backpressure => reject}),
-    {reply, {ok, #{status := <<"accepted">>, steps_used := 1}}} = M:submit(BudPid, b1, 1, 'Reset'),
-    {reply, {ok, #{status := <<"accepted">>, steps_used := 2}}} = M:submit(BudPid, b1, 2, 'Reset'),
+    {ok, BudSnap0} = M:stats(BudPid),
+    {reply, {ok, #{status := <<"rejected">>, reason := <<"unknown_handler">>, steps_used := 0, receipt := 0}}} = M:submit(BudPid, b1, 1, 'Reset'),
+    {ok, BudSnap0} = M:stats(BudPid),
+    {reply, {ok, #{status := <<"accepted">>, steps_used := 1, app_state := #{x := 1}}}} = M:submit(BudPid, b1, 1, {'Inc', 1}),
+    {reply, {ok, #{status := <<"accepted">>, steps_used := 2, app_state := #{x := 3}}}} = M:submit(BudPid, b1, 2, {'Inc', 2}),
     {ok, BudSnap} = M:stats(BudPid),
-    {reply, {ok, #{status := <<"exhausted">>, reason := <<"budget_exhausted">>, steps_used := 2}}} = M:submit(BudPid, b1, 3, 'Reset'),
+    {reply, {ok, #{status := <<"exhausted">>, reason := <<"budget_exhausted">>, steps_used := 2}}} = M:submit(BudPid, b1, 3, {'Inc', 3}),
     {ok, BudSnap} = M:stats(BudPid),
     M:stop(BudPid),
     io:format("TRACE step=8 step_budget_exhausted=budget_exhausted max_steps=2~n"),

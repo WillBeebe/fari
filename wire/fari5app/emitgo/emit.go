@@ -266,10 +266,12 @@ type emitter struct {
 	actorNames    map[string]string
 	supNames      map[string]string
 
-	eqFuncs    map[string]string
-	cmpFuncs   map[string]string
-	validFuncs map[string]string
-	reVars     map[string]string
+	eqFuncs      map[string]string
+	cmpFuncs     map[string]string
+	validFuncs   map[string]string
+	jsonEncFuncs map[string]string
+	jsonDecFuncs map[string]string
+	reVars       map[string]string
 
 	closureSigs     map[string]string // sigKey -> interface/wrapper Go type name
 	closureSigTypes map[string]*ir.Type
@@ -327,6 +329,8 @@ func newEmitter(prog *ir.Program, target caps.TargetKind, pkgName string, rep *c
 		eqFuncs:         make(map[string]string),
 		cmpFuncs:        make(map[string]string),
 		validFuncs:      make(map[string]string),
+		jsonEncFuncs:    make(map[string]string),
+		jsonDecFuncs:    make(map[string]string),
 		reVars:          make(map[string]string),
 		closureSigs:     make(map[string]string),
 		closureSigTypes: make(map[string]*ir.Type),
@@ -424,6 +428,9 @@ func (e *emitter) generate() (string, error) {
 
 	// Emit closure dispatchers after all expressions have registered MakeClosure variants.
 	e.emitClosureDispatchers()
+	if e.diags.HasErrors() {
+		return "", &EmitError{Target: e.target, Diagnostics: e.diags}
+	}
 
 	// Assemble runtime types & helpers referenced by any emitted buffer.
 	runtimeSrc := e.buildRuntimeSection()
