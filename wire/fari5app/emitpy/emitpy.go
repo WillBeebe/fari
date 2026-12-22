@@ -1,0 +1,398 @@
+// Package emitpy compiles verified Fari 5 Application IR programs (fari.application/1)
+// into 100% standalone Python 3.11+ modules (.py) and PEP 484 type stubs (.pyi).
+// Every emission is strictly gated through caps.Admit(..., caps.TargetPython) and fails closed
+// at exact IR source spans on unsupported features, types, effects, or reserved identifiers.
+package emitpy
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"unicode"
+
+	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/ir"
+)
+
+// Options configures Python 3.11+ and .pyi stub code generation.
+type Options struct {
+	Registry        *caps.Registry
+	SourceComments  bool
+	IncludeMetadata bool
+	SkipStubs       bool
+}
+
+// Output holds the emitted standalone Python module, .pyi type stub, capability report,
+// verification digests, and any diagnostics.
+type Output struct {
+	Py          []byte
+	Pyi         []byte
+	Report      *caps.AdmissionReport
+	Verify      *ir.VerifyResult
+	Diagnostics ir.DiagList
+}
+
+// EmitDefault compiles prog using default Python emission options.
+func EmitDefault(prog *ir.Program) (*Output, error) {
+	return Emit(prog, Options{
+		IncludeMetadata: true,
+	})
+}
+
+// Emit verifies prog via ir.Verify and gates it through caps.Admit(..., caps.TargetPython)
+// before emitting standalone Python 3.11+ (.py) and .pyi stub outputs.
+func Emit(prog *ir.Program, opts Options) (*Output, error) {
+	out := &Output{}
+	if prog == nil {
+		out.Diagnostics.Add(ir.NewDiag(ir.ErrSyntax, ir.Span{}, "nil ir.Program"))
+		return out, out.Diagnostics.Err()
+	}
+
+	reg := opts.Registry
+	if reg == nil {
+		reg = caps.Default()
+	}
+	report, diags := reg.Admit(prog, caps.TargetPython)
+	out.Report = report
+	out.Diagnostics = diags
+	if report == nil || !report.Admitted || diags.HasErrors() {
+		return out, diags.Err()
+	}
+
+	vr, vdiags := ir.Verify(prog)
+	out.Verify = vr
+	if vdiags.HasErrors() {
+		out.Diagnostics = append(out.Diagnostics, vdiags...)
+		return out, out.Diagnostics.Err()
+	}
+
+	em := newEmitter(prog, vr, opts)
+	em.collectClosures()
+
+	var pyBuf bytes.Buffer
+	em.emitHeader(&pyBuf)
+	pyBuf.WriteString(pyRuntimePrelude)
+	pyBuf.WriteByte('\n')
+
+	if prog.Profile.MaxLoopSteps > 0 {
+		fmt.Fprintf(&pyBuf, "_FARI_MAX_LOOP_STEPS = %d\n", prog.Profile.MaxLoopSteps)
+	} else {
+		pyBuf.WriteString("_FARI_MAX_LOOP_STEPS = 0\n")
+	}
+	if prog.Profile.MaxAllocBytes > 0 {
+		fmt.Fprintf(&pyBuf, "_FARI_MAX_ALLOC_BYTES = %d\n\n", prog.Profile.MaxAllocBytes)
+	} else {
+		pyBuf.WriteString("_FARI_MAX_ALLOC_BYTES = 0\n\n")
+	}
+
+	em.emitTypeDeclsPy(&pyBuf)
+	em.emitTypeDescriptors(&pyBuf)
+	em.emitClosures(&pyBuf)
+	for i := range prog.Functions {
+		em.emitFunction(&pyBuf, &prog.Functions[i])
+	}
+
+	if em.diags.HasErrors() {
+		out.Diagnostics = append(out.Diagnostics, em.diags...)
+		return out, out.Diagnostics.Err()
+	}
+	out.Py = pyBuf.Bytes()
+
+	if !opts.SkipStubs {
+		pyiBytes, pyiDiags := emitPyi(prog, vr, opts)
+		if pyiDiags.HasErrors() {
+			out.Diagnostics = append(out.Diagnostics, pyiDiags...)
+			return out, out.Diagnostics.Err()
+		}
+		out.Pyi = pyiBytes
+	}
+
+	return out, nil
+}
+
+var pyKeywords = map[string]bool{
+	"False": true, "None": true, "True": true, "and": true, "as": true, "assert": true,
+	"async": true, "await": true, "break": true, "class": true, "continue": true, "def": true,
+	"del": true, "elif": true, "else": true, "except": true, "finally": true, "for": true,
+	"from": true, "global": true, "if": true, "import": true, "in": true, "is": true,
+	"lambda": true, "nonlocal": true, "not": true, "or": true, "pass": true, "raise": true,
+	"return": true, "try": true, "while": true, "with": true, "yield": true,
+	"bool": true, "int": true, "float": true, "str": true, "bytes": true, "list": true,
+	"tuple": true, "dict": true, "set": true, "object": true, "Exception": true,
+	"FariRuntimeError": true,
+}
+
+func isValidPyIdent(name string) bool {
+	if name == "" || pyKeywords[name] || strings.HasPrefix(name, "_fari") || strings.HasPrefix(name, "__fari") {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if r != '_' && !unicode.IsLetter(r) {
+				return false
+			}
+		} else {
+			if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func pyQuote(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, r)
+			} else if r > 0xffff {
+				fmt.Fprintf(&b, `\U%08x`, r)
+			} else if r > 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func (em *emitter) emitHeader(buf *bytes.Buffer) {
+	if !em.opts.IncludeMetadata {
+		return
+	}
+	buf.WriteString("# Code generated by fari5app/emitpy (Python 3.11+ standalone module). DO NOT EDIT.\n")
+	fmt.Fprintf(buf, "# module: %s | abi: %s | edition: %s\n", em.prog.Module, em.prog.ABI, em.prog.Edition)
+	if em.verify != nil {
+		fmt.Fprintf(buf, "# source_digest: %s\n", em.verify.SourceDigest)
+		fmt.Fprintf(buf, "# interface_digest: %s\n", em.verify.InterfaceDigest)
+		fmt.Fprintf(buf, "# plan_digest: %s\n", em.verify.PlanDigest)
+	}
+	buf.WriteByte('\n')
+}
+
+func (em *emitter) emitTypeDeclsPy(buf *bytes.Buffer) {
+	for _, td := range em.prog.Types {
+		if !isValidPyIdent(td.Name) {
+			em.diags.Add(ir.NewDiag(ir.ErrTarget, td.Span, "type name %q is not a valid Python identifier", td.Name).WithTarget(string(caps.TargetPython)))
+			return
+		}
+		body := td.Body
+		if body == nil {
+			continue
+		}
+		switch body.Kind {
+		case ir.TypeRecord:
+			buf.WriteString("@dataclass(frozen=True)\n")
+			fmt.Fprintf(buf, "class %s:\n", td.Name)
+			if len(body.Fields) == 0 {
+				buf.WriteString("    pass\n\n")
+				continue
+			}
+			for _, f := range body.Fields {
+				fname := f.Name
+				if !isValidPyIdent(fname) {
+					em.diags.Add(ir.NewDiag(ir.ErrTarget, f.Span, "field name %q is not a valid Python identifier", f.Name).WithTarget(string(caps.TargetPython)))
+					return
+				}
+				fmt.Fprintf(buf, "    %s: %s\n", fname, pyTypeHint(em.prog, f.Type))
+			}
+			buf.WriteString("\n")
+		case ir.TypeChoice:
+			variantClasses := make([]string, 0, len(body.Variants))
+			for _, v := range body.Variants {
+				cname := choiceVariantClass(td.Name, v.Name)
+				variantClasses = append(variantClasses, cname)
+				buf.WriteString("@dataclass(frozen=True)\n")
+				fmt.Fprintf(buf, "class %s:\n", cname)
+				hasTagField := false
+				for _, f := range v.Fields {
+					if f.Name == "tag" {
+						hasTagField = true
+					}
+					if !isValidPyIdent(f.Name) {
+						em.diags.Add(ir.NewDiag(ir.ErrTarget, f.Span, "variant field %q is not a valid Python identifier", f.Name).WithTarget(string(caps.TargetPython)))
+						return
+					}
+					fmt.Fprintf(buf, "    %s: %s\n", f.Name, pyTypeHint(em.prog, f.Type))
+				}
+				fmt.Fprintf(buf, "    __fari_variant__: str = field(default=%s, init=False, repr=False)\n", pyQuote(v.Name))
+				fmt.Fprintf(buf, "    __fari_tag__: int = field(default=%d, init=False, repr=False)\n", v.Tag)
+				fmt.Fprintf(buf, "    __fari_choice__: str = field(default=%s, init=False, repr=False)\n", pyQuote(td.Name))
+				if !hasTagField {
+					buf.WriteString("    @property\n")
+					buf.WriteString("    def tag(self) -> str:\n")
+					buf.WriteString("        return self.__fari_variant__\n")
+				}
+				buf.WriteByte('\n')
+			}
+			if len(variantClasses) > 0 {
+				fmt.Fprintf(buf, "%s = %s\n\n", td.Name, strings.Join(variantClasses, " | "))
+			} else {
+				fmt.Fprintf(buf, "%s = Never\n\n", td.Name)
+			}
+		}
+	}
+}
+
+func choiceVariantClass(typeName, variantName string) string {
+	return fmt.Sprintf("%s_%s", cleanIdent(typeName), cleanIdent(variantName))
+}
+
+func (em *emitter) emitTypeDescriptors(buf *bytes.Buffer) {
+	buf.WriteString("_FARI_TYPES: dict[str, dict[str, Any]] = {}\n")
+	for _, td := range em.prog.Types {
+		if td.Body == nil {
+			continue
+		}
+		fmt.Fprintf(buf, "_FARI_TYPES[%s] = json.loads(%s)\n", pyQuote(td.Name), pyQuote(em.typeSchemaJSONNamed(td.Body, td.Name, map[string]bool{})))
+	}
+	buf.WriteByte('\n')
+}
+
+func (em *emitter) typeSchemaJSON(t *ir.Type, seen map[string]bool) string {
+	if t != nil && t.Kind == ir.TypeNamed && t.Name != "" && em.prog.LookupType(t.Name) != nil {
+		return fmt.Sprintf(`{"kind":"Named","name":%s}`, pyQuote(t.Name))
+	}
+	return em.typeSchemaJSONNamed(t, "", seen)
+}
+
+func (em *emitter) typeSchemaJSONNamed(t *ir.Type, declName string, seen map[string]bool) string {
+	r := em.resolveType(t)
+	if r == nil {
+		return `{"kind":"Unit"}`
+	}
+	if t != nil && t.Kind == ir.TypeNamed {
+		if seen[t.Name] {
+			return fmt.Sprintf(`{"kind":"Named","name":%s}`, pyQuote(t.Name))
+		}
+		seen[t.Name] = true
+		defer delete(seen, t.Name)
+	}
+	switch r.Kind {
+	case ir.TypeUnit, ir.TypeNever, ir.TypeBool, ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64,
+		ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
+		return fmt.Sprintf(`{"kind":%s}`, pyQuote(string(r.Kind)))
+	case ir.TypeFixed:
+		rounding := r.Rounding
+		if rounding == "" {
+			rounding = ir.RoundHalfEven
+		}
+		return fmt.Sprintf(`{"kind":"Fixed","scale":%d,"precision":%d,"rounding":%s}`, r.Scale, r.Precision, pyQuote(string(rounding)))
+	case ir.TypeFloat64:
+		pol := ir.DefaultFloat64Policy()
+		if r.Float != nil {
+			pol = *r.Float
+		}
+		return fmt.Sprintf(`{"kind":"Float64","nan":%s,"inf":%s,"rounding":%s}`,
+			pyQuote(string(pol.NaN)), pyQuote(string(pol.Inf)), pyQuote(string(pol.Rounding)))
+	case ir.TypeTimestamp, ir.TypeDuration:
+		unit := r.Unit
+		if unit == "" {
+			unit = ir.TimeMS
+		}
+		return fmt.Sprintf(`{"kind":%s,"unit":%s}`, pyQuote(string(r.Kind)), pyQuote(string(unit)))
+	case ir.TypeUtf8, ir.TypeBytes:
+		return fmt.Sprintf(`{"kind":%s,"min":%d,"max":%d}`, pyQuote(string(r.Kind)), r.Min, r.Max)
+	case ir.TypeSeq:
+		return fmt.Sprintf(`{"kind":"Seq","min":%d,"max":%d,"elem":%s}`, r.Min, r.Max, em.typeSchemaJSON(r.Elem, seen))
+	case ir.TypeMap:
+		return fmt.Sprintf(`{"kind":"Map","max":%d,"key":%s,"elem":%s}`, r.Max, em.typeSchemaJSON(r.Key, seen), em.typeSchemaJSON(r.Elem, seen))
+	case ir.TypeSet, ir.TypeQueue:
+		return fmt.Sprintf(`{"kind":%s,"max":%d,"elem":%s}`, pyQuote(string(r.Kind)), r.Max, em.typeSchemaJSON(r.Elem, seen))
+	case ir.TypePQueue:
+		order := r.Order
+		if order == "" {
+			order = ir.OrderAsc
+		}
+		return fmt.Sprintf(`{"kind":"PQueue","max":%d,"order":%s,"elem":%s,"priority":%s}`,
+			r.Max, pyQuote(string(order)), em.typeSchemaJSON(r.Elem, seen), em.typeSchemaJSON(r.Priority, seen))
+	case ir.TypeArena:
+		return fmt.Sprintf(`{"kind":"Arena","name":%s,"max":%d,"elem":%s}`, pyQuote(r.Name), r.Max, em.typeSchemaJSON(r.Elem, seen))
+	case ir.TypeRef:
+		return fmt.Sprintf(`{"kind":"Ref","name":%s,"elem":%s}`, pyQuote(r.Name), em.typeSchemaJSON(r.Elem, seen))
+	case ir.TypeOption, ir.TypeJsonPresence:
+		return fmt.Sprintf(`{"kind":%s,"elem":%s}`, pyQuote(string(r.Kind)), em.typeSchemaJSON(r.Elem, seen))
+	case ir.TypeResult:
+		return fmt.Sprintf(`{"kind":"Result","elem":%s,"err":%s}`, em.typeSchemaJSON(r.Elem, seen), em.typeSchemaJSON(r.Err, seen))
+	case ir.TypeJsonValue:
+		return fmt.Sprintf(`{"kind":"JsonValue","maxDepth":%d,"max":%d}`, r.MaxDepth, r.Max)
+	case ir.TypeTuple:
+		parts := make([]string, len(r.Elems))
+		for i, el := range r.Elems {
+			parts[i] = em.typeSchemaJSON(el, seen)
+		}
+		return fmt.Sprintf(`{"kind":"Tuple","elems":[%s]}`, strings.Join(parts, ","))
+	case ir.TypeRecord:
+		recName := r.Name
+		if recName == "" {
+			recName = declName
+		}
+		if recName != "" {
+			if seen[recName] {
+				return fmt.Sprintf(`{"kind":"Named","name":%s}`, pyQuote(recName))
+			}
+			seen[recName] = true
+			defer delete(seen, recName)
+		}
+		fields := make([]string, len(r.Fields))
+		for i, f := range r.Fields {
+			jname := f.JsonName
+			if jname == "" {
+				jname = f.Name
+			}
+			fields[i] = fmt.Sprintf(`{"name":%s,"jsonName":%s,"omitIfMissing":%t,"type":%s}`,
+				pyQuote(f.Name), pyQuote(jname), f.OmitIfMissing, em.typeSchemaJSON(f.Type, seen))
+		}
+		return fmt.Sprintf(`{"kind":"Record","name":%s,"fields":[%s]}`, pyQuote(recName), strings.Join(fields, ","))
+	case ir.TypeChoice:
+		chName := r.Name
+		if chName == "" {
+			chName = declName
+		}
+		if chName != "" {
+			if seen[chName] {
+				return fmt.Sprintf(`{"kind":"Named","name":%s}`, pyQuote(chName))
+			}
+			seen[chName] = true
+			defer delete(seen, chName)
+		}
+		vars := make([]string, len(r.Variants))
+		for i, v := range r.Variants {
+			vfields := make([]string, len(v.Fields))
+			for j, f := range v.Fields {
+				jname := f.JsonName
+				if jname == "" {
+					jname = f.Name
+				}
+				vfields[j] = fmt.Sprintf(`{"name":%s,"jsonName":%s,"omitIfMissing":%t,"type":%s}`,
+					pyQuote(f.Name), pyQuote(jname), f.OmitIfMissing, em.typeSchemaJSON(f.Type, seen))
+			}
+			vars[i] = fmt.Sprintf(`{"name":%s,"tag":%d,"fields":[%s]}`, pyQuote(v.Name), v.Tag, strings.Join(vfields, ","))
+		}
+		return fmt.Sprintf(`{"kind":"Choice","name":%s,"variants":[%s]}`, pyQuote(chName), strings.Join(vars, ","))
+	case ir.TypeClosure:
+		return fmt.Sprintf(`{"kind":"Closure","tag":%s}`, pyQuote(r.ClosureTag))
+	default:
+		return `{"kind":"Unit"}`
+	}
+}
