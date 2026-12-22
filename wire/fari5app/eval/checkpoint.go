@@ -200,6 +200,7 @@ type Checkpoint struct {
 	ClockMS           int64             `json:"clock_ms"`
 	NextOpSeq         uint64            `json:"next_op_seq"`
 	LastEvent         *AdmittedEvent    `json:"last_event,omitempty"`
+	MaxEventSeq       uint64            `json:"max_event_seq,omitempty"`
 	VersionPins       ir.VersionPins    `json:"version_pins"`
 	CheckpointDigest  string            `json:"checkpoint_digest"`
 }
@@ -272,6 +273,7 @@ type Machine struct {
 	effectCallsByName map[string]uint64
 	counters          map[string]uint64
 	lastEvent         *AdmittedEvent
+	maxEventSeq       uint64
 	capabilities      map[string]bool
 	authority         AuthorityChecker
 	actors            *ActorSystem
@@ -301,7 +303,7 @@ func ComputeVersionPins(prog *ir.Program) ir.VersionPins {
 // returns a deterministic list of mismatched pin fields (empty when identical).
 func CheckVersionPins(saved, target ir.VersionPins) []string {
 	var diffs []string
-	if saved.SourceDigest != "" && saved.SourceDigest != target.SourceDigest {
+	if saved.SourceDigest != target.SourceDigest {
 		diffs = append(diffs, fmt.Sprintf("source_digest: saved=%s target=%s", saved.SourceDigest, target.SourceDigest))
 	}
 	if saved.InterfaceDigest != target.InterfaceDigest {
@@ -423,9 +425,15 @@ func Init(prog *ir.Program, input Value, opts *MachineOptions) (*Machine, error)
 		ClockMS:      clockMS,
 		Capabilities: caps,
 		ActorSystem:  actors,
+		ReplayMode:   replayMode,
 	})
 	sess.epoch = epoch
 	sess.replayMode = replayMode
+	if actors != nil && replayMode {
+		prevActorReplay := actors.replayMode
+		actors.replayMode = true
+		defer func() { actors.replayMode = prevActorReplay }()
+	}
 	if err := sess.budget.chargeAlloc(inputBytes, initFn.Span); err != nil {
 		return nil, err
 	}
@@ -565,6 +573,9 @@ func (m *Machine) Checkpoint() (Checkpoint, error) {
 	if m.lastEvent != nil {
 		ev := m.lastEvent.Clone()
 		cp.LastEvent = &ev
+	}
+	if m.maxEventSeq > 0 && (m.lastEvent == nil || m.maxEventSeq > m.lastEvent.Seq) {
+		cp.MaxEventSeq = m.maxEventSeq
 	}
 	dig, err := computeCheckpointDigest(cp)
 	if err != nil {
@@ -720,6 +731,10 @@ func Restore(prog *ir.Program, cp Checkpoint, opts *MachineOptions) (*Machine, e
 	if cp.LastEvent != nil {
 		ev := cp.LastEvent.Clone()
 		m.lastEvent = &ev
+		m.maxEventSeq = ev.Seq
+	}
+	if cp.MaxEventSeq > m.maxEventSeq {
+		m.maxEventSeq = cp.MaxEventSeq
 	}
 	return m, nil
 }
@@ -803,10 +818,12 @@ func (m *Machine) releaseUnspentReservation(pt *PendingTicket) bool {
 	if m.effectCallsByName[pt.Effect] > 0 {
 		m.effectCallsByName[pt.Effect]--
 	}
+	if m.counters["effect_calls"] > 0 {
+		m.counters["effect_calls"]--
+	}
 	if m.counters["reservations_held"] > 0 {
 		m.counters["reservations_held"]--
 	}
 	m.counters["reservations_released"]++
 	return true
 }
-

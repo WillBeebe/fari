@@ -508,7 +508,6 @@ func (ev *evalSession) evalRegexOp(env *envFrame, e *ir.Expr) (Value, error) {
 	}
 }
 
-
 // --- Explicit-Unit Time & Duration Ops ---
 
 func timeUnitNanos(u ir.TimeUnit) (int64, bool) {

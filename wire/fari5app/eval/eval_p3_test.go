@@ -346,7 +346,7 @@ func TestP3QuorumRaceJoinSelectDeadlineRetryCancelAndCompensation(t *testing.T) 
 				Name: "flaky_op", Kind: ir.EffExternal,
 				RequestType: ir.TUtf8(0, 32), ResultType: ir.TResult(ir.TInt64(), ir.TUtf8(0, 32)),
 				RequiredCapability: "op:run", MaxCalls: 10, MaxRequestBytes: 64, MaxResultBytes: 64, DeadlineMS: 5000,
-				Retry: ir.RetryPolicy{MaxAttempts: 3, InitialBackoffMS: 10, MaxBackoffMS: 100, Backoff: ir.BackoffExponential, IdempotentOnly: true},
+				Retry:    ir.RetryPolicy{MaxAttempts: 3, InitialBackoffMS: 10, MaxBackoffMS: 100, Backoff: ir.BackoffExponential, IdempotentOnly: true},
 				Delivery: ir.DeliveryAtLeastOnceIdempotent, Idempotent: true, Span: sp,
 			},
 			{

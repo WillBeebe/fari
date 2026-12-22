@@ -61,6 +61,13 @@ func (m *Machine) rollback(snap machineSnapshot) {
 // State changes and newly emitted pending requests become visible atomically together;
 // rejections leave application state completely unchanged while charging admission counters.
 func (m *Machine) Step(ev AdmittedEvent, remainingBudget *Limits) (Transition, error) {
+	if m.replayMode && m.actors != nil {
+		prevActorReplay := m.actors.replayMode
+		m.actors.replayMode = true
+		defer func() {
+			m.actors.replayMode = prevActorReplay
+		}()
+	}
 	lim := m.limits
 	if remainingBudget != nil {
 		lim = MergeLimits(m.limits, remainingBudget)
@@ -77,6 +84,9 @@ func (m *Machine) Step(ev AdmittedEvent, remainingBudget *Limits) (Transition, e
 		if updateSeq {
 			evCopy := ev.Clone()
 			m.lastEvent = &evCopy
+			if ev.Seq > m.maxEventSeq {
+				m.maxEventSeq = ev.Seq
+			}
 		}
 		tr := Transition{
 			Accepted:   false,
@@ -105,11 +115,12 @@ func (m *Machine) Step(ev AdmittedEvent, remainingBudget *Limits) (Transition, e
 		return tr
 	}
 
-	// Enforce monotonic event sequence if a previous event was recorded.
-	// Never overwrite m.lastEvent or advance m.clockMS on a non-monotonic rejection!
-	if m.lastEvent != nil && ev.Seq > 0 && ev.Seq <= m.lastEvent.Seq {
+	// Enforce monotonic event sequence against the highest sequence seen so far.
+	// Never overwrite m.lastEvent, m.maxEventSeq, or advance m.clockMS on a non-monotonic rejection,
+	// and never allow an untagged Seq==0 event to reset the monotonic high-water mark.
+	if ev.Seq > 0 && m.maxEventSeq > 0 && ev.Seq <= m.maxEventSeq {
 		return makeReject(ErrInvalidInput, RejectInvalidEvent,
-			fmt.Sprintf("non-monotonic event seq %d <= last seq %d", ev.Seq, m.lastEvent.Seq),
+			fmt.Sprintf("non-monotonic event seq %d <= last seq %d", ev.Seq, m.maxEventSeq),
 			ev.TicketID, ev.OperationID, ev.Epoch, false, false, Usage{Steps: 1}, false), nil
 	}
 
@@ -450,6 +461,15 @@ func (m *Machine) handleEffectResultEvent(
 				m.rollback(snap)
 				return makeReject(ErrInvalidOutput, RejectEvalError, err.Error(), pt.TicketID, pt.OperationID, pt.Epoch, false, false, sess.budget.usage), nil
 			}
+			if err := sess.budget.chargeOutput(nextState.ApproxBytes()+reply.Value.ApproxBytes(), cont.Span); err != nil {
+				m.rollback(snap)
+				return makeReject(ErrOutputBytesExceeded, RejectBudgetExceeded, err.Error(), pt.TicketID, pt.OperationID, pt.Epoch, false, false, sess.budget.usage), nil
+			}
+			if reply.Kind == ReplyFailed {
+				m.rollback(snap)
+				m.clockMS = stepClockMS
+				return m.recordAccepted(ev, prevState, nil, reply, sess.compensations, sess.budget.usage), nil
+			}
 			m.clockMS = stepClockMS
 			m.state = nextState
 			return m.recordAccepted(ev, prevState, sess.emittedEffects, reply, sess.compensations, sess.budget.usage), nil
@@ -472,15 +492,27 @@ func (m *Machine) handleInputEvent(
 		return makeReject(ErrInvalidProgram, RejectEvalError, fmt.Sprintf("StepFn %q not found", m.spec.StepFn), "", "", ev.Epoch, false, false, Usage{}), nil
 	}
 
-	var args []Value
 	var inputBytes uint64
-	args = append(args, m.state.Clone())
-	if len(stepFn.Params) >= 2 {
-		evType := m.spec.EventType
+	var validatedEv Value
+	hasEv := false
+	evType := m.spec.EventType
+	evSpan := stepFn.Span
+	switch {
+	case len(stepFn.Params) >= 2:
 		if evType == nil {
 			evType = stepFn.Params[1].Type
 		}
-		nv, err := ValidateValue(m.prog, evType, ev.Payload, "step.event", stepFn.Params[1].Span)
+		evSpan = stepFn.Params[1].Span
+	case len(stepFn.Params) == 1:
+		if m.spec.StateType == nil || !evalTypesEqual(m.prog, stepFn.Params[0].Type, m.spec.StateType) {
+			if evType == nil {
+				evType = stepFn.Params[0].Type
+			}
+			evSpan = stepFn.Params[0].Span
+		}
+	}
+	if evType != nil {
+		nv, err := ValidateValue(m.prog, evType, ev.Payload, "step.event", evSpan)
 		if err != nil {
 			code, _ := ErrCodeOf(err)
 			if code == "" {
@@ -494,7 +526,35 @@ func (m *Machine) handleInputEvent(
 				fmt.Sprintf("step event payload size %d bytes exceeds MaxAllocBytes %d", inputBytes, lim.MaxAllocBytes),
 				"", "", ev.Epoch, false, false, Usage{Steps: 0}), nil
 		}
-		args = append(args, nv)
+		validatedEv = nv
+		hasEv = true
+	}
+
+	var args []Value
+	switch len(stepFn.Params) {
+	case 0:
+		// zero-param step function
+	case 1:
+		if m.spec.StateType != nil && evalTypesEqual(m.prog, stepFn.Params[0].Type, m.spec.StateType) {
+			args = append(args, m.state.Clone())
+		} else if hasEv {
+			args = append(args, validatedEv)
+		} else {
+			args = append(args, ev.Payload.Clone())
+		}
+	case 2:
+		evArg := ev.Payload.Clone()
+		if hasEv {
+			evArg = validatedEv
+		}
+		args = append(args, m.state.Clone(), evArg)
+	default:
+		evArg := ev.Payload.Clone()
+		if hasEv {
+			evArg = validatedEv
+		}
+		budgetArg := m.makeBudgetParamValue(stepFn.Params[2].Type, lim)
+		args = append(args, m.state.Clone(), evArg, budgetArg)
 	}
 
 	// Snapshot before executing step so any failure or budget violation rolls back atomically!
@@ -531,10 +591,121 @@ func (m *Machine) handleInputEvent(
 		m.rollback(snap)
 		return makeReject(ErrOutputBytesExceeded, RejectBudgetExceeded, err.Error(), "", "", ev.Epoch, false, false, sess.budget.usage), nil
 	}
+	if reply.Kind == ReplyFailed {
+		m.rollback(snap)
+		m.clockMS = stepClockMS
+		return m.recordAccepted(ev, prevState, nil, reply, sess.compensations, sess.budget.usage), nil
+	}
 
 	m.clockMS = stepClockMS
 	m.state = nextState
 	return m.recordAccepted(ev, prevState, sess.emittedEffects, reply, sess.compensations, sess.budget.usage), nil
+}
+
+func evalTypesEqual(prog *ir.Program, a, b *ir.Type) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Kind == ir.TypeNamed && b.Kind == ir.TypeNamed && a.Name == b.Name {
+		return true
+	}
+	ra := resolveNamed(prog, a)
+	rb := resolveNamed(prog, b)
+	if ra == nil || rb == nil {
+		return false
+	}
+	if ra.Kind != rb.Kind || ra.NominalID != rb.NominalID || ra.Min != rb.Min || ra.Max != rb.Max || ra.MaxDepth != rb.MaxDepth ||
+		ra.Scale != rb.Scale || ra.Precision != rb.Precision || ra.Rounding != rb.Rounding || ra.Unit != rb.Unit ||
+		ra.Order != rb.Order || ra.EffectName != rb.EffectName || len(ra.Elems) != len(rb.Elems) ||
+		len(ra.Fields) != len(rb.Fields) || len(ra.Variants) != len(rb.Variants) {
+		return false
+	}
+	if !evalTypesEqual(prog, ra.Elem, rb.Elem) || !evalTypesEqual(prog, ra.Err, rb.Err) || !evalTypesEqual(prog, ra.Key, rb.Key) ||
+		!evalTypesEqual(prog, ra.Priority, rb.Priority) || !evalTypesEqual(prog, ra.Msg, rb.Msg) || !evalTypesEqual(prog, ra.Reply, rb.Reply) {
+		return false
+	}
+	for i := range ra.Elems {
+		if !evalTypesEqual(prog, ra.Elems[i], rb.Elems[i]) {
+			return false
+		}
+	}
+	for i := range ra.Fields {
+		if ra.Fields[i].Name != rb.Fields[i].Name || !evalTypesEqual(prog, ra.Fields[i].Type, rb.Fields[i].Type) {
+			return false
+		}
+	}
+	for i := range ra.Variants {
+		if ra.Variants[i].Name != rb.Variants[i].Name || ra.Variants[i].Tag != rb.Variants[i].Tag || len(ra.Variants[i].Fields) != len(rb.Variants[i].Fields) {
+			return false
+		}
+		for j := range ra.Variants[i].Fields {
+			if ra.Variants[i].Fields[j].Name != rb.Variants[i].Fields[j].Name || !evalTypesEqual(prog, ra.Variants[i].Fields[j].Type, rb.Variants[i].Fields[j].Type) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (m *Machine) makeBudgetParamValue(t *ir.Type, lim Limits) Value {
+	rt := resolveNamed(m.prog, t)
+	if rt == nil {
+		return UnitVal()
+	}
+	var remCalls uint64
+	if lim.MaxCalls > m.counters["effect_calls"] {
+		remCalls = lim.MaxCalls - m.counters["effect_calls"]
+	}
+	mkNum := func(val uint64, ft *ir.Type) Value {
+		rft := resolveNamed(m.prog, ft)
+		if rft == nil {
+			return UInt64Val(val)
+		}
+		switch rft.Kind {
+		case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
+			return UIntValWithKind(val, rft.Kind)
+		case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64:
+			return IntValWithKind(int64(val), rft.Kind)
+		default:
+			return UInt64Val(val)
+		}
+	}
+	switch rt.Kind {
+	case ir.TypeRecord:
+		typeName := rt.Name
+		if typeName == "" && t != nil && t.Kind == ir.TypeNamed {
+			typeName = t.Name
+		}
+		fields := make([]NamedValue, 0, len(rt.Fields))
+		for _, f := range rt.Fields {
+			var fv Value
+			switch f.Name {
+			case "remaining_steps", "max_steps":
+				fv = mkNum(lim.MaxSteps, f.Type)
+			case "remaining_calls":
+				fv = mkNum(remCalls, f.Type)
+			case "max_calls":
+				fv = mkNum(lim.MaxCalls, f.Type)
+			case "max_alloc_bytes":
+				fv = mkNum(lim.MaxAllocBytes, f.Type)
+			case "max_output_bytes":
+				fv = mkNum(lim.MaxOutputBytes, f.Type)
+			case "max_pending_tickets":
+				fv = mkNum(lim.MaxPendingTickets, f.Type)
+			default:
+				fv = mkNum(0, f.Type)
+			}
+			fields = append(fields, NamedValue{Name: f.Name, Value: fv})
+		}
+		return RecordVal(typeName, fields...)
+	case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64, ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64:
+		return mkNum(lim.MaxSteps, rt)
+	default:
+		return UnitVal()
+	}
 }
 
 func (m *Machine) newStepSession(lim Limits, clockMS int64) *evalSession {
@@ -600,6 +771,9 @@ func (m *Machine) recordAccepted(ev AdmittedEvent, prevState Value, reqs []Effec
 	m.counters["steps_total"] += used.Steps
 	evCopy := ev.Clone()
 	m.lastEvent = &evCopy
+	if ev.Seq > m.maxEventSeq {
+		m.maxEventSeq = ev.Seq
+	}
 	tr := Transition{
 		Accepted:      true,
 		EventSeq:      ev.Seq,
@@ -652,6 +826,9 @@ func (ev *evalSession) evalPerform(env *envFrame, e *ir.Expr) (Value, error) {
 		return Value{}, err
 	}
 	if ev.machine != nil {
+		if ev.budget.limits.MaxCalls > 0 && ev.machine.counters["effect_calls"] >= ev.budget.limits.MaxCalls {
+			return Value{}, newErr(ErrEffectLimitExceeded, e.Span, "effect calls reached MaxCalls limit %d", ev.budget.limits.MaxCalls)
+		}
 		if ef.MaxCalls > 0 && ev.machine.effectCallsByName[ef.Name] >= ef.MaxCalls {
 			return Value{}, newErr(ErrEffectLimitExceeded, e.Span, "effect %q exceeded MaxCalls %d", ef.Name, ef.MaxCalls)
 		}
@@ -674,7 +851,7 @@ func (ev *evalSession) evalPerform(env *envFrame, e *ir.Expr) (Value, error) {
 	ticketID := fmt.Sprintf("tkt-%d-%d", ev.epoch, ev.nextOpSeq)
 	opID := fmt.Sprintf("op-%s-%d-%d", ef.Name, ev.epoch, ev.nextOpSeq)
 	deadline := ef.DeadlineMS
-	if e.TimeoutMS > 0 && e.TimeoutMS < deadline {
+	if e.TimeoutMS > 0 && (deadline == 0 || e.TimeoutMS < deadline) {
 		deadline = e.TimeoutMS
 	}
 	req := EffectRequest{
@@ -731,20 +908,10 @@ func (ev *evalSession) evalPerform(env *envFrame, e *ir.Expr) (Value, error) {
 		ev.machine.counters["reservations_held"]++
 		ev.emittedEffects = append(ev.emittedEffects, req)
 
-		if rt := resolveNamed(ev.prog, e.Type); rt != nil && rt.Kind == ir.TypeTicket {
-			return TicketVal(ticketID, opID, ef.Name, ev.epoch), nil
-		}
-		if !ev.replayMode && ev.effectStub != nil {
-			resVal, err := ev.effectStub(req)
-			if err != nil {
-				return Value{}, err
-			}
-			pt.Status = TicketSettled
-			pt.ReservationHeld = false
-			cpRes := resVal.Clone()
-			pt.Result = &cpRes
-			return resVal, nil
-		}
+		// Inside a P2 Machine step, external effects never execute inline before
+		// commit (even if an EffectStub is attached to the session): every perform
+		// records a pending intent and returns a Ticket value, and emitted
+		// EffectRequests become visible only in Transition.Requests after commit.
 		return TicketVal(ticketID, opID, ef.Name, ev.epoch), nil
 	}
 
@@ -869,11 +1036,15 @@ func (ev *evalSession) evalRestoreExpr(env *envFrame, e *ir.Expr) (Value, error)
 	if err := json.Unmarshal(raw, &cp); err != nil {
 		return failRestore(ErrCheckpointInvalid, fmt.Sprintf("invalid checkpoint JSON: %v", err))
 	}
-	if cp.CheckpointDigest != "" {
-		want, err := computeCheckpointDigest(cp)
-		if err != nil || want != cp.CheckpointDigest {
-			return failRestore(ErrCheckpointInvalid, "checkpoint digest verification failed")
-		}
+	if cp.Schema != CheckpointSchemaVersion {
+		return failRestore(ErrCheckpointInvalid, fmt.Sprintf("unsupported checkpoint schema %q (expected %q)", cp.Schema, CheckpointSchemaVersion))
+	}
+	if cp.CheckpointDigest == "" {
+		return failRestore(ErrCheckpointInvalid, "checkpoint missing required CheckpointDigest")
+	}
+	want, err := computeCheckpointDigest(cp)
+	if err != nil || want != cp.CheckpointDigest {
+		return failRestore(ErrCheckpointInvalid, "checkpoint digest verification failed")
 	}
 	expectedPins := ComputeVersionPins(ev.prog)
 	if e.ExpectedPins != nil {

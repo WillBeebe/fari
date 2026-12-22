@@ -1038,4 +1038,3 @@ func formatFixed(unscaled int64, scale uint8) string {
 	}
 	return res
 }
-

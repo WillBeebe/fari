@@ -125,12 +125,25 @@ func (e *emitter) emitActorHandlerDispatch(b *strings.Builder, act *ir.ActorDecl
 			fmt.Fprintf(b, "\t\t\t\t\tvar %s %s\n", resV, e.goType(bt))
 			_ = ec.emitExprTo(hScope, resV, h.Body, bt)
 			rbt := e.resolveAlias(bt)
-			if rbt != nil && rbt.Kind == ir.TypeTuple && len(rbt.Elems) == 2 && e.canonicalTypeKey(rbt.Elems[0]) == e.canonicalTypeKey(act.StateType) {
-				fmt.Fprintf(b, "\t\t\t\t\t%s = %s.F0\n\t\t\t\t\trepVal = %s.F1\n", sb.goVar, resV, resV)
-			} else if e.canonicalTypeKey(bt) == e.canonicalTypeKey(repT) {
-				fmt.Fprintf(b, "\t\t\t\t\trepVal = %s\n", resV)
-			} else if e.canonicalTypeKey(bt) == e.canonicalTypeKey(act.StateType) {
-				fmt.Fprintf(b, "\t\t\t\t\t%s = %s\n", sb.goVar, resV)
+			valExpr := resV
+			valT := rbt
+			if rbt != nil && rbt.Kind == ir.TypeResult {
+				e.useHelper("trap")
+				fmt.Fprintf(b, "\t\t\t\t\tif !%s.Ok { panic(F5TrapError{Code: %q, Message: %q}) }\n",
+					resV, string(ir.ErrProtocol), fmt.Sprintf("actor %s handler %s returned Err", act.Name, h.Name))
+				valExpr = resV + ".Val"
+				valT = e.resolveAlias(rbt.Elem)
+			}
+			if valT != nil && valT.Kind == ir.TypeTuple && len(valT.Elems) == 2 && e.canonicalTypeKey(valT.Elems[0]) == e.canonicalTypeKey(act.StateType) {
+				fmt.Fprintf(b, "\t\t\t\t\t%s = %s.F0\n\t\t\t\t\trepVal = %s.F1\n", sb.goVar, valExpr, valExpr)
+			} else if valT != nil && e.canonicalTypeKey(valT) == e.canonicalTypeKey(act.StateType) && e.canonicalTypeKey(valT) == e.canonicalTypeKey(repT) {
+				fmt.Fprintf(b, "\t\t\t\t\t%s = %s\n\t\t\t\t\trepVal = %s\n", sb.goVar, valExpr, valExpr)
+			} else if valT != nil && e.canonicalTypeKey(valT) == e.canonicalTypeKey(repT) {
+				fmt.Fprintf(b, "\t\t\t\t\trepVal = %s\n", valExpr)
+			} else if valT != nil && e.canonicalTypeKey(valT) == e.canonicalTypeKey(act.StateType) {
+				fmt.Fprintf(b, "\t\t\t\t\t%s = %s\n", sb.goVar, valExpr)
+			} else if valT != nil && valT.Kind != ir.TypeUnit && valT.Kind != ir.TypeNever {
+				e.diags.Add(ir.NewDiag(ir.ErrTarget, h.Span, "actor %s handler %s has unsupported return type %s", act.Name, h.Name, valT.Kind))
 			}
 		}
 		fmt.Fprintf(b, "\t\t\t\t\tstate = %s\n", sb.goVar)
@@ -169,8 +182,9 @@ func (e *emitter) emitSupervisorDecl(sup *ir.SupervisorSpec) {
 	fmt.Fprintf(&b, "\trt        *f5Runtime\n")
 	fmt.Fprintf(&b, "\tctx       %s.Context\n", f5ctx)
 	fmt.Fprintf(&b, "\tcancel    %s.CancelFunc\n", f5ctx)
-	fmt.Fprintf(&b, "\tEpoch     uint64\n")
-	fmt.Fprintf(&b, "\tchildGen  []uint64\n")
+	fmt.Fprintf(&b, "\tEpoch       uint64\n")
+	fmt.Fprintf(&b, "\tchildEpochs []uint64\n")
+	fmt.Fprintf(&b, "\tchildGen    []uint64\n")
 	fmt.Fprintf(&b, "\tRestarts  []%s.Time\n", f5time)
 	fmt.Fprintf(&b, "\tExhausted bool\n")
 	fmt.Fprintf(&b, "\tErr       error\n")
@@ -182,14 +196,14 @@ func (e *emitter) emitSupervisorDecl(sup *ir.SupervisorSpec) {
 
 	fmt.Fprintf(&b, "func Start%s(ctx %s.Context, host F5EffectHost) *%s {\n", supGo, f5ctx, supGo)
 	fmt.Fprintf(&b, "\tsctx, scancel := %s.WithCancel(ctx)\n", f5ctx)
-	fmt.Fprintf(&b, "\ts := &%s{rt: newF5Runtime(host), ctx: sctx, cancel: scancel, Epoch: 1, childGen: make([]uint64, %d)}\n", supGo, len(sup.Children))
+	fmt.Fprintf(&b, "\ts := &%s{rt: newF5Runtime(host), ctx: sctx, cancel: scancel, Epoch: 1, childEpochs: make([]uint64, %d), childGen: make([]uint64, %d)}\n", supGo, len(sup.Children), len(sup.Children))
 	b.WriteString("\ts.rt.ctx = sctx\n\ts.mu.Lock()\n")
 	for i := range sup.Children {
 		fmt.Fprintf(&b, "\ts.startChildLocked(%d)\n", i)
 	}
 	b.WriteString("\ts.mu.Unlock()\n\treturn s\n}\n\n")
 
-	fmt.Fprintf(&b, "func (s *%s) startChildLocked(idx int) {\n\tepoch := s.Epoch\n\ts.childGen[idx]++\n\tgen := s.childGen[idx]\n\tswitch idx {\n", supGo)
+	fmt.Fprintf(&b, "func (s *%s) startChildLocked(idx int) {\n\tepoch := s.Epoch\n\ts.childEpochs[idx] = epoch\n\ts.childGen[idx]++\n\tgen := s.childGen[idx]\n\tswitch idx {\n", supGo)
 	for i, ch := range sup.Children {
 		act := e.prog.LookupActor(ch.Actor)
 		spawnFn := "f5Spawn_" + e.actorNames[act.Name]
@@ -214,7 +228,7 @@ func (e *emitter) emitSupervisorDecl(sup *ir.SupervisorSpec) {
 
 	fmt.Fprintf(&b, "func (s *%s) onChildExit(idx int, childEpoch uint64, childGen uint64, exitErr error) {\n", supGo)
 	b.WriteString("\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n")
-	b.WriteString("\tif s.ctx.Err() != nil || s.Exhausted || childEpoch != s.Epoch || childGen != s.childGen[idx] { return }\n")
+	b.WriteString("\tif s.ctx.Err() != nil || s.Exhausted || childEpoch != s.childEpochs[idx] || childGen != s.childGen[idx] { return }\n")
 	b.WriteString("\tvar policy string\n\tswitch idx {\n")
 	for i, ch := range sup.Children {
 		fmt.Fprintf(&b, "\tcase %d: policy = %q\n", i, string(ch.Restart))
@@ -241,12 +255,20 @@ func (e *emitter) emitSupervisorDecl(sup *ir.SupervisorSpec) {
 	for i := len(sup.Children) - 1; i >= 0; i-- {
 		fmt.Fprintf(&b, "\t\ts.stopChildLocked(%d)\n", i)
 	}
-	for i := 0; i < len(sup.Children); i++ {
-		fmt.Fprintf(&b, "\t\ts.startChildLocked(%d)\n", i)
+	for i, ch := range sup.Children {
+		if ch.Restart != ir.RestartTemporary {
+			fmt.Fprintf(&b, "\t\ts.startChildLocked(%d)\n", i)
+		}
 	}
 	fmt.Fprintf(&b, "\tcase %q:\n", string(ir.SuperviseRestForOne))
-	fmt.Fprintf(&b, "\t\tfor j := %d - 1; j >= idx; j-- { s.stopChildLocked(j) }\n", len(sup.Children))
-	fmt.Fprintf(&b, "\t\tfor j := idx; j < %d; j++ { s.startChildLocked(j) }\n", len(sup.Children))
+	for j := len(sup.Children) - 1; j >= 0; j-- {
+		fmt.Fprintf(&b, "\t\tif %d >= idx { s.stopChildLocked(%d) }\n", j, j)
+	}
+	for j, ch := range sup.Children {
+		if ch.Restart != ir.RestartTemporary {
+			fmt.Fprintf(&b, "\t\tif %d >= idx { s.startChildLocked(%d) }\n", j, j)
+		}
+	}
 	b.WriteString("\tdefault:\n\t\ts.stopChildLocked(idx)\n\t\ts.startChildLocked(idx)\n\t}\n}\n\n")
 
 	for _, ch := range sup.Children {
@@ -388,7 +410,12 @@ func (c *exprCompiler) emitP3ExprTo(scope *lexScope, target string, e *ir.Expr, 
 		if term {
 			return true
 		}
-		fmt.Fprintf(c.out, "%s.Cancel()\n%s = F5Unit{}\n", tv, target)
+		srcT := c.em.resolveAlias(c.exprType(scope, e.Target))
+		if srcT != nil && srcT.Kind == ir.TypeTicket && e.Reason != "" {
+			fmt.Fprintf(c.out, "%s.cancelWithReason(%q)\n%s = F5Unit{}\n", tv, e.Reason, target)
+		} else {
+			fmt.Fprintf(c.out, "%s.Cancel()\n%s = F5Unit{}\n", tv, target)
+		}
 		return false
 
 	case ir.ExprDeadline:
@@ -405,13 +432,19 @@ func (c *exprCompiler) emitP3ExprTo(scope *lexScope, target string, e *ir.Expr, 
 		fmt.Fprintf(c.out, "{\n\tdctx, dcancel := %s.WithTimeout(f5rt.ctx, %s)\n", f5ctx, durNSVar)
 		fmt.Fprintf(c.out, "\tdefer dcancel()\n\tsavedRT := f5rt\n\tf5rt := savedRT.CloneContext(dctx)\n\t_ = f5rt\n")
 		bodyT := c.exprType(scope, e.Body)
+		rBodyT := c.em.resolveAlias(bodyT)
 		bodyOut := fmt.Sprintf("_dlOut_%d", c.em.allocID())
 		errOut := fmt.Sprintf("_dlErr_%d", c.em.allocID())
+		isDLTrap := fmt.Sprintf("_dlIsTO_%d", c.em.allocID())
+		c.em.useHelper("trap")
 		fmt.Fprintf(c.out, "\tvar %s %s\n\tvar %s error\n", bodyOut, c.em.goType(bodyT), errOut)
 		fmt.Fprintf(c.out, "\tfunc() {\n\t\tdefer func() { if r := recover(); r != nil { if te, ok := r.(F5TrapError); ok { %s = te; return }; panic(r) } }()\n", errOut)
 		_ = c.emitExprTo(newLexScope(scope), bodyOut, e.Body, bodyT)
 		c.out.WriteString("\t}()\n")
-		fmt.Fprintf(c.out, "\tif dctx.Err() != nil || %s != nil {\n", errOut)
+		fmt.Fprintf(c.out, "\t%s := false\n\tif %s != nil {\n\t\tif te, ok := %s.(F5TrapError); ok && te.Code == %q && te.Message == \"deadline exceeded\" { %s = true }\n\t}\n",
+			isDLTrap, errOut, errOut, string(ir.ErrBudget), isDLTrap)
+		fmt.Fprintf(c.out, "\tif %s != nil && dctx.Err() != %s.DeadlineExceeded && !%s {\n\t\tpanic(%s)\n\t}\n", errOut, f5ctx, isDLTrap, errOut)
+		fmt.Fprintf(c.out, "\tif dctx.Err() == %s.DeadlineExceeded || %s {\n\t\tf5rt = savedRT\n", f5ctx, isDLTrap)
 		if e.Else != nil {
 			_ = c.emitExprTo(newLexScope(scope), target, e.Else, targetType)
 		} else if rtOut.Kind == ir.TypeOption {
@@ -422,7 +455,9 @@ func (c *exprCompiler) emitP3ExprTo(scope *lexScope, target string, e *ir.Expr, 
 			fmt.Fprintf(c.out, "\t\tpanic(F5TrapError{Code: %q, Message: \"deadline exceeded\"})\n", string(ir.ErrBudget))
 		}
 		c.out.WriteString("\t} else {\n")
-		if e.Else != nil || (rtOut.Kind != ir.TypeOption && rtOut.Kind != ir.TypeResult) {
+		if e.Else != nil || (rtOut.Kind != ir.TypeOption && rtOut.Kind != ir.TypeResult) ||
+			(rtOut.Kind == ir.TypeOption && rBodyT != nil && rBodyT.Kind == ir.TypeOption) ||
+			(rtOut.Kind == ir.TypeResult && rBodyT != nil && rBodyT.Kind == ir.TypeResult) {
 			fmt.Fprintf(c.out, "\t\t%s = %s\n", target, bodyOut)
 		} else if rtOut.Kind == ir.TypeOption {
 			fmt.Fprintf(c.out, "\t\t%s = F5Option[%s]{Some: true, Val: %s}\n", target, c.em.goType(rtOut.Elem), bodyOut)
@@ -593,6 +628,7 @@ func (c *exprCompiler) emitSelectTo(scope *lexScope, target string, e *ir.Expr, 
 	c.out.WriteString("\tfor !selDone {\n")
 	fmt.Fprintf(c.out, "\t\tcases := make([]%s.SelectCase, 0, %d)\n", f5ref, n+2)
 	fmt.Fprintf(c.out, "\t\tarmIdx := make([]int, 0, %d)\n", n+2)
+	c.out.WriteString("\t\twaitable := 0\n")
 	for i := range e.SelectArms {
 		var chExpr string
 		switch srcKinds[i] {
@@ -603,15 +639,22 @@ func (c *exprCompiler) emitSelectTo(scope *lexScope, target string, e *ir.Expr, 
 		case ir.TypeActorRef:
 			chExpr = srcVars[i] + ".handle.readyNotify"
 		}
-		fmt.Fprintf(c.out, "\t\tif !closedMask[%d] && %s != nil {\n\t\t\tcases = append(cases, %s.SelectCase{Dir: %s.SelectRecv, Chan: %s.ValueOf(%s)})\n\t\t\tarmIdx = append(armIdx, %d)\n\t\t}\n",
+		if srcKinds[i] == ir.TypeTicket {
+			fmt.Fprintf(c.out, "\t\tif !closedMask[%d] && (%s.IsStaged() || %s.IsCancelled()) { closedMask[%d] = true }\n", i, srcVars[i], srcVars[i], i)
+		}
+		fmt.Fprintf(c.out, "\t\tif !closedMask[%d] && %s != nil {\n\t\t\tcases = append(cases, %s.SelectCase{Dir: %s.SelectRecv, Chan: %s.ValueOf(%s)})\n\t\t\tarmIdx = append(armIdx, %d)\n\t\t\twaitable++\n\t\t}\n",
 			i, chExpr, f5ref, f5ref, f5ref, chExpr, i)
 	}
 	if e.Else != nil {
+		c.out.WriteString("\t\tif waitable == 0 {\n")
+		_ = c.emitExprTo(newLexScope(scope), target, e.Else, targetType)
+		c.out.WriteString("\t\t\tselDone = true\n\t\t\tcontinue\n\t\t}\n")
 		fmt.Fprintf(c.out, "\t\tcases = append(cases, %s.SelectCase{Dir: %s.SelectDefault})\n\t\tarmIdx = append(armIdx, -1)\n", f5ref, f5ref)
 	} else {
+		c.out.WriteString("\t\tif waitable == 0 {\n\t\t\tpanic(F5TrapError{Code: \"F5-SELECT\", Message: \"select has no ready arm and no else branch\"})\n\t\t}\n")
 		fmt.Fprintf(c.out, "\t\tcases = append(cases, %s.SelectCase{Dir: %s.SelectRecv, Chan: %s.ValueOf(f5rt.ctx.Done())})\n\t\tarmIdx = append(armIdx, -2)\n", f5ref, f5ref, f5ref)
 	}
-	fmt.Fprintf(c.out, "\t\tchosen, recvVal, recvOk := %s.Select(cases)\n", f5ref)
+	fmt.Fprintf(c.out, "\t\tchosen, recvVal, recvOk := %s.Select(cases)\n\t\t_, _ = recvVal, recvOk\n", f5ref)
 	c.out.WriteString("\t\tidx := armIdx[chosen]\n\t\tswitch idx {\n")
 	for i, arm := range e.SelectArms {
 		fmt.Fprintf(c.out, "\t\tcase %d:\n", i)

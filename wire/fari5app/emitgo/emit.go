@@ -277,6 +277,7 @@ type emitter struct {
 	usedClosureIDs  map[string]bool
 
 	needsP2P3Runtime bool
+	diags            ir.DiagList
 }
 
 var reservedRuntimeTopNames = map[string]bool{
@@ -290,7 +291,8 @@ var reservedRuntimeTopNames = map[string]bool{
 	"F5Limits": true, "F5Budget": true, "F5VersionPins": true, "F5CurrentPins": true,
 	"F5PendingTicket": true, "F5ContinuationFrame": true, "F5Checkpoint": true,
 	"F5EffectRequest": true, "F5EffectResponse": true, "F5EffectHost": true,
-	"F5EffectHandlers": true, "F5RecordedEvent": true, "F5StepOutcome": true,
+	"F5PreDispatchRefusalError": true,
+	"F5EffectHandlers":          true, "F5RecordedEvent": true, "F5StepOutcome": true,
 	"F5ReplayResult": true, "F5StateMachine": true, "F5ActorSystem": true,
 	"F5Float64Policy": true, "F5RoundingMode": true,
 }
@@ -409,6 +411,9 @@ func (e *emitter) generate() (string, error) {
 
 	// Emit P2 effects / state machine and P3 actors / supervisors.
 	e.emitP2AndP3()
+	if e.diags.HasErrors() {
+		return "", &EmitError{Target: e.target, Diagnostics: e.diags}
+	}
 
 	// Emit user functions and exported safe validators.
 	for i := range e.prog.Functions {
@@ -440,11 +445,17 @@ func (e *emitter) generate() (string, error) {
 		out.WriteString(")\n\n")
 	}
 
+	schemaVer := "1"
+	if e.prog.Metadata != nil && e.prog.Metadata["schema_version"] != "" {
+		schemaVer = e.prog.Metadata["schema_version"]
+	}
 	out.WriteString("const (\n")
 	fmt.Fprintf(&out, "\tFariABI = %q\n", ir.ABI)
 	fmt.Fprintf(&out, "\tFariEdition = %q\n", ir.Edition)
 	fmt.Fprintf(&out, "\tFariModule = %q\n", e.prog.Module)
 	fmt.Fprintf(&out, "\tFariTarget = %q\n", string(e.target))
+	fmt.Fprintf(&out, "\tFariSchemaVersion = %q\n", schemaVer)
+	fmt.Fprintf(&out, "\tFariCompilerProfile = %q\n", e.prog.Profile.Name)
 	fmt.Fprintf(&out, "\tFariSourceDigest = %q\n", e.sourceDigest)
 	fmt.Fprintf(&out, "\tFariInterfaceDigest = %q\n", e.interfaceDigest)
 	fmt.Fprintf(&out, "\tFariPlanDigest = %q\n", e.planDigest)

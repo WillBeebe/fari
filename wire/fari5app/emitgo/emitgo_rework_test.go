@@ -491,12 +491,18 @@ func TestPendingTicketsRestoreBoundAndCalls(t *testing.T) {
 
 import (
 	"context"
+	"encoding/json"
+	"sync/atomic"
 	"testing"
 )
 
 func TestStateMachineMaxCallsBudget(t *testing.T) {
+	var hostCalls atomic.Int64
 	handlers := &F5EffectHandlers{
-		OnApi: func(ctx context.Context, req int64) (int64, error) { return req + 1, nil },
+		OnApi: func(ctx context.Context, req int64) (int64, error) {
+			hostCalls.Add(1)
+			return req + 1, nil
+		},
 	}
 	m, err := InitStateMachine(0, F5Limits{MaxSteps: 8, MaxCalls: 2}, handlers)
 	if err != nil {
@@ -504,7 +510,16 @@ func TestStateMachineMaxCallsBudget(t *testing.T) {
 	}
 	defer m.Close()
 
-	if _, err := m.Step(10, nil); err != nil || m.Budget.RemainingCalls != 1 {
+	// Bare live Step on inline value-consuming sync effect MUST fail closed with 0 host calls and rollback RemainingCalls.
+	if _, err := m.Step(10, nil); err == nil {
+		t.Fatal("expected bare Step with inline value-consuming sync effect to fail closed")
+	}
+	if hostCalls.Load() != 0 || m.Budget.RemainingCalls != 2 {
+		t.Fatalf("bare Step leaked calls or budget: hostCalls=%d remCalls=%d", hostCalls.Load(), m.Budget.RemainingCalls)
+	}
+
+	obs1 := []F5RecordedEvent{{Kind: "effect_result", Effect: "api", Response: json.RawMessage("11")}}
+	if _, err := m.StepWithObservations(10, nil, obs1); err != nil || m.Budget.RemainingCalls != 1 {
 		t.Fatalf("step 1 got (%d, %v)", m.Budget.RemainingCalls, err)
 	}
 	ck, err := m.Checkpoint()
@@ -517,11 +532,16 @@ func TestStateMachineMaxCallsBudget(t *testing.T) {
 	}
 	defer m2.Close()
 
-	if _, err := m2.Step(20, nil); err != nil || m2.Budget.RemainingCalls != 0 {
+	obs2 := []F5RecordedEvent{{Kind: "effect_result", Effect: "api", Response: json.RawMessage("21")}}
+	if _, err := m2.StepWithObservations(20, nil, obs2); err != nil || m2.Budget.RemainingCalls != 0 {
 		t.Fatalf("step 2 after restore got (%d, %v)", m2.Budget.RemainingCalls, err)
 	}
-	if _, err := m2.Step(30, nil); err == nil {
+	obs3 := []F5RecordedEvent{{Kind: "effect_result", Effect: "api", Response: json.RawMessage("31")}}
+	if _, err := m2.StepWithObservations(30, nil, obs3); err == nil {
 		t.Fatal("expected step 3 to fail when RemainingCalls reached 0")
+	}
+	if hostCalls.Load() != 0 {
+		t.Fatalf("expected 0 live host calls during StepWithObservations, got %d", hostCalls.Load())
 	}
 }
 `

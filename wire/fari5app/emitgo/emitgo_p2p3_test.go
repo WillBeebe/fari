@@ -139,12 +139,29 @@ func TestP2LifecycleAndZeroSideEffectReplay(t *testing.T) {
 	}
 	defer m.Close()
 
-	out1, err := m.Step(3, nil)
-	if err != nil || out1.State.Total != 16 || out1.State.Step != 1 || out1.Reply != 16 || out1.RemainingSteps != 4 {
-		t.Fatalf("Step 1 got %+v err=%v", out1, err)
+	// Bare live Step on inline value-consuming synchronous effect MUST fail closed with 0 host calls!
+	if _, err := m.Step(3, nil); err == nil {
+		t.Fatal("expected live Step with inline value-consuming sync effect to fail closed before commit")
 	}
-	if hostCalls.Load() != 1 {
-		t.Fatalf("expected 1 host call, got %d", hostCalls.Load())
+	if hostCalls.Load() != 0 || m.State.Total != 10 || m.State.Step != 0 {
+		t.Fatalf("failed live inline sync Step leaked calls or state: calls=%d state=%+v", hostCalls.Load(), m.State)
+	}
+
+	// Obtain external observation separately from Step, then pass it via StepWithObservations.
+	obsVal, obsErr := handlers.OnChargeApi(context.Background(), 3)
+	if obsErr != nil {
+		t.Fatalf("external host observation: %v", obsErr)
+	}
+	obsJSON, _ := json.Marshal(obsVal)
+	callsAfterObs := hostCalls.Load()
+	out1, err := m.StepWithObservations(3, nil, []F5RecordedEvent{
+		{Kind: "effect_result", Effect: "charge_api", Response: obsJSON},
+	})
+	if err != nil || !out1.Accepted || out1.ReplyKind != "terminal" || out1.State.Total != 16 || out1.State.Step != 1 || out1.Reply != 16 || out1.RemainingSteps != 3 {
+		t.Fatalf("StepWithObservations 1 got %+v err=%v", out1, err)
+	}
+	if hostCalls.Load() != callsAfterObs {
+		t.Fatalf("StepWithObservations invoked live host unexpectedly: %d -> %d", callsAfterObs, hostCalls.Load())
 	}
 
 	// Checkpoint at state=16
@@ -200,13 +217,17 @@ func TestP2LifecycleAndZeroSideEffectReplay(t *testing.T) {
 		t.Fatalf("Replay invoked external host! calls went from %d to %d", beforeCalls, hostCalls.Load())
 	}
 
-	// Exhaust remaining budget (4 -> 0) and confirm Step fails closed
-	for i := 0; i < 4; i++ {
-		if _, err := restored.Step(1, nil); err != nil {
+	// Exhaust remaining budget (3 -> 0) and confirm StepWithObservations fails closed
+	for i := 0; i < 3; i++ {
+		if _, err := restored.StepWithObservations(1, nil, []F5RecordedEvent{
+			{Kind: "effect_result", Effect: "charge_api", Response: json.RawMessage("2")},
+		}); err != nil {
 			t.Fatalf("step %d failed: %v", i, err)
 		}
 	}
-	if _, err := restored.Step(1, nil); err == nil {
+	if _, err := restored.StepWithObservations(1, nil, []F5RecordedEvent{
+		{Kind: "effect_result", Effect: "charge_api", Response: json.RawMessage("2")},
+	}); err == nil {
 		t.Fatal("expected budget exhaustion error")
 	}
 	restored.Close()

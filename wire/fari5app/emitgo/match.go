@@ -45,6 +45,8 @@ func (c *exprCompiler) emitMatchExprTo(scope *lexScope, target string, scrut *ir
 		var armTerm bool
 		if needValue {
 			armTerm = c.emitExprTo(armScope, target, arm.Body, targetType)
+		} else if c.isDiscardablePerformExpr(armScope, arm.Body) {
+			armTerm = c.emitDiscardedPerformExpr(armScope, arm.Body)
 		} else {
 			_, armTerm = c.emitExpr(armScope, arm.Body)
 		}

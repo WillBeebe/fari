@@ -111,6 +111,7 @@ type ActorSystemOptions struct {
 	ClockMS      int64
 	Capabilities map[string]bool
 	EffectStub   EffectStubFunc
+	ReplayMode   bool
 }
 
 // ActorSystem runs bounded P3 actors, supervision trees, mailboxes, channels, and
@@ -121,6 +122,7 @@ type ActorSystem struct {
 	clockMS       int64
 	capabilities  map[string]bool
 	effectStub    EffectStubFunc
+	replayMode    bool
 	actors        map[string]*ActorInstance
 	actorOrder    []string
 	supervisors   map[string]*SupervisorInstance
@@ -151,6 +153,7 @@ func NewActorSystem(prog *ir.Program, opts *ActorSystemOptions) (*ActorSystem, e
 	var clockMS int64
 	var caps map[string]bool
 	var stub EffectStubFunc
+	var replayMode bool
 	if opts != nil {
 		if opts.Limits != nil {
 			lim = MergeLimits(lim, opts.Limits)
@@ -163,6 +166,7 @@ func NewActorSystem(prog *ir.Program, opts *ActorSystemOptions) (*ActorSystem, e
 			}
 		}
 		stub = opts.EffectStub
+		replayMode = opts.ReplayMode
 	}
 	return &ActorSystem{
 		prog:         prog,
@@ -170,6 +174,7 @@ func NewActorSystem(prog *ir.Program, opts *ActorSystemOptions) (*ActorSystem, e
 		clockMS:      clockMS,
 		capabilities: caps,
 		effectStub:   stub,
+		replayMode:   replayMode,
 		actors:       make(map[string]*ActorInstance),
 		supervisors:  make(map[string]*SupervisorInstance),
 		channels:     make(map[string]*ChannelInstance),
@@ -334,6 +339,7 @@ func (as *ActorSystem) computeActorInitState(decl *ir.ActorDecl, initOverride *V
 			Capabilities: as.capabilities,
 			EffectStub:   as.effectStub,
 			ActorSystem:  as,
+			ReplayMode:   as.replayMode,
 		})
 		v, err := sess.evalExpr(newEnvFrame(nil), decl.InitExpr)
 		if err != nil {
@@ -579,6 +585,7 @@ func (as *ActorSystem) ProcessNext(actorID string) (ActorStepResult, error) {
 		Capabilities: inst.Capabilities,
 		EffectStub:   as.effectStub,
 		ActorSystem:  as,
+		ReplayMode:   as.replayMode,
 	})
 	sess.epoch = inst.Epoch
 
@@ -677,7 +684,7 @@ func selectActorHandler(decl *ir.ActorDecl, msg MailboxMessage) *ir.ActorHandler
 func (as *ActorSystem) extractActorHandlerOutput(inst *ActorInstance, out Value) (Value, Value, error) {
 	if out.Kind == ValResult {
 		if !out.IsOk {
-			return inst.State.Clone(), Value{}, newErr(ErrCancelled, inst.Decl.Span, "actor %s returned Err(%s)", inst.Name, out.Inner.String())
+			return inst.State.Clone(), Value{}, newErr(ErrCancelled, inst.Decl.Span, "actor %s returned Err", inst.Name)
 		}
 		out = *out.Inner
 	}

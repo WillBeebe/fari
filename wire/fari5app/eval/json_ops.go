@@ -805,4 +805,3 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 		return Value{}, newErr(ErrJsonInvalid, sp, "%s: cannot JSON-decode into type %s", path, rt.Kind)
 	}
 }
-

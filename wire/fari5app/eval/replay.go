@@ -25,22 +25,22 @@ type ReplayOptions struct {
 // TraceEntry captures the exact observable state, requests, reply, rejection, and
 // pending-ticket snapshot after one replayed event.
 type TraceEntry struct {
-	Index           int             `json:"index"`
-	Event           AdmittedEvent   `json:"event"`
-	Transition      Transition      `json:"transition"`
-	PendingTickets  []PendingTicket `json:"pending_tickets,omitempty"`
-	CheckpointHash  string          `json:"checkpoint_hash"`
+	Index          int             `json:"index"`
+	Event          AdmittedEvent   `json:"event"`
+	Transition     Transition      `json:"transition"`
+	PendingTickets []PendingTicket `json:"pending_tickets,omitempty"`
+	CheckpointHash string          `json:"checkpoint_hash"`
 }
 
 // ReplayTrace is the complete deterministic offline trace emitted by Replay.
 type ReplayTrace struct {
-	Module                string          `json:"module"`
-	VersionPins           ir.VersionPins  `json:"version_pins"`
-	InitialCheckpointHash string          `json:"initial_checkpoint_hash"`
-	FinalCheckpoint       Checkpoint      `json:"final_checkpoint"`
-	Entries               []TraceEntry    `json:"entries"`
-	TotalUsage            Usage           `json:"total_usage"`
-	TraceDigest           string          `json:"trace_digest"`
+	Module                string         `json:"module"`
+	VersionPins           ir.VersionPins `json:"version_pins"`
+	InitialCheckpointHash string         `json:"initial_checkpoint_hash"`
+	FinalCheckpoint       Checkpoint     `json:"final_checkpoint"`
+	Entries               []TraceEntry   `json:"entries"`
+	TotalUsage            Usage          `json:"total_usage"`
+	TraceDigest           string         `json:"trace_digest"`
 }
 
 // ReplayMismatch identifies the exact first divergent event and field between two replay traces.

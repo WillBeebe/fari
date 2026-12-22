@@ -14,6 +14,7 @@ type EvalOptions struct {
 	EffectStub   EffectStubFunc
 	ActorSystem  *ActorSystem
 	Schedule     *OrchestrationSchedule
+	ReplayMode   bool
 }
 
 // EffectStubFunc optionally supplies deterministic effect responses during standalone
@@ -276,6 +277,7 @@ func newEvalSession(prog *ir.Program, lim Limits, opts *EvalOptions) *evalSessio
 		s.effectStub = opts.EffectStub
 		s.actors = opts.ActorSystem
 		s.schedule = opts.Schedule
+		s.replayMode = opts.ReplayMode
 	}
 	return s
 }
@@ -338,8 +340,17 @@ func (ev *evalSession) runCompensation(dc deferredComp, reason string) {
 			DeadlineMS:   ef.DeadlineMS,
 			Compensation: true,
 		}
+		if ev.machine != nil {
+			if allowed, reason := ev.machine.checkHostAuthority(ef.Name, ef.RequiredCapability, req); !allowed {
+				rec.Authorized = false
+				rec.Executed = false
+				rec.Error = fmt.Sprintf("host refused compensating effect %q: %s", ef.Name, reason)
+				ev.compensations = append(ev.compensations, rec)
+				return
+			}
+		}
 		ev.emittedEffects = append(ev.emittedEffects, req)
-		if !ev.replayMode && ev.effectStub != nil {
+		if ev.machine == nil && !ev.replayMode && ev.effectStub != nil {
 			if _, err := ev.effectStub(req); err != nil {
 				rec.Error = err.Error()
 			}
@@ -943,4 +954,3 @@ func (ev *evalSession) evalBinary(env *envFrame, e *ir.Expr) (Value, error) {
 	}
 	return evalBinaryValues(ev.prog, e.BinOp, e.Overflow, e.Rounding, lv, rv, e.Span)
 }
-

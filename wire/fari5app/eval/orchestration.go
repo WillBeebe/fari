@@ -54,6 +54,7 @@ func (ev *evalSession) ensureActors() (*ActorSystem, error) {
 		ClockMS:      ev.clockMS,
 		Capabilities: ev.capabilities,
 		EffectStub:   ev.effectStub,
+		ReplayMode:   ev.replayMode,
 	})
 	if err != nil {
 		return nil, err
@@ -192,18 +193,38 @@ func (ev *evalSession) evalAskExpr(env *envFrame, e *ir.Expr) (Value, error) {
 	return reply, nil
 }
 
+func snapshotEnvConsumed(env *envFrame) map[*runtimeBinding]bool {
+	snap := make(map[*runtimeBinding]bool)
+	for cur := env; cur != nil; cur = cur.parent {
+		for _, b := range cur.vars {
+			snap[b] = b.consumed
+		}
+	}
+	return snap
+}
+
+func restoreEnvConsumed(snap map[*runtimeBinding]bool) {
+	for b, c := range snap {
+		b.consumed = c
+	}
+}
+
 func (ev *evalSession) evalSelectExpr(env *envFrame, e *ir.Expr) (Value, error) {
 	type readyArm struct {
-		index   int
-		arm     ir.SelectArm
-		payload Value
-		arrival int64
+		index    int
+		arm      ir.SelectArm
+		payload  Value
+		arrival  int64
+		consumed map[*runtimeBinding]bool
 	}
 	var ready []readyArm
+	initConsumed := snapshotEnvConsumed(env)
 
 	for i, arm := range e.SelectArms {
+		restoreEnvConsumed(initConsumed)
 		src, err := ev.evalExpr(env, arm.Source)
 		if err != nil {
+			restoreEnvConsumed(initConsumed)
 			return Value{}, err
 		}
 		payload, ok, arrival := ev.pollSelectSource(src)
@@ -217,16 +238,18 @@ func (ev *evalSession) evalSelectExpr(env *envFrame, e *ir.Expr) (Value, error) 
 		if arm.Guard != nil {
 			gv, err := ev.evalExpr(armEnv, arm.Guard)
 			if err != nil {
+				restoreEnvConsumed(initConsumed)
 				return Value{}, err
 			}
 			if gv.Kind != ValBool || !gv.BoolVal {
 				continue
 			}
 		}
-		ready = append(ready, readyArm{index: i, arm: arm, payload: payload, arrival: arrival})
+		ready = append(ready, readyArm{index: i, arm: arm, payload: payload, arrival: arrival, consumed: snapshotEnvConsumed(env)})
 	}
 
 	if len(ready) == 0 {
+		restoreEnvConsumed(initConsumed)
 		if e.Else != nil {
 			ev.recordOrch("select_else", "", "no_ready_arm", 0, 0)
 			return ev.evalExpr(newEnvFrame(env), e.Else)
@@ -246,6 +269,7 @@ func (ev *evalSession) evalSelectExpr(env *envFrame, e *ir.Expr) (Value, error) 
 	})
 
 	win := ready[0]
+	restoreEnvConsumed(win.consumed)
 	if win.arrival > ev.clockMS {
 		ev.clockMS = win.arrival
 	}
@@ -675,6 +699,19 @@ func (ev *evalSession) evalCompensateExpr(env *envFrame, e *ir.Expr) (Value, err
 	return val, nil
 }
 
+func (ev *evalSession) removeEmittedEffect(ticketID string) {
+	if ticketID == "" || len(ev.emittedEffects) == 0 {
+		return
+	}
+	kept := ev.emittedEffects[:0]
+	for _, req := range ev.emittedEffects {
+		if req.TicketID != ticketID {
+			kept = append(kept, req)
+		}
+	}
+	ev.emittedEffects = kept
+}
+
 func (ev *evalSession) evalCancelExpr(env *envFrame, e *ir.Expr) (Value, error) {
 	target, err := ev.evalExpr(env, e.Target)
 	if err != nil {
@@ -689,10 +726,18 @@ func (ev *evalSession) evalCancelExpr(env *envFrame, e *ir.Expr) (Value, error) 
 		if ev.machine != nil {
 			if pt, ok := ev.machine.lookupTicket(target.TicketID, target.OperationID); ok {
 				if pt.Status != TicketSettled {
+					if pt.Status == TicketPendingIntent {
+						ev.removeEmittedEffect(pt.TicketID)
+						if pt.ReservationHeld {
+							ev.machine.releaseUnspentReservation(pt)
+						}
+					}
 					pt.Status = TicketCancelled
 					pt.CancelReason = reason
 				}
 			}
+		} else {
+			ev.removeEmittedEffect(target.TicketID)
 		}
 		if ev.actors != nil {
 			_ = ev.actors.CancelTicket(target.TicketID, reason)
@@ -709,6 +754,12 @@ func (ev *evalSession) evalCancelExpr(env *envFrame, e *ir.Expr) (Value, error) 
 		if ev.machine != nil {
 			for _, pt := range ev.machine.tickets {
 				if pt.ContinuationID == target.ContinuationID && isActiveTicketStatus(pt.Status) {
+					if pt.Status == TicketPendingIntent {
+						ev.removeEmittedEffect(pt.TicketID)
+						if pt.ReservationHeld {
+							ev.machine.releaseUnspentReservation(pt)
+						}
+					}
 					pt.Status = TicketCancelled
 					pt.CancelReason = reason
 				}

@@ -10,8 +10,8 @@ import (
 
 // buildP2DispatchMachine builds a verified P2 state machine with:
 //   - Two declared effects:
-//       "dispatch_non_idemp" (at_most_once, Idempotent=false, cap="dispatch:write", MaxCalls=4)
-//       "notify_idemp"       (at_least_once_idempotent, Idempotent=true, cap="notify:send", MaxCalls=4)
+//     "dispatch_non_idemp" (at_most_once, Idempotent=false, cap="dispatch:write", MaxCalls=4)
+//     "notify_idemp"       (at_least_once_idempotent, Idempotent=true, cap="notify:send", MaxCalls=4)
 //   - A continuation "cont_after_dispatch" capturing live state and updating state on EffectResult.
 //   - Allowed migration "v1_to_v2".
 func buildP2DispatchMachine(schemaVer string, bodyTag int64) *ir.Program {

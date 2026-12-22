@@ -20,6 +20,7 @@ type loopFrame struct {
 	kind      string // "fold", "repeat", "stmt_repeat"
 	irLabel   string
 	goLabel   string
+	labelUsed bool
 	accVar    string
 	accType   *ir.Type
 	resVar    string
@@ -201,9 +202,15 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 		sub := newLexScope(scope)
 		var lastVal string
 		term := false
-		for _, st := range e.Stmts {
+		for i, st := range e.Stmts {
+			isDiscarded := i < len(e.Stmts)-1 || e.Body != nil || e.Value != nil || target == ""
 			var stTerm bool
-			lastVal, stTerm = c.emitStmt(sub, st)
+			if isDiscarded && st.Kind == ir.StmtLet && st.Value != nil && st.Value.Kind == ir.ExprPerform &&
+				!c.isTicketType(c.exprType(sub, st.Value)) && !irStmtsOrExprsUseVar(st.Name, e.Stmts[i+1:], e.Body, e.Value) {
+				stTerm = c.emitUnusedPerformLet(sub, st)
+			} else {
+				lastVal, stTerm = c.emitStmtWithDiscard(sub, st, isDiscarded)
+			}
 			if stTerm {
 				term = true
 				break
@@ -472,6 +479,7 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 			return true
 		}
 		fmt.Fprintf(c.out, "%s = %s\n", lf.accVar, v)
+		lf.labelUsed = true
 		fmt.Fprintf(c.out, "continue %s\n", lf.goLabel)
 		return true
 	case ir.ExprFoldBreak:
@@ -481,6 +489,7 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 			return true
 		}
 		fmt.Fprintf(c.out, "%s = %s\n", lf.accVar, v)
+		lf.labelUsed = true
 		fmt.Fprintf(c.out, "break %s\n", lf.goLabel)
 		return true
 	case ir.ExprRepeat:
@@ -499,6 +508,7 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 		if lf.brokenVar != "" {
 			fmt.Fprintf(c.out, "%s = true\n", lf.brokenVar)
 		}
+		lf.labelUsed = true
 		fmt.Fprintf(c.out, "break %s\n", lf.goLabel)
 		return true
 	case ir.ExprContinue:
@@ -516,6 +526,7 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 				fmt.Fprintf(c.out, "%s = %s\n", lf.inits[i].goVar, nv)
 			}
 		}
+		lf.labelUsed = true
 		fmt.Fprintf(c.out, "continue %s\n", lf.goLabel)
 		return true
 	case ir.ExprSeqLit:
@@ -567,6 +578,10 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 }
 
 func (c *exprCompiler) emitStmt(scope *lexScope, st *ir.Stmt) (string, bool) {
+	return c.emitStmtWithDiscard(scope, st, false)
+}
+
+func (c *exprCompiler) emitStmtWithDiscard(scope *lexScope, st *ir.Stmt, discard bool) (string, bool) {
 	if st == nil {
 		return "", false
 	}
@@ -596,6 +611,10 @@ func (c *exprCompiler) emitStmt(scope *lexScope, st *ir.Stmt) (string, bool) {
 		return "", false
 
 	case ir.StmtExpr:
+		if discard && c.isDiscardablePerformExpr(scope, st.Expr) {
+			term := c.emitDiscardedPerformExpr(scope, st.Expr)
+			return "", term
+		}
 		et := c.exprType(scope, st.Expr)
 		v, term := c.emitExpr(scope, st.Expr)
 		if !term {
@@ -628,8 +647,13 @@ func (c *exprCompiler) emitStmt(scope *lexScope, st *ir.Stmt) (string, bool) {
 		fmt.Fprintf(c.out, "if %s {\n", cv)
 		tScope := newLexScope(scope)
 		tTerm := false
-		for _, s := range st.Then {
-			_, tTerm = c.emitStmt(tScope, s)
+		for i, s := range st.Then {
+			if s.Kind == ir.StmtLet && s.Value != nil && s.Value.Kind == ir.ExprPerform &&
+				!c.isTicketType(c.exprType(tScope, s.Value)) && !irStmtsOrExprsUseVar(s.Name, st.Then[i+1:]) {
+				tTerm = c.emitUnusedPerformLet(tScope, s)
+			} else {
+				_, tTerm = c.emitStmtWithDiscard(tScope, s, true)
+			}
 			if tTerm {
 				break
 			}
@@ -638,8 +662,13 @@ func (c *exprCompiler) emitStmt(scope *lexScope, st *ir.Stmt) (string, bool) {
 		if len(st.Else) > 0 {
 			c.out.WriteString("} else {\n")
 			eScope := newLexScope(scope)
-			for _, s := range st.Else {
-				_, eTerm = c.emitStmt(eScope, s)
+			for i, s := range st.Else {
+				if s.Kind == ir.StmtLet && s.Value != nil && s.Value.Kind == ir.ExprPerform &&
+					!c.isTicketType(c.exprType(eScope, s.Value)) && !irStmtsOrExprsUseVar(s.Name, st.Else[i+1:]) {
+					eTerm = c.emitUnusedPerformLet(eScope, s)
+				} else {
+					_, eTerm = c.emitStmtWithDiscard(eScope, s, true)
+				}
 				if eTerm {
 					break
 				}
@@ -663,8 +692,14 @@ func (c *exprCompiler) emitStmt(scope *lexScope, st *ir.Stmt) (string, bool) {
 		lScope.loop = lf
 		iterVar := fmt.Sprintf("_iter_%d", c.em.allocID())
 		fmt.Fprintf(c.out, "%s:\nfor %s := uint64(0); %s < uint64(%d); %s++ {\n", goLabel, iterVar, iterVar, st.MaxIters, iterVar)
-		for _, s := range st.Body {
-			_, stTerm := c.emitStmt(lScope, s)
+		for i, s := range st.Body {
+			var stTerm bool
+			if s.Kind == ir.StmtLet && s.Value != nil && s.Value.Kind == ir.ExprPerform &&
+				!c.isTicketType(c.exprType(lScope, s.Value)) && !irStmtsOrExprsUseVar(s.Name, st.Body[i+1:]) {
+				stTerm = c.emitUnusedPerformLet(lScope, s)
+			} else {
+				_, stTerm = c.emitStmtWithDiscard(lScope, s, true)
+			}
 			if stTerm {
 				break
 			}
@@ -1176,9 +1211,9 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 	}
 
 	idxVar := fmt.Sprintf("_fIdx_%d", c.em.allocID())
-	fmt.Fprintf(c.out, "%s:\nfor %s := uint64(0); %s < uint64(len(%s)) && %s < uint64(%d); %s++ {\n",
-		goLabel, idxVar, idxVar, itemsVar, idxVar, e.MaxSteps, idxVar)
-
+	var bodyBuf strings.Builder
+	savedOut := c.out
+	c.out = &bodyBuf
 	if e.ElemVar != "" {
 		eb := stepScope.declare(c.em, e.ElemVar, elemT, false)
 		fmt.Fprintf(c.out, "var %s %s = %s[%s]\n_ = %s\n", eb.goVar, c.em.goType(elemT), itemsVar, idxVar, eb.goVar)
@@ -1191,9 +1226,15 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 		ib := stepScope.declare(c.em, e.IndexVar, ir.TUInt64(), false)
 		fmt.Fprintf(c.out, "var %s uint64 = %s\n_ = %s\n", ib.goVar, idxVar, ib.goVar)
 	}
-
 	stepTerm := c.emitExprTo(stepScope, accVar, e.Step, accT)
 	_ = stepTerm
+	c.out = savedOut
+	if stepScope.loop.labelUsed {
+		fmt.Fprintf(c.out, "%s:\n", goLabel)
+	}
+	fmt.Fprintf(c.out, "for %s := uint64(0); %s < uint64(len(%s)) && %s < uint64(%d); %s++ {\n",
+		idxVar, idxVar, itemsVar, idxVar, e.MaxSteps, idxVar)
+	c.out.WriteString(bodyBuf.String())
 	c.out.WriteString("}\n")
 	if target != "" {
 		fmt.Fprintf(c.out, "%s = %s\n", target, accVar)
@@ -1238,13 +1279,21 @@ func (c *exprCompiler) emitRepeatTo(scope *lexScope, target string, e *ir.Expr, 
 	rScope.loop = lf
 
 	iterVar := fmt.Sprintf("_rIter_%d", c.em.allocID())
-	fmt.Fprintf(c.out, "%s:\nfor %s := uint64(0); %s < uint64(%d); %s++ {\n", goLabel, iterVar, iterVar, e.MaxIters, iterVar)
+	var bodyBuf strings.Builder
+	savedOut := c.out
+	c.out = &bodyBuf
 	bt := c.exprType(rScope, e.Body)
 	if c.em.canonicalTypeKey(bt) == c.em.canonicalTypeKey(targetType) && c.em.resolveAlias(targetType).Kind != ir.TypeUnit {
 		_ = c.emitExprTo(rScope, resVar, e.Body, targetType)
 	} else {
 		_, _ = c.emitExpr(rScope, e.Body)
 	}
+	c.out = savedOut
+	if lf.labelUsed {
+		fmt.Fprintf(c.out, "%s:\n", goLabel)
+	}
+	fmt.Fprintf(c.out, "for %s := uint64(0); %s < uint64(%d); %s++ {\n", iterVar, iterVar, e.MaxIters, iterVar)
+	c.out.WriteString(bodyBuf.String())
 	c.out.WriteString("}\n")
 
 	rTarget := c.em.resolveAlias(targetType)
