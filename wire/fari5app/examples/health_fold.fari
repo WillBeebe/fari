@@ -1,0 +1,94 @@
+fari 5
+export application health_fold
+
+profile name "p1_health_fold" max_loop_steps 4096 max_alloc_bytes 65536 max_call_depth 16
+
+export choice HealthSample
+  Healthy
+  Fault
+end
+
+export record HealthInput
+  healthy: Bool
+end
+
+export record HealthSummary
+  processed: UInt32
+  healthy: UInt32
+  faults: UInt32
+  streak: UInt32
+  max_streak: UInt32
+  stopped_early: Bool
+end
+
+export pure fn empty_summary() -> HealthSummary
+  HealthSummary {
+    processed: 0u32,
+    healthy: 0u32,
+    faults: 0u32,
+    streak: 0u32,
+    max_streak: 0u32,
+    stopped_early: false
+  }
+end
+
+export pure fn max_u32(a: UInt32, b: UInt32) -> UInt32
+  if a >= b then a else b end
+end
+
+export pure fn advance_summary(acc: HealthSummary, ok: Bool) -> HealthSummary
+  let processed: UInt32 = acc.processed + 1u32
+  if ok then
+    let healthy: UInt32 = acc.healthy + 1u32
+    let streak: UInt32 = acc.streak + 1u32
+    HealthSummary {
+      processed: processed,
+      healthy: healthy,
+      faults: acc.faults,
+      streak: streak,
+      max_streak: max_u32(acc.max_streak, streak),
+      stopped_early: streak >= 3u32
+    }
+  else
+    HealthSummary {
+      processed: processed,
+      healthy: acc.healthy,
+      faults: acc.faults + 1u32,
+      streak: 0u32,
+      max_streak: acc.max_streak,
+      stopped_early: false
+    }
+  end
+end
+
+export pure fn fold_health(samples: Seq<HealthSample, 0, 64>) -> HealthSummary
+  fold samples init empty_summary() max_steps 64 |acc, item, idx|
+    let ok: Bool = match item
+      Healthy -> true
+      Fault -> false
+    end
+    let next: HealthSummary = advance_summary(acc, ok)
+    if next.stopped_early then
+      fold_break(next)
+    else
+      fold_continue(next)
+    end
+  end
+end
+
+export fn checked_score(base: Int64, delta: Int64) -> Int64 ! {fail}
+  base + delta
+end
+
+export fn parse_and_fold_json(raw: Utf8<1, 4096>) -> Result<HealthSummary, Unit>
+  let inputs: Seq<HealthInput, 0, 64> = json_decode<Seq<HealthInput, 0, 64>>(raw)?
+  let summary: HealthSummary = fold inputs init empty_summary() max_steps 64 |acc, item, idx|
+    let next: HealthSummary = advance_summary(acc, item.healthy)
+    if next.stopped_early then
+      fold_break(next)
+    else
+      fold_continue(next)
+    end
+  end
+  Ok(summary)
+end

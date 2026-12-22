@@ -1,0 +1,577 @@
+fari 5
+
+export application job_service
+
+profile
+    name "job_service_p4_p5"
+    max_loop_steps 2048
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    max_type_nodes 16384
+    max_actors 16
+    max_pending_tickets 32
+    allow_float64 false
+    require_serializable_checkpoints true
+end
+
+export choice JobStatus
+    Queued
+    Running
+    Completed
+    Failed
+    Cancelled
+end
+
+export record JobRecord
+    job_id: Utf8<1, 64>
+    idempotency_key: Utf8<1, 128>
+    payload: Utf8<1, 1024>
+    priority: UInt32
+    status: Utf8<1, 32>
+    version: UInt64
+    attempts: UInt32
+    schema_tag: Utf8<1, 16>
+    result: Utf8<0, 1024>
+    last_error: Utf8<0, 512>
+end
+
+export record SubmitJobRequest
+    job_id: Utf8<1, 64>
+    idempotency_key: Utf8<1, 128>
+    payload: Utf8<1, 1024>
+    priority: UInt32
+end
+
+export record SubmitJobResponse
+    job: JobRecord
+    deduplicated: Bool
+    store_revision: UInt64
+    schema_version: Utf8<1, 16>
+end
+
+export record GetJobRequest
+    job_id: Utf8<1, 64>
+end
+
+export record GetJobResponse
+    job: JobRecord
+    store_revision: UInt64
+    schema_version: Utf8<1, 16>
+end
+
+export record UpdateJobRequest
+    job_id: Utf8<1, 64>
+    idempotency_key: Utf8<1, 128>
+    expected_version: UInt64
+    next_status: Utf8<1, 32>
+    result: Utf8<0, 1024>
+    last_error: Utf8<0, 512>
+end
+
+export record UpdateJobResponse
+    job: JobRecord
+    deduplicated: Bool
+    store_revision: UInt64
+    schema_version: Utf8<1, 16>
+end
+
+export record ListJobsRequest
+    status_filter: Utf8<0, 32>
+    limit: UInt32
+end
+
+export record ListJobsResponse
+    jobs: Seq<JobRecord, 0, 256>
+    total: UInt64
+    store_revision: UInt64
+    schema_version: Utf8<1, 16>
+end
+
+export record JobError
+    code: Utf8<1, 64>
+    message: Utf8<1, 512>
+    retryable: Bool
+end
+
+export record WorkflowJobState
+    job_id: Utf8<1, 64>
+    stage: Utf8<1, 32>
+    reserved: Bool
+    dispatched: Bool
+    completed: Bool
+    compensated: Bool
+    attempts: UInt32
+end
+
+export record InspectorJob
+    id: Utf8<0, 64>
+    title: Utf8<0, 128>
+    status: Utf8<0, 32>
+    provisional: Bool
+    progress: Int64
+    preview_text: Utf8<0, 128>
+    parent_id: Utf8<0, 64>
+    updated_seq: Int64
+end
+
+export record ReplayEntry
+    event_id: Utf8<0, 64>
+    seq: Int64
+    epoch: Int64
+    job_id: Utf8<0, 64>
+    kind: Utf8<0, 64>
+    summary: Utf8<0, 128>
+    provisional: Bool
+end
+
+export record InspectorEventPayload
+    title: Utf8<0, 128>
+    parent_id: Utf8<0, 64>
+    status: Utf8<0, 32>
+    progress: Int64
+    summary: Utf8<0, 128>
+end
+
+export record InspectorStreamEvent
+    seq: Int64
+    epoch: Int64
+    event_id: Utf8<0, 64>
+    kind: Utf8<0, 64>
+    job_id: Utf8<0, 64>
+    provisional: Bool
+    supersedes_seq: Int64
+    timestamp_ms: Int64
+    payload: InspectorEventPayload
+end
+
+export record SubmitInspectorForm
+    title: Utf8<1, 128>
+    priority: Utf8<1, 16>
+    notes: Utf8<0, 128>
+end
+
+export record InspectorState
+    jobs: Seq<InspectorJob, 0, 64>
+    replay_log: Seq<ReplayEntry, 0, 128>
+    selected_job_id: Utf8<0, 64>
+    dialog_open: Bool
+    scroll_top_px: Int64
+    status_banner: Utf8<0, 128>
+    last_seq: Int64
+end
+
+effect job_store_commit
+    kind store
+    request JobRecord
+    result UInt64
+    capability "store.jobs.commit"
+    max_calls 64
+    max_request_bytes 65536
+    max_result_bytes 4096
+    deadline 5000 ms
+    delivery at_least_once_idempotent
+    idempotent true
+    retry max_attempts 2 initial_backoff 10 ms max_backoff 50 ms backoff fixed idempotent_only true
+end
+
+effect job_worker_dispatch
+    kind external
+    request JobRecord
+    result Utf8<0, 1024>
+    capability "worker.jobs.dispatch"
+    max_calls 16
+    max_request_bytes 65536
+    max_result_bytes 65536
+    deadline 15000 ms
+    delivery reconcile_required
+    compensator job_worker_cancel
+    retry max_attempts 1 initial_backoff 0 ms max_backoff 0 ms backoff fixed
+end
+
+effect job_worker_cancel
+    kind compensate
+    request JobRecord
+    result Bool
+    capability "worker.jobs.cancel"
+    max_calls 16
+    max_request_bytes 65536
+    max_result_bytes 1024
+    deadline 5000 ms
+    delivery at_least_once_idempotent
+    idempotent true
+end
+
+export fn validate_priority(priority: UInt32) -> Bool
+    priority <= 100u32
+end
+
+export fn handle_submit_job(req: SubmitJobRequest) -> SubmitJobResponse
+    SubmitJobResponse {
+        job: JobRecord {
+            job_id: req.job_id,
+            idempotency_key: req.idempotency_key,
+            payload: req.payload,
+            priority: req.priority,
+            status: "queued",
+            version: 1u64,
+            attempts: 0u32,
+            schema_tag: "v1",
+            result: "",
+            last_error: ""
+        },
+        deduplicated: false,
+        store_revision: 1u64,
+        schema_version: "v1"
+    }
+end
+
+export fn handle_get_job(req: GetJobRequest) -> GetJobResponse
+    GetJobResponse {
+        job: JobRecord {
+            job_id: req.job_id,
+            idempotency_key: "read",
+            payload: "{}",
+            priority: 0u32,
+            status: "queued",
+            version: 1u64,
+            attempts: 0u32,
+            schema_tag: "v1",
+            result: "",
+            last_error: ""
+        },
+        store_revision: 0u64,
+        schema_version: "v1"
+    }
+end
+
+export fn handle_update_job(req: UpdateJobRequest) -> UpdateJobResponse
+    UpdateJobResponse {
+        job: JobRecord {
+            job_id: req.job_id,
+            idempotency_key: req.idempotency_key,
+            payload: "updated",
+            priority: 10u32,
+            status: req.next_status,
+            version: req.expected_version + 1u64,
+            attempts: 1u32,
+            schema_tag: "v1",
+            result: req.result,
+            last_error: req.last_error
+        },
+        deduplicated: false,
+        store_revision: 1u64,
+        schema_version: "v1"
+    }
+end
+
+export fn handle_list_jobs(req: ListJobsRequest) -> ListJobsResponse
+    ListJobsResponse {
+        jobs: [],
+        total: 0u64,
+        store_revision: 0u64,
+        schema_version: "v1"
+    }
+end
+
+export fn wf_reserve_slot(state: WorkflowJobState) -> WorkflowJobState
+    WorkflowJobState {
+        ..state,
+        stage: "reserved",
+        reserved: true
+    }
+end
+
+export fn wf_release_slot(state: WorkflowJobState) -> WorkflowJobState
+    WorkflowJobState {
+        ..state,
+        stage: "slot_released",
+        reserved: false,
+        compensated: true
+    }
+end
+
+export fn wf_execute_job(state: WorkflowJobState) -> WorkflowJobState
+    WorkflowJobState {
+        ..state,
+        stage: "dispatched",
+        dispatched: true,
+        attempts: state.attempts + 1u32
+    }
+end
+
+export fn wf_cancel_job(state: WorkflowJobState) -> WorkflowJobState
+    WorkflowJobState {
+        ..state,
+        stage: "dispatch_cancelled",
+        dispatched: false,
+        compensated: true
+    }
+end
+
+export fn wf_finalize_job(state: WorkflowJobState) -> WorkflowJobState
+    WorkflowJobState {
+        ..state,
+        stage: "completed",
+        completed: true
+    }
+end
+
+store job_store
+    kind kv
+    version "v1"
+    entity jobs key Utf8<1, 64> value JobRecord max_records 1024 index status index priority unique idempotency_key
+    transaction tx_submit_job reads jobs writes jobs conflict_key "idempotency_key" max_ops 4
+    transaction tx_update_job reads jobs writes jobs conflict_key "version" max_ops 4
+    transaction tx_read_job reads jobs max_ops 2
+    migration mig_v1_to_v2 from "v1" to "v2" host_approval true reversible true step "set_schema_tag_v2" step "normalize_priority_floor" step "rebuild_status_index"
+end
+
+service job_service
+    version "1.0.0"
+    store job_store
+    limits max_steps 2048 max_alloc_bytes 1048576 max_output_bytes 2097152
+    route submit_job POST "/v1/jobs" input SubmitJobRequest output SubmitJobResponse error JobError handler handle_submit_job auth "jobs:write" idempotency_key "idempotency_key" requires {job_store_commit}
+    route get_job GET "/v1/jobs/{job_id}" input GetJobRequest output GetJobResponse error JobError handler handle_get_job auth "jobs:read"
+    route update_job PUT "/v1/jobs/{job_id}" input UpdateJobRequest output UpdateJobResponse error JobError handler handle_update_job auth "jobs:write" idempotency_key "idempotency_key" requires {job_store_commit}
+    route list_jobs GET "/v1/jobs" input ListJobsRequest output ListJobsResponse error JobError handler handle_list_jobs auth "jobs:read"
+end
+
+workflow job_execution_workflow
+    input SubmitJobRequest
+    state WorkflowJobState
+    output WorkflowJobState
+    checkpoint state WorkflowJobState pending_tickets 16 require_exact_pins true do
+        allow_migration "mig_v1_to_v2"
+    end
+    compensation_order reverse_sequential
+    step reserve_slot fn wf_reserve_slot compensator wf_release_slot retry max_attempts 2 initial_backoff 10 ms max_backoff 50 ms backoff fixed idempotent_only true timeout 5000 ms
+    step execute_job fn wf_execute_job compensator wf_cancel_job retry max_attempts 3 initial_backoff 10 ms max_backoff 100 ms backoff exponential idempotent_only true timeout 15000 ms
+    step finalize_job fn wf_finalize_job retry max_attempts 2 initial_backoff 10 ms max_backoff 50 ms backoff linear idempotent_only true timeout 5000 ms
+end
+
+protocol job_lifecycle_protocol
+    roles client, service, worker
+    initial init
+    terminals completed, failed, cancelled
+    transition init -> queued client to service submit_job: SubmitJobRequest deadline 5000 ms
+    transition queued -> running service to worker start_job: UpdateJobRequest deadline 10000 ms
+    transition queued -> cancelled client to service cancel_job: UpdateJobRequest deadline 5000 ms
+    transition running -> completed worker to service complete_job: UpdateJobRequest deadline 30000 ms
+    transition running -> failed worker to service fail_job: UpdateJobRequest deadline 30000 ms
+    transition running -> cancelled client to service cancel_job: UpdateJobRequest deadline 5000 ms
+end
+
+cli jobctl
+    summary "CLI client for the Fari 5 Durable Job Service"
+    command submit description "Submit a durable job with an explicit idempotency key" handler handle_submit_job route submit_job arg job_id: Utf8<1, 64> required flag key: Utf8<1, 128> short "k" flag payload: Utf8<1, 1024> short "p" default "{}" flag priority: UInt32 short "r" default "10"
+    command get description "Fetch a durable job by ID" handler handle_get_job route get_job arg job_id: Utf8<1, 64> required
+    command update description "Update a job with optimistic version CAS" handler handle_update_job route update_job arg job_id: Utf8<1, 64> required flag key: Utf8<1, 128> short "k" flag expected_version: UInt64 short "v" default "1" flag status: Utf8<1, 32> short "s" flag result: Utf8<0, 1024> default "" flag error: Utf8<0, 512> default ""
+    command list description "List durable jobs in deterministic key order" handler handle_list_jobs route list_jobs flag status: Utf8<0, 32> default "" flag limit: UInt32 default "50"
+end
+
+client job_client
+    service job_service
+    auth "bearer"
+    endpoint submit_job route submit_job input SubmitJobRequest output SubmitJobResponse error JobError retry max_attempts 3 initial_backoff 5 ms max_backoff 20 ms backoff exponential idempotent_only true timeout 5000 ms
+    endpoint get_job route get_job input GetJobRequest output GetJobResponse error JobError retry max_attempts 3 initial_backoff 5 ms max_backoff 20 ms backoff fixed idempotent_only true timeout 3000 ms
+    endpoint update_job route update_job input UpdateJobRequest output UpdateJobResponse error JobError retry max_attempts 3 initial_backoff 5 ms max_backoff 20 ms backoff exponential idempotent_only true timeout 5000 ms
+    endpoint list_jobs route list_jobs input ListJobsRequest output ListJobsResponse error JobError retry max_attempts 2 initial_backoff 5 ms max_backoff 10 ms backoff fixed idempotent_only true timeout 3000 ms
+end
+
+ui durable_job_inspector
+    interactive true
+    root JobInspector
+    escape_html true
+    keyboard_nav true
+    reduced_motion false
+    route "/" component JobInspector title "Durable Job Graph & Replay Inspector"
+    stream job_events sse "jobs.events" event InspectorStreamEvent queue_limit 32 ordered true reconnect 250 ms
+    stream graph_sync websocket "jobs.graph" event InspectorStreamEvent queue_limit 16 ordered true reconnect 250 ms
+    style inspector_theme scope "fari-job-inspector" reduced_motion true
+        token "--bg" "#0b1020"
+        token "--fg" "#f1f5f9"
+        token "--accent" "#38bdf8"
+        rule ".shell" { "display": "grid", "grid-template-columns": "1fr 1fr", "background": "var(--bg)", "color": "var(--fg)" }
+        rule ".card" { "border": "1px solid #334155", "border-radius": "8px", "padding": "12px" }
+        rule "& .badge" { "color": "var(--accent)", "writing-mode": "vertical-rl" }
+        rule ".lane" { "scroll-snap-type": "x mandatory", "overflow": "auto" }
+        rule ".card" media "(prefers-reduced-motion: reduce)" { "animation-duration": "0ms", "transition-duration": "0ms" }
+    end
+    component StatusBadge
+        prop label: Utf8<0, 32>
+        keyed_patching true
+        view
+            element "span" class "badge" do
+                text "Fari 5 Inspector"
+            end
+    end
+    component JobInspector
+        state InspectorState
+        init InspectorState {
+            jobs: [
+                InspectorJob {
+                    id: "job-a",
+                    title: "Ingest </script><script>alert(1)</script>",
+                    status: "completed",
+                    provisional: false,
+                    progress: 100,
+                    preview_text: "Finalized",
+                    parent_id: "",
+                    updated_seq: 0
+                },
+                InspectorJob {
+                    id: "job-b",
+                    title: "Verify \"><img src=x onerror=alert(1)>",
+                    status: "running",
+                    provisional: false,
+                    progress: 20,
+                    preview_text: "Running checks",
+                    parent_id: "job-a",
+                    updated_seq: 0
+                }
+            ],
+            replay_log: [],
+            selected_job_id: "job-a",
+            dialog_open: false,
+            scroll_top_px: 0,
+            status_banner: "Inspector initialized",
+            last_seq: 0
+        }
+        event InspectorStreamEvent
+        keyed_patching true
+        derived total_jobs: UInt64 = seq_len(state.jobs)
+        derived selected_job: Utf8<0, 64> = state.selected_job_id
+        on select_job(job_id: Utf8<0, 64>)
+            InspectorState {
+                ..state,
+                selected_job_id: job_id
+            }
+        end
+        on open_dialog(job_id: Utf8<0, 64>)
+            InspectorState {
+                ..state,
+                selected_job_id: job_id,
+                dialog_open: true
+            }
+        end
+        on close_dialog(closed: Unit)
+            InspectorState {
+                ..state,
+                dialog_open: false
+            }
+        end
+        on submit_job(form: SubmitInspectorForm)
+            let created: InspectorJob = InspectorJob {
+                id: "job-form",
+                title: form.title,
+                status: "queued",
+                provisional: false,
+                progress: 0,
+                preview_text: form.notes,
+                parent_id: state.selected_job_id,
+                updated_seq: state.last_seq + 1
+            }
+            let grown: Seq<InspectorJob, 0, 65> = seq_append(state.jobs, created)
+            InspectorState {
+                ..state,
+                jobs: seq_slice(grown, 0u64, 64u64),
+                status_banner: form.title
+            }
+        end
+        on stream_event(ev: InspectorStreamEvent)
+            let next_jobs: Seq<InspectorJob, 0, 64> = if ev.kind == "job_submitted" then
+                let added: InspectorJob = InspectorJob {
+                    id: ev.job_id,
+                    title: ev.payload.title,
+                    status: ev.payload.status,
+                    provisional: ev.provisional,
+                    progress: ev.payload.progress,
+                    preview_text: ev.payload.summary,
+                    parent_id: ev.payload.parent_id,
+                    updated_seq: ev.seq
+                }
+                let grown: Seq<InspectorJob, 0, 65> = seq_append(state.jobs, added)
+                seq_slice(grown, 0u64, 64u64)
+            else
+                seq_map(state.jobs, fn(j: InspectorJob) -> InspectorJob do
+                    if j.id == ev.job_id then
+                        if j.status == "cancelled" then
+                            j
+                        else
+                            if ev.provisional && j.updated_seq > ev.seq then
+                                j
+                            else
+                                InspectorJob {
+                                    id: j.id,
+                                    title: if ev.payload.title == "" then j.title else ev.payload.title end,
+                                    status: if ev.payload.status == "" then j.status else ev.payload.status end,
+                                    provisional: ev.provisional,
+                                    progress: ev.payload.progress,
+                                    preview_text: ev.payload.summary,
+                                    parent_id: if ev.payload.parent_id == "" then j.parent_id else ev.payload.parent_id end,
+                                    updated_seq: ev.seq
+                                }
+                            end
+                        end
+                    else
+                        j
+                    end
+                end)
+            end
+            let entry: ReplayEntry = ReplayEntry {
+                event_id: ev.event_id,
+                seq: ev.seq,
+                epoch: ev.epoch,
+                job_id: ev.job_id,
+                kind: ev.kind,
+                summary: ev.payload.summary,
+                provisional: ev.provisional
+            }
+            let grown_log: Seq<ReplayEntry, 0, 129> = seq_append(state.replay_log, entry)
+            let next_log: Seq<ReplayEntry, 0, 128> = if seq_len(state.replay_log) >= 128u64 then
+                seq_slice(grown_log, 1u64, 129u64)
+            else
+                seq_slice(grown_log, 0u64, 128u64)
+            end
+            InspectorState {
+                ..state,
+                jobs: next_jobs,
+                replay_log: next_log,
+                status_banner: ev.payload.summary,
+                last_seq: ev.seq
+            }
+        end
+        view
+            element "main" class "shell" aria "aria-label" "Durable Job Inspector" do
+                component StatusBadge
+                element "h1" do
+                    bound_text state.status_banner
+                end
+                element "section" class "lane" aria "aria-label" "Job Graph Views" do
+                    svg width 720 height 320 max_elements 512 view_box "0 0 720 320"
+                    canvas width 720 height 320 max_ops 1024
+                end
+                table caption "Durable Job Execution Table" max_rows 64
+                    column id "Job ID"
+                    column title "Title"
+                    column status "Status"
+                    column progress "Progress"
+                end
+                virtual_list item entry item_height 28 viewport 8 overscan 2 max_items 128
+                    element "div" class "card" do
+                        text "replay-entry"
+                    end
+                end
+                form on_submit submit_job
+                    field title: Utf8<1, 128> required
+                    field priority: Utf8<1, 16> required
+                    field notes: Utf8<0, 128>
+                end
+                dialog title "Job Replay Details" open state.dialog_open on_close close_dialog
+                    element "p" aria "aria-label" "Selected Job" do
+                        bound_text state.selected_job_id
+                    end
+                end
+            end
+    end
+end

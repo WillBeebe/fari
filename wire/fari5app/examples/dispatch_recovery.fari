@@ -1,0 +1,433 @@
+fari 5
+export application dispatch_recovery
+
+profile name "p2_dispatch_recovery" max_loop_steps 4096 max_alloc_bytes 262144 max_call_depth 32 max_pending_tickets 16 require_serializable_checkpoints true
+
+export record WorkRequest
+  seat: Utf8<0, 128>
+  wake_key: Utf8<0, 128>
+  body: Utf8<0, 2048>
+  family: Utf8<0, 128>
+  priority: Utf8<0, 32>
+  required_receipt_id: Utf8<0, 64>
+  fault_kind: Utf8<0, 64>
+  fault_subject: Utf8<0, 128>
+  timeout_ns: Int64
+end
+
+export record Work
+  wake_key: Utf8<0, 128>
+  id: Utf8<0, 64>
+  body: Utf8<0, 2048>
+  family: Utf8<0, 128>
+  fault_kind: Utf8<0, 64>
+  fault_subject: Utf8<0, 128>
+  priority: Utf8<0, 32>
+  status: Utf8<0, 32>
+  attempt: Int64
+  created_ns: Int64
+  timeout_ns: Int64
+  deadline_ns: Int64
+  receipt_hash: Utf8<0, 64>
+  evidence: Utf8<0, 2048>
+  healthy_since_ns: Int64
+  verify_after_ns: Int64
+end
+
+export record Receipt
+  id: Utf8<0, 64>
+  attempt: Int64
+  status: Utf8<0, 32>
+  evidence: Utf8<0, 2048>
+  at_ns: Int64
+  session: Utf8<0, 128>
+end
+
+export record Observation
+  kind: Utf8<0, 64>
+  subject: Utf8<0, 128>
+  severity: Utf8<0, 32>
+end
+
+export record DispatchEffect
+  attempt: Int64
+  id: Utf8<0, 64>
+  kind: Utf8<0, 32>
+  body: Utf8<0, 8192>
+  work_id: Utf8<0, 64>
+  priority: Utf8<0, 32>
+end
+
+export record Failure
+  id: Utf8<0, 64>
+  work_id: Utf8<0, 64>
+  family: Utf8<0, 256>
+  reason: Utf8<0, 64>
+  evidence: Utf8<0, 2048>
+  at_ns: Int64
+end
+
+export record AdvanceHashes
+  receipt_hash: Utf8<0, 64>
+  failure_id: Utf8<0, 64>
+  retry_effect_id: Utf8<0, 64>
+  escalated_effect_id: Utf8<0, 64>
+  deadline_rfc3339: Utf8<0, 64>
+end
+
+export record AdvanceOutput
+  work: Work
+  effects: Seq<DispatchEffect, 0, 1>
+  failure: Option<Failure>
+end
+
+export record ObsProbe
+  observed: Bool
+  healthy: Bool
+end
+
+export record DispatchDeliveryAck
+  delivery_id: Utf8<1, 64>
+  effect_id: Utf8<1, 64>
+end
+
+export record DispatchSMInput
+  req: WorkRequest
+  now_ns: Int64
+  default_id: Utf8<0, 64>
+end
+
+export record DispatchSMState
+  work: Work
+  emitted: Seq<DispatchEffect, 0, 16>
+  last_failure: Option<Failure>
+  ack_count: UInt64
+  last_delivery_id: Utf8<0, 64>
+end
+
+export record DispatchSMEvent
+  kind: Utf8<1, 32>
+  receipt: Option<Receipt>
+  obs: Seq<Observation, 0, 64>
+  now_ns: Int64
+  hashes: AdvanceHashes
+  idempotent_delivery: Bool
+end
+
+effect deliver_followup
+  kind external
+  request DispatchEffect
+  result DispatchDeliveryAck
+  capability "dispatch.deliver.at_most_once"
+  max_calls 16
+  max_request_bytes 16384
+  max_result_bytes 4096
+  deadline 5s
+  delivery at_most_once
+  idempotent false
+  compensator compensate_followup
+end
+
+effect deliver_idemp
+  kind external
+  request DispatchEffect
+  result DispatchDeliveryAck
+  capability "dispatch.deliver.idempotent"
+  max_calls 16
+  max_request_bytes 16384
+  max_result_bytes 4096
+  deadline 5s
+  delivery at_least_once_idempotent
+  idempotent true
+  retry max_attempts 3 initial_backoff 10ms max_backoff 50ms backoff exponential idempotent_only true
+end
+
+effect compensate_followup
+  kind compensate
+  request DispatchEffect
+  result Bool
+  capability "dispatch.compensate"
+  max_calls 8
+  max_request_bytes 16384
+  max_result_bytes 64
+  deadline 2s
+  delivery at_least_once_idempotent
+  idempotent true
+end
+
+export pure fn completion_deadline_ns() -> Int64
+  57600000000000i64
+end
+
+export pure fn four_hours_ns() -> Int64
+  14400000000000i64
+end
+
+export pure fn recovery_grace_ns() -> Int64
+  1200000000000i64
+end
+
+export pure fn recovery_spacing_ns() -> Int64
+  600000000000i64
+end
+
+export pure fn one_minute_ns() -> Int64
+  60000000000i64
+end
+
+export pure fn is_valid_id(s: Utf8<0, 64>) -> Bool
+  str_byte_len(s) == 64u64 && regex_match("^[a-f0-9]{64}$", s, max_input_bytes: 64, max_steps: 256)
+end
+
+export pure fn format_attempt(n: Int64) -> Utf8<1, 8>
+  if n == 0i64 then
+    "0"
+  else
+    if n == 1i64 then
+      "1"
+    else
+      "2"
+    end
+  end
+end
+
+export pure fn new_work(req: WorkRequest, now_ns: Int64, default_id: Utf8<0, 64>) -> Work
+  let raw_to: Int64 = if req.timeout_ns <= 0i64 then completion_deadline_ns() else req.timeout_ns end
+  let timeout_ns: Int64 = if str_eq(req.priority, "now") && raw_to > four_hours_ns() then four_hours_ns() else raw_to end
+  let id: Utf8<0, 64> = if is_valid_id(req.required_receipt_id) then req.required_receipt_id else default_id end
+  Work {
+    wake_key: req.wake_key,
+    id: id,
+    body: req.body,
+    family: req.family,
+    fault_kind: req.fault_kind,
+    fault_subject: req.fault_subject,
+    priority: req.priority,
+    status: "pending",
+    attempt: 0i64,
+    created_ns: now_ns,
+    timeout_ns: timeout_ns,
+    deadline_ns: now_ns + timeout_ns,
+    receipt_hash: "",
+    evidence: "",
+    healthy_since_ns: 0i64,
+    verify_after_ns: 0i64
+  }
+end
+
+export pure fn receipt_valid(r: Receipt) -> Bool
+  let st_ok: Bool = str_eq(r.status, "running") || str_eq(r.status, "done") || str_eq(r.status, "blocked")
+  let ev_trim: Utf8<0, 2048> = str_trim(r.evidence)
+  is_valid_id(r.id) && r.attempt >= 0i64 && r.attempt <= 2i64 && st_ok && !str_eq(ev_trim, "") && str_byte_len(r.evidence) <= 2000u64 && r.at_ns != 0i64 && !str_eq(r.session, "")
+end
+
+export pure fn receipt_matches(r: Receipt, w: Work, now_ns: Int64) -> Bool
+  receipt_valid(r) && str_eq(r.id, w.id) && r.attempt == w.attempt && r.at_ns >= w.created_ns && r.at_ns <= now_ns + one_minute_ns()
+end
+
+export pure fn probe_obs(obs: Seq<Observation, 0, 64>, fault_kind: Utf8<0, 64>, fault_subject: Utf8<0, 128>) -> ObsProbe
+  let init_probe: ObsProbe = ObsProbe { observed: false, healthy: false }
+  fold obs init init_probe max_steps 64 |acc, o, idx|
+    if str_eq(o.kind, fault_kind) && str_eq(o.subject, fault_subject) then
+      fold_break(ObsProbe { observed: true, healthy: str_eq(o.severity, "info") })
+    else
+      fold_continue(acc)
+    end
+  end
+end
+
+export pure fn build_retry_body(w: Work, attempt_str: Utf8<1, 8>, reason: Utf8<0, 64>, fail_ev: Utf8<0, 2048>) -> Utf8<0, 8192>
+  let ref_line: Utf8<0, 256> = str_concat("DISPATCH_REF: ", str_concat(w.id, str_concat(":", attempt_str)))
+  let disp: Utf8<0, 2560> = str_concat(w.body, str_concat("\n", ref_line))
+  let p1: Utf8<0, 256> = str_concat("Follow-up ", str_concat(attempt_str, str_concat("/2: ", str_concat(reason, ". Previous evidence: "))))
+  let p2: Utf8<0, 2560> = str_concat(p1, str_concat(fail_ev, ". Verify current state before repeating any action.\n"))
+  str_concat(p2, disp)
+end
+
+export pure fn build_escalated_body(w: Work, reason: Utf8<0, 64>, fail_ev: Utf8<0, 2048>) -> Utf8<0, 8192>
+  let p1: Utf8<0, 256> = str_concat("REVIEW REQUIRED: dispatch ", str_concat(w.id, str_concat(" exhausted two retries (", str_concat(reason, "). Evidence: "))))
+  let p2: Utf8<0, 4096> = str_concat(p1, str_concat(fail_ev, ". Stop automatic retries; review the blocker and decide the next bounded action. Original work: "))
+  str_concat(p2, w.body)
+end
+
+export pure fn fail_work(w: Work, reason: Utf8<0, 64>, now_ns: Int64, hashes: AdvanceHashes) -> AdvanceOutput
+  let fail_ev: Utf8<0, 2048> = if str_eq(w.evidence, "") then
+    str_concat("No completion receipt before deadline ", hashes.deadline_rfc3339)
+  else
+    w.evidence
+  end
+  let fail_rec: Failure = Failure {
+    id: hashes.failure_id,
+    work_id: w.id,
+    family: str_concat(w.family, str_concat(":", reason)),
+    reason: reason,
+    evidence: fail_ev,
+    at_ns: now_ns
+  }
+  if w.attempt >= 2i64 then
+    let next_w: Work = Work { ..w, status: "escalated" }
+    let eff: DispatchEffect = DispatchEffect {
+      attempt: next_w.attempt,
+      id: hashes.escalated_effect_id,
+      kind: "dispatch",
+      body: build_escalated_body(next_w, reason, fail_ev),
+      work_id: next_w.id,
+      priority: ""
+    }
+    AdvanceOutput { work: next_w, effects: [eff], failure: Some(fail_rec) }
+  else
+    let next_att: Int64 = w.attempt + 1i64
+    let after: Int64 = if w.timeout_ns <= 0i64 then completion_deadline_ns() else w.timeout_ns end
+    let next_w: Work = Work {
+      ..w,
+      attempt: next_att,
+      status: "pending",
+      deadline_ns: now_ns + after,
+      receipt_hash: "",
+      verify_after_ns: 0i64,
+      healthy_since_ns: 0i64
+    }
+    let eff: DispatchEffect = DispatchEffect {
+      attempt: next_att,
+      id: hashes.retry_effect_id,
+      kind: "dispatch",
+      body: build_retry_body(next_w, format_attempt(next_att), reason, fail_ev),
+      work_id: next_w.id,
+      priority: next_w.priority
+    }
+    AdvanceOutput { work: next_w, effects: [eff], failure: Some(fail_rec) }
+  end
+end
+
+export pure fn advance_work(w: Work, r_opt: Option<Receipt>, obs: Seq<Observation, 0, 64>, now_ns: Int64, hashes: AdvanceHashes) -> AdvanceOutput
+  if str_eq(w.status, "done") || str_eq(w.status, "recovered") then
+    return AdvanceOutput { work: w, effects: [], failure: None<Failure> }
+  end
+
+  let mut cur_w: Work = w
+  let mut reason: Utf8<0, 64> = ""
+
+  match r_opt
+    Some(r) ->
+      if receipt_matches(r, w, now_ns) && !str_eq(hashes.receipt_hash, "") && !str_eq(hashes.receipt_hash, w.receipt_hash) then
+        cur_w = Work { ..cur_w, receipt_hash: hashes.receipt_hash, evidence: r.evidence }
+        if str_eq(r.status, "running") then
+          if str_eq(cur_w.status, "pending") then
+            cur_w = Work { ..cur_w, status: "running" }
+          end
+        else
+          if str_eq(r.status, "done") then
+            if str_eq(cur_w.fault_kind, "") then
+              let done_w: Work = Work { ..cur_w, status: "done" }
+              return AdvanceOutput { work: done_w, effects: [], failure: None<Failure> }
+            else
+              cur_w = Work { ..cur_w, status: "verifying", verify_after_ns: now_ns + recovery_grace_ns() }
+            end
+          else
+            if str_eq(r.status, "blocked") then
+              reason = "blocked"
+            end
+          end
+        end
+      end
+    end
+    None ->
+      reason = ""
+    end
+  end
+
+  if !str_eq(cur_w.fault_kind, "") then
+    let probe: ObsProbe = probe_obs(obs, cur_w.fault_kind, cur_w.fault_subject)
+    if probe.healthy then
+      let hs: Int64 = if cur_w.healthy_since_ns == 0i64 then now_ns else cur_w.healthy_since_ns end
+      cur_w = Work { ..cur_w, healthy_since_ns: hs }
+      if now_ns >= hs + recovery_spacing_ns() then
+        let rec_ev: Utf8<0, 2048> = str_concat("Two fresh healthy observations: ", str_concat(cur_w.fault_kind, str_concat(" ", cur_w.fault_subject)))
+        let rec_w: Work = Work { ..cur_w, status: "recovered", evidence: rec_ev }
+        return AdvanceOutput { work: rec_w, effects: [], failure: None<Failure> }
+      end
+      if str_eq(reason, "") then
+        return AdvanceOutput { work: cur_w, effects: [], failure: None<Failure> }
+      end
+    else
+      cur_w = Work { ..cur_w, healthy_since_ns: 0i64 }
+    end
+    if str_eq(cur_w.status, "verifying") && now_ns >= cur_w.verify_after_ns then
+      reason = if probe.observed then "recovery_failed" else "recovery_unobserved" end
+    end
+  end
+
+  if str_eq(cur_w.status, "escalated") then
+    return AdvanceOutput { work: cur_w, effects: [], failure: None<Failure> }
+  end
+
+  if str_eq(reason, "") && !str_eq(cur_w.status, "verifying") && now_ns >= cur_w.deadline_ns then
+    reason = "completion_timeout"
+  end
+
+  if str_eq(reason, "") then
+    return AdvanceOutput { work: cur_w, effects: [], failure: None<Failure> }
+  end
+
+  fail_work(cur_w, reason, now_ns, hashes)
+end
+
+export pure fn init_sm(inp: DispatchSMInput) -> DispatchSMState
+  DispatchSMState {
+    work: new_work(inp.req, inp.now_ns, inp.default_id),
+    emitted: [],
+    last_failure: None<Failure>,
+    ack_count: 0u64,
+    last_delivery_id: ""
+  }
+end
+
+export fn step_sm(st: DispatchSMState, ev: DispatchSMEvent) -> (DispatchSMState, DispatchSMState) ! {deliver_followup, deliver_idemp, compensate}
+  let res: AdvanceOutput = advance_work(st.work, ev.receipt, ev.obs, ev.now_ns, ev.hashes)
+  let next_emitted: Seq<DispatchEffect, 0, 16> = match seq_get(res.effects, 0u64)
+    Some(eff) ->
+      if ev.idempotent_delivery then
+        perform deliver_idemp(eff)
+      else
+        perform deliver_followup(eff)
+      end
+      let appended: Result<Seq<DispatchEffect, 0, 16>, Unit> = seq_append(st.emitted, eff)
+      match appended
+        Ok(s) -> s
+        Err(_) -> st.emitted
+      end
+    end
+    None -> st.emitted
+  end
+  let next_st: DispatchSMState = DispatchSMState {
+    work: res.work,
+    emitted: next_emitted,
+    last_failure: res.failure,
+    ack_count: st.ack_count,
+    last_delivery_id: st.last_delivery_id
+  }
+  (next_st, next_st)
+end
+
+state_machine
+  init init_sm
+  step step_sm
+  input DispatchSMInput
+  state DispatchSMState
+  event DispatchSMEvent
+  reply DispatchSMState
+  budget max_steps 4096 max_alloc_bytes 262144 max_calls 16 max_pending_tickets 16
+  checkpoint state DispatchSMState event DispatchSMEvent pending_tickets 16 require_exact_pins true do
+    counter advances: UInt64
+  end
+  continuation cont_after_followup on deliver_followup (ack: DispatchDeliveryAck)
+    capture st: DispatchSMState
+    body
+      let settled: DispatchSMState = DispatchSMState {
+        ..st,
+        ack_count: st.ack_count + 1u64,
+        last_delivery_id: ack.delivery_id
+      }
+      (settled, settled)
+  end
+end

@@ -1,0 +1,160 @@
+fari 5
+export application quorum_orch
+
+profile name "p3_quorum_orch" max_loop_steps 2048 max_alloc_bytes 131072 max_call_depth 24 max_actors 8 max_pending_tickets 4
+
+export record VoteReq
+  worker_id: Int64
+  delta: Int64
+  fail: Bool
+end
+
+export record VoteReply
+  worker_id: Int64
+  total: Int64
+  processed: UInt64
+end
+
+export record WorkerState
+  total: Int64
+  processed: UInt64
+end
+
+effect quorum_branch_rpc
+  kind external
+  request VoteReq
+  result VoteReply
+  capability "quorum.worker.rpc"
+  max_calls 16
+  max_request_bytes 4096
+  max_result_bytes 4096
+  deadline 5s
+  delivery at_least_once_idempotent
+  idempotent true
+  compensator compensate_vote
+end
+
+effect compensate_vote
+  kind compensate
+  request VoteReq
+  result Bool
+  capability "quorum.worker.compensate"
+  max_calls 8
+  max_request_bytes 4096
+  max_result_bytes 64
+  deadline 2s
+  delivery at_least_once_idempotent
+  idempotent true
+end
+
+export fn compute_vote(state_total: Int64, state_proc: UInt64, req: VoteReq) -> VoteReply ! {fail}
+  let denom: Int64 = if req.fail then 0i64 else 1i64 end
+  let checked: Int64 = req.delta / denom
+  VoteReply {
+    worker_id: req.worker_id,
+    total: state_total + checked,
+    processed: state_proc + 1u64
+  }
+end
+
+export actor QuorumWorker
+  ! {fail, await, external, quorum_branch_rpc}
+  state WorkerState
+  init WorkerState { total: 0i64, processed: 0u64 }
+  message VoteReq
+  reply VoteReply
+  mailbox_limit 2
+  backpressure reject
+  per_sender_order true
+  restart_epoch_pin true
+  budget max_steps 512 max_pending_tickets 4
+  on vote (req: VoteReq) ! {fail, await, external, quorum_branch_rpc}
+    let rep: VoteReply = if req.worker_id == 99i64 then
+      perform quorum_branch_rpc(req)
+    else
+      compute_vote(state.total, state.processed, req)
+    end
+    let next_st: WorkerState = WorkerState {
+      total: rep.total,
+      processed: rep.processed
+    }
+    (next_st, rep)
+  end
+end
+
+export supervisor QuorumPool
+  strategy one_for_one
+  max_restarts 3
+  window 5s
+  epoch_increment_on_restart true
+  on_exhausted escalate
+  child w1 actor QuorumWorker restart permanent shutdown 2s budget max_steps 512 max_pending_tickets 4
+  child w2 actor QuorumWorker restart permanent shutdown 2s budget max_steps 512 max_pending_tickets 4
+  child w3 actor QuorumWorker restart permanent shutdown 2s budget max_steps 512 max_pending_tickets 4
+end
+
+export fn vote_quorum_2of3(r1: VoteReq, r2: VoteReq, r3: VoteReq) -> Result<Seq<VoteReply, 2, 3>, Utf8<1, 32>> ! {await, fail, clock}
+  quorum 2
+    branch w1 -> compute_vote(0i64, 0u64, r1)
+    branch w2 -> compute_vote(0i64, 0u64, r2)
+    branch w3 -> compute_vote(0i64, 0u64, r3)
+  end
+end
+
+export fn vote_quorum_2of3_rpc(r1: VoteReq, r2: VoteReq, r3: VoteReq) -> Result<Seq<VoteReply, 2, 3>, Utf8<1, 32>> ! {await, external, fail, clock, quorum_branch_rpc}
+  quorum 2
+    branch w1 -> perform quorum_branch_rpc(r1)
+    branch w2 -> perform quorum_branch_rpc(r2)
+    branch w3 -> perform quorum_branch_rpc(r3)
+  end
+end
+
+export fn init_ticket_sm() -> WorkerState
+  WorkerState { total: 0i64, processed: 0u64 }
+end
+
+export fn step_ticket_sm(st: WorkerState, req: VoteReq) -> (WorkerState, Ticket<quorum_branch_rpc, VoteReply>) ! {await, external, checkpoint, quorum_branch_rpc}
+  let tk: Ticket<quorum_branch_rpc, VoteReply> = perform quorum_branch_rpc(req)
+  let next_st: WorkerState = WorkerState {
+    total: st.total + req.delta,
+    processed: st.processed + 1u64
+  }
+  (next_st, tk)
+end
+
+state_machine
+  init init_ticket_sm
+  step step_ticket_sm
+  input Unit
+  state WorkerState
+  event VoteReq
+  reply Ticket<quorum_branch_rpc, VoteReply>
+  budget max_steps 128 max_calls 16 max_pending_tickets 4
+  checkpoint state WorkerState pending_tickets 4 require_exact_pins true
+  continuation resume_vote on quorum_branch_rpc(rep: VoteReply)
+    capture total: Int64
+    body
+      total + rep.total
+  end
+end
+
+export fn vote_race_first(r1: VoteReq, r2: VoteReq) -> VoteReply ! {await, fail, clock}
+  race
+    branch w1 -> compute_vote(0i64, 0u64, r1)
+    branch w2 -> compute_vote(0i64, 0u64, r2)
+  end
+end
+
+export pure fn sum_quorum_votes(replies: Seq<VoteReply, 0, 8>) -> Int64
+  fold replies init 0i64 max_steps 8 |acc, r, idx|
+    if idx == 7u64 then
+      acc + r.total
+    else
+      if r.total < 0i64 then
+        fold_break(acc)
+      else
+        fold_continue(acc + r.total)
+      end
+    end
+  end
+end
