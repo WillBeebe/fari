@@ -33,6 +33,11 @@ fi
 export FARI_EXPERIMENTAL_APP=1
 "$faric" check "$spec"
 "$faric" test -seed 42 -targets eval,go,js,python -json -o "$out/report.json" "$spec"
+if "$faric" test -json -o "$out/empty.json" "$examples/health_fold.fari"; then
+  echo 'a program without executable specifications was reported as passing' >&2
+  exit 1
+fi
+"$faric" app -profile go -target go_lib -outdir "$out/health" "$examples/health_fold.fari"
 "$faric" app -profile bundle -outdir "$out/bundle" "$service"
 "$faric" app -profile ui -interactive -outdir "$out/ui" "$service"
 
@@ -53,6 +58,8 @@ def require(condition, message):
 
 caps = json.loads((out / 'caps.json').read_text())
 require(caps['abi'] == 'fari.application/1' and caps['targets'], 'missing capability matrix')
+empty = json.loads((out / 'empty.json').read_text())
+require(empty['status'] == 'no_tests' and not empty['passed'], 'unexpected empty suite result')
 report = json.loads((out / 'report.json').read_text())
 require(report['passed'] and report['seed'] == 42, 'unexpected test outcome')
 require([s['scenario'] for s in report['scenarios']] == ['last_attempt'], 'scenario not executed')
@@ -95,13 +102,15 @@ for uri in page.assets.values():
     require(path.is_file() and path.stat().st_size, f'missing UI file: {uri}')
 PY
 
-# The generated bundle must build separately, without the source module.
-(
-  cd "$out/bundle"
-  go mod init example.org/application
-  go vet -mod=readonly ./...
-  go build -mod=readonly ./...
-)
+# Exercise both pure and effectful outputs outside the compiler's module.
+for module in health bundle; do
+  (
+    cd "$out/$module"
+    go mod init "example.org/$module"
+    go vet -mod=readonly ./...
+    go build -mod=readonly ./...
+  )
+done
 unset FARI_EXPERIMENTAL_APP
 pkgs=(./cmd/faric/... ./fari5/... ./fari5app/... ./fari4/modules/... ./internal/selfhost/...)
 go -C wire vet -mod=readonly "${pkgs[@]}"
