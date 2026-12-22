@@ -658,7 +658,7 @@ func (e *emitter) emitChoiceDecl(goName string, t *ir.Type, typeParams []string)
 	for _, v := range t.Variants {
 		m := vMeta[v.Name]
 		if m.PayloadStruct != "" {
-			fmt.Fprintf(&b, "\t%s *%s%s `json:%q,omitempty\"`\n", m.GoField, m.PayloadStruct, tpUse, strings.ToLower(v.Name))
+			fmt.Fprintf(&b, "\t%s *%s%s `json:%q`\n", m.GoField, m.PayloadStruct, tpUse, strings.ToLower(v.Name)+",omitempty")
 		}
 	}
 	b.WriteString("}\n\n")

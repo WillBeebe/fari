@@ -1,0 +1,316 @@
+fari 5
+export application lexer_tables
+
+profile
+    max_loop_steps 2048
+end
+
+export choice CharClass
+    ChIdentStart
+    ChDigit
+    ChWhitespace
+    ChNewline
+    ChQuote
+    ChBackslash
+    ChComment
+    ChOp
+    ChDelim
+    ChInvalid
+end
+
+export choice KeywordClass
+    KwNone
+    KwHeader
+    KwDecl
+    KwControl
+    KwEffect
+    KwConcurrency
+    KwProfile
+end
+
+export choice LexState
+    StReady
+    StIdent
+    StNumber
+    StString
+    StStringEsc
+    StComment
+    StError
+end
+
+export choice TokEmit
+    EmitNone
+    EmitIdent
+    EmitInt
+    EmitString
+    EmitOp
+    EmitDelim
+    EmitNewline
+    EmitError
+end
+
+export record LexStep
+    next_state: LexState
+    emitted: TokEmit
+    had_error: Bool
+end
+
+export record LexBuilder
+    state: LexState
+    tokens: Seq<TokEmit, 0, 64>
+    line_count: UInt64
+    token_count: UInt64
+    error_count: UInt64
+end
+
+export decision classify_byte(b: UInt8) -> CharClass
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128 then
+        ChIdentStart
+    else
+        if b >= 48 && b <= 57 then
+            ChDigit
+        else
+            if b == 32 || b == 9 || b == 13 then
+                ChWhitespace
+            else
+                if b == 10 then
+                    ChNewline
+                else
+                    if b == 34 then
+                        ChQuote
+                    else
+                        if b == 92 then
+                            ChBackslash
+                        else
+                            if b == 35 then
+                                ChComment
+                            else
+                                if b == 43 || b == 45 || b == 42 || b == 47 || b == 37 || b == 61 || b == 33 || b == 60 || b == 62 || b == 38 || b == 124 || b == 94 || b == 126 || b == 63 then
+                                    ChOp
+                                else
+                                    if b == 40 || b == 41 || b == 91 || b == 93 || b == 123 || b == 125 || b == 44 || b == 58 || b == 59 || b == 46 || b == 64 then
+                                        ChDelim
+                                    else
+                                        ChInvalid
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn put_kw(m: Map<Utf8<0, 32>, KeywordClass, 48>, k: Utf8<0, 32>, v: KeywordClass) -> Map<Utf8<0, 32>, KeywordClass, 48>
+    let res: Result<Map<Utf8<0, 32>, KeywordClass, 48>, Unit> = m.put(k, v)
+    match res
+        Ok(next) -> next
+        Err(_) -> m
+    end
+end
+
+export decision lookup_keyword(word: Utf8<0, 32>) -> KeywordClass
+    let m0: Map<Utf8<0, 32>, KeywordClass, 48> = map_new<Utf8<0, 32>, KeywordClass, 48>()
+    let m1: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m0, "fari", KwHeader)
+    let m2: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m1, "export", KwHeader)
+    let m3: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m2, "application", KwHeader)
+    let m4: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m3, "profile", KwProfile)
+    let m5: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m4, "import", KwProfile)
+    let m6: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m5, "type", KwDecl)
+    let m7: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m6, "record", KwDecl)
+    let m8: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m7, "choice", KwDecl)
+    let m9: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m8, "arena", KwDecl)
+    let m10: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m9, "fn", KwDecl)
+    let m11: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m10, "decision", KwDecl)
+    let m12: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m11, "pure", KwDecl)
+    let m13: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m12, "let", KwControl)
+    let m14: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m13, "if", KwControl)
+    let m15: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m14, "then", KwControl)
+    let m16: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m15, "else", KwControl)
+    let m17: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m16, "match", KwControl)
+    let m18: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m17, "fold", KwControl)
+    let m19: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m18, "repeat", KwControl)
+    let m20: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m19, "break", KwControl)
+    let m21: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m20, "continue", KwControl)
+    let m22: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m21, "return", KwControl)
+    let m23: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m22, "end", KwControl)
+    let m24: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m23, "effect", KwEffect)
+    let m25: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m24, "requires", KwEffect)
+    let m26: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m25, "await", KwEffect)
+    let m27: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m26, "perform", KwEffect)
+    let m28: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m27, "request", KwEffect)
+    let m29: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m28, "checkpoint", KwEffect)
+    let m30: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m29, "state_machine", KwEffect)
+    let m31: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m30, "actor", KwConcurrency)
+    let m32: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m31, "supervisor", KwConcurrency)
+    let m33: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m32, "select", KwConcurrency)
+    let m34: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m33, "race", KwConcurrency)
+    let m35: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m34, "join", KwConcurrency)
+    let m36: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m35, "quorum", KwConcurrency)
+    let m37: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m36, "service", KwProfile)
+    let m38: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m37, "workflow", KwProfile)
+    let m39: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m38, "store", KwProfile)
+    let m40: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m39, "ui", KwProfile)
+    let m41: Map<Utf8<0, 32>, KeywordClass, 48> = put_kw(m40, "scenario", KwProfile)
+    m41.get(word).unwrap_or(KwNone)
+end
+
+pure fn add_reserved(s: Set<Utf8<0, 32>, 32>, w: Utf8<0, 32>) -> Set<Utf8<0, 32>, 32>
+    let res: Result<Set<Utf8<0, 32>, 32>, Unit> = s.add(w)
+    match res
+        Ok(next) -> next
+        Err(_) -> s
+    end
+end
+
+export decision is_reserved_go_ident(name: Utf8<0, 32>) -> Bool
+    let s0: Set<Utf8<0, 32>, 32> = set_new<Utf8<0, 32>, 32>()
+    let s1: Set<Utf8<0, 32>, 32> = add_reserved(s0, "break")
+    let s2: Set<Utf8<0, 32>, 32> = add_reserved(s1, "case")
+    let s3: Set<Utf8<0, 32>, 32> = add_reserved(s2, "chan")
+    let s4: Set<Utf8<0, 32>, 32> = add_reserved(s3, "const")
+    let s5: Set<Utf8<0, 32>, 32> = add_reserved(s4, "continue")
+    let s6: Set<Utf8<0, 32>, 32> = add_reserved(s5, "default")
+    let s7: Set<Utf8<0, 32>, 32> = add_reserved(s6, "defer")
+    let s8: Set<Utf8<0, 32>, 32> = add_reserved(s7, "else")
+    let s9: Set<Utf8<0, 32>, 32> = add_reserved(s8, "fallthrough")
+    let s10: Set<Utf8<0, 32>, 32> = add_reserved(s9, "for")
+    let s11: Set<Utf8<0, 32>, 32> = add_reserved(s10, "func")
+    let s12: Set<Utf8<0, 32>, 32> = add_reserved(s11, "go")
+    let s13: Set<Utf8<0, 32>, 32> = add_reserved(s12, "goto")
+    let s14: Set<Utf8<0, 32>, 32> = add_reserved(s13, "if")
+    let s15: Set<Utf8<0, 32>, 32> = add_reserved(s14, "import")
+    let s16: Set<Utf8<0, 32>, 32> = add_reserved(s15, "interface")
+    let s17: Set<Utf8<0, 32>, 32> = add_reserved(s16, "map")
+    let s18: Set<Utf8<0, 32>, 32> = add_reserved(s17, "package")
+    let s19: Set<Utf8<0, 32>, 32> = add_reserved(s18, "range")
+    let s20: Set<Utf8<0, 32>, 32> = add_reserved(s19, "return")
+    let s21: Set<Utf8<0, 32>, 32> = add_reserved(s20, "select")
+    let s22: Set<Utf8<0, 32>, 32> = add_reserved(s21, "struct")
+    let s23: Set<Utf8<0, 32>, 32> = add_reserved(s22, "switch")
+    let s24: Set<Utf8<0, 32>, 32> = add_reserved(s23, "type")
+    let s25: Set<Utf8<0, 32>, 32> = add_reserved(s24, "var")
+    s25.has(name)
+end
+
+export decision step_lexer(st: LexState, ch: CharClass) -> LexStep
+    match st
+        StReady -> match ch
+            ChIdentStart -> LexStep { next_state: StIdent, emitted: EmitIdent, had_error: false }
+            ChDigit -> LexStep { next_state: StNumber, emitted: EmitInt, had_error: false }
+            ChWhitespace -> LexStep { next_state: StReady, emitted: EmitNone, had_error: false }
+            ChNewline -> LexStep { next_state: StReady, emitted: EmitNewline, had_error: false }
+            ChQuote -> LexStep { next_state: StString, emitted: EmitString, had_error: false }
+            ChBackslash -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+            ChComment -> LexStep { next_state: StComment, emitted: EmitNone, had_error: false }
+            ChOp -> LexStep { next_state: StReady, emitted: EmitOp, had_error: false }
+            ChDelim -> LexStep { next_state: StReady, emitted: EmitDelim, had_error: false }
+            ChInvalid -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+        end
+        StIdent -> match ch
+            ChIdentStart -> LexStep { next_state: StIdent, emitted: EmitNone, had_error: false }
+            ChDigit -> LexStep { next_state: StIdent, emitted: EmitNone, had_error: false }
+            ChWhitespace -> LexStep { next_state: StReady, emitted: EmitNone, had_error: false }
+            ChNewline -> LexStep { next_state: StReady, emitted: EmitNewline, had_error: false }
+            ChQuote -> LexStep { next_state: StString, emitted: EmitString, had_error: false }
+            ChBackslash -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+            ChComment -> LexStep { next_state: StComment, emitted: EmitNone, had_error: false }
+            ChOp -> LexStep { next_state: StReady, emitted: EmitOp, had_error: false }
+            ChDelim -> LexStep { next_state: StReady, emitted: EmitDelim, had_error: false }
+            ChInvalid -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+        end
+        StNumber -> match ch
+            ChDigit -> LexStep { next_state: StNumber, emitted: EmitNone, had_error: false }
+            ChIdentStart -> LexStep { next_state: StNumber, emitted: EmitNone, had_error: false }
+            ChWhitespace -> LexStep { next_state: StReady, emitted: EmitNone, had_error: false }
+            ChNewline -> LexStep { next_state: StReady, emitted: EmitNewline, had_error: false }
+            ChQuote -> LexStep { next_state: StString, emitted: EmitString, had_error: false }
+            ChBackslash -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+            ChComment -> LexStep { next_state: StComment, emitted: EmitNone, had_error: false }
+            ChOp -> LexStep { next_state: StReady, emitted: EmitOp, had_error: false }
+            ChDelim -> LexStep { next_state: StReady, emitted: EmitDelim, had_error: false }
+            ChInvalid -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+        end
+        StString -> match ch
+            ChQuote -> LexStep { next_state: StReady, emitted: EmitNone, had_error: false }
+            ChBackslash -> LexStep { next_state: StStringEsc, emitted: EmitNone, had_error: false }
+            ChNewline -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+            _ -> LexStep { next_state: StString, emitted: EmitNone, had_error: false }
+        end
+        StStringEsc -> match ch
+            ChNewline -> LexStep { next_state: StError, emitted: EmitError, had_error: true }
+            _ -> LexStep { next_state: StString, emitted: EmitNone, had_error: false }
+        end
+        StComment -> match ch
+            ChNewline -> LexStep { next_state: StReady, emitted: EmitNewline, had_error: false }
+            _ -> LexStep { next_state: StComment, emitted: EmitNone, had_error: false }
+        end
+        StError -> match ch
+            ChNewline -> LexStep { next_state: StReady, emitted: EmitNewline, had_error: false }
+            _ -> LexStep { next_state: StError, emitted: EmitNone, had_error: false }
+        end
+    end
+end
+
+pure fn append_tok(xs: Seq<TokEmit, 0, 64>, tk: TokEmit) -> Seq<TokEmit, 0, 64>
+    let res: Result<Seq<TokEmit, 0, 64>, Unit> = xs.append(tk)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export decision is_unterminated_state(st: LexState) -> Bool
+    match st
+        StString -> true
+        StStringEsc -> true
+        _ -> false
+    end
+end
+
+export decision scan_chunk(init_state: LexState, input: Seq<UInt8, 0, 64>) -> LexBuilder
+    let empty_toks: Seq<TokEmit, 0, 64> = [; cap 64]
+    let init_b: LexBuilder = LexBuilder {
+        state: init_state,
+        tokens: empty_toks,
+        line_count: 0,
+        token_count: 0,
+        error_count: 0
+    }
+    fold input init init_b max_steps 64 |acc, b|
+        let ch: CharClass = classify_byte(b)
+        let tr: LexStep = step_lexer(acc.state, ch)
+        let nl_inc: UInt64 = match ch
+            ChNewline -> 1
+            _ -> 0
+        end
+        let err_inc: UInt64 = if tr.had_error then 1 else 0 end
+        let next_toks: Seq<TokEmit, 0, 64> = match tr.emitted
+            EmitNone -> acc.tokens
+            _ -> append_tok(acc.tokens, tr.emitted)
+        end
+        let tok_inc: UInt64 = match tr.emitted
+            EmitNone -> 0
+            _ -> 1
+        end
+        fold_continue(LexBuilder {
+            state: tr.next_state,
+            tokens: next_toks,
+            line_count: acc.line_count + nl_inc,
+            token_count: acc.token_count + tok_inc,
+            error_count: acc.error_count + err_inc
+        })
+    end
+end
+
+export decision scan_tokens(input: Seq<UInt8, 0, 64>) -> LexBuilder
+    let out: LexBuilder = scan_chunk(StReady, input)
+    let unterm_err: UInt64 = if is_unterminated_state(out.state) then 1 else 0 end
+    LexBuilder {
+        ..out,
+        line_count: out.line_count + 1,
+        error_count: out.error_count + unterm_err
+    }
+end

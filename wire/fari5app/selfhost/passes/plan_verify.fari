@@ -1,0 +1,261 @@
+fari 5
+export application plan_verify
+
+profile
+    max_loop_steps 2048
+end
+
+export choice PlanErrorKind
+    PlanOk
+    PlanZeroBound
+    PlanBudgetExceeded
+    PlanUnboundedRecursion
+    PlanNonSerializableCheckpoint
+    PlanMissingExhaustiveMatch
+    PlanInvalidQuorum
+end
+
+export record LoopRecord
+    fn_id: UInt32
+    max_steps: UInt64
+    has_early_exit: Bool
+end
+
+export record CallEdge
+    caller: UInt32
+    callee: UInt32
+    has_max_work: Bool
+end
+
+export record PlanSpec
+    max_loop_limit: UInt64
+    total_budget_steps: UInt64
+    quorum_k: UInt64
+    quorum_n: UInt64
+    checkpoint_serializable: Bool
+    all_matches_exhaustive: Bool
+    node_count: UInt32
+    root_fn: UInt32
+    loops: Seq<LoopRecord, 0, 64>
+    edges: Seq<CallEdge, 0, 64>
+end
+
+export record PlanVerifyReport
+    valid: Bool
+    first_error: PlanErrorKind
+    worst_steps: UInt64
+    total_steps: UInt64
+    reachable_nodes: UInt64
+    cycle_detected: Bool
+end
+
+export decision verify_quorum_bounds(k: UInt64, n: UInt64) -> PlanErrorKind
+    if n == 0 && k == 0 then
+        PlanOk
+    else
+        if k == 0 || k > n then
+            PlanInvalidQuorum
+        else
+            PlanOk
+        end
+    end
+end
+
+pure fn push_u32(q: Queue<UInt32, 64>, v: UInt32) -> Queue<UInt32, 64>
+    let res: Result<Queue<UInt32, 64>, Unit> = q.push(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> q
+    end
+end
+
+pure fn add_u32(s: Set<UInt32, 64>, v: UInt32) -> Set<UInt32, 64>
+    let res: Result<Set<UInt32, 64>, Unit> = s.add(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> s
+    end
+end
+
+pure fn add_u64(s: Set<UInt64, 64>, v: UInt64) -> Set<UInt64, 64>
+    let res: Result<Set<UInt64, 64>, Unit> = s.add(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> s
+    end
+end
+
+pure fn put_deg(m: Map<UInt32, UInt32, 64>, k: UInt32, v: UInt32) -> Map<UInt32, UInt32, 64>
+    let res: Result<Map<UInt32, UInt32, 64>, Unit> = m.put(k, v)
+    match res
+        Ok(next) -> next
+        Err(_) -> m
+    end
+end
+
+pure fn append_edge(xs: Seq<CallEdge, 0, 64>, e: CallEdge) -> Seq<CallEdge, 0, 64>
+    let res: Result<Seq<CallEdge, 0, 64>, Unit> = xs.append(e)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn pack_edge_key(caller: UInt32, callee: UInt32) -> UInt64
+    ((caller as UInt64) << 32u64) | (callee as UInt64)
+end
+
+record EdgePrepAcc
+    seen_edges: Set<UInt64, 64>
+    uniq_edges: Seq<CallEdge, 0, 64>
+    indeg: Map<UInt32, UInt32, 64>
+end
+
+record KahnStepAcc
+    worklist: Queue<UInt32, 64>
+    indeg: Map<UInt32, UInt32, 64>
+end
+
+export record CallGraphReport
+    cycle_detected: Bool
+    reachable_nodes: UInt64
+end
+
+export decision analyze_call_graph(node_count: UInt32, root: UInt32, edges: Seq<CallEdge, 0, 64>) -> CallGraphReport
+    let s0: Set<UInt32, 64> = set_new<UInt32, 64>()
+    let s_decl: Set<UInt32, 64> = repeat max_iters 65 with id: UInt32 = 1, acc: Set<UInt32, 64> = s0
+        if id > node_count || id > 64 then
+            break acc
+        end
+        continue(id + 1, add_u32(acc, id))
+    end
+    let s_root: Set<UInt32, 64> = if root > 0 then add_u32(s_decl, root) else s_decl end
+    let nodes: Set<UInt32, 64> = fold edges init s_root max_steps 64 |acc, edge|
+        let a1: Set<UInt32, 64> = if edge.caller > 0 then add_u32(acc, edge.caller) else acc end
+        let a2: Set<UInt32, 64> = if edge.callee > 0 then add_u32(a1, edge.callee) else a1 end
+        fold_continue(a2)
+    end
+    let total_nodes: UInt64 = nodes.len()
+    if total_nodes == 0 then
+        return CallGraphReport {
+            cycle_detected: false,
+            reachable_nodes: 0
+        }
+    end
+    let node_list: Seq<UInt32, 0, 64> = nodes.items()
+    let deg0: Map<UInt32, UInt32, 64> = map_new<UInt32, UInt32, 64>()
+    let init_deg: Map<UInt32, UInt32, 64> = fold node_list init deg0 max_steps 64 |acc, n|
+        fold_continue(put_deg(acc, n, 0))
+    end
+    let empty_edges: Seq<CallEdge, 0, 64> = [; cap 64]
+    let prep0: EdgePrepAcc = EdgePrepAcc {
+        seen_edges: set_new<UInt64, 64>(),
+        uniq_edges: empty_edges,
+        indeg: init_deg
+    }
+    let prep: EdgePrepAcc = fold edges init prep0 max_steps 64 |acc, edge|
+        if edge.has_max_work || edge.caller == 0 || edge.callee == 0 then
+            fold_continue(acc)
+        else
+            let ek: UInt64 = pack_edge_key(edge.caller, edge.callee)
+            if acc.seen_edges.has(ek) then
+                fold_continue(acc)
+            else
+                let cur_d: UInt32 = acc.indeg.get(edge.callee).unwrap_or(0)
+                fold_continue(EdgePrepAcc {
+                    seen_edges: add_u64(acc.seen_edges, ek),
+                    uniq_edges: append_edge(acc.uniq_edges, edge),
+                    indeg: put_deg(acc.indeg, edge.callee, cur_d + 1)
+                })
+            end
+        end
+    end
+    let q_empty: Queue<UInt32, 64> = queue_new<UInt32, 64>()
+    let q0: Queue<UInt32, 64> = fold node_list init q_empty max_steps 64 |q, n|
+        if prep.indeg.get(n).unwrap_or(0) == 0 then
+            fold_continue(push_u32(q, n))
+        else
+            fold_continue(q)
+        end
+    end
+    repeat max_iters 65 with q: Queue<UInt32, 64> = q0, indeg: Map<UInt32, UInt32, 64> = prep.indeg, processed: UInt64 = 0
+        let popped: (Option<UInt32>, Queue<UInt32, 64>) = q.pop()
+        if !popped.0.is_some() then
+            break CallGraphReport {
+                cycle_detected: processed < total_nodes,
+                reachable_nodes: total_nodes
+            }
+        end
+        let cur: UInt32 = popped.0.unwrap_or(0)
+        let st0: KahnStepAcc = KahnStepAcc { worklist: popped.1, indeg: indeg }
+        let st1: KahnStepAcc = fold prep.uniq_edges init st0 max_steps 64 |acc, edge|
+            if edge.caller != cur then
+                fold_continue(acc)
+            else
+                let d: UInt32 = acc.indeg.get(edge.callee).unwrap_or(0)
+                if d == 0 then
+                    fold_continue(acc)
+                else
+                    let nd: UInt32 = d - 1
+                    let next_indeg: Map<UInt32, UInt32, 64> = put_deg(acc.indeg, edge.callee, nd)
+                    let next_q: Queue<UInt32, 64> = if nd == 0 then push_u32(acc.worklist, edge.callee) else acc.worklist end
+                    fold_continue(KahnStepAcc { worklist: next_q, indeg: next_indeg })
+                end
+            end
+        end
+        continue(st1.worklist, st1.indeg, processed + 1)
+    end
+end
+
+pure fn pick_plan_err(cur: PlanErrorKind, cand: PlanErrorKind) -> PlanErrorKind
+    match cur
+        PlanOk -> cand
+        _ -> cur
+    end
+end
+
+record LoopScanAcc
+    err: PlanErrorKind
+    worst: UInt64
+    total: UInt64
+end
+
+export decision verify_plan(spec: PlanSpec) -> PlanVerifyReport
+    let init_acc: LoopScanAcc = LoopScanAcc { err: PlanOk, worst: 0, total: 0 }
+    let loop_res: LoopScanAcc = fold spec.loops init init_acc max_steps 64 |acc, lp|
+        if lp.max_steps == 0 then
+            fold_continue(LoopScanAcc { ..acc, err: pick_plan_err(acc.err, PlanZeroBound) })
+        else
+            if lp.max_steps > spec.max_loop_limit then
+                fold_continue(LoopScanAcc { ..acc, err: pick_plan_err(acc.err, PlanBudgetExceeded) })
+            else
+                let next_worst: UInt64 = if lp.max_steps > acc.worst then lp.max_steps else acc.worst end
+                let next_total: UInt64 = acc.total + lp.max_steps
+                let budget_err: PlanErrorKind = if spec.total_budget_steps > 0 && next_total > spec.total_budget_steps then
+                    pick_plan_err(acc.err, PlanBudgetExceeded)
+                else
+                    acc.err
+                end
+                fold_continue(LoopScanAcc { err: budget_err, worst: next_worst, total: next_total })
+            end
+        end
+    end
+    let cg: CallGraphReport = analyze_call_graph(spec.node_count, spec.root_fn, spec.edges)
+    let e1: PlanErrorKind = loop_res.err
+    let e2: PlanErrorKind = if cg.cycle_detected then pick_plan_err(e1, PlanUnboundedRecursion) else e1 end
+    let e3: PlanErrorKind = if !spec.checkpoint_serializable then pick_plan_err(e2, PlanNonSerializableCheckpoint) else e2 end
+    let e4: PlanErrorKind = if !spec.all_matches_exhaustive then pick_plan_err(e3, PlanMissingExhaustiveMatch) else e3 end
+    let e5: PlanErrorKind = pick_plan_err(e4, verify_quorum_bounds(spec.quorum_k, spec.quorum_n))
+    let is_ok: Bool = match e5
+        PlanOk -> true
+        _ -> false
+    end
+    PlanVerifyReport {
+        valid: is_ok,
+        first_error: e5,
+        worst_steps: loop_res.worst,
+        total_steps: loop_res.total,
+        reachable_nodes: cg.reachable_nodes,
+        cycle_detected: cg.cycle_detected
+    }
+end

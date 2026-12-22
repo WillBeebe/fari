@@ -1,6 +1,14 @@
 package emitgo_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -655,4 +663,148 @@ func TestChoiceActorAndOneForAllEpochGuard(t *testing.T) {
 `
 		runGeneratedModuleOffline(t, "p3rework", out.Code, driver)
 	})
+}
+
+func TestEmitGoPayloadedChoiceStructTagAndVet(t *testing.T) {
+	sp := testSpan("choicetag.fari", 10, 1)
+	p := ir.NewProgram("choicetag")
+	evT := ir.TChoice("",
+		ir.VariantDecl{Name: "Reset", Tag: 1, Span: sp},
+		ir.VariantDecl{Name: "Retry", Tag: 2, Fields: []ir.FieldDecl{{Name: "count", Type: ir.TInt64(), Span: sp}}, Span: sp},
+		ir.VariantDecl{Name: "Dispatch", Tag: 3, Fields: []ir.FieldDecl{
+			{Name: "target", Type: ir.TUtf8(1, 64), Span: sp},
+			{Name: "priority", Type: ir.TUInt8(), Span: sp},
+			{Name: "tag", Type: ir.TUtf8(0, 32), JsonName: "custom_tag", Span: sp},
+		}, Span: sp},
+	)
+	p.Types = []ir.TypeDecl{
+		{Name: "ActionEvent", Export: true, Body: evT, Span: sp},
+	}
+	p.Functions = []ir.FuncDecl{
+		{
+			Name: "round_trip_action", Export: true,
+			Params: []ir.ParamDecl{{Name: "a", Type: ir.TNamed("ActionEvent"), Span: sp}},
+			Return: ir.TNamed("ActionEvent"),
+			Body:   ir.EVar("a", ir.TNamed("ActionEvent"), sp),
+			Span:   sp,
+		},
+	}
+
+	out, err := emitgo.Emit(p, emitgo.Options{Package: "choicetag", Target: caps.TargetGoLib})
+	if err != nil {
+		t.Fatalf("Emit failed: %v", err)
+	}
+	assertStdlibOnlyAndGofmt(t, out)
+
+	codeStr := string(out.Code)
+	if strings.Contains(codeStr, `",omitempty"`) {
+		t.Fatalf("generated code contains malformed stray-quote struct tag:\n%s", codeStr)
+	}
+	for _, wantTag := range []string{"`json:\"retry,omitempty\"`", "`json:\"dispatch,omitempty\"`"} {
+		if !strings.Contains(codeStr, wantTag) {
+			t.Fatalf("expected valid Choice struct tag %s in generated code:\n%s", wantTag, codeStr)
+		}
+	}
+
+	// Verify every struct tag across the entire generated AST is strictly well-formed.
+	fset := token.NewFileSet()
+	fileAST, err := parser.ParseFile(fset, "choicetag.go", out.Code, 0)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+	ast.Inspect(fileAST, func(n ast.Node) bool {
+		st, ok := n.(*ast.StructType)
+		if !ok || st.Fields == nil {
+			return true
+		}
+		for _, fld := range st.Fields.List {
+			if fld.Tag == nil {
+				continue
+			}
+			rawTag, err := strconv.Unquote(fld.Tag.Value)
+			if err != nil {
+				t.Fatalf("invalid Go literal struct tag %s: %v", fld.Tag.Value, err)
+			}
+			// reflect.StructTag.Lookup returns ("", false) ONLY on missing or malformed tag syntax.
+			if strings.Contains(rawTag, "json:") {
+				if val, ok := reflect.StructTag(rawTag).Lookup("json"); !ok || val == "" {
+					t.Fatalf("malformed json struct tag %q in emitted code", rawTag)
+				}
+			}
+		}
+		return true
+	})
+
+	// Materialize standalone module and explicitly run offline `go vet` BEFORE `go test -race`.
+	driver := `package choicetag
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestChoiceJSONRoundtrip(t *testing.T) {
+	cases := []ActionEvent{
+		{Tag: "Reset"},
+		{Tag: "Retry", Retry: &ActionEvent_RetryData{Count: 3}},
+		{Tag: "Dispatch", Dispatch: &ActionEvent_DispatchData{Target: "svc-alpha", Priority: 7, Tag: "urgent"}},
+	}
+	for _, want := range cases {
+		raw, err := json.Marshal(want)
+		if err != nil {
+			t.Fatalf("Marshal(%+v): %v", want, err)
+		}
+		var got ActionEvent
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("Unmarshal(%s): %v", string(raw), err)
+		}
+		if got.Tag != want.Tag {
+			t.Fatalf("tag mismatch: got %q, want %q", got.Tag, want.Tag)
+		}
+		if want.Retry != nil && (got.Retry == nil || got.Retry.Count != want.Retry.Count) {
+			t.Fatalf("Retry payload mismatch: got %+v, want %+v", got.Retry, want.Retry)
+		}
+		if want.Dispatch != nil && (got.Dispatch == nil || got.Dispatch.Target != want.Dispatch.Target || got.Dispatch.Priority != want.Dispatch.Priority || got.Dispatch.Tag != want.Dispatch.Tag) {
+			t.Fatalf("Dispatch payload mismatch: got %+v, want %+v", got.Dispatch, want.Dispatch)
+		}
+		echoed := RoundTripAction(got)
+		if echoed.Tag != want.Tag {
+			t.Fatalf("RoundTripAction tag mismatch: got %q, want %q", echoed.Tag, want.Tag)
+		}
+	}
+
+	var bogus ActionEvent
+	if err := json.Unmarshal([]byte(` + "`{\"tag\":\"Bogus\"}`" + `), &bogus); err == nil {
+		t.Fatal("expected bogus Choice tag decode to fail")
+	}
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/choicetagtest\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	pkgDir := filepath.Join(dir, "choicetag")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatalf("mkdir pkgDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "choicetag.go"), out.Code, 0o600); err != nil {
+		t.Fatalf("write choicetag.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "choicetag_driver_test.go"), []byte(driver), 0o600); err != nil {
+		t.Fatalf("write driver test: %v", err)
+	}
+
+	vetCmd := exec.Command("go", "vet", "./...")
+	vetCmd.Dir = dir
+	vetCmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
+	if vetOut, err := vetCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go vet on generated Choice package failed: %v\n%s\n--- source ---\n%s", err, string(vetOut), codeStr)
+	}
+
+	testCmd := exec.Command("go", "test", "-v", "-race", "-count=1", "./...")
+	testCmd.Dir = dir
+	testCmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
+	if testOut, err := testCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test on generated Choice package failed: %v\n%s", err, string(testOut))
+	}
 }
