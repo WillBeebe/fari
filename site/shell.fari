@@ -186,6 +186,15 @@ export stylesheet catena_shell
   rule ".eco-dot-nectere"
     background = "var(--nc)"
   end
+  rule ".eco-dot-cogitamus"
+    background = "#ff8e55"
+  end
+  rule ".eco-dot-memoria"
+    background = "var(--fr-voice)"
+  end
+  rule ".eco-dot-eventum"
+    background = "var(--nc)"
+  end
   rule ".eco-dot-sat"
     background = "var(--fg-dim)"
   end
@@ -252,25 +261,28 @@ export stylesheet catena_shell
     display = "flex"
     align_items = "center"
     justify_content = "space-between"
-    gap = "12px"
-    overflow_x = "auto"
-    scrollbar_width = "none"
-  end
-  rule ".eco-subbar-in::-webkit-scrollbar"
-    display = "none"
+    gap = "16px"
   end
   rule ".eco-subnav"
     display = "flex"
     align_items = "center"
-    gap = "6px"
+    gap = "5px"
+    flex = "1 1 auto"
+    min_width = "0"
+    overflow_x = "auto"
+    scrollbar_width = "none"
+  end
+  rule ".eco-subnav::-webkit-scrollbar"
+    display = "none"
   end
   rule ".eco-subnav a"
-    padding = "4px 10px"
+    padding = "4px 8px"
     border_radius = "var(--radius-xs)"
     font_size = "12px"
     font_weight = "500"
     color = "var(--fg-dim)"
     white_space = "nowrap"
+    flex_shrink = "0"
     border = "1px solid transparent"
     transition = "color 0.14s ease, background 0.14s ease, border-color 0.14s ease"
   end

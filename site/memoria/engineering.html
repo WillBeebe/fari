@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Memoria Engineering Blueprints — DWG CAT-MEM-001..004 · Catena Ecosystem</title>
+  <meta name="description" content="Architectural blueprint schematics for Memoria: SHA-256 count banks and atomic publish, adaptive edge pruning (3B to 308.87M) and async neighborhood clocks, Fari 4 routing and precision policies, and Catena cross-repo advisory boundaries plus memoria-metrics-v1.">
+  <link rel="canonical" href="https://fari.fyi/memoria/engineering.html">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="icon" type="image/png" sizes="128x128" href="./favicon.png">
+  <link rel="shortcut icon" href="./favicon.ico">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./blueprint.css">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body data-root="." data-project="memoria" data-page="engineering" data-world="memoria" data-signature-theme="dark" data-world-mode="native">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header data-catena-shell="header">
+    <nav data-page-nav>
+      <a href="#dwg-01">CAT-MEM-001</a>
+      <a href="#dwg-02">CAT-MEM-002</a>
+      <a href="#dwg-03">CAT-MEM-003</a>
+      <a href="#dwg-04">CAT-MEM-004</a>
+      <a href="#boundaries">Audit Caveats</a>
+    </nav>
+  </header>
+
+  <main id="main" class="eco-main">
+    <section class="hero" aria-labelledby="eng-title">
+      <div style="display:flex;align-items:center;gap:14px;margin-bottom:12px;">
+        <img src="./memoria.svg" width="54" height="54" alt="Memoria moonlit lake emblem" style="border-radius:14px;">
+        <div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <span class="mm-pill">06 · MEMORIA CORE</span>
+            <span class="mm-pill is-sand">4 BLUEPRINT PLATES · DWG CAT-MEM-001..004</span>
+          </div>
+          <div class="mono" style="font-size:12px;color:var(--fg-dim);margin-top:4px;">Content-addressed count banks · Adaptive pruning · Fari 4 routing · Advisory boundary</div>
+        </div>
+      </div>
+      <h1 id="eng-title" class="mm-display" style="font-size:clamp(32px,4.2vw,52px);margin:4px 0 12px;">Memoria Engineering Blueprints</h1>
+      <p class="hero-lead">
+        Exploded architectural schematics of Catena’s core predictive memory engine — from immutable
+        <code>tell-abc-v1</code> SHA-256 count banks and atomic <code>.publishing</code> swaps to <code>3B &rarr; 308.87M</code>
+        adaptive edge pruning, Fari 4 routing/precision rules, and cross-repo advisory boundaries across Nectere,
+        Comlink, Cogitamus, and <code>memoria-metrics-v1</code>. Switch freely across Cyanotype 1954, Vellum Diazo,
+        Mechanics 1962, and Slate CAD.
+      </p>
+      <div class="hero-actions">
+        <a class="mm-btn is-primary" href="#dwg-01">Inspect Plates CAT-MEM-001..004</a>
+        <a class="mm-btn" href="./index.html#forecast-lab">Interactive Precision &amp; Tamper Lab</a>
+        <a class="mm-btn" href="./index.html">&larr; Memoria Overview</a>
+      </div>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-MEM-001: Count Bank, Atomic Publish & Pin-Only Reader          -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-01" aria-labelledby="dwg01-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 01 · Immutable Storage &amp; Content-Addressed Reader</div>
+          <h2 class="section-title mm-display" id="dwg01-h">DWG CAT-MEM-001 — SHA-256 Count Bank, Atomic Publish &amp; Pin-Only Reader</h2>
+          <p class="section-lead">
+            Strict single-pass <code>Contribution</code> decoding, <code>.publishing</code> directory lock +
+            <code>fsync</code> visibility point, and fail-closed <code>bank.Open</code> that never reads mutable
+            <code>&lt;room&gt;/current</code>.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-mem-001" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-001 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 01</span>
+            <span class="bp-plate-title">CAT-MEM-001 · SHA-256 COUNT BANK &amp; PIN-ONLY READER</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-001 SHA-256 Count Bank and Pin-Only Reader">
+              <defs>
+                <pattern id="mem1-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
+                </pattern>
+                <pattern id="mem1-hcross" width="10" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke"/>
+                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.5"/>
+                </pattern>
+                <marker id="mem1-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
+                </marker>
+                <marker id="mem1-arr-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl"/>
+                </marker>
+                <marker id="mem1-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp"/>
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
+              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-001 · CONTENT-ADDRESSED COUNT BANK, ATOMIC PUBLISH &amp; PIN-ONLY READER</text>
+
+              <!-- 01 Learner Packet -->
+              <g data-callout="01"
+                 data-callout-title="01 · Bounded Discrete Learner Packet (bank/learn.go · packet.go)"
+                 data-callout-body="Each contributor records exactly 12 discrete outcomes over 9 contexts x 3 symbols (27 integer cells, sum == 12). Raw histories never leave the learner. Strict single-pass JSON decoding rejects duplicate keys, extra fields, missing fields, null counters, and malformed IDs."
+                 data-callout-cite="shared.fari · bank/learn.go · bank/packet.go"
+                 data-callout-badge="12 EVENTS / PKT">
+                <rect x="40" y="70" width="286" height="156" rx="4" class="bp-box-filled"/>
+                <rect x="40" y="70" width="286" height="26" rx="4" fill="url(#mem1-h45)"/>
+                <line x1="40" y1="96" x2="326" y2="96" class="bp-line"/>
+                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">LEARNER CONTRIBUTION PKT</text>
+                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">{schema, group, id, counts[27]}</text>
+                <text x="54" y="136" class="bp-text-sub" dominant-baseline="central">Index: (3*a + b)*3 + outcome</text>
+                <text x="54" y="156" class="bp-text-sub" dominant-baseline="central">sum(counts) == 12 per writer</text>
+                <text x="54" y="176" class="bp-text-sub" dominant-baseline="central">Rejects dup keys &amp; extra fields</text>
+                <text x="54" y="204" class="bp-text-stamp" dominant-baseline="central">ZERO RAW HISTORIES ON WIRE</text>
+                <g class="bp-callout-pin" transform="translate(310,83)"><circle r="10"/><text>1</text></g>
+              </g>
+
+              <line x1="326" y1="148" x2="378" y2="148" class="bp-wire-nc bp-flow" marker-end="url(#mem1-arr-nc)"/>
+              <text x="352" y="134" class="bp-text-dim" text-anchor="middle">Merge</text>
+
+              <!-- 02 Atomic Publisher -->
+              <g data-callout="02"
+                 data-callout-title="02 · Atomic Publisher &amp; Visibility Point (bank/publish.go)"
+                 data-callout-body="Acquires <room>/.publishing lock, checks expected == current ('memoria: stale base'), checks contributor IDs against sorted <base>.ids ('memoria: duplicate writer', max 1,000,000 writers), fsyncs <sha256>.ids and <sha256>.json, and only last atomically replaces <room>/current. Preview() hashes without disk writes."
+                 data-callout-cite="bank/publish.go · docs/advisory-boundary.md"
+                 data-callout-badge="FSYNC + RENAME">
+                <rect x="380" y="70" width="300" height="156" rx="4" class="bp-box-filled"/>
+                <rect x="380" y="70" width="300" height="26" rx="4" fill="url(#mem1-h45)"/>
+                <line x1="380" y1="96" x2="680" y2="96" class="bp-line"/>
+                <text x="394" y="83" class="bp-text-label" dominant-baseline="central">ATOMIC PUBLISHER (.PUBLISHING)</text>
+                <text x="394" y="116" class="bp-text-mono" dominant-baseline="central">1. Lock .publishing + check base</text>
+                <text x="394" y="136" class="bp-text-mono" dominant-baseline="central">2. Dedup writer IDs vs &lt;base&gt;.ids</text>
+                <text x="394" y="156" class="bp-text-mono" dominant-baseline="central">3. fsync(&lt;sha256&gt;.ids + .json)</text>
+                <text x="394" y="176" class="bp-text-mono" dominant-baseline="central">4. Atomic rename -&gt; current</text>
+                <text x="394" y="204" class="bp-text-stamp" dominant-baseline="central">STALE BASE &amp; DUP WRITER REJECTED</text>
+                <g class="bp-callout-pin" transform="translate(664,83)"><circle r="10"/><text>2</text></g>
+              </g>
+
+              <line x1="680" y1="148" x2="726" y2="148" class="bp-wire-cl bp-flow" marker-end="url(#mem1-arr-cl)"/>
+              <text x="703" y="134" class="bp-text-dim" text-anchor="middle">Store</text>
+
+              <!-- 03 Immutable Snapshot Object -->
+              <g data-callout="03"
+                 data-callout-title="03 · Content-Addressed Immutable Snapshot (tell-abc-v1)"
+                 data-callout-body="Stored at <room>/<64-hex-sha256>.json (<= 4,096 B) paired with <sha256>.ids. Binds schema hash to shared.fari, chains parent via previous, enforces 1 <= writers <= 1,000,000, cell bounds 0..12,000,000, and sum(counts) == 12 * writers."
+                 data-callout-cite="shared.fari · bank/reader.go"
+                 data-callout-badge="<= 4,096 B">
+                <rect x="728" y="70" width="272" height="156" rx="4" class="bp-box-cutaway"/>
+                <rect x="728" y="70" width="272" height="26" rx="4" fill="url(#mem1-h45)"/>
+                <line x1="728" y1="96" x2="1000" y2="96" class="bp-line"/>
+                <text x="742" y="83" class="bp-text-label" dominant-baseline="central">IMMUTABLE &lt;SHA256&gt;.JSON</text>
+                <text x="742" y="116" class="bp-text-mono" dominant-baseline="central">schema: tell-abc-v1-eaf8b3...</text>
+                <text x="742" y="136" class="bp-text-sub" dominant-baseline="central">previous: null | 64-hex parent</text>
+                <text x="742" y="156" class="bp-text-sub" dominant-baseline="central">registry: sha256(sorted .ids)</text>
+                <text x="742" y="176" class="bp-text-sub" dominant-baseline="central">sum(counts) == 12 * writers</text>
+                <text x="742" y="204" class="bp-text-stamp" dominant-baseline="central">IMMUTABLE · CONTENT-ADDRESSED</text>
+                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10"/><text>3</text></g>
+              </g>
+
+              <!-- Wire down from 03 -> 04 (Pin-Only Reader) & 05 (Tamper Reject) -->
+              <path d="M 864 226 L 864 252 L 265 252 L 265 278" class="bp-wire-nc bp-flow" marker-end="url(#mem1-arr-nc)"/>
+              <path d="M 864 252 L 765 252 L 765 278" class="bp-wire-stamp" marker-end="url(#mem1-arr-stamp)"/>
+              <rect x="444" y="243" width="176" height="18" class="bp-box-filled" stroke="none"/>
+              <text x="532" y="252" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">Design B: Pinned Read Only</text>
+
+              <!-- 04 Pin-Only Reader -->
+              <g data-callout="04"
+                 data-callout-title="04 · Independent Pin-Only Reader (bank.Open — Ignores current)"
+                 data-callout-body="bank.Open(fs, room, trustedPin) NEVER reads mutable <room>/current. Bounds file read via io.LimitReader(f, 4097), checks sha256(raw) == trustedPin, round-trips canonical json.Marshal(s) == raw, and computes unit-prior forecasts (count[k]+1)/(n+3) with nil on ties."
+                 data-callout-cite="bank/reader.go · docs/advisory-boundary.md"
+                 data-callout-badge="DESIGN B PIN">
+                <rect x="40" y="280" width="460" height="156" rx="4" class="bp-box-filled"/>
+                <rect x="40" y="280" width="460" height="26" rx="4" fill="url(#mem1-h45)"/>
+                <line x1="40" y1="306" x2="500" y2="306" class="bp-line"/>
+                <text x="54" y="293" class="bp-text-label" dominant-baseline="central">PIN-ONLY READER: BANK.OPEN(FS, ROOM, PIN)</text>
+                <text x="54" y="326" class="bp-text-mono" dominant-baseline="central">io.LimitReader(f, 4097) + sha256(raw) == pin</text>
+                <text x="54" y="346" class="bp-text-mono" dominant-baseline="central">bytes.Equal(json.Marshal(s), raw) canonical check</text>
+                <text x="54" y="366" class="bp-text-sub" dominant-baseline="central">Unit prior: P(k) = (count[k] + 1) / (evidence + 3)</text>
+                <text x="54" y="386" class="bp-text-sub" dominant-baseline="central">Safe under partial rollout &amp; failed retry races</text>
+                <text x="54" y="414" class="bp-text-stamp" dominant-baseline="central">ZERO FALLBACK TO MUTABLE CURRENT</text>
+                <g class="bp-callout-pin" transform="translate(484,293)"><circle r="10"/><text>4</text></g>
+              </g>
+
+              <!-- 05 Tamper / Tie Abstention Gate -->
+              <g data-callout="05"
+                 data-callout-title="05 · Fail-Closed Tamper, Size &amp; Tie Abstention Gate"
+                 data-callout-body="Any altered byte, >4,096 B file, noncanonical key order, wrong room, or wrong schema fails closed before returning counts. Unseen contexts or tied leaders return Prediction == nil (never silently defaulting to 'A'), preserving the caller's authoritative baseline."
+                 data-callout-cite="bank/reader.go · bank/precision.go"
+                 data-callout-badge="FAIL CLOSED">
+                <rect x="530" y="280" width="470" height="156" rx="4" class="bp-box-dashed"/>
+                <rect x="530" y="280" width="470" height="26" rx="4" fill="url(#mem1-hcross)"/>
+                <line x1="530" y1="306" x2="1000" y2="306" class="bp-line"/>
+                <text x="544" y="293" class="bp-text-label" dominant-baseline="central">TAMPER, NONCANONICAL &amp; TIE ABSTENTION</text>
+                <text x="544" y="326" class="bp-text-mono" dominant-baseline="central">Tamper / &gt;4 KiB -&gt; Err digest mismatch</text>
+                <text x="544" y="346" class="bp-text-mono" dominant-baseline="central">Unseen / Tie    -&gt; Forecast.Prediction = nil</text>
+                <text x="544" y="366" class="bp-text-sub" dominant-baseline="central">Never defaults to "A" · Never mutates room state</text>
+                <text x="544" y="386" class="bp-text-sub" dominant-baseline="central">Caller logs unavailable/abstain &amp; keeps baseline</text>
+                <text x="544" y="414" class="bp-text-stamp" dominant-baseline="central">SHA-256 CHECKS INTEGRITY, NOT TRUTH</text>
+                <g class="bp-callout-pin" transform="translate(984,293)"><circle r="10"/><text>5</text></g>
+              </g>
+
+              <!-- 06 Shared Experiment Catalog -->
+              <g data-callout="06"
+                 data-callout-title="06 · Cross-Repo Experiment Catalog (lessons/policy.fari)"
+                 data-callout-body="lessons.Check verifies primary study digests across Memoria, Cogitamus, and Nectere (lessons/records.json) and returns Withhold on missing/mismatched files, cross-room queries, or active holds. A passing benchmark never authorizes live production routing."
+                 data-callout-cite="lessons/catalog.go · lessons/policy.fari · lessons/records.json"
+                 data-callout-badge="LESSONS CHECK">
+                <rect x="40" y="468" width="960" height="108" rx="4" class="bp-box-accent"/>
+                <line x1="40" y1="494" x2="1000" y2="494" class="bp-line"/>
+                <text x="54" y="481" class="bp-text-label" dominant-baseline="central">SHARED EXPERIMENT MEMORY &amp; STUDY AUDIT (LESSONS/POLICY.FARI)</text>
+                <text x="54" y="516" class="bp-text-mono" dominant-baseline="central">make verify -&gt; verifies 416 snapshots, bank/publish/reader, routing tables &amp; lessons catalog</text>
+                <text x="54" y="538" class="bp-text-sub" dominant-baseline="central">Pure Go 1.26 stdlib (zero external deps in go.mod) · Go implementation pinned to Fari 4 sources</text>
+                <text x="54" y="560" class="bp-text-stamp" dominant-baseline="central">ZERO NETWORK · ZERO GPU · ZERO EXTERNAL DEPS</text>
+                <g class="bp-callout-pin" transform="translate(984,481)"><circle r="10"/><text>6</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Bounded Discrete Learner Packet (bank/learn.go · packet.go)</h4>
+            <p data-callout-out="body">Click any assembly above to inspect atomic publication, canonical JSON bounds, and pin-only verification.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">shared.fari · bank/learn.go · packet.go</span>
+            <span class="bp-callout-badge" data-callout-out="badge">12 EVENTS / PKT</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Content-Addressed Snapshot Flow</span>
+          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Immutable Disk Persistence</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Fail-Closed Tamper / Tie Abstention</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">SHA-256 COUNT BANK &amp; PIN-ONLY READER</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-001</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · STORAGE FLOW</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 1 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Footprint</span><span class="bp-tb-stamp">GO 1.26 · 0 DEPS</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-MEM-002: Adaptive Edge Pruning & Sleeping Neighborhoods        -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-02" aria-labelledby="dwg02-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 02 · Sparse Speculation, Pruning &amp; Async Clocks</div>
+          <h2 class="section-title mm-display" id="dwg02-h">DWG CAT-MEM-002 — Adaptive Edge Pruning, Sleeping Neighborhoods &amp; Async Clocks</h2>
+          <p class="section-lead">
+            How Memoria stays asleep <code>99.99442%</code> of the time while cutting graph search from
+            <code>3B &rarr; 308.87M</code> edges (<code>-89.704%</code>), catching <code>999/1,000</code> slowdowns,
+            and finishing <code>4,194,304</code> delayed jobs in <code>76.15%</code> less simulated time.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-mem-002" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-002 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 02</span>
+            <span class="bp-plate-title">CAT-MEM-002 · ADAPTIVE PRUNING &amp; ASYNC NEIGHBORHOODS</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-002 Adaptive Pruning and Sleeping Neighborhoods">
+              <defs>
+                <pattern id="mem2-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
+                </pattern>
+                <marker id="mem2-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
+                </marker>
+                <marker id="mem2-arr-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr"/>
+                </marker>
+                <marker id="mem2-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp"/>
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
+              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-002 · ADAPTIVE EDGE PRUNING, SLEEPING NEIGHBORHOODS &amp; ASYNC CLOCKS</text>
+
+              <!-- 01 Adaptive Pruning Engine -->
+              <g data-callout="01"
+                 data-callout-title="01 · Adaptive Graph Edge Pruning (3B -&gt; 308.87M Edges)"
+                 data-callout-body="Across 1,000 observers on a 4,096-relay ring predicting 1,000 steps ahead (speculate/), adaptive pruning cuts expanded edges from 3,000,000,000 to 308,870,400 (-89.704%) and peak frontier width from 2,001 to 198 while retaining 99.9938% of probability mass on average."
+                 data-callout-cite="speculate/README.md · speculate/results/score.json"
+                 data-callout-badge="-89.704% EDGES">
+                <rect x="40" y="70" width="310" height="164" rx="4" class="bp-box-cutaway"/>
+                <rect x="40" y="70" width="310" height="26" rx="4" fill="url(#mem2-h45)"/>
+                <line x1="40" y1="96" x2="350" y2="96" class="bp-line"/>
+                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">ADAPTIVE EDGE PRUNING</text>
+                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">Edges:    3B -&gt; 308.87M (-89.7%)</text>
+                <text x="54" y="138" class="bp-text-mono" dominant-baseline="central">Frontier: 2,001 -&gt; 198 peak</text>
+                <text x="54" y="160" class="bp-text-mono" dominant-baseline="central">Mass:     99.9938% retained</text>
+                <text x="54" y="182" class="bp-text-sub" dominant-baseline="central">1,000 signals x 1,000 steps</text>
+                <text x="54" y="212" class="bp-text-stamp" dominant-baseline="central">REGIONAL SHARING BEATS LEAF-ONLY</text>
+                <g class="bp-callout-pin" transform="translate(334,83)"><circle r="10"/><text>1</text></g>
+              </g>
+
+              <line x1="350" y1="152" x2="388" y2="152" class="bp-wire-nc bp-flow" marker-end="url(#mem2-arr-nc)"/>
+
+              <!-- 02 Sleeping Observer Wake Gate -->
+              <g data-callout="02"
+                 data-callout-title="02 · Sleeping Observer &amp; Surprise Wake Gate (99.99442% Asleep)"
+                 data-callout-body="An observer stays asleep comparing neighbor progress against a short stored Memoria forecast, spending 99.99442% of simulated observer time asleep (excluding initial forecast/receipt checks). Across 100 sparse simulations it catches 999/1,000 slowdowns with 529 alerts across 99,000 unchanged cases."
+                 data-callout-cite="speculate/README.md · speculate/results/replication.json"
+                 data-callout-badge="99.99442% ASLEEP">
+                <rect x="390" y="70" width="290" height="164" rx="4" class="bp-box-filled"/>
+                <rect x="390" y="70" width="290" height="26" rx="4" fill="url(#mem2-h45)"/>
+                <line x1="390" y1="96" x2="680" y2="96" class="bp-line"/>
+                <text x="404" y="83" class="bp-text-label" dominant-baseline="central">SLEEPING WAKE DETECTOR</text>
+                <text x="404" y="116" class="bp-text-mono" dominant-baseline="central">Asleep:   99.99442% sim time</text>
+                <text x="404" y="138" class="bp-text-mono" dominant-baseline="central">Detected: 999 / 1,000 slowdowns</text>
+                <text x="404" y="160" class="bp-text-mono" dominant-baseline="central">False:    529 / 99,000 unchanged</text>
+                <text x="404" y="182" class="bp-text-sub" dominant-baseline="central">Compares progress vs short pin</text>
+                <text x="404" y="212" class="bp-text-stamp" dominant-baseline="central">ADVISORY RIPPLE ONLY</text>
+                <g class="bp-callout-pin" transform="translate(664,83)"><circle r="10"/><text>2</text></g>
+              </g>
+
+              <line x1="680" y1="152" x2="718" y2="152" class="bp-wire-fr bp-flow" marker-end="url(#mem2-arr-fr)"/>
+
+              <!-- 03 Async Neighborhood Clocks -->
+              <g data-callout="03"
+                 data-callout-title="03 · Asynchronous Per-Neighborhood Evidence Clocks (pulse/)"
+                 data-callout-body="Eliminates global round synchronization by giving every neighborhood its own evidence clock. Across 4,194,304 delayed-service jobs, independent clocks finish in 76.15% less simulated time while keeping the adaptive reader asleep 69.75% of the time at 4.09 tasks/neighborhood/tick."
+                 data-callout-cite="pulse/README.md · fari.fyi/memoria/pulse.html"
+                 data-callout-badge="-76.15% TIME">
+                <rect x="720" y="70" width="280" height="164" rx="4" class="bp-box-filled"/>
+                <rect x="720" y="70" width="280" height="26" rx="4" fill="url(#mem2-h45)"/>
+                <line x1="720" y1="96" x2="1000" y2="96" class="bp-line"/>
+                <text x="734" y="83" class="bp-text-label" dominant-baseline="central">ASYNC EVIDENCE CLOCKS</text>
+                <text x="734" y="116" class="bp-text-mono" dominant-baseline="central">Workload: 4,194,304 jobs</text>
+                <text x="734" y="138" class="bp-text-mono" dominant-baseline="central">Sim Time: -76.15% vs lockstep</text>
+                <text x="734" y="160" class="bp-text-mono" dominant-baseline="central">Reader:   69.75% asleep</text>
+                <text x="734" y="182" class="bp-text-sub" dominant-baseline="central">4.09 tasks / neighborhood / tick</text>
+                <text x="734" y="212" class="bp-text-stamp" dominant-baseline="central">ZERO GLOBAL BARRIER STALL</text>
+                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10"/><text>3</text></g>
+              </g>
+
+              <!-- 04 Recursive 4-Level Neighborhoods & Distant Peer Check -->
+              <g data-callout="04"
+                 data-callout-title="04 · Recursive 4-Level Hierarchy &amp; Distant Peer Surprise Check"
+                 data-callout-body="Before waking the root across a 4-level neighborhood hierarchy, an isolated surprise asks one distant peer (neighborhood/). Across 3,200 scattered slowdowns, distant peer confirmation raised detection from 135 to 3,200 while waking the root in only 5 of 28,800 ordinary windows."
+                 data-callout-cite="neighborhood/README.md · cogitamus/base/neighborhood/"
+                 data-callout-badge="135 -> 3,200">
+                <rect x="40" y="268" width="466" height="164" rx="4" class="bp-box-filled"/>
+                <rect x="40" y="268" width="466" height="26" rx="4" fill="url(#mem2-h45)"/>
+                <line x1="40" y1="294" x2="506" y2="294" class="bp-line"/>
+                <text x="54" y="281" class="bp-text-label" dominant-baseline="central">RECURSIVE 4-LEVEL NEIGHBORHOODS</text>
+                <text x="54" y="314" class="bp-text-mono" dominant-baseline="central">Isolated surprise -&gt; ask 1 distant peer first</text>
+                <text x="54" y="336" class="bp-text-mono" dominant-baseline="central">Scattered slowdowns caught: 135 -&gt; 3,200 / 3,200</text>
+                <text x="54" y="358" class="bp-text-sub" dominant-baseline="central">False root wakes: 5 / 28,800 ordinary windows (0.017%)</text>
+                <text x="54" y="380" class="bp-text-sub" dominant-baseline="central">Each level frozen before training parent hierarchy</text>
+                <text x="54" y="410" class="bp-text-stamp" dominant-baseline="central">SHARED BY COGITAMUS BASE/NEIGHBORHOOD</text>
+                <g class="bp-callout-pin" transform="translate(490,281)"><circle r="10"/><text>4</text></g>
+              </g>
+
+              <!-- 05 Associative Beam & Partner Recall -->
+              <g data-callout="05"
+                 data-callout-title="05 · 12-Path Backtracking Beam &amp; 120-Peer Contact Recall"
+                 data-callout-body="beam/ explores up to 12 paths concurrently and reopens saved branches on contradicting receipts (108/128 paths vs 62 single-choice; 3-path backtracking matches 108). neighborhood/partners/ selects useful contacts from 120 peers on 1,013/1,024 first choices; efficiency/ cuts peer probes by 73%."
+                 data-callout-cite="beam/frontier.fari · neighborhood/partners/ · efficiency/"
+                 data-callout-badge="1,013 / 1,024">
+                <rect x="534" y="268" width="466" height="164" rx="4" class="bp-box-filled"/>
+                <rect x="534" y="268" width="466" height="26" rx="4" fill="url(#mem2-h45)"/>
+                <line x1="534" y1="294" x2="1000" y2="294" class="bp-line"/>
+                <text x="548" y="281" class="bp-text-label" dominant-baseline="central">12-PATH BACKTRACKING BEAM &amp; PEER RECALL</text>
+                <text x="548" y="314" class="bp-text-mono" dominant-baseline="central">beam/frontier.fari: 62 -&gt; 108 / 128 w/ receipts</text>
+                <text x="548" y="336" class="bp-text-mono" dominant-baseline="central">partners/: 1,013 / 1,024 first picks (120 peers)</text>
+                <text x="548" y="358" class="bp-text-sub" dominant-baseline="central">invite/: reusing order saved 96.33% consultations</text>
+                <text x="548" y="380" class="bp-text-sub" dominant-baseline="central">efficiency/: 73% fewer peer tasks vs fixed 128</text>
+                <text x="548" y="410" class="bp-text-stamp" dominant-baseline="central">BOUNDED READ-ONLY PROBE ENGINES</text>
+                <g class="bp-callout-pin" transform="translate(984,281)"><circle r="10"/><text>5</text></g>
+              </g>
+
+              <!-- 06 Honest Scope Bar -->
+              <g data-callout="06"
+                 data-callout-title="06 · Honest Scope of Simulated Metrics"
+                 data-callout-body="Per speculate/README.md, simulated observer sleep (99.99442%) and pruning (-89.704%, just short of the 90% target) exclude separate receipt verification and cache setup and make zero claim about hardware CPU residency, energy, or LLM throughput."
+                 data-callout-cite="speculate/README.md · pulse/README.md"
+                 data-callout-badge="HONEST LIMITS">
+                <rect x="40" y="468" width="960" height="108" rx="4" class="bp-box-accent"/>
+                <line x1="40" y1="494" x2="1000" y2="494" class="bp-line"/>
+                <text x="54" y="481" class="bp-text-label" dominant-baseline="central">SIMULATED SCALE BOUNDARIES &amp; NEGATIVE CONTROLS</text>
+                <text x="54" y="516" class="bp-text-mono" dominant-baseline="central">99.99442% asleep = simulated observer ticks (excludes receipt checks &amp; initial cache build)</text>
+                <text x="54" y="538" class="bp-text-sub" dominant-baseline="central">Adaptive pruning reached -89.704% (reported honestly short of 90% target); shifted history drops to 22/1,000</text>
+                <text x="54" y="560" class="bp-text-stamp" dominant-baseline="central">ALL 8 REPLAY PAGES VERIFIABLE OFFLINE WITH GO 1.26+</text>
+                <g class="bp-callout-pin" transform="translate(984,481)"><circle r="10"/><text>6</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Adaptive Graph Edge Pruning (3B -&gt; 308.87M Edges)</h4>
+            <p data-callout-out="body">Click any assembly to inspect pruning ratios, wake detection, async clocks, and distant-peer consultation.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">speculate/README.md · results/score.json</span>
+            <span class="bp-callout-badge" data-callout-out="badge">-89.704% EDGES</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Pruned Forecast &amp; Wake Signal</span>
+          <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Async Neighborhood Evidence Clock</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Reported Metric Scope Gate</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">ADAPTIVE PRUNING &amp; ASYNC NEIGHBORHOODS</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-002</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · SPARSE GRAPH</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 2 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Pruning</span><span class="bp-tb-stamp">3B -&gt; 308.87M</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-MEM-003: Fari 4 Routing Policies, Precision & Vote Separation  -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-03" aria-labelledby="dwg03-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 03 · Pure Fari 4 Decision Rules &amp; Precision</div>
+          <h2 class="section-title mm-display" id="dwg03-h">DWG CAT-MEM-003 — Fari 4 Routing Policies, Adaptive Precision &amp; Vote Isolation</h2>
+          <p class="section-lead">
+            Exact pure-Fari 4 decision boundaries compiled to Go (<code>Consult</code>, <code>SwitchSource</code>,
+            <code>NextStage</code>, <code>Restart</code>, <code>ContinueTrial</code>), SHA-256-pinned training tables,
+            and strict isolation between observed banks and teacher vote banks.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-mem-003" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-003 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 03</span>
+            <span class="bp-plate-title">CAT-MEM-003 · FARI 4 ROUTING &amp; PRECISION POLICIES</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-003 Fari 4 Routing Policies and Precision">
+              <defs>
+                <pattern id="mem3-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
+                </pattern>
+                <marker id="mem3-arr-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr"/>
+                </marker>
+                <marker id="mem3-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
+              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-003 · FARI 4 ROUTING POLICIES, PINNED TABLES &amp; FORECAST ISOLATION</text>
+
+              <!-- 01 Compiled Fari 4 Routing Predicates -->
+              <g data-callout="01"
+                 data-callout-title="01 · Pure Fari 4 Routing Predicates (routing/policy.fari)"
+                 data-callout-body="Five total, side-effect-free Fari 4 refrains compiled into Go: consult(not same &amp;&amp; wins>=3 &amp;&amp; wins>=2*losses), switch_source(matched &amp;&amp; margin>0 &amp;&amp; lead>=margin), next_stage(streak>=59 -> 2, <=52 -> 1), restart(debt>=18), and continue_trial(hit &amp;&amp; !promoted &amp;&amp; remaining>0)."
+                 data-callout-cite="routing/policy.fari · routing/internal/rules/policy_gen.go"
+                 data-callout-badge="FARI 4 PURE">
+                <rect x="40" y="70" width="466" height="172" rx="4" class="bp-box-cutaway"/>
+                <rect x="40" y="70" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
+                <line x1="40" y1="96" x2="506" y2="96" class="bp-line"/>
+                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">COMPILED FARI 4 ROUTING RULES (POLICY.FARI)</text>
+                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">consult:        !same &amp;&amp; wins&gt;=3 &amp;&amp; wins&gt;=2*loss</text>
+                <text x="54" y="138" class="bp-text-mono" dominant-baseline="central">switch_source:  matched &amp;&amp; margin&gt;0 &amp;&amp; lead&gt;=m</text>
+                <text x="54" y="160" class="bp-text-mono" dominant-baseline="central">next_stage:     streak&gt;=59 -&gt; 2 | &lt;=52 -&gt; 1</text>
+                <text x="54" y="182" class="bp-text-mono" dominant-baseline="central">restart:        debt &gt;= 18 | continue_trial</text>
+                <text x="54" y="218" class="bp-text-stamp" dominant-baseline="central">ZERO EFFECTS ! {} · TYPE-BOUNDED RANGES</text>
+                <g class="bp-callout-pin" transform="translate(490,83)"><circle r="10"/><text>1</text></g>
+              </g>
+
+              <line x1="506" y1="156" x2="532" y2="156" class="bp-wire-fr bp-flow" marker-end="url(#mem3-arr-fr)"/>
+
+              <!-- 02 Pinned Training Tables & Sealed Rounds -->
+              <g data-callout="02"
+                 data-callout-title="02 · SHA-256 Pinned Training Tables &amp; Sealed Probe Rounds"
+                 data-callout-body="routing.LoadTables verifies 4 compiled-in training digests (budget, intrinsic, targeting, adaptive) with zero evaluation rows or hidden calendars loaded. Reader.Open seals all 8 topic choices before any grade arrives; Reader.Resolve rejects stale, altered, or foreign rounds without mutating counters."
+                 data-callout-cite="routing/tables.go · routing/reader.go · routing/ledger.go"
+                 data-callout-badge="SEALED ROUNDS">
+                <rect x="534" y="70" width="466" height="172" rx="4" class="bp-box-filled"/>
+                <rect x="534" y="70" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
+                <line x1="534" y1="96" x2="1000" y2="96" class="bp-line"/>
+                <text x="548" y="83" class="bp-text-label" dominant-baseline="central">PINNED TABLES &amp; SEALED 8-TOPIC ROUNDS</text>
+                <text x="548" y="116" class="bp-text-mono" dominant-baseline="central">4 training JSONs verified by compiled SHA-256</text>
+                <text x="548" y="138" class="bp-text-sub" dominant-baseline="central">Zero eval rows, calendars, or hidden roles loaded</text>
+                <text x="548" y="160" class="bp-text-mono" dominant-baseline="central">Open() seals 8 picks -&gt; Resolve() verifies round</text>
+                <text x="548" y="182" class="bp-text-sub" dominant-baseline="central">Never substitutes false for an unavailable grade</text>
+                <text x="548" y="218" class="bp-text-stamp" dominant-baseline="central">GUARDED SHIFT REQUIRES LOCAL WINDOW (1..32)</text>
+                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10"/><text>2</text></g>
+              </g>
+
+              <!-- 03 Adaptive Precision Policy -->
+              <g data-callout="03"
+                 data-callout-title="03 · Adaptive Minimum-Decimal Precision (precision/policy.fari)"
+                 data-callout-body="Selects the fewest decimal places (0..5) preserving a unique leader while stored counts stay identical. Frozen Qwen3 8B scored 169/256 at 5 decimals and 169/256 with 0-decimal values zero-padded; Fari's direct counter scored 191/256. Unresolvable ties within 5 dp return nil."
+                 data-callout-cite="precision/policy.fari · bank/precision.go · docs/precision.md"
+                 data-callout-badge="0..5 DECIMALS">
+                <rect x="40" y="274" width="466" height="162" rx="4" class="bp-box-filled"/>
+                <rect x="40" y="274" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
+                <line x1="40" y1="300" x2="506" y2="300" class="bp-line"/>
+                <text x="54" y="287" class="bp-text-label" dominant-baseline="central">ADAPTIVE PRECISION (PRECISION/POLICY.FARI)</text>
+                <text x="54" y="320" class="bp-text-mono" dominant-baseline="central">Auto mode: shortest width 0..5 w/ unique leader</text>
+                <text x="54" y="342" class="bp-text-sub" dominant-baseline="central">Same 3 stored counts serve small &amp; high-dp readers</text>
+                <text x="54" y="364" class="bp-text-mono" dominant-baseline="central">Qwen3 8B: 169 (5dp) == 169 (0dp padded)</text>
+                <text x="54" y="386" class="bp-text-sub" dominant-baseline="central">Direct Fari counter: 191 / 256 · Tie -&gt; abstain</text>
+                <text x="54" y="416" class="bp-text-stamp" dominant-baseline="central">SEPARATES INFORMATION FROM EXTRA DIGITS</text>
+                <g class="bp-callout-pin" transform="translate(490,287)"><circle r="10"/><text>3</text></g>
+              </g>
+
+              <!-- 04 Separate Teacher Vote Bank -->
+              <g data-callout="04"
+                 data-callout-title="04 · Separate Teacher Vote Bank (handoff/votes.fari · routing/forecast.go)"
+                 data-callout-body="Teacher forecasts live in an isolated vote bank evaluated via TeacherVotes.Posterior(logits, T), rejecting T<=0, Inf/NaN, or sum(votes)>1,000,000. Across 9,216 14B teacher forecasts -> frozen 8B student, validation jumped 337 -> 828/1,152 (zero vote cell leaves bare student unchanged)."
+                 data-callout-cite="handoff/votes.fari · routing/forecast.go · docs/handoff.md"
+                 data-callout-badge="337 -> 828">
+                <rect x="534" y="274" width="466" height="162" rx="4" class="bp-box-filled"/>
+                <rect x="534" y="274" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
+                <line x1="534" y1="300" x2="1000" y2="300" class="bp-line"/>
+                <text x="548" y="287" class="bp-text-label" dominant-baseline="central">ISOLATED TEACHER VOTE BANK (VOTES.FARI)</text>
+                <text x="548" y="320" class="bp-text-mono" dominant-baseline="central">TeacherVotes.Posterior(logits, T) (sum &lt;= 1M)</text>
+                <text x="548" y="342" class="bp-text-mono" dominant-baseline="central">Bare 8B: 337 | 14B handoff: 828 / 1,152</text>
+                <text x="548" y="364" class="bp-text-sub" dominant-baseline="central">Zero votes {0,0,0} leaves student unchanged</text>
+                <text x="548" y="386" class="bp-text-sub" dominant-baseline="central">Forecasts NEVER enter bank.Learn observed stream</text>
+                <text x="548" y="416" class="bp-text-stamp" dominant-baseline="central">STRICT FORECAST / OBSERVATION FIREWALL</text>
+                <g class="bp-callout-pin" transform="translate(984,287)"><circle r="10"/><text>4</text></g>
+              </g>
+
+              <!-- 05 10,000-Round Horizon & Adaptive Blend Summary -->
+              <g data-callout="05"
+                 data-callout-title="05 · Long-Run Horizon, Renewal &amp; Adaptive Curiosity Controls"
+                 data-callout-body="Across 10,000 rounds with 16 hidden shifts: stopping probes after 96 rounds beat no-probe (78.73% vs 78.50%), renewal alarm hit 83.21%, intrinsic curiosity adopted 1,085/3,746 quiet improvers, and adaptive curiosity added +47,305 correct forecasts across 256 two-switch networks."
+                 data-callout-cite="budget/long-run.md · renewal/ · intrinsic/ · adaptive/"
+                 data-callout-badge="10K ROUNDS">
+                <rect x="40" y="468" width="960" height="108" rx="4" class="bp-box-accent"/>
+                <line x1="40" y1="494" x2="1000" y2="494" class="bp-line"/>
+                <text x="54" y="481" class="bp-text-label" dominant-baseline="central">LONG-HORIZON SHIFT &amp; ADAPTIVE CURIOSITY BENCHMARKS (10,000 ROUNDS)</text>
+                <text x="54" y="516" class="bp-text-mono" dominant-baseline="central">Horizon: 78.73% vs 78.50% | Renewal (16 shifts): 83.21% vs 76.18% | Intrinsic: 1,085/3,746</text>
+                <text x="54" y="538" class="bp-text-sub" dominant-baseline="central">Adaptive curiosity: +47,305 forecasts over best fixed blend across 256 dual-switch networks · Domain links: 1,937/2,048</text>
+                <text x="54" y="560" class="bp-text-stamp" dominant-baseline="central">ALL POLICIES REWRITTEN IN PURE GO + FARI 4 (ZERO PYTHON CORE)</text>
+                <g class="bp-callout-pin" transform="translate(984,481)"><circle r="10"/><text>5</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Pure Fari 4 Routing Predicates (routing/policy.fari)</h4>
+            <p data-callout-out="body">Click any assembly to inspect pure Fari 4 predicates, SHA-256 training tables, and vote-bank isolation.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">routing/policy.fari · policy_gen.go</span>
+            <span class="bp-callout-badge" data-callout-out="badge">FARI 4 PURE</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Pure Fari 4 Compiled Policy</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Forecast / Observation Firewall</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">FARI 4 ROUTING &amp; PRECISION POLICIES</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-003</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · POLICY RULES</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 3 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rules</span><span class="bp-tb-stamp">FARI 4 -&gt; GO</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-MEM-004: Advisory Boundary, Metrics & Catena Integrations      -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-04" aria-labelledby="dwg04-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 04 · Ecosystem Advisory Boundary &amp; Durable Metrics</div>
+          <h2 class="section-title mm-display" id="dwg04-h">DWG CAT-MEM-004 — Catena Authority Boundary, Durable Metrics &amp; Core Integrations</h2>
+          <p class="section-lead">
+            How Memoria plugs into <strong>Nectere</strong>, <strong>Comlink</strong>, and <strong>Cogitamus</strong>
+            while leaving cryptographic authority untouched in <strong>Nexum</strong>, <strong>Fides</strong>, and
+            <strong>Speculum</strong>, plus the driver-free <code>memoria-metrics-v1</code> ledger contract.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-mem-004" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-004 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 04</span>
+            <span class="bp-plate-title">CAT-MEM-004 · ECOSYSTEM BOUNDARY &amp; METRICS V1</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-004 Ecosystem Advisory Boundary and Metrics">
+              <defs>
+                <pattern id="mem4-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
+                </pattern>
+                <pattern id="mem4-hcross" width="10" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke"/>
+                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.5"/>
+                </pattern>
+                <marker id="mem4-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
+                </marker>
+                <marker id="mem4-arr-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl"/>
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
+              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-004 · CATENA ADVISORY BOUNDARY, DURABLE METRICS V1 &amp; CORE INTEGRATIONS</text>
+
+              <!-- 01 Untouched Cryptographic Authority Plane -->
+              <g data-callout="01"
+                 data-callout-title="01 · Untouched Cryptographic Authority Plane (Nexum · Fides · Speculum · Comlink)"
+                 data-callout-body="Memoria has ZERO write or approval access to Nexum TaskLeases, WitnessReviews, Accords, Fides standing ledgers, Speculum reproducible build capsules, or Comlink X25519/Ed25519 admission policies."
+                 data-callout-cite="docs/advisory-boundary.md §1-2"
+                 data-callout-badge="ZERO AUTHORITY">
+                <rect x="40" y="68" width="960" height="84" rx="4" class="bp-box-dashed"/>
+                <rect x="40" y="68" width="960" height="24" rx="4" fill="url(#mem4-hcross)"/>
+                <line x1="40" y1="92" x2="1000" y2="92" class="bp-line"/>
+                <text x="54" y="80" class="bp-text-label" dominant-baseline="central">CRYPTOGRAPHIC AUTHORITY PLANE (STRICTLY UNTOUCHED BY MEMORIA)</text>
+                <text x="54" y="114" class="bp-text-mono" dominant-baseline="central">Nexum (Leases/Witness/Accords) · Fides (Standing) · Speculum (Capsules) · Comlink (E2EE/CallPolicy)</text>
+                <text x="54" y="136" class="bp-text-stamp" dominant-baseline="central">HARD FIREWALL: MEMORIA CANNOT GRANT, REVOKE, SIGN, OR APPROVE</text>
+                <g class="bp-callout-pin" transform="translate(984,80)"><circle r="10"/><text>1</text></g>
+              </g>
+
+              <!-- 02 Nectere Integration -->
+              <g data-callout="02"
+                 data-callout-title="02 · Nectere Advisory Routing (nectere/internal/memrouting)"
+                 data-callout-body="Consumes discrete [0..2] buckets &amp; binary hit outcomes for opt-in domain routing, Fari 4 SwitchSource shift guards, curiosity probes, and mesh partner recall. Crash-hardened SealSnapshot + RecoverLock; ExplicitModelPin and quota gates always take precedence."
+                 data-callout-cite="nectere/internal/memrouting/ · nectere/docs/memoria-routing.md"
+                 data-callout-badge="NECTERE">
+                <rect x="40" y="182" width="292" height="172" rx="4" class="bp-box-filled"/>
+                <rect x="40" y="182" width="292" height="26" rx="4" fill="url(#mem4-h45)"/>
+                <line x1="40" y1="208" x2="332" y2="208" class="bp-line"/>
+                <text x="54" y="195" class="bp-text-label" dominant-baseline="central">NECTERE · MEMROUTING</text>
+                <text x="54" y="228" class="bp-text-mono" dominant-baseline="central">internal/memrouting/snapshot.go</text>
+                <text x="54" y="248" class="bp-text-sub" dominant-baseline="central">Domain routing &amp; shift guard</text>
+                <text x="54" y="268" class="bp-text-sub" dominant-baseline="central">Curiosity probes &amp; partner recall</text>
+                <text x="54" y="288" class="bp-text-sub" dominant-baseline="central">SealSnapshot + RecoverLock crash</text>
+                <text x="54" y="308" class="bp-text-sub" dominant-baseline="central">Subordinate to ExplicitModelPin</text>
+                <text x="54" y="336" class="bp-text-stamp" dominant-baseline="central">DISCRETE BUCKETS ONLY</text>
+                <g class="bp-callout-pin" transform="translate(316,195)"><circle r="10"/><text>2</text></g>
+              </g>
+
+              <!-- 03 Comlink Integration -->
+              <g data-callout="03"
+                 data-callout-title="03 · Comlink Metadata-Only Relay Health (comlink/internal/relayhealth)"
+                 data-callout-body="Ranks relay paths strictly from bounded delivery outcomes (not_submitted, refused, switch_accepted, unknown, call_closed) and latency counters. Rejects any Event.Text, speech, ciphertext, prompts, or peer names before ingestion."
+                 data-callout-cite="comlink/internal/relayhealth/ · comlink/docs/MEMORIA_ROUTING.md"
+                 data-callout-badge="COMLINK">
+                <rect x="374" y="182" width="292" height="172" rx="4" class="bp-box-filled"/>
+                <rect x="374" y="182" width="292" height="26" rx="4" fill="url(#mem4-h45)"/>
+                <line x1="374" y1="208" x2="666" y2="208" class="bp-line"/>
+                <text x="388" y="195" class="bp-text-label" dominant-baseline="central">COMLINK · RELAYHEALTH</text>
+                <text x="388" y="228" class="bp-text-mono" dominant-baseline="central">internal/relayhealth/</text>
+                <text x="388" y="248" class="bp-text-sub" dominant-baseline="central">Bounded delivery.Envelope outcomes</text>
+                <text x="388" y="268" class="bp-text-sub" dominant-baseline="central">Latency &amp; ack-flag ranking only</text>
+                <text x="388" y="288" class="bp-text-sub" dominant-baseline="central">Rejects Event.Text != "" fail-closed</text>
+                <text x="388" y="308" class="bp-text-sub" dominant-baseline="central">Zero speech / ciphertext visibility</text>
+                <text x="388" y="336" class="bp-text-stamp" dominant-baseline="central">ZERO-TRANSCRIPT ISOLATION</text>
+                <g class="bp-callout-pin" transform="translate(650,195)"><circle r="10"/><text>3</text></g>
+              </g>
+
+              <!-- 04 Cogitamus Integration -->
+              <g data-callout="04"
+                 data-callout-title="04 · Cogitamus Vote-Bank Handoff (cogitamus/handoff)"
+                 data-callout-body="Isolated cogitamus-votes-v1 snapshots sealed inside single Ed25519 Fari frames blend with frozen LinearFrozenStudent logits at T=8.0 (+39.41 pp lift). Tampered frames abstain 1,152/1,152 to bare softmax."
+                 data-callout-cite="cogitamus/handoff/ · cogitamus/docs/memoria-handoff.md"
+                 data-callout-badge="COGITAMUS">
+                <rect x="708" y="182" width="292" height="172" rx="4" class="bp-box-filled"/>
+                <rect x="708" y="182" width="292" height="26" rx="4" fill="url(#mem4-h45)"/>
+                <line x1="708" y1="208" x2="1000" y2="208" class="bp-line"/>
+                <text x="722" y="195" class="bp-text-label" dominant-baseline="central">COGITAMUS · VOTE HANDOFF</text>
+                <text x="722" y="228" class="bp-text-mono" dominant-baseline="central">cogitamus/handoff/blend.go</text>
+                <text x="722" y="248" class="bp-text-sub" dominant-baseline="central">cogitamus-votes-v1 (isolated room)</text>
+                <text x="722" y="268" class="bp-text-sub" dominant-baseline="central">T=8.0 blend: 35.16% -&gt; 74.57%</text>
+                <text x="722" y="288" class="bp-text-sub" dominant-baseline="central">WeightsDigest() locked immutable</text>
+                <text x="722" y="308" class="bp-text-sub" dominant-baseline="central">base/neighborhood recursive check</text>
+                <text x="722" y="336" class="bp-text-stamp" dominant-baseline="central">ZERO WEIGHT MUTATION</text>
+                <g class="bp-callout-pin" transform="translate(984,195)"><circle r="10"/><text>4</text></g>
+              </g>
+
+              <!-- Wires down to 05 Durable Metrics v1 -->
+              <path d="M 186 354 L 186 390" class="bp-wire-nc bp-flow" marker-end="url(#mem4-arr-nc)"/>
+              <path d="M 520 354 L 520 390" class="bp-wire-cl bp-flow" marker-end="url(#mem4-arr-cl)"/>
+              <path d="M 854 354 L 854 390" class="bp-wire-nc bp-flow" marker-end="url(#mem4-arr-nc)"/>
+
+              <!-- 05 Canonical Durable Metrics v1 Contract -->
+              <g data-callout="05"
+                 data-callout-title="05 · Canonical Durable Metrics Frame Contract (memoria/metrics/frame.go)"
+                 data-callout-body="Driver-free Go stdlib package defining schema 'memoria-metrics-v1': strict closed allowlist, <= 16 KiB frame cap, 9 disjoint histogram buckets (count/duration/bytes), 4-bucket Root elapsed/rework tracking (UnknownBucket=3), 366-day max span, and math/bits overflow-checked uint64 merges."
+                 data-callout-cite="metrics/frame.go · metrics/frame_test.go"
+                 data-callout-badge="METRICS V1">
+                <rect x="40" y="392" width="960" height="184" rx="4" class="bp-box-cutaway"/>
+                <rect x="40" y="392" width="960" height="26" rx="4" fill="url(#mem4-h45)"/>
+                <line x1="40" y1="418" x2="1000" y2="418" class="bp-line"/>
+                <text x="54" y="405" class="bp-text-label" dominant-baseline="central">DURABLE METRICS LEDGER CONTRACT (MEMORIA-METRICS-V1 · METRICS/FRAME.GO)</text>
+                <line x1="510" y1="418" x2="510" y2="544" class="bp-line-dim"/>
+                <text x="54" y="442" class="bp-text-mono" dominant-baseline="central">Schema:         "memoria-metrics-v1"</text>
+                <text x="54" y="464" class="bp-text-mono" dominant-baseline="central">MaxFrameBytes:  16 KiB (16 &lt;&lt; 10)</text>
+                <text x="54" y="486" class="bp-text-mono" dominant-baseline="central">Histograms:     9 disjoint buckets (count|dur|bytes)</text>
+                <text x="54" y="508" class="bp-text-mono" dominant-baseline="central">RootBuckets:    4 buckets (idx 3 = UnknownBucket)</text>
+                <text x="54" y="530" class="bp-text-sub" dominant-baseline="central">Driver-free Go stdlib · closed allowlist validation</text>
+
+                <text x="526" y="442" class="bp-text-mono" dominant-baseline="central">MaxElapsedMS:   366 days monotonic span bound</text>
+                <text x="526" y="464" class="bp-text-mono" dominant-baseline="central">Overflow Guard: math/bits.Add64 -&gt; ErrOverflow</text>
+                <text x="526" y="486" class="bp-text-mono" dominant-baseline="central">Errors:         ErrInvalid | ErrSchema | ErrBounds</text>
+                <text x="526" y="508" class="bp-text-sub" dominant-baseline="central">Canonical deterministic JSON + SHA-256 digestable</text>
+                <text x="526" y="530" class="bp-text-sub" dominant-baseline="central">Feeds Catena telemetry without leaking secrets</text>
+
+                <line x1="40" y1="546" x2="1000" y2="546" class="bp-line-dim"/>
+                <text x="54" y="562" class="bp-text-stamp" dominant-baseline="central">FIRST-CLASS CORE MEMORY LAYER (06) ACROSS ALL CATENA 1.0 SITES</text>
+                <g class="bp-callout-pin" transform="translate(984,405)"><circle r="10"/><text>5</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Untouched Cryptographic Authority Plane (Nexum · Fides · Speculum · Comlink)</h4>
+            <p data-callout-out="body">Click any assembly to inspect cross-repo integrations and the canonical memoria-metrics-v1 frame contract.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">docs/advisory-boundary.md §1-2</span>
+            <span class="bp-callout-badge" data-callout-out="badge">ZERO AUTHORITY</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Advisory Snapshot / Metrics Flow</span>
+          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Metadata-Only Transport Signal</span>
+          <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Hard Cryptographic Authority Firewall</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">ECOSYSTEM BOUNDARY &amp; METRICS V1</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-004</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · ECOSYSTEM MAP</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 4 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Invariant</span><span class="bp-tb-stamp">ADVISORY ONLY</span></div>
+        </div>
+      </section>
+    </section>
+
+    <section class="section" id="boundaries" aria-labelledby="bounds-hd">
+      <div class="notice notice-warn">
+        <strong id="bounds-hd">Verification &amp; Operational Limits:</strong>
+        Memoria is experimental software (Apache-2.0) and has not received an independent third-party audit.
+        SHA-256 snapshot pins detect accidental or unauthorized alteration, never publisher authenticity or ground
+        truth. When an environment’s underlying rules shift, stale count snapshots can underperform an unassisted
+        baseline — callers must retain independent verification and evaluate against a no-memory control.
+      </div>
+    </section>
+  </main>
+
+  <footer data-catena-shell="footer"></footer>
+
+  <script src="./ecosystem.js" defer></script>
+</body>
+</html>

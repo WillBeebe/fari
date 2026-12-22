@@ -39,12 +39,21 @@ var listenAssets = []string{
 
 var memoriaAssets = []string{
 	"memoria/index.html",
+	"memoria/engineering.html",
+	"memoria/tokens.css",
+	"memoria/shell.css",
+	"memoria/blueprint.css",
+	"memoria/style.css",
+	"memoria/ecosystem.js",
+	"memoria/site.js",
 	"memoria/memoria.svg",
 	"memoria/identity.css",
 	"memoria/identity.js",
 	"memoria/device-dark.svg",
 	"memoria/device-light.svg",
 	"memoria/favicon.svg",
+	"memoria/favicon.png",
+	"memoria/favicon.ico",
 	"memoria/replay.html",
 	"memoria/pulse.html",
 	"memoria/speculate.html",
@@ -59,13 +68,11 @@ var assets = buildAssetsList()
 var textAssets = buildTextAssetsList()
 
 func buildAssetsList() []string {
-	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+20)
+	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+26)
 	out = append(out, playerAssets...)
 	out = append(out, listenAssets...)
 	out = append(out, memoriaAssets...)
 	out = append(out,
-		"memoria/favicon.png",
-		"memoria/favicon.ico",
 		"listen/classic.m4a",
 		"listen/symphony.m4a",
 		"listen/voices.m4a",
@@ -79,17 +86,17 @@ func buildAssetsList() []string {
 		"index.html",
 		"engineering.html",
 		"style.css",
-		"site.js",
 		"identity.css",
+		"site.js",
 		"identity.js",
-		"device-dark.svg",
-		"device-light.svg",
 		"tokens.css",
 		"shell.css",
 		"blueprint.css",
 		"ecosystem.js",
 		"agents.md",
 		"logo.svg",
+		"device-dark.svg",
+		"device-light.svg",
 		"favicon.svg",
 		"favicon.png",
 		"favicon.ico",
@@ -101,16 +108,20 @@ func buildAssetsList() []string {
 }
 
 func buildTextAssetsList() []string {
-	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+12)
+	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+18)
 	out = append(out, playerAssets...)
 	out = append(out, listenAssets...)
-	out = append(out, memoriaAssets...)
+	for _, name := range memoriaAssets {
+		if !strings.HasSuffix(name, ".png") && !strings.HasSuffix(name, ".ico") {
+			out = append(out, name)
+		}
+	}
 	out = append(out,
 		"index.html",
 		"engineering.html",
 		"style.css",
-		"site.js",
 		"identity.css",
+		"site.js",
 		"identity.js",
 		"device-dark.svg",
 		"device-light.svg",
@@ -167,7 +178,7 @@ var (
 	workloadRE  = regexp.MustCompile(`(?s)^\s*window\.FARI_WORKLOAD\s*=\s*(.+?)\s*;?\s*$`)
 	prototypeRE = regexp.MustCompile(`(?i)~/repos/|/tmp/|ecosystem-mocks|DESIGN_SYSTEM\.md|fairi\.fyi|fari-perf|\.\./shared/|\.\./catena/`)
 	ecoNavRE    = regexp.MustCompile(`(?s)<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>`)
-	ecoRailRE   = regexp.MustCompile(`(?s)Catena.*?Comlink.*?Nexum.*?Fari.*?Nectere`)
+	ecoRailRE   = regexp.MustCompile(`(?s)Catena.*?Nectere.*?Cogitamus.*?Fari.*?Comlink.*?Nexum.*?Memoria.*?Eventum`)
 	htmlIDRE    = regexp.MustCompile(`\bid="([^"]+)"`)
 	htmlNoQuot  = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 )
@@ -619,7 +630,7 @@ func checkSurfaces(root string) error {
 	}
 	railMatch := ecoNavRE.FindStringSubmatch(index)
 	if len(railMatch) < 2 || !ecoRailRE.MatchString(railMatch[1]) {
-		return errors.New("index.html ecosystem rail must list Catena, Comlink, Nexum, Fari, Nectere in order")
+		return errors.New("index.html ecosystem rail must list Catena, Nectere, Cogitamus, Fari, Comlink, Nexum, Memoria, Eventum in order")
 	}
 
 	for _, name := range textAssets {

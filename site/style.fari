@@ -302,6 +302,15 @@ export stylesheet fari_style
   rule ".eco-dot-nectere"
     background = "var(--nc)"
   end
+  rule ".eco-dot-cogitamus"
+    background = "#ff8e55"
+  end
+  rule ".eco-dot-memoria"
+    background = "var(--voice-b)"
+  end
+  rule ".eco-dot-eventum"
+    background = "var(--nc)"
+  end
   rule ".top-actions"
     display = "flex"
     align_items = "center"
@@ -1685,6 +1694,9 @@ export stylesheet fari_style
     gap = "12px 18px"
     font_size = "12px"
     color = "var(--dim)"
+  end
+  rule "footer .network"
+    flex_wrap = "wrap"
   end
   rule ".footer-right"
     display = "inline-flex"

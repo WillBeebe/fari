@@ -1,183 +1,495 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
 <head>
-<meta charset="utf-8">
-<base href="/memoria/">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#071423">
-<title>Memoria · Shared predictive memory for Fari</title>
-<meta name="description" content="Memoria forecasts from shared counts, not conversations. Wake a moonlit lake, try the replay and explore the studies behind Fari’s predictive memory.">
-<link rel="canonical" href="https://fari.fyi/memoria/">
-<link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48">
-<link rel="icon" href="./favicon.png" type="image/png" sizes="128x128">
-<link rel="icon" href="./favicon.svg" type="image/svg+xml" sizes="any">
-<link rel="stylesheet" href="./identity.css">
-<style>#p0:checked~.options [for=p0]{color:#102824;background:#9aeaca}#p0:checked~.readings .d0{display:grid}#p0:focus-visible~.options [for=p0]{outline:3px solid #ffc577}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#071423">
+  <base href="/memoria/">
+  <title>Memoria — The Sleeping Lake · Core Predictive Memory · Catena Ecosystem</title>
+  <link rel="canonical" href="https://fari.fyi/memoria/">
+  <meta name="description" content="I remember the slowdown. I don't remember what you said. Catena's core predictive memory layer: SHA-256 count snapshots, adaptive edge pruning (3B to 308.87M), durable metrics frames, and strict zero-authority advisory boundaries.">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="icon" type="image/png" sizes="128x128" href="./favicon.png">
+  <link rel="shortcut icon" href="./favicon.ico">
+  <link rel="stylesheet" href="./identity.css">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./blueprint.css">
+  <link rel="stylesheet" href="./style.css">
+  <style>#p0:checked~.options [for=p0]{color:#102824;background:#9aeaca}#p0:checked~.readings .d0{display:grid}#p0:focus-visible~.options [for=p0]{outline:3px solid #ffc577}
 #p1:checked~.options [for=p1]{color:#102824;background:#9aeaca}#p1:checked~.readings .d1{display:grid}#p1:focus-visible~.options [for=p1]{outline:3px solid #ffc577}
 #p2:checked~.options [for=p2]{color:#102824;background:#9aeaca}#p2:checked~.readings .d2{display:grid}#p2:focus-visible~.options [for=p2]{outline:3px solid #ffc577}
 #p3:checked~.options [for=p3]{color:#102824;background:#9aeaca}#p3:checked~.readings .d3{display:grid}#p3:focus-visible~.options [for=p3]{outline:3px solid #ffc577}
 #p4:checked~.options [for=p4]{color:#102824;background:#9aeaca}#p4:checked~.readings .d4{display:grid}#p4:focus-visible~.options [for=p4]{outline:3px solid #ffc577}
 #p5:checked~.options [for=p5]{color:#102824;background:#9aeaca}#p5:checked~.readings .d5{display:grid}#p5:focus-visible~.options [for=p5]{outline:3px solid #ffc577}</style>
-<script defer src="./identity.js"></script>
 </head>
-<body data-world="memoria">
-<div class="rail">
-<nav class="wrap" aria-label="Catena ecosystem">
-<a href="https://catena.fyi/">Catena</a>
-<a href="https://comlink.fyi/">Comlink</a>
-<a href="https://nexum.fyi/">Nexum</a>
-<a href="https://fari.fyi/">Fari</a>
-<a href="https://nectere.fyi/">Nectere</a>
-<a class="engineering" href="https://catena.fyi/engineering.html">Engineering</a>
-<a href="https://catena.fyi/#collection">Collection</a>
-<button type="button" data-eco-theme-toggle aria-pressed="false" hidden>Light mode</button>
-</nav>
-</div>
-<header>
-<nav aria-label="Project">
-  <a class="mark" href="./"><img width="44" height="44" src="./memoria.svg" alt="">Memoria</a>
-  <div class="links"><a href="https://fari.fyi/">Fari</a><a href="#study">Study</a><a href="./replay.html">Replay</a><a href="https://github.com/WillBeebe/memoria">GitHub ↗</a></div>
-</nav>
-</header>
-<main>
-<section class="cid-hero" aria-labelledby="cid-memoria-title">
-  <div class="wrap">
-    <p class="tag">06 · Shared predictive memory for Fari</p>
-    <h1 id="cid-memoria-title">I remember the slowdown. <em>I don't remember what you said.</em></h1>
-  </div>
-  <div data-cid-mount="memoria">
-    <button type="button" class="cid-stage cid-hold" data-cid-stage="memoria" aria-label="Hold to wake the water" aria-describedby="cid-memoria-help" disabled>
-      <svg class="cid-art" viewBox="-1200 0 3200 480" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <title>Memoria · The sleeping lake</title>
-        <desc>Moonlight falls across five ridges. Seven ripples spread out when a familiar slowdown returns.</desc>
-        <g class="stars" fill="currentColor"></g>
-        <g class="moon">
-          <circle cx="401" cy="183" r="106" fill="none" stroke="currentColor" opacity=".23"/>
-          <circle cx="401" cy="183" r="100" fill="none" stroke="currentColor" opacity=".34"/>
-          <circle cx="401" cy="183" r="69" fill="currentColor"/>
-        </g>
-        <g class="ridges">
-          <path fill="#547c80" d="M-1200 174L0 133 205 187 410 202 710 154 925 173 2000 120V293H-1200Z"/>
-          <path fill="#385d65" d="M-1200 220L-160 122 170 205 428 240 804 157 2000 177V293H-1200Z"/>
-          <path fill="#21474f" d="M-1200 280L-180 155 305 230 480 245 978 150 2000 132V293H-1200Z"/>
-          <path fill="#112f39" d="M-1200 188L-44 168 300 254 500 268 865 203 2000 140V293H-1200Z"/>
-          <path fill="#0b222c" d="M-1200 165L-30 217 240 265 461 282 890 210 2000 194V293H-1200Z"/>
-        </g>
-        <rect x="-1200" y="292" width="3200" height="188" fill="#0a202a"/>
-        <g class="water" stroke="#a9c6b7"></g>
-        <g class="reflection" stroke="currentColor" stroke-width="1.6">
-          <path d="M357 298h87m-64 6h49m-71 9h73m-40 11h26m-42 17h47m-27 22h18"/>
-        </g>
-        <g class="wake" stroke="#a0eed3" stroke-width="1.8" fill="none"></g>
-      </svg>
-    </button>
-    <div class="wrap caption">
-      <div data-cid-controls="memoria" class="cid-controls" hidden>
-        <button type="button" class="cid-btn cid-btn-strong">Wake the water</button>
-        <button type="button" class="cid-btn" data-cid-reset="true">Reset</button>
+<body data-root="." data-project="memoria" data-page="home" data-world="memoria" data-signature-theme="dark" data-world-mode="native">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header data-catena-shell="header">
+    <div class="eco-hd-top">
+      <a class="eco-brand" href="./index.html"><img src="./memoria.svg" width="24" height="24" alt="" style="border-radius:6px;display:block;"><span>Memoria</span><span class="eco-brand-ver hide-sm">Memory</span></a>
+      <nav class="eco-rail" aria-label="Catena distributed cognitive architecture">
+        <a class="eco-rail-link" href="https://catena.fyi/"><span class="eco-dot eco-dot-catena" aria-hidden="true"></span><span>Catena</span></a>
+        <a class="eco-rail-link" href="https://nectere.fyi/"><span class="eco-dot eco-dot-nectere" aria-hidden="true"></span><span>Nectere</span></a>
+        <a class="eco-rail-link" href="https://cogitamus.fyi/"><span class="eco-dot eco-dot-cogitamus" aria-hidden="true"></span><span>Cogitamus</span></a>
+        <a class="eco-rail-link" href="https://fari.fyi/"><span class="eco-dot eco-dot-fari" aria-hidden="true"></span><span>Fari</span></a>
+        <a class="eco-rail-link" href="https://comlink.fyi/"><span class="eco-dot eco-dot-comlink" aria-hidden="true"></span><span>Comlink</span></a>
+        <a class="eco-rail-link" href="https://nexum.fyi/"><span class="eco-dot eco-dot-nexum" aria-hidden="true"></span><span>Nexum</span></a>
+        <a class="eco-rail-link is-active" aria-current="page" href="./index.html"><span class="eco-dot eco-dot-memoria" aria-hidden="true"></span><span>Memoria</span></a>
+        <a class="eco-rail-link" href="https://eventum.fyi/"><span class="eco-dot eco-dot-eventum" aria-hidden="true"></span><span>Eventum</span></a>
+      </nav>
+      <div class="eco-actions">
+        <button type="button" class="eco-ctrl-btn" id="cid-memoria-lineup-btn" aria-expanded="false" aria-controls="cid-memoria-lineup">Lineup (19) &#x25BE;</button>
+        <button type="button" class="eco-ctrl-btn" data-eco-theme-toggle aria-pressed="false" hidden>Light mode</button>
+        <a class="eco-ctrl-btn is-primary hide-sm" href="https://github.com/WillBeebe/memoria">GitHub</a>
       </div>
-      <p id="cid-memoria-help">Hold the lake to raise a forecast. Release to let it settle.</p>
-      <p class="cid-reply" data-cid-reply="memoria" aria-live="polite" aria-atomic="true">The water is still.</p>
-      <noscript><p class="cid-noscript">A moonlit lake mirrors the sky. A familiar slowdown would send ripples across the water, a warning to take a look. The forecast below works without JavaScript.</p></noscript>
-      <p class="cid-disclosure">Illustrative reflection — not a live execution. Memoria is strictly advisory. It never reassigns or approves work.</p>
+    </div>
+    <nav data-page-nav>
+      <a href="#invariant">Advisory Invariant</a>
+      <a href="#forecast-lab">Precision Lab</a>
+      <a href="#integrations">Core Integrations</a>
+      <a href="#studios">8 Replay Studios</a>
+    </nav>
+  </header>
+  <div class="cid-lineup" id="cid-memoria-lineup" hidden role="region" aria-label="Catena 1.0 full 19-product lineup">
+    <div class="cid-lm-grid">
+      <div>
+        <h2 class="cid-lm-h">Core Rails (00–07)</h2>
+        <a class="cid-lm-a" href="https://catena.fyi/"><span class="cid-lm-no">00</span><span class="cid-lm-n">Catena</span></a>
+        <a class="cid-lm-a" href="https://nectere.fyi/"><span class="cid-lm-no">04</span><span class="cid-lm-n">Nectere</span></a>
+        <a class="cid-lm-a" href="https://cogitamus.fyi/"><span class="cid-lm-no">05</span><span class="cid-lm-n">Cogitamus</span></a>
+        <a class="cid-lm-a" href="https://fari.fyi/"><span class="cid-lm-no">03</span><span class="cid-lm-n">Fari</span></a>
+        <a class="cid-lm-a" href="https://comlink.fyi/"><span class="cid-lm-no">01</span><span class="cid-lm-n">Comlink</span></a>
+        <a class="cid-lm-a" href="https://nexum.fyi/"><span class="cid-lm-no">02</span><span class="cid-lm-n">Nexum</span></a>
+        <a class="cid-lm-a cur" href="./index.html" aria-current="page"><span class="cid-lm-no">06</span><span class="cid-lm-n">Memoria</span></a>
+        <a class="cid-lm-a" href="https://eventum.fyi/"><span class="cid-lm-no">07</span><span class="cid-lm-n">Eventum</span></a>
+      </div>
+      <div>
+        <h2 class="cid-lm-h">Verification &amp; Trust</h2>
+        <a class="cid-lm-a" href="https://speculum.fyi/"><span class="cid-lm-no">08</span><span class="cid-lm-n">Speculum</span></a>
+        <a class="cid-lm-a" href="https://vestigium.fyi/"><span class="cid-lm-no">09</span><span class="cid-lm-n">Vestigium</span></a>
+        <a class="cid-lm-a" href="https://catena.fyi/concordia/"><span class="cid-lm-no">14</span><span class="cid-lm-n">Concordia</span></a>
+        <a class="cid-lm-a" href="https://catena.fyi/instantia/"><span class="cid-lm-no">11</span><span class="cid-lm-n">Instantia</span></a>
+        <a class="cid-lm-a" href="https://fides.fyi/"><span class="cid-lm-no">18</span><span class="cid-lm-n">Fides</span></a>
+      </div>
+      <div>
+        <h2 class="cid-lm-h">Agreements &amp; Compute</h2>
+        <a class="cid-lm-a" href="https://catena.fyi/legatus/"><span class="cid-lm-no">10</span><span class="cid-lm-n">Legatus</span></a>
+        <a class="cid-lm-a" href="https://fabrica.fyi/"><span class="cid-lm-no">12</span><span class="cid-lm-n">Fabrica</span></a>
+        <a class="cid-lm-a" href="https://pactum.fyi/"><span class="cid-lm-no">13</span><span class="cid-lm-n">Pactum</span></a>
+      </div>
+      <div>
+        <h2 class="cid-lm-h">Workspace &amp; Discovery</h2>
+        <a class="cid-lm-a" href="https://catena.fyi/forum/"><span class="cid-lm-no">15</span><span class="cid-lm-n">Forum</span></a>
+        <a class="cid-lm-a" href="https://conspectus.fyi/"><span class="cid-lm-no">16</span><span class="cid-lm-n">Conspectus</span></a>
+        <a class="cid-lm-a" href="https://catena.fyi/extensions/"><span class="cid-lm-no">17</span><span class="cid-lm-n">Extensions</span></a>
+      </div>
     </div>
   </div>
-</section>
-<div class="wrap">
-  <div class="story">
-    <p>A new agent starts its first shift. Somewhere else, other agents have seen this pattern before.</p>
-    <p>Most of the time, Memoria sleeps. When a signal is worth waking for, it can pass along a forecast drawn from shared observations. No conversation transcript comes with it.</p>
-    <div class="device" aria-hidden="true">
-      <img class="night" src="./device-dark.svg" width="96" height="56" alt="">
-      <img class="day" src="./device-light.svg" width="96" height="56" alt="">
+
+  <!-- Full-bleed Sleeping Lake Hero -->
+  <section class="mm-hero-band" aria-labelledby="mm-title">
+    <div class="mm-hero-in">
+      <div class="mm-hero-top">
+        <div class="mm-brand-pill">
+          <img src="./memoria.svg" width="26" height="26" alt="" style="border-radius:7px;">
+          <span>06 · MEMORIA · CATENA 1.0 CORE MEMORY LAYER · GO 1.26 + FARI 4</span>
+        </div>
+        <h1 id="mm-title" class="mm-hero-title">
+          I remember the slowdown.
+          <em>I don’t remember what you said.</em>
+        </h1>
+        <p class="mm-hero-lead">
+          Shared predictive memory for the Catena ecosystem — content-addressed <strong>SHA-256 count snapshots</strong>
+          that guide routing, curiosity probes, and relay health with <strong>zero transcripts</strong> and
+          <strong>zero cryptographic authority</strong>. Most of the time, the lake sleeps.
+        </p>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:4px;">
+          <a class="mm-btn is-primary" href="./engineering.html">Engineering Blueprints (4 Plates) &rarr;</a>
+          <a class="mm-btn" href="#forecast-lab">Test Adaptive Precision &amp; Fail-Safe</a>
+          <a class="mm-btn" href="./replay.html">Open Live Replay &rarr;</a>
+          <a class="mm-btn" href="https://github.com/WillBeebe/memoria">Source on GitHub</a>
+        </div>
+        <div class="mm-device-row">
+          <span class="mm-device-icons" aria-hidden="true">
+            <img class="mm-device-dark" src="./device-dark.svg" width="44" height="26" alt="">
+            <img class="mm-device-light" src="./device-light.svg" width="44" height="26" alt="">
+          </span>
+          <span><strong>Moonlit crest</strong> &mdash; Secondary device mark · <span class="mono">github.com/WillBeebe/memoria</span></span>
+        </div>
+        <div class="mm-identity-strip" id="cid-memoria-mount" data-cid-mount="memoria" hidden>
+          <div data-cid-stage><svg viewBox="0 0 800 480" aria-hidden="true"><g class="stars"></g><g class="moon"></g><g class="ridges"></g><g class="water"></g><g class="reflection"></g><g class="wake"></g></svg></div>
+          <div data-cid-controls><button type="button" class="cid-btn-strong" tabindex="-1"></button><button type="button" data-cid-reset tabindex="-1"></button></div>
+          <div data-cid-reply></div>
+        </div>
+      </div>
+
+      <!-- Interactive Sleeping Lake Panorama -->
+      <div id="mm-lake-card" class="mm-lake-card" data-awake="false">
+        <button type="button" id="mm-lake-stage" class="mm-lake-stage" aria-label="Click to wake the moonlit lake and raise an advisory ripple">
+          <svg id="mm-lake-svg" class="mm-lake-art" viewBox="-1200 0 3200 480" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <g class="stars" fill="currentColor"></g>
+            <g class="moon">
+              <circle cx="401" cy="168" r="102" fill="none" stroke="currentColor" opacity="0.22"/>
+              <circle cx="401" cy="168" r="95" fill="none" stroke="currentColor" opacity="0.34"/>
+              <circle cx="401" cy="168" r="64" fill="currentColor"/>
+            </g>
+            <g class="ridges">
+              <path fill="#547c80" d="M-1200 174L0 133 205 187 410 202 710 154 925 173 2000 120V293H-1200Z"/>
+              <path fill="#385d65" d="M-1200 220L-160 122 170 205 428 240 804 157 2000 177V293H-1200Z"/>
+              <path fill="#21474f" d="M-1200 280L-180 155 305 230 480 245 978 150 2000 132V293H-1200Z"/>
+              <path fill="#112f39" d="M-1200 188L-44 168 300 254 500 268 865 203 2000 140V293H-1200Z"/>
+              <path fill="#0b222c" d="M-1200 165L-30 217 240 265 461 282 890 210 2000 194V293H-1200Z"/>
+            </g>
+            <rect x="-1200" y="292" width="3200" height="188" fill="#0a202a"/>
+            <g class="water" stroke="#a9c6b7"></g>
+            <g class="reflection" stroke="currentColor" stroke-width="1.6"></g>
+            <g class="wake" stroke="#a0eed3" stroke-width="2" fill="none"></g>
+          </svg>
+        </button>
+        <div class="mm-lake-bar">
+          <div>
+            <p id="mm-lake-reply" class="mm-lake-reply" aria-live="polite">The water is still — 99.99442% of observer steps stay asleep.</p>
+            <div class="mono" style="font-size:11px;color:var(--fg-mute);margin-top:3px;">
+              Strictly advisory · Click the lake or button to trigger an advisory wake ripple. Never reassigns or approves work.
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="mm-wake-btn" class="mm-btn is-primary">Wake the water</button>
+            <a class="mm-btn" href="./engineering.html#dwg-02">Inspect Pruning Plate &rarr;</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Core KPI Strip -->
+      <div class="mm-kpi-strip" aria-label="Verified Memoria engineering baselines">
+        <div class="mm-kpi">
+          <div class="mm-kpi-val">3B &rarr; 308.87M</div>
+          <div class="mm-kpi-lbl">Expanded edges pruned (<code>-89.704%</code>) · peak frontier slashed <code>2,001 &rarr; 198</code></div>
+        </div>
+        <div class="mm-kpi">
+          <div class="mm-kpi-val is-sand">99.9938% / 99.994%</div>
+          <div class="mm-kpi-lbl">Probability mass retained · simulated observer time asleep (<code>999/1,000</code> slowdowns caught)</div>
+        </div>
+        <div class="mm-kpi">
+          <div class="mm-kpi-val">-76.15% Time</div>
+          <div class="mm-kpi-lbl">Async neighborhood clocks across <code>4,194,304</code> delayed jobs (<code>69.75%</code> sleep, 4.09 tasks/tick)</div>
+        </div>
+        <div class="mm-kpi">
+          <div class="mm-kpi-val is-sand">0 Transcripts</div>
+          <div class="mm-kpi-lbl">Immutable <code>&lt;= 4,096 B</code> SHA-256 JSON snapshots (27 discrete counts) + <code>memoria-metrics-v1</code></div>
+        </div>
+      </div>
     </div>
-    <p><em>You may want to take a look.</em></p>
-    <p>That’s where the warning stops. A memory can change what an agent expects without deciding what happens next.</p>
-  </div>
-  <section class="grid forecast">
-    <div>
-      <p class="tag">The first turn</p>
-      <h2>What comes after AC?</h2>
-      <p>Other agents saw this pair 5,470 times. A new agent sees just three counts: how often A, B or C followed. Switch rooms in the replay and watch its forecast change.</p>
-      <div class="actions"><a class="cta" href="./replay.html">Try the replay →</a><a href="./pulse.html">Try asynchronous curiosity</a><a href="https://github.com/WillBeebe/memoria#try-it-in-a-minute">Run locally</a></div>
-    </div>
-<section class="panel" aria-label="Forecast for the sequence CABBAC">
-<div class="top">After the last pair <b>CABB<em>AC</em></b></div>
-<fieldset><legend>Decimal places</legend>
-<input id="p0" name="places" type="radio">
+  </section>
+
+  <main id="main" class="eco-main">
+    <!-- 1. The Memoria Advisory Invariant -->
+    <section id="invariant" class="section" aria-labelledby="inv-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Ecosystem Contract · docs/advisory-boundary.md</div>
+          <h2 id="inv-hd" class="section-title mm-display">The Memoria Advisory Invariant</h2>
+          <p class="section-lead">
+            Keep Memoria strictly advisory and content-addressed (versioned SHA-256 count snapshots that guide ordering,
+            routing, and probe budgets), while <strong>Nexum</strong>, <strong>Fides</strong>, <strong>Speculum</strong>,
+            and <strong>Comlink</strong> keep cryptographic authority, verification, and zero-transcript isolation untouched.
+          </p>
+        </div>
+        <a class="mm-btn" href="./engineering.html#dwg-04">Inspect Boundary Plate CAT-MEM-004 &rarr;</a>
+      </div>
+
+      <div class="mm-inv-grid">
+        <article class="mm-inv-card">
+          <span class="mm-pill">CLAUSE 01 · ZERO AUTHORITY</span>
+          <h3>Suggests, never commands</h3>
+          <p>
+            Memoria never grants permissions, issues or revokes Nexum <code>TaskLease</code>s, validates or overrides
+            <code>WitnessReview</code> gates or Accords, alters signed <code>GoalPlan</code> DAGs, authorizes Comlink
+            calls, or mutates frozen model weights.
+          </p>
+        </article>
+        <article class="mm-inv-card is-sand">
+          <span class="mm-pill is-sand">CLAUSE 02 · ZERO TRANSCRIPTS</span>
+          <h3>Counts only, streams isolated</h3>
+          <p>
+            Snapshots accept only bounded discrete outcomes and metadata; raw speech, prompts, and test answers never
+            enter rooms, and forecasts (<code>handoff/votes.fari</code>) never re-enter observed outcome streams
+            (<code>tell-abc-v1</code>).
+          </p>
+        </article>
+        <article class="mm-inv-card">
+          <span class="mm-pill">CLAUSE 03 · FAIL-SAFE ABSTENTION</span>
+          <h3>Pin-only, fail closed to baseline</h3>
+          <p>
+            Unpinned, missing, stale, tampered (SHA-256 mismatch), noncanonical, or tied Memoria state abstains cleanly
+            (<code>Prediction == nil</code> / <code>Source == ""</code>) without falling back to mutable
+            <code>&lt;room&gt;/current</code>.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- 2. Interactive Forecast, Precision & Fail-Safe Lab -->
+    <section id="forecast-lab" class="section" aria-labelledby="flab-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Interactive Spec Lab · shared.fari · precision/policy.fari · bank/reader.go</div>
+          <h2 id="flab-hd" class="section-title mm-display">Same stored counts, adaptive decimals, fail-closed checks.</h2>
+          <p class="section-lead">
+            Switch display precision (<code>0..5</code> or <code>Auto</code>) to inspect exact unit-prior
+            <code>(count + 1) / (n + 3)</code> math on 5,470 observations — then inject a tie, unseen context, or
+            SHA-256 tamper to verify fail-safe abstention.
+          </p>
+        </div>
+      </div>
+
+      <div class="mm-lab-shell">
+        <div class="mm-lab-grid">
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <span class="mono" style="font-size:12px;font-weight:700;color:var(--mm-sand);">CONTEXT: CABB AC · 27-CELL ROOM</span>
+              <span id="mm-lab-verdict" class="mm-pill">ADVISORY FORECAST: A (0 dp)</span>
+            </div>
+
+            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-top:12px;">DISPLAY PRECISION (STORED COUNTS UNCHANGED)</div>
+            <div class="mm-dec-row" role="group" aria-label="Decimal places">
+              <button type="button" class="mm-dec-btn is-active" data-mm-dec="auto">Auto</button>
+              <button type="button" class="mm-dec-btn" data-mm-dec="0">0 dp</button>
+              <button type="button" class="mm-dec-btn" data-mm-dec="1">1 dp</button>
+              <button type="button" class="mm-dec-btn" data-mm-dec="2">2 dp</button>
+              <button type="button" class="mm-dec-btn" data-mm-dec="3">3 dp</button>
+              <button type="button" class="mm-dec-btn" data-mm-dec="4">4 dp</button>
+              <button type="button" class="mm-dec-btn" data-mm-dec="5">5 dp</button>
+            </div>
+
+            <div class="mm-readout-cards">
+              <div id="mm-sym-A" class="mm-sym-card is-win">
+                <div class="mm-sym-letter">SYMBOL A</div>
+                <div id="mm-pct-A" class="mm-sym-pct">40%</div>
+                <div id="mm-cnt-A" class="mm-sym-cnt">2,192 obs</div>
+              </div>
+              <div id="mm-sym-B" class="mm-sym-card">
+                <div class="mm-sym-letter">SYMBOL B</div>
+                <div id="mm-pct-B" class="mm-sym-pct">35%</div>
+                <div id="mm-cnt-B" class="mm-sym-cnt">1,916 obs</div>
+              </div>
+              <div id="mm-sym-C" class="mm-sym-card">
+                <div class="mm-sym-letter">SYMBOL C</div>
+                <div id="mm-pct-C" class="mm-sym-pct">25%</div>
+                <div id="mm-cnt-C" class="mm-sym-cnt">1,362 obs</div>
+              </div>
+            </div>
+
+            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-top:14px;">INJECT FAILURE / ABSTENTION CONDITION</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+              <button type="button" class="mm-btn is-active" data-mm-fault="ok">Verified Snapshot</button>
+              <button type="button" class="mm-btn" data-mm-fault="tie">Tied Leader</button>
+              <button type="button" class="mm-btn" data-mm-fault="unseen">Unseen Context (AA)</button>
+              <button type="button" class="mm-btn" data-mm-fault="tamper">Inject SHA-256 Tamper</button>
+            </div>
+
+            <div id="mm-lab-status" class="mm-status-bar" aria-live="polite"></div>
+          </div>
+
+          <div>
+            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-bottom:8px;">
+              CANONICAL IMMUTABLE SNAPSHOT (<code>&lt;sha256&gt;.json</code> &lt;= 4,096 B)
+            </div>
+            <pre id="mm-snap-json" class="mm-snap-code"></pre>
+            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-top:10px;">
+              Precision finding: frozen Qwen3 8B scored <code>169/256</code> at 5 decimals and matched <code>169/256</code> with 0-decimal values zero-padded; Fari’s direct counter scored <code>191/256</code>.
+            </div>
+          </div>
+        </div>
+      </div>
+    
+      <div class="mm-precision-wrap">
+        <div class="panel" id="precision">
+          <h3>Decimal precision readout (<span class="mono">policy.fari</span>)</h3>
+          <div class="top">After the last pair <b>CABB<em>AC</em></b></div>
+          <fieldset><legend>Decimal places</legend>
+          <input id="p0" name="places" type="radio">
 <input id="p1" name="places" type="radio">
 <input id="p2" name="places" type="radio" checked>
 <input id="p3" name="places" type="radio">
 <input id="p4" name="places" type="radio">
 <input id="p5" name="places" type="radio">
-<div class="options"><label for="p0">0</label>
+          <div class="options"><label for="p0">0</label>
 <label for="p1">1</label>
 <label for="p2">2</label>
 <label for="p3">3</label>
 <label for="p4">4</label>
 <label for="p5">5</label></div>
-<div class="readings" aria-live="polite"><div class="rates d0"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>76%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>12%</strong></div>
+          <div class="readings" aria-live="polite"><div class="rates d0"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>76%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>12%</strong></div>
 <div class="rates d1"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>76.0%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.2%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.8%</strong></div>
 <div class="rates d2"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.96%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.19%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.85%</strong></div>
 <div class="rates d3"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.960%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.194%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.846%</strong></div>
 <div class="rates d4"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.9598%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.1938%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.8464%</strong></div>
 <div class="rates d5"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.95978%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.19378%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.84644%</strong></div></div>
-</fieldset>
-<div class="end"><span>5,470 observations</span><b>Forecast A</b></div>
-</section>
-  </section>
-<section class="grid" id="study">
-<div>
-<p class="tag">01 / The precision study</p>
-<h2>Do more digits help?</h2>
-<p>Change the decimal places above. The percentages change. The three stored counts stay exactly the same.</p>
-<p>We asked two frozen models to predict the next symbol. At five places, the 8B got 169 right. It matched that score when we rounded to whole numbers and filled the extra places with zeros.</p>
-<p><a href="https://github.com/WillBeebe/memoria/blob/main/docs/precision.md">Read the methods and results →</a></p>
-</div>
-<div><table>
-<caption>Correct predictions out of 256</caption>
-<thead><tr><th>Places</th><th>Tokens</th><th>8B</th><th>8B<br>padded</th><th>14B</th><th>14B<br>padded</th></tr></thead>
-<tbody><tr><th scope="row">0</th><td>65</td><td>156</td><td>156</td><td>170</td><td>170</td></tr>
+          </fieldset>
+        </div>
+        <div class="table-card">
+          <h3>Sweep over decimal places</h3>
+          <table>
+            <thead>
+              <tr><th>Places</th><th>Tokens</th><th>8B</th><th>8B<br>padded</th><th>14B</th><th>14B<br>padded</th></tr>
+            </thead>
+            <tbody><tr><th scope="row">0</th><td>65</td><td>156</td><td>156</td><td>170</td><td>170</td></tr>
 <tr><th scope="row">1</th><td>71</td><td>163</td><td>166</td><td>169</td><td>168</td></tr>
 <tr><th scope="row">2</th><td>74</td><td>170</td><td>168</td><td>171</td><td>171</td></tr>
 <tr><th scope="row">3</th><td>77</td><td>171</td><td>166</td><td>170</td><td>166</td></tr>
 <tr><th scope="row">4</th><td>80</td><td>171</td><td>168</td><td>175</td><td>177</td></tr>
-<tr><th scope="row">5</th><td>83</td><td>169</td><td>169</td><td>176</td><td>175</td></tr></tbody></table>
-<small>Qwen3 BF16 · One A100 · Synthetic data. Fari’s direct forecast got 191 right.</small></div>
+<tr><th scope="row">5</th><td>83</td><td>169</td><td>169</td><td>176</td><td>175</td></tr></tbody>
+          </table>
+        </div>
+      </div>
 </section>
-<section class="grid">
-<div><p class="tag">02 / The memory bank</p><h2>One room, nine contexts.</h2></div>
-<div><p>Each pair of letters selects three counters. When an agent sees what follows, it adds one to the corresponding counter. A publisher combines contributions and gives the snapshot a permanent identifier.</p>
-<p>Readers can check the version and reuse the evidence without downloading a model. When the rules change, check the forecast again. Old evidence can make it worse.</p>
-<p><a href="https://github.com/WillBeebe/memoria/blob/main/docs/usage.md">Read the operating guide →</a></p></div>
-</section>
-<section class="grid">
-<div><p class="tag">03 / Sleeping neighborhoods</p><h2>What wakes a neighbor?</h2></div>
-<div><p>A thousand observers each predict a thousand steps ahead. Follow one signal as it slips behind schedule and see when the observer decides to change its forecast.</p>
-<p><a href="./speculate.html">Trace a wake event →</a></p></div>
-</section>
-<section class="grid">
-<div><p class="tag">04 / Recursive neighborhoods</p><h2>Who else saw it?</h2></div>
-<div><p>One delayed neighborhood in each group can slip past a hierarchy. See how a question to a distant peer changes what the root can detect.</p>
-<p><a href="./neighborhood.html">Follow a report up four levels →</a></p></div>
-</section>
-<section class="grid">
-<div><p class="tag">05 / Remembering peers</p><h2>Who is worth asking?</h2></div>
-<div><p>Give every group one question and 120 potential contacts. See how a new reader uses saved relationships when old patterns return and when the network changes.</p>
-<p><a href="./partners.html">Watch the choices change →</a></p></div>
-</section>
-<section class="grid">
-<div><p class="tag">06 / Consilium</p><h2>Ask an old friend or meet someone new?</h2></div>
-<div><p>Two groups see opposite patterns, then trade places. Watch how each learns when to search and how two specialists negotiate one question.</p>
-<p><a href="./balance.html">Explore the experiment →</a></p></div>
-</section>
-<section class="grid">
-<div><p class="tag">07 / Selective collaboration</p><h2>When is a second opinion worth it?</h2></div>
-<div><p>Let each neighborhood learn when to ask for help. Compare two ways to learn with working alone and consulting on every search.</p>
-<p><a href="./invite.html">Compare the decisions →</a></p></div>
-</section>
-</div>
-</main>
-<footer class="wrap"><span>Memoria · A <a href="https://fari.fyi/">Fari</a> &amp; <a href="https://catena.fyi/">Catena</a> research project</span><nav class="links" aria-label="Related projects"><a href="https://catena.fyi/">Catena</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/">Fari</a><a href="https://nectere.fyi/">Nectere</a><a href="https://catena.fyi/engineering.html">Engineering</a><a href="https://catena.fyi/#collection">Collection</a><a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">Agent guide</a></nav></footer>
-</body></html>
+
+    <!-- 3. First-Class Ecosystem Integrations -->
+    <section id="integrations" class="section" aria-labelledby="int-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Live Across Catena Core · Pure Go 1.26 Stdlib + Fari 4</div>
+          <h2 id="int-hd" class="section-title mm-display">Where Memoria runs across the stack.</h2>
+        </div>
+        <a class="mm-btn" href="./engineering.html">Inspect All 4 Blueprints &rarr;</a>
+      </div>
+
+      <div class="mm-int-grid">
+        <article class="mm-int-card">
+          <div class="mm-int-top">
+            <h3 style="margin:0;font-size:17px;">Nectere · Advisory Routing &amp; Probes</h3>
+            <span class="mm-pill">nectere/internal/memrouting</span>
+          </div>
+          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
+            Opt-in domain routing, Fari 4 shift switch guard (<code>SwitchSource</code>), selective-feedback curiosity
+            probes (<code>routing.Reader</code>), mesh partner recall (<code>Promote</code>), and atomic crash-safe
+            snapshot locking (<code>SealSnapshot</code> / <code>RecoverLock</code>). Never overrides <code>ExplicitModelPin</code> or quotas.
+          </p>
+        </article>
+
+        <article class="mm-int-card">
+          <div class="mm-int-top">
+            <h3 style="margin:0;font-size:17px;">Comlink · Metadata-Only Relay Health</h3>
+            <span class="mm-pill">comlink/internal/relayhealth</span>
+          </div>
+          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
+            Ranks relays solely from bounded transport outcomes (<code>not_submitted</code>, <code>refused</code>,
+            <code>switch_accepted</code>, <code>unknown</code>, <code>call_closed</code>) and latency counters.
+            Explicitly rejects any payload containing speech text, ciphertext, prompts, or peer names.
+          </p>
+        </article>
+
+        <article class="mm-int-card">
+          <div class="mm-int-top">
+            <h3 style="margin:0;font-size:17px;">Cogitamus · Teacher Vote-Bank Handoff</h3>
+            <span class="mm-pill is-sand">cogitamus/handoff</span>
+          </div>
+          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
+            Publishes teacher forecasts into isolated <code>cogitamus-votes-v1</code> rooms and seals 27 counts into
+            one Ed25519-signed Fari frame. Lifts frozen student accuracy <code>+39.41 pp</code> (<code>405 &rarr; 859/1,152</code>)
+            at <code>T = 8.0</code> with byte-identical <code>WeightsDigest()</code>.
+          </p>
+        </article>
+
+        <article class="mm-int-card">
+          <div class="mm-int-top">
+            <h3 style="margin:0;font-size:17px;">Durable Metrics Ledger (<code>memoria-metrics-v1</code>)</h3>
+            <span class="mm-pill">memoria/metrics/frame.go</span>
+          </div>
+          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
+            Driver-free stdlib wire contract for cross-ecosystem telemetry: canonical JSON capped at <code>16 KiB</code>,
+            closed allowlist, 9 disjoint histogram buckets, 4-bucket root elapsed/rework tracking (index 3 = unknown),
+            and overflow-checked <code>uint64</code> merge semantics.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- 4. All 8 Interactive Replay Studios & Core Modules -->
+    <section id="studios" class="section" aria-labelledby="studios-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Interactive Replays &amp; 29 Verified Studies · fari.fyi/memoria/</div>
+          <h2 id="studios-hd" class="section-title mm-display">Eight interactive replay studios, backed by pure Go.</h2>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:8px;">
+        <button type="button" class="mm-btn is-active" data-studio-filter="all">All 8 Studios</button>
+        <button type="button" class="mm-btn" data-studio-filter="pruning">Pruning &amp; Async Clocks</button>
+        <button type="button" class="mm-btn" data-studio-filter="peers">Peers &amp; Consilium</button>
+        <button type="button" class="mm-btn" data-studio-filter="core">Core Bank &amp; Replay</button>
+      </div>
+
+      <div class="mm-studio-grid">
+        <a class="mm-studio-card" data-studio-cat="core" href="./replay.html">
+          <div class="mm-int-top"><strong>01 · Core Bank Replay</strong><span class="mm-pill">replay.html</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">416 pilot, confirmation &amp; scale snapshots verified offline across 32 rooms and 4,096 simulated contributors.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">Qwen 8B: 93 &rarr; 155 · Fari counter: 191 / 256</div>
+        
+          <div class="mm-studio-foot">Open replay.html &rarr;</div>
+        </a>
+        <a class="mm-studio-card" data-studio-cat="pruning" href="./speculate.html">
+          <div class="mm-int-top"><strong>02 · Sleeping Neighborhoods</strong><span class="mm-pill">speculate.html</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">1,000 observers predicting 1,000 steps ahead on a 4,096-relay ring; trace exact wake events and pruning.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">3B &rarr; 308.87M edges · 999/1,000 caught · 99.99442% asleep</div>
+        
+          <div class="mm-studio-foot">Open speculate.html &rarr;</div>
+        </a>
+        <a class="mm-studio-card" data-studio-cat="pruning" href="./pulse.html">
+          <div class="mm-int-top"><strong>03 · Asynchronous Curiosity</strong><span class="mm-pill">pulse.html</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Per-neighborhood evidence clocks eliminate global lockstep stalls under delayed service draws.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">4,194,304 jobs · -76.15% time · 69.75% asleep</div>
+        
+          <div class="mm-studio-foot">Open pulse.html &rarr;</div>
+        </a>
+        <a class="mm-studio-card" data-studio-cat="pruning" href="./neighborhood.html">
+          <div class="mm-int-top"><strong>04 · Recursive Neighborhoods</strong><span class="mm-pill">neighborhood.html</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Distant-peer surprise check before waking the wider 4-level hierarchy across 3,200 scattered slowdowns.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">Detection 135 &rarr; 3,200 · 5/28,800 false wakes</div>
+        
+          <div class="mm-studio-foot">Open neighborhood.html &rarr;</div>
+        </a>
+        <a class="mm-studio-card" data-studio-cat="peers" href="./partners.html">
+          <div class="mm-int-top"><strong>05 · Remembering Peers</strong><span class="mm-pill is-sand">partners.html</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">120 candidate peers per group, 1 question budget; tracks partner drift and safe re-adoption on return.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-sand);margin-top:auto;">1,013 / 1,024 useful first choices</div>
+        
+          <div class="mm-studio-foot">Open partners.html &rarr;</div>
+        </a>
+        <a class="mm-studio-card" data-studio-cat="peers" href="./balance.html">
+          <div class="mm-int-top"><strong>06 · Local Exploration &amp; Consilium</strong><span class="mm-pill is-sand">balance.html</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Compares responsive solo exploration vs fixed spacing vs two negotiating specialists when regions swap.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-sand);margin-top:auto;">+101 incidents vs fixed · +74 vs 2 specialists</div>
+        
+          <div class="mm-studio-foot">Open balance.html &rarr;</div>
+        </a>
+        <a class="mm-studio-card" data-studio-cat="peers" href="./invite.html">
+          <div class="mm-int-top"><strong>07 · Selective Consultation</strong><span class="mm-pill is-sand">invite.html</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Measures when invoking a second strategist pays off — keeping negative controls where controls beat learned gates.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-sand);margin-top:auto;">Order reuse saved 96.33% consultations</div>
+        
+          <div class="mm-studio-foot">Open invite.html &rarr;</div>
+        </a>
+        <a class="mm-studio-card" data-studio-cat="core" href="https://github.com/WillBeebe/memoria/tree/main/lessons">
+          <div class="mm-int-top"><strong>08 · Shared Experiment Memory</strong><span class="mm-pill">lessons/</span></div>
+          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Cross-repo verified catalog (<code>lessons/policy.fari</code>) spanning Memoria, Cogitamus, and Nectere; returns <code>Withhold</code> on mismatch.</p>
+          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">make verify · go test -race -short ./...</div>
+        
+          <div class="mm-studio-foot">Inspect lessons/ on GitHub &rarr;</div>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer data-catena-shell="footer"></footer>
+
+  <script src="./identity.js" defer></script>
+  <script src="./ecosystem.js" defer></script>
+  <script src="./site.js" defer></script>
+</body>
+</html>

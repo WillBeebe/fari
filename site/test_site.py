@@ -22,7 +22,7 @@ import build  # noqa: E402
 
 class FariSiteTest(unittest.TestCase):
     def test_asset_inventory_includes_engineering_and_shared_assets(self) -> None:
-        self.assertEqual(len(build.ASSETS), 59)
+        self.assertEqual(len(build.ASSETS), 66)
         for name in (
             "engineering.html",
             "tokens.css",
@@ -33,6 +33,13 @@ class FariSiteTest(unittest.TestCase):
             "identity.js",
             "device-dark.svg",
             "device-light.svg",
+            "memoria/engineering.html",
+            "memoria/tokens.css",
+            "memoria/shell.css",
+            "memoria/blueprint.css",
+            "memoria/style.css",
+            "memoria/ecosystem.js",
+            "memoria/site.js",
             "memoria/identity.css",
             "memoria/identity.js",
             "memoria/device-dark.svg",
@@ -60,6 +67,9 @@ class FariSiteTest(unittest.TestCase):
             'href="/listen/"',
             'href="/memoria/"',
             'href="/engineering.html"',
+            'href="https://cogitamus.fyi/engineering.html"',
+            'href="https://fari.fyi/memoria/engineering.html"',
+            'href="https://eventum.fyi/engineering.html"',
             'href="/agents.md"',
         ):
             self.assertIn(token, src)
@@ -67,13 +77,24 @@ class FariSiteTest(unittest.TestCase):
         rail = re.search(r'<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>', src, re.DOTALL)
         self.assertIsNotNone(rail, "missing Catena ecosystem rail")
         labels = re.findall(r'<a\b[^>]*>(?:<span[^>]*></span>)?([^<]+)</a>', rail.group(1))
-        self.assertEqual(labels, ["Catena", "Comlink", "Nexum", "Fari", "Nectere"])
+        self.assertEqual(labels, ["Catena", "Nectere", "Cogitamus", "Fari", "Comlink", "Nexum", "Memoria", "Eventum"])
 
     def test_engineering_page_contracts_and_sound_frequencies(self) -> None:
         eng = (SITE_DIR / "engineering.html").read_text(encoding="utf-8")
         self.assertIn('<body data-root="." data-project="fari" data-page="engineering">', eng)
         for asset in ('href="./tokens.css"', 'href="./shell.css"', 'href="./blueprint.css"', 'src="./ecosystem.js"'):
             self.assertIn(asset, eng)
+        eng_rail = re.search(r'<nav class="eco-rail"[^>]*>(.*?)</nav>', eng, re.DOTALL)
+        self.assertIsNotNone(eng_rail, "missing engineering static rail")
+        eng_labels = re.findall(r'<span>([^<]+)</span></a>', eng_rail.group(1))
+        self.assertEqual(eng_labels, ["Catena", "Nectere", "Cogitamus", "Fari", "Comlink", "Nexum", "Memoria", "Eventum"])
+        eco_js = (SITE_DIR / "ecosystem.js").read_text(encoding="utf-8")
+        for url in (
+            "https://cogitamus.fyi/engineering.html",
+            "https://fari.fyi/memoria/engineering.html",
+            "https://eventum.fyi/engineering.html",
+        ):
+            self.assertIn(url, eco_js)
         for plate in ("cat-far-001", "cat-far-002", "cat-far-003", "cat-far-004"):
             self.assertIn(f'data-bp-id="{plate}"', eng)
         for forbidden in ("../shared/", "../catena/", "fari-perf", "~/repos/", "fairi.fyi", 'id="agent-brief"'):
@@ -94,15 +115,24 @@ class FariSiteTest(unittest.TestCase):
     def test_memoria_preserves_replay_and_adds_catena_rail(self) -> None:
         mem = (SITE_DIR / "memoria" / "index.html").read_text(encoding="utf-8")
         self.assertIn('<base href="/memoria/">', mem)
-        self.assertIn('<div class="rail">', mem)
+        rail = re.search(r'<nav class="eco-rail"[^>]*>(.*?)</nav>', mem, re.DOTALL)
+        self.assertIsNotNone(rail, "missing Memoria Catena ecosystem rail")
+        mem_labels = re.findall(r'<span>([^<]+)</span></a>', rail.group(1))
+        self.assertEqual(mem_labels, ["Catena", "Nectere", "Cogitamus", "Fari", "Comlink", "Nexum", "Memoria", "Eventum"])
         self.assertIn('data-world="memoria"', mem)
         self.assertIn('data-cid-mount="memoria"', mem)
         self.assertNotRegex(mem, r'@[a-z]+@')
-        self.assertIn("https://catena.fyi/engineering.html", mem)
+        self.assertNotIn("memoria.fyi", mem)
+        for token in ("Lineup (19)", "https://conspectus.fyi/", "https://eventum.fyi/", "./engineering.html", "./style.css", "./site.js", "./ecosystem.js", "./memoria.svg"):
+            self.assertIn(token, mem)
         for target in ("./replay.html", "./pulse.html", "./speculate.html", "./neighborhood.html", "./partners.html", "./balance.html", "./invite.html"):
             self.assertIn(target, mem)
         for radio in ("p0", "p1", "p2", "p3", "p4", "p5"):
             self.assertIn(f'id="{radio}"', mem)
+        mem_eng = (SITE_DIR / "memoria" / "engineering.html").read_text(encoding="utf-8")
+        for plate in ("CAT-MEM-001", "CAT-MEM-002", "CAT-MEM-003", "CAT-MEM-004"):
+            self.assertIn(plate, mem_eng)
+        self.assertNotIn("memoria.fyi", mem_eng)
 
     def test_build_sync_check_and_public_page_audit(self) -> None:
         # Run --check and build into an isolated copy or temp check via check_public_site.check_page.
@@ -115,7 +145,7 @@ class FariSiteTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("OK (59 assets verified)", res.stdout)
+        self.assertIn("OK (66 assets verified)", res.stdout)
 
         # Build once in-repo cleanly? No, run build in a temporary clone so repo workspace stays clean.
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,7 +161,18 @@ class FariSiteTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             dist = clone / "dist"
             self.assertTrue((dist / "engineering.html").is_file())
+            self.assertTrue((dist / "memoria" / "engineering.html").is_file())
             self.assertTrue((dist / "player" / "fari.wasm").is_file())
+
+            built_home = (dist / "index.html").read_text(encoding="utf-8")
+            built_hrefs = set(re.findall(r'<a\b[^>]*\bhref="([^"]+)"', built_home))
+            for blueprint_href in (
+                "/engineering.html",
+                "https://cogitamus.fyi/engineering.html",
+                "https://fari.fyi/memoria/engineering.html",
+                "https://eventum.fyi/engineering.html",
+            ):
+                self.assertIn(blueprint_href, built_hrefs)
 
             sys.path.insert(0, str(CHECK_PUBLIC_SCRIPT.parent))
             import check_public_site  # noqa: E402
