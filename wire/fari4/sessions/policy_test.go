@@ -3,6 +3,7 @@ package sessions_test
 import (
 	"context"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/WillBeebe/fari/wire/fari4/sessions"
@@ -165,7 +166,7 @@ func TestTallyDecisionMatrix(t *testing.T) {
 			t.Fatalf("veto with support %d returned %t", support, got)
 		}
 	}
-	for members := range 9 {
+	for members := range 10 {
 		for voters := range members + 1 {
 			for support := range voters + 1 {
 				tally := &sessions.Tally{Members: members, Substantive: voters, Counts: map[string]int{"yes": support}}
@@ -180,6 +181,37 @@ func TestTallyDecisionMatrix(t *testing.T) {
 		check(&sessions.Tally{Members: -1}, q)
 		check(&sessions.Tally{Members: math.MaxInt, Substantive: math.MaxInt, Counts: map[string]int{"yes": math.MaxInt/2 + 1}}, q)
 		check(&sessions.Tally{Members: 4, Substantive: 3, Counts: map[string]int{"yes": -1}}, q)
+	}
+}
+
+// Replay the nine-member module fixture through the production adapter. The
+// input replies, rather than the counts returned by NewTally, define the oracle.
+func TestTallyRoundPolicyReplay(t *testing.T) {
+	span := spec.Span{File: "round.fari"}
+	votes := make([]sessions.VerifiedReply, 9)
+	for i := range votes {
+		votes[i] = sessions.VerifiedReply{RoundID: "round", Sender: strconv.Itoa(i), Act: "refer", Payload: "yes"}
+	}
+	for n := range len(votes) + 1 {
+		tally, d := sessions.NewTally("round", len(votes), votes[:n], span)
+		if d != nil || tally.Substantive != n || tally.Veto("yes") != (n > 0) {
+			t.Fatalf("%d votes: tally=%+v diag=%v", n, tally, d)
+		}
+		for _, q := range []uint64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, math.MaxUint64} {
+			ok, d := tally.Quorum(q, span)
+			invalid := q == 0 || q > uint64(len(votes))
+			if ok != (!invalid && uint64(n) >= q) || (d != nil) != invalid || d != nil && (d.Code != spec.ErrBound || d.Span != span) {
+				t.Fatalf("%d votes, quorum %d: got %t, %v", n, q, ok, d)
+			}
+		}
+	}
+	for _, act := range []string{"which", "refer"} {
+		for _, payload := range []string{"", "yes"} {
+			reply := sessions.VerifiedReply{Act: act, Payload: payload}
+			if reply.IsAbstention() != (act == "which" && payload == "") {
+				t.Fatalf("wrong abstention for %+v", reply)
+			}
+		}
 	}
 }
 

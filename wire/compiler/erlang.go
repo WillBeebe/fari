@@ -5,12 +5,21 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/fari5"
 )
 
 // CompileErlang emits a local OTP gen_server for each singleton actor in a
 // checked Fari 1 script. The coordinator issues asynchronous requests and
 // joins their tickets in source order. Each recipient owns its sender history.
 func CompileErlang(src []byte, module string) ([]byte, error) {
+	if fari5.IsFari5(src) {
+		p, err := fari5.Compile(src, "")
+		if err != nil {
+			return nil, err
+		}
+		return p.Erlang(module)
+	}
 	if !isIdent(module) {
 		return nil, fmt.Errorf("invalid Erlang module name %q", module)
 	}

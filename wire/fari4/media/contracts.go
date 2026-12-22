@@ -7,17 +7,19 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari4/media/modality"
+
 	"github.com/rivo/uniseg"
 	"golang.org/x/text/unicode/norm"
 )
 
-type Kind uint8
+type Kind = modality.Kind
 
 const (
-	Text Kind = iota + 1
-	Image
-	Audio
-	Video
+	Text  = modality.Text
+	Image = modality.Image
+	Audio = modality.Audio
+	Video = modality.Video
 )
 
 // Track is a producer's immutable source contract within one window.

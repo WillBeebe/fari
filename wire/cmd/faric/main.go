@@ -19,12 +19,18 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/modules"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
+	"github.com/WillBeebe/fari/wire/fari5"
 	artifacts "github.com/WillBeebe/fari/wire/internal/output"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/fari/wire/score"
 )
 
-const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
+// Release builds set version from the selected tag with -X main.version.
+var version = "devel"
+
+const usage = `usage: faric version
+       faric check [-wav source.wav | -o source.fari] file.fari
+       faric fmt [-o formatted.fari] conversation.fari
        faric check|explain -module path [-modules dir] [-interfaces-only] file.fari
        faric interface -module path [-modules dir] [-o contract.json] file.fari
        faric go -module path [-modules dir] -package name [-o file.go] file.fari
@@ -57,6 +63,7 @@ const usage = `usage: faric check [-wav source.wav | -o source.fari] file.fari
 Every command also accepts a Fari WAV as source. Treat it as code.
 -wav contains recoverable source, including comments. Run audio also records inputs and results.
 Default build writes executable and executable-rust. Default run compares both.
+Fari 5 defaults to Go and reads an offline conversation replay from stdin.
 Use -trace with go, build -target go or run -target go for JSON steps on stderr.`
 
 func main() {
@@ -72,6 +79,12 @@ func command(args []string) (err error) {
 	}
 	op := args[0]
 	switch op {
+	case "version", "--version":
+		if len(args) != 1 {
+			return errors.New("usage: faric version")
+		}
+		fmt.Println("faric", version)
+		return nil
 	case "js":
 		return commandJS(args[1:], os.Stdout, os.Stderr)
 	case "python", "py":
@@ -157,6 +170,8 @@ func command(args []string) (err error) {
 				return nil
 			})
 		}
+	case "fmt":
+		fs.StringVar(&output, "o", "", "write formatted Fari 5 source to a new .fari file")
 	case "check":
 		fs.StringVar(&output, "o", "", "write the checked source bytes to a new .fari file")
 	case "explain":
@@ -254,6 +269,44 @@ func command(args []string) (err error) {
 	}
 	if err != nil {
 		return err
+	}
+	if op == "fmt" {
+		f, err := fari5.Parse(src, file)
+		if err != nil {
+			return err
+		}
+		return writeCodeOutput(output, ".fari", f.Format(), 0600)
+	}
+	if fari5.IsFari5(src) {
+		if op == "interface" && moduleRoot == "" {
+			p, err := fari5.Compile(src, file)
+			if err != nil {
+				return err
+			}
+			iface, err := modules.DescribeConversation(moduleID, p)
+			if err != nil {
+				return err
+			}
+			data, err := json.MarshalIndent(iface, "", "  ")
+			if err != nil {
+				return err
+			}
+			return writeCodeOutput(output, ".json", append(data, '\n'), 0600)
+		}
+		if moduleMode || html || custody || override || trace || elixirSet || len(cssFiles) > 0 {
+			return errors.New("F5-TARGET: unsupported option for a conversation")
+		}
+		switch op {
+		case "build", "run":
+			if !explicitTarget {
+				target = "go"
+			}
+		case "check", "explain", "go", "erlang", "midi":
+			// The Fari 5 library and Erlang module already export an actor.
+			async = false
+		default:
+			return fmt.Errorf("F5-TARGET: unsupported conversation target %s", op)
+		}
 	}
 	var linked *modules.Result
 	if moduleMode {
@@ -397,6 +450,12 @@ func command(args []string) (err error) {
 		var rep spec.ExplainReport
 		if linked != nil {
 			rep = linked.Explain
+		} else if fari5.IsFari5(src) {
+			p, err := fari5.Compile(src, file)
+			if err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			rep = p.Explain()
 		} else if syntax.IsFari4(src) {
 			rep, err = fari4.Explain(src, file, spec.DefaultProfile())
 			if err != nil {

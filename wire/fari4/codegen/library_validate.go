@@ -110,13 +110,13 @@ func (e *libEmitter) copyExpr(expr string, t spec.Type) string {
 	case *spec.TOption:
 		if e.needsCopy(x.Elem) {
 			elemTy := e.goType(x.Elem)
-			return fmt.Sprintf("func(o Option[%s]) Option[%s] {\n\tif v, ok := o.Unwrap(); ok {\n\t\treturn Some[%s](%s)\n\t}\n\treturn o\n}(%s)",
+			return fmt.Sprintf(e.prelude("func(o @Option[%s]) @Option[%s] {\n\tif v, ok := o.Unwrap(); ok {\n\t\treturn @Some[%s](%s)\n\t}\n\treturn o\n}(%s)"),
 				elemTy, elemTy, elemTy, e.copyExpr("v", x.Elem), expr)
 		}
 	case *spec.TResult:
 		if e.needsCopy(x.Ok) || e.needsCopy(x.Err) {
 			okTy, errTy := e.goType(x.Ok), e.goType(x.Err)
-			return fmt.Sprintf("func(r Result[%s, %s]) Result[%s, %s] {\n\tif v, ok := r.OkValue(); ok {\n\t\treturn Ok[%s, %s](%s)\n\t}\n\tif v, ok := r.ErrValue(); ok {\n\t\treturn Err[%s, %s](%s)\n\t}\n\treturn r\n}(%s)",
+			return fmt.Sprintf(e.prelude("func(r @Result[%s, %s]) @Result[%s, %s] {\n\tif v, ok := r.OkValue(); ok {\n\t\treturn @Ok[%s, %s](%s)\n\t}\n\tif v, ok := r.ErrValue(); ok {\n\t\treturn @Err[%s, %s](%s)\n\t}\n\treturn r\n}(%s)"),
 				okTy, errTy, okTy, errTy, okTy, errTy, e.copyExpr("v", x.Ok), okTy, errTy, e.copyExpr("v", x.Err), expr)
 		}
 	case *spec.TNominal:
@@ -125,7 +125,7 @@ func (e *libEmitter) copyExpr(expr string, t spec.Type) string {
 				targs := typeArgsOf(x)
 				if len(targs) >= 3 && (e.needsCopy(targs[0]) || e.needsCopy(targs[1]) || e.needsCopy(targs[2])) {
 					gTy, wTy, eTy := e.goType(targs[0]), e.goType(targs[1]), e.goType(targs[2])
-					return fmt.Sprintf("func(vd Verdict[%s, %s, %s]) Verdict[%s, %s, %s] {\n\tif v, ok := vd.GrantValue(); ok {\n\t\treturn VerdictGrant[%s, %s, %s](%s)\n\t}\n\tif v, ok := vd.DeferValue(); ok {\n\t\treturn VerdictDefer[%s, %s, %s](%s)\n\t}\n\tif v, ok := vd.EscalateValue(); ok {\n\t\treturn VerdictEscalate[%s, %s, %s](%s)\n\t}\n\treturn vd\n}(%s)",
+					return fmt.Sprintf(e.prelude("func(vd @Verdict[%s, %s, %s]) @Verdict[%s, %s, %s] {\n\tif v, ok := vd.GrantValue(); ok {\n\t\treturn @VerdictGrant[%s, %s, %s](%s)\n\t}\n\tif v, ok := vd.DeferValue(); ok {\n\t\treturn @VerdictDefer[%s, %s, %s](%s)\n\t}\n\tif v, ok := vd.EscalateValue(); ok {\n\t\treturn @VerdictEscalate[%s, %s, %s](%s)\n\t}\n\treturn vd\n}(%s)"),
 						gTy, wTy, eTy, gTy, wTy, eTy,
 						gTy, wTy, eTy, e.copyExpr("v", targs[0]),
 						gTy, wTy, eTy, e.copyExpr("v", targs[1]),

@@ -2,6 +2,8 @@
 
 This guide starts with Fari 1. A program runs one conversation between two local handsets or [spawns named actors](actors.md) with independent mailboxes. Comlink carries encrypted frames and Nexum verifies their history. For typed inputs and results see [Boolean routes in Fari 2](#boolean-routes-in-fari-2). For the expanded alphabet and reversible WAVs see [Fari 3 and sound](fari3.md).
 
+For typed tracks, timed observations and revisable answers, see [Fari 5 conversations](fari5.md).
+
 ## Five lines to a server
 
 ```fari

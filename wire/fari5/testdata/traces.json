@@ -1,0 +1,8 @@
+[
+  {"name":"correct", "program":"caption", "events":["loud block","partial quiet","correct loud","close speech","close caption"], "want":["waiting","preview/no","preview/yes","waiting","final/yes"]},
+  {"name":"cancel", "program":"caption", "events":["loud block","partial quiet","cancel","correct loud"], "want":["waiting","preview/no","cancelled","closed"]},
+  {"name":"partial", "program":"caption", "events":["loud block","partial quiet","close caption","close speech"], "want":["waiting","preview/no","waiting","abstain"]},
+  {"name":"clean", "program":"timing", "events":["still","dark","bright","quiet first","loud second","partial apart","correct together","close frames","close speech","close still","close caption"], "want":["waiting","waiting","waiting","waiting","waiting","preview/no","preview/yes","waiting","waiting","waiting","final/yes"]},
+  {"name":"swap", "program":"timing", "events":["bright","dark","still","loud first","quiet second","partial apart","correct together","close speech","close caption","close frames","close still"], "want":["waiting","waiting","waiting","waiting","waiting","preview/yes","preview/no","waiting","waiting","waiting","final/no"]},
+  {"name":"silence", "program":"timing", "events":["still","dark","bright","quiet first","quiet second","partial apart","correct together","close speech","close caption","close frames","close still"], "want":["waiting","waiting","waiting","waiting","waiting","preview/abstain","preview/abstain","waiting","waiting","waiting","abstain"]}
+]

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
+	"github.com/WillBeebe/fari/wire/fari5"
 	"github.com/WillBeebe/fari/wire/limits"
 )
 
@@ -25,6 +26,16 @@ type GoLibraryOptions struct {
 // Go function. References are checked by the ordinary frontend. The library
 // computes payloads locally and makes no signed or network-visible claims.
 func CompileGoLibrary(src []byte, opt GoLibraryOptions) ([]byte, error) {
+	if fari5.IsFari5(src) {
+		if opt.Route != "" || opt.Function != "" && opt.Function != "Run" {
+			return nil, fmt.Errorf("F5-TARGET: a conversation exports Open and does not take a route or function override")
+		}
+		p, err := fari5.Compile(src, "")
+		if err != nil {
+			return nil, err
+		}
+		return p.GoLibrary(opt.Package)
+	}
 	if syntax.IsFari4(src) {
 		return compileGoLibraryFari4(src, opt)
 	}

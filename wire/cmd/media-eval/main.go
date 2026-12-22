@@ -1,5 +1,5 @@
 // Command media-eval runs a controlled, fully crossed timing experiment on
-// decoded video and speech. Only aggregate measurements leave the process.
+// decoded video and speech. Reports contain no raw recordings or captions.
 package main
 
 import (
@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"time"
@@ -62,50 +63,112 @@ type comparison struct {
 	Pairs, BothCorrect, DecisionFlips int
 	SingleModalityOracleCorrect       int
 }
+
+type payloadChecks struct {
+	Windows, SilenceAbstentions, AudioReversals, RenamedUnchanged int
+}
+
 type report struct {
+	Provenance                                            provenance
+	Failures                                              []failure `json:",omitempty"`
+	OrderSeed, ReferenceSeed                              uint64
 	Folds, HeldOutScenes, HeldOutSpeakers, SpeechExcerpts int
 	Clean, Skew, Uncertainty, Loss, Overload              stats
+	PayloadChecks                                         payloadChecks
 	Controls                                              map[string]*comparison
 	Singles                                               map[string]*stats
 	epoch                                                 uint64
+	orders, references                                    *rand.Rand
+}
+
+// Use separate generators so changing the number of buffer references never
+// changes the evaluation schedule. Record both seeds for replay.
+func (r *report) placements() []int {
+	if r.orders == nil {
+		r.orders = rand.New(rand.NewPCG(603, r.OrderSeed))
+	}
+	return r.orders.Perm(16)
+}
+
+func (r *report) nextTrial() trialID {
+	if r.references == nil {
+		r.references = rand.New(rand.NewPCG(9109, r.ReferenceSeed))
+	}
+	r.epoch++
+	return trialID{r.epoch, r.references.Uint64()}
+}
+
+func (r *report) control(name string) *comparison {
+	if r.Controls == nil {
+		r.Controls = make(map[string]*comparison)
+	}
+	if r.Controls[name] == nil {
+		r.Controls[name] = new(comparison)
+	}
+	return r.Controls[name]
+}
+
+// Replay exactly the same placement and epoch. Only the PCM payloads
+// change in the first two trials, only the buffer names in the third.
+func (r *report) checkPayloads(id trialID, s scene, source speech, mask int, clean result) error {
+	silent := speech{make([]byte, blockBytes), make([]byte, blockBytes)}
+	mute, err := id.run(s, silent, mask, "clean", nil)
+	if err != nil {
+		return err
+	}
+	swapped, err := id.run(s, speech{source[1], source[0]}, mask, "clean", nil)
+	if err != nil {
+		return err
+	}
+	r.compare(id, mask, "silence", mute, "", "abstain")
+	r.compare(id, mask, "swapped audio", swapped, label(mask^sound^text), label(mask^sound))
+	id.referenceSeed = r.references.Uint64()
+	renamed, err := id.run(s, source, mask, "clean", nil)
+	if err != nil {
+		return err
+	}
+	r.compare(id, mask, "renamed buffers", renamed, clean.preview, clean.guess)
+	c := &r.PayloadChecks
+	c.Windows++
+	if mute.guess == "abstain" {
+		c.SilenceAbstentions++
+	}
+	if swapped.guess != clean.guess && swapped.guess != "abstain" && clean.guess != "abstain" {
+		c.AudioReversals++
+	}
+	if renamed.guess == clean.guess && renamed.preview == clean.preview {
+		c.RenamedUnchanged++
+	}
+	return nil
 }
 
 func (r *report) evaluate(s scene, source speech) error {
-	if r.Controls == nil {
-		r.Controls = map[string]*comparison{}
-	}
 	var guesses [16]string
-	for mask := range guesses {
+	for _, mask := range r.placements() {
 		for _, f := range []struct {
 			name   string
 			totals *stats
 		}{{"clean", &r.Clean}, {"skew", &r.Skew}, {"uncertainty", &r.Uncertainty}, {"loss", &r.Loss}, {"overload", &r.Overload}} {
-			r.epoch++
-			trial, err := run(s, source, mask, f.name, r.epoch, nil)
+			id := r.nextTrial()
+			trial, err := id.run(s, source, mask, f.name, nil)
 			if err != nil {
-				return fmt.Errorf("mask %d, %s: %w", mask, f.name, err)
+				return fmt.Errorf("excerpt %d, epoch %d, reference seed %d, mask %d, %s: %w", r.SpeechExcerpts+1, id.epoch, id.referenceSeed, mask, f.name, err)
 			}
 			if f.name == "clean" {
+				r.compare(id, mask, f.name, trial, label(mask^text), label(mask))
 				guesses[mask] = trial.guess
+				if err := r.checkPayloads(id, s, source, mask, trial); err != nil {
+					return fmt.Errorf("mask %d, payload checks: %w", mask, err)
+				}
+			} else {
+				r.compare(id, mask, f.name, trial, "", "abstain")
 			}
 			f.totals.add(trial, label(mask))
 		}
 	}
 	for i, modality := range modalities {
-		name := modality.name
-		if r.Controls[name] == nil {
-			r.Controls[name] = &comparison{}
-		}
-		c := r.Controls[name]
-		// An oracle restricted to one input may choose its best label separately
-		// for each distinct input value, even on the held-out set.
-		var counts [2][2]int
+		c := r.control(modality.name)
 		for a, pred := range guesses {
-			class := 0
-			if label(a) == "yes" {
-				class = 1
-			}
-			counts[(a>>i)&1][class]++
 			b := a ^ (1 << i)
 			if b < a {
 				continue
@@ -118,15 +181,16 @@ func (r *report) evaluate(s scene, source speech) error {
 				c.DecisionFlips++
 			}
 		}
-		for _, bin := range counts {
-			c.SingleModalityOracleCorrect += max(bin[0], bin[1])
-		}
 	}
 	r.SpeechExcerpts++
 	return nil
 }
 
 func main() {
+	var summary report
+	flag.Uint64Var(&summary.OrderSeed, "order-seed", 20261221, "seed for independent placement permutations")
+	flag.Uint64Var(&summary.ReferenceSeed, "reference-seed", 2048, "seed for opaque buffer identifiers")
+	check := flag.Bool("check", false, "require the pinned recorded split and every timing control")
 	fsdd := flag.String("recordings", "", "pinned Free Spoken Digit Dataset recordings directory")
 	a := flag.String("scene-a", "../site/listen/cathedral.mp4", "first scene")
 	b := flag.String("scene-b", "../site/listen/one-throat.mp4", "second scene")
@@ -134,8 +198,8 @@ func main() {
 	if *fsdd == "" {
 		log.Fatal("supply -recordings (see docs/fari4/media-eval.md)")
 	}
+	summary.Provenance = identify(*fsdd)
 	ctx := context.Background()
-	var summary report
 	var folds [2]fold
 	speakers := [2][]string{{"george", "jackson", "lucas"}, {"nicolas", "theo", "yweweler"}}
 	for i, path := range []string{*a, *b} {
@@ -160,5 +224,10 @@ func main() {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(summary); err != nil {
 		log.Fatal(err)
+	}
+	if *check {
+		if err := summary.checkRecorded(); err != nil {
+			log.Fatal(err)
+		}
 	}
 }

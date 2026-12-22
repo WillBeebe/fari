@@ -3,9 +3,9 @@ name: Compiler differential tests
 on:
   push:
     branches: [main]
-    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check_native.py", "tests/test_check_native.py", ".github/workflows/differential.yml"]
+    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", ".github/workflows/differential.yml"]
   pull_request:
-    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check_native.py", "tests/test_check_native.py", ".github/workflows/differential.yml"]
+    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", ".github/workflows/differential.yml"]
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
@@ -48,7 +48,7 @@ jobs:
           go-version-file: wire/go.mod
           cache-dependency-path: wire/go.sum
       - name: Verify that missing, skipped and failing tests block the native checks
-        run: python3 -B -m unittest discover -s tests -p test_check_native.py -v
+        run: go -C wire test -mod=readonly -count=1 -v ./cmd/faricheck
 
   native-linux:
     name: Linux native, JS and scale checks
@@ -75,7 +75,7 @@ jobs:
           gjs --version
           node --version
           rustc --version
-          python3 scripts/check_native.py linux
+          go -C wire run -mod=readonly ./cmd/faricheck native linux
 
   differential-regressions:
     name: Differential Go & OTP/Elixir regressions
@@ -114,7 +114,7 @@ jobs:
           go -C wire version
           echo "Erlang/OTP $release"
           go -C wire test -mod=readonly -count=1 ./cmd/observation-replay ./internal/observation ./cmd/faridiff \
-            ./fari4/coordinator/... ./fari4/media/... ./cmd/media-eval ./fari4/modules
+            ./fari4/coordinator/... ./fari4/media/... ./fari5/... ./cmd/media-eval ./fari4/modules
           go -C wire test -mod=readonly -count=1 -run 'Async|TextLiteral|AwaitGroupAnyFirstVerified' \
             ./cmd/faric ./fari4 ./fari4/codegen ./actor
 
@@ -271,11 +271,11 @@ jobs:
         with:
           go-version-file: wire/go.mod
           cache-dependency-path: wire/go.sum
-      - name: Run Swift libraries, surfaces, stylesheets and CLI with AppKit and SwiftUI
+      - name: Check Darwin timeline, Fari 5, AppKit and SwiftUI
         run: |
           set -euo pipefail
           swiftc --version
-          python3 scripts/check_native.py macos
+          go -C wire run -mod=readonly ./cmd/faricheck native macos
 
   check:
     name: check

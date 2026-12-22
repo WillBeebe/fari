@@ -60,7 +60,11 @@ func TestAsyncOTPDistribution(t *testing.T) {
 	out, err := cmd("erl", "+S", "2:2", "-noshell", "-start_epmd", "false", "-name", "caller@127.0.0.1", "-kernel", "inet_dist_use_interface", "{127,0,0,1}", "-eval", `
   Args = ["+S","2:2","-start_epmd","false","-kernel","inet_dist_use_interface","{127,0,0,1}","-pa",filename:absname(".")],
   {ok,Peer,Node} = peer:start_link(#{name=>worker,host=>"127.0.0.1",longnames=>true,connection=>standard_io,args=>Args}),
-  {ok,P} = erpc:call(Node,gen_server,start,[sample,{actor,41,1},[]],3000),
+  P = erpc:call(Node,fun() ->
+      {ok,Worker} = sample:start_link(41,1),
+      unlink(Worker),
+      Worker
+  end,3000),
   Read = #{id=>10,action=>'Read',enabled=>true,label=>#{key=><<"abc">>,text=><<195,169>>}},
   {error,not_local} = sample:send_request(P,Read),
   {reply,{ok,#{id:=41}}} = sample:request(P,Read,3000),

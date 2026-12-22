@@ -1,0 +1,18 @@
+{
+  "Binding": {
+    "Scope": "demo", "Audience": "reader", "Epoch": 7,
+    "Clock": {"ID":"pts","Num":1,"Den":1000},
+    "Interval": {"Start":0,"End":20},
+    "Sources": {
+      "comlink": {"Kind":3,"Clock":{"ID":"pcm","Num":1,"Den":16000},"Mapping":{}},
+      "prompt": {"Kind":1}
+    }
+  },
+  "Events": [
+    {"Op":"observe","Track":"speech","Measurement":{"Epoch":7,"Seq":1,"Ref":"block","Interval":{"Start":0,"End":320},"Bytes":640,"Value":256,"Audio":{"Rate":16000,"Channels":1,"Frames":320,"Layout":"mono"}}},
+    {"Op":"observe","Track":"caption","Measurement":{"Epoch":7,"Seq":1,"Ref":"draft","Interval":{"Start":0,"End":20},"Text":{"UTF8":"quiet","Revision":1,"Partial":true}}},
+    {"Op":"observe","Track":"caption","Measurement":{"Epoch":7,"Seq":2,"Ref":"correction","Interval":{"Start":0,"End":20},"Text":{"UTF8":"loud","Revision":2}}},
+    {"Op":"advance","Track":"speech","Epoch":7,"Through":320},
+    {"Op":"advance","Track":"caption","Epoch":7,"Through":20}
+  ]
+}

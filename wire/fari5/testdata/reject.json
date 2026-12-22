@@ -1,0 +1,18 @@
+[
+  {"replace":"track caption", "with":"track speech", "line":7, "code":"F5-TRACK"},
+  {"replace":"from prompt", "with":"from comlink", "line":7, "code":"F5-TRACK"},
+  {"replace":"PCM<16000,1,320>", "with":"PCM<16000,3,320>", "line":6, "code":"F5-TYPE"},
+  {"replace":"amplitude speech", "with":"amplitude caption", "line":10, "code":"F5-TYPE"},
+  {"replace":"text caption 0", "with":"text caption 1", "line":11, "code":"F5-BOUND"},
+  {"replace":"text caption 0", "with":"text missing 0", "line":11, "code":"F5-TRACK"},
+  {"replace":"map pcm to pts error 0 ms", "with":"", "line":6, "code":"F5-CLOCK"},
+  {"replace":"error 0 ms", "with":"error 1 frames", "line":8, "code":"F5-UNIT"},
+  {"replace":"read reader", "with":"read public", "line":6, "code":"F5-AUTH"},
+  {"replace":"read reader", "with":"", "line":6, "code":"F5-AUTH"},
+  {"replace":"bytes 1024", "with":"bytes 1", "line":5, "code":"F5-BOUND"},
+  {"replace":"events 2", "with":"events 0", "line":5, "code":"F5-BOUND"},
+  {"replace":"deadline 2000", "with":"deadline unlimited", "line":5, "code":"F5-BOUND"},
+  {"replace":"after all", "with":"after preview", "line":13, "code":"F5-FINAL"},
+  {"replace":"after all", "with":"after all\n    final answer after all", "line":14, "code":"F5-FINAL"},
+  {"replace":"join speech to caption unique", "with":"join speech to caption any", "line":9, "code":"F5-JOIN"}
+]

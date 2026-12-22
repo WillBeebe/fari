@@ -13,6 +13,17 @@ import (
 	"github.com/WillBeebe/fari/wire/compiler"
 )
 
+func TestCompilerVersion(t *testing.T) {
+	for _, op := range []string{"version", "--version"} {
+		if got, err := captureCommandStdout(t, []string{op}); err != nil || got != "faric "+version+"\n" {
+			t.Fatalf("%s: %q, %v", op, got, err)
+		}
+		if err := command([]string{op, "extra"}); err == nil {
+			t.Fatal("accepted extra version argument")
+		}
+	}
+}
+
 func TestPublishLinkFallbackAndRollback(t *testing.T) {
 	dir := t.TempDir()
 	srcGo := filepath.Join(dir, "program")
