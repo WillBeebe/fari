@@ -15,6 +15,18 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+func TestGenesisCheckpointRejectsPriorEventSequence(t *testing.T) {
+	_, cp, _, _ := minimalTestProgram(t)
+	if !isGenesisCheckpoint(cp) {
+		t.Fatal("initial checkpoint should permit an initial-input anchor")
+	}
+	// LastEvent may be absent even though a prior sequence was observed.
+	cp.MaxEventSeq = 1
+	if isGenesisCheckpoint(cp) {
+		t.Fatal("checkpoint with prior event history cannot attest to the initial input")
+	}
+}
+
 func minimalTestProgram(t *testing.T) (*ir.Program, eval.Checkpoint, eval.Value, []eval.AdmittedEvent) {
 	t.Helper()
 	sp := ir.Span{File: "rej.fari", Start: ir.Pos{Line: 1, Col: 1}, End: ir.Pos{Line: 1, Col: 5}}

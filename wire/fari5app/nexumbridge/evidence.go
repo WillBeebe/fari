@@ -590,7 +590,7 @@ func validateVersionPinsComplete(vp ir.VersionPins, label string) error {
 }
 
 func isGenesisCheckpoint(cp eval.Checkpoint) bool {
-	if cp.LastEvent != nil || len(cp.PendingTickets) > 0 || cp.NextOpSeq > 0 || len(cp.EffectCallsByName) > 0 {
+	if cp.MaxEventSeq != 0 || cp.LastEvent != nil || len(cp.PendingTickets) > 0 || cp.NextOpSeq > 0 || len(cp.EffectCallsByName) > 0 {
 		return false
 	}
 	if cp.Counters["events_admitted"] > 0 || cp.Counters["events_rejected"] > 0 ||
