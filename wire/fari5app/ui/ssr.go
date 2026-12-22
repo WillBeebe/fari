@@ -54,13 +54,14 @@ func CompileWebUI(prog *ir.Program, opts CompileOptions) (*WebUIOutput, error) {
 	if vDiags.HasErrors() {
 		return nil, vDiags.Err()
 	}
-	adm, aDiags := caps.Admit(prog, caps.TargetWebUI)
-	if aDiags.HasErrors() {
-		return nil, aDiags.Err()
-	}
 	spec, err := selectUISpec(prog, opts.UIName)
 	if err != nil {
 		return nil, err
+	}
+	projected := projectProgramForUI(prog, spec)
+	adm, aDiags := caps.Admit(projected, caps.TargetWebUI)
+	if aDiags.HasErrors() {
+		return nil, aDiags.Err()
 	}
 	if opts.MountPrefix != "" && !isSafeLocalPath(opts.MountPrefix) {
 		return nil, ir.NewDiag(ir.ErrAuth, spec.Span, "unsafe MountPrefix %q", opts.MountPrefix)
@@ -95,7 +96,7 @@ func CompileWebUI(prog *ir.Program, opts CompileOptions) (*WebUIOutput, error) {
 	}
 
 	// Run Go SSR engine to materialize the initial canonical ViewModel.
-	eng, err := NewEngine(prog, spec.Name, opts)
+	eng, err := NewEngine(projected, spec.Name, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +111,7 @@ func CompileWebUI(prog *ir.Program, opts CompileOptions) (*WebUIOutput, error) {
 	var jsSHA, jsPath string
 	if interactive {
 		csp = InteractiveCSP
-		clientJS, err = EmitClientJS(prog, spec, cssSHA)
+		clientJS, err = EmitClientJS(projected, spec, cssSHA)
 		if err != nil {
 			return nil, err
 		}
@@ -524,7 +525,7 @@ func validateVNodeSecurity(n *ir.VNodeSpec) error {
 	if n == nil {
 		return nil
 	}
-	if n.Kind == ir.VNodeElement && n.Tag != "" && !isAllowedHTMLOrSVGTag(n.Tag) {
+	if (n.Kind == ir.VNodeElement || n.Kind == ir.VNodeKeyedEach) && n.Tag != "" && !isAllowedHTMLOrSVGTag(n.Tag) {
 		return ir.NewDiag(ir.ErrAuth, n.Span, "disallowed HTML/SVG tag %q", n.Tag)
 	}
 	for _, cls := range n.Classes {
@@ -532,9 +533,23 @@ func validateVNodeSecurity(n *ir.VNodeSpec) error {
 			return ir.NewDiag(ir.ErrSyntax, n.Span, "invalid CSS class name %q", cls)
 		}
 	}
-	for k := range n.Attrs {
-		if err := validateAttrName(k, n.Span); err != nil {
-			return err
+	if len(n.Attrs) > 0 {
+		attrKeys := make([]string, 0, len(n.Attrs))
+		for k := range n.Attrs {
+			attrKeys = append(attrKeys, k)
+		}
+		sort.Strings(attrKeys)
+		for _, k := range attrKeys {
+			if err := validateAttrName(k, n.Span); err != nil {
+				return err
+			}
+			if n.Kind != ir.VNodeComponent {
+				if ae := n.Attrs[k]; ae != nil && ae.Kind == ir.ExprConst && ae.ConstKind == ir.ConstString {
+					if err := validateAttrValue(k, ae.StrVal, ae.Span); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	for k := range n.AriaAttrs {

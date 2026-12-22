@@ -533,8 +533,14 @@ func richMetaEqual(a, b *ViewNode) bool {
 		if a.Table == nil {
 			return true
 		}
-		if a.Table.Caption != b.Table.Caption || len(a.Table.Rows) != len(b.Table.Rows) || len(a.Table.Columns) != len(b.Table.Columns) {
+		if a.Table.Caption != b.Table.Caption || a.Table.MaxRows != b.Table.MaxRows || a.Table.Truncated != b.Table.Truncated ||
+			len(a.Table.Rows) != len(b.Table.Rows) || len(a.Table.Columns) != len(b.Table.Columns) {
 			return false
+		}
+		for i := range a.Table.Columns {
+			if a.Table.Columns[i] != b.Table.Columns[i] {
+				return false
+			}
 		}
 		for i := range a.Table.Rows {
 			if a.Table.Rows[i].Key != b.Table.Rows[i].Key || len(a.Table.Rows[i].Cells) != len(b.Table.Rows[i].Cells) {
@@ -556,7 +562,8 @@ func richMetaEqual(a, b *ViewNode) bool {
 		if a.Form == nil {
 			return true
 		}
-		if a.Form.OnSubmitEvent != b.Form.OnSubmitEvent || a.Form.Valid != b.Form.Valid || len(a.Form.Fields) != len(b.Form.Fields) {
+		if a.Form.OnSubmitEvent != b.Form.OnSubmitEvent || a.Form.SubmitLabel != b.Form.SubmitLabel ||
+			a.Form.Valid != b.Form.Valid || len(a.Form.Fields) != len(b.Form.Fields) {
 			return false
 		}
 		for i := range a.Form.Fields {
@@ -575,14 +582,113 @@ func richMetaEqual(a, b *ViewNode) bool {
 		if a.VirtualList.Window != b.VirtualList.Window || len(a.VirtualList.Items) != len(b.VirtualList.Items) {
 			return false
 		}
-		return false
+		for i := range a.VirtualList.Items {
+			if !viewNodeEqual(a.VirtualList.Items[i], b.VirtualList.Items[i]) {
+				return false
+			}
+		}
+		return true
 	case "svg":
-		return false
+		if (a.SVG == nil) != (b.SVG == nil) {
+			return false
+		}
+		if a.SVG == nil {
+			return true
+		}
+		if a.SVG.Width != b.SVG.Width || a.SVG.Height != b.SVG.Height ||
+			a.SVG.ViewBox != b.SVG.ViewBox || a.SVG.MaxElements != b.SVG.MaxElements {
+			return false
+		}
+		return graphLayoutEqual(a.SVG.Graph, b.SVG.Graph)
 	case "canvas":
-		return false
+		if (a.Canvas == nil) != (b.Canvas == nil) {
+			return false
+		}
+		if a.Canvas == nil {
+			return true
+		}
+		if a.Canvas.Width != b.Canvas.Width || a.Canvas.Height != b.Canvas.Height ||
+			a.Canvas.MaxOps != b.Canvas.MaxOps || len(a.Canvas.Ops) != len(b.Canvas.Ops) {
+			return false
+		}
+		for i := range a.Canvas.Ops {
+			if a.Canvas.Ops[i] != b.Canvas.Ops[i] {
+				return false
+			}
+		}
+		return true
 	default:
 		return true
 	}
+}
+
+func graphLayoutEqual(a, b *GraphLayout) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	if a.Width != b.Width || a.Height != b.Height || a.ViewBox != b.ViewBox || a.CycleFound != b.CycleFound ||
+		len(a.Nodes) != len(b.Nodes) || len(a.Edges) != len(b.Edges) || len(a.CanvasOps) != len(b.CanvasOps) {
+		return false
+	}
+	for i := range a.Nodes {
+		if a.Nodes[i] != b.Nodes[i] {
+			return false
+		}
+	}
+	for i := range a.Edges {
+		if a.Edges[i] != b.Edges[i] {
+			return false
+		}
+	}
+	for i := range a.CanvasOps {
+		if a.CanvasOps[i] != b.CanvasOps[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func viewNodeEqual(a, b *ViewNode) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	if a.Kind != b.Kind || a.Tag != b.Tag || a.Key != b.Key || a.Text != b.Text {
+		return false
+	}
+	if !stringSliceEqual(a.Classes, b.Classes) || !stringMapEqual(a.Attrs, b.Attrs) ||
+		!stringMapEqual(a.AriaAttrs, b.AriaAttrs) || !stringMapEqual(a.Events, b.Events) {
+		return false
+	}
+	if !richMetaEqual(a, b) {
+		return false
+	}
+	if len(a.Children) != len(b.Children) {
+		return false
+	}
+	for i := range a.Children {
+		if !viewNodeEqual(a.Children[i], b.Children[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func stringMapEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, av := range a {
+		if bv, ok := b[k]; !ok || av != bv {
+			return false
+		}
+	}
+	return true
 }
 
 func stringSliceEqual(a, b []string) bool {

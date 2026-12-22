@@ -336,6 +336,7 @@ func NewEngine(prog *ir.Program, uiName string, opts CompileOptions) (*Engine, e
 	if spec.Interactive && !opts.AllowInteractive {
 		return nil, ir.NewDiag(ir.ErrTarget, spec.Span, "interactive UI %q requires explicit CompileOptions.AllowInteractive=true opt-in", spec.Name)
 	}
+	projected := projectProgramForUI(prog, spec)
 	comps := make(map[string]ir.UIComponentSpec, len(spec.Components))
 	for _, c := range spec.Components {
 		comps[c.Name] = c
@@ -350,7 +351,7 @@ func NewEngine(prog *ir.Program, uiName string, opts CompileOptions) (*Engine, e
 	}
 
 	eng := &Engine{
-		prog:          prog,
+		prog:          projected,
 		uiSpec:        spec,
 		rootComp:      rootComp,
 		components:    comps,
@@ -364,7 +365,7 @@ func NewEngine(prog *ir.Program, uiName string, opts CompileOptions) (*Engine, e
 	}
 
 	// Evaluate initial component state.
-	ev := NewEvaluator(prog)
+	ev := NewEvaluator(projected)
 	if rootComp.InitExpr != nil {
 		initVal, err := ev.Eval(rootComp.InitExpr, map[string]Value{})
 		if err != nil {
@@ -883,6 +884,10 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 		return node, nil
 
 	case ir.VNodeIf:
+		attrs, err := evalAttrs()
+		if err != nil {
+			return nil, err
+		}
 		cv, err := ev.Eval(spec.Cond, env)
 		if err != nil {
 			return nil, err
@@ -891,7 +896,15 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 		if cv.Bool {
 			branch = spec.Children
 		}
-		wrap := &ViewNode{Kind: "element", Tag: "div", Key: keyStr, Classes: append([]string(nil), spec.Classes...)}
+		wrap := &ViewNode{
+			Kind:      "element",
+			Tag:       "div",
+			Key:       keyStr,
+			Classes:   append([]string(nil), spec.Classes...),
+			Attrs:     attrs,
+			AriaAttrs: copyAria(),
+			Events:    copyEvents(),
+		}
 		for _, ch := range branch {
 			cNodes, err := eng.evalVNodeList(ch, env, depth+1, mem)
 			if err != nil {
@@ -911,14 +924,20 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			tag = "div"
 		}
 		if !isAllowedHTMLOrSVGTag(tag) {
-			return nil, ir.NewDiag(ir.ErrSyntax, spec.Span, "disallowed keyed_each container tag %q", tag)
+			return nil, ir.NewDiag(ir.ErrAuth, spec.Span, "disallowed keyed_each container tag %q", tag)
+		}
+		attrs, err := evalAttrs()
+		if err != nil {
+			return nil, err
 		}
 		wrap := &ViewNode{
 			Kind:      "element",
 			Tag:       tag,
 			Key:       keyStr,
 			Classes:   append([]string(nil), spec.Classes...),
+			Attrs:     attrs,
 			AriaAttrs: copyAria(),
+			Events:    copyEvents(),
 		}
 		seenKeys := make(map[string]bool, len(itemsVal.Seq))
 		for _, item := range itemsVal.Seq {
@@ -953,6 +972,10 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 	case ir.VNodeTable:
 		if spec.Table == nil {
 			return nil, ir.NewDiag(ir.ErrSyntax, spec.Span, "table node missing TableSpec")
+		}
+		attrs, err := evalAttrs()
+		if err != nil {
+			return nil, err
 		}
 		rowsVal, err := ev.Eval(spec.Table.RowsExpr, env)
 		if err != nil {
@@ -1012,7 +1035,9 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			Tag:       "table",
 			Key:       keyStr,
 			Classes:   append([]string(nil), spec.Classes...),
+			Attrs:     attrs,
 			AriaAttrs: copyAria(),
+			Events:    copyEvents(),
 			Table: &TableView{
 				Caption:   spec.Table.Caption,
 				Columns:   cols,
@@ -1025,6 +1050,10 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 	case ir.VNodeDialog:
 		if spec.Dialog == nil {
 			return nil, ir.NewDiag(ir.ErrSyntax, spec.Span, "dialog node missing DialogSpec")
+		}
+		attrs, err := evalAttrs()
+		if err != nil {
+			return nil, err
 		}
 		openVal := VBool(eng.focus.DialogOpen)
 		if spec.Dialog.OpenExpr != nil {
@@ -1046,7 +1075,9 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			Tag:       "dialog",
 			Key:       keyStr,
 			Classes:   append([]string(nil), spec.Classes...),
+			Attrs:     attrs,
 			AriaAttrs: copyAria(),
+			Events:    copyEvents(),
 			Dialog: &DialogView{
 				ID:           dlgID,
 				Title:        spec.Dialog.Title,
@@ -1070,6 +1101,10 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 	case ir.VNodeForm:
 		if spec.Form == nil {
 			return nil, ir.NewDiag(ir.ErrSyntax, spec.Span, "form node missing FormSpec")
+		}
+		attrs, err := evalAttrs()
+		if err != nil {
+			return nil, err
 		}
 		vals := eng.formValues[spec.Form.OnSubmitEvent]
 		errs := eng.formErrors[spec.Form.OnSubmitEvent]
@@ -1111,7 +1146,9 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			Tag:       "form",
 			Key:       keyStr,
 			Classes:   append([]string(nil), spec.Classes...),
+			Attrs:     attrs,
 			AriaAttrs: copyAria(),
+			Events:    copyEvents(),
 			Form: &FormView{
 				OnSubmitEvent: spec.Form.OnSubmitEvent,
 				SubmitLabel:   submitLabel,
@@ -1123,6 +1160,10 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 	case ir.VNodeVirtualList:
 		if spec.VirtualList == nil {
 			return nil, ir.NewDiag(ir.ErrSyntax, spec.Span, "virtual_list node missing VirtualListSpec")
+		}
+		attrs, err := evalAttrs()
+		if err != nil {
+			return nil, err
 		}
 		vl := spec.VirtualList
 		itemsVal, err := ev.Eval(vl.ItemsExpr, env)
@@ -1179,7 +1220,9 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			Tag:         "div",
 			Key:         keyStr,
 			Classes:     append([]string(nil), spec.Classes...),
+			Attrs:       attrs,
 			AriaAttrs:   copyAria(),
+			Events:      copyEvents(),
 			VirtualList: &VirtualListView{Window: win, Items: rendered},
 		}, nil
 
@@ -1213,6 +1256,7 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			Classes:   append([]string(nil), spec.Classes...),
 			Attrs:     attrs,
 			AriaAttrs: copyAria(),
+			Events:    copyEvents(),
 			SVG:       svgView,
 		}
 		elemBudget := int(spec.SVG.MaxElements)
@@ -1265,6 +1309,7 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			Classes:   append([]string(nil), spec.Classes...),
 			Attrs:     attrs,
 			AriaAttrs: copyAria(),
+			Events:    copyEvents(),
 			Canvas: &CanvasView{
 				Width:  spec.Canvas.Width,
 				Height: spec.Canvas.Height,
@@ -1286,12 +1331,24 @@ func (eng *Engine) evalVNode(spec *ir.VNodeSpec, env map[string]Value, depth int
 			}
 			childEnv["state"] = iv
 		}
-		for k, ae := range spec.Attrs {
-			v, err := ev.Eval(ae, env)
+		attrKeys := make([]string, 0, len(spec.Attrs))
+		for k := range spec.Attrs {
+			attrKeys = append(attrKeys, k)
+		}
+		sort.Strings(attrKeys)
+		for _, k := range attrKeys {
+			v, err := ev.Eval(spec.Attrs[k], env)
 			if err != nil {
 				return nil, err
 			}
 			childEnv[k] = v
+		}
+		for _, d := range childComp.Derived {
+			dv, err := ev.Eval(d.Expr, childEnv)
+			if err != nil {
+				return nil, err
+			}
+			childEnv[d.Name] = dv
 		}
 		return eng.evalVNode(childComp.View, childEnv, depth+1, mem)
 
@@ -1407,74 +1464,4 @@ func selectUISpec(prog *ir.Program, uiName string) (ir.UISpec, error) {
 		}
 	}
 	return ir.UISpec{}, ir.NewDiag(ir.ErrScope, ir.Span{}, "UI %q not found in program %q", uiName, prog.Module)
-}
-
-var allowedTags = map[string]bool{
-	// Semantic HTML5 containers & text
-	"main": true, "header": true, "footer": true, "nav": true, "section": true,
-	"article": true, "aside": true, "div": true, "span": true, "p": true,
-	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
-	"ul": true, "ol": true, "li": true, "dl": true, "dt": true, "dd": true,
-	"a": true, "button": true, "label": true, "small": true, "strong": true,
-	"em": true, "code": true, "pre": true, "time": true, "output": true,
-	"progress": true, "meter": true, "details": true, "summary": true,
-	"table": true, "caption": true, "thead": true, "tbody": true, "tfoot": true,
-	"tr": true, "th": true, "td": true, "dialog": true, "form": true,
-	"fieldset": true, "legend": true, "input": true, "textarea": true,
-	"select": true, "option": true, "canvas": true,
-	// Safe SVG elements (explicitly excluding script, foreignObject, animate, use)
-	"svg": true, "g": true, "rect": true, "circle": true, "ellipse": true,
-	"line": true, "polyline": true, "polygon": true, "path": true,
-	"text": true, "tspan": true, "title": true, "desc": true,
-	"defs": true, "marker": true, "linearGradient": true, "stop": true,
-}
-
-func isAllowedHTMLOrSVGTag(tag string) bool {
-	return allowedTags[tag]
-}
-
-func validateAttrName(name string, span ir.Span) error {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	if lower == "" || !domIdentRe.MatchString(name) {
-		return ir.NewDiag(ir.ErrSyntax, span, "invalid HTML/SVG attribute name %q", name)
-	}
-	if strings.HasPrefix(lower, "on") || lower == "srcdoc" || lower == "style" || isUnsafeJSKey(lower) {
-		return ir.NewDiag(ir.ErrAuth, span, "forbidden unsafe attribute %q", name)
-	}
-	return nil
-}
-
-func validateAttrValue(name, value string, span ir.Span) error {
-	lowerName := strings.ToLower(name)
-	if lowerName == "href" || lowerName == "src" || lowerName == "action" || lowerName == "xlink:href" {
-		if !isSafeLocalPath(value) {
-			return ir.NewDiag(ir.ErrAuth, span, "unsafe URL %q in attribute %q (only local single-slash paths allowed)", value, name)
-		}
-	}
-	return nil
-}
-
-func sanitizeDOMID(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	res := b.String()
-	if res == "" {
-		return "id"
-	}
-	return res
-}
-
-func indexOfString(list []string, target string) int {
-	for i, s := range list {
-		if s == target {
-			return i
-		}
-	}
-	return -1
 }

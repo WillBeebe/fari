@@ -130,8 +130,39 @@ func (sc *StreamController) Drain(commitFn func(StreamEvent) error) ([]StreamEve
 		return nil, nil
 	}
 	var committed []StreamEvent
-	queue := sc.ingress
+	queue := append([]StreamEvent(nil), sc.ingress...)
 	sc.ingress = sc.ingress[:0]
+
+	flushReady := func() error {
+		for !sc.cancelled {
+			nextSeq := sc.lastCommittedSeq + 1
+			buffered, ok := sc.reorder[nextSeq]
+			if !ok {
+				break
+			}
+			if buffered.Epoch > 0 && buffered.Epoch < sc.epoch {
+				delete(sc.reorder, nextSeq)
+				sc.staleEpochIgnored++
+				sc.recordRejection(buffered.Seq, buffered.Epoch, "stale_epoch")
+				continue
+			}
+			if commitFn != nil {
+				if err := commitFn(buffered); err != nil {
+					return err
+				}
+			}
+			delete(sc.reorder, nextSeq)
+			sc.lastCommittedSeq = buffered.Seq
+			sc.committedCount++
+			committed = append(committed, buffered)
+		}
+		return nil
+	}
+	if sc.spec.SequenceOrdered {
+		if err := flushReady(); err != nil {
+			return committed, err
+		}
+	}
 
 	for _, ev := range queue {
 		if sc.cancelled {
@@ -167,31 +198,14 @@ func (sc *StreamController) Drain(commitFn func(StreamEvent) error) ([]StreamEve
 					return committed, err
 				}
 			}
+			delete(sc.reorder, ev.Seq)
 			sc.lastCommittedSeq = ev.Seq
 			sc.committedCount++
 			committed = append(committed, ev)
 
 			// Flush contiguous buffered future sequences.
-			for !sc.cancelled {
-				nextSeq := sc.lastCommittedSeq + 1
-				buffered, ok := sc.reorder[nextSeq]
-				if !ok {
-					break
-				}
-				delete(sc.reorder, nextSeq)
-				if buffered.Epoch > 0 && buffered.Epoch < sc.epoch {
-					sc.staleEpochIgnored++
-					sc.recordRejection(buffered.Seq, buffered.Epoch, "stale_epoch")
-					continue
-				}
-				if commitFn != nil {
-					if err := commitFn(buffered); err != nil {
-						return committed, err
-					}
-				}
-				sc.lastCommittedSeq = buffered.Seq
-				sc.committedCount++
-				committed = append(committed, buffered)
+			if err := flushReady(); err != nil {
+				return committed, err
 			}
 			continue
 		}

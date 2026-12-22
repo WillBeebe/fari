@@ -11,6 +11,7 @@ const _MAX_GRAPH_EDGES = 2048;
 const _HTML_NS = 'http://www.w3.org/1999/xhtml';
 const _SVG_NS = 'http://www.w3.org/2000/svg';
 const _TEXT_ENC = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+const _TEXT_DEC = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: true }) : null;
 
 export class FariUIError extends Error {
   constructor(code, message, path = '') {
@@ -279,9 +280,279 @@ function _cmpVals(a, b) {
   if (typeof a === 'number' && typeof b === 'number') {
     return a < b ? -1 : (a > b ? 1 : 0);
   }
-  const sa = String(a);
-  const sb = String(b);
+  if (typeof a === 'boolean' && typeof b === 'boolean') {
+    return a === b ? 0 : (a ? 1 : -1);
+  }
+  if (typeof a === 'string' && typeof b === 'string') {
+    return a < b ? -1 : (a > b ? 1 : 0);
+  }
+  const sa = _valStr(a);
+  const sb = _valStr(b);
   return sa < sb ? -1 : (sa > sb ? 1 : 0);
+}
+
+function _checkedDiv(a, b, isFloat) {
+  if (b === 0) throw FariUIError.boundary('division by zero', 'arith');
+  return isFloat ? (a / b) : Math.trunc(a / b);
+}
+
+function _checkedMod(a, b) {
+  if (b === 0) throw FariUIError.boundary('modulo by zero', 'arith');
+  return a % b;
+}
+
+function _castInt(v, minVal, maxExcl) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    throw FariUIError.boundary('non-finite cast to signed integer', 'cast');
+  }
+  const t = Math.trunc(v);
+  if (t < minVal || t >= maxExcl) {
+    throw FariUIError.boundary('cast out of signed integer range', 'cast');
+  }
+  return t === 0 ? 0 : t;
+}
+
+function _castUint(v, maxExcl) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    throw FariUIError.boundary('non-finite cast to unsigned integer', 'cast');
+  }
+  const t = Math.trunc(v);
+  if (t < 0 || (maxExcl !== undefined && t >= maxExcl)) {
+    throw FariUIError.boundary('cast out of unsigned integer range', 'cast');
+  }
+  return t === 0 ? 0 : t;
+}
+
+function _bitNot(a) {
+  return Number(~BigInt(Math.trunc(a)));
+}
+
+function _bitBin(op, a, b) {
+  const ba = BigInt(Math.trunc(a));
+  const bb = BigInt(Math.trunc(b));
+  if (op === '&') return Number(ba & bb);
+  if (op === '|') return Number(ba | bb);
+  if (op === '^') return Number(ba ^ bb);
+  if (b < 0 || b >= 64) throw FariUIError.boundary('invalid shift amount', 'arith');
+  if (op === '<<') return Number(BigInt.asIntN(64, ba << bb));
+  return Number(ba >> bb);
+}
+
+function _utf8Encode(s) {
+  if (_TEXT_ENC) return _TEXT_ENC.encode(s);
+  const out = [];
+  for (let i = 0; i < s.length; i++) {
+    let cp = s.codePointAt(i);
+    if (cp > 0xffff) i++;
+    if (cp < 0x80) out.push(cp);
+    else if (cp < 0x800) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    else out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+  }
+  return new Uint8Array(out);
+}
+
+function _utf8Decode(bytes) {
+  if (_TEXT_DEC) {
+    try { return _TEXT_DEC.decode(bytes); } catch { throw FariUIError.boundary('invalid UTF-8 slice', 'utf8'); }
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length;) {
+    const b0 = bytes[i++];
+    if (b0 < 0x80) { out += String.fromCodePoint(b0); continue; }
+    if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+      const b1 = bytes[i++];
+      if ((b1 & 0xc0) !== 0x80) throw FariUIError.boundary('invalid UTF-8 slice', 'utf8');
+      const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp < 0x80) throw FariUIError.boundary('overlong UTF-8', 'utf8');
+      out += String.fromCodePoint(cp);
+      continue;
+    }
+    if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+      const b1 = bytes[i++], b2 = bytes[i++];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) throw FariUIError.boundary('invalid UTF-8 slice', 'utf8');
+      const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) throw FariUIError.boundary('invalid UTF-8 scalar', 'utf8');
+      out += String.fromCodePoint(cp);
+      continue;
+    }
+    if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+      const b1 = bytes[i++], b2 = bytes[i++], b3 = bytes[i++];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) throw FariUIError.boundary('invalid UTF-8 slice', 'utf8');
+      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) throw FariUIError.boundary('invalid UTF-8 scalar', 'utf8');
+      out += String.fromCodePoint(cp);
+      continue;
+    }
+    throw FariUIError.boundary('invalid UTF-8 slice', 'utf8');
+  }
+  return out;
+}
+
+function _strSplit(s, sep) {
+  return sep === '' ? Array.from(s) : s.split(sep);
+}
+
+function _strByteAt(s, idx) {
+  const b = _utf8Encode(s);
+  return (idx >= 0 && idx < b.length) ? { _opt: 'some', value: b[idx] } : { _opt: 'none' };
+}
+
+function _strByteSlice(s, lo, hi) {
+  const b = _utf8Encode(s);
+  let a = lo < 0 ? 0 : lo;
+  let z = hi < 0 ? 0 : hi;
+  if (a > b.length) a = b.length;
+  if (z > b.length) z = b.length;
+  if (a > z) a = z;
+  return _utf8Decode(b.slice(a, z));
+}
+
+function _strScalarAt(s, idx) {
+  const arr = Array.from(s);
+  return (idx >= 0 && idx < arr.length) ? { _opt: 'some', value: arr[idx].codePointAt(0) } : { _opt: 'none' };
+}
+
+function _strScalarSlice(s, lo, hi) {
+  const arr = Array.from(s);
+  let a = lo < 0 ? 0 : lo;
+  let z = hi < 0 ? 0 : hi;
+  if (a > arr.length) a = arr.length;
+  if (z > arr.length) z = arr.length;
+  if (a > z) a = z;
+  return arr.slice(a, z).join('');
+}
+
+function _seqSlice(s, lo, hi) {
+  const arr = s || [];
+  let a = lo < 0 ? 0 : lo;
+  let z = hi < 0 ? 0 : hi;
+  if (a > arr.length) a = arr.length;
+  if (z > arr.length) z = arr.length;
+  if (a > z) a = z;
+  return arr.slice(a, z);
+}
+
+function _seqZip(a, b) {
+  const sa = a || [], sb = b || [];
+  const n = sa.length < sb.length ? sa.length : sb.length;
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) out[i] = [sa[i], sb[i]];
+  return out;
+}
+
+function _seqPartition(s, fn) {
+  const arr = s || [];
+  const yes = [], no = [];
+  for (let i = 0; i < arr.length; i++) {
+    if (fn(arr[i])) yes.push(arr[i]);
+    else no.push(arr[i]);
+  }
+  return [yes, no];
+}
+
+function _seqDistinct(s, kfn) {
+  const arr = s || [];
+  const out = [], seen = [];
+  for (let i = 0; i < arr.length; i++) {
+    const key = kfn ? kfn(arr[i]) : arr[i];
+    let dup = false;
+    for (let j = 0; j < seen.length; j++) {
+      if (_deepEqual(seen[j], key)) { dup = true; break; }
+    }
+    if (!dup) { seen.push(key); out.push(arr[i]); }
+  }
+  return out;
+}
+
+function _seqSortCmp(s, cmpFn, desc) {
+  return [...(s || [])].sort((a, b) => {
+    const r = cmpFn(a, b);
+    if (typeof r === 'boolean') {
+      const ab = r;
+      const ba = !!cmpFn(b, a);
+      const c = ab === ba ? 0 : (ab ? -1 : 1);
+      return desc ? -c : c;
+    }
+    const c = r < 0 ? -1 : (r > 0 ? 1 : 0);
+    return desc ? -c : c;
+  });
+}
+
+function _mapDelete(m, k) {
+  const out = Object.create(null);
+  if (m && typeof m === 'object') {
+    for (const key of Object.keys(m)) {
+      if (!_isUnsafeKey(key) && key !== k) out[key] = m[key];
+    }
+  }
+  return out;
+}
+
+function _mapKeys(m) {
+  return Object.keys(m || {}).sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+}
+
+function _mapEntries(m) {
+  const src = m || {};
+  return _mapKeys(src).map((k) => [k, src[k]]);
+}
+
+function _setHas(s, v) {
+  const arr = s || [];
+  for (let i = 0; i < arr.length; i++) if (_deepEqual(arr[i], v)) return true;
+  return false;
+}
+
+function _setAdd(s, v) {
+  const arr = s || [];
+  if (_setHas(arr, v)) return arr.slice();
+  const out = [];
+  let inserted = false;
+  for (let i = 0; i < arr.length; i++) {
+    if (!inserted && _cmpVals(v, arr[i]) < 0) { out.push(v); inserted = true; }
+    out.push(arr[i]);
+  }
+  if (!inserted) out.push(v);
+  return out;
+}
+
+function _setRemove(s, v) {
+  return (s || []).filter((x) => !_deepEqual(x, v));
+}
+
+function _setUnion(a, b) {
+  let out = (a || []).slice();
+  const sb = b || [];
+  for (let i = 0; i < sb.length; i++) out = _setAdd(out, sb[i]);
+  return out;
+}
+
+function _setIntersect(a, b) {
+  const sa = a || [], sb = b || [];
+  let out = [];
+  for (let i = 0; i < sa.length; i++) if (_setHas(sb, sa[i])) out = _setAdd(out, sa[i]);
+  return out;
+}
+
+function _setDiff(a, b) {
+  const sa = a || [], sb = b || [];
+  let out = [];
+  for (let i = 0; i < sa.length; i++) if (!_setHas(sb, sa[i])) out = _setAdd(out, sa[i]);
+  return out;
+}
+
+function _queuePop(q, mode) {
+  const arr = q || [];
+  if (arr.length === 0) {
+    if (mode === 'option_elem' || mode === 'option_pair') return { _opt: 'none' };
+    return [{ _opt: 'none' }, []];
+  }
+  const head = arr[0];
+  const rest = arr.slice(1);
+  if (mode === 'option_elem') return { _opt: 'some', value: head };
+  if (mode === 'option_pair') return { _opt: 'some', value: [head, rest] };
+  return [{ _opt: 'some', value: head }, rest];
 }
 
 function _valStr(v) {
@@ -292,6 +563,12 @@ function _valStr(v) {
   }
   if (typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, '_variant')) {
     return String(v._variant);
+  }
+  if (typeof v === 'object' && !Array.isArray(v)) {
+    const keys = Object.keys(v);
+    if (keys.length === 1 && (keys[0] === 'ok' || keys[0] === 'err')) {
+      return _valStr(v[keys[0]]);
+    }
   }
   return String(v);
 }
@@ -581,6 +858,7 @@ export class StreamChannelController {
   }
 
   enqueue(ev) {
+    if (!ev || typeof ev !== 'object') return { ok: false, reason: 'invalid_event' };
     if (this._cancelled) return { ok: false, reason: 'cancelled' };
     if (!this._connected) return { ok: false, reason: 'disconnected' };
     if (this._spec.sequence_ordered && !(ev.seq > 0)) return { ok: false, reason: 'invalid_seq' };
@@ -605,6 +883,24 @@ export class StreamChannelController {
     const queue = this._ingress;
     this._ingress = [];
     const committed = [];
+    const flushReady = () => {
+      while (!this._cancelled) {
+        const nextSeq = this._lastCommittedSeq + 1;
+        if (!this._reorder.has(nextSeq)) break;
+        const bufEv = this._reorder.get(nextSeq);
+        if (bufEv.epoch > 0 && bufEv.epoch < this._epoch) {
+          this._reorder.delete(nextSeq);
+          this._staleEpochIgnored++;
+          continue;
+        }
+        if (commitFn) commitFn(bufEv);
+        this._reorder.delete(nextSeq);
+        this._lastCommittedSeq = bufEv.seq;
+        this._committedCount++;
+        committed.push(bufEv);
+      }
+    };
+    if (this._spec.sequence_ordered) flushReady();
 
     for (let i = 0; i < queue.length; i++) {
       if (this._cancelled) break;
@@ -627,23 +923,11 @@ export class StreamChannelController {
       const expected = this._lastCommittedSeq + 1;
       if (ev.seq === expected) {
         if (commitFn) commitFn(ev);
+        this._reorder.delete(ev.seq);
         this._lastCommittedSeq = ev.seq;
         this._committedCount++;
         committed.push(ev);
-        while (!this._cancelled) {
-          const nextSeq = this._lastCommittedSeq + 1;
-          if (!this._reorder.has(nextSeq)) break;
-          const bufEv = this._reorder.get(nextSeq);
-          this._reorder.delete(nextSeq);
-          if (bufEv.epoch > 0 && bufEv.epoch < this._epoch) {
-            this._staleEpochIgnored++;
-            continue;
-          }
-          if (commitFn) commitFn(bufEv);
-          this._lastCommittedSeq = bufEv.seq;
-          this._committedCount++;
-          committed.push(bufEv);
-        }
+        flushReady();
         continue;
       }
       if (this._reorder.has(ev.seq)) {
@@ -703,482 +987,5 @@ export class StreamChannelController {
       reconnect_count: this._reconnectCount,
     };
   }
-}
-
-// Safe DOM builder & LIS keyed reconciler (textContent/setAttribute only, zero raw HTML injection).
-function _applyCommonDOMAttrs(el, vn) {
-  if (vn.key) el.setAttribute('data-fari-key', vn.key);
-  if (vn.classes && vn.classes.length > 0) {
-    el.setAttribute('class', vn.classes.join(' '));
-    el._fariHasClass = true;
-  } else if (el._fariHasClass) {
-    el.removeAttribute('class');
-    el._fariHasClass = false;
-  }
-  if (vn.attrs) {
-    for (const k of Object.keys(vn.attrs).sort()) {
-      _validateAttr(k, vn.attrs[k]);
-      el.setAttribute(k, vn.attrs[k]);
-    }
-  }
-  if (vn.aria_attrs) {
-    for (const k of Object.keys(vn.aria_attrs).sort()) {
-      el.setAttribute(k, vn.aria_attrs[k]);
-    }
-  }
-  if (vn.events) {
-    for (const k of Object.keys(vn.events).sort()) {
-      el.setAttribute('data-fari-on-' + k, vn.events[k]);
-    }
-  }
-}
-
-function _createElement(doc, tag, ns) {
-  if (ns && typeof doc.createElementNS === 'function') {
-    return doc.createElementNS(ns, tag);
-  }
-  return doc.createElement(tag);
-}
-
-function _buildDOMNode(doc, vn, metrics, ns = null) {
-  if (!vn) return doc.createTextNode('');
-  if (vn.kind === 'text') {
-    const tn = doc.createTextNode(vn.text || '');
-    return tn;
-  }
-  const tag = vn.tag || (vn.kind === 'svg' ? 'svg' : 'div');
-  const elemNS = (vn.kind === 'svg' || tag.toLowerCase() === 'svg' || ns === _SVG_NS) ? _SVG_NS : ns;
-  const el = _createElement(doc, tag, elemNS);
-  metrics.totalCreates++;
-  _applyCommonDOMAttrs(el, vn);
-
-  if (vn.kind === 'table' && vn.table) {
-    if (vn.table.caption) {
-      const cap = doc.createElement('caption');
-      cap.textContent = vn.table.caption;
-      el.appendChild(cap);
-    }
-    const thead = doc.createElement('thead');
-    const htr = doc.createElement('tr');
-    for (const col of vn.table.columns) {
-      const th = doc.createElement('th');
-      th.setAttribute('scope', col.scope || 'col');
-      th.textContent = col.header;
-      htr.appendChild(th);
-    }
-    thead.appendChild(htr);
-    el.appendChild(thead);
-    const tbody = doc.createElement('tbody');
-    _reconcileTableRows(doc, tbody, vn.table.rows, metrics, null);
-    el.appendChild(tbody);
-    el._fariTBody = tbody;
-    return el;
-  }
-
-  if (vn.kind === 'dialog' && vn.dialog) {
-    const titleID = vn.dialog.id + '-title';
-    el.setAttribute('id', vn.dialog.id);
-    el.setAttribute('role', 'dialog');
-    el.setAttribute('aria-labelledby', titleID);
-    el.setAttribute('aria-modal', vn.dialog.modal ? 'true' : 'false');
-    if (vn.dialog.focus_trap) el.setAttribute('data-focus-trap', 'true');
-    if (vn.dialog.open) el.setAttribute('open', '');
-    const h2 = doc.createElement('h2');
-    h2.setAttribute('id', titleID);
-    h2.textContent = vn.dialog.title;
-    el.appendChild(h2);
-    for (const ch of (vn.children || [])) {
-      el.appendChild(_buildDOMNode(doc, ch, metrics, elemNS));
-    }
-    if (vn.dialog.on_close_event) {
-      const btn = doc.createElement('button');
-      btn.setAttribute('type', 'button');
-      btn.setAttribute('data-fari-action', vn.dialog.on_close_event);
-      btn.textContent = 'Close';
-      el.appendChild(btn);
-    }
-    return el;
-  }
-
-  if (vn.kind === 'form' && vn.form) {
-    el.setAttribute('data-fari-submit', vn.form.on_submit_event || '');
-    el.setAttribute('novalidate', '');
-    for (const f of vn.form.fields) {
-      const wrap = doc.createElement('div');
-      wrap.setAttribute('class', 'form-field');
-      const lbl = doc.createElement('label');
-      lbl.setAttribute('for', f.id);
-      lbl.textContent = f.label;
-      wrap.appendChild(lbl);
-      const inputTag = f.input_type === 'textarea' ? 'textarea' : (f.input_type === 'select' ? 'select' : 'input');
-      const ctrl = doc.createElement(inputTag);
-      ctrl.setAttribute('id', f.id);
-      ctrl.setAttribute('name', f.name);
-      if (inputTag === 'input') {
-        ctrl.setAttribute('type', f.input_type || 'text');
-        ctrl.setAttribute('value', f.value || '');
-      } else if (inputTag === 'textarea') {
-        ctrl.textContent = f.value || '';
-      } else {
-        const opt = doc.createElement('option');
-        opt.setAttribute('value', f.value || '');
-        opt.textContent = f.value || '';
-        ctrl.appendChild(opt);
-      }
-      if (f.required) {
-        ctrl.setAttribute('required', '');
-        ctrl.setAttribute('aria-required', 'true');
-      }
-      if (f.error) {
-        ctrl.setAttribute('aria-invalid', 'true');
-        ctrl.setAttribute('aria-describedby', f.id + '-err');
-        const sp = doc.createElement('span');
-        sp.setAttribute('id', f.id + '-err');
-        sp.setAttribute('role', 'alert');
-        sp.textContent = f.error;
-        wrap.appendChild(ctrl);
-        wrap.appendChild(sp);
-      } else {
-        wrap.appendChild(ctrl);
-      }
-      el.appendChild(wrap);
-    }
-    const sub = doc.createElement('button');
-    sub.setAttribute('type', 'submit');
-    sub.textContent = vn.form.submit_label || 'Submit';
-    el.appendChild(sub);
-    return el;
-  }
-
-  if (vn.kind === 'virtual_list' && vn.virtual_list) {
-    const w = vn.virtual_list.window;
-    el.setAttribute('role', 'list');
-    el.setAttribute('aria-rowcount', String(w.total_items));
-    el.setAttribute('data-fari-virtual', 'true');
-    el.setAttribute('data-start-index', String(w.start_index));
-    el.setAttribute('data-end-index', String(w.end_index));
-    const top = doc.createElement('div');
-    top.setAttribute('data-fari-spacer', 'top');
-    top.setAttribute('data-height-px', String(w.top_spacer_px));
-    el.appendChild(top);
-    const itemsBox = doc.createElement('div');
-    itemsBox.setAttribute('data-fari-virtual-items', 'true');
-    _reconcileKeyedDOMChildren(doc, itemsBox, vn.virtual_list.items || [], metrics, null, null);
-    el.appendChild(itemsBox);
-    const bot = doc.createElement('div');
-    bot.setAttribute('data-fari-spacer', 'bottom');
-    bot.setAttribute('data-height-px', String(w.bottom_spacer_px));
-    el.appendChild(bot);
-    el._fariVirtual = { top, itemsBox, bot };
-    return el;
-  }
-
-  if (vn.kind === 'svg' && vn.svg) {
-    el.setAttribute('width', String(vn.svg.width));
-    el.setAttribute('height', String(vn.svg.height));
-    el.setAttribute('viewBox', vn.svg.view_box || '');
-    el.setAttribute('role', 'img');
-    if (vn.svg.graph) {
-      const ge = _createElement(doc, 'g', _SVG_NS);
-      ge.setAttribute('class', 'graph-edges');
-      for (const e of vn.svg.graph.edges) {
-        const p = _createElement(doc, 'path', _SVG_NS);
-        p.setAttribute('data-fari-edge', e.from + '->' + e.to);
-        p.setAttribute('d', e.path_d);
-        p.setAttribute('fill', 'none');
-        p.setAttribute('stroke', '#64748b');
-        ge.appendChild(p);
-      }
-      el.appendChild(ge);
-      const gn = _createElement(doc, 'g', _SVG_NS);
-      gn.setAttribute('class', 'graph-nodes');
-      for (const n of vn.svg.graph.nodes) {
-        const [fill, stroke] = _graphStatusColors(n.status, !!n.provisional);
-        const g = _createElement(doc, 'g', _SVG_NS);
-        g.setAttribute('class', 'graph-node');
-        g.setAttribute('data-fari-key', n.id);
-        g.setAttribute('data-status', n.status);
-        g.setAttribute('data-provisional', n.provisional ? 'true' : 'false');
-        const r = _createElement(doc, 'rect', _SVG_NS);
-        r.setAttribute('x', String(n.x));
-        r.setAttribute('y', String(n.y));
-        r.setAttribute('width', String(n.width));
-        r.setAttribute('height', String(n.height));
-        r.setAttribute('rx', '8');
-        r.setAttribute('fill', fill);
-        r.setAttribute('stroke', stroke);
-        const t = _createElement(doc, 'text', _SVG_NS);
-        t.setAttribute('x', String(n.x + 12));
-        t.setAttribute('y', String(n.y + 30));
-        t.setAttribute('fill', '#f8fafc');
-        t.textContent = n.label;
-        g.appendChild(r);
-        g.appendChild(t);
-        gn.appendChild(g);
-      }
-      el.appendChild(gn);
-    }
-    for (const ch of (vn.children || [])) {
-      el.appendChild(_buildDOMNode(doc, ch, metrics, _SVG_NS));
-    }
-    return el;
-  }
-
-  if (vn.kind === 'canvas' && vn.canvas) {
-    el.setAttribute('width', String(vn.canvas.width));
-    el.setAttribute('height', String(vn.canvas.height));
-    el.setAttribute('role', 'img');
-    el.setAttribute('data-fari-canvas-ops', JSON.stringify(vn.canvas.ops || []));
-    return el;
-  }
-
-  const children = vn.children || [];
-  if (children.length > 0 && children.every(c => c && c.key)) {
-    _reconcileKeyedDOMChildren(doc, el, children, metrics, null, elemNS);
-  } else {
-    for (const ch of children) {
-      el.appendChild(_buildDOMNode(doc, ch, metrics, elemNS));
-    }
-  }
-  return el;
-}
-
-function _reconcileTableRows(doc, tbody, rows, metrics, activeFocusKey) {
-  if (!tbody._fariKeyed) tbody._fariKeyed = { byKey: new Map(), order: [] };
-  const state = tbody._fariKeyed;
-  const oldByKey = state.byKey;
-  const oldIndex = new Map();
-  for (let i = 0; i < state.order.length; i++) oldIndex.set(state.order[i], i);
-
-  const n = rows.length;
-  const newKeys = new Array(n);
-  const newSet = new Set();
-  for (let i = 0; i < n; i++) {
-    const k = rows[i].key;
-    if (!k || _isUnsafeKey(k) || newSet.has(k)) throw FariUIError.boundary('invalid or duplicate table key ' + k, 'table');
-    newSet.add(k);
-    newKeys[i] = k;
-  }
-  for (const [k, tr] of oldByKey.entries()) {
-    if (!newSet.has(k)) {
-      if (tr.parentNode === tbody) tbody.removeChild(tr);
-      oldByKey.delete(k);
-      metrics.totalRemoves++;
-    }
-  }
-
-  const seq = new Array(n);
-  const nextByKey = new Map();
-  const nodes = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const row = rows[i];
-    const k = newKeys[i];
-    let tr = oldByKey.get(k);
-    if (tr) {
-      seq[i] = (tr.parentNode === tbody && oldIndex.has(k)) ? oldIndex.get(k) : -1;
-      metrics.reusedNodes++;
-      const tds = tr.childNodes || [];
-      for (let c = 0; c < row.cells.length; c++) {
-        if (tds[c]) {
-          tds[c].textContent = row.cells[c].text;
-        }
-      }
-      if (activeFocusKey && k === activeFocusKey) metrics.preservedFocusCount++;
-    } else {
-      seq[i] = -1;
-      tr = doc.createElement('tr');
-      tr.setAttribute('data-fari-key', k);
-      tr.setAttribute('tabindex', '0');
-      metrics.totalCreates++;
-      for (const cell of row.cells) {
-        const td = doc.createElement('td');
-        td.setAttribute('data-col', cell.col_key);
-        td.textContent = cell.text;
-        tr.appendChild(td);
-      }
-    }
-    nodes[i] = tr;
-    nextByKey.set(k, tr);
-  }
-
-  const lisSet = new Set(computeLIS(seq));
-  let nextSibling = null;
-  for (let i = n - 1; i >= 0; i--) {
-    const tr = nodes[i];
-    const isDetached = tr.parentNode !== tbody;
-    if (seq[i] === -1 || isDetached || !lisSet.has(i)) {
-      if (isDetached || tr.nextSibling !== nextSibling) {
-        tbody.insertBefore(tr, nextSibling);
-        if (seq[i] !== -1 && !isDetached) {
-          metrics.totalMoves++;
-        }
-        if (activeFocusKey && newKeys[i] === activeFocusKey && typeof tr.focus === 'function') {
-          tr.focus();
-        }
-      }
-    }
-    nextSibling = tr;
-  }
-  state.byKey = nextByKey;
-  state.order = newKeys;
-}
-
-function _reconcileKeyedDOMChildren(doc, container, items, metrics, activeFocusKey, ns = null) {
-  if (!container._fariKeyed) {
-    // Switching from positional mode (or uncached DOM): clear untracked leftover children.
-    while (container.childNodes && container.childNodes.length > 0) {
-      container.removeChild(container.childNodes[container.childNodes.length - 1]);
-      metrics.totalRemoves++;
-    }
-    container._fariKeyed = { byKey: new Map(), order: [] };
-  }
-  const state = container._fariKeyed;
-  const oldByKey = state.byKey;
-  const oldIndex = new Map();
-  for (let i = 0; i < state.order.length; i++) oldIndex.set(state.order[i], i);
-
-  const n = items.length;
-  const newKeys = new Array(n);
-  const newSet = new Set();
-  for (let i = 0; i < n; i++) {
-    const k = items[i].key;
-    if (!k || _isUnsafeKey(k) || newSet.has(k)) throw FariUIError.boundary('invalid or duplicate keyed item ' + k, 'each');
-    newSet.add(k);
-    newKeys[i] = k;
-  }
-  for (const [k, el] of oldByKey.entries()) {
-    if (!newSet.has(k)) {
-      if (el.parentNode === container) container.removeChild(el);
-      oldByKey.delete(k);
-      metrics.totalRemoves++;
-    }
-  }
-
-  const seq = new Array(n);
-  const nextByKey = new Map();
-  const els = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const vn = items[i];
-    const k = newKeys[i];
-    let el = oldByKey.get(k);
-    const wantTag = (vn.tag || (vn.kind === 'text' ? '#text' : (vn.kind === 'svg' ? 'svg' : 'div'))).toUpperCase();
-    const wantNS = (vn.kind === 'svg' || wantTag === 'SVG' || ns === _SVG_NS) ? _SVG_NS : ns;
-    const tagCompatible = el && String(el.tagName || '').toUpperCase() === wantTag;
-    const nsCompatible = el && (vn.kind === 'text' || !wantNS || !el.namespaceURI || el.namespaceURI === wantNS);
-    if (tagCompatible && nsCompatible) {
-      const wasAttached = el.parentNode === container;
-      seq[i] = (wasAttached && oldIndex.has(k)) ? oldIndex.get(k) : -1;
-      metrics.reusedNodes++;
-      const patched = _patchDOMNode(doc, el, vn, metrics, activeFocusKey, ns);
-      if (patched !== el) {
-        if (el.parentNode === container) container.removeChild(el);
-        el = patched;
-        seq[i] = -1;
-      }
-      if (activeFocusKey && k === activeFocusKey) metrics.preservedFocusCount++;
-    } else {
-      if (el && el.parentNode === container) {
-        container.removeChild(el);
-        metrics.totalRemoves++;
-      }
-      seq[i] = -1;
-      el = _buildDOMNode(doc, vn, metrics, ns);
-    }
-    els[i] = el;
-    nextByKey.set(k, el);
-  }
-
-  const lisSet = new Set(computeLIS(seq));
-  let nextSibling = null;
-  for (let i = n - 1; i >= 0; i--) {
-    const el = els[i];
-    const isDetached = el.parentNode !== container;
-    if (seq[i] === -1 || isDetached || !lisSet.has(i)) {
-      if (isDetached || el.nextSibling !== nextSibling) {
-        container.insertBefore(el, nextSibling);
-        if (seq[i] !== -1 && !isDetached) {
-          metrics.totalMoves++;
-        }
-        if (activeFocusKey && newKeys[i] === activeFocusKey && typeof el.focus === 'function') {
-          el.focus();
-        }
-      }
-    }
-    nextSibling = el;
-  }
-  state.byKey = nextByKey;
-  state.order = newKeys;
-}
-
-function _patchDOMNode(doc, domNode, vn, metrics, activeFocusKey, ns = null) {
-  if (!domNode || !vn) return domNode;
-  if (vn.kind === 'text') {
-    if (domNode.textContent !== (vn.text || '')) domNode.textContent = vn.text || '';
-    return domNode;
-  }
-  if (vn.kind === 'table' && vn.table && domNode._fariTBody) {
-    _reconcileTableRows(doc, domNode._fariTBody, vn.table.rows, metrics, activeFocusKey);
-    return domNode;
-  }
-  if (vn.kind === 'virtual_list' && vn.virtual_list && domNode._fariVirtual) {
-    const w = vn.virtual_list.window;
-    domNode.setAttribute('aria-rowcount', String(w.total_items));
-    domNode.setAttribute('data-start-index', String(w.start_index));
-    domNode.setAttribute('data-end-index', String(w.end_index));
-    domNode._fariVirtual.top.setAttribute('data-height-px', String(w.top_spacer_px));
-    domNode._fariVirtual.bot.setAttribute('data-height-px', String(w.bottom_spacer_px));
-    _reconcileKeyedDOMChildren(doc, domNode._fariVirtual.itemsBox, vn.virtual_list.items || [], metrics, activeFocusKey, null);
-    return domNode;
-  }
-  const childNS = (vn.kind === 'svg' || (vn.tag || '').toLowerCase() === 'svg' || ns === _SVG_NS || domNode.namespaceURI === _SVG_NS) ? _SVG_NS : ns;
-  if (vn.kind === 'dialog' || vn.kind === 'form' || vn.kind === 'svg' || vn.kind === 'canvas') {
-    const fresh = _buildDOMNode(doc, vn, metrics, childNS);
-    if (domNode.parentNode) {
-      domNode.parentNode.insertBefore(fresh, domNode);
-      domNode.parentNode.removeChild(domNode);
-    }
-    return fresh;
-  }
-  _applyCommonDOMAttrs(domNode, vn);
-  const children = vn.children || [];
-  const allKeyed = children.length > 0 && children.every(c => c && c.key);
-  if (allKeyed || (children.length === 0 && domNode._fariKeyed)) {
-    _reconcileKeyedDOMChildren(doc, domNode, children, metrics, activeFocusKey, childNS);
-  } else {
-    if (domNode._fariKeyed) {
-      domNode._fariKeyed = null;
-    }
-    while (domNode.childNodes && domNode.childNodes.length > children.length) {
-      domNode.removeChild(domNode.childNodes[domNode.childNodes.length - 1]);
-      metrics.totalRemoves++;
-    }
-    for (let i = 0; i < children.length; i++) {
-      const wantTag = (children[i].tag || (children[i].kind === 'text' ? '#text' : (children[i].kind === 'svg' ? 'svg' : 'div'))).toUpperCase();
-      const curTag = domNode.childNodes && i < domNode.childNodes.length ? String(domNode.childNodes[i].tagName || '').toUpperCase() : '';
-      const wantChildNS = (children[i].kind === 'svg' || wantTag === 'SVG') ? _SVG_NS : childNS;
-      const nsMatch = children[i].kind === 'text' || !wantChildNS || !domNode.childNodes[i] || !domNode.childNodes[i].namespaceURI || domNode.childNodes[i].namespaceURI === wantChildNS;
-      if (domNode.childNodes && i < domNode.childNodes.length && curTag === wantTag && nsMatch) {
-        _patchDOMNode(doc, domNode.childNodes[i], children[i], metrics, activeFocusKey, wantChildNS);
-      } else {
-        const fresh = _buildDOMNode(doc, children[i], metrics, wantChildNS);
-        if (domNode.childNodes && i < domNode.childNodes.length) {
-          const old = domNode.childNodes[i];
-          domNode.insertBefore(fresh, old);
-          domNode.removeChild(old);
-        } else {
-          domNode.appendChild(fresh);
-        }
-      }
-    }
-  }
-  return domNode;
-}
-
-function _countDOMNodes(node) {
-  if (!node) return 0;
-  let c = 1;
-  const kids = node.childNodes || [];
-  for (let i = 0; i < kids.length; i++) c += _countDOMNodes(kids[i]);
-  return c;
 }
 `

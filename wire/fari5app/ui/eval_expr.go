@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"sort"
 	"strconv"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
@@ -120,7 +117,7 @@ func (v Value) String() string {
 	case ValUint:
 		return strconv.FormatUint(v.Uint, 10)
 	case ValFloat:
-		return strconv.FormatFloat(v.Float, 'g', -1, 64)
+		return formatECMAFloat64(v.Float)
 	case ValStr:
 		return v.Str
 	case ValBytes:
@@ -187,9 +184,9 @@ func (v Value) ToPlain() any {
 		return m
 	case ValOption:
 		if v.Tag == "some" && v.Inner != nil {
-			return v.Inner.ToPlain()
+			return map[string]any{"_opt": "some", "value": v.Inner.ToPlain()}
 		}
-		return nil
+		return map[string]any{"_opt": "none"}
 	case ValResult:
 		if v.Tag == "ok" && v.Inner != nil {
 			return map[string]any{"ok": v.Inner.ToPlain()}
@@ -230,6 +227,16 @@ func ValueFromPlain(x any) Value {
 		}
 		return VSeq(out...)
 	case map[string]any:
+		if optTag, ok := t["_opt"].(string); ok {
+			if optTag == "none" && len(t) == 1 {
+				return VNone()
+			}
+			if optTag == "some" && len(t) == 2 {
+				if val, hasVal := t["value"]; hasVal {
+					return VSome(ValueFromPlain(val))
+				}
+			}
+		}
 		rec := make(map[string]Value, len(t))
 		for k, v := range t {
 			if isUnsafeJSKey(k) {
@@ -348,6 +355,54 @@ func compareValues(a, b Value) int {
 			return 0
 		}
 	}
+	if a.Kind == ValInt && b.Kind == ValUint {
+		if a.Int < 0 {
+			return -1
+		}
+		au := uint64(a.Int)
+		switch {
+		case au < b.Uint:
+			return -1
+		case au > b.Uint:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if a.Kind == ValUint && b.Kind == ValInt {
+		if b.Int < 0 {
+			return 1
+		}
+		bu := uint64(b.Int)
+		switch {
+		case a.Uint < bu:
+			return -1
+		case a.Uint > bu:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if a.Kind == ValFloat && b.Kind == ValFloat {
+		switch {
+		case a.Float < b.Float:
+			return -1
+		case a.Float > b.Float:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if a.Kind == ValBool && b.Kind == ValBool {
+		switch {
+		case !a.Bool && b.Bool:
+			return -1
+		case a.Bool && !b.Bool:
+			return 1
+		default:
+			return 0
+		}
+	}
 	as, bs := a.String(), b.String()
 	switch {
 	case as < bs:
@@ -404,6 +459,10 @@ func (ev *Evaluator) tick(span ir.Span) error {
 
 // Eval evaluates e in env (returning a Value or a diagnostic error).
 func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
+	return ev.eval(e, newRootScope(env))
+}
+
+func (ev *Evaluator) eval(e *ir.Expr, sc *evalScope) (Value, error) {
 	if e == nil {
 		return VUnit(), nil
 	}
@@ -412,31 +471,31 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 	}
 	switch e.Kind {
 	case ir.ExprConst:
-		return ev.evalConst(e), nil
+		return ev.evalConst(e)
 	case ir.ExprVar, ir.ExprMove, ir.ExprCopy:
 		name := e.Name
 		if e.Target != nil && e.Target.Kind == ir.ExprVar {
 			name = e.Target.Name
 		}
-		if v, ok := env[name]; ok {
+		if v, ok := sc.lookup(name); ok {
 			return v.Clone(), nil
 		}
 		return VUnit(), ir.NewDiag(ir.ErrScope, e.Span, "undefined UI variable %q", name)
 	case ir.ExprDrop:
 		return VUnit(), nil
 	case ir.ExprLet:
-		val, err := ev.Eval(e.Value, env)
+		val, err := ev.eval(e.Value, sc)
 		if err != nil {
 			return VUnit(), err
 		}
-		childEnv := cloneEnv(env)
-		childEnv[e.Name] = val
-		return ev.Eval(e.Body, childEnv)
+		childScope := sc.child()
+		childScope.define(e.Name, val)
+		return ev.eval(e.Body, childScope)
 	case ir.ExprBlock:
-		childEnv := cloneEnv(env)
+		blkScope := sc.child()
 		var last Value = VUnit()
 		for _, st := range e.Stmts {
-			val, sig, err := ev.evalStmt(st, childEnv)
+			val, sig, err := ev.evalStmt(st, blkScope)
 			if err != nil {
 				return VUnit(), err
 			}
@@ -449,22 +508,22 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 			last = val
 		}
 		if e.Body != nil {
-			return ev.Eval(e.Body, childEnv)
+			return ev.eval(e.Body, blkScope)
 		}
 		if e.Value != nil {
-			return ev.Eval(e.Value, childEnv)
+			return ev.eval(e.Value, blkScope)
 		}
 		return last, nil
 	case ir.ExprIf:
-		cv, err := ev.Eval(e.Cond, env)
+		cv, err := ev.eval(e.Cond, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		if cv.Bool {
-			return ev.Eval(e.Then, env)
+			return ev.eval(e.Then, sc)
 		}
 		if e.Else != nil {
-			return ev.Eval(e.Else, env)
+			return ev.eval(e.Else, sc)
 		}
 		return VUnit(), nil
 	case ir.ExprMatch:
@@ -472,17 +531,25 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 		if scrutExpr == nil {
 			scrutExpr = e.Value
 		}
-		sv, err := ev.Eval(scrutExpr, env)
+		sv, err := ev.eval(scrutExpr, sc)
 		if err != nil {
 			return VUnit(), err
 		}
+		var scrutType *ir.Type
+		if scrutExpr != nil {
+			scrutType = scrutExpr.Type
+		}
 		for _, arm := range e.Arms {
-			armEnv := cloneEnv(env)
-			if !ev.matchPattern(arm.Pattern, sv, armEnv) {
+			armScope := sc.child()
+			matched, err := ev.matchPattern(arm.Pattern, sv, scrutType, armScope)
+			if err != nil {
+				return VUnit(), err
+			}
+			if !matched {
 				continue
 			}
 			if arm.Guard != nil {
-				gv, err := ev.Eval(arm.Guard, armEnv)
+				gv, err := ev.eval(arm.Guard, armScope)
 				if err != nil {
 					return VUnit(), err
 				}
@@ -490,15 +557,15 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 					continue
 				}
 			}
-			return ev.Eval(arm.Body, armEnv)
+			return ev.eval(arm.Body, armScope)
 		}
 		return VUnit(), ir.NewDiag(ir.ErrCover, e.Span, "non-exhaustive match at runtime")
 	case ir.ExprReturn:
-		return ev.Eval(e.Value, env)
+		return ev.eval(e.Value, sc)
 	case ir.ExprTuple:
 		out := make([]Value, len(e.Args))
 		for i, a := range e.Args {
-			v, err := ev.Eval(a, env)
+			v, err := ev.eval(a, sc)
 			if err != nil {
 				return VUnit(), err
 			}
@@ -506,7 +573,7 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 		}
 		return VSeq(out...), nil
 	case ir.ExprTupleIndex:
-		tv, err := ev.Eval(e.Target, env)
+		tv, err := ev.eval(e.Target, sc)
 		if err != nil {
 			return VUnit(), err
 		}
@@ -520,7 +587,7 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 			if isUnsafeJSKey(f.Name) {
 				return VUnit(), ir.NewDiag(ir.ErrSyntax, f.Span, "forbidden record key %q", f.Name)
 			}
-			fv, err := ev.Eval(f.Value, env)
+			fv, err := ev.eval(f.Value, sc)
 			if err != nil {
 				return VUnit(), err
 			}
@@ -528,7 +595,7 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 		}
 		return VRecord(rec), nil
 	case ir.ExprRecordUpdate:
-		base, err := ev.Eval(e.Target, env)
+		base, err := ev.eval(e.Target, sc)
 		if err != nil {
 			return VUnit(), err
 		}
@@ -540,7 +607,7 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 			if isUnsafeJSKey(f.Name) {
 				return VUnit(), ir.NewDiag(ir.ErrSyntax, f.Span, "forbidden record key %q", f.Name)
 			}
-			fv, err := ev.Eval(f.Value, env)
+			fv, err := ev.eval(f.Value, sc)
 			if err != nil {
 				return VUnit(), err
 			}
@@ -548,7 +615,7 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 		}
 		return VRecord(rec), nil
 	case ir.ExprField:
-		tv, err := ev.Eval(e.Target, env)
+		tv, err := ev.eval(e.Target, sc)
 		if err != nil {
 			return VUnit(), err
 		}
@@ -564,17 +631,36 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 		}
 		return VUnit(), ir.NewDiag(ir.ErrScope, e.Span, "field %q not found on %s", e.Field, tv.Kind)
 	case ir.ExprChoice:
-		rec := make(map[string]Value, len(e.Fields))
+		rec := make(map[string]Value, len(e.Fields)+len(e.Args))
 		for _, f := range e.Fields {
-			fv, err := ev.Eval(f.Value, env)
+			if isUnsafeJSKey(f.Name) {
+				return VUnit(), ir.NewDiag(ir.ErrSyntax, f.Span, "forbidden choice field key %q", f.Name)
+			}
+			fv, err := ev.eval(f.Value, sc)
 			if err != nil {
 				return VUnit(), err
 			}
 			rec[f.Name] = fv
 		}
+		if len(e.Args) > 0 {
+			vFields, ok := resolveChoiceVariantFields(ev.prog, e.Type, e.TypeName, e.Variant, len(e.Args))
+			if !ok {
+				return VUnit(), ir.NewDiag(ir.ErrTarget, e.Span, "cannot resolve positional choice %q.%q with %d args", e.TypeName, e.Variant, len(e.Args))
+			}
+			for i, a := range e.Args {
+				if isUnsafeJSKey(vFields[i].Name) {
+					return VUnit(), ir.NewDiag(ir.ErrSyntax, e.Span, "forbidden choice field key %q", vFields[i].Name)
+				}
+				av, err := ev.eval(a, sc)
+				if err != nil {
+					return VUnit(), err
+				}
+				rec[vFields[i].Name] = av
+			}
+		}
 		return Value{Kind: ValChoice, Variant: e.Variant, Record: rec}, nil
 	case ir.ExprOptionSome:
-		v, err := ev.Eval(e.Value, env)
+		v, err := ev.eval(e.Value, sc)
 		if err != nil {
 			return VUnit(), err
 		}
@@ -582,13 +668,13 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 	case ir.ExprOptionNone:
 		return VNone(), nil
 	case ir.ExprOptionIsSome:
-		v, err := ev.Eval(e.Target, env)
+		v, err := ev.eval(e.Target, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		return VBool(v.Kind == ValOption && v.Tag == "some"), nil
 	case ir.ExprOptionUnwrapOr:
-		opt, err := ev.Eval(e.Target, env)
+		opt, err := ev.eval(e.Target, sc)
 		if err != nil {
 			return VUnit(), err
 		}
@@ -599,29 +685,29 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 		if defExpr == nil && len(e.Args) > 0 {
 			defExpr = e.Args[0]
 		}
-		return ev.Eval(defExpr, env)
+		return ev.eval(defExpr, sc)
 	case ir.ExprResultOk:
-		v, err := ev.Eval(e.Value, env)
+		v, err := ev.eval(e.Value, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		return VOk(v), nil
 	case ir.ExprResultErr:
-		v, err := ev.Eval(e.Value, env)
+		v, err := ev.eval(e.Value, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		return VErr(v), nil
 	case ir.ExprUnary:
-		return ev.evalUnary(e, env)
+		return ev.evalUnary(e, sc)
 	case ir.ExprBinary:
-		return ev.evalBinary(e, env)
+		return ev.evalBinary(e, sc)
 	case ir.ExprCast:
-		return ev.evalCast(e, env)
+		return ev.evalCast(e, sc)
 	case ir.ExprSeqLit:
 		out := make([]Value, len(e.Args))
 		for i, a := range e.Args {
-			v, err := ev.Eval(a, env)
+			v, err := ev.eval(a, sc)
 			if err != nil {
 				return VUnit(), err
 			}
@@ -629,25 +715,25 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 		}
 		return VSeq(out...), nil
 	case ir.ExprFold:
-		return ev.evalFold(e, env)
+		return ev.evalFold(e, sc)
 	case ir.ExprFoldContinue:
-		return ev.Eval(e.Value, env)
+		return ev.eval(e.Value, sc)
 	case ir.ExprFoldBreak:
-		v, err := ev.Eval(e.Value, env)
+		v, err := ev.eval(e.Value, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		return v, foldBreakErr{val: v}
 	case ir.ExprCollectionOp:
-		return ev.evalCollOp(e, env)
+		return ev.evalCollOp(e, sc)
 	case ir.ExprStringOp:
-		return ev.evalStringOp(e, env)
+		return ev.evalStringOp(e, sc)
 	case ir.ExprCall:
-		return ev.evalCall(e, env)
+		return ev.evalCall(e, sc)
 	case ir.ExprMakeClosure:
 		caps := make(map[string]Value, len(e.Captures))
 		for _, c := range e.Captures {
-			v, err := ev.Eval(c.Value, env)
+			v, err := ev.eval(c.Value, sc)
 			if err != nil {
 				return VUnit(), err
 			}
@@ -662,24 +748,24 @@ func (ev *Evaluator) Eval(e *ir.Expr, env map[string]Value) (Value, error) {
 			},
 		}, nil
 	case ir.ExprCallClosure:
-		cv, err := ev.Eval(e.Target, env)
+		cv, err := ev.eval(e.Target, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		if cv.Kind != ValClosure || cv.Closure == nil {
 			return VUnit(), ir.NewDiag(ir.ErrType, e.Span, "expected closure value")
 		}
-		callEnv := cloneEnv(cv.Closure.Captures)
+		callScope := newRootScope(cv.Closure.Captures)
 		for i, p := range cv.Closure.Params {
 			if i < len(e.Args) {
-				av, err := ev.Eval(e.Args[i], env)
+				av, err := ev.eval(e.Args[i], sc)
 				if err != nil {
 					return VUnit(), err
 				}
-				callEnv[p.Name] = av
+				callScope.define(p.Name, av)
 			}
 		}
-		return ev.Eval(cv.Closure.Body, callEnv)
+		return ev.eval(cv.Closure.Body, callScope)
 	default:
 		return VUnit(), ir.NewDiag(ir.ErrTarget, e.Span, "unsupported UI IR expression kind %q", e.Kind)
 	}
@@ -691,28 +777,28 @@ type foldBreakErr struct {
 
 func (f foldBreakErr) Error() string { return "fold_break" }
 
-func (ev *Evaluator) evalConst(e *ir.Expr) Value {
+func (ev *Evaluator) evalConst(e *ir.Expr) (Value, error) {
 	switch e.ConstKind {
 	case ir.ConstUnit:
-		return VUnit()
+		return VUnit(), nil
 	case ir.ConstBool:
-		return VBool(e.BoolVal)
+		return VBool(e.BoolVal), nil
 	case ir.ConstInt, ir.ConstFixed, ir.ConstTimestamp, ir.ConstDuration:
-		return VInt(e.IntVal)
+		return VInt(e.IntVal), nil
 	case ir.ConstUInt:
-		return VUint(e.UintVal)
+		return VUint(e.UintVal), nil
 	case ir.ConstFloat64:
-		return VFloat(e.FloatVal)
+		return VFloat(e.FloatVal), nil
 	case ir.ConstString:
-		return VStr(e.StrVal)
+		return VStr(e.StrVal), nil
 	case ir.ConstBytes:
-		return VBytes(e.BytesVal)
+		return VBytes(e.BytesVal), nil
 	default:
-		return VUnit()
+		return VUnit(), ir.NewDiag(ir.ErrTarget, e.Span, "unsupported UI constant kind %q", e.ConstKind)
 	}
 }
 
-func (ev *Evaluator) evalStmt(st *ir.Stmt, env map[string]Value) (Value, any, error) {
+func (ev *Evaluator) evalStmt(st *ir.Stmt, sc *evalScope) (Value, any, error) {
 	if st == nil {
 		return VUnit(), nil, nil
 	}
@@ -721,30 +807,32 @@ func (ev *Evaluator) evalStmt(st *ir.Stmt, env map[string]Value) (Value, any, er
 	}
 	switch st.Kind {
 	case ir.StmtLet:
-		v, err := ev.Eval(st.Value, env)
+		v, err := ev.eval(st.Value, sc)
 		if err != nil {
 			return VUnit(), nil, err
 		}
-		env[st.Name] = v
+		sc.define(st.Name, v)
 		return VUnit(), nil, nil
 	case ir.StmtAssign:
-		v, err := ev.Eval(st.Value, env)
+		v, err := ev.eval(st.Value, sc)
 		if err != nil {
 			return VUnit(), nil, err
 		}
-		env[st.Name] = v
+		if !sc.assign(st.Name, v) {
+			return VUnit(), nil, ir.NewDiag(ir.ErrScope, st.Span, "undefined UI variable %q in assignment", st.Name)
+		}
 		return VUnit(), nil, nil
 	case ir.StmtExpr:
-		v, err := ev.Eval(st.Expr, env)
+		v, err := ev.eval(st.Expr, sc)
 		return v, nil, err
 	case ir.StmtReturn:
-		v, err := ev.Eval(st.Value, env)
+		v, err := ev.eval(st.Value, sc)
 		if err != nil {
 			return VUnit(), nil, err
 		}
 		return v, returnSignal{val: v}, nil
 	case ir.StmtIf:
-		cv, err := ev.Eval(st.Cond, env)
+		cv, err := ev.eval(st.Cond, sc)
 		if err != nil {
 			return VUnit(), nil, err
 		}
@@ -752,26 +840,109 @@ func (ev *Evaluator) evalStmt(st *ir.Stmt, env map[string]Value) (Value, any, er
 		if cv.Bool {
 			branch = st.Then
 		}
+		branchScope := sc.child()
 		var last Value = VUnit()
 		for _, sub := range branch {
-			v, sig, err := ev.evalStmt(sub, env)
+			v, sig, err := ev.evalStmt(sub, branchScope)
 			if err != nil || sig != nil {
 				return v, sig, err
 			}
 			last = v
 		}
 		return last, nil, nil
+	case ir.StmtMatch:
+		scrut := st.Expr
+		if scrut == nil {
+			scrut = st.Value
+		}
+		sv, err := ev.eval(scrut, sc)
+		if err != nil {
+			return VUnit(), nil, err
+		}
+		var scrutType *ir.Type
+		if scrut != nil {
+			scrutType = scrut.Type
+		}
+		for _, arm := range st.Arms {
+			armScope := sc.child()
+			matched, err := ev.matchPattern(arm.Pattern, sv, scrutType, armScope)
+			if err != nil {
+				return VUnit(), nil, err
+			}
+			if !matched {
+				continue
+			}
+			if arm.Guard != nil {
+				gv, err := ev.eval(arm.Guard, armScope)
+				if err != nil {
+					return VUnit(), nil, err
+				}
+				if !gv.Bool {
+					continue
+				}
+			}
+			v, err := ev.eval(arm.Body, armScope)
+			return v, nil, err
+		}
+		return VUnit(), nil, ir.NewDiag(ir.ErrCover, st.Span, "non-exhaustive match statement at runtime")
+	case ir.StmtRepeat:
+		limit := st.MaxIters
+		if limit == 0 || limit > uint64(ev.maxSteps) {
+			return VUnit(), nil, ir.NewDiag(ir.ErrBound, st.Span, "repeat statement requires finite max_iters in 1..%d", ev.maxSteps)
+		}
+		var last Value = VUnit()
+		for iter := uint64(0); iter < limit; iter++ {
+			if err := ev.tick(st.Span); err != nil {
+				return VUnit(), nil, err
+			}
+			iterScope := sc.child()
+			broke := false
+			for _, sub := range st.Body {
+				v, sig, err := ev.evalStmt(sub, iterScope)
+				if err != nil {
+					return VUnit(), nil, err
+				}
+				last = v
+				if sig != nil {
+					switch s := sig.(type) {
+					case returnSignal:
+						return v, s, nil
+					case breakSignal:
+						if s.label == "" || s.label == st.Label {
+							broke = true
+						} else {
+							return v, s, nil
+						}
+					case continueSignal:
+						if s.label == "" || s.label == st.Label {
+							goto nextIter
+						}
+						return v, s, nil
+					}
+					break
+				}
+			}
+			if broke {
+				break
+			}
+		nextIter:
+		}
+		return last, nil, nil
+	case ir.StmtBreak:
+		return VUnit(), breakSignal{label: st.Label}, nil
+	case ir.StmtContinue:
+		return VUnit(), continueSignal{label: st.Label}, nil
 	default:
 		return VUnit(), nil, ir.NewDiag(ir.ErrTarget, st.Span, "unsupported UI statement kind %q", st.Kind)
 	}
 }
 
-func (ev *Evaluator) evalUnary(e *ir.Expr, env map[string]Value) (Value, error) {
+func (ev *Evaluator) evalUnary(e *ir.Expr, sc *evalScope) (Value, error) {
 	op := e.Value
 	if op == nil {
 		op = e.Target
 	}
-	v, err := ev.Eval(op, env)
+	v, err := ev.eval(op, sc)
 	if err != nil {
 		return VUnit(), err
 	}
@@ -797,6 +968,11 @@ func (ev *Evaluator) evalUnary(e *ir.Expr, env map[string]Value) (Value, error) 
 			return VInt(-v.Int), nil
 		}
 		return VInt(v.Int), nil
+	case ir.OpBitNot:
+		if v.Kind == ValUint {
+			return VUint(^v.Uint), nil
+		}
+		return VInt(^v.Int), nil
 	case ir.OpFloatIsNaN:
 		return VBool(math.IsNaN(v.Float)), nil
 	case ir.OpFloatIsInf:
@@ -806,40 +982,40 @@ func (ev *Evaluator) evalUnary(e *ir.Expr, env map[string]Value) (Value, error) 
 	}
 }
 
-func (ev *Evaluator) evalBinary(e *ir.Expr, env map[string]Value) (Value, error) {
+func (ev *Evaluator) evalBinary(e *ir.Expr, sc *evalScope) (Value, error) {
 	if e.BinOp == ir.OpAnd {
-		lv, err := ev.Eval(e.Left, env)
+		lv, err := ev.eval(e.Left, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		if !lv.Bool {
 			return VBool(false), nil
 		}
-		rv, err := ev.Eval(e.Right, env)
+		rv, err := ev.eval(e.Right, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		return VBool(rv.Bool), nil
 	}
 	if e.BinOp == ir.OpOr {
-		lv, err := ev.Eval(e.Left, env)
+		lv, err := ev.eval(e.Left, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		if lv.Bool {
 			return VBool(true), nil
 		}
-		rv, err := ev.Eval(e.Right, env)
+		rv, err := ev.eval(e.Right, sc)
 		if err != nil {
 			return VUnit(), err
 		}
 		return VBool(rv.Bool), nil
 	}
-	lv, err := ev.Eval(e.Left, env)
+	lv, err := ev.eval(e.Left, sc)
 	if err != nil {
 		return VUnit(), err
 	}
-	rv, err := ev.Eval(e.Right, env)
+	rv, err := ev.eval(e.Right, sc)
 	if err != nil {
 		return VUnit(), err
 	}
@@ -857,10 +1033,43 @@ func (ev *Evaluator) evalBinary(e *ir.Expr, env map[string]Value) (Value, error)
 	case ir.OpGe:
 		return VBool(compareValues(lv, rv) >= 0), nil
 	}
+	if lv.Kind == ValFloat && rv.Kind == ValFloat {
+		return ev.evalFloatBin(e.BinOp, lv.Float, rv.Float, e.Span)
+	}
 	if lv.Kind == ValUint && rv.Kind == ValUint {
 		return ev.evalUintBin(e.BinOp, lv.Uint, rv.Uint, e.Span)
 	}
+	if lv.Kind == ValInt && rv.Kind == ValUint {
+		if rv.Uint > math.MaxInt64 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, e.Span, "uint64 operand exceeds int64 range")
+		}
+		return ev.evalIntBin(e.BinOp, lv.Int, int64(rv.Uint), e.Span)
+	}
+	if lv.Kind == ValUint && rv.Kind == ValInt {
+		if lv.Uint > math.MaxInt64 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, e.Span, "uint64 operand exceeds int64 range")
+		}
+		return ev.evalIntBin(e.BinOp, int64(lv.Uint), rv.Int, e.Span)
+	}
 	return ev.evalIntBin(e.BinOp, lv.Int, rv.Int, e.Span)
+}
+
+func (ev *Evaluator) evalFloatBin(op ir.BinOp, a, b float64, span ir.Span) (Value, error) {
+	switch op {
+	case ir.OpAdd:
+		return VFloat(a + b), nil
+	case ir.OpSub:
+		return VFloat(a - b), nil
+	case ir.OpMul:
+		return VFloat(a * b), nil
+	case ir.OpDiv:
+		if b == 0 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, span, "division by zero")
+		}
+		return VFloat(a / b), nil
+	default:
+		return VUnit(), ir.NewDiag(ir.ErrTarget, span, "unsupported float64 binary op %q", op)
+	}
 }
 
 func (ev *Evaluator) evalIntBin(op ir.BinOp, a, b int64, span ir.Span) (Value, error) {
@@ -877,6 +1086,9 @@ func (ev *Evaluator) evalIntBin(op ir.BinOp, a, b int64, span ir.Span) (Value, e
 		return VInt(a - b), nil
 	case ir.OpMul:
 		if a != 0 && b != 0 {
+			if (a == math.MinInt64 && b == -1) || (b == math.MinInt64 && a == -1) {
+				return VUnit(), ir.NewDiag(ir.ErrBound, span, "int64 multiply overflow")
+			}
 			res := a * b
 			if res/a != b {
 				return VUnit(), ir.NewDiag(ir.ErrBound, span, "int64 multiply overflow")
@@ -888,12 +1100,34 @@ func (ev *Evaluator) evalIntBin(op ir.BinOp, a, b int64, span ir.Span) (Value, e
 		if b == 0 {
 			return VUnit(), ir.NewDiag(ir.ErrBound, span, "division by zero")
 		}
+		if a == math.MinInt64 && b == -1 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, span, "int64 division overflow")
+		}
 		return VInt(a / b), nil
 	case ir.OpMod:
 		if b == 0 {
 			return VUnit(), ir.NewDiag(ir.ErrBound, span, "modulo by zero")
 		}
+		if a == math.MinInt64 && b == -1 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, span, "int64 modulo overflow")
+		}
 		return VInt(a % b), nil
+	case ir.OpBitAnd:
+		return VInt(a & b), nil
+	case ir.OpBitOr:
+		return VInt(a | b), nil
+	case ir.OpBitXor:
+		return VInt(a ^ b), nil
+	case ir.OpShl:
+		if b < 0 || b >= 64 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, span, "invalid shift amount %d", b)
+		}
+		return VInt(a << uint(b)), nil
+	case ir.OpShr:
+		if b < 0 || b >= 64 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, span, "invalid shift amount %d", b)
+		}
+		return VInt(a >> uint(b)), nil
 	default:
 		return VUnit(), ir.NewDiag(ir.ErrTarget, span, "unsupported binary op %q", op)
 	}
@@ -926,50 +1160,71 @@ func (ev *Evaluator) evalUintBin(op ir.BinOp, a, b uint64, span ir.Span) (Value,
 			return VUnit(), ir.NewDiag(ir.ErrBound, span, "modulo by zero")
 		}
 		return VUint(a % b), nil
+	case ir.OpBitAnd:
+		return VUint(a & b), nil
+	case ir.OpBitOr:
+		return VUint(a | b), nil
+	case ir.OpBitXor:
+		return VUint(a ^ b), nil
+	case ir.OpShl:
+		if b >= 64 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, span, "invalid shift amount %d", b)
+		}
+		return VUint(a << uint(b)), nil
+	case ir.OpShr:
+		if b >= 64 {
+			return VUnit(), ir.NewDiag(ir.ErrBound, span, "invalid shift amount %d", b)
+		}
+		return VUint(a >> uint(b)), nil
 	default:
 		return VUnit(), ir.NewDiag(ir.ErrTarget, span, "unsupported uint binary op %q", op)
 	}
 }
 
-func (ev *Evaluator) evalCast(e *ir.Expr, env map[string]Value) (Value, error) {
+func (ev *Evaluator) evalCast(e *ir.Expr, sc *evalScope) (Value, error) {
 	src := e.Value
 	if src == nil {
 		src = e.Target
 	}
-	v, err := ev.Eval(src, env)
+	v, err := ev.eval(src, sc)
 	if err != nil {
 		return VUnit(), err
 	}
-	if e.Type == nil {
+	rt := resolveTypeShallow(ev.prog, e.Type)
+	if rt == nil {
 		return v, nil
 	}
-	switch e.Type.Kind {
+	switch rt.Kind {
 	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64:
-		if v.Kind == ValUint {
-			return VInt(int64(v.Uint)), nil
-		}
-		return VInt(v.Int), nil
+		return castNumericInt(v, rt.Kind, e.Span)
 	case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
-		if v.Kind == ValInt {
-			if v.Int < 0 {
-				return VUnit(), ir.NewDiag(ir.ErrBound, e.Span, "negative cast to unsigned")
-			}
-			return VUint(uint64(v.Int)), nil
+		return castNumericUint(v, rt.Kind, e.Span)
+	case ir.TypeFloat64:
+		switch v.Kind {
+		case ValFloat:
+			return v, nil
+		case ValInt:
+			return VFloat(float64(v.Int)), nil
+		case ValUint:
+			return VFloat(float64(v.Uint)), nil
+		default:
+			return VUnit(), ir.NewDiag(ir.ErrTarget, e.Span, "unsupported cast from %s to Float64", v.Kind)
 		}
-		return VUint(v.Uint), nil
 	case ir.TypeUtf8:
 		return VStr(v.String()), nil
+	case ir.TypeResult:
+		return VUnit(), ir.NewDiag(ir.ErrTarget, e.Span, "checked Result cast is not supported in UI runtime")
 	default:
 		return v, nil
 	}
 }
 
-func (ev *Evaluator) evalFold(e *ir.Expr, env map[string]Value) (Value, error) {
-	seqVal, err := ev.Eval(e.Target, env)
+func (ev *Evaluator) evalFold(e *ir.Expr, sc *evalScope) (Value, error) {
+	seqVal, err := ev.eval(e.Target, sc)
 	if err != nil {
 		return VUnit(), err
 	}
-	acc, err := ev.Eval(e.Init, env)
+	acc, err := ev.eval(e.Init, sc)
 	if err != nil {
 		return VUnit(), err
 	}
@@ -984,17 +1239,17 @@ func (ev *Evaluator) evalFold(e *ir.Expr, env map[string]Value) (Value, error) {
 		if err := ev.tick(e.Span); err != nil {
 			return VUnit(), err
 		}
-		stepEnv := cloneEnv(env)
+		stepScope := sc.child()
 		if e.AccVar != "" {
-			stepEnv[e.AccVar] = acc
+			stepScope.define(e.AccVar, acc)
 		}
 		if e.ElemVar != "" {
-			stepEnv[e.ElemVar] = item.Clone()
+			stepScope.define(e.ElemVar, item.Clone())
 		}
 		if e.IndexVar != "" {
-			stepEnv[e.IndexVar] = VUint(uint64(i))
+			stepScope.define(e.IndexVar, VUint(uint64(i)))
 		}
-		nextAcc, err := ev.Eval(e.Step, stepEnv)
+		nextAcc, err := ev.eval(e.Step, stepScope)
 		if err != nil {
 			if brk, ok := err.(foldBreakErr); ok {
 				return brk.val, nil
@@ -1006,306 +1261,10 @@ func (ev *Evaluator) evalFold(e *ir.Expr, env map[string]Value) (Value, error) {
 	return acc, nil
 }
 
-func (ev *Evaluator) evalCollOp(e *ir.Expr, env map[string]Value) (Value, error) {
-	switch e.CollOp {
-	case ir.CollSeqLen:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		return VUint(uint64(len(sv.Seq))), nil
-	case ir.CollSeqGet:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		iv, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		idx := int(iv.Uint)
-		if iv.Kind == ValInt {
-			idx = int(iv.Int)
-		}
-		if idx < 0 || idx >= len(sv.Seq) {
-			return VNone(), nil
-		}
-		return VSome(sv.Seq[idx].Clone()), nil
-	case ir.CollSeqAppend:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		elem, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		out := append(append([]Value(nil), sv.Seq...), elem)
-		return VSeq(out...), nil
-	case ir.CollSeqConcat:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		other, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		out := make([]Value, 0, len(sv.Seq)+len(other.Seq))
-		out = append(out, sv.Seq...)
-		out = append(out, other.Seq...)
-		return VSeq(out...), nil
-	case ir.CollSeqReverse:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		out := make([]Value, len(sv.Seq))
-		for i := range sv.Seq {
-			out[len(sv.Seq)-1-i] = sv.Seq[i].Clone()
-		}
-		return VSeq(out...), nil
-	case ir.CollSeqSlice:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		startV, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		endV, err := ev.Eval(e.Args[1], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		lo := int(startV.Uint)
-		hi := int(endV.Uint)
-		if lo > len(sv.Seq) {
-			lo = len(sv.Seq)
-		}
-		if hi > len(sv.Seq) {
-			hi = len(sv.Seq)
-		}
-		if lo > hi {
-			lo = hi
-		}
-		out := make([]Value, hi-lo)
-		for i := lo; i < hi; i++ {
-			out[i-lo] = sv.Seq[i].Clone()
-		}
-		return VSeq(out...), nil
-	case ir.CollSeqFilter:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		out := make([]Value, 0, len(sv.Seq))
-		for _, item := range sv.Seq {
-			keep, err := ev.invokeCallable(e, env, item)
-			if err != nil {
-				return VUnit(), err
-			}
-			if keep.Bool {
-				out = append(out, item.Clone())
-			}
-		}
-		return VSeq(out...), nil
-	case ir.CollSeqMap:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		out := make([]Value, len(sv.Seq))
-		for i, item := range sv.Seq {
-			mapped, err := ev.invokeCallable(e, env, item)
-			if err != nil {
-				return VUnit(), err
-			}
-			out[i] = mapped
-		}
-		return VSeq(out...), nil
-	case ir.CollSeqSort:
-		sv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		out := make([]Value, len(sv.Seq))
-		copy(out, sv.Seq)
-		desc := e.SortOrder == ir.OrderDesc
-		var sortErr error
-		sort.SliceStable(out, func(i, j int) bool {
-			if sortErr != nil {
-				return false
-			}
-			a, b := out[i], out[j]
-			if e.KeyFn != nil || e.Closure != nil || e.Name != "" {
-				ka, err := ev.invokeSortKey(e, env, a)
-				if err != nil {
-					sortErr = err
-					return false
-				}
-				kb, err := ev.invokeSortKey(e, env, b)
-				if err != nil {
-					sortErr = err
-					return false
-				}
-				a, b = ka, kb
-			}
-			cmp := compareValues(a, b)
-			if desc {
-				return cmp > 0
-			}
-			return cmp < 0
-		})
-		if sortErr != nil {
-			return VUnit(), sortErr
-		}
-		return VSeq(out...), nil
-	case ir.CollMapNew:
-		return VMap(map[string]Value{}), nil
-	case ir.CollMapLen:
-		mv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		return VUint(uint64(len(mv.Map))), nil
-	case ir.CollMapHas:
-		mv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		kv, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		_, ok := mv.Map[kv.String()]
-		return VBool(ok), nil
-	case ir.CollMapGet:
-		mv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		kv, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		if v, ok := mv.Map[kv.String()]; ok {
-			return VSome(v.Clone()), nil
-		}
-		return VNone(), nil
-	case ir.CollMapPut:
-		mv, err := ev.Eval(e.Target, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		kv, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		vv, err := ev.Eval(e.Args[1], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		cp := make(map[string]Value, len(mv.Map)+1)
-		for k, v := range mv.Map {
-			cp[k] = v.Clone()
-		}
-		cp[kv.String()] = vv
-		return VMap(cp), nil
-	default:
-		return VUnit(), ir.NewDiag(ir.ErrTarget, e.Span, "unsupported UI collection op %q", e.CollOp)
-	}
-}
-
-func (ev *Evaluator) invokeCallable(e *ir.Expr, env map[string]Value, arg Value) (Value, error) {
-	if e.Closure != nil {
-		cv, err := ev.Eval(e.Closure, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		callEnv := cloneEnv(cv.Closure.Captures)
-		if len(cv.Closure.Params) > 0 {
-			callEnv[cv.Closure.Params[0].Name] = arg.Clone()
-		}
-		return ev.Eval(cv.Closure.Body, callEnv)
-	}
-	if e.Name != "" && ev.prog != nil {
-		if fn := ev.prog.LookupFunc(e.Name); fn != nil {
-			return ev.callFunc(fn, []Value{arg}, e.Span)
-		}
-	}
-	return VUnit(), ir.NewDiag(ir.ErrScope, e.Span, "missing callable for %s", e.CollOp)
-}
-
-func (ev *Evaluator) invokeSortKey(e *ir.Expr, env map[string]Value, arg Value) (Value, error) {
-	if e.KeyFn != nil {
-		cv, err := ev.Eval(e.KeyFn, env)
-		if err != nil {
-			return VUnit(), err
-		}
-		if cv.Kind == ValClosure && cv.Closure != nil {
-			callEnv := cloneEnv(cv.Closure.Captures)
-			if len(cv.Closure.Params) > 0 {
-				callEnv[cv.Closure.Params[0].Name] = arg.Clone()
-			}
-			return ev.Eval(cv.Closure.Body, callEnv)
-		}
-	}
-	return ev.invokeCallable(e, env, arg)
-}
-
-func (ev *Evaluator) evalStringOp(e *ir.Expr, env map[string]Value) (Value, error) {
-	sv, err := ev.Eval(e.Target, env)
-	if err != nil {
-		return VUnit(), err
-	}
-	s := sv.Str
-	switch e.StringOp {
-	case ir.StrByteLen:
-		return VUint(uint64(len(s))), nil
-	case ir.StrScalarLen:
-		return VUint(uint64(utf8.RuneCountInString(s))), nil
-	case ir.StrTrim:
-		return VStr(strings.TrimSpace(s)), nil
-	case ir.StrConcat:
-		other, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		return VStr(s + other.Str), nil
-	case ir.StrContains:
-		sub, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		return VBool(strings.Contains(s, sub.Str)), nil
-	case ir.StrStartsWith:
-		sub, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		return VBool(strings.HasPrefix(s, sub.Str)), nil
-	case ir.StrEndsWith:
-		sub, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		return VBool(strings.HasSuffix(s, sub.Str)), nil
-	case ir.StrEq:
-		other, err := ev.Eval(e.Args[0], env)
-		if err != nil {
-			return VUnit(), err
-		}
-		return VBool(s == other.Str), nil
-	default:
-		return VUnit(), ir.NewDiag(ir.ErrTarget, e.Span, "unsupported UI string op %q", e.StringOp)
-	}
-}
-
-func (ev *Evaluator) evalCall(e *ir.Expr, env map[string]Value) (Value, error) {
+func (ev *Evaluator) evalCall(e *ir.Expr, sc *evalScope) (Value, error) {
 	args := make([]Value, len(e.Args))
 	for i, a := range e.Args {
-		v, err := ev.Eval(a, env)
+		v, err := ev.eval(a, sc)
 		if err != nil {
 			return VUnit(), err
 		}
@@ -1329,92 +1288,165 @@ func (ev *Evaluator) callFunc(fn *ir.FuncDecl, args []Value, span ir.Span) (Valu
 	if ev.depth > maxDepth {
 		return VUnit(), ir.NewDiag(ir.ErrLimit, span, "call depth %d exceeds limit %d", ev.depth, maxDepth)
 	}
-	callEnv := make(map[string]Value, len(fn.Params))
+	callScope := newRootScope(nil)
 	for i, p := range fn.Params {
 		if i < len(args) {
-			callEnv[p.Name] = args[i].Clone()
+			callScope.define(p.Name, args[i].Clone())
 		}
 	}
-	return ev.Eval(fn.Body, callEnv)
+	return ev.eval(fn.Body, callScope)
 }
 
-func (ev *Evaluator) matchPattern(p *ir.Pattern, v Value, env map[string]Value) bool {
+func (ev *Evaluator) matchPattern(p *ir.Pattern, v Value, scrutType *ir.Type, sc *evalScope) (bool, error) {
 	if p == nil {
-		return false
+		return false, nil
 	}
+	rt := resolveTypeShallow(ev.prog, scrutType)
 	switch p.Kind {
 	case ir.PatWildcard:
-		return true
+		return true, nil
 	case ir.PatVar:
-		env[p.Name] = v.Clone()
-		return true
+		sc.define(p.Name, v.Clone())
+		return true, nil
 	case ir.PatConst:
-		cv, err := ev.Eval(p.Const, env)
-		return err == nil && valueEqual(cv, v)
+		cv, err := ev.eval(p.Const, sc)
+		if err != nil {
+			return false, err
+		}
+		return valueEqual(cv, v), nil
 	case ir.PatRange:
-		lo, err1 := ev.Eval(p.Low, env)
-		hi, err2 := ev.Eval(p.High, env)
-		return err1 == nil && err2 == nil && compareValues(v, lo) >= 0 && compareValues(v, hi) <= 0
+		lo, err := ev.eval(p.Low, sc)
+		if err != nil {
+			return false, err
+		}
+		hi, err := ev.eval(p.High, sc)
+		if err != nil {
+			return false, err
+		}
+		return compareValues(v, lo) >= 0 && compareValues(v, hi) <= 0, nil
 	case ir.PatSome:
 		if v.Kind != ValOption || v.Tag != "some" || v.Inner == nil {
-			return false
+			return false, nil
 		}
 		if len(p.Sub) == 0 {
-			return true
+			return true, nil
 		}
-		return ev.matchPattern(p.Sub[0], *v.Inner, env)
+		var elemT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeOption {
+			elemT = rt.Elem
+		}
+		return ev.matchPattern(p.Sub[0], *v.Inner, elemT, sc)
 	case ir.PatNone:
-		return v.Kind == ValOption && v.Tag == "none"
+		return v.Kind == ValOption && v.Tag == "none", nil
 	case ir.PatOk:
 		if v.Kind != ValResult || v.Tag != "ok" || v.Inner == nil {
-			return false
+			return false, nil
 		}
 		if len(p.Sub) == 0 {
-			return true
+			return true, nil
 		}
-		return ev.matchPattern(p.Sub[0], *v.Inner, env)
+		var okT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeResult {
+			okT = rt.Elem
+		}
+		return ev.matchPattern(p.Sub[0], *v.Inner, okT, sc)
 	case ir.PatErr:
 		if v.Kind != ValResult || v.Tag != "err" || v.Inner == nil {
-			return false
+			return false, nil
 		}
 		if len(p.Sub) == 0 {
-			return true
+			return true, nil
 		}
-		return ev.matchPattern(p.Sub[0], *v.Inner, env)
+		var errT *ir.Type
+		if rt != nil && rt.Kind == ir.TypeResult {
+			errT = rt.Err
+		}
+		return ev.matchPattern(p.Sub[0], *v.Inner, errT, sc)
 	case ir.PatChoice:
+		var vFields []ir.FieldDecl
+		if len(p.Sub) > 0 {
+			var ok bool
+			vFields, ok = resolveChoiceVariantFields(ev.prog, scrutType, p.TypeName, p.Name, len(p.Sub))
+			if !ok {
+				return false, ir.NewDiag(ir.ErrTarget, p.Span, "cannot resolve positional choice pattern %q with %d subpatterns", p.Name, len(p.Sub))
+			}
+		}
 		if v.Kind != ValChoice || v.Variant != p.Name {
-			return false
-		}
-		for _, fp := range p.Fields {
-			fv, ok := v.Record[fp.Name]
-			if !ok || !ev.matchPattern(fp.Pattern, fv, env) {
-				return false
-			}
-		}
-		return true
-	case ir.PatRecord:
-		if v.Kind != ValRecord {
-			return false
-		}
-		for _, fp := range p.Fields {
-			fv, ok := v.Record[fp.Name]
-			if !ok || !ev.matchPattern(fp.Pattern, fv, env) {
-				return false
-			}
-		}
-		return true
-	case ir.PatTuple:
-		if v.Kind != ValSeq || len(v.Seq) != len(p.Sub) {
-			return false
+			return false, nil
 		}
 		for i, sub := range p.Sub {
-			if !ev.matchPattern(sub, v.Seq[i], env) {
-				return false
+			fv, ok := v.Record[vFields[i].Name]
+			if !ok {
+				return false, nil
+			}
+			m, err := ev.matchPattern(sub, fv, vFields[i].Type, sc)
+			if err != nil || !m {
+				return false, err
 			}
 		}
-		return true
+		var namedFields []ir.FieldDecl
+		if len(p.Fields) > 0 {
+			namedFields, _ = resolveChoiceVariantFields(ev.prog, scrutType, p.TypeName, p.Name, -1)
+		}
+		for _, fp := range p.Fields {
+			fv, ok := v.Record[fp.Name]
+			if !ok {
+				return false, nil
+			}
+			var ft *ir.Type
+			for _, fd := range namedFields {
+				if fd.Name == fp.Name {
+					ft = fd.Type
+					break
+				}
+			}
+			m, err := ev.matchPattern(fp.Pattern, fv, ft, sc)
+			if err != nil || !m {
+				return false, err
+			}
+		}
+		return true, nil
+	case ir.PatRecord:
+		if v.Kind != ValRecord {
+			return false, nil
+		}
+		for _, fp := range p.Fields {
+			fv, ok := v.Record[fp.Name]
+			if !ok {
+				return false, nil
+			}
+			var ft *ir.Type
+			if rt != nil && rt.Kind == ir.TypeRecord {
+				for _, fd := range rt.Fields {
+					if fd.Name == fp.Name {
+						ft = fd.Type
+						break
+					}
+				}
+			}
+			m, err := ev.matchPattern(fp.Pattern, fv, ft, sc)
+			if err != nil || !m {
+				return false, err
+			}
+		}
+		return true, nil
+	case ir.PatTuple:
+		if v.Kind != ValSeq || len(v.Seq) != len(p.Sub) {
+			return false, nil
+		}
+		for i, sub := range p.Sub {
+			var et *ir.Type
+			if rt != nil && rt.Kind == ir.TypeTuple && i < len(rt.Elems) {
+				et = rt.Elems[i]
+			}
+			m, err := ev.matchPattern(sub, v.Seq[i], et, sc)
+			if err != nil || !m {
+				return false, err
+			}
+		}
+		return true, nil
 	default:
-		return false
+		return false, ir.NewDiag(ir.ErrTarget, p.Span, "unsupported UI match pattern kind %q", p.Kind)
 	}
 }
 
