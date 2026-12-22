@@ -5,7 +5,6 @@ import (
 	"go/parser"
 	"go/scanner"
 	"go/token"
-	"path"
 	"sort"
 	"strings"
 )
@@ -28,7 +27,7 @@ func analyzeGoFile(f *scannedRawFile) FileAssessment {
 			fa.ParseErrors = append(fa.ParseErrors, err.Error())
 		}
 	}
-	if astFile == nil {
+	if astFile == nil || len(fa.ParseErrors) > 0 {
 		end := f.lineCount
 		if end < 1 {
 			end = 1
@@ -41,12 +40,12 @@ func analyzeGoFile(f *scannedRawFile) FileAssessment {
 			Lines:     end,
 		}
 		sym.BlockerSpans = []BlockerSpan{{
-			Tag:        "parse_error",
-			StartLine:  1,
-			EndLine:    end,
-			Phase:      PhaseNativeHost,
-			NativeHost: true,
-			Detail:     strings.Join(fa.ParseErrors, "; "),
+			Tag:       "parse_error",
+			StartLine: 1,
+			EndLine:   end,
+			Phase:     PhaseUnknown,
+			Unknown:   true,
+			Detail:    strings.Join(fa.ParseErrors, "; "),
 		}}
 		finalizeSymbol(&sym, f.category, f.hasMixed)
 		fa.Symbols = []SymbolAssessment{sym}
@@ -109,7 +108,7 @@ func analyzeGoFile(f *scannedRawFile) FileAssessment {
 		return fa
 	}
 
-	imports := collectGoImports(astFile)
+	imports, unknownImports := collectGoImports(astFile)
 
 	// Collect all top-level func names for intra-file recursion / SCC analysis.
 	funcNames := make(map[string]bool)
@@ -146,10 +145,25 @@ func analyzeGoFile(f *scannedRawFile) FileAssessment {
 
 	mutualRecFuncs := findMutualRecursion(callGraph)
 
+	unknownImportDetail := ""
+	if len(unknownImports) > 0 {
+		unknownImportDetail = "unresolvable Go import (dot import or non-derivable package name): " + strings.Join(unknownImports, ", ")
+	}
+
 	for _, decl := range astFile.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
 			sym := analyzeGoFuncDecl(fset, d, imports, mutualRecFuncs, f.lineCount)
+			if unknownImportDetail != "" {
+				sym.BlockerSpans = append(sym.BlockerSpans, BlockerSpan{
+					Tag:       "unknown_external_dep",
+					StartLine: sym.StartLine,
+					EndLine:   sym.EndLine,
+					Phase:     PhaseUnknown,
+					Unknown:   true,
+					Detail:    unknownImportDetail,
+				})
+			}
 			finalizeSymbol(&sym, f.category, f.hasMixed)
 			fa.Symbols = append(fa.Symbols, sym)
 		case *ast.GenDecl:
@@ -158,6 +172,16 @@ func analyzeGoFile(f *scannedRawFile) FileAssessment {
 			}
 			syms := analyzeGoGenDecl(fset, d, imports, f.lineCount)
 			for i := range syms {
+				if unknownImportDetail != "" {
+					syms[i].BlockerSpans = append(syms[i].BlockerSpans, BlockerSpan{
+						Tag:       "unknown_external_dep",
+						StartLine: syms[i].StartLine,
+						EndLine:   syms[i].EndLine,
+						Phase:     PhaseUnknown,
+						Unknown:   true,
+						Detail:    unknownImportDetail,
+					})
+				}
 				finalizeSymbol(&syms[i], f.category, f.hasMixed)
 				fa.Symbols = append(fa.Symbols, syms[i])
 			}
@@ -175,24 +199,89 @@ func analyzeGoFile(f *scannedRawFile) FileAssessment {
 	return fa
 }
 
-func collectGoImports(file *ast.File) map[string]string {
+func collectGoImports(file *ast.File) (map[string]string, []string) {
 	imports := make(map[string]string, len(file.Imports))
+	var unknown []string
+	seenUnknown := make(map[string]bool)
+	addUnknown := func(p string) {
+		if p != "" && !seenUnknown[p] {
+			seenUnknown[p] = true
+			unknown = append(unknown, p)
+		}
+	}
 	for _, imp := range file.Imports {
 		if imp.Path == nil {
 			continue
 		}
 		pkgPath := strings.Trim(imp.Path.Value, `"`)
-		var alias string
 		if imp.Name != nil {
-			alias = imp.Name.Name
-		} else {
-			alias = path.Base(pkgPath)
+			alias := imp.Name.Name
+			if alias == "_" {
+				continue
+			}
+			if alias == "." {
+				addUnknown(pkgPath)
+				continue
+			}
+			if alias != "" {
+				imports[alias] = pkgPath
+			}
+			continue
 		}
-		if alias != "_" && alias != "." && alias != "" {
-			imports[alias] = pkgPath
+		derived, ok := deriveGoImportName(pkgPath)
+		if !ok {
+			addUnknown(pkgPath)
+			continue
+		}
+		if prev, exists := imports[derived]; exists && prev != pkgPath {
+			addUnknown(prev)
+			addUnknown(pkgPath)
+			continue
+		}
+		imports[derived] = pkgPath
+	}
+	sort.Strings(unknown)
+	return imports, unknown
+}
+
+// deriveGoImportName infers the default local package identifier for an
+// unaliased Go import path by stripping trailing `/vN` major-version segments,
+// trailing `.vN` suffixes (e.g. `gopkg.in/yaml.v3`), and leading `go-`
+// prefixes. If the resulting base is not a valid non-blank Go identifier, it
+// returns ("", false) so the caller marks the file's symbols unknown.
+func deriveGoImportName(pkgPath string) (string, bool) {
+	if pkgPath == "" {
+		return "", false
+	}
+	parts := strings.Split(pkgPath, "/")
+	if len(parts) > 1 && isMajorVersionSegment(parts[len(parts)-1]) {
+		parts = parts[:len(parts)-1]
+	}
+	base := parts[len(parts)-1]
+	if idx := strings.LastIndex(base, ".v"); idx > 0 && isAllDigits(base[idx+2:]) {
+		base = base[:idx]
+	}
+	base = strings.TrimPrefix(base, "go-")
+	if base == "" || base == "_" || !token.IsIdentifier(base) {
+		return "", false
+	}
+	return base, true
+}
+
+func isMajorVersionSegment(seg string) bool {
+	return len(seg) >= 2 && seg[0] == 'v' && isAllDigits(seg[1:])
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
 		}
 	}
-	return imports
+	return true
 }
 
 func formatGoFuncName(fn *ast.FuncDecl) string {
@@ -314,6 +403,16 @@ func analyzeGoFuncDecl(
 		Lines:     end - start + 1,
 	}
 
+	if fn.Recv == nil && fn.Name != nil && fn.Name.Name == "init" {
+		sym.BlockerSpans = append(sym.BlockerSpans, BlockerSpan{
+			Tag:        "host_init_lifecycle",
+			StartLine:  start,
+			EndLine:    end,
+			Phase:      PhaseNativeHost,
+			NativeHost: true,
+			Detail:     "package init() lifecycle is host-side",
+		})
+	}
 	if fn.Recv == nil && fn.Name != nil && mutualRec[fn.Name.Name] {
 		sym.BlockerSpans = append(sym.BlockerSpans, BlockerSpan{
 			Tag:        "f5_0_mutual_recursion",
@@ -325,8 +424,27 @@ func analyzeGoFuncDecl(
 		})
 	}
 
+	if fn.Recv != nil {
+		for _, fld := range fn.Recv.List {
+			inspectGoTypeExpr(fset, fld.Type, imports, maxLines, nil, &sym.BlockerSpans)
+		}
+	}
 	if fn.Type != nil {
-		inspectGoTypeExpr(fset, fn.Type, imports, maxLines, &sym.BlockerSpans)
+		if fn.Type.TypeParams != nil && fn.Type.TypeParams.NumFields() > 0 {
+			sym.BlockerSpans = append(sym.BlockerSpans, BlockerSpan{
+				Tag:          "app_unsupported_go_generics",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "Go generic type parameters are not modeled by Fari 5 app profile",
+			})
+		}
+		var exemptHTTPReq *ast.StarExpr
+		if isHTTPRouteFuncType(fn.Type, imports) {
+			exemptHTTPReq = findHTTPRequestStarExpr(fn.Type, imports)
+		}
+		inspectGoTypeExpr(fset, fn.Type, imports, maxLines, exemptHTTPReq, &sym.BlockerSpans)
 	}
 	if fn.Body != nil {
 		inspectGoStmtOrExpr(fset, fn.Body, imports, fn.Recv == nil, fnName(fn), maxLines, &sym.BlockerSpans)
@@ -360,7 +478,17 @@ func analyzeGoGenDecl(
 				EndLine:   end,
 				Lines:     end - start + 1,
 			}
-			inspectGoTypeExpr(fset, s.Type, imports, maxLines, &sym.BlockerSpans)
+			if s.TypeParams != nil && s.TypeParams.NumFields() > 0 {
+				sym.BlockerSpans = append(sym.BlockerSpans, BlockerSpan{
+					Tag:          "app_unsupported_go_generics",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "Go generic type parameters are not modeled by Fari 5 app profile",
+				})
+			}
+			inspectGoTypeExpr(fset, s.Type, imports, maxLines, nil, &sym.BlockerSpans)
 			out = append(out, sym)
 		case *ast.ValueSpec:
 			start, end := nodeLineSpan(fset, s, maxLines)
@@ -379,8 +507,18 @@ func analyzeGoGenDecl(
 				EndLine:   end,
 				Lines:     end - start + 1,
 			}
+			if gd.Tok == token.VAR && name != "_" {
+				sym.BlockerSpans = append(sym.BlockerSpans, BlockerSpan{
+					Tag:          "app_mutable_global_var",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "package-level mutable var is unsupported in pure/app profile",
+				})
+			}
 			if s.Type != nil {
-				inspectGoTypeExpr(fset, s.Type, imports, maxLines, &sym.BlockerSpans)
+				inspectGoTypeExpr(fset, s.Type, imports, maxLines, nil, &sym.BlockerSpans)
 			}
 			for _, val := range s.Values {
 				inspectGoStmtOrExpr(fset, val, imports, false, "", maxLines, &sym.BlockerSpans)
@@ -391,7 +529,45 @@ func analyzeGoGenDecl(
 	return out
 }
 
-func inspectGoTypeExpr(fset *token.FileSet, expr ast.Expr, imports map[string]string, maxLines int, out *[]BlockerSpan) {
+func isHTTPSelector(expr ast.Expr, imports map[string]string, sel string) bool {
+	if se, ok := expr.(*ast.SelectorExpr); ok {
+		if id, ok := se.X.(*ast.Ident); ok {
+			return imports[id.Name] == "net/http" && se.Sel.Name == sel
+		}
+	}
+	return false
+}
+
+func isHTTPRouteFuncType(ft *ast.FuncType, imports map[string]string) bool {
+	if ft == nil || ft.Params == nil {
+		return false
+	}
+	hasWriter := false
+	hasRequest := false
+	for _, fld := range ft.Params.List {
+		if isHTTPSelector(fld.Type, imports, "ResponseWriter") {
+			hasWriter = true
+		}
+		if st, ok := fld.Type.(*ast.StarExpr); ok && isHTTPSelector(st.X, imports, "Request") {
+			hasRequest = true
+		}
+	}
+	return hasWriter && hasRequest
+}
+
+func findHTTPRequestStarExpr(ft *ast.FuncType, imports map[string]string) *ast.StarExpr {
+	if ft == nil || ft.Params == nil {
+		return nil
+	}
+	for _, fld := range ft.Params.List {
+		if st, ok := fld.Type.(*ast.StarExpr); ok && isHTTPSelector(st.X, imports, "Request") {
+			return st
+		}
+	}
+	return nil
+}
+
+func inspectGoTypeExpr(fset *token.FileSet, expr ast.Expr, imports map[string]string, maxLines int, exemptHTTPReq *ast.StarExpr, out *[]BlockerSpan) {
 	if expr == nil {
 		return
 	}
@@ -401,6 +577,18 @@ func inspectGoTypeExpr(fset *token.FileSet, expr ast.Expr, imports map[string]st
 		}
 		start, end := nodeLineSpan(fset, n, maxLines)
 		switch x := n.(type) {
+		case *ast.ArrayType:
+			inspectGoTypeExpr(fset, x.Elt, imports, maxLines, exemptHTTPReq, out)
+			return false
+		case *ast.IndexExpr, *ast.IndexListExpr:
+			*out = append(*out, BlockerSpan{
+				Tag:          "app_unsupported_go_generics",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "Go generic type instantiation is not modeled by Fari 5 app profile",
+			})
 		case *ast.MapType:
 			*out = append(*out, BlockerSpan{
 				Tag:       "f5_0_runtime_collections",
@@ -414,23 +602,44 @@ func inspectGoTypeExpr(fset *token.FileSet, expr ast.Expr, imports map[string]st
 				Detail: "channel type requires P3 actor mailbox/stream",
 			})
 		case *ast.StarExpr:
+			if exemptHTTPReq != nil && x == exemptHTTPReq {
+				return true
+			}
 			*out = append(*out, BlockerSpan{
-				Tag:       "f5_0_pointers",
-				StartLine: start, EndLine: end, Phase: PhaseP1,
-				Detail: "pointer type requires P1/P6 value or arena lowering",
+				Tag:          "f5_0_pointers",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "arbitrary Go pointer type requires arena/value redesign",
+			})
+		case *ast.Ellipsis:
+			*out = append(*out, BlockerSpan{
+				Tag:          "app_unsupported_variadic",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "variadic parameter is not modeled in Fari 5 app profile",
 			})
 		case *ast.InterfaceType:
 			if x.Methods != nil && len(x.Methods.List) > 0 {
 				*out = append(*out, BlockerSpan{
-					Tag:       "f5_0_dynamic_interface",
-					StartLine: start, EndLine: end, Phase: PhaseP6,
-					Detail: "interface with methods requires P6 bounded dispatch",
+					Tag:          "f5_0_dynamic_interface",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "interface with methods requires closed type/effect redesign",
 				})
 			} else {
 				*out = append(*out, BlockerSpan{
-					Tag:       "f5_0_dynamic_interface",
-					StartLine: start, EndLine: end, Phase: PhaseP1,
-					Detail: "untyped any/interface{} requires closed Fari type",
+					Tag:          "f5_0_dynamic_interface",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "untyped any/interface{} requires closed Fari type",
 				})
 			}
 		case *ast.FuncType:
@@ -453,6 +662,15 @@ func inspectGoTypeExpr(fset *token.FileSet, expr ast.Expr, imports map[string]st
 			}
 		case *ast.Ident:
 			switch x.Name {
+			case "any":
+				*out = append(*out, BlockerSpan{
+					Tag:          "f5_0_dynamic_interface",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "untyped any requires closed Fari type",
+				})
 			case "float32", "float64", "complex64", "complex128":
 				*out = append(*out, BlockerSpan{
 					Tag:       "f5_0_floats",
@@ -471,6 +689,23 @@ func inspectGoTypeExpr(fset *token.FileSet, expr ast.Expr, imports map[string]st
 	})
 }
 
+func isGoTypeConversionFun(fun ast.Expr) bool {
+	for {
+		p, ok := fun.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		fun = p.X
+	}
+	switch fun.(type) {
+	case *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.InterfaceType,
+		*ast.StructType, *ast.FuncType, *ast.StarExpr:
+		return true
+	default:
+		return false
+	}
+}
+
 func inspectGoStmtOrExpr(
 	fset *token.FileSet,
 	root ast.Node,
@@ -483,12 +718,58 @@ func inspectGoStmtOrExpr(
 	if root == nil {
 		return
 	}
+	cancelVars := collectContextCancelVars(root, imports)
+	inspectGoStmtOrExprWithCancel(fset, root, imports, allowSelfRecCheck, selfFunc, maxLines, cancelVars, out)
+}
+
+func inspectGoStmtOrExprWithCancel(
+	fset *token.FileSet,
+	root ast.Node,
+	imports map[string]string,
+	allowSelfRecCheck bool,
+	selfFunc string,
+	maxLines int,
+	cancelVars map[string]bool,
+	out *[]BlockerSpan,
+) {
+	if root == nil {
+		return
+	}
 	ast.Inspect(root, func(n ast.Node) bool {
 		if n == nil {
 			return false
 		}
 		start, end := nodeLineSpan(fset, n, maxLines)
 		switch x := n.(type) {
+		case *ast.ValueSpec:
+			if x.Type != nil {
+				inspectGoTypeExpr(fset, x.Type, imports, maxLines, nil, out)
+			}
+			for _, val := range x.Values {
+				inspectGoStmtOrExprWithCancel(fset, val, imports, allowSelfRecCheck, selfFunc, maxLines, cancelVars, out)
+			}
+			return false
+		case *ast.TypeSpec:
+			if x.TypeParams != nil && x.TypeParams.NumFields() > 0 {
+				*out = append(*out, BlockerSpan{
+					Tag:          "app_unsupported_go_generics",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "Go generic type parameters are not modeled by Fari 5 app profile",
+				})
+			}
+			inspectGoTypeExpr(fset, x.Type, imports, maxLines, nil, out)
+			return false
+		case *ast.CompositeLit:
+			if x.Type != nil {
+				inspectGoTypeExpr(fset, x.Type, imports, maxLines, nil, out)
+			}
+			for _, elt := range x.Elts {
+				inspectGoStmtOrExprWithCancel(fset, elt, imports, allowSelfRecCheck, selfFunc, maxLines, cancelVars, out)
+			}
+			return false
 		case *ast.ForStmt:
 			if x.Cond == nil && x.Post == nil && !hasLoopExit(x.Body) {
 				*out = append(*out, BlockerSpan{
@@ -518,6 +799,14 @@ func inspectGoStmtOrExpr(
 				StartLine: start, EndLine: end, Phase: PhaseP1,
 				Detail: "function literal requires P1 bounded closure",
 			})
+			if x.Type != nil {
+				inspectGoTypeExpr(fset, x.Type, imports, maxLines, nil, out)
+			}
+			if x.Body != nil {
+				innerCancels := collectContextCancelVars(x.Body, imports)
+				inspectGoStmtOrExprWithCancel(fset, x.Body, imports, allowSelfRecCheck, selfFunc, maxLines, innerCancels, out)
+			}
+			return false
 		case *ast.GoStmt:
 			*out = append(*out, BlockerSpan{
 				Tag:       "p3_concurrency_actor",
@@ -541,6 +830,21 @@ func inspectGoStmtOrExpr(
 				Tag:       "f5_0_runtime_collections",
 				StartLine: start, EndLine: end, Phase: PhaseP1,
 				Detail: "runtime Go map requires P1 deterministic Index/Set",
+			})
+		case *ast.ChanType:
+			*out = append(*out, BlockerSpan{
+				Tag:       "p3_concurrency_actor",
+				StartLine: start, EndLine: end, Phase: PhaseP3,
+				Detail: "channel type requires P3 actor mailbox/stream",
+			})
+		case *ast.InterfaceType:
+			*out = append(*out, BlockerSpan{
+				Tag:          "f5_0_dynamic_interface",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "interface type requires closed Fari type redesign",
 			})
 		case *ast.BinaryExpr:
 			switch x.Op {
@@ -566,6 +870,23 @@ func inspectGoStmtOrExpr(
 					Detail: "compound arithmetic assignment " + x.Tok.String(),
 				})
 			}
+		case *ast.DeferStmt:
+			isCancelDefer := false
+			if x.Call != nil {
+				if id, ok := x.Call.Fun.(*ast.Ident); ok && cancelVars[id.Name] {
+					isCancelDefer = true
+				}
+			}
+			if !isCancelDefer {
+				*out = append(*out, BlockerSpan{
+					Tag:          "app_unsupported_defer",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "defer statement requires structured scope conversion",
+				})
+			}
 		case *ast.UnaryExpr:
 			switch x.Op {
 			case token.SUB:
@@ -582,29 +903,46 @@ func inspectGoStmtOrExpr(
 				})
 			case token.AND:
 				*out = append(*out, BlockerSpan{
-					Tag:       "f5_0_pointers",
-					StartLine: start, EndLine: end, Phase: PhaseP1,
-					Detail: "pointer address-of requires value/arena lowering",
+					Tag:          "f5_0_pointers",
+					StartLine:    start,
+					EndLine:      end,
+					Phase:        PhaseUnsupported,
+					BlockedInApp: true,
+					Detail:       "pointer address-of requires value/arena redesign",
 				})
 			}
 		case *ast.StarExpr:
 			// Avoid misclassifying multiplication (BinaryExpr MUL already handled).
 			*out = append(*out, BlockerSpan{
-				Tag:       "f5_0_pointers",
-				StartLine: start, EndLine: end, Phase: PhaseP1,
-				Detail: "pointer dereference or pointer type",
+				Tag:          "f5_0_pointers",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "pointer dereference or pointer type",
 			})
 		case *ast.TypeAssertExpr:
 			*out = append(*out, BlockerSpan{
-				Tag:       "f5_0_dynamic_interface",
-				StartLine: start, EndLine: end, Phase: PhaseP1,
-				Detail: "type assertion requires closed sum/Result matching",
+				Tag:          "f5_0_dynamic_interface",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "type assertion requires closed sum/Result redesign",
 			})
+			inspectGoStmtOrExprWithCancel(fset, x.X, imports, allowSelfRecCheck, selfFunc, maxLines, cancelVars, out)
+			if x.Type != nil {
+				inspectGoTypeExpr(fset, x.Type, imports, maxLines, nil, out)
+			}
+			return false
 		case *ast.TypeSwitchStmt:
 			*out = append(*out, BlockerSpan{
-				Tag:       "f5_0_dynamic_interface",
-				StartLine: start, EndLine: end, Phase: PhaseP1,
-				Detail: "type switch requires closed sum matching",
+				Tag:          "f5_0_dynamic_interface",
+				StartLine:    start,
+				EndLine:      end,
+				Phase:        PhaseUnsupported,
+				BlockedInApp: true,
+				Detail:       "type switch requires closed sum redesign",
 			})
 		case *ast.BasicLit:
 			if x.Kind == token.FLOAT {
@@ -615,6 +953,13 @@ func inspectGoStmtOrExpr(
 				})
 			}
 		case *ast.CallExpr:
+			if isGoTypeConversionFun(x.Fun) {
+				inspectGoTypeExpr(fset, x.Fun, imports, maxLines, nil, out)
+				for _, arg := range x.Args {
+					inspectGoStmtOrExprWithCancel(fset, arg, imports, allowSelfRecCheck, selfFunc, maxLines, cancelVars, out)
+				}
+				return false
+			}
 			if allowSelfRecCheck && selfFunc != "" {
 				if id, ok := x.Fun.(*ast.Ident); ok && id.Name == selfFunc {
 					*out = append(*out, BlockerSpan{
@@ -624,9 +969,42 @@ func inspectGoStmtOrExpr(
 					})
 				}
 			}
-			// Catch type conversions like int(x), float64(x).
+			// Catch make/new type args, type conversions, and host panic/recover.
 			if id, ok := x.Fun.(*ast.Ident); ok {
 				switch id.Name {
+				case "make":
+					if len(x.Args) > 0 {
+						inspectGoTypeExpr(fset, x.Args[0], imports, maxLines, nil, out)
+						for _, arg := range x.Args[1:] {
+							inspectGoStmtOrExprWithCancel(fset, arg, imports, allowSelfRecCheck, selfFunc, maxLines, cancelVars, out)
+						}
+						return false
+					}
+				case "new":
+					*out = append(*out, BlockerSpan{
+						Tag:          "f5_0_pointers",
+						StartLine:    start,
+						EndLine:      end,
+						Phase:        PhaseUnsupported,
+						BlockedInApp: true,
+						Detail:       "new(T) allocates Go pointer requiring arena/value redesign",
+					})
+					if len(x.Args) > 0 {
+						inspectGoTypeExpr(fset, x.Args[0], imports, maxLines, nil, out)
+						for _, arg := range x.Args[1:] {
+							inspectGoStmtOrExprWithCancel(fset, arg, imports, allowSelfRecCheck, selfFunc, maxLines, cancelVars, out)
+						}
+						return false
+					}
+				case "panic", "recover":
+					*out = append(*out, BlockerSpan{
+						Tag:        "host_panic_recover",
+						StartLine:  start,
+						EndLine:    end,
+						Phase:      PhaseNativeHost,
+						NativeHost: true,
+						Detail:     "Go panic/recover runtime control",
+					})
 				case "float32", "float64", "complex64", "complex128":
 					*out = append(*out, BlockerSpan{
 						Tag:       "f5_0_floats",
@@ -681,6 +1059,39 @@ func hasLoopExit(body *ast.BlockStmt) bool {
 	return found
 }
 
+func collectContextCancelVars(root ast.Node, imports map[string]string) map[string]bool {
+	vars := make(map[string]bool)
+	if root == nil {
+		return vars
+	}
+	ast.Inspect(root, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok || len(as.Rhs) != 1 || len(as.Lhs) < 2 {
+			return true
+		}
+		call, ok := as.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		se, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkgIdent, ok := se.X.(*ast.Ident)
+		if !ok || imports[pkgIdent.Name] != "context" {
+			return true
+		}
+		switch se.Sel.Name {
+		case "WithTimeout", "WithDeadline", "WithCancel", "WithCancelCause":
+			if cancelIdent, ok := as.Lhs[len(as.Lhs)-1].(*ast.Ident); ok && cancelIdent.Name != "_" {
+				vars[cancelIdent.Name] = true
+			}
+		}
+		return true
+	})
+	return vars
+}
+
 func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan, bool) {
 	switch pkgPath {
 	case "os":
@@ -713,7 +1124,11 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 				Phase: PhaseNativeHost, NativeHost: true,
 				Detail: "filepath." + sel,
 			}, true
+		default:
+			return BlockerSpan{}, false
 		}
+	case "path":
+		return BlockerSpan{}, false
 	case "os/exec", "syscall", "os/signal":
 		return BlockerSpan{
 			Tag: "host_process_exec", StartLine: start, EndLine: end,
@@ -811,7 +1226,10 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 			Phase: PhaseP1, NativeHost: false,
 			Detail: "regexp." + sel + " requires P1 bounded pattern matching",
 		}, true
-	case "math", "math/cmplx":
+	case "math", "math/cmplx", "math/bits":
+		if pkgPath == "math/bits" {
+			return BlockerSpan{}, false
+		}
 		return BlockerSpan{
 			Tag: "f5_0_floats", StartLine: start, EndLine: end,
 			Phase: PhaseP1, NativeHost: false,
@@ -823,11 +1241,53 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 			Phase: PhaseP1, NativeHost: false,
 			Detail: pkgPath + "." + sel + " requires P1 collection primitives",
 		}, true
-	case "encoding/json", "flag":
+	case "encoding/json":
 		return BlockerSpan{
-			Tag: "p4_codec_cli", StartLine: start, EndLine: end,
+			Tag: "p1_json_codec", StartLine: start, EndLine: end,
 			Phase: PhaseP1, NativeHost: false,
 			Detail: pkgPath + "." + sel,
+		}, true
+	case "flag":
+		return BlockerSpan{
+			Tag: "p4_codec_cli", StartLine: start, EndLine: end,
+			Phase: PhaseP4, NativeHost: false,
+			Detail: pkgPath + "." + sel,
+		}, true
+	case "errors", "cmp":
+		return BlockerSpan{}, false
+	case "fmt":
+		switch {
+		case strings.HasPrefix(sel, "Print"), strings.HasPrefix(sel, "Fprint"),
+			strings.HasPrefix(sel, "Scan"), strings.HasPrefix(sel, "Fscan"):
+			return BlockerSpan{
+				Tag: "host_fs_io", StartLine: start, EndLine: end,
+				Phase: PhaseNativeHost, NativeHost: true,
+				Detail: "fmt." + sel + " stdio/writer IO",
+			}, true
+		case sel == "Sprintf" || sel == "Errorf" || sel == "Sprint" || sel == "Sprintln":
+			return BlockerSpan{
+				Tag: "app_unsupported_variadic", StartLine: start, EndLine: end,
+				Phase: PhaseUnsupported, BlockedInApp: true,
+				Detail: "fmt." + sel + " variadic any formatting",
+			}, true
+		default:
+			return BlockerSpan{
+				Tag: "unknown_external_dep", StartLine: start, EndLine: end,
+				Phase: PhaseUnknown, Unknown: true,
+				Detail: "fmt." + sel + " unmodeled formatting/IO",
+			}, true
+		}
+	case "log", "log/slog":
+		return BlockerSpan{
+			Tag: "host_logging", StartLine: start, EndLine: end,
+			Phase: PhaseNativeHost, NativeHost: true,
+			Detail: pkgPath + "." + sel,
+		}, true
+	case "io", "bufio":
+		return BlockerSpan{
+			Tag: "unknown_io_stream", StartLine: start, EndLine: end,
+			Phase: PhaseUnknown, Unknown: true,
+			Detail: pkgPath + "." + sel + " streaming/interface IO",
 		}, true
 	case "context":
 		switch sel {
@@ -836,6 +1296,14 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 				Tag: "f5_0_effects_async", StartLine: start, EndLine: end,
 				Phase: PhaseP2, NativeHost: false,
 				Detail: "context." + sel + " cancellation/deadline requires P2/P3",
+			}, true
+		case "Context", "Background", "TODO":
+			return BlockerSpan{}, false
+		default:
+			return BlockerSpan{
+				Tag: "unknown_external_dep", StartLine: start, EndLine: end,
+				Phase: PhaseUnknown, Unknown: true,
+				Detail: "context." + sel + " dynamic context value/baggage",
 			}, true
 		}
 	}
@@ -855,11 +1323,11 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 			Detail: pkgPath + "." + sel,
 		}, true
 	}
-	if strings.HasPrefix(pkgPath, "github.com/WillBeebe/fari/wire/") &&
-		(strings.Contains(pkgPath, "/fari4/") || strings.Contains(pkgPath, "/fari5")) {
-		return BlockerSpan{}, false
-	}
-	return BlockerSpan{}, false
+	return BlockerSpan{
+		Tag: "unknown_external_dep", StartLine: start, EndLine: end,
+		Phase: PhaseUnknown, Unknown: true,
+		Detail: pkgPath + "." + sel + " unassessed external/stdlib dependency",
+	}, true
 }
 
 func nodeLineSpan(fset *token.FileSet, n ast.Node, maxLines int) (int, int) {

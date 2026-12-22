@@ -1,7 +1,6 @@
 package assess
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,12 +30,17 @@ func Assess(opts Options) (*Manifest, error) {
 		ctx = context.Background()
 	}
 	target := opts.Target
-	if target == "" {
+	switch target {
+	case "":
 		target = ProfileAll
+	case ProfileAll, ProfileFari50, ProfileApp:
+	default:
+		return nil, fmt.Errorf("assess: unsupported TargetProfile %q (want %q, %q, or %q)",
+			target, ProfileAll, ProfileFari50, ProfileApp)
 	}
 	maxBytes := opts.MaxFileBytes
 	if maxBytes <= 0 {
-		maxBytes = (16 << 20) + 1
+		maxBytes = 16 << 20
 	}
 
 	absRoot, err := filepath.Abs(opts.RootPath)
@@ -61,9 +65,9 @@ func Assess(opts Options) (*Manifest, error) {
 	sort.Strings(filterList)
 
 	var rawFiles []*scannedRawFile
-	for _, r := range repos {
-		isGit := r.rev.HeadSHA != "" || r.rev.CommonGitDir != ""
-		relPaths, err := listRepoFiles(ctx, r.path, isGit, opts.IncludeUntracked)
+	for ri := range repos {
+		r := &repos[ri]
+		relPaths, err := listRepoFiles(ctx, r.path, r.isGit, opts.IncludeUntracked)
 		if err != nil {
 			return nil, fmt.Errorf("assess: list files in %s: %w", r.path, err)
 		}
@@ -72,16 +76,27 @@ func Assess(opts Options) (*Manifest, error) {
 				return nil, err
 			}
 			fullPath := filepath.Join(r.path, filepath.FromSlash(rel))
-			data, err := readBoundedFile(fullPath, maxBytes)
+			if !r.isGit && r.preSnap.checkValid {
+				if stSnap, stErr := statFileSnap(fullPath, false); stErr == nil {
+					r.preSnap.fileStats[rel] = stSnap
+				} else {
+					r.preSnap.checkValid = false
+				}
+			}
+			ext, lang := detectExtAndLang(rel)
+			res, err := readFileChecked(fullPath, maxBytes, binaryExts[ext])
 			if err != nil {
 				return nil, fmt.Errorf("assess: read %s: %w", fullPath, err)
 			}
-			ext, lang := detectExtAndLang(rel)
-			isBin := bytes.IndexByte(data, 0) >= 0 || binaryExts[ext]
 			var lines []string
-			var nonblank int
-			if !isBin {
-				lines, nonblank = splitLines(data)
+			var lineCount, nonblank int
+			if res.truncated {
+				lines = res.headerLines
+				lineCount = res.lineCount
+				nonblank = res.nonblank
+			} else if !res.isBinary {
+				lines, nonblank = splitLines(res.data)
+				lineCount = len(lines)
 			}
 			rawFiles = append(rawFiles, &scannedRawFile{
 				repo:      r.rev.Repo,
@@ -90,41 +105,18 @@ func Assess(opts Options) (*Manifest, error) {
 				ext:       ext,
 				language:  lang,
 				lines:     lines,
-				lineCount: len(lines),
+				lineCount: lineCount,
 				nonblank:  nonblank,
-				byteSize:  int64(len(data)),
-				sha256Hex: sha256Hex(data),
-				isBinary:  isBin,
-				data:      data,
+				byteSize:  res.byteSize,
+				sha256Hex: res.sha256Hex,
+				isBinary:  res.isBinary,
+				truncated: res.truncated,
+				data:      res.data,
 			})
 		}
 	}
 
 	classifyScannedFiles(rawFiles)
-
-	// Index generated artifacts and evidence pins to resolve 4-stage evidence levels.
-	fariGeneratedStems := make(map[string]bool)
-	for _, rf := range rawFiles {
-		if rf.category == CatFariGenerated {
-			dir := filepath.ToSlash(filepath.Dir(rf.relPath))
-			base := filepath.Base(rf.relPath)
-			stem := strings.TrimSuffix(base, rf.ext)
-			stem = strings.TrimSuffix(stem, "_gen")
-			stem = strings.TrimSuffix(stem, ".gen")
-			fariGeneratedStems[rf.repo+"|"+dir+"|"+stem] = true
-			if strings.Contains(rf.genMarker, ".fari") {
-				// Also index explicit source filename referenced in generator marker if present.
-				for _, tok := range strings.Fields(rf.genMarker) {
-					if strings.HasSuffix(tok, ".fari") {
-						refStem := strings.TrimSuffix(filepath.Base(tok), ".fari")
-						fariGeneratedStems[rf.repo+"|"+dir+"|"+refStem] = true
-					}
-				}
-			}
-		}
-	}
-
-	pinByFile, pinBySym := indexEvidencePins(opts.EvidencePins)
 
 	fileAssessments := make([]FileAssessment, len(rawFiles))
 	workers := runtime.GOMAXPROCS(0)
@@ -139,7 +131,7 @@ func Assess(opts Options) (*Manifest, error) {
 	}
 	if workers <= 1 {
 		for idx, rf := range rawFiles {
-			fileAssessments[idx] = assessOneFile(rf, langFilter, fariGeneratedStems, pinByFile, pinBySym)
+			fileAssessments[idx] = assessOneFile(rf, langFilter)
 		}
 	} else {
 		ch := make(chan int, len(rawFiles))
@@ -154,7 +146,7 @@ func Assess(opts Options) (*Manifest, error) {
 				defer wg.Done()
 				for idx := range ch {
 					rf := rawFiles[idx]
-					fileAssessments[idx] = assessOneFile(rf, langFilter, fariGeneratedStems, pinByFile, pinBySym)
+					fileAssessments[idx] = assessOneFile(rf, langFilter)
 				}
 			}()
 		}
@@ -180,6 +172,8 @@ func Assess(opts Options) (*Manifest, error) {
 		}
 	}
 
+	rejectedEvidence := applyEvidencePins(fileAssessments, opts.EvidencePins)
+
 	revs := make([]GitRevision, len(repos))
 	publicMap := make(map[string]bool, len(repos))
 	hasPrivate := false
@@ -198,18 +192,22 @@ func Assess(opts Options) (*Manifest, error) {
 		publicSummary = &ps
 	}
 
+	roVerified, roDetail := verifyAllReposReadOnly(ctx, repos)
+
 	m := &Manifest{
-		SchemaVersion:     SchemaVersion,
-		RootPath:          absRoot,
-		Mode:              mode,
-		TargetProfile:     target,
-		LanguageFilter:    filterList,
-		ReadOnlyVerified:  true,
-		Repositories:      revs,
-		ExcludedWorktrees: excludedWT,
-		Summary:           summary,
-		PublicSubset:      publicSummary,
-		Files:             fileAssessments,
+		SchemaVersion:       SchemaVersion,
+		RootPath:            absRoot,
+		Mode:                mode,
+		TargetProfile:       target,
+		LanguageFilter:      filterList,
+		ReadOnlyVerified:    roVerified,
+		ReadOnlyCheckDetail: roDetail,
+		Repositories:        revs,
+		ExcludedWorktrees:   excludedWT,
+		RejectedEvidence:    rejectedEvidence,
+		Summary:             summary,
+		PublicSubset:        publicSummary,
+		Files:               fileAssessments,
 	}
 	if err := populateManifestSHA256(m); err != nil {
 		return nil, err
@@ -226,12 +224,43 @@ func shouldSkipBlockerScan(rf *scannedRawFile) bool {
 		rf.category == CatOtherGenOrVendor
 }
 
-func assessOneFile(
-	rf *scannedRawFile,
-	langFilter map[string]bool,
-	fariGeneratedStems map[string]bool,
-	pinByFile, pinBySym map[string]EvidencePin,
-) FileAssessment {
+func assessOneFile(rf *scannedRawFile, langFilter map[string]bool) FileAssessment {
+	if rf.truncated {
+		fa := baseFileAssessment(rf)
+		switch rf.category {
+		case CatFariSource:
+			fa.Fari50EligibleLines = fa.Lines
+			fa.AppProfileEligibleLines = fa.Lines
+			fa.ParseErrors = []string{"file exceeds max_file_bytes; declaration scan skipped"}
+			return fa
+		case CatHandwrittenCodeProd:
+			fa.ParseErrors = []string{"file exceeds max_file_bytes; symbol scan skipped"}
+			if fa.Lines > 0 {
+				sym := SymbolAssessment{
+					Name:      "<file>",
+					Kind:      "module",
+					StartLine: 1,
+					EndLine:   fa.Lines,
+					Lines:     fa.Lines,
+					BlockerSpans: []BlockerSpan{{
+						Tag:       "unknown_file_exceeds_limit",
+						StartLine: 1,
+						EndLine:   fa.Lines,
+						Phase:     PhaseUnknown,
+						Unknown:   true,
+						Detail:    "file exceeds max_file_bytes; full SHA-256 and line count computed streaming",
+					}},
+				}
+				finalizeSymbol(&sym, rf.category, false)
+				fa.Symbols = []SymbolAssessment{sym}
+			}
+			finalizeFileFromSymbols(&fa)
+			return fa
+		default:
+			finalizeFileFromSymbols(&fa)
+			return fa
+		}
+	}
 	var fa FileAssessment
 	shouldAnalyzeSymbols := len(langFilter) == 0 || langFilter[rf.language]
 	if shouldAnalyzeSymbols {
@@ -258,7 +287,6 @@ func assessOneFile(
 	}
 
 	applyMixedRegionsToSymbols(&fa, rf)
-	resolveFileAndSymbolEvidence(&fa, rf, fariGeneratedStems, pinByFile, pinBySym)
 	return fa
 }
 
@@ -275,6 +303,7 @@ func baseFileAssessment(f *scannedRawFile) FileAssessment {
 		Nonblank:        f.nonblank,
 		Bytes:           f.byteSize,
 		SHA256:          f.sha256Hex,
+		Truncated:       f.truncated,
 		GeneratorMarker: f.genMarker,
 		HasMixedRegions: f.hasMixed,
 		MixedRegions:    f.mixedRegs,
@@ -319,10 +348,23 @@ func finalizeSymbol(sym *SymbolAssessment, cat Category, _ bool) {
 	respSet := make(map[string]bool)
 	maxPhase := PhaseBaseline
 	hasNativeHost := false
+	hasUnknown := false
+	hasAppBlocked := false
 	for _, b := range sym.BlockerSpans {
-		if b.NativeHost || b.Phase == PhaseNativeHost {
+		isHost := b.NativeHost || b.Phase == PhaseNativeHost
+		isUnknown := b.Unknown || b.Phase == PhaseUnknown
+		isAppBlocked := b.BlockedInApp || b.Phase == PhaseUnsupported
+		if isHost {
 			hasNativeHost = true
 			respSet[b.Tag] = true
+		} else if isUnknown {
+			hasUnknown = true
+		} else if isAppBlocked {
+			hasAppBlocked = true
+		} else if phaseRank(b.Phase) > phaseRank(maxPhase) {
+			maxPhase = b.Phase
+		}
+		if isHost || isUnknown || isAppBlocked {
 			s, e := b.StartLine, b.EndLine
 			if s < sym.StartLine {
 				s = sym.StartLine
@@ -333,8 +375,6 @@ func finalizeSymbol(sym *SymbolAssessment, cat Category, _ bool) {
 			if e >= s {
 				rawApp += e - s + 1
 			}
-		} else if phaseRank(b.Phase) > phaseRank(maxPhase) {
-			maxPhase = b.Phase
 		}
 	}
 
@@ -361,10 +401,12 @@ func finalizeSymbol(sym *SymbolAssessment, cat Category, _ bool) {
 	case CatFariGenerated, CatOtherGenOrVendor:
 		sym.Fari50Status = StatusGenerated
 		sym.AppProfileStatus = StatusGenerated
+		sym.EvidenceLevel = EvidenceNone
 		return
 	case CatHandwrittenCodeTest:
 		sym.Fari50Status = StatusTest
 		sym.AppProfileStatus = StatusTest
+		sym.EvidenceLevel = EvidenceNone
 		return
 	}
 
@@ -372,6 +414,23 @@ func finalizeSymbol(sym *SymbolAssessment, cat Category, _ bool) {
 		sym.Fari50Status = StatusNativeHost
 		sym.AppProfileStatus = StatusNativeHost
 		sym.ResolvedInPhase = PhaseNativeHost
+		sym.EvidenceLevel = EvidenceNone
+		return
+	}
+
+	if hasUnknown {
+		sym.Fari50Status = StatusUnknown
+		sym.AppProfileStatus = StatusUnknown
+		sym.ResolvedInPhase = PhaseUnknown
+		sym.EvidenceLevel = EvidenceNone
+		return
+	}
+
+	if hasAppBlocked {
+		sym.Fari50Status = StatusBlocked
+		sym.AppProfileStatus = StatusBlocked
+		sym.ResolvedInPhase = PhaseUnsupported
+		sym.EvidenceLevel = EvidenceNone
 		return
 	}
 
@@ -419,42 +478,87 @@ func finalizeFileFromSymbols(fa *FileAssessment) {
 	}
 	var allF50, allApp []LineSpan
 	rawF50 := 0
-	eligF50 := 0
-	eligApp := 0
-	nativeLines := 0
 	respSet := make(map[string]bool)
 
+	if fa.Category == CatHandwrittenCodeProd && len(fa.Symbols) == 0 {
+		fa.Fari50EligibleLines = 0
+		fa.AppProfileEligibleLines = 0
+		fa.AppProfileBlockedLines = 0
+		fa.NativeHostLines = 0
+		fa.UnknownLines = fa.Lines
+		fa.NonSymbolLines = 0
+		fa.RawBlockerLines = 0
+		fa.DedupBlockedLinesFari50 = 0
+		fa.DedupBlockedLinesApp = 0
+		return
+	}
+
+	var f50EligSpans, appEligSpans, appBlockedSpans, nativeSpans, unknownSpans []LineSpan
 	for _, sym := range fa.Symbols {
 		allF50 = append(allF50, sym.DedupBlockerSpansFari50...)
 		allApp = append(allApp, sym.DedupBlockerSpansApp...)
 		rawF50 += sym.RawBlockerLines
-		switch sym.Fari50Status {
-		case StatusEligible:
-			eligF50 += sym.Lines
+		s := LineSpan{StartLine: sym.StartLine, EndLine: sym.EndLine}
+		if sym.Fari50Status == StatusEligible {
+			f50EligSpans = append(f50EligSpans, s)
 		}
 		switch sym.AppProfileStatus {
 		case StatusEligible:
-			eligApp += sym.Lines
+			appEligSpans = append(appEligSpans, s)
+		case StatusBlocked:
+			appBlockedSpans = append(appBlockedSpans, s)
 		case StatusNativeHost:
-			nativeLines += sym.Lines
+			nativeSpans = append(nativeSpans, s)
+		case StatusUnknown:
+			unknownSpans = append(unknownSpans, s)
 		}
 		for _, r := range sym.NativeResponsibilities {
 			respSet[r] = true
 		}
 	}
 
-	if eligF50 > fa.Lines {
-		eligF50 = fa.Lines
+	// Partition symbol lines disjointly with priority: native_host > unknown > blocked > eligible.
+	nativeLines := CountSpanLines(nativeSpans)
+	unknownLines := CountSpanLines(append(append([]LineSpan(nil), nativeSpans...), unknownSpans...)) - nativeLines
+	blockedBase := append(append([]LineSpan(nil), nativeSpans...), unknownSpans...)
+	blockedLines := CountSpanLines(append(blockedBase, appBlockedSpans...)) - nativeLines - unknownLines
+	appAll := append(append([]LineSpan(nil), blockedBase...), appBlockedSpans...)
+	eligApp := CountSpanLines(append(appAll, appEligSpans...)) - nativeLines - unknownLines - blockedLines
+
+	f50BlockedAndHost := append(append([]LineSpan(nil), nativeSpans...), unknownSpans...)
+	f50BlockedAndHost = append(f50BlockedAndHost, appBlockedSpans...)
+	eligF50 := CountSpanLines(append(f50BlockedAndHost, f50EligSpans...)) - CountSpanLines(f50BlockedAndHost)
+
+	clamp := func(v int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > fa.Lines {
+			return fa.Lines
+		}
+		return v
 	}
-	if eligApp > fa.Lines {
-		eligApp = fa.Lines
+	eligF50 = clamp(eligF50)
+	eligApp = clamp(eligApp)
+	blockedLines = clamp(blockedLines)
+	nativeLines = clamp(nativeLines)
+	unknownLines = clamp(unknownLines)
+
+	covered := eligApp + blockedLines + nativeLines + unknownLines
+	if covered > fa.Lines {
+		covered = fa.Lines
 	}
-	if nativeLines > fa.Lines {
-		nativeLines = fa.Lines
-	}
+
 	fa.Fari50EligibleLines = eligF50
 	fa.AppProfileEligibleLines = eligApp
+	fa.AppProfileBlockedLines = blockedLines
 	fa.NativeHostLines = nativeLines
+	fa.UnknownLines = unknownLines
+	if fa.Category == CatHandwrittenCodeProd {
+		fa.NonSymbolLines = fa.Lines - covered
+	} else {
+		fa.NonSymbolLines = 0
+	}
 	fa.RawBlockerLines = rawF50
 	fa.DedupBlockedLinesFari50 = CountSpanLines(allF50)
 	fa.DedupBlockedLinesApp = CountSpanLines(allApp)
@@ -466,91 +570,6 @@ func finalizeFileFromSymbols(fa *FileAssessment) {
 		sort.Strings(resps)
 		fa.NativeResponsibilities = resps
 	}
-}
-
-func indexEvidencePins(pins []EvidencePin) (map[string]EvidencePin, map[string]EvidencePin) {
-	byFile := make(map[string]EvidencePin)
-	bySym := make(map[string]EvidencePin)
-	for _, p := range pins {
-		normPath := filepath.ToSlash(strings.TrimSpace(p.Path))
-		if normPath == "" {
-			continue
-		}
-		if p.Symbol != "" {
-			bySym[normPath+"::"+p.Symbol] = p
-		} else {
-			byFile[normPath] = p
-		}
-	}
-	return byFile, bySym
-}
-
-func resolveFileAndSymbolEvidence(
-	fa *FileAssessment,
-	rf *scannedRawFile,
-	fariGenStems map[string]bool,
-	pinByFile, pinBySym map[string]EvidencePin,
-) {
-	repoSlash := fa.Repo + "/" + fa.Path
-	var filePin *EvidencePin
-	if p, ok := pinByFile[fa.Path]; ok {
-		filePin = &p
-	} else if p, ok := pinByFile[repoSlash]; ok {
-		filePin = &p
-	}
-
-	if fa.Category == CatFariSource {
-		if fa.FariScope == "prod_or_site" {
-			dir := filepath.ToSlash(filepath.Dir(fa.Path))
-			stem := strings.TrimSuffix(filepath.Base(fa.Path), ".fari")
-			if filePin != nil {
-				fa.EvidenceLevel = filePin.Level
-				fa.NativeLinesRetired = filePin.NativeLinesRetired
-			} else if fariGenStems[fa.Repo+"|"+dir+"|"+stem] {
-				fa.EvidenceLevel = EvidenceLiveReplacement
-			} else {
-				fa.EvidenceLevel = EvidenceCandidate
-			}
-		} else {
-			fa.EvidenceLevel = EvidenceNone
-		}
-		for i := range fa.Symbols {
-			fa.Symbols[i].EvidenceLevel = fa.EvidenceLevel
-		}
-		return
-	}
-
-	if fa.Category != CatHandwrittenCodeProd {
-		return
-	}
-
-	bestRank := 0
-	bestLevel := EvidenceNone
-	for i := range fa.Symbols {
-		sym := &fa.Symbols[i]
-		if p, ok := pinBySym[fa.Path+"::"+sym.Name]; ok {
-			sym.EvidenceLevel = p.Level
-			fa.NativeLinesRetired += p.NativeLinesRetired
-		} else if p, ok := pinBySym[repoSlash+"::"+sym.Name]; ok {
-			sym.EvidenceLevel = p.Level
-			fa.NativeLinesRetired += p.NativeLinesRetired
-		} else if filePin != nil && sym.AppProfileStatus == StatusEligible {
-			sym.EvidenceLevel = filePin.Level
-		}
-		if r := EvidenceRank(sym.EvidenceLevel); r > bestRank {
-			bestRank = r
-			bestLevel = sym.EvidenceLevel
-		}
-	}
-	if filePin != nil {
-		if filePin.NativeLinesRetired > fa.NativeLinesRetired {
-			fa.NativeLinesRetired = filePin.NativeLinesRetired
-		}
-		if EvidenceRank(filePin.Level) >= bestRank {
-			bestLevel = filePin.Level
-		}
-	}
-	fa.EvidenceLevel = bestLevel
 }
 
 func phaseRank(p Phase) int {
@@ -571,8 +590,12 @@ func phaseRank(p Phase) int {
 		return 6
 	case PhaseP7:
 		return 7
-	default:
+	case PhaseUnsupported:
 		return 8
+	case PhaseUnknown:
+		return 9
+	default:
+		return 10
 	}
 }
 
@@ -591,9 +614,24 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 	var dedup DedupContentSummary
 	seenAll := make(map[string]bool)
 	seenFari := make(map[string]bool)
+	seenFariProd := make(map[string]bool)
+	seenLiveFariProd := make(map[string]bool)
+	seenHWProd := make(map[string]bool)
+	seenRetiredSHA := make(map[string]bool)
 
-	var liveFariProdLines, fariProdLines, fariGenLines, hwProdLines, hwTestLines, otherGenCodeLines int
-	var nativeRetiredTotal int
+	var (
+		liveFariProdLines       int
+		liveFariProdUniqueLines int
+		attestedCoverageLines   int
+		fariProdLines           int
+		nonProdFariLines        int
+		fariGenLines            int
+		hwProdLines             int
+		hwTestLines             int
+		otherGenCodeLines       int
+		nativeRetiredTotal      int
+		nativeRetiredUnique     int
+	)
 
 	var f50Elig, appElig ProfileEligibility
 	f50Elig.UnlockedByPhase = map[string]int{}
@@ -622,12 +660,14 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 	}
 
 	type tagAgg struct {
-		phase      Phase
-		nativeHost bool
-		files      map[string]bool
-		symbols    int
-		rawHits    int
-		dedupLines int
+		phase        Phase
+		nativeHost   bool
+		blockedInApp bool
+		unknown      bool
+		files        map[string]bool
+		symbols      int
+		rawHits      int
+		dedupLines   int
 	}
 	tagMap := make(map[string]*tagAgg)
 	var mixedFiles []string
@@ -672,7 +712,11 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 
 		switch fa.Category {
 		case CatFariSource:
-			nativeRetiredTotal += fa.NativeLinesRetired
+			nativeRetiredTotal += fa.AttestedNativeLinesRetired
+			if fa.AttestedNativeLinesRetired > 0 && !seenRetiredSHA[fa.SHA256] {
+				seenRetiredSHA[fa.SHA256] = true
+				nativeRetiredUnique += fa.AttestedNativeLinesRetired
+			}
 			dedup.FariSourceRawFiles++
 			dedup.FariSourceRawLines += fa.Lines
 			if !seenFari[fa.SHA256] {
@@ -682,21 +726,41 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 			}
 			if fa.FariScope == "prod_or_site" {
 				fariProdLines += fa.Lines
+				dedup.FariProdRawFiles++
+				dedup.FariProdRawLines += fa.Lines
+				isUniqProd := !seenFariProd[fa.SHA256]
+				if isUniqProd {
+					seenFariProd[fa.SHA256] = true
+					dedup.FariProdUniqFiles++
+					dedup.FariProdUniqLines += fa.Lines
+				}
 				if fa.EvidenceLevel == EvidenceLiveReplacement {
 					liveFariProdLines += fa.Lines
+					if !seenLiveFariProd[fa.SHA256] {
+						seenLiveFariProd[fa.SHA256] = true
+						liveFariProdUniqueLines += fa.Lines
+					}
 				}
-			}
-			ls.ProdFiles++
-			ls.ProdLines += fa.Lines
-			ls.Symbols += len(fa.Symbols)
-			ls.Fari50EligibleSymbols += len(fa.Symbols)
-			ls.Fari50EligibleLines += fa.Lines
-			ls.AppEligibleSymbols += len(fa.Symbols)
-			ls.AppEligibleLines += fa.Lines
-			if st, ok := stages[fa.EvidenceLevel]; ok {
-				st.files++
-				st.symbols += len(fa.Symbols)
-				st.lines += fa.Lines
+				if EvidenceRank(fa.EvidenceLevel) >= EvidenceRank(EvidenceCompiles) {
+					attestedCoverageLines += fa.Lines
+				}
+				ls.ProdFiles++
+				ls.ProdLines += fa.Lines
+				ls.Symbols += len(fa.Symbols)
+				ls.Fari50EligibleSymbols += len(fa.Symbols)
+				ls.Fari50EligibleLines += fa.Lines
+				ls.AppEligibleSymbols += len(fa.Symbols)
+				ls.AppEligibleLines += fa.Lines
+				if st, ok := stages[fa.EvidenceLevel]; ok {
+					st.files++
+					st.symbols += len(fa.Symbols)
+					st.lines += fa.Lines
+				}
+			} else {
+				nonProdFariLines += fa.Lines
+				ls.TestFiles++
+				ls.TestLines += fa.Lines
+				ls.Symbols += len(fa.Symbols)
 			}
 		case CatFariGenerated:
 			fariGenLines += fa.Lines
@@ -715,29 +779,65 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 			ls.Symbols += len(fa.Symbols)
 		case CatHandwrittenCodeProd:
 			hwProdLines += fa.Lines
-			nativeRetiredTotal += fa.NativeLinesRetired
+			dedup.HWProdRawFiles++
+			dedup.HWProdRawLines += fa.Lines
+			isUniqHW := !seenHWProd[fa.SHA256]
+			if isUniqHW {
+				seenHWProd[fa.SHA256] = true
+				dedup.HWProdUniqFiles++
+				dedup.HWProdUniqLines += fa.Lines
+			}
+			nativeRetiredTotal += fa.AttestedNativeLinesRetired
+			if fa.AttestedNativeLinesRetired > 0 && !seenRetiredSHA[fa.SHA256] {
+				seenRetiredSHA[fa.SHA256] = true
+				nativeRetiredUnique += fa.AttestedNativeLinesRetired
+			}
+
 			ls.ProdFiles++
 			ls.ProdLines += fa.Lines
 			ls.Symbols += len(fa.Symbols)
 			ls.Fari50EligibleLines += fa.Fari50EligibleLines
 			ls.AppEligibleLines += fa.AppProfileEligibleLines
+			ls.AppBlockedLines += fa.AppProfileBlockedLines
 			ls.DedupBlockedLinesFari50 += fa.DedupBlockedLinesFari50
 			ls.DedupBlockedLinesApp += fa.DedupBlockedLinesApp
 			ls.NativeHostLines += fa.NativeHostLines
+			ls.UnknownLines += fa.UnknownLines
+			ls.NonSymbolLines += fa.NonSymbolLines
 
 			if fa.Fari50EligibleLines > 0 {
 				f50Elig.EligibleFiles++
 				f50Elig.EligibleLines += fa.Fari50EligibleLines
+				if isUniqHW {
+					f50Elig.EligibleUniqueLines += fa.Fari50EligibleLines
+				}
 			}
 			if fa.AppProfileEligibleLines > 0 {
 				appElig.EligibleFiles++
 				appElig.EligibleLines += fa.AppProfileEligibleLines
+				if isUniqHW {
+					appElig.EligibleUniqueLines += fa.AppProfileEligibleLines
+				}
 			}
+			f50BlockedLines := (fa.AppProfileEligibleLines - fa.Fari50EligibleLines) + fa.AppProfileBlockedLines
+			if f50BlockedLines < 0 {
+				f50BlockedLines = 0
+			}
+			f50Elig.BlockedLines += f50BlockedLines
+			f50Elig.NativeHostLines += fa.NativeHostLines
+			f50Elig.UnknownLines += fa.UnknownLines
+			f50Elig.NonSymbolOverheadLines += fa.NonSymbolLines
+
+			appElig.BlockedLines += fa.AppProfileBlockedLines
+			appElig.NativeHostLines += fa.NativeHostLines
+			appElig.UnknownLines += fa.UnknownLines
+			appElig.NonSymbolOverheadLines += fa.NonSymbolLines
+
 			f50Elig.RawBlockerLines += fa.RawBlockerLines
 			f50Elig.DedupBlockedLines += fa.DedupBlockedLinesFari50
 			appElig.DedupBlockedLines += fa.DedupBlockedLinesApp
 
-			if st, ok := stages[fa.EvidenceLevel]; ok {
+			if st, ok := stages[fa.EvidenceLevel]; ok && fa.AppProfileEligibleLines > 0 {
 				st.files++
 			}
 
@@ -745,31 +845,41 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 			perFileTagSpans := make(map[string][]LineSpan)
 
 			for _, sym := range fa.Symbols {
-				if sym.Fari50Status == StatusEligible {
+				switch sym.Fari50Status {
+				case StatusEligible:
 					f50Elig.EligibleSymbols++
 					ls.Fari50EligibleSymbols++
-				} else if sym.Fari50Status == StatusBlocked {
+				case StatusBlocked:
 					f50Elig.BlockedSymbols++
-				} else if sym.Fari50Status == StatusNativeHost {
+				case StatusNativeHost:
 					f50Elig.NativeHostSymbols++
+				case StatusUnknown:
+					f50Elig.UnknownSymbols++
 				}
 
-				if sym.AppProfileStatus == StatusEligible {
+				switch sym.AppProfileStatus {
+				case StatusEligible:
 					appElig.EligibleSymbols++
 					ls.AppEligibleSymbols++
 					if sym.Fari50Status == StatusBlocked && sym.ResolvedInPhase != "" {
 						appElig.UnlockedByPhase[string(sym.ResolvedInPhase)] += sym.Lines
 					}
-				} else if sym.AppProfileStatus == StatusBlocked {
+					if st, ok := stages[sym.EvidenceLevel]; ok {
+						st.symbols++
+						st.lines += sym.Lines
+					}
+					if EvidenceRank(sym.EvidenceLevel) >= EvidenceRank(EvidenceCompiles) {
+						attestedCoverageLines += sym.Lines
+					}
+				case StatusBlocked:
 					appElig.BlockedSymbols++
-				} else if sym.AppProfileStatus == StatusNativeHost {
+					ls.AppBlockedSymbols++
+				case StatusNativeHost:
 					appElig.NativeHostSymbols++
 					ls.NativeHostSymbols++
-				}
-
-				if st, ok := stages[sym.EvidenceLevel]; ok {
-					st.symbols++
-					st.lines += sym.Lines
+				case StatusUnknown:
+					appElig.UnknownSymbols++
+					ls.UnknownSymbols++
 				}
 
 				appElig.RawBlockerLines += sym.DedupBlockedLinesApp + sym.OverlapDedupedLinesApp
@@ -779,9 +889,11 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 					agg, ok := tagMap[b.Tag]
 					if !ok {
 						agg = &tagAgg{
-							phase:      b.Phase,
-							nativeHost: b.NativeHost || b.Phase == PhaseNativeHost,
-							files:      make(map[string]bool),
+							phase:        b.Phase,
+							nativeHost:   b.NativeHost || b.Phase == PhaseNativeHost,
+							blockedInApp: b.BlockedInApp || b.Phase == PhaseUnsupported,
+							unknown:      b.Unknown || b.Phase == PhaseUnknown,
+							files:        make(map[string]bool),
 						}
 						tagMap[b.Tag] = agg
 					}
@@ -815,31 +927,44 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 	}
 
 	totalMaintained := fariProdLines + hwProdLines
-	adoptionDenom := liveFariProdLines + hwProdLines
 	allCodeDenom := byCat[CatFariSource].Lines + fariGenLines + otherGenCodeLines + hwProdLines + hwTestLines
 
 	adoption := AdoptionMetrics{
-		NativeLinesRetired:       nativeRetiredTotal,
-		NewFariLines:             fariProdLines,
-		NewFariUniqueLines:       dedup.FariSourceUniqLines,
-		RemainingHostCodeLines:   hwProdLines,
-		TotalMaintainedSizeLines: totalMaintained,
-		FariGeneratedLines:       fariGenLines,
-		TestLinesExcluded:        hwTestLines,
+		AttestedLiveFariLines:            liveFariProdLines,
+		AttestedLiveFariUniqueLines:      liveFariProdUniqueLines,
+		AttestedCoverageLines:            attestedCoverageLines,
+		AttestedNativeLinesRetired:       nativeRetiredTotal,
+		AttestedNativeLinesRetiredUnique: nativeRetiredUnique,
+		NewFariLines:                     fariProdLines,
+		NewFariUniqueLines:               dedup.FariProdUniqLines,
+		RemainingHostCodeLines:           hwProdLines,
+		RemainingHostCodeUniqueLines:     dedup.HWProdUniqLines,
+		TotalMaintainedSizeLines:         totalMaintained,
+		FariGeneratedLines:               fariGenLines,
+		TestLinesExcluded:                hwTestLines,
+		NonProdCodeExcludedLines:         hwTestLines + nonProdFariLines,
+		UnassessedUnknownLines:           appElig.UnknownLines + appElig.NonSymbolOverheadLines,
 	}
-	if adoptionDenom > 0 {
-		adoption.AdoptionScorePct = round2(100.0 * float64(liveFariProdLines) / float64(adoptionDenom))
-		// Gap to 50% at 1:1 replacement and 0.6:1 Fari-to-native line compression.
-		half := int(math.Ceil(float64(adoptionDenom) / 2.0))
+	if totalMaintained > 0 {
+		adoption.AdoptionScorePct = round2(100.0 * float64(liveFariProdLines) / float64(totalMaintained))
+		adoption.AuthoredFariProdSharePct = round2(100.0 * float64(fariProdLines) / float64(totalMaintained))
+		// Gap to 50% at 1:1 replacement and 0.6:1 Fari-to-native line compression,
+		// anchored strictly on attested live-replacement Fari lines vs maintained total.
+		half := int(math.Ceil(float64(totalMaintained) / 2.0))
 		if half > liveFariProdLines {
 			adoption.GapTo50PctLines1To1 = half - liveFariProdLines
 		}
-		if hwProdLines > liveFariProdLines {
-			// (L + 0.6*N) >= 0.5*(L + R - 0.4*N) => 0.8*N >= 0.5*(R - L) => N = 0.625*(R - L)
-			adoption.GapTo50PctLines06Ratio = int(math.Ceil(0.625 * float64(hwProdLines-liveFariProdLines)))
+		if totalMaintained > 2*liveFariProdLines {
+			// (L + 0.6*N) >= 0.5*(F + H - 0.4*N) => 0.8*N >= 0.5*(F+H) - L => N = 0.625*(F + H - 2*L)
+			adoption.GapTo50PctLines06Ratio = int(math.Ceil(0.625 * float64(totalMaintained-2*liveFariProdLines)))
 		}
-		adoption.PotentialFari50BaselinePct = round2(100.0 * float64(liveFariProdLines+f50Elig.EligibleLines) / float64(adoptionDenom))
-		adoption.PotentialAppProfilePct = round2(100.0 * float64(liveFariProdLines+appElig.EligibleLines) / float64(adoptionDenom))
+		adoption.EligibleUpperBoundFari50Pct = round2(100.0 * float64(fariProdLines+f50Elig.EligibleLines) / float64(totalMaintained))
+		adoption.EligibleUpperBoundAppPct = round2(100.0 * float64(fariProdLines+appElig.EligibleLines) / float64(totalMaintained))
+		adoption.PotentialFari50BaselinePct = adoption.EligibleUpperBoundFari50Pct
+		adoption.PotentialAppProfilePct = adoption.EligibleUpperBoundAppPct
+	}
+	if uniqMaint := dedup.FariProdUniqLines + dedup.HWProdUniqLines; uniqMaint > 0 {
+		adoption.AuthoredFariProdUniqueSharePct = round2(100.0 * float64(dedup.FariProdUniqLines) / float64(uniqMaint))
 	}
 	if allCodeDenom > 0 {
 		adoption.AdoptionAllCodePct = round2(100.0 * float64(liveFariProdLines) / float64(allCodeDenom))
@@ -867,25 +992,31 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 		return langList[i].Language < langList[j].Language
 	})
 
-	var blockers, hostResps []BlockerSummary
+	var blockers, hostResps, unknownReasons []BlockerSummary
 	for tag, agg := range tagMap {
 		bs := BlockerSummary{
 			Tag:               tag,
 			Phase:             agg.phase,
 			NativeHost:        agg.nativeHost,
+			BlockedInApp:      agg.blockedInApp,
+			Unknown:           agg.unknown,
 			Files:             len(agg.files),
 			Symbols:           agg.symbols,
 			RawHits:           agg.rawHits,
 			DeduplicatedLines: agg.dedupLines,
 		}
-		if agg.nativeHost {
+		switch {
+		case agg.nativeHost:
 			hostResps = append(hostResps, bs)
-		} else {
+		case agg.unknown:
+			unknownReasons = append(unknownReasons, bs)
+		default:
 			blockers = append(blockers, bs)
 		}
 	}
 	sortBlockerSummaries(blockers)
 	sortBlockerSummaries(hostResps)
+	sortBlockerSummaries(unknownReasons)
 	sort.Strings(mixedFiles)
 
 	return ScopeSummary{
@@ -899,6 +1030,7 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 		ByLanguage:                 langList,
 		Blockers:                   blockers,
 		NativeHostResponsibilities: hostResps,
+		UnknownReasons:             unknownReasons,
 		MixedRegionFiles:           mixedFiles,
 	}
 }
@@ -955,8 +1087,13 @@ func FormatMarkdown(m *Manifest) string {
 	a := s.Adoption
 
 	b.WriteString("# `faric assess` Codebase Eligibility Report\n\n")
-	fmt.Fprintf(&b, "- **Schema:** `%s` | **Target:** `%s` | **Mode:** `%s` | **Read-Only:** `%t`\n",
-		m.SchemaVersion, m.TargetProfile, m.Mode, m.ReadOnlyVerified)
+	if m.ReadOnlyCheckDetail != "" {
+		fmt.Fprintf(&b, "- **Schema:** `%s` | **Target:** `%s` | **Mode:** `%s` | **Read-Only Verified:** `%t` (`%s`)\n",
+			m.SchemaVersion, m.TargetProfile, m.Mode, m.ReadOnlyVerified, m.ReadOnlyCheckDetail)
+	} else {
+		fmt.Fprintf(&b, "- **Schema:** `%s` | **Target:** `%s` | **Mode:** `%s` | **Read-Only Verified:** `%t`\n",
+			m.SchemaVersion, m.TargetProfile, m.Mode, m.ReadOnlyVerified)
+	}
 	fmt.Fprintf(&b, "- **Root:** `%s`\n", m.RootPath)
 	fmt.Fprintf(&b, "- **Manifest SHA-256:** `%s`\n\n", m.ManifestSHA256)
 
@@ -990,30 +1127,37 @@ func FormatMarkdown(m *Manifest) string {
 		}
 	}
 
-	b.WriteString("\n## 2. Adoption Score & Maintained Size (Live Replacements Only)\n\n")
-	b.WriteString("| Metric | Value |\n|---|---:|\n")
-	fmt.Fprintf(&b, "| **Live-Replacement Adoption Score** | **%.2f%%** (`all_code`: %.2f%%) |\n",
-		a.AdoptionScorePct, a.AdoptionAllCodePct)
-	fmt.Fprintf(&b, "| Native Lines Retired (Verified) | %d |\n", a.NativeLinesRetired)
-	fmt.Fprintf(&b, "| New Fari Prod Lines (Raw / SHA-256 Unique) | %d / %d |\n", a.NewFariLines, a.NewFariUniqueLines)
-	fmt.Fprintf(&b, "| Remaining Native Host Code (Prod) | %d |\n", a.RemainingHostCodeLines)
-	fmt.Fprintf(&b, "| Total Maintained Production Size | %d |\n", a.TotalMaintainedSizeLines)
-	fmt.Fprintf(&b, "| Fari-Generated Code (Excluded from Adoption) | %d |\n", a.FariGeneratedLines)
-	fmt.Fprintf(&b, "| Test Code (Excluded from Prod Denominator) | %d |\n", a.TestLinesExcluded)
-	fmt.Fprintf(&b, "| Remaining Gap to 50%% (1:1 / 0.6:1 compression) | %d / %d native lines |\n",
+	b.WriteString("\n## 2. Production Share, Attested Replacements & Candidate Upper Bound\n\n")
+	b.WriteString("| Metric | Value | Definition |\n|---|---:|---|\n")
+	fmt.Fprintf(&b, "| **Live-Replacement Adoption Score (Attested)** | **%.2f%%** (`all_code`: %.2f%%) | Source-checked, externally attested `live-replacement` `.fari` prod (`%d` raw / `%d` unique L) / `total_maintained` (`trace_digest` format-checked, not re-executed) |\n",
+		a.AdoptionScorePct, a.AdoptionAllCodePct, a.AttestedLiveFariLines, a.AttestedLiveFariUniqueLines)
+	fmt.Fprintf(&b, "| **Actual Authored Production Fari Share** | **%.2f%%** (unique: %.2f%%) | All `prod_or_site` `.fari` (`%d` raw / `%d` unique L) / `total_maintained` |\n",
+		a.AuthoredFariProdSharePct, a.AuthoredFariProdUniqueSharePct, a.NewFariLines, a.NewFariUniqueLines)
+	fmt.Fprintf(&b, "| **Static Candidate Eligible Upper Bound (P1-P7 App / Fari 5.0)** | **%.2f%% / %.2f%%** | `(new_fari_lines + candidate_eligible_hw_prod) / total_maintained` (approximate static AST/regex screening ceiling, not proof) |\n",
+		a.EligibleUpperBoundAppPct, a.EligibleUpperBoundFari50Pct)
+	fmt.Fprintf(&b, "| Attested Coverage (Compiles+ / Replay+ / Live) | %d LOC | Source-checked, externally attested pins at `compiles` or higher (non-live does not raise adoption) |\n", a.AttestedCoverageLines)
+	fmt.Fprintf(&b, "| Native Lines Retired (Attested Raw / SHA-256 Unique) | %d / %d | Externally attested on source-checked `live-replacement` pins (not re-executed) |\n", a.AttestedNativeLinesRetired, a.AttestedNativeLinesRetiredUnique)
+	fmt.Fprintf(&b, "| Remaining Native Host Code (Prod Raw / SHA-256 Unique) | %d / %d | `handwritten_code_prod` excluding tests, demos, fixtures, and generated code |\n", a.RemainingHostCodeLines, a.RemainingHostCodeUniqueLines)
+	fmt.Fprintf(&b, "| Total Maintained Production Size | %d | `new_fari_lines + remaining_host_code_lines` |\n", a.TotalMaintainedSizeLines)
+	fmt.Fprintf(&b, "| Unknown / Unassessed Prod Code (incl. Overhead) | %d | `unknown` symbols, unanalyzed languages, parse errors, oversized files, and non-symbol lines |\n", a.UnassessedUnknownLines)
+	fmt.Fprintf(&b, "| Fari-Generated Code (Excluded from Adoption) | %d | Emitted outputs; never counted as authored Fari source |\n", a.FariGeneratedLines)
+	fmt.Fprintf(&b, "| Non-Prod Code Excluded (Tests, Demos, Examples, Fixtures) | %d | `handwritten_code_test` (`%d`) + non-prod `.fari` |\n", a.NonProdCodeExcludedLines, a.TestLinesExcluded)
+	fmt.Fprintf(&b, "| Remaining Gap to 50%% (1:1 / 0.6:1 compression from attested live) | %d / %d native lines | Distance from `attested_live_fari_lines` to 50%% of `total_maintained` |\n",
 		a.GapTo50PctLines1To1, a.GapTo50PctLines06Ratio)
 
-	b.WriteString("\n## 3. Fari 5.0 Baseline vs P1-P7 Application Profile\n\n")
-	b.WriteString("| Lens | Eligible Files | Eligible Symbols | Eligible LOC (% Prod) | Dedup Blocked LOC | Raw Blocker Hits | Overlap Deduped |\n")
-	b.WriteString("|---|---:|---:|---:|---:|---:|---:|\n")
-	fmt.Fprintf(&b, "| **Fari 5.0 Baseline** | %d | %d | %d (%.2f%%) | %d | %d | %d |\n",
+	b.WriteString("\n## 3. Fari 5.0 Baseline vs P1-P7 Application Profile (Approximate Static Candidate Screening Only)\n\n")
+	b.WriteString("| Lens | Eligible Files | Eligible Symbols | Eligible LOC (% HW Prod, Unique LOC) | Blocked LOC | Native Host LOC | Unknown LOC | Dedup Blocked LOC | Overlap Deduped |\n")
+	b.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+	fmt.Fprintf(&b, "| **Fari 5.0 Baseline** | %d | %d | %d (%.2f%%, uniq %d) | %d | %d | %d | %d | %d |\n",
 		s.Fari50Baseline.EligibleFiles, s.Fari50Baseline.EligibleSymbols,
-		s.Fari50Baseline.EligibleLines, s.Fari50Baseline.PctEligibleOfHWProd,
-		s.Fari50Baseline.DedupBlockedLines, s.Fari50Baseline.RawBlockerLines, s.Fari50Baseline.OverlapDedupedLines)
-	fmt.Fprintf(&b, "| **P1-P7 App Profile** | %d | %d | %d (%.2f%%) | %d | %d | %d |\n",
+		s.Fari50Baseline.EligibleLines, s.Fari50Baseline.PctEligibleOfHWProd, s.Fari50Baseline.EligibleUniqueLines,
+		s.Fari50Baseline.BlockedLines, s.Fari50Baseline.NativeHostLines, s.Fari50Baseline.UnknownLines,
+		s.Fari50Baseline.DedupBlockedLines, s.Fari50Baseline.OverlapDedupedLines)
+	fmt.Fprintf(&b, "| **P1-P7 App Profile** | %d | %d | %d (%.2f%%, uniq %d) | %d | %d | %d | %d | %d |\n",
 		s.AppProfile.EligibleFiles, s.AppProfile.EligibleSymbols,
-		s.AppProfile.EligibleLines, s.AppProfile.PctEligibleOfHWProd,
-		s.AppProfile.DedupBlockedLines, s.AppProfile.RawBlockerLines, s.AppProfile.OverlapDedupedLines)
+		s.AppProfile.EligibleLines, s.AppProfile.PctEligibleOfHWProd, s.AppProfile.EligibleUniqueLines,
+		s.AppProfile.BlockedLines, s.AppProfile.NativeHostLines, s.AppProfile.UnknownLines,
+		s.AppProfile.DedupBlockedLines, s.AppProfile.OverlapDedupedLines)
 
 	if len(s.AppProfile.UnlockedByPhase) > 0 {
 		b.WriteString("\n**Incremental Unlock by Phase (LOC):** ")
@@ -1036,14 +1180,31 @@ func FormatMarkdown(m *Manifest) string {
 	for _, st := range s.EvidenceStages {
 		fmt.Fprintf(&b, "| `%s` | %d | %d | %d |\n", st.Level, st.Files, st.Symbols, st.Lines)
 	}
+	if len(m.RejectedEvidence) > 0 {
+		b.WriteString("\n**Rejected / Unverified Evidence Pins:**\n")
+		limit := len(m.RejectedEvidence)
+		if limit > 20 {
+			limit = 20
+		}
+		for _, rej := range m.RejectedEvidence[:limit] {
+			target := rej.Pin.Path
+			if rej.Pin.Repo != "" {
+				target = rej.Pin.Repo + "/" + target
+			}
+			if rej.Pin.Symbol != "" {
+				target += "::" + rej.Pin.Symbol
+			}
+			fmt.Fprintf(&b, "- `%s` (`%s`): rejected — `%s`\n", target, rej.Pin.Level, rej.Reason)
+		}
+	}
 
 	b.WriteString("\n## 5. Language Inventory\n\n")
-	b.WriteString("| Language | Files | Total LOC | Prod LOC | Test LOC | Fari-Gen LOC | Fari 5.0 Elig LOC | P1-P7 Elig LOC | Native Host LOC |\n")
-	b.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+	b.WriteString("| Language | Files | Total LOC | Prod LOC | Test/Demo LOC | Fari-Gen LOC | Fari 5.0 Elig LOC | P1-P7 Elig LOC | Blocked LOC | Native Host LOC | Unknown LOC |\n")
+	b.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
 	for _, ls := range s.ByLanguage {
-		fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d | %d | %d | %d | %d |\n",
+		fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d |\n",
 			ls.Language, ls.Files, ls.Lines, ls.ProdLines, ls.TestLines, ls.FariGeneratedLines,
-			ls.Fari50EligibleLines, ls.AppEligibleLines, ls.NativeHostLines)
+			ls.Fari50EligibleLines, ls.AppEligibleLines, ls.AppBlockedLines, ls.NativeHostLines, ls.UnknownLines)
 	}
 
 	if len(s.Blockers) > 0 {
@@ -1074,27 +1235,44 @@ func FormatMarkdown(m *Manifest) string {
 		}
 	}
 
+	if len(s.UnknownReasons) > 0 {
+		b.WriteString("\n## 8. Unknown & Unassessed Reasons\n\n")
+		b.WriteString("| Reason Tag | Files | Symbols | Raw Hits | Deduplicated LOC |\n")
+		b.WriteString("|---|---:|---:|---:|---:|\n")
+		limit := len(s.UnknownReasons)
+		if limit > 15 {
+			limit = 15
+		}
+		for _, ur := range s.UnknownReasons[:limit] {
+			fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d |\n",
+				ur.Tag, ur.Files, ur.Symbols, ur.RawHits, ur.DeduplicatedLines)
+		}
+	}
+
 	if len(s.MixedRegionFiles) > 0 {
-		b.WriteString("\n## 8. Mixed Generated & Authored Files\n\n")
+		b.WriteString("\n## 9. Mixed Generated & Authored Files\n\n")
 		for _, mf := range s.MixedRegionFiles {
 			fmt.Fprintf(&b, "- `%s`\n", mf)
 		}
 	}
 
 	if s.ContentDedup.DuplicateFiles > 0 {
-		b.WriteString("\n## 9. Content-Deduplicated View\n\n")
-		fmt.Fprintf(&b, "- Raw: %d files / %d lines | Unique SHA-256: %d files / %d lines | Duplicates: %d files / %d lines\n",
+		b.WriteString("\n## 10. Content-Deduplicated View\n\n")
+		fmt.Fprintf(&b, "- All Files: Raw %d F / %d L | Unique SHA-256 %d F / %d L | Duplicates %d F / %d L\n",
 			s.ContentDedup.RawFiles, s.ContentDedup.RawLines,
 			s.ContentDedup.UniqueFiles, s.ContentDedup.UniqueLines,
 			s.ContentDedup.DuplicateFiles, s.ContentDedup.DuplicateLines)
+		fmt.Fprintf(&b, "- Prod Fari Source: Raw %d F / %d L | Unique SHA-256 %d F / %d L\n",
+			s.ContentDedup.FariProdRawFiles, s.ContentDedup.FariProdRawLines,
+			s.ContentDedup.FariProdUniqFiles, s.ContentDedup.FariProdUniqLines)
 	}
 
 	if m.PublicSubset != nil {
 		ps := m.PublicSubset
-		b.WriteString("\n## 10. Public Subset (Excluding Private Repositories)\n\n")
-		fmt.Fprintf(&b, "- Public Adoption: **%.2f%%** | Prod Remaining Host: %d LOC | Fari 5.0 Eligible: %d LOC | P1-P7 App Eligible: %d LOC\n",
-			ps.Adoption.AdoptionScorePct, ps.Adoption.RemainingHostCodeLines,
-			ps.Fari50Baseline.EligibleLines, ps.AppProfile.EligibleLines)
+		b.WriteString("\n## 11. Public Subset (Excluding Private Repositories)\n\n")
+		fmt.Fprintf(&b, "- Public Attested Live-Replacement Adoption: **%.2f%%** | Public Authored Fari Prod: **%.2f%%** | Public Candidate Upper Bound: **%.2f%%** | Prod Remaining Host: %d LOC | Fari 5.0 Eligible: %d LOC | P1-P7 App Eligible: %d LOC | Unknown: %d LOC\n",
+			ps.Adoption.AdoptionScorePct, ps.Adoption.AuthoredFariProdSharePct, ps.Adoption.EligibleUpperBoundAppPct,
+			ps.Adoption.RemainingHostCodeLines, ps.Fari50Baseline.EligibleLines, ps.AppProfile.EligibleLines, ps.Adoption.UnassessedUnknownLines)
 	}
 
 	return b.String()

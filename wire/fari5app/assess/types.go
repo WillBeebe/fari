@@ -77,6 +77,7 @@ const (
 	StatusEligible   SymbolStatus = "eligible"
 	StatusBlocked    SymbolStatus = "blocked"
 	StatusNativeHost SymbolStatus = "native_host"
+	StatusUnknown    SymbolStatus = "unknown"
 	StatusTest       SymbolStatus = "test"
 	StatusGenerated  SymbolStatus = "generated"
 )
@@ -86,15 +87,17 @@ const (
 type Phase string
 
 const (
-	PhaseBaseline   Phase = "baseline"
-	PhaseP1         Phase = "P1"
-	PhaseP2         Phase = "P2"
-	PhaseP3         Phase = "P3"
-	PhaseP4         Phase = "P4"
-	PhaseP5         Phase = "P5"
-	PhaseP6         Phase = "P6"
-	PhaseP7         Phase = "P7"
-	PhaseNativeHost Phase = "native_host"
+	PhaseBaseline    Phase = "baseline"
+	PhaseP1          Phase = "P1"
+	PhaseP2          Phase = "P2"
+	PhaseP3          Phase = "P3"
+	PhaseP4          Phase = "P4"
+	PhaseP5          Phase = "P5"
+	PhaseP6          Phase = "P6"
+	PhaseP7          Phase = "P7"
+	PhaseNativeHost  Phase = "native_host"
+	PhaseUnsupported Phase = "unsupported"
+	PhaseUnknown     Phase = "unknown"
 )
 
 // LineSpan is an inclusive 1-based source line interval [StartLine, EndLine].
@@ -104,15 +107,17 @@ type LineSpan struct {
 	Lines     int `json:"lines"`
 }
 
-// BlockerSpan records a single detected blocker or host responsibility at an
-// exact source line range inside a symbol or file.
+// BlockerSpan records a single detected blocker, unassessed construct, or host
+// responsibility at an exact source line range inside a symbol or file.
 type BlockerSpan struct {
-	Tag        string `json:"tag"`
-	StartLine  int    `json:"start_line"`
-	EndLine    int    `json:"end_line"`
-	Phase      Phase  `json:"phase_resolved"`
-	NativeHost bool   `json:"native_host"`
-	Detail     string `json:"detail,omitempty"`
+	Tag          string `json:"tag"`
+	StartLine    int    `json:"start_line"`
+	EndLine      int    `json:"end_line"`
+	Phase        Phase  `json:"phase_resolved"`
+	NativeHost   bool   `json:"native_host"`
+	BlockedInApp bool   `json:"blocked_in_app,omitempty"`
+	Unknown      bool   `json:"unknown,omitempty"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 // MixedRegion marks a contiguous generated or authored region in a mixed file.
@@ -124,15 +129,27 @@ type MixedRegion struct {
 	Marker    string `json:"marker,omitempty"`
 }
 
-// EvidencePin supplies verified evidence metadata for a file or symbol path
-// (for example from an offline compilation, replay harness, or replacement log).
+// EvidencePin supplies externally attested evidence metadata for a file or
+// symbol path (for example from an offline compilation, replay harness, or
+// replacement log). Assess verifies target path, prod scope, and on-disk
+// source_sha256; trace_digest shape and native_lines_retired are externally
+// attested and are not re-executed by assess.
 type EvidencePin struct {
+	Repo               string        `json:"repo,omitempty"`
 	Path               string        `json:"path"`
 	Symbol             string        `json:"symbol,omitempty"`
 	Level              EvidenceLevel `json:"level"`
 	NativeLinesRetired int           `json:"native_lines_retired,omitempty"`
 	SourceSHA256       string        `json:"source_sha256,omitempty"`
 	TraceDigest        string        `json:"trace_digest,omitempty"`
+}
+
+// RejectedEvidencePin records an external evidence pin that failed validation
+// (for example stale source digest, missing trace digest, ambiguous path, or
+// invalid target) and therefore did not advance any migration counters.
+type RejectedEvidencePin struct {
+	Pin    EvidencePin `json:"pin"`
+	Reason string      `json:"reason"`
 }
 
 // Options configures a read-only assessment scan.
@@ -156,9 +173,11 @@ type Options struct {
 	// IncludeUntracked scans non-ignored untracked files via git ls-files
 	// --others --exclude-standard in addition to tracked files.
 	IncludeUntracked bool
-	// EvidencePins provides optional external verified evidence pins.
+	// EvidencePins provides optional externally attested evidence pins.
 	EvidencePins []EvidencePin
-	// MaxFileBytes caps individual file reads (default 16 MiB matching limits.V1).
+	// MaxFileBytes caps in-memory file buffering for symbol parsing (default 16 MiB).
+	// Files larger than MaxFileBytes are hashed and line-counted streaming without
+	// silent truncation; oversized handwritten prod code is marked StatusUnknown.
 	MaxFileBytes int
 	// Context controls cancellation; if nil, context.Background() is used.
 	Context context.Context
@@ -212,32 +231,36 @@ type SymbolAssessment struct {
 
 // FileAssessment captures file-level classification, spans, and deduplicated totals.
 type FileAssessment struct {
-	Repo                    string             `json:"repo"`
-	Path                    string             `json:"path"`
-	Language                string             `json:"language"`
-	Ext                     string             `json:"ext"`
-	Category                Category           `json:"category"`
-	FariScope               string             `json:"fari_scope,omitempty"`
-	OtherSubtype            string             `json:"other_subtype,omitempty"`
-	Lines                   int                `json:"lines"`
-	Nonblank                int                `json:"nonblank"`
-	Bytes                   int64              `json:"bytes"`
-	SHA256                  string             `json:"sha256"`
-	DuplicateOf             string             `json:"duplicate_of,omitempty"`
-	GeneratorMarker         string             `json:"generator_marker,omitempty"`
-	HasMixedRegions         bool               `json:"has_mixed_regions,omitempty"`
-	MixedRegions            []MixedRegion      `json:"mixed_regions,omitempty"`
-	EvidenceLevel           EvidenceLevel      `json:"evidence_level,omitempty"`
-	NativeLinesRetired      int                `json:"native_lines_retired,omitempty"`
-	Fari50EligibleLines     int                `json:"fari_5_0_eligible_lines"`
-	AppProfileEligibleLines int                `json:"app_profile_eligible_lines"`
-	RawBlockerLines         int                `json:"raw_blocker_lines"`
-	DedupBlockedLinesFari50 int                `json:"dedup_blocked_lines_fari_5_0"`
-	DedupBlockedLinesApp    int                `json:"dedup_blocked_lines_app_profile"`
-	NativeHostLines         int                `json:"native_host_lines"`
-	NativeResponsibilities  []string           `json:"native_responsibilities,omitempty"`
-	ParseErrors             []string           `json:"parse_errors,omitempty"`
-	Symbols                 []SymbolAssessment `json:"symbols,omitempty"`
+	Repo                       string             `json:"repo"`
+	Path                       string             `json:"path"`
+	Language                   string             `json:"language"`
+	Ext                        string             `json:"ext"`
+	Category                   Category           `json:"category"`
+	FariScope                  string             `json:"fari_scope,omitempty"`
+	OtherSubtype               string             `json:"other_subtype,omitempty"`
+	Lines                      int                `json:"lines"`
+	Nonblank                   int                `json:"nonblank"`
+	Bytes                      int64              `json:"bytes"`
+	SHA256                     string             `json:"sha256"`
+	Truncated                  bool               `json:"truncated,omitempty"`
+	DuplicateOf                string             `json:"duplicate_of,omitempty"`
+	GeneratorMarker            string             `json:"generator_marker,omitempty"`
+	HasMixedRegions            bool               `json:"has_mixed_regions,omitempty"`
+	MixedRegions               []MixedRegion      `json:"mixed_regions,omitempty"`
+	EvidenceLevel              EvidenceLevel      `json:"evidence_level,omitempty"`
+	AttestedNativeLinesRetired int                `json:"attested_native_lines_retired,omitempty"`
+	Fari50EligibleLines        int                `json:"fari_5_0_eligible_lines"`
+	AppProfileEligibleLines    int                `json:"app_profile_eligible_lines"`
+	AppProfileBlockedLines     int                `json:"app_profile_blocked_lines"`
+	RawBlockerLines            int                `json:"raw_blocker_lines"`
+	DedupBlockedLinesFari50    int                `json:"dedup_blocked_lines_fari_5_0"`
+	DedupBlockedLinesApp       int                `json:"dedup_blocked_lines_app_profile"`
+	NativeHostLines            int                `json:"native_host_lines"`
+	UnknownLines               int                `json:"unknown_lines"`
+	NonSymbolLines             int                `json:"non_symbol_lines"`
+	NativeResponsibilities     []string           `json:"native_responsibilities,omitempty"`
+	ParseErrors                []string           `json:"parse_errors,omitempty"`
+	Symbols                    []SymbolAssessment `json:"symbols,omitempty"`
 }
 
 // CategoryStats holds file/line/nonblank/byte counts for one file category.
@@ -248,35 +271,55 @@ type CategoryStats struct {
 	Bytes    int64 `json:"bytes"`
 }
 
-// AdoptionMetrics tracks the Section 2 accountability numbers together.
+// AdoptionMetrics tracks the Section 2 accountability numbers together,
+// separating externally attested live replacements (source-SHA-256 checked,
+// trace_digest format-checked, not re-executed by assess), authored Fari
+// source share, and approximate static candidate eligibility ceilings.
 type AdoptionMetrics struct {
-	AdoptionScorePct           float64 `json:"adoption_score_pct"`
-	AdoptionAllCodePct         float64 `json:"adoption_all_code_pct"`
-	NativeLinesRetired         int     `json:"native_lines_retired"`
-	NewFariLines               int     `json:"new_fari_lines"`
-	NewFariUniqueLines         int     `json:"new_fari_unique_lines"`
-	RemainingHostCodeLines     int     `json:"remaining_host_code_lines"`
-	TotalMaintainedSizeLines   int     `json:"total_maintained_size_lines"`
-	FariGeneratedLines         int     `json:"fari_generated_lines"`
-	TestLinesExcluded          int     `json:"test_lines_excluded"`
-	GapTo50PctLines1To1        int     `json:"gap_to_50pct_lines_1_to_1"`
-	GapTo50PctLines06Ratio     int     `json:"gap_to_50pct_lines_0_6_ratio"`
-	PotentialAppProfilePct     float64 `json:"potential_app_profile_pct"`
-	PotentialFari50BaselinePct float64 `json:"potential_fari_5_0_baseline_pct"`
+	AdoptionScorePct                 float64 `json:"adoption_score_pct"`
+	AdoptionAllCodePct               float64 `json:"adoption_all_code_pct"`
+	AuthoredFariProdSharePct         float64 `json:"authored_fari_prod_share_pct"`
+	AuthoredFariProdUniqueSharePct   float64 `json:"authored_fari_prod_unique_share_pct"`
+	AttestedLiveFariLines            int     `json:"attested_live_fari_lines"`
+	AttestedLiveFariUniqueLines      int     `json:"attested_live_fari_unique_lines"`
+	AttestedCoverageLines            int     `json:"attested_coverage_lines"`
+	AttestedNativeLinesRetired       int     `json:"attested_native_lines_retired"`
+	AttestedNativeLinesRetiredUnique int     `json:"attested_native_lines_retired_unique"`
+	NewFariLines                     int     `json:"new_fari_lines"`
+	NewFariUniqueLines               int     `json:"new_fari_unique_lines"`
+	RemainingHostCodeLines           int     `json:"remaining_host_code_lines"`
+	RemainingHostCodeUniqueLines     int     `json:"remaining_host_code_unique_lines"`
+	TotalMaintainedSizeLines         int     `json:"total_maintained_size_lines"`
+	FariGeneratedLines               int     `json:"fari_generated_lines"`
+	TestLinesExcluded                int     `json:"test_lines_excluded"`
+	NonProdCodeExcludedLines         int     `json:"non_prod_code_excluded_lines"`
+	UnassessedUnknownLines           int     `json:"unassessed_unknown_lines"`
+	GapTo50PctLines1To1              int     `json:"gap_to_50pct_lines_1_to_1"`
+	GapTo50PctLines06Ratio           int     `json:"gap_to_50pct_lines_0_6_ratio"`
+	EligibleUpperBoundAppPct         float64 `json:"eligible_upper_bound_app_pct"`
+	EligibleUpperBoundFari50Pct      float64 `json:"eligible_upper_bound_fari_5_0_pct"`
+	PotentialAppProfilePct           float64 `json:"potential_app_profile_pct"`
+	PotentialFari50BaselinePct       float64 `json:"potential_fari_5_0_baseline_pct"`
 }
 
-// ProfileEligibility summarizes eligibility and deduplicated blocker spans.
+// ProfileEligibility summarizes eligibility, unassessed unknowns, and deduplicated blocker spans.
 type ProfileEligibility struct {
-	EligibleFiles       int            `json:"eligible_files"`
-	EligibleSymbols     int            `json:"eligible_symbols"`
-	EligibleLines       int            `json:"eligible_lines"`
-	BlockedSymbols      int            `json:"blocked_symbols"`
-	NativeHostSymbols   int            `json:"native_host_symbols"`
-	RawBlockerLines     int            `json:"raw_blocker_lines"`
-	DedupBlockedLines   int            `json:"dedup_blocked_lines"`
-	OverlapDedupedLines int            `json:"overlap_deduped_lines"`
-	PctEligibleOfHWProd float64        `json:"pct_eligible_of_hw_prod"`
-	UnlockedByPhase     map[string]int `json:"unlocked_by_phase,omitempty"`
+	EligibleFiles          int            `json:"eligible_files"`
+	EligibleSymbols        int            `json:"eligible_symbols"`
+	EligibleLines          int            `json:"eligible_lines"`
+	EligibleUniqueLines    int            `json:"eligible_unique_lines"`
+	BlockedSymbols         int            `json:"blocked_symbols"`
+	BlockedLines           int            `json:"blocked_lines"`
+	NativeHostSymbols      int            `json:"native_host_symbols"`
+	NativeHostLines        int            `json:"native_host_lines"`
+	UnknownSymbols         int            `json:"unknown_symbols"`
+	UnknownLines           int            `json:"unknown_lines"`
+	NonSymbolOverheadLines int            `json:"non_symbol_overhead_lines"`
+	RawBlockerLines        int            `json:"raw_blocker_lines"`
+	DedupBlockedLines      int            `json:"dedup_blocked_lines"`
+	OverlapDedupedLines    int            `json:"overlap_deduped_lines"`
+	PctEligibleOfHWProd    float64        `json:"pct_eligible_of_hw_prod"`
+	UnlockedByPhase        map[string]int `json:"unlocked_by_phase,omitempty"`
 }
 
 // LanguageSummary aggregates metrics for one language bucket.
@@ -297,10 +340,15 @@ type LanguageSummary struct {
 	Fari50EligibleLines     int    `json:"fari_5_0_eligible_lines"`
 	AppEligibleSymbols      int    `json:"app_profile_eligible_symbols"`
 	AppEligibleLines        int    `json:"app_profile_eligible_lines"`
+	AppBlockedSymbols       int    `json:"app_profile_blocked_symbols"`
+	AppBlockedLines         int    `json:"app_profile_blocked_lines"`
 	DedupBlockedLinesFari50 int    `json:"dedup_blocked_lines_fari_5_0"`
 	DedupBlockedLinesApp    int    `json:"dedup_blocked_lines_app_profile"`
 	NativeHostSymbols       int    `json:"native_host_symbols"`
 	NativeHostLines         int    `json:"native_host_lines"`
+	UnknownSymbols          int    `json:"unknown_symbols"`
+	UnknownLines            int    `json:"unknown_lines"`
+	NonSymbolLines          int    `json:"non_symbol_lines"`
 }
 
 // BlockerSummary summarizes one blocker or host responsibility tag across the scan.
@@ -310,6 +358,8 @@ type BlockerSummary struct {
 	Tag               string `json:"tag"`
 	Phase             Phase  `json:"phase_resolved"`
 	NativeHost        bool   `json:"native_host"`
+	BlockedInApp      bool   `json:"blocked_in_app,omitempty"`
+	Unknown           bool   `json:"unknown,omitempty"`
 	Files             int    `json:"files"`
 	Symbols           int    `json:"symbols"`
 	RawHits           int    `json:"raw_hits"`
@@ -338,6 +388,14 @@ type DedupContentSummary struct {
 	FariSourceRawLines  int   `json:"fari_source_raw_lines"`
 	FariSourceUniqFiles int   `json:"fari_source_unique_files"`
 	FariSourceUniqLines int   `json:"fari_source_unique_lines"`
+	FariProdRawFiles    int   `json:"fari_prod_raw_files"`
+	FariProdRawLines    int   `json:"fari_prod_raw_lines"`
+	FariProdUniqFiles   int   `json:"fari_prod_unique_files"`
+	FariProdUniqLines   int   `json:"fari_prod_unique_lines"`
+	HWProdRawFiles      int   `json:"hw_prod_raw_files"`
+	HWProdRawLines      int   `json:"hw_prod_raw_lines"`
+	HWProdUniqFiles     int   `json:"hw_prod_unique_files"`
+	HWProdUniqLines     int   `json:"hw_prod_unique_lines"`
 }
 
 // ScopeSummary holds the complete aggregate assessment for either all repos
@@ -353,23 +411,26 @@ type ScopeSummary struct {
 	ByLanguage                 []LanguageSummary          `json:"by_language"`
 	Blockers                   []BlockerSummary           `json:"blockers"`
 	NativeHostResponsibilities []BlockerSummary           `json:"native_host_responsibilities"`
+	UnknownReasons             []BlockerSummary           `json:"unknown_reasons,omitempty"`
 	MixedRegionFiles           []string                   `json:"mixed_region_files,omitempty"`
 }
 
 // Manifest is the canonical JSON output of `faric assess`.
 type Manifest struct {
-	SchemaVersion     string             `json:"schema_version"`
-	ManifestSHA256    string             `json:"manifest_sha256"`
-	RootPath          string             `json:"root_path"`
-	Mode              string             `json:"mode"` // "repo" or "workspace"
-	TargetProfile     TargetProfile      `json:"target_profile"`
-	LanguageFilter    []string           `json:"language_filter,omitempty"`
-	ReadOnlyVerified  bool               `json:"read_only_verified"`
-	Repositories      []GitRevision      `json:"repositories"`
-	ExcludedWorktrees []ExcludedWorktree `json:"excluded_worktrees,omitempty"`
-	Summary           ScopeSummary       `json:"summary"`
-	PublicSubset      *ScopeSummary      `json:"public_subset,omitempty"`
-	Files             []FileAssessment   `json:"files"`
+	SchemaVersion       string                `json:"schema_version"`
+	ManifestSHA256      string                `json:"manifest_sha256"`
+	RootPath            string                `json:"root_path"`
+	Mode                string                `json:"mode"` // "repo" or "workspace"
+	TargetProfile       TargetProfile         `json:"target_profile"`
+	LanguageFilter      []string              `json:"language_filter,omitempty"`
+	ReadOnlyVerified    bool                  `json:"read_only_verified"`
+	ReadOnlyCheckDetail string                `json:"read_only_check_detail,omitempty"`
+	Repositories        []GitRevision         `json:"repositories"`
+	ExcludedWorktrees   []ExcludedWorktree    `json:"excluded_worktrees,omitempty"`
+	RejectedEvidence    []RejectedEvidencePin `json:"rejected_evidence,omitempty"`
+	Summary             ScopeSummary          `json:"summary"`
+	PublicSubset        *ScopeSummary         `json:"public_subset,omitempty"`
+	Files               []FileAssessment      `json:"files"`
 }
 
 // MergeSpans deduplicates overlapping source line intervals into a sorted
@@ -454,9 +515,10 @@ func DeduplicateBlockers(blockers []BlockerSpan, minLine, maxLine int) (fari50 [
 		span := LineSpan{StartLine: start, EndLine: end, Lines: end - start + 1}
 		rawLines += span.Lines
 		allF50 = append(allF50, span)
-		// Under P1-P7 Application Profile, only native host responsibilities
-		// (or any un-resolved P1-P7 blocker) remain blocked.
-		if b.NativeHost || b.Phase == PhaseNativeHost {
+		// Under P1-P7 Application Profile, native host responsibilities,
+		// explicitly unsupported app constructs, and unknown/unassessed deps
+		// remain blocked/non-eligible.
+		if b.NativeHost || b.Phase == PhaseNativeHost || b.BlockedInApp || b.Unknown || b.Phase == PhaseUnsupported || b.Phase == PhaseUnknown {
 			allApp = append(allApp, span)
 		}
 	}
