@@ -303,6 +303,12 @@ body[data-page="guide"] .brand {
 .eco-dot-cogitamus {
   background: #ff8e55;
 }
+.eco-dot-memoria {
+  background: var(--voice-b);
+}
+.eco-dot-eventum {
+  background: var(--nc);
+}
 .top-actions {
   display: flex;
   align-items: center;

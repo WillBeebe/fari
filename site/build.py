@@ -35,6 +35,13 @@ LISTEN = (
 
 MEMORIA = (
     "memoria/index.html",
+    "memoria/engineering.html",
+    "memoria/tokens.css",
+    "memoria/shell.css",
+    "memoria/blueprint.css",
+    "memoria/style.css",
+    "memoria/ecosystem.js",
+    "memoria/site.js",
     "memoria/memoria.svg",
     "memoria/identity.css",
     "memoria/identity.js",
@@ -139,7 +146,7 @@ PROTOTYPE_RE = re.compile(
 )
 
 ECO_RAIL_RE = re.compile(
-    r'Catena.*?Comlink.*?Nexum.*?Fari.*?Nectere',
+    r'Catena.*?Nectere.*?Cogitamus.*?Fari.*?Comlink.*?Nexum.*?Memoria.*?Eventum',
     re.DOTALL,
 )
 
@@ -180,7 +187,7 @@ def check_surfaces(root: Path) -> None:
             raise ValueError(f"index.html missing required navigation target: {required}")
     rail_match = re.search(r'<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>', index, re.DOTALL)
     if not rail_match or not ECO_RAIL_RE.search(rail_match.group(1)):
-        raise ValueError("index.html ecosystem rail must list Catena, Comlink, Nexum, Fari, Nectere in order")
+        raise ValueError("index.html ecosystem rail must list Catena, Nectere, Cogitamus, Fari, Comlink, Nexum, Memoria, Eventum in order")
 
     for name in TEXT_ASSETS:
         text = (root / name).read_text(encoding="utf-8")

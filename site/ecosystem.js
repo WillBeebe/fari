@@ -13,14 +13,16 @@
   ];
 
   // Serve each site independently. Navigation to sibling sites always uses the public origin.
+  // Canonical Catena 1.0 locked 8-item rail order:
+  // Catena · Nectere · Cogitamus · Fari · Comlink · Nexum · Memoria · Eventum
   var PROJECTS = [
     ['00', 'Catena', 'Architecture', 'https://catena.fyi/', 'https://catena.fyi/engineering.html', 'catena.fyi'],
+    ['04', 'Nectere', 'Runtime', 'https://nectere.fyi/', 'https://nectere.fyi/engineering.html', 'nectere.fyi'],
+    ['05', 'Cogitamus', 'Cognition', 'https://cogitamus.fyi/', 'https://cogitamus.fyi/engineering.html', 'cogitamus.fyi'],
+    ['03', 'Fari', 'Grammar', 'https://fari.fyi/', 'https://fari.fyi/engineering.html', 'fari.fyi'],
     ['01', 'Comlink', 'Transport', 'https://comlink.fyi/', 'https://comlink.fyi/engineering.html', 'comlink.fyi'],
     ['02', 'Nexum', 'Agreements', 'https://nexum.fyi/', 'https://nexum.fyi/engineering.html', 'nexum.fyi'],
-    ['03', 'Fari', 'Grammar', 'https://fari.fyi/', 'https://fari.fyi/engineering.html', 'fari.fyi'],
-    ['04', 'Nectere', 'Runtime', 'https://nectere.fyi/', 'https://nectere.fyi/engineering.html', 'nectere.fyi'],
-    ['05', 'Cogitamus', 'Cognition', 'https://cogitamus.fyi/', '', 'cogitamus.fyi'],
-    ['06', 'Memoria', 'Memory', 'https://fari.fyi/memoria/', '', 'fari.fyi/memoria'],
+    ['06', 'Memoria', 'Memory', 'https://fari.fyi/memoria/', 'https://fari.fyi/memoria/engineering.html', 'fari.fyi/memoria'],
     ['07', 'Eventum', 'Orchestration', 'https://eventum.fyi/', 'https://eventum.fyi/engineering.html', 'eventum.fyi']
   ].map(function (entry) {
     var id = entry[1].toLowerCase();
@@ -168,7 +170,7 @@
         defaultSubLinks.join("") +
         customSubnavHtml +
         '</nav>' +
-        '<span class="mono" style="font-size:11px;color:var(--fg-mute);white-space:nowrap;">' +
+        '<span class="mono" style="font-size:11px;color:var(--fg-mute);white-space:nowrap;flex-shrink:0;">' +
         escapeHtml(project.domain) +
         '</span>' +
         '</div></div>';

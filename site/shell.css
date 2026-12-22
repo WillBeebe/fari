@@ -259,25 +259,28 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.eco-subbar-in::-webkit-scrollbar {
-  display: none;
+  gap: 16px;
 }
 .eco-subnav {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.eco-subnav::-webkit-scrollbar {
+  display: none;
 }
 .eco-subnav a {
-  padding: 4px 10px;
+  padding: 4px 8px;
   border-radius: var(--radius-xs);
   font-size: 12px;
   font-weight: 500;
   color: var(--fg-dim);
   white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid transparent;
   transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
 }
