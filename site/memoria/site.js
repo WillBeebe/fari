@@ -1,240 +1,178 @@
-/* 06 · Memoria Interactions:
- * 1. Interactive Sleeping Lake panorama (procedural ridges, stars, moonlit wake ripples)
- * 2. Live Adaptive-Precision & SHA-256 Fail-Safe Abstention Workbench (shared.fari math)
- * 3. Filterable Replay Studios & Core Modules
- */
+/* Memoria homepage: the forecast room, the note check, the decimal bars and the study filter. */
 (function () {
   "use strict";
+  var MO = "#fff3bd", AQ = "#74f5dc", LI = "#c3b8ff", DP = "#06124a";
 
-  /* ── 1. Interactive Sleeping Lake Panorama ── */
-  function initSleepingLake() {
-    var card = document.getElementById("mm-lake-card");
-    var stage = document.getElementById("mm-lake-stage");
-    var svg = document.getElementById("mm-lake-svg");
-    var wakeBtn = document.getElementById("mm-wake-btn");
-    var replyEl = document.getElementById("mm-lake-reply");
-    if (!card || !stage || !svg) return;
-
-    function noise(n) {
-      var v = Math.sin(n * 73.21 + 3.8) * 41731;
-      return v - Math.floor(v);
+  function press(buttons, attr, value) {
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute("aria-pressed", String(buttons[i].getAttribute(attr) === value));
     }
-
-    function addEl(parent, tag, attrs) {
-      var el = document.createElementNS(svg.namespaceURI, tag);
-      for (var k in attrs) el.setAttribute(k, typeof attrs[k] === "number" ? attrs[k].toFixed(2) : attrs[k]);
-      parent.appendChild(el);
+  }
+  function each(buttons, attr, act) {
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].addEventListener("click", function (ev) { act(ev.currentTarget.getAttribute(attr)); });
     }
-
-    // Procedural mountain ridges
-    svg.querySelectorAll(".ridges path").forEach(function (ridge, j) {
-      var d = "M-1200 293";
-      for (var i = -177; i <= 295; i++) {
-        var x = i * 6.8;
-        var rise = Math.min(Math.abs(x - 400) / 6, 115);
-        var y = 213 + j * 16 + Math.sin(x / 80 + j) * 18 + Math.sin(x / 29 + j) * 5 + Math.sin(x / 12) * 2 - rise + noise(i + j) * 4;
-        d += "L" + x.toFixed(1) + " " + y.toFixed(1);
-      }
-      ridge.setAttribute("d", d + "V293Z");
-    });
-
-    var stars = svg.querySelector(".stars");
-    var water = svg.querySelector(".water");
-    for (var j = 0; j < 240; j++) {
-      addEl(stars, "circle", { cx: noise(j) * 3200 - 1200, cy: noise(j + 63) * 210, r: 0.7 + noise(j + 18), opacity: 0.25 + noise(j + 70) * 0.65 });
-      var wx = noise(j + 2) * 3200 - 1200;
-      var wy = 294 + noise(j) * 176;
-      addEl(water, "line", { x1: wx, x2: wx + noise(j + 42) * 86, y1: wy, y2: wy, opacity: noise(j + 82) * 0.38 });
-    }
-
-    var refl = svg.querySelector(".reflection");
-    refl.replaceChildren();
-    for (var r = 0; r < 38; r++) {
-      var ry = 296 + r * 4.5;
-      var rx = 402 + Math.sin(r * 2.1) * 14;
-      var len = 55 * (0.24 + noise(r) * 0.82);
-      addEl(refl, "line", { x1: rx - len, x2: rx + len, y1: ry, y2: ry, opacity: Math.max(0.1, 0.9 - r * 0.02) });
-    }
-
-    var wake = svg.querySelector(".wake");
-    for (var w = 0; w < 7; w++) {
-      addEl(wake, "ellipse", { cx: 400, cy: 350, rx: 48 + w * 44, ry: 8 + w * 7, opacity: 1 - w * 0.1 });
-    }
-
-    var awake = false;
-    function setAwake(next) {
-      awake = Boolean(next);
-      card.setAttribute("data-awake", String(awake));
-      if (wakeBtn) wakeBtn.textContent = awake ? "Let the water settle" : "Wake the water";
-      if (replyEl) {
-        replyEl.textContent = awake
-          ? "A familiar slowdown (999/1,000 detected). You may want to take a look."
-          : "The water is still — 99.99442% of observer steps stay asleep.";
-      }
-    }
-
-    stage.addEventListener("click", function () { setAwake(!awake); });
-    if (wakeBtn) wakeBtn.addEventListener("click", function () { setAwake(!awake); });
-    setAwake(false);
+  }
+  function pt(cx, cy, r, deg) {
+    var a = deg * Math.PI / 180;
+    return (cx + r * Math.cos(a)).toFixed(2) + " " + (cy + r * Math.sin(a)).toFixed(2);
   }
 
-  /* ── 2. Live Adaptive-Precision & Fail-Safe Abstention Lab ── */
+  /* 1. Ask the room. Real counts from `share.cjs predict <root> second00 CABB?? --decimals 0`. */
   function initForecastLab() {
-    var decBtns = document.querySelectorAll("[data-mm-dec]");
+    var seenBtns = document.querySelectorAll("[data-mm-seen]");
     var faultBtns = document.querySelectorAll("[data-mm-fault]");
-    var statusEl = document.getElementById("mm-lab-status");
-    var snapEl = document.getElementById("mm-snap-json");
-    var verdictEl = document.getElementById("mm-lab-verdict");
-    if (!decBtns.length) return;
-
-    var decimals = "auto"; // "auto" | 0 | 1 | 2 | 3 | 4 | 5
-    var fault = "ok";      // "ok" | "tie" | "unseen" | "tamper"
-
-    // Exact CABB AC counts summing to 5,470 observations (from Memoria precision study)
-    var SETS = {
-      ok:     { counts: [2192, 1916, 1362], seq: "CABB AC", room: "pilot-r12", pin: "7e4c19a8d2f04b31c85a9e6d0f124c7a89b3e1d6c4f0a2b7e8193d6c5a4f02e1" },
-      tie:    { counts: [1824, 1824, 1822], seq: "CABB BB", room: "pilot-r12", pin: "7e4c19a8d2f04b31c85a9e6d0f124c7a89b3e1d6c4f0a2b7e8193d6c5a4f02e1" },
-      unseen: { counts: [0, 0, 0],          seq: "CABB AA", room: "pilot-r12", pin: "7e4c19a8d2f04b31c85a9e6d0f124c7a89b3e1d6c4f0a2b7e8193d6c5a4f02e1" },
-      tamper: { counts: [2192, 1916, 1362], seq: "CABB AC", room: "pilot-r12", pin: "deadbeef00000000000000000000000000000000000000000000000000000000" }
+    var moon = document.getElementById("mm-moon");
+    var verdict = document.getElementById("mm-lab-verdict");
+    var status = document.getElementById("mm-lab-status");
+    if (!seenBtns.length || !moon) return;
+    var ROOM = {
+      AA: [681, 4375, 757], AB: [634, 635, 3736], AC: [4155, 667, 648],
+      BA: [632, 3965, 619], BB: [726, 4213, 693], BC: [744, 4640, 816],
+      CA: [658, 613, 3922], CB: [697, 637, 3937], CC: [645, 675, 4032]
     };
+    var TIE = [2000, 2000, 1000], NAMES = ["A", "B", "C"], FILL = ["#06124a", "#0b7f8c", "#8468dd"];
+    var seen = "AC", fault = "ok";
 
-    function roundHalfUp(c, n, places) {
-      // Exact shared.fari unit-prior: (c + 1) / (n + 3)
-      var p = ((c + 1) / (n + 3)) * 100;
-      return p.toFixed(places);
-    }
+    // Round half up in whole numbers, as precision/policy.fari does.
+    function share(count, total) { return Math.floor((200 * count + total) / (2 * total)); }
+    function commas(n) { return n.toLocaleString("en-US"); }
 
-    function pickAutoDecimals(counts) {
-      var n = counts[0] + counts[1] + counts[2];
-      if (n === 0) return -1;
-      for (var d = 0; d <= 5; d++) {
-        var vals = counts.map(function (c) { return Number(roundHalfUp(c, n, d)); });
-        var sorted = vals.slice().sort(function (a, b) { return b - a; });
-        if (sorted[0] > sorted[1]) return d;
+    function draw(counts) {
+      var c = 230, r = 196, out = "", from = -90, total = counts[0] + counts[1] + counts[2];
+      if (fault === "unseen") {
+        out = '<circle cx="230" cy="230" r="196" fill="none" stroke="#06124a" stroke-width="2.5" stroke-dasharray="3 11" stroke-linecap="round"/>';
+      } else {
+        for (var i = 0; i < 3; i++) {
+          var to = from + counts[i] / total * 360, mid = (from + to) / 2;
+          out += '<path d="M' + c + " " + c + "L" + pt(c, c, r, from) + "A" + r + " " + r + " 0 " + (to - from > 180 ? 1 : 0) + " 1 " + pt(c, c, r, to) + 'Z" fill="' + FILL[i] + '"/>';
+          var at = pt(c, c, r * 0.62, mid).split(" ");
+          if (fault !== "tamper") out += '<text x="' + at[0] + '" y="' + (Number(at[1]) + 17) + '" class="d" font-size="52" text-anchor="middle" fill="#fff3bd">' + NAMES[i] + "</text>";
+          from = to;
+        }
+        if (fault === "tamper") out = '<g transform="translate(9 -7)">' + out + '</g><path d="M96 16L176 132L134 196L262 262L214 330L330 450" fill="none" stroke="#fff3bd" stroke-width="20"/><path d="M96 16L176 132L134 196L262 262L214 330L330 450" fill="none" stroke="#b3300c" stroke-width="3"/>';
       }
-      return -1;
+      return '<svg viewBox="0 0 460 460" class="art">' + out + "</svg>";
     }
 
     function render() {
-      var cur = SETS[fault];
-      var counts = cur.counts;
-      var n = counts[0] + counts[1] + counts[2];
-      var chosenPlaces = decimals === "auto" ? pickAutoDecimals(counts) : Number(decimals);
-      var displayPlaces = chosenPlaces < 0 ? 2 : chosenPlaces;
-
-      var probs = counts.map(function (c) { return roundHalfUp(c, n, displayPlaces); });
-      var nums = probs.map(Number);
-      var maxVal = Math.max(nums[0], nums[1], nums[2]);
-      var leaders = [];
+      var counts = fault === "tie" ? TIE : ROOM[seen];
+      var total = counts[0] + counts[1] + counts[2];
+      var lead = counts.indexOf(Math.max(counts[0], counts[1], counts[2]));
+      var ok = fault === "ok";
       for (var i = 0; i < 3; i++) {
-        if (nums[i] === maxVal) leaders.push(i);
+        document.getElementById("mm-pct-" + NAMES[i]).textContent = ok || fault === "tie" ? share(counts[i], total) + "%" : "no guess";
+        document.getElementById("mm-sym-" + NAMES[i]).classList.toggle("is-win", ok && i === lead);
       }
-      var uniqueWin = fault === "ok" && n > 0 && leaders.length === 1;
-
-      ["A", "B", "C"].forEach(function (sym, idx) {
-        var card = document.getElementById("mm-sym-" + sym);
-        var pct = document.getElementById("mm-pct-" + sym);
-        var cnt = document.getElementById("mm-cnt-" + sym);
-        if (card) card.classList.toggle("is-win", uniqueWin && leaders[0] === idx);
-        if (pct) pct.textContent = fault === "tamper" ? "ERR" : (probs[idx] + "%");
-        if (cnt) cnt.textContent = counts[idx].toLocaleString() + " obs";
-      });
-
-      if (verdictEl) {
-        if (fault === "tamper") verdictEl.textContent = "ERR: DIGEST MISMATCH -> ABSTAIN";
-        else if (n === 0) verdictEl.textContent = "UNSEEN (0 OBS) -> ABSTAIN (nil)";
-        else if (leaders.length > 1) verdictEl.textContent = "TIED LEADER -> ABSTAIN (nil)";
-        else verdictEl.textContent = "ADVISORY FORECAST: " + ["A", "B", "C"][leaders[0]] + " (" + displayPlaces + " dp)";
-      }
-
-      if (statusEl) {
-        var isOk = uniqueWin;
-        statusEl.className = "mm-status-bar" + (isOk ? "" : " is-warn");
-        if (fault === "tamper") {
-          statusEl.innerHTML =
-            "<strong>Fail-Closed Tamper Rejection (<code>bank.Open</code>):</strong> " +
-            "<code>sha256(raw) != trustedPin</code> -> returns <code>\"memoria: snapshot digest mismatch or excessive size\"</code>. " +
-            "Caller abstains, preserves baseline route, and <strong>never</strong> falls back to mutable <code>&lt;room&gt;/current</code>.";
-        } else if (n === 0) {
-          statusEl.innerHTML =
-            "<strong>Unseen Context Abstention:</strong> Context <code>AA</code> has <code>0</code> observations. " +
-            "<code>Prompt(..., bank.Auto)</code> returns <code>nil, nil, nil</code> — zero fabricated priors.";
-        } else if (leaders.length > 1) {
-          statusEl.innerHTML =
-            "<strong>Tie Abstention (<code>Forecast.Prediction == nil</code>):</strong> " +
-            "<code>A</code> and <code>B</code> tie at <code>" + probs[0] + "%</code>. Memoria never silently defaults to <code>\"A\"</code>; caller keeps authoritative incumbent.";
-        } else {
-          statusEl.innerHTML =
-            "<strong>Verified Advisory Forecast (<code>" + n.toLocaleString() + "</code> observations):</strong> " +
-            "Unit-prior <code>(count + 1) / (n + 3)</code> gives <strong>" + ["A", "B", "C"][leaders[0]] + "</strong>" +
-            (decimals === "auto" ? (" using <code>Auto = " + chosenPlaces + "</code> decimals (shortest unique leader).") : (" formatted to <code>" + displayPlaces + "</code> decimals.")) +
-            " Stored counts never change when display precision changes.";
-        }
-      }
-
-      if (snapEl) {
-        var jsonView = {
-          schema: "tell-abc-v1-eaf8b3fb40684c9f6c4bd9aa15f3c431c1500c30dce6e5c6a5483dd3afb5388f",
-          group: cur.room,
-          previous: "3a9f0c...91d4",
-          writers: fault === "unseen" ? 1 : 4096,
-          context: cur.seq,
-          cell_counts: counts,
-          pinned_sha256: fault === "tamper" ? "MISMATCH (rejected before unmarshal)" : cur.pin.slice(0, 24) + "..."
-        };
-        snapEl.textContent = JSON.stringify(jsonView, null, 2);
-      }
-
-      for (var d = 0; d < decBtns.length; d++) {
-        var dOn = decBtns[d].getAttribute("data-mm-dec") === String(decimals);
-        decBtns[d].setAttribute("aria-pressed", String(dOn));
-        decBtns[d].classList.toggle("is-active", dOn);
-      }
-      for (var f = 0; f < faultBtns.length; f++) {
-        var fOn = faultBtns[f].getAttribute("data-mm-fault") === fault;
-        faultBtns[f].setAttribute("aria-pressed", String(fOn));
-        faultBtns[f].classList.toggle("is-active", fOn);
-      }
+      verdict.textContent = ok ? "Probably " + NAMES[lead] + "." : "I’d rather not say.";
+      status.textContent =
+        ok ? "After " + seen[0] + " then " + seen[1] + ", the room counted " + commas(total) + " letters. " + NAMES[lead] + " came next " + commas(counts[lead]) + " times."
+        : fault === "tie" ? "In this made-up tally, A and B are level. Picking one would be a coin toss, so Memoria doesn’t."
+        : fault === "unseen" ? "In this made-up tally, nobody has seen these two letters together yet. Memoria won’t invent a number."
+        : "One number was changed, so the file no longer matches its fingerprint. Memoria refuses to open it.";
+      moon.innerHTML = draw(counts);
+      press(seenBtns, "data-mm-seen", seen);
+      press(faultBtns, "data-mm-fault", fault);
     }
-
-    for (var i = 0; i < decBtns.length; i++) {
-      decBtns[i].addEventListener("click", function (ev) {
-        decimals = ev.currentTarget.getAttribute("data-mm-dec");
-        render();
-      });
-    }
-    for (var j = 0; j < faultBtns.length; j++) {
-      faultBtns[j].addEventListener("click", function (ev) {
-        fault = ev.currentTarget.getAttribute("data-mm-fault");
-        render();
-      });
-    }
+    each(seenBtns, "data-mm-seen", function (v) { seen = v; fault = "ok"; render(); });
+    each(faultBtns, "data-mm-fault", function (v) { fault = v; render(); });
     render();
   }
 
-  /* ── 3. Filterable Replay Studios ── */
-  function initStudioFilter() {
-    var btns = document.querySelectorAll("[data-studio-filter]");
-    var cards = document.querySelectorAll(".mm-studio-card");
-    for (var i = 0; i < btns.length; i++) {
-      btns[i].addEventListener("click", function (ev) {
-        var cat = ev.currentTarget.getAttribute("data-studio-filter");
-        for (var j = 0; j < btns.length; j++) {
-          var on = btns[j].getAttribute("data-studio-filter") === cat;
-          btns[j].setAttribute("aria-pressed", String(on));
-          btns[j].classList.toggle("is-active", on);
-        }
-        for (var k = 0; k < cards.length; k++) {
-          var cats = (cards[k].getAttribute("data-studio-cat") || "").split(/\s+/);
-          cards[k].hidden = !(cat === "all" || cats.indexOf(cat) !== -1);
-        }
-      });
+  /* 2. The note check: MemoriaPin.ShouldAbstain (Nectere v2.0.0, internal/turnloop/contract/snapshot.go), same checks, same order. */
+  function initPinLab() {
+    var lab = document.getElementById("pin-lab");
+    if (!lab) return;
+    var get = function (id) { return document.getElementById(id); };
+    var present = get("pin-present"), room = get("pin-room"), hex = get("pin-hex"), trusted = get("pin-trusted"), clock = get("pin-clock"), tied = get("pin-tied");
+    var age = get("age-sec"), ageOut = get("age-sec-out");
+    var presets = lab.querySelectorAll("[data-pin-preset]");
+    var MAX = 300, preset = "good";
+
+    function check(p) {
+      if (!p.present) return ["missing_evidence", "new", "There’s no note. The loop carries on with its own rules."];
+      if (!p.room) return ["missing_evidence", "thin", "The note doesn’t say which room it’s about. The loop won’t guess."];
+      if (!p.hex) return ["missing_evidence", "thin", "That isn’t a proper fingerprint, so there’s no telling which tally it means. The loop won’t fall back to “the latest one.”"];
+      if (!p.trusted) return ["missing_evidence", "wax", "The sender isn’t trusted here. The loop leaves the note unopened."];
+      if (!p.clock) return ["missing_evidence", "half", "There’s no date on it. No date never counts as fresh."];
+      if (p.age < 0) return ["stale_authority", "gibbous", "The note says it was written " + -p.age + " seconds from now. A clock is wrong somewhere, so the loop ignores it."];
+      if (p.age > MAX) return ["stale_authority", "gibbous", "The note is " + p.age + " seconds old and the limit here is " + MAX + ". Things may have changed since."];
+      if (p.tied) return ["no_change", "split", "The tally is tied for first place. The loop keeps its own choice."];
+      return ["ok", "full", "The note is " + p.age + " seconds old and the limit here is " + MAX + ". The loop may read it as advice. It still checks its own permissions before it acts."];
     }
+
+    function scene(phase) {
+      var full = phase === "full", x = 280, y = 146, r = 104, top = x + " " + (y - r), end = x + " " + (y + r);
+      var half = "M" + top + "A" + r + " " + r + " 0 0 1 " + end, out = "", i;
+      var sky = [[42, 60, 2], [96, 178, 1.6], [70, 262, 1.4], [132, 34, 1.5], [444, 44, 2], [506, 128, 1.6], [470, 236, 1.8], [530, 214, 1.3], [20, 140, 1.3], [398, 16, 1.4]];
+      for (i = 0; i < sky.length; i++) out += '<circle cx="' + sky[i][0] + '" cy="' + sky[i][1] + '" r="' + sky[i][2] + '" fill="#b9cbf7"/>';
+      out += '<circle cx="280" cy="146" r="104" fill="' + (full ? MO : "#0d2266") + '" stroke="' + (full ? MO : AQ) + '" stroke-width="2"/>';
+      if (phase === "new") out += '<circle cx="280" cy="146" r="92" fill="none" stroke="#4d6fd0" stroke-width="1.6" stroke-dasharray="4 7"/>';
+      if (phase === "thin") out += '<path d="' + half + "A72 104 0 0 0 " + top + 'Z" fill="' + MO + '"/>';
+      if (phase === "wax") out += '<path d="' + half + "A38 104 0 0 0 " + top + 'Z" fill="' + MO + '"/>';
+      if (phase === "half") out += '<path d="' + half + 'Z" fill="' + MO + '"/>';
+      if (phase === "gibbous") out += '<path d="M' + top + "A104 104 0 0 0 " + end + "A46 104 0 0 0 " + top + 'Z" fill="' + LI + '"/>';
+      if (phase === "split") out += '<path d="' + half + 'Z" fill="' + MO + '"/><path d="M' + top + "A104 104 0 0 0 " + end + 'Z" fill="' + AQ + '"/><path d="M' + top + "L" + end + '" stroke="' + DP + '" stroke-width="7"/>';
+      out += '<path d="M0 312H560" stroke="' + AQ + '" stroke-width="3"/>';
+      if (full) {
+        for (i = 1; i < 7; i++) out += '<ellipse cx="280" cy="392" rx="' + (8 + i * 42) + '" ry="' + (2 + i * 10.5) + '" fill="none" stroke="' + MO + '" stroke-width="2" opacity="' + (1.08 - i * 0.14).toFixed(2) + '"/>';
+      } else {
+        var still = [[250, 336, 60], [232, 362, 96], [262, 388, 36], [240, 414, 80], [256, 440, 48]];
+        for (i = 0; i < still.length; i++) out += '<path d="M' + still[i][0] + " " + still[i][1] + "h" + still[i][2] + '" stroke="#3569ad" stroke-width="2.5" stroke-linecap="round"/>';
+      }
+      return '<svg viewBox="0 0 560 466" class="art">' + out + "</svg>";
+    }
+
+    function render() {
+      var a = Number(age.value);
+      var res = check({ present: present.checked, room: room.checked, hex: hex.checked, trusted: trusted.checked, clock: clock.checked, tied: tied.checked, age: a });
+      var ok = res[0] === "ok";
+      ageOut.textContent = a < 0 ? -a + " seconds in the future" : a + " seconds";
+      get("pin-verdict").textContent = ok ? "It may speak." : "It stays quiet.";
+      get("pin-verdict").className = "big " + (ok ? "good" : "warn");
+      get("pin-why").textContent = res[2];
+      get("pin-reason").textContent = res[0];
+      get("pin-moon").innerHTML = scene(res[1]);
+      press(presets, "data-pin-preset", preset);
+    }
+
+    each(presets, "data-pin-preset", function (name) {
+      preset = name;
+      present.checked = name !== "missing";
+      room.checked = true;
+      hex.checked = name !== "altered";
+      trusted.checked = name !== "untrusted";
+      clock.checked = name !== "undated";
+      tied.checked = name === "tied";
+      age.value = name === "stale" ? 420 : name === "future" ? -60 : 120;
+      render();
+    });
+    [present, room, hex, trusted, clock, tied].forEach(function (box) {
+      box.addEventListener("change", function () { preset = ""; render(); });
+    });
+    age.addEventListener("input", function () { preset = ""; render(); });
+    render();
+  }
+
+  /* 3. Widths for the bars that site/build.go writes. */
+  function initPrecisionBars() {
+    var bars = document.querySelectorAll("#precision .rates i[data-pct]");
+    for (var i = 0; i < bars.length; i++) bars[i].style.setProperty("--n", bars[i].getAttribute("data-pct") + "%");
+  }
+
+  /* 4. Filter the eight studies. */
+  function initStudyFilter() {
+    var btns = document.querySelectorAll("[data-studio-filter]"), rows = document.querySelectorAll("[data-studio-cat]");
+    each(btns, "data-studio-filter", function (cat) {
+      press(btns, "data-studio-filter", cat);
+      for (var k = 0; k < rows.length; k++) rows[k].hidden = !(cat === "all" || rows[k].getAttribute("data-studio-cat") === cat);
+    });
   }
 
   document.addEventListener("DOMContentLoaded", function () {
-    initSleepingLake();
     initForecastLab();
-    initStudioFilter();
+    initPinLab();
+    initPrecisionBars();
+    initStudyFilter();
   });
 })();

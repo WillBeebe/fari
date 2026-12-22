@@ -1,25 +1,21 @@
-<p align="center">
-  <img src="assets/logo.svg" width="72" height="72" alt="Fari" />
-</p>
-
-<h1 align="center">Fari</h1>
-
-<p align="center">
-  <em>fā·rī</em> (Lat. “to speak”) — <strong>“That one.” — Conversations that abstain on doubt.</strong><br />
-  Grammar-checked frames, acoustic spelling, Gorilla <code>.ftm</code> timelines, the <code>faric</code> compiler, and shared Fari 5 timelines.
-</p>
-
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
-    <img src="assets/stack-dark.svg" width="840" height="176" alt="Fari dark header plate: The optical soundtrack — sunset filmstrip waveform with moving playhead and abstention interval" />
+    <img src="assets/stack-light.svg" width="840" alt="Fari. Five notes drawn as sound waves across a sunset." />
   </picture>
+</h1>
+
+<p align="center">
+  <em>fā·rī</em> (Lat. “to speak”) — <strong>“That one.” — Conversations that abstain on doubt.</strong><br />
+  A small language for conversations between agents. You can read it, run it and hear it.
 </p>
 
 <p align="center">
   <a href="https://fari.fyi">Website</a> ·
-  <a href="https://fari.fyi/engineering.html">Engineering &amp; Blueprints</a> ·
+  <a href="https://fari.fyi/engineering.html">Engineering</a> ·
+  <a href="#fari-5">Fari 5</a> ·
+  <a href="#the-thinking-loops-rules">The Thinking Loop</a> ·
   <a href="https://fari.fyi/player/">Player (WASM)</a> ·
   <a href="https://fari.fyi/listen/">Listen</a> ·
   <a href="https://fari.fyi/memoria/">Memoria</a> ·
@@ -29,7 +25,7 @@
   <a href="docs/fari4/README.md">Fari 4</a> ·
   <a href="tokenizer/README.md">Tokenizer</a> ·
   <a href="docs/ship.md">Boundaries</a> ·
-  <a href="https://catena.fyi">Catena 1.0</a> ·
+  <a href="https://catena.fyi">Catena</a> ·
   <a href="https://catena.fyi/atlas.html">Atlas</a> ·
   <a href="https://github.com/WillBeebe/catena/blob/main/ROADMAP.md">Roadmap</a> ·
   <a href="site/agents.md">Agent Brief</a>
@@ -43,10 +39,10 @@
 
 ---
 
-Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames (`say`, `part`, `end`, `cancel`, `which`, `clarify`, `echo`, `refer`, `teach`). A listener verifies the sender, order, and references locally—and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose. The compiler and runtime live directly in [`github.com/WillBeebe/fari/wire`](wire) (`wire/cmd/faric`; no separate `faric` repository).
+Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames (`say`, `part`, `end`, `cancel`, `which`, `clarify`, `echo`, `refer`, `teach`). A listener verifies the sender, order, and references locally, and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose. The compiler and runtime live directly in [`github.com/WillBeebe/fari/wire`](wire) (`wire/cmd/faric`; no separate `faric` repository).
 
 > [!NOTE]
-> **Layer 03 · Core · Fari 1–5 · Experimental** · **[Apache-2.0](LICENSE)** · Go `1.26+` (+ `rustc`/cgo only for dual Go/Rust comparison). Fari’s Gorilla XOR `.ftm`/`FGI1` timeline engine lives exclusively in this repository—not in Nectere, Nexum, or Comlink. You can build `faric` and generate standalone Go packages offline.
+> **Fari `5.0.0` · Fari 1–5** · **[Apache-2.0](LICENSE)** · Go `1.26+` (+ `rustc`/cgo only for dual Go/Rust comparison). Fari’s Gorilla XOR `.ftm`/`FGI1` timeline engine lives exclusively in this repository, not in Nectere, Nexum, or Comlink. You can build `faric` and generate standalone Go packages offline. Fari 5 conversations are a stable compiler release. The rest of Fari is experimental.
 
 ```fari
 fari 1
@@ -56,6 +52,27 @@ expect heard == hello
 serve / $heard
 ```
 
+## Fari 5
+
+Sound, pictures and words never arrive at the same moment. A Fari 5 program can answer early, take it back when something new turns up, and tell you when the answer is final. Only a final answer can be used as evidence, and the host still checks permission.
+
+One program can read audio, images, video and revised captions on one clock. The [timing example](examples/fari5/timing.fari) matches two speech blocks to video frames and uses a still picture to choose between them. See the [Fari 5 guide](docs/fari5.md) for the whole language, and the [release notes](docs/ship.md#fari-5-release) for what was checked.
+
+Replay the corrected caption from the repository root:
+
+```sh
+export FARI_WIRE="$PWD/wire"
+go -C wire run ./cmd/faric run ../examples/fari5/caption.fari < examples/fari5/caption.json
+```
+
+The caption first says “quiet”, then changes to “loud”. The last answer is a final yes at receipt 5, revision 4. `faric` writes Go and Erlang/OTP for Fari 5. [Play all five steps](https://fari.fyi/#fari-5) in the browser, or see [all four tracks at once](https://fari.fyi/engineering.html#fari-5).
+
+## The thinking loop’s rules
+
+After every model turn, [Nectere](https://nectere.fyi/#loop) decides what the team does next. The rules for that decision are a [short Fari program](https://github.com/WillBeebe/nectere/blob/v2.0.0/internal/turnloop/contract/policy.fari): 18 actions, 38 reasons, and who may do what. Fari holds the rules. It never makes the move itself.
+
+[Try a few moves](https://fari.fyi/#loop) or read [the whole score](https://fari.fyi/engineering.html#loop).
+
 ## Design Principles
 
 - **Bytes, meaning, and authority stay separate.** A matching Nexum graph root proves who signed a frame, in what order, and which earlier frames it cites. It says nothing about semantic agreement and grants no permission to act.
@@ -64,9 +81,9 @@ serve / $heard
 - **Sound is a spelling of the program.** Every glyph has a waveform (`32 kHz`, `128` samples / `4 ms` / `512 B` per symbol). A Fari WAV can be decoded back to the exact source, including comments. Fari 3 extends the literal alphabet to 64 sounds (`C3` + D Dorian `D3–D5` + quarter-tones to `D7`). Wire payloads have a separate spelling for all 65,536 token values.
 - **Opt-in continuity.** Gorilla-compressed timelines (`.ftm` / `FGI1`), supervised actors with durable FIFO mailboxes, and cooperative one-way migration keep state across runs.
 
-## Engineering & Blueprints
+## Engineering
 
-Inspect the compiler target matrix, `faric web` CSP boundaries, acoustic 16-voice mixer, and Gorilla Memory byte layout on [fari.fyi/engineering.html](https://fari.fyi/engineering.html):
+[fari.fyi](https://fari.fyi) explains Fari in plain words. [fari.fyi/engineering.html](https://fari.fyi/engineering.html) is the deep version: all 64 pitches, the nine frames as a score, Fari 5’s four tracks, the compiler’s outputs and the memory format byte by byte.
 
 | Subsystem | Verified Status & Facts | Reference |
 | :--- | :--- | :--- |
@@ -214,17 +231,6 @@ bin/faric run examples/hello.fari -plan
 
 For dual-target programs the default `build` produces both binaries. The default `run` builds a separate [comparison runner](wire/internal/compare) on demand. It normalizes per-run IDs, compares traces and publishes one result after both executions agree. Use `-target go` for a single Go execution without Rust.
 
-## Fari 5 conversations
-
-The [Fari 5 compiler](docs/ship.md#fari-5-release) checks audio, images, video and revised captions in one program. The [timing example](examples/fari5/timing.fari) matches two speech blocks to video frames and uses a reference still to select one. Only the final answer may be offered to the host as evidence. The host retains all permissions.
-
-Try the [corrected caption](docs/fari5.md) from the repository root. Fari 5 defaults to an offline Go replay. Its Erlang target emits an OTP actor for verified inputs.
-
-```sh
-export FARI_WIRE="$PWD/wire"
-go -C wire run ./cmd/faric run ../examples/fari5/caption.fari < examples/fari5/caption.json
-```
-
 ## Scheduling
 
 Run `go -C wire run ./cmd/observation-demo` to see four concurrent producers ask whether a flash coincides with a tone. Use [typed local actors](docs/fari4/async.md) to compile the same Fari 4 conversation to Go and Erlang/OTP and replay each delivery order. The [asynchronous language roadmap](docs/async-language-roadmap.md) explains how the demo, the actor runtime and Fari 4 fit together.
@@ -297,13 +303,14 @@ Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ---
 
-## Part of the Catena Ecosystem
+## Part of the Catena family
 
-[00 · Catena](https://catena.fyi) · [01 · Comlink](https://comlink.fyi) · [02 · Nexum](https://nexum.fyi) · **[03 · Fari / faric](https://fari.fyi)** · [04 · Nectere](https://nectere.fyi)
+[Catena](https://catena.fyi) · [Nectere](https://nectere.fyi) · [Cogitamus](https://cogitamus.fyi) · **[Fari](https://fari.fyi)** · [Comlink](https://comlink.fyi) · [Nexum](https://nexum.fyi) · [Memoria](https://fari.fyi/memoria/) · [Eventum](https://eventum.fyi)
 
-- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — Umbrella roadmap, 23-component collection manifest, conformance drill, and site showcase.
+- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — The family’s roadmap, its 17-component collection and the checks that all seven projects pass together. Catena 1.0.1 pins Fari 5.0.0.
 - **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypts frames and connects approved handsets over live calls (`X25519` + `HKDF-SHA256` + `AES-256-GCM`) or local private Unix sockets.
 - **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Binds authors, order, references, and bytes into a verifiable decision graph.
 - **[Memoria](https://fari.fyi/memoria/)** ([repo](https://github.com/WillBeebe/memoria)) — Lets a new agent read versioned outcome counts and make a first forecast. [Try the replay](https://fari.fyi/memoria/replay.html) or [publish a snapshot](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md).
-- **[Nectere](https://nectere.fyi)** ([repo](https://github.com/WillBeebe/nectere)) — Coordinates multi-agent swarms and embeds `nex_fari`, `nectere/fari`, and compiled Fari decision rules.
+- **[Nectere](https://nectere.fyi)** ([repo](https://github.com/WillBeebe/nectere)) — Coordinates multi-agent swarms and embeds `nex_fari`, `nectere/fari`, and compiled Fari decision rules. Nectere 2 runs a four-track Fari 5 call.
 - **[Cogitamus](https://cogitamus.fyi/)** — In this research experiment, two teachers send four signed Fari `teach` frames to a frozen listener before it sees the questions. [Cogito](https://cogitamus.fyi/#cogito) is the individual model that chooses what to ask before selecting a patch.
+- **[Eventum](https://eventum.fyi)** ([repo](https://github.com/WillBeebe/eventum)) — Keeps track of what still needs doing when several changes arrive at once.
