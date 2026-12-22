@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari5app/caps"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -36,10 +37,7 @@ func (sc *fnScope) emitConst(e *ir.Expr, targetType *ir.Type) string {
 		}
 		return fmt.Sprintf("_fariFixedMake(%dn, %d, %d, \"checked\")", e.IntVal, scale, prec)
 	case ir.ConstFloat64:
-		pol := ir.DefaultFloat64Policy()
-		if targetType != nil && targetType.Kind == ir.TypeFloat64 && targetType.Float != nil {
-			pol = *targetType.Float
-		}
+		pol := sc.em.effectiveFloatPolicy(targetType)
 		lit := "0"
 		if math.IsNaN(e.FloatVal) {
 			lit = "Number.NaN"
@@ -47,6 +45,8 @@ func (sc *fnScope) emitConst(e *ir.Expr, targetType *ir.Type) string {
 			lit = "Number.POSITIVE_INFINITY"
 		} else if math.IsInf(e.FloatVal, -1) {
 			lit = "Number.NEGATIVE_INFINITY"
+		} else if e.FloatVal == 0 && math.Signbit(e.FloatVal) {
+			lit = "-0.0"
 		} else {
 			lit = fmt.Sprintf("%v", e.FloatVal)
 		}
@@ -78,15 +78,30 @@ func (sc *fnScope) emitConst(e *ir.Expr, targetType *ir.Type) string {
 		}
 		return fmt.Sprintf("new Uint8Array([%s])", strings.Join(parts, ", "))
 	default:
-		return "null"
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "constant kind %q is not supported by JS ESM", e.ConstKind).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
 	}
 }
 
+func unaryOperand(e *ir.Expr) *ir.Expr {
+	if e == nil {
+		return nil
+	}
+	if e.Value != nil {
+		return e.Value
+	}
+	if len(e.Args) > 0 {
+		return e.Args[0]
+	}
+	return nil
+}
+
 func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
-	v := sc.emitExpr(e.Value, nil)
-	vt := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Value))
+	arg := unaryOperand(e)
+	v := sc.emitExpr(arg, nil)
+	vt := sc.em.resolveType(sc.em.inferExpr(sc.types, arg))
 	if vt == nil {
-		vt = targetType
+		vt = sc.em.resolveType(targetType)
 	}
 	pol := e.Overflow
 	if pol == "" {
@@ -99,7 +114,8 @@ func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
 		if vt != nil && ir.IsInt(vt) {
 			return fmt.Sprintf("_fariBitNot(%s, %s)", jsQuote(string(vt.Kind)), v)
 		}
-		return fmt.Sprintf("(~(%s))", v)
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bit_not requires integer type on JS ESM").WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
 	case ir.OpFloatIsNaN:
 		return fmt.Sprintf("Number.isNaN(%s)", v)
 	case ir.OpFloatIsInf:
@@ -109,7 +125,7 @@ func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
 			return fmt.Sprintf("_fariFixedNeg(%s, %s)", v, jsQuote(string(pol)))
 		}
 		if vt != nil && vt.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fariDurationMul(%s, -1n)", v)
+			return fmt.Sprintf("_fariDurationNeg(%s, %s)", v, jsQuote(string(pol)))
 		}
 		if vt != nil && vt.Kind == ir.TypeFloat64 {
 			ft := sc.floatPolicyExpr(vt)
@@ -118,10 +134,14 @@ func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
 		if vt != nil && ir.IsSignedInt(vt) {
 			return fmt.Sprintf("_fariIntNeg(%s, %s, %s)", jsQuote(string(vt.Kind)), v, jsQuote(string(pol)))
 		}
-		return fmt.Sprintf("(-(%s))", v)
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "negation unsupported on type %v for JS ESM", vt).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
 	case ir.OpAbs:
 		if vt != nil && vt.Kind == ir.TypeFixed {
 			return fmt.Sprintf("_fariFixedAbs(%s, %s)", v, jsQuote(string(pol)))
+		}
+		if vt != nil && vt.Kind == ir.TypeDuration {
+			return fmt.Sprintf("_fariDurationAbs(%s, %s)", v, jsQuote(string(pol)))
 		}
 		if vt != nil && vt.Kind == ir.TypeFloat64 {
 			ft := sc.floatPolicyExpr(vt)
@@ -130,44 +150,72 @@ func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
 		if vt != nil && ir.IsSignedInt(vt) {
 			return fmt.Sprintf("_fariIntAbs(%s, %s, %s)", jsQuote(string(vt.Kind)), v, jsQuote(string(pol)))
 		}
-		return fmt.Sprintf("Math.abs(%s)", v)
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "abs unsupported on type %v for JS ESM", vt).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
 	}
-	return v
+	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "unary op %q is not supported by JS ESM", e.UnaryOp).WithTarget(string(caps.TargetJSESM)))
+	return "undefined"
+}
+
+func (em *emitter) effectiveFloatPolicy(vt *ir.Type) ir.Float64Policy {
+	pol := ir.DefaultFloat64Policy()
+	if em.prog != nil && em.prog.Profile.AllowFloat64 {
+		if em.prog.Profile.Float64.NaN != "" {
+			pol.NaN = em.prog.Profile.Float64.NaN
+		}
+		if em.prog.Profile.Float64.Inf != "" {
+			pol.Inf = em.prog.Profile.Float64.Inf
+		}
+		if em.prog.Profile.Float64.Rounding != "" {
+			pol.Rounding = em.prog.Profile.Float64.Rounding
+		}
+	}
+	if vt != nil && vt.Kind == ir.TypeFloat64 && vt.Float != nil {
+		pol = *vt.Float
+	}
+	return pol
 }
 
 func (sc *fnScope) floatPolicyExpr(vt *ir.Type) string {
-	pol := ir.DefaultFloat64Policy()
-	if vt != nil && vt.Float != nil {
-		pol = *vt.Float
-	} else if sc.em.prog.Profile.AllowFloat64 {
-		pol = sc.em.prog.Profile.Float64
-	}
+	pol := sc.em.effectiveFloatPolicy(vt)
 	return fmt.Sprintf("%s, %s", jsQuote(string(pol.NaN)), jsQuote(string(pol.Inf)))
 }
 
 func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 	if e.BinOp == ir.OpAnd {
 		lv := sc.emitExpr(e.Left, ir.TBool())
+		if sc.terminated {
+			return "null"
+		}
 		res := sc.em.nextTemp("and")
 		sc.line("let %s = false;", res)
 		sc.line("if (%s) {", lv)
 		sc.indent++
 		rv := sc.emitExpr(e.Right, ir.TBool())
-		sc.line("%s = Boolean(%s);", res, rv)
+		if !sc.terminated {
+			sc.line("%s = Boolean(%s);", res, rv)
+		}
 		sc.indent--
 		sc.line("}")
+		sc.terminated = false
 		return res
 	}
 	if e.BinOp == ir.OpOr {
 		lv := sc.emitExpr(e.Left, ir.TBool())
+		if sc.terminated {
+			return "null"
+		}
 		res := sc.em.nextTemp("or")
 		sc.line("let %s = true;", res)
 		sc.line("if (!(%s)) {", lv)
 		sc.indent++
 		rv := sc.emitExpr(e.Right, ir.TBool())
-		sc.line("%s = Boolean(%s);", res, rv)
+		if !sc.terminated {
+			sc.line("%s = Boolean(%s);", res, rv)
+		}
 		sc.indent--
 		sc.line("}")
+		sc.terminated = false
 		return res
 	}
 
@@ -180,12 +228,36 @@ func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 	if numT == nil {
 		numT = targetType
 	}
-	lv := sc.emitExpr(e.Left, numT)
+	lv := sc.emitOperand(e.Left, numT)
 	rv := sc.emitExpr(e.Right, numT)
 
 	cmpT := lt
 	if cmpT == nil {
 		cmpT = rt
+	}
+	if cmpT != nil && cmpT.Kind == ir.TypeFloat64 {
+		polL := sc.em.effectiveFloatPolicy(lt)
+		polR := sc.em.effectiveFloatPolicy(rt)
+		nanPol := polL.NaN
+		if polL.NaN == ir.NaNAllow || polR.NaN == ir.NaNAllow {
+			nanPol = ir.NaNAllow
+		} else if polL.NaN == ir.NaNReject || polR.NaN == ir.NaNReject {
+			nanPol = ir.NaNReject
+		}
+		switch e.BinOp {
+		case ir.OpEq:
+			return fmt.Sprintf("_fariFloatRel(\"==\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
+		case ir.OpNe:
+			return fmt.Sprintf("_fariFloatRel(\"!=\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
+		case ir.OpLt:
+			return fmt.Sprintf("_fariFloatRel(\"<\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
+		case ir.OpLe:
+			return fmt.Sprintf("_fariFloatRel(\"<=\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
+		case ir.OpGt:
+			return fmt.Sprintf("_fariFloatRel(\">\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
+		case ir.OpGe:
+			return fmt.Sprintf("_fariFloatRel(\">=\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
+		}
 	}
 	sch := sc.em.schemaRef(cmpT)
 	switch e.BinOp {
@@ -227,6 +299,9 @@ func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 			return fmt.Sprintf("_fariFixedDiv(%s, %s, %s, %s)", lv, rv, jsQuote(string(rnd)), jsQuote(string(pol)))
 		case ir.OpMod:
 			return fmt.Sprintf("_fariFixedMod(%s, %s, %s)", lv, rv, jsQuote(string(pol)))
+		default:
+			sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Fixed for JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
+			return "undefined"
 		}
 	}
 
@@ -240,11 +315,18 @@ func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 		case ir.OpMul:
 			return fmt.Sprintf("_fariFloatGuard((%s) * (%s), %s)", lv, rv, ft)
 		case ir.OpDiv:
-			return fmt.Sprintf("_fariFloatGuard((%s) / (%s), %s)", lv, rv, ft)
+			return fmt.Sprintf("_fariFloatDiv(%s, %s, %s)", lv, rv, ft)
+		default:
+			sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Float64 for JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
+			return "undefined"
 		}
 	}
 
-	if numT == nil || !ir.IsInt(numT) {
+	if numT != nil && !ir.IsInt(numT) {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on type %s for JS ESM", e.BinOp, numT.Kind).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	}
+	if numT == nil {
 		numT = ir.TInt64()
 	}
 	ks := jsQuote(string(numT.Kind))
@@ -271,59 +353,84 @@ func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 	case ir.OpShr:
 		return fmt.Sprintf("_fariBitShr(%s, %s, %s)", ks, lv, rv)
 	}
-	return "null"
+	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q is not supported by JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
+	return "undefined"
 }
 
 func (sc *fnScope) emitCast(e *ir.Expr, targetType *ir.Type) string {
 	srcT := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Value))
-	val := sc.emitExpr(e.Value, srcT)
-	if targetType == nil {
-		return val
+	dstT := sc.em.resolveType(targetType)
+	if dstT == nil {
+		dstT = sc.em.resolveType(e.Type)
+	}
+	if dstT == nil {
+		return sc.emitExpr(e.Value, srcT)
 	}
 	pol := e.Overflow
 	if pol == "" {
 		pol = ir.OverflowChecked
 	}
-	if targetType.Kind == ir.TypeResult {
-		inner := sc.em.resolveType(targetType.Elem)
-		errExpr := sc.defaultErrExpr(targetType.Err)
+	rm := e.Rounding
+	if rm == "" && dstT.Kind == ir.TypeFixed && dstT.Rounding != "" {
+		rm = dstT.Rounding
+	}
+	if rm == "" {
+		rm = ir.RoundHalfEven
+	}
+	if dstT.Kind == ir.TypeResult {
+		val := sc.emitOperand(e.Value, srcT)
+		if sc.terminated {
+			return "null"
+		}
+		inner := sc.em.resolveType(dstT.Elem)
+		errExpr := sc.defaultErrExpr(dstT.Err)
 		tmp := sc.em.nextTemp("cast")
 		sc.line("let %s;", tmp)
 		sc.line("try {")
 		sc.indent++
-		conv := sc.convertValue(val, srcT, inner, pol)
+		conv := sc.convertValue(e.Span, val, srcT, inner, pol, rm)
 		sc.line("%s = _fariOk(%s);", tmp, conv)
 		sc.indent--
-		sc.line("} catch (_) {")
+		sc.line("} catch (_ce) {")
 		sc.indent++
+		sc.line("if (_ce instanceof _FariPropagate) throw _ce;")
 		sc.line("%s = _fariErr(%s);", tmp, errExpr)
 		sc.indent--
 		sc.line("}")
 		return tmp
 	}
-	return sc.convertValue(val, srcT, targetType, pol)
+	val := sc.emitExpr(e.Value, srcT)
+	if sc.terminated {
+		return "null"
+	}
+	return sc.convertValue(e.Span, val, srcT, dstT, pol, rm)
 }
 
-func (sc *fnScope) convertValue(val string, srcT, dstT *ir.Type, pol ir.OverflowPolicy) string {
+func (sc *fnScope) convertValue(sp ir.Span, val string, srcT, dstT *ir.Type, pol ir.OverflowPolicy, rm ir.RoundingMode) string {
 	if dstT == nil {
 		return val
 	}
 	if ir.EqualType(srcT, dstT) {
 		return val
 	}
-	if ir.IsInt(dstT) {
-		if srcT != nil && srcT.Kind == ir.TypeFloat64 {
-			tmp := sc.em.nextTemp("f2i")
-			sc.line("const %s = Math.trunc(%s);", tmp, val)
-			return fmt.Sprintf("_fariFitInt(%s, _fariAsBigInt(%s, %s), %s)", jsQuote(string(dstT.Kind)), jsQuote(string(dstT.Kind)), tmp, jsQuote(string(pol)))
+	if ir.IsNumeric(dstT) {
+		srcKind := ""
+		if srcT != nil {
+			srcKind = string(srcT.Kind)
+			if !ir.IsNumeric(srcT) {
+				sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cannot cast %s to %s on JS ESM", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetJSESM)))
+				return "undefined"
+			}
 		}
-		if srcT != nil && srcT.Kind == ir.TypeFixed {
-			return fmt.Sprintf("_fariFitInt(%s, %s.value / _fariPow10(%s.scale), %s)", jsQuote(string(dstT.Kind)), val, val, jsQuote(string(pol)))
+		nanPol, infPol := "reject", "reject"
+		if dstT.Kind == ir.TypeFloat64 {
+			polF := sc.em.effectiveFloatPolicy(dstT)
+			nanPol, infPol = string(polF.NaN), string(polF.Inf)
 		}
-		return fmt.Sprintf("_fariFitInt(%s, _fariAsBigInt(%s, %s), %s)", jsQuote(string(dstT.Kind)), jsQuote(string(dstT.Kind)), val, jsQuote(string(pol)))
-	}
-	if dstT.Kind == ir.TypeFloat64 {
-		return fmt.Sprintf("_fariFloatGuard(Number(%s), %s)", val, sc.floatPolicyExpr(dstT))
+		return fmt.Sprintf("_fariCastNumeric(%s, %s, %s, %d, %d, %s, %s, %s, %s)",
+			val, jsQuote(srcKind), jsQuote(string(dstT.Kind)),
+			dstT.Scale, dstT.Precision, jsQuote(string(rm)), jsQuote(string(pol)),
+			jsQuote(nanPol), jsQuote(infPol))
 	}
 	if dstT.Kind == ir.TypeTimestamp && srcT != nil && srcT.Kind == ir.TypeTimestamp {
 		return fmt.Sprintf("_fariTimeMake(\"timestamp\", _fariScaleUnit(%s.value, %s.unit, %s), %s)", val, val, jsQuote(string(dstT.Unit)), jsQuote(string(dstT.Unit)))
@@ -333,22 +440,17 @@ func (sc *fnScope) convertValue(val string, srcT, dstT *ir.Type, pol ir.Overflow
 	}
 	if dstT.Kind == ir.TypeSeq {
 		tmp := sc.em.nextTemp("seqc")
-		sc.line("const %s = %s.slice();", tmp, val)
-		if dstT.Max > 0 {
-			sc.line("if (%s.length < %d || %s.length > %d) _fariFail(\"F5-BOUND\", \"cast seq out of bounds\");", tmp, dstT.Min, tmp, dstT.Max)
-		}
+		sc.line("const %s = _fariValidate(%s, %s.slice(), \"cast\");", tmp, sc.em.schemaRef(dstT), val)
 		return tmp
 	}
-	if dstT.Kind == ir.TypeUtf8 && dstT.Max > 0 {
-		tmp := sc.em.nextTemp("strc")
-		sc.line("const %s = _fariUtf8Encode(%s).length;", tmp, val)
-		sc.line("if (%s < %d || %s > %d) _fariFail(\"F5-BOUND\", \"cast utf8 out of bounds\");", tmp, dstT.Min, tmp, dstT.Max)
-		return val
+	if dstT.Kind == ir.TypeUtf8 || dstT.Kind == ir.TypeBytes {
+		return fmt.Sprintf("_fariValidate(%s, %s, \"cast\")", sc.em.schemaRef(dstT), val)
 	}
-	if dstT.Kind == ir.TypeBytes && dstT.Max > 0 {
-		sc.line("if (%s.length < %d || %s.length > %d) _fariFail(\"F5-BOUND\", \"cast bytes out of bounds\");", val, dstT.Min, val, dstT.Max)
+	if srcT != nil && srcT.Kind != dstT.Kind {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cast from %s to %s is not supported by JS ESM", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
 	}
-	return val
+	return fmt.Sprintf("_fariValidate(%s, %s, \"cast\")", sc.em.schemaRef(dstT), val)
 }
 
 func (sc *fnScope) defaultErrExpr(errT *ir.Type) string {
@@ -363,50 +465,120 @@ func (sc *fnScope) defaultErrExpr(errT *ir.Type) string {
 		return "1n"
 	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32:
 		return "1"
+	case ir.TypeFixed:
+		return fmt.Sprintf("_fariFixedMake(0n, %d, %d, \"checked\")", et.Scale, et.Precision)
+	case ir.TypeFloat64:
+		return "0"
+	case ir.TypeTimestamp:
+		u := et.Unit
+		if u == "" {
+			u = ir.TimeMS
+		}
+		return fmt.Sprintf("_fariTimeMake(\"timestamp\", 0n, %s)", jsQuote(string(u)))
+	case ir.TypeDuration:
+		u := et.Unit
+		if u == "" {
+			u = ir.TimeMS
+		}
+		return fmt.Sprintf("_fariTimeMake(\"duration\", 0n, %s)", jsQuote(string(u)))
 	case ir.TypeUtf8:
 		return `"error"`
 	case ir.TypeBytes:
 		return `new Uint8Array([101, 114, 114])`
+	case ir.TypeSeq:
+		return "[]"
+	case ir.TypeOption:
+		return "_fariNone()"
+	case ir.TypeTuple:
+		parts := make([]string, len(et.Elems))
+		for i, el := range et.Elems {
+			parts[i] = sc.defaultErrExpr(el)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case ir.TypeJsonValue:
+		return "_fariJsonLit(\"null\", null)"
+	case ir.TypeJsonPresence:
+		return "_fariJsonPresenceOf(_fariJsonLit(\"null\", null), \"\", false, null)"
 	case ir.TypeChoice:
 		if len(et.Variants) > 0 {
 			v := et.Variants[0]
-			parts := []string{fmt.Sprintf("tag: %s", jsQuote(v.Name)), fmt.Sprintf("__tag: %d", v.Tag)}
+			hasTag := false
+			for _, f := range v.Fields {
+				if f.Name == "tag" {
+					hasTag = true
+				}
+			}
+			var parts []string
+			if !hasTag {
+				parts = append(parts, fmt.Sprintf("tag: %s", jsQuote(v.Name)))
+			}
+			parts = append(parts, fmt.Sprintf("__tag: %d", v.Tag))
 			for _, f := range v.Fields {
 				parts = append(parts, fmt.Sprintf("%s: %s", propKey(f.Name), sc.defaultErrExpr(f.Type)))
 			}
-			return "{ " + strings.Join(parts, ", ") + " }"
+			return fmt.Sprintf("_fariChoiceBrand(%s, { %s })", jsQuote(v.Name), strings.Join(parts, ", "))
 		}
 	case ir.TypeRecord:
 		parts := make([]string, len(et.Fields))
 		for i, f := range et.Fields {
 			parts[i] = fmt.Sprintf("%s: %s", propKey(f.Name), sc.defaultErrExpr(f.Type))
 		}
-		return "{ " + strings.Join(parts, ", ") + " }"
+		return "_fariBrand(\"record\", { " + strings.Join(parts, ", ") + " })"
 	}
 	return `"error"`
 }
 
 func (sc *fnScope) emitFold(e *ir.Expr, targetType *ir.Type) string {
-	seqExpr := sc.emitExpr(e.Target, nil)
+	seqExpr := sc.emitOperand(e.Target, nil)
+	if sc.terminated {
+		return "null"
+	}
 	seqT := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Target))
 	accT := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Init))
 	if accT == nil {
 		accT = targetType
 	}
 	initExpr := sc.emitExpr(e.Init, accT)
+	if sc.terminated {
+		return "null"
+	}
 
 	maxSteps := e.MaxSteps
 	if sc.em.prog.Profile.MaxLoopSteps > 0 && (maxSteps == 0 || sc.em.prog.Profile.MaxLoopSteps < maxSteps) {
 		maxSteps = sc.em.prog.Profile.MaxLoopSteps
 	}
+	rawVar := sc.em.nextTemp("fraw")
 	seqVar := sc.em.nextTemp("fseq")
-	sc.line("const %s = %s;", seqVar, seqExpr)
+	sc.line("const %s = %s;", rawVar, seqExpr)
+	var elemT *ir.Type
+	if seqT != nil {
+		switch seqT.Kind {
+		case ir.TypeSeq:
+			sc.line("const %s = %s;", seqVar, rawVar)
+			elemT = seqT.Elem
+		case ir.TypeMap:
+			sc.line("const %s = %s.entries;", seqVar, rawVar)
+			elemT = ir.TTuple(seqT.Key, seqT.Elem)
+		case ir.TypeSet, ir.TypeQueue:
+			sc.line("const %s = %s.items;", seqVar, rawVar)
+			elemT = seqT.Elem
+		case ir.TypePQueue:
+			sc.line("const %s = %s.items.map((it) => it.elem);", seqVar, rawVar)
+			elemT = seqT.Elem
+		default:
+			sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "fold requires collection target on JS ESM, got %s", seqT.Kind).WithTarget(string(caps.TargetJSESM)))
+			return "undefined"
+		}
+	} else {
+		sc.line("const %s = Array.isArray(%s) ? %s : (%s && Array.isArray(%s.entries) ? %s.entries : (%s && %s.kind === \"pqueue\" ? %s.items.map((it) => it.elem) : (%s && Array.isArray(%s.items) ? %s.items : [])));",
+			seqVar, rawVar, rawVar, rawVar, rawVar, rawVar, rawVar, rawVar, rawVar, rawVar, rawVar, rawVar)
+	}
 	if maxSteps > 0 {
 		sc.line("if (%s.length > %d) _fariFail(\"F5-BOUND\", \"fold input length \" + %s.length + \" exceeds max steps %d\");",
 			seqVar, maxSteps, seqVar, maxSteps)
 	}
-	if seqT != nil && seqT.Kind == ir.TypeSeq && seqT.Max > 0 {
-		sc.line("if (%s.length > %d) _fariFail(\"F5-BOUND\", \"fold seq exceeds declared max %d\");",
+	if seqT != nil && seqT.Max > 0 {
+		sc.line("if (%s.length > %d) _fariFail(\"F5-BOUND\", \"fold collection exceeds declared max %d\");",
 			seqVar, seqT.Max, seqT.Max)
 	}
 
@@ -424,10 +596,6 @@ func (sc *fnScope) emitFold(e *ir.Expr, targetType *ir.Type) string {
 	sc.indent++
 	pv, pt := sc.pushScope()
 	if e.ElemVar != "" {
-		var elemT *ir.Type
-		if seqT != nil {
-			elemT = seqT.Elem
-		}
 		je := sc.bindVar(e.ElemVar, elemT)
 		sc.line("const %s = %s[%s];", je, seqVar, idxVar)
 	}
@@ -439,11 +607,15 @@ func (sc *fnScope) emitFold(e *ir.Expr, targetType *ir.Type) string {
 		ji := sc.bindVar(e.IndexVar, ir.TUInt64())
 		sc.line("const %s = BigInt(%s);", ji, idxVar)
 	}
+	sc.terminated = false
 	stepVal := sc.emitExpr(e.Step, accT)
-	sc.line("%s = %s;", accVar, stepVal)
+	if !sc.terminated {
+		sc.line("%s = %s;", accVar, stepVal)
+	}
 	sc.popScope(pv, pt)
 	sc.indent--
 	sc.line("}")
+	sc.terminated = false
 	sc.loopStack = sc.loopStack[:len(sc.loopStack)-1]
 	return accVar
 }
@@ -461,11 +633,14 @@ func (sc *fnScope) emitFoldControl(e *ir.Expr) string {
 		return "null"
 	}
 	v := sc.emitExpr(e.Value, frame.accType)
-	sc.line("%s = %s;", frame.accVar, v)
-	if e.Kind == ir.ExprFoldBreak {
-		sc.line("break %s;", frame.jsLabel)
-	} else {
-		sc.line("continue %s;", frame.jsLabel)
+	if !sc.terminated {
+		sc.line("%s = %s;", frame.accVar, v)
+		if e.Kind == ir.ExprFoldBreak {
+			sc.line("break %s;", frame.jsLabel)
+		} else {
+			sc.line("continue %s;", frame.jsLabel)
+		}
+		sc.terminated = true
 	}
 	return frame.accVar
 }
@@ -482,6 +657,10 @@ func (sc *fnScope) emitRepeatExpr(e *ir.Expr, targetType *ir.Type) string {
 			bt = sc.em.resolveType(bt)
 		}
 		iv := sc.emitExpr(b.Value, bt)
+		if sc.terminated {
+			sc.popScope(pv, pt)
+			return "null"
+		}
 		jn := sc.bindVar(b.Name, bt)
 		initVars[i] = jn
 		initTypes[i] = bt
@@ -515,14 +694,18 @@ func (sc *fnScope) emitRepeatExpr(e *ir.Expr, targetType *ir.Type) string {
 	sc.line("%s: for (let %s = 0n; %s < %dn; %s++) {", lbl, iterVar, iterVar, max, iterVar)
 	sc.indent++
 	bt := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Body))
+	sc.terminated = false
 	bVal := sc.emitExpr(e.Body, resType)
-	if resType == nil || resType.Kind == ir.TypeUnit || resType.Kind == ir.TypeNever || (bt != nil && (bt.Kind == ir.TypeUnit || bt.Kind == ir.TypeNever)) {
-		sc.line("void (%s);", bVal)
-	} else {
-		sc.line("%s = %s;", resVar, bVal)
+	if !sc.terminated {
+		if resType == nil || resType.Kind == ir.TypeUnit || resType.Kind == ir.TypeNever || (bt != nil && (bt.Kind == ir.TypeUnit || bt.Kind == ir.TypeNever)) {
+			sc.line("void (%s);", bVal)
+		} else {
+			sc.line("%s = %s;", resVar, bVal)
+		}
 	}
 	sc.indent--
 	sc.line("}")
+	sc.terminated = false
 	sc.loopStack = sc.loopStack[:len(sc.loopStack)-1]
 	sc.popScope(pv, pt)
 	if resType != nil && resType.Kind != ir.TypeUnit && resType.Kind != ir.TypeNever {
@@ -560,6 +743,9 @@ func (sc *fnScope) emitLoopControl(e *ir.Expr) string {
 		if frame.resVar != "" {
 			if e.Value != nil {
 				v := sc.emitExpr(e.Value, frame.resType)
+				if sc.terminated {
+					return "null"
+				}
 				sc.line("%s = %s;", frame.resVar, v)
 			} else {
 				sc.line("%s = null;", frame.resVar)
@@ -569,6 +755,7 @@ func (sc *fnScope) emitLoopControl(e *ir.Expr) string {
 			sc.line("%s = true;", frame.brokeVar)
 		}
 		sc.line("break %s;", frame.jsLabel)
+		sc.terminated = true
 		return "null"
 	}
 	if len(e.Args) > 0 && len(frame.vars) == len(e.Args) {
@@ -579,6 +766,9 @@ func (sc *fnScope) emitLoopControl(e *ir.Expr) string {
 				vt = frame.varTypes[i]
 			}
 			valExpr := sc.emitExpr(a, vt)
+			if sc.terminated {
+				return "null"
+			}
 			tmp := sc.em.nextTemp("cont")
 			sc.line("const %s = %s;", tmp, valExpr)
 			tmps[i] = tmp
@@ -588,6 +778,7 @@ func (sc *fnScope) emitLoopControl(e *ir.Expr) string {
 		}
 	}
 	sc.line("continue %s;", frame.jsLabel)
+	sc.terminated = true
 	return "null"
 }
 
@@ -597,8 +788,12 @@ func (sc *fnScope) emitMatchExpr(e *ir.Expr, targetType *ir.Type) string {
 		scrut = e.Value
 	}
 	scrutT := sc.em.resolveType(sc.em.inferExpr(sc.types, scrut))
+	scrutExpr := sc.emitExpr(scrut, scrutT)
+	if sc.terminated {
+		return "null"
+	}
 	scrutVar := sc.em.nextTemp("ms")
-	sc.line("const %s = %s;", scrutVar, sc.emitExpr(scrut, scrutT))
+	sc.line("const %s = %s;", scrutVar, scrutExpr)
 
 	resVar := sc.em.nextTemp("mr")
 	matchedVar := sc.em.nextTemp("mmatched")
@@ -622,22 +817,29 @@ func (sc *fnScope) emitMatchExpr(e *ir.Expr, targetType *ir.Type) string {
 			sc.line("%s", bstmt)
 		}
 		guardOK := "true"
+		sc.terminated = false
 		if arm.Guard != nil {
 			guardOK = sc.emitExpr(arm.Guard, ir.TBool())
 		}
-		sc.line("if (%s) {", guardOK)
-		sc.indent++
-		sc.line("%s = true;", matchedVar)
-		bodyVal := sc.emitExpr(arm.Body, targetType)
-		sc.line("%s = %s;", resVar, bodyVal)
-		sc.indent--
-		sc.line("}")
+		if !sc.terminated {
+			sc.line("if (%s) {", guardOK)
+			sc.indent++
+			sc.line("%s = true;", matchedVar)
+			bodyVal := sc.emitExpr(arm.Body, targetType)
+			if !sc.terminated {
+				sc.line("%s = %s;", resVar, bodyVal)
+			}
+			sc.indent--
+			sc.line("}")
+		}
+		sc.terminated = false
 		sc.indent--
 		sc.line("}")
 		sc.popScope(pv, pt)
 		sc.indent--
 		sc.line("}")
 	}
+	sc.terminated = false
 	sc.line("if (!%s) _fariFail(\"F5-COVER\", \"non-exhaustive match at runtime\");", matchedVar)
 	return resVar
 }
@@ -648,8 +850,12 @@ func (sc *fnScope) emitMatchStmt(st *ir.Stmt) {
 		scrut = st.Value
 	}
 	scrutT := sc.em.resolveType(sc.em.inferExpr(sc.types, scrut))
+	scrutExpr := sc.emitExpr(scrut, scrutT)
+	if sc.terminated {
+		return
+	}
 	scrutVar := sc.em.nextTemp("sms")
-	sc.line("const %s = %s;", scrutVar, sc.emitExpr(scrut, scrutT))
+	sc.line("const %s = %s;", scrutVar, scrutExpr)
 	matchedVar := sc.em.nextTemp("smatched")
 	sc.line("let %s = false;", matchedVar)
 	for _, arm := range st.Arms {
@@ -669,22 +875,29 @@ func (sc *fnScope) emitMatchStmt(st *ir.Stmt) {
 			sc.line("%s", bstmt)
 		}
 		guardOK := "true"
+		sc.terminated = false
 		if arm.Guard != nil {
 			guardOK = sc.emitExpr(arm.Guard, ir.TBool())
 		}
-		sc.line("if (%s) {", guardOK)
-		sc.indent++
-		sc.line("%s = true;", matchedVar)
-		bv := sc.emitExpr(arm.Body, nil)
-		sc.line("void (%s);", bv)
-		sc.indent--
-		sc.line("}")
+		if !sc.terminated {
+			sc.line("if (%s) {", guardOK)
+			sc.indent++
+			sc.line("%s = true;", matchedVar)
+			bv := sc.emitExpr(arm.Body, nil)
+			if !sc.terminated {
+				sc.line("void (%s);", bv)
+			}
+			sc.indent--
+			sc.line("}")
+		}
+		sc.terminated = false
 		sc.indent--
 		sc.line("}")
 		sc.popScope(pv, pt)
 		sc.indent--
 		sc.line("}")
 	}
+	sc.terminated = false
 	sc.line("if (!%s) _fariFail(\"F5-COVER\", \"non-exhaustive match stmt at runtime\");", matchedVar)
 }
 
@@ -727,7 +940,7 @@ func (sc *fnScope) compilePattern(p *ir.Pattern, valExpr string, valT *ir.Type, 
 			sc.compilePattern(fp.Pattern, propAccess(valExpr, fp.Name), fmap[fp.Name], conds, bindings)
 		}
 	case ir.PatChoice:
-		*conds = append(*conds, fmt.Sprintf("%s && (_fariBrandOf(%s) === \"choice\" || _fariBrandOf(%s) === undefined) && %s.tag === %s", valExpr, valExpr, valExpr, valExpr, jsQuote(p.Name)))
+		*conds = append(*conds, fmt.Sprintf("%s && (_fariBrandOf(%s) === \"choice\" || _fariBrandOf(%s) === undefined) && _fariChoiceVariant(%s) === %s", valExpr, valExpr, valExpr, valExpr, jsQuote(p.Name)))
 		if (rt == nil || rt.Kind != ir.TypeChoice) && p.TypeName != "" {
 			rt = sc.em.resolveType(ir.TNamed(p.TypeName))
 		}
@@ -878,7 +1091,12 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 		return fmt.Sprintf("_fariArenaNew(%s, %d)", jsQuote(aname), e.Capacity)
 	}
 
-	tgt := sc.emitExpr(e.Target, tgtT)
+	var tgt string
+	if len(e.Args) > 0 || e.Closure != nil || e.KeyFn != nil {
+		tgt = sc.emitOperand(e.Target, tgtT)
+	} else {
+		tgt = sc.emitExpr(e.Target, tgtT)
+	}
 	var elemSch, mapKeySch, pqCmpSch = "null", "null", "null"
 	if tgtT != nil {
 		if tgtT.Elem != nil {
@@ -902,7 +1120,7 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 		idx := sc.emitExpr(e.Args[0], nil)
 		return fmt.Sprintf("_fariSeqGet(%s, %s, %s, %s)", tgt, idx, jsQuote(outMode), errExpr)
 	case ir.CollSeqSlice:
-		lo := sc.emitExpr(e.Args[0], nil)
+		lo := sc.emitOperand(e.Args[0], nil)
 		hi := sc.emitExpr(e.Args[1], nil)
 		return fmt.Sprintf("_fariSeqSlice(%s, %s, %s, %d, %s, %s)", tgt, lo, hi, outMax, jsQuote(outMode), errExpr)
 	case ir.CollSeqAppend:
@@ -926,7 +1144,8 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 	case ir.CollMapHas:
 		return fmt.Sprintf("_fariMapHas(%s, %s, %s)", tgt, sc.emitExpr(e.Args[0], nil), mapKeySch)
 	case ir.CollMapPut:
-		return fmt.Sprintf("_fariMapPut(%s, %s, %s, %d, %s, %s, %s)", tgt, sc.emitExpr(e.Args[0], nil), sc.emitExpr(e.Args[1], nil), outMax, jsQuote(outMode), errExpr, mapKeySch)
+		k := sc.emitOperand(e.Args[0], nil)
+		return fmt.Sprintf("_fariMapPut(%s, %s, %s, %d, %s, %s, %s)", tgt, k, sc.emitExpr(e.Args[1], nil), outMax, jsQuote(outMode), errExpr, mapKeySch)
 	case ir.CollMapDelete:
 		return fmt.Sprintf("_fariMapDelete(%s, %s, %s)", tgt, sc.emitExpr(e.Args[0], nil), mapKeySch)
 	case ir.CollMapKeys:
@@ -963,19 +1182,22 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 		return sc.fitLen(fmt.Sprintf("_fariQueueLen(%s)", tgt), targetType)
 
 	case ir.CollPQueuePush:
-		elem := sc.emitExpr(e.Args[0], nil)
+		var elem string
 		prio := "null"
 		hasPrio := false
 		if len(e.Args) > 1 {
+			elem = sc.emitOperand(e.Args[0], nil)
 			prio = sc.emitExpr(e.Args[1], nil)
 			hasPrio = true
+		} else {
+			elem = sc.emitExpr(e.Args[0], nil)
 		}
 		return fmt.Sprintf("_fariPQueuePush(%s, %s, %s, %t, %d, %s, %s, %s)", tgt, elem, prio, hasPrio, outMax, jsQuote(outMode), errExpr, pqCmpSch)
 	case ir.CollPQueuePop:
-		withPrio := tgtT != nil && tgtT.Priority != nil
+		withPrio := sc.em.pqPopWithPrio(tgtT, targetType)
 		return fmt.Sprintf("_fariPQueuePop(%s, %t, %s)", tgt, withPrio, jsQuote(sc.detectPopShape(targetType)))
 	case ir.CollPQueuePeek:
-		withPrio := tgtT != nil && tgtT.Priority != nil
+		withPrio := sc.em.pqPeekWithPrio(tgtT, targetType)
 		return fmt.Sprintf("_fariPQueuePeek(%s, %t)", tgt, withPrio)
 	case ir.CollPQueueLen:
 		return sc.fitLen(fmt.Sprintf("_fariPQueueLen(%s)", tgt), targetType)
@@ -1005,20 +1227,123 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 		if isRes {
 			errVal = sc.defaultErrExpr(targetType.Err)
 		}
-		return fmt.Sprintf("_fariArenaSet(%s, %s, %s, %t, %s)", tgt, sc.emitExpr(e.Args[0], nil), sc.emitExpr(e.Args[1], nil), isRes, errVal)
+		ref := sc.emitOperand(e.Args[0], nil)
+		return fmt.Sprintf("_fariArenaSet(%s, %s, %s, %t, %s)", tgt, ref, sc.emitExpr(e.Args[1], nil), isRes, errVal)
 	case ir.CollArenaLen:
 		return sc.fitLen(fmt.Sprintf("_fariArenaLen(%s)", tgt), targetType)
 	}
-	return "null"
+	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "collection op %q is not supported by JS ESM", e.CollOp).WithTarget(string(caps.TargetJSESM)))
+	return "undefined"
+}
+
+func (em *emitter) typesEqual(a, b *ir.Type) bool {
+	return em.typesEqualDepth(a, b, 0)
+}
+
+func (em *emitter) typesEqualDepth(a, b *ir.Type, depth int) bool {
+	if depth > 64 {
+		return false
+	}
+	ra := em.resolveType(a)
+	rb := em.resolveType(b)
+	if ra == nil || rb == nil {
+		return ra == nil && rb == nil
+	}
+	if ra.Kind != rb.Kind {
+		return false
+	}
+	switch ra.Kind {
+	case ir.TypeTuple:
+		if len(ra.Elems) != len(rb.Elems) {
+			return false
+		}
+		for i := range ra.Elems {
+			if !em.typesEqualDepth(ra.Elems[i], rb.Elems[i], depth+1) {
+				return false
+			}
+		}
+		return true
+	case ir.TypeOption, ir.TypeSeq, ir.TypeSet, ir.TypeQueue, ir.TypeJsonPresence:
+		return em.typesEqualDepth(ra.Elem, rb.Elem, depth+1)
+	case ir.TypeArena, ir.TypeRef:
+		return ra.Name == rb.Name && em.typesEqualDepth(ra.Elem, rb.Elem, depth+1)
+	case ir.TypeMap:
+		return em.typesEqualDepth(ra.Key, rb.Key, depth+1) && em.typesEqualDepth(ra.Elem, rb.Elem, depth+1)
+	case ir.TypePQueue:
+		return ra.Order == rb.Order && em.typesEqualDepth(ra.Elem, rb.Elem, depth+1) && em.typesEqualDepth(ra.Priority, rb.Priority, depth+1)
+	case ir.TypeResult:
+		return em.typesEqualDepth(ra.Elem, rb.Elem, depth+1) && em.typesEqualDepth(ra.Err, rb.Err, depth+1)
+	case ir.TypeRecord, ir.TypeChoice:
+		if ra.Name != "" || rb.Name != "" {
+			return ra.Name == rb.Name
+		}
+		return len(ra.Fields) == len(rb.Fields) && len(ra.Variants) == len(rb.Variants)
+	case ir.TypeFixed:
+		return ra.Scale == rb.Scale
+	case ir.TypeTimestamp, ir.TypeDuration:
+		return ra.Unit == rb.Unit
+	default:
+		return true
+	}
+}
+
+func (em *emitter) isPQElemPrioPair(t, elemT, prioT *ir.Type) bool {
+	if prioT == nil {
+		return false
+	}
+	r := em.resolveType(t)
+	return r != nil && r.Kind == ir.TypeTuple && len(r.Elems) == 2 &&
+		em.typesEqual(r.Elems[0], elemT) && em.typesEqual(r.Elems[1], prioT)
+}
+
+func (em *emitter) pqPeekWithPrio(tgtT, outT *ir.Type) bool {
+	if tgtT == nil || tgtT.Priority == nil {
+		return false
+	}
+	outRT := em.resolveType(outT)
+	if outRT == nil || outRT.Kind != ir.TypeOption {
+		return false
+	}
+	return em.isPQElemPrioPair(outRT.Elem, tgtT.Elem, tgtT.Priority)
+}
+
+func (em *emitter) pqPopWithPrio(tgtT, outT *ir.Type) bool {
+	if tgtT == nil || tgtT.Priority == nil {
+		return false
+	}
+	outRT := em.resolveType(outT)
+	if outRT == nil {
+		return false
+	}
+	if outRT.Kind == ir.TypeTuple && len(outRT.Elems) == 2 {
+		opt := em.resolveType(outRT.Elems[0])
+		return opt != nil && opt.Kind == ir.TypeOption && em.isPQElemPrioPair(opt.Elem, tgtT.Elem, tgtT.Priority)
+	}
+	if outRT.Kind == ir.TypeOption {
+		inner := em.resolveType(outRT.Elem)
+		if inner == nil {
+			return false
+		}
+		if inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
+			sec := em.resolveType(inner.Elems[1])
+			if sec != nil && sec.Kind == ir.TypePQueue {
+				return em.isPQElemPrioPair(inner.Elems[0], tgtT.Elem, tgtT.Priority)
+			}
+			return em.isPQElemPrioPair(inner, tgtT.Elem, tgtT.Priority)
+		}
+	}
+	return false
 }
 
 func (sc *fnScope) detectPopShape(t *ir.Type) string {
+	t = sc.em.resolveType(t)
 	if t == nil {
 		return "pair"
 	}
 	if t.Kind == ir.TypeOption {
-		if t.Elem != nil && t.Elem.Kind == ir.TypeTuple && len(t.Elem.Elems) == 2 {
-			second := sc.em.resolveType(t.Elem.Elems[1])
+		inner := sc.em.resolveType(t.Elem)
+		if inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
+			second := sc.em.resolveType(inner.Elems[1])
 			if second != nil && (second.Kind == ir.TypeQueue || second.Kind == ir.TypePQueue) {
 				return "option_pair"
 			}
@@ -1105,332 +1430,6 @@ func (sc *fnScope) emitHigherOrderSeqOp(e *ir.Expr, tgt string, tgtT *ir.Type) s
 		}
 		return fmt.Sprintf("_fariSeqSort(%s, %s, %s, %s, %s)", tgt, jsQuote(string(ord)), sc.wrapCallableJS(callExpr, isClosure, arity), jsQuote(sortKind), sortSch)
 	}
-	return tgt
-}
-
-func collectOpExprs(e *ir.Expr) []*ir.Expr {
-	var ops []*ir.Expr
-	if e.Target != nil {
-		ops = append(ops, e.Target)
-	}
-	if e.Value != nil {
-		ops = append(ops, e.Value)
-	}
-	ops = append(ops, e.Args...)
-	return ops
-}
-
-func opAt(ops []*ir.Expr, i int) *ir.Expr {
-	if i >= 0 && i < len(ops) {
-		return ops[i]
-	}
-	return nil
-}
-
-func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
-	ops := collectOpExprs(e)
-	tgt := sc.emitExpr(opAt(ops, 0), nil)
-	outMode := "plain"
-	errVal := "null"
-	var outMax uint64
-	if targetType != nil {
-		if targetType.Kind == ir.TypeResult {
-			outMode = "result"
-			errVal = sc.defaultErrExpr(targetType.Err)
-			if targetType.Elem != nil {
-				outMax = sc.em.resolveType(targetType.Elem).Max
-			}
-		} else if targetType.Kind == ir.TypeOption {
-			outMode = "option"
-		} else {
-			outMax = targetType.Max
-		}
-	}
-	switch e.StringOp {
-	case ir.StrByteLen:
-		return sc.fitLen(fmt.Sprintf("_fariStrByteLen(%s)", tgt), targetType)
-	case ir.StrScalarLen:
-		return sc.fitLen(fmt.Sprintf("_fariStrScalarLen(%s)", tgt), targetType)
-	case ir.StrByteAt:
-		return fmt.Sprintf("_fariStrByteAt(%s, %s, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), jsQuote(outMode), errVal)
-	case ir.StrScalarAt:
-		return fmt.Sprintf("_fariStrScalarAt(%s, %s, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), jsQuote(outMode), errVal)
-	case ir.StrByteSlice:
-		return fmt.Sprintf("_fariStrByteSlice(%s, %s, %s, %d, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), sc.emitExpr(opAt(ops, 2), nil), outMax, jsQuote(outMode), errVal)
-	case ir.StrScalarSlice:
-		return fmt.Sprintf("_fariStrScalarSlice(%s, %s, %s, %d, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), sc.emitExpr(opAt(ops, 2), nil), outMax, jsQuote(outMode), errVal)
-	case ir.StrSplit:
-		var elMax uint64
-		if targetType != nil && targetType.Kind == ir.TypeSeq && targetType.Elem != nil {
-			elMax = sc.em.resolveType(targetType.Elem).Max
-		}
-		return fmt.Sprintf("_fariStrSplit(%s, %s, %d, %d)", tgt, sc.emitExpr(opAt(ops, 1), nil), outMax, elMax)
-	case ir.StrJoin:
-		return fmt.Sprintf("_fariStrJoin(%s, %s, %d, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), outMax, jsQuote(outMode), errVal)
-	case ir.StrContains:
-		return fmt.Sprintf("%s.includes(%s)", tgt, sc.emitExpr(opAt(ops, 1), nil))
-	case ir.StrStartsWith:
-		return fmt.Sprintf("%s.startsWith(%s)", tgt, sc.emitExpr(opAt(ops, 1), nil))
-	case ir.StrEndsWith:
-		return fmt.Sprintf("%s.endsWith(%s)", tgt, sc.emitExpr(opAt(ops, 1), nil))
-	case ir.StrTrim:
-		return fmt.Sprintf("%s.trim()", tgt)
-	case ir.StrToBytes:
-		return fmt.Sprintf("_fariUtf8Encode(%s)", tgt)
-	case ir.StrFromBytes:
-		return fmt.Sprintf("_fariStrFromBytes(%s, %d, %s)", tgt, outMax, errVal)
-	case ir.StrConcat:
-		return fmt.Sprintf("_fariStrConcat(%s, %s, %d, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), outMax, jsQuote(outMode), errVal)
-	case ir.StrEq:
-		return fmt.Sprintf("(%s === %s)", tgt, sc.emitExpr(opAt(ops, 1), nil))
-	}
-	return "null"
-}
-
-func (sc *fnScope) emitBytesOp(e *ir.Expr, targetType *ir.Type) string {
-	ops := collectOpExprs(e)
-	tgt := sc.emitExpr(opAt(ops, 0), nil)
-	outMode := "plain"
-	errVal := "null"
-	var outMax uint64
-	if targetType != nil {
-		if targetType.Kind == ir.TypeResult {
-			outMode = "result"
-			errVal = sc.defaultErrExpr(targetType.Err)
-			if targetType.Elem != nil {
-				outMax = sc.em.resolveType(targetType.Elem).Max
-			}
-		} else if targetType.Kind == ir.TypeOption {
-			outMode = "option"
-		} else {
-			outMax = targetType.Max
-		}
-	}
-	switch e.BytesOp {
-	case ir.BytesLen:
-		return sc.fitLen(fmt.Sprintf("BigInt(%s.length)", tgt), targetType)
-	case ir.BytesAt:
-		return fmt.Sprintf("_fariBytesAt(%s, %s, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), jsQuote(outMode), errVal)
-	case ir.BytesSlice:
-		return fmt.Sprintf("_fariBytesSlice(%s, %s, %s, %d, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), sc.emitExpr(opAt(ops, 2), nil), outMax, jsQuote(outMode), errVal)
-	case ir.BytesConcat:
-		return fmt.Sprintf("_fariBytesConcat(%s, %s, %d, %s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil), outMax, jsQuote(outMode), errVal)
-	case ir.BytesEq:
-		return fmt.Sprintf("_fariEq(%s, %s)", tgt, sc.emitExpr(opAt(ops, 1), nil))
-	case ir.BytesHexEncode:
-		return fmt.Sprintf("_fariBytesHexEncode(%s, %d, %s, %s)", tgt, outMax, jsQuote(outMode), errVal)
-	case ir.BytesHexDecode:
-		return fmt.Sprintf("_fariBytesHexDecode(%s, %d, %s)", tgt, outMax, errVal)
-	}
-	return "null"
-}
-
-func (sc *fnScope) emitRegexOp(e *ir.Expr, targetType *ir.Type) string {
-	inp := e.Target
-	if inp == nil && len(e.Args) > 0 {
-		inp = e.Args[0]
-	}
-	tgt := sc.emitExpr(inp, nil)
-	outMode := "plain"
-	errVal := "null"
-	var outMax uint64
-	if targetType != nil {
-		if targetType.Kind == ir.TypeResult {
-			outMode = "result"
-			errVal = sc.defaultErrExpr(targetType.Err)
-			if targetType.Elem != nil {
-				outMax = sc.em.resolveType(targetType.Elem).Max
-			}
-		} else {
-			outMax = targetType.Max
-		}
-	}
-	switch e.RegexOp {
-	case ir.RegexMatch:
-		return fmt.Sprintf("_fariRegexMatch(%s, %s, %d)", jsQuote(e.Pattern), tgt, e.MaxInputBytes)
-	case ir.RegexFind:
-		return fmt.Sprintf("_fariRegexFind(%s, %s, %d)", jsQuote(e.Pattern), tgt, e.MaxInputBytes)
-	case ir.RegexCapture:
-		return fmt.Sprintf("_fariRegexCapture(%s, %s, %d)", jsQuote(e.Pattern), tgt, e.MaxInputBytes)
-	case ir.RegexReplace:
-		var replExpr *ir.Expr
-		if e.Target != nil && len(e.Args) > 0 {
-			replExpr = e.Args[0]
-		} else if len(e.Args) > 1 {
-			replExpr = e.Args[1]
-		}
-		return fmt.Sprintf("_fariRegexReplace(%s, %s, %s, %d, %d, %s, %s)",
-			jsQuote(e.Pattern), tgt, sc.emitExpr(replExpr, nil), e.MaxInputBytes, outMax, jsQuote(outMode), errVal)
-	}
-	return "null"
-}
-
-func (sc *fnScope) emitTimeOp(e *ir.Expr, targetType *ir.Type) string {
-	args := make([]string, 0, len(e.Args)+1)
-	if e.Target != nil {
-		args = append(args, sc.emitExpr(e.Target, nil))
-	}
-	for _, a := range e.Args {
-		args = append(args, sc.emitExpr(a, nil))
-	}
-	switch e.TimeOp {
-	case ir.TimeAdd:
-		return fmt.Sprintf("_fariTimeAdd(%s, %s)", args[0], args[1])
-	case ir.TimeSub:
-		return fmt.Sprintf("_fariTimeSub(%s, %s)", args[0], args[1])
-	case ir.TimeDiff:
-		u := e.TimeUnit
-		if u == "" && targetType != nil {
-			u = targetType.Unit
-		}
-		return fmt.Sprintf("_fariTimeDiff(%s, %s, %s)", args[0], args[1], jsQuote(string(u)))
-	case ir.TimeCompare:
-		return fmt.Sprintf("_fariTimeCompare(%s, %s)", args[0], args[1])
-	case ir.TimeUnixMillis:
-		return fmt.Sprintf("_fariTimeUnixMillis(%s)", args[0])
-	case ir.TimeFromUnixMS:
-		u := ir.TimeMS
-		if targetType != nil && targetType.Unit != "" {
-			u = targetType.Unit
-		}
-		return fmt.Sprintf("_fariTimeFromUnixMillis(%s, %s)", args[0], jsQuote(string(u)))
-	case ir.DurationAdd:
-		return fmt.Sprintf("_fariDurationAdd(%s, %s)", args[0], args[1])
-	case ir.DurationSub:
-		return fmt.Sprintf("_fariDurationSub(%s, %s)", args[0], args[1])
-	case ir.DurationMul:
-		return fmt.Sprintf("_fariDurationMul(%s, %s)", args[0], args[1])
-	case ir.DurationDiv:
-		return fmt.Sprintf("_fariDurationDiv(%s, %s)", args[0], args[1])
-	case ir.DurationToUnit:
-		u := e.TimeUnit
-		if u == "" && targetType != nil && targetType.Kind == ir.TypeDuration {
-			u = targetType.Unit
-		}
-		if targetType != nil && targetType.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fariTimeMake(\"duration\", _fariScaleUnit(%s.value, %s.unit, %s), %s)", args[0], args[0], jsQuote(string(u)), jsQuote(string(u)))
-		}
-		return fmt.Sprintf("_fariScaleUnit(%s.value, %s.unit, %s)", args[0], args[0], jsQuote(string(u)))
-	case ir.DurationFromUnit:
-		u := e.TimeUnit
-		if u == "" && targetType != nil && targetType.Unit != "" {
-			u = targetType.Unit
-		}
-		if u == "" {
-			u = ir.TimeMS
-		}
-		outU := u
-		if targetType != nil && targetType.Unit != "" {
-			outU = targetType.Unit
-		}
-		return fmt.Sprintf("_fariTimeMake(\"duration\", _fariScaleUnit(_fariAsBigInt(\"Int64\", %s), %s, %s), %s)", args[0], jsQuote(string(u)), jsQuote(string(outU)), jsQuote(string(outU)))
-	}
-	return "null"
-}
-
-func (sc *fnScope) emitJsonLit(e *ir.Expr) string {
-	switch e.JsonKind {
-	case ir.JsonMissing:
-		return "_fariJsonLit(\"missing\", null)"
-	case ir.JsonNull:
-		return "_fariJsonLit(\"null\", null)"
-	case ir.JsonBool:
-		if e.Value != nil {
-			return fmt.Sprintf("_fariJsonLit(\"bool\", Boolean(%s))", sc.emitExpr(e.Value, ir.TBool()))
-		}
-		return fmt.Sprintf("_fariJsonLit(\"bool\", %t)", e.BoolVal)
-	case ir.JsonNumber:
-		if e.Value != nil {
-			return fmt.Sprintf("_fariJsonLit(\"number\", Number(%s))", sc.emitExpr(e.Value, nil))
-		}
-		if e.IntVal != 0 && e.FloatVal == 0 {
-			return fmt.Sprintf("_fariJsonLit(\"number\", %d)", e.IntVal)
-		}
-		return fmt.Sprintf("_fariJsonLit(\"number\", %v)", e.FloatVal)
-	case ir.JsonString:
-		if e.Value != nil {
-			return fmt.Sprintf("_fariJsonLit(\"string\", %s)", sc.emitExpr(e.Value, nil))
-		}
-		return fmt.Sprintf("_fariJsonLit(\"string\", %s)", jsQuote(e.StrVal))
-	case ir.JsonArray:
-		els := make([]string, len(e.Args))
-		for i, a := range e.Args {
-			els[i] = sc.emitExpr(a, nil)
-		}
-		return fmt.Sprintf("_fariJsonLit(\"array\", [%s])", strings.Join(els, ", "))
-	case ir.JsonObject:
-		pairs := make([]string, len(e.Fields))
-		for i, fi := range e.Fields {
-			pairs[i] = fmt.Sprintf("[%s, %s]", jsQuote(fi.Name), sc.emitExpr(fi.Value, nil))
-		}
-		return fmt.Sprintf("_fariJsonLit(\"object\", [%s])", strings.Join(pairs, ", "))
-	}
-	return "_fariJsonLit(\"null\", null)"
-}
-
-func (sc *fnScope) emitJsonOp(e *ir.Expr, targetType *ir.Type) string {
-	inp := e.Target
-	if inp == nil {
-		inp = e.Value
-	}
-	if inp == nil && len(e.Args) > 0 {
-		inp = e.Args[0]
-	}
-	inpT := sc.em.resolveType(sc.em.inferExpr(sc.types, inp))
-	inpExpr := sc.emitExpr(inp, inpT)
-
-	switch e.JsonOp {
-	case ir.JsonEncode:
-		valSch := "null"
-		if inpT != nil {
-			valSch = sc.em.typeSchemaJSON(inpT, map[string]bool{})
-		}
-		tk := "Utf8"
-		var outMax uint64
-		errVal := "\"encode error\""
-		if targetType != nil && targetType.Kind == ir.TypeResult {
-			errVal = sc.defaultErrExpr(targetType.Err)
-			inner := sc.em.resolveType(targetType.Elem)
-			if inner != nil {
-				tk = string(inner.Kind)
-				outMax = inner.Max
-			}
-		}
-		return fmt.Sprintf("_fariJsonEncode(%s, %s, %s, %d, %s)", inpExpr, valSch, jsQuote(tk), outMax, errVal)
-	case ir.JsonDecode:
-		tgtSch := "null"
-		errVal := "\"decode error\""
-		if targetType != nil && targetType.Kind == ir.TypeResult {
-			errVal = sc.defaultErrExpr(targetType.Err)
-			tgtSch = sc.em.typeSchemaJSON(targetType.Elem, map[string]bool{})
-		} else if len(e.TypeArgs) > 0 {
-			tgtSch = sc.em.typeSchemaJSON(e.TypeArgs[0], map[string]bool{})
-		}
-		return fmt.Sprintf("_fariJsonDecode(%s, %s, %s)", inpExpr, tgtSch, errVal)
-	case ir.JsonPresenceOf:
-		elSch := "null"
-		if targetType != nil && targetType.Kind == ir.TypeJsonPresence && targetType.Elem != nil {
-			elSch = sc.em.typeSchemaJSON(targetType.Elem, map[string]bool{})
-		}
-		field := e.Field
-		if field == "" && len(e.Args) > 0 && e.Args[0].Kind == ir.ExprConst {
-			field = e.Args[0].StrVal
-		}
-		return fmt.Sprintf("_fariJsonPresenceOf(%s, %s, %s)", inpExpr, jsQuote(field), elSch)
-	case ir.JsonGetField:
-		fieldExpr := jsQuote(e.Field)
-		if e.Field == "" && len(e.Args) > 0 {
-			fieldExpr = sc.emitExpr(e.Args[0], nil)
-		}
-		outKind := "JsonValue"
-		elSch := "null"
-		if targetType != nil {
-			outKind = string(targetType.Kind)
-			if (targetType.Kind == ir.TypeJsonPresence || targetType.Kind == ir.TypeOption) && targetType.Elem != nil {
-				elSch = sc.em.typeSchemaJSON(targetType.Elem, map[string]bool{})
-			}
-		}
-		return fmt.Sprintf("_fariJsonGetField(%s, %s, %s, %s)", inpExpr, fieldExpr, jsQuote(outKind), elSch)
-	}
-	return "null"
+	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "higher-order seq op %q is not supported by JS ESM", e.CollOp).WithTarget(string(caps.TargetJSESM)))
+	return "undefined"
 }

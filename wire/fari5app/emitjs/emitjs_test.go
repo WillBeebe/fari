@@ -344,17 +344,17 @@ const errOverflow = expectErr("F5-ARITH-OVERFLOW", () => {
   M.consecutive_healthy_fold([H(), H()], 126);
 });
 const goodJSON = JSON.stringify([
-  { status: { tag: "Healthy" }, score: 1 },
-  { status: { tag: "Healthy" }, score: 1 },
-  { status: { tag: "Healthy" }, score: 1 },
-  { status: { tag: "Fault", reason: "ok" }, score: 0 }
+  { status: { variant: "Healthy" }, score: 1 },
+  { status: { variant: "Healthy" }, score: 1 },
+  { status: { variant: "Healthy" }, score: 1 },
+  { status: { variant: "Fault", reason: "ok" }, score: 0 }
 ]);
 const badSuffixJSON = JSON.stringify([
-  { status: { tag: "Healthy" }, score: 1 },
-  { status: { tag: "Healthy" }, score: 1 },
-  { status: { tag: "Healthy" }, score: 1 },
-  { status: { tag: "Fault", reason: "early" }, score: 0 },
-  { status: { tag: "CorruptBadTag" }, score: 9 }
+  { status: { variant: "Healthy" }, score: 1 },
+  { status: { variant: "Healthy" }, score: 1 },
+  { status: { variant: "Healthy" }, score: 1 },
+  { status: { variant: "Fault", reason: "early" }, score: 0 },
+  { status: { variant: "CorruptBadTag" }, score: 9 }
 ]);
 const resGood = M.parse_and_prefix_fold(goodJSON, 0);
 const resBadSuffix = M.parse_and_prefix_fold(badSuffixJSON, 0);
@@ -1095,8 +1095,8 @@ print(JSON.stringify({
 	if strings.Join(got.Sorted, ",") != "15,11,8" || strings.Join(got.Part[0], ",") != "5,1" || strings.Join(got.Part[1], ",") != "-2" {
 		t.Fatalf("unexpected sorted/part: %+v", got)
 	}
-	if !got.Utf8Ok.Ok || got.Utf8Ok.Value != "hi" || got.Utf8Bad || got.Caps.Tag != "some" || strings.Join(got.Caps.Value, ",") != "job,42" ||
-		got.Repl != "job-X" || got.Sat != 127 || got.Qpop.Value != "first" || got.OmitJson != `{"id":"7"}` || !got.RxBound {
+	if !got.Utf8Ok.Ok || got.Utf8Ok.Value != "hi" || got.Utf8Bad || got.Caps.Tag != "some" || strings.Join(got.Caps.Value, ",") != "job-42,job,42" ||
+		got.Repl != "job-X" || got.Sat != 127 || got.Qpop.Value != "first" || got.OmitJson != `{"id":7}` || !got.RxBound {
 		t.Fatalf("unexpected extended results: %+v", got)
 	}
 }

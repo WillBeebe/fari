@@ -170,7 +170,11 @@ func (em *emitter) walkForClosures(e *ir.Expr, env map[string]*ir.Type) {
 		tSeq := em.resolveType(em.inferExpr(env, e.Target))
 		var elemT *ir.Type
 		if tSeq != nil {
-			elemT = tSeq.Elem
+			if tSeq.Kind == ir.TypeMap {
+				elemT = ir.TTuple(tSeq.Key, tSeq.Elem)
+			} else {
+				elemT = tSeq.Elem
+			}
 		}
 		accT := em.inferExpr(env, e.Init)
 		if e.ElemVar != "" {
@@ -274,13 +278,33 @@ type fnScope struct {
 }
 
 func newFnScope(em *emitter, buf *bytes.Buffer, retType *ir.Type) *fnScope {
+	used := make(map[string]int, len(pyModuleReserved)+16)
+	for k := range pyModuleReserved {
+		used[k] = 1
+	}
+	if em != nil && em.prog != nil {
+		for _, fn := range em.prog.Functions {
+			used[fn.Name] = 1
+		}
+		for _, cl := range em.closures {
+			used[cl.fnName] = 1
+		}
+		for _, td := range em.prog.Types {
+			used[td.Name] = 1
+			if td.Body != nil && td.Body.Kind == ir.TypeChoice {
+				for _, v := range td.Body.Variants {
+					used[choiceVariantClass(td.Name, v.Name)] = 1
+				}
+			}
+		}
+	}
 	return &fnScope{
 		em:      em,
 		buf:     buf,
 		indent:  1,
 		vars:    make(map[string]string),
 		types:   make(map[string]*ir.Type),
-		usedPy:  make(map[string]int),
+		usedPy:  used,
 		retType: retType,
 	}
 }
@@ -319,52 +343,6 @@ func (sc *fnScope) bindVar(fariName string, typ *ir.Type) string {
 		sc.types[fariName] = typ
 	}
 	return pyName
-}
-
-func cleanIdent(s string) string {
-	if s == "" {
-		return "v"
-	}
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	return b.String()
-}
-
-func cloneStrMap(m map[string]string) map[string]string {
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
-
-func cloneEnv(m map[string]*ir.Type) map[string]*ir.Type {
-	out := make(map[string]*ir.Type, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
-
-func exprUsesPropagate(e *ir.Expr) bool {
-	found := false
-	ir.WalkExpr(e, func(cur *ir.Expr) bool {
-		if cur.Kind == ir.ExprMakeClosure {
-			return false
-		}
-		if cur.Kind == ir.ExprPropagate {
-			found = true
-			return false
-		}
-		return true
-	})
-	return found
 }
 
 func (em *emitter) emitClosures(buf *bytes.Buffer) {
@@ -418,7 +396,7 @@ func (em *emitter) emitClosures(buf *bytes.Buffer) {
 }
 
 func (em *emitter) emitFunction(buf *bytes.Buffer, fn *ir.FuncDecl) {
-	if !isValidPyIdent(fn.Name) {
+	if !isValidPyTopIdent(fn.Name) {
 		em.diags.Add(ir.NewDiag(ir.ErrTarget, fn.Span, "function name %q is not a valid Python identifier", fn.Name).WithTarget(string(caps.TargetPython)))
 		return
 	}
@@ -436,7 +414,7 @@ func (em *emitter) emitFunction(buf *bytes.Buffer, fn *ir.FuncDecl) {
 	fmt.Fprintf(buf, "def %s(%s) -> %s:\n", fn.Name, strings.Join(pSigs, ", "), pyTypeHint(em.prog, fn.Return))
 	if fn.Export {
 		for i, p := range fn.Params {
-			sc.emitParamBoundCheck(pPy[i], p.Type)
+			sc.emitParamBoundCheck(pPy[i], p.Type, p.Name)
 		}
 	}
 	useProp := exprUsesPropagate(fn.Body)
@@ -456,46 +434,12 @@ func (em *emitter) emitFunction(buf *bytes.Buffer, fn *ir.FuncDecl) {
 	buf.WriteByte('\n')
 }
 
-func (sc *fnScope) emitParamBoundCheck(pyExpr string, t *ir.Type) {
-	r := sc.em.resolveType(t)
-	if r == nil {
+func (sc *fnScope) emitParamBoundCheck(pyExpr string, t *ir.Type, name string) {
+	if t == nil {
 		return
 	}
-	switch r.Kind {
-	case ir.TypeSeq:
-		if r.Min > 0 {
-			sc.line("if not isinstance(%s, list) or len(%s) < %d: _fari_fail(\"F5-BOUND\", \"input seq shorter than min %d\")", pyExpr, pyExpr, r.Min, r.Min)
-		}
-		if r.Max > 0 {
-			sc.line("if not isinstance(%s, list) or len(%s) > %d: _fari_fail(\"F5-BOUND\", \"input seq exceeds max %d\")", pyExpr, pyExpr, r.Max, r.Max)
-		}
-	case ir.TypeUtf8:
-		if r.Min > 0 || r.Max > 0 {
-			bl := sc.em.nextTemp("bl")
-			sc.line("%s = len(%s.encode(\"utf-8\"))", bl, pyExpr)
-			if r.Min > 0 {
-				sc.line("if %s < %d: _fari_fail(\"F5-BOUND\", \"input utf8 shorter than min %d\")", bl, r.Min, r.Min)
-			}
-			if r.Max > 0 {
-				sc.line("if %s > %d: _fari_fail(\"F5-BOUND\", \"input utf8 exceeds max %d\")", bl, r.Max, r.Max)
-			}
-		}
-	case ir.TypeBytes:
-		if r.Min > 0 {
-			sc.line("if not isinstance(%s, bytes) or len(%s) < %d: _fari_fail(\"F5-BOUND\", \"input bytes shorter than min %d\")", pyExpr, pyExpr, r.Min, r.Min)
-		}
-		if r.Max > 0 {
-			sc.line("if not isinstance(%s, bytes) or len(%s) > %d: _fari_fail(\"F5-BOUND\", \"input bytes exceeds max %d\")", pyExpr, pyExpr, r.Max, r.Max)
-		}
-	case ir.TypeFloat64:
-		pol := ir.DefaultFloat64Policy()
-		if r.Float != nil {
-			pol = *r.Float
-		}
-		if pol.NaN == ir.NaNReject || pol.Inf == ir.InfReject {
-			sc.line("%s = _fari_float_guard(%s, %s, %s)", pyExpr, pyExpr, pyQuote(string(pol.NaN)), pyQuote(string(pol.Inf)))
-		}
-	}
+	sch := fmt.Sprintf("json.loads(%s)", pyQuote(sc.em.typeSchemaJSON(t, map[string]bool{})))
+	sc.line("%s = _fari_validate(%s, %s, %s)", pyExpr, sch, pyExpr, pyQuote(name))
 }
 
 func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
@@ -519,7 +463,7 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 		case ir.ConstFixed:
 			return ir.TFixed(e.Scale, 18, e.Rounding)
 		case ir.ConstFloat64:
-			return ir.TFloat64(ir.DefaultFloat64Policy())
+			return ir.TFloat64(em.effectiveFloatPolicy(nil))
 		case ir.ConstTimestamp:
 			u := e.TimeUnit
 			if u == "" {
@@ -541,11 +485,16 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 		if t, ok := env[e.Name]; ok && t != nil {
 			return em.resolveType(t)
 		}
+	case ir.ExprJsonLit:
+		if e.JsonKind == ir.JsonMissing {
+			return ir.TJsonPresence(ir.TJsonValue(32, 1024))
+		}
+		return ir.TJsonValue(32, 1024)
 	case ir.ExprUnary:
 		if e.UnaryOp == ir.OpNot || e.UnaryOp == ir.OpFloatIsNaN || e.UnaryOp == ir.OpFloatIsInf {
 			return ir.TBool()
 		}
-		return em.inferExpr(env, e.Value)
+		return em.inferExpr(env, unaryOperand(e))
 	case ir.ExprBinary:
 		switch e.BinOp {
 		case ir.OpEq, ir.OpNe, ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe, ir.OpAnd, ir.OpOr:
@@ -567,6 +516,10 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 				}
 			}
 		}
+	case ir.ExprRecord, ir.ExprChoice:
+		if e.TypeName != "" {
+			return em.resolveType(ir.TNamed(e.TypeName))
+		}
 	case ir.ExprRecordUpdate:
 		return em.inferExpr(env, e.Target)
 	case ir.ExprTuple:
@@ -577,6 +530,8 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 		return ir.TTuple(els...)
 	case ir.ExprOptionSome:
 		return ir.TOption(em.inferExpr(env, e.Value))
+	case ir.ExprOptionNone:
+		return ir.TOption(ir.TUnit())
 	case ir.ExprOptionIsSome:
 		return ir.TBool()
 	case ir.ExprOptionUnwrapOr:
@@ -584,6 +539,14 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			return em.resolveType(ot.Elem)
 		}
 		return em.inferExpr(env, e.Value)
+	case ir.ExprResultOk:
+		if vt := em.inferExpr(env, e.Value); vt != nil {
+			return ir.TResult(vt, ir.TUnit())
+		}
+	case ir.ExprResultErr:
+		if vt := em.inferExpr(env, e.Value); vt != nil {
+			return ir.TResult(ir.TUnit(), vt)
+		}
 	case ir.ExprPropagate:
 		rt := em.resolveType(em.inferExpr(env, e.Value))
 		if rt != nil && rt.Kind == ir.TypeResult {
@@ -599,7 +562,17 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			return em.resolveType(ct.Return)
 		}
 	case ir.ExprIf:
-		return em.inferExpr(env, e.Then)
+		if e.Else == nil {
+			return ir.TUnit()
+		}
+		tt := em.inferExpr(env, e.Then)
+		rtt := em.resolveType(tt)
+		if tt == nil || (rtt != nil && rtt.Kind == ir.TypeNever) {
+			return em.inferExpr(env, e.Else)
+		}
+		return tt
+	case ir.ExprReturn:
+		return ir.TNever()
 	case ir.ExprBlock:
 		benv := cloneEnv(env)
 		for _, st := range e.Stmts {
@@ -625,6 +598,9 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 		if e.Value != nil {
 			return em.inferExpr(benv, e.Value)
 		}
+		if stmtsAlwaysTransferControl(e.Stmts) {
+			return ir.TNever()
+		}
 		return ir.TUnit()
 	case ir.ExprLet:
 		if e.Body == nil {
@@ -637,8 +613,8 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 		return em.inferExpr(lenv, e.Body)
 	case ir.ExprFold:
 		return em.inferExpr(env, e.Init)
-	case ir.ExprFoldContinue, ir.ExprFoldBreak:
-		return em.inferExpr(env, e.Value)
+	case ir.ExprFoldContinue, ir.ExprFoldBreak, ir.ExprBreak, ir.ExprContinue:
+		return ir.TNever()
 	case ir.ExprRepeat:
 		renv := cloneEnv(env)
 		for _, b := range e.Inits {
@@ -654,13 +630,22 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			return brT
 		}
 		return em.inferExpr(renv, e.Body)
-	case ir.ExprBreak:
-		if e.Value != nil {
-			return em.inferExpr(env, e.Value)
+	case ir.ExprSeqLit:
+		var elemT *ir.Type
+		for _, a := range e.Args {
+			at := em.inferExpr(env, a)
+			rat := em.resolveType(at)
+			if rat != nil && rat.Kind != ir.TypeNever {
+				elemT = at
+				break
+			}
+			if elemT == nil && at != nil {
+				elemT = at
+			}
 		}
-		return ir.TUnit()
-	case ir.ExprContinue:
-		return ir.TUnit()
+		if elemT != nil {
+			return ir.TSeq(elemT, 0, e.Capacity)
+		}
 	case ir.ExprCollectionOp:
 		tt := em.resolveType(em.inferExpr(env, e.Target))
 		switch e.CollOp {
@@ -668,13 +653,13 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			return ir.TUInt64()
 		case ir.CollMapHas, ir.CollSetHas:
 			return ir.TBool()
-		case ir.CollSeqGet, ir.CollMapGet, ir.CollArenaGet, ir.CollQueuePeek:
+		case ir.CollSeqGet, ir.CollMapGet, ir.CollArenaGet, ir.CollQueuePeek, ir.CollPQueuePeek:
 			if tt != nil {
 				return ir.TOption(tt.Elem)
 			}
-		case ir.CollPQueuePeek:
+		case ir.CollQueuePop, ir.CollPQueuePop:
 			if tt != nil {
-				return ir.TOption(ir.TTuple(tt.Elem, tt.Priority))
+				return ir.TTuple(ir.TOption(tt.Elem), tt)
 			}
 		case ir.CollMapKeys:
 			if tt != nil {
@@ -688,6 +673,68 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			if tt != nil {
 				return ir.TSeq(tt.Elem, 0, tt.Max)
 			}
+		case ir.CollSeqFilter, ir.CollSeqSort, ir.CollSeqSlice, ir.CollSeqAppend, ir.CollSeqConcat,
+			ir.CollSeqReverse, ir.CollSeqDistinct,
+			ir.CollMapPut, ir.CollMapDelete, ir.CollSetAdd, ir.CollSetRemove, ir.CollSetUnion, ir.CollSetIntersect, ir.CollSetDiff,
+			ir.CollQueuePush, ir.CollPQueuePush:
+			if tt != nil {
+				return tt
+			}
+		case ir.CollSeqPartition:
+			if tt != nil {
+				return ir.TTuple(ir.TSeq(tt.Elem, 0, tt.Max), ir.TSeq(tt.Elem, 0, tt.Max))
+			}
+		case ir.CollSeqMap:
+			if tt != nil {
+				var outElem *ir.Type
+				if e.Closure != nil {
+					if ct := em.resolveType(em.inferExpr(env, e.Closure)); ct != nil && ct.Kind == ir.TypeClosure {
+						outElem = ct.Return
+					}
+				} else if e.KeyFn != nil {
+					if kt := em.resolveType(em.inferExpr(env, e.KeyFn)); kt != nil && kt.Kind == ir.TypeClosure {
+						outElem = kt.Return
+					} else if e.KeyFn.Kind == ir.ExprVar {
+						if fd := em.prog.LookupFunc(e.KeyFn.Name); fd != nil {
+							outElem = fd.Return
+						}
+					}
+				} else if e.Name != "" {
+					if fd := em.prog.LookupFunc(e.Name); fd != nil {
+						outElem = fd.Return
+					}
+				}
+				if outElem != nil {
+					return ir.TSeq(outElem, tt.Min, tt.Max)
+				}
+			}
+		case ir.CollSeqZip:
+			if tt != nil && len(e.Args) > 0 {
+				if at := em.resolveType(em.inferExpr(env, e.Args[0])); at != nil && at.Kind == ir.TypeSeq {
+					return ir.TSeq(ir.TTuple(tt.Elem, at.Elem), 0, tt.Max)
+				}
+			}
+		}
+	case ir.ExprJsonOp:
+		switch e.JsonOp {
+		case ir.JsonEncode:
+			return ir.TResult(ir.TUtf8(0, 4096), ir.TUnit())
+		case ir.JsonDecode:
+			if len(e.TypeArgs) > 0 && e.TypeArgs[0] != nil {
+				return em.resolveType(ir.TResult(e.TypeArgs[0], ir.TUnit()))
+			}
+		case ir.JsonPresenceOf, ir.JsonGetField:
+			inp := e.Target
+			if inp == nil {
+				inp = e.Value
+			}
+			if inp == nil && len(e.Args) > 0 {
+				inp = e.Args[0]
+			}
+			if r0 := em.resolveType(em.inferExpr(env, inp)); r0 != nil && r0.Kind == ir.TypeJsonValue {
+				return ir.TJsonPresence(ir.TJsonValue(r0.MaxDepth, r0.Max))
+			}
+			return ir.TJsonPresence(ir.TJsonValue(32, 1024))
 		}
 	case ir.ExprStringOp:
 		switch e.StringOp {
@@ -701,6 +748,10 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			return ir.TBool()
 		case ir.StrToBytes:
 			return ir.TBytes(0, 0)
+		case ir.StrSplit:
+			return ir.TSeq(ir.TUtf8(0, 0), 0, e.Capacity)
+		case ir.StrFromBytes:
+			return ir.TResult(ir.TUtf8(0, 0), ir.TUnit())
 		case ir.StrByteSlice, ir.StrScalarSlice, ir.StrJoin, ir.StrTrim, ir.StrConcat:
 			return ir.TUtf8(0, 0)
 		}
@@ -716,6 +767,8 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			return ir.TBytes(0, 0)
 		case ir.BytesHexEncode:
 			return ir.TUtf8(0, 0)
+		case ir.BytesHexDecode:
+			return ir.TResult(ir.TBytes(0, 0), ir.TUnit())
 		}
 	case ir.ExprRegexOp:
 		switch e.RegexOp {
@@ -734,19 +787,81 @@ func (em *emitter) inferExpr(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 			return ir.TInt32()
 		case ir.TimeUnixMillis, ir.DurationToUnit:
 			return ir.TInt64()
+		case ir.TimeAdd, ir.TimeSub, ir.TimeDiff:
+			t0 := em.resolveType(em.inferExpr(env, opAtExpr(e, 0)))
+			t1 := em.resolveType(em.inferExpr(env, opAtExpr(e, 1)))
+			u := ir.TimeMS
+			if t0 != nil && t0.Unit != "" {
+				u = t0.Unit
+			}
+			if e.TimeOp == ir.TimeDiff || (e.TimeOp == ir.TimeSub && t1 != nil && t1.Kind == ir.TypeTimestamp) {
+				return ir.TDuration(u)
+			}
+			return ir.TTimestamp(u)
+		case ir.TimeFromUnixMS:
+			u := e.TimeUnit
+			if u == "" {
+				u = ir.TimeMS
+			}
+			return ir.TTimestamp(u)
+		case ir.DurationAdd, ir.DurationSub, ir.DurationMul:
+			t0 := em.resolveType(em.inferExpr(env, opAtExpr(e, 0)))
+			u := ir.TimeMS
+			if t0 != nil && t0.Unit != "" {
+				u = t0.Unit
+			}
+			return ir.TDuration(u)
+		case ir.DurationDiv:
+			t0 := em.resolveType(em.inferExpr(env, opAtExpr(e, 0)))
+			t1 := em.resolveType(em.inferExpr(env, opAtExpr(e, 1)))
+			if t1 != nil && t1.Kind == ir.TypeDuration {
+				return ir.TInt64()
+			}
+			u := ir.TimeMS
+			if t0 != nil && t0.Unit != "" {
+				u = t0.Unit
+			}
+			return ir.TDuration(u)
+		case ir.DurationFromUnit:
+			u := e.TimeUnit
+			if u == "" {
+				u = ir.TimeMS
+			}
+			return ir.TDuration(u)
 		}
 	case ir.ExprMatch:
-		if len(e.Arms) > 0 {
-			armEnv := cloneEnv(env)
-			scrut := e.Target
-			if scrut == nil {
-				scrut = e.Value
-			}
-			em.bindPatternTypes(e.Arms[0].Pattern, em.inferExpr(env, scrut), armEnv)
-			return em.inferExpr(armEnv, e.Arms[0].Body)
+		scrut := e.Target
+		if scrut == nil {
+			scrut = e.Value
 		}
-	case ir.ExprJsonLit:
-		return ir.TJsonValue(0, 0)
+		scrutT := em.inferExpr(env, scrut)
+		for _, arm := range e.Arms {
+			armEnv := cloneEnv(env)
+			em.bindPatternTypes(arm.Pattern, scrutT, armEnv)
+			at := em.inferExpr(armEnv, arm.Body)
+			rat := em.resolveType(at)
+			if at != nil && (rat == nil || rat.Kind != ir.TypeNever) {
+				return at
+			}
+		}
+		if len(e.Arms) > 0 {
+			return ir.TNever()
+		}
+	}
+	return nil
+}
+
+func opAtExpr(e *ir.Expr, idx int) *ir.Expr {
+	var all []*ir.Expr
+	if e.Target != nil {
+		all = append(all, e.Target)
+	}
+	if e.Value != nil {
+		all = append(all, e.Value)
+	}
+	all = append(all, e.Args...)
+	if idx >= 0 && idx < len(all) {
+		return all[idx]
 	}
 	return nil
 }
@@ -764,253 +879,6 @@ func (em *emitter) letBindType(env map[string]*ir.Type, e *ir.Expr) *ir.Type {
 		}
 	}
 	return em.resolveType(em.inferExpr(env, e.Value))
-}
-
-func (em *emitter) inferRepeatBreakType(body *ir.Expr, label string, env map[string]*ir.Type) *ir.Type {
-	if body == nil {
-		return nil
-	}
-	var walk func(cur *ir.Expr, curEnv map[string]*ir.Type) *ir.Type
-	var walkStmts func(stmts []*ir.Stmt, curEnv map[string]*ir.Type) *ir.Type
-	walkStmts = func(stmts []*ir.Stmt, curEnv map[string]*ir.Type) *ir.Type {
-		for _, st := range stmts {
-			if st == nil {
-				continue
-			}
-			switch st.Kind {
-			case ir.StmtLet:
-				if t := walk(st.Value, curEnv); t != nil {
-					return t
-				}
-				bt := st.Type
-				if bt == nil {
-					bt = em.inferExpr(curEnv, st.Value)
-				}
-				curEnv[st.Name] = bt
-			case ir.StmtAssign, ir.StmtExpr, ir.StmtReturn:
-				for _, sub := range []*ir.Expr{st.Expr, st.Value} {
-					if t := walk(sub, curEnv); t != nil {
-						return t
-					}
-				}
-			case ir.StmtIf:
-				if t := walk(st.Cond, curEnv); t != nil {
-					return t
-				}
-				if t := walkStmts(st.Then, cloneEnv(curEnv)); t != nil {
-					return t
-				}
-				if t := walkStmts(st.Else, cloneEnv(curEnv)); t != nil {
-					return t
-				}
-			case ir.StmtMatch:
-				scrut := st.Expr
-				if scrut == nil {
-					scrut = st.Value
-				}
-				if t := walk(scrut, curEnv); t != nil {
-					return t
-				}
-				scrutT := em.inferExpr(curEnv, scrut)
-				for _, arm := range st.Arms {
-					aEnv := cloneEnv(curEnv)
-					em.bindPatternTypes(arm.Pattern, scrutT, aEnv)
-					if t := walk(arm.Guard, aEnv); t != nil {
-						return t
-					}
-					if t := walk(arm.Body, aEnv); t != nil {
-						return t
-					}
-				}
-			case ir.StmtRepeat:
-				if label != "" {
-					if t := walkStmts(st.Body, cloneEnv(curEnv)); t != nil {
-						return t
-					}
-				}
-			}
-		}
-		return nil
-	}
-	walk = func(cur *ir.Expr, curEnv map[string]*ir.Type) *ir.Type {
-		if cur == nil || cur.Kind == ir.ExprMakeClosure {
-			return nil
-		}
-		if cur.Kind == ir.ExprRepeat {
-			if label == "" {
-				return nil
-			}
-			rEnv := cloneEnv(curEnv)
-			for _, b := range cur.Inits {
-				bt := b.Type
-				if bt == nil {
-					bt = em.inferExpr(rEnv, b.Value)
-				}
-				rEnv[b.Name] = bt
-			}
-			return walk(cur.Body, rEnv)
-		}
-		if cur.Kind == ir.ExprBreak && cur.Label == label {
-			if cur.Value == nil {
-				return nil
-			}
-			bt := em.resolveType(em.inferExpr(curEnv, cur.Value))
-			if bt != nil && bt.Kind != ir.TypeNever && bt.Kind != ir.TypeUnit {
-				return bt
-			}
-			return nil
-		}
-		if cur.Kind == ir.ExprLet {
-			if t := walk(cur.Value, curEnv); t != nil {
-				return t
-			}
-			bt := em.letBindType(curEnv, cur)
-			if cur.Body != nil {
-				lEnv := cloneEnv(curEnv)
-				if cur.Name != "" {
-					lEnv[cur.Name] = bt
-				}
-				return walk(cur.Body, lEnv)
-			}
-			if cur.Name != "" {
-				curEnv[cur.Name] = bt
-			}
-			return nil
-		}
-		if cur.Kind == ir.ExprBlock {
-			bEnv := cloneEnv(curEnv)
-			if t := walkStmts(cur.Stmts, bEnv); t != nil {
-				return t
-			}
-			if t := walk(cur.Body, bEnv); t != nil {
-				return t
-			}
-			return walk(cur.Value, bEnv)
-		}
-		if cur.Kind == ir.ExprMatch {
-			scrut := cur.Target
-			if scrut == nil {
-				scrut = cur.Value
-			}
-			if t := walk(scrut, curEnv); t != nil {
-				return t
-			}
-			scrutT := em.inferExpr(curEnv, scrut)
-			for _, arm := range cur.Arms {
-				aEnv := cloneEnv(curEnv)
-				em.bindPatternTypes(arm.Pattern, scrutT, aEnv)
-				if t := walk(arm.Guard, aEnv); t != nil {
-					return t
-				}
-				if t := walk(arm.Body, aEnv); t != nil {
-					return t
-				}
-			}
-			return nil
-		}
-		if cur.Kind == ir.ExprFold {
-			for _, sub := range []*ir.Expr{cur.Target, cur.Init} {
-				if t := walk(sub, curEnv); t != nil {
-					return t
-				}
-			}
-			fEnv := cloneEnv(curEnv)
-			if cur.AccVar != "" {
-				fEnv[cur.AccVar] = em.inferExpr(curEnv, cur.Init)
-			}
-			if tSeq := em.resolveType(em.inferExpr(curEnv, cur.Target)); tSeq != nil && cur.ElemVar != "" {
-				fEnv[cur.ElemVar] = tSeq.Elem
-			}
-			return walk(cur.Step, fEnv)
-		}
-		for _, sub := range []*ir.Expr{cur.Target, cur.Cond, cur.Then, cur.Else, cur.Value, cur.Left, cur.Right, cur.Body, cur.Init, cur.Closure, cur.KeyFn} {
-			if t := walk(sub, curEnv); t != nil {
-				return t
-			}
-		}
-		for _, a := range cur.Args {
-			if t := walk(a, curEnv); t != nil {
-				return t
-			}
-		}
-		for _, fi := range cur.Fields {
-			if t := walk(fi.Value, curEnv); t != nil {
-				return t
-			}
-		}
-		return nil
-	}
-	return walk(body, cloneEnv(env))
-}
-
-func (em *emitter) bindPatternTypes(p *ir.Pattern, t *ir.Type, env map[string]*ir.Type) {
-	if p == nil {
-		return
-	}
-	rt := em.resolveType(t)
-	switch p.Kind {
-	case ir.PatVar:
-		env[p.Name] = rt
-	case ir.PatTuple:
-		if rt != nil && rt.Kind == ir.TypeTuple {
-			for i, s := range p.Sub {
-				if i < len(rt.Elems) {
-					em.bindPatternTypes(s, rt.Elems[i], env)
-				}
-			}
-		}
-	case ir.PatRecord:
-		if rt != nil && rt.Kind == ir.TypeRecord {
-			fmap := make(map[string]*ir.Type, len(rt.Fields))
-			for _, f := range rt.Fields {
-				fmap[f.Name] = f.Type
-			}
-			for _, fp := range p.Fields {
-				em.bindPatternTypes(fp.Pattern, fmap[fp.Name], env)
-			}
-		}
-	case ir.PatChoice:
-		if (rt == nil || rt.Kind != ir.TypeChoice) && p.TypeName != "" {
-			rt = em.resolveType(ir.TNamed(p.TypeName))
-		}
-		if rt != nil && rt.Kind == ir.TypeChoice {
-			for _, v := range rt.Variants {
-				if v.Name == p.Name {
-					for i, s := range p.Sub {
-						if i < len(v.Fields) {
-							em.bindPatternTypes(s, v.Fields[i].Type, env)
-						}
-					}
-					fmap := make(map[string]*ir.Type, len(v.Fields))
-					for _, f := range v.Fields {
-						fmap[f.Name] = f.Type
-					}
-					for _, fp := range p.Fields {
-						em.bindPatternTypes(fp.Pattern, fmap[fp.Name], env)
-					}
-					break
-				}
-			}
-		}
-	case ir.PatSome:
-		if rt != nil && rt.Kind == ir.TypeOption && len(p.Sub) > 0 {
-			em.bindPatternTypes(p.Sub[0], rt.Elem, env)
-		}
-	case ir.PatOk:
-		if rt != nil && rt.Kind == ir.TypeResult && len(p.Sub) > 0 {
-			em.bindPatternTypes(p.Sub[0], rt.Elem, env)
-		}
-	case ir.PatErr:
-		if rt != nil && rt.Kind == ir.TypeResult && len(p.Sub) > 0 {
-			em.bindPatternTypes(p.Sub[0], rt.Err, env)
-		}
-	case ir.PatJsonPresence:
-		if rt != nil && rt.Kind == ir.TypeJsonPresence && len(p.Sub) > 0 {
-			em.bindPatternTypes(p.Sub[0], rt.Elem, env)
-		} else if len(p.Sub) > 0 {
-			em.bindPatternTypes(p.Sub[0], rt, env)
-		}
-	}
 }
 
 func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
@@ -1100,7 +968,11 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 			if targetType != nil && targetType.Kind == ir.TypeTuple && i < len(targetType.Elems) {
 				elH = targetType.Elems[i]
 			}
-			els[i] = sc.emitExpr(a, elH)
+			if i < len(e.Args)-1 {
+				els[i] = sc.emitOperand(a, elH)
+			} else {
+				els[i] = sc.emitExpr(a, elH)
+			}
 		}
 		tmp := sc.em.nextTemp("tup")
 		if len(els) == 1 {
@@ -1130,7 +1002,12 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		useDict := rname == "" || sc.em.prog.LookupType(rname) == nil
 		parts := make([]string, len(e.Fields))
 		for i, f := range e.Fields {
-			fv := sc.emitExpr(f.Value, fmap[f.Name])
+			var fv string
+			if i < len(e.Fields)-1 {
+				fv = sc.emitOperand(f.Value, fmap[f.Name])
+			} else {
+				fv = sc.emitExpr(f.Value, fmap[f.Name])
+			}
 			if useDict {
 				parts[i] = fmt.Sprintf("%s: %s", pyQuote(f.Name), fv)
 			} else {
@@ -1145,7 +1022,7 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		}
 		return tmp
 	case ir.ExprRecordUpdate:
-		base := sc.emitExpr(e.Target, targetType)
+		base := sc.emitOperand(e.Target, targetType)
 		rt := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Target))
 		fmap := map[string]*ir.Type{}
 		if rt != nil && rt.Kind == ir.TypeRecord {
@@ -1155,7 +1032,12 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		}
 		parts := make([]string, len(e.Fields))
 		for i, f := range e.Fields {
-			fv := sc.emitExpr(f.Value, fmap[f.Name])
+			var fv string
+			if i < len(e.Fields)-1 {
+				fv = sc.emitOperand(f.Value, fmap[f.Name])
+			} else {
+				fv = sc.emitExpr(f.Value, fmap[f.Name])
+			}
 			parts[i] = fmt.Sprintf("%s=%s", f.Name, fv)
 		}
 		tmp := sc.em.nextTemp("recu")
@@ -1188,8 +1070,14 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		}
 		var args []string
 		if len(e.Fields) > 0 {
-			for _, f := range e.Fields {
-				args = append(args, fmt.Sprintf("%s=%s", f.Name, sc.emitExpr(f.Value, fmap[f.Name])))
+			for i, f := range e.Fields {
+				var fv string
+				if i < len(e.Fields)-1 {
+					fv = sc.emitOperand(f.Value, fmap[f.Name])
+				} else {
+					fv = sc.emitExpr(f.Value, fmap[f.Name])
+				}
+				args = append(args, fmt.Sprintf("%s=%s", f.Name, fv))
 			}
 		} else if len(e.Args) > 0 {
 			for i, a := range e.Args {
@@ -1197,7 +1085,11 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 				if i < len(vfields) {
 					ft = vfields[i].Type
 				}
-				args = append(args, sc.emitExpr(a, ft))
+				if i < len(e.Args)-1 {
+					args = append(args, sc.emitOperand(a, ft))
+				} else {
+					args = append(args, sc.emitExpr(a, ft))
+				}
 			}
 		}
 		tmp := sc.em.nextTemp("ch")
@@ -1229,7 +1121,8 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		if eh != nil {
 			optHint = ir.TOption(eh)
 		}
-		optT := sc.emitExpr(e.Target, optHint)
+		optT := sc.emitOperand(e.Target, optHint)
+		fb := sc.emitOperand(e.Value, eh)
 		tmp := sc.em.nextTemp("uwo")
 		sc.line("if isinstance(%s, FariSome):", optT)
 		sc.indent++
@@ -1237,7 +1130,7 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		sc.indent--
 		sc.line("else:")
 		sc.indent++
-		sc.line("%s = %s", tmp, sc.emitExpr(e.Value, eh))
+		sc.line("%s = %s", tmp, fb)
 		sc.indent--
 		return tmp
 	case ir.ExprResultOk:
@@ -1256,7 +1149,7 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		v := sc.emitExpr(e.Value, nil)
 		return fmt.Sprintf("_fari_prop(%s)", v)
 	case ir.ExprJsonLit:
-		return sc.emitJsonLit(e)
+		return sc.emitJsonLit(e, targetType)
 	case ir.ExprJsonOp:
 		return sc.emitJsonOp(e, targetType)
 	case ir.ExprUnary:
@@ -1280,7 +1173,11 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		}
 		els := make([]string, len(e.Args))
 		for i, a := range e.Args {
-			els[i] = sc.emitExpr(a, eh)
+			if i < len(e.Args)-1 {
+				els[i] = sc.emitOperand(a, eh)
+			} else {
+				els[i] = sc.emitExpr(a, eh)
+			}
 		}
 		tmp := sc.em.nextTemp("seq")
 		sc.line("%s = [%s]", tmp, strings.Join(els, ", "))
@@ -1303,7 +1200,11 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 			if fd != nil && i < len(fd.Params) {
 				ph = fd.Params[i].Type
 			}
-			args[i] = sc.emitExpr(a, ph)
+			if i < len(e.Args)-1 {
+				args[i] = sc.emitOperand(a, ph)
+			} else {
+				args[i] = sc.emitExpr(a, ph)
+			}
 		}
 		tmp := sc.em.nextTemp("call")
 		sc.line("%s = %s(%s)", tmp, e.Name, strings.Join(args, ", "))
@@ -1316,14 +1217,25 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 		}
 		capParts := make([]string, len(e.Captures))
 		for i, cb := range e.Captures {
-			capParts[i] = fmt.Sprintf("%s: %s", pyQuote(cb.Name), sc.emitExpr(cb.Value, cb.Type))
+			var cv string
+			if i < len(e.Captures)-1 {
+				cv = sc.emitOperand(cb.Value, cb.Type)
+			} else {
+				cv = sc.emitExpr(cb.Value, cb.Type)
+			}
+			capParts[i] = fmt.Sprintf("%s: %s", pyQuote(cb.Name), cv)
 		}
 		tmp := sc.em.nextTemp("cl")
 		sc.line("%s = FariClosure(id=%s, tag=%s, env={%s})",
 			tmp, pyQuote(info.id), pyQuote(info.tag), strings.Join(capParts, ", "))
 		return tmp
 	case ir.ExprCallClosure:
-		clExpr := sc.emitExpr(e.Target, nil)
+		var clExpr string
+		if len(e.Args) > 0 {
+			clExpr = sc.emitOperand(e.Target, nil)
+		} else {
+			clExpr = sc.emitExpr(e.Target, nil)
+		}
 		ct := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Target))
 		args := []string{clExpr}
 		for i, a := range e.Args {
@@ -1331,7 +1243,11 @@ func (sc *fnScope) emitExpr(e *ir.Expr, hint *ir.Type) string {
 			if ct != nil && ct.Kind == ir.TypeClosure && i < len(ct.Params) {
 				ph = ct.Params[i]
 			}
-			args = append(args, sc.emitExpr(a, ph))
+			if i < len(e.Args)-1 {
+				args = append(args, sc.emitOperand(a, ph))
+			} else {
+				args = append(args, sc.emitExpr(a, ph))
+			}
 		}
 		tmp := sc.em.nextTemp("ccall")
 		sc.line("%s = _fari_call_closure(%s)", tmp, strings.Join(args, ", "))

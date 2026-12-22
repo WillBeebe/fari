@@ -1,14 +1,23 @@
 package emitjs
 
-const jsRuntimePrelude = jsRuntimeCore + "\n" + jsRuntimeData
+const jsRuntimePrelude = jsRuntimeCore + "\n" + jsRuntimeData + "\n" + jsRuntimeJsonAndValidate
 
 const jsRuntimeCore = `const _FARI_BRAND = Symbol("fari.brand");
+const _FARI_VARIANT = Symbol("fari.variant");
 function _fariBrand(kind, obj) {
   Object.defineProperty(obj, _FARI_BRAND, { value: kind });
   return obj;
 }
 function _fariBrandOf(v) {
   return (v !== null && typeof v === "object") ? v[_FARI_BRAND] : undefined;
+}
+function _fariChoiceBrand(vname, obj) {
+  Object.defineProperty(obj, _FARI_VARIANT, { value: vname });
+  return _fariBrand("choice", obj);
+}
+function _fariChoiceVariant(v) {
+  if (v === null || typeof v !== "object") return undefined;
+  return typeof v[_FARI_VARIANT] === "string" ? v[_FARI_VARIANT] : v.tag;
 }
 
 export class FariRuntimeError extends Error {
@@ -147,11 +156,18 @@ function _fariIntMul(kind, a, b, pol) { return _fariFitInt(kind, _fariAsBigInt(k
 function _fariIntDiv(kind, a, b, pol) {
   const ba = _fariAsBigInt(kind, a), bb = _fariAsBigInt(kind, b);
   if (bb === 0n) _fariFail("F5-DIV-ZERO", "division by zero");
+  if (pol === "exact" && (ba % bb) !== 0n) {
+    _fariFail("F5-ARITH-OVERFLOW", "inexact integer division under exact policy");
+  }
   return _fariFitInt(kind, ba / bb, pol);
 }
 function _fariIntMod(kind, a, b, pol) {
   const ba = _fariAsBigInt(kind, a), bb = _fariAsBigInt(kind, b);
   if (bb === 0n) _fariFail("F5-DIV-ZERO", "modulo by zero");
+  const lim = _FARI_INT_LIMITS[kind];
+  if (lim && lim.signed && ba === lim.min && bb === -1n && pol !== "saturating") {
+    return _fariFitInt(kind, 0n, pol);
+  }
   return _fariFitInt(kind, ba % bb, pol);
 }
 function _fariIntNeg(kind, a, pol) {
@@ -198,7 +214,28 @@ function _fariFloatGuard(x, nanPol, infPol) {
     if (infPol === "reject") _fariFail("F5-FLOAT", "Infinity rejected by Float64Policy");
     return x;
   }
-  return Object.is(x, -0) ? 0 : x;
+  return x;
+}
+function _fariFloatDiv(a, b, nanPol, infPol) {
+  const fa = _fariFloatGuard(a, nanPol, infPol);
+  const fb = _fariFloatGuard(b, nanPol, infPol);
+  if (fb === 0) {
+    if (infPol === "reject" || (fa === 0 && nanPol === "reject")) {
+      _fariFail("F5-DIV-ZERO", "Float64 division by zero rejected under policy");
+    }
+  }
+  return _fariFloatGuard(fa / fb, nanPol, infPol);
+}
+function _fariFloatRel(op, a, b, nanPol) {
+  if (typeof a !== "number" || typeof b !== "number") _fariFail("F5-TYPE", "expected float64");
+  const aNaN = Number.isNaN(a), bNaN = Number.isNaN(b);
+  if (aNaN || bNaN) {
+    if (nanPol === "allow") return op === "!=";
+    if (nanPol === "reject") _fariFail("F5-FLOAT", "NaN rejected in comparison under NaN=reject policy");
+    const c = (aNaN && bNaN) ? 0 : (aNaN ? 1 : -1);
+    return op === "==" ? c === 0 : op === "!=" ? c !== 0 : op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0;
+  }
+  return op === "==" ? a === b : op === "!=" ? a !== b : op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : a >= b;
 }
 
 // --- Fixed-point exact decimal arithmetic ---
@@ -207,7 +244,7 @@ function _fariPow10(n) {
   for (let i = 0; i < n; i++) r *= 10n;
   return r;
 }
-function _fariDivRound(num, den, rounding) {
+function _fariDivRound(num, den, rounding, pol) {
   if (den === 0n) _fariFail("F5-DIV-ZERO", "fixed division by zero");
   const neg = (num < 0n) !== (den < 0n);
   const anum = num < 0n ? -num : num;
@@ -215,6 +252,9 @@ function _fariDivRound(num, den, rounding) {
   let q = anum / aden;
   const rem = anum % aden;
   if (rem === 0n) return neg ? -q : q;
+  if (pol === "exact") {
+    _fariFail("F5-ARITH-OVERFLOW", "inexact fixed/cast arithmetic under exact policy");
+  }
   const twice = rem * 2n;
   let inc = false;
   if (rounding === "half_up") {
@@ -230,15 +270,113 @@ function _fariDivRound(num, den, rounding) {
   return neg ? -q : q;
 }
 function _fariFixedMake(val, scale, precision, pol) {
-  const bound = _fariPow10(precision) - 1n;
-  if (val < -bound || val > bound) {
+  let minB = -9223372036854775808n;
+  let maxB = 9223372036854775807n;
+  if (precision > 0) {
+    const pb = _fariPow10(precision) - 1n;
+    if (-pb > minB) minB = -pb;
+    if (pb < maxB) maxB = pb;
+  }
+  if (val < minB || val > maxB) {
     if (pol === "saturating") {
-      val = val < -bound ? -bound : bound;
+      val = val < minB ? minB : maxB;
     } else {
       _fariFail("F5-ARITH-OVERFLOW", "Fixed precision overflow");
     }
   }
   return _fariBrand("fixed", { kind: "fixed", value: val, scale, precision });
+}
+function _fariFixedToDecimal(f) {
+  const neg = f.value < 0n;
+  const av = (neg ? -f.value : f.value).toString();
+  if (f.scale === 0) return (neg ? "-" : "") + av;
+  const pad = av.padStart(f.scale + 1, "0");
+  const split = pad.length - f.scale;
+  return (neg ? "-" : "") + pad.slice(0, split) + "." + pad.slice(split);
+}
+function _fariFixedFromDecimalStr(lex, scale, precision, rounding, pol) {
+  const m = /^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(String(lex).trim());
+  if (!m) _fariFail("F5-JSON", "invalid decimal number: " + lex);
+  const neg = m[1] === "-";
+  const digits = m[2] + (m[3] || "");
+  let exp10 = -(m[3] ? m[3].length : 0) + (m[4] ? parseInt(m[4], 10) : 0) + scale;
+  let num = BigInt(digits);
+  if (neg) num = -num;
+  let den = 1n;
+  if (exp10 >= 0) {
+    num *= _fariPow10(exp10);
+  } else {
+    den = _fariPow10(-exp10);
+  }
+  const q = _fariDivRound(num, den, rounding || "half_even", pol || "checked");
+  return _fariFixedMake(q, scale, precision, pol || "checked");
+}
+const _FARI_F64_BUF = new ArrayBuffer(8);
+const _FARI_F64_VIEW = new DataView(_FARI_F64_BUF);
+function _fariFloatToRat(x) {
+  if (typeof x !== "number" || !Number.isFinite(x)) {
+    _fariFail("F5-FLOAT", "non-finite Float64 cannot be cast cleanly");
+  }
+  if (x === 0) return [0n, 1n];
+  _FARI_F64_VIEW.setFloat64(0, x, false);
+  const bits = _FARI_F64_VIEW.getBigUint64(0, false);
+  const neg = (bits >> 63n) !== 0n;
+  const expBits = Number((bits >> 52n) & 0x7ffn);
+  const fracBits = bits & 0xfffffffffffffn;
+  let mant, exp;
+  if (expBits === 0) {
+    mant = fracBits;
+    exp = -1074;
+  } else {
+    mant = (1n << 52n) | fracBits;
+    exp = expBits - 1075;
+  }
+  let num = neg ? -mant : mant;
+  let den = 1n;
+  if (exp >= 0) num <<= BigInt(exp);
+  else den <<= BigInt(-exp);
+  return [num, den];
+}
+function _fariCastNumeric(val, srcKind, dstKind, scale, precision, rounding, pol, nanPol, infPol) {
+  let num, den;
+  if (srcKind === "Float64" || (typeof val === "number" && (srcKind === "" || !_FARI_INT_LIMITS[srcKind]))) {
+    if (dstKind === "Float64") return _fariFloatGuard(val, nanPol || "reject", infPol || "reject");
+    [num, den] = _fariFloatToRat(val);
+  } else if (srcKind === "Fixed" || (val !== null && typeof val === "object" && _fariBrandOf(val) === "fixed")) {
+    num = val.value;
+    den = _fariPow10(val.scale);
+  } else if (typeof val === "bigint") {
+    num = val;
+    den = 1n;
+  } else if (typeof val === "number") {
+    if (!Number.isFinite(val) || !Number.isInteger(val)) _fariFail("F5-TYPE", "expected integer value in cast");
+    num = BigInt(val);
+    den = 1n;
+  } else {
+    _fariFail("F5-TYPE", "cannot cast non-numeric value to " + dstKind);
+  }
+  const rm = rounding || "half_even";
+  const policy = pol || "checked";
+  if (_FARI_INT_LIMITS[dstKind]) {
+    const q = _fariDivRound(num, den, rm, policy);
+    return _fariFitInt(dstKind, q, policy);
+  }
+  if (dstKind === "Fixed") {
+    const q = _fariDivRound(num * _fariPow10(scale), den, rm, policy);
+    return _fariFixedMake(q, scale, precision, policy);
+  }
+  if (dstKind === "Float64") {
+    let f;
+    if (den === 1n) {
+      f = Number(num);
+    } else if (srcKind === "Fixed" || (val !== null && typeof val === "object" && _fariBrandOf(val) === "fixed")) {
+      f = Number(_fariFixedToDecimal(val));
+    } else {
+      f = Number(num) / Number(den);
+    }
+    return _fariFloatGuard(f, nanPol || "reject", infPol || "reject");
+  }
+  _fariFail("F5-TYPE", "unsupported numeric cast target " + dstKind);
 }
 function _fariFixedAdd(a, b, rounding, pol) {
   return _fariFixedMake(a.value + b.value, a.scale, a.precision, pol);
@@ -247,12 +385,12 @@ function _fariFixedSub(a, b, rounding, pol) {
   return _fariFixedMake(a.value - b.value, a.scale, a.precision, pol);
 }
 function _fariFixedMul(a, b, rounding, pol) {
-  const scaled = _fariDivRound(a.value * b.value, _fariPow10(a.scale), rounding);
+  const scaled = _fariDivRound(a.value * b.value, _fariPow10(a.scale), rounding, pol);
   return _fariFixedMake(scaled, a.scale, a.precision, pol);
 }
 function _fariFixedDiv(a, b, rounding, pol) {
   if (b.value === 0n) _fariFail("F5-DIV-ZERO", "Fixed division by zero");
-  const scaled = _fariDivRound(a.value * _fariPow10(a.scale), b.value, rounding);
+  const scaled = _fariDivRound(a.value * _fariPow10(a.scale), b.value, rounding, pol);
   return _fariFixedMake(scaled, a.scale, a.precision, pol);
 }
 function _fariFixedMod(a, b, pol) {
@@ -294,6 +432,9 @@ function _fariTimeAdd(ts, dur) {
   return _fariTimeMake("timestamp", ts.value + delta, ts.unit);
 }
 function _fariTimeSub(ts, dur) {
+  if (dur && dur.kind === "timestamp") {
+    return _fariTimeDiff(ts, dur, ts.unit);
+  }
   const delta = _fariScaleUnit(dur.value, dur.unit, ts.unit);
   return _fariTimeMake("timestamp", ts.value - delta, ts.unit);
 }
@@ -326,7 +467,19 @@ function _fariDurationSub(a, b) {
 function _fariDurationMul(d, k) {
   return _fariTimeMake("duration", d.value * _fariAsBigInt("Int64", k), d.unit);
 }
+function _fariDurationNeg(d, pol) {
+  return _fariTimeMake("duration", _fariIntNeg("Int64", d.value, pol), d.unit);
+}
+function _fariDurationAbs(d, pol) {
+  return _fariTimeMake("duration", _fariIntAbs("Int64", d.value, pol), d.unit);
+}
 function _fariDurationDiv(d, k) {
+  if (k !== null && typeof k === "object" && k.kind === "duration") {
+    if (k.value === 0n) _fariFail("F5-DIV-ZERO", "duration division by zero");
+    const rhs = _fariScaleUnit(k.value, k.unit, d.unit);
+    if (rhs === 0n) _fariFail("F5-DIV-ZERO", "duration division by zero");
+    return _fariFitInt("Int64", d.value / rhs, "checked");
+  }
   const bk = _fariAsBigInt("Int64", k);
   if (bk === 0n) _fariFail("F5-DIV-ZERO", "duration division by zero");
   return _fariTimeMake("duration", d.value / bk, d.unit);
@@ -412,6 +565,16 @@ function _fariCmp(a, b) {
     if (ba === "json" && bb === "json") {
       if (a.kind !== b.kind) return _fariCmpStr(a.kind, b.kind);
       if (a.kind === "object") return _fariCmp(a.entries, b.entries);
+      if (a.kind === "number") {
+        const ra = typeof a.raw === "string" ? a.raw : String(a.value);
+        const rb = typeof b.raw === "string" ? b.raw : String(b.value);
+        if (/^-?[0-9]+$/.test(ra) && /^-?[0-9]+$/.test(rb)) {
+          const ia = BigInt(ra), ib = BigInt(rb);
+          return ia < ib ? -1 : ia > ib ? 1 : 0;
+        }
+        const c = _fariCmp(a.value, b.value);
+        return c !== 0 ? c : _fariCmpStr(ra, rb);
+      }
       return _fariCmp(a.value, b.value);
     }
     if (ba === "choice" && bb === "choice") {
@@ -526,8 +689,9 @@ function _fariCmpTyped(schema, a, b) {
       return 0;
     }
     case "Choice": {
-      const va = s.variants.find((v) => v.name === a.tag);
-      const vb = s.variants.find((v) => v.name === b.tag);
+      const na = _fariChoiceVariant(a), nb = _fariChoiceVariant(b);
+      const va = s.variants.find((v) => v.name === na);
+      const vb = s.variants.find((v) => v.name === nb);
       const ta = va ? va.tag : (typeof a.__tag === "number" ? a.__tag : 0);
       const tb = vb ? vb.tag : (typeof b.__tag === "number" ? b.__tag : 0);
       if (ta !== tb) return ta < tb ? -1 : 1;

@@ -1,9 +1,10 @@
 package emitpy
 
-const pyRuntimePrelude = pyRuntimeCore + "\n" + pyRuntimeData
+const pyRuntimePrelude = pyRuntimeCore + "\n" + pyRuntimeData + "\n" + pyRuntimeJsonAndValidate
 
 const pyRuntimeCore = `from __future__ import annotations
 from dataclasses import dataclass, field, is_dataclass, replace
+from fractions import Fraction
 from typing import Any, Callable, Generic, Literal, Never, TypeAlias, TypeVar
 import json
 import math
@@ -128,6 +129,7 @@ class FariJsonValue:
     kind: str
     value: Any = None
     entries: tuple[tuple[str, Any], ...] = ()
+    raw: str = ""
 
 
 @dataclass(frozen=True)
@@ -154,6 +156,15 @@ _FARI_INT_LIMITS: dict[str, tuple[int, bool, int, int]] = {
     "UInt32": (32, False, 0,          (1 << 32) - 1),
     "UInt64": (64, False, 0,          (1 << 64) - 1),
 }
+
+
+def _fari_utf8_encode(s: Any) -> bytes:
+    if not isinstance(s, str):
+        _fari_fail("F5-TYPE", f"expected str, got {type(s).__name__}")
+    try:
+        return s.encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        _fari_fail("F5-UTF8", "invalid UTF-8 surrogate in string")
 
 
 def _fari_as_int(kind: str, v: Any) -> int:
@@ -201,6 +212,8 @@ def _fari_int_div(kind: str, a: Any, b: Any, pol: str) -> int:
     ia, ib = _fari_as_int(kind, a), _fari_as_int(kind, b)
     if ib == 0:
         _fari_fail("F5-DIV-ZERO", "division by zero")
+    if pol == "exact" and _fari_trunc_mod(ia, ib) != 0:
+        _fari_fail("F5-ARITH-OVERFLOW", "inexact integer division under exact policy")
     return _fari_fit_int(kind, _fari_trunc_div(ia, ib), pol)
 
 
@@ -281,11 +294,49 @@ def _fari_float_guard(x: Any, nan_pol: str, inf_pol: str) -> float:
         if inf_pol == "reject":
             _fari_fail("F5-FLOAT", "Infinity rejected by Float64Policy")
         return fx
-    return 0.0 if fx == 0.0 else fx
+    return fx
+
+
+def _fari_float_div(a: Any, b: Any, nan_pol: str, inf_pol: str) -> float:
+    fa = _fari_float_guard(a, nan_pol, inf_pol)
+    fb = _fari_float_guard(b, nan_pol, inf_pol)
+    if fb == 0.0:
+        if inf_pol == "reject" or (fa == 0.0 and nan_pol == "reject"):
+            _fari_fail("F5-DIV-ZERO", "Float64 division by zero rejected under policy")
+        if fa == 0.0 or math.isnan(fa):
+            return _fari_float_guard(float("nan"), nan_pol, inf_pol)
+        neg = math.copysign(1.0, fa) * math.copysign(1.0, fb) < 0.0
+        return _fari_float_guard(float("-inf") if neg else float("inf"), nan_pol, inf_pol)
+    return _fari_float_guard(fa / fb, nan_pol, inf_pol)
+
+
+def _fari_float_rel(op: str, a: Any, b: Any, nan_pol: str) -> bool:
+    if isinstance(a, bool) or not isinstance(a, (int, float)) or isinstance(b, bool) or not isinstance(b, (int, float)):
+        _fari_fail("F5-TYPE", "expected float64")
+    fa, fb = float(a), float(b)
+    a_nan, b_nan = math.isnan(fa), math.isnan(fb)
+    if a_nan or b_nan:
+        if nan_pol == "allow":
+            return op == "!="
+        if nan_pol == "reject":
+            _fari_fail("F5-FLOAT", "NaN rejected in comparison under NaN=reject policy")
+        c = 0 if (a_nan and b_nan) else (1 if a_nan else -1)
+        if op == "==": return c == 0
+        if op == "!=": return c != 0
+        if op == "<": return c < 0
+        if op == "<=": return c <= 0
+        if op == ">": return c > 0
+        return c >= 0
+    if op == "==": return fa == fb
+    if op == "!=": return fa != fb
+    if op == "<": return fa < fb
+    if op == "<=": return fa <= fb
+    if op == ">": return fa > fb
+    return fa >= fb
 
 
 # --- Fixed-point arithmetic ---
-def _fari_div_round(num: int, den: int, rounding: str) -> int:
+def _fari_div_round(num: int, den: int, rounding: str, pol: str = "checked") -> int:
     if den == 0:
         _fari_fail("F5-DIV-ZERO", "fixed division by zero")
     neg = (num < 0) ^ (den < 0)
@@ -293,6 +344,8 @@ def _fari_div_round(num: int, den: int, rounding: str) -> int:
     q, rem = divmod(anum, aden)
     if rem == 0:
         return -q if neg else q
+    if pol == "exact":
+        _fari_fail("F5-ARITH-OVERFLOW", "inexact fixed/cast arithmetic under exact policy")
     twice = rem * 2
     inc = False
     if rounding == "half_up":
@@ -309,13 +362,83 @@ def _fari_div_round(num: int, den: int, rounding: str) -> int:
 
 
 def _fari_fixed_make(val: int, scale: int, precision: int, pol: str) -> FariFixed:
-    bound = (10 ** precision) - 1
-    if val < -bound or val > bound:
+    min_b = -(1 << 63)
+    max_b = (1 << 63) - 1
+    if precision > 0:
+        pb = (10 ** precision) - 1
+        if -pb > min_b:
+            min_b = -pb
+        if pb < max_b:
+            max_b = pb
+    if val < min_b or val > max_b:
         if pol == "saturating":
-            val = -bound if val < -bound else bound
+            val = min_b if val < min_b else max_b
         else:
             _fari_fail("F5-ARITH-OVERFLOW", "Fixed precision overflow")
     return FariFixed(value=val, scale=scale, precision=precision)
+
+
+def _fari_fixed_to_decimal(f: FariFixed) -> str:
+    neg = f.value < 0
+    av = str(abs(f.value))
+    if f.scale == 0:
+        return ("-" if neg else "") + av
+    pad = av.zfill(f.scale + 1)
+    split = len(pad) - f.scale
+    return ("-" if neg else "") + pad[:split] + "." + pad[split:]
+
+
+def _fari_fixed_from_decimal_str(lex: str, scale: int, precision: int, rounding: str, pol: str) -> FariFixed:
+    try:
+        frac = Fraction(lex.strip())
+    except Exception:
+        _fari_fail("F5-JSON", f"invalid decimal number: {lex}")
+    q = _fari_div_round(frac.numerator * (10 ** scale), frac.denominator, rounding or "half_even", pol or "checked")
+    return _fari_fixed_make(q, scale, precision, pol or "checked")
+
+
+def _fari_cast_numeric(
+    val: Any, src_kind: str, dst_kind: str, scale: int, precision: int,
+    rounding: str, pol: str, nan_pol: str, inf_pol: str,
+) -> Any:
+    if isinstance(val, bool):
+        _fari_fail("F5-TYPE", f"cannot cast bool to {dst_kind}")
+    if src_kind == "Float64" or isinstance(val, float):
+        if not isinstance(val, (int, float)):
+            _fari_fail("F5-TYPE", f"expected Float64, got {type(val).__name__}")
+        fval = float(val)
+        if dst_kind == "Float64":
+            return _fari_float_guard(fval, nan_pol or "reject", inf_pol or "reject")
+        if not math.isfinite(fval):
+            _fari_fail("F5-FLOAT", "non-finite Float64 cannot be cast cleanly")
+        frac = Fraction(fval)
+        num, den = frac.numerator, frac.denominator
+    elif src_kind == "Fixed" or isinstance(val, FariFixed):
+        if not isinstance(val, FariFixed):
+            _fari_fail("F5-TYPE", f"expected Fixed, got {type(val).__name__}")
+        num, den = val.value, 10 ** val.scale
+    elif isinstance(val, int):
+        num, den = val, 1
+    else:
+        _fari_fail("F5-TYPE", f"cannot cast non-numeric {type(val).__name__} to {dst_kind}")
+
+    rm = rounding or "half_even"
+    policy = pol or "checked"
+    if dst_kind in _FARI_INT_LIMITS:
+        q = _fari_div_round(num, den, rm, policy)
+        return _fari_fit_int(dst_kind, q, policy)
+    if dst_kind == "Fixed":
+        q = _fari_div_round(num * (10 ** scale), den, rm, policy)
+        return _fari_fixed_make(q, scale, precision, policy)
+    if dst_kind == "Float64":
+        if den == 1:
+            f = float(num)
+        elif isinstance(val, FariFixed):
+            f = float(_fari_fixed_to_decimal(val))
+        else:
+            f = float(Fraction(num, den))
+        return _fari_float_guard(f, nan_pol or "reject", inf_pol or "reject")
+    _fari_fail("F5-TYPE", f"unsupported numeric cast target {dst_kind}")
 
 
 def _fari_fixed_add(a: FariFixed, b: FariFixed, rounding: str, pol: str) -> FariFixed:
@@ -327,14 +450,14 @@ def _fari_fixed_sub(a: FariFixed, b: FariFixed, rounding: str, pol: str) -> Fari
 
 
 def _fari_fixed_mul(a: FariFixed, b: FariFixed, rounding: str, pol: str) -> FariFixed:
-    scaled = _fari_div_round(a.value * b.value, 10 ** a.scale, rounding)
+    scaled = _fari_div_round(a.value * b.value, 10 ** a.scale, rounding, pol)
     return _fari_fixed_make(scaled, a.scale, a.precision, pol)
 
 
 def _fari_fixed_div(a: FariFixed, b: FariFixed, rounding: str, pol: str) -> FariFixed:
     if b.value == 0:
         _fari_fail("F5-DIV-ZERO", "Fixed division by zero")
-    scaled = _fari_div_round(a.value * (10 ** a.scale), b.value, rounding)
+    scaled = _fari_div_round(a.value * (10 ** a.scale), b.value, rounding, pol)
     return _fari_fixed_make(scaled, a.scale, a.precision, pol)
 
 
@@ -380,7 +503,9 @@ def _fari_time_add(ts: FariTimestamp, dur: FariDuration) -> FariTimestamp:
     return _fari_time_make("timestamp", ts.value + delta, ts.unit)
 
 
-def _fari_time_sub(ts: FariTimestamp, dur: FariDuration) -> FariTimestamp:
+def _fari_time_sub(ts: FariTimestamp, dur: FariTimestamp | FariDuration) -> FariTimestamp | FariDuration:
+    if isinstance(dur, FariTimestamp):
+        return _fari_time_diff(ts, dur, ts.unit)
     delta = _fari_scale_unit(dur.value, dur.unit, ts.unit)
     return _fari_time_make("timestamp", ts.value - delta, ts.unit)
 
@@ -421,7 +546,22 @@ def _fari_duration_mul(d: FariDuration, k: int) -> FariDuration:
     return _fari_time_make("duration", d.value * _fari_as_int("Int64", k), d.unit)
 
 
-def _fari_duration_div(d: FariDuration, k: int) -> FariDuration:
+def _fari_duration_neg(d: FariDuration, pol: str) -> FariDuration:
+    return _fari_time_make("duration", _fari_int_neg("Int64", d.value, pol), d.unit)
+
+
+def _fari_duration_abs(d: FariDuration, pol: str) -> FariDuration:
+    return _fari_time_make("duration", _fari_int_abs("Int64", d.value, pol), d.unit)
+
+
+def _fari_duration_div(d: FariDuration, k: int | FariDuration) -> FariDuration | int:
+    if isinstance(k, FariDuration):
+        if k.value == 0:
+            _fari_fail("F5-DIV-ZERO", "duration division by zero")
+        rhs = _fari_scale_unit(k.value, k.unit, d.unit)
+        if rhs == 0:
+            _fari_fail("F5-DIV-ZERO", "duration division by zero")
+        return _fari_fit_int("Int64", _fari_trunc_div(d.value, rhs), "checked")
     bk = _fari_as_int("Int64", k)
     if bk == 0:
         _fari_fail("F5-DIV-ZERO", "duration division by zero")
@@ -499,6 +639,14 @@ def _fari_cmp(a: Any, b: Any) -> int:
             return -1 if a.kind < b.kind else 1
         if a.kind == "object":
             return _fari_cmp(a.entries, b.entries)
+        if a.kind == "number":
+            ra = a.raw or str(a.value)
+            rb = b.raw or str(b.value)
+            if re.fullmatch(r"-?[0-9]+", ra) and re.fullmatch(r"-?[0-9]+", rb):
+                ia, ib = int(ra, 10), int(rb, 10)
+                return -1 if ia < ib else (1 if ia > ib else 0)
+            c = _fari_cmp(a.value, b.value)
+            return c if c != 0 else (-1 if ra < rb else (1 if ra > rb else 0))
         return _fari_cmp(a.value, b.value)
     if is_dataclass(a) and is_dataclass(b):
         ta = getattr(a, "__fari_tag__", None)

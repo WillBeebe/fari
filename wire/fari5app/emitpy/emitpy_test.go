@@ -277,17 +277,17 @@ exact64 = M.consecutive_healthy_fold([H() for _ in range(64)], 0)
 err65 = bool(expect_err("F5-BOUND", lambda: M.prefix_healthy_fold([H(), H(), H(), F("stop")] + [H() for _ in range(61)], 0)))
 err_overflow = bool(expect_err("F5-ARITH-OVERFLOW", lambda: M.consecutive_healthy_fold([H(), H()], 126)))
 good_json = json.dumps([
-    {"status": {"tag": "Healthy"}, "score": 1},
-    {"status": {"tag": "Healthy"}, "score": 1},
-    {"status": {"tag": "Healthy"}, "score": 1},
-    {"status": {"tag": "Fault", "reason": "ok"}, "score": 0},
+    {"status": {"variant": "Healthy"}, "score": 1},
+    {"status": {"variant": "Healthy"}, "score": 1},
+    {"status": {"variant": "Healthy"}, "score": 1},
+    {"status": {"variant": "Fault", "reason": "ok"}, "score": 0},
 ])
 bad_suffix_json = json.dumps([
-    {"status": {"tag": "Healthy"}, "score": 1},
-    {"status": {"tag": "Healthy"}, "score": 1},
-    {"status": {"tag": "Healthy"}, "score": 1},
-    {"status": {"tag": "Fault", "reason": "early"}, "score": 0},
-    {"status": {"tag": "CorruptBadTag"}, "score": 9},
+    {"status": {"variant": "Healthy"}, "score": 1},
+    {"status": {"variant": "Healthy"}, "score": 1},
+    {"status": {"variant": "Healthy"}, "score": 1},
+    {"status": {"variant": "Fault", "reason": "early"}, "score": 0},
+    {"status": {"variant": "CorruptBadTag"}, "score": 9},
 ])
 rg = M.parse_and_prefix_fold(good_json, 0)
 rb = M.parse_and_prefix_fold(bad_suffix_json, 0)

@@ -306,7 +306,6 @@ function _fariArenaAlloc(ar, elem, shape, errVal) {
   const next = _fariBrand("arena", { kind: "arena", name: ar.name, max: ar.max, items: ar.items.concat([elem]) });
   if (shape === "pair_result") return [next, _fariOk(ref)];
   if (shape === "result_pair") return _fariOk([next, ref]);
-  ar.items.push(elem);
   return _fariOk(ref);
 }
 function _fariArenaGet(ar, ref) {
@@ -351,10 +350,16 @@ function _fariStrScalarAt(s, idx, mode, errVal) {
 }
 function _fariStrByteSlice(s, sIdx, eIdx, outMax, mode, errVal) {
   const b = _fariUtf8Encode(s);
-  const lo = _fariIdx(sIdx, "byte_slice"), hi = _fariIdx(eIdx, "byte_slice");
-  if (lo < 0 || hi < lo || hi > b.length || (outMax > 0 && hi - lo > outMax)) {
+  let lo = _fariIdx(sIdx, "byte_slice"), hi = _fariIdx(eIdx, "byte_slice");
+  if (lo < 0 || hi < lo) {
     if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "byte_slice out of bounds [" + lo + ":" + hi + "]");
+    _fariFail("F5-BOUND", "byte_slice inverted range [" + lo + ":" + hi + "]");
+  }
+  if (lo > b.length) lo = b.length;
+  if (hi > b.length) hi = b.length;
+  if (outMax > 0 && hi - lo > outMax) {
+    if (mode === "result") return _fariErr(errVal);
+    _fariFail("F5-BOUND", "byte_slice exceeds max bytes " + outMax);
   }
   const dec = _fariUtf8DecodeStrict(b.slice(lo, hi));
   if (dec === null) {
@@ -365,11 +370,13 @@ function _fariStrByteSlice(s, sIdx, eIdx, outMax, mode, errVal) {
 }
 function _fariStrScalarSlice(s, sIdx, eIdx, outMax, mode, errVal) {
   const sc = _fariScalars(s);
-  const lo = _fariIdx(sIdx, "scalar_slice"), hi = _fariIdx(eIdx, "scalar_slice");
-  if (lo < 0 || hi < lo || hi > sc.length) {
+  let lo = _fariIdx(sIdx, "scalar_slice"), hi = _fariIdx(eIdx, "scalar_slice");
+  if (lo < 0 || hi < lo) {
     if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "scalar_slice out of bounds [" + lo + ":" + hi + "]");
+    _fariFail("F5-BOUND", "scalar_slice inverted range [" + lo + ":" + hi + "]");
   }
+  if (lo > sc.length) lo = sc.length;
+  if (hi > sc.length) hi = sc.length;
   const sub = String.fromCodePoint(...sc.slice(lo, hi));
   if (outMax > 0 && _fariUtf8Encode(sub).length > outMax) {
     if (mode === "result") return _fariErr(errVal);
@@ -377,13 +384,38 @@ function _fariStrScalarSlice(s, sIdx, eIdx, outMax, mode, errVal) {
   }
   return mode === "result" ? _fariOk(sub) : sub;
 }
-function _fariStrSplit(s, sep, maxSeq, maxElemBytes) {
-  const parts = sep === "" ? _fariScalars(s).map((cp) => String.fromCodePoint(cp)) : s.split(sep);
-  if (maxSeq > 0 && parts.length > maxSeq) _fariFail("F5-BOUND", "str_split exceeds max elements");
-  if (maxElemBytes > 0) {
-    for (const p of parts) if (_fariUtf8Encode(p).length > maxElemBytes) _fariFail("F5-BOUND", "str_split element exceeds max bytes");
+function _fariIsTrimSpace(c) {
+  return (c >= 0x09 && c <= 0x0d) || c === 0x20 || c === 0x85 || c === 0xa0 ||
+    c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 ||
+    c === 0x202f || c === 0x205f || c === 0x3000;
+}
+function _fariStrTrim(s, outMax, mode, errVal) {
+  _fariUtf8Encode(s);
+  let lo = 0, hi = s.length;
+  while (lo < hi && _fariIsTrimSpace(s.charCodeAt(lo))) lo++;
+  while (hi > lo && _fariIsTrimSpace(s.charCodeAt(hi - 1))) hi--;
+  const res = s.slice(lo, hi);
+  if (outMax > 0 && _fariUtf8Encode(res).length > outMax) {
+    if (mode === "result") return _fariErr(errVal);
+    _fariFail("F5-BOUND", "str_trim exceeds max bytes " + outMax);
   }
-  return parts;
+  return mode === "result" ? _fariOk(res) : res;
+}
+function _fariStrSplit(s, sep, maxSeq, maxElemBytes, mode, errVal) {
+  const parts = sep === "" ? _fariScalars(s).map((cp) => String.fromCodePoint(cp)) : s.split(sep);
+  if (maxSeq > 0 && parts.length > maxSeq) {
+    if (mode === "result") return _fariErr(errVal);
+    _fariFail("F5-BOUND", "str_split exceeds max elements");
+  }
+  if (maxElemBytes > 0) {
+    for (const p of parts) {
+      if (_fariUtf8Encode(p).length > maxElemBytes) {
+        if (mode === "result") return _fariErr(errVal);
+        _fariFail("F5-BOUND", "str_split element exceeds max bytes");
+      }
+    }
+  }
+  return mode === "result" ? _fariOk(parts) : parts;
 }
 function _fariStrJoin(seq, sep, outMax, mode, errVal) {
   const joined = seq.join(sep);
@@ -416,10 +448,16 @@ function _fariBytesAt(b, idx, mode, errVal) {
   return b[i];
 }
 function _fariBytesSlice(b, sIdx, eIdx, outMax, mode, errVal) {
-  const lo = _fariIdx(sIdx, "bytes_slice"), hi = _fariIdx(eIdx, "bytes_slice");
-  if (lo < 0 || hi < lo || hi > b.length || (outMax > 0 && hi - lo > outMax)) {
+  let lo = _fariIdx(sIdx, "bytes_slice"), hi = _fariIdx(eIdx, "bytes_slice");
+  if (lo < 0 || hi < lo) {
     if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_slice out of bounds");
+    _fariFail("F5-BOUND", "bytes_slice inverted range");
+  }
+  if (lo > b.length) lo = b.length;
+  if (hi > b.length) hi = b.length;
+  if (outMax > 0 && hi - lo > outMax) {
+    if (mode === "result") return _fariErr(errVal);
+    _fariFail("F5-BOUND", "bytes_slice exceeds max bytes " + outMax);
   }
   const out = b.slice(lo, hi);
   return mode === "result" ? _fariOk(out) : out;
@@ -456,377 +494,120 @@ function _fariBytesHexDecode(s, outMax, errVal) {
 }
 
 // --- Bounded Regex helpers ---
-function _fariCheckRegexInput(s, maxInput) {
-  if (maxInput > 0 && _fariUtf8Encode(s).length > maxInput) {
+function _fariCheckRegexInput(s, maxInput, maxSteps, mode, errVal) {
+  const bl = _fariUtf8Encode(s).length;
+  if (maxInput > 0 && bl > maxInput) {
+    if (mode === "result") return false;
     _fariFail("F5-BOUND", "regex input exceeds max_input_bytes " + maxInput);
   }
+  if (maxSteps > 0 && (bl + 1) > maxSteps) {
+    if (mode === "result") return false;
+    _fariFail("F5-BOUND", "regex steps exceed max_steps " + maxSteps);
+  }
+  return true;
 }
-function _fariRegexMatch(pat, s, maxInput) {
-  _fariCheckRegexInput(s, maxInput);
+function _fariRegexMatch(pat, s, maxInput, maxSteps) {
+  _fariCheckRegexInput(s, maxInput, maxSteps, "plain", null);
   return new RegExp(pat, "u").test(s);
 }
-function _fariRegexFind(pat, s, maxInput) {
-  _fariCheckRegexInput(s, maxInput);
+function _fariRegexFind(pat, s, maxInput, maxSteps, outMax, mode, errVal) {
+  if (!_fariCheckRegexInput(s, maxInput, maxSteps, mode, errVal)) return _fariErr(errVal);
   const m = new RegExp(pat, "u").exec(s);
-  return m ? _fariSome(m[0]) : _fariNone();
+  if (!m) return mode === "result" ? _fariOk(_fariNone()) : _fariNone();
+  if (outMax > 0 && _fariUtf8Encode(m[0]).length > outMax) {
+    if (mode === "result") return _fariErr(errVal);
+    _fariFail("F5-BOUND", "regex_find match exceeds max bytes " + outMax);
+  }
+  const opt = _fariSome(m[0]);
+  return mode === "result" ? _fariOk(opt) : opt;
 }
-function _fariRegexCapture(pat, s, maxInput) {
-  _fariCheckRegexInput(s, maxInput);
+function _fariRegexCapture(pat, s, maxInput, maxSteps, seqMax, elemMax, wantOption, elemIsOpt, mode, errVal) {
+  if (!_fariCheckRegexInput(s, maxInput, maxSteps, mode, errVal)) return _fariErr(errVal);
   const m = new RegExp(pat, "u").exec(s);
-  if (!m) return _fariNone();
-  return _fariSome(m.slice(1).map((g) => (g === undefined ? "" : g)));
+  if (!m) {
+    const empty = wantOption ? _fariNone() : [];
+    return mode === "result" ? _fariOk(empty) : empty;
+  }
+  const rawGroups = Array.from(m);
+  if (seqMax > 0 && rawGroups.length > seqMax) {
+    if (mode === "result") return _fariErr(errVal);
+    _fariFail("F5-BOUND", "regex_capture groups exceed Seq max " + seqMax);
+  }
+  const groups = [];
+  for (const g of rawGroups) {
+    if (g === undefined) {
+      groups.push(elemIsOpt ? _fariNone() : "");
+      continue;
+    }
+    if (elemMax > 0 && _fariUtf8Encode(g).length > elemMax) {
+      if (mode === "result") return _fariErr(errVal);
+      _fariFail("F5-BOUND", "regex_capture group exceeds Utf8 max " + elemMax);
+    }
+    groups.push(elemIsOpt ? _fariSome(g) : g);
+  }
+  const out = wantOption ? _fariSome(groups) : groups;
+  return mode === "result" ? _fariOk(out) : out;
 }
-function _fariRegexReplace(pat, s, repl, maxInput, outMax, mode, errVal) {
-  _fariCheckRegexInput(s, maxInput);
-  const res = s.replace(new RegExp(pat, "gu"), repl);
+function _fariRegexReplace(pat, s, repl, maxInput, maxSteps, outMax, mode, errVal) {
+  if (!_fariCheckRegexInput(s, maxInput, maxSteps, mode, errVal)) return _fariErr(errVal);
+  _fariUtf8Encode(repl);
+  const isNameChar = /[\p{L}\p{N}_]/u;
+  const res = s.replace(new RegExp(pat, "gu"), (...args) => {
+    const whole = args[0];
+    const groups = args.slice(1, args.length - 2);
+    let named = null;
+    if (args.length > 3 && typeof args[args.length - 1] === "object" && args[args.length - 1] !== null) {
+      named = args[args.length - 1];
+      groups.pop();
+    }
+    const resolveGroup = (name) => {
+      if (named && Object.prototype.hasOwnProperty.call(named, name)) {
+        return named[name] || "";
+      }
+      if (/^[0-9]+$/.test(name)) {
+        const idx = parseInt(name, 10);
+        return idx === 0 ? whole : (groups[idx - 1] || "");
+      }
+      return "";
+    };
+    let out = "";
+    for (let i = 0; i < repl.length; i++) {
+      if (repl[i] !== "$" || i + 1 >= repl.length) {
+        out += repl[i];
+        continue;
+      }
+      const nx = repl[i + 1];
+      if (nx === "$") { out += "$"; i++; continue; }
+      if (nx === "{") {
+        const end = repl.indexOf("}", i + 2);
+        if (end > i + 2) {
+          out += resolveGroup(repl.slice(i + 2, end));
+          i = end;
+          continue;
+        }
+        out += "$";
+        continue;
+      }
+      let j = i + 1;
+      while (j < repl.length) {
+        const cp = repl.codePointAt(j);
+        const ch = String.fromCodePoint(cp);
+        if (!isNameChar.test(ch)) break;
+        j += cp > 0xffff ? 2 : 1;
+      }
+      if (j > i + 1) {
+        out += resolveGroup(repl.slice(i + 1, j));
+        i = j - 1;
+        continue;
+      }
+      out += "$";
+    }
+    return out;
+  });
   if (outMax > 0 && _fariUtf8Encode(res).length > outMax) {
     if (mode === "result") return _fariErr(errVal);
     _fariFail("F5-BOUND", "regex_replace exceeds max bytes " + outMax);
   }
   return mode === "result" ? _fariOk(res) : res;
-}
-
-// --- Typed JSONValue, JsonPresence, Encode & Decode ---
-const _FARI_JSON_MISSING = Object.freeze(_fariBrand("json", { kind: "missing" }));
-const _FARI_JSON_NULL = Object.freeze(_fariBrand("json", { kind: "null" }));
-function _fariJsonLit(kind, val) {
-  if (kind === "missing") return _FARI_JSON_MISSING;
-  if (kind === "null") return _FARI_JSON_NULL;
-  if (kind === "object") {
-    const sorted = val.slice().sort((a, b) => _fariCmpStr(a[0], b[0]));
-    return _fariBrand("json", { kind: "object", entries: sorted });
-  }
-  return _fariBrand("json", { kind, value: val });
-}
-function _fariFromRawJson(raw, depth, maxDepth, nodesRef, maxNodes) {
-  nodesRef.count++;
-  if (maxDepth > 0 && depth > maxDepth) throw "json max depth exceeded";
-  if (maxNodes > 0 && nodesRef.count > maxNodes) throw "json max nodes exceeded";
-  if (raw === null) return _FARI_JSON_NULL;
-  if (typeof raw === "boolean") return _fariBrand("json", { kind: "bool", value: raw });
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw)) throw "non-finite JSON number";
-    return _fariBrand("json", { kind: "number", value: raw });
-  }
-  if (typeof raw === "string") return _fariBrand("json", { kind: "string", value: raw });
-  if (Array.isArray(raw)) {
-    return _fariBrand("json", { kind: "array", value: raw.map((el) => _fariFromRawJson(el, depth + 1, maxDepth, nodesRef, maxNodes)) });
-  }
-  if (typeof raw === "object") {
-    const entries = Object.keys(raw).sort(_fariCmpStr).map((k) => [k, _fariFromRawJson(raw[k], depth + 1, maxDepth, nodesRef, maxNodes)]);
-    return _fariBrand("json", { kind: "object", entries });
-  }
-  throw "unsupported JSON value";
-}
-function _fariResolveSchema(sch) {
-  let cur = sch;
-  const seen = new Set();
-  while (cur && cur.kind === "Named") {
-    if (seen.has(cur.name)) _fariFail("F5-TYPE", "cyclic type schema " + cur.name);
-    seen.add(cur.name);
-    cur = _FARI_TYPES[cur.name];
-  }
-  return cur;
-}
-function _fariToJsonPlain(val, schema) {
-  const s = schema ? _fariResolveSchema(schema) : null;
-  if (_fariBrandOf(val) === "json") {
-    if (val.kind === "missing") return undefined;
-    if (val.kind === "null") return null;
-    if (val.kind === "bool" || val.kind === "number" || val.kind === "string") return val.value;
-    if (val.kind === "array") return val.value.map((el) => _fariToJsonPlain(el, null));
-    if (val.kind === "object") {
-      const obj = Object.create(null);
-      for (const [k, v] of val.entries) {
-        const pv = _fariToJsonPlain(v, null);
-        if (pv !== undefined) obj[k] = pv;
-      }
-      return obj;
-    }
-  }
-  if (!s) {
-    if (val === null || val === undefined) return null;
-    if (typeof val === "bigint") return val.toString();
-    if (val instanceof Uint8Array) return Array.from(val);
-    if (Array.isArray(val)) return val.map((x) => _fariToJsonPlain(x, null));
-    return val;
-  }
-  switch (s.kind) {
-    case "Unit": return null;
-    case "Bool": case "Int8": case "Int16": case "Int32": case "UInt8": case "UInt16": case "UInt32": case "Float64": case "Utf8":
-      return val;
-    case "Int64": case "UInt64":
-      return typeof val === "bigint" ? val.toString() : String(val);
-    case "Fixed":
-      return { value: val.value.toString(), scale: val.scale, precision: val.precision };
-    case "Timestamp": case "Duration":
-      return { value: val.value.toString(), unit: val.unit };
-    case "Bytes":
-      return _fariBytesHexEncode(val, 0, "plain", null);
-    case "Seq":
-      return val.map((x) => _fariToJsonPlain(x, s.elem));
-    case "Set": case "Queue":
-      return val.items.map((x) => _fariToJsonPlain(x, s.elem));
-    case "PQueue":
-      return val.items.map((x) => [_fariToJsonPlain(x.elem, s.elem), _fariToJsonPlain(x.prio, s.priority)]);
-    case "Map":
-      return val.entries.map(([k, v]) => [_fariToJsonPlain(k, s.key), _fariToJsonPlain(v, s.elem)]);
-    case "Option":
-      return val.tag === "some" ? _fariToJsonPlain(val.value, s.elem) : null;
-    case "Result":
-      return val.ok ? { ok: true, value: _fariToJsonPlain(val.value, s.elem) } : { ok: false, error: _fariToJsonPlain(val.error, s.err) };
-    case "JsonPresence":
-      if (val.state === "missing") return undefined;
-      if (val.state === "null") return null;
-      return _fariToJsonPlain(val.value, s.elem);
-    case "Tuple":
-      return s.elems.map((elS, i) => _fariToJsonPlain(val[i], elS));
-    case "Record": {
-      const obj = {};
-      const sorted = s.fields.slice().sort((a, b) => _fariCmpStr(a.jsonName, b.jsonName));
-      for (const f of sorted) {
-        const fv = val[f.name];
-        const fs = _fariResolveSchema(f.type);
-        if (fs && fs.kind === "JsonPresence" && fv && fv.state === "missing") {
-          continue;
-        }
-        if (f.omitIfMissing && fs && fs.kind === "Option" && (!fv || fv.tag !== "some")) {
-          continue;
-        }
-        const enc = _fariToJsonPlain(fv, f.type);
-        if (enc !== undefined) obj[f.jsonName] = enc;
-      }
-      return obj;
-    }
-    case "Choice": {
-      const vdef = s.variants.find((vd) => vd.name === val.tag);
-      const obj = { tag: val.tag };
-      if (vdef) {
-        const sorted = vdef.fields.slice().sort((a, b) => _fariCmpStr(a.jsonName, b.jsonName));
-        for (const f of sorted) {
-          const fv = val[f.name];
-          const enc = _fariToJsonPlain(fv, f.type);
-          if (enc !== undefined) obj[f.jsonName] = enc;
-        }
-      }
-      return obj;
-    }
-    default:
-      return _fariToJsonPlain(val, null);
-  }
-}
-function _fariJsonEncode(val, valSchema, targetKind, outMax, errVal) {
-  try {
-    const plain = _fariToJsonPlain(val, valSchema);
-    if (plain === undefined) return _fariErr(errVal);
-    const txt = JSON.stringify(plain);
-    const bytes = _fariUtf8Encode(txt);
-    if (outMax > 0 && bytes.length > outMax) return _fariErr(errVal);
-    return targetKind === "Bytes" ? _fariOk(bytes) : _fariOk(txt);
-  } catch (_) {
-    return _fariErr(errVal);
-  }
-}
-function _fariDecodeJsonAst(ast, schema) {
-  const s = _fariResolveSchema(schema);
-  if (!s) throw "unresolved target schema";
-  if (s.kind === "JsonValue") return ast;
-  if (s.kind === "JsonPresence") {
-    if (!ast || ast.kind === "missing") return _fariBrand("presence", { state: "missing" });
-    if (ast.kind === "null") return _fariBrand("presence", { state: "null" });
-    return _fariBrand("presence", { state: "value", value: _fariDecodeJsonAst(ast, s.elem) });
-  }
-  if (!ast || ast.kind === "missing") throw "missing required value";
-  switch (s.kind) {
-    case "Unit":
-      if (ast.kind !== "null") throw "expected null for Unit";
-      return null;
-    case "Bool":
-      if (ast.kind !== "bool") throw "expected bool";
-      return ast.value;
-    case "Int8": case "Int16": case "Int32": case "Int64":
-    case "UInt8": case "UInt16": case "UInt32": case "UInt64": {
-      let big;
-      if (ast.kind === "number") {
-        if (!Number.isInteger(ast.value)) throw "expected integer number";
-        big = BigInt(ast.value);
-      } else if (ast.kind === "string" && /^-?[0-9]+$/.test(ast.value)) {
-        big = BigInt(ast.value);
-      } else {
-        throw "expected integer JSON value";
-      }
-      return _fariFitInt(s.kind, big, "checked");
-    }
-    case "Float64":
-      if (ast.kind !== "number") throw "expected number";
-      return _fariFloatGuard(ast.value, s.nan, s.inf);
-    case "Utf8": {
-      if (ast.kind !== "string") throw "expected string";
-      const bl = _fariUtf8Encode(ast.value).length;
-      if (bl < s.min || (s.max > 0 && bl > s.max)) throw "string byte length out of bounds";
-      return ast.value;
-    }
-    case "Bytes": {
-      if (ast.kind === "string") {
-        const res = _fariBytesHexDecode(ast.value, s.max, "hex");
-        if (!res.ok) throw "invalid hex bytes";
-        if (res.value.length < s.min) throw "bytes shorter than min";
-        return res.value;
-      }
-      if (ast.kind === "array") {
-        if (ast.value.length < s.min || (s.max > 0 && ast.value.length > s.max)) throw "bytes length out of bounds";
-        const arr = new Uint8Array(ast.value.length);
-        for (let i = 0; i < ast.value.length; i++) {
-          const el = ast.value[i];
-          if (el.kind !== "number" || !Number.isInteger(el.value) || el.value < 0 || el.value > 255) throw "invalid byte element";
-          arr[i] = el.value;
-        }
-        return arr;
-      }
-      throw "expected bytes";
-    }
-    case "Fixed": {
-      if (ast.kind !== "object") throw "expected Fixed object";
-      const map = new Map(ast.entries);
-      const valNode = map.get("value");
-      if (!valNode || valNode.kind !== "string" || !/^-?[0-9]+$/.test(valNode.value)) throw "expected Fixed value";
-      return _fariFixedMake(BigInt(valNode.value), s.scale, s.precision, "checked");
-    }
-    case "Timestamp": case "Duration": {
-      if (ast.kind !== "object") throw "expected time object";
-      const map = new Map(ast.entries);
-      const valNode = map.get("value");
-      const unitNode = map.get("unit");
-      if (!valNode || valNode.kind !== "string" || !/^-?[0-9]+$/.test(valNode.value)) throw "expected time value";
-      const unit = unitNode && unitNode.kind === "string" ? unitNode.value : s.unit;
-      return _fariTimeMake(s.kind === "Timestamp" ? "timestamp" : "duration", _fariScaleUnit(BigInt(valNode.value), unit, s.unit), s.unit);
-    }
-    case "Option":
-      if (ast.kind === "null") return _fariNone();
-      return _fariSome(_fariDecodeJsonAst(ast, s.elem));
-    case "Result": {
-      if (ast.kind !== "object") throw "expected Result object";
-      const map = new Map(ast.entries);
-      const okN = map.get("ok");
-      if (!okN || okN.kind !== "bool") throw "expected Result.ok";
-      if (okN.value) return _fariOk(_fariDecodeJsonAst(map.get("value"), s.elem));
-      return _fariErr(_fariDecodeJsonAst(map.get("error"), s.err));
-    }
-    case "Seq": {
-      if (ast.kind !== "array") throw "expected JSON array for Seq";
-      if (ast.value.length < s.min || (s.max > 0 && ast.value.length > s.max)) throw "Seq length out of bounds";
-      return ast.value.map((el) => _fariDecodeJsonAst(el, s.elem));
-    }
-    case "Map": {
-      if (ast.kind !== "array") throw "expected JSON array of pairs for Map";
-      let m = _fariMapNew(s.max);
-      for (const item of ast.value) {
-        if (item.kind !== "array" || item.value.length !== 2) throw "expected [k,v] entry";
-        m = _fariMapPut(m, _fariDecodeJsonAst(item.value[0], s.key), _fariDecodeJsonAst(item.value[1], s.elem), s.max, "plain", null);
-      }
-      return m;
-    }
-    case "Set": {
-      if (ast.kind !== "array") throw "expected JSON array for Set";
-      let st = _fariSetNew(s.max);
-      for (const item of ast.value) st = _fariSetAdd(st, _fariDecodeJsonAst(item, s.elem), s.max, "plain", null);
-      return st;
-    }
-    case "Tuple": {
-      if (ast.kind !== "array" || ast.value.length !== s.elems.length) throw "expected Tuple array";
-      return s.elems.map((es, i) => _fariDecodeJsonAst(ast.value[i], es));
-    }
-    case "Record": {
-      if (ast.kind !== "object") throw "expected JSON object for Record";
-      const map = new Map(ast.entries);
-      const out = {};
-      for (const f of s.fields) {
-        const rawF = map.get(f.jsonName) || _FARI_JSON_MISSING;
-        const fs = _fariResolveSchema(f.type);
-        if (fs && fs.kind === "JsonPresence") {
-          out[f.name] = _fariDecodeJsonAst(rawF, f.type);
-        } else if (f.omitIfMissing && fs && fs.kind === "Option" && rawF.kind === "missing") {
-          out[f.name] = _fariNone();
-        } else {
-          if (rawF.kind === "missing") throw "missing field " + f.jsonName;
-          out[f.name] = _fariDecodeJsonAst(rawF, f.type);
-        }
-      }
-      return _fariBrand("record", out);
-    }
-    case "Choice": {
-      if (ast.kind !== "object") throw "expected JSON object for Choice";
-      const map = new Map(ast.entries);
-      const tagN = map.get("tag");
-      if (!tagN || tagN.kind !== "string") throw "missing Choice.tag";
-      const vdef = s.variants.find((vd) => vd.name === tagN.value);
-      if (!vdef) throw "unknown Choice variant " + tagN.value;
-      const out = { tag: vdef.name, __tag: vdef.tag };
-      for (const f of vdef.fields) {
-        const rawF = map.get(f.jsonName) || _FARI_JSON_MISSING;
-        const fs = _fariResolveSchema(f.type);
-        if (fs && fs.kind === "JsonPresence") {
-          out[f.name] = _fariDecodeJsonAst(rawF, f.type);
-        } else {
-          if (rawF.kind === "missing") throw "missing variant field " + f.jsonName;
-          out[f.name] = _fariDecodeJsonAst(rawF, f.type);
-        }
-      }
-      return _fariBrand("choice", out);
-    }
-    default:
-      throw "unsupported decode schema " + s.kind;
-  }
-}
-function _fariJsonDecode(input, targetSchema, errVal) {
-  try {
-    let txt = input;
-    if (input instanceof Uint8Array) {
-      txt = _fariUtf8DecodeStrict(input);
-      if (txt === null) return _fariErr(errVal);
-    }
-    const raw = JSON.parse(txt);
-    const s = _fariResolveSchema(targetSchema);
-    const maxD = s && s.kind === "JsonValue" ? (s.maxDepth || 0) : 0;
-    const maxN = s && s.kind === "JsonValue" ? (s.max || 0) : 0;
-    const ast = _fariFromRawJson(raw, 0, maxD, { count: 0 }, maxN);
-    return _fariOk(_fariDecodeJsonAst(ast, targetSchema));
-  } catch (_) {
-    return _fariErr(errVal);
-  }
-}
-function _fariJsonLookupField(val, field) {
-  if (_fariBrandOf(val) !== "json") _fariFail("F5-JSON", "expected JsonValue");
-  if (val.kind === "missing" || val.kind === "null") return _FARI_JSON_MISSING;
-  if (val.kind !== "object") _fariFail("F5-JSON", "json field lookup requires JSON object, got " + val.kind);
-  for (const [k, v] of val.entries) {
-    if (k === field) return v;
-  }
-  return _FARI_JSON_MISSING;
-}
-function _fariJsonPresenceOf(val, field, elemSchema) {
-  const target = field ? _fariJsonLookupField(val, field) : val;
-  if (_fariBrandOf(target) !== "json") _fariFail("F5-JSON", "expected JsonValue");
-  if (target.kind === "missing") return _fariBrand("presence", { state: "missing" });
-  if (target.kind === "null") return _fariBrand("presence", { state: "null" });
-  try {
-    const decoded = elemSchema ? _fariDecodeJsonAst(target, elemSchema) : target;
-    return _fariBrand("presence", { state: "value", value: decoded });
-  } catch (e) {
-    _fariFail("F5-JSON", String(e));
-  }
-}
-function _fariJsonGetField(val, field, outKind, elemSchema) {
-  const f = _fariJsonLookupField(val, field);
-  if (outKind === "JsonPresence") return _fariJsonPresenceOf(f, "", elemSchema);
-  if (outKind === "Option") {
-    if (f.kind === "missing" || f.kind === "null") return _fariNone();
-    try {
-      return _fariSome(elemSchema ? _fariDecodeJsonAst(f, elemSchema) : f);
-    } catch (e) {
-      _fariFail("F5-JSON", String(e));
-    }
-  }
-  return f;
 }
 `

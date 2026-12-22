@@ -448,7 +448,7 @@ print(JSON.stringify({
 	if got.OmitNone != `{"opt_keep":null,"opt_nested":null,"req":"ok"}` {
 		t.Fatalf("expected optOmit omitted and opt_nested=Some(None) kept as null, got %s", got.OmitNone)
 	}
-	if !strings.Contains(got.OmitSome, `"optOmit":"7"`) || !strings.Contains(got.OmitSome, `"opt_keep":"9"`) || strings.Contains(got.OmitSome, `"opt_nested"`) {
+	if !strings.Contains(got.OmitSome, `"optOmit":7`) || !strings.Contains(got.OmitSome, `"opt_keep":9`) || strings.Contains(got.OmitSome, `"opt_nested"`) {
 		t.Fatalf("unexpected OmitSome JSON: %s", got.OmitSome)
 	}
 	if !got.OmitDecOk || got.OmitDecTag != "none" {

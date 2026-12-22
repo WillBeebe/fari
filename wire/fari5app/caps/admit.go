@@ -384,6 +384,7 @@ func (c *admitCtx) checkType(t *ir.Type, sp ir.Span, owner string, seen map[stri
 	for _, v := range t.Variants {
 		c.checkIdent(v.Name, v.Span, "variant")
 		for _, f := range v.Fields {
+			c.checkIdent(f.Name, f.Span, "variant_field")
 			c.checkType(f.Type, f.Span, owner+"."+v.Name+"."+f.Name, seen)
 		}
 	}
@@ -405,16 +406,51 @@ func (c *admitCtx) checkType(t *ir.Type, sp ir.Span, owner string, seen map[stri
 	}
 }
 
+func (c *admitCtx) checkPattern(p *ir.Pattern, fallback ir.Span) {
+	if p == nil {
+		return
+	}
+	sp := p.Span
+	if sp.IsZero() {
+		sp = fallback
+	}
+	switch p.Kind {
+	case ir.PatWildcard, ir.PatVar, ir.PatConst, ir.PatRange, ir.PatTuple, ir.PatRecord, ir.PatChoice,
+		ir.PatSome, ir.PatNone, ir.PatOk, ir.PatErr:
+	case ir.PatJsonPresence:
+		c.requireFeature(FeatJsonCodec, sp, "json_presence pattern")
+	default:
+		c.reject(sp, "pattern kind %q is unsupported on target %s", p.Kind, c.spec.Target)
+	}
+	for _, s := range p.Sub {
+		c.checkPattern(s, sp)
+	}
+	for _, f := range p.Fields {
+		c.checkPattern(f.Pattern, sp)
+	}
+}
+
 func (c *admitCtx) checkStmtMeta(st *ir.Stmt) {
 	if st == nil {
 		return
 	}
 	c.checkType(st.Type, st.Span, "stmt."+string(st.Kind), map[string]bool{})
 	switch st.Kind {
+	case ir.StmtLet, ir.StmtAssign, ir.StmtExpr, ir.StmtReturn, ir.StmtIf, ir.StmtBreak, ir.StmtContinue:
+	case ir.StmtMatch:
+		for _, arm := range st.Arms {
+			armSp := arm.Span
+			if armSp.IsZero() {
+				armSp = st.Span
+			}
+			c.checkPattern(arm.Pattern, armSp)
+		}
 	case ir.StmtRepeat:
 		c.requireFeature(FeatBoundedLoops, st.Span, "repeat statement")
 	case ir.StmtDeferCompensate:
 		c.requireFeature(FeatCompensation, st.Span, "defer_compensate")
+	default:
+		c.reject(st.Span, "statement kind %q is unsupported on target %s", st.Kind, c.spec.Target)
 	}
 	for _, s := range st.Then {
 		c.checkStmtMeta(s)
@@ -451,19 +487,58 @@ func (c *admitCtx) checkExpr(e *ir.Expr) {
 	switch e.Kind {
 	case ir.ExprConst:
 		switch e.ConstKind {
+		case ir.ConstUnit, ir.ConstBool, ir.ConstInt, ir.ConstUInt, ir.ConstString, ir.ConstBytes:
 		case ir.ConstFloat64:
 			if !c.spec.AllowsType(ir.TypeFloat64) {
 				c.reject(e.Span, "type Float64 in constant is unsupported on target %s", c.spec.Target)
 			}
 			c.requireFeature(FeatFloat64Profile, e.Span, "Float64 constant")
 		case ir.ConstFixed:
+			if !c.spec.AllowsType(ir.TypeFixed) {
+				c.reject(e.Span, "type Fixed in constant is unsupported on target %s", c.spec.Target)
+			}
 			c.requireFeature(FeatFixedPoint, e.Span, "Fixed constant")
-		case ir.ConstTimestamp, ir.ConstDuration:
+		case ir.ConstTimestamp:
+			if !c.spec.AllowsType(ir.TypeTimestamp) {
+				c.reject(e.Span, "type Timestamp in constant is unsupported on target %s", c.spec.Target)
+			}
 			c.requireFeature(FeatTimeDuration, e.Span, string(e.ConstKind)+" constant")
+		case ir.ConstDuration:
+			if !c.spec.AllowsType(ir.TypeDuration) {
+				c.reject(e.Span, "type Duration in constant is unsupported on target %s", c.spec.Target)
+			}
+			c.requireFeature(FeatTimeDuration, e.Span, string(e.ConstKind)+" constant")
+		default:
+			c.reject(e.Span, "constant kind %q is unsupported on target %s", e.ConstKind, c.spec.Target)
+		}
+	case ir.ExprVar, ir.ExprMove, ir.ExprCopy, ir.ExprDrop, ir.ExprLet, ir.ExprBlock, ir.ExprIf,
+		ir.ExprReturn, ir.ExprTuple, ir.ExprTupleIndex, ir.ExprRecord, ir.ExprRecordUpdate, ir.ExprField,
+		ir.ExprChoice, ir.ExprOptionSome, ir.ExprOptionNone, ir.ExprOptionIsSome, ir.ExprOptionUnwrapOr,
+		ir.ExprResultOk, ir.ExprResultErr, ir.ExprPropagate, ir.ExprCast, ir.ExprFoldContinue, ir.ExprFoldBreak,
+		ir.ExprBreak, ir.ExprContinue, ir.ExprSeqLit, ir.ExprCall:
+	case ir.ExprMatch:
+		for _, arm := range e.Arms {
+			armSp := arm.Span
+			if armSp.IsZero() {
+				armSp = e.Span
+			}
+			c.checkPattern(arm.Pattern, armSp)
 		}
 	case ir.ExprUnary:
-		if e.UnaryOp == ir.OpFloatIsNaN || e.UnaryOp == ir.OpFloatIsInf {
+		switch e.UnaryOp {
+		case ir.OpNeg, ir.OpNot, ir.OpBitNot, ir.OpAbs:
+		case ir.OpFloatIsNaN, ir.OpFloatIsInf:
 			c.requireFeature(FeatFloat64Profile, e.Span, string(e.UnaryOp))
+		default:
+			c.reject(e.Span, "unary op %q is unsupported on target %s", e.UnaryOp, c.spec.Target)
+		}
+	case ir.ExprBinary:
+		switch e.BinOp {
+		case ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpDiv, ir.OpMod,
+			ir.OpEq, ir.OpNe, ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe,
+			ir.OpAnd, ir.OpOr, ir.OpBitAnd, ir.OpBitOr, ir.OpBitXor, ir.OpShl, ir.OpShr:
+		default:
+			c.reject(e.Span, "binary op %q is unsupported on target %s", e.BinOp, c.spec.Target)
 		}
 	case ir.ExprFold, ir.ExprRepeat:
 		c.requireFeature(FeatBoundedLoops, e.Span, string(e.Kind))
@@ -479,11 +554,52 @@ func (c *admitCtx) checkExpr(e *ir.Expr) {
 		default:
 			c.requireFeature(FeatCollections, e.Span, string(e.CollOp))
 		}
+	case ir.ExprStringOp:
+		switch e.StringOp {
+		case ir.StrByteLen, ir.StrScalarLen, ir.StrByteAt, ir.StrScalarAt,
+			ir.StrByteSlice, ir.StrScalarSlice, ir.StrSplit, ir.StrJoin,
+			ir.StrContains, ir.StrStartsWith, ir.StrEndsWith, ir.StrTrim,
+			ir.StrToBytes, ir.StrFromBytes, ir.StrConcat, ir.StrEq:
+		default:
+			c.reject(e.Span, "string op %q is unsupported on target %s", e.StringOp, c.spec.Target)
+		}
+	case ir.ExprBytesOp:
+		switch e.BytesOp {
+		case ir.BytesLen, ir.BytesAt, ir.BytesSlice, ir.BytesConcat,
+			ir.BytesEq, ir.BytesHexEncode, ir.BytesHexDecode:
+		default:
+			c.reject(e.Span, "bytes op %q is unsupported on target %s", e.BytesOp, c.spec.Target)
+		}
 	case ir.ExprRegexOp:
+		switch e.RegexOp {
+		case ir.RegexMatch, ir.RegexFind, ir.RegexCapture, ir.RegexReplace:
+		default:
+			c.reject(e.Span, "regex op %q is unsupported on target %s", e.RegexOp, c.spec.Target)
+		}
 		c.requireFeature(FeatRegex, e.Span, string(e.RegexOp))
-	case ir.ExprJsonLit, ir.ExprJsonOp:
+	case ir.ExprJsonLit:
+		switch e.JsonKind {
+		case ir.JsonMissing, ir.JsonNull, ir.JsonBool, ir.JsonNumber, ir.JsonString, ir.JsonArray, ir.JsonObject:
+		default:
+			c.reject(e.Span, "JSON literal kind %q is unsupported on target %s", e.JsonKind, c.spec.Target)
+		}
+		c.requireFeature(FeatJsonCodec, e.Span, "JSON codec/literal")
+	case ir.ExprJsonOp:
+		switch e.JsonOp {
+		case ir.JsonEncode, ir.JsonDecode, ir.JsonPresenceOf, ir.JsonGetField:
+		default:
+			c.reject(e.Span, "JSON op %q is unsupported on target %s", e.JsonOp, c.spec.Target)
+		}
 		c.requireFeature(FeatJsonCodec, e.Span, "JSON codec/literal")
 	case ir.ExprTimeOp:
+		switch e.TimeOp {
+		case ir.TimeAdd, ir.TimeSub, ir.TimeDiff, ir.TimeCompare,
+			ir.TimeUnixMillis, ir.TimeFromUnixMS,
+			ir.DurationAdd, ir.DurationSub, ir.DurationMul, ir.DurationDiv,
+			ir.DurationToUnit, ir.DurationFromUnit:
+		default:
+			c.reject(e.Span, "time op %q is unsupported on target %s", e.TimeOp, c.spec.Target)
+		}
 		c.requireFeature(FeatTimeDuration, e.Span, string(e.TimeOp))
 	case ir.ExprMakeClosure, ir.ExprCallClosure:
 		c.requireFeature(FeatClosures, e.Span, string(e.Kind))
@@ -497,6 +613,8 @@ func (c *admitCtx) checkExpr(e *ir.Expr) {
 		c.requireFeature(FeatOrchestration, e.Span, string(e.Kind))
 	case ir.ExprCompensate:
 		c.requireFeature(FeatCompensation, e.Span, "compensate")
+	default:
+		c.reject(e.Span, "expression kind %q is unsupported on target %s", e.Kind, c.spec.Target)
 	}
 }
 

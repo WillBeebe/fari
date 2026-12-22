@@ -478,15 +478,16 @@ def _fari_arena_len(ar: FariArena[Any]) -> int:
 
 # --- String & Bytes operations (UTF-8 byte vs Unicode scalar) ---
 def _fari_str_byte_len(s: str) -> int:
-    return len(s.encode("utf-8"))
+    return len(_fari_utf8_encode(s))
 
 
 def _fari_str_scalar_len(s: str) -> int:
+    _fari_utf8_encode(s)
     return len(s)
 
 
 def _fari_str_byte_at(s: str, idx: Any, mode: str, err_val: Any) -> Any:
-    b = s.encode("utf-8")
+    b = _fari_utf8_encode(s)
     i = _fari_idx(idx, "byte_at")
     ok = 0 <= i < len(b)
     if mode == "option":
@@ -499,6 +500,7 @@ def _fari_str_byte_at(s: str, idx: Any, mode: str, err_val: Any) -> Any:
 
 
 def _fari_str_scalar_at(s: str, idx: Any, mode: str, err_val: Any) -> Any:
+    _fari_utf8_encode(s)
     i = _fari_idx(idx, "scalar_at")
     ok = 0 <= i < len(s)
     if mode == "option":
@@ -511,12 +513,20 @@ def _fari_str_scalar_at(s: str, idx: Any, mode: str, err_val: Any) -> Any:
 
 
 def _fari_str_byte_slice(s: str, s_idx: Any, e_idx: Any, out_max: int, mode: str, err_val: Any) -> Any:
-    b = s.encode("utf-8")
+    b = _fari_utf8_encode(s)
     lo, hi = _fari_idx(s_idx, "byte_slice"), _fari_idx(e_idx, "byte_slice")
-    if lo < 0 or hi < lo or hi > len(b) or (out_max > 0 and hi - lo > out_max):
+    if lo < 0 or hi < lo:
         if mode == "result":
             return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"byte_slice out of bounds [{lo}:{hi}]")
+        _fari_fail("F5-BOUND", f"byte_slice inverted range [{lo}:{hi}]")
+    if lo > len(b):
+        lo = len(b)
+    if hi > len(b):
+        hi = len(b)
+    if out_max > 0 and hi - lo > out_max:
+        if mode == "result":
+            return _fari_err(err_val)
+        _fari_fail("F5-BOUND", f"byte_slice exceeds max bytes {out_max}")
     try:
         dec = b[lo:hi].decode("utf-8", errors="strict")
     except UnicodeDecodeError:
@@ -527,28 +537,50 @@ def _fari_str_byte_slice(s: str, s_idx: Any, e_idx: Any, out_max: int, mode: str
 
 
 def _fari_str_scalar_slice(s: str, s_idx: Any, e_idx: Any, out_max: int, mode: str, err_val: Any) -> Any:
+    _fari_utf8_encode(s)
     lo, hi = _fari_idx(s_idx, "scalar_slice"), _fari_idx(e_idx, "scalar_slice")
-    if lo < 0 or hi < lo or hi > len(s):
+    if lo < 0 or hi < lo:
         if mode == "result":
             return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"scalar_slice out of bounds [{lo}:{hi}]")
+        _fari_fail("F5-BOUND", f"scalar_slice inverted range [{lo}:{hi}]")
+    if lo > len(s):
+        lo = len(s)
+    if hi > len(s):
+        hi = len(s)
     sub = s[lo:hi]
-    if out_max > 0 and len(sub.encode("utf-8")) > out_max:
+    if out_max > 0 and len(_fari_utf8_encode(sub)) > out_max:
         if mode == "result":
             return _fari_err(err_val)
         _fari_fail("F5-BOUND", f"scalar_slice exceeds max UTF-8 bytes {out_max}")
     return _fari_ok(sub) if mode == "result" else sub
 
 
-def _fari_str_split(s: str, sep: str, max_seq: int, max_elem_bytes: int) -> list[str]:
+_FARI_TRIM_WS = "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+
+def _fari_str_trim(s: str, out_max: int, mode: str, err_val: Any) -> Any:
+    _fari_utf8_encode(s)
+    res = s.strip(_FARI_TRIM_WS)
+    if out_max > 0 and len(_fari_utf8_encode(res)) > out_max:
+        if mode == "result":
+            return _fari_err(err_val)
+        _fari_fail("F5-BOUND", f"str_trim exceeds max bytes {out_max}")
+    return _fari_ok(res) if mode == "result" else res
+
+
+def _fari_str_split(s: str, sep: str, max_seq: int, max_elem_bytes: int, mode: str = "plain", err_val: Any = None) -> Any:
     parts = list(s) if sep == "" else s.split(sep)
     if max_seq > 0 and len(parts) > max_seq:
+        if mode == "result":
+            return _fari_err(err_val)
         _fari_fail("F5-BOUND", "str_split exceeds max elements")
     if max_elem_bytes > 0:
         for p in parts:
-            if len(p.encode("utf-8")) > max_elem_bytes:
+            if len(_fari_utf8_encode(p)) > max_elem_bytes:
+                if mode == "result":
+                    return _fari_err(err_val)
                 _fari_fail("F5-BOUND", "str_split element exceeds max bytes")
-    return parts
+    return _fari_ok(parts) if mode == "result" else parts
 
 
 def _fari_str_join(seq: list[str], sep: str, out_max: int, mode: str, err_val: Any) -> Any:
@@ -594,10 +626,18 @@ def _fari_bytes_at(b: bytes, idx: Any, mode: str, err_val: Any) -> Any:
 
 def _fari_bytes_slice(b: bytes, s_idx: Any, e_idx: Any, out_max: int, mode: str, err_val: Any) -> Any:
     lo, hi = _fari_idx(s_idx, "bytes_slice"), _fari_idx(e_idx, "bytes_slice")
-    if lo < 0 or hi < lo or hi > len(b) or (out_max > 0 and hi - lo > out_max):
+    if lo < 0 or hi < lo:
         if mode == "result":
             return _fari_err(err_val)
-        _fari_fail("F5-BOUND", "bytes_slice out of bounds")
+        _fari_fail("F5-BOUND", "bytes_slice inverted range")
+    if lo > len(b):
+        lo = len(b)
+    if hi > len(b):
+        hi = len(b)
+    if out_max > 0 and hi - lo > out_max:
+        if mode == "result":
+            return _fari_err(err_val)
+        _fari_fail("F5-BOUND", f"bytes_slice exceeds max bytes {out_max}")
     out = b[lo:hi]
     return _fari_ok(out) if mode == "result" else out
 
@@ -621,7 +661,7 @@ def _fari_bytes_hex_encode(b: bytes, out_max: int, mode: str, err_val: Any) -> A
 
 
 def _fari_bytes_hex_decode(s: str, out_max: int, err_val: Any) -> Result[bytes, Any]:
-    if not isinstance(s, str) or len(s) % 2 != 0:
+    if not isinstance(s, str) or len(s) % 2 != 0 or not re.fullmatch(r"[0-9a-fA-F]*", s):
         return _fari_err(err_val)
     try:
         out = bytes.fromhex(s)
@@ -633,419 +673,120 @@ def _fari_bytes_hex_decode(s: str, out_max: int, err_val: Any) -> Result[bytes, 
 
 
 # --- Bounded Regex helpers ---
-def _fari_check_regex_input(s: str, max_input: int) -> None:
-    if max_input > 0 and len(s.encode("utf-8")) > max_input:
+def _fari_check_regex_input(s: str, max_input: int, max_steps: int, mode: str, err_val: Any) -> bool:
+    bl = len(_fari_utf8_encode(s))
+    if max_input > 0 and bl > max_input:
+        if mode == "result":
+            return False
         _fari_fail("F5-BOUND", f"regex input exceeds max_input_bytes {max_input}")
+    if max_steps > 0 and (bl + 1) > max_steps:
+        if mode == "result":
+            return False
+        _fari_fail("F5-BOUND", f"regex steps exceed max_steps {max_steps}")
+    return True
 
 
-def _fari_regex_match(pat: str, s: str, max_input: int) -> bool:
-    _fari_check_regex_input(s, max_input)
+def _fari_regex_match(pat: str, s: str, max_input: int, max_steps: int) -> bool:
+    _fari_check_regex_input(s, max_input, max_steps, "plain", None)
     return re.search(pat, s) is not None
 
 
-def _fari_regex_find(pat: str, s: str, max_input: int) -> Option[str]:
-    _fari_check_regex_input(s, max_input)
-    m = re.search(pat, s)
-    return _fari_some(m.group(0)) if m else _fari_none()
-
-
-def _fari_regex_capture(pat: str, s: str, max_input: int) -> Option[list[str]]:
-    _fari_check_regex_input(s, max_input)
+def _fari_regex_find(pat: str, s: str, max_input: int, max_steps: int, out_max: int, mode: str, err_val: Any) -> Any:
+    if not _fari_check_regex_input(s, max_input, max_steps, mode, err_val):
+        return _fari_err(err_val)
     m = re.search(pat, s)
     if not m:
-        return _fari_none()
-    return _fari_some([g if g is not None else "" for g in m.groups()])
+        return _fari_ok(_fari_none()) if mode == "result" else _fari_none()
+    matched = m.group(0)
+    if out_max > 0 and len(_fari_utf8_encode(matched)) > out_max:
+        if mode == "result":
+            return _fari_err(err_val)
+        _fari_fail("F5-BOUND", f"regex_find match exceeds max bytes {out_max}")
+    opt = _fari_some(matched)
+    return _fari_ok(opt) if mode == "result" else opt
 
 
-def _fari_regex_replace(pat: str, s: str, repl: str, max_input: int, out_max: int, mode: str, err_val: Any) -> Any:
-    _fari_check_regex_input(s, max_input)
-    res = re.sub(pat, repl, s)
-    if out_max > 0 and len(res.encode("utf-8")) > out_max:
+def _fari_regex_capture(
+    pat: str, s: str, max_input: int, max_steps: int,
+    seq_max: int, elem_max: int, want_option: bool, elem_is_opt: bool,
+    mode: str, err_val: Any,
+) -> Any:
+    if not _fari_check_regex_input(s, max_input, max_steps, mode, err_val):
+        return _fari_err(err_val)
+    m = re.search(pat, s)
+    if not m:
+        empty: Any = _fari_none() if want_option else []
+        return _fari_ok(empty) if mode == "result" else empty
+    raw_groups = (m.group(0), *m.groups())
+    if seq_max > 0 and len(raw_groups) > seq_max:
+        if mode == "result":
+            return _fari_err(err_val)
+        _fari_fail("F5-BOUND", f"regex_capture groups exceed Seq max {seq_max}")
+    groups: list[Any] = []
+    for g in raw_groups:
+        if g is None:
+            groups.append(_fari_none() if elem_is_opt else "")
+            continue
+        if elem_max > 0 and len(_fari_utf8_encode(g)) > elem_max:
+            if mode == "result":
+                return _fari_err(err_val)
+            _fari_fail("F5-BOUND", f"regex_capture group exceeds Utf8 max {elem_max}")
+        groups.append(_fari_some(g) if elem_is_opt else g)
+    out: Any = _fari_some(groups) if want_option else groups
+    return _fari_ok(out) if mode == "result" else out
+
+
+def _fari_regex_replace(pat: str, s: str, repl: str, max_input: int, max_steps: int, out_max: int, mode: str, err_val: Any) -> Any:
+    if not _fari_check_regex_input(s, max_input, max_steps, mode, err_val):
+        return _fari_err(err_val)
+    _fari_utf8_encode(repl)
+    def _expand(m: re.Match[str]) -> str:
+        out: list[str] = []
+        i = 0
+        n = len(repl)
+        gd = m.groupdict()
+        def _resolve_group(name: str) -> str:
+            if name in gd:
+                g = gd[name]
+                return "" if g is None else g
+            if re.fullmatch(r"[0-9]+", name):
+                idx = int(name, 10)
+                g = m.group(0) if idx == 0 else (m.group(idx) if idx <= len(m.groups()) else "")
+                return "" if g is None else g
+            return ""
+        while i < n:
+            if repl[i] != "$" or i + 1 >= n:
+                out.append(repl[i])
+                i += 1
+                continue
+            nx = repl[i + 1]
+            if nx == "$":
+                out.append("$")
+                i += 2
+                continue
+            if nx == "{":
+                end = repl.find("}", i + 2)
+                if end > i + 2:
+                    out.append(_resolve_group(repl[i + 2:end]))
+                    i = end + 1
+                    continue
+                out.append("$")
+                i += 1
+                continue
+            j = i + 1
+            while j < n and (repl[j] == "_" or repl[j].isalnum()):
+                j += 1
+            if j > i + 1:
+                out.append(_resolve_group(repl[i + 1:j]))
+                i = j
+                continue
+            out.append("$")
+            i += 1
+        return "".join(out)
+    res = re.sub(pat, _expand, s)
+    if out_max > 0 and len(_fari_utf8_encode(res)) > out_max:
         if mode == "result":
             return _fari_err(err_val)
         _fari_fail("F5-BOUND", f"regex_replace exceeds max bytes {out_max}")
     return _fari_ok(res) if mode == "result" else res
-
-
-# --- Typed JSONValue, JsonPresence, Encode & Decode ---
-_FARI_JSON_MISSING = FariJsonValue(kind="missing")
-_FARI_JSON_NULL = FariJsonValue(kind="null")
-
-
-def _fari_json_lit(kind: str, val: Any = None) -> FariJsonValue:
-    if kind == "missing":
-        return _FARI_JSON_MISSING
-    if kind == "null":
-        return _FARI_JSON_NULL
-    if kind == "object":
-        sorted_entries = tuple(sorted(val, key=lambda kv: kv[0]))
-        return FariJsonValue(kind="object", entries=sorted_entries)
-    if kind == "array":
-        return FariJsonValue(kind="array", value=tuple(val))
-    return FariJsonValue(kind=kind, value=val)
-
-
-def _fari_from_raw_json(raw: Any, depth: int, max_depth: int, nodes_ref: list[int], max_nodes: int) -> FariJsonValue:
-    nodes_ref[0] += 1
-    if max_depth > 0 and depth > max_depth:
-        raise ValueError("json max depth exceeded")
-    if max_nodes > 0 and nodes_ref[0] > max_nodes:
-        raise ValueError("json max nodes exceeded")
-    if raw is None:
-        return _FARI_JSON_NULL
-    if isinstance(raw, bool):
-        return FariJsonValue(kind="bool", value=raw)
-    if isinstance(raw, (int, float)):
-        if isinstance(raw, float) and not math.isfinite(raw):
-            raise ValueError("non-finite JSON number")
-        return FariJsonValue(kind="number", value=raw)
-    if isinstance(raw, str):
-        return FariJsonValue(kind="string", value=raw)
-    if isinstance(raw, list):
-        return FariJsonValue(kind="array", value=tuple(_fari_from_raw_json(el, depth + 1, max_depth, nodes_ref, max_nodes) for el in raw))
-    if isinstance(raw, dict):
-        entries = tuple(sorted((k, _fari_from_raw_json(v, depth + 1, max_depth, nodes_ref, max_nodes)) for k, v in raw.items()))
-        return FariJsonValue(kind="object", entries=entries)
-    raise ValueError("unsupported JSON value")
-
-
-def _fari_resolve_schema(sch: dict[str, Any] | None) -> dict[str, Any] | None:
-    cur = sch
-    seen: set[str] = set()
-    while cur is not None and cur.get("kind") == "Named":
-        name = cur["name"]
-        if name in seen:
-            _fari_fail("F5-TYPE", f"cyclic type schema {name}")
-        seen.add(name)
-        cur = _FARI_TYPES.get(name)
-    return cur
-
-
-_FARI_MISSING_SENTINEL = object()
-
-
-def _fari_to_json_plain(val: Any, schema: dict[str, Any] | None) -> Any:
-    s = _fari_resolve_schema(schema) if schema is not None else None
-    if isinstance(val, FariJsonValue):
-        if val.kind == "missing":
-            return _FARI_MISSING_SENTINEL
-        if val.kind == "null":
-            return None
-        if val.kind in ("bool", "number", "string"):
-            return val.value
-        if val.kind == "array":
-            return [_fari_to_json_plain(el, None) for el in val.value]
-        if val.kind == "object":
-            obj: dict[str, Any] = {}
-            for k, v in val.entries:
-                pv = _fari_to_json_plain(v, None)
-                if pv is not _FARI_MISSING_SENTINEL:
-                    obj[k] = pv
-            return obj
-    if s is None:
-        if val is None or isinstance(val, (bool, int, float, str)):
-            return val
-        if isinstance(val, bytes):
-            return list(val)
-        if isinstance(val, (list, tuple)):
-            return [_fari_to_json_plain(x, None) for x in val]
-        if is_dataclass(val):
-            return {k: _fari_to_json_plain(v, None) for k, v in sorted(val.__dict__.items()) if not k.startswith("__fari_")}
-        return val
-    kind = s["kind"]
-    if kind == "Unit":
-        return None
-    if kind in ("Bool", "Int8", "Int16", "Int32", "UInt8", "UInt16", "UInt32", "Float64", "Utf8"):
-        return val
-    if kind in ("Int64", "UInt64"):
-        return str(val)
-    if kind == "Fixed":
-        return {"value": str(val.value), "scale": val.scale, "precision": val.precision}
-    if kind in ("Timestamp", "Duration"):
-        return {"value": str(val.value), "unit": val.unit}
-    if kind == "Bytes":
-        return val.hex()
-    if kind == "Seq":
-        return [_fari_to_json_plain(x, s["elem"]) for x in val]
-    if kind in ("Set", "Queue"):
-        return [_fari_to_json_plain(x, s["elem"]) for x in val.items]
-    if kind == "PQueue":
-        return [[_fari_to_json_plain(x[0], s["elem"]), _fari_to_json_plain(x[1], s["priority"])] for x in val.items]
-    if kind == "Map":
-        return [[_fari_to_json_plain(k, s["key"]), _fari_to_json_plain(v, s["elem"])] for k, v in val.entries]
-    if kind == "Option":
-        return _fari_to_json_plain(val.value, s["elem"]) if isinstance(val, FariSome) else None
-    if kind == "Result":
-        if isinstance(val, FariOk):
-            return {"ok": True, "value": _fari_to_json_plain(val.value, s["elem"])}
-        return {"ok": False, "error": _fari_to_json_plain(val.error, s["err"])}
-    if kind == "JsonPresence":
-        if val.state == "missing":
-            return _FARI_MISSING_SENTINEL
-        if val.state == "null":
-            return None
-        return _fari_to_json_plain(val.value, s["elem"])
-    if kind == "Tuple":
-        return [_fari_to_json_plain(val[i], el_s) for i, el_s in enumerate(s["elems"])]
-    if kind == "Record":
-        obj = {}
-        for f in sorted(s["fields"], key=lambda x: x["jsonName"]):
-            fv = _fari_field(val, f["name"])
-            fs = _fari_resolve_schema(f["type"])
-            if fs and fs["kind"] == "JsonPresence" and isinstance(fv, FariJsonPresence) and fv.state == "missing":
-                continue
-            if f.get("omitIfMissing") and fs and fs["kind"] == "Option" and not isinstance(fv, FariSome):
-                continue
-            enc = _fari_to_json_plain(fv, f["type"])
-            if enc is not _FARI_MISSING_SENTINEL:
-                obj[f["jsonName"]] = enc
-        return obj
-    if kind == "Choice":
-        vtag = getattr(val, "__fari_variant__", getattr(val, "tag", None))
-        obj = {"tag": vtag}
-        for vd in s["variants"]:
-            if vd["name"] == vtag:
-                for f in sorted(vd["fields"], key=lambda x: x["jsonName"]):
-                    fv = _fari_field(val, f["name"])
-                    enc = _fari_to_json_plain(fv, f["type"])
-                    if enc is not _FARI_MISSING_SENTINEL:
-                        obj[f["jsonName"]] = enc
-                break
-        return obj
-    return _fari_to_json_plain(val, None)
-
-
-def _fari_json_encode(val: Any, val_schema: dict[str, Any] | None, target_kind: str, out_max: int, err_val: Any) -> Result[Any, Any]:
-    try:
-        plain = _fari_to_json_plain(val, val_schema)
-        if plain is _FARI_MISSING_SENTINEL:
-            return _fari_err(err_val)
-        txt = json.dumps(plain, separators=(",", ":"), ensure_ascii=False)
-        raw = txt.encode("utf-8")
-        if out_max > 0 and len(raw) > out_max:
-            return _fari_err(err_val)
-        return _fari_ok(raw if target_kind == "Bytes" else txt)
-    except Exception:
-        return _fari_err(err_val)
-
-
-def _fari_decode_json_ast(ast: FariJsonValue | None, schema: dict[str, Any] | None) -> Any:
-    s = _fari_resolve_schema(schema)
-    if s is None:
-        raise ValueError("unresolved target schema")
-    kind = s["kind"]
-    if kind == "JsonValue":
-        return ast if ast is not None else _FARI_JSON_MISSING
-    if kind == "JsonPresence":
-        if ast is None or ast.kind == "missing":
-            return FariJsonPresence(state="missing")
-        if ast.kind == "null":
-            return FariJsonPresence(state="null")
-        return FariJsonPresence(state="value", value=_fari_decode_json_ast(ast, s["elem"]))
-    if ast is None or ast.kind == "missing":
-        raise ValueError("missing required value")
-    if kind == "Unit":
-        if ast.kind != "null":
-            raise ValueError("expected null for Unit")
-        return None
-    if kind == "Bool":
-        if ast.kind != "bool":
-            raise ValueError("expected bool")
-        return ast.value
-    if kind in _FARI_INT_LIMITS:
-        if ast.kind == "number":
-            if isinstance(ast.value, bool) or (isinstance(ast.value, float) and not ast.value.is_integer()):
-                raise ValueError("expected integer number")
-            iv = int(ast.value)
-        elif ast.kind == "string" and re.fullmatch(r"-?[0-9]+", ast.value):
-            iv = int(ast.value, 10)
-        else:
-            raise ValueError("expected integer JSON value")
-        return _fari_fit_int(kind, iv, "checked")
-    if kind == "Float64":
-        if ast.kind != "number":
-            raise ValueError("expected number")
-        return _fari_float_guard(ast.value, s["nan"], s["inf"])
-    if kind == "Utf8":
-        if ast.kind != "string":
-            raise ValueError("expected string")
-        bl = len(ast.value.encode("utf-8"))
-        if bl < s["min"] or (s["max"] > 0 and bl > s["max"]):
-            raise ValueError("string byte length out of bounds")
-        return ast.value
-    if kind == "Bytes":
-        if ast.kind == "string":
-            res = _fari_bytes_hex_decode(ast.value, s["max"], "hex")
-            if isinstance(res, FariErr) or len(res.value) < s["min"]:
-                raise ValueError("invalid bytes")
-            return res.value
-        if ast.kind == "array":
-            if len(ast.value) < s["min"] or (s["max"] > 0 and len(ast.value) > s["max"]):
-                raise ValueError("bytes length out of bounds")
-            bs = bytearray()
-            for el in ast.value:
-                if el.kind != "number" or isinstance(el.value, float) and not el.value.is_integer():
-                    raise ValueError("invalid byte element")
-                iv = int(el.value)
-                if iv < 0 or iv > 255:
-                    raise ValueError("byte out of range")
-                bs.append(iv)
-            return bytes(bs)
-        raise ValueError("expected bytes")
-    if kind == "Fixed":
-        if ast.kind != "object":
-            raise ValueError("expected Fixed object")
-        m = dict(ast.entries)
-        vn = m.get("value")
-        if vn is None or vn.kind != "string" or not re.fullmatch(r"-?[0-9]+", vn.value):
-            raise ValueError("expected Fixed.value")
-        return _fari_fixed_make(int(vn.value, 10), s["scale"], s["precision"], "checked")
-    if kind in ("Timestamp", "Duration"):
-        if ast.kind != "object":
-            raise ValueError("expected time object")
-        m = dict(ast.entries)
-        vn, un = m.get("value"), m.get("unit")
-        if vn is None or vn.kind != "string" or not re.fullmatch(r"-?[0-9]+", vn.value):
-            raise ValueError("expected time value")
-        unit = un.value if (un is not None and un.kind == "string") else s["unit"]
-        return _fari_time_make("timestamp" if kind == "Timestamp" else "duration", _fari_scale_unit(int(vn.value, 10), unit, s["unit"]), s["unit"])
-    if kind == "Option":
-        if ast.kind == "null":
-            return _fari_none()
-        return _fari_some(_fari_decode_json_ast(ast, s["elem"]))
-    if kind == "Result":
-        if ast.kind != "object":
-            raise ValueError("expected Result object")
-        m = dict(ast.entries)
-        ok_n = m.get("ok")
-        if ok_n is None or ok_n.kind != "bool":
-            raise ValueError("expected Result.ok")
-        if ok_n.value:
-            return _fari_ok(_fari_decode_json_ast(m.get("value"), s["elem"]))
-        return _fari_err(_fari_decode_json_ast(m.get("error"), s["err"]))
-    if kind == "Seq":
-        if ast.kind != "array":
-            raise ValueError("expected array for Seq")
-        if len(ast.value) < s["min"] or (s["max"] > 0 and len(ast.value) > s["max"]):
-            raise ValueError("Seq length out of bounds")
-        return [_fari_decode_json_ast(el, s["elem"]) for el in ast.value]
-    if kind == "Map":
-        if ast.kind != "array":
-            raise ValueError("expected array of pairs for Map")
-        mp = _fari_map_new(s["max"])
-        for item in ast.value:
-            if item.kind != "array" or len(item.value) != 2:
-                raise ValueError("expected [k, v] pair")
-            mp = _fari_map_put(mp, _fari_decode_json_ast(item.value[0], s["key"]), _fari_decode_json_ast(item.value[1], s["elem"]), s["max"], "plain", None)
-        return mp
-    if kind == "Set":
-        if ast.kind != "array":
-            raise ValueError("expected array for Set")
-        st = _fari_set_new(s["max"])
-        for item in ast.value:
-            st = _fari_set_add(st, _fari_decode_json_ast(item, s["elem"]), s["max"], "plain", None)
-        return st
-    if kind == "Tuple":
-        if ast.kind != "array" or len(ast.value) != len(s["elems"]):
-            raise ValueError("expected Tuple array")
-        return tuple(_fari_decode_json_ast(ast.value[i], es) for i, es in enumerate(s["elems"]))
-    if kind == "Record":
-        if ast.kind != "object":
-            raise ValueError("expected object for Record")
-        m = dict(ast.entries)
-        ctor = globals().get(s["name"])
-        kwargs: dict[str, Any] = {}
-        for f in s["fields"]:
-            raw_f = m.get(f["jsonName"], _FARI_JSON_MISSING)
-            fs = _fari_resolve_schema(f["type"])
-            if fs and fs["kind"] == "JsonPresence":
-                kwargs[f["name"]] = _fari_decode_json_ast(raw_f, f["type"])
-            elif f.get("omitIfMissing") and fs and fs["kind"] == "Option" and raw_f.kind == "missing":
-                kwargs[f["name"]] = _fari_none()
-            else:
-                if raw_f.kind == "missing":
-                    raise ValueError(f"missing field {f['jsonName']}")
-                kwargs[f["name"]] = _fari_decode_json_ast(raw_f, f["type"])
-        return ctor(**kwargs) if ctor is not None else kwargs
-    if kind == "Choice":
-        if ast.kind != "object":
-            raise ValueError("expected object for Choice")
-        m = dict(ast.entries)
-        tag_n = m.get("tag")
-        if tag_n is None or tag_n.kind != "string":
-            raise ValueError("missing Choice.tag")
-        for vd in s["variants"]:
-            if vd["name"] == tag_n.value:
-                cname = f"{s['name']}_{vd['name']}"
-                ctor = globals().get(cname)
-                kwargs = {}
-                for f in vd["fields"]:
-                    raw_f = m.get(f["jsonName"], _FARI_JSON_MISSING)
-                    fs = _fari_resolve_schema(f["type"])
-                    if fs and fs["kind"] == "JsonPresence":
-                        kwargs[f["name"]] = _fari_decode_json_ast(raw_f, f["type"])
-                    else:
-                        if raw_f.kind == "missing":
-                            raise ValueError(f"missing variant field {f['jsonName']}")
-                        kwargs[f["name"]] = _fari_decode_json_ast(raw_f, f["type"])
-                return ctor(**kwargs) if ctor is not None else {"tag": vd["name"], **kwargs}
-        raise ValueError(f"unknown Choice variant {tag_n.value}")
-    raise ValueError(f"unsupported decode schema {kind}")
-
-
-def _fari_json_decode(inp: Any, target_schema: dict[str, Any] | None, err_val: Any) -> Result[Any, Any]:
-    try:
-        txt = inp
-        if isinstance(inp, (bytes, bytearray)):
-            txt = bytes(inp).decode("utf-8", errors="strict")
-        raw = json.loads(txt)
-        s = _fari_resolve_schema(target_schema)
-        max_d = s.get("maxDepth", 0) if s and s.get("kind") == "JsonValue" else 0
-        max_n = s.get("max", 0) if s and s.get("kind") == "JsonValue" else 0
-        ast = _fari_from_raw_json(raw, 0, max_d, [0], max_n)
-        return _fari_ok(_fari_decode_json_ast(ast, target_schema))
-    except Exception:
-        return _fari_err(err_val)
-
-
-def _fari_json_lookup_field(val: FariJsonValue, field_name: str) -> FariJsonValue:
-    if not isinstance(val, FariJsonValue):
-        _fari_fail("F5-JSON", "expected FariJsonValue")
-    if val.kind in ("missing", "null"):
-        return _FARI_JSON_MISSING
-    if val.kind != "object":
-        _fari_fail("F5-JSON", f"json field lookup requires object, got {val.kind}")
-    for k, v in val.entries:
-        if k == field_name:
-            return v
-    return _FARI_JSON_MISSING
-
-
-def _fari_json_presence_of(val: FariJsonValue, field_name: str, elem_schema: dict[str, Any] | None) -> FariJsonPresence[Any]:
-    target = _fari_json_lookup_field(val, field_name) if field_name else val
-    if not isinstance(target, FariJsonValue):
-        _fari_fail("F5-JSON", "expected FariJsonValue")
-    if target.kind == "missing":
-        return FariJsonPresence(state="missing")
-    if target.kind == "null":
-        return FariJsonPresence(state="null")
-    try:
-        decoded = _fari_decode_json_ast(target, elem_schema) if elem_schema else target
-        return FariJsonPresence(state="value", value=decoded)
-    except Exception as ex:
-        _fari_fail("F5-JSON", str(ex))
-
-
-def _fari_json_get_field(val: FariJsonValue, field_name: str, out_kind: str, elem_schema: dict[str, Any] | None) -> Any:
-    f = _fari_json_lookup_field(val, field_name)
-    if out_kind == "JsonPresence":
-        return _fari_json_presence_of(f, "", elem_schema)
-    if out_kind == "Option":
-        if f.kind in ("missing", "null"):
-            return _fari_none()
-        try:
-            return _fari_some(_fari_decode_json_ast(f, elem_schema) if elem_schema else f)
-        except Exception as ex:
-            _fari_fail("F5-JSON", str(ex))
-    return f
 `
