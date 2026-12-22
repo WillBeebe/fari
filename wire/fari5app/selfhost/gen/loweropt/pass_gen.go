@@ -16,9 +16,11 @@ const (
 	FariEdition         = "fari 5"
 	FariModule          = "lower_opt"
 	FariTarget          = "go_lib"
-	FariSourceDigest    = "c0678b053944b5b1251715a2fdb5fcabc37470e76734c4f9bdbcab18fe6899c9"
+	FariSchemaVersion   = "1"
+	FariCompilerProfile = "fari5app-default"
+	FariSourceDigest    = "e93b6c5dbca5c425abb834e91beec820911288f7590c8c1153fd59e02b5aa8e2"
 	FariInterfaceDigest = "c72f6a1e1f774ca8ae223e308d5d6d8d2a235709a2c7288f37eadbb80043b4b7"
-	FariPlanDigest      = "57c486674163e98e08072c28cfb34d32db7efe78f96a100220e9b4909e327cc2"
+	FariPlanDigest      = "48f53954fab368fc223beafbe428b7d365d57537f46462450515a39f5f12e83e"
 )
 
 type F5TrapError struct {
@@ -1389,7 +1391,7 @@ func f5Impl_schedule_and_optimize(f5Depth int, v_insts_65 []IrInst) OptPassStats
 			var _repRes_129 OptPassStats = (*new(OptPassStats))
 			_repBrk_130 := false
 		f5Loop_128:
-			for _rIter_131 := uint64(0); _rIter_131 < uint64(32); _rIter_131++ {
+			for _rIter_131 := uint64(0); _rIter_131 < uint64(33); _rIter_131++ {
 				var _tmp_132 F5Unit
 				_ = _tmp_132
 				{
@@ -1651,3 +1653,8 @@ func TryScheduleAndOptimize(v_insts_65 []IrInst) (ret OptPassStats, err error) {
 	}()
 	return ScheduleAndOptimize(v_insts_65), nil
 }
+
+const (
+	FariSelfHostAuditDigest    = "259fdae554735e0bb5ede376581c31d4f2546f237718323160079ad67c97790e"
+	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+)

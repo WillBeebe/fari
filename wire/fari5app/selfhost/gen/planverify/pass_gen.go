@@ -15,9 +15,11 @@ const (
 	FariEdition         = "fari 5"
 	FariModule          = "plan_verify"
 	FariTarget          = "go_lib"
+	FariSchemaVersion   = "1"
+	FariCompilerProfile = "fari5app-default"
 	FariSourceDigest    = "62ceaab1362f8ab6536818a5077f3f9df1d52ab50e9c35a55c87b8c2468600a0"
 	FariInterfaceDigest = "65c896056c1e6f8a5b8cc82beac15ac8d6020d9c001f638209a180f033ee4d3f"
-	FariPlanDigest      = "72323b2e862e770c1198d8021d49678d3898f5113760ddfa1a3001e51fe2161d"
+	FariPlanDigest      = "0353866a54c59c81356dd02b24e3c07f954549a0596fe91fee5a511d9b900ee6"
 )
 
 type F5TrapError struct {
@@ -2193,3 +2195,8 @@ func TryVerifyPlan(v_spec_259 PlanSpec) (ret PlanVerifyReport, err error) {
 	}()
 	return VerifyPlan(v_spec_259), nil
 }
+
+const (
+	FariSelfHostAuditDigest    = "5d884716ccf2b7547d607d452e3648a1f96655cb636159b9107031252c031de5"
+	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+)

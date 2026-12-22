@@ -17,9 +17,11 @@ const (
 	FariEdition         = "fari 5"
 	FariModule          = "type_effect_check"
 	FariTarget          = "go_lib"
+	FariSchemaVersion   = "1"
+	FariCompilerProfile = "fari5app-default"
 	FariSourceDigest    = "b5c1faefd30bbb89e473d56c60fb121b06bac2b29e12ba717d6b50f817061d9a"
 	FariInterfaceDigest = "883ef5f91b63a2d1863aaa07f9777420a6efa382cd6d7abafd3d170f16bc02b5"
-	FariPlanDigest      = "f1824680e2c4d47f47a366938c4ebf7dafe111ba91a4c26eca080e700c42121e"
+	FariPlanDigest      = "c16d115d2a32057f420891ac702767b8b0b0ed773c8ba74f35e246e0945d1944"
 )
 
 type F5TrapError struct {
@@ -3937,3 +3939,8 @@ func TryCheckScopeOps(v_declared_effs_230 []EffKind, v_ops_231 []BindingOp) (ret
 	}()
 	return CheckScopeOps(v_declared_effs_230, v_ops_231), nil
 }
+
+const (
+	FariSelfHostAuditDigest    = "0ae07b2deeeb89ff9f82c28a7b08b0bb60179c541aea6ad1e3c1013aa604cf6e"
+	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+)

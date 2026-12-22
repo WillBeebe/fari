@@ -126,7 +126,7 @@ export decision schedule_and_optimize(insts: Seq<IrInst, 0, 32>) -> OptPassStats
             end
         end
     end
-    repeat max_iters 32 with pq: PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32> = built.pq, out_n: UInt64 = 0, tot_cost: UInt64 = 0, csum: UInt64 = 1469598103934665603
+    repeat max_iters 33 with pq: PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32> = built.pq, out_n: UInt64 = 0, tot_cost: UInt64 = 0, csum: UInt64 = 1469598103934665603
         let popped: (Option<Ref<IrArena, IrInst>>, PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32>) = pq.pop()
         if !popped.0.is_some() then
             break OptPassStats {

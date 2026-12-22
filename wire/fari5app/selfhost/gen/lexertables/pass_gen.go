@@ -17,9 +17,11 @@ const (
 	FariEdition         = "fari 5"
 	FariModule          = "lexer_tables"
 	FariTarget          = "go_lib"
+	FariSchemaVersion   = "1"
+	FariCompilerProfile = "fari5app-default"
 	FariSourceDigest    = "80318da35fd63b0483c7f6e926318b5bc469a7c464da1856a8150e819a52a429"
 	FariInterfaceDigest = "a6af8759b794e0bab17053108fdff41d8f6353a2916f6b11eafbf568299521ee"
-	FariPlanDigest      = "13bdf185a8a2bc8d8c9652606b344cc1504c02e133f555b2c7ee62d8d6648259"
+	FariPlanDigest      = "0690e8f562548ddf5c87e0d6e8fff9765f0c2a25f9371b17084c4589a28a03de"
 )
 
 type F5TrapError struct {
@@ -3070,3 +3072,8 @@ func TryScanTokens(v_input_420 []uint8) (ret LexBuilder, err error) {
 	}()
 	return ScanTokens(v_input_420), nil
 }
+
+const (
+	FariSelfHostAuditDigest    = "689dfcf34fe74a4e60b8456b2986b7603798dc558b8d24cf195bf7c705a3d17f"
+	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+)

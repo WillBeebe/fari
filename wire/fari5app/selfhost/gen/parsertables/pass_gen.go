@@ -18,6 +18,8 @@ const (
 	FariEdition         = "fari 5"
 	FariModule          = "parser_tables"
 	FariTarget          = "go_lib"
+	FariSchemaVersion   = "1"
+	FariCompilerProfile = "fari5app-default"
 	FariSourceDigest    = "8a4922b5eab4349138193b7f78d333a8dbedd43211a38b28144b20d0aa796e0e"
 	FariInterfaceDigest = "26b19240a7419a2f485511528cc359e2ba98bca0ec4edb37eb734545bb6531d5"
 	FariPlanDigest      = "6776d8065311ac6883010e388536f910154b10c67fe432f02ee4ce8ba27c9c2d"
@@ -2324,3 +2326,8 @@ func TryBuildAndMeasureAst(v_vals_117 []int64, v_op_118 OpKind) (ret AstBuildSum
 	}()
 	return BuildAndMeasureAst(v_vals_117, v_op_118), nil
 }
+
+const (
+	FariSelfHostAuditDigest    = "0aa39a22ac29a481da1cb06defaa7bdac261d152c463307f55bceb875a29940e"
+	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+)

@@ -1,26 +1,35 @@
-// Package selfhost implements P6 Substantial Compiler Self-Hosting & 3-Stage
-// Byte-for-Byte Reproducible Bootstrap for the Fari 5 Application Profile.
+// Package selfhost implements P6 Compiler Self-Hosting & 3-Stage Byte-for-Byte
+// Reproducible Bootstrap for the Fari 5 Application Profile.
 //
-// Five substantial compiler passes are authored in Fari 5 under passes/ using
-// bounded ADTs, arena IDs, builders, symbol tables, sets, and worklists, then
-// compiled to standalone Go packages under gen/ and executed inside cmd/selfhostc.
+// Five compiler passes (lexer tables, parser tables/AST arena, type/effect/linear
+// scope checker, plan verifier, and constant-folding/cost-scheduling optimizer)
+// are authored in Fari 5 under passes/, compiled to standalone Go packages under
+// gen/, and linked into cmd/selfhostc alongside the Go seed compiler core
+// (frontend, ir, caps, emitgo).
 package selfhost
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"go/format"
 	"sort"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
+// ProvenanceSeed marks generated pass libraries produced directly by the pure Go
+// seed compiler before any self-hosted stage has executed.
+const ProvenanceSeed = "seed"
+
 // PassSpec identifies one self-hosted Fari 5 compiler pass.
 type PassSpec struct {
-	Name       string // logical pass name, e.g. "lexer_tables"
-	SourceRel  string // path relative to wire/fari5app/selfhost, e.g. "passes/lexer_tables.fari"
-	GenRel     string // generated Go path relative to wire/fari5app/selfhost, e.g. "gen/lexertables/pass_gen.go"
-	GoPackage  string // emitted Go package identifier, e.g. "lexertables"
+	Name      string // logical pass name, e.g. "lexer_tables"
+	SourceRel string // path relative to wire/fari5app/selfhost, e.g. "passes/lexer_tables.fari"
+	GenRel    string // generated Go path relative to wire/fari5app/selfhost, e.g. "gen/lexertables/pass_gen.go"
+	GoPackage string // emitted Go package identifier, e.g. "lexertables"
 }
 
 // DefaultPasses returns the canonical 5 self-hosted Fari 5 compiler passes in pipeline order.
@@ -59,22 +68,105 @@ func DefaultPasses() []PassSpec {
 	}
 }
 
+// LinkedPassProvenance captures the embedded digests of one gen/<pkg> pass
+// compiled into a selfhostc binary.
+type LinkedPassProvenance struct {
+	Module          string `json:"module"`
+	GoPackage       string `json:"go_package"`
+	SourceDigest    string `json:"source_digest"`
+	InterfaceDigest string `json:"interface_digest"`
+	PlanDigest      string `json:"plan_digest"`
+	AuditDigest     string `json:"audit_digest"`
+	CompilerDigest  string `json:"compiler_digest"`
+}
+
+// CompilerProvenance records the exact pass libraries linked into a selfhostc
+// stage binary and the deterministic digest binding them.
+type CompilerProvenance struct {
+	CompilerDigest string                 `json:"compiler_digest"`
+	Passes         []LinkedPassProvenance `json:"passes"`
+}
+
+// ComputeCompilerDigest computes the deterministic SHA-256 identity of a
+// selfhostc binary's 5 linked pass libraries.
+//
+// It binds each pass's Module, GoPackage, SourceDigest, InterfaceDigest,
+// PlanDigest, and AuditDigest (intentionally excluding the pass's prior
+// CompilerDigest so Seed -> Stage 1 -> Stage 2 -> Stage 3 transitions from
+// seed to Stage-1 provenance and converges cleanly at Stage 2 == Stage 3).
+func ComputeCompilerDigest(passes []LinkedPassProvenance) string {
+	sorted := make([]LinkedPassProvenance, len(passes))
+	copy(sorted, passes)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Module != sorted[j].Module {
+			return sorted[i].Module < sorted[j].Module
+		}
+		return sorted[i].GoPackage < sorted[j].GoPackage
+	})
+	var buf bytes.Buffer
+	buf.WriteString("fari/selfhost/compiler-provenance/1\x00")
+	for _, p := range sorted {
+		fmt.Fprintf(&buf, "%s|%s|%s|%s|%s|%s\n",
+			p.Module, p.GoPackage, p.SourceDigest, p.InterfaceDigest, p.PlanDigest, p.AuditDigest)
+	}
+	return SHA256Hex(buf.Bytes())
+}
+
 // PassAuditSummary captures the deterministic telemetry emitted by all 5 self-hosted
 // compiler passes during compilation of a Fari 5 module.
 type PassAuditSummary struct {
-	LexTokensScanned   uint64 `json:"lex_tokens_scanned"`
-	LexLines           uint64 `json:"lex_lines"`
-	DeclCount          uint64 `json:"decl_count"`
-	AstNodesVerified   uint64 `json:"ast_nodes_verified"`
-	CheckedSymbols     uint64 `json:"checked_symbols"`
-	PlanValid          bool   `json:"plan_valid"`
-	PlanWorstSteps     uint64 `json:"plan_worst_steps"`
-	PlanTotalSteps     uint64 `json:"plan_total_steps"`
-	PlanReachableNodes uint64 `json:"plan_reachable_nodes"`
-	OptFoldedConsts    uint64 `json:"opt_folded_consts"`
-	OptDeadEliminated  uint64 `json:"opt_dead_eliminated"`
-	OptOutputInsts     uint64 `json:"opt_output_insts"`
-	OptPlanChecksum    uint64 `json:"opt_plan_checksum"`
+	LexTokensScanned        uint64 `json:"lex_tokens_scanned"`
+	LexLines                uint64 `json:"lex_lines"`
+	LexKeywordsClassified   uint64 `json:"lex_keywords_classified"`
+	DeclCount               uint64 `json:"decl_count"`
+	AstNodesVerified        uint64 `json:"ast_nodes_verified"`
+	AstParenChecks          uint64 `json:"ast_paren_checks"`
+	AstParensNeeded         uint64 `json:"ast_parens_needed"`
+	AstPrecedenceChecksum   uint64 `json:"ast_precedence_checksum"`
+	CheckedSymbols          uint64 `json:"checked_symbols"`
+	CheckedBinaryOps        uint64 `json:"checked_binary_ops"`
+	SkippedReusableScopeOps uint64 `json:"skipped_reusable_scope_ops"`
+	PlanValid               bool   `json:"plan_valid"`
+	PlanWorstSteps          uint64 `json:"plan_worst_steps"`
+	PlanTotalSteps          uint64 `json:"plan_total_steps"`
+	PlanReachableNodes      uint64 `json:"plan_reachable_nodes"`
+	OptInputInsts           uint64 `json:"opt_input_insts"`
+	OptFoldedConsts         uint64 `json:"opt_folded_consts"`
+	OptDeadEliminated       uint64 `json:"opt_dead_eliminated"`
+	OptOutputInsts          uint64 `json:"opt_output_insts"`
+	OptPlanChecksum         uint64 `json:"opt_plan_checksum"`
+}
+
+// ComputeAuditDigest returns the canonical SHA-256 digest of a PassAuditSummary.
+func ComputeAuditDigest(audit PassAuditSummary) (string, error) {
+	raw, err := json.Marshal(audit)
+	if err != nil {
+		return "", fmt.Errorf("marshal pass audit summary: %w", err)
+	}
+	return SHA256Hex(append([]byte("fari/selfhost/pass-audit/1\x00"), raw...)), nil
+}
+
+// AttachProvenance appends deterministic self-hosted pass provenance constants
+// to generated Go code and returns gofmt-formatted source.
+func AttachProvenance(goCode []byte, auditDigest, compilerDigest string) ([]byte, error) {
+	if auditDigest == "" || compilerDigest == "" {
+		return nil, fmt.Errorf("selfhost provenance digests must be non-empty (audit=%q compiler=%q)", auditDigest, compilerDigest)
+	}
+	if bytes.Contains(goCode, []byte("FariSelfHostAuditDigest")) || bytes.Contains(goCode, []byte("FariSelfHostCompilerDigest")) {
+		return nil, fmt.Errorf("generated Go already contains selfhost provenance constants")
+	}
+	var buf bytes.Buffer
+	buf.Write(goCode)
+	if len(goCode) > 0 && goCode[len(goCode)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	fmt.Fprintf(&buf, "\nconst (\n\tFariSelfHostAuditDigest    = %q\n\tFariSelfHostCompilerDigest = %q\n)\n",
+		auditDigest, compilerDigest)
+	formatted, err := format.Source(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("gofmt generated Go with provenance: %w", err)
+	}
+	return formatted, nil
 }
 
 // ExportedFuncSig describes one exported function in a fari.application/1 interface JSON.
@@ -89,21 +181,23 @@ type ExportedFuncSig struct {
 // InterfaceArtifact is the canonical, deterministic fari.application/1 interface JSON
 // emitted alongside generated Go code for every compiled module.
 type InterfaceArtifact struct {
-	ABI                   string            `json:"abi"`
-	Edition               string            `json:"edition"`
-	Module                string            `json:"module"`
-	GoPackage             string            `json:"go_package"`
-	SourceDigest          string            `json:"source_digest"`
-	CanonicalSourceDigest string            `json:"canonical_source_digest"`
-	InterfaceDigest       string            `json:"interface_digest"`
-	PlanDigest            string            `json:"plan_digest"`
-	ExportedTypes         []string          `json:"exported_types"`
-	ExportedFunctions     []ExportedFuncSig `json:"exported_functions"`
-	SelfHostAudit         PassAuditSummary  `json:"selfhost_audit"`
+	ABI                    string            `json:"abi"`
+	Edition                string            `json:"edition"`
+	Module                 string            `json:"module"`
+	GoPackage              string            `json:"go_package"`
+	SourceDigest           string            `json:"source_digest"`
+	CanonicalSourceDigest  string            `json:"canonical_source_digest"`
+	InterfaceDigest        string            `json:"interface_digest"`
+	PlanDigest             string            `json:"plan_digest"`
+	SelfHostAuditDigest    string            `json:"selfhost_audit_digest"`
+	SelfHostCompilerDigest string            `json:"selfhost_compiler_digest"`
+	ExportedTypes          []string          `json:"exported_types"`
+	ExportedFunctions      []ExportedFuncSig `json:"exported_functions"`
+	SelfHostAudit          PassAuditSummary  `json:"selfhost_audit"`
 }
 
 // BuildInterfaceArtifact constructs the canonical sorted fari.application/1 interface artifact.
-func BuildInterfaceArtifact(prog *ir.Program, vres *ir.VerifyResult, goPkg string, audit PassAuditSummary) InterfaceArtifact {
+func BuildInterfaceArtifact(prog *ir.Program, vres *ir.VerifyResult, goPkg string, audit PassAuditSummary, auditDigest, compilerDigest string) InterfaceArtifact {
 	var expTypes []string
 	for _, td := range prog.Types {
 		if td.Export {
@@ -137,17 +231,19 @@ func BuildInterfaceArtifact(prog *ir.Program, vres *ir.VerifyResult, goPkg strin
 	sort.Slice(expFuncs, func(i, j int) bool { return expFuncs[i].Name < expFuncs[j].Name })
 
 	return InterfaceArtifact{
-		ABI:                   ir.ABI,
-		Edition:               ir.Edition,
-		Module:                prog.Module,
-		GoPackage:             goPkg,
-		SourceDigest:          vres.SourceDigest,
-		CanonicalSourceDigest: vres.CanonicalSourceDigest,
-		InterfaceDigest:       vres.InterfaceDigest,
-		PlanDigest:            vres.PlanDigest,
-		ExportedTypes:         expTypes,
-		ExportedFunctions:     expFuncs,
-		SelfHostAudit:         audit,
+		ABI:                    ir.ABI,
+		Edition:                ir.Edition,
+		Module:                 prog.Module,
+		GoPackage:              goPkg,
+		SourceDigest:           vres.SourceDigest,
+		CanonicalSourceDigest:  vres.CanonicalSourceDigest,
+		InterfaceDigest:        vres.InterfaceDigest,
+		PlanDigest:             vres.PlanDigest,
+		SelfHostAuditDigest:    auditDigest,
+		SelfHostCompilerDigest: compilerDigest,
+		ExportedTypes:          expTypes,
+		ExportedFunctions:      expFuncs,
+		SelfHostAudit:          audit,
 	}
 }
 
