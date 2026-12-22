@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/frontend"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
@@ -64,8 +65,24 @@ func DescribeApplication(id string, p *ir.Program) (ApplicationInterface, error)
 	}, nil
 }
 
+type loadedApp struct {
+	iface  ApplicationInterface
+	prog   *ir.Program
+	height int
+}
+
+type appLoader struct {
+	root   fs.FS
+	active map[string]bool
+	loaded map[string]loadedApp
+}
+
+func normalizeAppDigest(s string) string {
+	return strings.TrimPrefix(s, "sha256:")
+}
+
 // VerifyApplicationInterface validates a pinned fari.application/1 descriptor
-// (and its transitive descriptor pins if present in root) without reading or
+// (and all transitive dependency descriptor pins in root) without reading or
 // compiling provider implementation sources.
 func VerifyApplicationInterface(root fs.FS, importer string, pin Pin) (ApplicationInterface, error) {
 	if root == nil {
@@ -74,46 +91,69 @@ func VerifyApplicationInterface(root fs.FS, importer string, pin Pin) (Applicati
 	if !validPath(importer) {
 		return ApplicationInterface{}, fmt.Errorf("invalid importer %q", importer)
 	}
-	l := loader{
-		Options: Options{Root: root, InterfacesOnly: true},
-		active:  map[string]bool{},
-		loaded:  map[string]dependency{},
+	al := &appLoader{
+		root:   root,
+		active: map[string]bool{},
+		loaded: map[string]loadedApp{},
 	}
-	return l.verifyApplicationDescriptorRecursive(importer, pin)
+	return al.verifyDescriptorRecursive(importer, pin, "")
 }
 
-func (l *loader) verifyApplicationDescriptorRecursive(importer string, pin Pin) (ApplicationInterface, error) {
+func (al *appLoader) verifyDescriptorRecursive(importer string, pin Pin, expectedSource string) (ApplicationInterface, error) {
 	if err := validateEdge(importer, pin); err != nil {
 		return ApplicationInterface{}, err
 	}
-	if l.active[pin.Module] {
+	if expectedSource != "" && !hexDigest.MatchString(expectedSource) {
+		return ApplicationInterface{}, fmt.Errorf("expected a pinned lowercase SHA-256 source digest for %q", pin.Module)
+	}
+	if al.active[pin.Module] {
 		return ApplicationInterface{}, fmt.Errorf("cyclic application import of %q", pin.Module)
 	}
-	if len(l.active) >= maxDepth {
-		return ApplicationInterface{}, fmt.Errorf("application module graph exceeds %d levels", maxDepth)
+	if cached, ok := al.loaded[pin.Module]; ok {
+		if pin.Digest != cached.iface.Pin.Digest {
+			return ApplicationInterface{}, fmt.Errorf("conflicting application pins for %q", pin.Module)
+		}
+		if expectedSource != "" && cached.iface.SourceDigest != expectedSource {
+			return ApplicationInterface{}, fmt.Errorf("conflicting application source digest for %q: expected %s, got %s", pin.Module, expectedSource, cached.iface.SourceDigest)
+		}
+		if len(al.active)+cached.height > maxDepth {
+			return ApplicationInterface{}, fmt.Errorf("application module graph exceeds %d levels", maxDepth)
+		}
+		return cached.iface, nil
 	}
-	l.active[pin.Module] = true
-	defer delete(l.active, pin.Module)
+	if len(al.active) >= maxDepth || len(al.active)+len(al.loaded) >= maxModules {
+		return ApplicationInterface{}, fmt.Errorf("application module graph exceeds %d levels or %d modules", maxDepth, maxModules)
+	}
+	al.active[pin.Module] = true
+	defer delete(al.active, pin.Module)
 
-	iface, err := l.readAndCheckAppDescriptor(pin)
+	iface, err := readAndCheckAppDescriptor(al.root, pin)
 	if err != nil {
 		return ApplicationInterface{}, err
 	}
-	for _, imp := range iface.Imports {
-		subPin := Pin{Module: imp.Module, Digest: imp.InterfaceDigest}
-		if err := validateEdge(pin.Module, subPin); err != nil {
-			return ApplicationInterface{}, fmt.Errorf("application %q invalid import %q: %w", pin.Module, imp.Module, err)
-		}
-		if _, statErr := fs.Stat(l.Root, imp.Module+".json"); statErr == nil {
-			if _, err := l.verifyApplicationDescriptorRecursive(pin.Module, subPin); err != nil {
-				return ApplicationInterface{}, fmt.Errorf("application %q dependency %q: %w", pin.Module, imp.Module, err)
-			}
-		}
+	if expectedSource != "" && iface.SourceDigest != expectedSource {
+		return ApplicationInterface{}, fmt.Errorf("application %q source digest mismatch: expected %s, got %s", pin.Module, expectedSource, iface.SourceDigest)
 	}
+	height := 1
+	seen := make(map[string]bool, len(iface.Imports))
+	for _, imp := range iface.Imports {
+		if seen[imp.Module] {
+			return ApplicationInterface{}, fmt.Errorf("application %q duplicate import %q", pin.Module, imp.Module)
+		}
+		seen[imp.Module] = true
+		subPin := Pin{Module: imp.Module, Digest: normalizeAppDigest(imp.InterfaceDigest)}
+		subSrc := normalizeAppDigest(imp.SourceDigest)
+		if _, err := al.verifyDescriptorRecursive(pin.Module, subPin, subSrc); err != nil {
+			return ApplicationInterface{}, fmt.Errorf("application %q dependency %q: %w", pin.Module, imp.Module, err)
+		}
+		height = max(height, 1+al.loaded[imp.Module].height)
+	}
+	al.loaded[pin.Module] = loadedApp{iface: iface, height: height}
 	return iface, nil
 }
 
-func (l *loader) readAndCheckAppDescriptor(pin Pin) (ApplicationInterface, error) {
+func readAndCheckAppDescriptor(root fs.FS, pin Pin) (ApplicationInterface, error) {
+	l := loader{Options: Options{Root: root}}
 	var iface ApplicationInterface
 	if err := l.readDescriptor(pin.Module, &iface); err != nil {
 		return ApplicationInterface{}, err
@@ -121,15 +161,34 @@ func (l *loader) readAndCheckAppDescriptor(pin Pin) (ApplicationInterface, error
 	if iface.ABI != ApplicationABI {
 		return ApplicationInterface{}, fmt.Errorf("incompatible application ABI %q for %q (want %q)", iface.ABI, pin.Module, ApplicationABI)
 	}
-	if iface.Pin != pin || !hexDigest.MatchString(iface.SourceDigest) || !hexDigest.MatchString(iface.PlanDigest) {
+	if iface.Pin != pin || !hexDigest.MatchString(iface.SourceDigest) || !hexDigest.MatchString(iface.CanonicalSource) || !hexDigest.MatchString(iface.PlanDigest) {
 		return ApplicationInterface{}, fmt.Errorf("application interface mismatch for %q", pin.Module)
 	}
 	if iface.ProfileDigest != digest(iface.Profile) {
 		return ApplicationInterface{}, fmt.Errorf("application profile digest mismatch for %q", pin.Module)
 	}
-	if iface.Explain.ABI != ApplicationABI || iface.Explain.InterfaceDigest != pin.Digest ||
-		iface.Explain.PlanDigest != iface.PlanDigest || iface.Explain.SourceDigest != iface.SourceDigest {
+	if iface.Explain.ABI != ApplicationABI ||
+		iface.Explain.Module == "" ||
+		iface.Explain.InterfaceDigest != pin.Digest ||
+		iface.Explain.PlanDigest != iface.PlanDigest ||
+		iface.Explain.SourceDigest != iface.SourceDigest ||
+		iface.Explain.CanonicalSourceDigest != iface.CanonicalSource ||
+		!appImportsEqual(iface.Imports, iface.Explain.Imports) {
 		return ApplicationInterface{}, fmt.Errorf("inconsistent application explain metadata for %q", pin.Module)
+	}
+	seen := make(map[string]bool, len(iface.Imports))
+	for _, imp := range iface.Imports {
+		if seen[imp.Module] {
+			return ApplicationInterface{}, fmt.Errorf("application %q duplicate dependency %q", pin.Module, imp.Module)
+		}
+		seen[imp.Module] = true
+		subPin := Pin{Module: imp.Module, Digest: normalizeAppDigest(imp.InterfaceDigest)}
+		if err := validateEdge(pin.Module, subPin); err != nil {
+			return ApplicationInterface{}, fmt.Errorf("application %q invalid dependency %q: %w", pin.Module, imp.Module, err)
+		}
+		if imp.SourceDigest != "" && !hexDigest.MatchString(normalizeAppDigest(imp.SourceDigest)) {
+			return ApplicationInterface{}, fmt.Errorf("application %q invalid source digest for dependency %q", pin.Module, imp.Module)
+		}
 	}
 	return iface, nil
 }
@@ -144,32 +203,51 @@ func LoadApplication(root fs.FS, importer string, pin Pin) (*ir.Program, error) 
 	if !validPath(importer) {
 		return nil, fmt.Errorf("invalid importer %q", importer)
 	}
-	l := loader{
-		Options: Options{Root: root},
-		active:  map[string]bool{},
-		loaded:  map[string]dependency{},
+	al := &appLoader{
+		root:   root,
+		active: map[string]bool{},
+		loaded: map[string]loadedApp{},
 	}
-	return l.loadApplicationRecursive(importer, pin)
+	return al.loadRecursive(importer, pin, "")
 }
 
-func (l *loader) loadApplicationRecursive(importer string, pin Pin) (*ir.Program, error) {
+func (al *appLoader) loadRecursive(importer string, pin Pin, expectedSource string) (*ir.Program, error) {
 	if err := validateEdge(importer, pin); err != nil {
 		return nil, err
 	}
-	if l.active[pin.Module] {
+	if expectedSource != "" && !hexDigest.MatchString(expectedSource) {
+		return nil, fmt.Errorf("expected a pinned lowercase SHA-256 source digest for %q", pin.Module)
+	}
+	if al.active[pin.Module] {
 		return nil, fmt.Errorf("cyclic application import of %q", pin.Module)
 	}
-	if len(l.active) >= maxDepth {
-		return nil, fmt.Errorf("application module graph exceeds %d levels", maxDepth)
+	if cached, ok := al.loaded[pin.Module]; ok {
+		if pin.Digest != cached.iface.Pin.Digest {
+			return nil, fmt.Errorf("conflicting application pins for %q", pin.Module)
+		}
+		if expectedSource != "" && (cached.iface.SourceDigest != expectedSource || ir.ComputeSourceDigest(cached.prog) != expectedSource) {
+			return nil, fmt.Errorf("conflicting application source digest for %q", pin.Module)
+		}
+		if len(al.active)+cached.height > maxDepth {
+			return nil, fmt.Errorf("application module graph exceeds %d levels", maxDepth)
+		}
+		return cached.prog, nil
 	}
-	l.active[pin.Module] = true
-	defer delete(l.active, pin.Module)
+	if len(al.active) >= maxDepth || len(al.active)+len(al.loaded) >= maxModules {
+		return nil, fmt.Errorf("application module graph exceeds %d levels or %d modules", maxDepth, maxModules)
+	}
+	al.active[pin.Module] = true
+	defer delete(al.active, pin.Module)
 
-	iface, err := l.readAndCheckAppDescriptor(pin)
+	iface, err := readAndCheckAppDescriptor(al.root, pin)
 	if err != nil {
 		return nil, err
 	}
+	if expectedSource != "" && iface.SourceDigest != expectedSource {
+		return nil, fmt.Errorf("application %q descriptor source digest mismatch: expected %s, got %s", pin.Module, expectedSource, iface.SourceDigest)
+	}
 
+	l := loader{Options: Options{Root: al.root}}
 	path := pin.Module + ".fari"
 	src, err := l.read(path, frontend.MaxSource)
 	if err != nil {
@@ -187,6 +265,7 @@ func (l *loader) loadApplicationRecursive(importer string, pin Pin) (*ir.Program
 		return nil, err
 	}
 	if checked.ABI != iface.ABI || checked.Pin != pin || checked.ProfileDigest != iface.ProfileDigest ||
+		checked.Explain.Module != iface.Explain.Module ||
 		!reflect.DeepEqual(checked.Profile, iface.Profile) ||
 		!appImportsEqual(checked.Imports, iface.Imports) ||
 		!maps.Equal(checked.Explain.TypeBounds, iface.Explain.TypeBounds) ||
@@ -194,18 +273,25 @@ func (l *loader) loadApplicationRecursive(importer string, pin Pin) (*ir.Program
 		!slices.Equal(checked.Explain.DeclaredEffects, iface.Explain.DeclaredEffects) {
 		return nil, fmt.Errorf("provider %q has changed application interface", pin.Module)
 	}
-
-	for _, imp := range res.Program.Imports {
-		subPin := Pin{Module: imp.Module, Digest: imp.InterfaceDigest}
-		if err := validateEdge(pin.Module, subPin); err != nil {
-			return nil, fmt.Errorf("application %q invalid import %q: %w", pin.Module, imp.Module, err)
-		}
-		if _, statErr := fs.Stat(l.Root, imp.Module+".json"); statErr == nil {
-			if _, err := l.loadApplicationRecursive(pin.Module, subPin); err != nil {
-				return nil, fmt.Errorf("application %q dependency %q: %w", pin.Module, imp.Module, err)
-			}
-		}
+	if expectedSource != "" && checked.SourceDigest != expectedSource {
+		return nil, fmt.Errorf("provider %q source digest changed: expected %s, got %s", pin.Module, expectedSource, checked.SourceDigest)
 	}
+
+	height := 1
+	seen := make(map[string]bool, len(res.Program.Imports))
+	for _, imp := range res.Program.Imports {
+		if seen[imp.Module] {
+			return nil, fmt.Errorf("application %q duplicate import %q", pin.Module, imp.Module)
+		}
+		seen[imp.Module] = true
+		subPin := Pin{Module: imp.Module, Digest: normalizeAppDigest(imp.InterfaceDigest)}
+		subSrc := normalizeAppDigest(imp.SourceDigest)
+		if _, err := al.loadRecursive(pin.Module, subPin, subSrc); err != nil {
+			return nil, fmt.Errorf("application %q dependency %q: %w", pin.Module, imp.Module, err)
+		}
+		height = max(height, 1+al.loaded[imp.Module].height)
+	}
+	al.loaded[pin.Module] = loadedApp{iface: iface, prog: res.Program, height: height}
 	return res.Program, nil
 }
 

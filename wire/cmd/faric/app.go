@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/modules"
@@ -28,16 +29,37 @@ import (
 )
 
 const appUsage = `usage: faric app -experimental-app -caps-json [-o matrix.json]
-       faric app -experimental-app -profile go|js|python|otp|service|workflow|store|protocol|cli|client|ui|swift [-o file | -outdir dir] [-package pkg] [-module name] [-elixir client.ex] [-dts] [-stubs] [-interactive] [-namespace Name] [-target go_app|go_lib] file.fari
+       faric app -experimental-app -profile go|js|python|otp|service|workflow|store|protocol|cli|client|bundle|ui|swift [-o file | -outdir dir] [-modules dir] [-importer path] [-package pkg] [-module name] [-elixir client.ex] [-dts] [-stubs] [-interactive] [-namespace Name] [-target go_app|go_lib] file.fari
 (Also enabled with FARI_EXPERIMENTAL_APP=1)`
 
-const testUsage = `usage: faric test [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-shrink-max N] [-runners-dir dir] [-json] [-o report.json] file.fari`
+const testUsage = `usage: faric test -experimental-app [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-shrink-max N] [-modules dir] [-importer path] [-runners-dir dir] [-json] [-o report.json] file.fari
+(Also enabled with FARI_EXPERIMENTAL_APP=1)`
 
 const assessUsage = `usage: faric assess [-root dir] [-workspace] [-target all|fari50|app] [-lang go,python,...] [-include-untracked] [-exclude-duplicate-worktrees=true|false] [-private-repo name,...] [-evidence pins.json] [-json] [-o report.json|report.md] [dir]`
 
-func isExperimentalAppEnabled(flagVal bool) bool {
-	if flagVal {
-		return true
+func parseExperimentalPrefix(arg string) (matched bool, val bool, err error) {
+	if arg == "-experimental-app" || arg == "--experimental-app" {
+		return true, true, nil
+	}
+	var raw string
+	switch {
+	case strings.HasPrefix(arg, "-experimental-app="):
+		raw = strings.TrimPrefix(arg, "-experimental-app=")
+	case strings.HasPrefix(arg, "--experimental-app="):
+		raw = strings.TrimPrefix(arg, "--experimental-app=")
+	default:
+		return false, false, nil
+	}
+	b, parseErr := strconv.ParseBool(raw)
+	if parseErr != nil {
+		return true, false, fmt.Errorf("invalid boolean value %q for -experimental-app", raw)
+	}
+	return true, b, nil
+}
+
+func isExperimentalAppEnabled(flagSet, flagVal bool) bool {
+	if flagSet {
+		return flagVal
 	}
 	v := strings.TrimSpace(strings.ToLower(os.Getenv("FARI_EXPERIMENTAL_APP")))
 	return v == "1" || v == "true"
@@ -66,33 +88,110 @@ func readAppSource(file string) ([]byte, error) {
 	return src, nil
 }
 
-func writeBundleDir(dir string, files map[string][]byte) error {
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return err
+type siblingFile struct {
+	path string
+	data []byte
+}
+
+type siblingTarget struct {
+	root   *os.Root
+	base   string
+	path   string
+	data   []byte
+	info   os.FileInfo
+	opened bool
+}
+
+func writeSiblingFiles(files []siblingFile, mode os.FileMode) error {
+	if len(files) == 0 {
+		return nil
 	}
-	if err := os.MkdirAll(absDir, 0o755); err != nil {
-		return err
-	}
-	names := make([]string, 0, len(files))
-	for k := range files {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	for _, rel := range names {
-		clean := filepath.Clean(rel)
-		if clean == "." || clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("unsafe output path %q", rel)
+	targets := make([]siblingTarget, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	defer func() {
+		for i := range targets {
+			if targets[i].root != nil {
+				_ = targets[i].root.Close()
+			}
 		}
-		dst := filepath.Join(absDir, clean)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	}()
+	for _, f := range files {
+		if strings.TrimSpace(f.path) == "" || f.path == "-" || strings.ContainsRune(f.path, 0) {
+			return fmt.Errorf("invalid output path %q", f.path)
+		}
+		abs, err := filepath.Abs(f.path)
+		if err != nil {
 			return err
 		}
-		if err := writeNew(dst, files[rel], 0o600); err != nil {
+		if seen[abs] {
+			return fmt.Errorf("duplicate output path %q", f.path)
+		}
+		seen[abs] = true
+		parent := filepath.Dir(abs)
+		base := filepath.Base(abs)
+		if base == "." || base == ".." || base == "" {
+			return fmt.Errorf("invalid output file name %q", f.path)
+		}
+		root, err := os.OpenRoot(parent)
+		if err != nil {
 			return err
 		}
+		t := siblingTarget{root: root, base: base, path: f.path, data: f.data}
+		targets = append(targets, t)
+		if _, err := root.Lstat(base); err == nil {
+			return &os.PathError{Op: "open", Path: f.path, Err: os.ErrExist}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	rollback := func() {
+		for i := len(targets) - 1; i >= 0; i-- {
+			t := &targets[i]
+			if !t.opened {
+				continue
+			}
+			cur, err := t.root.Lstat(t.base)
+			if err == nil && os.SameFile(t.info, cur) {
+				_ = t.root.Remove(t.base)
+			}
+		}
+	}
+	for i := range targets {
+		t := &targets[i]
+		f, err := t.root.OpenFile(t.base, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+		if err != nil {
+			rollback()
+			return err
+		}
+		info, sErr := f.Stat()
+		if sErr != nil {
+			_ = f.Close()
+			_ = t.root.Remove(t.base)
+			rollback()
+			return sErr
+		}
+		if _, wErr := f.Write(t.data); wErr != nil {
+			_ = f.Close()
+			_ = t.root.Remove(t.base)
+			rollback()
+			return wErr
+		}
+		if cErr := f.Close(); cErr != nil {
+			_ = t.root.Remove(t.base)
+			rollback()
+			return cErr
+		}
+		t.info = info
+		t.opened = true
 	}
 	return nil
+}
+
+func writeBundleDir(dir string, files map[string][]byte) error {
+	if strings.TrimSpace(dir) == "" || dir == "-" || strings.ContainsRune(dir, 0) {
+		return fmt.Errorf("invalid output directory %q", dir)
+	}
+	return profiles.WriteFilesExclusive(dir, files, 0o600)
 }
 
 func sanitizePkgOrMod(name, def string) string {
@@ -118,7 +217,7 @@ func sanitizePkgOrMod(name, def string) string {
 	return b.String()
 }
 
-func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) error {
+func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) error {
 	fs := flag.NewFlagSet("faric app", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -128,6 +227,8 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 		profile      string
 		output       string
 		outdir       string
+		modulesDir   string
+		importerID   string
 		pkgName      string
 		modName      string
 		elixirOut    string
@@ -138,13 +239,15 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 		goTargetStr  string
 		uiName       string
 	)
-	fs.BoolVar(&experimental, "experimental-app", presetExperimental, "opt in to Fari 5 application profile (or set FARI_EXPERIMENTAL_APP=1)")
+	fs.BoolVar(&experimental, "experimental-app", presetVal, "opt in to Fari 5 application profile (or set FARI_EXPERIMENTAL_APP=1)")
 	fs.BoolVar(&capsJSON, "caps-json", false, "emit machine-readable Target Capability Registry JSON matrix and exit")
-	fs.StringVar(&profile, "profile", "go", "target or P4 profile: go|js|python|otp|service|workflow|store|protocol|cli|client|ui|swift")
+	fs.StringVar(&profile, "profile", "go", "target or P4 profile: go|js|python|otp|service|workflow|store|protocol|cli|client|bundle|ui|swift")
 	fs.StringVar(&output, "o", "", "primary output file path (or '-' for stdout)")
 	fs.StringVar(&outdir, "outdir", "", "output directory for multi-file bundles")
+	fs.StringVar(&modulesDir, "modules", "", "directory containing pinned dependency interfaces and sources")
+	fs.StringVar(&importerID, "importer", "", "logical Go import path of this application (required when importing internal/ packages)")
 	fs.StringVar(&pkgName, "package", "", "package name for emitted Go code")
-	fs.StringVar(&modName, "module", "", "module name override for OTP or P4 bundles")
+	fs.StringVar(&modName, "module", "", "module name override for OTP")
 	fs.StringVar(&elixirOut, "elixir", "", "also write Elixir client wrapper (.ex) for -profile otp")
 	fs.BoolVar(&emitDTS, "dts", false, "also write sibling .d.ts declarations for -profile js")
 	fs.BoolVar(&emitStubs, "stubs", false, "also write sibling .pyi stubs for -profile python")
@@ -156,11 +259,59 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !isExperimentalAppEnabled(experimental) {
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
+	if !isExperimentalAppEnabled(presetSet || setFlags["experimental-app"], experimental) {
 		return errors.New("F5-TARGET: faric app requires -experimental-app or FARI_EXPERIMENTAL_APP=1")
 	}
 
+	for _, name := range []string{"profile", "o", "outdir", "modules", "importer", "package", "module", "elixir", "namespace", "target", "ui"} {
+		if !setFlags[name] {
+			continue
+		}
+		var val string
+		switch name {
+		case "profile":
+			val = profile
+		case "o":
+			val = output
+		case "outdir":
+			val = outdir
+		case "modules":
+			val = modulesDir
+		case "importer":
+			val = importerID
+		case "package":
+			val = pkgName
+		case "module":
+			val = modName
+		case "elixir":
+			val = elixirOut
+		case "namespace":
+			val = namespace
+		case "target":
+			val = goTargetStr
+		case "ui":
+			val = uiName
+		}
+		if strings.TrimSpace(val) == "" {
+			return fmt.Errorf("faric app -%s requires a nonempty value", name)
+		}
+	}
+
 	if capsJSON {
+		var extras []string
+		for k := range setFlags {
+			if k != "experimental-app" && k != "caps-json" && k != "o" {
+				extras = append(extras, "-"+k)
+			}
+		}
+		if len(extras) > 0 {
+			sort.Strings(extras)
+			return fmt.Errorf("faric app -caps-json does not support %s", strings.Join(extras, ", "))
+		}
 		if fs.NArg() != 0 {
 			return errors.New(appUsage)
 		}
@@ -177,11 +328,61 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 	if fs.NArg() != 1 {
 		return errors.New(appUsage)
 	}
-	if output != "" && outdir != "" {
+	if setFlags["o"] && setFlags["outdir"] {
 		return errors.New("choose either -o or -outdir, not both")
 	}
-	if elixirOut != "" && (profile != "otp" || filepath.Ext(elixirOut) != ".ex") {
-		return errors.New("faric app -elixir requires -profile otp and a .ex output path")
+	if outdir == "-" {
+		return errors.New("faric app -outdir requires a directory path, not '-'")
+	}
+
+	allowedByProfile := map[string]map[string]bool{
+		"go":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"js":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "dts": true},
+		"python":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "stubs": true},
+		"otp":      {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "module": true, "elixir": true},
+		"service":  {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"workflow": {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"store":    {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"protocol": {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"cli":      {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"client":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"bundle":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
+		"ui":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "interactive": true, "ui": true},
+		"swift":    {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "namespace": true, "ui": true},
+	}
+	allowed, okProfile := allowedByProfile[profile]
+	if !okProfile {
+		return fmt.Errorf("unknown faric app -profile %q\n%s", profile, appUsage)
+	}
+	var badFlags []string
+	for k := range setFlags {
+		if !allowed[k] {
+			badFlags = append(badFlags, "-"+k)
+		}
+	}
+	if len(badFlags) > 0 {
+		sort.Strings(badFlags)
+		return fmt.Errorf("faric app -profile %s does not support %s", profile, strings.Join(badFlags, ", "))
+	}
+	if profile == "otp" {
+		if output != "" && output != "-" && filepath.Ext(output) != ".erl" {
+			return errors.New("expected a .erl output file")
+		}
+		if elixirOut != "" && filepath.Ext(elixirOut) != ".ex" {
+			return errors.New("faric app -elixir requires a .ex output path")
+		}
+		if elixirOut != "" && outdir != "" {
+			return errors.New("choose either -elixir or -outdir, not both for -profile otp")
+		}
+	}
+	switch profile {
+	case "service", "workflow", "store", "protocol", "cli", "client", "bundle":
+		if goTargetStr != "" && goTargetStr != string(caps.TargetGoApp) && goTargetStr != string(caps.TargetGoLib) {
+			return fmt.Errorf("faric app -target for -profile %s must be go_app or go_lib (got %q)", profile, goTargetStr)
+		}
+		if outdir == "" && filepath.Ext(output) != ".json" {
+			return fmt.Errorf("faric app -profile %s emits multiple files and requires -outdir dir or -o manifest.json", profile)
+		}
 	}
 
 	file := fs.Arg(0)
@@ -197,6 +398,14 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 		return fmt.Errorf("%s: %s", file, diags.Error())
 	}
 	prog := compRes.Program
+	if importerID != "" {
+		if _, err := modules.DescribeApplication(importerID, prog); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	if depErr := checkApplicationDependencies(prog, importerID, "-importer", modulesDir, false); depErr != nil {
+		return fmt.Errorf("%s: %w", file, depErr)
+	}
 
 	switch profile {
 	case "go":
@@ -242,11 +451,11 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 			if filepath.Ext(output) != ".mjs" {
 				return errors.New("expected a .mjs output file with -dts")
 			}
-			if err := writeCodeOutput(output, ".mjs", out.JS, 0o600); err != nil {
-				return err
-			}
 			dtsPath := strings.TrimSuffix(output, ".mjs") + ".d.ts"
-			return writeNew(dtsPath, out.DTS, 0o600)
+			return writeSiblingFiles([]siblingFile{
+				{path: output, data: out.JS},
+				{path: dtsPath, data: out.DTS},
+			}, 0o600)
 		}
 		return writeCodeOutput(output, ".mjs", out.JS, 0o600)
 
@@ -270,11 +479,11 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 			if filepath.Ext(output) != ".py" {
 				return errors.New("expected a .py output file with -stubs")
 			}
-			if err := writeCodeOutput(output, ".py", out.Py, 0o600); err != nil {
-				return err
-			}
 			pyiPath := strings.TrimSuffix(output, ".py") + ".pyi"
-			return writeNew(pyiPath, out.Pyi, 0o600)
+			return writeSiblingFiles([]siblingFile{
+				{path: output, data: out.Py},
+				{path: pyiPath, data: out.Pyi},
+			}, 0o600)
 		}
 		return writeCodeOutput(output, ".py", out.Py, 0o600)
 
@@ -290,6 +499,10 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 		if emitErr != nil {
 			return fmt.Errorf("%s: %w", file, emitErr)
 		}
+		hasSupervisors := len(out.Supervisors) > 0
+		if hasSupervisors && (out.SupervisorModule == "" || len(out.SupervisorErlang) == 0) {
+			return fmt.Errorf("%s: OTP supervisor output is missing for declared supervisors", file)
+		}
 		if outdir != "" {
 			files := map[string][]byte{
 				out.Module + ".erl": out.Erlang,
@@ -302,7 +515,36 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 			}
 			return writeBundleDir(outdir, files)
 		}
+		if hasSupervisors {
+			if output == "" || output == "-" {
+				return errors.New("faric app -profile otp with declared supervisors emits multiple Erlang modules and requires -outdir dir or -o file.erl")
+			}
+			if filepath.Ext(output) != ".erl" {
+				return errors.New("expected a .erl output file")
+			}
+			supPath := filepath.Join(filepath.Dir(output), out.SupervisorModule+".erl")
+			siblings := []siblingFile{
+				{path: output, data: out.Erlang},
+				{path: supPath, data: out.SupervisorErlang},
+			}
+			if elixirOut != "" {
+				siblings = append(siblings, siblingFile{path: elixirOut, data: out.Elixir})
+			}
+			return writeSiblingFiles(siblings, 0o600)
+		}
 		if elixirOut != "" {
+			if output != "" && output != "-" {
+				if filepath.Ext(output) != ".erl" {
+					return errors.New("expected a .erl output file")
+				}
+				return writeSiblingFiles([]siblingFile{
+					{path: output, data: out.Erlang},
+					{path: elixirOut, data: out.Elixir},
+				}, 0o600)
+			}
+			if strings.TrimSpace(elixirOut) == "" || elixirOut == "-" || strings.ContainsRune(elixirOut, 0) {
+				return fmt.Errorf("invalid -elixir output path %q", elixirOut)
+			}
 			info, wErr := artifacts.Create(elixirOut, 0o600, func(w io.Writer) error {
 				_, e := w.Write(out.Elixir)
 				return e
@@ -317,11 +559,7 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 		}
 		return writeCodeOutput(output, ".erl", out.Erlang, 0o600)
 
-	case "service", "workflow", "store", "protocol", "cli", "client":
-		profKind, pErr := profiles.ParseProfile(profile)
-		if pErr != nil {
-			return fmt.Errorf("%s: %w", file, pErr)
-		}
+	case "service", "workflow", "store", "protocol", "cli", "client", "bundle":
 		target := caps.TargetGoApp
 		if goTargetStr != "" {
 			target = caps.TargetKind(goTargetStr)
@@ -330,10 +568,21 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 		if pkg == "" {
 			pkg = sanitizePkgOrMod(prog.Module, "app")
 		}
-		bundle, pDiags := profiles.GenerateProfile(prog, profKind, profiles.Options{
+		opts := profiles.Options{
 			PackageName: pkg,
 			Target:      target,
-		})
+		}
+		var bundle *profiles.Bundle
+		var pDiags ir.DiagList
+		if profile == "bundle" {
+			bundle, pDiags = profiles.Generate(prog, opts)
+		} else {
+			profKind, pErr := profiles.ParseProfile(profile)
+			if pErr != nil {
+				return fmt.Errorf("%s: %w", file, pErr)
+			}
+			bundle, pDiags = profiles.GenerateProfile(prog, profKind, opts)
+		}
 		if pDiags.HasErrors() {
 			return fmt.Errorf("%s: %s", file, pDiags.Error())
 		}
@@ -347,16 +596,7 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 			}
 			return writeCodeOutput(output, ".json", append(manifestBytes, '\n'), 0o600)
 		}
-		for _, gf := range bundle.Files {
-			if filepath.Ext(gf.Path) == ".go" {
-				return writeCodeOutput(output, ".go", gf.Content, 0o600)
-			}
-		}
-		manifestBytes, mErr := json.MarshalIndent(bundle.Manifest, "", "  ")
-		if mErr != nil {
-			return mErr
-		}
-		return writeCodeOutput(output, ".json", append(manifestBytes, '\n'), 0o600)
+		return fmt.Errorf("faric app -profile %s emits multiple files and requires -outdir dir or -o manifest.json", profile)
 
 	case "ui":
 		out, uiErr := ui.CompileWebUI(prog, ui.CompileOptions{
@@ -375,6 +615,9 @@ func runAppCommand(args []string, presetExperimental bool, stderr io.Writer) err
 				files["index.html"] = out.HTML
 			}
 			return writeBundleDir(outdir, files)
+		}
+		if len(out.Files) > 1 {
+			return errors.New("faric app -profile ui with CSS/JS assets requires -outdir dir")
 		}
 		return writeCodeOutput(output, ".html", out.HTML, 0o600)
 
@@ -402,27 +645,61 @@ type testReport struct {
 	Module     string                    `json:"module"`
 	Seed       uint64                    `json:"seed"`
 	Passed     bool                      `json:"passed"`
+	Status     string                    `json:"status,omitempty"`
+	Error      string                    `json:"error,omitempty"`
 	Scenarios  []*harness.ScenarioResult `json:"scenarios,omitempty"`
 	Properties []*harness.PropertyResult `json:"properties,omitempty"`
 }
 
-func runTestCommand(args []string, stderr io.Writer) error {
+func preflightOutputFile(path, wantExt string) error {
+	if path == "" || path == "-" {
+		return nil
+	}
+	if strings.ContainsRune(path, 0) {
+		return fmt.Errorf("invalid output path %q", path)
+	}
+	if wantExt != "" && filepath.Ext(path) != wantExt {
+		return fmt.Errorf("expected a %s output file", wantExt)
+	}
+	parent := filepath.Dir(path)
+	st, err := os.Stat(parent)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("output parent %q is not a directory", parent)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrExist}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func runTestCommand(args []string, presetSet, presetVal bool, stderr io.Writer) error {
 	fs := flag.NewFlagSet("faric test", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	var (
-		seed       uint64
-		targetsStr string
-		specFile   string
-		shrinkMax  int
-		runnersDir string
-		jsonOut    bool
-		output     string
+		experimental bool
+		seed         uint64
+		targetsStr   string
+		specFile     string
+		shrinkMax    int
+		modulesDir   string
+		importerID   string
+		runnersDir   string
+		jsonOut      bool
+		output       string
 	)
+	fs.BoolVar(&experimental, "experimental-app", presetVal, "opt in to Fari 5 application profile (or set FARI_EXPERIMENTAL_APP=1)")
 	fs.Uint64Var(&seed, "seed", 1, "deterministic seed for generators and properties")
 	fs.StringVar(&targetsStr, "targets", "eval", "comma-separated test targets: eval,go,python,js,otp")
 	fs.StringVar(&specFile, "spec", "", "optional standalone P7 spec DSL file to merge into the program")
 	fs.IntVar(&shrinkMax, "shrink-max", 32, "maximum delta-debugging shrink iterations on failure")
+	fs.StringVar(&modulesDir, "modules", "", "directory containing pinned dependency interfaces and sources")
+	fs.StringVar(&importerID, "importer", "", "logical Go import path of this application (required when importing internal/ packages)")
 	fs.StringVar(&runnersDir, "runners-dir", "", "optional directory to emit standalone P7 Go/Python/JS/OTP runners")
 	fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON test report")
 	fs.StringVar(&output, "o", "", "write JSON report to file (.json) or '-' for stdout")
@@ -430,19 +707,55 @@ func runTestCommand(args []string, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
+	if !isExperimentalAppEnabled(presetSet || setFlags["experimental-app"], experimental) {
+		return errors.New("F5-TARGET: faric test requires -experimental-app or FARI_EXPERIMENTAL_APP=1")
+	}
+	for _, pair := range []struct {
+		name string
+		val  string
+	}{
+		{"targets", targetsStr},
+		{"spec", specFile},
+		{"modules", modulesDir},
+		{"importer", importerID},
+		{"runners-dir", runnersDir},
+		{"o", output},
+	} {
+		if setFlags[pair.name] && strings.TrimSpace(pair.val) == "" {
+			return fmt.Errorf("faric test -%s requires a nonempty value", pair.name)
+		}
+	}
+	if runnersDir == "-" {
+		return errors.New("faric test -runners-dir requires a directory path, not '-'")
+	}
+	if shrinkMax < 0 {
+		return fmt.Errorf("faric test -shrink-max must be >= 0 (got %d)", shrinkMax)
+	}
+	if err := preflightOutputFile(output, ".json"); err != nil {
+		return err
+	}
 	if fs.NArg() != 1 {
 		return errors.New(testUsage)
 	}
 
 	var parsedTargets []harness.TargetKind
+	seenTargets := map[harness.TargetKind]bool{}
 	for _, tok := range strings.Split(targetsStr, ",") {
 		tok = strings.TrimSpace(tok)
 		if tok == "" {
-			continue
+			return fmt.Errorf("invalid empty entry in faric test -targets %q", targetsStr)
 		}
-		switch harness.TargetKind(tok) {
+		tk := harness.TargetKind(tok)
+		switch tk {
 		case harness.TargetEval, harness.TargetGo, harness.TargetPython, harness.TargetJS, harness.TargetOTP:
-			parsedTargets = append(parsedTargets, harness.TargetKind(tok))
+			if !seenTargets[tk] {
+				seenTargets[tk] = true
+				parsedTargets = append(parsedTargets, tk)
+			}
 		default:
 			return fmt.Errorf("unknown faric test target %q (want eval, go, python, js, otp)", tok)
 		}
@@ -463,6 +776,14 @@ func runTestCommand(args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
+	if importerID != "" {
+		if _, err := modules.DescribeApplication(importerID, prog); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	if depErr := checkApplicationDependencies(prog, importerID, "-importer", modulesDir, false); depErr != nil {
+		return fmt.Errorf("%s: %w", file, depErr)
+	}
 
 	givensByScenario := map[string][]harness.GivenBinding{}
 	if specFile != "" {
@@ -482,6 +803,36 @@ func runTestCommand(args []string, stderr io.Writer) error {
 		}
 	}
 
+	if len(prog.Scenarios) == 0 && len(prog.Properties) == 0 {
+		const noTestMsg = "no scenarios or properties found to execute"
+		rep := testReport{
+			Schema: "fari.test/1",
+			Module: prog.Module,
+			Seed:   seed,
+			Passed: false,
+			Status: "no_tests",
+			Error:  noTestMsg,
+		}
+		if jsonOut || output != "" {
+			raw, mErr := json.MarshalIndent(rep, "", "  ")
+			if mErr != nil {
+				return mErr
+			}
+			raw = append(raw, '\n')
+			if output != "" && output != "-" {
+				if err := writeCodeOutput(output, ".json", raw, 0o600); err != nil {
+					return err
+				}
+			} else if _, wErr := os.Stdout.Write(raw); wErr != nil {
+				return wErr
+			}
+		} else {
+			fmt.Fprintf(os.Stdout, "NO TESTS %s (0 scenarios, 0 properties)\n", prog.Module)
+		}
+		return fmt.Errorf("faric test %s: %s", prog.Module, noTestMsg)
+	}
+
+	var runnerFiles map[string][]byte
 	if runnersDir != "" {
 		otpMod := sanitizePkgOrMod(prog.Module, "fari_app")
 		rb, rErr := harness.EmitRunners(prog, harness.RunnerOptions{
@@ -492,45 +843,20 @@ func runTestCommand(args []string, stderr io.Writer) error {
 		if rErr != nil {
 			return fmt.Errorf("%s: emit runners: %w", file, rErr)
 		}
-		files := map[string][]byte{}
-		for name, content := range rb.GoFiles {
-			files[name] = content
-		}
-		if len(rb.PythonMod) > 0 {
-			files[otpMod+".py"] = rb.PythonMod
-		}
-		if len(rb.PythonScript) > 0 {
-			files["harness_test.py"] = rb.PythonScript
-		}
-		if len(rb.JSMod) > 0 {
-			files[otpMod+".mjs"] = rb.JSMod
-		}
-		if len(rb.JSScript) > 0 {
-			files["harness_test.mjs"] = rb.JSScript
-		}
-		if len(rb.OTPErlangMod) > 0 {
-			files[otpMod+".erl"] = rb.OTPErlangMod
-		}
-		if len(rb.OTPSupMod) > 0 {
-			files[otpMod+"_sup.erl"] = rb.OTPSupMod
-		}
-		if len(rb.OTPRunnerErl) > 0 {
-			files["harness_otp_test.erl"] = rb.OTPRunnerErl
-		}
-		if len(rb.OTPVectorsJSON) > 0 {
-			files["otp_vectors.json"] = rb.OTPVectorsJSON
-		}
-		if err := writeBundleDir(runnersDir, files); err != nil {
-			return err
-		}
+		runnerFiles = rb.Files()
 	}
 
-	runOpts := &harness.RunOptions{Targets: parsedTargets}
+	runOpts := &harness.RunOptions{
+		Targets:        parsedTargets,
+		Seed:           seed,
+		ShrinkMaxSteps: shrinkMax,
+	}
 	rep := testReport{
 		Schema: "fari.test/1",
 		Module: prog.Module,
 		Seed:   seed,
 		Passed: true,
+		Status: "pass",
 	}
 
 	var failures []string
@@ -538,17 +864,6 @@ func runTestCommand(args []string, stderr io.Writer) error {
 		res, sErr := harness.RunScenario(prog, sc, givensByScenario[sc.Name], runOpts)
 		if sErr != nil {
 			return fmt.Errorf("scenario %s: %w", sc.Name, sErr)
-		}
-		if !res.Passed && shrinkMax > 0 && len(sc.Events) > 1 {
-			shrunk, _, shrunkRes, shErr := harness.ShrinkScenarioSpec(sc, shrinkMax, func(cand ir.ScenarioSpec) (*harness.ScenarioResult, error) {
-				return harness.RunScenario(prog, cand, givensByScenario[sc.Name], runOpts)
-			})
-			if shErr == nil && shrunkRes != nil && !shrunkRes.Passed {
-				res = shrunkRes
-				if shrunkRes.Repro == nil {
-					res.Error = fmt.Sprintf("%s (shrunk to %d events)", shrunkRes.Error, len(shrunk.Events))
-				}
-			}
 		}
 		rep.Scenarios = append(rep.Scenarios, res)
 		if !res.Passed {
@@ -568,7 +883,12 @@ func runTestCommand(args []string, stderr io.Writer) error {
 			failures = append(failures, fmt.Sprintf("property %s failed (seed=%d): %s", prop.Name, pres.Seed, pres.Error))
 		}
 	}
+	if !rep.Passed {
+		rep.Status = "fail"
+		rep.Error = strings.Join(failures, "; ")
+	}
 
+	var reportInfo os.FileInfo
 	if jsonOut || output != "" {
 		raw, mErr := json.MarshalIndent(rep, "", "  ")
 		if mErr != nil {
@@ -576,8 +896,16 @@ func runTestCommand(args []string, stderr io.Writer) error {
 		}
 		raw = append(raw, '\n')
 		if output != "" && output != "-" {
-			if err := writeCodeOutput(output, ".json", raw, 0o600); err != nil {
+			if err := preflightOutputFile(output, ".json"); err != nil {
 				return err
+			}
+			var wErr error
+			reportInfo, wErr = artifacts.Create(output, 0o600, func(w io.Writer) error {
+				_, e := w.Write(raw)
+				return e
+			})
+			if wErr != nil {
+				return wErr
 			}
 		} else {
 			if _, wErr := os.Stdout.Write(raw); wErr != nil {
@@ -599,8 +927,16 @@ func runTestCommand(args []string, stderr io.Writer) error {
 			}
 			fmt.Fprintf(os.Stdout, "%s property %s cases=%d seed=%d\n", status, pr.Property, pr.CasesRun, pr.Seed)
 		}
-		if len(rep.Scenarios) == 0 && len(rep.Properties) == 0 {
-			fmt.Fprintf(os.Stdout, "PASS %s (validated; 0 scenarios, 0 properties)\n", prog.Module)
+	}
+
+	if runnersDir != "" {
+		var runnersErr error
+		if reportInfo != nil {
+			defer artifacts.RemoveOnError(output, reportInfo, &runnersErr)
+		}
+		runnersErr = writeBundleDir(runnersDir, runnerFiles)
+		if runnersErr != nil {
+			return runnersErr
 		}
 	}
 
@@ -691,14 +1027,14 @@ func runAssessCommand(args []string, stderr io.Writer) error {
 
 	excl := exclWorktrees
 	manifest, err := assess.Assess(assess.Options{
-		RootPath:                rootPath,
-		WorkspaceMode:           workspace,
-		Target:                  targetProf,
-		Languages:               langs,
+		RootPath:                  rootPath,
+		WorkspaceMode:             workspace,
+		Target:                    targetProf,
+		Languages:                 langs,
 		ExcludeDuplicateWorktrees: &excl,
-		PrivateRepos:            privRepos,
-		IncludeUntracked:        untracked,
-		EvidencePins:            pins,
+		PrivateRepos:              privRepos,
+		IncludeUntracked:          untracked,
+		EvidencePins:              pins,
 	})
 	if err != nil {
 		return err
@@ -763,29 +1099,55 @@ func formatAppExplain(rep *ir.ExplainReport) string {
 	return b.String()
 }
 
-func checkApplicationDependencies(prog *ir.Program, importerID, moduleRoot string, interfacesOnly bool) error {
-	if moduleRoot == "" {
+func isInternalModulePath(modPath string) bool {
+	return strings.LastIndex(modPath+"/", "/internal/") >= 0
+}
+
+func checkApplicationDependencies(prog *ir.Program, importerID, importerFlagName, moduleRoot string, interfacesOnly bool) error {
+	if prog == nil || len(prog.Imports) == 0 {
 		return nil
+	}
+	if moduleRoot == "" {
+		return errors.New("application imports require -modules directory")
+	}
+	if importerFlagName == "" {
+		importerFlagName = "-importer"
+	}
+	for _, imp := range prog.Imports {
+		if importerID == "" && isInternalModulePath(imp.Module) {
+			return fmt.Errorf("import %q uses an internal package and requires an explicit %s Go import path", imp.Module, importerFlagName)
+		}
+	}
+	if importerID == "" {
+		// Non-internal imports only: use a reserved RFC 2606 .invalid placeholder
+		// that carries no internal/ authority over any real module tree.
+		importerID = "anonymous.invalid/app/" + sanitizePkgOrMod(prog.Module, "app")
 	}
 	root, openErr := os.OpenRoot(moduleRoot)
 	if openErr != nil {
 		return openErr
 	}
 	defer root.Close()
-	if importerID == "" {
-		importerID = "example.org/app/" + sanitizePkgOrMod(prog.Module, "app")
-	}
 	for _, imp := range prog.Imports {
 		digest := strings.TrimPrefix(imp.InterfaceDigest, "sha256:")
 		pin := modules.Pin{Module: imp.Module, Digest: digest}
+		wantSrc := strings.TrimPrefix(imp.SourceDigest, "sha256:")
 		if interfacesOnly {
-			if _, err := modules.VerifyApplicationInterface(root.FS(), importerID, pin); err != nil {
+			iface, err := modules.VerifyApplicationInterface(root.FS(), importerID, pin)
+			if err != nil {
 				return fmt.Errorf("import %q interface verification failed: %w", imp.Module, err)
+			}
+			if wantSrc != "" && iface.SourceDigest != wantSrc {
+				return fmt.Errorf("import %q source digest mismatch: expected %s, got %s", imp.Module, wantSrc, iface.SourceDigest)
 			}
 			continue
 		}
-		if _, err := modules.LoadApplication(root.FS(), importerID, pin); err != nil {
+		depProg, err := modules.LoadApplication(root.FS(), importerID, pin)
+		if err != nil {
 			return fmt.Errorf("import %q verification failed: %w", imp.Module, err)
+		}
+		if wantSrc != "" && ir.ComputeSourceDigest(depProg) != wantSrc {
+			return fmt.Errorf("import %q source digest mismatch: expected %s, got %s", imp.Module, wantSrc, ir.ComputeSourceDigest(depProg))
 		}
 	}
 	return nil

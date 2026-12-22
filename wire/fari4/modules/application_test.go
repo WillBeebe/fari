@@ -123,12 +123,12 @@ func TestApplicationPinsAndDisjointABIs(t *testing.T) {
 	libJSON, _ := json.Marshal(libRes.Interface)
 
 	crossRoot := fstest.MapFS{
-		appID + ".json":                     {Data: appJSON},
-		appID + ".fari":                     {Data: appSrc},
-		convID + ".json":                    {Data: convJSON},
-		convID + ".fari":                    {Data: convSrc},
-		"example.org/replay/policy.json":    {Data: libJSON},
-		"example.org/replay/policy.fari":    {Data: []byte(libSrc)},
+		appID + ".json":                  {Data: appJSON},
+		appID + ".fari":                  {Data: appSrc},
+		convID + ".json":                 {Data: convJSON},
+		convID + ".fari":                 {Data: convSrc},
+		"example.org/replay/policy.json": {Data: libJSON},
+		"example.org/replay/policy.fari": {Data: []byte(libSrc)},
 	}
 	if _, err := LoadApplication(crossRoot, "example.org/client", convIface.Pin); err == nil {
 		t.Fatal("LoadApplication must reject fari.conversation/1 descriptor")
@@ -154,5 +154,120 @@ func TestApplicationPinsAndDisjointABIs(t *testing.T) {
 	}
 	if _, err := LoadApplication(crossRoot, "example.org/other/caller", Pin{Module: internalMod, Digest: iface.Pin.Digest}); err == nil || !strings.Contains(err.Error(), "internal") {
 		t.Fatalf("expected internal visibility rejection, got: %v", err)
+	}
+}
+
+func TestApplicationTransitiveAndSourcePins(t *testing.T) {
+	leafID := "example.org/apps/leaf"
+	midID := "example.org/apps/mid"
+	leafSrc := []byte("fari 5\nexport application leaf\nexport pure fn leaf_fn(x: Int64) -> Int64\n  x + 1\nend\n")
+	leafRes, diags := frontend.Compile(leafID+".fari", leafSrc)
+	if diags.HasErrors() || leafRes == nil || leafRes.Program == nil {
+		t.Fatalf("compile leaf: %s", diags.Error())
+	}
+	leafIface, err := DescribeApplication(leafID, leafRes.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafJSON, err := json.MarshalIndent(leafIface, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	midSrc := []byte("fari 5\nexport application mid\nimport \"" + leafID + "\" interface \"sha256:" + leafIface.Pin.Digest + "\"\nexport pure fn mid_fn(x: Int64) -> Int64\n  x + 2\nend\n")
+	midRes, diags := frontend.Compile(midID+".fari", midSrc)
+	if diags.HasErrors() || midRes == nil || midRes.Program == nil {
+		t.Fatalf("compile mid: %s", diags.Error())
+	}
+	midIface, err := DescribeApplication(midID, midRes.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	midJSON, err := json.MarshalIndent(midIface, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeRoot := func() fstest.MapFS {
+		return fstest.MapFS{
+			leafID + ".json": {Data: append([]byte(nil), leafJSON...)},
+			leafID + ".fari": {Data: append([]byte(nil), leafSrc...)},
+			midID + ".json":  {Data: append([]byte(nil), midJSON...)},
+			midID + ".fari":  {Data: append([]byte(nil), midSrc...)},
+		}
+	}
+
+	// Valid transitive dependency resolves cleanly in both full and interface-only modes.
+	root := makeRoot()
+	if _, err := LoadApplication(root, "example.org/apps/consumer", midIface.Pin); err != nil {
+		t.Fatalf("LoadApplication transitive failed: %v", err)
+	}
+	if _, err := VerifyApplicationInterface(root, "example.org/apps/consumer", midIface.Pin); err != nil {
+		t.Fatalf("VerifyApplicationInterface transitive failed: %v", err)
+	}
+
+	// Removing transitive descriptor MUST fail closed in BOTH modes.
+	missingDescRoot := makeRoot()
+	delete(missingDescRoot, leafID+".json")
+	if _, err := VerifyApplicationInterface(missingDescRoot, "example.org/apps/consumer", midIface.Pin); err == nil {
+		t.Fatal("VerifyApplicationInterface must fail closed when transitive .json is missing")
+	}
+	if _, err := LoadApplication(missingDescRoot, "example.org/apps/consumer", midIface.Pin); err == nil {
+		t.Fatal("LoadApplication must fail closed when transitive .json is missing")
+	}
+
+	// Removing transitive source MUST allow VerifyApplicationInterface but fail LoadApplication.
+	missingSrcRoot := makeRoot()
+	delete(missingSrcRoot, leafID+".fari")
+	if _, err := VerifyApplicationInterface(missingSrcRoot, "example.org/apps/consumer", midIface.Pin); err != nil {
+		t.Fatalf("VerifyApplicationInterface should allow missing provider .fari: %v", err)
+	}
+	if _, err := LoadApplication(missingSrcRoot, "example.org/apps/consumer", midIface.Pin); err == nil {
+		t.Fatal("LoadApplication must fail closed when transitive .fari is missing")
+	}
+
+	// Tampered explain metadata or canonical_source_digest MUST fail even in interface-only mode,
+	// and tampered explain.module MUST fail in LoadApplication.
+	var badLeafCanon ApplicationInterface
+	_ = json.Unmarshal(leafJSON, &badLeafCanon)
+	badLeafCanon.Explain.CanonicalSourceDigest = strings.Repeat("a", 64)
+	badLeafCanonJSON, _ := json.Marshal(badLeafCanon)
+	tamperedCanonRoot := makeRoot()
+	tamperedCanonRoot[leafID+".json"] = &fstest.MapFile{Data: badLeafCanonJSON}
+	if _, err := VerifyApplicationInterface(tamperedCanonRoot, "example.org/apps/consumer", midIface.Pin); err == nil {
+		t.Fatal("VerifyApplicationInterface must reject tampered transitive explain.canonical_source_digest")
+	}
+
+	var badLeaf ApplicationInterface
+	_ = json.Unmarshal(leafJSON, &badLeaf)
+	badLeaf.Explain.Module = "other_module"
+	badLeafJSON, _ := json.Marshal(badLeaf)
+	tamperedRoot := makeRoot()
+	tamperedRoot[leafID+".json"] = &fstest.MapFile{Data: badLeafJSON}
+	if _, err := LoadApplication(tamperedRoot, "example.org/apps/consumer", midIface.Pin); err == nil {
+		t.Fatal("LoadApplication must reject tampered transitive explain.module")
+	}
+
+	// Exact source pin succeeds on untouched leaf, rejects even comment-only edit.
+	pinnedMidID := "example.org/apps/pinned_mid"
+	pinnedMidSrc := []byte("fari 5\nexport application pinned_mid\nimport \"" + leafID + "\" interface \"sha256:" + leafIface.Pin.Digest + "\" source \"sha256:" + leafIface.SourceDigest + "\"\nexport pure fn pinned_fn(x: Int64) -> Int64\n  x + 3\nend\n")
+	pMidRes, pDiags := frontend.Compile(pinnedMidID+".fari", pinnedMidSrc)
+	if pDiags.HasErrors() || pMidRes == nil {
+		t.Fatalf("compile pinned_mid: %s", pDiags.Error())
+	}
+	pMidIface, err := DescribeApplication(pinnedMidID, pMidRes.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pMidJSON, _ := json.MarshalIndent(pMidIface, "", "  ")
+	srcPinRoot := makeRoot()
+	srcPinRoot[pinnedMidID+".json"] = &fstest.MapFile{Data: pMidJSON}
+	srcPinRoot[pinnedMidID+".fari"] = &fstest.MapFile{Data: pinnedMidSrc}
+	if _, err := LoadApplication(srcPinRoot, "example.org/apps/consumer", pMidIface.Pin); err != nil {
+		t.Fatalf("LoadApplication exact source pin failed: %v", err)
+	}
+	srcPinRoot[leafID+".fari"] = &fstest.MapFile{Data: append([]byte("# comment edits source digest\n"), leafSrc...)}
+	if _, err := LoadApplication(srcPinRoot, "example.org/apps/consumer", pMidIface.Pin); err == nil {
+		t.Fatal("LoadApplication must fail when source-pinned dependency source changes")
 	}
 }

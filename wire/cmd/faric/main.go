@@ -32,9 +32,8 @@ var version = "devel"
 
 const usage = `usage: faric version
        faric check [-wav source.wav | -o source.fari] file.fari
-       faric fmt [-o formatted.fari] conversation.fari
-       faric check|explain -module path [-modules dir] [-interfaces-only] file.fari
-       faric interface -module path [-modules dir] [-o contract.json] file.fari
+       faric check|explain|interface [-experimental-app] -module path [-modules dir] [-interfaces-only] file.fari
+       faric fmt [-experimental-app] [-o formatted.fari] file.fari
        faric go -module path [-modules dir] -package name [-o file.go] file.fari
        faric erlang [-async [-elixir client.ex]] [-o module.erl] file.fari
        faric wasm [-o file.wasm] file.fari
@@ -61,9 +60,12 @@ const usage = `usage: faric version
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
-       faric app -experimental-app [-caps-json | -profile go|js|python|otp|service|workflow|store|protocol|cli|client|ui|swift] [-o file | -outdir dir] file.fari
-       faric test [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-json] file.fari
+       faric app -experimental-app [-caps-json | -profile go|js|python|otp|service|workflow|store|protocol|cli|client|bundle|ui|swift] [-o file | -outdir dir] [-modules dir] [-importer path] file.fari
+       faric test -experimental-app [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-shrink-max N] [-modules dir] [-importer path] [-runners-dir dir] [-json] [-o report.json] file.fari
        faric assess [-root dir] [-workspace] [-target all|fari50|app] [-json] [-o report] [dir]
+
+Application profiles and commands (faric app, faric test, and fari 5 export application in check|fmt|explain|interface) require -experimental-app or FARI_EXPERIMENTAL_APP=1.
+faric assess and all non-application commands work without opt-in.
 
 Every command also accepts a Fari WAV as source. Treat it as code.
 -wav contains recoverable source, including comments. Run audio also records inputs and results.
@@ -83,6 +85,36 @@ func command(args []string) (err error) {
 		return errors.New(usage)
 	}
 	op := args[0]
+	if matched, presetVal, parseErr := parseExperimentalPrefix(op); matched {
+		if parseErr != nil {
+			return parseErr
+		}
+		if len(args) < 2 {
+			return errors.New(usage)
+		}
+		switch args[1] {
+		case "app":
+			if err := runAppCommand(args[2:], true, presetVal, os.Stderr); errors.Is(err, flag.ErrHelp) {
+				return nil
+			} else {
+				return err
+			}
+		case "test":
+			if err := runTestCommand(args[2:], true, presetVal, os.Stderr); errors.Is(err, flag.ErrHelp) {
+				return nil
+			} else {
+				return err
+			}
+		case "check", "fmt", "explain", "interface":
+			flagArg := "-experimental-app=false"
+			if presetVal {
+				flagArg = "-experimental-app=true"
+			}
+			return command(append([]string{args[1], flagArg}, args[2:]...))
+		default:
+			return fmt.Errorf("-experimental-app applies only to app, test, check, fmt, explain, or interface (got %q)", args[1])
+		}
+	}
 	switch op {
 	case "version", "--version":
 		if len(args) != 1 {
@@ -108,23 +140,14 @@ func command(args []string) (err error) {
 		return RunGameCommand(args[1:], os.Stdout, os.Stderr)
 	case "audio-worklet":
 		return RunAudioWorkletCommand(args[1:], os.Stdout, os.Stderr)
-	case "-experimental-app", "--experimental-app":
-		if len(args) >= 2 && args[1] == "app" {
-			if err := runAppCommand(args[2:], true, os.Stderr); errors.Is(err, flag.ErrHelp) {
-				return nil
-			} else {
-				return err
-			}
-		}
-		return errors.New(usage)
 	case "app":
-		if err := runAppCommand(args[1:], false, os.Stderr); errors.Is(err, flag.ErrHelp) {
+		if err := runAppCommand(args[1:], false, false, os.Stderr); errors.Is(err, flag.ErrHelp) {
 			return nil
 		} else {
 			return err
 		}
 	case "test":
-		if err := runTestCommand(args[1:], os.Stderr); errors.Is(err, flag.ErrHelp) {
+		if err := runTestCommand(args[1:], false, false, os.Stderr); errors.Is(err, flag.ErrHelp) {
 			return nil
 		} else {
 			return err
@@ -147,13 +170,16 @@ func command(args []string) (err error) {
 	}
 	var output, wav, namespace, elixir string
 	var moduleID, moduleRoot string
-	var interfacesOnly bool
+	var interfacesOnly, experimentalApp bool
 	if op == "interface" || op == "check" || op == "explain" || op == "go" {
 		fs.StringVar(&moduleID, "module", "", "logical Go import path for the Fari module")
 		fs.StringVar(&moduleRoot, "modules", "", "directory containing pinned dependency interfaces and sources")
 	}
 	if op == "check" || op == "explain" {
 		fs.BoolVar(&interfacesOnly, "interfaces-only", false, "check against pinned interfaces without loading dependency bodies")
+	}
+	if op == "check" || op == "fmt" || op == "explain" || op == "interface" {
+		fs.BoolVar(&experimentalApp, "experimental-app", false, "opt in to Fari 5 application profile (or set FARI_EXPERIMENTAL_APP=1)")
 	}
 	var cssFiles []string
 	var trace, jsonOut, html, custody, explicitTarget, async bool
@@ -221,17 +247,25 @@ func command(args []string) (err error) {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	var libraryMode, override, namespaceSet, elixirSet bool
+	var libraryMode, override, namespaceSet, elixirSet, moduleSet, modulesSet, experimentalAppSet bool
 	moduleMode := op == "interface"
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "experimental-app":
+			experimentalAppSet = true
 		case "target":
 			explicitTarget = true
 		case "namespace":
 			namespaceSet = true
 		case "elixir":
 			elixirSet = true
-		case "module", "modules", "interfaces-only":
+		case "module":
+			moduleSet = true
+			moduleMode = true
+		case "modules":
+			modulesSet = true
+			moduleMode = true
+		case "interfaces-only":
 			moduleMode = true
 		case "func", "route":
 			override = true
@@ -240,13 +274,19 @@ func command(args []string) (err error) {
 			libraryMode = true
 		}
 	})
+	if moduleSet && strings.TrimSpace(moduleID) == "" {
+		return errors.New("-module requires a nonempty Go import path")
+	}
+	if modulesSet && strings.TrimSpace(moduleRoot) == "" {
+		return errors.New("-modules requires a nonempty directory path")
+	}
 	if namespaceSet && strings.TrimSpace(namespace) == "" {
 		return errors.New("swift -namespace requires a nonempty Swift identifier")
 	}
 	if elixirSet && (!async || filepath.Ext(elixir) != ".ex") {
 		return errors.New("erlang -elixir requires -async and a .ex output file")
 	}
-	if moduleMode && moduleID == "" {
+	if (op == "interface" || op == "go") && moduleMode && moduleID == "" {
 		return errors.New("module compilation requires -module followed by a Go import path")
 	}
 	if moduleMode && op == "go" && (async || html || custody || override || trace || library.Package == "") {
@@ -303,6 +343,9 @@ func command(args []string) (err error) {
 		return err
 	}
 	if frontend.IsApplication(src) {
+		if !isExperimentalAppEnabled(experimentalAppSet, experimentalApp) {
+			return fmt.Errorf("F5-TARGET: %s uses Fari 5 application profile, which requires -experimental-app or FARI_EXPERIMENTAL_APP=1", file)
+		}
 		if op == "fmt" {
 			formatted, diags := frontend.Format(src)
 			if diags.HasErrors() {
@@ -310,8 +353,11 @@ func command(args []string) (err error) {
 			}
 			return writeCodeOutput(output, ".fari", formatted, 0600)
 		}
-		if html || custody || override || trace || elixirSet || len(cssFiles) > 0 {
+		if html || custody || override || trace || elixirSet || len(cssFiles) > 0 || libraryMode || async || namespaceSet || explicitTarget {
 			return errors.New("F5-TARGET: unsupported option for an application")
+		}
+		if interfacesOnly && moduleRoot == "" {
+			return errors.New("-interfaces-only requires -modules directory")
 		}
 		switch op {
 		case "check", "explain", "interface":
@@ -320,7 +366,7 @@ func command(args []string) (err error) {
 				return fmt.Errorf("%s: %s", file, diags.Error())
 			}
 			if op == "interface" {
-				if err := checkApplicationDependencies(res.Program, moduleID, moduleRoot, interfacesOnly); err != nil {
+				if err := checkApplicationDependencies(res.Program, moduleID, "-module", moduleRoot, interfacesOnly); err != nil {
 					return fmt.Errorf("%s: %w", file, err)
 				}
 				iface, err := modules.DescribeApplication(moduleID, res.Program)
@@ -338,7 +384,7 @@ func command(args []string) (err error) {
 					return fmt.Errorf("%s: %w", file, err)
 				}
 			}
-			if err := checkApplicationDependencies(res.Program, moduleID, moduleRoot, interfacesOnly); err != nil {
+			if err := checkApplicationDependencies(res.Program, moduleID, "-module", moduleRoot, interfacesOnly); err != nil {
 				return fmt.Errorf("%s: %w", file, err)
 			}
 			if op == "check" {
@@ -379,6 +425,9 @@ func command(args []string) (err error) {
 		default:
 			return fmt.Errorf("F5-TARGET: unsupported application target %s (use faric app -experimental-app)", op)
 		}
+	}
+	if moduleMode && moduleID == "" {
+		return errors.New("module compilation requires -module followed by a Go import path")
 	}
 	if op == "fmt" {
 		f, err := fari5.Parse(src, file)
