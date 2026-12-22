@@ -203,9 +203,17 @@ func (vs *verifyState) checkCallable(ctx *checkCtx, fnExpr *Expr, fnName string,
 			return nil, false
 		}
 		for i, ep := range expectedParams {
-			if ep != nil && rct.Params[i] != nil && !vs.exprFitsType(nil, ep, rct.Params[i]) {
+			if rct.Params[i] == nil || (ep != nil && !vs.exprFitsType(nil, ep, rct.Params[i])) {
+				inferredStr := "<nil>"
+				if rct.Params[i] != nil {
+					inferredStr = rct.Params[i].String()
+				}
+				expectedStr := "<unknown>"
+				if ep != nil {
+					expectedStr = ep.String()
+				}
 				vs.addDiag(NewDiag(ErrType, sp, "%s closure param %d type mismatch", opLabel, i).
-					WithExpectedInferred(ep.String(), rct.Params[i].String()))
+					WithExpectedInferred(expectedStr, inferredStr))
 				return nil, false
 			}
 		}
@@ -233,9 +241,17 @@ func (vs *verifyState) checkCallable(ctx *checkCtx, fnExpr *Expr, fnName string,
 			return nil, false
 		}
 		for i, ep := range expectedParams {
-			if ep != nil && callee.Params[i].Type != nil && !vs.exprFitsType(nil, ep, callee.Params[i].Type) {
+			if callee.Params[i].Type == nil || (ep != nil && !vs.exprFitsType(nil, ep, callee.Params[i].Type)) {
+				inferredStr := "<nil>"
+				if callee.Params[i].Type != nil {
+					inferredStr = callee.Params[i].Type.String()
+				}
+				expectedStr := "<unknown>"
+				if ep != nil {
+					expectedStr = ep.String()
+				}
 				vs.addDiag(NewDiag(ErrType, sp, "%s function %q param %d type mismatch", opLabel, callee.Name, i).
-					WithExpectedInferred(ep.String(), callee.Params[i].Type.String()))
+					WithExpectedInferred(expectedStr, inferredStr))
 				return nil, false
 			}
 		}
@@ -536,9 +552,13 @@ func (vs *verifyState) checkCollectionOpExpr(ctx *checkCtx, e *Expr) *Type {
 					return nil
 				}
 				for i := 0; i < arity; i++ {
-					if rct.Params[i] != nil && !vs.exprFitsType(nil, rt.Elem, rct.Params[i]) {
+					if rct.Params[i] == nil || !vs.exprFitsType(nil, rt.Elem, rct.Params[i]) {
+						inferredStr := "<nil>"
+						if rct.Params[i] != nil {
+							inferredStr = rct.Params[i].String()
+						}
 						vs.addDiag(NewDiag(ErrType, e.Span, "seq_sort closure param %d type mismatch", i).
-							WithExpectedInferred(rt.Elem.String(), rct.Params[i].String()))
+							WithExpectedInferred(rt.Elem.String(), inferredStr))
 						return nil
 					}
 				}
@@ -574,9 +594,13 @@ func (vs *verifyState) checkCollectionOpExpr(ctx *checkCtx, e *Expr) *Type {
 					return nil
 				}
 				for i := 0; i < arity; i++ {
-					if callee.Params[i].Type != nil && !vs.exprFitsType(nil, rt.Elem, callee.Params[i].Type) {
+					if callee.Params[i].Type == nil || !vs.exprFitsType(nil, rt.Elem, callee.Params[i].Type) {
+						inferredStr := "<nil>"
+						if callee.Params[i].Type != nil {
+							inferredStr = callee.Params[i].Type.String()
+						}
 						vs.addDiag(NewDiag(ErrType, e.Span, "seq_sort function %q param %d type mismatch", callee.Name, i).
-							WithExpectedInferred(rt.Elem.String(), callee.Params[i].Type.String()))
+							WithExpectedInferred(rt.Elem.String(), inferredStr))
 						return nil
 					}
 				}
@@ -612,7 +636,8 @@ func (vs *verifyState) checkCollectionOpExpr(ctx *checkCtx, e *Expr) *Type {
 		if !ok {
 			return nil
 		}
-		if predT == nil || vs.resolveType(predT).Kind != TypeBool {
+		rPred := vs.resolveType(predT)
+		if rPred == nil || rPred.Kind != TypeBool {
 			vs.addDiag(NewDiag(ErrType, e.Span, "seq_filter predicate must return Bool, got %s", predT))
 			return nil
 		}
@@ -628,7 +653,8 @@ func (vs *verifyState) checkCollectionOpExpr(ctx *checkCtx, e *Expr) *Type {
 		if !ok {
 			return nil
 		}
-		if predT == nil || vs.resolveType(predT).Kind != TypeBool {
+		rPred := vs.resolveType(predT)
+		if rPred == nil || rPred.Kind != TypeBool {
 			vs.addDiag(NewDiag(ErrType, e.Span, "seq_partition predicate must return Bool, got %s", predT))
 			return nil
 		}

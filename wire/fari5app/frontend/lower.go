@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -16,17 +17,17 @@ func Lower(f *File) (*ir.Program, ir.DiagList) {
 		return nil, ir.DiagList{ir.NewDiag(ir.ErrSyntax, ir.Span{}, "cannot lower nil File")}
 	}
 	l := &lowerer{
-		file:          f,
-		prog:          ir.NewProgram(f.Module),
-		astTypes:      make(map[string]TypeDecl, len(f.Types)),
-		genericTypes:  make(map[string]TypeDecl),
-		monoTypes:     make(map[string]string),
-		variantOwner:  make(map[string][]string),
-		arenaElems:    make(map[string]*ir.Type),
-		fnDecls:       make(map[string]FuncDecl, len(f.Functions)),
-		effectDecls:   make(map[string]EffectDecl, len(f.Effects)),
-		actorDecls:    make(map[string]ActorDecl, len(f.Actors)),
-		closureTags:   make(map[string]int),
+		file:         f,
+		prog:         ir.NewProgram(f.Module),
+		astTypes:     make(map[string]TypeDecl, len(f.Types)),
+		genericTypes: make(map[string]TypeDecl),
+		monoTypes:    make(map[string]string),
+		variantOwner: make(map[string][]string),
+		arenaElems:   make(map[string]*ir.Type),
+		fnDecls:      make(map[string]FuncDecl, len(f.Functions)),
+		effectDecls:  make(map[string]EffectDecl, len(f.Effects)),
+		actorDecls:   make(map[string]ActorDecl, len(f.Actors)),
+		closureTags:  make(map[string]int),
 	}
 	l.prog.Source = f.Source
 	l.applyProfile()
@@ -51,6 +52,8 @@ func Lower(f *File) (*ir.Program, ir.DiagList) {
 	return l.prog, nil
 }
 
+const maxLowerDepth = 512
+
 type lowerer struct {
 	file         *File
 	prog         *ir.Program
@@ -66,6 +69,10 @@ type lowerer struct {
 	closureTags  map[string]int
 	awaitCounter int
 	autoConts    []ir.ContinuationDecl
+	typeDepth    int
+	exprDepth    int
+	patDepth     int
+	vnodeDepth   int
 }
 
 func (l *lowerer) addErr(code ir.DiagCode, sp ir.Span, format string, args ...any) {
@@ -287,6 +294,12 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 	if te == nil {
 		return ir.TUnit()
 	}
+	if l.typeDepth >= maxLowerDepth {
+		l.addErr(ir.ErrLimit, te.Span, "type nesting depth exceeds limit %d", maxLowerDepth)
+		return ir.TUnit()
+	}
+	l.typeDepth++
+	defer func() { l.typeDepth-- }()
 	var out *ir.Type
 	if te.IsTuple {
 		elems := make([]*ir.Type, len(te.TupleElems))
@@ -324,43 +337,74 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 	}
 
+	expectNoTypeArgs := func() {
+		if len(te.Args) > 0 || len(te.Nums) > 0 || len(te.Labels) > 0 {
+			l.addErr(ir.ErrType, te.Span, "primitive type %s does not take type parameters", te.Name)
+		}
+	}
+
 	switch te.Name {
 	case "Unit":
+		expectNoTypeArgs()
 		out = ir.TUnit()
 	case "Never":
+		expectNoTypeArgs()
 		out = ir.TNever()
 	case "Bool":
+		expectNoTypeArgs()
 		out = ir.TBool()
 	case "Int8":
+		expectNoTypeArgs()
 		out = ir.TInt8()
 	case "Int16":
+		expectNoTypeArgs()
 		out = ir.TInt16()
 	case "Int32":
+		expectNoTypeArgs()
 		out = ir.TInt32()
 	case "Int64":
+		expectNoTypeArgs()
 		out = ir.TInt64()
 	case "UInt8":
+		expectNoTypeArgs()
 		out = ir.TUInt8()
 	case "UInt16":
+		expectNoTypeArgs()
 		out = ir.TUInt16()
 	case "UInt32":
+		expectNoTypeArgs()
 		out = ir.TUInt32()
 	case "UInt64":
+		expectNoTypeArgs()
 		out = ir.TUInt64()
 	case "Fixed":
+		if len(te.Args) > 0 || len(te.Nums) == 0 || len(te.Nums) > 2 || len(te.Labels) > 1 {
+			l.addErr(ir.ErrType, te.Span, "Fixed requires scale[, precision[, rounding]] parameters")
+		}
 		var scale, prec uint8
 		rounding := ir.RoundHalfEven
 		if len(te.Nums) >= 1 {
-			scale = uint8(te.Nums[0])
+			if te.Nums[0] > math.MaxUint8 {
+				l.addErr(ir.ErrBound, te.Span, "Fixed scale %d exceeds uint8 maximum", te.Nums[0])
+			} else {
+				scale = uint8(te.Nums[0])
+			}
 		}
 		if len(te.Nums) >= 2 {
-			prec = uint8(te.Nums[1])
+			if te.Nums[1] > math.MaxUint8 {
+				l.addErr(ir.ErrBound, te.Span, "Fixed precision %d exceeds uint8 maximum", te.Nums[1])
+			} else {
+				prec = uint8(te.Nums[1])
+			}
 		}
 		if len(te.Labels) >= 1 {
 			rounding = ir.RoundingMode(te.Labels[0])
 		}
 		out = ir.TFixed(scale, prec, rounding)
 	case "Float64":
+		if len(te.Args) > 0 || len(te.Nums) > 0 || len(te.Labels) > 3 {
+			l.addErr(ir.ErrType, te.Span, "Float64 accepts only NaN/Inf/Rounding policy labels")
+		}
 		pol := l.prog.Profile.Float64
 		if len(te.Labels) >= 1 {
 			pol.NaN = ir.NaNPolicy(te.Labels[0])
@@ -373,18 +417,27 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TFloat64(pol)
 	case "Timestamp":
+		if len(te.Args) > 0 || len(te.Nums) > 0 || len(te.Labels) != 1 {
+			l.addErr(ir.ErrType, te.Span, "Timestamp requires exactly 1 TimeUnit label")
+		}
 		var unit ir.TimeUnit
 		if len(te.Labels) >= 1 {
 			unit = ir.TimeUnit(te.Labels[0])
 		}
 		out = ir.TTimestamp(unit)
 	case "Duration":
+		if len(te.Args) > 0 || len(te.Nums) > 0 || len(te.Labels) != 1 {
+			l.addErr(ir.ErrType, te.Span, "Duration requires exactly 1 TimeUnit label")
+		}
 		var unit ir.TimeUnit
 		if len(te.Labels) >= 1 {
 			unit = ir.TimeUnit(te.Labels[0])
 		}
 		out = ir.TDuration(unit)
 	case "Utf8":
+		if len(te.Args) > 0 || len(te.Labels) > 0 || len(te.Nums) < 1 || len(te.Nums) > 2 {
+			l.addErr(ir.ErrType, te.Span, "Utf8 requires 1 or 2 integer byte bounds")
+		}
 		var minB, maxB uint64
 		if len(te.Nums) == 1 {
 			maxB = te.Nums[0]
@@ -393,6 +446,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TUtf8(minB, maxB)
 	case "Bytes":
+		if len(te.Args) > 0 || len(te.Labels) > 0 || len(te.Nums) < 1 || len(te.Nums) > 2 {
+			l.addErr(ir.ErrType, te.Span, "Bytes requires 1 or 2 integer byte bounds")
+		}
 		var minB, maxB uint64
 		if len(te.Nums) == 1 {
 			maxB = te.Nums[0]
@@ -401,6 +457,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TBytes(minB, maxB)
 	case "Seq":
+		if len(te.Args) != 1 || len(te.Labels) > 0 || len(te.Nums) < 1 || len(te.Nums) > 2 {
+			l.addErr(ir.ErrType, te.Span, "Seq requires element type and 1 or 2 length bounds")
+		}
 		var elem *ir.Type
 		if len(te.Args) >= 1 {
 			elem = l.lowerType(te.Args[0], subst)
@@ -413,6 +472,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TSeq(elem, minL, maxL)
 	case "Map":
+		if len(te.Args) != 2 || len(te.Labels) > 0 || len(te.Nums) != 1 {
+			l.addErr(ir.ErrType, te.Span, "Map requires key type, value type, and capacity bound")
+		}
 		var k, v *ir.Type
 		if len(te.Args) >= 2 {
 			k = l.lowerType(te.Args[0], subst)
@@ -424,6 +486,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TMap(k, v, mx)
 	case "Set":
+		if len(te.Args) != 1 || len(te.Labels) > 0 || len(te.Nums) != 1 {
+			l.addErr(ir.ErrType, te.Span, "Set requires element type and capacity bound")
+		}
 		var el *ir.Type
 		if len(te.Args) >= 1 {
 			el = l.lowerType(te.Args[0], subst)
@@ -434,6 +499,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TSet(el, mx)
 	case "Queue":
+		if len(te.Args) != 1 || len(te.Labels) > 0 || len(te.Nums) != 1 {
+			l.addErr(ir.ErrType, te.Span, "Queue requires element type and capacity bound")
+		}
 		var el *ir.Type
 		if len(te.Args) >= 1 {
 			el = l.lowerType(te.Args[0], subst)
@@ -444,6 +512,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TQueue(el, mx)
 	case "PQueue":
+		if len(te.Args) < 1 || len(te.Args) > 2 || len(te.Nums) != 1 || len(te.Labels) > 1 {
+			l.addErr(ir.ErrType, te.Span, "PQueue requires Elem[, Priority][, asc|desc], Max")
+		}
 		var el, prio *ir.Type
 		if len(te.Args) >= 1 {
 			el = l.lowerType(te.Args[0], subst)
@@ -461,6 +532,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TPQueue(el, prio, ord, mx)
 	case "Arena":
+		if len(te.Args) != 1 || len(te.Nums) != 1 || len(te.Labels) > 1 {
+			l.addErr(ir.ErrType, te.Span, "Arena requires [Name, ]Elem, Max")
+		}
 		var aName string
 		if len(te.Labels) >= 1 {
 			aName = te.Labels[0]
@@ -475,6 +549,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TArena(aName, el, mx)
 	case "Ref":
+		if len(te.Labels) != 1 || len(te.Args) > 1 || len(te.Nums) > 0 {
+			l.addErr(ir.ErrType, te.Span, "Ref requires arena name and optional element type")
+		}
 		var aName string
 		if len(te.Labels) >= 1 {
 			aName = te.Labels[0]
@@ -489,12 +566,18 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TRef(aName, el)
 	case "Option":
+		if len(te.Args) != 1 || len(te.Nums) > 0 || len(te.Labels) > 0 {
+			l.addErr(ir.ErrType, te.Span, "Option requires exactly 1 element type")
+		}
 		var el *ir.Type
 		if len(te.Args) >= 1 {
 			el = l.lowerType(te.Args[0], subst)
 		}
 		out = ir.TOption(el)
 	case "Result":
+		if len(te.Args) != 2 || len(te.Nums) > 0 || len(te.Labels) > 0 {
+			l.addErr(ir.ErrType, te.Span, "Result requires Ok and Err types")
+		}
 		var okT, errT *ir.Type
 		if len(te.Args) >= 1 {
 			okT = l.lowerType(te.Args[0], subst)
@@ -504,18 +587,27 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TResult(okT, errT)
 	case "JsonValue":
+		if len(te.Args) > 0 || len(te.Labels) > 0 || len(te.Nums) != 2 {
+			l.addErr(ir.ErrType, te.Span, "JsonValue requires MaxDepth and MaxNodes integer bounds")
+		}
 		var d, n uint64
 		if len(te.Nums) >= 2 {
 			d, n = te.Nums[0], te.Nums[1]
 		}
 		out = ir.TJsonValue(d, n)
 	case "JsonPresence":
+		if len(te.Args) != 1 || len(te.Nums) > 0 || len(te.Labels) > 0 {
+			l.addErr(ir.ErrType, te.Span, "JsonPresence requires exactly 1 element type")
+		}
 		var el *ir.Type
 		if len(te.Args) >= 1 {
 			el = l.lowerType(te.Args[0], subst)
 		}
 		out = ir.TJsonPresence(el)
 	case "Ticket":
+		if len(te.Labels) != 1 || len(te.Args) != 1 || len(te.Nums) > 0 {
+			l.addErr(ir.ErrType, te.Span, "Ticket requires effect name and result type")
+		}
 		var effName string
 		if len(te.Labels) >= 1 {
 			effName = te.Labels[0]
@@ -526,6 +618,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TTicket(effName, resT)
 	case "ActorRef":
+		if len(te.Args) != 2 || len(te.Labels) > 1 || len(te.Nums) > 0 {
+			l.addErr(ir.ErrType, te.Span, "ActorRef requires [ActorName, ]Msg, Reply")
+		}
 		var aName string
 		if len(te.Labels) >= 1 {
 			aName = te.Labels[0]
@@ -537,6 +632,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TActorRef(aName, msgT, repT)
 	case "Continuation":
+		if len(te.Labels) != 1 || len(te.Args) != 1 || len(te.Nums) > 0 {
+			l.addErr(ir.ErrType, te.Span, "Continuation requires continuation name and resume type")
+		}
 		var cid string
 		if len(te.Labels) >= 1 {
 			cid = te.Labels[0]
@@ -547,6 +645,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TContinuation(cid, resT)
 	case "Channel":
+		if len(te.Args) != 1 || len(te.Nums) != 1 || len(te.Labels) > 0 {
+			l.addErr(ir.ErrType, te.Span, "Channel requires element type and capacity bound")
+		}
 		var el *ir.Type
 		if len(te.Args) >= 1 {
 			el = l.lowerType(te.Args[0], subst)
@@ -557,6 +658,9 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 		}
 		out = ir.TChannel(el, mx)
 	case "HostHandle":
+		if len(te.Args) > 0 || len(te.Nums) > 0 || len(te.Labels) != 1 {
+			l.addErr(ir.ErrType, te.Span, "HostHandle requires exactly 1 host handle kind label")
+		}
 		kind := "host"
 		if len(te.Labels) >= 1 {
 			kind = te.Labels[0]
@@ -586,9 +690,19 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 }
 
 func (l *lowerer) resolveType(t *ir.Type) *ir.Type {
+	if t == nil || t.Kind != ir.TypeNamed {
+		return t
+	}
 	seen := map[string]bool{}
-	for t != nil && t.Kind == ir.TypeNamed && !seen[t.Name] {
-		seen[t.Name] = true
+	seenPtrs := map[*ir.Type]bool{}
+	for steps := 0; t != nil && t.Kind == ir.TypeNamed && steps < maxLowerDepth; steps++ {
+		if seenPtrs[t] || (t.Name != "" && seen[t.Name]) {
+			break
+		}
+		seenPtrs[t] = true
+		if t.Name != "" {
+			seen[t.Name] = true
+		}
 		td := l.prog.LookupType(t.Name)
 		if td == nil || td.Body == nil || td.Opaque {
 			break
@@ -683,7 +797,11 @@ func (l *lowerer) nextClosureTag(scopeName string) string {
 }
 
 func (l *lowerer) estimateTypeBytes(t *ir.Type, seen map[string]bool) uint64 {
-	if t == nil {
+	return l.estimateTypeBytesDepth(t, seen, 0)
+}
+
+func (l *lowerer) estimateTypeBytesDepth(t *ir.Type, seen map[string]bool, depth int) uint64 {
+	if t == nil || depth > maxLowerDepth {
 		return 0
 	}
 	switch t.Kind {
@@ -700,13 +818,13 @@ func (l *lowerer) estimateTypeBytes(t *ir.Type, seen map[string]bool) uint64 {
 	case ir.TypeUtf8, ir.TypeBytes:
 		return t.Max
 	case ir.TypeSeq, ir.TypeSet, ir.TypeQueue, ir.TypePQueue, ir.TypeArena:
-		el := l.estimateTypeBytes(t.Elem, seen)
+		el := l.estimateTypeBytesDepth(t.Elem, seen, depth+1)
 		if el == 0 {
 			el = 1
 		}
 		return t.Max * el
 	case ir.TypeMap:
-		kv := l.estimateTypeBytes(t.Key, seen) + l.estimateTypeBytes(t.Elem, seen)
+		kv := l.estimateTypeBytesDepth(t.Key, seen, depth+1) + l.estimateTypeBytesDepth(t.Elem, seen, depth+1)
 		if kv == 0 {
 			kv = 8
 		}
@@ -714,13 +832,13 @@ func (l *lowerer) estimateTypeBytes(t *ir.Type, seen map[string]bool) uint64 {
 	case ir.TypeTuple:
 		var tot uint64
 		for _, e := range t.Elems {
-			tot += l.estimateTypeBytes(e, seen)
+			tot += l.estimateTypeBytesDepth(e, seen, depth+1)
 		}
 		return tot
 	case ir.TypeRecord:
 		var tot uint64
 		for _, fl := range t.Fields {
-			tot += l.estimateTypeBytes(fl.Type, seen)
+			tot += l.estimateTypeBytesDepth(fl.Type, seen, depth+1)
 		}
 		return tot
 	case ir.TypeChoice:
@@ -728,7 +846,7 @@ func (l *lowerer) estimateTypeBytes(t *ir.Type, seen map[string]bool) uint64 {
 		for _, v := range t.Variants {
 			var cur uint64 = 4
 			for _, fl := range v.Fields {
-				cur += l.estimateTypeBytes(fl.Type, seen)
+				cur += l.estimateTypeBytesDepth(fl.Type, seen, depth+1)
 			}
 			if cur > best {
 				best = cur
@@ -742,7 +860,7 @@ func (l *lowerer) estimateTypeBytes(t *ir.Type, seen map[string]bool) uint64 {
 		if td := l.prog.LookupType(t.Name); td != nil && td.Body != nil {
 			seen[t.Name] = true
 			defer delete(seen, t.Name)
-			return l.estimateTypeBytes(td.Body, seen)
+			return l.estimateTypeBytesDepth(td.Body, seen, depth+1)
 		}
 		return 8
 	default:
@@ -751,7 +869,11 @@ func (l *lowerer) estimateTypeBytes(t *ir.Type, seen map[string]bool) uint64 {
 }
 
 func (l *lowerer) containsHostHandle(t *ir.Type, seen map[string]bool) bool {
-	if t == nil {
+	return l.containsHostHandleDepth(t, seen, 0)
+}
+
+func (l *lowerer) containsHostHandleDepth(t *ir.Type, seen map[string]bool, depth int) bool {
+	if t == nil || depth > maxLowerDepth {
 		return false
 	}
 	switch t.Kind {
@@ -764,45 +886,49 @@ func (l *lowerer) containsHostHandle(t *ir.Type, seen map[string]bool) bool {
 		if td := l.prog.LookupType(t.Name); td != nil && td.Body != nil {
 			seen[t.Name] = true
 			defer delete(seen, t.Name)
-			return l.containsHostHandle(td.Body, seen)
+			return l.containsHostHandleDepth(td.Body, seen, depth+1)
 		}
 		return false
 	case ir.TypeTuple:
 		for _, e := range t.Elems {
-			if l.containsHostHandle(e, seen) {
+			if l.containsHostHandleDepth(e, seen, depth+1) {
 				return true
 			}
 		}
 	case ir.TypeRecord:
 		for _, f := range t.Fields {
-			if l.containsHostHandle(f.Type, seen) {
+			if l.containsHostHandleDepth(f.Type, seen, depth+1) {
 				return true
 			}
 		}
 	case ir.TypeChoice:
 		for _, v := range t.Variants {
 			for _, f := range v.Fields {
-				if l.containsHostHandle(f.Type, seen) {
+				if l.containsHostHandleDepth(f.Type, seen, depth+1) {
 					return true
 				}
 			}
 		}
 	case ir.TypeOption, ir.TypeJsonPresence, ir.TypeSeq, ir.TypeSet, ir.TypeQueue, ir.TypeArena, ir.TypeRef, ir.TypeTicket, ir.TypeContinuation, ir.TypeChannel:
-		return l.containsHostHandle(t.Elem, seen)
+		return l.containsHostHandleDepth(t.Elem, seen, depth+1)
 	case ir.TypePQueue:
-		return l.containsHostHandle(t.Elem, seen) || l.containsHostHandle(t.Priority, seen)
+		return l.containsHostHandleDepth(t.Elem, seen, depth+1) || l.containsHostHandleDepth(t.Priority, seen, depth+1)
 	case ir.TypeMap:
-		return l.containsHostHandle(t.Key, seen) || l.containsHostHandle(t.Elem, seen)
+		return l.containsHostHandleDepth(t.Key, seen, depth+1) || l.containsHostHandleDepth(t.Elem, seen, depth+1)
 	case ir.TypeResult:
-		return l.containsHostHandle(t.Elem, seen) || l.containsHostHandle(t.Err, seen)
+		return l.containsHostHandleDepth(t.Elem, seen, depth+1) || l.containsHostHandleDepth(t.Err, seen, depth+1)
 	case ir.TypeActorRef:
-		return l.containsHostHandle(t.Msg, seen) || l.containsHostHandle(t.Reply, seen)
+		return l.containsHostHandleDepth(t.Msg, seen, depth+1) || l.containsHostHandleDepth(t.Reply, seen, depth+1)
 	}
 	return false
 }
 
 func (l *lowerer) typeDiscipline(t *ir.Type, seen map[string]bool) ir.UseDiscipline {
-	if t == nil {
+	return l.typeDisciplineDepth(t, seen, 0)
+}
+
+func (l *lowerer) typeDisciplineDepth(t *ir.Type, seen map[string]bool, depth int) ir.UseDiscipline {
+	if t == nil || depth > maxLowerDepth {
 		return ir.UseReusable
 	}
 	if t.Use != "" {
@@ -823,7 +949,7 @@ func (l *lowerer) typeDiscipline(t *ir.Type, seen map[string]bool) ir.UseDiscipl
 		if td := l.prog.LookupType(t.Name); td != nil && td.Body != nil {
 			seen[t.Name] = true
 			defer delete(seen, t.Name)
-			return l.typeDiscipline(td.Body, seen)
+			return l.typeDisciplineDepth(td.Body, seen, depth+1)
 		}
 	}
 	return t.Discipline()

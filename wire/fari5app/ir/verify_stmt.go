@@ -15,20 +15,20 @@ func (vs *verifyState) checkBlockExpr(ctx *checkCtx, e *Expr) *Type {
 	} else if e.Value != nil {
 		last = vs.checkExpr(blkCtx, e.Value)
 	}
-	for name, orig := range ctx.vars {
-		if b, ok := blkCtx.vars[name]; ok && b.id == orig.id {
-			orig.consumed = b.consumed
-		}
+	ctx.propagateConsumptionFrom(blkCtx)
+	if blkCtx.diverged {
+		ctx.diverged = true
 	}
 	vs.checkUnconsumedLocalLinear(ctx, blkCtx)
 	return last
 }
 
 func (vs *verifyState) checkUnconsumedLocalLinear(parent, child *checkCtx) {
-	if child == nil {
+	if child == nil || child.diverged {
 		return
 	}
-	for name, b := range child.vars {
+	for _, name := range sortedVarNames(child.vars) {
+		b := child.vars[name]
 		if b.use != UseLinear || b.consumed {
 			continue
 		}
@@ -90,6 +90,20 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 	if st == nil {
 		return TUnit()
 	}
+	if vs.stmtDepth >= maxVerifyDepth {
+		vs.addDiag(NewDiag(ErrLimit, st.Span, "statement nesting depth exceeds limit %d", maxVerifyDepth))
+		return TUnit()
+	}
+	if vs.activeStmts[st] {
+		vs.addDiag(NewDiag(ErrRecur, st.Span, "cyclic statement pointer reference"))
+		return TUnit()
+	}
+	vs.activeStmts[st] = true
+	vs.stmtDepth++
+	defer func() {
+		vs.stmtDepth--
+		delete(vs.activeStmts, st)
+	}()
 	vs.checkUnexpectedStmtChildren(ctx, st)
 	switch st.Kind {
 	case StmtLet:
@@ -111,8 +125,12 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 		} else {
 			t = vt
 		}
-		if prev, ok := ctx.vars[st.Name]; ok && prev.use == UseLinear && !prev.consumed {
-			vs.addDiag(NewDiag(ErrUse, st.Span, "re-binding %q overwrites unconsumed linear value", st.Name).WithRelated(prev.span, "bound here"))
+		if prev, ok := ctx.vars[st.Name]; ok {
+			if prev.use == UseLinear && !prev.consumed {
+				vs.addDiag(NewDiag(ErrUse, st.Span, "re-binding %q overwrites unconsumed linear value", st.Name).WithRelated(prev.span, "bound here"))
+			} else {
+				ctx.recordShadowedConsumed(prev)
+			}
 		}
 		u := vs.typeDiscipline(t)
 		ctx.vars[st.Name] = &varBinding{
@@ -133,6 +151,13 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 		if !b.mutable {
 			vs.addDiag(NewDiag(ErrUse, st.Span, "cannot assign to immutable variable %q", st.Name).WithRelated(b.span, "bound immutable here"))
 		}
+		if ctx.guardMaxID > 0 && b.id <= ctx.guardMaxID && (b.use == UseLinear || b.use == UseAffine) {
+			vs.addDiag(NewDiag(ErrUse, st.Span, "cannot reassign %s value %q from outside guard", b.use, st.Name).WithRelated(b.span, "bound here"))
+		}
+		multiBranchOuterReassign := ctx.isMultiBranchConcurrentOuter(b) && (b.use == UseLinear || b.use == UseAffine)
+		if multiBranchOuterReassign {
+			vs.addDiag(NewDiag(ErrUse, st.Span, "cannot reassign outer %s value %q inside multi-branch %s", b.use, st.Name, ctx.concurrentOp).WithRelated(b.span, "bound here"))
+		}
 		if b.use == UseLinear && !b.consumed {
 			vs.addDiag(NewDiag(ErrUse, st.Span, "cannot overwrite unconsumed linear variable %q", st.Name).WithRelated(b.span, "bound here"))
 		}
@@ -144,7 +169,7 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 		if vt != nil && b.typ != nil && !vs.exprFitsType(st.Value, vt, b.typ) {
 			vs.addDiag(NewDiag(ErrType, st.Span, "assignment to %q type mismatch", st.Name).WithExpectedInferred(b.typ.String(), vt.String()))
 		}
-		if b.use == UseLinear || b.use == UseAffine {
+		if (b.use == UseLinear || b.use == UseAffine) && !multiBranchOuterReassign && !ctx.diverged {
 			b.consumed = false
 		}
 		return TUnit()
@@ -164,6 +189,8 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 		if ctx.fn != nil && ctx.fn.Return != nil && rt != nil && !vs.exprFitsType(st.Value, rt, ctx.fn.Return) {
 			vs.addDiag(NewDiag(ErrType, st.Span, "return type mismatch in %s", ctx.fn.Name).WithExpectedInferred(ctx.fn.Return.String(), rt.String()))
 		}
+		vs.checkUnconsumedLinearFromDepth(ctx, 0, st.Span, "return")
+		ctx.diverged = true
 		return TNever()
 	case StmtIf:
 		if st.Cond == nil {
@@ -184,6 +211,9 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 		}
 		vs.checkUnconsumedLocalLinear(ctx, eCtx)
 		vs.mergeBranchConsumption(ctx, tCtx, eCtx, st.Span)
+		if tCtx.diverged && eCtx.diverged {
+			return TNever()
+		}
 		return TUnit()
 	case StmtMatch:
 		if st.Expr != nil && st.Value != nil {
@@ -195,6 +225,9 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 			scrut = st.Value
 		}
 		vs.checkMatchCommon(ctx, scrut, st.Arms, st.Span, false)
+		if ctx.diverged {
+			return TNever()
+		}
 		return TUnit()
 	case StmtRepeat:
 		if st.MaxIters == 0 || st.MaxIters > vs.prog.Profile.MaxLoopSteps {
@@ -204,7 +237,7 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 		lCtx := ctx.clone()
 		lCtx.loopDepth++
 		lCtx.inRepeat = true
-		frame := &repeatFrame{label: st.Label, expectedType: TUnit()}
+		frame := &repeatFrame{label: st.Label, loopDepth: lCtx.loopDepth, expectedType: TUnit()}
 		lCtx.currentLoop = frame
 		if st.Label != "" {
 			lCtx.labels[st.Label] = true
@@ -219,10 +252,21 @@ func (vs *verifyState) checkStmt(ctx *checkCtx, st *Stmt) *Type {
 		if !ctx.inRepeat {
 			vs.addDiag(NewDiag(ErrScope, st.Span, "%s used outside repeat loop", st.Kind))
 		}
-		if st.Label != "" && !ctx.labels[st.Label] {
-			vs.addDiag(NewDiag(ErrScope, st.Span, "%s references unknown label %q", st.Kind, st.Label))
+		var frame *repeatFrame
+		if st.Label != "" {
+			if !ctx.labels[st.Label] {
+				vs.addDiag(NewDiag(ErrScope, st.Span, "%s references unknown label %q", st.Kind, st.Label))
+			} else {
+				frame = ctx.labelFrames[st.Label]
+			}
+		} else {
+			frame = ctx.currentLoop
 		}
-		return TUnit()
+		if frame != nil {
+			vs.checkUnconsumedLinearFromDepth(ctx, frame.loopDepth, st.Span, string(st.Kind))
+		}
+		ctx.diverged = true
+		return TNever()
 	case StmtDeferCompensate:
 		vs.requireEffect(ctx, string(EffCompensate), st.Span, "defer_compensate")
 		vs.checkCompensatorTarget(ctx, st.Compensator, st.Value, st.Span, "defer_compensate")
@@ -258,6 +302,10 @@ func (vs *verifyState) checkCompensatorTarget(ctx *checkCtx, name string, argExp
 	if fn := vs.prog.LookupFunc(name); fn != nil {
 		if ctx.fn != nil {
 			vs.callGraph[ctx.fn.Name] = append(vs.callGraph[ctx.fn.Name], fn.Name)
+			if !fn.Effects.SubsetOf(ctx.fn.Effects) {
+				vs.addDiag(NewDiag(ErrEffect, sp, "%s compensator function %q requires effects %s not allowed in %s (%s)",
+					label, fn.Name, fn.Effects.String(), ctx.fn.Name, ctx.fn.Effects.String()))
+			}
 		}
 		switch len(fn.Params) {
 		case 0:
@@ -271,9 +319,17 @@ func (vs *verifyState) checkCompensatorTarget(ctx *checkCtx, name string, argExp
 				return
 			}
 			at := vs.checkExpr(ctx, argExpr)
-			if at != nil && fn.Params[0].Type != nil && !vs.exprFitsType(argExpr, at, fn.Params[0].Type) {
+			if fn.Params[0].Type == nil || (at != nil && !vs.exprFitsType(argExpr, at, fn.Params[0].Type)) {
+				expStr := "<nil>"
+				if fn.Params[0].Type != nil {
+					expStr = fn.Params[0].Type.String()
+				}
+				infStr := "<nil>"
+				if at != nil {
+					infStr = at.String()
+				}
 				vs.addDiag(NewDiag(ErrType, sp, "%s compensator %q argument type mismatch", label, name).
-					WithExpectedInferred(fn.Params[0].Type.String(), at.String()))
+					WithExpectedInferred(expStr, infStr))
 			}
 		default:
 			if argExpr != nil {
@@ -290,20 +346,61 @@ func (vs *verifyState) checkCompensatorTarget(ctx *checkCtx, name string, argExp
 }
 
 func (vs *verifyState) mergeBranchConsumption(parent, a, b *checkCtx, sp Span) {
-	for name, pb := range parent.vars {
+	if a.diverged && b.diverged {
+		for _, name := range sortedVarNames(parent.vars) {
+			pb := parent.vars[name]
+			if pb.use != UseLinear && pb.use != UseAffine {
+				continue
+			}
+			consA := a.isBindingConsumed(name, pb)
+			consB := b.isBindingConsumed(name, pb)
+			if parent.isConcurrentOuter(pb) && pb.use == UseLinear && consA != consB {
+				vs.addDiag(NewDiag(ErrUse, sp, "linear value %q must be consumed consistently across all branches", name))
+			}
+			if consA || consB {
+				pb.consumed = true
+			}
+		}
+		parent.diverged = true
+		return
+	}
+	if a.diverged || b.diverged {
+		div, live := a, b
+		if b.diverged {
+			div, live = b, a
+		}
+		for _, name := range sortedVarNames(parent.vars) {
+			pb := parent.vars[name]
+			if pb.use != UseLinear && pb.use != UseAffine {
+				continue
+			}
+			if parent.isConcurrentOuter(pb) {
+				consDiv := div.isBindingConsumed(name, pb)
+				consLive := live.isBindingConsumed(name, pb)
+				if pb.use == UseLinear && consDiv != consLive {
+					vs.addDiag(NewDiag(ErrUse, sp, "linear value %q must be consumed consistently across all branches", name))
+				}
+				pb.consumed = consDiv || consLive
+			} else if lb, ok := live.vars[name]; ok && lb.id == pb.id {
+				pb.consumed = lb.consumed
+			} else if live.isBindingConsumed(name, pb) {
+				pb.consumed = true
+			}
+		}
+		return
+	}
+	for _, name := range sortedVarNames(parent.vars) {
+		pb := parent.vars[name]
 		if pb.use != UseLinear && pb.use != UseAffine {
 			continue
 		}
-		ba, oka := a.vars[name]
-		bb, okb := b.vars[name]
-		if !oka || !okb || ba.id != pb.id || bb.id != pb.id {
-			continue
-		}
-		if pb.use == UseLinear && ba.consumed != bb.consumed {
+		consA := a.isBindingConsumed(name, pb)
+		consB := b.isBindingConsumed(name, pb)
+		if pb.use == UseLinear && consA != consB {
 			vs.addDiag(NewDiag(ErrUse, sp, "linear value %q must be consumed consistently across all branches", name))
 		}
 		// Mark consumed if either branch may consume it so post-conditional reuse fails.
-		pb.consumed = ba.consumed || bb.consumed
+		pb.consumed = consA || consB
 	}
 }
 
@@ -350,6 +447,7 @@ func (vs *verifyState) checkFoldExpr(ctx *checkCtx, e *Expr) *Type {
 
 	stepCtx := ctx.clone()
 	stepCtx.loopDepth++
+	stepCtx.foldDepth = stepCtx.loopDepth
 	stepCtx.inFold = true
 	stepCtx.foldAccType = initT
 	if e.ElemVar != "" && (e.ElemVar == e.AccVar || e.ElemVar == e.IndexVar) {
@@ -458,6 +556,7 @@ func (vs *verifyState) checkRepeatExpr(ctx *checkCtx, e *Expr) *Type {
 
 	frame := &repeatFrame{
 		label:        e.Label,
+		loopDepth:    rCtx.loopDepth,
 		expectedType: e.Type,
 		inits:        resolvedInits,
 	}

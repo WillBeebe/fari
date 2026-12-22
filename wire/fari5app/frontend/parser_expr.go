@@ -8,6 +8,10 @@ import (
 )
 
 func (p *parser) parseBlockUntil(stops ...TokenKind) *BlockExpr {
+	if !p.enterDepth(p.peek().Span, "block") {
+		return &BlockExpr{Span: p.peek().Span}
+	}
+	defer p.leaveDepth()
 	isStop := func(k TokenKind) bool {
 		if k == TokEOF {
 			return true
@@ -32,6 +36,11 @@ func (p *parser) parseBlockUntil(stops ...TokenKind) *BlockExpr {
 		if p.pos == before {
 			p.errorAt(p.peek().Span, "unexpected token %s in block", p.peek())
 			p.next()
+		} else if !isStop(p.peek().Kind) && p.peek().Kind != TokNewline && p.peek().Kind != TokSemi {
+			p.errorAt(p.peek().Span, "expected newline or ';' after statement, got %s", p.peek())
+			for !isStop(p.peek().Kind) && p.peek().Kind != TokNewline && p.peek().Kind != TokSemi {
+				p.next()
+			}
 		}
 		p.skipNewlines()
 	}
@@ -105,6 +114,10 @@ func (p *parser) parseStmt() *Stmt {
 }
 
 func (p *parser) parseExpr() Expr {
+	if !p.enterDepth(p.peek().Span, "expression") {
+		return &UnitLitExpr{exprBase: exprBase{p.peek().Span}}
+	}
+	defer p.leaveDepth()
 	return p.parseOr()
 }
 
@@ -226,6 +239,10 @@ func (p *parser) parseCast() Expr {
 }
 
 func (p *parser) parseUnary() Expr {
+	if !p.enterDepth(p.peek().Span, "expression") {
+		return &UnitLitExpr{exprBase: exprBase{p.peek().Span}}
+	}
+	defer p.leaveDepth()
 	switch p.peek().Kind {
 	case TokBang, KwNot:
 		op := p.next()
@@ -302,13 +319,29 @@ func (p *parser) parsePostfix() Expr {
 func (p *parser) tryParseCallTypeArgs(requireLParen bool) ([]*TypeExpr, bool) {
 	savePos := p.pos
 	saveDiags := len(p.diags)
-	saveToks := make([]Token, len(p.toks))
-	copy(saveToks, p.toks)
+	saveUndo := len(p.tokUndo)
+	p.specDepth++
+
+	finish := func() {
+		p.specDepth--
+		if p.specDepth == 0 {
+			p.tokUndo = p.tokUndo[:0]
+		}
+	}
 
 	rollback := func() {
+		if p.depthHit {
+			finish()
+			return
+		}
+		for i := len(p.tokUndo) - 1; i >= saveUndo; i-- {
+			u := p.tokUndo[i]
+			p.toks[u.idx] = u.tok
+		}
+		p.tokUndo = p.tokUndo[:saveUndo]
 		p.pos = savePos
 		p.diags = p.diags[:saveDiags]
-		p.toks = saveToks
+		finish()
 	}
 
 	p.next() // <
@@ -317,7 +350,7 @@ func (p *parser) tryParseCallTypeArgs(requireLParen bool) ([]*TypeExpr, bool) {
 		if p.peek().Kind == TokInt {
 			// Numeric bound arg in `map_new<K, V, 8>()`
 			n, sp, ok := p.parseUint64("capacity")
-			if !ok {
+			if !ok || p.depthHit {
 				rollback()
 				return nil, false
 			}
@@ -328,7 +361,7 @@ func (p *parser) tryParseCallTypeArgs(requireLParen bool) ([]*TypeExpr, bool) {
 		} else {
 			args = append(args, p.parseType())
 		}
-		if len(p.diags) > saveDiags {
+		if p.depthHit || len(p.diags) > saveDiags {
 			rollback()
 			return nil, false
 		}
@@ -339,7 +372,7 @@ func (p *parser) tryParseCallTypeArgs(requireLParen bool) ([]*TypeExpr, bool) {
 		break
 	}
 	p.expectGt()
-	if len(p.diags) > saveDiags || len(args) == 0 {
+	if p.depthHit || len(p.diags) > saveDiags || len(args) == 0 {
 		rollback()
 		return nil, false
 	}
@@ -347,6 +380,7 @@ func (p *parser) tryParseCallTypeArgs(requireLParen bool) ([]*TypeExpr, bool) {
 		rollback()
 		return nil, false
 	}
+	finish()
 	return args, true
 }
 
@@ -609,20 +643,36 @@ func (p *parser) parseSeqLit() Expr {
 func (p *parser) tryParseTypeArgsBefore(nextKind TokenKind) ([]*TypeExpr, bool) {
 	savePos := p.pos
 	saveDiags := len(p.diags)
-	saveToks := make([]Token, len(p.toks))
-	copy(saveToks, p.toks)
+	saveUndo := len(p.tokUndo)
+	p.specDepth++
+
+	finish := func() {
+		p.specDepth--
+		if p.specDepth == 0 {
+			p.tokUndo = p.tokUndo[:0]
+		}
+	}
 
 	rollback := func() {
+		if p.depthHit {
+			finish()
+			return
+		}
+		for i := len(p.tokUndo) - 1; i >= saveUndo; i-- {
+			u := p.tokUndo[i]
+			p.toks[u.idx] = u.tok
+		}
+		p.tokUndo = p.tokUndo[:saveUndo]
 		p.pos = savePos
 		p.diags = p.diags[:saveDiags]
-		p.toks = saveToks
+		finish()
 	}
 
 	p.next() // <
 	var args []*TypeExpr
 	for p.peek().Kind != TokGt && p.peek().Kind != TokShr && p.peek().Kind != TokEOF {
 		args = append(args, p.parseType())
-		if len(p.diags) > saveDiags {
+		if p.depthHit || len(p.diags) > saveDiags {
 			rollback()
 			return nil, false
 		}
@@ -633,10 +683,11 @@ func (p *parser) tryParseTypeArgsBefore(nextKind TokenKind) ([]*TypeExpr, bool) 
 		break
 	}
 	p.expectGt()
-	if len(p.diags) > saveDiags || len(args) == 0 || p.peek().Kind != nextKind {
+	if p.depthHit || len(p.diags) > saveDiags || len(args) == 0 || p.peek().Kind != nextKind {
 		rollback()
 		return nil, false
 	}
+	finish()
 	return args, true
 }
 
@@ -742,6 +793,10 @@ func (p *parser) parseMatchExpr() Expr {
 }
 
 func (p *parser) parsePattern() *Pattern {
+	if !p.enterDepth(p.peek().Span, "pattern") {
+		return &Pattern{Kind: ir.PatWildcard, Span: p.peek().Span}
+	}
+	defer p.leaveDepth()
 	t := p.peek()
 	switch t.Kind {
 	case KwTrue:

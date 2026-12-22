@@ -503,60 +503,89 @@ type Stmt struct {
 	Span        Span       `json:"span,omitempty"`
 }
 
+const maxWalkDepth = 512
+
+type exprWalker struct {
+	fn    func(*Expr) bool
+	exprs map[*Expr]bool
+	stmts map[*Stmt]bool
+	pats  map[*Pattern]bool
+}
+
+func newExprWalker(fn func(*Expr) bool) *exprWalker {
+	return &exprWalker{
+		fn:    fn,
+		exprs: make(map[*Expr]bool),
+		stmts: make(map[*Stmt]bool),
+		pats:  make(map[*Pattern]bool),
+	}
+}
+
 // WalkExpr traverses e and its nested sub-expressions in pre-order.
 // Returning false stops descending into e's children.
 func WalkExpr(e *Expr, fn func(*Expr) bool) {
 	if e == nil || fn == nil {
 		return
 	}
-	if !fn(e) {
+	newExprWalker(fn).walkExpr(e, 0)
+}
+
+func (w *exprWalker) walkExpr(e *Expr, depth int) {
+	if e == nil || depth > maxWalkDepth || w.exprs[e] {
+		return
+	}
+	w.exprs[e] = true
+	defer delete(w.exprs, e)
+	if !w.fn(e) {
 		return
 	}
 	for _, sub := range []*Expr{e.Target, e.Cond, e.Then, e.Else, e.Value, e.Left, e.Right, e.Body, e.Init, e.Step, e.Closure, e.KeyFn, e.CompArg} {
-		WalkExpr(sub, fn)
+		w.walkExpr(sub, depth+1)
 	}
 	for _, a := range e.Args {
-		WalkExpr(a, fn)
+		w.walkExpr(a, depth+1)
 	}
 	for _, init := range e.Inits {
-		WalkExpr(init.Value, fn)
+		w.walkExpr(init.Value, depth+1)
 	}
 	for _, f := range e.Fields {
-		WalkExpr(f.Value, fn)
+		w.walkExpr(f.Value, depth+1)
 	}
 	for _, c := range e.Captures {
-		WalkExpr(c.Value, fn)
+		w.walkExpr(c.Value, depth+1)
 	}
 	for _, arm := range e.Arms {
-		WalkExpr(arm.Guard, fn)
-		WalkExpr(arm.Body, fn)
-		walkPatternExprs(arm.Pattern, fn)
+		w.walkExpr(arm.Guard, depth+1)
+		w.walkExpr(arm.Body, depth+1)
+		w.walkPattern(arm.Pattern, depth+1)
 	}
 	for _, sa := range e.SelectArms {
-		WalkExpr(sa.Source, fn)
-		WalkExpr(sa.Guard, fn)
-		WalkExpr(sa.Body, fn)
+		w.walkExpr(sa.Source, depth+1)
+		w.walkExpr(sa.Guard, depth+1)
+		w.walkExpr(sa.Body, depth+1)
 	}
 	for _, br := range e.Branches {
-		WalkExpr(br.Expr, fn)
+		w.walkExpr(br.Expr, depth+1)
 	}
 	for _, st := range e.Stmts {
-		WalkStmt(st, fn)
+		w.walkStmt(st, depth+1)
 	}
 }
 
-func walkPatternExprs(p *Pattern, fn func(*Expr) bool) {
-	if p == nil {
+func (w *exprWalker) walkPattern(p *Pattern, depth int) {
+	if p == nil || depth > maxWalkDepth || w.pats[p] {
 		return
 	}
-	WalkExpr(p.Const, fn)
-	WalkExpr(p.Low, fn)
-	WalkExpr(p.High, fn)
+	w.pats[p] = true
+	defer delete(w.pats, p)
+	w.walkExpr(p.Const, depth+1)
+	w.walkExpr(p.Low, depth+1)
+	w.walkExpr(p.High, depth+1)
 	for _, s := range p.Sub {
-		walkPatternExprs(s, fn)
+		w.walkPattern(s, depth+1)
 	}
 	for _, f := range p.Fields {
-		walkPatternExprs(f.Pattern, fn)
+		w.walkPattern(f.Pattern, depth+1)
 	}
 }
 
@@ -565,22 +594,31 @@ func WalkStmt(st *Stmt, fn func(*Expr) bool) {
 	if st == nil || fn == nil {
 		return
 	}
-	WalkExpr(st.Value, fn)
-	WalkExpr(st.Expr, fn)
-	WalkExpr(st.Cond, fn)
+	newExprWalker(fn).walkStmt(st, 0)
+}
+
+func (w *exprWalker) walkStmt(st *Stmt, depth int) {
+	if st == nil || depth > maxWalkDepth || w.stmts[st] {
+		return
+	}
+	w.stmts[st] = true
+	defer delete(w.stmts, st)
+	w.walkExpr(st.Value, depth+1)
+	w.walkExpr(st.Expr, depth+1)
+	w.walkExpr(st.Cond, depth+1)
 	for _, s := range st.Then {
-		WalkStmt(s, fn)
+		w.walkStmt(s, depth+1)
 	}
 	for _, s := range st.Else {
-		WalkStmt(s, fn)
+		w.walkStmt(s, depth+1)
 	}
 	for _, s := range st.Body {
-		WalkStmt(s, fn)
+		w.walkStmt(s, depth+1)
 	}
 	for _, arm := range st.Arms {
-		WalkExpr(arm.Guard, fn)
-		WalkExpr(arm.Body, fn)
-		walkPatternExprs(arm.Pattern, fn)
+		w.walkExpr(arm.Guard, depth+1)
+		w.walkExpr(arm.Body, depth+1)
+		w.walkPattern(arm.Pattern, depth+1)
 	}
 }
 

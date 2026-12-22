@@ -56,8 +56,7 @@ func (vs *verifyState) checkMatchCommon(ctx *checkCtx, scrut *Expr, arms []Match
 	coveredJsonValue := false
 
 	rScrut := vs.resolveType(scrutT)
-	var prevArmCtx *checkCtx
-	anyConsumed := make(map[string]bool)
+	armConsume := newArmConsumeState()
 
 	for i, arm := range arms {
 		if hasCatchAll {
@@ -72,9 +71,17 @@ func (vs *verifyState) checkMatchCommon(ctx *checkCtx, scrut *Expr, arms []Match
 
 		if arm.Guard != nil {
 			hasGuard = true
-			gt := vs.checkExpr(armCtx, arm.Guard)
-			if gt != nil && vs.resolveType(gt).Kind != TypeBool {
+			guardCtx := armCtx.clone()
+			if vs.nextBindID > guardCtx.guardMaxID {
+				guardCtx.guardMaxID = vs.nextBindID
+			}
+			gt := vs.checkExpr(guardCtx, arm.Guard)
+			vs.checkUnconsumedLocalLinear(armCtx, guardCtx)
+			if rgt := vs.resolveType(gt); gt != nil && (rgt == nil || rgt.Kind != TypeBool) {
 				vs.addDiag(NewDiag(ErrType, arm.Guard.Span, "match guard must be Bool, got %s", gt))
+			}
+			if guardCtx.diverged {
+				armCtx.diverged = true
 			}
 		} else {
 			nested := hasNestedConstraints(arm.Pattern)
@@ -154,29 +161,10 @@ func (vs *verifyState) checkMatchCommon(ctx *checkCtx, scrut *Expr, arms []Match
 				vs.addDiag(NewDiag(ErrType, arm.Span, "match arm %d return type mismatch", i).WithExpectedInferred(retT.String(), bt.String()))
 			}
 		}
-		for name, pb := range ctx.vars {
-			if pb.use == UseLinear || pb.use == UseAffine {
-				if ab, ok := armCtx.vars[name]; ok && ab.id == pb.id && ab.consumed {
-					anyConsumed[name] = true
-				}
-			}
-		}
-		if prevArmCtx != nil {
-			vs.mergeLinearAcrossMatchArms(ctx, prevArmCtx, armCtx, arm.Span)
-		} else {
-			prevArmCtx = armCtx
-		}
+		vs.recordArmConsumption(ctx, armConsume, armCtx, arm.Span)
 	}
 
-	if prevArmCtx != nil {
-		for name, pb := range ctx.vars {
-			if pb.use == UseLinear || pb.use == UseAffine {
-				if anyConsumed[name] {
-					pb.consumed = true
-				}
-			}
-		}
-	}
+	vs.finishArmConsumption(ctx, armConsume)
 
 	exhaustive := hasCatchAll
 	if !exhaustive && rScrut != nil {
@@ -228,17 +216,88 @@ func hasNestedConstraints(p *Pattern) bool {
 	return false
 }
 
-func (vs *verifyState) mergeLinearAcrossMatchArms(parent, a, b *checkCtx, sp Span) {
+type armConsumeState struct {
+	prevLiveCtx    *checkCtx
+	prevAnyCtx     *checkCtx
+	checkedArms    int
+	anyLiveConsume map[string]bool
+	anyAllConsume  map[string]bool
+}
+
+func newArmConsumeState() *armConsumeState {
+	return &armConsumeState{
+		anyLiveConsume: make(map[string]bool),
+		anyAllConsume:  make(map[string]bool),
+	}
+}
+
+func (vs *verifyState) recordArmConsumption(parent *checkCtx, st *armConsumeState, armCtx *checkCtx, sp Span) {
+	st.checkedArms++
 	for name, pb := range parent.vars {
+		if pb.use != UseLinear && pb.use != UseAffine {
+			continue
+		}
+		if armCtx.isBindingConsumed(name, pb) {
+			st.anyAllConsume[name] = true
+			if !armCtx.diverged {
+				st.anyLiveConsume[name] = true
+			}
+		}
+	}
+	if st.prevAnyCtx != nil {
+		vs.mergeLinearAcrossMatchArms(parent, st.prevAnyCtx, armCtx, sp, true)
+	} else {
+		st.prevAnyCtx = armCtx
+	}
+	if !armCtx.diverged {
+		if st.prevLiveCtx != nil {
+			vs.mergeLinearAcrossMatchArms(parent, st.prevLiveCtx, armCtx, sp, false)
+		} else {
+			st.prevLiveCtx = armCtx
+		}
+	}
+}
+
+func (vs *verifyState) finishArmConsumption(parent *checkCtx, st *armConsumeState) {
+	if st.prevLiveCtx != nil {
+		for name, pb := range parent.vars {
+			if pb.use != UseLinear && pb.use != UseAffine {
+				continue
+			}
+			consumed := st.anyLiveConsume[name]
+			if parent.isConcurrentOuter(pb) {
+				consumed = st.anyAllConsume[name]
+			}
+			if consumed {
+				pb.consumed = true
+			} else if pb.consumed {
+				pb.consumed = false
+			}
+		}
+	} else if st.checkedArms > 0 {
+		for name, pb := range parent.vars {
+			if pb.use == UseLinear || pb.use == UseAffine {
+				if st.anyAllConsume[name] {
+					pb.consumed = true
+				}
+			}
+		}
+		parent.diverged = true
+	}
+}
+
+func (vs *verifyState) mergeLinearAcrossMatchArms(parent, a, b *checkCtx, sp Span, concurrentOuterOnly bool) {
+	for _, name := range sortedVarNames(parent.vars) {
+		pb := parent.vars[name]
 		if pb.use != UseLinear {
 			continue
 		}
-		ba, oka := a.vars[name]
-		bb, okb := b.vars[name]
-		if !oka || !okb || ba.id != pb.id || bb.id != pb.id {
+		if parent.isConcurrentOuter(pb) != concurrentOuterOnly {
 			continue
 		}
-		if ba.consumed != bb.consumed {
+		consA := a.isBindingConsumed(name, pb)
+		consB := b.isBindingConsumed(name, pb)
+		if consA != consB {
 			vs.addDiag(NewDiag(ErrUse, sp, "linear value %q must be consumed identically across match arms", name))
 		}
 	}
@@ -248,14 +307,38 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 	if p == nil {
 		return
 	}
+	if vs.patDepth >= maxVerifyDepth {
+		vs.addDiag(NewDiag(ErrLimit, p.Span, "pattern nesting depth exceeds limit %d", maxVerifyDepth))
+		return
+	}
+	if vs.activePats[p] {
+		vs.addDiag(NewDiag(ErrRecur, p.Span, "cyclic pattern pointer reference"))
+		return
+	}
+	vs.activePats[p] = true
+	vs.patDepth++
+	defer func() {
+		vs.patDepth--
+		delete(vs.activePats, p)
+	}()
 	rScrut := vs.resolveType(scrutT)
 	switch p.Kind {
 	case PatWildcard:
+		if rScrut != nil && vs.typeDiscipline(rScrut) == UseLinear {
+			vs.addDiag(NewDiag(ErrUse, p.Span, "wildcard pattern cannot discard linear value of type %s", scrutT))
+		}
 		return
 	case PatVar:
 		if p.Name == "" {
 			vs.addDiag(NewDiag(ErrSyntax, p.Span, "variable pattern requires non-empty name"))
 			return
+		}
+		if prev, ok := ctx.vars[p.Name]; ok {
+			if prev.use == UseLinear && !prev.consumed {
+				vs.addDiag(NewDiag(ErrUse, p.Span, "pattern binding %q overwrites unconsumed linear value", p.Name).WithRelated(prev.span, "bound here"))
+			} else {
+				ctx.recordShadowedConsumed(prev)
+			}
 		}
 		ctx.vars[p.Name] = &varBinding{
 			id:        vs.allocBindID(),
@@ -328,8 +411,8 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 			vs.addDiag(NewDiag(ErrType, p.Span, "record pattern requires Record scrutinee, got %s", scrutT))
 			return
 		}
-		if p.TypeName != "" && rScrut.Name != "" && p.TypeName != rScrut.Name {
-			vs.addDiag(NewDiag(ErrType, p.Span, "record pattern type %q mismatches scrutinee %q", p.TypeName, rScrut.Name))
+		if p.TypeName != "" && !vs.matchesTypeName(scrutT, p.TypeName) {
+			vs.addDiag(NewDiag(ErrType, p.Span, "record pattern type %q mismatches scrutinee %s", p.TypeName, scrutT))
 		}
 		fMap := make(map[string]*Type, len(rScrut.Fields))
 		for _, f := range rScrut.Fields {
@@ -337,7 +420,9 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 		}
 		seen := make(map[string]bool, len(p.Fields))
 		for _, fp := range p.Fields {
-			if seen[fp.Name] {
+			if fp.Name == "" {
+				vs.addDiag(NewDiag(ErrKind, fp.Span, "record pattern field name must not be empty"))
+			} else if seen[fp.Name] {
 				vs.addDiag(NewDiag(ErrKind, fp.Span, "duplicate field %q in record pattern", fp.Name))
 			}
 			seen[fp.Name] = true
@@ -351,6 +436,11 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 				continue
 			}
 			vs.bindPattern(ctx, fp.Pattern, ft)
+		}
+		for _, f := range rScrut.Fields {
+			if !seen[f.Name] && vs.typeDiscipline(f.Type) == UseLinear {
+				vs.addDiag(NewDiag(ErrUse, p.Span, "record pattern must bind linear field %q (%s)", f.Name, f.Type))
+			}
 		}
 	case PatSome:
 		if rScrut == nil || rScrut.Kind != TypeOption {
@@ -423,6 +513,9 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 		if p.TypeName != "" && rScrut.Name != "" && p.TypeName != rScrut.Name {
 			vs.addDiag(NewDiag(ErrType, p.Span, "choice pattern type %q mismatches scrutinee %q", p.TypeName, rScrut.Name))
 		}
+		if p.TypeName != "" && !vs.matchesTypeName(scrutT, p.TypeName) {
+			vs.addDiag(NewDiag(ErrType, p.Span, "choice pattern type %q mismatches scrutinee %s", p.TypeName, scrutT))
+		}
 		var found *VariantDecl
 		for i := range rScrut.Variants {
 			if rScrut.Variants[i].Name == p.Name {
@@ -437,6 +530,13 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 		if len(p.Sub) > 0 && len(p.Fields) > 0 {
 			vs.addDiag(NewDiag(ErrSyntax, p.Span, "choice pattern %q cannot mix positional Sub and named Fields", p.Name))
 			return
+		}
+		if len(p.Sub) == 0 && len(p.Fields) == 0 && len(found.Fields) > 0 {
+			for _, vf := range found.Fields {
+				if vs.typeDiscipline(vf.Type) == UseLinear {
+					vs.addDiag(NewDiag(ErrUse, p.Span, "choice pattern %s.%s must bind linear field %q (%s)", rScrut.Name, p.Name, vf.Name, vf.Type))
+				}
+			}
 		}
 		if len(p.Sub) > 0 {
 			if len(p.Sub) != len(found.Fields) {
@@ -458,7 +558,9 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 			}
 			seen := make(map[string]bool, len(p.Fields))
 			for _, fp := range p.Fields {
-				if seen[fp.Name] {
+				if fp.Name == "" {
+					vs.addDiag(NewDiag(ErrKind, fp.Span, "choice pattern field name must not be empty in %s.%s", rScrut.Name, p.Name))
+				} else if seen[fp.Name] {
 					vs.addDiag(NewDiag(ErrKind, fp.Span, "duplicate field %q in choice pattern %s.%s", fp.Name, rScrut.Name, p.Name))
 				}
 				seen[fp.Name] = true
@@ -472,6 +574,11 @@ func (vs *verifyState) bindPattern(ctx *checkCtx, p *Pattern, scrutT *Type) {
 					continue
 				}
 				vs.bindPattern(ctx, fp.Pattern, vt)
+			}
+			for _, vf := range found.Fields {
+				if !seen[vf.Name] && vs.typeDiscipline(vf.Type) == UseLinear {
+					vs.addDiag(NewDiag(ErrUse, p.Span, "choice pattern %s.%s must bind linear field %q (%s)", rScrut.Name, p.Name, vf.Name, vf.Type))
+				}
 			}
 		}
 	default:

@@ -259,8 +259,8 @@ func (l *lowerer) lowerP4ToP7Specs() {
 	for _, u := range l.file.UIs {
 		ui := ir.UISpec{
 			Name: u.Name, Interactive: u.Interactive, RootComponent: u.RootComponent,
-			Styles: append([]ir.StyleSheetSpec(nil), u.Styles...),
-			Routes: append([]ir.UIRouteSpec(nil), u.Routes...),
+			Styles:     append([]ir.StyleSheetSpec(nil), u.Styles...),
+			Routes:     append([]ir.UIRouteSpec(nil), u.Routes...),
 			EscapeHTML: u.EscapeHTML, KeyboardNav: u.KeyboardNav, ReducedMotion: u.ReducedMotion, Span: u.Span,
 		}
 		for _, st := range u.Streams {
@@ -380,6 +380,12 @@ func (l *lowerer) lowerVNode(vn *VNodeDecl, stateT *ir.Type) *ir.VNodeSpec {
 	if vn == nil {
 		return nil
 	}
+	if l.vnodeDepth >= maxLowerDepth {
+		l.addErr(ir.ErrLimit, vn.Span, "UI VNode nesting depth exceeds limit %d", maxLowerDepth)
+		return nil
+	}
+	l.vnodeDepth++
+	defer func() { l.vnodeDepth-- }()
 	sc := newLowerScope("ui:view", nil, nil)
 	if stateT != nil {
 		sc.bind("state", stateT, false, vn.Span)

@@ -92,6 +92,12 @@ func (l *lowerer) lowerBlockAsExpr(sc *lowerScope, blk *BlockExpr, expected *ir.
 	if blk == nil {
 		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit()}, ir.TUnit()
 	}
+	if l.exprDepth >= maxLowerDepth {
+		l.addErr(ir.ErrLimit, blk.Span, "block nesting depth exceeds limit %d", maxLowerDepth)
+		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit(), Span: blk.Span}, ir.TUnit()
+	}
+	l.exprDepth++
+	defer func() { l.exprDepth-- }()
 	if len(blk.Stmts) == 0 && blk.Tail != nil {
 		return l.lowerExpr(sc, blk.Tail, expected)
 	}
@@ -208,6 +214,12 @@ func (l *lowerer) lowerExpr(sc *lowerScope, e Expr, expected *ir.Type) (*ir.Expr
 	if e == nil {
 		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit()}, ir.TUnit()
 	}
+	if l.exprDepth >= maxLowerDepth {
+		l.addErr(ir.ErrLimit, e.ExprSpan(), "expression nesting depth exceeds limit %d", maxLowerDepth)
+		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit(), Span: e.ExprSpan()}, ir.TUnit()
+	}
+	l.exprDepth++
+	defer func() { l.exprDepth-- }()
 	rExp := l.resolveType(expected)
 
 	switch x := e.(type) {
@@ -462,16 +474,20 @@ func (l *lowerer) lowerExpr(sc *lowerScope, e Expr, expected *ir.Type) (*ir.Expr
 		dur, _ := l.lowerExpr(sc, x.Duration, nil)
 		body, bt := l.lowerBlockAsExpr(sc, x.Body, expected)
 		var el *ir.Expr
+		var elT *ir.Type
 		if x.Else != nil {
 			elExp := expected
-			if elExp == nil {
+			if elExp == nil && (bt == nil || (l.resolveType(bt) != nil && l.resolveType(bt).Kind != ir.TypeNever)) {
 				elExp = bt
 			}
-			el, _ = l.lowerBlockAsExpr(sc, x.Else, elExp)
+			el, elT = l.lowerBlockAsExpr(sc, x.Else, elExp)
 		}
 		resT := expected
 		if resT == nil {
 			resT = bt
+			if elT != nil && (resT == nil || (l.resolveType(resT) != nil && l.resolveType(resT).Kind == ir.TypeNever)) {
+				resT = elT
+			}
 		}
 		return &ir.Expr{Kind: ir.ExprDeadline, Value: dur, Body: body, Else: el, Type: resT, Span: x.Span}, resT
 	case *RetryExpr:
@@ -557,16 +573,9 @@ func (l *lowerer) lowerIdent(sc *lowerScope, x *IdentExpr, expected *ir.Type) (*
 		return &ir.Expr{Kind: ir.ExprOptionNone, Type: expected, Span: x.Span}, expected
 	}
 	// Nullary Choice constructor lookup.
-	if owners := l.variantOwner[x.Name]; len(owners) > 0 {
-		owner := owners[0]
-		if expected != nil {
-			rExp := l.resolveType(expected)
-			for _, cand := range owners {
-				if (expected.Kind == ir.TypeNamed && expected.Name == cand) || (rExp != nil && rExp.Name == cand) {
-					owner = cand
-					break
-				}
-			}
+	if owner, ambig, ok := l.resolveVariantOwner(x.Name, expected); ok {
+		if ambig {
+			l.addErr(ir.ErrType, x.Span, "ambiguous choice variant %q matches multiple choice types (%s); qualify with ChoiceName.%s", x.Name, strings.Join(l.variantOwner[x.Name], ", "), x.Name)
 		}
 		ct := ir.TNamed(owner)
 		return &ir.Expr{Kind: ir.ExprChoice, TypeName: owner, Variant: x.Name, Type: ct, Span: x.Span}, ct
@@ -638,7 +647,15 @@ func (l *lowerer) lowerBinary(sc *lowerScope, x *BinaryExpr, expected *ir.Type) 
 	right, rt := l.lowerExpr(sc, x.Right, rightExp)
 	// If left was an untyped literal and right gave a concrete type in a comparison, re-lower left!
 	if isCmp && lt != nil && rt != nil && !ir.EqualType(lt, rt) {
+		relowerLeft := false
 		if _, isLit := x.Left.(*IntLitExpr); isLit {
+			relowerLeft = true
+		} else if u, isUnary := x.Left.(*UnaryExpr); isUnary && u.Op == "-" {
+			if _, isLit := u.Operand.(*IntLitExpr); isLit {
+				relowerLeft = true
+			}
+		}
+		if relowerLeft {
 			left, lt = l.lowerExpr(sc, x.Left, rt)
 		}
 	}
@@ -652,8 +669,28 @@ func (l *lowerer) lowerBinary(sc *lowerScope, x *BinaryExpr, expected *ir.Type) 
 	}, resT
 }
 
+func (l *lowerer) resolveVariantOwner(variant string, expected *ir.Type) (owner string, ambiguous bool, ok bool) {
+	owners := l.variantOwner[variant]
+	if len(owners) == 0 {
+		return "", false, false
+	}
+	if len(owners) == 1 {
+		return owners[0], false, true
+	}
+	if expected != nil {
+		rExp := l.resolveType(expected)
+		for _, cand := range owners {
+			if (expected.Kind == ir.TypeNamed && expected.Name == cand) || (rExp != nil && rExp.Name == cand) {
+				return cand, false, true
+			}
+		}
+	}
+	return owners[0], true, true
+}
+
 func (l *lowerer) lowerRecordLit(sc *lowerScope, x *RecordLitExpr, expected *ir.Type) (*ir.Expr, *ir.Type) {
 	typeName := x.TypeName
+	var nonGenArgs []*ir.Type
 	if len(x.TypeArgs) > 0 {
 		argTypes := make([]*ir.Type, len(x.TypeArgs))
 		for i, ta := range x.TypeArgs {
@@ -664,20 +701,15 @@ func (l *lowerer) lowerRecordLit(sc *lowerScope, x *RecordLitExpr, expected *ir.
 			if mt != nil && mt.Name != "" {
 				typeName = mt.Name
 			}
+		} else {
+			nonGenArgs = argTypes
 		}
 	}
 	// Support named-field Choice variant constructors: Variant { field: val }
 	if x.Base == nil && len(x.TypeArgs) == 0 && l.prog.LookupType(typeName) == nil {
-		if owners := l.variantOwner[typeName]; len(owners) > 0 {
-			owner := owners[0]
-			if expected != nil {
-				rExp := l.resolveType(expected)
-				for _, cand := range owners {
-					if (expected.Kind == ir.TypeNamed && expected.Name == cand) || (rExp != nil && rExp.Name == cand) {
-						owner = cand
-						break
-					}
-				}
+		if owner, ambig, ok := l.resolveVariantOwner(typeName, expected); ok {
+			if ambig {
+				l.addErr(ir.ErrType, x.Span, "ambiguous choice variant %q matches multiple choice types (%s); qualify with ChoiceName.%s", typeName, strings.Join(l.variantOwner[typeName], ", "), typeName)
 			}
 			var fieldTypes map[string]*ir.Type
 			if td := l.prog.LookupType(owner); td != nil && td.Body != nil && td.Body.Kind == ir.TypeChoice {
@@ -704,7 +736,7 @@ func (l *lowerer) lowerRecordLit(sc *lowerScope, x *RecordLitExpr, expected *ir.
 			return &ir.Expr{Kind: ir.ExprChoice, TypeName: owner, Variant: typeName, Fields: fields, Type: ct, Span: x.Span}, ct
 		}
 	}
-	recT := ir.TNamed(typeName)
+	recT := ir.TNamed(typeName, nonGenArgs...)
 	var fieldTypes map[string]*ir.Type
 	if td := l.prog.LookupType(typeName); td != nil && td.Body != nil && td.Body.Kind == ir.TypeRecord {
 		fieldTypes = make(map[string]*ir.Type, len(td.Body.Fields))
@@ -726,7 +758,7 @@ func (l *lowerer) lowerRecordLit(sc *lowerScope, x *RecordLitExpr, expected *ir.
 		if bt == nil {
 			bt = recT
 		}
-		return &ir.Expr{Kind: ir.ExprRecordUpdate, Target: base, Fields: fields, Type: bt, Span: x.Span}, bt
+		return &ir.Expr{Kind: ir.ExprRecordUpdate, TypeName: typeName, Target: base, Fields: fields, Type: bt, Span: x.Span}, bt
 	}
 	return &ir.Expr{Kind: ir.ExprRecord, TypeName: typeName, Fields: fields, Type: recT, Span: x.Span}, recT
 }
@@ -756,6 +788,12 @@ func (l *lowerer) lowerPattern(sc *lowerScope, p *Pattern, scrutT *ir.Type) *ir.
 	if p == nil {
 		return &ir.Pattern{Kind: ir.PatWildcard}
 	}
+	if l.patDepth >= maxLowerDepth {
+		l.addErr(ir.ErrLimit, p.Span, "pattern nesting depth exceeds limit %d", maxLowerDepth)
+		return &ir.Pattern{Kind: ir.PatWildcard, Span: p.Span}
+	}
+	l.patDepth++
+	defer func() { l.patDepth-- }()
 	rScrut := l.resolveType(scrutT)
 	out := &ir.Pattern{Kind: p.Kind, Name: p.Name, TypeName: p.TypeName, JsonState: p.JsonState, Span: p.Span}
 	switch p.Kind {
@@ -1146,8 +1184,12 @@ func (l *lowerer) lowerSelect(sc *lowerScope, x *SelectExpr, expected *ir.Type) 
 		if arm.Guard != nil {
 			guard, _ = l.lowerExpr(asc, arm.Guard, ir.TBool())
 		}
-		body, bt := l.lowerExpr(asc, arm.Body, retT)
-		if retT == nil {
+		armExp := retT
+		if armExp != nil && l.resolveType(armExp) != nil && l.resolveType(armExp).Kind == ir.TypeNever {
+			armExp = nil
+		}
+		body, bt := l.lowerExpr(asc, arm.Body, armExp)
+		if retT == nil || (l.resolveType(retT) != nil && l.resolveType(retT).Kind == ir.TypeNever) {
 			retT = bt
 		}
 		arms = append(arms, ir.SelectArm{
@@ -1156,9 +1198,13 @@ func (l *lowerer) lowerSelect(sc *lowerScope, x *SelectExpr, expected *ir.Type) 
 	}
 	var el *ir.Expr
 	if x.Else != nil {
+		elExp := retT
+		if elExp != nil && l.resolveType(elExp) != nil && l.resolveType(elExp).Kind == ir.TypeNever {
+			elExp = nil
+		}
 		var et *ir.Type
-		el, et = l.lowerExpr(sc, x.Else, retT)
-		if retT == nil {
+		el, et = l.lowerExpr(sc, x.Else, elExp)
+		if retT == nil || (l.resolveType(retT) != nil && l.resolveType(retT).Kind == ir.TypeNever) {
 			retT = et
 		}
 	}
@@ -1198,9 +1244,7 @@ func (l *lowerer) lowerConcurrent(sc *lowerScope, x *ConcurrentExpr, expected *i
 	var resT *ir.Type
 	switch x.Kind {
 	case ir.ExprRace:
-		if len(branchTypes) > 0 {
-			resT = branchTypes[0]
-		}
+		resT = l.firstNonNeverType(branchTypes)
 	case ir.ExprJoin:
 		if rExp := l.resolveType(expected); rExp != nil && rExp.Kind == ir.TypeSeq {
 			resT = expected
@@ -1210,8 +1254,8 @@ func (l *lowerer) lowerConcurrent(sc *lowerScope, x *ConcurrentExpr, expected *i
 	case ir.ExprQuorum:
 		if expected != nil {
 			resT = expected
-		} else if len(branchTypes) > 0 && branchTypes[0] != nil {
-			resT = ir.TSeq(branchTypes[0], x.Quorum, uint64(len(branches)))
+		} else if elemT := l.firstNonNeverType(branchTypes); elemT != nil {
+			resT = ir.TSeq(elemT, x.Quorum, uint64(len(branches)))
 		}
 	}
 	return &ir.Expr{
@@ -1219,33 +1263,66 @@ func (l *lowerer) lowerConcurrent(sc *lowerScope, x *ConcurrentExpr, expected *i
 	}, resT
 }
 
+func (l *lowerer) firstNonNeverType(types []*ir.Type) *ir.Type {
+	var res *ir.Type
+	for _, t := range types {
+		if t == nil {
+			continue
+		}
+		if res == nil {
+			res = t
+		}
+		if rt := l.resolveType(t); rt == nil || rt.Kind != ir.TypeNever {
+			return t
+		}
+	}
+	return res
+}
+
 // --- Lexical free-variable analysis for closure defunctionalization ---
 
 func collectBlockFreeVars(blk *BlockExpr, bound map[string]bool, free map[string]ir.Span) {
-	if blk == nil {
+	collectBlockFreeVarsDepth(blk, bound, free, 0)
+}
+
+func collectBlockFreeVarsDepth(blk *BlockExpr, bound map[string]bool, free map[string]ir.Span, depth int) {
+	if blk == nil || depth > maxLowerDepth {
 		return
 	}
 	loc := cloneBoolMap(bound)
 	for _, st := range blk.Stmts {
 		switch st.Kind {
 		case StmtLet:
-			collectExprFreeVars(st.Value, loc, free)
+			collectExprFreeVarsDepth(st.Value, loc, free, depth+1)
 			loc[st.Name] = true
 		case StmtAssign:
 			if !loc[st.Name] {
 				recordFree(free, st.Name, st.Span)
 			}
-			collectExprFreeVars(st.Value, loc, free)
+			collectExprFreeVarsDepth(st.Value, loc, free, depth+1)
 		case StmtReturn, StmtExpr, StmtDeferCompensate:
-			collectExprFreeVars(st.Value, loc, free)
+			collectExprFreeVarsDepth(st.Value, loc, free, depth+1)
 		}
 	}
-	collectExprFreeVars(blk.Tail, loc, free)
+	collectExprFreeVarsDepth(blk.Tail, loc, free, depth+1)
 }
 
 func collectExprFreeVars(e Expr, bound map[string]bool, free map[string]ir.Span) {
-	if e == nil {
+	collectExprFreeVarsDepth(e, bound, free, 0)
+}
+
+func collectExprFreeVarsDepth(e Expr, bound map[string]bool, free map[string]ir.Span, depth int) {
+	if e == nil || depth > maxLowerDepth {
 		return
+	}
+	collectExprFreeVars := func(sub Expr, b map[string]bool, f map[string]ir.Span) {
+		collectExprFreeVarsDepth(sub, b, f, depth+1)
+	}
+	collectBlockFreeVars := func(blk *BlockExpr, b map[string]bool, f map[string]ir.Span) {
+		collectBlockFreeVarsDepth(blk, b, f, depth+1)
+	}
+	collectPatBoundVars := func(p *Pattern, b map[string]bool) {
+		collectPatBoundVarsDepth(p, b, depth+1)
 	}
 	switch x := e.(type) {
 	case *IdentExpr:
@@ -1382,17 +1459,21 @@ func collectExprFreeVars(e Expr, bound map[string]bool, free map[string]ir.Span)
 }
 
 func collectPatBoundVars(p *Pattern, bound map[string]bool) {
-	if p == nil {
+	collectPatBoundVarsDepth(p, bound, 0)
+}
+
+func collectPatBoundVarsDepth(p *Pattern, bound map[string]bool, depth int) {
+	if p == nil || depth > maxLowerDepth {
 		return
 	}
 	if p.Kind == ir.PatVar && p.Name != "" {
 		bound[p.Name] = true
 	}
 	for _, s := range p.Sub {
-		collectPatBoundVars(s, bound)
+		collectPatBoundVarsDepth(s, bound, depth+1)
 	}
 	for _, fl := range p.Fields {
-		collectPatBoundVars(fl.Pattern, bound)
+		collectPatBoundVarsDepth(fl.Pattern, bound, depth+1)
 	}
 }
 

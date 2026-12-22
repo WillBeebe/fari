@@ -19,6 +19,9 @@ func (p *parser) expectGt() Token {
 			Lexeme: ">",
 			Span:   p.sf.SpanOf(t.Span.Start.Offset+1, t.Span.End.Offset),
 		}
+		if p.specDepth > 0 {
+			p.tokUndo = append(p.tokUndo, tokUndo{idx: p.pos, tok: t})
+		}
 		p.toks[p.pos] = second
 		return first
 	}
@@ -27,6 +30,10 @@ func (p *parser) expectGt() Token {
 }
 
 func (p *parser) parseType() *TypeExpr {
+	if !p.enterDepth(p.peek().Span, "type") {
+		return &TypeExpr{Name: "Unit", Span: p.peek().Span}
+	}
+	defer p.leaveDepth()
 	start := p.peek().Span
 	var use ir.UseDiscipline
 	if p.eatWord("linear") {
@@ -843,6 +850,10 @@ func (p *parser) parseUIComponentDecl(start ir.Span) UIComponentDecl {
 }
 
 func (p *parser) parseVNode() *VNodeDecl {
+	if !p.enterDepth(p.peek().Span, "UI node") {
+		return &VNodeDecl{Kind: ir.VNodeText, Span: p.peek().Span}
+	}
+	defer p.leaveDepth()
 	tok := p.next()
 	vn := &VNodeDecl{Span: tok.Span}
 	switch tok.Lexeme {
@@ -928,14 +939,17 @@ func (p *parser) parseVNode() *VNodeDecl {
 					vl.ItemVar = iv.Lexeme
 				}
 			} else if p.eatWord("item_height") {
-				h, _, _ := p.parseUint64("item_height")
-				vl.ItemHeightPX = uint32(h)
+				if h, _, ok := p.parseUint32("item_height"); ok {
+					vl.ItemHeightPX = h
+				}
 			} else if p.eatWord("viewport") {
-				v, _, _ := p.parseUint64("viewport")
-				vl.ViewportItems = uint32(v)
+				if v, _, ok := p.parseUint32("viewport"); ok {
+					vl.ViewportItems = v
+				}
 			} else if p.eatWord("overscan") {
-				o, _, _ := p.parseUint64("overscan")
-				vl.Overscan = uint32(o)
+				if o, _, ok := p.parseUint32("overscan"); ok {
+					vl.Overscan = o
+				}
 			} else if p.eatWord("max_items") {
 				vl.MaxItems, _, _ = p.parseUint64("max_items")
 			} else {
@@ -1048,11 +1062,13 @@ func (p *parser) parseVNode() *VNodeDecl {
 		sg := &SVGDecl{Span: tok.Span}
 		for p.peek().Kind != TokNewline && p.peek().Kind != TokEOF && p.peek().Kind != KwEnd {
 			if p.eatWord("width") {
-				w, _, _ := p.parseUint64("svg width")
-				sg.Width = uint32(w)
+				if w, _, ok := p.parseUint32("svg width"); ok {
+					sg.Width = w
+				}
 			} else if p.eatWord("height") {
-				h, _, _ := p.parseUint64("svg height")
-				sg.Height = uint32(h)
+				if h, _, ok := p.parseUint32("svg height"); ok {
+					sg.Height = h
+				}
 			} else if p.eatWord("max_elements") {
 				sg.MaxElements, _, _ = p.parseUint64("max_elements")
 			} else if p.eatWord("view_box") {
@@ -1067,11 +1083,13 @@ func (p *parser) parseVNode() *VNodeDecl {
 		cv := &CanvasDecl{Span: tok.Span}
 		for p.peek().Kind != TokNewline && p.peek().Kind != TokEOF && p.peek().Kind != KwEnd {
 			if p.eatWord("width") {
-				w, _, _ := p.parseUint64("canvas width")
-				cv.Width = uint32(w)
+				if w, _, ok := p.parseUint32("canvas width"); ok {
+					cv.Width = w
+				}
 			} else if p.eatWord("height") {
-				h, _, _ := p.parseUint64("canvas height")
-				cv.Height = uint32(h)
+				if h, _, ok := p.parseUint32("canvas height"); ok {
+					cv.Height = h
+				}
 			} else if p.eatWord("max_ops") {
 				cv.MaxOps, _, _ = p.parseUint64("max_ops")
 			} else {
@@ -1165,11 +1183,13 @@ func (p *parser) parsePropertyDecl(start ir.Span) PropertyDecl {
 		case "invariant":
 			pr.Invariant = p.parseExpr()
 		case "max_cases":
-			v, _, _ := p.parseUint64("max_cases")
-			pr.MaxCases = int(v)
+			if iv, _, ok := p.parseBoundedInt("max_cases"); ok {
+				pr.MaxCases = iv
+			}
 		case "shrink_max_steps":
-			v, _, _ := p.parseUint64("shrink_max_steps")
-			pr.ShrinkMaxSteps = int(v)
+			if iv, _, ok := p.parseBoundedInt("shrink_max_steps"); ok {
+				pr.ShrinkMaxSteps = iv
+			}
 		case "virtual_clock":
 			pr.VirtualClock, _, _ = p.parseBool("virtual_clock")
 		case "differential":
@@ -1217,9 +1237,9 @@ func (p *parser) parseScenarioDecl(start ir.Span) ScenarioDecl {
 			sc.Events = append(sc.Events, ScenarioEventDecl{AtMS: atMS, Kind: kTok.Lexeme, Payload: payload, Span: tok.Span})
 		case "fault":
 			p.eatWord("at")
-			step, _, _ := p.parseUint64("fault step")
+			step, _, _ := p.parseBoundedInt("fault step")
 			fk, _ := p.expectFieldIdent("fault kind")
-			fi := ir.FaultInjectionSpec{AtStep: int(step), Kind: ir.FaultKind(fk.Lexeme), Span: tok.Span}
+			fi := ir.FaultInjectionSpec{AtStep: step, Kind: ir.FaultKind(fk.Lexeme), Span: tok.Span}
 			for p.peek().Kind != TokNewline && p.peek().Kind != TokEOF && p.peek().Kind != KwEnd {
 				if p.eatWord("ticket") {
 					fi.TargetTicket, _, _ = p.parseString("target ticket")

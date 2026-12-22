@@ -173,6 +173,20 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 	if e == nil {
 		return nil
 	}
+	if vs.exprDepth >= maxVerifyDepth {
+		vs.addDiag(NewDiag(ErrLimit, e.Span, "expression nesting depth exceeds limit %d", maxVerifyDepth))
+		return nil
+	}
+	if vs.activeExprs[e] {
+		vs.addDiag(NewDiag(ErrRecur, e.Span, "cyclic expression pointer reference"))
+		return nil
+	}
+	vs.activeExprs[e] = true
+	vs.exprDepth++
+	defer func() {
+		vs.exprDepth--
+		delete(vs.activeExprs, e)
+	}()
 	vs.checkUnexpectedExprChildren(ctx, e)
 	var inferred *Type
 	switch e.Kind {
@@ -188,7 +202,9 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 			if b.consumed {
 				vs.addDiag(NewDiag(ErrUse, e.Span, "%s value %q has already been consumed", b.use, e.Name).WithRelated(b.span, "bound here"))
 			} else {
-				if b.loopDepth < ctx.loopDepth && (b.use == UseLinear || b.use == UseAffine) {
+				if ctx.guardMaxID > 0 && b.id <= ctx.guardMaxID {
+					vs.addDiag(NewDiag(ErrUse, e.Span, "cannot consume %s value %q from outside guard", b.use, e.Name).WithRelated(b.span, "bound here"))
+				} else if b.loopDepth < ctx.loopDepth {
 					vs.addDiag(NewDiag(ErrUse, e.Span, "cannot consume outer %s value %q inside bounded loop", b.use, e.Name))
 				}
 				b.consumed = true
@@ -226,6 +242,8 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 		} else if b.use == UseAffine {
 			if b.consumed {
 				vs.addDiag(NewDiag(ErrUse, e.Span, "affine value %q has already been consumed", e.Name).WithRelated(b.span, "bound here"))
+			} else if ctx.guardMaxID > 0 && b.id <= ctx.guardMaxID {
+				vs.addDiag(NewDiag(ErrUse, e.Span, "cannot drop affine value %q from outside guard", e.Name).WithRelated(b.span, "bound here"))
 			} else if b.loopDepth < ctx.loopDepth {
 				vs.addDiag(NewDiag(ErrUse, e.Span, "cannot drop outer affine value %q inside bounded loop", e.Name))
 			}
@@ -259,25 +277,34 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 		}
 		u := vs.typeDiscipline(bindT)
 		prev, hadPrev := ctx.vars[e.Name]
-		if e.Body == nil && hadPrev && prev.use == UseLinear && !prev.consumed {
-			vs.addDiag(NewDiag(ErrUse, e.Span, "re-binding %q overwrites unconsumed linear value", e.Name).WithRelated(prev.span, "bound here"))
-		}
-		ctx.vars[e.Name] = &varBinding{id: vs.allocBindID(), typ: bindT, use: u, mutable: e.Mutable, span: e.Span, loopDepth: ctx.loopDepth}
+		newBind := &varBinding{id: vs.allocBindID(), typ: bindT, use: u, mutable: e.Mutable, span: e.Span, loopDepth: ctx.loopDepth}
 		vs.ownership = append(vs.ownership, OwnershipEvent{
 			Scope: ctx.scopeName(), Action: "bind", Name: e.Name, Type: bindT.String(), Use: u, Span: e.Span,
 		})
 		if e.Body != nil {
-			inferred = vs.checkExpr(ctx, e.Body)
-			b := ctx.vars[e.Name]
-			if b.use == UseLinear && !b.consumed {
+			letCtx := ctx.clone()
+			letCtx.vars[e.Name] = newBind
+			inferred = vs.checkExpr(letCtx, e.Body)
+			if !letCtx.diverged && newBind.use == UseLinear && !letCtx.isBindingConsumed(e.Name, newBind) {
 				vs.addDiag(NewDiag(ErrUse, e.Span, "linear binding %q is not consumed in let body", e.Name))
 			}
-			if hadPrev {
-				ctx.vars[e.Name] = prev
-			} else {
-				delete(ctx.vars, e.Name)
+			if cur, ok := letCtx.vars[e.Name]; ok && cur.id == newBind.id {
+				delete(letCtx.vars, e.Name)
+			}
+			vs.checkUnconsumedLocalLinear(ctx, letCtx)
+			ctx.propagateConsumptionFrom(letCtx)
+			if letCtx.diverged {
+				ctx.diverged = true
 			}
 		} else {
+			if hadPrev {
+				if prev.use == UseLinear && !prev.consumed {
+					vs.addDiag(NewDiag(ErrUse, e.Span, "re-binding %q overwrites unconsumed linear value", e.Name).WithRelated(prev.span, "bound here"))
+				} else {
+					ctx.recordShadowedConsumed(prev)
+				}
+			}
+			ctx.vars[e.Name] = newBind
 			inferred = TUnit()
 		}
 	case ExprBlock:
@@ -332,6 +359,9 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 		if ctx.fn != nil && ctx.fn.Return != nil && inferred != nil && !vs.exprFitsType(e.Value, inferred, ctx.fn.Return) {
 			vs.addDiag(NewDiag(ErrType, e.Span, "return type mismatch in %s", ctx.fn.Name).WithExpectedInferred(ctx.fn.Return.String(), inferred.String()))
 		}
+		vs.checkUnconsumedLinearFromDepth(ctx, 0, e.Span, "return")
+		ctx.diverged = true
+		inferred = TNever()
 	case ExprTuple:
 		elems := make([]*Type, len(e.Args))
 		allOK := true
@@ -461,6 +491,7 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 			}
 			inferred = rvt.Elem
 		}
+		vs.checkUnconsumedLinearFromDepth(ctx, 0, e.Span, "`?` propagation")
 	case ExprJsonLit:
 		inferred = vs.checkJsonLitExpr(ctx, e)
 	case ExprJsonOp:
@@ -499,7 +530,11 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 			vs.addDiag(NewDiag(ErrType, e.Span, "%s value type does not match fold accumulator", e.Kind).
 				WithExpectedInferred(ctx.foldAccType.String(), vt.String()))
 		}
-		inferred = vt
+		if ctx.inFold {
+			vs.checkUnconsumedLinearFromDepth(ctx, ctx.foldDepth, e.Span, string(e.Kind))
+		}
+		ctx.diverged = true
+		inferred = TNever()
 	case ExprRepeat:
 		inferred = vs.checkRepeatExpr(ctx, e)
 	case ExprBreak:
@@ -516,19 +551,25 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 		} else {
 			frame = ctx.currentLoop
 		}
+		var valT *Type
 		if e.Value == nil {
-			inferred = TUnit()
+			valT = TUnit()
 		} else {
-			inferred = vs.checkExpr(ctx, e.Value)
+			valT = vs.checkExpr(ctx, e.Value)
 		}
-		if frame != nil && inferred != nil {
-			if frame.expectedType != nil && !vs.exprFitsType(e.Value, inferred, frame.expectedType) {
+		if frame != nil && valT != nil {
+			if frame.expectedType != nil && !vs.exprFitsType(e.Value, valT, frame.expectedType) {
 				vs.addDiag(NewDiag(ErrType, e.Span, "break value type mismatch with repeat loop").
-					WithExpectedInferred(frame.expectedType.String(), inferred.String()))
+					WithExpectedInferred(frame.expectedType.String(), valT.String()))
 			}
-			frame.breakTypes = append(frame.breakTypes, inferred)
+			frame.breakTypes = append(frame.breakTypes, valT)
 			frame.breakSpans = append(frame.breakSpans, e.Span)
 		}
+		if frame != nil {
+			vs.checkUnconsumedLinearFromDepth(ctx, frame.loopDepth, e.Span, "break")
+		}
+		ctx.diverged = true
+		inferred = TNever()
 	case ExprContinue:
 		if !ctx.inRepeat {
 			vs.addDiag(NewDiag(ErrScope, e.Span, "continue used outside repeat loop"))
@@ -563,7 +604,11 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 				}
 			}
 		}
-		inferred = TUnit()
+		if frame != nil {
+			vs.checkUnconsumedLinearFromDepth(ctx, frame.loopDepth, e.Span, "continue")
+		}
+		ctx.diverged = true
+		inferred = TNever()
 	case ExprSeqLit:
 		inferred = vs.checkSeqLitExpr(ctx, e)
 	case ExprCollectionOp:
@@ -660,8 +705,10 @@ func (vs *verifyState) checkSeqLitExpr(ctx *checkCtx, e *Expr) *Type {
 			if at != nil && !vs.exprFitsType(a, at, expectedElem) {
 				vs.addDiag(NewDiag(ErrType, a.Span, "sequence element %d type mismatch", i).WithExpectedInferred(expectedElem.String(), at.String()))
 			}
-		} else if elemT == nil {
-			elemT = at
+		} else if elemT == nil || (func() bool { re := vs.resolveType(elemT); return re != nil && re.Kind == TypeNever }()) {
+			if at != nil {
+				elemT = at
+			}
 		} else if at != nil && !vs.typesMatch(elemT, at) {
 			vs.addDiag(NewDiag(ErrType, a.Span, "sequence element %d type mismatch", i).WithExpectedInferred(elemT.String(), at.String()))
 		}
@@ -739,18 +786,20 @@ func (vs *verifyState) checkJsonLitExpr(ctx *checkCtx, e *Expr) *Type {
 		valT = vs.checkExpr(ctx, e.Value)
 		if valT != nil {
 			rvt := vs.resolveType(valT)
-			switch e.JsonKind {
-			case JsonBool:
-				if rvt.Kind != TypeBool {
-					vs.addDiag(NewDiag(ErrType, e.Span, "json bool literal requires Bool value, got %s", valT))
-				}
-			case JsonNumber:
-				if !IsNumeric(rvt) {
-					vs.addDiag(NewDiag(ErrType, e.Span, "json number literal requires numeric value, got %s", valT))
-				}
-			case JsonString:
-				if rvt.Kind != TypeUtf8 {
-					vs.addDiag(NewDiag(ErrType, e.Span, "json string literal requires Utf8 value, got %s", valT))
+			if rvt != nil {
+				switch e.JsonKind {
+				case JsonBool:
+					if rvt.Kind != TypeBool {
+						vs.addDiag(NewDiag(ErrType, e.Span, "json bool literal requires Bool value, got %s", valT))
+					}
+				case JsonNumber:
+					if !IsNumeric(rvt) {
+						vs.addDiag(NewDiag(ErrType, e.Span, "json number literal requires numeric value, got %s", valT))
+					}
+				case JsonString:
+					if rvt.Kind != TypeUtf8 {
+						vs.addDiag(NewDiag(ErrType, e.Span, "json string literal requires Utf8 value, got %s", valT))
+					}
 				}
 			}
 		}
@@ -844,6 +893,10 @@ func (vs *verifyState) checkRestoreExpr(ctx *checkCtx, e *Expr) *Type {
 	stateT := e.Type
 	if rt.Kind == TypeResult {
 		stateT = rt.Elem
+	}
+	if rState := vs.resolveType(stateT); rState == nil || rState.Kind == TypeNever {
+		vs.addDiag(NewDiag(ErrType, e.Span, "restore target state type cannot be Never"))
+		return nil
 	}
 	if ok, reason := IsSerializable(vs.prog, stateT); !ok {
 		vs.addDiag(NewDiag(ErrSerializable, e.Span, "restored state type is not serializable: %s", reason))
@@ -1057,7 +1110,9 @@ func (vs *verifyState) checkRecordExpr(ctx *checkCtx, e *Expr) *Type {
 	fieldExprs := make(map[string]*Expr, len(e.Fields))
 	seen := make(map[string]bool, len(e.Fields))
 	for _, f := range e.Fields {
-		if seen[f.Name] {
+		if f.Name == "" {
+			vs.addDiag(NewDiag(ErrKind, f.Span, "record literal field name must not be empty"))
+		} else if seen[f.Name] {
 			vs.addDiag(NewDiag(ErrKind, f.Span, "duplicate field %q in record literal", f.Name))
 		}
 		seen[f.Name] = true
@@ -1077,8 +1132,8 @@ func (vs *verifyState) checkRecordExpr(ctx *checkCtx, e *Expr) *Type {
 		vs.addDiag(NewDiag(ErrType, e.Span, "record construction requires Record type, got %s", targetT))
 		return nil
 	}
-	if e.Type != nil && e.TypeName != "" && rt.Name != "" && rt.Name != e.TypeName {
-		vs.addDiag(NewDiag(ErrType, e.Span, "record type_name %q mismatches annotated record %q", e.TypeName, rt.Name))
+	if e.Type != nil && e.TypeName != "" && !vs.matchesTypeName(e.Type, e.TypeName) {
+		vs.addDiag(NewDiag(ErrType, e.Span, "record type_name %q mismatches annotated record %s", e.TypeName, e.Type))
 	}
 	declared := make(map[string]*Type, len(rt.Fields))
 	for _, df := range rt.Fields {
@@ -1113,12 +1168,18 @@ func (vs *verifyState) checkRecordUpdateExpr(ctx *checkCtx, e *Expr) *Type {
 		}
 		return nil
 	}
+	if e.TypeName != "" && !vs.matchesTypeName(tt, e.TypeName) {
+		vs.addDiag(NewDiag(ErrType, e.Span, "record_update type_name %q mismatches target %s", e.TypeName, tt))
+	}
 	declared := make(map[string]*Type, len(rt.Fields))
 	for _, df := range rt.Fields {
 		declared[df.Name] = df.Type
 	}
 	seen := make(map[string]bool, len(e.Fields))
 	for _, f := range e.Fields {
+		if f.Name == "" {
+			vs.addDiag(NewDiag(ErrKind, f.Span, "record_update field name must not be empty"))
+		}
 		if f.Value == nil {
 			vs.addDiag(NewDiag(ErrType, e.Span, "record_update field %q requires non-nil value", f.Name))
 			continue
@@ -1201,8 +1262,8 @@ func (vs *verifyState) checkChoiceExpr(ctx *checkCtx, e *Expr) *Type {
 		}
 		return nil
 	}
-	if e.Type != nil && e.TypeName != "" && rt.Name != "" && rt.Name != e.TypeName {
-		vs.addDiag(NewDiag(ErrType, e.Span, "choice type_name %q mismatches annotated choice %q", e.TypeName, rt.Name))
+	if e.Type != nil && e.TypeName != "" && !vs.matchesTypeName(e.Type, e.TypeName) {
+		vs.addDiag(NewDiag(ErrType, e.Span, "choice type_name %q mismatches annotated choice %s", e.TypeName, e.Type))
 	}
 	var matched *VariantDecl
 	for i := range rt.Variants {
@@ -1225,7 +1286,9 @@ func (vs *verifyState) checkChoiceExpr(ctx *checkCtx, e *Expr) *Type {
 		}
 		seen := make(map[string]bool, len(e.Fields))
 		for _, init := range e.Fields {
-			if seen[init.Name] {
+			if init.Name == "" {
+				vs.addDiag(NewDiag(ErrKind, init.Span, "choice field name on variant %s.%s must not be empty", rt.Name, e.Variant))
+			} else if seen[init.Name] {
 				vs.addDiag(NewDiag(ErrKind, init.Span, "duplicate field %q on variant %s.%s", init.Name, rt.Name, e.Variant))
 			}
 			seen[init.Name] = true
@@ -1251,7 +1314,7 @@ func (vs *verifyState) checkChoiceExpr(ctx *checkCtx, e *Expr) *Type {
 		vs.addDiag(NewDiag(ErrType, e.Span, "variant %s.%s expects %d args, got %d", rt.Name, e.Variant, len(matched.Fields), len(argTypes)))
 	} else {
 		for i, at := range argTypes {
-			if at != nil && matched.Fields[i].Type != nil && !vs.exprFitsType(e.Args[i], at, matched.Fields[i].Type) {
+			if e.Args[i] != nil && at != nil && matched.Fields[i].Type != nil && !vs.exprFitsType(e.Args[i], at, matched.Fields[i].Type) {
 				vs.addDiag(NewDiag(ErrType, e.Span, "variant %s.%s arg %d type mismatch", rt.Name, e.Variant, i).
 					WithExpectedInferred(matched.Fields[i].Type.String(), at.String()))
 			}
@@ -1323,7 +1386,16 @@ func (vs *verifyState) checkBinaryExpr(ctx *checkCtx, e *Expr) *Type {
 		return nil
 	}
 	lt := vs.checkExpr(ctx, e.Left)
-	rt := vs.checkExpr(ctx, e.Right)
+	var rt *Type
+	if e.BinOp == OpAnd || e.BinOp == OpOr {
+		rightCtx := ctx.clone()
+		skipCtx := ctx.clone()
+		rt = vs.checkExpr(rightCtx, e.Right)
+		vs.checkUnconsumedLocalLinear(ctx, rightCtx)
+		vs.mergeBranchConsumption(ctx, rightCtx, skipCtx, e.Span)
+	} else {
+		rt = vs.checkExpr(ctx, e.Right)
+	}
 	if lt == nil || rt == nil {
 		return nil
 	}

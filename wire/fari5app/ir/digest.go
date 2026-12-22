@@ -394,21 +394,53 @@ func canonEffectRow(er EffectRow) canonNode {
 }
 
 func canonFieldDecl(f FieldDecl) canonNode {
-	return cList(cText(f.Name), canonType(f.Type), cText(f.JsonName), cBool(f.OmitIfMissing))
+	return (&canonState{}).canonFieldDecl(f, 0)
 }
 
 func canonTypeDecl(td TypeDecl) canonNode {
+	return (&canonState{}).canonTypeDecl(td, 0)
+}
+
+const maxCanonDepth = 1024
+
+type canonState struct {
+	types map[*Type]bool
+	exprs map[*Expr]bool
+	stmts map[*Stmt]bool
+	pats  map[*Pattern]bool
+}
+
+func (cs *canonState) canonFieldDecl(f FieldDecl, depth int) canonNode {
+	return cList(cText(f.Name), cs.canonType(f.Type, depth+1), cText(f.JsonName), cBool(f.OmitIfMissing))
+}
+
+func (cs *canonState) canonTypeDecl(td TypeDecl, depth int) canonNode {
 	ps := make([]canonNode, len(td.Params))
 	for i, p := range td.Params {
 		ps[i] = cText(p)
 	}
-	return cList(cText(td.Name), cBool(td.Export), cBool(td.Opaque), cList(ps...), canonType(td.Body))
+	return cList(cText(td.Name), cBool(td.Export), cBool(td.Opaque), cList(ps...), cs.canonType(td.Body, depth+1))
 }
 
 func canonType(t *Type) canonNode {
+	return (&canonState{}).canonType(t, 0)
+}
+
+func (cs *canonState) canonType(t *Type, depth int) canonNode {
 	if t == nil {
 		return cText("nil")
 	}
+	if depth > maxCanonDepth {
+		return cText("max-depth")
+	}
+	if cs.types == nil {
+		cs.types = make(map[*Type]bool)
+	}
+	if cs.types[t] {
+		return cText("cycle")
+	}
+	cs.types[t] = true
+	defer delete(cs.types, t)
 	var extra []canonNode
 	extra = append(extra, cText(string(t.Kind)), cText(t.Name), cText(t.NominalID), cUint(t.Min), cUint(t.Max), cUint(t.MaxDepth))
 	switch t.Kind {
@@ -421,23 +453,23 @@ func canonType(t *Type) canonNode {
 	case TypeTimestamp, TypeDuration:
 		extra = append(extra, cText(string(t.Unit)))
 	case TypeSeq, TypeSet, TypeQueue, TypeArena, TypeRef, TypeOption, TypeJsonPresence, TypeChannel, TypeContinuation:
-		extra = append(extra, canonType(t.Elem))
+		extra = append(extra, cs.canonType(t.Elem, depth+1))
 	case TypeMap:
-		extra = append(extra, canonType(t.Key), canonType(t.Elem))
+		extra = append(extra, cs.canonType(t.Key, depth+1), cs.canonType(t.Elem, depth+1))
 	case TypeResult:
-		extra = append(extra, canonType(t.Elem), canonType(t.Err))
+		extra = append(extra, cs.canonType(t.Elem, depth+1), cs.canonType(t.Err, depth+1))
 	case TypePQueue:
-		extra = append(extra, canonType(t.Elem), canonType(t.Priority), cText(string(t.Order)))
+		extra = append(extra, cs.canonType(t.Elem, depth+1), cs.canonType(t.Priority, depth+1), cText(string(t.Order)))
 	case TypeTuple, TypeNamed:
 		ch := make([]canonNode, len(t.Elems))
 		for i, e := range t.Elems {
-			ch[i] = canonType(e)
+			ch[i] = cs.canonType(e, depth+1)
 		}
 		extra = append(extra, cList(ch...))
 	case TypeRecord:
 		fs := make([]canonNode, len(t.Fields))
 		for i, f := range t.Fields {
-			fs[i] = canonFieldDecl(f)
+			fs[i] = cs.canonFieldDecl(f, depth+1)
 		}
 		extra = append(extra, cList(fs...))
 	case TypeChoice:
@@ -445,7 +477,7 @@ func canonType(t *Type) canonNode {
 		for i, v := range t.Variants {
 			fs := make([]canonNode, len(v.Fields))
 			for j, f := range v.Fields {
-				fs[j] = canonFieldDecl(f)
+				fs[j] = cs.canonFieldDecl(f, depth+1)
 			}
 			vs[i] = cList(cText(v.Name), cUint(uint64(v.Tag)), cList(fs...))
 		}
@@ -453,21 +485,21 @@ func canonType(t *Type) canonNode {
 	case TypeClosure:
 		ps := make([]canonNode, len(t.Params))
 		for i, p := range t.Params {
-			ps[i] = canonType(p)
+			ps[i] = cs.canonType(p, depth+1)
 		}
 		vs := make([]canonNode, len(t.ClosureVariants))
 		for i, cv := range t.ClosureVariants {
 			fs := make([]canonNode, len(cv.EnvFields))
 			for j, f := range cv.EnvFields {
-				fs[j] = canonFieldDecl(f)
+				fs[j] = cs.canonFieldDecl(f, depth+1)
 			}
 			vs[i] = cList(cText(cv.Tag), cUint(cv.MaxEnvBytes), cList(fs...))
 		}
-		extra = append(extra, cText(t.ClosureTag), cBool(t.Once), cUint(t.MaxEnvBytes), cList(ps...), canonType(t.Return), canonEffectRow(t.Effects), cList(vs...))
+		extra = append(extra, cText(t.ClosureTag), cBool(t.Once), cUint(t.MaxEnvBytes), cList(ps...), cs.canonType(t.Return, depth+1), canonEffectRow(t.Effects), cList(vs...))
 	case TypeTicket:
-		extra = append(extra, cText(t.EffectName), canonType(t.Elem))
+		extra = append(extra, cText(t.EffectName), cs.canonType(t.Elem, depth+1))
 	case TypeActorRef:
-		extra = append(extra, canonType(t.Msg), canonType(t.Reply))
+		extra = append(extra, cs.canonType(t.Msg, depth+1), cs.canonType(t.Reply, depth+1))
 	case TypeVar:
 		extra = append(extra, cText(string(t.Use)), cBool(t.NeedsData), cBool(t.NeedsEq), cBool(t.NeedsOrd))
 	}
@@ -613,12 +645,27 @@ func canonUIFull(u UISpec) canonNode {
 }
 
 func canonExpr(e *Expr) canonNode {
+	return (&canonState{}).canonExpr(e, 0)
+}
+
+func (cs *canonState) canonExpr(e *Expr, depth int) canonNode {
 	if e == nil {
 		return cText("nil")
 	}
+	if depth > maxCanonDepth {
+		return cText("max-depth")
+	}
+	if cs.exprs == nil {
+		cs.exprs = make(map[*Expr]bool)
+	}
+	if cs.exprs[e] {
+		return cText("cycle")
+	}
+	cs.exprs[e] = true
+	defer delete(cs.exprs, e)
 	var fields []canonNode
 	fields = append(fields,
-		cText(string(e.Kind)), canonType(e.Type),
+		cText(string(e.Kind)), cs.canonType(e.Type, depth+1),
 		cText(string(e.ConstKind)), cBool(e.BoolVal), cInt(e.IntVal), cUint(e.UintVal),
 		cText(strconv.FormatUint(math.Float64bits(e.FloatVal), 16)),
 		cText(e.StrVal), cText(hex.EncodeToString(e.BytesVal)), cUint(uint64(e.Scale)),
@@ -633,53 +680,53 @@ func canonExpr(e *Expr) canonNode {
 		cText(e.Actor), cUint(e.Quorum), cText(e.TieBreak), cText(e.LatePolicy), cText(e.Compensator), cText(e.Reason), cUint(e.DeadlineMS),
 	)
 	for _, sub := range []*Expr{e.Target, e.Cond, e.Then, e.Else, e.Value, e.Left, e.Right, e.Body, e.Init, e.Step, e.Closure, e.KeyFn, e.CompArg} {
-		fields = append(fields, canonExpr(sub))
+		fields = append(fields, cs.canonExpr(sub, depth+1))
 	}
 	argNodes := make([]canonNode, len(e.Args))
 	for i, a := range e.Args {
-		argNodes[i] = canonExpr(a)
+		argNodes[i] = cs.canonExpr(a, depth+1)
 	}
 	fields = append(fields, cList(argNodes...))
 
 	initNodes := make([]canonNode, len(e.Inits))
 	for i, in := range e.Inits {
-		initNodes[i] = cList(cText(in.Name), canonType(in.Type), canonExpr(in.Value), cBool(in.Mutable))
+		initNodes[i] = cList(cText(in.Name), cs.canonType(in.Type, depth+1), cs.canonExpr(in.Value, depth+1), cBool(in.Mutable))
 	}
 	fields = append(fields, cList(initNodes...))
 
 	fieldNodes := make([]canonNode, len(e.Fields))
 	for i, f := range e.Fields {
-		fieldNodes[i] = cList(cText(f.Name), canonExpr(f.Value))
+		fieldNodes[i] = cList(cText(f.Name), cs.canonExpr(f.Value, depth+1))
 	}
 	fields = append(fields, cList(fieldNodes...))
 
 	armNodes := make([]canonNode, len(e.Arms))
 	for i, arm := range e.Arms {
-		armNodes[i] = cList(canonPattern(arm.Pattern), canonExpr(arm.Guard), canonExpr(arm.Body))
+		armNodes[i] = cList(cs.canonPattern(arm.Pattern, depth+1), cs.canonExpr(arm.Guard, depth+1), cs.canonExpr(arm.Body, depth+1))
 	}
 	fields = append(fields, cList(armNodes...))
 
 	stmtNodes := make([]canonNode, len(e.Stmts))
 	for i, st := range e.Stmts {
-		stmtNodes[i] = canonStmt(st)
+		stmtNodes[i] = cs.canonStmt(st, depth+1)
 	}
 	fields = append(fields, cList(stmtNodes...))
 
 	brNodes := make([]canonNode, len(e.Branches))
 	for i, br := range e.Branches {
-		brNodes[i] = cList(cText(br.Name), canonExpr(br.Expr))
+		brNodes[i] = cList(cText(br.Name), cs.canonExpr(br.Expr, depth+1))
 	}
 	fields = append(fields, cList(brNodes...))
 
 	saNodes := make([]canonNode, len(e.SelectArms))
 	for i, sa := range e.SelectArms {
-		saNodes[i] = cList(cText(sa.Name), canonExpr(sa.Source), cText(sa.BindVar), canonExpr(sa.Guard), canonExpr(sa.Body))
+		saNodes[i] = cList(cText(sa.Name), cs.canonExpr(sa.Source, depth+1), cText(sa.BindVar), cs.canonExpr(sa.Guard, depth+1), cs.canonExpr(sa.Body, depth+1))
 	}
 	fields = append(fields, cList(saNodes...))
 
 	capNodes := make([]canonNode, len(e.Captures))
 	for i, cb := range e.Captures {
-		capNodes[i] = cList(cText(cb.Name), canonType(cb.Type), canonExpr(cb.Value))
+		capNodes[i] = cList(cText(cb.Name), cs.canonType(cb.Type, depth+1), cs.canonExpr(cb.Value, depth+1))
 	}
 	fields = append(fields, cList(capNodes...))
 
@@ -687,44 +734,74 @@ func canonExpr(e *Expr) canonNode {
 }
 
 func canonStmt(st *Stmt) canonNode {
+	return (&canonState{}).canonStmt(st, 0)
+}
+
+func (cs *canonState) canonStmt(st *Stmt, depth int) canonNode {
 	if st == nil {
 		return cText("nil")
 	}
+	if depth > maxCanonDepth {
+		return cText("max-depth")
+	}
+	if cs.stmts == nil {
+		cs.stmts = make(map[*Stmt]bool)
+	}
+	if cs.stmts[st] {
+		return cText("cycle")
+	}
+	cs.stmts[st] = true
+	defer delete(cs.stmts, st)
 	thNodes := make([]canonNode, len(st.Then))
 	for i, s := range st.Then {
-		thNodes[i] = canonStmt(s)
+		thNodes[i] = cs.canonStmt(s, depth+1)
 	}
 	elNodes := make([]canonNode, len(st.Else))
 	for i, s := range st.Else {
-		elNodes[i] = canonStmt(s)
+		elNodes[i] = cs.canonStmt(s, depth+1)
 	}
 	bNodes := make([]canonNode, len(st.Body))
 	for i, s := range st.Body {
-		bNodes[i] = canonStmt(s)
+		bNodes[i] = cs.canonStmt(s, depth+1)
 	}
 	return cList(
-		cText(string(st.Kind)), cText(st.Name), canonType(st.Type),
-		canonExpr(st.Value), canonExpr(st.Expr), canonExpr(st.Cond),
+		cText(string(st.Kind)), cText(st.Name), cs.canonType(st.Type, depth+1),
+		cs.canonExpr(st.Value, depth+1), cs.canonExpr(st.Expr, depth+1), cs.canonExpr(st.Cond, depth+1),
 		cList(thNodes...), cList(elNodes...), cList(bNodes...),
 		cText(st.Label), cUint(st.MaxIters), cBool(st.Mutable), cText(st.Compensator),
 	)
 }
 
 func canonPattern(p *Pattern) canonNode {
+	return (&canonState{}).canonPattern(p, 0)
+}
+
+func (cs *canonState) canonPattern(p *Pattern, depth int) canonNode {
 	if p == nil {
 		return cText("nil")
 	}
+	if depth > maxCanonDepth {
+		return cText("max-depth")
+	}
+	if cs.pats == nil {
+		cs.pats = make(map[*Pattern]bool)
+	}
+	if cs.pats[p] {
+		return cText("cycle")
+	}
+	cs.pats[p] = true
+	defer delete(cs.pats, p)
 	sub := make([]canonNode, len(p.Sub))
 	for i, s := range p.Sub {
-		sub[i] = canonPattern(s)
+		sub[i] = cs.canonPattern(s, depth+1)
 	}
 	fs := make([]canonNode, len(p.Fields))
 	for i, f := range p.Fields {
-		fs[i] = cList(cText(f.Name), canonPattern(f.Pattern))
+		fs[i] = cList(cText(f.Name), cs.canonPattern(f.Pattern, depth+1))
 	}
 	return cList(
 		cText(string(p.Kind)), cText(p.Name), cText(p.TypeName),
-		canonExpr(p.Const), canonExpr(p.Low), canonExpr(p.High),
+		cs.canonExpr(p.Const, depth+1), cs.canonExpr(p.Low, depth+1), cs.canonExpr(p.High, depth+1),
 		cText(string(p.JsonState)), cList(sub...), cList(fs...),
 	)
 }

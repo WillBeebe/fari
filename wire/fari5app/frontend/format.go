@@ -27,9 +27,12 @@ func (f *File) Format() []byte {
 	return b.Bytes()
 }
 
+const maxFormatDepth = 512
+
 type formatter struct {
 	b      *bytes.Buffer
 	indent int
+	depth  int
 }
 
 func (fm *formatter) pad() {
@@ -185,8 +188,15 @@ func formatTypeParams(params []string) string {
 }
 
 func formatTypeExpr(t *TypeExpr) string {
+	return formatTypeExprDepth(t, 0)
+}
+
+func formatTypeExprDepth(t *TypeExpr, depth int) string {
 	if t == nil {
 		return "Unit"
+	}
+	if depth > maxFormatDepth {
+		return "Unit /* max depth */"
 	}
 	prefix := ""
 	if t.Use == ir.UseLinear {
@@ -197,7 +207,7 @@ func formatTypeExpr(t *TypeExpr) string {
 	if t.IsTuple {
 		parts := make([]string, len(t.TupleElems))
 		for i, e := range t.TupleElems {
-			parts[i] = formatTypeExpr(e)
+			parts[i] = formatTypeExprDepth(e, depth+1)
 		}
 		return prefix + "(" + strings.Join(parts, ", ") + ")"
 	}
@@ -208,9 +218,9 @@ func formatTypeExpr(t *TypeExpr) string {
 		}
 		parts := make([]string, len(t.Params))
 		for i, p := range t.Params {
-			parts[i] = formatTypeExpr(p)
+			parts[i] = formatTypeExprDepth(p, depth+1)
 		}
-		s := fmt.Sprintf("%s%s(%s) -> %s", prefix, mode, strings.Join(parts, ", "), formatTypeExpr(t.Return))
+		s := fmt.Sprintf("%s%s(%s) -> %s", prefix, mode, strings.Join(parts, ", "), formatTypeExprDepth(t.Return, depth+1))
 		if len(t.Effects) > 0 {
 			s += " ! {" + strings.Join(t.Effects, ", ") + "}"
 		}
@@ -237,14 +247,14 @@ func formatTypeExpr(t *TypeExpr) string {
 		args = append(args, t.Labels...)
 	case "Seq", "Map", "Set", "Queue", "Channel":
 		for _, a := range t.Args {
-			args = append(args, formatTypeExpr(a))
+			args = append(args, formatTypeExprDepth(a, depth+1))
 		}
 		for _, n := range t.Nums {
 			args = append(args, strconv.FormatUint(n, 10))
 		}
 	case "PQueue":
 		for _, a := range t.Args {
-			args = append(args, formatTypeExpr(a))
+			args = append(args, formatTypeExprDepth(a, depth+1))
 		}
 		args = append(args, t.Labels...)
 		for _, n := range t.Nums {
@@ -253,7 +263,7 @@ func formatTypeExpr(t *TypeExpr) string {
 	case "Arena":
 		args = append(args, t.Labels...)
 		for _, a := range t.Args {
-			args = append(args, formatTypeExpr(a))
+			args = append(args, formatTypeExprDepth(a, depth+1))
 		}
 		for _, n := range t.Nums {
 			args = append(args, strconv.FormatUint(n, 10))
@@ -261,7 +271,7 @@ func formatTypeExpr(t *TypeExpr) string {
 	case "Ref", "Ticket", "Continuation", "ActorRef":
 		args = append(args, t.Labels...)
 		for _, a := range t.Args {
-			args = append(args, formatTypeExpr(a))
+			args = append(args, formatTypeExprDepth(a, depth+1))
 		}
 	case "JsonValue":
 		for _, n := range t.Nums {
@@ -269,7 +279,7 @@ func formatTypeExpr(t *TypeExpr) string {
 		}
 	default:
 		for _, a := range t.Args {
-			args = append(args, formatTypeExpr(a))
+			args = append(args, formatTypeExprDepth(a, depth+1))
 		}
 	}
 	if len(args) == 0 {
@@ -370,9 +380,11 @@ func (fm *formatter) writeFuncDecl(fn FuncDecl) {
 }
 
 func (fm *formatter) writeBlock(blk *BlockExpr) {
-	if blk == nil {
+	if blk == nil || fm.depth >= maxFormatDepth {
 		return
 	}
+	fm.depth++
+	defer func() { fm.depth-- }()
 	for _, st := range blk.Stmts {
 		fm.writeStmt(st)
 	}
@@ -382,6 +394,11 @@ func (fm *formatter) writeBlock(blk *BlockExpr) {
 }
 
 func (fm *formatter) writeStmt(st *Stmt) {
+	if st == nil || fm.depth >= maxFormatDepth {
+		return
+	}
+	fm.depth++
+	defer func() { fm.depth-- }()
 	switch st.Kind {
 	case StmtLet:
 		mut := ""
@@ -435,6 +452,12 @@ func (fm *formatter) writeExprInline(e Expr) {
 		fm.b.WriteString("()")
 		return
 	}
+	if fm.depth >= maxFormatDepth {
+		fm.b.WriteString("()")
+		return
+	}
+	fm.depth++
+	defer func() { fm.depth-- }()
 	switch x := e.(type) {
 	case *UnitLitExpr:
 		fm.b.WriteString("()")
@@ -867,10 +890,12 @@ func (fm *formatter) writeExprInline(e Expr) {
 }
 
 func (fm *formatter) writePattern(pat *Pattern) {
-	if pat == nil {
+	if pat == nil || fm.depth >= maxFormatDepth {
 		fm.b.WriteString("_")
 		return
 	}
+	fm.depth++
+	defer func() { fm.depth-- }()
 	switch pat.Kind {
 	case ir.PatWildcard:
 		fm.b.WriteString("_")

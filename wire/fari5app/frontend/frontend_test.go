@@ -2,6 +2,9 @@ package frontend
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -660,12 +663,12 @@ end
 
 func TestNegativeDiagnosticsExactSpans(t *testing.T) {
 	type negCase struct {
-		name      string
-		file      string
-		src       string
-		wantCode  ir.DiagCode
-		wantLine  int
-		wantSub   string
+		name     string
+		file     string
+		src      string
+		wantCode ir.DiagCode
+		wantLine int
+		wantSub  string
 	}
 	cases := []negCase{
 		{
@@ -1202,4 +1205,1319 @@ end
 	assertFormatIdempotentAndDigestInvariant(t, "repeat_types.fari", src, res)
 }
 
+func TestFrontendHardeningRegressions(t *testing.T) {
+	t.Run("positive_neg_literal_cmp_and_neg_fixed", func(t *testing.T) {
+		const src = `fari 5
+export application neg_lits
 
+export pure fn check(x: Int32) -> (Bool, Fixed<2, 10, half_even>)
+    let eq: Bool = -1 == x
+    let fx: Fixed<2, 10, half_even> = fixed(-125, 2)
+    (eq, fx)
+end
+`
+		res := compileMustPass(t, "neg_lits.fari", src)
+		assertFormatIdempotentAndDigestInvariant(t, "neg_lits.fari", src, res)
+	})
+
+	negCases := []struct {
+		name     string
+		file     string
+		src      string
+		wantCode ir.DiagCode
+		wantSub  string
+	}{
+		{
+			name:     "excess_arg_utf8_trim",
+			file:     "bad_trim_arg.fari",
+			src:      "fari 5\nexport application a\nfn f(s: Utf8<0, 8>) -> Utf8<0, 8>\n    s.trim(1)\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "expects 0 argument",
+		},
+		{
+			name:     "excess_arg_seq_len",
+			file:     "bad_seq_len.fari",
+			src:      "fari 5\nexport application a\nfn f(xs: Seq<Int64, 0, 4>) -> UInt64\n    xs.len(1)\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "expects 0 argument",
+		},
+		{
+			name:     "missing_arg_map_put",
+			file:     "bad_map_put.fari",
+			src:      "fari 5\nexport application a\nfn f(m: Map<Int64, Int64, 4>) -> Map<Int64, Int64, 5>\n    m.put(1)\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "expects 2 argument",
+		},
+		{
+			name:     "excess_arg_option_is_some",
+			file:     "bad_is_some.fari",
+			src:      "fari 5\nexport application a\nfn f(o: Option<Int64>) -> Bool\n    o.is_some(1)\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "expects 0 argument",
+		},
+		{
+			name:     "bad_fixed_arity",
+			file:     "bad_fixed.fari",
+			src:      "fari 5\nexport application a\nfn f() -> Fixed<2>\n    fixed(1)\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "fixed expects 2",
+		},
+		{
+			name:     "bad_duration_unit",
+			file:     "bad_dur_unit.fari",
+			src:      "fari 5\nexport application a\nfn f() -> Duration<ms>\n    duration(10, yrs)\nend\n",
+			wantCode: ir.ErrUnit,
+			wantSub:  "ns, us, ms, or s",
+		},
+		{
+			name:     "bad_move_non_ident",
+			file:     "bad_move.fari",
+			src:      "fari 5\nexport application a\nfn f(x: Int64) -> Int64\n    move(x + 1)\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "identifier",
+		},
+		{
+			name:     "unexpected_type_args_on_fn",
+			file:     "bad_fn_targs.fari",
+			src:      "fari 5\nexport application a\nfn id(x: Int64) -> Int64\n    x\nend\nfn f() -> Int64\n    id<Int64>(1)\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "does not accept type arguments",
+		},
+		{
+			name:     "record_update_nominal_mismatch",
+			file:     "bad_rec_upd.fari",
+			src:      "fari 5\nexport application a\nrecord A\n    x: Int64\nend\nrecord B\n    x: Int64\nend\nfn f(v: A) -> B\n    B { ..v, x: 2 }\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "mismatches",
+		},
+		{
+			name:     "ambiguous_unqualified_choice_variant",
+			file:     "ambig_variant.fari",
+			src:      "fari 5\nexport application a\nchoice C1\n    Same\nend\nchoice C2\n    Same\nend\nfn f() -> Int64\n    let _ = Same\n    1\nend\n",
+			wantCode: ir.ErrType,
+			wantSub:  "ambiguous choice variant",
+		},
+		{
+			name:     "mutual_recursion_partial_max_work_rejected",
+			file:     "bad_mutual_work.fari",
+			src:      "fari 5\nexport application a\nfn ping(n: Int64) -> Int64 max_work 4\n    if n <= 0 then 0 else pong(n - 1) end\nend\nfn pong(n: Int64) -> Int64\n    ping(n)\nend\n",
+			wantCode: ir.ErrRecur,
+			wantSub:  "MaxWork",
+		},
+		{
+			name:     "missing_statement_separator_rejected",
+			file:     "no_sep.fari",
+			src:      "fari 5\nexport application a\nfn f() -> Int64\n    let x = 1 let y = 2\n    x + y\nend\n",
+			wantCode: ir.ErrSyntax,
+			wantSub:  "expected newline or ';'",
+		},
+		{
+			name:     "duplicate_profile_and_invalid_pure_modifier",
+			file:     "dup_prof.fari",
+			src:      "fari 5\nexport application a\nprofile name \"p1\"\nprofile name \"p2\"\npure actor W\n    state Int64\n    mailbox_limit 4\nend\n",
+			wantCode: ir.ErrSyntax,
+			wantSub:  "duplicate profile",
+		},
+		{
+			name:     "duration_seconds_uint64_overflow",
+			file:     "dur_ovf.fari",
+			src:      "fari 5\nexport application a\neffect e\n    kind external\n    request Int64\n    result Int64\n    capability \"c\"\n    max_calls 1\n    max_request_bytes 8\n    max_result_bytes 8\n    deadline 18446744073709552 s\n    delivery at_least_once_idempotent\n    idempotent true\nend\n",
+			wantCode: ir.ErrSyntax,
+			wantSub:  "overflows uint64 milliseconds",
+		},
+		{
+			name:     "uint32_field_overflow_rejected",
+			file:     "u32_ovf.fari",
+			src:      "fari 5\nexport application a\nui U\n    interactive true\n    root Home\n    component Home\n        state Int64\n        view\n            virtual_list item x item_height 4294967296 max_items 10\n                text \"a\"\n            end\n    end\nend\n",
+			wantCode: ir.ErrSyntax,
+			wantSub:  "uint32 maximum",
+		},
+		{
+			name:     "deep_parenthesized_expr_bounded",
+			file:     "deep_parens.fari",
+			src:      "fari 5\nexport application a\nfn f() -> Int64\n    " + strings.Repeat("(", 320) + "1" + strings.Repeat(")", 320) + "\nend\n",
+			wantCode: ir.ErrLimit,
+			wantSub:  "nesting depth",
+		},
+		{
+			name:     "deep_unary_chain_bounded",
+			file:     "deep_unary.fari",
+			src:      "fari 5\nexport application a\nfn f() -> Int64\n    " + strings.Repeat("-", 320) + "1\nend\n",
+			wantCode: ir.ErrLimit,
+			wantSub:  "nesting depth",
+		},
+	}
+
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diags := Compile(tc.file, []byte(tc.src))
+			if !diags.HasErrors() || !diags.HasCode(tc.wantCode) {
+				t.Fatalf("expected %s for %s, got diags=%v", tc.wantCode, tc.name, diags)
+			}
+			var found bool
+			for _, d := range diags {
+				if d.Code == tc.wantCode && d.Span.Start.Line > 0 && strings.Contains(strings.ToLower(d.Message), strings.ToLower(tc.wantSub)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected diagnostic %s containing %q with valid line span for %s, got %v", tc.wantCode, tc.wantSub, tc.name, diags)
+			}
+		})
+	}
+}
+
+func TestAllExampleFariFilesCompileAndVerify(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "examples", "*.fari"))
+	if err != nil {
+		t.Fatalf("glob examples: %v", err)
+	}
+	sort.Strings(paths)
+	if len(paths) == 0 {
+		t.Fatalf("expected at least one .fari example file in ../examples")
+	}
+	for _, p := range paths {
+		name := filepath.Base(p)
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("read %s: %v", p, err)
+			}
+			res := compileMustPass(t, name, string(raw))
+			assertFormatIdempotentAndDigestInvariant(t, name, string(raw), res)
+		})
+	}
+}
+
+func TestFrontendLinearConsumeThenShadowRegressions(t *testing.T) {
+	const effHeader = `fari 5
+export application linear_shadow
+
+effect e
+    kind await
+    request Int64
+    result Int64
+    capability "e"
+    max_calls 4
+    max_request_bytes 32
+    max_result_bytes 32
+    deadline 500 ms
+    delivery at_least_once_idempotent
+    idempotent true
+end
+`
+
+	t.Run("positive_if_branch_consume_then_shadow", func(t *testing.T) {
+		src := effHeader + `
+export fn consume_branch(flag: Bool, tk: Ticket<e, Int64>) -> Unit requires {await}
+    if flag then
+        cancel(tk)
+        let tk: Int64 = 1
+        ()
+    else
+        cancel(tk)
+    end
+end
+`
+		res := compileMustPass(t, "if_consume_shadow.fari", src)
+		assertFormatIdempotentAndDigestInvariant(t, "if_consume_shadow.fari", src, res)
+	})
+
+	t.Run("positive_deadline_without_else_consume_then_shadow", func(t *testing.T) {
+		src := effHeader + `
+export fn consume_deadline(tk: Ticket<e, Int64>) -> Unit requires {await, clock}
+    deadline duration(10, ms) do
+        cancel(tk)
+        let tk: Int64 = 1
+        ()
+    end
+end
+`
+		res := compileMustPass(t, "deadline_consume_shadow.fari", src)
+		assertFormatIdempotentAndDigestInvariant(t, "deadline_consume_shadow.fari", src, res)
+	})
+
+	negCases := []struct {
+		name    string
+		file    string
+		src     string
+		wantSub string
+	}{
+		{
+			name: "do_block_consume_then_shadow_double_use_rejected",
+			file: "do_double_use.fari",
+			src: effHeader + `
+fn double_use(tk: Ticket<e, Int64>) -> Unit requires {await}
+    let _ = do
+        cancel(tk)
+        let tk: Int64 = 1
+        ()
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "deadline_without_else_consume_then_shadow_double_use_rejected",
+			file: "deadline_double_use.fari",
+			src: effHeader + `
+fn double_use_deadline(tk: Ticket<e, Int64>) -> Unit requires {await, clock}
+    let _ = deadline duration(10, ms) do
+        cancel(tk)
+        let tk: Int64 = 1
+        ()
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "if_branch_consume_then_shadow_inconsistent_else_rejected",
+			file: "if_shadow_inconsistent.fari",
+			src: effHeader + `
+fn mismatch_branch(flag: Bool, tk: Ticket<e, Int64>) -> Unit requires {await}
+    if flag then
+        cancel(tk)
+        let tk: Int64 = 1
+        ()
+    else
+        ()
+    end
+end
+`,
+			wantSub: "consistently across all branches",
+		},
+	}
+
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diags := Compile(tc.file, []byte(tc.src))
+			if !diags.HasErrors() || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for %s, got diags=%v", tc.name, diags)
+			}
+			var found bool
+			for _, d := range diags {
+				if d.Code == ir.ErrUse && d.Span.Start.Line > 0 && strings.Contains(strings.ToLower(d.Message), strings.ToLower(tc.wantSub)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected F5-USE containing %q with valid span for %s, got %v", tc.wantSub, tc.name, diags)
+			}
+		})
+	}
+}
+
+func TestFrontendLinearControlFlowGuardRetryShortCircuit(t *testing.T) {
+	const header = `fari 5
+export application linear_ctrl
+
+effect e
+    kind await
+    request Int64
+    result Int64
+    capability "e"
+    max_calls 4
+    max_request_bytes 32
+    max_result_bytes 32
+    deadline 500 ms
+    delivery at_least_once_idempotent
+    idempotent true
+end
+
+fn spend(tk: Ticket<e, Int64>) -> Bool requires {await}
+    cancel(tk)
+    true
+end
+
+fn use_af(a: affine Int64) -> Int64
+    a
+end
+`
+
+	posCases := []struct {
+		name string
+		file string
+		src  string
+	}{
+		{
+			name: "guard_clause_early_return_after_cancel",
+			file: "guard_clause_ok.fari",
+			src: header + `
+export fn guard_ok(stop: Bool, tk: Ticket<e, Int64>) -> Unit requires {await}
+    if stop then
+        cancel(tk)
+        return ()
+    end
+    cancel(tk)
+end
+`,
+		},
+		{
+			name: "match_diverging_arm_excluded_from_merge",
+			file: "match_diverge_ok.fari",
+			src: header + `
+export fn match_ok(x: Int64, tk: Ticket<e, Int64>) -> Unit requires {await}
+    match x
+        0 -> do
+            cancel(tk)
+            return ()
+        end
+        _ -> ()
+    end
+    cancel(tk)
+end
+`,
+		},
+		{
+			name: "select_diverging_arm_excluded_from_merge",
+			file: "select_diverge_ok.fari",
+			src: header + `
+export fn select_ok(ch: Channel<Int64, 4>, tk: Ticket<e, Int64>) -> Unit requires {await}
+    let _ = select
+        arm a from ch as v -> do
+            cancel(tk)
+            return ()
+        end
+        else -> ()
+    end
+    cancel(tk)
+end
+`,
+		},
+		{
+			name: "deadline_else_diverging_body_excluded_from_merge",
+			file: "deadline_diverge_ok.fari",
+			src: header + `
+export fn deadline_ok(tk: Ticket<e, Int64>) -> Unit requires {await, clock}
+    let _ = deadline duration(10, ms) do
+        cancel(tk)
+        return ()
+    else
+        ()
+    end
+    cancel(tk)
+end
+`,
+		},
+		{
+			name: "propagate_after_consuming_ticket",
+			file: "propagate_ok.fari",
+			src: header + `
+export fn prop_ok(r: Result<Int64, Utf8<0, 32>>, tk: Ticket<e, Int64>) -> Result<Int64, Utf8<0, 32>> requires {await}
+    cancel(tk)
+    let v = r?
+    Ok(v)
+end
+`,
+		},
+		{
+			name: "repeat_break_consumes_local_and_preserves_outer",
+			file: "repeat_break_ok.fari",
+			src: header + `
+export fn repeat_ok(flag: Bool, outer: Ticket<e, Int64>) -> Unit requires {await, e}
+    let _ = repeat max_iters 3 with i: Int64 = 0
+        let local: Ticket<e, Int64> = request e(1)
+        if flag then
+            cancel(local)
+            break ()
+        end
+        cancel(local)
+        continue(i + 1)
+    end
+    cancel(outer)
+end
+`,
+		},
+		{
+			name: "retry_single_attempt_and_multi_attempt_local",
+			file: "retry_ok.fari",
+			src: header + `
+export fn retry_single_ok(tk: Ticket<e, Int64>) -> Unit requires {await}
+    retry max_attempts 1 initial_backoff 0 ms max_backoff 0 ms backoff fixed do
+        cancel(tk)
+    end
+end
+
+export fn retry_multi_local_ok(outer: Ticket<e, Int64>) -> Unit requires {await, e}
+    let _ = retry max_attempts 2 initial_backoff 10 ms max_backoff 50 ms backoff fixed idempotent_only true do
+        let local: Ticket<e, Int64> = request e(1)
+        cancel(local)
+    end
+    cancel(outer)
+end
+`,
+		},
+		{
+			name: "race_first_branch_diverges_and_cancel_ok",
+			file: "race_diverge_ok.fari",
+			src: header + `
+export fn ok_race_last_ret(x: Int64) -> Int64 ! {await, e}
+    let v = race
+        b -> x
+        a -> do
+            return 0i64
+        end
+    end
+    let tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    v
+end
+
+export fn ok_race_first_ret(x: Int64) -> Int64 ! {await, e}
+    let v = race
+        a -> do
+            return 0i64
+        end
+        b -> x
+    end
+    let tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    v
+end
+
+export fn ok_race_all_ret(x: Int64) -> Int64 ! {await}
+    race
+        a -> do
+            return x
+        end
+        b -> do
+            return 0i64
+        end
+    end
+end
+`,
+		},
+		{
+			name: "quorum_first_branch_diverges_and_cancel_ok",
+			file: "quorum_diverge_ok.fari",
+			src: header + `
+export fn ok_quorum(x: Int64) -> Int64 ! {await, e}
+    let q = quorum 1
+        a -> do
+            return 0i64
+        end
+        b -> x
+    end
+    let tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    q.len() as Int64
+end
+
+export fn ok_quorum_result(x: Int64) -> Result<Seq<Int64, 1, 2>, Utf8<0, 32>> ! {await, e}
+    let q: Result<Seq<Int64, 1, 2>, Utf8<0, 32>> = quorum 1
+        a -> do
+            return Ok([0i64])
+        end
+        b -> x
+    end
+    let tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    q
+end
+`,
+		},
+		{
+			name: "single_branch_and_branch_local_race_quorum_linear_ok",
+			file: "race_quorum_outer_ok.fari",
+			src: header + `
+export fn ok_single_race(tk: Ticket<e, Int64>) -> Unit ! {await}
+    race
+        only -> cancel(tk)
+    end
+end
+
+export fn ok_single_quorum(tk: Ticket<e, Int64>) -> Seq<Unit, 1, 1> ! {await}
+    quorum 1
+        only -> cancel(tk)
+    end
+end
+
+export fn ok_multi_race_local_and_post_outer(tk: Ticket<e, Int64>) -> Unit ! {await, e}
+    let _ = race
+        fast -> ()
+        slow -> do
+            let loc: Ticket<e, Int64> = request e(1)
+            cancel(loc)
+        end
+    end
+    cancel(tk)
+end
+
+export fn ok_multi_quorum_local_and_post_outer(tk: Ticket<e, Int64>) -> Seq<Unit, 1, 2> ! {await, e}
+    let q: Seq<Unit, 1, 2> = quorum 1
+        fast -> ()
+        slow -> do
+            let loc: Ticket<e, Int64> = request e(1)
+            cancel(loc)
+        end
+    end
+    cancel(tk)
+    q
+end
+`,
+		},
+		{
+			name: "single_branch_diverging_quorum_and_mut_reassign_ok",
+			file: "single_quorum_and_mut_ok.fari",
+			src: header + `
+export fn ok_single_quorum_diverge_direct(tk: Ticket<e, Int64>) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await}
+    let q: Result<Seq<Int64, 1, 1>, Utf8<0, 32>> = quorum 1
+        only -> do
+            cancel(tk)
+            return Ok([0i64])
+        end
+    end
+    q
+end
+
+export fn ok_single_quorum_diverge_branched(c: Bool, tk: Ticket<e, Int64>) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await}
+    let q: Result<Seq<Int64, 1, 1>, Utf8<0, 32>> = quorum 1
+        only -> do
+            if c then
+                cancel(tk)
+                return Ok([0i64])
+            else
+                cancel(tk)
+                return Ok([1i64])
+            end
+        end
+    end
+    q
+end
+
+export fn ok_single_quorum_loop_outer_kept(tk: Ticket<e, Int64>) -> Unit ! {await}
+    let _ = repeat max_iters 2 with i: Int64 = 0
+        let _q: Result<Seq<Unit, 1, 1>, Utf8<0, 32>> = quorum 1
+            only -> do
+                break ()
+            end
+        end
+        break ()
+    end
+    cancel(tk)
+end
+
+export fn ok_single_race_and_quorum_mut_reassign(x: Int64) -> Unit ! {await, e}
+    let mut tk1: Ticket<e, Int64> = request e(x)
+    cancel(tk1)
+    let _ = race
+        only -> do
+            tk1 = request e(x)
+            ()
+        end
+    end
+    cancel(tk1)
+
+    let mut tk2: Ticket<e, Int64> = request e(x)
+    cancel(tk2)
+    let _q: Seq<Unit, 1, 1> = quorum 1
+        only -> do
+            tk2 = request e(x)
+            ()
+        end
+    end
+    cancel(tk2)
+end
+
+export fn ok_multi_race_shadow_consumed(tk: Ticket<e, Int64>) -> Unit ! {await}
+    cancel(tk)
+    race
+        fast -> ()
+        slow -> do
+            let tk: Int64 = 1
+            ()
+        end
+    end
+end
+`,
+		},
+		{
+			name: "match_pure_guard_and_short_circuit_lhs_consume",
+			file: "guard_and_lhs_ok.fari",
+			src: header + `
+export fn match_guard_ok(x: Int64, ok: Bool, tk: Ticket<e, Int64>) -> Unit requires {await}
+    match x
+        0 when ok -> cancel(tk)
+        _ -> cancel(tk)
+    end
+end
+
+export fn and_lhs_ok(flag: Bool, tk: Ticket<e, Int64>) -> Bool requires {await}
+    spend(tk) && flag
+end
+
+export fn or_lhs_ok(flag: Bool, tk: Ticket<e, Int64>) -> Bool requires {await}
+    spend(tk) || flag
+end
+`,
+		},
+		{
+			name: "gen2_single_race_mixed_and_branch_local_roundtrip_ok",
+			file: "gen2_concurrent_ok.fari",
+			src: header + `
+export fn ok_single_race_mixed_if(c: Bool, tk: Ticket<e, Int64>) -> Int64 ! {await}
+    let r: Int64 = race
+        only -> do
+            if c then
+                cancel(tk)
+                return 10i64
+            end
+            20i64
+        end
+    end
+    cancel(tk)
+    r
+end
+
+export fn ok_multi_race_branch_local_mixed_and_roundtrip(c: Bool, x: Int64) -> Int64 ! {await, e}
+    race
+        a -> do
+            let mut loc: Ticket<e, Int64> = request e(x)
+            cancel(loc)
+            loc = request e(x)
+            if c then
+                cancel(loc)
+                return 10i64
+            end
+            cancel(loc)
+            20i64
+        end
+        b -> 30i64
+    end
+end
+
+export fn ok_single_quorum_both_arms_consume_and_roundtrip(c: Bool, x: Int64) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    let _ = race
+        only -> do
+            cancel(tk)
+            tk = request e(x)
+            ()
+        end
+    end
+    quorum 1
+        only -> do
+            if c then
+                cancel(tk)
+                return Ok([1i64])
+            else
+                cancel(tk)
+                2i64
+            end
+        end
+    end
+end
+`,
+		},
+	}
+
+	for _, tc := range posCases {
+		t.Run("positive_"+tc.name, func(t *testing.T) {
+			res := compileMustPass(t, tc.file, tc.src)
+			assertFormatIdempotentAndDigestInvariant(t, tc.file, tc.src, res)
+		})
+	}
+
+	negCases := []struct {
+		name    string
+		file    string
+		src     string
+		wantSub string
+	}{
+		{
+			name: "early_return_leaks_ticket",
+			file: "early_return_leak.fari",
+			src: header + `
+fn leak_ret(stop: Bool, tk: Ticket<e, Int64>) -> Unit requires {await}
+    if stop then
+        return ()
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "not consumed before return",
+		},
+		{
+			name: "propagate_leaks_ticket",
+			file: "propagate_leak.fari",
+			src: header + `
+fn leak_prop(r: Result<Int64, Utf8<0, 32>>, tk: Ticket<e, Int64>) -> Result<Int64, Utf8<0, 32>> requires {await}
+    let v = r?
+    cancel(tk)
+    Ok(v)
+end
+`,
+			wantSub: "not consumed before",
+		},
+		{
+			name: "repeat_break_leaks_local_ticket",
+			file: "repeat_break_leak.fari",
+			src: header + `
+fn leak_break(flag: Bool) -> Unit requires {await, e}
+    let _ = repeat max_iters 3 with i: Int64 = 0
+        let local: Ticket<e, Int64> = request e(1)
+        if flag then
+            break ()
+        end
+        cancel(local)
+        continue(i + 1)
+    end
+    ()
+end
+`,
+			wantSub: "not consumed before break",
+		},
+		{
+			name: "repeat_continue_leaks_local_ticket",
+			file: "repeat_cont_leak.fari",
+			src: header + `
+fn leak_cont(flag: Bool) -> Unit requires {await, e}
+    let _ = repeat max_iters 3 with i: Int64 = 0
+        let local: Ticket<e, Int64> = request e(1)
+        if flag then
+            continue(i + 1)
+        end
+        cancel(local)
+        break ()
+    end
+    ()
+end
+`,
+			wantSub: "not consumed before continue",
+		},
+		{
+			name: "retry_multi_attempt_consumes_outer_ticket",
+			file: "retry_outer_bad.fari",
+			src: header + `
+fn retry_bad(tk: Ticket<e, Int64>) -> Unit requires {await}
+    retry max_attempts 2 initial_backoff 10 ms max_backoff 50 ms backoff fixed idempotent_only true do
+        cancel(tk)
+    end
+end
+`,
+			wantSub: "inside bounded loop",
+		},
+		{
+			name: "match_guard_consumes_outer_ticket",
+			file: "match_guard_bad.fari",
+			src: header + `
+fn guard_bad(x: Int64, tk: Ticket<e, Int64>) -> Unit requires {await}
+    match x
+        0 when spend(tk) -> ()
+        _ -> cancel(tk)
+    end
+end
+`,
+			wantSub: "outside guard",
+		},
+		{
+			name: "select_guard_consumes_outer_ticket",
+			file: "select_guard_bad.fari",
+			src: header + `
+fn select_guard_bad(ch: Channel<Int64, 4>, tk: Ticket<e, Int64>) -> Unit requires {await}
+    select
+        arm a from ch as v when spend(tk) -> ()
+        else -> cancel(tk)
+    end
+end
+`,
+			wantSub: "outside guard",
+		},
+		{
+			name: "short_circuit_and_rhs_consumes_ticket",
+			file: "and_rhs_bad.fari",
+			src: header + `
+fn and_bad(flag: Bool, tk: Ticket<e, Int64>) -> Bool requires {await}
+    flag && spend(tk)
+end
+`,
+			wantSub: "consistently across all branches",
+		},
+		{
+			name: "short_circuit_or_rhs_consumes_ticket",
+			file: "or_rhs_bad.fari",
+			src: header + `
+fn or_bad(flag: Bool, tk: Ticket<e, Int64>) -> Bool requires {await}
+    flag || spend(tk)
+end
+`,
+			wantSub: "consistently across all branches",
+		},
+		{
+			name: "race_branch_return_still_catches_ticket_leak",
+			file: "race_ret_leak.fari",
+			src: header + `
+fn leak_race(x: Int64) -> Int64 ! {await, e}
+    let v = race
+        b -> x
+        a -> do
+            return 0i64
+        end
+    end
+    let tk: Ticket<e, Int64> = request e(x)
+    v
+end
+`,
+			wantSub: "never consumed",
+		},
+		{
+			name: "quorum_branch_return_still_catches_ticket_leak",
+			file: "quorum_ret_leak.fari",
+			src: header + `
+fn leak_quorum(x: Int64) -> Seq<Int64, 1, 2> ! {await, e}
+    let q = quorum 1
+        b -> x
+        a -> do
+            return [0i64]
+        end
+    end
+    let tk: Ticket<e, Int64> = request e(x)
+    q
+end
+`,
+			wantSub: "never consumed",
+		},
+		{
+			name: "repeat_race_branch_break_still_catches_ticket_leak",
+			file: "repeat_race_break_leak.fari",
+			src: header + `
+fn leak_race_break(x: Int64) -> Int64 ! {await, e}
+    repeat max_iters 2 with i: Int64 = 0
+        let v = race
+            b -> x
+            a -> do
+                break 0i64
+            end
+        end
+        let tk: Ticket<e, Int64> = request e(x)
+        break v
+    end
+end
+`,
+			wantSub: "not consumed before break",
+		},
+		{
+			name: "race_double_consume_across_branches_rejected",
+			file: "race_double_use.fari",
+			src: header + `
+fn race_double(tk: Ticket<e, Int64>) -> Unit ! {await}
+    race
+        a -> cancel(tk)
+        b -> cancel(tk)
+    end
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "race_multi_branch_outer_linear_fast_then_slow_rejected",
+			file: "race_outer_fast_slow.fari",
+			src: header + `
+fn leak_race_outer(tk: Ticket<e, Int64>) -> Unit ! {await}
+    race
+        fast -> ()
+        slow -> cancel(tk)
+    end
+end
+`,
+			wantSub: "competing branches may cancel",
+		},
+		{
+			name: "race_multi_branch_outer_linear_slow_then_fast_rejected",
+			file: "race_outer_slow_fast.fari",
+			src: header + `
+fn leak_race_outer_rev(tk: Ticket<e, Int64>) -> Unit ! {await}
+    race
+        slow -> cancel(tk)
+        fast -> ()
+    end
+end
+`,
+			wantSub: "competing branches may cancel",
+		},
+		{
+			name: "quorum_multi_branch_outer_linear_fast_then_slow_rejected",
+			file: "quorum_outer_fast_slow.fari",
+			src: header + `
+fn leak_quorum_outer(tk: Ticket<e, Int64>) -> Seq<Unit, 1, 2> ! {await}
+    quorum 1
+        fast -> ()
+        slow -> cancel(tk)
+    end
+end
+`,
+			wantSub: "competing branches may cancel",
+		},
+		{
+			name: "quorum_multi_branch_outer_linear_slow_then_fast_rejected",
+			file: "quorum_outer_slow_fast.fari",
+			src: header + `
+fn leak_quorum_outer_rev(tk: Ticket<e, Int64>) -> Seq<Unit, 1, 2> ! {await}
+    quorum 1
+        slow -> cancel(tk)
+        fast -> ()
+    end
+end
+`,
+			wantSub: "competing branches may cancel",
+		},
+		{
+			name: "single_branch_diverging_quorum_direct_double_consume_rejected",
+			file: "single_quorum_direct_double.fari",
+			src: header + `
+fn double_quorum_direct(tk: Ticket<e, Int64>) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await}
+    let q: Result<Seq<Int64, 1, 1>, Utf8<0, 32>> = quorum 1
+        only -> do
+            cancel(tk)
+            return Ok([0i64])
+        end
+    end
+    cancel(tk)
+    q
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "single_branch_diverging_quorum_branched_if_double_consume_rejected",
+			file: "single_quorum_branched_double.fari",
+			src: header + `
+fn double_quorum_branched(c: Bool, tk: Ticket<e, Int64>) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await}
+    let q: Result<Seq<Int64, 1, 1>, Utf8<0, 32>> = quorum 1
+        only -> do
+            if c then
+                cancel(tk)
+                return Ok([0i64])
+            else
+                cancel(tk)
+                return Ok([1i64])
+            end
+        end
+    end
+    cancel(tk)
+    q
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "race_mut_outer_linear_reassign_fast_then_slow_rejected",
+			file: "race_mut_fast_slow.fari",
+			src: header + `
+fn race_mut_bad(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    let _ = race
+        fast -> ()
+        slow -> do
+            tk = request e(x)
+            ()
+        end
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "cannot reassign outer linear",
+		},
+		{
+			name: "race_mut_outer_linear_reassign_slow_then_fast_rejected",
+			file: "race_mut_slow_fast.fari",
+			src: header + `
+fn race_mut_bad_rev(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    let _ = race
+        slow -> do
+            tk = request e(x)
+            ()
+        end
+        fast -> ()
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "cannot reassign outer linear",
+		},
+		{
+			name: "race_mut_outer_linear_reassign_sibling_consume_rejected",
+			file: "race_mut_sibling.fari",
+			src: header + `
+fn race_mut_sibling(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    race
+        slow -> do
+            tk = request e(x)
+            ()
+        end
+        fast -> cancel(tk)
+    end
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "quorum_mut_outer_linear_reassign_fast_then_slow_rejected",
+			file: "quorum_mut_fast_slow.fari",
+			src: header + `
+fn quorum_mut_bad(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    let _q: Seq<Unit, 1, 2> = quorum 1
+        fast -> ()
+        slow -> do
+            tk = request e(x)
+            ()
+        end
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "cannot reassign outer linear",
+		},
+		{
+			name: "quorum_mut_outer_linear_reassign_slow_then_fast_rejected",
+			file: "quorum_mut_slow_fast.fari",
+			src: header + `
+fn quorum_mut_bad_rev(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    let _q: Seq<Unit, 1, 2> = quorum 1
+        slow -> do
+            tk = request e(x)
+            ()
+        end
+        fast -> ()
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "cannot reassign outer linear",
+		},
+		{
+			name: "quorum_mut_outer_linear_reassign_sibling_consume_rejected",
+			file: "quorum_mut_sibling.fari",
+			src: header + `
+fn quorum_mut_sibling(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    cancel(tk)
+    let _q: Seq<Unit, 1, 2> = quorum 1
+        slow -> do
+            tk = request e(x)
+            ()
+        end
+        fast -> cancel(tk)
+    end
+    ()
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "single_quorum_all_div_match_affine_post_use_rejected",
+			file: "quorum_all_div_match_af.fari",
+			src: header + `
+fn quorum_all_div_match_af(c: Bool, af: affine Int64) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await}
+    let q: Result<Seq<Int64, 1, 1>, Utf8<0, 32>> = quorum 1
+        only -> match c
+            true -> do
+                let _ = use_af(af)
+                return Ok([1i64])
+            end
+            false -> do
+                return Ok([2i64])
+            end
+        end
+    end
+    let _ = use_af(af)
+    q
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "single_quorum_all_div_select_affine_post_use_rejected",
+			file: "quorum_all_div_select_af.fari",
+			src: header + `
+fn quorum_all_div_select_af(ch: Channel<Int64, 4>, af: affine Int64) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await}
+    let q: Result<Seq<Int64, 1, 1>, Utf8<0, 32>> = quorum 1
+        only -> select
+            arm a from ch as v -> do
+                let _ = use_af(af)
+                return Ok([v])
+            end
+            else -> do
+                return Ok([2i64])
+            end
+        end
+    end
+    let _ = use_af(af)
+    q
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "single_quorum_mixed_if_linear_rejected",
+			file: "quorum_mixed_if_tk.fari",
+			src: header + `
+fn quorum_mixed_if_tk(c: Bool, tk: Ticket<e, Int64>) -> Result<Seq<Int64, 1, 1>, Utf8<0, 32>> ! {await}
+    let q: Result<Seq<Int64, 1, 1>, Utf8<0, 32>> = quorum 1
+        only -> do
+            if c then
+                cancel(tk)
+                return Ok([1i64])
+            end
+            2i64
+        end
+    end
+    cancel(tk)
+    q
+end
+`,
+			wantSub: "consistently across all branches",
+		},
+		{
+			name: "multi_race_mixed_match_linear_rejected",
+			file: "race_mixed_match_tk.fari",
+			src: header + `
+fn race_mixed_match_tk(c: Bool, tk: Ticket<e, Int64>) -> Int64 ! {await}
+    let r: Int64 = race
+        a -> match c
+            true -> do
+                cancel(tk)
+                return 1i64
+            end
+            false -> 2i64
+        end
+        b -> 3i64
+    end
+    cancel(tk)
+    r
+end
+`,
+			wantSub: "identically across match arms",
+		},
+		{
+			name: "multi_race_mixed_select_affine_post_use_rejected",
+			file: "race_mixed_select_af.fari",
+			src: header + `
+fn race_mixed_select_af(ch: Channel<Int64, 4>, af: affine Int64) -> Int64 ! {await}
+    let r: Int64 = race
+        a -> select
+            arm x from ch as v -> do
+                let _ = use_af(af)
+                return v
+            end
+            else -> 2i64
+        end
+        b -> 3i64
+    end
+    let _ = use_af(af)
+    r
+end
+`,
+			wantSub: "already been consumed",
+		},
+		{
+			name: "multi_race_unconsumed_mut_linear_roundtrip_rejected",
+			file: "race_roundtrip_tk.fari",
+			src: header + `
+fn race_roundtrip_tk(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    let _ = race
+        a -> do
+            cancel(tk)
+            tk = request e(x)
+            ()
+        end
+        b -> ()
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "cannot reassign outer linear",
+		},
+		{
+			name: "multi_quorum_unconsumed_mut_linear_roundtrip_rejected",
+			file: "quorum_roundtrip_tk.fari",
+			src: header + `
+fn quorum_roundtrip_tk(x: Int64) -> Unit ! {await, e}
+    let mut tk: Ticket<e, Int64> = request e(x)
+    let _q: Seq<Unit, 1, 2> = quorum 1
+        a -> do
+            cancel(tk)
+            tk = request e(x)
+            ()
+        end
+        b -> ()
+    end
+    cancel(tk)
+end
+`,
+			wantSub: "cannot reassign outer linear",
+		},
+		{
+			name: "multi_race_unconsumed_mut_affine_roundtrip_rejected",
+			file: "race_roundtrip_af.fari",
+			src: header + `
+fn race_roundtrip_af(a1: affine Int64, a2: affine Int64) -> Int64 ! {await}
+    let mut af: affine Int64 = a1
+    let _ = race
+        a -> do
+            let _ = use_af(af)
+            af = a2
+            ()
+        end
+        b -> ()
+    end
+    use_af(af)
+end
+`,
+			wantSub: "cannot reassign outer affine",
+		},
+		{
+			name: "multi_quorum_unconsumed_mut_affine_roundtrip_rejected",
+			file: "quorum_roundtrip_af.fari",
+			src: header + `
+fn quorum_roundtrip_af(a1: affine Int64, a2: affine Int64) -> Int64 ! {await}
+    let mut af: affine Int64 = a1
+    let _q: Seq<Unit, 1, 2> = quorum 1
+        a -> do
+            let _ = use_af(af)
+            af = a2
+            ()
+        end
+        b -> ()
+    end
+    use_af(af)
+end
+`,
+			wantSub: "cannot reassign outer affine",
+		},
+	}
+
+	for _, tc := range negCases {
+		t.Run("negative_"+tc.name, func(t *testing.T) {
+			_, diags := Compile(tc.file, []byte(tc.src))
+			if !diags.HasErrors() || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for %s, got diags=%v", tc.name, diags)
+			}
+			var found bool
+			for _, d := range diags {
+				if d.Code == ir.ErrUse && d.Span.Start.Line > 0 && strings.Contains(strings.ToLower(d.Message), strings.ToLower(tc.wantSub)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected F5-USE containing %q with valid span for %s, got %v", tc.wantSub, tc.name, diags)
+			}
+		})
+	}
+}

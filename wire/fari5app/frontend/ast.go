@@ -96,11 +96,11 @@ type VariantSpec struct {
 
 // TypeExpr represents a syntactic type expression with exact source span.
 type TypeExpr struct {
-	Name       string           // primitive, built-in constructor, or nominal type
-	Args       []*TypeExpr      // type arguments
-	Nums       []uint64         // numeric bounds/scale/depth parameters in source order
-	Labels     []string         // unit, sort order, arena name, effect name, handle kind, rounding/nan/inf
-	TupleElems []*TypeExpr      // non-nil when Kind is tuple
+	Name       string      // primitive, built-in constructor, or nominal type
+	Args       []*TypeExpr // type arguments
+	Nums       []uint64    // numeric bounds/scale/depth parameters in source order
+	Labels     []string    // unit, sort order, arena name, effect name, handle kind, rounding/nan/inf
+	TupleElems []*TypeExpr // non-nil when Kind is tuple
 	IsTuple    bool
 	IsClosure  bool
 	Once       bool

@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -24,11 +25,43 @@ func Parse(name string, src []byte) (*File, ir.DiagList) {
 	return f, nil
 }
 
+const maxParseDepth = 256
+
+type tokUndo struct {
+	idx int
+	tok Token
+}
+
 type parser struct {
-	sf    *ir.SourceFile
-	toks  []Token
-	pos   int
-	diags ir.DiagList
+	sf        *ir.SourceFile
+	toks      []Token
+	pos       int
+	diags     ir.DiagList
+	depth     int
+	depthHit  bool
+	specDepth int
+	tokUndo   []tokUndo
+}
+
+func (p *parser) enterDepth(sp ir.Span, what string) bool {
+	if p.depthHit || p.depth >= maxParseDepth {
+		if !p.depthHit {
+			p.diags.Add(ir.NewDiag(ir.ErrLimit, sp, "%s nesting depth exceeds limit %d", what, maxParseDepth))
+			p.depthHit = true
+		}
+		if len(p.toks) > 0 {
+			p.pos = len(p.toks) - 1
+		}
+		return false
+	}
+	p.depth++
+	return true
+}
+
+func (p *parser) leaveDepth() {
+	if p.depth > 0 {
+		p.depth--
+	}
 }
 
 func (p *parser) peek() Token {
@@ -124,6 +157,30 @@ func (p *parser) parseUint64(what string) (uint64, ir.Span, bool) {
 	return v, t.Span, true
 }
 
+func (p *parser) parseUint32(what string) (uint32, ir.Span, bool) {
+	v, sp, ok := p.parseUint64(what)
+	if !ok {
+		return 0, sp, false
+	}
+	if v > math.MaxUint32 {
+		p.errorAt(sp, "%s value %d exceeds uint32 maximum (%d)", what, v, uint32(math.MaxUint32))
+		return 0, sp, false
+	}
+	return uint32(v), sp, true
+}
+
+func (p *parser) parseBoundedInt(what string) (int, ir.Span, bool) {
+	v, sp, ok := p.parseUint64(what)
+	if !ok {
+		return 0, sp, false
+	}
+	if v > uint64(math.MaxInt) {
+		p.errorAt(sp, "%s value %d exceeds platform int maximum", what, v)
+		return 0, sp, false
+	}
+	return int(v), sp, true
+}
+
 func (p *parser) parseInt64(what string) (int64, ir.Span, bool) {
 	neg := false
 	start := p.peek().Span
@@ -183,7 +240,12 @@ func (p *parser) parseDurationMS(what string) (uint64, ir.Span, bool) {
 		return v, spanJoin(sp, p.peekAt(-1).Span), true
 	}
 	if p.eatWord("s") {
-		return v * 1000, spanJoin(sp, p.peekAt(-1).Span), true
+		spJoin := spanJoin(sp, p.peekAt(-1).Span)
+		if v > math.MaxUint64/1000 {
+			p.errorAt(spJoin, "%s duration %ds overflows uint64 milliseconds", what, v)
+			return 0, spJoin, false
+		}
+		return v * 1000, spJoin, true
 	}
 	return v, sp, true
 }
@@ -308,7 +370,11 @@ func (p *parser) parseTopDecl(f *File) {
 			p.errorAt(start, "profile directive does not accept export/opaque/pure modifiers")
 		}
 		pr := p.parseProfileDecl()
-		f.Profile = pr
+		if f.Profile != nil {
+			p.errorAt(pr.Span, "duplicate profile directive")
+		} else {
+			f.Profile = pr
+		}
 	case KwImport:
 		if export || opaque || pure {
 			p.errorAt(start, "import directive does not accept export/opaque/pure modifiers")
@@ -340,8 +406,14 @@ func (p *parser) parseTopDecl(f *File) {
 		}
 		f.Functions = append(f.Functions, p.parseFuncDecl(start, export, pure))
 	case KwEffect:
+		if pure || opaque {
+			p.errorAt(start, "effect declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Effects = append(f.Effects, p.parseEffectDecl(start))
 	case KwStateMachine:
+		if pure || opaque {
+			p.errorAt(start, "state_machine declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		sm := p.parseStateMachineDecl(start)
 		if f.StateMachine != nil {
 			p.errorAt(sm.Span, "duplicate state_machine declaration")
@@ -349,28 +421,64 @@ func (p *parser) parseTopDecl(f *File) {
 			f.StateMachine = &sm
 		}
 	case KwActor:
+		if pure || opaque {
+			p.errorAt(start, "actor declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Actors = append(f.Actors, p.parseActorDecl(start, export))
 	case KwSupervisor:
+		if pure || opaque {
+			p.errorAt(start, "supervisor declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Supervisors = append(f.Supervisors, p.parseSupervisorDecl(start, export))
 	case KwService:
+		if pure || opaque {
+			p.errorAt(start, "service declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Services = append(f.Services, p.parseServiceDecl(start))
 	case KwWorkflow:
+		if pure || opaque {
+			p.errorAt(start, "workflow declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Workflows = append(f.Workflows, p.parseWorkflowDecl(start))
 	case KwStore:
+		if pure || opaque {
+			p.errorAt(start, "store declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Stores = append(f.Stores, p.parseStoreDecl(start))
 	case KwProtocol:
+		if pure || opaque {
+			p.errorAt(start, "protocol declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Protocols = append(f.Protocols, p.parseProtocolDecl(start))
 	case KwCLI:
+		if pure || opaque {
+			p.errorAt(start, "cli declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.CLIs = append(f.CLIs, p.parseCLIDecl(start))
 	case KwClient:
+		if pure || opaque {
+			p.errorAt(start, "client declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Clients = append(f.Clients, p.parseClientDecl(start))
 	case KwUI:
+		if pure || opaque {
+			p.errorAt(start, "ui declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.UIs = append(f.UIs, p.parseUIDecl(start))
 	case KwGenerator:
+		if pure || opaque {
+			p.errorAt(start, "generator declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Generators = append(f.Generators, p.parseGeneratorDecl(start))
 	case KwProperty:
+		if pure || opaque {
+			p.errorAt(start, "property declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Properties = append(f.Properties, p.parsePropertyDecl(start))
 	case KwScenario:
+		if pure || opaque {
+			p.errorAt(start, "scenario declaration does not accept 'pure'/'opaque' modifiers")
+		}
 		f.Scenarios = append(f.Scenarios, p.parseScenarioDecl(start))
 	default:
 		p.errorAt(p.peek().Span, "unexpected top-level token %s", p.peek())
@@ -419,23 +527,19 @@ func (p *parser) parseProfileDecl() *ProfileDecl {
 				pr.MaxAllocBytes = &v
 			}
 		case "max_call_depth":
-			if v, _, ok := p.parseUint64("max_call_depth"); ok {
-				iv := int(v)
+			if iv, _, ok := p.parseBoundedInt("max_call_depth"); ok {
 				pr.MaxCallDepth = &iv
 			}
 		case "max_type_nodes":
-			if v, _, ok := p.parseUint64("max_type_nodes"); ok {
-				iv := int(v)
+			if iv, _, ok := p.parseBoundedInt("max_type_nodes"); ok {
 				pr.MaxTypeNodes = &iv
 			}
 		case "max_actors":
-			if v, _, ok := p.parseUint64("max_actors"); ok {
-				iv := int(v)
+			if iv, _, ok := p.parseBoundedInt("max_actors"); ok {
 				pr.MaxActors = &iv
 			}
 		case "max_pending_tickets":
-			if v, _, ok := p.parseUint64("max_pending_tickets"); ok {
-				iv := int(v)
+			if iv, _, ok := p.parseBoundedInt("max_pending_tickets"); ok {
 				pr.MaxPendingTickets = &iv
 			}
 		case "allow_float64":
@@ -600,8 +704,8 @@ func (p *parser) parseChoiceDecl(start ir.Span, export, opaque bool) TypeDecl {
 		if p.peek().Kind == TokAt {
 			p.next()
 			if p.eatWord("tag") {
-				if tv, _, ok := p.parseUint64("variant tag"); ok {
-					tag = uint32(tv)
+				if tv, _, ok := p.parseUint32("variant tag"); ok {
+					tag = tv
 				}
 			}
 		}

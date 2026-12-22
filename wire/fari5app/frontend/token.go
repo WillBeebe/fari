@@ -24,44 +24,44 @@ const (
 	TokBytes
 
 	// Delimiters and punctuation.
-	TokLParen    // (
-	TokRParen    // )
-	TokLBracket  // [
-	TokRBracket  // ]
-	TokLBrace    // {
-	TokRBrace    // }
-	TokComma     // ,
-	TokColon     // :
-	TokSemi      // ;
-	TokDot       // .
-	TokDotDot    // ..
-	TokQuestion  // ?
-	TokPipe      // |
-	TokArrow     // ->
-	TokFatArrow  // =>
-	TokAt        // @
+	TokLParen   // (
+	TokRParen   // )
+	TokLBracket // [
+	TokRBracket // ]
+	TokLBrace   // {
+	TokRBrace   // }
+	TokComma    // ,
+	TokColon    // :
+	TokSemi     // ;
+	TokDot      // .
+	TokDotDot   // ..
+	TokQuestion // ?
+	TokPipe     // |
+	TokArrow    // ->
+	TokFatArrow // =>
+	TokAt       // @
 
 	// Operators.
-	TokAssign    // =
-	TokPlus      // +
-	TokMinus     // -
-	TokStar      // *
-	TokSlash     // /
-	TokPercent   // %
-	TokBang      // !
-	TokTilde     // ~
-	TokAmp       // &
-	TokCaret     // ^
-	TokEq        // ==
-	TokNe        // !=
-	TokLt        // <
-	TokLe        // <=
-	TokGt        // >
-	TokGe        // >=
-	TokAndAnd    // &&
-	TokOrOr      // ||
-	TokShl       // <<
-	TokShr       // >>
+	TokAssign  // =
+	TokPlus    // +
+	TokMinus   // -
+	TokStar    // *
+	TokSlash   // /
+	TokPercent // %
+	TokBang    // !
+	TokTilde   // ~
+	TokAmp     // &
+	TokCaret   // ^
+	TokEq      // ==
+	TokNe      // !=
+	TokLt      // <
+	TokLe      // <=
+	TokGt      // >
+	TokGe      // >=
+	TokAndAnd  // &&
+	TokOrOr    // ||
+	TokShl     // <<
+	TokShr     // >>
 
 	// Core keywords (only hard structural keywords; contextual spec words remain TokIdent).
 	KwFari

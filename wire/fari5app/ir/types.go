@@ -14,6 +14,8 @@ const (
 	UseLinear   UseDiscipline = "linear"
 )
 
+const maxTypeDepth = 512
+
 // TimeUnit specifies explicit units for Timestamp and Duration values.
 type TimeUnit string
 
@@ -314,8 +316,18 @@ func THostHandle(kind string) *Type {
 
 // String formats t in canonical human-readable Fari 5 syntax.
 func (t *Type) String() string {
+	return t.stringVisited(0, nil)
+}
+
+func (t *Type) stringVisited(depth int, seen map[*Type]bool) string {
 	if t == nil {
 		return "<nil>"
+	}
+	if depth > maxTypeDepth {
+		return "<max-depth>"
+	}
+	if seen != nil && seen[t] {
+		return "<cycle>"
 	}
 	switch t.Kind {
 	case TypeUnit, TypeNever, TypeBool, TypeInt8, TypeInt16, TypeInt32, TypeInt64,
@@ -345,76 +357,84 @@ func (t *Type) String() string {
 			return fmt.Sprintf("Bytes<%d,%d>", t.Min, t.Max)
 		}
 		return fmt.Sprintf("Bytes<%d>", t.Max)
-	case TypeSeq:
-		if t.Min > 0 {
-			return fmt.Sprintf("Seq<%s,%d,%d>", t.Elem, t.Min, t.Max)
-		}
-		return fmt.Sprintf("Seq<%s,%d>", t.Elem, t.Max)
-	case TypeMap:
-		return fmt.Sprintf("Map<%s,%s,%d>", t.Key, t.Elem, t.Max)
-	case TypeSet:
-		return fmt.Sprintf("Set<%s,%d>", t.Elem, t.Max)
-	case TypeQueue:
-		return fmt.Sprintf("Queue<%s,%d>", t.Elem, t.Max)
-	case TypePQueue:
-		return fmt.Sprintf("PQueue<%s,%s,%s,%d>", t.Elem, t.Priority, t.Order, t.Max)
-	case TypeTuple:
-		parts := make([]string, len(t.Elems))
-		for i, e := range t.Elems {
-			parts[i] = e.String()
-		}
-		return "(" + strings.Join(parts, ", ") + ")"
+	case TypeJsonValue:
+		return fmt.Sprintf("JsonValue<%d,%d>", t.MaxDepth, t.Max)
+	case TypeVar:
+		return t.Name
+	case TypeHostHandle:
+		return fmt.Sprintf("HostHandle<%s>", t.Name)
 	case TypeRecord, TypeChoice:
 		if t.Name != "" {
 			return t.Name
 		}
 		return string(t.Kind)
+	}
+	if seen == nil {
+		seen = make(map[*Type]bool)
+	}
+	seen[t] = true
+	defer delete(seen, t)
+	switch t.Kind {
+	case TypeSeq:
+		elem := t.Elem.stringVisited(depth+1, seen)
+		if t.Min > 0 {
+			return fmt.Sprintf("Seq<%s,%d,%d>", elem, t.Min, t.Max)
+		}
+		return fmt.Sprintf("Seq<%s,%d>", elem, t.Max)
+	case TypeMap:
+		return fmt.Sprintf("Map<%s,%s,%d>", t.Key.stringVisited(depth+1, seen), t.Elem.stringVisited(depth+1, seen), t.Max)
+	case TypeSet:
+		return fmt.Sprintf("Set<%s,%d>", t.Elem.stringVisited(depth+1, seen), t.Max)
+	case TypeQueue:
+		return fmt.Sprintf("Queue<%s,%d>", t.Elem.stringVisited(depth+1, seen), t.Max)
+	case TypePQueue:
+		return fmt.Sprintf("PQueue<%s,%s,%s,%d>", t.Elem.stringVisited(depth+1, seen), t.Priority.stringVisited(depth+1, seen), t.Order, t.Max)
+	case TypeTuple:
+		parts := make([]string, len(t.Elems))
+		for i, e := range t.Elems {
+			parts[i] = e.stringVisited(depth+1, seen)
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
 	case TypeArena:
-		return fmt.Sprintf("Arena<%s,%d>", t.Elem, t.Max)
+		return fmt.Sprintf("Arena<%s,%d>", t.Elem.stringVisited(depth+1, seen), t.Max)
 	case TypeRef:
 		if t.Name != "" {
 			return fmt.Sprintf("Ref<%s>", t.Name)
 		}
-		return fmt.Sprintf("Ref<%s>", t.Elem)
+		return fmt.Sprintf("Ref<%s>", t.Elem.stringVisited(depth+1, seen))
 	case TypeOption:
-		return fmt.Sprintf("Option<%s>", t.Elem)
+		return fmt.Sprintf("Option<%s>", t.Elem.stringVisited(depth+1, seen))
 	case TypeResult:
-		return fmt.Sprintf("Result<%s,%s>", t.Elem, t.Err)
+		return fmt.Sprintf("Result<%s,%s>", t.Elem.stringVisited(depth+1, seen), t.Err.stringVisited(depth+1, seen))
 	case TypeClosure:
 		params := make([]string, len(t.Params))
 		for i, p := range t.Params {
-			params[i] = p.String()
+			params[i] = p.stringVisited(depth+1, seen)
 		}
 		mode := "Fn"
 		if t.Once {
 			mode = "Once"
 		}
-		return fmt.Sprintf("%s(%s) -> %s ! %s", mode, strings.Join(params, ", "), t.Return, t.Effects.String())
-	case TypeJsonValue:
-		return fmt.Sprintf("JsonValue<%d,%d>", t.MaxDepth, t.Max)
+		return fmt.Sprintf("%s(%s) -> %s ! %s", mode, strings.Join(params, ", "), t.Return.stringVisited(depth+1, seen), t.Effects.String())
 	case TypeJsonPresence:
-		return fmt.Sprintf("JsonPresence<%s>", t.Elem)
+		return fmt.Sprintf("JsonPresence<%s>", t.Elem.stringVisited(depth+1, seen))
 	case TypeNamed:
 		if len(t.Elems) == 0 {
 			return t.Name
 		}
 		args := make([]string, len(t.Elems))
 		for i, a := range t.Elems {
-			args[i] = a.String()
+			args[i] = a.stringVisited(depth+1, seen)
 		}
 		return fmt.Sprintf("%s<%s>", t.Name, strings.Join(args, ","))
-	case TypeVar:
-		return t.Name
 	case TypeTicket:
-		return fmt.Sprintf("Ticket<%s,%s>", t.EffectName, t.Elem)
+		return fmt.Sprintf("Ticket<%s,%s>", t.EffectName, t.Elem.stringVisited(depth+1, seen))
 	case TypeActorRef:
-		return fmt.Sprintf("ActorRef<%s,%s>", t.Msg, t.Reply)
+		return fmt.Sprintf("ActorRef<%s,%s>", t.Msg.stringVisited(depth+1, seen), t.Reply.stringVisited(depth+1, seen))
 	case TypeContinuation:
-		return fmt.Sprintf("Continuation<%s,%s>", t.Name, t.Elem)
+		return fmt.Sprintf("Continuation<%s,%s>", t.Name, t.Elem.stringVisited(depth+1, seen))
 	case TypeChannel:
-		return fmt.Sprintf("Channel<%s,%d>", t.Elem, t.Max)
-	case TypeHostHandle:
-		return fmt.Sprintf("HostHandle<%s>", t.Name)
+		return fmt.Sprintf("Channel<%s,%d>", t.Elem.stringVisited(depth+1, seen), t.Max)
 	default:
 		return string(t.Kind)
 	}
@@ -422,7 +442,14 @@ func (t *Type) String() string {
 
 // Discipline returns the effective ownership discipline of t.
 func (t *Type) Discipline() UseDiscipline {
-	if t == nil {
+	return t.disciplineVisited(0, nil)
+}
+
+func (t *Type) disciplineVisited(depth int, seen map[*Type]bool) UseDiscipline {
+	if t == nil || depth > maxTypeDepth {
+		return UseReusable
+	}
+	if seen != nil && seen[t] {
 		return UseReusable
 	}
 	if t.Use != "" {
@@ -436,34 +463,42 @@ func (t *Type) Discipline() UseDiscipline {
 			return UseLinear
 		}
 		return UseReusable
+	case TypeTuple, TypeRecord, TypeChoice, TypeOption, TypeResult, TypeSeq, TypeQueue, TypePQueue, TypeSet, TypeArena, TypeJsonPresence, TypeMap:
+		if seen == nil {
+			seen = make(map[*Type]bool)
+		}
+		seen[t] = true
+		defer delete(seen, t)
+	default:
+		return UseReusable
+	}
+	switch t.Kind {
 	case TypeTuple:
 		res := UseReusable
 		for _, e := range t.Elems {
-			res = combineUse(res, e.Discipline())
+			res = combineUse(res, e.disciplineVisited(depth+1, seen))
 		}
 		return res
 	case TypeRecord:
 		res := UseReusable
 		for _, f := range t.Fields {
-			res = combineUse(res, f.Type.Discipline())
+			res = combineUse(res, f.Type.disciplineVisited(depth+1, seen))
 		}
 		return res
 	case TypeChoice:
 		res := UseReusable
 		for _, v := range t.Variants {
 			for _, f := range v.Fields {
-				res = combineUse(res, f.Type.Discipline())
+				res = combineUse(res, f.Type.disciplineVisited(depth+1, seen))
 			}
 		}
 		return res
-	case TypeOption:
-		return t.Elem.Discipline()
+	case TypeOption, TypeSeq, TypeQueue, TypePQueue, TypeSet, TypeArena, TypeJsonPresence:
+		return t.Elem.disciplineVisited(depth+1, seen)
 	case TypeResult:
-		return combineUse(t.Elem.Discipline(), t.Err.Discipline())
-	case TypeSeq, TypeQueue, TypePQueue, TypeSet, TypeArena, TypeJsonPresence:
-		return t.Elem.Discipline()
+		return combineUse(t.Elem.disciplineVisited(depth+1, seen), t.Err.disciplineVisited(depth+1, seen))
 	case TypeMap:
-		return combineUse(t.Key.Discipline(), t.Elem.Discipline())
+		return combineUse(t.Key.disciplineVisited(depth+1, seen), t.Elem.disciplineVisited(depth+1, seen))
 	default:
 		return UseReusable
 	}
@@ -481,10 +516,14 @@ func combineUse(a, b UseDiscipline) UseDiscipline {
 
 // EqualType reports structural equality of two normalized types.
 func EqualType(a, b *Type) bool {
+	return equalTypeVisited(a, b, 0, nil)
+}
+
+func equalTypeVisited(a, b *Type, depth int, seen map[[2]*Type]bool) bool {
 	if a == b {
 		return true
 	}
-	if a == nil || b == nil || a.Kind != b.Kind {
+	if a == nil || b == nil || a.Kind != b.Kind || depth > maxTypeDepth {
 		return false
 	}
 	switch a.Kind {
@@ -502,30 +541,45 @@ func EqualType(a, b *Type) bool {
 		return a.Unit == b.Unit
 	case TypeUtf8, TypeBytes:
 		return a.Min == b.Min && a.Max == b.Max
-	case TypeSeq:
-		return a.Min == b.Min && a.Max == b.Max && EqualType(a.Elem, b.Elem)
-	case TypeMap:
-		return a.Max == b.Max && EqualType(a.Key, b.Key) && EqualType(a.Elem, b.Elem)
-	case TypeSet, TypeQueue, TypeChannel:
-		return a.Max == b.Max && EqualType(a.Elem, b.Elem)
-	case TypePQueue:
-		return a.Max == b.Max && a.Order == b.Order && EqualType(a.Elem, b.Elem) && EqualType(a.Priority, b.Priority)
-	case TypeArena:
-		return a.Name == b.Name && a.Max == b.Max && EqualType(a.Elem, b.Elem)
-	case TypeRef:
-		return a.Name == b.Name && EqualType(a.Elem, b.Elem)
-	case TypeOption, TypeJsonPresence:
-		return EqualType(a.Elem, b.Elem)
-	case TypeResult:
-		return EqualType(a.Elem, b.Elem) && EqualType(a.Err, b.Err)
 	case TypeJsonValue:
 		return a.MaxDepth == b.MaxDepth && a.Max == b.Max
+	case TypeVar:
+		return a.Name == b.Name && a.Discipline() == b.Discipline()
+	case TypeHostHandle:
+		return a.Name == b.Name
+	}
+	if seen == nil {
+		seen = make(map[[2]*Type]bool)
+	}
+	pair := [2]*Type{a, b}
+	if seen[pair] {
+		return true
+	}
+	seen[pair] = true
+	defer delete(seen, pair)
+	switch a.Kind {
+	case TypeSeq:
+		return a.Min == b.Min && a.Max == b.Max && equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
+	case TypeMap:
+		return a.Max == b.Max && equalTypeVisited(a.Key, b.Key, depth+1, seen) && equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
+	case TypeSet, TypeQueue, TypeChannel:
+		return a.Max == b.Max && equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
+	case TypePQueue:
+		return a.Max == b.Max && a.Order == b.Order && equalTypeVisited(a.Elem, b.Elem, depth+1, seen) && equalTypeVisited(a.Priority, b.Priority, depth+1, seen)
+	case TypeArena:
+		return a.Name == b.Name && a.Max == b.Max && equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
+	case TypeRef:
+		return a.Name == b.Name && equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
+	case TypeOption, TypeJsonPresence:
+		return equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
+	case TypeResult:
+		return equalTypeVisited(a.Elem, b.Elem, depth+1, seen) && equalTypeVisited(a.Err, b.Err, depth+1, seen)
 	case TypeTuple:
 		if len(a.Elems) != len(b.Elems) {
 			return false
 		}
 		for i := range a.Elems {
-			if !EqualType(a.Elems[i], b.Elems[i]) {
+			if !equalTypeVisited(a.Elems[i], b.Elems[i], depth+1, seen) {
 				return false
 			}
 		}
@@ -535,19 +589,17 @@ func EqualType(a, b *Type) bool {
 			return false
 		}
 		for i := range a.Elems {
-			if !EqualType(a.Elems[i], b.Elems[i]) {
+			if !equalTypeVisited(a.Elems[i], b.Elems[i], depth+1, seen) {
 				return false
 			}
 		}
 		return true
-	case TypeVar:
-		return a.Name == b.Name && a.Discipline() == b.Discipline()
 	case TypeRecord:
 		if a.Name != b.Name || a.NominalID != b.NominalID || len(a.Fields) != len(b.Fields) {
 			return false
 		}
 		for i := range a.Fields {
-			if a.Fields[i].Name != b.Fields[i].Name || !EqualType(a.Fields[i].Type, b.Fields[i].Type) {
+			if a.Fields[i].Name != b.Fields[i].Name || !equalTypeVisited(a.Fields[i].Type, b.Fields[i].Type, depth+1, seen) {
 				return false
 			}
 		}
@@ -562,30 +614,28 @@ func EqualType(a, b *Type) bool {
 				return false
 			}
 			for j := range va.Fields {
-				if va.Fields[j].Name != vb.Fields[j].Name || !EqualType(va.Fields[j].Type, vb.Fields[j].Type) {
+				if va.Fields[j].Name != vb.Fields[j].Name || !equalTypeVisited(va.Fields[j].Type, vb.Fields[j].Type, depth+1, seen) {
 					return false
 				}
 			}
 		}
 		return true
 	case TypeClosure:
-		if a.Once != b.Once || a.ClosureTag != b.ClosureTag || len(a.Params) != len(b.Params) || !EqualType(a.Return, b.Return) || !a.Effects.Equal(b.Effects) {
+		if a.Once != b.Once || a.ClosureTag != b.ClosureTag || len(a.Params) != len(b.Params) || !equalTypeVisited(a.Return, b.Return, depth+1, seen) || !a.Effects.Equal(b.Effects) {
 			return false
 		}
 		for i := range a.Params {
-			if !EqualType(a.Params[i], b.Params[i]) {
+			if !equalTypeVisited(a.Params[i], b.Params[i], depth+1, seen) {
 				return false
 			}
 		}
 		return true
 	case TypeTicket:
-		return a.EffectName == b.EffectName && EqualType(a.Elem, b.Elem)
+		return a.EffectName == b.EffectName && equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
 	case TypeActorRef:
-		return a.Name == b.Name && EqualType(a.Msg, b.Msg) && EqualType(a.Reply, b.Reply)
+		return a.Name == b.Name && equalTypeVisited(a.Msg, b.Msg, depth+1, seen) && equalTypeVisited(a.Reply, b.Reply, depth+1, seen)
 	case TypeContinuation:
-		return a.Name == b.Name && EqualType(a.Elem, b.Elem)
-	case TypeHostHandle:
-		return a.Name == b.Name
+		return a.Name == b.Name && equalTypeVisited(a.Elem, b.Elem, depth+1, seen)
 	default:
 		return false
 	}
@@ -641,7 +691,14 @@ func IsOrderedKey(prog *Program, t *Type) bool {
 }
 
 func checkEqOrd(prog *Program, t *Type, needOrd bool, seen map[string]bool) bool {
-	if t == nil {
+	return checkEqOrdDepth(prog, t, needOrd, seen, nil, 0)
+}
+
+func checkEqOrdDepth(prog *Program, t *Type, needOrd bool, seen map[string]bool, seenPtrs map[*Type]bool, depth int) bool {
+	if t == nil || depth > maxTypeDepth {
+		return false
+	}
+	if seenPtrs != nil && seenPtrs[t] {
 		return false
 	}
 	switch t.Kind {
@@ -654,15 +711,27 @@ func checkEqOrd(prog *Program, t *Type, needOrd bool, seen map[string]bool) bool
 			return t.Float != nil && t.Float.NaN != NaNAllow
 		}
 		return t.Float != nil && t.Float.NaN != NaNAllow
+	case TypeVar:
+		if needOrd {
+			return t.NeedsOrd
+		}
+		return t.NeedsEq || t.NeedsData || t.NeedsOrd
+	}
+	if seenPtrs == nil {
+		seenPtrs = make(map[*Type]bool)
+	}
+	seenPtrs[t] = true
+	defer delete(seenPtrs, t)
+	switch t.Kind {
 	case TypeTuple:
 		for _, e := range t.Elems {
-			if !checkEqOrd(prog, e, needOrd, seen) {
+			if !checkEqOrdDepth(prog, e, needOrd, seen, seenPtrs, depth+1) {
 				return false
 			}
 		}
 		return true
 	case TypeOption:
-		return checkEqOrd(prog, t.Elem, needOrd, seen)
+		return checkEqOrdDepth(prog, t.Elem, needOrd, seen, seenPtrs, depth+1)
 	case TypeNamed:
 		if seen[t.Name] {
 			return true
@@ -671,7 +740,7 @@ func checkEqOrd(prog *Program, t *Type, needOrd bool, seen map[string]bool) bool
 			if td := prog.LookupType(t.Name); td != nil && td.Body != nil {
 				seen[t.Name] = true
 				defer delete(seen, t.Name)
-				return checkEqOrd(prog, td.Body, needOrd, seen)
+				return checkEqOrdDepth(prog, td.Body, needOrd, seen, seenPtrs, depth+1)
 			}
 		}
 		return false
@@ -684,7 +753,7 @@ func checkEqOrd(prog *Program, t *Type, needOrd bool, seen map[string]bool) bool
 			defer delete(seen, t.Name)
 		}
 		for _, f := range t.Fields {
-			if !checkEqOrd(prog, f.Type, needOrd, seen) {
+			if !checkEqOrdDepth(prog, f.Type, needOrd, seen, seenPtrs, depth+1) {
 				return false
 			}
 		}
@@ -699,17 +768,12 @@ func checkEqOrd(prog *Program, t *Type, needOrd bool, seen map[string]bool) bool
 		}
 		for _, v := range t.Variants {
 			for _, f := range v.Fields {
-				if !checkEqOrd(prog, f.Type, needOrd, seen) {
+				if !checkEqOrdDepth(prog, f.Type, needOrd, seen, seenPtrs, depth+1) {
 					return false
 				}
 			}
 		}
 		return true
-	case TypeVar:
-		if needOrd {
-			return t.NeedsOrd
-		}
-		return t.NeedsEq || t.NeedsData || t.NeedsOrd
 	default:
 		return false
 	}
@@ -722,8 +786,18 @@ func IsSerializable(prog *Program, t *Type) (bool, string) {
 }
 
 func isSerializableVisited(prog *Program, t *Type, seen map[string]bool) (bool, string) {
+	return isSerializableDepth(prog, t, seen, nil, 0)
+}
+
+func isSerializableDepth(prog *Program, t *Type, seen map[string]bool, seenPtrs map[*Type]bool, depth int) (bool, string) {
 	if t == nil {
 		return false, "nil type is not serializable"
+	}
+	if depth > maxTypeDepth {
+		return false, fmt.Sprintf("type nesting depth exceeds limit %d", maxTypeDepth)
+	}
+	if seenPtrs != nil && seenPtrs[t] {
+		return false, "cyclic type pointer reference cannot be serialized"
 	}
 	switch t.Kind {
 	case TypeUnit, TypeNever, TypeBool, TypeInt8, TypeInt16, TypeInt32, TypeInt64,
@@ -740,10 +814,22 @@ func isSerializableVisited(prog *Program, t *Type, seen map[string]bool) (bool, 
 		return false, fmt.Sprintf("host handle %q cannot be serialized in checkpoints or wire state", t.Name)
 	case TypeChannel:
 		return false, "live stream channel cannot be serialized in checkpoints"
+	case TypeVar:
+		if t.NeedsData {
+			return true, ""
+		}
+		return false, fmt.Sprintf("unconstrained type variable %q is not guaranteed serializable", t.Name)
+	}
+	if seenPtrs == nil {
+		seenPtrs = make(map[*Type]bool)
+	}
+	seenPtrs[t] = true
+	defer delete(seenPtrs, t)
+	switch t.Kind {
 	case TypeTicket:
 		// Tickets serialize only as opaque request/response IDs inside Checkpoint.PendingTickets,
 		// not as raw linear handles inside arbitrary user structs unless elem is serializable.
-		return isSerializableVisited(prog, t.Elem, seen)
+		return isSerializableDepth(prog, t.Elem, seen, seenPtrs, depth+1)
 	case TypeClosure:
 		// Defunctionalized closures with explicit serializable ClosureVariants can serialize as tag+env.
 		if len(t.ClosureVariants) == 0 {
@@ -751,35 +837,35 @@ func isSerializableVisited(prog *Program, t *Type, seen map[string]bool) (bool, 
 		}
 		for _, v := range t.ClosureVariants {
 			for _, f := range v.EnvFields {
-				if ok, reason := isSerializableVisited(prog, f.Type, seen); !ok {
+				if ok, reason := isSerializableDepth(prog, f.Type, seen, seenPtrs, depth+1); !ok {
 					return false, fmt.Sprintf("closure variant %s capture %s: %s", v.Tag, f.Name, reason)
 				}
 			}
 		}
 		return true, ""
 	case TypeOption, TypeJsonPresence, TypeSeq, TypeSet, TypeQueue, TypeArena:
-		return isSerializableVisited(prog, t.Elem, seen)
+		return isSerializableDepth(prog, t.Elem, seen, seenPtrs, depth+1)
 	case TypePQueue:
-		if ok, reason := isSerializableVisited(prog, t.Elem, seen); !ok {
+		if ok, reason := isSerializableDepth(prog, t.Elem, seen, seenPtrs, depth+1); !ok {
 			return false, reason
 		}
 		if t.Priority != nil {
-			return isSerializableVisited(prog, t.Priority, seen)
+			return isSerializableDepth(prog, t.Priority, seen, seenPtrs, depth+1)
 		}
 		return true, ""
 	case TypeMap:
-		if ok, reason := isSerializableVisited(prog, t.Key, seen); !ok {
+		if ok, reason := isSerializableDepth(prog, t.Key, seen, seenPtrs, depth+1); !ok {
 			return false, reason
 		}
-		return isSerializableVisited(prog, t.Elem, seen)
+		return isSerializableDepth(prog, t.Elem, seen, seenPtrs, depth+1)
 	case TypeResult:
-		if ok, reason := isSerializableVisited(prog, t.Elem, seen); !ok {
+		if ok, reason := isSerializableDepth(prog, t.Elem, seen, seenPtrs, depth+1); !ok {
 			return false, reason
 		}
-		return isSerializableVisited(prog, t.Err, seen)
+		return isSerializableDepth(prog, t.Err, seen, seenPtrs, depth+1)
 	case TypeTuple:
 		for _, e := range t.Elems {
-			if ok, reason := isSerializableVisited(prog, e, seen); !ok {
+			if ok, reason := isSerializableDepth(prog, e, seen, seenPtrs, depth+1); !ok {
 				return false, reason
 			}
 		}
@@ -793,7 +879,7 @@ func isSerializableVisited(prog *Program, t *Type, seen map[string]bool) (bool, 
 			defer delete(seen, t.Name)
 		}
 		for _, f := range t.Fields {
-			if ok, reason := isSerializableVisited(prog, f.Type, seen); !ok {
+			if ok, reason := isSerializableDepth(prog, f.Type, seen, seenPtrs, depth+1); !ok {
 				return false, fmt.Sprintf("field %s: %s", f.Name, reason)
 			}
 		}
@@ -808,7 +894,7 @@ func isSerializableVisited(prog *Program, t *Type, seen map[string]bool) (bool, 
 		}
 		for _, v := range t.Variants {
 			for _, f := range v.Fields {
-				if ok, reason := isSerializableVisited(prog, f.Type, seen); !ok {
+				if ok, reason := isSerializableDepth(prog, f.Type, seen, seenPtrs, depth+1); !ok {
 					return false, fmt.Sprintf("variant %s.%s: %s", v.Name, f.Name, reason)
 				}
 			}
@@ -822,15 +908,10 @@ func isSerializableVisited(prog *Program, t *Type, seen map[string]bool) (bool, 
 			if td := prog.LookupType(t.Name); td != nil && td.Body != nil {
 				seen[t.Name] = true
 				defer delete(seen, t.Name)
-				return isSerializableVisited(prog, td.Body, seen)
+				return isSerializableDepth(prog, td.Body, seen, seenPtrs, depth+1)
 			}
 		}
 		return false, fmt.Sprintf("unresolved named type %q", t.Name)
-	case TypeVar:
-		if t.NeedsData {
-			return true, ""
-		}
-		return false, fmt.Sprintf("unconstrained type variable %q is not guaranteed serializable", t.Name)
 	default:
 		return false, fmt.Sprintf("type kind %s is not serializable", t.Kind)
 	}

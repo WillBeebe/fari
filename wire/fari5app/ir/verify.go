@@ -16,20 +16,32 @@ type VerifyResult struct {
 	Diagnostics           DiagList       `json:"diagnostics,omitempty"`
 }
 
+const maxVerifyDepth = 512
+
 type verifyState struct {
-	prog        *Program
-	diags       DiagList
-	loops       []BoundedLoopInfo
-	ownership   []OwnershipEvent
-	checkpoints []CheckpointExplain
-	coverage    []CoverageSummary
-	maxSteps    uint64
-	maxCollCap  uint64
-	closures    int
-	usesFloat64 bool
-	typeNodes   int
-	callGraph   map[string][]string
-	nextBindID  uint64
+	prog         *Program
+	diags        DiagList
+	loops        []BoundedLoopInfo
+	ownership    []OwnershipEvent
+	checkpoints  []CheckpointExplain
+	coverage     []CoverageSummary
+	maxSteps     uint64
+	maxCollCap   uint64
+	closures     int
+	usesFloat64  bool
+	typeNodes    int
+	callGraph    map[string][]string
+	nextBindID   uint64
+	typeDepth    int
+	exprDepth    int
+	stmtDepth    int
+	patDepth     int
+	vnodeDepth   int
+	activeTypes  map[*Type]bool
+	activeExprs  map[*Expr]bool
+	activeStmts  map[*Stmt]bool
+	activePats   map[*Pattern]bool
+	activeVNodes map[*VNodeSpec]bool
 }
 
 func (vs *verifyState) allocBindID() uint64 {
@@ -67,8 +79,13 @@ func Verify(prog *Program) (*VerifyResult, DiagList) {
 	}
 
 	vs := &verifyState{
-		prog:      prog,
-		callGraph: make(map[string][]string),
+		prog:         prog,
+		callGraph:    make(map[string][]string),
+		activeTypes:  make(map[*Type]bool),
+		activeExprs:  make(map[*Expr]bool),
+		activeStmts:  make(map[*Stmt]bool),
+		activePats:   make(map[*Pattern]bool),
+		activeVNodes: make(map[*VNodeSpec]bool),
 	}
 
 	if prog.ABI != ABI {
@@ -136,6 +153,20 @@ func (vs *verifyState) checkType(t *Type, sp Span, owner string, visiting map[st
 	if !t.Span.IsZero() {
 		sp = t.Span
 	}
+	if vs.typeDepth >= maxVerifyDepth {
+		vs.addDiag(NewDiag(ErrLimit, sp, "type nesting depth exceeds limit %d in %s", maxVerifyDepth, owner))
+		return
+	}
+	if vs.activeTypes[t] {
+		vs.addDiag(NewDiag(ErrRecur, sp, "cyclic type pointer reference in %s", owner))
+		return
+	}
+	vs.activeTypes[t] = true
+	vs.typeDepth++
+	defer func() {
+		vs.typeDepth--
+		delete(vs.activeTypes, t)
+	}()
 	vs.typeNodes++
 	if vs.prog.Profile.MaxTypeNodes > 0 && vs.typeNodes > vs.prog.Profile.MaxTypeNodes {
 		vs.addDiag(NewDiag(ErrLimit, sp, "type node count exceeds profile limit %d", vs.prog.Profile.MaxTypeNodes))
@@ -313,6 +344,11 @@ func (vs *verifyState) checkType(t *Type, sp Span, owner string, visiting map[st
 			}
 		}
 	case TypeClosure:
+		for _, eff := range t.Effects {
+			if eff == "" || (!isValidEffectKind(EffectKind(eff)) && vs.prog.LookupEffect(eff) == nil) {
+				vs.addDiag(NewDiag(ErrEffect, sp, "closure type in %s declares unknown effect %q", owner, eff))
+			}
+		}
 		for i, p := range t.Params {
 			vs.checkType(p, sp, fmt.Sprintf("%s.param%d", owner, i), visiting)
 		}
@@ -379,6 +415,7 @@ type varBinding struct {
 
 type repeatFrame struct {
 	label        string
+	loopDepth    int
 	expectedType *Type
 	inits        []LetBinding
 	breakTypes   []*Type
@@ -386,15 +423,88 @@ type repeatFrame struct {
 }
 
 type checkCtx struct {
-	fn           *FuncDecl
-	vars         map[string]*varBinding
-	loopDepth    int
-	inFold       bool
-	foldAccType  *Type
-	inRepeat     bool
-	currentLoop  *repeatFrame
-	labels       map[string]bool
-	labelFrames  map[string]*repeatFrame
+	fn                    *FuncDecl
+	vars                  map[string]*varBinding
+	consumedIDs           map[uint64]bool
+	loopDepth             int
+	foldDepth             int
+	guardMaxID            uint64
+	inConcurrent          bool
+	concurrentScopeMaxID  uint64
+	concurrentAssignMaxID uint64
+	concurrentOp          string
+	diverged              bool
+	inFold                bool
+	foldAccType           *Type
+	inRepeat              bool
+	currentLoop           *repeatFrame
+	labels                map[string]bool
+	labelFrames           map[string]*repeatFrame
+}
+
+func sortedVarNames(vars map[string]*varBinding) []string {
+	names := make([]string, 0, len(vars))
+	for name := range vars {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (vs *verifyState) checkUnconsumedLinearFromDepth(ctx *checkCtx, minLoopDepth int, sp Span, exitDesc string) {
+	if ctx == nil || ctx.diverged {
+		return
+	}
+	for _, name := range sortedVarNames(ctx.vars) {
+		b := ctx.vars[name]
+		if b.use != UseLinear || b.consumed || b.loopDepth < minLoopDepth {
+			continue
+		}
+		vs.addDiag(NewDiag(ErrUse, sp, "linear value %q is not consumed before %s", name, exitDesc).
+			WithRelated(b.span, "bound here"))
+	}
+}
+
+func (c *checkCtx) recordShadowedConsumed(prev *varBinding) {
+	if c == nil || prev == nil || !prev.consumed || (prev.use != UseLinear && prev.use != UseAffine) {
+		return
+	}
+	if c.consumedIDs == nil {
+		c.consumedIDs = make(map[uint64]bool)
+	}
+	c.consumedIDs[prev.id] = true
+}
+
+func (c *checkCtx) isBindingConsumed(name string, pb *varBinding) bool {
+	if c == nil || pb == nil {
+		return false
+	}
+	if c.consumedIDs != nil && c.consumedIDs[pb.id] {
+		return true
+	}
+	b, ok := c.vars[name]
+	return ok && b.id == pb.id && b.consumed
+}
+
+func (c *checkCtx) propagateConsumptionFrom(child *checkCtx) {
+	if c == nil || child == nil {
+		return
+	}
+	for name, orig := range c.vars {
+		if b, ok := child.vars[name]; ok && b.id == orig.id {
+			orig.consumed = b.consumed
+		} else if child.isBindingConsumed(name, orig) {
+			orig.consumed = true
+		}
+	}
+}
+
+func (c *checkCtx) isConcurrentOuter(b *varBinding) bool {
+	return c != nil && c.inConcurrent && b != nil && b.id <= c.concurrentScopeMaxID
+}
+
+func (c *checkCtx) isMultiBranchConcurrentOuter(b *varBinding) bool {
+	return c != nil && c.concurrentAssignMaxID > 0 && b != nil && b.id <= c.concurrentAssignMaxID
 }
 
 func (c *checkCtx) scopeName() string {
@@ -406,15 +516,28 @@ func (c *checkCtx) scopeName() string {
 
 func (c *checkCtx) clone() *checkCtx {
 	cp := &checkCtx{
-		fn:          c.fn,
-		vars:        make(map[string]*varBinding, len(c.vars)),
-		loopDepth:   c.loopDepth,
-		inFold:      c.inFold,
-		foldAccType: c.foldAccType,
-		inRepeat:    c.inRepeat,
-		currentLoop: c.currentLoop,
-		labels:      make(map[string]bool, len(c.labels)),
-		labelFrames: make(map[string]*repeatFrame, len(c.labelFrames)),
+		fn:                    c.fn,
+		vars:                  make(map[string]*varBinding, len(c.vars)),
+		loopDepth:             c.loopDepth,
+		foldDepth:             c.foldDepth,
+		guardMaxID:            c.guardMaxID,
+		inConcurrent:          c.inConcurrent,
+		concurrentScopeMaxID:  c.concurrentScopeMaxID,
+		concurrentAssignMaxID: c.concurrentAssignMaxID,
+		concurrentOp:          c.concurrentOp,
+		diverged:              c.diverged,
+		inFold:                c.inFold,
+		foldAccType:           c.foldAccType,
+		inRepeat:              c.inRepeat,
+		currentLoop:           c.currentLoop,
+		labels:                make(map[string]bool, len(c.labels)),
+		labelFrames:           make(map[string]*repeatFrame, len(c.labelFrames)),
+	}
+	if len(c.consumedIDs) > 0 {
+		cp.consumedIDs = make(map[uint64]bool, len(c.consumedIDs))
+		for k, v := range c.consumedIDs {
+			cp.consumedIDs[k] = v
+		}
 	}
 	for k, v := range c.vars {
 		vc := *v
@@ -482,18 +605,31 @@ func (vs *verifyState) verifyFunctions() {
 			vs.addDiag(NewDiag(ErrType, fn.Body.Span, "function %s body type mismatch", fn.Name).
 				WithExpectedInferred(fn.Return.String(), retType.String()))
 		}
-		for name, b := range ctx.vars {
-			if b.use == UseLinear && !b.consumed {
-				vs.addDiag(NewDiag(ErrUse, b.span, "linear value %q in function %s is never consumed", name, fn.Name))
+		if !ctx.diverged {
+			for _, name := range sortedVarNames(ctx.vars) {
+				b := ctx.vars[name]
+				if b.use == UseLinear && !b.consumed {
+					vs.addDiag(NewDiag(ErrUse, b.span, "linear value %q in function %s is never consumed", name, fn.Name))
+				}
 			}
 		}
 	}
 }
 
 func (vs *verifyState) resolveType(t *Type) *Type {
+	if t == nil || t.Kind != TypeNamed {
+		return t
+	}
 	seen := map[string]bool{}
-	for t != nil && t.Kind == TypeNamed && !seen[t.Name] {
-		seen[t.Name] = true
+	seenPtrs := map[*Type]bool{}
+	for steps := 0; t != nil && t.Kind == TypeNamed && steps < maxVerifyDepth; steps++ {
+		if seenPtrs[t] || (t.Name != "" && seen[t.Name]) {
+			break
+		}
+		seenPtrs[t] = true
+		if t.Name != "" {
+			seen[t.Name] = true
+		}
 		td := vs.prog.LookupType(t.Name)
 		if td == nil || td.Body == nil || td.Opaque {
 			break
@@ -522,12 +658,55 @@ func (vs *verifyState) typesMatch(a, b *Type) bool {
 	return false
 }
 
-func (vs *verifyState) typeDiscipline(t *Type) UseDiscipline {
-	return vs.typeDisciplineVisited(t, map[string]bool{})
+func (vs *verifyState) matchesTypeName(t *Type, expectedName string) bool {
+	if t == nil || expectedName == "" {
+		return true
+	}
+	if t.Name != "" {
+		return t.Name == expectedName
+	}
+	seen := map[string]bool{}
+	seenPtrs := map[*Type]bool{}
+	sawNamed := false
+	cur := t
+	for steps := 0; cur != nil && steps < maxVerifyDepth; steps++ {
+		if seenPtrs[cur] {
+			break
+		}
+		seenPtrs[cur] = true
+		if cur.Kind == TypeNamed {
+			sawNamed = true
+			if cur.Name == expectedName {
+				return true
+			}
+			if cur.Name == "" || seen[cur.Name] {
+				break
+			}
+			seen[cur.Name] = true
+			td := vs.prog.LookupType(cur.Name)
+			if td == nil || td.Body == nil || td.Opaque {
+				break
+			}
+			cur = td.Body
+			continue
+		}
+		if cur.Name != "" {
+			return cur.Name == expectedName
+		}
+		return !sawNamed
+	}
+	return false
 }
 
-func (vs *verifyState) typeDisciplineVisited(t *Type, seen map[string]bool) UseDiscipline {
-	if t == nil {
+func (vs *verifyState) typeDiscipline(t *Type) UseDiscipline {
+	return vs.typeDisciplineVisited(t, map[string]bool{}, nil, 0)
+}
+
+func (vs *verifyState) typeDisciplineVisited(t *Type, seen map[string]bool, seenPtrs map[*Type]bool, depth int) UseDiscipline {
+	if t == nil || depth > maxVerifyDepth {
+		return UseReusable
+	}
+	if seenPtrs != nil && seenPtrs[t] {
 		return UseReusable
 	}
 	if t.Use != "" {
@@ -541,6 +720,13 @@ func (vs *verifyState) typeDisciplineVisited(t *Type, seen map[string]bool) UseD
 			return UseLinear
 		}
 		return UseReusable
+	}
+	if seenPtrs == nil {
+		seenPtrs = make(map[*Type]bool)
+	}
+	seenPtrs[t] = true
+	defer delete(seenPtrs, t)
+	switch t.Kind {
 	case TypeNamed:
 		if seen[t.Name] {
 			return UseReusable
@@ -548,35 +734,35 @@ func (vs *verifyState) typeDisciplineVisited(t *Type, seen map[string]bool) UseD
 		if td := vs.prog.LookupType(t.Name); td != nil && td.Body != nil {
 			seen[t.Name] = true
 			defer delete(seen, t.Name)
-			return vs.typeDisciplineVisited(td.Body, seen)
+			return vs.typeDisciplineVisited(td.Body, seen, seenPtrs, depth+1)
 		}
 		return UseReusable
 	case TypeTuple:
 		res := UseReusable
 		for _, e := range t.Elems {
-			res = combineUse(res, vs.typeDisciplineVisited(e, seen))
+			res = combineUse(res, vs.typeDisciplineVisited(e, seen, seenPtrs, depth+1))
 		}
 		return res
 	case TypeRecord:
 		res := UseReusable
 		for _, f := range t.Fields {
-			res = combineUse(res, vs.typeDisciplineVisited(f.Type, seen))
+			res = combineUse(res, vs.typeDisciplineVisited(f.Type, seen, seenPtrs, depth+1))
 		}
 		return res
 	case TypeChoice:
 		res := UseReusable
 		for _, v := range t.Variants {
 			for _, f := range v.Fields {
-				res = combineUse(res, vs.typeDisciplineVisited(f.Type, seen))
+				res = combineUse(res, vs.typeDisciplineVisited(f.Type, seen, seenPtrs, depth+1))
 			}
 		}
 		return res
 	case TypeOption, TypeSeq, TypeQueue, TypePQueue, TypeSet, TypeArena, TypeJsonPresence:
-		return vs.typeDisciplineVisited(t.Elem, seen)
+		return vs.typeDisciplineVisited(t.Elem, seen, seenPtrs, depth+1)
 	case TypeResult:
-		return combineUse(vs.typeDisciplineVisited(t.Elem, seen), vs.typeDisciplineVisited(t.Err, seen))
+		return combineUse(vs.typeDisciplineVisited(t.Elem, seen, seenPtrs, depth+1), vs.typeDisciplineVisited(t.Err, seen, seenPtrs, depth+1))
 	case TypeMap:
-		return combineUse(vs.typeDisciplineVisited(t.Key, seen), vs.typeDisciplineVisited(t.Elem, seen))
+		return combineUse(vs.typeDisciplineVisited(t.Key, seen, seenPtrs, depth+1), vs.typeDisciplineVisited(t.Elem, seen, seenPtrs, depth+1))
 	default:
 		return UseReusable
 	}
@@ -587,12 +773,26 @@ func (vs *verifyState) containsHostHandle(t *Type) bool {
 }
 
 func (vs *verifyState) containsHostHandleVisited(t *Type, seen map[string]bool) bool {
-	if t == nil {
+	return vs.containsHostHandleDepth(t, seen, nil, 0)
+}
+
+func (vs *verifyState) containsHostHandleDepth(t *Type, seen map[string]bool, seenPtrs map[*Type]bool, depth int) bool {
+	if t == nil || depth > maxVerifyDepth {
+		return false
+	}
+	if seenPtrs != nil && seenPtrs[t] {
 		return false
 	}
 	switch t.Kind {
 	case TypeHostHandle:
 		return true
+	}
+	if seenPtrs == nil {
+		seenPtrs = make(map[*Type]bool)
+	}
+	seenPtrs[t] = true
+	defer delete(seenPtrs, t)
+	switch t.Kind {
 	case TypeNamed:
 		if seen[t.Name] {
 			return false
@@ -600,19 +800,19 @@ func (vs *verifyState) containsHostHandleVisited(t *Type, seen map[string]bool) 
 		if td := vs.prog.LookupType(t.Name); td != nil && td.Body != nil {
 			seen[t.Name] = true
 			defer delete(seen, t.Name)
-			return vs.containsHostHandleVisited(td.Body, seen)
+			return vs.containsHostHandleDepth(td.Body, seen, seenPtrs, depth+1)
 		}
 		return false
 	case TypeTuple:
 		for _, e := range t.Elems {
-			if vs.containsHostHandleVisited(e, seen) {
+			if vs.containsHostHandleDepth(e, seen, seenPtrs, depth+1) {
 				return true
 			}
 		}
 		return false
 	case TypeRecord:
 		for _, f := range t.Fields {
-			if vs.containsHostHandleVisited(f.Type, seen) {
+			if vs.containsHostHandleDepth(f.Type, seen, seenPtrs, depth+1) {
 				return true
 			}
 		}
@@ -620,26 +820,26 @@ func (vs *verifyState) containsHostHandleVisited(t *Type, seen map[string]bool) 
 	case TypeChoice:
 		for _, v := range t.Variants {
 			for _, f := range v.Fields {
-				if vs.containsHostHandleVisited(f.Type, seen) {
+				if vs.containsHostHandleDepth(f.Type, seen, seenPtrs, depth+1) {
 					return true
 				}
 			}
 		}
 		return false
 	case TypeOption, TypeJsonPresence, TypeSeq, TypeSet, TypeQueue, TypeArena, TypeRef, TypeTicket, TypeContinuation, TypeChannel:
-		return vs.containsHostHandleVisited(t.Elem, seen)
+		return vs.containsHostHandleDepth(t.Elem, seen, seenPtrs, depth+1)
 	case TypePQueue:
-		return vs.containsHostHandleVisited(t.Elem, seen) || vs.containsHostHandleVisited(t.Priority, seen)
+		return vs.containsHostHandleDepth(t.Elem, seen, seenPtrs, depth+1) || vs.containsHostHandleDepth(t.Priority, seen, seenPtrs, depth+1)
 	case TypeMap:
-		return vs.containsHostHandleVisited(t.Key, seen) || vs.containsHostHandleVisited(t.Elem, seen)
+		return vs.containsHostHandleDepth(t.Key, seen, seenPtrs, depth+1) || vs.containsHostHandleDepth(t.Elem, seen, seenPtrs, depth+1)
 	case TypeResult:
-		return vs.containsHostHandleVisited(t.Elem, seen) || vs.containsHostHandleVisited(t.Err, seen)
+		return vs.containsHostHandleDepth(t.Elem, seen, seenPtrs, depth+1) || vs.containsHostHandleDepth(t.Err, seen, seenPtrs, depth+1)
 	case TypeActorRef:
-		return vs.containsHostHandleVisited(t.Msg, seen) || vs.containsHostHandleVisited(t.Reply, seen)
+		return vs.containsHostHandleDepth(t.Msg, seen, seenPtrs, depth+1) || vs.containsHostHandleDepth(t.Reply, seen, seenPtrs, depth+1)
 	case TypeClosure:
 		for _, cv := range t.ClosureVariants {
 			for _, f := range cv.EnvFields {
-				if vs.containsHostHandleVisited(f.Type, seen) {
+				if vs.containsHostHandleDepth(f.Type, seen, seenPtrs, depth+1) {
 					return true
 				}
 			}
@@ -654,13 +854,19 @@ func (vs *verifyState) isValidCast(from, to *Type) bool {
 	if from == nil || to == nil {
 		return false
 	}
-	if vs.typesMatch(from, to) {
-		return true
-	}
 	rf := vs.resolveType(from)
 	rt := vs.resolveType(to)
 	if rf == nil || rt == nil {
 		return false
+	}
+	if rt.Kind == TypeNever {
+		return rf.Kind == TypeNever
+	}
+	if rf.Kind == TypeNever {
+		return true
+	}
+	if vs.typesMatch(from, to) {
+		return true
 	}
 	if IsNumeric(rf) && IsNumeric(rt) {
 		return true
@@ -771,14 +977,20 @@ func isValidVNodeKind(k VNodeKind) bool {
 // exprFitsType verifies whether expr of inferred type actual is assignable to expected,
 // allowing bounded literal refinement and subrange narrowing (e.g. Utf8<1,32> -> Utf8<0,64>).
 func (vs *verifyState) exprFitsType(e *Expr, actual, expected *Type) bool {
-	if vs.typesMatch(actual, expected) {
-		return true
-	}
 	if actual == nil || expected == nil {
-		return false
+		return actual == nil && expected == nil
 	}
 	ra := vs.resolveType(actual)
 	rb := vs.resolveType(expected)
+	if ra == nil || rb == nil {
+		return ra == nil && rb == nil
+	}
+	if rb.Kind == TypeNever {
+		return ra.Kind == TypeNever
+	}
+	if vs.typesMatch(actual, expected) {
+		return true
+	}
 	if e != nil && e.Kind == ExprConst {
 		switch e.ConstKind {
 		case ConstString:
@@ -814,33 +1026,84 @@ func (vs *verifyState) requireEffect(ctx *checkCtx, eff string, sp Span, desc st
 }
 
 func (vs *verifyState) verifyCallGraphCycles() {
-	// Detect mutual/direct recursion without explicit MaxWork bound.
-	state := make(map[string]int) // 0=unvisited, 1=visiting, 2=done
-	var dfs func(fnName string, stack []string)
-	dfs = func(fnName string, stack []string) {
-		state[fnName] = 1
-		callees := append([]string(nil), vs.callGraph[fnName]...)
-		sort.Strings(callees)
-		for _, cal := range callees {
-			if state[cal] == 1 {
-				fn := vs.prog.LookupFunc(cal)
-				if fn != nil && fn.MaxWork == 0 {
-					vs.addDiag(NewDiag(ErrRecur, fn.Span, "recursive function %q requires explicit positive MaxWork bound", cal))
-				}
-			} else if state[cal] == 0 {
-				dfs(cal, append(stack, cal))
-			}
-		}
-		state[fnName] = 2
-	}
+	// Detect direct and mutual recursion without explicit MaxWork bound using Tarjan SCC.
 	names := make([]string, 0, len(vs.prog.Functions))
 	for _, fn := range vs.prog.Functions {
 		names = append(names, fn.Name)
 	}
 	sort.Strings(names)
+
+	index := 0
+	indices := make(map[string]int, len(names))
+	lowlink := make(map[string]int, len(names))
+	onStack := make(map[string]bool, len(names))
+	var stack []string
+	var sccs [][]string
+
+	var strongConnect func(fnName string)
+	strongConnect = func(fnName string) {
+		index++
+		indices[fnName] = index
+		lowlink[fnName] = index
+		stack = append(stack, fnName)
+		onStack[fnName] = true
+
+		callees := append([]string(nil), vs.callGraph[fnName]...)
+		sort.Strings(callees)
+		for _, cal := range callees {
+			if indices[cal] == 0 {
+				strongConnect(cal)
+				if lowlink[cal] < lowlink[fnName] {
+					lowlink[fnName] = lowlink[cal]
+				}
+			} else if onStack[cal] {
+				if indices[cal] < lowlink[fnName] {
+					lowlink[fnName] = indices[cal]
+				}
+			}
+		}
+
+		if lowlink[fnName] == indices[fnName] {
+			var scc []string
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				scc = append(scc, w)
+				if w == fnName {
+					break
+				}
+			}
+			sccs = append(sccs, scc)
+		}
+	}
+
 	for _, name := range names {
-		if state[name] == 0 {
-			dfs(name, []string{name})
+		if indices[name] == 0 {
+			strongConnect(name)
+		}
+	}
+
+	for _, scc := range sccs {
+		cyclic := len(scc) > 1
+		if !cyclic && len(scc) == 1 {
+			self := scc[0]
+			for _, cal := range vs.callGraph[self] {
+				if cal == self {
+					cyclic = true
+					break
+				}
+			}
+		}
+		if !cyclic {
+			continue
+		}
+		sort.Strings(scc)
+		for _, name := range scc {
+			fn := vs.prog.LookupFunc(name)
+			if fn != nil && fn.MaxWork == 0 {
+				vs.addDiag(NewDiag(ErrRecur, fn.Span, "recursive function %q requires explicit positive MaxWork bound", name))
+			}
 		}
 	}
 }

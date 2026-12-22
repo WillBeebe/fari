@@ -1,5 +1,15 @@
 package ir
 
+import "sort"
+
+func (vs *verifyState) checkEffectRowValid(effs EffectRow, sp Span, owner string) {
+	for _, eff := range effs {
+		if eff == "" || (!isValidEffectKind(EffectKind(eff)) && vs.prog.LookupEffect(eff) == nil) {
+			vs.addDiag(NewDiag(ErrEffect, sp, "%s declares unknown effect %q", owner, eff))
+		}
+	}
+}
+
 func (vs *verifyState) verifyEffects() {
 	seen := make(map[string]Span, len(vs.prog.Effects))
 	for _, ef := range vs.prog.Effects {
@@ -93,6 +103,63 @@ func (vs *verifyState) checkPerformExpr(ctx *checkCtx, e *Expr) *Type {
 	return ef.ResultType
 }
 
+type preOwnershipState struct {
+	binding  *varBinding
+	consumed bool
+}
+
+func snapshotOwnershipState(ctx *checkCtx) map[string]preOwnershipState {
+	out := make(map[string]preOwnershipState)
+	if ctx == nil {
+		return out
+	}
+	for name, b := range ctx.vars {
+		if b.use == UseLinear || b.use == UseAffine {
+			out[name] = preOwnershipState{binding: b, consumed: b.consumed}
+		}
+	}
+	return out
+}
+
+func sortedOwnershipNames(m map[string]preOwnershipState) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (vs *verifyState) checkConcurrentBranchLinear(ctx, brCtx *checkCtx, preState map[string]preOwnershipState, multiBranch bool, opName string, sp Span) {
+	vs.checkUnconsumedLocalLinear(ctx, brCtx)
+	if multiBranch {
+		for _, name := range sortedOwnershipNames(preState) {
+			st := preState[name]
+			orig := st.binding
+			brConsumed := brCtx.isBindingConsumed(name, orig)
+			if orig.use == UseLinear && !orig.consumed && brConsumed {
+				vs.addDiag(NewDiag(ErrUse, sp,
+					"cannot consume outer linear value %q inside multi-branch %s when competing branches may cancel it",
+					name, opName).WithRelated(orig.span, "bound here"))
+			}
+			// Across competing branches, consumption is monotonic: propagate false->true
+			// (catching cross-branch double-use) and never clear true->false (UseLinear & UseAffine).
+			if brConsumed {
+				orig.consumed = true
+			}
+		}
+		return
+	}
+	ctx.propagateConsumptionFrom(brCtx)
+	if brCtx.diverged && opName == "quorum" {
+		for _, st := range preState {
+			if st.binding.use == UseLinear && !st.consumed && st.binding.loopDepth >= ctx.loopDepth {
+				st.binding.consumed = true
+			}
+		}
+	}
+}
+
 func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 	switch e.Kind {
 	case ExprSpawn:
@@ -183,8 +250,7 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 			return nil
 		}
 		var retT *Type
-		var prevArmCtx *checkCtx
-		anyConsumed := make(map[string]bool)
+		armConsume := newArmConsumeState()
 		for i, arm := range e.SelectArms {
 			if arm.Source == nil || arm.Body == nil {
 				vs.addDiag(NewDiag(ErrType, e.Span, "select arm %d requires non-nil Source and Body", i))
@@ -207,6 +273,13 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 				}
 			}
 			if arm.BindVar != "" {
+				if prev, ok := armCtx.vars[arm.BindVar]; ok {
+					if prev.use == UseLinear && !prev.consumed {
+						vs.addDiag(NewDiag(ErrUse, arm.Span, "select binding %q overwrites unconsumed linear value", arm.BindVar).WithRelated(prev.span, "bound here"))
+					} else {
+						armCtx.recordShadowedConsumed(prev)
+					}
+				}
 				armCtx.vars[arm.BindVar] = &varBinding{
 					id:        vs.allocBindID(),
 					typ:       payloadT,
@@ -216,9 +289,17 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 				}
 			}
 			if arm.Guard != nil {
-				gt := vs.checkExpr(armCtx, arm.Guard)
-				if gt != nil && vs.resolveType(gt).Kind != TypeBool {
+				guardCtx := armCtx.clone()
+				if vs.nextBindID > guardCtx.guardMaxID {
+					guardCtx.guardMaxID = vs.nextBindID
+				}
+				gt := vs.checkExpr(guardCtx, arm.Guard)
+				vs.checkUnconsumedLocalLinear(armCtx, guardCtx)
+				if rgt := vs.resolveType(gt); gt != nil && (rgt == nil || rgt.Kind != TypeBool) {
 					vs.addDiag(NewDiag(ErrType, arm.Guard.Span, "select arm %d guard must be Bool, got %s", i, gt))
+				}
+				if guardCtx.diverged {
+					armCtx.diverged = true
 				}
 			}
 			bt := vs.checkExpr(armCtx, arm.Body)
@@ -229,18 +310,7 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 				vs.addDiag(NewDiag(ErrType, arm.Span, "select arm %d return type mismatch", i).
 					WithExpectedInferred(retT.String(), bt.String()))
 			}
-			for name, pb := range ctx.vars {
-				if pb.use == UseLinear || pb.use == UseAffine {
-					if ab, ok := armCtx.vars[name]; ok && ab.id == pb.id && ab.consumed {
-						anyConsumed[name] = true
-					}
-				}
-			}
-			if prevArmCtx != nil {
-				vs.mergeLinearAcrossMatchArms(ctx, prevArmCtx, armCtx, arm.Span)
-			} else {
-				prevArmCtx = armCtx
-			}
+			vs.recordArmConsumption(ctx, armConsume, armCtx, arm.Span)
 		}
 		if e.Else != nil {
 			elseCtx := ctx.clone()
@@ -252,24 +322,9 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 				vs.addDiag(NewDiag(ErrType, e.Else.Span, "select else branch return type mismatch").
 					WithExpectedInferred(retT.String(), et.String()))
 			}
-			for name, pb := range ctx.vars {
-				if pb.use == UseLinear || pb.use == UseAffine {
-					if eb, ok := elseCtx.vars[name]; ok && eb.id == pb.id && eb.consumed {
-						anyConsumed[name] = true
-					}
-				}
-			}
-			if prevArmCtx != nil {
-				vs.mergeLinearAcrossMatchArms(ctx, prevArmCtx, elseCtx, e.Else.Span)
-			}
+			vs.recordArmConsumption(ctx, armConsume, elseCtx, e.Else.Span)
 		}
-		if prevArmCtx != nil {
-			for name, pb := range ctx.vars {
-				if (pb.use == UseLinear || pb.use == UseAffine) && anyConsumed[name] {
-					pb.consumed = true
-				}
-			}
-		}
+		vs.finishArmConsumption(ctx, armConsume)
 		return retT
 	case ExprRace:
 		vs.requireEffect(ctx, string(EffAwait), e.Span, "race")
@@ -278,6 +333,11 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 			return nil
 		}
 		var retT *Type
+		allDiverged := true
+		checkedBranches := 0
+		preState := snapshotOwnershipState(ctx)
+		multiBranch := len(e.Branches) > 1
+		scopeMax := vs.nextBindID
 		seen := make(map[string]bool, len(e.Branches))
 		for i, br := range e.Branches {
 			if br.Name != "" {
@@ -290,13 +350,39 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 				vs.addDiag(NewDiag(ErrType, e.Span, "race branch %d requires non-nil Expr", i))
 				continue
 			}
-			bt := vs.checkExpr(ctx, br.Expr)
+			brCtx := ctx.clone()
+			if multiBranch {
+				brCtx.inConcurrent = true
+				if scopeMax > brCtx.concurrentScopeMaxID {
+					brCtx.concurrentScopeMaxID = scopeMax
+				}
+				if scopeMax > brCtx.concurrentAssignMaxID {
+					brCtx.concurrentAssignMaxID = scopeMax
+				}
+				brCtx.concurrentOp = "race"
+			}
+			bt := vs.checkExpr(brCtx, br.Expr)
+			vs.checkConcurrentBranchLinear(ctx, brCtx, preState, multiBranch, "race", br.Span)
+			checkedBranches++
+			if !brCtx.diverged {
+				allDiverged = false
+			}
 			if retT == nil || vs.resolveType(retT).Kind == TypeNever {
 				retT = bt
 			} else if bt != nil && !vs.typesMatch(retT, bt) {
 				vs.addDiag(NewDiag(ErrType, br.Span, "race branch %d type mismatch", i).
 					WithExpectedInferred(retT.String(), bt.String()))
 			}
+		}
+		if multiBranch {
+			for _, st := range preState {
+				if st.binding.use == UseLinear {
+					st.binding.consumed = st.consumed
+				}
+			}
+		}
+		if checkedBranches > 0 && allDiverged {
+			ctx.diverged = true
 		}
 		return retT
 	case ExprJoin:
@@ -356,6 +442,9 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 		}
 		var elemT *Type
 		allOK := true
+		preState := snapshotOwnershipState(ctx)
+		multiBranch := len(e.Branches) > 1
+		scopeMax := vs.nextBindID
 		seen := make(map[string]bool, len(e.Branches))
 		for i, br := range e.Branches {
 			if br.Name != "" {
@@ -369,7 +458,19 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 				allOK = false
 				continue
 			}
-			bt := vs.checkExpr(ctx, br.Expr)
+			brCtx := ctx.clone()
+			brCtx.inConcurrent = true
+			if scopeMax > brCtx.concurrentScopeMaxID {
+				brCtx.concurrentScopeMaxID = scopeMax
+			}
+			if multiBranch {
+				if scopeMax > brCtx.concurrentAssignMaxID {
+					brCtx.concurrentAssignMaxID = scopeMax
+				}
+				brCtx.concurrentOp = "quorum"
+			}
+			bt := vs.checkExpr(brCtx, br.Expr)
+			vs.checkConcurrentBranchLinear(ctx, brCtx, preState, multiBranch, "quorum", br.Span)
 			if bt == nil {
 				allOK = false
 				continue
@@ -380,6 +481,13 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 				vs.addDiag(NewDiag(ErrType, br.Span, "quorum branch %d type mismatch", i).
 					WithExpectedInferred(elemT.String(), bt.String()))
 				allOK = false
+			}
+		}
+		if multiBranch {
+			for _, st := range preState {
+				if st.binding.use == UseLinear {
+					st.binding.consumed = st.consumed
+				}
 			}
 		}
 		if !allOK || elemT == nil {
@@ -437,16 +545,15 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 			}
 			return bt
 		}
-		for name, orig := range ctx.vars {
-			if b, ok := bodyCtx.vars[name]; ok && b.id == orig.id {
-				orig.consumed = b.consumed
-			}
-		}
+		ctx.propagateConsumptionFrom(bodyCtx)
 		if e.Type != nil && bt != nil {
 			res := vs.resolveType(e.Type)
 			if res != nil && ((res.Kind == TypeOption && vs.typesMatch(res.Elem, bt)) || (res.Kind == TypeResult && vs.typesMatch(res.Elem, bt))) {
 				return e.Type
 			}
+		}
+		if bodyCtx.diverged {
+			ctx.diverged = true
 		}
 		return bt
 	case ExprRetry:
@@ -467,7 +574,20 @@ func (vs *verifyState) checkOrchestrationExpr(ctx *checkCtx, e *Expr) *Type {
 			vs.addDiag(NewDiag(ErrType, e.Span, "retry requires non-nil Body"))
 			return nil
 		}
-		return vs.checkExpr(ctx, e.Body)
+		retryCtx := ctx.clone()
+		isMultiAttempt := e.RetryPolicy != nil && e.RetryPolicy.MaxAttempts > 1
+		if isMultiAttempt {
+			retryCtx.loopDepth++
+		}
+		bt := vs.checkExpr(retryCtx, e.Body)
+		vs.checkUnconsumedLocalLinear(ctx, retryCtx)
+		if !isMultiAttempt {
+			ctx.propagateConsumptionFrom(retryCtx)
+		}
+		if retryCtx.diverged {
+			ctx.diverged = true
+		}
+		return bt
 	case ExprCompensate:
 		vs.requireEffect(ctx, string(EffCompensate), e.Span, "compensate")
 		vs.checkCompensatorTarget(ctx, e.Compensator, e.CompArg, e.Span, "compensate")
@@ -634,6 +754,7 @@ func (vs *verifyState) verifyActorsAndSupervisors() {
 			continue
 		}
 		seenActors[a.Name] = a.Span
+		vs.checkEffectRowValid(a.Effects, a.Span, "actor "+a.Name)
 		if a.MailboxLimit == 0 {
 			vs.addDiag(NewDiag(ErrBound, a.Span, "actor %q requires positive MailboxLimit", a.Name))
 		}
@@ -674,6 +795,7 @@ func (vs *verifyState) verifyActorsAndSupervisors() {
 				}
 				seenHandlers[h.Name] = true
 			}
+			vs.checkEffectRowValid(h.Effects, h.Span, "actor "+a.Name+" handler "+h.Name)
 			if !h.Effects.SubsetOf(a.Effects) {
 				vs.addDiag(NewDiag(ErrEffect, h.Span, "actor %q handler %q effects %s exceed actor effects %s", a.Name, h.Name, h.Effects.String(), a.Effects.String()))
 			}
@@ -734,7 +856,15 @@ func (vs *verifyState) verifyActorsAndSupervisors() {
 }
 
 func (vs *verifyState) verifyAppSpecs() {
+	seenServices := make(map[string]Span, len(vs.prog.Services))
 	for _, svc := range vs.prog.Services {
+		if svc.Name == "" {
+			vs.addDiag(NewDiag(ErrKind, svc.Span, "service declaration must have a name"))
+		} else if prev, dup := seenServices[svc.Name]; dup {
+			vs.addDiag(NewDiag(ErrKind, svc.Span, "duplicate service declaration %q", svc.Name).WithRelated(prev, "previously declared here"))
+		} else {
+			seenServices[svc.Name] = svc.Span
+		}
 		if svc.StoreRef != "" && vs.prog.LookupStore(svc.StoreRef) == nil {
 			vs.addDiag(NewDiag(ErrScope, svc.Span, "service %q references undeclared store %q", svc.Name, svc.StoreRef))
 		}
@@ -743,6 +873,7 @@ func (vs *verifyState) verifyAppSpecs() {
 		}
 		seenRoutes := make(map[string]bool, len(svc.Routes))
 		for _, r := range svc.Routes {
+			vs.checkEffectRowValid(r.Effects, r.Span, "route "+r.Name)
 			switch r.Method {
 			case "GET", "POST", "PUT", "DELETE", "PATCH", "RPC":
 			default:
@@ -894,7 +1025,15 @@ func (vs *verifyState) verifyAppSpecs() {
 	for _, ui := range vs.prog.UIs {
 		comps := make(map[string]bool, len(ui.Components))
 		for _, c := range ui.Components {
-			comps[c.Name] = true
+			if c.Name != "" {
+				if comps[c.Name] {
+					vs.addDiag(NewDiag(ErrKind, c.Span, "duplicate UI component %q in %q", c.Name, ui.Name))
+				}
+				comps[c.Name] = true
+			}
+		}
+		compEdges := make(map[string][]string, len(ui.Components))
+		for _, c := range ui.Components {
 			if c.StateType != nil {
 				vs.checkType(c.StateType, c.Span, "ui."+ui.Name+"."+c.Name+".state", map[string]bool{})
 			}
@@ -932,6 +1071,7 @@ func (vs *verifyState) verifyAppSpecs() {
 				vs.addDiag(NewDiag(ErrEffect, c.Span, "static SSR UI %q cannot declare interactive event handlers on component %q", ui.Name, c.Name))
 			}
 			for _, h := range c.Handlers {
+				vs.checkEffectRowValid(h.Effects, h.Span, "UI handler "+c.Name+"."+h.EventName)
 				if h.ParamType != nil {
 					vs.checkType(h.ParamType, h.Span, "ui."+ui.Name+"."+c.Name+".handler."+h.EventName, map[string]bool{})
 				}
@@ -947,7 +1087,17 @@ func (vs *verifyState) verifyAppSpecs() {
 					vs.checkUnconsumedLocalLinear(nil, hCtx)
 				}
 			}
-			vs.verifyVNode(ui.Interactive, c.StateType, c.View)
+			var refComps []string
+			vs.verifyVNode(ui.Name, ui.Interactive, c.StateType, comps, c.View, nil, &refComps)
+			if c.Name != "" && len(refComps) > 0 {
+				compEdges[c.Name] = refComps
+			}
+		}
+		vs.verifyUICompCycles(ui, compEdges)
+		for _, rt := range ui.Routes {
+			if rt.Component != "" && !comps[rt.Component] {
+				vs.addDiag(NewDiag(ErrScope, rt.Span, "UI %q route %q references missing component %q", ui.Name, rt.Path, rt.Component))
+			}
 		}
 		if ui.RootComponent != "" && !comps[ui.RootComponent] {
 			vs.addDiag(NewDiag(ErrScope, ui.Span, "UI %q missing root component %q", ui.Name, ui.RootComponent))
@@ -1031,12 +1181,65 @@ func (vs *verifyState) verifyAppSpecs() {
 	}
 }
 
-func (vs *verifyState) verifyVNode(interactive bool, stateT *Type, n *VNodeSpec) {
+func (vs *verifyState) verifyUICompCycles(ui UISpec, edges map[string][]string) {
+	state := make(map[string]int, len(ui.Components))
+	var dfs func(name string)
+	dfs = func(name string) {
+		state[name] = 1
+		deps := append([]string(nil), edges[name]...)
+		sort.Strings(deps)
+		for _, dep := range deps {
+			if state[dep] == 1 {
+				vs.addDiag(NewDiag(ErrRecur, ui.Span, "UI %q has cyclic component render reference involving %q", ui.Name, dep))
+			} else if state[dep] == 0 {
+				dfs(dep)
+			}
+		}
+		state[name] = 2
+	}
+	names := make([]string, 0, len(ui.Components))
+	for _, c := range ui.Components {
+		if c.Name != "" {
+			names = append(names, c.Name)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if state[n] == 0 {
+			dfs(n)
+		}
+	}
+}
+
+func (vs *verifyState) verifyVNode(uiName string, interactive bool, stateT *Type, comps map[string]bool, n *VNodeSpec, extraVars map[string]*Type, refComps *[]string) {
 	if n == nil {
 		return
 	}
+	if vs.vnodeDepth >= maxVerifyDepth {
+		vs.addDiag(NewDiag(ErrLimit, n.Span, "UI VNode nesting depth exceeds limit %d", maxVerifyDepth))
+		return
+	}
+	if vs.activeVNodes[n] {
+		vs.addDiag(NewDiag(ErrRecur, n.Span, "cyclic UI VNode pointer reference"))
+		return
+	}
+	vs.activeVNodes[n] = true
+	vs.vnodeDepth++
+	defer func() {
+		vs.vnodeDepth--
+		delete(vs.activeVNodes, n)
+	}()
+
 	if !isValidVNodeKind(n.Kind) {
 		vs.addDiag(NewDiag(ErrKind, n.Span, "invalid UI VNode kind %q", n.Kind))
+	}
+	if n.Kind == VNodeComponent && n.Component != "" {
+		if !comps[n.Component] {
+			vs.addDiag(NewDiag(ErrScope, n.Span, "UI %q references unknown component %q", uiName, n.Component))
+		}
+		if refComps != nil {
+			*refComps = append(*refComps, n.Component)
+		}
 	}
 	if !interactive && len(n.Events) > 0 {
 		vs.addDiag(NewDiag(ErrEffect, n.Span, "static SSR node %q cannot bind interactive events", n.Kind))
@@ -1045,21 +1248,97 @@ func (vs *verifyState) verifyVNode(interactive bool, stateT *Type, n *VNodeSpec)
 	if stateT != nil {
 		vCtx.vars["state"] = &varBinding{id: vs.allocBindID(), typ: stateT, use: UseReusable, span: n.Span}
 	}
+	for k, vt := range extraVars {
+		vCtx.vars[k] = &varBinding{id: vs.allocBindID(), typ: vt, use: UseReusable, span: n.Span}
+	}
 	if n.Cond != nil {
 		ct := vs.checkExpr(vCtx, n.Cond)
-		if ct != nil && vs.resolveType(ct).Kind != TypeBool {
+		if rct := vs.resolveType(ct); ct != nil && (rct == nil || rct.Kind != TypeBool) {
 			vs.addDiag(NewDiag(ErrType, n.Cond.Span, "UI node condition must be Bool, got %s", ct))
 		}
 	}
-	if n.VirtualList != nil && (n.VirtualList.MaxItems == 0 || n.VirtualList.ItemHeightPX == 0) {
-		vs.addDiag(NewDiag(ErrBound, n.VirtualList.Span, "virtual_list requires positive MaxItems and ItemHeightPX"))
+	if n.Expr != nil {
+		vs.checkExpr(vCtx, n.Expr)
 	}
-	if n.Table != nil && n.Table.MaxRows == 0 {
-		vs.addDiag(NewDiag(ErrBound, n.Table.Span, "table requires positive MaxRows"))
+	if len(n.Attrs) > 0 {
+		keys := make([]string, 0, len(n.Attrs))
+		for k := range n.Attrs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if n.Attrs[k] != nil {
+				vs.checkExpr(vCtx, n.Attrs[k])
+			}
+		}
+	}
+	childVars := extraVars
+	hasChildItemVar := false
+	if n.ItemsExpr != nil {
+		itemsT := vs.checkExpr(vCtx, n.ItemsExpr)
+		if rItems := vs.resolveType(itemsT); itemsT != nil && (rItems == nil || rItems.Kind != TypeSeq) {
+			vs.addDiag(NewDiag(ErrType, n.ItemsExpr.Span, "UI items_expr must return Seq, got %s", itemsT))
+		} else if rItems != nil && n.ItemVar != "" {
+			nextVars := make(map[string]*Type, len(extraVars)+1)
+			for k, v := range extraVars {
+				nextVars[k] = v
+			}
+			nextVars[n.ItemVar] = rItems.Elem
+			childVars = nextVars
+			hasChildItemVar = true
+		}
+	}
+	if n.KeyExpr != nil {
+		keyCtx := vCtx
+		if hasChildItemVar {
+			keyCtx = vCtx.clone()
+			for k, vt := range childVars {
+				keyCtx.vars[k] = &varBinding{id: vs.allocBindID(), typ: vt, use: UseReusable, span: n.Span}
+			}
+		}
+		vs.checkExpr(keyCtx, n.KeyExpr)
+	}
+	var vlVars map[string]*Type
+	if n.VirtualList != nil {
+		if n.VirtualList.MaxItems == 0 || n.VirtualList.ItemHeightPX == 0 {
+			vs.addDiag(NewDiag(ErrBound, n.VirtualList.Span, "virtual_list requires positive MaxItems and ItemHeightPX"))
+		}
+		vlVars = extraVars
+		if n.VirtualList.ItemsExpr != nil {
+			itemsT := vs.checkExpr(vCtx, n.VirtualList.ItemsExpr)
+			if rItems := vs.resolveType(itemsT); itemsT != nil && (rItems == nil || rItems.Kind != TypeSeq) {
+				vs.addDiag(NewDiag(ErrType, n.VirtualList.ItemsExpr.Span, "virtual_list items_expr must return Seq, got %s", itemsT))
+			} else if rItems != nil && n.VirtualList.ItemVar != "" {
+				nextVars := make(map[string]*Type, len(extraVars)+1)
+				for k, v := range extraVars {
+					nextVars[k] = v
+				}
+				nextVars[n.VirtualList.ItemVar] = rItems.Elem
+				vlVars = nextVars
+			}
+		}
+		if n.VirtualList.KeyExpr != nil {
+			keyCtx := vCtx.clone()
+			for k, vt := range vlVars {
+				keyCtx.vars[k] = &varBinding{id: vs.allocBindID(), typ: vt, use: UseReusable, span: n.VirtualList.Span}
+			}
+			vs.checkExpr(keyCtx, n.VirtualList.KeyExpr)
+		}
+	}
+	if n.Table != nil {
+		if n.Table.MaxRows == 0 {
+			vs.addDiag(NewDiag(ErrBound, n.Table.Span, "table requires positive MaxRows"))
+		}
+		if n.Table.RowsExpr != nil {
+			rt := vs.checkExpr(vCtx, n.Table.RowsExpr)
+			if rr := vs.resolveType(rt); rt != nil && (rr == nil || rr.Kind != TypeSeq) {
+				vs.addDiag(NewDiag(ErrType, n.Table.RowsExpr.Span, "table rows_expr must return Seq, got %s", rt))
+			}
+		}
 	}
 	if n.Dialog != nil && n.Dialog.OpenExpr != nil {
 		ot := vs.checkExpr(vCtx, n.Dialog.OpenExpr)
-		if ot != nil && vs.resolveType(ot).Kind != TypeBool {
+		if rot := vs.resolveType(ot); ot != nil && (rot == nil || rot.Kind != TypeBool) {
 			vs.addDiag(NewDiag(ErrType, n.Dialog.OpenExpr.Span, "dialog open_expr must be Bool, got %s", ot))
 		}
 	}
@@ -1073,26 +1352,31 @@ func (vs *verifyState) verifyVNode(interactive bool, stateT *Type, n *VNodeSpec)
 	if n.SVG != nil && n.SVG.MaxElements == 0 {
 		vs.addDiag(NewDiag(ErrBound, n.SVG.Span, "svg requires positive MaxElements"))
 	}
-	if n.Canvas != nil && n.Canvas.MaxOps == 0 {
-		vs.addDiag(NewDiag(ErrBound, n.Canvas.Span, "canvas requires positive MaxOps"))
+	if n.Canvas != nil {
+		if n.Canvas.MaxOps == 0 {
+			vs.addDiag(NewDiag(ErrBound, n.Canvas.Span, "canvas requires positive MaxOps"))
+		}
+		if n.Canvas.DrawExpr != nil {
+			vs.checkExpr(vCtx, n.Canvas.DrawExpr)
+		}
 	}
 	for _, ch := range n.Children {
-		vs.verifyVNode(interactive, stateT, ch)
+		vs.verifyVNode(uiName, interactive, stateT, comps, ch, childVars, refComps)
 	}
 	for _, ch := range n.Else {
-		vs.verifyVNode(interactive, stateT, ch)
+		vs.verifyVNode(uiName, interactive, stateT, comps, ch, extraVars, refComps)
 	}
 	if n.Dialog != nil {
 		for _, ch := range n.Dialog.Children {
-			vs.verifyVNode(interactive, stateT, ch)
+			vs.verifyVNode(uiName, interactive, stateT, comps, ch, extraVars, refComps)
 		}
 	}
 	if n.SVG != nil {
 		for _, ch := range n.SVG.Elements {
-			vs.verifyVNode(interactive, stateT, ch)
+			vs.verifyVNode(uiName, interactive, stateT, comps, ch, extraVars, refComps)
 		}
 	}
 	if n.VirtualList != nil && n.VirtualList.Template != nil {
-		vs.verifyVNode(interactive, stateT, n.VirtualList.Template)
+		vs.verifyVNode(uiName, interactive, stateT, comps, n.VirtualList.Template, vlVars, refComps)
 	}
 }

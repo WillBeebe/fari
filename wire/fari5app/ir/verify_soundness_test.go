@@ -1163,3 +1163,2833 @@ func TestSoundnessNegativeSpecs(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifyHardeningRegressions(t *testing.T) {
+	sp := spanAt("harden_ir.fari", 12, 3)
+
+	t.Run("mutual_recursion_unbounded_callee_rejected_and_bounded_accepted", func(t *testing.T) {
+		p := ir.NewProgram("mutual_scc")
+		p.Functions = []ir.FuncDecl{
+			{
+				Name: "a", MaxWork: 5,
+				Params: []ir.ParamDecl{{Name: "n", Type: ir.TInt64(), Span: sp}},
+				Return: ir.TInt64(),
+				Body:   &ir.Expr{Kind: ir.ExprCall, Name: "b", Args: []*ir.Expr{ir.EVar("n", ir.TInt64(), sp)}, Type: ir.TInt64(), Span: sp},
+				Span:   sp,
+			},
+			{
+				Name:   "b",
+				Params: []ir.ParamDecl{{Name: "n", Type: ir.TInt64(), Span: sp}},
+				Return: ir.TInt64(),
+				Body: &ir.Expr{
+					Kind: ir.ExprIf,
+					Cond: ir.EBinary(ir.OpLe, ir.EVar("n", ir.TInt64(), sp), ir.EInt(0, ir.TInt64(), sp), ir.TBool(), sp),
+					Then: ir.EInt(0, ir.TInt64(), sp),
+					Else: &ir.Expr{Kind: ir.ExprCall, Name: "a", Args: []*ir.Expr{ir.EVar("n", ir.TInt64(), sp)}, Type: ir.TInt64(), Span: sp},
+					Type: ir.TInt64(), Span: sp,
+				},
+				Span: sp,
+			},
+		}
+		res, diags := ir.Verify(p)
+		if res.Valid || !diags.HasCode(ir.ErrRecur) {
+			t.Fatalf("expected F5-RECUR for unbounded mutual recursion b in SCC, got valid=%v diags=%v", res.Valid, diags)
+		}
+		p.Functions[1].MaxWork = 5
+		if res, diags := ir.Verify(p); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected bounded mutual recursion to pass, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("type_never_bottom_asymmetry_and_expr_return", func(t *testing.T) {
+		p := ir.NewProgram("never_flow")
+		p.Functions = []ir.FuncDecl{{
+			Name: "bad_ret_never", Return: ir.TNever(),
+			Body: ir.EInt(42, ir.TInt64(), sp), Span: sp,
+		}}
+		if res, diags := ir.Verify(p); res.Valid || !diags.HasCode(ir.ErrType) {
+			t.Fatalf("expected F5-TYPE returning Int64 from Never function, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		p2 := ir.NewProgram("never_cast")
+		p2.Functions = []ir.FuncDecl{{
+			Name: "bad_cast", Return: ir.TNever(),
+			Body: &ir.Expr{Kind: ir.ExprCast, Value: ir.EInt(1, ir.TInt64(), sp), Type: ir.TNever(), Span: sp}, Span: sp,
+		}}
+		if res, diags := ir.Verify(p2); res.Valid || !diags.HasCode(ir.ErrType) {
+			t.Fatalf("expected F5-TYPE casting Int64 to Never, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		p3 := ir.NewProgram("good_expr_return_in_if")
+		p3.Functions = []ir.FuncDecl{{
+			Name: "ok_branch", Return: ir.TInt64(),
+			Body: &ir.Expr{
+				Kind: ir.ExprIf,
+				Cond: ir.EBool(true, sp),
+				Then: &ir.Expr{Kind: ir.ExprReturn, Value: ir.EInt(1, ir.TInt64(), sp), Span: sp},
+				Else: ir.EInt(2, ir.TInt64(), sp),
+				Type: ir.TInt64(), Span: sp,
+			},
+			Span: sp,
+		}}
+		if res, diags := ir.Verify(p3); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid ExprReturn in branch, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		p4 := ir.NewProgram("seq_never_then_mixed")
+		seqExpr := &ir.Expr{
+			Kind:     ir.ExprSeqLit,
+			Capacity: 4,
+			Args: []*ir.Expr{
+				{Kind: ir.ExprReturn, Value: ir.EInt(0, ir.TInt64(), sp), Span: sp},
+				ir.EInt(2, ir.TInt64(), sp),
+				ir.EStr("bad", 8, sp),
+			},
+			Span: sp,
+		}
+		p4.Functions = []ir.FuncDecl{{
+			Name: "bad_seq", Return: ir.TInt64(),
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtLet, Name: "s", Mutable: false,
+					Value: seqExpr, Span: sp,
+				}},
+				Body: ir.EInt(0, ir.TInt64(), sp),
+				Type: ir.TInt64(), Span: sp,
+			},
+			Span: sp,
+		}}
+		if res, diags := ir.Verify(p4); res.Valid || !diags.HasCode(ir.ErrType) {
+			t.Fatalf("expected F5-TYPE for mixed SeqLit starting with Never/return, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("closure_type_and_compensator_and_spec_unknown_effects", func(t *testing.T) {
+		p := ir.NewProgram("closure_eff")
+		p.Functions = []ir.FuncDecl{{
+			Name: "f",
+			Params: []ir.ParamDecl{{
+				Name: "cb",
+				Type: ir.TClosure("c", []*ir.Type{ir.TInt64()}, ir.TInt64(), ir.NewEffectRow("unknown_eff"), 0, false),
+				Span: sp,
+			}},
+			Return: ir.TUnit(), Body: &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit(), Span: sp}, Span: sp,
+		}}
+		if res, diags := ir.Verify(p); res.Valid || !diags.HasCode(ir.ErrEffect) {
+			t.Fatalf("expected F5-EFFECT for unknown effect on closure type, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		p2 := ir.NewProgram("comp_eff")
+		p2.Effects = []ir.EffectDecl{{
+			Name: "ext", Kind: ir.EffExternal, RequestType: ir.TInt64(), ResultType: ir.TInt64(),
+			RequiredCapability: "cap", MaxCalls: 2, MaxRequestBytes: 32, MaxResultBytes: 32,
+			DeadlineMS: 100, Delivery: ir.DeliveryAtLeastOnceIdempotent, Idempotent: true, Span: sp,
+		}}
+		p2.Functions = []ir.FuncDecl{
+			{Name: "undo", Effects: ir.NewEffectRow("ext"), Return: ir.TUnit(), Body: &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit(), Span: sp}, Span: sp},
+			{
+				Name: "caller", Return: ir.TInt64(),
+				Body: &ir.Expr{Kind: ir.ExprCompensate, Compensator: "undo", Value: ir.EInt(1, ir.TInt64(), sp), Type: ir.TInt64(), Span: sp},
+				Span: sp,
+			},
+		}
+		if res, diags := ir.Verify(p2); res.Valid || !diags.HasCode(ir.ErrEffect) {
+			t.Fatalf("expected F5-EFFECT for compensator calling undeclared effect, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		p3 := ir.NewProgram("spec_unknown_eff")
+		p3.Actors = []ir.ActorDecl{{
+			Name: "a", StateType: ir.TInt64(), MailboxLimit: 4, Backpressure: ir.BackpressureReject,
+			Effects: ir.NewEffectRow("missing_actor_eff"), Span: sp,
+		}}
+		p3.Services = []ir.ServiceSpec{{
+			Name: "svc",
+			Routes: []ir.RouteSpec{{
+				Name: "r", Method: "GET", Path: "/x", Effects: ir.NewEffectRow("missing_route_eff"), Span: sp,
+			}},
+			Span: sp,
+		}}
+		p3.UIs = []ir.UISpec{{
+			Name: "u", Interactive: true, RootComponent: "home",
+			Components: []ir.UIComponentSpec{{
+				Name: "home", StateType: ir.TInt64(),
+				Handlers: []ir.UIEventHandler{{
+					EventName: "ev", Effects: ir.NewEffectRow("missing_ui_eff"),
+					Body: ir.EInt(1, ir.TInt64(), sp), Span: sp,
+				}},
+				Span: sp,
+			}},
+			Span: sp,
+		}}
+		res, diags := ir.Verify(p3)
+		if res.Valid || !diags.HasCode(ir.ErrEffect) {
+			t.Fatalf("expected F5-EFFECT on actor/route/ui specs, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("linear_shadowing_and_pattern_dropping_rejected", func(t *testing.T) {
+		tkT := ir.TTicket("ping", ir.TInt64())
+		effDecl := ir.EffectDecl{
+			Name: "ping", Kind: ir.EffAwait, RequestType: ir.TInt64(), ResultType: ir.TInt64(),
+			RequiredCapability: "p", MaxCalls: 4, MaxRequestBytes: 32, MaxResultBytes: 32,
+			DeadlineMS: 500, Delivery: ir.DeliveryAtLeastOnceIdempotent, Idempotent: true, Span: sp,
+		}
+		consumeFn := func(e *ir.Expr) *ir.Expr {
+			return &ir.Expr{Kind: ir.ExprReconcile, Target: e, Value: ir.EStr("op", 16, sp), Type: ir.TResult(ir.TInt64(), ir.TUtf8(0, 16)), Span: sp}
+		}
+
+		// Branch consumes outer linear tk then shadows tk; other branch does not consume outer tk.
+		p1 := ir.NewProgram("branch_shadow")
+		p1.Effects = []ir.EffectDecl{effDecl}
+		p1.Functions = []ir.FuncDecl{{
+			Name: "f", Params: []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Effects: ir.NewEffectRow("ping", string(ir.EffAwait)),
+			Return:  ir.TInt64(),
+			Body: &ir.Expr{
+				Kind: ir.ExprIf, Cond: ir.EBool(true, sp),
+				Then: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtExpr, Expr: consumeFn(ir.EVar("tk", tkT, sp)), Span: sp},
+						{Kind: ir.StmtLet, Name: "tk", Value: ir.EInt(9, ir.TInt64(), sp), Span: sp},
+					},
+					Body: ir.EVar("tk", ir.TInt64(), sp), Type: ir.TInt64(), Span: sp,
+				},
+				Else: ir.EInt(1, ir.TInt64(), sp),
+				Type: ir.TInt64(), Span: sp,
+			},
+			Span: sp,
+		}}
+		if res, diags := ir.Verify(p1); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for linear shadow inconsistency in branch, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Wildcard discarding linear ticket.
+		p2 := ir.NewProgram("wildcard_linear")
+		p2.Effects = []ir.EffectDecl{effDecl}
+		p2.Functions = []ir.FuncDecl{{
+			Name: "f", Params: []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return: ir.TInt64(),
+			Body: &ir.Expr{
+				Kind: ir.ExprMatch, Target: ir.EVar("tk", tkT, sp), Type: ir.TInt64(),
+				Arms: []ir.MatchArm{{
+					Pattern: &ir.Pattern{Kind: ir.PatWildcard, Span: sp},
+					Body:    ir.EInt(1, ir.TInt64(), sp), Span: sp,
+				}},
+				Span: sp,
+			},
+			Span: sp,
+		}}
+		if res, diags := ir.Verify(p2); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE discarding linear Ticket via wildcard pattern, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Record pattern omitting linear field.
+		p3 := ir.NewProgram("record_omit_linear")
+		p3.Effects = []ir.EffectDecl{effDecl}
+		recT := ir.TRecord("", ir.FieldDecl{Name: "tk", Type: tkT, Span: sp}, ir.FieldDecl{Name: "n", Type: ir.TInt64(), Span: sp})
+		p3.Types = []ir.TypeDecl{{Name: "Holder", Body: recT, Span: sp}}
+		p3.Functions = []ir.FuncDecl{{
+			Name: "f", Params: []ir.ParamDecl{{Name: "h", Type: ir.TNamed("Holder"), Span: sp}},
+			Return: ir.TInt64(),
+			Body: &ir.Expr{
+				Kind: ir.ExprMatch, Target: ir.EVar("h", ir.TNamed("Holder"), sp), Type: ir.TInt64(),
+				Arms: []ir.MatchArm{{
+					Pattern: &ir.Pattern{Kind: ir.PatRecord, Fields: []ir.FieldPattern{{Name: "n", Pattern: &ir.Pattern{Kind: ir.PatVar, Name: "n", Span: sp}, Span: sp}}, Span: sp},
+					Body:    ir.EVar("n", ir.TInt64(), sp), Span: sp,
+				}},
+				Span: sp,
+			},
+			Span: sp,
+		}}
+		if res, diags := ir.Verify(p3); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for record pattern omitting linear field, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Choice pattern omitting linear variant field (bare variant pattern).
+		p4 := ir.NewProgram("choice_omit_linear")
+		p4.Effects = []ir.EffectDecl{effDecl}
+		chT := ir.TChoice("", ir.VariantDecl{Name: "Hold", Tag: 1, Fields: []ir.FieldDecl{{Name: "tk", Type: tkT, Span: sp}}, Span: sp})
+		p4.Types = []ir.TypeDecl{{Name: "HolderC", Body: chT, Span: sp}}
+		p4.Functions = []ir.FuncDecl{{
+			Name: "f", Params: []ir.ParamDecl{{Name: "c", Type: ir.TNamed("HolderC"), Span: sp}},
+			Return: ir.TInt64(),
+			Body: &ir.Expr{
+				Kind: ir.ExprMatch, Target: ir.EVar("c", ir.TNamed("HolderC"), sp), Type: ir.TInt64(),
+				Arms: []ir.MatchArm{{
+					Pattern: &ir.Pattern{Kind: ir.PatChoice, Name: "Hold", Span: sp},
+					Body:    ir.EInt(1, ir.TInt64(), sp), Span: sp,
+				}},
+				Span: sp,
+			},
+			Span: sp,
+		}}
+		if res, diags := ir.Verify(p4); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for choice pattern dropping linear variant field, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("record_update_nominal_mismatch_data_ops_and_ui_specs", func(t *testing.T) {
+		p := ir.NewProgram("nominal_and_ops")
+		p.Types = []ir.TypeDecl{
+			{Name: "A", Body: ir.TRecord("", ir.FieldDecl{Name: "x", Type: ir.TInt64(), Span: sp}), Span: sp},
+			{Name: "B", Body: ir.TRecord("", ir.FieldDecl{Name: "x", Type: ir.TInt64(), Span: sp}), Span: sp},
+		}
+		p.Functions = []ir.FuncDecl{
+			{
+				Name: "bad_upd", Params: []ir.ParamDecl{{Name: "a", Type: ir.TNamed("A"), Span: sp}}, Return: ir.TNamed("A"),
+				Body: &ir.Expr{
+					Kind: ir.ExprRecordUpdate, TypeName: "B", Target: ir.EVar("a", ir.TNamed("A"), sp),
+					Fields: []ir.FieldInit{{Name: "x", Value: ir.EInt(2, ir.TInt64(), sp), Span: sp}}, Type: ir.TNamed("A"), Span: sp,
+				},
+				Span: sp,
+			},
+			{
+				Name: "bad_div_dur", Return: ir.TInt64(),
+				Body: &ir.Expr{
+					Kind: ir.ExprTimeOp, TimeOp: ir.DurationDiv,
+					Args: []*ir.Expr{
+						{Kind: ir.ExprConst, ConstKind: ir.ConstDuration, IntVal: 10, TimeUnit: ir.TimeMS, Type: ir.TDuration(ir.TimeMS), Span: sp},
+						{Kind: ir.ExprConst, ConstKind: ir.ConstDuration, IntVal: 0, TimeUnit: ir.TimeMS, Type: ir.TDuration(ir.TimeMS), Span: sp},
+					},
+					Type: ir.TInt64(), Span: sp,
+				},
+				Span: sp,
+			},
+			{
+				Name: "bad_to_unit", Return: ir.TInt64(),
+				Body: &ir.Expr{
+					Kind: ir.ExprTimeOp, TimeOp: ir.DurationToUnit,
+					Args: []*ir.Expr{{Kind: ir.ExprConst, ConstKind: ir.ConstDuration, IntVal: 10, TimeUnit: ir.TimeMS, Type: ir.TDuration(ir.TimeMS), Span: sp}},
+					Type: ir.TInt64(), Span: sp,
+				},
+				Span: sp,
+			},
+			{
+				Name: "bad_restore_never", Effects: ir.NewEffectRow(string(ir.EffCheckpoint)), Return: ir.TNever(),
+				Body: &ir.Expr{Kind: ir.ExprRestore, Value: &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstBytes, Type: ir.TBytes(0, 8), Span: sp}, Type: ir.TNever(), Span: sp},
+				Span: sp,
+			},
+		}
+		p.UIs = []ir.UISpec{{
+			Name: "ui", RootComponent: "A",
+			Components: []ir.UIComponentSpec{
+				{Name: "A", StateType: ir.TUnit(), View: &ir.VNodeSpec{Kind: ir.VNodeComponent, Component: "B", Span: sp}, Span: sp},
+				{Name: "B", StateType: ir.TUnit(), View: &ir.VNodeSpec{Kind: ir.VNodeComponent, Component: "A", Span: sp}, Span: sp},
+			},
+			Routes: []ir.UIRouteSpec{{Path: "/missing", Component: "Nope", Span: sp}},
+			Span:   sp,
+		}}
+		res, diags := ir.Verify(p)
+		if res.Valid || !diags.HasCode(ir.ErrType) || !diags.HasCode(ir.ErrBound) || !diags.HasCode(ir.ErrUnit) || !diags.HasCode(ir.ErrRecur) || !diags.HasCode(ir.ErrScope) {
+			t.Fatalf("expected F5-TYPE, F5-BOUND, F5-UNIT, F5-RECUR, F5-SCOPE across checks, got %v", diags)
+		}
+	})
+
+	t.Run("cyclic_type_and_deep_expr_fail_without_overflow", func(t *testing.T) {
+		cyc := ir.TOption(nil)
+		cyc.Elem = cyc
+		_ = cyc.String()
+		_ = cyc.Discipline()
+		_ = ir.EqualType(cyc, cyc)
+
+		deep := ir.EInt(1, ir.TInt64(), sp)
+		for i := 0; i < 600; i++ {
+			deep = &ir.Expr{Kind: ir.ExprUnary, UnaryOp: ir.OpNeg, Value: deep, Type: ir.TInt64(), Span: sp}
+		}
+		cycExpr := &ir.Expr{Kind: ir.ExprUnary, UnaryOp: ir.OpNeg, Type: ir.TInt64(), Span: sp}
+		cycExpr.Value = cycExpr
+		ir.WalkExpr(cycExpr, func(*ir.Expr) bool { return true })
+
+		p := ir.NewProgram("cyclic_deep")
+		p.Types = []ir.TypeDecl{{Name: "Cyc", Body: cyc, Span: sp}}
+		p.Functions = []ir.FuncDecl{
+			{Name: "deep_fn", Return: ir.TInt64(), Body: deep, Span: sp},
+			{Name: "cyc_fn", Return: ir.TInt64(), Body: cycExpr, Span: sp},
+		}
+		res, diags := ir.Verify(p)
+		if res.Valid || !diags.HasCode(ir.ErrLimit) || !diags.HasCode(ir.ErrRecur) {
+			t.Fatalf("expected F5-LIMIT and F5-RECUR for deep/cyclic IR, got %v", diags)
+		}
+	})
+}
+
+func TestVerifyLinearConsumeThenShadowPropagation(t *testing.T) {
+	sp := spanAt("linear_shadow_prop.fari", 10, 1)
+	tkT := ir.TTicket("e", ir.TInt64())
+	unitExpr := func() *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit(), Span: sp}
+	}
+	cancelVar := func(name string) *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprCancel, Target: ir.EVar(name, tkT, sp), Type: ir.TUnit(), Span: sp}
+	}
+	dur10ms := func() *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstDuration, IntVal: 10, TimeUnit: ir.TimeMS, Type: ir.TDuration(ir.TimeMS), Span: sp}
+	}
+	consumeAndShadowBlock := func(name string) *ir.Expr {
+		return &ir.Expr{
+			Kind: ir.ExprBlock,
+			Stmts: []*ir.Stmt{
+				{Kind: ir.StmtExpr, Expr: cancelVar(name), Span: sp},
+				{Kind: ir.StmtLet, Name: name, Type: ir.TInt64(), Value: ir.EInt(1, ir.TInt64(), sp), Span: sp},
+			},
+			Body: unitExpr(),
+			Type: ir.TUnit(),
+			Span: sp,
+		}
+	}
+	makeProg := func(name string, params []ir.ParamDecl, effects ir.EffectRow, body *ir.Expr) *ir.Program {
+		p := ir.NewProgram(name)
+		p.Effects = []ir.EffectDecl{{
+			Name: "e", Kind: ir.EffAwait, RequestType: ir.TInt64(), ResultType: ir.TInt64(),
+			RequiredCapability: "cap", MaxCalls: 4, MaxRequestBytes: 32, MaxResultBytes: 32,
+			DeadlineMS: 500, Delivery: ir.DeliveryAtLeastOnceIdempotent, Idempotent: true, Span: sp,
+		}}
+		p.Functions = []ir.FuncDecl{{
+			Name: "f", Params: params, Effects: effects, Return: ir.TUnit(), Body: body, Span: sp,
+		}}
+		return p
+	}
+
+	t.Run("block_consume_then_shadow_double_use_rejected", func(t *testing.T) {
+		body := &ir.Expr{
+			Kind: ir.ExprBlock,
+			Stmts: []*ir.Stmt{
+				{Kind: ir.StmtLet, Name: "_", Value: consumeAndShadowBlock("tk"), Span: sp},
+			},
+			Body: cancelVar("tk"),
+			Type: ir.TUnit(), Span: sp,
+		}
+		p := makeProg("blk_double_use", []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}}, ir.NewEffectRow(string(ir.EffAwait)), body)
+		if res, diags := ir.Verify(p); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double-use after block consume+shadow, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("nested_block_consume_then_shadow_double_use_rejected", func(t *testing.T) {
+		outerDo := &ir.Expr{
+			Kind: ir.ExprBlock,
+			Stmts: []*ir.Stmt{
+				{Kind: ir.StmtLet, Name: "_", Value: consumeAndShadowBlock("tk"), Span: sp},
+				{Kind: ir.StmtLet, Name: "tk", Type: ir.TInt64(), Value: ir.EInt(2, ir.TInt64(), sp), Span: sp},
+			},
+			Body: unitExpr(),
+			Type: ir.TUnit(), Span: sp,
+		}
+		body := &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "_", Value: outerDo, Span: sp}},
+			Body:  cancelVar("tk"),
+			Type:  ir.TUnit(), Span: sp,
+		}
+		p := makeProg("nested_blk_double_use", []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}}, ir.NewEffectRow(string(ir.EffAwait)), body)
+		if res, diags := ir.Verify(p); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double-use after nested block consume+shadow, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("if_branch_block_consume_then_shadow_positive_and_mismatch_negative", func(t *testing.T) {
+		params := []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}}
+		goodBody := &ir.Expr{
+			Kind: ir.ExprIf,
+			Cond: ir.EVar("flag", ir.TBool(), sp),
+			Then: consumeAndShadowBlock("tk"),
+			Else: cancelVar("tk"),
+			Type: ir.TUnit(), Span: sp,
+		}
+		pGood := makeProg("if_shadow_ok", params, ir.NewEffectRow(string(ir.EffAwait)), goodBody)
+		if res, diags := ir.Verify(pGood); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid program when both if branches consume tk (one via consume+shadow block), got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		badBody := &ir.Expr{
+			Kind: ir.ExprIf,
+			Cond: ir.EVar("flag", ir.TBool(), sp),
+			Then: consumeAndShadowBlock("tk"),
+			Else: unitExpr(),
+			Type: ir.TUnit(), Span: sp,
+		}
+		pBad := makeProg("if_shadow_mismatch", params, ir.NewEffectRow(string(ir.EffAwait)), badBody)
+		if res, diags := ir.Verify(pBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for inconsistent if branch after consume+shadow, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("deadline_without_else_consume_then_shadow_double_use_rejected_and_single_use_accepted", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), string(ir.EffClock))
+		params := []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}}
+		dl := &ir.Expr{
+			Kind: ir.ExprDeadline, Value: dur10ms(), Body: consumeAndShadowBlock("tk"),
+			Type: ir.TUnit(), Span: sp,
+		}
+		pGood := makeProg("deadline_shadow_ok", params, effs, dl)
+		if res, diags := ir.Verify(pGood); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid deadline without else after consume+shadow, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		dlDouble := &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "_", Value: dl, Span: sp}},
+			Body:  cancelVar("tk"),
+			Type:  ir.TUnit(), Span: sp,
+		}
+		pBad := makeProg("deadline_shadow_double_use", params, effs, dlDouble)
+		if res, diags := ir.Verify(pBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double-use after deadline without else consume+shadow, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("expr_let_consume_then_shadow_and_unconsumed_shadow", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait))
+		params := []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}}
+
+		// Statement-form ExprLet (Body == nil) inside ExprBlock shadows consumed outer tk, followed by double-use.
+		blkStmtExprLet := &ir.Expr{
+			Kind: ir.ExprBlock,
+			Stmts: []*ir.Stmt{
+				{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprLet, Name: "tk", Value: ir.EInt(1, ir.TInt64(), sp), Span: sp}, Span: sp},
+			},
+			Body: unitExpr(),
+			Type: ir.TUnit(), Span: sp,
+		}
+		pBadStmtLet := makeProg("expr_let_nil_body_double_use", params, effs, &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "_", Value: blkStmtExprLet, Span: sp}},
+			Body:  cancelVar("tk"),
+			Type:  ir.TUnit(), Span: sp,
+		})
+		if res, diags := ir.Verify(pBadStmtLet); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double-use after ExprLet(Body=nil) consume+shadow, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Scoped ExprLet (Body != nil) binds linear x, Body consumes x then shadows x via ExprLet(Body=nil): valid!
+		pGoodScopedLet := makeProg("expr_let_scoped_consume_shadow", params, effs, &ir.Expr{
+			Kind: ir.ExprLet, Name: "x", Value: ir.EVar("tk", tkT, sp),
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{Kind: ir.StmtExpr, Expr: cancelVar("x"), Span: sp},
+					{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprLet, Name: "x", Value: ir.EInt(1, ir.TInt64(), sp), Span: sp}, Span: sp},
+				},
+				Body: unitExpr(),
+				Type: ir.TUnit(), Span: sp,
+			},
+			Type: ir.TUnit(), Span: sp,
+		})
+		if res, diags := ir.Verify(pGoodScopedLet); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid ExprLet(Body!=nil) consume+shadow, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Scoped ExprLet (Body != nil) binds linear x, Body shadows x with Int64 WITHOUT consuming x: must fail!
+		pBadScopedLet := makeProg("expr_let_scoped_unconsumed_shadow", params, effs, &ir.Expr{
+			Kind: ir.ExprLet, Name: "x", Value: ir.EVar("tk", tkT, sp),
+			Body: &ir.Expr{Kind: ir.ExprLet, Name: "x", Value: ir.EInt(1, ir.TInt64(), sp), Span: sp},
+			Type: ir.TUnit(), Span: sp,
+		})
+		if res, diags := ir.Verify(pBadScopedLet); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for ExprLet(Body!=nil) shadowing unconsumed linear binding, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+}
+
+func TestVerifyLinearControlFlowGuardRetryShortCircuit(t *testing.T) {
+	sp := ir.Span{File: "linear_ctrl.fari", Start: ir.Pos{Line: 1, Col: 1}, End: ir.Pos{Line: 1, Col: 10}}
+	tkT := ir.TTicket("e", ir.TInt64())
+	afT := ir.TVar("Aff", ir.UseAffine)
+	resT := ir.TResult(ir.TInt64(), ir.TUtf8(0, 32))
+	effDecl := ir.EffectDecl{
+		Name: "e", Kind: ir.EffAwait, RequestType: ir.TInt64(), ResultType: ir.TInt64(),
+		RequiredCapability: "e", MaxCalls: 4, MaxRequestBytes: 32, MaxResultBytes: 32, DeadlineMS: 500,
+		Delivery: ir.DeliveryAtLeastOnceIdempotent, Idempotent: true, Span: sp,
+	}
+	resEffDecl := ir.EffectDecl{
+		Name: "e_res", Kind: ir.EffAwait, RequestType: ir.TInt64(), ResultType: resT,
+		RequiredCapability: "e_res", MaxCalls: 4, MaxRequestBytes: 32, MaxResultBytes: 32, DeadlineMS: 500,
+		Delivery: ir.DeliveryAtLeastOnceIdempotent, Idempotent: true, Span: sp,
+	}
+	consumeResFn := ir.FuncDecl{
+		Name:    "consume_res",
+		Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+		Return:  resT,
+		Effects: ir.NewEffectRow(string(ir.EffAwait)),
+		Body: &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprCancel, Target: ir.EVar("tk", tkT, sp), Type: ir.TUnit(), Span: sp}, Span: sp}},
+			Body:  &ir.Expr{Kind: ir.ExprResultOk, Value: ir.EInt(7, ir.TInt64(), sp), Type: resT, Span: sp},
+			Type:  resT, Span: sp,
+		},
+		Span: sp,
+	}
+
+	unitExpr := func() *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: ir.TUnit(), Span: sp}
+	}
+	cancelVar := func(name string) *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprCancel, Target: ir.EVar(name, tkT, sp), Type: ir.TUnit(), Span: sp}
+	}
+	reqTicket := func() *ir.Expr {
+		return &ir.Expr{
+			Kind: ir.ExprPerform, Effect: "e",
+			Value: ir.EInt(1, ir.TInt64(), sp), Type: tkT, Span: sp,
+		}
+	}
+	dur10ms := func() *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstDuration, IntVal: 10, TimeUnit: ir.TimeMS, Type: ir.TDuration(ir.TimeMS), Span: sp}
+	}
+	spendFn := ir.FuncDecl{
+		Name:    "spend",
+		Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+		Return:  ir.TBool(),
+		Effects: ir.NewEffectRow(string(ir.EffAwait)),
+		Body: &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+			Body:  ir.EBool(true, sp),
+			Type:  ir.TBool(), Span: sp,
+		},
+		Span: sp,
+	}
+	spendAffineFn := ir.FuncDecl{
+		Name:   "spend_af",
+		Params: []ir.ParamDecl{{Name: "af", Type: afT, Span: sp}},
+		Return: ir.TBool(),
+		Body: &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprDrop, Name: "af", Type: ir.TUnit(), Span: sp}, Span: sp}},
+			Body:  ir.EBool(true, sp),
+			Type:  ir.TBool(), Span: sp,
+		},
+		Span: sp,
+	}
+	callSpend := func(name string) *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprCall, Name: "spend", Args: []*ir.Expr{ir.EVar(name, tkT, sp)}, Type: ir.TBool(), Span: sp}
+	}
+	callSpendAf := func(name string) *ir.Expr {
+		return &ir.Expr{Kind: ir.ExprCall, Name: "spend_af", Args: []*ir.Expr{ir.EVar(name, afT, sp)}, Type: ir.TBool(), Span: sp}
+	}
+	makeProg := func(fn ir.FuncDecl) *ir.Program {
+		p := ir.NewProgram("linear_ctrl_test")
+		p.Effects = []ir.EffectDecl{effDecl, resEffDecl}
+		p.Functions = []ir.FuncDecl{spendFn, spendAffineFn, consumeResFn, fn}
+		return p
+	}
+
+	t.Run("early_return_leaks_and_guard_clause_accepted", func(t *testing.T) {
+		params := []ir.ParamDecl{{Name: "stop", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}}
+		effs := ir.NewEffectRow(string(ir.EffAwait))
+
+		// Rejected: StmtIf with StmtReturn leaks tk.
+		pLeakStmt := makeProg(ir.FuncDecl{
+			Name: "leak_stmt_ret", Params: params, Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtIf,
+					Cond: ir.EVar("stop", ir.TBool(), sp),
+					Then: []*ir.Stmt{{Kind: ir.StmtReturn, Value: unitExpr(), Span: sp}},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pLeakStmt); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for StmtReturn leaking linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: ExprIf with ExprReturn leaks tk.
+		pLeakExpr := makeProg(ir.FuncDecl{
+			Name: "leak_expr_ret", Params: params, Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtExpr,
+					Expr: &ir.Expr{
+						Kind: ir.ExprIf,
+						Cond: ir.EVar("stop", ir.TBool(), sp),
+						Then: &ir.Expr{Kind: ir.ExprReturn, Value: unitExpr(), Span: sp},
+						Type: ir.TUnit(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pLeakExpr); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for ExprReturn leaking linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: StmtIf guard clause consumes tk then returns, followed by cancel(tk).
+		pGuardStmt := makeProg(ir.FuncDecl{
+			Name: "guard_stmt_ok", Params: params, Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtIf,
+					Cond: ir.EVar("stop", ir.TBool(), sp),
+					Then: []*ir.Stmt{
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+						{Kind: ir.StmtReturn, Value: unitExpr(), Span: sp},
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pGuardStmt); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid guard clause with StmtReturn, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: both if branches consume tk and return (no bogus post-body unconsumed error).
+		pBothRet := makeProg(ir.FuncDecl{
+			Name: "both_ret_ok", Params: params, Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprIf,
+				Cond: ir.EVar("stop", ir.TBool(), sp),
+				Then: &ir.Expr{
+					Kind:  ir.ExprBlock,
+					Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+					Body:  &ir.Expr{Kind: ir.ExprReturn, Value: unitExpr(), Span: sp},
+					Type:  ir.TNever(), Span: sp,
+				},
+				Else: &ir.Expr{
+					Kind:  ir.ExprBlock,
+					Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+					Body:  &ir.Expr{Kind: ir.ExprReturn, Value: unitExpr(), Span: sp},
+					Type:  ir.TNever(), Span: sp,
+				},
+				Type: ir.TNever(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pBothRet); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid when both branches consume tk and return, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("diverging_branches_in_match_select_deadline", func(t *testing.T) {
+		chT := ir.TChannel(ir.TInt64(), 4)
+		effs := ir.NewEffectRow(string(ir.EffAwait), string(ir.EffClock))
+
+		// Match: arm 0 cancels tk and returns; arm 1 continues; cancel(tk) after match -> valid!
+		pMatchOK := makeProg(ir.FuncDecl{
+			Name:    "match_diverge_ok",
+			Params:  []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtExpr,
+					Expr: &ir.Expr{
+						Kind: ir.ExprMatch, Value: ir.EVar("flag", ir.TBool(), sp),
+						Arms: []ir.MatchArm{
+							{
+								Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EBool(true, sp), Span: sp},
+								Body: &ir.Expr{
+									Kind:  ir.ExprBlock,
+									Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+									Body:  &ir.Expr{Kind: ir.ExprReturn, Value: unitExpr(), Span: sp},
+									Type:  ir.TNever(), Span: sp,
+								},
+								Span: sp,
+							},
+							{
+								Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EBool(false, sp), Span: sp},
+								Body:    unitExpr(),
+								Span:    sp,
+							},
+						},
+						Type: ir.TUnit(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pMatchOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid match with diverging arm + post-match cancel, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Select: arm 0 cancels tk and returns; else continues; cancel(tk) after select -> valid!
+		pSelectOK := makeProg(ir.FuncDecl{
+			Name:    "select_diverge_ok",
+			Params:  []ir.ParamDecl{{Name: "ch", Type: chT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtExpr,
+					Expr: &ir.Expr{
+						Kind: ir.ExprSelect,
+						SelectArms: []ir.SelectArm{{
+							Name: "a", Source: ir.EVar("ch", chT, sp), BindVar: "v",
+							Body: &ir.Expr{
+								Kind:  ir.ExprBlock,
+								Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+								Body:  &ir.Expr{Kind: ir.ExprReturn, Value: unitExpr(), Span: sp},
+								Type:  ir.TNever(), Span: sp,
+							},
+							Span: sp,
+						}},
+						Else: unitExpr(),
+						Type: ir.TUnit(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pSelectOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid select with diverging arm + post-select cancel, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Deadline with else: body cancels tk and returns; else continues; cancel(tk) after deadline -> valid!
+		pDeadlineOK := makeProg(ir.FuncDecl{
+			Name:    "deadline_diverge_ok",
+			Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtExpr,
+					Expr: &ir.Expr{
+						Kind:  ir.ExprDeadline,
+						Value: dur10ms(),
+						Body: &ir.Expr{
+							Kind:  ir.ExprBlock,
+							Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+							Body:  &ir.Expr{Kind: ir.ExprReturn, Value: unitExpr(), Span: sp},
+							Type:  ir.TNever(), Span: sp,
+						},
+						Else: unitExpr(),
+						Type: ir.TUnit(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pDeadlineOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid deadline with diverging body + post-deadline cancel, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("propagate_question_mark_linear_leak_and_valid", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait))
+		// Rejected: r? runs while tk is still unconsumed.
+		pLeak := makeProg(ir.FuncDecl{
+			Name:    "prop_leak",
+			Params:  []ir.ParamDecl{{Name: "r", Type: resT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  resT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{Kind: ir.StmtLet, Name: "v", Value: &ir.Expr{Kind: ir.ExprPropagate, Value: ir.EVar("r", resT, sp), Span: sp}, Span: sp},
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				},
+				Body: &ir.Expr{Kind: ir.ExprResultOk, Value: ir.EVar("v", ir.TInt64(), sp), Type: resT, Span: sp},
+				Type: resT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for `?` propagation leaking unconsumed linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: cancel(tk) before r?.
+		pOKBefore := makeProg(ir.FuncDecl{
+			Name:    "prop_ok_before",
+			Params:  []ir.ParamDecl{{Name: "r", Type: resT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  resT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					{Kind: ir.StmtLet, Name: "v", Value: &ir.Expr{Kind: ir.ExprPropagate, Value: ir.EVar("r", resT, sp), Span: sp}, Span: sp},
+				},
+				Body: &ir.Expr{Kind: ir.ExprResultOk, Value: ir.EVar("v", ir.TInt64(), sp), Type: resT, Span: sp},
+				Type: resT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pOKBefore); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid `?` after consuming tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: consume_res(tk)? consumes tk as operand of `?`.
+		pOKAwait := makeProg(ir.FuncDecl{
+			Name:    "prop_ok_consume_operand",
+			Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return:  resT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtLet, Name: "v",
+					Value: &ir.Expr{
+						Kind:  ir.ExprPropagate,
+						Value: &ir.Expr{Kind: ir.ExprCall, Name: "consume_res", Args: []*ir.Expr{ir.EVar("tk", tkT, sp)}, Type: resT, Span: sp},
+						Span:  sp,
+					},
+					Span: sp,
+				}},
+				Body: &ir.Expr{Kind: ir.ExprResultOk, Value: ir.EVar("v", ir.TInt64(), sp), Type: resT, Span: sp},
+				Type: resT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pOKAwait); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid await(tk)? consuming tk in operand, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("break_continue_fold_exit_linear_checks", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), "e")
+
+		// Rejected: repeat loop local linear tk leaked on ExprBreak.
+		pBreakLeak := makeProg(ir.FuncDecl{
+			Name: "break_leak", Params: []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprRepeat, MaxIters: 3, Type: ir.TUnit(), Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+						{
+							Kind: ir.StmtIf,
+							Cond: ir.EVar("flag", ir.TBool(), sp),
+							Then: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprBreak, Value: unitExpr(), Span: sp}, Span: sp}},
+							Span: sp,
+						},
+					},
+					Body: cancelVar("tk"),
+					Type: ir.TUnit(), Span: sp,
+				},
+			},
+		})
+		if res, diags := ir.Verify(pBreakLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for ExprBreak leaking local linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: repeat loop local linear tk leaked on StmtContinue.
+		pContLeak := makeProg(ir.FuncDecl{
+			Name: "cont_leak", Params: []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtRepeat, MaxIters: 3, Span: sp,
+					Body: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+						{Kind: ir.StmtIf, Cond: ir.EVar("flag", ir.TBool(), sp), Then: []*ir.Stmt{{Kind: ir.StmtContinue, Span: sp}}, Span: sp},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					},
+				}},
+				Body: unitExpr(),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pContLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for StmtContinue leaking local linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: repeat consumes local tk before break AND preserves outer tk across break.
+		pBreakOK := makeProg(ir.FuncDecl{
+			Name:    "break_ok_with_outer",
+			Params:  []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}, {Name: "outer", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtRepeat, MaxIters: 3, Span: sp,
+					Body: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+						{
+							Kind: ir.StmtIf, Cond: ir.EVar("flag", ir.TBool(), sp),
+							Then: []*ir.Stmt{
+								{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+								{Kind: ir.StmtBreak, Span: sp},
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					},
+				}},
+				Body: cancelVar("outer"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pBreakOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid repeat break consuming local tk and keeping outer tk alive, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: labeled break 'outer skips outer loop's unconsumed local tk1.
+		pLabelLeak := makeProg(ir.FuncDecl{
+			Name: "label_break_leak", Params: []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtRepeat, Label: "outer", MaxIters: 2, Span: sp,
+					Body: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk1", Type: tkT, Value: reqTicket(), Span: sp},
+						{
+							Kind: ir.StmtRepeat, Label: "inner", MaxIters: 2, Span: sp,
+							Body: []*ir.Stmt{
+								{Kind: ir.StmtLet, Name: "tk2", Type: tkT, Value: reqTicket(), Span: sp},
+								{Kind: ir.StmtExpr, Expr: cancelVar("tk2"), Span: sp},
+								{Kind: ir.StmtIf, Cond: ir.EVar("flag", ir.TBool(), sp), Then: []*ir.Stmt{{Kind: ir.StmtBreak, Label: "outer", Span: sp}}, Span: sp},
+							},
+						},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk1"), Span: sp},
+					},
+				}},
+				Body: unitExpr(),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pLabelLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for labeled break 'outer leaking tk1, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Fold: fold_break leaking local tk rejected; consuming local tk before fold_break accepted.
+		xsT := ir.TSeq(ir.TInt64(), 0, 4)
+		pFoldLeak := makeProg(ir.FuncDecl{
+			Name: "fold_break_leak", Params: []ir.ParamDecl{{Name: "xs", Type: xsT, Span: sp}},
+			Return: ir.TInt64(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprFold, Target: ir.EVar("xs", xsT, sp), Init: ir.EInt(0, ir.TInt64(), sp),
+				ElemVar: "x", AccVar: "acc", MaxSteps: 4, Type: ir.TInt64(), Span: sp,
+				Step: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+						{
+							Kind: ir.StmtIf,
+							Cond: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpEq, Left: ir.EVar("x", ir.TInt64(), sp), Right: ir.EInt(0, ir.TInt64(), sp), Span: sp},
+							Then: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprFoldBreak, Value: ir.EVar("acc", ir.TInt64(), sp), Span: sp}, Span: sp}},
+							Span: sp,
+						},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					},
+					Body: &ir.Expr{Kind: ir.ExprFoldContinue, Value: ir.EVar("acc", ir.TInt64(), sp), Span: sp},
+					Type: ir.TNever(), Span: sp,
+				},
+			},
+		})
+		if res, diags := ir.Verify(pFoldLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for fold_break leaking local linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		pFoldOK := makeProg(ir.FuncDecl{
+			Name: "fold_break_ok", Params: []ir.ParamDecl{{Name: "xs", Type: xsT, Span: sp}},
+			Return: ir.TInt64(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprFold, Target: ir.EVar("xs", xsT, sp), Init: ir.EInt(0, ir.TInt64(), sp),
+				ElemVar: "x", AccVar: "acc", MaxSteps: 4, Type: ir.TInt64(), Span: sp,
+				Step: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+						{
+							Kind: ir.StmtIf,
+							Cond: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpEq, Left: ir.EVar("x", ir.TInt64(), sp), Right: ir.EInt(0, ir.TInt64(), sp), Span: sp},
+							Then: []*ir.Stmt{
+								{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+								{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprFoldBreak, Value: ir.EVar("acc", ir.TInt64(), sp), Span: sp}, Span: sp},
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					},
+					Body: &ir.Expr{Kind: ir.ExprFoldContinue, Value: ir.EVar("acc", ir.TInt64(), sp), Span: sp},
+					Type: ir.TNever(), Span: sp,
+				},
+			},
+		})
+		if res, diags := ir.Verify(pFoldOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid fold_break/fold_continue consuming local tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("retry_multi_attempt_rejects_outer_linear_and_single_attempt_allowed", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), "e")
+
+		// Rejected: MaxAttempts=2 consumes outer linear tk.
+		pRetryOuterBad := makeProg(ir.FuncDecl{
+			Name: "retry_outer_bad", Params: []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind:        ir.ExprRetry,
+				RetryPolicy: &ir.RetryPolicy{MaxAttempts: 2, IdempotentOnly: true, Backoff: ir.BackoffFixed},
+				Body:        cancelVar("tk"),
+				Type:        ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRetryOuterBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for retry(MaxAttempts=2) consuming outer linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: MaxAttempts=2 creates and consumes local tk inside retry; outer tk consumed outside.
+		pRetryLocalOK := makeProg(ir.FuncDecl{
+			Name: "retry_local_ok", Params: []ir.ParamDecl{{Name: "outer", Type: tkT, Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtExpr,
+					Expr: &ir.Expr{
+						Kind:        ir.ExprRetry,
+						RetryPolicy: &ir.RetryPolicy{MaxAttempts: 2, IdempotentOnly: true, Backoff: ir.BackoffFixed},
+						Body: &ir.Expr{
+							Kind:  ir.ExprBlock,
+							Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "local", Type: tkT, Value: reqTicket(), Span: sp}},
+							Body:  cancelVar("local"),
+							Type:  ir.TUnit(), Span: sp,
+						},
+						Type: ir.TUnit(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("outer"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRetryLocalOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid retry(MaxAttempts=2) consuming local tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: MaxAttempts=1 consumes outer linear tk once.
+		pRetrySingleOK := makeProg(ir.FuncDecl{
+			Name: "retry_single_ok", Params: []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind:        ir.ExprRetry,
+				RetryPolicy: &ir.RetryPolicy{MaxAttempts: 1, Backoff: ir.BackoffFixed},
+				Body:        cancelVar("tk"),
+				Type:        ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRetrySingleOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid retry(MaxAttempts=1) consuming outer tk once, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: MaxAttempts=1 consumes outer tk inside retry AND again after retry.
+		pRetrySingleDouble := makeProg(ir.FuncDecl{
+			Name: "retry_single_double", Params: []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtExpr,
+					Expr: &ir.Expr{
+						Kind:        ir.ExprRetry,
+						RetryPolicy: &ir.RetryPolicy{MaxAttempts: 1, Backoff: ir.BackoffFixed},
+						Body:        cancelVar("tk"),
+						Type:        ir.TUnit(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRetrySingleDouble); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double-use after retry(MaxAttempts=1), got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("match_and_select_guards_forbid_outer_linear_and_affine_consumption", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), "e")
+		chT := ir.TChannel(ir.TInt64(), 4)
+
+		// Rejected: match guard consumes outer linear tk.
+		pMatchLinearGuard := makeProg(ir.FuncDecl{
+			Name:    "match_guard_linear_bad",
+			Params:  []ir.ParamDecl{{Name: "x", Type: ir.TInt64(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprMatch, Value: ir.EVar("x", ir.TInt64(), sp),
+				Arms: []ir.MatchArm{
+					{Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EInt(0, ir.TInt64(), sp), Span: sp}, Guard: callSpend("tk"), Body: unitExpr(), Span: sp},
+					{Pattern: &ir.Pattern{Kind: ir.PatWildcard, Span: sp}, Body: cancelVar("tk"), Span: sp},
+				},
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pMatchLinearGuard); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for match guard consuming outer linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: match guard consumes outer affine af.
+		pMatchAffineGuard := makeProg(ir.FuncDecl{
+			Name:    "match_guard_affine_bad",
+			Params:  []ir.ParamDecl{{Name: "x", Type: ir.TInt64(), Span: sp}, {Name: "af", Type: afT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprMatch, Value: ir.EVar("x", ir.TInt64(), sp),
+				Arms: []ir.MatchArm{
+					{Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EInt(0, ir.TInt64(), sp), Span: sp}, Guard: callSpendAf("af"), Body: unitExpr(), Span: sp},
+					{Pattern: &ir.Pattern{Kind: ir.PatWildcard, Span: sp}, Body: unitExpr(), Span: sp},
+				},
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pMatchAffineGuard); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for match guard consuming outer affine af, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: match guard consumes pattern-bound linear binding t.
+		optTkT := ir.TOption(tkT)
+		pMatchPatLinearGuard := makeProg(ir.FuncDecl{
+			Name:    "match_guard_pat_linear_bad",
+			Params:  []ir.ParamDecl{{Name: "opt", Type: optTkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprMatch, Value: ir.EVar("opt", optTkT, sp),
+				Arms: []ir.MatchArm{
+					{
+						Pattern: &ir.Pattern{Kind: ir.PatSome, Sub: []*ir.Pattern{{Kind: ir.PatVar, Name: "t", Span: sp}}, Span: sp},
+						Guard:   callSpend("t"),
+						Body:    unitExpr(),
+						Span:    sp,
+					},
+					{
+						Pattern: &ir.Pattern{Kind: ir.PatSome, Sub: []*ir.Pattern{{Kind: ir.PatVar, Name: "t", Span: sp}}, Span: sp},
+						Body:    cancelVar("t"),
+						Span:    sp,
+					},
+					{Pattern: &ir.Pattern{Kind: ir.PatNone, Span: sp}, Body: unitExpr(), Span: sp},
+				},
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pMatchPatLinearGuard); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for match guard consuming pattern-bound linear t, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: match guard creates & consumes its own local linear binding, while arms consume outer tk.
+		pMatchGuardLocalOK := makeProg(ir.FuncDecl{
+			Name:    "match_guard_local_ok",
+			Params:  []ir.ParamDecl{{Name: "x", Type: ir.TInt64(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprMatch, Value: ir.EVar("x", ir.TInt64(), sp),
+				Arms: []ir.MatchArm{
+					{
+						Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EInt(0, ir.TInt64(), sp), Span: sp},
+						Guard: &ir.Expr{
+							Kind:  ir.ExprBlock,
+							Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "tmp", Type: tkT, Value: reqTicket(), Span: sp}},
+							Body:  callSpend("tmp"),
+							Type:  ir.TBool(), Span: sp,
+						},
+						Body: cancelVar("tk"),
+						Span: sp,
+					},
+					{Pattern: &ir.Pattern{Kind: ir.PatWildcard, Span: sp}, Body: cancelVar("tk"), Span: sp},
+				},
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pMatchGuardLocalOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid match guard consuming only guard-local linear tmp, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: select guard consumes outer linear tk.
+		pSelectGuardBad := makeProg(ir.FuncDecl{
+			Name:    "select_guard_linear_bad",
+			Params:  []ir.ParamDecl{{Name: "ch", Type: chT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprSelect,
+				SelectArms: []ir.SelectArm{{
+					Name: "a", Source: ir.EVar("ch", chT, sp), BindVar: "v",
+					Guard: callSpend("tk"), Body: unitExpr(), Span: sp,
+				}},
+				Else: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pSelectGuardBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for select guard consuming outer linear tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: select guard uses pure reusable predicate and both arm/else consume outer tk.
+		pSelectGuardOK := makeProg(ir.FuncDecl{
+			Name:    "select_guard_ok",
+			Params:  []ir.ParamDecl{{Name: "ch", Type: chT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprSelect,
+				SelectArms: []ir.SelectArm{{
+					Name: "a", Source: ir.EVar("ch", chT, sp), BindVar: "v",
+					Guard: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpGt, Left: ir.EVar("v", ir.TInt64(), sp), Right: ir.EInt(0, ir.TInt64(), sp), Span: sp},
+					Body:  cancelVar("tk"), Span: sp,
+				}},
+				Else: cancelVar("tk"),
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pSelectGuardOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid select with pure guard, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("short_circuit_and_or_linear_and_affine_branching", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait))
+		params := []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}}
+
+		// Rejected: flag && spend(tk) leaks tk when flag is false.
+		pAndBad := makeProg(ir.FuncDecl{
+			Name: "and_rhs_leak", Params: params, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpAnd, Left: ir.EVar("flag", ir.TBool(), sp), Right: callSpend("tk"), Type: ir.TBool(), Span: sp},
+		})
+		if res, diags := ir.Verify(pAndBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for flag && spend(tk), got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: flag || spend(tk) leaks tk when flag is true.
+		pOrBad := makeProg(ir.FuncDecl{
+			Name: "or_rhs_leak", Params: params, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpOr, Left: ir.EVar("flag", ir.TBool(), sp), Right: callSpend("tk"), Type: ir.TBool(), Span: sp},
+		})
+		if res, diags := ir.Verify(pOrBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for flag || spend(tk), got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: spend(tk) && flag consumes tk unconditionally on LHS.
+		pAndLHSOK := makeProg(ir.FuncDecl{
+			Name: "and_lhs_ok", Params: params, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpAnd, Left: callSpend("tk"), Right: ir.EVar("flag", ir.TBool(), sp), Type: ir.TBool(), Span: sp},
+		})
+		if res, diags := ir.Verify(pAndLHSOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid spend(tk) && flag, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: affine consumed once on RHS of && (0 or 1 times).
+		afParams := []ir.ParamDecl{{Name: "flag", Type: ir.TBool(), Span: sp}, {Name: "af", Type: afT, Span: sp}}
+		pAndAffineOK := makeProg(ir.FuncDecl{
+			Name: "and_affine_once_ok", Params: afParams, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpAnd, Left: ir.EVar("flag", ir.TBool(), sp), Right: callSpendAf("af"), Type: ir.TBool(), Span: sp},
+		})
+		if res, diags := ir.Verify(pAndAffineOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid flag && spend_af(af), got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: affine consumed on RHS of && then consumed again after &&.
+		pAndAffineDouble := makeProg(ir.FuncDecl{
+			Name: "and_affine_double_bad", Params: afParams, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind:  ir.ExprBlock,
+				Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "_", Value: &ir.Expr{Kind: ir.ExprBinary, BinOp: ir.OpAnd, Left: ir.EVar("flag", ir.TBool(), sp), Right: callSpendAf("af"), Type: ir.TBool(), Span: sp}, Span: sp}},
+				Body:  callSpendAf("af"),
+				Type:  ir.TBool(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pAndAffineDouble); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for second affine use after flag && spend_af(af), got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: RHS consumes tk and returns early, while short-circuit fallthrough consumes tk after &&.
+		pAndDivergeOK := makeProg(ir.FuncDecl{
+			Name: "and_rhs_diverge_ok", Params: params, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtLet, Name: "_",
+					Value: &ir.Expr{
+						Kind: ir.ExprBinary, BinOp: ir.OpAnd,
+						Left: ir.EVar("flag", ir.TBool(), sp),
+						Right: &ir.Expr{
+							Kind:  ir.ExprBlock,
+							Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+							Body:  &ir.Expr{Kind: ir.ExprReturn, Value: ir.EBool(true, sp), Span: sp},
+							Type:  ir.TNever(), Span: sp,
+						},
+						Type: ir.TBool(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: callSpend("tk"),
+				Type: ir.TBool(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pAndDivergeOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid diverging && RHS consuming tk before return + fallthrough spend(tk), got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("race_and_quorum_diverging_branches_preserve_post_checks", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), "e")
+		params := []ir.ParamDecl{{Name: "x", Type: ir.TInt64(), Span: sp}}
+		ret0 := &ir.Expr{Kind: ir.ExprReturn, Value: ir.EInt(0, ir.TInt64(), sp), Type: ir.TNever(), Span: sp}
+
+		// Rejected: race with one returning branch must still catch unconsumed tk declared afterward.
+		pRaceLeak := makeProg(ir.FuncDecl{
+			Name: "race_branch_ret_leak", Params: params, Return: ir.TInt64(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "v",
+						Value: &ir.Expr{
+							Kind: ir.ExprRace,
+							Branches: []ir.ConcurrentBranch{
+								{Name: "b", Expr: ir.EVar("x", ir.TInt64(), sp), Span: sp},
+								{Name: "a", Expr: ret0, Span: sp},
+							},
+							Type: ir.TInt64(), Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+				},
+				Body: ir.EVar("v", ir.TInt64(), sp),
+				Type: ir.TInt64(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRaceLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for unconsumed tk after race with returning branch, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: consuming tk before returning v passes.
+		pRaceOK := makeProg(ir.FuncDecl{
+			Name: "race_branch_ret_ok", Params: params, Return: ir.TInt64(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "v",
+						Value: &ir.Expr{
+							Kind: ir.ExprRace,
+							Branches: []ir.ConcurrentBranch{
+								{Name: "b", Expr: ir.EVar("x", ir.TInt64(), sp), Span: sp},
+								{Name: "a", Expr: ret0, Span: sp},
+							},
+							Type: ir.TInt64(), Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				},
+				Body: ir.EVar("v", ir.TInt64(), sp),
+				Type: ir.TInt64(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRaceOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid race with returning branch when tk is consumed, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: race where EVERY branch diverges sets diverged=true.
+		pRaceAllDiverge := makeProg(ir.FuncDecl{
+			Name: "race_all_diverge_ok", Params: params, Return: ir.TInt64(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprRace,
+				Branches: []ir.ConcurrentBranch{
+					{Name: "a", Expr: ret0, Span: sp},
+					{Name: "b", Expr: &ir.Expr{Kind: ir.ExprReturn, Value: ir.EInt(1, ir.TInt64(), sp), Type: ir.TNever(), Span: sp}, Span: sp},
+				},
+				Type: ir.TNever(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRaceAllDiverge); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid race where every branch returns, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: quorum with returning branch(es) NEVER suppresses post-quorum leak checks (even when Result wraps failure).
+		qResT := ir.TResult(ir.TSeq(ir.TInt64(), 1, 2), ir.TUtf8(0, 32))
+		qRetRes := &ir.Expr{
+			Kind: ir.ExprReturn,
+			Value: &ir.Expr{
+				Kind:  ir.ExprResultOk,
+				Value: &ir.Expr{Kind: ir.ExprSeqLit, Args: []*ir.Expr{ir.EInt(0, ir.TInt64(), sp)}, Type: ir.TSeq(ir.TInt64(), 1, 2), Span: sp},
+				Type:  qResT, Span: sp,
+			},
+			Type: ir.TNever(), Span: sp,
+		}
+		pQuorumLeak := makeProg(ir.FuncDecl{
+			Name: "quorum_branch_ret_leak", Params: params, Return: qResT, Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: qResT,
+						Value: &ir.Expr{
+							Kind: ir.ExprQuorum, Quorum: 1,
+							Branches: []ir.ConcurrentBranch{
+								{Name: "b", Expr: ir.EVar("x", ir.TInt64(), sp), Span: sp},
+								{Name: "a", Expr: qRetRes, Span: sp},
+							},
+							Type: qResT, Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+				},
+				Body: ir.EVar("q", qResT, sp),
+				Type: qResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pQuorumLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for unconsumed tk after quorum with returning branch, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected even if ALL quorum branches return (since Result quorum falls through with Result::Err).
+		pQuorumAllRetLeak := makeProg(ir.FuncDecl{
+			Name: "quorum_all_ret_leak", Params: params, Return: qResT, Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: qResT,
+						Value: &ir.Expr{
+							Kind: ir.ExprQuorum, Quorum: 1,
+							Branches: []ir.ConcurrentBranch{
+								{Name: "a", Expr: qRetRes, Span: sp},
+								{Name: "b", Expr: qRetRes, Span: sp},
+							},
+							Type: qResT, Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+				},
+				Body: ir.EVar("q", qResT, sp),
+				Type: qResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pQuorumAllRetLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for unconsumed tk after quorum where all branches return, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: quorum with returning branch + cancel(tk) passes.
+		pQuorumOK := makeProg(ir.FuncDecl{
+			Name: "quorum_branch_ret_ok", Params: params, Return: qResT, Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: qResT,
+						Value: &ir.Expr{
+							Kind: ir.ExprQuorum, Quorum: 1,
+							Branches: []ir.ConcurrentBranch{
+								{Name: "a", Expr: qRetRes, Span: sp},
+								{Name: "b", Expr: ir.EVar("x", ir.TInt64(), sp), Span: sp},
+							},
+							Type: qResT, Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				},
+				Body: ir.EVar("q", qResT, sp),
+				Type: qResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pQuorumOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid quorum with returning branch when tk is consumed, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: repeat loop with race/break in one branch still catches unconsumed tk later in loop.
+		pLoopRaceBreakLeak := makeProg(ir.FuncDecl{
+			Name: "repeat_race_break_leak", Params: params, Return: ir.TInt64(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprRepeat, MaxIters: 2, Type: ir.TInt64(), Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{
+							Kind: ir.StmtLet, Name: "v",
+							Value: &ir.Expr{
+								Kind: ir.ExprRace,
+								Branches: []ir.ConcurrentBranch{
+									{Name: "b", Expr: ir.EVar("x", ir.TInt64(), sp), Span: sp},
+									{Name: "a", Expr: &ir.Expr{Kind: ir.ExprBreak, Value: ir.EInt(0, ir.TInt64(), sp), Type: ir.TNever(), Span: sp}, Span: sp},
+								},
+								Type: ir.TInt64(), Span: sp,
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtLet, Name: "tk", Type: tkT, Value: reqTicket(), Span: sp},
+					},
+					Body: &ir.Expr{Kind: ir.ExprBreak, Value: ir.EVar("v", ir.TInt64(), sp), Type: ir.TNever(), Span: sp},
+					Type: ir.TNever(), Span: sp,
+				},
+			},
+		})
+		if res, diags := ir.Verify(pLoopRaceBreakLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for unconsumed tk after race with break in repeat loop, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Rejected: two race branches consuming the same outer linear tk still fails.
+		pRaceDoubleUse := makeProg(ir.FuncDecl{
+			Name: "race_double_use_bad", Params: []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprRace,
+				Branches: []ir.ConcurrentBranch{
+					{Name: "a", Expr: cancelVar("tk"), Span: sp},
+					{Name: "b", Expr: cancelVar("tk"), Span: sp},
+				},
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pRaceDoubleUse); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double consumption across race branches, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("multi_branch_race_and_quorum_reject_outer_linear_consumption", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), "e")
+		tkParam := []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}}
+		afParam := []ir.ParamDecl{{Name: "af", Type: afT, Span: sp}}
+
+		// Rejected: multi-branch race consuming outer linear tk in either branch order.
+		for _, tc := range []struct {
+			name     string
+			branches []ir.ConcurrentBranch
+		}{
+			{
+				name: "race_fast_unit_slow_cancel",
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: cancelVar("tk"), Span: sp},
+				},
+			},
+			{
+				name: "race_slow_cancel_fast_unit",
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: cancelVar("tk"), Span: sp},
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+				},
+			},
+			{
+				name: "race_shadow_after_outer_consume",
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{
+						Name: "slow",
+						Expr: &ir.Expr{
+							Kind: ir.ExprBlock,
+							Stmts: []*ir.Stmt{
+								{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+								{Kind: ir.StmtLet, Name: "tk", Type: ir.TInt64(), Value: ir.EInt(1, ir.TInt64(), sp), Span: sp},
+							},
+							Body: unitExpr(), Type: ir.TUnit(), Span: sp,
+						},
+						Span: sp,
+					},
+				},
+			},
+		} {
+			pRaceBad := makeProg(ir.FuncDecl{
+				Name: tc.name, Params: tkParam, Return: ir.TUnit(), Effects: effs, Span: sp,
+				Body: &ir.Expr{Kind: ir.ExprRace, Branches: tc.branches, Type: ir.TUnit(), Span: sp},
+			})
+			if res, diags := ir.Verify(pRaceBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for %s, got valid=%v diags=%v", tc.name, res.Valid, diags)
+			}
+		}
+
+		// Rejected: multi-branch quorum consuming outer linear tk in either branch order.
+		qUnitT := ir.TSeq(ir.TUnit(), 1, 2)
+		for _, tc := range []struct {
+			name     string
+			branches []ir.ConcurrentBranch
+		}{
+			{
+				name: "quorum_fast_unit_slow_cancel",
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: cancelVar("tk"), Span: sp},
+				},
+			},
+			{
+				name: "quorum_slow_cancel_fast_unit",
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: cancelVar("tk"), Span: sp},
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+				},
+			},
+		} {
+			pQuorumBad := makeProg(ir.FuncDecl{
+				Name: tc.name, Params: tkParam, Return: qUnitT, Effects: effs, Span: sp,
+				Body: &ir.Expr{Kind: ir.ExprQuorum, Quorum: 1, Branches: tc.branches, Type: qUnitT, Span: sp},
+			})
+			if res, diags := ir.Verify(pQuorumBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for %s, got valid=%v diags=%v", tc.name, res.Valid, diags)
+			}
+		}
+
+		// Accepted: single-branch non-diverging race and quorum may consume outer linear tk.
+		pSingleRaceOK := makeProg(ir.FuncDecl{
+			Name: "single_race_ok", Params: tkParam, Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind:     ir.ExprRace,
+				Branches: []ir.ConcurrentBranch{{Name: "only", Expr: cancelVar("tk"), Span: sp}},
+				Type:     ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pSingleRaceOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid single-branch non-diverging race consuming outer tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		pSingleQuorumOK := makeProg(ir.FuncDecl{
+			Name: "single_quorum_ok", Params: tkParam, Return: ir.TSeq(ir.TUnit(), 1, 1), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprQuorum, Quorum: 1,
+				Branches: []ir.ConcurrentBranch{{Name: "only", Expr: cancelVar("tk"), Span: sp}},
+				Type:     ir.TSeq(ir.TUnit(), 1, 1), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pSingleQuorumOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid single-branch non-diverging quorum consuming outer tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: multi-branch race consuming branch-local linear binding while outer tk is consumed afterward.
+		pMultiLocalOK := makeProg(ir.FuncDecl{
+			Name: "multi_race_local_ok", Params: tkParam, Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtLet, Name: "_",
+					Value: &ir.Expr{
+						Kind: ir.ExprRace,
+						Branches: []ir.ConcurrentBranch{
+							{Name: "fast", Expr: unitExpr(), Span: sp},
+							{
+								Name: "slow",
+								Expr: &ir.Expr{
+									Kind:  ir.ExprBlock,
+									Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "loc", Type: tkT, Value: reqTicket(), Span: sp}},
+									Body:  cancelVar("loc"), Type: ir.TUnit(), Span: sp,
+								},
+								Span: sp,
+							},
+						},
+						Type: ir.TUnit(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: cancelVar("tk"), Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pMultiLocalOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid multi-branch race with branch-local linear and post-race outer cancel, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Accepted: multi-branch race consuming outer UseAffine in one branch; rejected if consumed again afterward.
+		pAffineOnceOK := makeProg(ir.FuncDecl{
+			Name: "multi_race_affine_once_ok", Params: afParam, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprRace,
+				Branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: ir.EBool(true, sp), Span: sp},
+					{Name: "slow", Expr: callSpendAf("af"), Span: sp},
+				},
+				Type: ir.TBool(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pAffineOnceOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid multi-branch race consuming outer affine once, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		pAffineDoubleBad := makeProg(ir.FuncDecl{
+			Name: "multi_race_affine_post_use_bad", Params: afParam, Return: ir.TBool(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtLet, Name: "_",
+					Value: &ir.Expr{
+						Kind: ir.ExprRace,
+						Branches: []ir.ConcurrentBranch{
+							{Name: "fast", Expr: ir.EBool(true, sp), Span: sp},
+							{Name: "slow", Expr: callSpendAf("af"), Span: sp},
+						},
+						Type: ir.TBool(), Span: sp,
+					},
+					Span: sp,
+				}},
+				Body: callSpendAf("af"), Type: ir.TBool(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pAffineDoubleBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for reusing outer affine after multi-branch race, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("single_branch_diverging_quorum_outer_linear_and_affine", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), "e")
+		q1ResT := ir.TResult(ir.TSeq(ir.TInt64(), 1, 1), ir.TUtf8(0, 32))
+		q1Ret := &ir.Expr{
+			Kind: ir.ExprReturn,
+			Value: &ir.Expr{
+				Kind:  ir.ExprResultOk,
+				Value: &ir.Expr{Kind: ir.ExprSeqLit, Args: []*ir.Expr{ir.EInt(0, ir.TInt64(), sp)}, Type: ir.TSeq(ir.TInt64(), 1, 1), Span: sp},
+				Type:  q1ResT, Span: sp,
+			},
+			Type: ir.TNever(), Span: sp,
+		}
+		directCancelRet := &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}},
+			Body:  q1Ret,
+			Type:  ir.TNever(), Span: sp,
+		}
+		branchedCancelRet := &ir.Expr{
+			Kind: ir.ExprIf,
+			Cond: ir.EVar("c", ir.TBool(), sp),
+			Then: directCancelRet,
+			Else: directCancelRet,
+			Type: ir.TNever(), Span: sp,
+		}
+
+		// Direct diverging branch: double-consume after Result-typed single-branch quorum must fail; single-consume must pass.
+		pDirectDouble := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_direct_double_bad",
+			Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+						Value: &ir.Expr{Kind: ir.ExprQuorum, Quorum: 1, Branches: []ir.ConcurrentBranch{{Name: "only", Expr: directCancelRet, Span: sp}}, Type: q1ResT, Span: sp},
+						Span:  sp,
+					},
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pDirectDouble); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double-consume after single-branch diverging quorum, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		pDirectOK := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_direct_ok",
+			Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+					Value: &ir.Expr{Kind: ir.ExprQuorum, Quorum: 1, Branches: []ir.ConcurrentBranch{{Name: "only", Expr: directCancelRet, Span: sp}}, Type: q1ResT, Span: sp},
+					Span:  sp,
+				}},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pDirectOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid single-branch diverging quorum without second cancel, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Branched if/else where both arms cancel tk and return: double-consume after quorum must fail; single-consume must pass.
+		pBranchedDouble := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_branched_double_bad",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+						Value: &ir.Expr{Kind: ir.ExprQuorum, Quorum: 1, Branches: []ir.ConcurrentBranch{{Name: "only", Expr: branchedCancelRet, Span: sp}}, Type: q1ResT, Span: sp},
+						Span:  sp,
+					},
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pBranchedDouble); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for double-consume after branched diverging single-branch quorum, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		pBranchedOK := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_branched_ok",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+					Value: &ir.Expr{Kind: ir.ExprQuorum, Quorum: 1, Branches: []ir.ConcurrentBranch{{Name: "only", Expr: branchedCancelRet, Span: sp}}, Type: q1ResT, Span: sp},
+					Span:  sp,
+				}},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pBranchedOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid branched diverging single-branch quorum without second cancel, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Inside a repeat loop: single-branch quorum breaking out must NOT mark outer-loop tk (loopDepth=0) consumed.
+		pLoopOuterOK := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_loop_outer_ok",
+			Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtRepeat, MaxIters: 2, Span: sp,
+					Body: []*ir.Stmt{
+						{
+							Kind: ir.StmtLet, Name: "_", Type: q1ResT,
+							Value: &ir.Expr{
+								Kind: ir.ExprQuorum, Quorum: 1,
+								Branches: []ir.ConcurrentBranch{{Name: "only", Expr: &ir.Expr{Kind: ir.ExprBreak, Value: unitExpr(), Type: ir.TNever(), Span: sp}, Span: sp}},
+								Type:     q1ResT, Span: sp,
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtBreak, Span: sp},
+					},
+				}},
+				Body: cancelVar("tk"), Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pLoopOuterOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid repeat with single-branch quorum break leaving outer tk alive, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		pLoopOuterLeak := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_loop_outer_leak_bad",
+			Params:  []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TUnit(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtRepeat, MaxIters: 2, Span: sp,
+					Body: []*ir.Stmt{
+						{
+							Kind: ir.StmtLet, Name: "_", Type: q1ResT,
+							Value: &ir.Expr{
+								Kind: ir.ExprQuorum, Quorum: 1,
+								Branches: []ir.ConcurrentBranch{{Name: "only", Expr: &ir.Expr{Kind: ir.ExprBreak, Value: unitExpr(), Type: ir.TNever(), Span: sp}, Span: sp}},
+								Type:     q1ResT, Span: sp,
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtBreak, Span: sp},
+					},
+				}},
+				Body: unitExpr(), Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pLoopOuterLeak); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for leaked outer tk after repeat with single-branch quorum break, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Branched diverging single-branch quorum consuming outer UseAffine in diverging arms must reject post-quorum reuse.
+		spendAfRet := &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp}},
+			Body:  q1Ret,
+			Type:  ir.TNever(), Span: sp,
+		}
+		pBranchedAffineDouble := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_branched_affine_double_bad",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "af", Type: afT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+						Value: &ir.Expr{
+							Kind: ir.ExprQuorum, Quorum: 1,
+							Branches: []ir.ConcurrentBranch{{
+								Name: "only",
+								Expr: &ir.Expr{Kind: ir.ExprIf, Cond: ir.EVar("c", ir.TBool(), sp), Then: spendAfRet, Else: q1Ret, Type: ir.TNever(), Span: sp},
+								Span: sp,
+							}},
+							Type: q1ResT, Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+				},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pBranchedAffineDouble); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for reusing outer affine after branched diverging single-branch quorum, got valid=%v diags=%v", res.Valid, diags)
+		}
+	})
+
+	t.Run("multi_branch_race_quorum_mut_reassignment_linear_and_affine", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), "e")
+		reassignTk := &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtAssign, Name: "tk", Value: reqTicket(), Span: sp}},
+			Body:  unitExpr(), Type: ir.TUnit(), Span: sp,
+		}
+		qUnitT := ir.TSeq(ir.TUnit(), 1, 2)
+
+		// Negative: multi-branch race/quorum reassigning already-consumed mut UseLinear in both branch orders,
+		// with post-use, without post-use (leak), and with sibling read.
+		for _, tc := range []struct {
+			name     string
+			kind     ir.ExprKind
+			branches []ir.ConcurrentBranch
+			postExpr *ir.Expr
+		}{
+			{
+				name: "race_mut_linear_fast_then_slow_post_cancel",
+				kind: ir.ExprRace,
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: reassignTk, Span: sp},
+				},
+				postExpr: cancelVar("tk"),
+			},
+			{
+				name: "race_mut_linear_slow_then_fast_post_cancel",
+				kind: ir.ExprRace,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignTk, Span: sp},
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+				},
+				postExpr: cancelVar("tk"),
+			},
+			{
+				name: "race_mut_linear_slow_then_fast_sibling_cancel",
+				kind: ir.ExprRace,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignTk, Span: sp},
+					{Name: "fast", Expr: cancelVar("tk"), Span: sp},
+				},
+				postExpr: unitExpr(),
+			},
+			{
+				name: "race_mut_linear_no_post_cancel_leaks",
+				kind: ir.ExprRace,
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: reassignTk, Span: sp},
+				},
+				postExpr: unitExpr(),
+			},
+			{
+				name: "quorum_mut_linear_fast_then_slow_post_cancel",
+				kind: ir.ExprQuorum,
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: reassignTk, Span: sp},
+				},
+				postExpr: cancelVar("tk"),
+			},
+			{
+				name: "quorum_mut_linear_slow_then_fast_post_cancel",
+				kind: ir.ExprQuorum,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignTk, Span: sp},
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+				},
+				postExpr: cancelVar("tk"),
+			},
+			{
+				name: "quorum_mut_linear_slow_then_fast_sibling_cancel",
+				kind: ir.ExprQuorum,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignTk, Span: sp},
+					{Name: "fast", Expr: cancelVar("tk"), Span: sp},
+				},
+				postExpr: unitExpr(),
+			},
+		} {
+			concExpr := &ir.Expr{Kind: tc.kind, Branches: tc.branches, Type: ir.TUnit(), Span: sp}
+			if tc.kind == ir.ExprQuorum {
+				concExpr.Quorum = 1
+				concExpr.Type = qUnitT
+			}
+			pBad := makeProg(ir.FuncDecl{
+				Name: tc.name, Return: ir.TUnit(), Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Mutable: true, Type: tkT, Value: reqTicket(), Span: sp},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+						{Kind: ir.StmtLet, Name: "_", Value: concExpr, Span: sp},
+					},
+					Body: tc.postExpr, Type: ir.TUnit(), Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for %s, got valid=%v diags=%v", tc.name, res.Valid, diags)
+			}
+		}
+
+		// Positive: single-branch non-diverging race & quorum may reassign consumed mut UseLinear, then consume after.
+		for _, kind := range []ir.ExprKind{ir.ExprRace, ir.ExprQuorum} {
+			concExpr := &ir.Expr{Kind: kind, Branches: []ir.ConcurrentBranch{{Name: "only", Expr: reassignTk, Span: sp}}, Type: ir.TUnit(), Span: sp}
+			if kind == ir.ExprQuorum {
+				concExpr.Quorum = 1
+				concExpr.Type = ir.TSeq(ir.TUnit(), 1, 1)
+			}
+			pSingleOK := makeProg(ir.FuncDecl{
+				Name: "single_mut_reassign_ok_" + string(kind), Return: ir.TUnit(), Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Mutable: true, Type: tkT, Value: reqTicket(), Span: sp},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+						{Kind: ir.StmtLet, Name: "_", Value: concExpr, Span: sp},
+					},
+					Body: cancelVar("tk"), Type: ir.TUnit(), Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pSingleOK); !res.Valid || diags.HasErrors() {
+				t.Fatalf("expected valid single-branch %s mut reassignment, got valid=%v diags=%v", kind, res.Valid, diags)
+			}
+		}
+
+		// Positive: shadowing an already-consumed outer linear binding inside multi-branch race stays valid.
+		pShadowConsumedOK := makeProg(ir.FuncDecl{
+			Name: "multi_race_shadow_consumed_ok", Params: []ir.ParamDecl{{Name: "tk", Type: tkT, Span: sp}},
+			Return: ir.TUnit(), Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				},
+				Body: &ir.Expr{
+					Kind: ir.ExprRace,
+					Branches: []ir.ConcurrentBranch{
+						{Name: "fast", Expr: unitExpr(), Span: sp},
+						{
+							Name: "slow",
+							Expr: &ir.Expr{
+								Kind:  ir.ExprBlock,
+								Stmts: []*ir.Stmt{{Kind: ir.StmtLet, Name: "tk", Type: ir.TInt64(), Value: ir.EInt(1, ir.TInt64(), sp), Span: sp}},
+								Body:  unitExpr(), Type: ir.TUnit(), Span: sp,
+							},
+							Span: sp,
+						},
+					},
+					Type: ir.TUnit(), Span: sp,
+				},
+				Type: ir.TUnit(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pShadowConsumedOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid multi-branch race shadowing already-consumed tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Negative: multi-branch race/quorum reassigning already-consumed mut UseAffine must NOT clear consumed=true
+		// for sibling branches or post-expr reads (both branch orders).
+		afParams := []ir.ParamDecl{{Name: "a1", Type: afT, Span: sp}, {Name: "a2", Type: afT, Span: sp}}
+		reassignAf := &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtAssign, Name: "af", Value: ir.EVar("a2", afT, sp), Span: sp}},
+			Body:  unitExpr(), Type: ir.TUnit(), Span: sp,
+		}
+		spendAfUnit := &ir.Expr{
+			Kind:  ir.ExprBlock,
+			Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp}},
+			Body:  unitExpr(), Type: ir.TUnit(), Span: sp,
+		}
+		for _, tc := range []struct {
+			name     string
+			kind     ir.ExprKind
+			branches []ir.ConcurrentBranch
+			postExpr *ir.Expr
+		}{
+			{
+				name: "race_mut_affine_fast_then_slow_post_use",
+				kind: ir.ExprRace,
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: reassignAf, Span: sp},
+				},
+				postExpr: spendAfUnit,
+			},
+			{
+				name: "race_mut_affine_slow_then_fast_post_use",
+				kind: ir.ExprRace,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignAf, Span: sp},
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+				},
+				postExpr: spendAfUnit,
+			},
+			{
+				name: "race_mut_affine_slow_then_fast_sibling_use",
+				kind: ir.ExprRace,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignAf, Span: sp},
+					{Name: "fast", Expr: spendAfUnit, Span: sp},
+				},
+				postExpr: unitExpr(),
+			},
+			{
+				name: "quorum_mut_affine_fast_then_slow_post_use",
+				kind: ir.ExprQuorum,
+				branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: reassignAf, Span: sp},
+				},
+				postExpr: spendAfUnit,
+			},
+			{
+				name: "quorum_mut_affine_slow_then_fast_post_use",
+				kind: ir.ExprQuorum,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignAf, Span: sp},
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+				},
+				postExpr: spendAfUnit,
+			},
+			{
+				name: "quorum_mut_affine_slow_then_fast_sibling_use",
+				kind: ir.ExprQuorum,
+				branches: []ir.ConcurrentBranch{
+					{Name: "slow", Expr: reassignAf, Span: sp},
+					{Name: "fast", Expr: spendAfUnit, Span: sp},
+				},
+				postExpr: unitExpr(),
+			},
+		} {
+			concExpr := &ir.Expr{Kind: tc.kind, Branches: tc.branches, Type: ir.TUnit(), Span: sp}
+			if tc.kind == ir.ExprQuorum {
+				concExpr.Quorum = 1
+				concExpr.Type = qUnitT
+			}
+			pAfBad := makeProg(ir.FuncDecl{
+				Name: tc.name, Params: afParams, Return: ir.TUnit(), Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "af", Mutable: true, Type: afT, Value: ir.EVar("a1", afT, sp), Span: sp},
+						{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+						{Kind: ir.StmtLet, Name: "_", Value: concExpr, Span: sp},
+					},
+					Body: tc.postExpr, Type: ir.TUnit(), Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pAfBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for %s, got valid=%v diags=%v", tc.name, res.Valid, diags)
+			}
+		}
+
+		// Negative (Hole #3): reassigning outer mut UseAffine inside multi-branch race/quorum is rejected even without post-use.
+		for _, kind := range []ir.ExprKind{ir.ExprRace, ir.ExprQuorum} {
+			concExpr := &ir.Expr{
+				Kind: kind,
+				Branches: []ir.ConcurrentBranch{
+					{Name: "fast", Expr: unitExpr(), Span: sp},
+					{Name: "slow", Expr: reassignAf, Span: sp},
+				},
+				Type: ir.TUnit(), Span: sp,
+			}
+			if kind == ir.ExprQuorum {
+				concExpr.Quorum = 1
+				concExpr.Type = qUnitT
+			}
+			pAfReassignBad := makeProg(ir.FuncDecl{
+				Name: "multi_" + string(kind) + "_mut_affine_reassign_no_post_use_bad", Params: afParams, Return: ir.TUnit(), Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "af", Mutable: true, Type: afT, Value: ir.EVar("a1", afT, sp), Span: sp},
+						{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+						{Kind: ir.StmtLet, Name: "_", Value: concExpr, Span: sp},
+					},
+					Body: unitExpr(), Type: ir.TUnit(), Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pAfReassignBad); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for multi-branch %s outer mut affine reassignment, got valid=%v diags=%v", kind, res.Valid, diags)
+			}
+		}
+
+		// Positive: single-branch race & quorum may reassign outer mut UseAffine (both consumed and unconsumed roundtrip).
+		for _, kind := range []ir.ExprKind{ir.ExprRace, ir.ExprQuorum} {
+			concExpr := &ir.Expr{Kind: kind, Branches: []ir.ConcurrentBranch{{Name: "only", Expr: reassignAf, Span: sp}}, Type: ir.TUnit(), Span: sp}
+			if kind == ir.ExprQuorum {
+				concExpr.Quorum = 1
+				concExpr.Type = ir.TSeq(ir.TUnit(), 1, 1)
+			}
+			pSingleAfOK := makeProg(ir.FuncDecl{
+				Name: "single_" + string(kind) + "_mut_affine_reassign_ok", Params: afParams, Return: ir.TUnit(), Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "af", Mutable: true, Type: afT, Value: ir.EVar("a1", afT, sp), Span: sp},
+						{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+						{Kind: ir.StmtLet, Name: "_", Value: concExpr, Span: sp},
+					},
+					Body: spendAfUnit, Type: ir.TUnit(), Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pSingleAfOK); !res.Valid || diags.HasErrors() {
+				t.Fatalf("expected valid single-branch %s mut affine reassignment, got valid=%v diags=%v", kind, res.Valid, diags)
+			}
+		}
+	})
+
+	t.Run("gen2_diverging_match_select_concurrent_and_roundtrip_mut", func(t *testing.T) {
+		effs := ir.NewEffectRow(string(ir.EffAwait), string(ir.EffClock), "e")
+		q1ResT := ir.TResult(ir.TSeq(ir.TInt64(), 1, 1), ir.TUtf8(0, 32))
+		q2ResT := ir.TResult(ir.TSeq(ir.TInt64(), 1, 2), ir.TUtf8(0, 32))
+		chT := ir.TChannel(ir.TInt64(), 4)
+		retOk := func(resT *ir.Type, v int64) *ir.Expr {
+			seqT := resT.Elem
+			return &ir.Expr{
+				Kind: ir.ExprReturn,
+				Value: &ir.Expr{
+					Kind:  ir.ExprResultOk,
+					Value: &ir.Expr{Kind: ir.ExprSeqLit, Args: []*ir.Expr{ir.EInt(v, ir.TInt64(), sp)}, Type: seqT, Span: sp},
+					Type:  resT, Span: sp,
+				},
+				Type: ir.TNever(), Span: sp,
+			}
+		}
+		retInt := func(v int64) *ir.Expr {
+			return &ir.Expr{Kind: ir.ExprReturn, Value: ir.EInt(v, ir.TInt64(), sp), Type: ir.TNever(), Span: sp}
+		}
+		spendAfThen := func(body *ir.Expr) *ir.Expr {
+			return &ir.Expr{
+				Kind:  ir.ExprBlock,
+				Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp}},
+				Body:  body, Type: body.Type, Span: sp,
+			}
+		}
+		cancelTkThen := func(name string, body *ir.Expr) *ir.Expr {
+			return &ir.Expr{
+				Kind:  ir.ExprBlock,
+				Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar(name), Span: sp}},
+				Body:  body, Type: body.Type, Span: sp,
+			}
+		}
+
+		// Hole #1: All-diverging ExprMatch & ExprSelect consuming outer UseAffine inside single-branch Result quorum
+		// must propagate consumption so post-quorum reuse is rejected.
+		allDivMatch := &ir.Expr{
+			Kind:   ir.ExprMatch,
+			Target: ir.EVar("c", ir.TBool(), sp),
+			Arms: []ir.MatchArm{
+				{Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EBool(true, sp), Span: sp}, Body: spendAfThen(retOk(q1ResT, 1)), Span: sp},
+				{Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EBool(false, sp), Span: sp}, Body: retOk(q1ResT, 2), Span: sp},
+			},
+			Type: ir.TNever(), Span: sp,
+		}
+		allDivSelect := &ir.Expr{
+			Kind: ir.ExprSelect,
+			SelectArms: []ir.SelectArm{
+				{Name: "a", Source: ir.EVar("ch", chT, sp), BindVar: "v", Body: spendAfThen(retOk(q1ResT, 1)), Span: sp},
+			},
+			Else: retOk(q1ResT, 2),
+			Type: ir.TNever(), Span: sp,
+		}
+		for _, tc := range []struct {
+			name string
+			body *ir.Expr
+		}{
+			{"single_quorum_all_div_match_affine_post_use_bad", allDivMatch},
+			{"single_quorum_all_div_select_affine_post_use_bad", allDivSelect},
+		} {
+			p := makeProg(ir.FuncDecl{
+				Name:    tc.name,
+				Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "ch", Type: chT, Span: sp}, {Name: "af", Type: afT, Span: sp}},
+				Return:  q1ResT,
+				Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{
+							Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+							Value: &ir.Expr{
+								Kind:     ir.ExprQuorum,
+								Quorum:   1,
+								Branches: []ir.ConcurrentBranch{{Name: "only", Expr: tc.body, Span: sp}},
+								Type:     q1ResT, Span: sp,
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+					},
+					Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(p); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for %s, got valid=%v diags=%v", tc.name, res.Valid, diags)
+			}
+		}
+
+		// Hole #1 (unreachable StmtAssign after return inside single-branch Result quorum must NOT clear consumed).
+		pUnreachReassign := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_unreachable_assign_after_return_bad",
+			Params:  []ir.ParamDecl{{Name: "a1", Type: afT, Span: sp}, {Name: "a2", Type: afT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{Kind: ir.StmtLet, Name: "af", Mutable: true, Type: afT, Value: ir.EVar("a1", afT, sp), Span: sp},
+					{
+						Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+						Value: &ir.Expr{
+							Kind:   ir.ExprQuorum,
+							Quorum: 1,
+							Branches: []ir.ConcurrentBranch{{
+								Name: "only",
+								Expr: &ir.Expr{
+									Kind: ir.ExprBlock,
+									Stmts: []*ir.Stmt{
+										{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+										{Kind: ir.StmtReturn, Value: retOk(q1ResT, 1).Value, Span: sp},
+										{Kind: ir.StmtAssign, Name: "af", Value: ir.EVar("a2", afT, sp), Span: sp},
+									},
+									Body: ir.EInt(0, ir.TInt64(), sp), Type: ir.TInt64(), Span: sp,
+								},
+								Span: sp,
+							}},
+							Type: q1ResT, Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+				},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pUnreachReassign); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for unreachable StmtAssign after return inside quorum, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Hole #2: Mixed diverging/non-diverging ExprIf, StmtIf, ExprMatch, ExprSelect, OpAnd, and ExprDeadline(Else)
+		// inside single-branch Result quorum, multi-branch quorum, and multi-branch race must reject outer UseLinear/UseAffine.
+		makeMixedLinear := func(kind string, ret *ir.Expr) *ir.Expr {
+			switch kind {
+			case "expr_if":
+				return &ir.Expr{Kind: ir.ExprIf, Cond: ir.EVar("c", ir.TBool(), sp), Then: cancelTkThen("tk", ret), Else: ir.EInt(7, ir.TInt64(), sp), Type: ir.TInt64(), Span: sp}
+			case "stmt_if":
+				return &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{{
+						Kind: ir.StmtIf, Cond: ir.EVar("c", ir.TBool(), sp),
+						Then: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp}, {Kind: ir.StmtReturn, Value: ret.Value, Span: sp}},
+						Span: sp,
+					}},
+					Body: ir.EInt(7, ir.TInt64(), sp), Type: ir.TInt64(), Span: sp,
+				}
+			case "match":
+				return &ir.Expr{
+					Kind:   ir.ExprMatch,
+					Target: ir.EVar("c", ir.TBool(), sp),
+					Arms: []ir.MatchArm{
+						{Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EBool(true, sp), Span: sp}, Body: cancelTkThen("tk", ret), Span: sp},
+						{Pattern: &ir.Pattern{Kind: ir.PatConst, Const: ir.EBool(false, sp), Span: sp}, Body: ir.EInt(7, ir.TInt64(), sp), Span: sp},
+					},
+					Type: ir.TInt64(), Span: sp,
+				}
+			case "select":
+				return &ir.Expr{
+					Kind: ir.ExprSelect,
+					SelectArms: []ir.SelectArm{
+						{Name: "a", Source: ir.EVar("ch", chT, sp), BindVar: "v", Body: cancelTkThen("tk", ret), Span: sp},
+					},
+					Else: ir.EInt(7, ir.TInt64(), sp),
+					Type: ir.TInt64(), Span: sp,
+				}
+			case "short_circuit_and":
+				return &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{{
+						Kind: ir.StmtLet, Name: "_",
+						Value: ir.EBinary(ir.OpAnd, ir.EVar("c", ir.TBool(), sp), cancelTkThen("tk", ret), ir.TBool(), sp),
+						Span:  sp,
+					}},
+					Body: ir.EInt(7, ir.TInt64(), sp), Type: ir.TInt64(), Span: sp,
+				}
+			default: // deadline_else
+				return &ir.Expr{
+					Kind:  ir.ExprDeadline,
+					Value: &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstDuration, IntVal: 10, TimeUnit: ir.TimeMS, Type: ir.TDuration(ir.TimeMS), Span: sp},
+					Body:  cancelTkThen("tk", ret),
+					Else:  ir.EInt(7, ir.TInt64(), sp),
+					Type:  ir.TInt64(), Span: sp,
+				}
+			}
+		}
+
+		for _, shape := range []string{"expr_if", "stmt_if", "match", "select", "short_circuit_and", "deadline_else"} {
+			// Single-branch Result quorum + post-quorum cancel(tk)
+			pSingleQ := makeProg(ir.FuncDecl{
+				Name:    "single_quorum_mixed_" + shape + "_linear_bad",
+				Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "ch", Type: chT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+				Return:  q1ResT,
+				Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{
+							Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+							Value: &ir.Expr{
+								Kind:     ir.ExprQuorum,
+								Quorum:   1,
+								Branches: []ir.ConcurrentBranch{{Name: "only", Expr: makeMixedLinear(shape, retOk(q1ResT, 1)), Span: sp}},
+								Type:     q1ResT, Span: sp,
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					},
+					Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pSingleQ); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for single-branch quorum mixed %s linear, got valid=%v diags=%v", shape, res.Valid, diags)
+			}
+
+			// Multi-branch race + post-race cancel(tk)
+			pMultiRace := makeProg(ir.FuncDecl{
+				Name:    "multi_race_mixed_" + shape + "_linear_bad",
+				Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "ch", Type: chT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+				Return:  ir.TInt64(),
+				Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{
+							Kind: ir.StmtLet, Name: "r", Type: ir.TInt64(),
+							Value: &ir.Expr{
+								Kind: ir.ExprRace,
+								Branches: []ir.ConcurrentBranch{
+									{Name: "a", Expr: makeMixedLinear(shape, retInt(1)), Span: sp},
+									{Name: "b", Expr: ir.EInt(2, ir.TInt64(), sp), Span: sp},
+								},
+								Type: ir.TInt64(), Span: sp,
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					},
+					Body: ir.EVar("r", ir.TInt64(), sp), Type: ir.TInt64(), Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pMultiRace); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for multi-branch race mixed %s linear, got valid=%v diags=%v", shape, res.Valid, diags)
+			}
+
+			// Multi-branch quorum + post-quorum cancel(tk)
+			pMultiQ := makeProg(ir.FuncDecl{
+				Name:    "multi_quorum_mixed_" + shape + "_linear_bad",
+				Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "ch", Type: chT, Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+				Return:  q2ResT,
+				Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{
+							Kind: ir.StmtLet, Name: "q", Type: q2ResT,
+							Value: &ir.Expr{
+								Kind:   ir.ExprQuorum,
+								Quorum: 1,
+								Branches: []ir.ConcurrentBranch{
+									{Name: "a", Expr: makeMixedLinear(shape, retOk(q2ResT, 1)), Span: sp},
+									{Name: "b", Expr: ir.EInt(2, ir.TInt64(), sp), Span: sp},
+								},
+								Type: q2ResT, Span: sp,
+							},
+							Span: sp,
+						},
+						{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+					},
+					Body: ir.EVar("q", q2ResT, sp), Type: q2ResT, Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pMultiQ); res.Valid || !diags.HasCode(ir.ErrUse) {
+				t.Fatalf("expected F5-USE for multi-branch quorum mixed %s linear, got valid=%v diags=%v", shape, res.Valid, diags)
+			}
+		}
+
+		// Hole #2 (UseAffine): mixed diverging/non-diverging inside single-branch Result quorum & multi-branch race -> post-reuse rejected.
+		mixedAfIf := &ir.Expr{Kind: ir.ExprIf, Cond: ir.EVar("c", ir.TBool(), sp), Then: spendAfThen(retOk(q1ResT, 1)), Else: ir.EInt(7, ir.TInt64(), sp), Type: ir.TInt64(), Span: sp}
+		pMixedAfSingleQ := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_mixed_if_affine_post_use_bad",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "af", Type: afT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+						Value: &ir.Expr{
+							Kind:     ir.ExprQuorum,
+							Quorum:   1,
+							Branches: []ir.ConcurrentBranch{{Name: "only", Expr: mixedAfIf, Span: sp}},
+							Type:     q1ResT, Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+				},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pMixedAfSingleQ); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for single-branch quorum mixed if affine post-use, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Hole #2 (nested single-branch race INSIDE single-branch Result quorum inherits outer concurrent scope).
+		pNestedSingleRaceInQuorum := makeProg(ir.FuncDecl{
+			Name:    "quorum_containing_single_race_mixed_affine_bad",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "af", Type: afT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "q", Type: q1ResT,
+						Value: &ir.Expr{
+							Kind:   ir.ExprQuorum,
+							Quorum: 1,
+							Branches: []ir.ConcurrentBranch{{
+								Name: "q_only",
+								Expr: &ir.Expr{
+									Kind:     ir.ExprRace,
+									Branches: []ir.ConcurrentBranch{{Name: "r_only", Expr: mixedAfIf, Span: sp}},
+									Type:     ir.TInt64(), Span: sp,
+								},
+								Span: sp,
+							}},
+							Type: q1ResT, Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+				},
+				Body: ir.EVar("q", q1ResT, sp), Type: q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pNestedSingleRaceInQuorum); res.Valid || !diags.HasCode(ir.ErrUse) {
+			t.Fatalf("expected F5-USE for single-branch race nested inside quorum mixed affine, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Hole #2 (Positive): standalone single-branch race mixed diverging/non-diverging + post-race cancel(tk) stays VALID (matches eval).
+		pSingleRaceMixedOK := makeProg(ir.FuncDecl{
+			Name:    "single_race_mixed_if_linear_ok",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  ir.TInt64(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{
+						Kind: ir.StmtLet, Name: "r", Type: ir.TInt64(),
+						Value: &ir.Expr{
+							Kind:     ir.ExprRace,
+							Branches: []ir.ConcurrentBranch{{Name: "only", Expr: makeMixedLinear("expr_if", retInt(10)), Span: sp}},
+							Type:     ir.TInt64(), Span: sp,
+						},
+						Span: sp,
+					},
+					{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				},
+				Body: ir.EVar("r", ir.TInt64(), sp), Type: ir.TInt64(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pSingleRaceMixedOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid standalone single-branch race mixed if linear, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Hole #2 (Positive): branch-local UseLinear mixed diverging/non-diverging inside multi-branch race & quorum stays VALID.
+		localMixedBody := &ir.Expr{
+			Kind: ir.ExprBlock,
+			Stmts: []*ir.Stmt{
+				{Kind: ir.StmtLet, Name: "loc", Type: tkT, Value: reqTicket(), Span: sp},
+				{
+					Kind: ir.StmtIf, Cond: ir.EVar("c", ir.TBool(), sp),
+					Then: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: cancelVar("loc"), Span: sp}, {Kind: ir.StmtReturn, Value: ir.EInt(10, ir.TInt64(), sp), Span: sp}},
+					Span: sp,
+				},
+				{Kind: ir.StmtExpr, Expr: cancelVar("loc"), Span: sp},
+			},
+			Body: ir.EInt(20, ir.TInt64(), sp), Type: ir.TInt64(), Span: sp,
+		}
+		pLocalMixedRaceOK := makeProg(ir.FuncDecl{
+			Name:    "multi_race_branch_local_mixed_if_linear_ok",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}},
+			Return:  ir.TInt64(),
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind: ir.ExprRace,
+				Branches: []ir.ConcurrentBranch{
+					{Name: "a", Expr: localMixedBody, Span: sp},
+					{Name: "b", Expr: ir.EInt(30, ir.TInt64(), sp), Span: sp},
+				},
+				Type: ir.TInt64(), Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pLocalMixedRaceOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid multi-branch race branch-local mixed if linear, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Hole #2 (Positive): single-branch Result quorum where BOTH diverging and live arms consume outer UseLinear stays VALID.
+		bothConsumeIf := &ir.Expr{
+			Kind: ir.ExprIf,
+			Cond: ir.EVar("c", ir.TBool(), sp),
+			Then: cancelTkThen("tk", retOk(q1ResT, 1)),
+			Else: cancelTkThen("tk", ir.EInt(2, ir.TInt64(), sp)),
+			Type: ir.TInt64(), Span: sp,
+		}
+		pSingleQBothOK := makeProg(ir.FuncDecl{
+			Name:    "single_quorum_both_arms_consume_linear_ok",
+			Params:  []ir.ParamDecl{{Name: "c", Type: ir.TBool(), Span: sp}, {Name: "tk", Type: tkT, Span: sp}},
+			Return:  q1ResT,
+			Effects: effs, Span: sp,
+			Body: &ir.Expr{
+				Kind:     ir.ExprQuorum,
+				Quorum:   1,
+				Branches: []ir.ConcurrentBranch{{Name: "only", Expr: bothConsumeIf, Span: sp}},
+				Type:     q1ResT, Span: sp,
+			},
+		})
+		if res, diags := ir.Verify(pSingleQBothOK); !res.Valid || diags.HasErrors() {
+			t.Fatalf("expected valid single-branch quorum when both diverging and live arms consume outer tk, got valid=%v diags=%v", res.Valid, diags)
+		}
+
+		// Hole #3: Unconsumed mut UseLinear & UseAffine false->true->false roundtrip inside multi-branch race/quorum MUST reject.
+		roundtripTk := &ir.Expr{
+			Kind: ir.ExprBlock,
+			Stmts: []*ir.Stmt{
+				{Kind: ir.StmtExpr, Expr: cancelVar("tk"), Span: sp},
+				{Kind: ir.StmtAssign, Name: "tk", Value: reqTicket(), Span: sp},
+			},
+			Body: unitExpr(), Type: ir.TUnit(), Span: sp,
+		}
+		roundtripAf := &ir.Expr{
+			Kind: ir.ExprBlock,
+			Stmts: []*ir.Stmt{
+				{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp},
+				{Kind: ir.StmtAssign, Name: "af", Value: ir.EVar("a2", afT, sp), Span: sp},
+			},
+			Body: unitExpr(), Type: ir.TUnit(), Span: sp,
+		}
+		qUnitT := ir.TSeq(ir.TUnit(), 1, 2)
+		for _, kind := range []ir.ExprKind{ir.ExprRace, ir.ExprQuorum} {
+			for _, rev := range []bool{false, true} {
+				branchesTk := []ir.ConcurrentBranch{{Name: "a", Expr: roundtripTk, Span: sp}, {Name: "b", Expr: unitExpr(), Span: sp}}
+				branchesAf := []ir.ConcurrentBranch{{Name: "a", Expr: roundtripAf, Span: sp}, {Name: "b", Expr: unitExpr(), Span: sp}}
+				if rev {
+					branchesTk = []ir.ConcurrentBranch{{Name: "b", Expr: unitExpr(), Span: sp}, {Name: "a", Expr: roundtripTk, Span: sp}}
+					branchesAf = []ir.ConcurrentBranch{{Name: "b", Expr: unitExpr(), Span: sp}, {Name: "a", Expr: roundtripAf, Span: sp}}
+				}
+				concTk := &ir.Expr{Kind: kind, Branches: branchesTk, Type: ir.TUnit(), Span: sp}
+				concAf := &ir.Expr{Kind: kind, Branches: branchesAf, Type: ir.TUnit(), Span: sp}
+				if kind == ir.ExprQuorum {
+					concTk.Quorum, concTk.Type = 1, qUnitT
+					concAf.Quorum, concAf.Type = 1, qUnitT
+				}
+				pTkRT := makeProg(ir.FuncDecl{
+					Name: "multi_roundtrip_tk_bad", Return: ir.TUnit(), Effects: effs, Span: sp,
+					Body: &ir.Expr{
+						Kind: ir.ExprBlock,
+						Stmts: []*ir.Stmt{
+							{Kind: ir.StmtLet, Name: "tk", Mutable: true, Type: tkT, Value: reqTicket(), Span: sp},
+							{Kind: ir.StmtLet, Name: "_", Value: concTk, Span: sp},
+						},
+						Body: cancelVar("tk"), Type: ir.TUnit(), Span: sp,
+					},
+				})
+				if res, diags := ir.Verify(pTkRT); res.Valid || !diags.HasCode(ir.ErrUse) {
+					t.Fatalf("expected F5-USE for multi-branch %s (rev=%v) unconsumed mut linear roundtrip, got valid=%v diags=%v", kind, rev, res.Valid, diags)
+				}
+
+				pAfRT := makeProg(ir.FuncDecl{
+					Name: "multi_roundtrip_af_bad", Params: []ir.ParamDecl{{Name: "a1", Type: afT, Span: sp}, {Name: "a2", Type: afT, Span: sp}},
+					Return: ir.TUnit(), Effects: effs, Span: sp,
+					Body: &ir.Expr{
+						Kind: ir.ExprBlock,
+						Stmts: []*ir.Stmt{
+							{Kind: ir.StmtLet, Name: "af", Mutable: true, Type: afT, Value: ir.EVar("a1", afT, sp), Span: sp},
+							{Kind: ir.StmtLet, Name: "_", Value: concAf, Span: sp},
+						},
+						Body: &ir.Expr{Kind: ir.ExprBlock, Stmts: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: callSpendAf("af"), Span: sp}}, Body: unitExpr(), Type: ir.TUnit(), Span: sp},
+						Type: ir.TUnit(), Span: sp,
+					},
+				})
+				if res, diags := ir.Verify(pAfRT); res.Valid || !diags.HasCode(ir.ErrUse) {
+					t.Fatalf("expected F5-USE for multi-branch %s (rev=%v) unconsumed mut affine roundtrip, got valid=%v diags=%v", kind, rev, res.Valid, diags)
+				}
+			}
+
+			// Positive: single-branch roundtrip AND branch-local mut roundtrip inside multi-branch stay VALID.
+			singleRT := &ir.Expr{Kind: kind, Branches: []ir.ConcurrentBranch{{Name: "only", Expr: roundtripTk, Span: sp}}, Type: ir.TUnit(), Span: sp}
+			if kind == ir.ExprQuorum {
+				singleRT.Quorum, singleRT.Type = 1, ir.TSeq(ir.TUnit(), 1, 1)
+			}
+			pSingleRTOK := makeProg(ir.FuncDecl{
+				Name: "single_roundtrip_tk_ok", Return: ir.TUnit(), Effects: effs, Span: sp,
+				Body: &ir.Expr{
+					Kind: ir.ExprBlock,
+					Stmts: []*ir.Stmt{
+						{Kind: ir.StmtLet, Name: "tk", Mutable: true, Type: tkT, Value: reqTicket(), Span: sp},
+						{Kind: ir.StmtLet, Name: "_", Value: singleRT, Span: sp},
+					},
+					Body: cancelVar("tk"), Type: ir.TUnit(), Span: sp,
+				},
+			})
+			if res, diags := ir.Verify(pSingleRTOK); !res.Valid || diags.HasErrors() {
+				t.Fatalf("expected valid single-branch %s mut linear roundtrip, got valid=%v diags=%v", kind, res.Valid, diags)
+			}
+
+			localRT := &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{
+					{Kind: ir.StmtLet, Name: "loc", Mutable: true, Type: tkT, Value: reqTicket(), Span: sp},
+					{Kind: ir.StmtExpr, Expr: cancelVar("loc"), Span: sp},
+					{Kind: ir.StmtAssign, Name: "loc", Value: reqTicket(), Span: sp},
+					{Kind: ir.StmtExpr, Expr: cancelVar("loc"), Span: sp},
+				},
+				Body: unitExpr(), Type: ir.TUnit(), Span: sp,
+			}
+			multiLocalRT := &ir.Expr{
+				Kind:     kind,
+				Branches: []ir.ConcurrentBranch{{Name: "a", Expr: localRT, Span: sp}, {Name: "b", Expr: unitExpr(), Span: sp}},
+				Type:     ir.TUnit(), Span: sp,
+			}
+			if kind == ir.ExprQuorum {
+				multiLocalRT.Quorum, multiLocalRT.Type = 1, qUnitT
+			}
+			pMultiLocalRTOK := makeProg(ir.FuncDecl{
+				Name: "multi_local_roundtrip_tk_ok", Return: multiLocalRT.Type, Effects: effs, Span: sp,
+				Body: multiLocalRT,
+			})
+			if res, diags := ir.Verify(pMultiLocalRTOK); !res.Valid || diags.HasErrors() {
+				t.Fatalf("expected valid multi-branch %s branch-local mut linear roundtrip, got valid=%v diags=%v", kind, res.Valid, diags)
+			}
+		}
+	})
+}

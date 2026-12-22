@@ -545,9 +545,11 @@ func (fm *formatter) writeUIDecl(u UIDecl) {
 }
 
 func (fm *formatter) writeVNode(vn *VNodeDecl) {
-	if vn == nil {
+	if vn == nil || fm.depth >= maxFormatDepth {
 		return
 	}
+	fm.depth++
+	defer func() { fm.depth-- }()
 	switch vn.Kind {
 	case ir.VNodeText:
 		fm.line("text %s", strconv.Quote(vn.Text))

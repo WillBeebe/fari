@@ -647,6 +647,10 @@ func (vs *verifyState) checkJsonOpExpr(ctx *checkCtx, e *Expr) *Type {
 			vs.addDiag(NewDiag(ErrType, e.Span, "json_decode must return Result<T,E>, got %s", e.Type))
 			return nil
 		}
+		if rOk := vs.resolveType(res.Elem); rOk != nil && rOk.Kind == TypeNever {
+			vs.addDiag(NewDiag(ErrType, e.Span, "json_decode target type cannot be Never"))
+			return nil
+		}
 		if serOK, reason := IsSerializable(vs.prog, res.Elem); !serOK {
 			vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_decode target type is not serializable: %s", reason))
 			return nil
@@ -688,6 +692,12 @@ func (vs *verifyState) checkJsonOpExpr(ctx *checkCtx, e *Expr) *Type {
 			if res.Kind != TypeJsonPresence {
 				vs.addDiag(NewDiag(ErrType, e.Span, "json_presence_of must return JsonPresence<T>, got %s", e.Type))
 				return nil
+			}
+			if res.Elem != nil {
+				if serOK, reason := IsSerializable(vs.prog, res.Elem); !serOK {
+					vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_presence_of element type is not serializable: %s", reason))
+					return nil
+				}
 			}
 			return e.Type
 		}
@@ -862,6 +872,9 @@ func (vs *verifyState) checkTimeOpExpr(ctx *checkCtx, e *Expr) *Type {
 				vs.addDiag(NewDiag(ErrUnit, e.Span, "duration_div unit mismatch: Duration<%s> vs Duration<%s>", r0.Unit, r1.Unit))
 				return nil
 			}
+			if exprs[1].Kind == ExprConst && exprs[1].ConstKind == ConstDuration && exprs[1].IntVal == 0 {
+				vs.addDiag(NewDiag(ErrBound, exprs[1].Span, "constant division by zero in duration_div"))
+			}
 			return TInt64()
 		}
 		vs.addDiag(NewDiag(ErrType, exprs[1].Span, "duration_div divisor must be integer or Duration, got %s", types[1]))
@@ -892,6 +905,10 @@ func (vs *verifyState) checkTimeOpExpr(ctx *checkCtx, e *Expr) *Type {
 				}
 				return TDuration(rt.Unit)
 			}
+		}
+		if !e.TimeUnit.Valid() {
+			vs.addDiag(NewDiag(ErrUnit, e.Span, "duration_to_unit requires explicit target TimeUnit (ns|us|ms|s) when returning Int64"))
+			return nil
 		}
 		return TInt64()
 	case DurationFromUnit:
@@ -952,9 +969,17 @@ func (vs *verifyState) checkCallExpr(ctx *checkCtx, e *Expr) *Type {
 	} else {
 		for i, a := range e.Args {
 			at := argTypes[i]
-			if a != nil && at != nil && callee.Params[i].Type != nil && !vs.exprFitsType(a, at, callee.Params[i].Type) {
+			if a != nil && (callee.Params[i].Type == nil || (at != nil && !vs.exprFitsType(a, at, callee.Params[i].Type))) {
+				expStr := "<nil>"
+				if callee.Params[i].Type != nil {
+					expStr = callee.Params[i].Type.String()
+				}
+				infStr := "<nil>"
+				if at != nil {
+					infStr = at.String()
+				}
 				vs.addDiag(NewDiag(ErrType, a.Span, "argument %d (%s) to %s type mismatch", i, callee.Params[i].Name, callee.Name).
-					WithExpectedInferred(callee.Params[i].Type.String(), at.String()))
+					WithExpectedInferred(expStr, infStr))
 			}
 		}
 	}
@@ -1126,9 +1151,17 @@ func (vs *verifyState) checkCallClosureExpr(ctx *checkCtx, e *Expr) *Type {
 	} else {
 		for i, a := range e.Args {
 			at := argTypes[i]
-			if a != nil && at != nil && rct.Params[i] != nil && !vs.exprFitsType(a, at, rct.Params[i]) {
+			if a != nil && (rct.Params[i] == nil || (at != nil && !vs.exprFitsType(a, at, rct.Params[i]))) {
+				expStr := "<nil>"
+				if rct.Params[i] != nil {
+					expStr = rct.Params[i].String()
+				}
+				infStr := "<nil>"
+				if at != nil {
+					infStr = at.String()
+				}
 				vs.addDiag(NewDiag(ErrType, a.Span, "call_closure argument %d type mismatch", i).
-					WithExpectedInferred(rct.Params[i].String(), at.String()))
+					WithExpectedInferred(expStr, infStr))
 			}
 		}
 	}
