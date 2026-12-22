@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -216,9 +217,7 @@ func runGoQuorumOrch(t *testing.T, goOut *emitgo.Output, dir string) canonicalQu
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/quorumrunner\n\ngo 1.26.0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeStandaloneGoMod(t, dir, "example.com/quorumrunner")
 	if err := os.WriteFile(filepath.Join(pkgDir, "quorumorch.go"), goOut.Code, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -409,16 +408,10 @@ func main() {
 		t.Fatal(err)
 	}
 
-	vetCmd := exec.Command("go", "vet", "./...")
-	vetCmd.Dir = dir
-	vetCmd.Env = append(os.Environ(), "GOPROXY=off")
-	if out, err := vetCmd.CombinedOutput(); err != nil {
+	if out, err := runOfflineGo(dir, "vet", "./..."); err != nil {
 		t.Fatalf("go vet emitted quorum_orch failed: %v\n%s", err, out)
 	}
-	runCmd := exec.Command("go", "run", "-race", ".")
-	runCmd.Dir = dir
-	runCmd.Env = append(os.Environ(), "GOPROXY=off")
-	raw, err := runCmd.CombinedOutput()
+	raw, err := runOfflineGo(dir, "run", "-race", ".")
 	if err != nil {
 		t.Fatalf("go run quorumrunner failed: %v\n%s", err, raw)
 	}
@@ -444,92 +437,156 @@ func runOTPQuorumOrch(t *testing.T, otpOut *emitotp.Output, dir string) canonica
 -export([run/0]).
 
 run() ->
-    %% 1. Compiled P3 2-of-3 quorum function f_vote_quorum_2of3/3 (live OTP processes!).
+    %% 1. Compiled P3 2-of-3 RPC quorum function f_vote_quorum_2of3_rpc/3 with live host effect handler:
+    %% w1 (0ms) and w2 (15ms) settle {10, 20}, cancelling slow w3 (250ms).
     R1 = #{worker_id => 1, delta => 10, fail => false},
     R2 = #{worker_id => 2, delta => 20, fail => false},
     R3 = #{worker_id => 3, delta => 30, fail => false},
-    {ok, AnswersFn} = quorum_orch:f_vote_quorum_2of3(R1, R2, R3),
+    RPC2of3Handler = fun(quorum_branch_rpc, Req) ->
+        WId = maps:get(worker_id, Req),
+        Delta = maps:get(delta, Req),
+        case maps:get(fail, Req, false) of
+            true -> erlang:error({rpc_failed, WId});
+            false ->
+                case WId of
+                    1 -> ok;
+                    2 -> timer:sleep(15);
+                    _ -> timer:sleep(250)
+                end,
+                #{worker_id => WId, total => Delta, processed => 1}
+        end
+    end,
+    {ok, AnswersFn} = quorum_orch:with_effect_handler(RPC2of3Handler, [<<"quorum.worker.rpc">>], fun() ->
+        quorum_orch:f_vote_quorum_2of3_rpc(R1, R2, R3)
+    end),
     true = (length(AnswersFn) =:= 2),
 
-    %% 2. Insufficient quorum (2 fail) returns {err, quorum_failed}.
-    InsuffRes = quorum_orch:f_vote_quorum_2of3(R1, R2#{fail := true}, R3#{fail := true}),
+    %% 2. Insufficient quorum (2 fail) returns {err, _} on both RPC and pure 2-of-3 functions.
+    InsuffRes = quorum_orch:with_effect_handler(RPC2of3Handler, [<<"quorum.worker.rpc">>], fun() ->
+        quorum_orch:f_vote_quorum_2of3_rpc(R1, R2#{fail := true}, R3#{fail := true})
+    end),
     {err, _} = InsuffRes,
-    InsuffOk = (element(1, InsuffRes) =:= err),
+    InsuffPure = quorum_orch:f_vote_quorum_2of3(R1, R2#{fail := true}, R3#{fail := true}),
+    {err, _} = InsuffPure,
+    InsuffOk = (element(1, InsuffRes) =:= err andalso element(1, InsuffPure) =:= err),
 
-    %% 3. Live gen_server + OTP supervisor step-by-step:
-    %% Start supervisor QuorumPool at Epoch 1 -> verify workers w1, w2, w3 started -> crash w1 -> restarted!
+    %% 3. Live gen_server + OTP supervisor step-by-step with isolated per-child epochs:
     {ok, SupPid} = quorum_orch_sup:start_link(1),
     Children1 = quorum_orch_sup:child_pids(SupPid),
     true = (length(Children1) =:= 3),
     {w1, W1Pid1} = lists:keyfind(w1, 1, Children1),
+    {w2, W2Pid} = lists:keyfind(w2, 1, Children1),
+    {w3, W3Pid} = lists:keyfind(w3, 1, Children1),
 
-    %% Check 2-of-3 quorum_dispatch, exact 4-ticket ceiling (4th accepted, 5th rejected with ticket_budget_exhausted), and late 3rd reply ignored after quorum settled.
-    {reply, {ok, QDisp}} = quorum_orch:quorum_dispatch(W1Pid1, 2, [<<"w1">>, <<"w2">>, <<"w3">>]),
+    {ok, W1Stats1} = quorum_orch:stats(W1Pid1),
+    InitEpoch = maps:get(epoch, W1Stats1),
+    1 = InitEpoch,
+
+    %% Consecutive state-changing vote turns on supervised w1 before crash + rejection hygiene:
+    {reply, {ok, #{status := <<"accepted">>, receipt := 1, revision := 1, epoch := 1,
+                   reply_value := #{worker_id := 1, total := 10, processed := 1},
+                   app_state := #{total := 10, processed := 1}}}} =
+        quorum_orch:request(W1Pid1, #{op => submit, handler => vote, sender => <<"orch">>, seq => 1,
+                                      payload => #{worker_id => 1, delta => 10, fail => false}}, 5000),
+    {reply, {ok, #{status := <<"accepted">>, receipt := 2, revision := 2, epoch := 1,
+                   reply_value := #{worker_id := 1, total := 25, processed := 2},
+                   app_state := #{total := 25, processed := 2}}}} =
+        quorum_orch:request(W1Pid1, #{op => submit, handler => vote, sender => <<"orch">>, seq => 2,
+                                      payload => #{worker_id => 1, delta => 15, fail => false}}, 5000),
+    {reply, {ok, #{status := <<"rejected">>, reason := <<"unknown_handler">>, receipt := 2,
+                   revision := 2, app_state := #{total := 25, processed := 2}}}} =
+        quorum_orch:request(W1Pid1, #{op => submit, handler => unknown_op, sender => <<"orch">>, seq => 3,
+                                      payload => #{worker_id => 1, delta => 99, fail => false}}, 5000),
+    {reply, {ok, #{status := <<"late">>, reason := <<"duplicate_seq">>, receipt := 2}}} =
+        quorum_orch:request(W1Pid1, #{op => submit, handler => vote, sender => <<"orch">>, seq => 1,
+                                      payload => #{worker_id => 1, delta => 99, fail => false}}, 5000),
+
+    %% Trigger real crash via compute_vote divide-by-zero (fail => true); supervisor restarts w1 at epoch 2
+    %% while sibling children w2 and w3 preserve epoch 1.
+    _ = (catch quorum_orch:request(W1Pid1, #{op => submit, handler => vote, sender => <<"orch">>, seq => 3,
+                                             payload => #{worker_id => 1, delta => 5, fail => true}}, 5000)),
+    wait_restart(SupPid, W1Pid1, 100),
+    {ok, W1Pid2, RestartEpoch} = quorum_orch:worker(SupPid, w1),
+    2 = RestartEpoch,
+    {ok, W2Pid, 1} = quorum_orch:worker(SupPid, w2),
+    {ok, W3Pid, 1} = quorum_orch:worker(SupPid, w3),
+
+    %% Restarted w1 starts clean; stale-epoch turn rejected without mutation; consecutive post-restart turns accumulate state.
+    {reply, {ok, StaleRep}} = quorum_orch:request(W1Pid2, #{op => submit, handler => vote, epoch => InitEpoch,
+                                                            sender => <<"orch">>, seq => 1,
+                                                            payload => #{worker_id => 1, delta => 99, fail => false}}, 5000),
+    StaleOk = (maps:get(status, StaleRep) =:= <<"late">> andalso maps:get(reason, StaleRep) =:= <<"stale_epoch">>
+               andalso maps:get(app_state, maps:get(state, StaleRep, StaleRep), #{total => 0, processed => 0}) =:= #{total => 0, processed => 0}),
+    true = StaleOk,
+    {ok, #{app_state := #{total := 0, processed := 0}, receipt := 0}} = quorum_orch:stats(W1Pid2),
+
+    {reply, {ok, FreshRep}} = quorum_orch:request(W1Pid2, #{op => submit, handler => vote, sender => <<"orch">>, seq => 1,
+                                                            payload => #{worker_id => 1, delta => 42, fail => false}}, 5000),
+    #{status := <<"accepted">>, effect := <<"handle">>, receipt := 1, revision := 1, epoch := 2,
+      reply_value := #{worker_id := 1, total := 42, processed := 1},
+      app_state := #{total := 42, processed := 1}} = FreshRep,
+    FreshTotal = maps:get(total, maps:get(reply_value, FreshRep)),
+    42 = FreshTotal,
+
+    {reply, {ok, #{status := <<"accepted">>, receipt := 2, revision := 2, epoch := 2,
+                   reply_value := #{worker_id := 1, total := 50, processed := 2},
+                   app_state := #{total := 50, processed := 2}}}} =
+        quorum_orch:request(W1Pid2, #{op => submit, handler => vote, sender => <<"orch">>, seq => 2,
+                                      payload => #{worker_id => 1, delta => 8, fail => false}}, 5000),
+
+    %% Real supervised mailbox_limit = 2 saturation on w2 with genuine consecutive vote turns (no compensate workaround!):
+    ok = sys:suspend(W2Pid),
+    Tk1 = quorum_orch:send_request(W2Pid, #{op => submit, handler => vote, sender => <<"mb">>, seq => 1,
+                                            payload => #{worker_id => 2, delta => 2, fail => false}}),
+    true = (Tk1 =/= {error, overloaded}),
+    Tk2 = quorum_orch:send_request(W2Pid, #{op => submit, handler => vote, sender => <<"mb">>, seq => 2,
+                                            payload => #{worker_id => 2, delta => 3, fail => false}}),
+    true = (Tk2 =/= {error, overloaded}),
+    Tk3 = quorum_orch:send_request(W2Pid, #{op => submit, handler => vote, sender => <<"mb">>, seq => 3,
+                                            payload => #{worker_id => 2, delta => 4, fail => false}}),
+    MailboxOk = (Tk3 =:= {error, overloaded}),
+    true = MailboxOk,
+    ok = sys:resume(W2Pid),
+    {reply, {ok, #{status := <<"accepted">>, reply_value := #{worker_id := 2, total := 2, processed := 1},
+                   app_state := #{total := 2, processed := 1}}}} = gen_server:receive_response(Tk1, 5000),
+    {reply, {ok, #{status := <<"accepted">>, reply_value := #{worker_id := 2, total := 5, processed := 2},
+                   app_state := #{total := 5, processed := 2}}}} = gen_server:receive_response(Tk2, 5000),
+    {ok, #{app_state := #{total := 5, processed := 2}}} = quorum_orch:stats(W2Pid),
+
+    %% Actor 2-of-3 quorum_dispatch + late 3rd reply ignored cleanly on w3:
+    {reply, {ok, QDisp}} = quorum_orch:quorum_dispatch(W3Pid, 2, [<<"w1">>, <<"w2">>, <<"w3">>]),
     <<"waiting">> = maps:get(status, QDisp),
-    [T1, T2, T3] = maps:get(ticket_ids, QDisp),
-
-    %% Exact boundary check for max_pending_tickets=4: 4th pending ticket is accepted, 5th is rejected!
-    {reply, {ok, Q4}} = quorum_orch:quorum_dispatch(W1Pid1, 1, [<<"w4">>]),
-    <<"waiting">> = maps:get(status, Q4),
-    [T4] = maps:get(ticket_ids, Q4),
-    {reply, {ok, QCap}} = quorum_orch:quorum_dispatch(W1Pid1, 1, [<<"w5">>]),
-    TicketOk = (maps:get(status, QCap) =:= <<"rejected">> andalso maps:get(reason, QCap) =:= <<"ticket_budget_exhausted">>),
-    true = TicketOk,
-    {reply, {ok, Rpl4}} = quorum_orch:worker_reply(W1Pid1, T4, 1),
-    <<"final">> = maps:get(status, Rpl4),
-
-    {reply, {ok, Rpl1}} = quorum_orch:worker_reply(W1Pid1, T1, 10),
-    <<"waiting">> = maps:get(status, Rpl1),
-    {reply, {ok, Rpl2}} = quorum_orch:worker_reply(W1Pid1, T2, 20),
-    <<"final">> = maps:get(status, Rpl2),
-    <<"quorum_settled">> = maps:get(effect, Rpl2),
-
-    %% Late 3rd reply is cleanly retired/ignored without mutating settled outcome!
-    {reply, {ok, Rpl3}} = quorum_orch:worker_reply(W1Pid1, T3, 30),
+    [QT1, QT2, QT3] = maps:get(ticket_ids, QDisp),
+    {reply, {ok, #{status := <<"waiting">>}}} = quorum_orch:worker_reply(W3Pid, QT1, 10),
+    {reply, {ok, #{status := <<"final">>, effect := <<"quorum_settled">>}}} = quorum_orch:worker_reply(W3Pid, QT2, 20),
+    {reply, {ok, Rpl3}} = quorum_orch:worker_reply(W3Pid, QT3, 30),
     LateReason = maps:get(reason, Rpl3),
     LateOk = (maps:get(status, Rpl3) =:= <<"late">> andalso (LateReason =:= <<"retired_ticket">> orelse LateReason =:= <<"quorum_already_settled">>)),
     true = LateOk,
 
-    %% Mailbox capacity limit (2): start_link(1) WITHOUT overriding mailbox_limit, enqueue 2 while suspended, assert 3rd returns {error, overloaded}!
-    {ok, CapWorker} = quorum_orch:start_link(1),
-    ok = sys:suspend(CapWorker),
-    Tk1 = quorum_orch:send_request(CapWorker, #{op => submit, handler => vote, sender => <<"client">>, seq => 1, payload => #{worker_id => 2, delta => 1, fail => false}}),
-    true = (Tk1 =/= {error, overloaded}),
-    Tk2 = quorum_orch:send_request(CapWorker, #{op => compensate, action => <<"audit">>, arg => 2}),
-    true = (Tk2 =/= {error, overloaded}),
-    Tk3 = quorum_orch:send_request(CapWorker, #{op => submit, handler => vote, sender => <<"client">>, seq => 2, payload => #{worker_id => 2, delta => 3, fail => false}}),
-    MailboxOk = (Tk3 =:= {error, overloaded}),
-    true = MailboxOk,
-    ok = sys:resume(CapWorker),
-    {reply, {ok, CapRep1}} = gen_server:receive_response(Tk1, 5000),
-    <<"accepted">> = maps:get(status, CapRep1),
-    {reply, {ok, CapRep2}} = gen_server:receive_response(Tk2, 5000),
-    <<"compensated">> = maps:get(status, CapRep2),
-    quorum_orch:stop(CapWorker),
+    %% 4. Real P2 StateMachine (step_ticket_sm + MaxPendingTickets = 4 ceiling + resume_vote continuation):
+    {ok, SmPid} = quorum_orch:with_effect_handler(
+        fun(quorum_branch_rpc, _Req) -> timer:sleep(300), #{worker_id => 1, total => 1, processed => 1} end,
+        [<<"quorum.worker.rpc">>],
+        fun() -> quorum_orch:start_link(1) end),
+    {reply, {ok, #{status := <<"accepted">>, app_state := #{total := 1, processed := 1}}}} =
+        quorum_orch:request(SmPid, #{op => step, payload => #{worker_id => 1, delta => 1, fail => false}}, 5000),
+    {reply, {ok, #{status := <<"accepted">>, app_state := #{total := 3, processed := 2}}}} =
+        quorum_orch:request(SmPid, #{op => step, payload => #{worker_id => 1, delta => 2, fail => false}}, 5000),
+    {reply, {ok, #{status := <<"accepted">>, app_state := #{total := 6, processed := 3}}}} =
+        quorum_orch:request(SmPid, #{op => step, payload => #{worker_id => 1, delta => 3, fail => false}}, 5000),
+    {reply, {ok, #{status := <<"accepted">>, app_state := #{total := 10, processed := 4}}}} =
+        quorum_orch:request(SmPid, #{op => step, payload => #{worker_id => 1, delta => 4, fail => false}}, 5000),
+    {reply, {ok, SmCap}} = quorum_orch:request(SmPid, #{op => step, payload => #{worker_id => 1, delta => 5, fail => false}}, 5000),
+    TicketOk = (maps:get(status, SmCap) =:= <<"rejected">> andalso maps:get(reason, SmCap) =:= <<"ticket_budget_exhausted">>
+                andalso maps:get(active_tickets, SmCap, 0) =:= 4
+                andalso maps:get(app_state, SmCap) =:= #{total => 10, processed => 4}),
+    true = TicketOk,
+    {ok, 42} = quorum_orch:resume(SmPid, <<"resume_vote">>, #{total => 10}, #{worker_id => 1, total => 32, processed => 1}),
+    ok = quorum_orch:stop(SmPid),
 
-    %% Supervisor crash/restart with fresh epoch + stale epoch turn rejection:
-    {ok, W1Stats1} = quorum_orch:stats(W1Pid1),
-    InitEpoch = maps:get(epoch, W1Stats1),
-    erlang:exit(W1Pid1, kill),
-    wait_restart(SupPid, W1Pid1, 100),
-    {ok, W1Pid2, RestartEpoch} = quorum_orch:worker(SupPid, w1),
-    true = (RestartEpoch > InitEpoch),
-
-    %% Stale epoch turn rejected without mutating state; fresh epoch turn succeeds (42)!
-    {reply, {ok, StaleRep}} = quorum_orch:request(W1Pid2, #{op => turn, epoch => InitEpoch}, 5000),
-    StaleOk = (maps:get(status, StaleRep) =:= <<"late">> andalso maps:get(reason, StaleRep) =:= <<"stale_epoch">>),
-    true = StaleOk,
-
-    {reply, {ok, FreshRep}} = quorum_orch:request(W1Pid2, #{op => submit, handler => vote, sender => <<"orch">>, seq => 1, payload => #{worker_id => 1, delta => 42, fail => false}}, 5000),
-    <<"accepted">> = maps:get(status, FreshRep),
-    <<"handle">> = maps:get(effect, FreshRep),
-    ReplyTuple = maps:get(reply, FreshRep),
-    {NewStateMap, ReplyRec} = ReplyTuple,
-    42 = maps:get(total, NewStateMap),
-    FreshTotal = maps:get(total, ReplyRec),
-    true = (FreshTotal =:= 42),
     VotedSum = quorum_orch:f_sum_quorum_votes(AnswersFn),
-    true = (VotedSum >= 30),
+    30 = VotedSum,
 
     unlink(SupPid),
     exit(SupPid, shutdown),
@@ -634,12 +691,13 @@ func TestQuorumOrchEvalGoOTPParity(t *testing.T) {
 	otpRep := runOTPQuorumOrch(t, otpOut, otpDir)
 
 	norm := func(r canonicalQuorumStepReport) canonicalQuorumStepReport {
-		// Branch completion order across concurrent Go/OTP 2-of-3 quorum can settle {10,20}, {10,30}, or {20,30};
-		// OTP multi-child startup advances shared atomic epoch seed across initial children while still guaranteeing
-		// RestartedEpoch > InitialEpoch after worker crash/restart. Verify those invariants explicitly below.
-		r.CollectedValues = nil
-		r.InitialEpoch = 0
-		r.RestartedEpoch = 0
+		// Concurrent Go/OTP 2-of-3 quorum branches {10,20} may complete in [10,20] or [20,10] arrival order;
+		// sort deterministically without masking missing/wrong values or epochs.
+		if len(r.CollectedValues) > 0 {
+			cp := append([]int64(nil), r.CollectedValues...)
+			sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+			r.CollectedValues = cp
+		}
 		return r
 	}
 	if !reflect.DeepEqual(norm(evalRep), norm(goRep)) || !reflect.DeepEqual(norm(evalRep), norm(otpRep)) {
@@ -649,8 +707,8 @@ func TestQuorumOrchEvalGoOTPParity(t *testing.T) {
 		if !r.QuorumReached || !r.LateThirdIgnored || !r.InsufficientFailsOK || !r.StaleEpochRejected || !r.MailboxExhausted || !r.TicketBudgetExhausted || r.FreshEpochRecoveredVal != 42 {
 			t.Fatalf("%s failed required invariant check: %+v", name, r)
 		}
-		if r.InitialEpoch == 0 || r.RestartedEpoch <= r.InitialEpoch {
-			t.Fatalf("%s invalid epoch progression: init=%d restart=%d", name, r.InitialEpoch, r.RestartedEpoch)
+		if r.InitialEpoch != 1 || r.RestartedEpoch != 2 {
+			t.Fatalf("%s invalid epoch progression: init=%d restart=%d (want 1->2)", name, r.InitialEpoch, r.RestartedEpoch)
 		}
 		if len(r.CollectedValues) != 2 {
 			t.Fatalf("%s expected 2 quorum replies, got %v", name, r.CollectedValues)
@@ -659,7 +717,7 @@ func TestQuorumOrchEvalGoOTPParity(t *testing.T) {
 	for _, pair := range []struct {
 		name string
 		vals []int64
-	}{{"eval", evalRep.CollectedValues}, {"go", goRep.CollectedValues}} {
+	}{{"eval", evalRep.CollectedValues}, {"go", goRep.CollectedValues}, {"otp", otpRep.CollectedValues}} {
 		if !((pair.vals[0] == 10 && pair.vals[1] == 20) || (pair.vals[0] == 20 && pair.vals[1] == 10)) {
 			t.Fatalf("expected {10, 20} quorum values on %s (worker 3 cancelled), got %v", pair.name, pair.vals)
 		}

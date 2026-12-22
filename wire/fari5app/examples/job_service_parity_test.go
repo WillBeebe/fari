@@ -95,19 +95,13 @@ func TestJobServiceFormatAdmitAndProfilesDualHostParity(t *testing.T) {
 		t.Fatalf("profiles.Generate failed: %v", diags)
 	}
 	modDir := t.TempDir()
-	goMod := "module example.com/jobsvcexample\n\ngo 1.24.0\n"
-	if err := os.WriteFile(filepath.Join(modDir, "go.mod"), []byte(goMod), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeStandaloneGoMod(t, modDir, "example.com/jobsvcexample")
 	if err := bundle.WriteToDir(modDir); err != nil {
 		t.Fatalf("WriteToDir: %v", err)
 	}
 
 	// Verify zero non-stdlib / zero Nexum dependencies.
-	depsCmd := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}\t{{.Standard}}", ".")
-	depsCmd.Dir = modDir
-	depsCmd.Env = append(os.Environ(), "GOPROXY=off")
-	depsOut, err := depsCmd.CombinedOutput()
+	depsOut, err := runOfflineGo(modDir, "list", "-deps", "-f", "{{.ImportPath}}\t{{.Standard}}", ".")
 	if err != nil {
 		t.Fatalf("go list -deps failed: %v\n%s", err, depsOut)
 	}
@@ -136,17 +130,11 @@ func TestJobServiceFormatAdmitAndProfilesDualHostParity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vetCmd := exec.Command("go", "vet", "./...")
-	vetCmd.Dir = modDir
-	vetCmd.Env = append(os.Environ(), "GOPROXY=off")
-	if vetOut, err := vetCmd.CombinedOutput(); err != nil {
+	if vetOut, err := runOfflineGo(modDir, "vet", "./..."); err != nil {
 		t.Fatalf("generated module go vet failed: %v\n%s", err, vetOut)
 	}
 
-	testCmd := exec.Command("go", "test", "-v", "-race", "-count=1", "./...")
-	testCmd.Dir = modDir
-	testCmd.Env = append(os.Environ(), "GOPROXY=off")
-	testOut, err := testCmd.CombinedOutput()
+	testOut, err := runOfflineGo(modDir, "test", "-v", "-race", "-count=1", "./...")
 	if err != nil {
 		t.Fatalf("generated module go test -race failed: %v\n%s", err, testOut)
 	}

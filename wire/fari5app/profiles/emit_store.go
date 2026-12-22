@@ -19,24 +19,7 @@ func (c *emitContext) emitStoreGo() ([]byte, error) {
 	copy(stores, c.prog.Stores)
 	sort.Slice(stores, func(i, j int) bool { return stores[i].Name < stores[j].Name })
 
-	needsFmt := false
-	for _, st := range stores {
-		for _, ent := range st.Entities {
-			if c.goTypeExpr(ent.KeyType) != "string" {
-				needsFmt = true
-				break
-			}
-		}
-	}
-
-	b.WriteString("import (\n\t\"context\"\n\t\"encoding/json\"\n")
-	if needsFmt {
-		b.WriteString("\t\"fmt\"\n")
-	}
-	b.WriteString(`	"sort"
-	"strings"
-	"sync"
-)
+	b.WriteString("import (\n\t\"context\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"math\"\n\t\"sort\"\n\t\"strings\"\n\t\"sync\"\n\t\"unicode/utf8\"\n)\n\nvar (\n\t_ = fmt.Sprint\n\t_ = math.IsNaN\n\t_ = utf8.ValidString\n)\n" + `
 
 // StoreSnapshot is the serializable, durably committed store state owned by HostCommitBackend.
 // Entities, record metadata, idempotency entries, protocol snapshots, and checkpoints commit
@@ -224,12 +207,15 @@ func extractJSONFieldValue(raw json.RawMessage, field string) (string, bool) {
 	return string(v), true
 }
 
-func extractRecordVersionField(raw json.RawMessage) (uint64, bool) {
+func extractRecordVersionField(raw json.RawMessage, field string) (uint64, bool) {
+	if field == "" {
+		return 0, false
+	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return 0, false
 	}
-	v, ok := m["version"]
+	v, ok := m[field]
 	if !ok {
 		return 0, false
 	}
@@ -309,8 +295,8 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 	b.WriteString("\tsnap, err := s.backend.LoadSnapshot(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n")
 	fmt.Fprintf(b, "\tif snap == nil {\n\t\tsnap = &StoreSnapshot{\n\t\t\tStoreName: %q,\n\t\t\tSchemaVersion: %sInitialSchemaVersion,\n\t\t\tRevision: 0,\n\t\t\tPins: CurrentVersionPins(%sInitialSchemaVersion),\n\t\t}\n\t}\n", st.Name, typeName, typeName)
 	b.WriteString("\tensureSnapshotMaps(snap)\n")
-	fmt.Fprintf(b, "\tif snap.StoreName == \"\" {\n\t\tsnap.StoreName = %q\n\t}\n", st.Name)
-	fmt.Fprintf(b, "\tif snap.SchemaVersion == \"\" {\n\t\tsnap.SchemaVersion = %sInitialSchemaVersion\n\t}\n", typeName)
+	fmt.Fprintf(b, "\tif snap.StoreName == \"\" {\n\t\tsnap.StoreName = %q\n\t} else if snap.StoreName != %q {\n\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"snapshot store %%q mismatches expected store %s\", snap.StoreName)\n\t}\n", st.Name, st.Name, st.Name)
+	fmt.Fprintf(b, "\tif snap.SchemaVersion == \"\" {\n\t\tsnap.SchemaVersion = %sInitialSchemaVersion\n\t} else if !s.isKnownSchemaVersion(snap.SchemaVersion) {\n\t\treturn nil, NewAppError(ErrCodeSchemaMismatch, 409, false, \"snapshot schema version %%q is unknown to store %s\", snap.SchemaVersion)\n\t}\n", typeName, st.Name)
 	b.WriteString("\tif snap.Pins.ABI == \"\" {\n\t\tsnap.Pins = CurrentVersionPins(snap.SchemaVersion)\n\t}\n\treturn snap, nil\n}\n\n")
 
 	// SchemaVersion & Revision accessors
@@ -320,8 +306,16 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 
 	// ValidateAllEntities helper used after migrations & checkpoint rollbacks.
 	fmt.Fprintf(b, "func (s *%s) validateSnapshotEntities(snap *StoreSnapshot) error {\n", typeName)
+	b.WriteString("\tfor entName := range snap.Entities {\n\t\tswitch entName {\n\t\tcase ")
+	entNames := make([]string, len(st.Entities))
+	for i, ent := range st.Entities {
+		entNames[i] = fmt.Sprintf("%q", ent.Name)
+	}
+	b.WriteString(strings.Join(entNames, ", "))
+	fmt.Fprintf(b, ":\n\t\tdefault:\n\t\t\treturn NewAppError(ErrCodeSchemaMismatch, 409, false, \"unknown entity bucket %%q in store %s\", entName)\n\t\t}\n\t}\n", st.Name)
 	for _, ent := range st.Entities {
 		valGoT := c.goTypeExpr(ent.ValueType)
+		valRec := resolveRecordType(c.prog, ent.ValueType)
 		fmt.Fprintf(b, "\tif bucket := snap.Entities[%q]; bucket != nil {\n", ent.Name)
 		fmt.Fprintf(b, "\t\tif uint64(len(bucket)) > %d {\n\t\t\treturn NewAppError(ErrCodeCapacity, 409, false, \"entity %s count %%d exceeds MaxRecords %d\", len(bucket))\n\t\t}\n", ent.MaxRecords, ent.Name, ent.MaxRecords)
 		if len(ent.UniqueConstraints) > 0 {
@@ -330,9 +324,12 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 		b.WriteString("\t\tkeys := make([]string, 0, len(bucket))\n\t\tfor k := range bucket {\n\t\t\tkeys = append(keys, k)\n\t\t}\n\t\tsort.Strings(keys)\n")
 		b.WriteString("\t\tfor _, k := range keys {\n")
 		fmt.Fprintf(b, "\t\t\traw := bucket[k]\n\t\t\tvar val %s\n\t\t\tif err := DecodeStrictJSON(raw, &val); err != nil {\n\t\t\t\treturn NewAppError(ErrCodeValidation, 400, false, \"entity %s key %%q invalid: %%v\", k, err)\n\t\t\t}\n", valGoT, ent.Name)
-		b.WriteString("\t\t\tif vv, ok := any(val).(Validatable); ok {\n\t\t\t\tif err := vv.Validate(); err != nil {\n\t\t\t\t\treturn NewAppError(ErrCodeValidation, 400, false, \"entity " + ent.Name + " key %q validation failed: %v\", k, err)\n\t\t\t\t}\n\t\t\t}\n")
+		c.emitInlineValidateBlock(b, "val", ent.Name, ent.ValueType, func(ev string) string {
+			return fmt.Sprintf("\t\treturn NewAppError(ErrCodeValidation, 400, false, \"entity %s key %%q validation failed: %%v\", k, %s)", ent.Name, ev)
+		})
 		for _, uq := range ent.UniqueConstraints {
-			fmt.Fprintf(b, "\t\t\tif fv, ok := extractJSONFieldValue(raw, %q); ok {\n", uq)
+			jsonKey, _ := resolveFieldJSONName(valRec, uq)
+			fmt.Fprintf(b, "\t\t\tif fv, ok := extractJSONFieldValue(raw, %q); ok && fv != \"null\" {\n", jsonKey)
 			fmt.Fprintf(b, "\t\t\t\tif uniqSeen[%q] == nil {\n\t\t\t\t\tuniqSeen[%q] = make(map[string]string)\n\t\t\t\t}\n", uq, uq)
 			fmt.Fprintf(b, "\t\t\t\tif prevKey, exists := uniqSeen[%q][fv]; exists && prevKey != k {\n", uq)
 			fmt.Fprintf(b, "\t\t\t\t\treturn NewAppError(ErrCodeConflict, 409, false, \"unique constraint %s.%s violated by keys %%q and %%q\", prevKey, k)\n", ent.Name, uq)
@@ -355,6 +352,10 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 	b.WriteString("\tif approver == nil {\n\t\terr := NewAppError(ErrCodeMigrationUnapproved, 403, false, \"migration %q requires explicit HostMigrationApprover\", migrationID)\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"apply_migration\", Key: migrationID, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeMigrationUnapproved, Detail: \"nil_approver\"})\n", st.Name)
 	b.WriteString("\t\treturn MigrationRecord{}, err\n\t}\n")
+	b.WriteString("\tif cur.SchemaVersion != plan.FromVersion {\n")
+	b.WriteString("\t\terr := NewAppError(ErrCodeSchemaMismatch, 409, false, \"migration %q expects schema %q, current is %q\", plan.ID, plan.FromVersion, cur.SchemaVersion)\n")
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"apply_migration\", Key: migrationID, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeSchemaMismatch})\n", st.Name)
+	b.WriteString("\t\treturn MigrationRecord{}, err\n\t}\n")
 	b.WriteString("\treq := MigrationApprovalRequest{\n")
 	fmt.Fprintf(b, "\t\tStoreName: %q,\n", st.Name)
 	b.WriteString("\t\tMigration: plan,\n\t\tCurrentSchemaVersion: cur.SchemaVersion,\n\t\tCurrentRevision: cur.Revision,\n\t\tPins: cur.Pins,\n\t}\n")
@@ -363,10 +364,6 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 	b.WriteString("\t\treason := approval.Reason\n\t\tif appErr != nil {\n\t\t\treason = appErr.Error()\n\t\t}\n")
 	b.WriteString("\t\terr := NewAppError(ErrCodeMigrationUnapproved, 403, false, \"host denied migration %q: %s\", migrationID, reason)\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"apply_migration\", Key: migrationID, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeMigrationUnapproved, Detail: \"host_denied\"})\n", st.Name)
-	b.WriteString("\t\treturn MigrationRecord{}, err\n\t}\n")
-	b.WriteString("\tif cur.SchemaVersion != plan.FromVersion {\n")
-	b.WriteString("\t\terr := NewAppError(ErrCodeSchemaMismatch, 409, false, \"migration %q expects schema %q, current is %q\", plan.ID, plan.FromVersion, cur.SchemaVersion)\n")
-	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"apply_migration\", Key: migrationID, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeSchemaMismatch})\n", st.Name)
 	b.WriteString("\t\treturn MigrationRecord{}, err\n\t}\n")
 	b.WriteString("\tnext, err := cloneStoreSnapshot(cur)\n\tif err != nil {\n\t\treturn MigrationRecord{}, err\n\t}\n")
 	b.WriteString("\tif transform != nil {\n\t\tif err := transform(next); err != nil {\n\t\t\treturn MigrationRecord{}, err\n\t\t}\n\t}\n")
@@ -384,6 +381,7 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 	b.WriteString("\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n")
 	b.WriteString("\tif strings.TrimSpace(checkpointID) == \"\" {\n\t\treturn nil, NewAppError(ErrCodeValidation, 400, false, \"checkpoint_id must not be empty\")\n\t}\n")
 	b.WriteString("\tcur, err := s.loadOrInitSnapshot(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n")
+	b.WriteString("\tif _, exists := cur.Checkpoints[checkpointID]; exists {\n\t\treturn nil, NewAppError(ErrCodeConflict, 409, false, \"checkpoint %q already exists\", checkpointID)\n\t}\n")
 	b.WriteString("\tnext, err := cloneStoreSnapshot(cur)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n")
 	b.WriteString("\tcompat := make([]string, 0, len(compatibleVersions)+1)\n\tseen := map[string]bool{cur.SchemaVersion: true}\n\tcompat = append(compat, cur.SchemaVersion)\n")
 	b.WriteString("\tfor _, v := range compatibleVersions {\n\t\tif v != \"\" && !seen[v] {\n\t\t\tseen[v] = true\n\t\t\tcompat = append(compat, v)\n\t\t}\n\t}\n\tsort.Strings(compat)\n")
@@ -403,11 +401,14 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 	b.WriteString("\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n")
 	b.WriteString("\tif cp == nil {\n\t\treturn 0, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"nil checkpoint\")\n\t}\n")
 	b.WriteString("\tcur, err := s.loadOrInitSnapshot(ctx)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n")
+	fmt.Fprintf(b, "\tif cp.StoreName != %q {\n\t\terr := NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"checkpoint %%q store %%q mismatches %s\", cp.CheckpointID, cp.StoreName)\n", st.Name, st.Name)
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"rollback_checkpoint\", Key: cp.CheckpointID, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"store_mismatch\"})\n", st.Name)
+	b.WriteString("\t\treturn 0, err\n\t}\n")
 	b.WriteString("\tif computeCheckpointChecksum(*cp) != cp.Checksum {\n")
 	b.WriteString("\t\terr := NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"checkpoint %q checksum mismatch\", cp.CheckpointID)\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"rollback_checkpoint\", Key: cp.CheckpointID, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"checksum_mismatch\"})\n", st.Name)
 	b.WriteString("\t\treturn 0, err\n\t}\n")
-	b.WriteString("\tif cp.Pins.ABI != ProgramABI || (expectedPins.InterfaceDigest != \"\" && cp.Pins.InterfaceDigest != expectedPins.InterfaceDigest) || (expectedPins.PlanDigest != \"\" && cp.Pins.PlanDigest != expectedPins.PlanDigest) {\n")
+	b.WriteString("\tif cp.Pins.ABI != ProgramABI || cp.Pins.Module != ProgramModule || cp.Pins.InterfaceDigest != ProgramInterfaceDigest || cp.Pins.PlanDigest != ProgramPlanDigest || (expectedPins.InterfaceDigest != \"\" && cp.Pins.InterfaceDigest != expectedPins.InterfaceDigest) || (expectedPins.PlanDigest != \"\" && cp.Pins.PlanDigest != expectedPins.PlanDigest) {\n")
 	b.WriteString("\t\terr := NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"checkpoint %q program pins incompatible\", cp.CheckpointID)\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"rollback_checkpoint\", Key: cp.CheckpointID, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"pin_mismatch\"})\n", st.Name)
 	b.WriteString("\t\treturn 0, err\n\t}\n")
@@ -459,11 +460,48 @@ func (c *emitContext) emitOneStore(b *strings.Builder, st ir.StoreSpec) {
 	}
 }
 
+func (c *emitContext) detectEntityVersionJSONField(st ir.StoreSpec, ent ir.EntitySpec) string {
+	valRec := resolveRecordType(c.prog, ent.ValueType)
+	if valRec == nil {
+		return ""
+	}
+	isIntField := func(f *ir.FieldDecl) bool {
+		if f == nil {
+			return false
+		}
+		ft := resolveType(c.prog, f.Type)
+		return ir.IsInt(ft)
+	}
+	if jn, f := resolveFieldJSONName(valRec, "version"); isIntField(f) {
+		return jn
+	}
+	for _, tx := range st.Transactions {
+		if tx.ConflictKey == "" {
+			continue
+		}
+		writesEnt := false
+		for _, w := range tx.Writes {
+			if w == ent.Name {
+				writesEnt = true
+				break
+			}
+		}
+		if writesEnt {
+			if jn, f := resolveFieldJSONName(valRec, tx.ConflictKey); isIntField(f) {
+				return jn
+			}
+		}
+	}
+	return ""
+}
+
 func (c *emitContext) emitStoreEntityMethods(b *strings.Builder, st ir.StoreSpec, ent ir.EntitySpec) {
 	storeType := goExported(st.Name)
 	entExported := goExported(ent.Name)
 	keyGoT := c.goTypeExpr(ent.KeyType)
 	valGoT := c.goTypeExpr(ent.ValueType)
+	valRec := resolveRecordType(c.prog, ent.ValueType)
+	verFieldJSON := c.detectEntityVersionJSONField(st, ent)
 
 	// Key string conversion helper expression.
 	keyToStr := func(v string) string {
@@ -479,12 +517,23 @@ func (c *emitContext) emitStoreEntityMethods(b *strings.Builder, st ir.StoreSpec
 		storeType, entExported, keyGoT, valGoT, valGoT)
 	b.WriteString("\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n")
 	b.WriteString("\tvar zero " + valGoT + "\n")
-	b.WriteString("\tif vv, ok := any(val).(Validatable); ok {\n\t\tif err := vv.Validate(); err != nil {\n\t\t\treturn zero, false, 0, \"\", NewAppError(ErrCodeValidation, 400, false, \"invalid %s: %v\", \"" + ent.Name + "\", err)\n\t\t}\n\t}\n")
+	c.emitInlineValidateBlock(b, "key", ent.Name+".key", ent.KeyType, func(ev string) string {
+		return fmt.Sprintf("\treturn zero, false, 0, \"\", NewAppError(ErrCodeValidation, 400, false, \"invalid %s key: %%v\", %s)", ent.Name, ev)
+	})
+	c.emitInlineValidateBlock(b, "val", ent.Name, ent.ValueType, func(ev string) string {
+		return fmt.Sprintf("\treturn zero, false, 0, \"\", NewAppError(ErrCodeValidation, 400, false, \"invalid %s: %%v\", %s)", ent.Name, ev)
+	})
 	b.WriteString("\tcur, err := s.loadOrInitSnapshot(ctx)\n\tif err != nil {\n\t\treturn zero, false, 0, \"\", err\n\t}\n")
 	fmt.Fprintf(b, "\tkeyStr := %s\n", keyToStr("key"))
+	b.WriteString("\trawVal, err := CanonicalJSON(val)\n\tif err != nil {\n\t\treturn zero, false, 0, \"\", err\n\t}\n")
+	b.WriteString("\teffFP := reqFingerprint\n\tif effFP == \"\" {\n\t\teffFP = CanonicalDigest(struct{ Key string; Val string }{Key: keyStr, Val: string(rawVal)})\n\t}\n")
 	b.WriteString("\tif idempotencyKey != \"\" {\n")
 	b.WriteString("\t\tif prev, ok := cur.Idempotency[idempotencyKey]; ok {\n")
-	b.WriteString("\t\t\tif prev.RequestFingerprint != reqFingerprint {\n")
+	fmt.Fprintf(b, "\t\t\tif prev.Operation != \"create_%s\" {\n", ent.Name)
+	b.WriteString("\t\t\t\terr := NewAppError(ErrCodeConflict, 409, false, \"idempotency key %q reused across incompatible operation %q\", idempotencyKey, prev.Operation)\n")
+	fmt.Fprintf(b, "\t\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"create_%s\", Key: idempotencyKey, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"idempotency_operation_mismatch\"})\n", st.Name, ent.Name)
+	b.WriteString("\t\t\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t\t\t}\n")
+	b.WriteString("\t\t\tif prev.RequestFingerprint != effFP {\n")
 	b.WriteString("\t\t\t\terr := NewAppError(ErrCodeConflict, 409, false, \"idempotency key %q reused with conflicting payload\", idempotencyKey)\n")
 	fmt.Fprintf(b, "\t\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"create_%s\", Key: idempotencyKey, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"idempotency_payload_mismatch\"})\n", st.Name, ent.Name)
 	b.WriteString("\t\t\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t\t\t}\n")
@@ -500,22 +549,22 @@ func (c *emitContext) emitStoreEntityMethods(b *strings.Builder, st ir.StoreSpec
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"create_%s\", Key: keyStr, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"duplicate_key\"})\n", st.Name, ent.Name)
 	b.WriteString("\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t}\n")
 	fmt.Fprintf(b, "\tif uint64(len(bucket)) >= %d {\n\t\treturn zero, false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeCapacity, 409, false, \"entity %s reached MaxRecords %d\")\n\t}\n", ent.MaxRecords, ent.Name, ent.MaxRecords)
-	b.WriteString("\trawVal, err := CanonicalJSON(val)\n\tif err != nil {\n\t\treturn zero, false, 0, \"\", err\n\t}\n")
 	// Check unique constraints before commit.
 	for _, uq := range ent.UniqueConstraints {
-		fmt.Fprintf(b, "\tif newUQ, ok := extractJSONFieldValue(rawVal, %q); ok {\n", uq)
+		jsonKey, _ := resolveFieldJSONName(valRec, uq)
+		fmt.Fprintf(b, "\tif newUQ, ok := extractJSONFieldValue(rawVal, %q); ok && newUQ != \"null\" {\n", jsonKey)
 		b.WriteString("\t\tfor existK, existRaw := range bucket {\n")
-		fmt.Fprintf(b, "\t\t\tif existUQ, ok2 := extractJSONFieldValue(existRaw, %q); ok2 && existUQ == newUQ {\n", uq)
+		fmt.Fprintf(b, "\t\t\tif existUQ, ok2 := extractJSONFieldValue(existRaw, %q); ok2 && existUQ == newUQ {\n", jsonKey)
 		b.WriteString("\t\t\t\terr := NewAppError(ErrCodeConflict, 409, false, \"unique constraint " + ent.Name + "." + uq + " conflicts with key %q\", existK)\n")
 		fmt.Fprintf(b, "\t\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"create_%s\", Key: keyStr, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"unique_%s\"})\n", st.Name, ent.Name, uq)
 		b.WriteString("\t\t\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t\t\t}\n\t\t}\n\t}\n")
 	}
 	b.WriteString("\tbucket[keyStr] = rawVal\n")
-	b.WriteString("\trecVer := uint64(1)\n\tif v, ok := extractRecordVersionField(rawVal); ok && v > 0 {\n\t\trecVer = v\n\t}\n")
+	fmt.Fprintf(b, "\trecVer := uint64(1)\n\tif v, ok := extractRecordVersionField(rawVal, %q); ok && v > recVer {\n\t\trecVer = v\n\t}\n", verFieldJSON)
 	fmt.Fprintf(b, "\tnext.RecordVersions[%q][keyStr] = recVer\n", ent.Name)
 	b.WriteString("\tnext.Revision = cur.Revision + 1\n")
 	b.WriteString("\tif idempotencyKey != \"\" {\n\t\tnext.Idempotency[idempotencyKey] = IdempotencyEntry{\n")
-	fmt.Fprintf(b, "\t\t\tKey: idempotencyKey,\n\t\t\tOperation: \"create_%s\",\n\t\t\tRequestFingerprint: reqFingerprint,\n\t\t\tResponsePayload: rawVal,\n\t\t\tCommittedRevision: next.Revision,\n\t\t\tSchemaVersion: next.SchemaVersion,\n\t\t}\n\t}\n", ent.Name)
+	fmt.Fprintf(b, "\t\t\tKey: idempotencyKey,\n\t\t\tOperation: \"create_%s\",\n\t\t\tRequestFingerprint: effFP,\n\t\t\tResponsePayload: rawVal,\n\t\t\tCommittedRevision: next.Revision,\n\t\t\tSchemaVersion: next.SchemaVersion,\n\t\t}\n\t}\n", ent.Name)
 	b.WriteString("\tif err := s.backend.CommitAtomic(ctx, cur.Revision, next); err != nil {\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"create_%s\", Key: keyStr, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"commit_failed\", ErrorCode: ErrCodeUnavailable})\n", st.Name, ent.Name)
 	b.WriteString("\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t}\n")
@@ -528,11 +577,17 @@ func (c *emitContext) emitStoreEntityMethods(b *strings.Builder, st ir.StoreSpec
 		storeType, entExported, keyGoT, valGoT, valGoT, valGoT)
 	b.WriteString("\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n")
 	b.WriteString("\tvar zero " + valGoT + "\n")
+	b.WriteString("\tif updater == nil {\n\t\treturn zero, false, 0, \"\", NewAppError(ErrCodeValidation, 400, false, \"updater must not be nil\")\n\t}\n")
 	b.WriteString("\tcur, err := s.loadOrInitSnapshot(ctx)\n\tif err != nil {\n\t\treturn zero, false, 0, \"\", err\n\t}\n")
 	fmt.Fprintf(b, "\tkeyStr := %s\n", keyToStr("key"))
+	b.WriteString("\teffFP := reqFingerprint\n\tif effFP == \"\" {\n\t\teffFP = CanonicalDigest(struct{ Key string; ExpectedVersion uint64 }{Key: keyStr, ExpectedVersion: expectedVersion})\n\t}\n")
 	b.WriteString("\tif idempotencyKey != \"\" {\n")
 	b.WriteString("\t\tif prev, ok := cur.Idempotency[idempotencyKey]; ok {\n")
-	b.WriteString("\t\t\tif prev.RequestFingerprint != reqFingerprint {\n")
+	fmt.Fprintf(b, "\t\t\tif prev.Operation != \"update_%s\" {\n", ent.Name)
+	b.WriteString("\t\t\t\terr := NewAppError(ErrCodeConflict, 409, false, \"idempotency key %q reused across incompatible operation %q\", idempotencyKey, prev.Operation)\n")
+	fmt.Fprintf(b, "\t\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"update_%s\", Key: idempotencyKey, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"idempotency_operation_mismatch\"})\n", st.Name, ent.Name)
+	b.WriteString("\t\t\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t\t\t}\n")
+	b.WriteString("\t\t\tif prev.RequestFingerprint != effFP {\n")
 	b.WriteString("\t\t\t\terr := NewAppError(ErrCodeConflict, 409, false, \"idempotency key %q reused with conflicting payload\", idempotencyKey)\n")
 	fmt.Fprintf(b, "\t\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"update_%s\", Key: idempotencyKey, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"idempotency_payload_mismatch\"})\n", st.Name, ent.Name)
 	b.WriteString("\t\t\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t\t\t}\n")
@@ -542,33 +597,75 @@ func (c *emitContext) emitStoreEntityMethods(b *strings.Builder, st ir.StoreSpec
 	b.WriteString("\tnext, err := cloneStoreSnapshot(cur)\n\tif err != nil {\n\t\treturn zero, false, 0, \"\", err\n\t}\n")
 	fmt.Fprintf(b, "\tbucket := next.Entities[%q]\n\tif bucket == nil {\n\t\treturn zero, false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeNotFound, 404, false, \"%s key %%q not found\", keyStr)\n\t}\n", ent.Name, ent.Name)
 	b.WriteString("\tcurRaw, exists := bucket[keyStr]\n\tif !exists {\n\t\treturn zero, false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeNotFound, 404, false, \"" + ent.Name + " key %q not found\", keyStr)\n\t}\n")
-	fmt.Fprintf(b, "\tcurVer := next.RecordVersions[%q][keyStr]\n\tif fv, ok := extractRecordVersionField(curRaw); ok && fv > 0 {\n\t\tcurVer = fv\n\t}\n", ent.Name)
+	fmt.Fprintf(b, "\tcurVer := next.RecordVersions[%q][keyStr]\n\tif fv, ok := extractRecordVersionField(curRaw, %q); ok && fv > curVer {\n\t\tcurVer = fv\n\t}\n", ent.Name, verFieldJSON)
 	b.WriteString("\tif expectedVersion > 0 && curVer != expectedVersion {\n")
 	b.WriteString("\t\terr := NewAppError(ErrCodeConflict, 409, false, \"CAS version conflict on " + ent.Name + " key %q: expected %d, actual %d\", keyStr, expectedVersion, curVer)\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"update_%s\", Key: keyStr, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"cas_version_mismatch\"})\n", st.Name, ent.Name)
 	b.WriteString("\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t}\n")
 	b.WriteString("\tvar curVal " + valGoT + "\n\tif err := json.Unmarshal(curRaw, &curVal); err != nil {\n\t\treturn zero, false, 0, \"\", err\n\t}\n")
 	b.WriteString("\tupdated, err := updater(curVal, cur.SchemaVersion)\n\tif err != nil {\n\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t}\n")
-	b.WriteString("\tif vv, ok := any(updated).(Validatable); ok {\n\t\tif err := vv.Validate(); err != nil {\n\t\t\treturn zero, false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeValidation, 400, false, \"invalid updated %s: %v\", \"" + ent.Name + "\", err)\n\t\t}\n\t}\n")
+	c.emitInlineValidateBlock(b, "updated", ent.Name, ent.ValueType, func(ev string) string {
+		return fmt.Sprintf("\treturn zero, false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeValidation, 400, false, \"invalid updated %s: %%v\", %s)", ent.Name, ev)
+	})
 	b.WriteString("\tnewRaw, err := CanonicalJSON(updated)\n\tif err != nil {\n\t\treturn zero, false, 0, \"\", err\n\t}\n")
 	for _, uq := range ent.UniqueConstraints {
-		fmt.Fprintf(b, "\tif newUQ, ok := extractJSONFieldValue(newRaw, %q); ok {\n", uq)
+		jsonKey, _ := resolveFieldJSONName(valRec, uq)
+		fmt.Fprintf(b, "\tif newUQ, ok := extractJSONFieldValue(newRaw, %q); ok && newUQ != \"null\" {\n", jsonKey)
 		b.WriteString("\t\tfor existK, existRaw := range bucket {\n\t\t\tif existK == keyStr {\n\t\t\t\tcontinue\n\t\t\t}\n")
-		fmt.Fprintf(b, "\t\t\tif existUQ, ok2 := extractJSONFieldValue(existRaw, %q); ok2 && existUQ == newUQ {\n", uq)
+		fmt.Fprintf(b, "\t\t\tif existUQ, ok2 := extractJSONFieldValue(existRaw, %q); ok2 && existUQ == newUQ {\n", jsonKey)
 		b.WriteString("\t\t\t\treturn zero, false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeConflict, 409, false, \"unique constraint " + ent.Name + "." + uq + " conflicts with key %q\", existK)\n\t\t\t}\n\t\t}\n\t}\n")
 	}
 	b.WriteString("\tbucket[keyStr] = newRaw\n")
-	b.WriteString("\tnewVer := curVer + 1\n\tif fv, ok := extractRecordVersionField(newRaw); ok && fv > curVer {\n\t\tnewVer = fv\n\t}\n")
+	fmt.Fprintf(b, "\tnewVer := curVer + 1\n\tif fv, ok := extractRecordVersionField(newRaw, %q); ok && fv > newVer {\n\t\tnewVer = fv\n\t}\n", verFieldJSON)
 	fmt.Fprintf(b, "\tif next.RecordVersions[%q] == nil {\n\t\tnext.RecordVersions[%q] = make(map[string]uint64)\n\t}\n", ent.Name, ent.Name)
 	fmt.Fprintf(b, "\tnext.RecordVersions[%q][keyStr] = newVer\n", ent.Name)
 	b.WriteString("\tnext.Revision = cur.Revision + 1\n")
 	b.WriteString("\tif idempotencyKey != \"\" {\n\t\tnext.Idempotency[idempotencyKey] = IdempotencyEntry{\n")
-	fmt.Fprintf(b, "\t\t\tKey: idempotencyKey,\n\t\t\tOperation: \"update_%s\",\n\t\t\tRequestFingerprint: reqFingerprint,\n\t\t\tResponsePayload: newRaw,\n\t\t\tCommittedRevision: next.Revision,\n\t\t\tSchemaVersion: next.SchemaVersion,\n\t\t}\n\t}\n", ent.Name)
+	fmt.Fprintf(b, "\t\t\tKey: idempotencyKey,\n\t\t\tOperation: \"update_%s\",\n\t\t\tRequestFingerprint: effFP,\n\t\t\tResponsePayload: newRaw,\n\t\t\tCommittedRevision: next.Revision,\n\t\t\tSchemaVersion: next.SchemaVersion,\n\t\t}\n\t}\n", ent.Name)
 	b.WriteString("\tif err := s.backend.CommitAtomic(ctx, cur.Revision, next); err != nil {\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"update_%s\", Key: keyStr, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"commit_failed\", ErrorCode: ErrCodeUnavailable})\n", st.Name, ent.Name)
 	b.WriteString("\t\treturn zero, false, cur.Revision, cur.SchemaVersion, err\n\t}\n")
 	fmt.Fprintf(b, "\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"update_%s\", Key: keyStr, SchemaVersion: next.SchemaVersion, Revision: next.Revision, Outcome: \"ok\", PayloadDigest: CanonicalDigest(updated)})\n", st.Name, ent.Name)
 	b.WriteString("\treturn updated, false, next.Revision, next.SchemaVersion, nil\n}\n\n")
+
+	// Delete<Entity> with CAS expectedVersion + idempotency ledger.
+	fmt.Fprintf(b, "// Delete%s atomically deletes %q with optimistic version CAS conflict detection and idempotency.\n", entExported, ent.Name)
+	fmt.Fprintf(b, "func (s *%s) Delete%s(ctx context.Context, key %s, expectedVersion uint64, idempotencyKey string, reqFingerprint string) (bool, uint64, string, error) {\n",
+		storeType, entExported, keyGoT)
+	b.WriteString("\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n")
+	b.WriteString("\tcur, err := s.loadOrInitSnapshot(ctx)\n\tif err != nil {\n\t\treturn false, 0, \"\", err\n\t}\n")
+	fmt.Fprintf(b, "\tkeyStr := %s\n", keyToStr("key"))
+	b.WriteString("\teffFP := reqFingerprint\n\tif effFP == \"\" {\n\t\teffFP = CanonicalDigest(struct{ Key string; ExpectedVersion uint64 }{Key: keyStr, ExpectedVersion: expectedVersion})\n\t}\n")
+	b.WriteString("\tif idempotencyKey != \"\" {\n")
+	b.WriteString("\t\tif prev, ok := cur.Idempotency[idempotencyKey]; ok {\n")
+	fmt.Fprintf(b, "\t\t\tif prev.Operation != \"delete_%s\" {\n", ent.Name)
+	b.WriteString("\t\t\t\terr := NewAppError(ErrCodeConflict, 409, false, \"idempotency key %q reused across incompatible operation %q\", idempotencyKey, prev.Operation)\n")
+	fmt.Fprintf(b, "\t\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"delete_%s\", Key: idempotencyKey, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"idempotency_operation_mismatch\"})\n", st.Name, ent.Name)
+	b.WriteString("\t\t\t\treturn false, cur.Revision, cur.SchemaVersion, err\n\t\t\t}\n")
+	b.WriteString("\t\t\tif prev.RequestFingerprint != effFP {\n")
+	b.WriteString("\t\t\t\terr := NewAppError(ErrCodeConflict, 409, false, \"idempotency key %q reused with conflicting payload\", idempotencyKey)\n")
+	fmt.Fprintf(b, "\t\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"delete_%s\", Key: idempotencyKey, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"idempotency_payload_mismatch\"})\n", st.Name, ent.Name)
+	b.WriteString("\t\t\t\treturn false, cur.Revision, cur.SchemaVersion, err\n\t\t\t}\n")
+	fmt.Fprintf(b, "\t\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"delete_%s\", Key: idempotencyKey, SchemaVersion: prev.SchemaVersion, Revision: prev.CommittedRevision, Outcome: \"deduplicated\"})\n", st.Name, ent.Name)
+	b.WriteString("\t\t\treturn true, prev.CommittedRevision, prev.SchemaVersion, nil\n\t\t}\n\t}\n")
+	b.WriteString("\tnext, err := cloneStoreSnapshot(cur)\n\tif err != nil {\n\t\treturn false, 0, \"\", err\n\t}\n")
+	fmt.Fprintf(b, "\tbucket := next.Entities[%q]\n\tif bucket == nil {\n\t\treturn false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeNotFound, 404, false, \"%s key %%q not found\", keyStr)\n\t}\n", ent.Name, ent.Name)
+	b.WriteString("\tcurRaw, exists := bucket[keyStr]\n\tif !exists {\n\t\treturn false, cur.Revision, cur.SchemaVersion, NewAppError(ErrCodeNotFound, 404, false, \"" + ent.Name + " key %q not found\", keyStr)\n\t}\n")
+	fmt.Fprintf(b, "\tcurVer := next.RecordVersions[%q][keyStr]\n\tif fv, ok := extractRecordVersionField(curRaw, %q); ok && fv > curVer {\n\t\tcurVer = fv\n\t}\n", ent.Name, verFieldJSON)
+	b.WriteString("\tif expectedVersion > 0 && curVer != expectedVersion {\n")
+	b.WriteString("\t\terr := NewAppError(ErrCodeConflict, 409, false, \"CAS version conflict on " + ent.Name + " key %q: expected %d, actual %d\", keyStr, expectedVersion, curVer)\n")
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"delete_%s\", Key: keyStr, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"rejected\", ErrorCode: ErrCodeConflict, Detail: \"cas_version_mismatch\"})\n", st.Name, ent.Name)
+	b.WriteString("\t\treturn false, cur.Revision, cur.SchemaVersion, err\n\t}\n")
+	b.WriteString("\tdelete(bucket, keyStr)\n")
+	fmt.Fprintf(b, "\tdelete(next.RecordVersions[%q], keyStr)\n", ent.Name)
+	b.WriteString("\tnext.Revision = cur.Revision + 1\n")
+	b.WriteString("\tif idempotencyKey != \"\" {\n\t\tnext.Idempotency[idempotencyKey] = IdempotencyEntry{\n")
+	fmt.Fprintf(b, "\t\t\tKey: idempotencyKey,\n\t\t\tOperation: \"delete_%s\",\n\t\t\tRequestFingerprint: effFP,\n\t\t\tResponsePayload: []byte(\"true\"),\n\t\t\tCommittedRevision: next.Revision,\n\t\t\tSchemaVersion: next.SchemaVersion,\n\t\t}\n\t}\n", ent.Name)
+	b.WriteString("\tif err := s.backend.CommitAtomic(ctx, cur.Revision, next); err != nil {\n")
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"delete_%s\", Key: keyStr, SchemaVersion: cur.SchemaVersion, Revision: cur.Revision, Outcome: \"commit_failed\", ErrorCode: ErrCodeUnavailable})\n", st.Name, ent.Name)
+	b.WriteString("\t\treturn false, cur.Revision, cur.SchemaVersion, err\n\t}\n")
+	fmt.Fprintf(b, "\ts.tracer.Record(TraceEvent{Profile: \"store\", Component: %q, Operation: \"delete_%s\", Key: keyStr, SchemaVersion: next.SchemaVersion, Revision: next.Revision, Outcome: \"ok\"})\n", st.Name, ent.Name)
+	b.WriteString("\treturn false, next.Revision, next.SchemaVersion, nil\n}\n\n")
 
 	// Get<Entity>
 	fmt.Fprintf(b, "// Get%s loads one committed %q record by key.\n", entExported, ent.Name)
@@ -591,4 +688,27 @@ func (c *emitContext) emitStoreEntityMethods(b *strings.Builder, st ir.StoreSpec
 	b.WriteString("\tkeys := make([]string, 0, len(bucket))\n\tfor k := range bucket {\n\t\tkeys = append(keys, k)\n\t}\n\tsort.Strings(keys)\n")
 	b.WriteString("\tout := make([]" + valGoT + ", 0, len(keys))\n\tvar matched uint64\n\tfor _, k := range keys {\n\t\tvar val " + valGoT + "\n\t\tif err := json.Unmarshal(bucket[k], &val); err != nil {\n\t\t\treturn nil, 0, 0, \"\", err\n\t\t}\n\t\tif filter != nil && !filter(val) {\n\t\t\tcontinue\n\t\t}\n\t\tmatched++\n\t\tif limit == 0 || uint32(len(out)) < limit {\n\t\t\tout = append(out, val)\n\t\t}\n\t}\n")
 	b.WriteString("\treturn out, matched, cur.Revision, cur.SchemaVersion, nil\n}\n\n")
+
+	// Find<Entity>By<Index> for declared indexes on comparable record fields.
+	seenIndexMethod := make(map[string]bool)
+	for _, idx := range ent.Indexes {
+		jsonKey, fDecl := resolveFieldJSONName(valRec, idx)
+		if fDecl == nil {
+			continue
+		}
+		methName := "Find" + entExported + "By" + goExported(idx)
+		if seenIndexMethod[methName] {
+			continue
+		}
+		seenIndexMethod[methName] = true
+		idxGoT := c.goTypeExpr(fDecl.Type)
+		_ = jsonKey
+		if !ir.IsEq(c.prog, fDecl.Type) {
+			continue
+		}
+		fmt.Fprintf(b, "// %s returns committed %q records whose %s equals target in deterministic key order.\n", methName, ent.Name, fDecl.Name)
+		fmt.Fprintf(b, "func (s *%s) %s(ctx context.Context, target %s) ([]%s, uint64, string, error) {\n", storeType, methName, idxGoT, valGoT)
+		fmt.Fprintf(b, "\trows, _, rev, schemaVer, err := s.List%s(ctx, func(r %s) bool { return fariDeepEqual(r.%s, target) }, 0)\n", entExported, valGoT, goExported(fDecl.Name))
+		b.WriteString("\treturn rows, rev, schemaVer, err\n}\n\n")
+	}
 }

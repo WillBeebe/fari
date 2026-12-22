@@ -8,7 +8,7 @@
 //   - service:  typed routes, boundary validators, structured errors, idempotency
 //   - workflow: durable multi-step execution, bounded retries, checkpoints, reverse compensation
 //   - store:    bounded entities, indexes, unique/CAS conflict plans, compatible checkpoint rollback,
-//               and versioned schema migrations requiring explicit host approval
+//     and versioned schema migrations requiring explicit host approval
 //   - protocol: multi-party typed session state machine with role, deadline, and terminal enforcement
 //   - cli:      typed subcommand/arg/flag parser and route dispatcher
 //   - client:   typed Go SDK and JS ESM / TypeScript client bindings with bounded idempotent retries

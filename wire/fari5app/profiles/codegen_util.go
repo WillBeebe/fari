@@ -401,13 +401,130 @@ func (c *emitContext) emitValidateCheck(b *strings.Builder, valExpr string, fiel
 		if inner.Len() > 0 {
 			fmt.Fprintf(b, "if %s != nil {\n%s}\n", valExpr, inner.String())
 		}
+	case ir.TypeResult:
+		var okInner, errInner strings.Builder
+		c.emitValidateCheck(&okInner, valExpr+".Ok", fieldPath+".ok", rt.Elem, depth+1)
+		c.emitValidateCheck(&errInner, valExpr+".Err", fieldPath+".err", rt.Err, depth+1)
+		if okInner.Len() > 0 || errInner.Len() > 0 {
+			fmt.Fprintf(b, "if %s.IsOk {\n%s} else {\n%s}\n", valExpr, okInner.String(), errInner.String())
+		}
+	case ir.TypeJsonPresence:
+		fmt.Fprintf(b, "switch %s.State {\ncase \"missing\", \"null\":\ncase \"value\":\n\tif %s.Value == nil {\n\t\treturn fmt.Errorf(\"%s: state=value requires non-nil value\")\n\t}\n", valExpr, valExpr, fieldPath)
+		c.emitValidateCheck(b, "*"+valExpr+".Value", fieldPath+".value", rt.Elem, depth+1)
+		fmt.Fprintf(b, "default:\n\treturn fmt.Errorf(\"%s: invalid JsonPresence state %%q\", %s.State)\n}\n", fieldPath, valExpr)
 	case ir.TypeRecord:
 		for _, f := range rt.Fields {
 			c.emitValidateCheck(b, valExpr+"."+goExported(f.Name), fieldPath+"."+f.Name, f.Type, depth+1)
+		}
+	case ir.TypeChoice:
+		if len(rt.Variants) > 0 {
+			fmt.Fprintf(b, "switch %s.Tag {\ncase ", valExpr)
+			tags := make([]string, len(rt.Variants))
+			for i, v := range rt.Variants {
+				tags[i] = fmt.Sprintf("%q", v.Name)
+			}
+			b.WriteString(strings.Join(tags, ", "))
+			fmt.Fprintf(b, ":\ndefault:\n\treturn fmt.Errorf(\"%s: unknown choice tag %%q\", %s.Tag)\n}\n", fieldPath, valExpr)
 		}
 	case ir.TypeTuple:
 		for i, e := range rt.Elems {
 			c.emitValidateCheck(b, fmt.Sprintf("%s.F%d", valExpr, i), fmt.Sprintf("%s.%d", fieldPath, i), e, depth+1)
 		}
 	}
+}
+
+// emitInlineValidateBlock emits a validation block calling `onErr` when `valExpr` violates static bounds or Validatable invariants.
+func (c *emitContext) emitInlineValidateBlock(b *strings.Builder, valExpr, fieldPath string, t *ir.Type, onErr func(errVar string) string) {
+	if t == nil {
+		return
+	}
+	var checks strings.Builder
+	c.emitValidateCheck(&checks, "_val", fieldPath, t, 0)
+	if checks.Len() == 0 {
+		return
+	}
+	fmt.Fprintf(b, "if _verr := func(_val %s) error {\n\t_ = _val\n%s\treturn nil\n}(%s); _verr != nil {\n%s\n}\n",
+		c.goTypeExpr(t), checks.String(), valExpr, onErr("_verr"))
+}
+
+// resolveFieldJSONName finds field `name` (by IR Name or JsonName) in rec and returns its wire JSON key and FieldDecl.
+func resolveFieldJSONName(rec *ir.Type, name string) (string, *ir.FieldDecl) {
+	if rec == nil || rec.Kind != ir.TypeRecord {
+		return name, nil
+	}
+	for i := range rec.Fields {
+		f := &rec.Fields[i]
+		if f.Name == name || (f.JsonName != "" && f.JsonName == name) {
+			if f.JsonName != "" {
+				return f.JsonName, f
+			}
+			return f.Name, f
+		}
+	}
+	return name, nil
+}
+
+func referencedP4Funcs(prog *ir.Program, selected []ProfileKind) map[string]bool {
+	hasProf := func(p ProfileKind) bool {
+		for _, s := range selected {
+			if s == p {
+				return true
+			}
+		}
+		return false
+	}
+	seeds := make(map[string]bool)
+	if hasProf(ProfileService) {
+		for _, svc := range prog.Services {
+			for _, r := range svc.Routes {
+				if r.HandlerFn != "" {
+					seeds[r.HandlerFn] = true
+				}
+			}
+		}
+	}
+	if hasProf(ProfileWorkflow) {
+		for _, wf := range prog.Workflows {
+			for _, st := range wf.Steps {
+				if st.Fn != "" {
+					seeds[st.Fn] = true
+				}
+				if st.Compensator != "" && prog.LookupFunc(st.Compensator) != nil {
+					seeds[st.Compensator] = true
+				}
+			}
+		}
+	}
+	if hasProf(ProfileCLI) {
+		for _, cli := range prog.CLIs {
+			for _, cmd := range cli.Commands {
+				if cmd.HandlerFn != "" {
+					seeds[cmd.HandlerFn] = true
+				}
+			}
+		}
+	}
+	// Transitively follow ExprCall edges.
+	queue := make([]string, 0, len(seeds))
+	for k := range seeds {
+		queue = append(queue, k)
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		fn := prog.LookupFunc(cur)
+		if fn == nil || fn.Body == nil {
+			continue
+		}
+		ir.WalkExpr(fn.Body, func(e *ir.Expr) bool {
+			if e.Kind == ir.ExprCall && e.Name != "" && !seeds[e.Name] {
+				if prog.LookupFunc(e.Name) != nil {
+					seeds[e.Name] = true
+					queue = append(queue, e.Name)
+				}
+			}
+			return true
+		})
+	}
+	return seeds
 }

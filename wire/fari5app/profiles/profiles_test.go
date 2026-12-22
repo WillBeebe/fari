@@ -2,9 +2,11 @@ package profiles
 
 import (
 	"bytes"
+	"errors"
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -310,6 +312,442 @@ func TestNegativeValidationFailClosed(t *testing.T) {
 		}
 		if err := b.WriteToDir(filepath.Join(t.TempDir(), "out")); err == nil {
 			t.Fatalf("expected path traversal rejection")
+		}
+	})
+
+	t.Run("cross_profile_go_symbol_collision", func(t *testing.T) {
+		prog := DurableJobServiceProgram()
+		prog.Services[0].Name = "job_store"
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected Go symbol collision error when store and service normalize to same identifier")
+		}
+	})
+
+	t.Run("runtime_symbol_reservation_collision", func(t *testing.T) {
+		prog := DurableJobServiceProgram()
+		prog.Types = append(prog.Types, ir.TypeDecl{
+			Name: "StoreSnapshot",
+			Body: ir.TRecord("", ir.FieldDecl{Name: "id", Type: ir.TUtf8(1, 32)}),
+		})
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected collision error for type StoreSnapshot colliding with store runtime symbol")
+		}
+	})
+
+	t.Run("store_zero_max_records_and_bad_index", func(t *testing.T) {
+		prog := DurableJobServiceProgram()
+		prog.Stores[0].Entities[0].MaxRecords = 0
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected error for store entity with zero max_records")
+		}
+		prog = DurableJobServiceProgram()
+		prog.Stores[0].Entities[0].Indexes = append(prog.Stores[0].Entities[0].Indexes, "missing_col")
+		_, diags = Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected error for store index referencing non-existent field")
+		}
+	})
+
+	t.Run("service_duplicate_normalized_route_and_bad_param", func(t *testing.T) {
+		prog := DurableJobServiceProgram()
+		prog.Services[0].Routes = append(prog.Services[0].Routes, ir.RouteSpec{
+			Name:       "get_job_dup",
+			Method:     "GET",
+			Path:       "/v1/jobs/{alt_id}",
+			InputType:  ir.TNamed("GetJobRequest"),
+			OutputType: ir.TNamed("GetJobResponse"),
+			HandlerFn:  "handle_get_job",
+		})
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected error for duplicate normalized route pattern and unbound {alt_id}")
+		}
+	})
+
+	t.Run("protocol_dead_end_and_initial_terminal", func(t *testing.T) {
+		prog := DurableJobServiceProgram()
+		prog.Protocols[0].Transitions = append(prog.Protocols[0].Transitions, ir.ProtocolTransition{
+			From: "running", Sender: "worker", Receiver: "service",
+			MessageName: "stall", PayloadType: ir.TNamed("UpdateJobRequest"), To: "stalled_nonterminal",
+		})
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasCode(ir.ErrProtocol) {
+			t.Fatalf("expected F5-PROTOCOL for non-terminal dead-end state, got: %v", diags)
+		}
+
+		prog = DurableJobServiceProgram()
+		prog.Protocols[0].Terminals = append(prog.Protocols[0].Terminals, prog.Protocols[0].InitialState)
+		_, diags = Generate(prog, Options{RequireAll: true})
+		if !diags.HasCode(ir.ErrProtocol) {
+			t.Fatalf("expected F5-PROTOCOL when initial state is also terminal, got: %v", diags)
+		}
+	})
+
+	t.Run("cli_reserved_flag_and_bad_default", func(t *testing.T) {
+		prog := DurableJobServiceProgram()
+		prog.CLIs[0].Commands[0].Flags = append(prog.CLIs[0].Commands[0].Flags, ir.CLIFlagSpec{
+			Name: "help", Short: "H", Type: ir.TBool(),
+		})
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected error for reserved --help flag")
+		}
+
+		prog = DurableJobServiceProgram()
+		prog.CLIs[0].Commands[0].Flags[2].Default = "not-a-uint32"
+		_, diags = Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected error for non-uint32 CLI flag default")
+		}
+	})
+
+	t.Run("workflow_invalid_retry_bounds_and_missing_compensator", func(t *testing.T) {
+		prog := DurableJobServiceProgram()
+		prog.Workflows[0].Steps[0].Retry.InitialBackoffMS = 500
+		prog.Workflows[0].Steps[0].Retry.MaxBackoffMS = 100
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected error when initial backoff > max backoff")
+		}
+
+		prog = DurableJobServiceProgram()
+		prog.Workflows[0].Steps[0].Compensator = "missing_comp_fn"
+		_, diags = Generate(prog, Options{RequireAll: true})
+		if !diags.HasErrors() {
+			t.Fatalf("expected error when compensator fn does not exist")
+		}
+	})
+
+	t.Run("workflow_effect_and_unbindable_signature_compensators", func(t *testing.T) {
+		// Effect name as workflow compensator must fail at generation (cannot be bound).
+		prog := DurableJobServiceProgram()
+		prog.Workflows[0].Steps[0].Compensator = "job_worker_cancel"
+		_, diags := Generate(prog, Options{RequireAll: true})
+		if !diags.HasCode(ir.ErrType) {
+			t.Fatalf("expected F5-TYPE when workflow compensator references effect, got: %v", diags)
+		}
+
+		// Wrong function signature compensator must fail at generation.
+		prog = DurableJobServiceProgram()
+		prog.Workflows[0].Steps[0].Compensator = "validate_priority"
+		_, diags = Generate(prog, Options{RequireAll: true})
+		if !diags.HasCode(ir.ErrType) {
+			t.Fatalf("expected F5-TYPE for wrong-signature workflow compensator, got: %v", diags)
+		}
+
+		// Wrong function signature step Fn must fail at generation.
+		prog = DurableJobServiceProgram()
+		prog.Workflows[0].Steps[0].Fn = "validate_priority"
+		_, diags = Generate(prog, Options{RequireAll: true})
+		if !diags.HasCode(ir.ErrType) {
+			t.Fatalf("expected F5-TYPE for wrong-signature workflow step Fn, got: %v", diags)
+		}
+	})
+
+	t.Run("service_get_delete_non_scalar_fields_rejected", func(t *testing.T) {
+		badFields := []struct {
+			name string
+			typ  *ir.Type
+		}{
+			{"choice", ir.TNamed("JobStatus")},
+			{"seq", ir.TSeq(ir.TUtf8(1, 16), 0, 4)},
+			{"bytes", ir.TBytes(0, 16)},
+			{"record", ir.TNamed("JobRecord")},
+		}
+		for _, bf := range badFields {
+			prog := DurableJobServiceProgram()
+			prog.Types = append(prog.Types, ir.TypeDecl{
+				Name: "BadGetReq",
+				Body: ir.TRecord("", ir.FieldDecl{Name: "bad", Type: bf.typ}),
+			})
+			prog.Services[0].Routes = append(prog.Services[0].Routes, ir.RouteSpec{
+				Name:       "bad_get_" + bf.name,
+				Method:     "GET",
+				Path:       "/v1/bad_" + bf.name,
+				InputType:  ir.TNamed("BadGetReq"),
+				OutputType: ir.TNamed("ListJobsResponse"),
+				HandlerFn:  "handle_list_jobs",
+			})
+			_, diags := Generate(prog, Options{Profiles: []ProfileKind{ProfileService}})
+			if !diags.HasCode(ir.ErrType) {
+				t.Fatalf("expected F5-TYPE for GET route with %s field, got: %v", bf.name, diags)
+			}
+		}
+
+		// DELETE with Record field must also be rejected.
+		prog := DurableJobServiceProgram()
+		prog.Types = append(prog.Types, ir.TypeDecl{
+			Name: "BadDelReq",
+			Body: ir.TRecord("",
+				ir.FieldDecl{Name: "job_id", Type: ir.TUtf8(1, 64)},
+				ir.FieldDecl{Name: "extra", Type: ir.TNamed("JobRecord")},
+			),
+		})
+		prog.Services[0].Routes = append(prog.Services[0].Routes, ir.RouteSpec{
+			Name:       "bad_del",
+			Method:     "DELETE",
+			Path:       "/v1/bad_del/{job_id}",
+			InputType:  ir.TNamed("BadDelReq"),
+			OutputType: ir.TNamed("ListJobsResponse"),
+			HandlerFn:  "handle_list_jobs",
+		})
+		_, diags := Generate(prog, Options{Profiles: []ProfileKind{ProfileService}})
+		if !diags.HasCode(ir.ErrType) {
+			t.Fatalf("expected F5-TYPE for DELETE route with record field, got: %v", diags)
+		}
+	})
+}
+
+func TestGeneratedJSClientBigIntExactSerialization(t *testing.T) {
+	gjsPath, err := exec.LookPath("gjs")
+	if err != nil {
+		t.Skip("gjs not installed; skipping live client.mjs BigInt execution check")
+	}
+
+	prog := DurableJobServiceProgram()
+	bundle, diags := Generate(prog, Options{PackageName: "jobsvc", Profiles: []ProfileKind{ProfileClient}})
+	if diags.HasErrors() {
+		t.Fatalf("Generate failed: %v", diags)
+	}
+	dir := t.TempDir()
+	if err := bundle.WriteToDir(dir); err != nil {
+		t.Fatalf("WriteToDir: %v", err)
+	}
+
+	script := `import { JobClient, canonicalSerialize, validateUpdateJobRequest } from './client.mjs';
+
+// 1. canonicalSerialize must preserve exact 64-bit BigInt beyond 2^53 (9007199254740993n, NOT 9007199254740992).
+const exact = canonicalSerialize({ expected_version: 9007199254740993n, job_id: "j1" });
+if (!exact.includes('"expected_version":9007199254740993')) {
+  throw new Error('BigInt precision lost in canonicalSerialize: ' + exact);
+}
+
+// 2. Live client method invocation sends exact BigInt in JSON body without Number() truncation.
+let sentBody = '';
+let sentUrl = '';
+const cl = new JobClient({
+  baseUrl: 'http://example.test',
+  fetchImpl: async (url, init) => {
+    sentUrl = url;
+    sentBody = init.body || '';
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        job: {
+          job_id: 'j1', idempotency_key: 'k1', payload: '{}', priority: 1,
+          status: 'running', version: 2, attempts: 1, schema_tag: 'v1', result: '', last_error: ''
+        },
+        deduplicated: false,
+        store_revision: 1,
+        schema_version: 'v1'
+      })
+    };
+  }
+});
+
+await cl.updateJob({
+  job_id: 'j1',
+  idempotency_key: 'k1',
+  expected_version: 9007199254740993n,
+  next_status: 'running',
+  result: '',
+  last_error: ''
+});
+if (!sentBody.includes('"expected_version":9007199254740993')) {
+  throw new Error('JobClient.updateJob truncated BigInt: ' + sentBody);
+}
+if (sentUrl !== 'http://example.test/v1/jobs/j1') {
+  throw new Error('unexpected URL: ' + sentUrl);
+}
+
+// 3. Unsafe JS number (> 2^53-1) must be rejected by validator so callers use BigInt.
+let rejectedUnsafe = false;
+try {
+  validateUpdateJobRequest({
+    job_id: 'j1',
+    idempotency_key: 'k1',
+    expected_version: 9007199254740992,
+    next_status: 'running',
+    result: '',
+    last_error: ''
+  });
+} catch (e) {
+  rejectedUnsafe = true;
+}
+if (!rejectedUnsafe) {
+  throw new Error('expected unsafe JS number 2^53 to be rejected for UInt64');
+}
+print('JS_BIGINT_PARITY_OK');
+`
+	checkFile := filepath.Join(dir, "check_bigint.mjs")
+	if err := os.WriteFile(checkFile, []byte(script), 0o600); err != nil {
+		t.Fatalf("write check_bigint.mjs: %v", err)
+	}
+	cmd := exec.Command(gjsPath, "-m", checkFile)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("gjs -m check_bigint.mjs failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "JS_BIGINT_PARITY_OK") {
+		t.Fatalf("unexpected gjs output: %s", string(out))
+	}
+}
+
+func TestProfileSubsetsStandalone(t *testing.T) {
+	prog := DurableJobServiceProgram()
+	subsets := []struct {
+		name      string
+		profiles  []ProfileKind
+		wantFiles []string
+	}{
+		{
+			name:      "cli_plus_client",
+			profiles:  []ProfileKind{ProfileCLI, ProfileClient},
+			wantFiles: []string{"cli.go", "client.go", "client.mjs", "client.d.ts", "types.go", "manifest.json"},
+		},
+		{
+			name:      "service_plus_store",
+			profiles:  []ProfileKind{ProfileService, ProfileStore},
+			wantFiles: []string{"service.go", "store.go", "types.go", "manifest.json"},
+		},
+		{
+			name:      "service_plus_client",
+			profiles:  []ProfileKind{ProfileService, ProfileClient},
+			wantFiles: []string{"service.go", "client.go", "client.mjs", "client.d.ts", "types.go", "manifest.json"},
+		},
+	}
+	for _, tc := range subsets {
+		t.Run(tc.name, func(t *testing.T) {
+			b, diags := Generate(prog, Options{PackageName: "subpkg", Profiles: tc.profiles})
+			if diags.HasErrors() {
+				t.Fatalf("Generate(%v) failed: %v", tc.profiles, diags)
+			}
+			for _, wf := range tc.wantFiles {
+				if _, ok := b.ByPath[wf]; !ok {
+					t.Fatalf("missing expected file %s for profiles %v", wf, tc.profiles)
+				}
+			}
+		})
+	}
+}
+
+func TestBundleWriteNonClobberingAndRollback(t *testing.T) {
+	t.Run("collision_preserves_existing_and_prevents_partial_publish", func(t *testing.T) {
+		dir := t.TempDir()
+		existingPath := filepath.Join(dir, "existing.go")
+		origContent := []byte("package keep\n// do not overwrite\n")
+		if err := os.WriteFile(existingPath, origContent, 0o600); err != nil {
+			t.Fatalf("seed existing: %v", err)
+		}
+
+		b := &Bundle{
+			Files: []GeneratedFile{
+				{Path: "a_first.go", Content: []byte("package test\n")},
+				{Path: "sub/b_second.go", Content: []byte("package test\n")},
+				{Path: "existing.go", Content: []byte("package overwritten\n")},
+			},
+		}
+		err := b.WriteToDir(dir)
+		if !errors.Is(err, os.ErrExist) {
+			t.Fatalf("expected os.ErrExist collision error, got: %v", err)
+		}
+		got, err := os.ReadFile(existingPath)
+		if err != nil || !bytes.Equal(got, origContent) {
+			t.Fatalf("existing file mutated or lost: err=%v got=%q", err, string(got))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "a_first.go")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no partial file a_first.go after pre-flight collision, stat err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "sub")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no partial directory sub/ after pre-flight collision, stat err=%v", err)
+		}
+	})
+
+	t.Run("mid_write_failure_rolls_back_all_created_files_and_dirs", func(t *testing.T) {
+		dir := t.TempDir()
+		unrelated := filepath.Join(dir, "keep_unrelated.txt")
+		if err := os.WriteFile(unrelated, []byte("keep-me"), 0o644); err != nil {
+			t.Fatalf("seed unrelated: %v", err)
+		}
+		b := &Bundle{
+			Files: []GeneratedFile{
+				{Path: "nested/sub/a.go", Content: []byte("package p\n")},
+				{Path: "nested/sub/b.go", Content: []byte("package p\n")},
+				{Path: "top.go", Content: []byte("package p\n")},
+			},
+		}
+		boom := errors.New("simulated disk full mid-bundle")
+		err := b.writeToDirWithHook(dir, func(rel string) error {
+			if rel == "top.go" {
+				return boom
+			}
+			return nil
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("expected simulated hook error, got: %v", err)
+		}
+		// Previously created files & directories must all be removed.
+		for _, p := range []string{"nested/sub/a.go", "nested/sub/b.go", "nested/sub", "nested", "top.go"} {
+			if _, statErr := os.Lstat(filepath.Join(dir, p)); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("expected rollback of %q, lstat err=%v", p, statErr)
+			}
+		}
+		// Unrelated pre-existing file must remain untouched.
+		got, err := os.ReadFile(unrelated)
+		if err != nil || string(got) != "keep-me" {
+			t.Fatalf("unrelated pre-existing file affected by rollback: err=%v got=%q", err, string(got))
+		}
+	})
+
+	t.Run("duplicate_backslash_and_symlink_rejections", func(t *testing.T) {
+		dir := t.TempDir()
+		bDup := &Bundle{
+			Files: []GeneratedFile{
+				{Path: "a.go", Content: []byte("package p")},
+				{Path: "./a.go", Content: []byte("package p")},
+			},
+		}
+		if err := bDup.WriteToDir(dir); err == nil {
+			t.Fatalf("expected duplicate relative path rejection")
+		}
+		bSlash := &Bundle{
+			Files: []GeneratedFile{{Path: `sub\bad.go`, Content: []byte("package p")}},
+		}
+		if err := bSlash.WriteToDir(dir); err == nil {
+			t.Fatalf("expected backslash path rejection")
+		}
+
+		// Symlink intermediate path must be rejected inside OpenRoot pre-flight.
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(dir, "sym")); err == nil {
+			bSym := &Bundle{
+				Files: []GeneratedFile{{Path: "sym/pwn.go", Content: []byte("package p")}},
+			}
+			if err := bSym.WriteToDir(dir); err == nil {
+				t.Fatalf("expected symlink intermediate directory rejection")
+			}
+			if _, statErr := os.Stat(filepath.Join(outside, "pwn.go")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("write escaped through symlink!")
+			}
+		}
+	})
+
+	t.Run("write_files_exclusive_shared_helper", func(t *testing.T) {
+		dir := t.TempDir()
+		files := map[string][]byte{
+			"one.go":     []byte("package p\n"),
+			"sub/two.go": []byte("package p\n"),
+		}
+		if err := WriteFilesExclusive(dir, files, 0o644); err != nil {
+			t.Fatalf("WriteFilesExclusive clean dir failed: %v", err)
+		}
+		if err := WriteFilesExclusive(dir, files, 0o644); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("expected os.ErrExist on second WriteFilesExclusive, got: %v", err)
 		}
 	})
 }

@@ -22,15 +22,21 @@ func (c *emitContext) emitClientGo() ([]byte, error) {
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var (
+	_ = math.IsNaN
+	_ = strconv.FormatFloat
 	_ = url.PathEscape
 	_ = time.Millisecond
+	_ = utf8.ValidString
 )
 
 // TransportRequest is a host-agnostic client request passed to ClientTransport.
@@ -98,9 +104,7 @@ func (t *HTTPClientTransport) Do(ctx context.Context, req TransportRequest) (Tra
 	if len(req.Query) > 0 {
 		q := url.Values{}
 		for k, v := range req.Query {
-			if v != "" {
-				q.Set(k, v)
-			}
+			q.Set(k, v)
 		}
 		if encoded := q.Encode(); encoded != "" {
 			fullURL += "?" + encoded
@@ -197,7 +201,7 @@ func decodeClientError(status int, body []byte) *AppError {
 		code = ErrCodeConflict
 	} else if status == 400 {
 		code = ErrCodeValidation
-	} else if status >= 500 {
+	} else if status == 429 || status >= 500 {
 		code = ErrCodeUnavailable
 	}
 	return NewAppError(code, status, retryable, "HTTP %d: %s", status, strings.TrimSpace(string(body)))
@@ -275,12 +279,17 @@ func (c *emitContext) emitOneClientGo(b *strings.Builder, cl ir.ClientSpec) {
 			maxAtt = 1
 		}
 
+		// %s calls %s %s with client-side validation and bounded idempotent retry.
 		fmt.Fprintf(b, "// %s calls %s %s with client-side validation and bounded idempotent retry.\n", epExp, rt.Method, rt.Path)
 		fmt.Fprintf(b, "func (c *%s) %s(ctx context.Context, input %s) (%s, error) {\n", clType, epExp, inGoT, outGoT)
 		fmt.Fprintf(b, "\tvar zero %s\n", outGoT)
-		b.WriteString("\tif v, ok := any(input).(Validatable); ok {\n\t\tif err := v.Validate(); err != nil {\n")
-		fmt.Fprintf(b, "\t\t\tc.tracer.Record(TraceEvent{Profile: \"client\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", cl.Name, ep.Name)
-		b.WriteString("\t\t\treturn zero, NewAppError(ErrCodeValidation, 400, false, \"client input validation failed: %v\", err)\n\t\t}\n\t}\n")
+		inRT := resolveType(c.prog, inType)
+		outRT := resolveType(c.prog, outType)
+		if inRT == nil || inRT.Kind != ir.TypeUnit {
+			c.emitInlineValidateBlock(b, "input", cl.Name+"."+ep.Name+".input", inType, func(errVar string) string {
+				return fmt.Sprintf("\tc.tracer.Record(TraceEvent{Profile: \"client\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\treturn zero, NewAppError(ErrCodeValidation, 400, false, \"client input validation failed: %%v\", %s)", cl.Name, ep.Name, errVar)
+			})
+		}
 
 		// Build path & query / body.
 		fmt.Fprintf(b, "\treqPath := %q\n\tquery := make(map[string]string)\n\tvar body []byte\n", rt.Path)
@@ -292,14 +301,41 @@ func (c *emitContext) emitOneClientGo(b *strings.Builder, cl ir.ClientSpec) {
 					jn = f.Name
 				}
 				placeholder := "{" + jn + "}"
+				if !strings.Contains(rt.Path, placeholder) && strings.Contains(rt.Path, "{"+f.Name+"}") {
+					placeholder = "{" + f.Name + "}"
+				}
+				fieldExpr := "input." + goExported(f.Name)
+				fRT := resolveType(c.prog, f.Type)
+				formatScalar := func(rt *ir.Type, expr string) string {
+					if rt != nil && rt.Kind == ir.TypeFloat64 {
+						return fmt.Sprintf("strconv.FormatFloat(float64(%s), 'g', -1, 64)", expr)
+					}
+					return fmt.Sprintf("fmt.Sprint(%s)", expr)
+				}
 				if strings.Contains(rt.Path, placeholder) {
-					fmt.Fprintf(b, "\treqPath = strings.ReplaceAll(reqPath, %q, url.PathEscape(fmt.Sprint(input.%s)))\n", placeholder, goExported(f.Name))
+					if fRT != nil && fRT.Kind == ir.TypeOption {
+						elemRT := resolveType(c.prog, fRT.Elem)
+						fmt.Fprintf(b, "\tif %s == nil {\n\t\treturn zero, NewAppError(ErrCodeValidation, 400, false, \"missing required path parameter %%q\", %q)\n\t}\n", fieldExpr, jn)
+						fmt.Fprintf(b, "\t_pv_%s := %s\n", goUnexported(f.Name), formatScalar(elemRT, "*"+fieldExpr))
+					} else {
+						fmt.Fprintf(b, "\t_pv_%s := %s\n", goUnexported(f.Name), formatScalar(fRT, fieldExpr))
+					}
+					fmt.Fprintf(b, "\tif _pv_%s == \"\" {\n\t\treturn zero, NewAppError(ErrCodeValidation, 400, false, \"missing required path parameter %%q\", %q)\n\t}\n", goUnexported(f.Name), jn)
+					fmt.Fprintf(b, "\treqPath = strings.ReplaceAll(reqPath, %q, url.PathEscape(_pv_%s))\n", placeholder, goUnexported(f.Name))
 				} else if rt.Method == "GET" || rt.Method == "DELETE" {
-					fmt.Fprintf(b, "\tif v := fmt.Sprint(input.%s); v != \"\" && v != \"0\" && v != \"false\" {\n\t\tquery[%q] = v\n\t}\n", goExported(f.Name), jn)
+					if fRT != nil && fRT.Kind == ir.TypeOption {
+						fmt.Fprintf(b, "\tif %s != nil {\n", fieldExpr)
+						elemRT := resolveType(c.prog, fRT.Elem)
+						fmt.Fprintf(b, "\t\tquery[%q] = %s\n", jn, formatScalar(elemRT, "*"+fieldExpr))
+						b.WriteString("\t}\n")
+					} else {
+						fmt.Fprintf(b, "\tquery[%q] = %s\n", jn, formatScalar(fRT, fieldExpr))
+					}
 				}
 			}
 		}
-		if rt.Method != "GET" && rt.Method != "DELETE" {
+		b.WriteString("\tif strings.Contains(reqPath, \"{\") || strings.Contains(reqPath, \"}\") {\n\t\treturn zero, NewAppError(ErrCodeValidation, 400, false, \"unresolved path parameter in %q\", reqPath)\n\t}\n")
+		if rt.Method != "GET" && rt.Method != "DELETE" && (inRT == nil || inRT.Kind != ir.TypeUnit) {
 			b.WriteString("\trawBody, err := CanonicalJSON(input)\n\tif err != nil {\n\t\treturn zero, err\n\t}\n\tbody = rawBody\n")
 		}
 
@@ -324,16 +360,24 @@ func (c *emitContext) emitOneClientGo(b *strings.Builder, cl ir.ClientSpec) {
 		}
 		b.WriteString("\t\tif err == nil && resp.Status >= 200 && resp.Status < 300 {\n")
 		fmt.Fprintf(b, "\t\t\tvar out %s\n", outGoT)
-		b.WriteString("\t\t\tif derr := DecodeStrictJSON(resp.Body, &out); derr != nil {\n\t\t\t\treturn zero, derr\n\t\t\t}\n")
-		b.WriteString("\t\t\tif v, ok := any(out).(Validatable); ok {\n\t\t\t\tif verr := v.Validate(); verr != nil {\n\t\t\t\t\treturn zero, NewAppError(ErrCodeValidation, 502, false, \"server response validation failed: %v\", verr)\n\t\t\t\t}\n\t\t\t}\n")
+		if outRT != nil && outRT.Kind == ir.TypeUnit {
+			b.WriteString("\t\t\tif len(bytes.TrimSpace(resp.Body)) > 0 {\n")
+			b.WriteString("\t\t\t\tif derr := DecodeStrictJSON(resp.Body, &out); derr != nil {\n\t\t\t\t\treturn zero, derr\n\t\t\t\t}\n\t\t\t}\n")
+		} else {
+			b.WriteString("\t\t\tif derr := DecodeStrictJSON(resp.Body, &out); derr != nil {\n\t\t\t\treturn zero, derr\n\t\t\t}\n")
+			c.emitInlineValidateBlock(b, "out", cl.Name+"."+ep.Name+".output", outType, func(errVar string) string {
+				return fmt.Sprintf("\treturn zero, NewAppError(ErrCodeValidation, 502, false, \"server response validation failed: %%v\", %s)", errVar)
+			})
+		}
 		fmt.Fprintf(b, "\t\t\tc.tracer.Record(TraceEvent{Profile: \"client\", Component: %q, Operation: %q, Revision: attempt, Outcome: \"ok\", PayloadDigest: CanonicalDigest(out)})\n", cl.Name, ep.Name)
 		b.WriteString("\t\t\treturn out, nil\n\t\t}\n")
 		b.WriteString("\t\tif err == nil {\n\t\t\terr = decodeClientError(resp.Status, resp.Body)\n\t\t}\n")
 		b.WriteString("\t\tlastErr = err\n")
-		b.WriteString("\t\tif attempt < maxAttempts && shouldRetryClientErr(err, allowedRetry) {\n")
+		b.WriteString("\t\tif attempt < maxAttempts && ctx.Err() == nil && shouldRetryClientErr(err, allowedRetry) {\n")
 		fmt.Fprintf(b, "\t\t\tdelay := computeClientBackoffMS(%q, %d, %d, attempt)\n", string(ep.Retry.Backoff), ep.Retry.InitialBackoffMS, ep.Retry.MaxBackoffMS)
 		fmt.Fprintf(b, "\t\t\tc.tracer.Record(TraceEvent{Profile: \"client\", Component: %q, Operation: %q, Revision: attempt, Outcome: \"retry\", ErrorCode: AppErrorCode(err)})\n", cl.Name, ep.Name)
 		fmt.Fprintf(b, "\t\t\tif c.backoffHook != nil {\n\t\t\t\tc.backoffHook(%q, attempt, delay)\n\t\t\t}\n", ep.Name)
+		b.WriteString("\t\t\tif ctx.Err() != nil {\n\t\t\t\tbreak\n\t\t\t}\n")
 		b.WriteString("\t\t\tcontinue\n\t\t}\n\t\tbreak\n\t}\n")
 		fmt.Fprintf(b, "\tc.tracer.Record(TraceEvent{Profile: \"client\", Component: %q, Operation: %q, Outcome: \"error\", ErrorCode: AppErrorCode(lastErr)})\n", cl.Name, ep.Name)
 		b.WriteString("\treturn zero, lastErr\n}\n\n")
@@ -389,15 +433,38 @@ func (c *emitContext) emitClientJS() ([]byte, error) {
 		"    }\n"+
 		"    return;\n"+
 		"  }\n"+
-		"  if (typeof val !== \"number\" || !Number.isInteger(val)) {\n"+
-		"    throw new FariClientError(\"VALIDATION_ERROR\", `${path} must be integer`, { status: 400 });\n"+
+		"  if (typeof val !== \"number\" || !Number.isInteger(val) || (allowBigInt && !Number.isSafeInteger(val))) {\n"+
+		"    throw new FariClientError(\"VALIDATION_ERROR\", `${path} must be safe integer (use BigInt for >2^53-1)`, { status: 400 });\n"+
 		"  }\n"+
-		"  if (val < Number(minVal) || val > Number(maxVal)) {\n"+
+		"  if (BigInt(val) < BigInt(minVal) || BigInt(val) > BigInt(maxVal)) {\n"+
 		"    throw new FariClientError(\"VALIDATION_ERROR\", `${path} out of range`, { status: 400 });\n"+
 		"  }\n"+
 		"}\n\n"+
-		"function canonicalSerialize(value) {\n"+
-		"  return JSON.stringify(value, (_k, v) => (typeof v === \"bigint\" ? Number(v) : v));\n"+
+		"export function canonicalSerialize(value) {\n"+
+		"  if (value === null) return \"null\";\n"+
+		"  const t = typeof value;\n"+
+		"  if (t === \"bigint\") return value.toString(10);\n"+
+		"  if (t === \"number\") {\n"+
+		"    if (!Number.isFinite(value)) {\n"+
+		"      throw new FariClientError(\"VALIDATION_ERROR\", `cannot serialize non-finite number ${value}`, { status: 400 });\n"+
+		"    }\n"+
+		"    return Object.is(value, -0) ? \"0\" : JSON.stringify(value);\n"+
+		"  }\n"+
+		"  if (t === \"boolean\" || t === \"string\") return JSON.stringify(value);\n"+
+		"  if (Array.isArray(value)) {\n"+
+		"    return \"[\" + value.map((el) => (el === undefined ? \"null\" : canonicalSerialize(el))).join(\",\") + \"]\";\n"+
+		"  }\n"+
+		"  if (t === \"object\") {\n"+
+		"    const keys = Object.keys(value).sort();\n"+
+		"    const parts = [];\n"+
+		"    for (const k of keys) {\n"+
+		"      const v = value[k];\n"+
+		"      if (v === undefined) continue;\n"+
+		"      parts.push(JSON.stringify(k) + \":\" + canonicalSerialize(v));\n"+
+		"    }\n"+
+		"    return \"{\" + parts.join(\",\") + \"}\";\n"+
+		"  }\n"+
+		"  return \"null\";\n"+
 		"}\n\n"+
 		"function computeBackoffMs(kind, initialMs, maxMs, attempt) {\n"+
 		"  if (!initialMs || initialMs <= 0) return 0;\n"+
@@ -448,28 +515,68 @@ func (c *emitContext) emitJSTypeValidator(b *strings.Builder, td ir.TypeDecl) {
 			if jn == "" {
 				jn = f.Name
 			}
-			c.emitJSFieldCheck(b, fmt.Sprintf("value[%q]", jn), fmt.Sprintf("${path}.%s", jn), f.Type, f.OmitIfMissing)
+			c.emitJSFieldCheck(b, fmt.Sprintf("value[%q]", jn), fmt.Sprintf("${path}.%s", jn), f.Type, f.OmitIfMissing, 0)
 		}
 		b.WriteString("  return value;\n}\n\n")
 	case ir.TypeChoice:
-		b.WriteString("  if (value === null || typeof value !== \"object\") {\n")
+		b.WriteString("  if (value === null || typeof value !== \"object\" || Array.isArray(value)) {\n")
 		b.WriteString("    throw new FariClientError(\"VALIDATION_ERROR\", `${path} must be choice object`, { status: 400 });\n  }\n")
 		var tags []string
+		hasPayloads := false
 		for _, v := range td.Body.Variants {
 			tags = append(tags, fmt.Sprintf("%q", v.Name))
+			if len(v.Fields) > 0 {
+				hasPayloads = true
+			}
 		}
 		fmt.Fprintf(b, "  const allowedTags = new Set([%s]);\n", strings.Join(tags, ", "))
 		b.WriteString("  if (!allowedTags.has(value.tag)) {\n")
 		b.WriteString("    throw new FariClientError(\"VALIDATION_ERROR\", `${path}: unknown tag ${value.tag}`, { status: 400 });\n  }\n")
+		if hasPayloads {
+			b.WriteString("  switch (value.tag) {\n")
+			for _, v := range td.Body.Variants {
+				if len(v.Fields) == 0 {
+					continue
+				}
+				vk := strings.ToLower(v.Name)
+				fmt.Fprintf(b, "    case %q:\n", v.Name)
+				fmt.Fprintf(b, "      if (!value[%q] || typeof value[%q] !== \"object\" || Array.isArray(value[%q])) {\n", vk, vk, vk)
+				fmt.Fprintf(b, "        throw new FariClientError(\"VALIDATION_ERROR\", `${path}.%s payload missing or invalid`, { status: 400 });\n      }\n", vk)
+				for _, f := range v.Fields {
+					jn := f.JsonName
+					if jn == "" {
+						jn = f.Name
+					}
+					c.emitJSFieldCheck(b, fmt.Sprintf("value[%q][%q]", vk, jn), fmt.Sprintf("${path}.%s.%s", vk, jn), f.Type, f.OmitIfMissing, 0)
+				}
+				b.WriteString("      break;\n")
+			}
+			b.WriteString("  }\n")
+		}
 		b.WriteString("  return value;\n}\n\n")
 	default:
-		c.emitJSFieldCheck(b, "value", "${path}", td.Body, false)
+		c.emitJSFieldCheck(b, "value", "${path}", td.Body, false, 0)
 		b.WriteString("  return value;\n}\n\n")
 	}
 }
 
-func (c *emitContext) emitJSFieldCheck(b *strings.Builder, expr, path string, t *ir.Type, optional bool) {
+func (c *emitContext) emitJSFieldCheck(b *strings.Builder, expr, path string, t *ir.Type, optional bool, depth int) {
 	if t == nil {
+		return
+	}
+	rt := resolveType(c.prog, t)
+	if rt != nil && rt.Kind == ir.TypeUnit {
+		return
+	}
+	isOption := rt != nil && rt.Kind == ir.TypeOption
+	if isOption {
+		fmt.Fprintf(b, "  if (%s !== undefined && %s !== null) {\n", expr, expr)
+		if t.Kind == ir.TypeNamed && c.prog.LookupType(t.Name) != nil {
+			fmt.Fprintf(b, "  validate%s(%s, `%s`);\n", goExported(t.Name), expr, path)
+		} else if rt.Elem != nil {
+			c.emitJSFieldCheck(b, expr, path, rt.Elem, false, depth+1)
+		}
+		b.WriteString("  }\n")
 		return
 	}
 	if optional {
@@ -477,34 +584,88 @@ func (c *emitContext) emitJSFieldCheck(b *strings.Builder, expr, path string, t 
 	}
 	if t.Kind == ir.TypeNamed && c.prog.LookupType(t.Name) != nil {
 		fmt.Fprintf(b, "  validate%s(%s, `%s`);\n", goExported(t.Name), expr, path)
-	} else {
-		rt := resolveType(c.prog, t)
-		if rt != nil {
-			switch rt.Kind {
-			case ir.TypeUtf8:
-				fmt.Fprintf(b, "  assertUtf8Bounds(%s, `%s`, %d, %d);\n", expr, path, rt.Min, rt.Max)
-			case ir.TypeBool:
-				fmt.Fprintf(b, "  if (typeof %s !== \"boolean\") throw new FariClientError(\"VALIDATION_ERROR\", `%s must be boolean`, { status: 400 });\n", expr, path)
-			case ir.TypeInt8:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, -128, 127, false);\n", expr, path)
-			case ir.TypeInt16:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, -32768, 32767, false);\n", expr, path)
-			case ir.TypeInt32:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, -2147483648, 2147483647, false);\n", expr, path)
-			case ir.TypeInt64, ir.TypeFixed, ir.TypeTimestamp, ir.TypeDuration:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, \"-9223372036854775808\", \"9223372036854775807\", true);\n", expr, path)
-			case ir.TypeUInt8:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, 0, 255, false);\n", expr, path)
-			case ir.TypeUInt16:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, 0, 65535, false);\n", expr, path)
-			case ir.TypeUInt32:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, 0, 4294967295, false);\n", expr, path)
-			case ir.TypeUInt64:
-				fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, \"0\", \"18446744073709551615\", true);\n", expr, path)
-			case ir.TypeSeq, ir.TypeSet, ir.TypeQueue:
-				fmt.Fprintf(b, "  if (!Array.isArray(%s) || %s.length < %d || %s.length > %d) throw new FariClientError(\"VALIDATION_ERROR\", `%s length out of bounds %d..%d`, { status: 400 });\n",
-					expr, expr, rt.Min, expr, rt.Max, path, rt.Min, rt.Max)
+	} else if rt != nil {
+		switch rt.Kind {
+		case ir.TypeUtf8:
+			fmt.Fprintf(b, "  assertUtf8Bounds(%s, `%s`, %d, %d);\n", expr, path, rt.Min, rt.Max)
+		case ir.TypeBytes:
+			fmt.Fprintf(b, "  if (typeof %s !== \"string\" && !(%s instanceof Uint8Array)) throw new FariClientError(\"VALIDATION_ERROR\", `%s must be base64 string or Uint8Array`, { status: 400 });\n", expr, expr, path)
+			if rt.Min > 0 {
+				fmt.Fprintf(b, "  if (%s instanceof Uint8Array && %s.length < %d) throw new FariClientError(\"VALIDATION_ERROR\", `%s length below min %d`, { status: 400 });\n", expr, expr, rt.Min, path, rt.Min)
 			}
+			if rt.Max > 0 {
+				fmt.Fprintf(b, "  if (%s instanceof Uint8Array && %s.length > %d) throw new FariClientError(\"VALIDATION_ERROR\", `%s length exceeds max %d`, { status: 400 });\n", expr, expr, rt.Max, path, rt.Max)
+			}
+		case ir.TypeBool:
+			fmt.Fprintf(b, "  if (typeof %s !== \"boolean\") throw new FariClientError(\"VALIDATION_ERROR\", `%s must be boolean`, { status: 400 });\n", expr, path)
+		case ir.TypeFloat64:
+			fmt.Fprintf(b, "  if (typeof %s !== \"number\") throw new FariClientError(\"VALIDATION_ERROR\", `%s must be number`, { status: 400 });\n", expr, path)
+			if rt.Float != nil {
+				if rt.Float.NaN == ir.NaNReject {
+					fmt.Fprintf(b, "  if (Number.isNaN(%s)) throw new FariClientError(\"VALIDATION_ERROR\", `%s must not be NaN`, { status: 400 });\n", expr, path)
+				}
+				if rt.Float.Inf == ir.InfReject {
+					fmt.Fprintf(b, "  if (!Number.isNaN(%s) && !Number.isFinite(%s)) throw new FariClientError(\"VALIDATION_ERROR\", `%s must be finite`, { status: 400 });\n", expr, expr, path)
+				}
+			}
+		case ir.TypeInt8:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, -128, 127, false);\n", expr, path)
+		case ir.TypeInt16:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, -32768, 32767, false);\n", expr, path)
+		case ir.TypeInt32:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, -2147483648, 2147483647, false);\n", expr, path)
+		case ir.TypeInt64, ir.TypeFixed, ir.TypeTimestamp, ir.TypeDuration:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, \"-9223372036854775808\", \"9223372036854775807\", true);\n", expr, path)
+		case ir.TypeUInt8:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, 0, 255, false);\n", expr, path)
+		case ir.TypeUInt16:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, 0, 65535, false);\n", expr, path)
+		case ir.TypeUInt32:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, 0, 4294967295, false);\n", expr, path)
+		case ir.TypeUInt64:
+			fmt.Fprintf(b, "  assertIntBounds(%s, `%s`, \"0\", \"18446744073709551615\", true);\n", expr, path)
+		case ir.TypeSeq, ir.TypeSet, ir.TypeQueue, ir.TypePQueue, ir.TypeArena:
+			fmt.Fprintf(b, "  if (!Array.isArray(%s)) throw new FariClientError(\"VALIDATION_ERROR\", `%s must be array`, { status: 400 });\n", expr, path)
+			if rt.Min > 0 {
+				fmt.Fprintf(b, "  if (%s.length < %d) throw new FariClientError(\"VALIDATION_ERROR\", `%s length below min %d`, { status: 400 });\n", expr, rt.Min, path, rt.Min)
+			}
+			if rt.Max > 0 {
+				fmt.Fprintf(b, "  if (%s.length > %d) throw new FariClientError(\"VALIDATION_ERROR\", `%s length exceeds max %d`, { status: 400 });\n", expr, rt.Max, path, rt.Max)
+			}
+			if rt.Elem != nil {
+				idxVar := fmt.Sprintf("_idx%d", depth)
+				fmt.Fprintf(b, "  for (let %s = 0; %s < %s.length; %s++) {\n", idxVar, idxVar, expr, idxVar)
+				c.emitJSFieldCheck(b, fmt.Sprintf("%s[%s]", expr, idxVar), fmt.Sprintf("%s[${%s}]", path, idxVar), rt.Elem, false, depth+1)
+				b.WriteString("  }\n")
+			}
+		case ir.TypeMap:
+			fmt.Fprintf(b, "  if (%s === null || typeof %s !== \"object\" || Array.isArray(%s)) throw new FariClientError(\"VALIDATION_ERROR\", `%s must be map object`, { status: 400 });\n", expr, expr, expr, path)
+			if rt.Max > 0 {
+				fmt.Fprintf(b, "  if (Object.keys(%s).length > %d) throw new FariClientError(\"VALIDATION_ERROR\", `%s map size exceeds max %d`, { status: 400 });\n", expr, rt.Max, path, rt.Max)
+			}
+			if rt.Elem != nil {
+				kv := fmt.Sprintf("_mk%d", depth)
+				vv := fmt.Sprintf("_mv%d", depth)
+				fmt.Fprintf(b, "  for (const [%s, %s] of Object.entries(%s)) {\n", kv, vv, expr)
+				c.emitJSFieldCheck(b, vv, fmt.Sprintf("%s[${%s}]", path, kv), rt.Elem, false, depth+1)
+				b.WriteString("  }\n")
+			}
+		case ir.TypeRecord:
+			fmt.Fprintf(b, "  if (%s === null || typeof %s !== \"object\" || Array.isArray(%s)) throw new FariClientError(\"VALIDATION_ERROR\", `%s must be object`, { status: 400 });\n", expr, expr, expr, path)
+			for _, f := range rt.Fields {
+				jn := f.JsonName
+				if jn == "" {
+					jn = f.Name
+				}
+				c.emitJSFieldCheck(b, fmt.Sprintf("%s[%q]", expr, jn), fmt.Sprintf("%s.%s", path, jn), f.Type, f.OmitIfMissing, depth+1)
+			}
+		case ir.TypeChoice:
+			var tags []string
+			for _, v := range rt.Variants {
+				tags = append(tags, fmt.Sprintf("%q", v.Name))
+			}
+			fmt.Fprintf(b, "  if (%s === null || typeof %s !== \"object\" || Array.isArray(%s) || !(new Set([%s])).has(%s.tag)) throw new FariClientError(\"VALIDATION_ERROR\", `%s invalid choice`, { status: 400 });\n",
+				expr, expr, expr, strings.Join(tags, ", "), expr, path)
 		}
 	}
 	if optional {
@@ -529,25 +690,32 @@ func (c *emitContext) emitOneClientJS(b *strings.Builder, cl ir.ClientSpec) {
 
 	b.WriteString("  async _invoke(spec, input) {\n")
 	b.WriteString("    let path = spec.path;\n")
-	b.WriteString("    const query = new URLSearchParams();\n")
+	b.WriteString("    const queryParts = [];\n")
 	b.WriteString("    const usedInPath = new Set();\n")
 	b.WriteString("    if (input && typeof input === \"object\") {\n")
 	b.WriteString("      for (const [k, v] of Object.entries(input)) {\n")
 	b.WriteString("        const token = `{${k}}`;\n")
 	b.WriteString("        if (path.includes(token)) {\n")
+	b.WriteString("          if (v === undefined || v === null || String(v) === \"\") {\n")
+	b.WriteString("            throw new FariClientError(\"VALIDATION_ERROR\", `missing required path parameter ${k}`, { status: 400 });\n")
+	b.WriteString("          }\n")
 	b.WriteString("          path = path.replaceAll(token, encodeURIComponent(String(v)));\n")
 	b.WriteString("          usedInPath.add(k);\n")
 	b.WriteString("        }\n      }\n")
+	b.WriteString("      if (path.includes(\"{\") || path.includes(\"}\")) {\n")
+	b.WriteString("        throw new FariClientError(\"VALIDATION_ERROR\", `unresolved path parameter in ${path}`, { status: 400 });\n")
+	b.WriteString("      }\n")
 	b.WriteString("      if (spec.method === \"GET\" || spec.method === \"DELETE\") {\n")
 	b.WriteString("        for (const [k, v] of Object.entries(input)) {\n")
-	b.WriteString("          if (!usedInPath.has(k) && v !== undefined && v !== null && v !== \"\" && v !== 0 && v !== false) {\n")
-	b.WriteString("            query.set(k, String(v));\n")
-	b.WriteString("          }\n        }\n      }\n    }\n")
-	b.WriteString("    const qs = query.toString();\n")
+	b.WriteString("          if (!usedInPath.has(k) && v !== undefined && v !== null) {\n")
+	b.WriteString("            queryParts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);\n")
+	b.WriteString("          }\n        }\n      }\n    } else if (path.includes(\"{\") || path.includes(\"}\")) {\n")
+	b.WriteString("      throw new FariClientError(\"VALIDATION_ERROR\", `unresolved path parameter in ${path}`, { status: 400 });\n    }\n")
+	b.WriteString("    const qs = queryParts.join(\"&\");\n")
 	b.WriteString("    const url = `${this.baseUrl}${path}${qs ? `?${qs}` : \"\"}`;\n")
 	b.WriteString("    const headers = {};\n")
 	b.WriteString("    let body;\n")
-	b.WriteString("    if (spec.method !== \"GET\" && spec.method !== \"DELETE\") {\n")
+	b.WriteString("    if (spec.method !== \"GET\" && spec.method !== \"DELETE\" && !spec.unitInput) {\n")
 	b.WriteString("      headers[\"Content-Type\"] = \"application/json\";\n")
 	b.WriteString("      body = canonicalSerialize(input);\n")
 	b.WriteString("    }\n")
@@ -557,18 +725,20 @@ func (c *emitContext) emitOneClientJS(b *strings.Builder, cl ir.ClientSpec) {
 	b.WriteString("    }\n")
 	b.WriteString("    const maxAttempts = Math.max(1, spec.maxAttempts || 1);\n")
 	b.WriteString("    let lastErr = null;\n")
+	b.WriteString("    const parseRespJson = (src) => JSON.parse(src, (_k, value, ctx) => (typeof value === \"number\" && Number.isInteger(value) && !Number.isSafeInteger(value) && ctx && typeof ctx.source === \"string\" && /^-?[0-9]+$/.test(ctx.source)) ? BigInt(ctx.source) : value);\n")
 	b.WriteString("    for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n")
 	b.WriteString("      const ctrl = typeof AbortController === \"function\" ? new AbortController() : null;\n")
-	b.WriteString("      const timer = ctrl && spec.timeoutMs > 0 ? setTimeout(() => ctrl.abort(), spec.timeoutMs) : null;\n")
+	b.WriteString("      const timer = ctrl && typeof setTimeout === \"function\" && spec.timeoutMs > 0 ? setTimeout(() => ctrl.abort(), spec.timeoutMs) : null;\n")
 	b.WriteString("      try {\n")
 	b.WriteString("        const resp = await this.fetchImpl(url, { method: spec.method, headers, body, signal: ctrl ? ctrl.signal : undefined });\n")
 	b.WriteString("        const text = await resp.text();\n")
 	b.WriteString("        if (resp.ok) {\n")
-	b.WriteString("          return text ? JSON.parse(text) : {};\n")
+	b.WriteString("          return text ? parseRespJson(text) : {};\n")
 	b.WriteString("        }\n")
 	b.WriteString("        let parsed = null;\n")
-	b.WriteString("        try { parsed = text ? JSON.parse(text) : null; } catch (_e) {}\n")
-	b.WriteString("        throw new FariClientError((parsed && parsed.code) || \"UNAVAILABLE\", (parsed && parsed.message) || `HTTP ${resp.status}`, { status: resp.status, retryable: Boolean(parsed && parsed.retryable) || resp.status >= 500 });\n")
+	b.WriteString("        try { parsed = text ? parseRespJson(text) : null; } catch (_e) {}\n")
+	b.WriteString("        const defaultCode = resp.status === 400 ? \"VALIDATION_ERROR\" : resp.status === 401 ? \"UNAUTHORIZED\" : resp.status === 403 ? \"FORBIDDEN\" : resp.status === 404 ? \"NOT_FOUND\" : resp.status === 409 ? \"CONFLICT\" : (resp.status === 429 || resp.status >= 500) ? \"UNAVAILABLE\" : \"INTERNAL\";\n")
+	b.WriteString("        throw new FariClientError((parsed && parsed.code) || defaultCode, (parsed && parsed.message) || `HTTP ${resp.status}`, { status: resp.status, retryable: Boolean(parsed && parsed.retryable) || resp.status === 429 || resp.status >= 500 });\n")
 	b.WriteString("      } catch (err) {\n")
 	b.WriteString("        const clientErr = err instanceof FariClientError ? err : new FariClientError(\"TRANSPORT_LOST_RESPONSE\", String(err), { status: 503, retryable: true });\n")
 	b.WriteString("        lastErr = clientErr;\n")
@@ -603,14 +773,19 @@ func (c *emitContext) emitOneClientJS(b *strings.Builder, cl ir.ClientSpec) {
 		for _, rc := range ep.Retry.RetryableErrors {
 			retryCodes = append(retryCodes, fmt.Sprintf("%q", rc))
 		}
+		inRT := resolveType(c.prog, inType)
+		outRT := resolveType(c.prog, outType)
+		unitIn := inRT != nil && inRT.Kind == ir.TypeUnit
 		fmt.Fprintf(b, "  async %s(input) {\n", methName)
-		if inType != nil && inType.Kind == ir.TypeNamed && c.prog.LookupType(inType.Name) != nil {
-			fmt.Fprintf(b, "    validate%s(input, %q);\n", goExported(inType.Name), ep.Name+".input")
+		if !unitIn && inType != nil {
+			c.emitJSFieldCheck(b, "input", ep.Name+".input", inType, false, 0)
 		}
-		fmt.Fprintf(b, "    const out = await this._invoke({ name: %q, method: %q, path: %q, maxAttempts: %d, initialBackoffMs: %d, maxBackoffMs: %d, backoff: %q, idempotentOnly: %t, retryableErrors: [%s], timeoutMs: %d }, input);\n",
-			ep.Name, rt.Method, rt.Path, maxAtt, ep.Retry.InitialBackoffMS, ep.Retry.MaxBackoffMS, string(ep.Retry.Backoff), ep.Retry.IdempotentOnly, strings.Join(retryCodes, ", "), ep.TimeoutMS)
-		if outType != nil && outType.Kind == ir.TypeNamed && c.prog.LookupType(outType.Name) != nil {
-			fmt.Fprintf(b, "    validate%s(out, %q);\n", goExported(outType.Name), ep.Name+".output")
+		fmt.Fprintf(b, "    const out = await this._invoke({ name: %q, method: %q, path: %q, unitInput: %t, maxAttempts: %d, initialBackoffMs: %d, maxBackoffMs: %d, backoff: %q, idempotentOnly: %t, retryableErrors: [%s], timeoutMs: %d }, input);\n",
+			ep.Name, rt.Method, rt.Path, unitIn, maxAtt, ep.Retry.InitialBackoffMS, ep.Retry.MaxBackoffMS, string(ep.Retry.Backoff), ep.Retry.IdempotentOnly, strings.Join(retryCodes, ", "), ep.TimeoutMS)
+		if outRT == nil || outRT.Kind != ir.TypeUnit {
+			if outType != nil {
+				c.emitJSFieldCheck(b, "out", ep.Name+".output", outType, false, 0)
+			}
 		}
 		b.WriteString("    return out;\n  }\n\n")
 	}

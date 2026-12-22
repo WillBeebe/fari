@@ -16,18 +16,29 @@ func (c *emitContext) emitServiceGo() ([]byte, error) {
 	fmt.Fprintf(&b, "package %s\n\n", c.pkgName)
 
 	b.WriteString(`import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
+	_ = bytes.TrimSpace
+	_ = json.Unmarshal
 	_ = strconv.ParseInt
+	_ = strconv.ParseFloat
 	_ = errors.As
+	_ = url.PathUnescape
+	_ = math.IsNaN
+	_ = utf8.ValidString
 )
 
 // AuthRequest is presented to the host-owned HostAuthenticator for routes requiring authorization.
@@ -99,23 +110,36 @@ type DispatchResponse struct {
 }
 
 func matchRouteTemplate(template, actual string) (map[string]string, bool) {
-	tParts := strings.Split(strings.Trim(template, "/"), "/")
-	aParts := strings.Split(strings.Trim(actual, "/"), "/")
+	tTrim := strings.Trim(template, "/")
+	aTrim := strings.Trim(actual, "/")
+	if tTrim == "" && aTrim == "" {
+		return map[string]string{}, true
+	}
+	if tTrim == "" || aTrim == "" {
+		return nil, false
+	}
+	tParts := strings.Split(tTrim, "/")
+	aParts := strings.Split(aTrim, "/")
 	if len(tParts) != len(aParts) {
 		return nil, false
 	}
 	params := make(map[string]string)
 	for i := range tParts {
 		tp := tParts[i]
-		ap := aParts[i]
+		apRaw := aParts[i]
 		if strings.HasPrefix(tp, "{") && strings.HasSuffix(tp, "}") && len(tp) > 2 {
-			if ap == "" {
+			if apRaw == "" {
 				return nil, false
 			}
-			params[tp[1:len(tp)-1]] = ap
+			decoded, err := url.PathUnescape(apRaw)
+			if err != nil || decoded == "" {
+				return nil, false
+			}
+			params[tp[1:len(tp)-1]] = decoded
 			continue
 		}
-		if tp != ap {
+		decoded, err := url.PathUnescape(apRaw)
+		if err != nil || tp != decoded {
 			return nil, false
 		}
 	}
@@ -187,9 +211,23 @@ func (c *emitContext) emitOneService(b *strings.Builder, svc ir.ServiceSpec) {
 			svcType, goExported(r.Name), inT, outT)
 		if r.HandlerFn != "" && c.prog.LookupFunc(r.HandlerFn) != nil {
 			fn := c.prog.LookupFunc(r.HandlerFn)
-			if len(fn.Params) == 1 && typesStructurallyMatch(c.prog, fn.Params[0].Type, r.InputType) && typesStructurallyMatch(c.prog, fn.Return, r.OutputType) {
-				fmt.Fprintf(b, "\treturn Fn%s(input), nil\n}\n\n", goExported(r.HandlerFn))
-				continue
+			inMatches := len(fn.Params) == 1 && typesStructurallyMatch(c.prog, fn.Params[0].Type, r.InputType)
+			unitNoArg := len(fn.Params) == 0 && resolveType(c.prog, r.InputType) != nil && resolveType(c.prog, r.InputType).Kind == ir.TypeUnit
+			if inMatches || unitNoArg {
+				callArgs := "input"
+				if unitNoArg {
+					callArgs = ""
+				}
+				if typesStructurallyMatch(c.prog, fn.Return, r.OutputType) {
+					fmt.Fprintf(b, "\treturn Fn%sChecked(%s)\n}\n\n", goExported(r.HandlerFn), callArgs)
+					continue
+				}
+				retRes := resolveType(c.prog, fn.Return)
+				if retRes != nil && retRes.Kind == ir.TypeResult && typesStructurallyMatch(c.prog, retRes.Elem, r.OutputType) {
+					fmt.Fprintf(b, "\tres, err := Fn%sChecked(%s)\n\tif err != nil {\n\t\tvar zero %s\n\t\treturn zero, err\n\t}\n\tif res.IsOk {\n\t\treturn res.Ok, nil\n\t}\n\tvar zero %s\n\treturn zero, NewAppError(ErrCodeValidation, 400, false, \"handler %s rejected: %%v\", res.Err)\n}\n\n",
+						goExported(r.HandlerFn), callArgs, outT, outT, r.Name)
+					continue
+				}
 			}
 		}
 		fmt.Fprintf(b, "\tvar zero %s\n\treturn zero, NewAppError(ErrCodeInternal, 501, false, \"handler %s not bound\")\n}\n\n", outT, r.Name)
@@ -219,12 +257,23 @@ func (c *emitContext) emitOneService(b *strings.Builder, svc ir.ServiceSpec) {
 	}
 	b.WriteString("\t}\n}\n\n")
 
-	// Emit Dispatch method.
+	// Emit Dispatch method (static literal routes matched before parameterized templates).
+	orderedRoutes := make([]ir.RouteSpec, len(svc.Routes))
+	copy(orderedRoutes, svc.Routes)
+	sort.SliceStable(orderedRoutes, func(i, j int) bool {
+		li, pi := routeSpecificity(orderedRoutes[i].Path)
+		lj, pj := routeSpecificity(orderedRoutes[j].Path)
+		if li != lj {
+			return li > lj
+		}
+		return pi < pj
+	})
+
 	fmt.Fprintf(b, "// Dispatch authenticates, validates, executes, and traces a single service request.\n")
 	fmt.Fprintf(b, "func (s *%s) Dispatch(ctx context.Context, req DispatchRequest) DispatchResponse {\n", svcType)
 	fmt.Fprintf(b, "\tif uint64(len(req.Body)) > %d {\n\t\treturn errorDispatchResponse(NewAppError(ErrCodeBudgetExceeded, 413, false, \"request body size %%d exceeds limit %d\", len(req.Body)))\n\t}\n", maxAlloc, maxAlloc)
 
-	for _, r := range svc.Routes {
+	for _, r := range orderedRoutes {
 		fmt.Fprintf(b, "\tif req.Method == %q {\n", r.Method)
 		fmt.Fprintf(b, "\t\tif pathParams, ok := matchRouteTemplate(%q, req.Path); ok {\n", r.Path)
 		fmt.Fprintf(b, "\t\t\treturn s.dispatch%s(ctx, req, pathParams)\n", goExported(r.Name))
@@ -244,10 +293,10 @@ func (c *emitContext) emitOneService(b *strings.Builder, svc ir.ServiceSpec) {
 	fmt.Fprintf(b, "func (s *%s) HTTPHandler() http.Handler {\n", svcType)
 	b.WriteString("\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n")
 	fmt.Fprintf(b, "\t\tconst maxBody = %d\n", maxAlloc)
-	b.WriteString("\t\tbody, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))\n")
-	b.WriteString("\t\tif err != nil {\n\t\t\tresp := errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"read body: %v\", err))\n\t\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t\t\tw.WriteHeader(resp.Status)\n\t\t\t_, _ = w.Write(resp.Body)\n\t\t\treturn\n\t\t}\n")
+	b.WriteString("\t\tvar body []byte\n\t\tif r.Body != nil {\n\t\t\tvar err error\n\t\t\tbody, err = io.ReadAll(io.LimitReader(r.Body, maxBody+1))\n\t\t\tif err != nil {\n\t\t\t\tresp := errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"read body: %v\", err))\n\t\t\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t\t\t\tw.WriteHeader(resp.Status)\n\t\t\t\t_, _ = w.Write(resp.Body)\n\t\t\t\treturn\n\t\t\t}\n\t\t}\n")
 	b.WriteString("\t\tquery := make(map[string]string, len(r.URL.Query()))\n\t\tfor k, vs := range r.URL.Query() {\n\t\t\tif len(vs) > 0 {\n\t\t\t\tquery[k] = vs[0]\n\t\t\t}\n\t\t}\n")
-	b.WriteString("\t\tresp := s.Dispatch(r.Context(), DispatchRequest{\n\t\t\tMethod: r.Method,\n\t\t\tPath: r.URL.Path,\n\t\t\tCredential: r.Header.Get(\"Authorization\"),\n\t\t\tQuery: query,\n\t\t\tBody: body,\n\t\t})\n")
+	b.WriteString("\t\treqPath := r.URL.EscapedPath()\n\t\tif reqPath == \"\" {\n\t\t\treqPath = r.URL.Path\n\t\t}\n")
+	b.WriteString("\t\tresp := s.Dispatch(r.Context(), DispatchRequest{\n\t\t\tMethod: r.Method,\n\t\t\tPath: reqPath,\n\t\t\tCredential: r.Header.Get(\"Authorization\"),\n\t\t\tQuery: query,\n\t\t\tBody: body,\n\t\t})\n")
 	b.WriteString("\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t\tw.WriteHeader(resp.Status)\n\t\t_, _ = w.Write(resp.Body)\n\t})\n}\n\n")
 }
 
@@ -276,47 +325,115 @@ func (c *emitContext) emitRouteDispatcher(b *strings.Builder, svc ir.ServiceSpec
 	}
 
 	fmt.Fprintf(b, "\tvar input %s\n", inT)
-	if r.Method == "GET" || r.Method == "DELETE" {
-		b.WriteString("\tif len(req.Body) > 0 {\n\t\tif err := DecodeStrictJSON(req.Body, &input); err != nil {\n")
-		fmt.Fprintf(b, "\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
-		b.WriteString("\t\t\treturn errorDispatchResponse(err)\n\t\t}\n\t}\n")
-		// Bind pathParams & query params into matching input record fields.
-		if inRec != nil {
-			for _, f := range inRec.Fields {
-				jn := f.JsonName
-				if jn == "" {
-					jn = f.Name
-				}
-				c.emitParamBind(b, "pathParams", jn, f.Name, f.Type, svc.Name, r.Name)
-				c.emitParamBind(b, "req.Query", jn, f.Name, f.Type, svc.Name, r.Name)
+	inResolved := resolveType(c.prog, r.InputType)
+	isUnitIn := inResolved != nil && inResolved.Kind == ir.TypeUnit
+
+	// Identify path-bound fields so the authorized URL path always wins and any
+	// conflicting query or body value is rejected with HTTP 400.
+	var pathBindings []pathFieldBinding
+	pathFieldSet := make(map[string]bool)
+	if inRec != nil {
+		for _, f := range inRec.Fields {
+			jn := f.JsonName
+			if jn == "" {
+				jn = f.Name
 			}
-		}
-	} else {
-		b.WriteString("\tif err := DecodeStrictJSON(req.Body, &input); err != nil {\n")
-		fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
-		b.WriteString("\t\treturn errorDispatchResponse(err)\n\t}\n")
-		if inRec != nil {
-			for _, f := range inRec.Fields {
-				jn := f.JsonName
-				if jn == "" {
-					jn = f.Name
+			var paramKey string
+			if strings.Contains(r.Path, "{"+jn+"}") {
+				paramKey = jn
+			} else if strings.Contains(r.Path, "{"+f.Name+"}") {
+				paramKey = f.Name
+			}
+			if paramKey != "" {
+				pb := pathFieldBinding{
+					field:    f,
+					paramKey: paramKey,
+					jsonKey:  jn,
+					varName:  "_path_" + goUnexported(f.Name),
 				}
-				// Overlay path parameter when omitted in body.
-				if strings.Contains(r.Path, "{"+jn+"}") || strings.Contains(r.Path, "{"+f.Name+"}") {
-					c.emitParamBindIfEmpty(b, "pathParams", jn, f.Name, f.Type)
-				}
+				pathBindings = append(pathBindings, pb)
+				pathFieldSet[f.Name] = true
 			}
 		}
 	}
 
-	// Validate boundary input before executing handler.
-	b.WriteString("\tif v, ok := any(input).(Validatable); ok {\n\t\tif err := v.Validate(); err != nil {\n")
-	fmt.Fprintf(b, "\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
-	b.WriteString("\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"input validation failed: %v\", err))\n\t\t}\n\t}\n")
+	// Step 1: Parse all path parameters up front and reject any conflicting query parameter.
+	for _, pb := range pathBindings {
+		fGoT := c.goTypeExpr(pb.field.Type)
+		fmt.Fprintf(b, "\tvar %s %s\n", pb.varName, fGoT)
+		fmt.Fprintf(b, "\tif _rawP, _okP := pathParams[%q]; !_okP || _rawP == \"\" {\n", pb.paramKey)
+		fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
+		fmt.Fprintf(b, "\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"missing required path parameter %s\"))\n\t} else {\n", pb.paramKey)
+		c.emitScalarParseInto(b, "_rawP", pb.varName, pb.paramKey, pb.field.Type, svc.Name, r.Name)
+		b.WriteString("\t}\n")
+		// Check query conflicts against both paramKey and jsonKey.
+		qKeys := []string{pb.paramKey}
+		if pb.jsonKey != pb.paramKey {
+			qKeys = append(qKeys, pb.jsonKey)
+		}
+		for _, qk := range qKeys {
+			fmt.Fprintf(b, "\tif _rawQ, _okQ := req.Query[%q]; _okQ {\n", qk)
+			fmt.Fprintf(b, "\t\tvar _qVal %s\n", fGoT)
+			c.emitScalarParseInto(b, "_rawQ", "_qVal", qk, pb.field.Type, svc.Name, r.Name)
+			fmt.Fprintf(b, "\t\tif !fariDeepEqual(_qVal, %s) {\n", pb.varName)
+			fmt.Fprintf(b, "\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
+			fmt.Fprintf(b, "\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"query parameter %s conflicts with authorized path parameter\"))\n\t\t}\n\t}\n", qk)
+		}
+	}
+
+	// Step 2: Decode body (and verify no conflict with path params), then bind non-path query params.
+	if r.Method == "GET" || r.Method == "DELETE" {
+		b.WriteString("\t_hasBody := len(bytes.TrimSpace(req.Body)) > 0\n\t_ = _hasBody\n")
+		if len(pathBindings) > 0 {
+			b.WriteString("\tif _hasBody {\n")
+			c.emitBodyDecodeWithPathCheck(b, inRec, pathBindings, svc.Name, r.Name)
+			b.WriteString("\t}\n")
+		} else {
+			b.WriteString("\tif _hasBody {\n\t\tif err := DecodeStrictJSON(req.Body, &input); err != nil {\n")
+			fmt.Fprintf(b, "\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
+			b.WriteString("\t\t\treturn errorDispatchResponse(err)\n\t\t}\n\t}\n")
+		}
+		if inRec != nil {
+			for _, f := range inRec.Fields {
+				if pathFieldSet[f.Name] {
+					continue
+				}
+				jn := f.JsonName
+				if jn == "" {
+					jn = f.Name
+				}
+				c.emitParamBind(b, "req.Query", jn, f.Name, f.Type, svc.Name, r.Name)
+			}
+		}
+	} else {
+		if isUnitIn {
+			b.WriteString("\tif len(bytes.TrimSpace(req.Body)) > 0 {\n\t\tif err := DecodeStrictJSON(req.Body, &input); err != nil {\n")
+			fmt.Fprintf(b, "\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
+			b.WriteString("\t\t\treturn errorDispatchResponse(err)\n\t\t}\n\t}\n")
+		} else if len(pathBindings) > 0 {
+			c.emitBodyDecodeWithPathCheck(b, inRec, pathBindings, svc.Name, r.Name)
+		} else {
+			b.WriteString("\tif err := DecodeStrictJSON(req.Body, &input); err != nil {\n")
+			fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svc.Name, r.Name)
+			b.WriteString("\t\treturn errorDispatchResponse(err)\n\t}\n")
+		}
+	}
+
+	// Step 3: Always enforce authoritative path parameter values on input.
+	for _, pb := range pathBindings {
+		fmt.Fprintf(b, "\tinput.%s = %s\n", goExported(pb.field.Name), pb.varName)
+	}
+
+	// Validate boundary input before executing handler (supports both named Validatable and inline types).
+	c.emitInlineValidateBlock(b, "input", r.Name+".input", r.InputType, func(ev string) string {
+		return fmt.Sprintf("\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"input validation failed: %%v\", %s))", svc.Name, r.Name, ev)
+	})
 
 	// Extract optional trace key (idempotency_key or first string field).
 	keyExpr := `""`
-	if r.IdempotencyKeyExpr != "" && inRec != nil {
+	if r.IdempotencyKeyExpr == "input" {
+		keyExpr = "fmt.Sprint(input)"
+	} else if r.IdempotencyKeyExpr != "" && inRec != nil {
 		fn := strings.TrimPrefix(r.IdempotencyKeyExpr, "input.")
 		for _, f := range inRec.Fields {
 			if f.Name == fn || f.JsonName == fn {
@@ -327,7 +444,7 @@ func (c *emitContext) emitRouteDispatcher(b *strings.Builder, svc ir.ServiceSpec
 	} else if inRec != nil {
 		for _, f := range inRec.Fields {
 			if rt := resolveType(c.prog, f.Type); rt != nil && rt.Kind == ir.TypeUtf8 {
-				keyExpr = "input." + goExported(f.Name)
+				keyExpr = "string(input." + goExported(f.Name) + ")"
 				break
 			}
 		}
@@ -338,13 +455,113 @@ func (c *emitContext) emitRouteDispatcher(b *strings.Builder, svc ir.ServiceSpec
 	b.WriteString("\tif err != nil {\n\t\tresp := errorDispatchResponse(err)\n")
 	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Key: traceKey, Outcome: \"error\", ErrorCode: resp.Error.Code})\n", svc.Name, r.Name)
 	b.WriteString("\t\treturn resp\n\t}\n")
-	b.WriteString("\tif v, ok := any(out).(Validatable); ok {\n\t\tif err := v.Validate(); err != nil {\n")
-	fmt.Fprintf(b, "\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Key: traceKey, Outcome: \"error\", ErrorCode: ErrCodeInternal})\n", svc.Name, r.Name)
-	b.WriteString("\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeInternal, 500, false, \"output validation failed: %v\", err))\n\t\t}\n\t}\n")
+	c.emitInlineValidateBlock(b, "out", r.Name+".output", r.OutputType, func(ev string) string {
+		return fmt.Sprintf("\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Key: traceKey, Outcome: \"error\", ErrorCode: ErrCodeInternal})\n\treturn errorDispatchResponse(NewAppError(ErrCodeInternal, 500, false, \"output validation failed: %%v\", %s))", svc.Name, r.Name, ev)
+	})
 	b.WriteString("\trawOut, err := CanonicalJSON(out)\n\tif err != nil {\n\t\treturn errorDispatchResponse(err)\n\t}\n")
 	fmt.Fprintf(b, "\tif uint64(len(rawOut)) > %d {\n\t\treturn errorDispatchResponse(NewAppError(ErrCodeBudgetExceeded, 500, false, \"output size %%d exceeds limit %d\", len(rawOut)))\n\t}\n", maxOut, maxOut)
 	fmt.Fprintf(b, "\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Key: traceKey, Outcome: \"ok\", PayloadDigest: CanonicalDigest(out)})\n", svc.Name, r.Name)
 	b.WriteString("\treturn DispatchResponse{Status: 200, Body: rawOut}\n}\n\n")
+}
+
+func routeSpecificity(tmpl string) (literals int, params int) {
+	trim := strings.Trim(tmpl, "/")
+	if trim == "" {
+		return 0, 0
+	}
+	for _, seg := range strings.Split(trim, "/") {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") && len(seg) > 2 {
+			params++
+		} else {
+			literals++
+		}
+	}
+	return literals, params
+}
+
+type pathFieldBinding struct {
+	field    ir.FieldDecl
+	paramKey string
+	jsonKey  string
+	varName  string
+}
+
+func (c *emitContext) emitBodyDecodeWithPathCheck(b *strings.Builder, _ *ir.Type, pathBindings []pathFieldBinding, svcName, routeName string) {
+	b.WriteString("\t_trimmedBody := bytes.TrimSpace(req.Body)\n\tif len(_trimmedBody) == 0 || _trimmedBody[0] != '{' {\n")
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svcName, routeName)
+	b.WriteString("\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"expected JSON object request body\"))\n\t}\n")
+	b.WriteString("\tvar _rawObj map[string]json.RawMessage\n\tif err := DecodeStrictJSON(_trimmedBody, &_rawObj); err != nil {\n")
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svcName, routeName)
+	b.WriteString("\t\treturn errorDispatchResponse(err)\n\t}\n")
+	b.WriteString("\t_bodyModified := false\n")
+	for _, pb := range pathBindings {
+		fGoT := c.goTypeExpr(pb.field.Type)
+		ft := resolveType(c.prog, pb.field.Type)
+		fmt.Fprintf(b, "\t_matched_%s := false\n", pb.field.Name)
+		fmt.Fprintf(b, "\tfor _rk, _rf := range _rawObj {\n\t\tif !strings.EqualFold(_rk, %q) {\n\t\t\tcontinue\n\t\t}\n\t\t_matched_%s = true\n", pb.jsonKey, pb.field.Name)
+		if fieldRejectsJSONNull(ft) {
+			fmt.Fprintf(b, "\t\tif bytes.Equal(bytes.TrimSpace(_rf), []byte(\"null\")) {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"body field %s conflicts with authorized path parameter\"))\n\t\t}\n", svcName, routeName, pb.jsonKey)
+		}
+		fmt.Fprintf(b, "\t\tvar _bVal %s\n\t\tif err := DecodeStrictJSON(_rf, &_bVal); err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(err)\n\t\t}\n", fGoT, svcName, routeName)
+		fmt.Fprintf(b, "\t\tif !fariDeepEqual(_bVal, %s) {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"body field %s conflicts with authorized path parameter\"))\n\t\t}\n", pb.varName, svcName, routeName, pb.jsonKey)
+		fmt.Fprintf(b, "\t}\n\tif !_matched_%s {\n\t\t_encP, err := CanonicalJSON(%s)\n\t\tif err != nil {\n\t\t\treturn errorDispatchResponse(err)\n\t\t}\n\t\t_rawObj[%q] = _encP\n\t\t_bodyModified = true\n\t}\n", pb.field.Name, pb.varName, pb.jsonKey)
+	}
+	b.WriteString("\t_decodeRaw := req.Body\n\tif _bodyModified {\n\t\tvar merr error\n\t\t_decodeRaw, merr = CanonicalJSON(_rawObj)\n\t\tif merr != nil {\n\t\t\treturn errorDispatchResponse(merr)\n\t\t}\n\t}\n")
+	b.WriteString("\tif err := DecodeStrictJSON(_decodeRaw, &input); err != nil {\n")
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svcName, routeName)
+	b.WriteString("\t\treturn errorDispatchResponse(err)\n\t}\n")
+}
+
+func (c *emitContext) emitScalarParseInto(b *strings.Builder, rawExpr, dstExpr, paramName string, t *ir.Type, svcName, routeName string) {
+	rt := resolveType(c.prog, t)
+	if rt == nil {
+		return
+	}
+	isOpt := false
+	targetT := t
+	if rt.Kind == ir.TypeOption {
+		isOpt = true
+		targetT = rt.Elem
+		rt = resolveType(c.prog, rt.Elem)
+		if rt == nil {
+			return
+		}
+	}
+	assignScalar := func(valExpr string) {
+		if isOpt {
+			fmt.Fprintf(b, "\t\t_optVal := %s\n\t\t%s = &_optVal\n", valExpr, dstExpr)
+		} else {
+			fmt.Fprintf(b, "\t\t%s = %s\n", dstExpr, valExpr)
+		}
+	}
+	targetGoT := c.goTypeExpr(targetT)
+	switch rt.Kind {
+	case ir.TypeUtf8:
+		if targetGoT != "string" {
+			assignScalar(fmt.Sprintf("%s(%s)", targetGoT, rawExpr))
+		} else {
+			assignScalar(rawExpr)
+		}
+	case ir.TypeBool:
+		fmt.Fprintf(b, "\t\tpv, err := strconv.ParseBool(%s)\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"invalid bool param %s: %%v\", err))\n\t\t}\n", rawExpr, svcName, routeName, paramName)
+		assignScalar(fmt.Sprintf("%s(pv)", targetGoT))
+	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64, ir.TypeTimestamp, ir.TypeDuration, ir.TypeFixed:
+		bits := intBitSize(rt.Kind)
+		fmt.Fprintf(b, "\t\tpv, err := strconv.ParseInt(%s, 10, %d)\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"invalid int param %s: %%v\", err))\n\t\t}\n", rawExpr, bits, svcName, routeName, paramName)
+		assignScalar(fmt.Sprintf("%s(pv)", targetGoT))
+	case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
+		bits := uintBitSize(rt.Kind)
+		fmt.Fprintf(b, "\t\tpv, err := strconv.ParseUint(%s, 10, %d)\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"invalid uint param %s: %%v\", err))\n\t\t}\n", rawExpr, bits, svcName, routeName, paramName)
+		assignScalar(fmt.Sprintf("%s(pv)", targetGoT))
+	case ir.TypeFloat64:
+		nanP, infP := floatPolicyStrings(rt)
+		fmt.Fprintf(b, "\t\tpv, err := strconv.ParseFloat(%s, 64)\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"invalid float64 param %s: %%v\", err))\n\t\t}\n", rawExpr, svcName, routeName, paramName)
+		fmt.Fprintf(b, "\t\tpv, err = fariCheckFloat(pv, %t, %q, %q, \"param\")\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(err)\n\t\t}\n", c.prog.Profile.AllowFloat64, nanP, infP, svcName, routeName)
+		assignScalar(fmt.Sprintf("%s(pv)", targetGoT))
+	default:
+		fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svcName, routeName)
+		fmt.Fprintf(b, "\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"unsupported query/path parameter type for %s\"))\n", paramName)
+	}
 }
 
 func (c *emitContext) emitParamBind(b *strings.Builder, mapExpr, jsonName, fieldName string, t *ir.Type, svcName, routeName string) {
@@ -353,29 +570,17 @@ func (c *emitContext) emitParamBind(b *strings.Builder, mapExpr, jsonName, field
 		return
 	}
 	goField := "input." + goExported(fieldName)
-	fmt.Fprintf(b, "\tif rawVal, ok := %s[%q]; ok && rawVal != \"\" {\n", mapExpr, jsonName)
-	switch rt.Kind {
-	case ir.TypeUtf8:
-		fmt.Fprintf(b, "\t\t%s = rawVal\n", goField)
-	case ir.TypeBool:
-		fmt.Fprintf(b, "\t\tpv, err := strconv.ParseBool(rawVal)\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"invalid bool param %s: %%v\", err))\n\t\t}\n\t\t%s = pv\n", svcName, routeName, jsonName, goField)
-	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64, ir.TypeTimestamp, ir.TypeDuration, ir.TypeFixed:
-		bits := intBitSize(rt.Kind)
-		fmt.Fprintf(b, "\t\tpv, err := strconv.ParseInt(rawVal, 10, %d)\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"invalid int param %s: %%v\", err))\n\t\t}\n\t\t%s = %s(pv)\n", bits, svcName, routeName, jsonName, goField, c.goTypeExpr(t))
-	case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
-		bits := uintBitSize(rt.Kind)
-		fmt.Fprintf(b, "\t\tpv, err := strconv.ParseUint(rawVal, 10, %d)\n\t\tif err != nil {\n\t\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"invalid uint param %s: %%v\", err))\n\t\t}\n\t\t%s = %s(pv)\n", bits, svcName, routeName, jsonName, goField, c.goTypeExpr(t))
-	}
-	b.WriteString("\t}\n")
-}
-
-func (c *emitContext) emitParamBindIfEmpty(b *strings.Builder, mapExpr, jsonName, fieldName string, t *ir.Type) {
-	rt := resolveType(c.prog, t)
-	if rt == nil || rt.Kind != ir.TypeUtf8 {
+	if rt.Kind == ir.TypeOption {
+		fmt.Fprintf(b, "\tif rawVal, ok := %s[%q]; ok {\n", mapExpr, jsonName)
+		c.emitScalarParseInto(b, "rawVal", goField, jsonName, t, svcName, routeName)
+		b.WriteString("\t}\n")
 		return
 	}
-	goField := "input." + goExported(fieldName)
-	fmt.Fprintf(b, "\tif %s == \"\" {\n\t\tif rawVal, ok := %s[%q]; ok && rawVal != \"\" {\n\t\t\t%s = rawVal\n\t\t}\n\t}\n", goField, mapExpr, jsonName, goField)
+	fmt.Fprintf(b, "\tif rawVal, ok := %s[%q]; ok {\n", mapExpr, jsonName)
+	c.emitScalarParseInto(b, "rawVal", goField, jsonName, t, svcName, routeName)
+	b.WriteString("\t} else if !_hasBody {\n")
+	fmt.Fprintf(b, "\t\ts.tracer.Record(TraceEvent{Profile: \"service\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", svcName, routeName)
+	fmt.Fprintf(b, "\t\treturn errorDispatchResponse(NewAppError(ErrCodeValidation, 400, false, \"missing required query parameter %%q\", %q))\n\t}\n", jsonName)
 }
 
 func intBitSize(k ir.TypeKind) int {

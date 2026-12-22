@@ -142,9 +142,7 @@ func runGoHealthCases(t *testing.T, goOut *emitgo.Output, dir string) []targetOu
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/healthfoldrunner\n\ngo 1.26.0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeStandaloneGoMod(t, dir, "example.com/healthfoldrunner")
 	if err := os.WriteFile(filepath.Join(pkgDir, "healthfold.go"), goOut.Code, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -258,17 +256,11 @@ func main() {
 		t.Fatal(err)
 	}
 
-	vetCmd := exec.Command("go", "vet", "./...")
-	vetCmd.Dir = dir
-	vetCmd.Env = append(os.Environ(), "GOPROXY=off")
-	if out, err := vetCmd.CombinedOutput(); err != nil {
+	if out, err := runOfflineGo(dir, "vet", "./..."); err != nil {
 		t.Fatalf("go vet emitted health_fold failed: %v\n%s", err, out)
 	}
 
-	runCmd := exec.Command("go", "run", ".")
-	runCmd.Dir = dir
-	runCmd.Env = append(os.Environ(), "GOPROXY=off")
-	raw, err := runCmd.CombinedOutput()
+	raw, err := runOfflineGo(dir, "run", ".")
 	if err != nil {
 		t.Fatalf("go run emitted health_fold failed: %v\n%s", err, raw)
 	}

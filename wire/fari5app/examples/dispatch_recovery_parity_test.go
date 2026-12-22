@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -228,9 +227,7 @@ func TestDispatchRecoveryCompileAndParity(t *testing.T) {
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(goDir, "go.mod"), []byte("module example.com/dispatchrunner\n\ngo 1.26.0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeStandaloneGoMod(t, goDir, "example.com/dispatchrunner")
 	if err := os.WriteFile(filepath.Join(pkgDir, "dispatchrec.go"), goOut.Code, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -776,17 +773,11 @@ func main() {
 		t.Fatal(err)
 	}
 
-	vetCmd := exec.Command("go", "vet", "./...")
-	vetCmd.Dir = goDir
-	vetCmd.Env = append(os.Environ(), "GOPROXY=off")
-	if out, err := vetCmd.CombinedOutput(); err != nil {
+	if out, err := runOfflineGo(goDir, "vet", "./..."); err != nil {
 		t.Fatalf("go vet emitted dispatch_recovery.fari failed: %v\n%s", err, out)
 	}
 
-	runCmd := exec.Command("go", "run", ".")
-	runCmd.Dir = goDir
-	runCmd.Env = append(os.Environ(), "GOPROXY=off")
-	goRaw, err := runCmd.CombinedOutput()
+	goRaw, err := runOfflineGo(goDir, "run", ".")
 	if err != nil {
 		t.Fatalf("go run dispatchrunner failed: %v\n%s", err, goRaw)
 	}

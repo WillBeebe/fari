@@ -24,18 +24,22 @@ func (c *emitContext) emitTypesGo() ([]byte, error) {
 	"fmt"
 	"io"
 	"math"
+	"math/big"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 )
 
-// Compile-time references to keep stdlib validator helpers bound for any IR program.
+// Compile-time references to keep stdlib validator & runtime helpers bound for any IR program.
 var (
+	_ = big.NewInt
 	_ = math.IsNaN
-	_ = utf8.ValidString
+	_ = reflect.ValueOf
 	_ = strconv.FormatInt
 	_ = strings.TrimSpace
+	_ = utf8.ValidString
 )
 
 `)
@@ -167,7 +171,8 @@ func CanonicalDigest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// DecodeStrictJSON decodes JSON with DisallowUnknownFields and rejects trailing tokens.
+// DecodeStrictJSON decodes JSON with DisallowUnknownFields, required-field checks via
+// generated UnmarshalJSON hooks, and rejects trailing tokens.
 func DecodeStrictJSON(raw []byte, dst any) error {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return NewAppError(ErrCodeValidation, 400, false, "empty JSON payload")
@@ -175,6 +180,10 @@ func DecodeStrictJSON(raw []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		var ae *AppError
+		if errors.As(err, &ae) && ae != nil {
+			return ae
+		}
 		return NewAppError(ErrCodeValidation, 400, false, "invalid JSON payload: %v", err)
 	}
 	var extra any
@@ -250,6 +259,8 @@ func (r *TraceRecorder) Digest() string {
 
 `)
 
+	emitFariRuntimeHelpers(&b)
+
 	// Emit all declared types in deterministic order (sorted by name for canonical output).
 	types := make([]ir.TypeDecl, len(c.prog.Types))
 	copy(types, c.prog.Types)
@@ -259,14 +270,60 @@ func (r *TraceRecorder) Digest() string {
 		c.emitTypeDecl(&b, td)
 	}
 
-	// Emit compiled IR functions in deterministic order.
+	// Two-pass IR function compilation:
+	// 1) Compile all functions; any failure in a P4-referenced function fails closed at its Span.
+	// 2) Drop unreferenced functions that call a skipped function so no dangling symbols are emitted.
 	funcs := make([]ir.FuncDecl, len(c.prog.Functions))
 	copy(funcs, c.prog.Functions)
 	sort.Slice(funcs, func(i, j int) bool { return funcs[i].Name < funcs[j].Name })
 
+	p4Refs := referencedP4Funcs(c.prog, c.selected)
+	compiledSrc := make(map[string]string, len(funcs))
+	fnByName := make(map[string]ir.FuncDecl, len(funcs))
 	for _, fn := range funcs {
-		if err := c.emitCompiledFunc(&b, fn); err != nil {
-			return nil, fmt.Errorf("compile IR function %q: %w", fn.Name, err)
+		fnByName[fn.Name] = fn
+		var fnBuf strings.Builder
+		if err := c.emitCompiledFunc(&fnBuf, fn); err != nil {
+			if p4Refs[fn.Name] {
+				return nil, err
+			}
+			continue
+		}
+		compiledSrc[fn.Name] = fnBuf.String()
+	}
+
+	// Fixed-point pruning of unreferenced functions calling skipped functions.
+	changed := true
+	for changed {
+		changed = false
+		for name := range compiledSrc {
+			if p4Refs[name] {
+				continue
+			}
+			fn := fnByName[name]
+			if fn.Body == nil {
+				continue
+			}
+			hasSkippedCallee := false
+			ir.WalkExpr(fn.Body, func(e *ir.Expr) bool {
+				if e.Kind == ir.ExprCall && e.Name != "" {
+					if _, ok := compiledSrc[e.Name]; !ok {
+						hasSkippedCallee = true
+						return false
+					}
+				}
+				return true
+			})
+			if hasSkippedCallee {
+				delete(compiledSrc, name)
+				changed = true
+			}
+		}
+	}
+
+	for _, fn := range funcs {
+		if src, ok := compiledSrc[fn.Name]; ok {
+			b.WriteString(src)
 		}
 	}
 
@@ -287,13 +344,15 @@ func (c *emitContext) emitTypeDecl(b *strings.Builder, td ir.TypeDecl) {
 			if jn == "" {
 				jn = f.Name
 			}
+			ft := resolveType(c.prog, f.Type)
 			tag := jn
-			if f.OmitIfMissing {
+			if f.OmitIfMissing && ft != nil && (ft.Kind == ir.TypeOption || ft.Kind == ir.TypeJsonPresence) {
 				tag += ",omitempty"
 			}
 			fmt.Fprintf(b, "\t%s %s `json:%q`\n", goExported(f.Name), c.goTypeExpr(f.Type), tag)
 		}
 		b.WriteString("}\n\n")
+		c.emitStrictStructUnmarshalJSON(b, goName, td.Name, td.Body.Fields)
 		fmt.Fprintf(b, "// Validate checks all static Fari bounds, UTF-8 validity, and nested invariants of %s.\n", goName)
 		fmt.Fprintf(b, "func (v %s) Validate() error {\n", goName)
 		for _, f := range td.Body.Fields {
@@ -309,7 +368,6 @@ func (c *emitContext) emitTypeDecl(b *strings.Builder, td ir.TypeDecl) {
 		}
 		b.WriteString(")\n\n")
 		fmt.Fprintf(b, "type %s struct {\n\tTag string `json:\"tag\"`\n", goName)
-		// Emit optional payload fields per variant.
 		for _, v := range td.Body.Variants {
 			if len(v.Fields) > 0 {
 				vStructName := goName + goExported(v.Name) + "Payload"
@@ -317,6 +375,14 @@ func (c *emitContext) emitTypeDecl(b *strings.Builder, td ir.TypeDecl) {
 			}
 		}
 		b.WriteString("}\n\n")
+		fmt.Fprintf(b, "func (v *%s) UnmarshalJSON(data []byte) error {\n", goName)
+		b.WriteString("\ttrimmed := bytes.TrimSpace(data)\n\tif len(trimmed) == 0 || trimmed[0] != '{' {\n")
+		fmt.Fprintf(b, "\t\treturn NewAppError(ErrCodeValidation, 400, false, \"%s: expected JSON object\")\n\t}\n", td.Name)
+		b.WriteString("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(trimmed, &rawMap); err != nil {\n")
+		fmt.Fprintf(b, "\t\treturn NewAppError(ErrCodeValidation, 400, false, \"%s: %%v\", err)\n\t}\n", td.Name)
+		b.WriteString("\tif rawTag, ok := rawMap[\"tag\"]; !ok || bytes.Equal(bytes.TrimSpace(rawTag), []byte(\"null\")) {\n")
+		fmt.Fprintf(b, "\t\treturn NewAppError(ErrCodeValidation, 400, false, \"%s: missing required JSON field \\\"tag\\\"\")\n\t}\n", td.Name)
+		fmt.Fprintf(b, "\ttype alias %s\n\tvar decVal alias\n\tdec := json.NewDecoder(bytes.NewReader(trimmed))\n\tdec.DisallowUnknownFields()\n\tif err := dec.Decode(&decVal); err != nil {\n\t\tvar ae *AppError\n\t\tif errors.As(err, &ae) && ae != nil {\n\t\t\treturn ae\n\t\t}\n\t\treturn NewAppError(ErrCodeValidation, 400, false, \"%s: %%v\", err)\n\t}\n\t*v = %s(decVal)\n\treturn nil\n}\n\n", goName, td.Name, goName)
 		for _, v := range td.Body.Variants {
 			if len(v.Fields) > 0 {
 				vStructName := goName + goExported(v.Name) + "Payload"
@@ -326,9 +392,15 @@ func (c *emitContext) emitTypeDecl(b *strings.Builder, td ir.TypeDecl) {
 					if jn == "" {
 						jn = f.Name
 					}
-					fmt.Fprintf(b, "\t%s %s `json:%q`\n", goExported(f.Name), c.goTypeExpr(f.Type), jn)
+					ft := resolveType(c.prog, f.Type)
+					tag := jn
+					if f.OmitIfMissing && ft != nil && (ft.Kind == ir.TypeOption || ft.Kind == ir.TypeJsonPresence) {
+						tag += ",omitempty"
+					}
+					fmt.Fprintf(b, "\t%s %s `json:%q`\n", goExported(f.Name), c.goTypeExpr(f.Type), tag)
 				}
 				b.WriteString("}\n\n")
+				c.emitStrictStructUnmarshalJSON(b, vStructName, td.Name+"."+v.Name, v.Fields)
 			}
 		}
 		fmt.Fprintf(b, "// Validate checks that %s holds a declared variant tag and valid payload.\n", goName)
@@ -347,257 +419,74 @@ func (c *emitContext) emitTypeDecl(b *strings.Builder, td ir.TypeDecl) {
 		fmt.Fprintf(b, "\tdefault:\n\t\treturn fmt.Errorf(\"%s: unknown choice tag %%q\", v.Tag)\n\t}\n}\n\n", td.Name)
 
 	default:
-		fmt.Fprintf(b, "// %s corresponds to Fari type alias %q.\ntype %s %s\n\n", goName, td.Name, goName, c.goTypeExpr(td.Body))
+		targetGo := c.goTypeExpr(td.Body)
+		fmt.Fprintf(b, "// %s corresponds to Fari type alias %q.\ntype %s %s\n\n", goName, td.Name, goName, targetGo)
+		if rt := resolveType(c.prog, td.Body); rt != nil && (rt.Kind == ir.TypeRecord || rt.Kind == ir.TypeChoice) && td.Body.Kind == ir.TypeNamed {
+			fmt.Fprintf(b, "func (v *%s) UnmarshalJSON(data []byte) error {\n\tvar inner %s\n\tif err := (&inner).UnmarshalJSON(data); err != nil {\n\t\treturn err\n\t}\n\t*v = %s(inner)\n\treturn nil\n}\n\n", goName, targetGo, goName)
+		}
 		fmt.Fprintf(b, "func (v %s) Validate() error {\n", goName)
-		rawExpr := fmt.Sprintf("(%s)(v)", c.goTypeExpr(td.Body))
+		rawExpr := fmt.Sprintf("(%s)(v)", targetGo)
 		c.emitValidateCheck(b, rawExpr, td.Name, td.Body, 0)
 		b.WriteString("\treturn nil\n}\n\n")
 	}
 }
 
-// emitCompiledFunc emits a compiled Go function for an ir.FuncDecl.
-func (c *emitContext) emitCompiledFunc(b *strings.Builder, fn ir.FuncDecl) error {
-	goName := "Fn" + goExported(fn.Name)
-	var params []string
-	varScope := make(map[string]string, len(fn.Params))
-	for _, p := range fn.Params {
-		pName := goUnexported(p.Name)
-		varScope[p.Name] = pName
-		params = append(params, fmt.Sprintf("%s %s", pName, c.goTypeExpr(p.Type)))
+// emitStrictStructUnmarshalJSON generates a strict UnmarshalJSON method matching
+// eval/json_ops.go:731-741: every field must be present unless it is JsonPresence
+// or an Option marked OmitIfMissing, and non-nilable required fields reject JSON null.
+func (c *emitContext) emitStrictStructUnmarshalJSON(b *strings.Builder, goName, fariName string, fields []ir.FieldDecl) {
+	fmt.Fprintf(b, "func (v *%s) UnmarshalJSON(data []byte) error {\n", goName)
+	b.WriteString("\ttrimmed := bytes.TrimSpace(data)\n\tif len(trimmed) == 0 || trimmed[0] != '{' {\n")
+	fmt.Fprintf(b, "\t\treturn NewAppError(ErrCodeValidation, 400, false, \"%s: expected JSON object\")\n\t}\n", fariName)
+	b.WriteString("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(trimmed, &rawMap); err != nil {\n")
+	fmt.Fprintf(b, "\t\treturn NewAppError(ErrCodeValidation, 400, false, \"%s: %%v\", err)\n\t}\n", fariName)
+
+	var jpFields []ir.FieldDecl
+	for _, f := range fields {
+		jn := f.JsonName
+		if jn == "" {
+			jn = f.Name
+		}
+		ft := resolveType(c.prog, f.Type)
+		if ft != nil && ft.Kind == ir.TypeJsonPresence {
+			jpFields = append(jpFields, f)
+			continue
+		}
+		if f.OmitIfMissing && ft != nil && ft.Kind == ir.TypeOption {
+			continue
+		}
+		fmt.Fprintf(b, "\tif rawField, ok := rawMap[%q]; !ok {\n", jn)
+		fmt.Fprintf(b, "\t\treturn NewAppError(ErrCodeValidation, 400, false, %q)\n", fmt.Sprintf("%s: missing required JSON field %q", fariName, jn))
+		if fieldRejectsJSONNull(ft) {
+			fmt.Fprintf(b, "\t} else if bytes.Equal(bytes.TrimSpace(rawField), []byte(\"null\")) {\n")
+			fmt.Fprintf(b, "\t\treturn NewAppError(ErrCodeValidation, 400, false, %q)\n", fmt.Sprintf("%s: required JSON field %q must not be null", fariName, jn))
+		} else {
+			b.WriteString("\t} else {\n\t\t_ = rawField\n")
+		}
+		b.WriteString("\t}\n")
 	}
-	retType := c.goTypeExpr(fn.Return)
-	fmt.Fprintf(b, "// %s is compiled directly from Fari IR function %q.\n", goName, fn.Name)
-	fmt.Fprintf(b, "func %s(%s) %s {\n", goName, strings.Join(params, ", "), retType)
-	if fn.Body == nil {
-		fmt.Fprintf(b, "\tvar zero %s\n\treturn zero\n}\n\n", retType)
-		return nil
+
+	fmt.Fprintf(b, "\ttype alias %s\n\tvar decVal alias\n\tdec := json.NewDecoder(bytes.NewReader(trimmed))\n\tdec.DisallowUnknownFields()\n\tif err := dec.Decode(&decVal); err != nil {\n\t\tvar ae *AppError\n\t\tif errors.As(err, &ae) && ae != nil {\n\t\t\treturn ae\n\t\t}\n\t\treturn NewAppError(ErrCodeValidation, 400, false, \"%s: %%v\", err)\n\t}\n", goName, fariName)
+	for _, f := range jpFields {
+		jn := f.JsonName
+		if jn == "" {
+			jn = f.Name
+		}
+		goF := goExported(f.Name)
+		fmt.Fprintf(b, "\tif rawJP, ok := rawMap[%q]; !ok {\n\t\tdecVal.%s.State = \"missing\"\n\t\tdecVal.%s.Value = nil\n\t} else if bytes.Equal(bytes.TrimSpace(rawJP), []byte(\"null\")) {\n\t\tdecVal.%s.State = \"null\"\n\t\tdecVal.%s.Value = nil\n\t}\n", jn, goF, goF, goF, goF)
 	}
-	exprCode, err := c.emitIRExpr(fn.Body, varScope)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(b, "\treturn %s\n}\n\n", exprCode)
-	return nil
+	fmt.Fprintf(b, "\t*v = %s(decVal)\n\treturn nil\n}\n\n", goName)
 }
 
-func (c *emitContext) emitIRExpr(e *ir.Expr, vars map[string]string) (string, error) {
-	if e == nil {
-		return "struct{}{}", nil
+func fieldRejectsJSONNull(ft *ir.Type) bool {
+	if ft == nil {
+		return false
 	}
-	switch e.Kind {
-	case ir.ExprConst:
-		switch e.ConstKind {
-		case ir.ConstUnit:
-			return "struct{}{}", nil
-		case ir.ConstBool:
-			if e.BoolVal {
-				return "true", nil
-			}
-			return "false", nil
-		case ir.ConstInt, ir.ConstFixed, ir.ConstTimestamp, ir.ConstDuration:
-			if e.Type != nil {
-				return fmt.Sprintf("%s(%d)", c.goTypeExpr(e.Type), e.IntVal), nil
-			}
-			return fmt.Sprintf("int64(%d)", e.IntVal), nil
-		case ir.ConstUInt:
-			if e.Type != nil {
-				return fmt.Sprintf("%s(%d)", c.goTypeExpr(e.Type), e.UintVal), nil
-			}
-			return fmt.Sprintf("uint64(%d)", e.UintVal), nil
-		case ir.ConstFloat64:
-			return fmt.Sprintf("float64(%g)", e.FloatVal), nil
-		case ir.ConstString:
-			return fmt.Sprintf("%q", e.StrVal), nil
-		case ir.ConstBytes:
-			return fmt.Sprintf("[]byte(%q)", string(e.BytesVal)), nil
-		default:
-			return "", fmt.Errorf("unsupported const kind %q", e.ConstKind)
-		}
-	case ir.ExprVar, ir.ExprMove, ir.ExprCopy:
-		if e.Value != nil {
-			return c.emitIRExpr(e.Value, vars)
-		}
-		if mapped, ok := vars[e.Name]; ok {
-			return mapped, nil
-		}
-		return goUnexported(e.Name), nil
-	case ir.ExprField:
-		tgt, err := c.emitIRExpr(e.Target, vars)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("(%s).%s", tgt, goExported(e.Field)), nil
-	case ir.ExprRecord:
-		tName := c.goTypeExpr(e.Type)
-		if tName == "struct{}" && e.TypeName != "" {
-			tName = goExported(e.TypeName)
-		}
-		var parts []string
-		for _, f := range e.Fields {
-			fv, err := c.emitIRExpr(f.Value, vars)
-			if err != nil {
-				return "", err
-			}
-			parts = append(parts, fmt.Sprintf("%s: %s", goExported(f.Name), fv))
-		}
-		return fmt.Sprintf("%s{%s}", tName, strings.Join(parts, ", ")), nil
-	case ir.ExprRecordUpdate:
-		tgt, err := c.emitIRExpr(e.Target, vars)
-		if err != nil {
-			return "", err
-		}
-		tName := c.goTypeExpr(e.Type)
-		if tName == "struct{}" && e.TypeName != "" {
-			tName = goExported(e.TypeName)
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "func() %s {\n\t\t_rec := %s\n", tName, tgt)
-		for _, f := range e.Fields {
-			fv, err := c.emitIRExpr(f.Value, vars)
-			if err != nil {
-				return "", err
-			}
-			fmt.Fprintf(&b, "\t\t_rec.%s = %s\n", goExported(f.Name), fv)
-		}
-		b.WriteString("\t\treturn _rec\n\t}()")
-		return b.String(), nil
-	case ir.ExprChoice:
-		tName := c.goTypeExpr(e.Type)
-		if tName == "struct{}" && e.TypeName != "" {
-			tName = goExported(e.TypeName)
-		}
-		if len(e.Fields) == 0 {
-			return fmt.Sprintf("%s{Tag: %q}", tName, e.Variant), nil
-		}
-		vStruct := tName + goExported(e.Variant) + "Payload"
-		var parts []string
-		for _, f := range e.Fields {
-			fv, err := c.emitIRExpr(f.Value, vars)
-			if err != nil {
-				return "", err
-			}
-			parts = append(parts, fmt.Sprintf("%s: %s", goExported(f.Name), fv))
-		}
-		return fmt.Sprintf("%s{Tag: %q, %s: &%s{%s}}", tName, e.Variant, goExported(e.Variant), vStruct, strings.Join(parts, ", ")), nil
-	case ir.ExprSeqLit:
-		tName := c.goTypeExpr(e.Type)
-		var elems []string
-		for _, a := range e.Args {
-			ev, err := c.emitIRExpr(a, vars)
-			if err != nil {
-				return "", err
-			}
-			elems = append(elems, ev)
-		}
-		return fmt.Sprintf("%s{%s}", tName, strings.Join(elems, ", ")), nil
-	case ir.ExprUnary:
-		val, err := c.emitIRExpr(e.Value, vars)
-		if err != nil {
-			return "", err
-		}
-		switch e.UnaryOp {
-		case ir.OpNot:
-			return fmt.Sprintf("(!(%s))", val), nil
-		case ir.OpNeg:
-			return fmt.Sprintf("(-(%s))", val), nil
-		case ir.OpBitNot:
-			return fmt.Sprintf("(^(%s))", val), nil
-		default:
-			return "", fmt.Errorf("unsupported unary op %q", e.UnaryOp)
-		}
-	case ir.ExprBinary:
-		l, err := c.emitIRExpr(e.Left, vars)
-		if err != nil {
-			return "", err
-		}
-		r, err := c.emitIRExpr(e.Right, vars)
-		if err != nil {
-			return "", err
-		}
-		opMap := map[ir.BinOp]string{
-			ir.OpAdd: "+", ir.OpSub: "-", ir.OpMul: "*", ir.OpDiv: "/", ir.OpMod: "%",
-			ir.OpEq: "==", ir.OpNe: "!=", ir.OpLt: "<", ir.OpLe: "<=", ir.OpGt: ">", ir.OpGe: ">=",
-			ir.OpAnd: "&&", ir.OpOr: "||", ir.OpBitAnd: "&", ir.OpBitOr: "|", ir.OpBitXor: "^",
-			ir.OpShl: "<<", ir.OpShr: ">>",
-		}
-		op, ok := opMap[e.BinOp]
-		if !ok {
-			return "", fmt.Errorf("unsupported binary op %q", e.BinOp)
-		}
-		return fmt.Sprintf("((%s) %s (%s))", l, op, r), nil
-	case ir.ExprIf:
-		cond, err := c.emitIRExpr(e.Cond, vars)
-		if err != nil {
-			return "", err
-		}
-		th, err := c.emitIRExpr(e.Then, vars)
-		if err != nil {
-			return "", err
-		}
-		el, err := c.emitIRExpr(e.Else, vars)
-		if err != nil {
-			return "", err
-		}
-		retT := c.goTypeExpr(e.Type)
-		return fmt.Sprintf("func() %s {\n\t\tif %s {\n\t\t\treturn %s\n\t\t}\n\t\treturn %s\n\t}()", retT, cond, th, el), nil
-	case ir.ExprLet:
-		val, err := c.emitIRExpr(e.Value, vars)
-		if err != nil {
-			return "", err
-		}
-		nextVars := make(map[string]string, len(vars)+1)
-		for k, v := range vars {
-			nextVars[k] = v
-		}
-		vIdent := goUnexported(e.Name)
-		nextVars[e.Name] = vIdent
-		body, err := c.emitIRExpr(e.Body, nextVars)
-		if err != nil {
-			return "", err
-		}
-		retT := c.goTypeExpr(e.Type)
-		return fmt.Sprintf("func() %s {\n\t\t%s := %s\n\t\t_ = %s\n\t\treturn %s\n\t}()", retT, vIdent, val, vIdent, body), nil
-	case ir.ExprCall:
-		var args []string
-		for _, a := range e.Args {
-			av, err := c.emitIRExpr(a, vars)
-			if err != nil {
-				return "", err
-			}
-			args = append(args, av)
-		}
-		return fmt.Sprintf("Fn%s(%s)", goExported(e.Name), strings.Join(args, ", ")), nil
-	case ir.ExprCast:
-		val, err := c.emitIRExpr(e.Value, vars)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s(%s)", c.goTypeExpr(e.Type), val), nil
-	case ir.ExprOptionNone:
-		return "nil", nil
-	case ir.ExprOptionSome:
-		val, err := c.emitIRExpr(e.Value, vars)
-		if err != nil {
-			return "", err
-		}
-		elemT := c.goTypeExpr(e.Value.Type)
-		return fmt.Sprintf("func() *%s { _v := %s; return &_v }()", elemT, val), nil
-	case ir.ExprResultOk:
-		val, err := c.emitIRExpr(e.Value, vars)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s{IsOk: true, Ok: %s}", c.goTypeExpr(e.Type), val), nil
-	case ir.ExprResultErr:
-		val, err := c.emitIRExpr(e.Value, vars)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s{IsOk: false, Err: %s}", c.goTypeExpr(e.Type), val), nil
-	case ir.ExprReturn:
-		return c.emitIRExpr(e.Value, vars)
+	switch ft.Kind {
+	case ir.TypeOption, ir.TypeJsonPresence, ir.TypeJsonValue,
+		ir.TypeSeq, ir.TypeSet, ir.TypeQueue, ir.TypePQueue, ir.TypeMap, ir.TypeBytes, ir.TypeArena:
+		return false
 	default:
-		// Fall back cleanly to zero value only if body type is known; otherwise fail closed.
-		return "", fmt.Errorf("unsupported IR expression kind %q in P4 function compiler", e.Kind)
+		return true
 	}
 }

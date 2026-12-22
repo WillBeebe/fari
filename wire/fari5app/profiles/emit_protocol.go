@@ -17,7 +17,16 @@ func (c *emitContext) emitProtocolGo() ([]byte, error) {
 
 	b.WriteString(`import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"sync"
+	"unicode/utf8"
+)
+
+var (
+	_ = fmt.Sprint
+	_ = math.IsNaN
+	_ = utf8.ValidString
 )
 
 // ProtocolTransitionSpec describes one declared legal message transition.
@@ -146,9 +155,9 @@ func (c *emitContext) emitOneProtocol(b *strings.Builder, pr ir.ProtocolSpec) {
 			fmt.Fprintf(b, "\t\ttypedPayload, ok := payload.(%s)\n\t\tif !ok {\n", pGoT)
 			fmt.Fprintf(b, "\t\t\tm.tracer.Record(TraceEvent{Profile: \"protocol\", Component: %q, Operation: messageName, Key: m.sessionID, State: m.state, Outcome: \"rejected\", ErrorCode: ErrCodeValidation, Detail: \"payload_type_mismatch\"})\n", pr.Name)
 			fmt.Fprintf(b, "\t\t\treturn m.state, NewAppError(ErrCodeValidation, 400, false, \"transition %%q expects payload type %s, got %%T\", %q, payload)\n\t\t}\n", pGoT, tr.MessageName)
-			b.WriteString("\t\tif v, ok := any(typedPayload).(Validatable); ok {\n\t\t\tif err := v.Validate(); err != nil {\n")
-			fmt.Fprintf(b, "\t\t\t\tm.tracer.Record(TraceEvent{Profile: \"protocol\", Component: %q, Operation: messageName, Key: m.sessionID, State: m.state, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", pr.Name)
-			b.WriteString("\t\t\t\treturn m.state, NewAppError(ErrCodeValidation, 400, false, \"transition payload invalid: %v\", err)\n\t\t\t}\n\t\t}\n")
+			c.emitInlineValidateBlock(b, "typedPayload", tr.MessageName+".payload", tr.PayloadType, func(ev string) string {
+				return fmt.Sprintf("\tm.tracer.Record(TraceEvent{Profile: \"protocol\", Component: %q, Operation: messageName, Key: m.sessionID, State: m.state, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\treturn m.state, NewAppError(ErrCodeValidation, 400, false, \"transition payload invalid: %%v\", %s)", pr.Name, ev)
+			})
 		}
 		b.WriteString("\t\tprev := m.state\n")
 		fmt.Fprintf(b, "\t\tm.state = %q\n", tr.To)
@@ -191,5 +200,13 @@ func (c *emitContext) emitOneProtocol(b *strings.Builder, pr ir.ProtocolSpec) {
 	fmt.Fprintf(b, "func (m *%sMachine) Restore(raw json.RawMessage) error {\n\tvar snap ProtocolSnapshot\n\tif err := DecodeStrictJSON(raw, &snap); err != nil {\n\t\treturn err\n\t}\n", pType)
 	fmt.Fprintf(b, "\tif snap.ProtocolName != %q {\n\t\treturn NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"protocol snapshot mismatch: got %%q, want %s\", snap.ProtocolName)\n\t}\n", pr.Name, pr.Name)
 	b.WriteString("\twant := snap.Checksum\n\tsnap.Checksum = \"\"\n\tif CanonicalDigest(snap) != want {\n\t\treturn NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"protocol snapshot checksum mismatch\")\n\t}\n")
+	b.WriteString("\tif snap.Pins.ABI != ProgramABI || snap.Pins.Module != ProgramModule || snap.Pins.InterfaceDigest != ProgramInterfaceDigest || snap.Pins.PlanDigest != ProgramPlanDigest {\n\t\treturn NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"protocol snapshot pins mismatch\")\n\t}\n")
+	b.WriteString("\tswitch snap.State {\n\tcase ")
+	stateLits := make([]string, len(states))
+	for i, s := range states {
+		stateLits[i] = fmt.Sprintf("%q", s)
+	}
+	b.WriteString(strings.Join(stateLits, ", "))
+	b.WriteString(":\n\tdefault:\n\t\treturn NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"protocol snapshot contains unknown state %q\", snap.State)\n\t}\n")
 	b.WriteString("\tm.mu.Lock()\n\tdefer m.mu.Unlock()\n\tm.sessionID = snap.SessionID\n\tm.state = snap.State\n\tm.history = snap.History\n\treturn nil\n}\n\n")
 }

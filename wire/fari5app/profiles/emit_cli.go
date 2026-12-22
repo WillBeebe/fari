@@ -20,12 +20,14 @@ func (c *emitContext) emitCLIGo() ([]byte, error) {
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
 var (
+	_ = math.IsNaN
 	_ = strconv.ParseInt
 	_ = utf8.ValidString
 	_ = json.Marshal
@@ -105,8 +107,23 @@ func parseCLITokens(args []string, boolFlags map[string]bool, shortToLong map[st
 				return nil, nil, false, fmt.Errorf("unknown short flag -%s", short)
 			}
 			if boolFlags[longName] {
-				if len(body) > 1 && body[1] == '=' {
-					flags[longName] = body[2:]
+				if len(body) > 1 {
+					if body[1] == '=' {
+						flags[longName] = body[2:]
+					} else {
+						flags[longName] = "true"
+						for k := 1; k < len(body); k++ {
+							subShort := body[k : k+1]
+							subLong, ok := shortToLong[subShort]
+							if !ok {
+								return nil, nil, false, fmt.Errorf("unknown short flag -%s in %q", subShort, tok)
+							}
+							if !boolFlags[subLong] {
+								return nil, nil, false, fmt.Errorf("non-boolean flag -%s cannot be bundled in %q", subShort, tok)
+							}
+							flags[subLong] = "true"
+						}
+					}
 				} else {
 					flags[longName] = "true"
 				}
@@ -206,10 +223,18 @@ func (c *emitContext) emitOneCLI(b *strings.Builder, cli ir.CLISpec) {
 	}
 	b.WriteString("\tfmt.Fprintf(&b, \"\\nCommands:\\n\")\n\tfor _, cmd := range c.Commands() {\n\t\tfmt.Fprintf(&b, \"  %-16s %s\\n\", cmd.Name, cmd.Description)\n\t}\n\treturn b.String()\n}\n\n")
 
+	fmt.Fprintf(b, "// CommandUsage formats subcommand-specific usage text for %q.\n", cli.Name)
+	fmt.Fprintf(b, "func (c *%s) CommandUsage(cmdName string) string {\n\tfor _, cmd := range c.Commands() {\n\t\tif cmd.Name != cmdName {\n\t\t\tcontinue\n\t\t}\n\t\tvar b strings.Builder\n", cliType)
+	fmt.Fprintf(b, "\t\tfmt.Fprintf(&b, \"Usage: %s %%s\", cmd.Name)\n", cli.Name)
+	b.WriteString("\t\tfor _, a := range cmd.Args {\n\t\t\tif a.Required {\n\t\t\t\tfmt.Fprintf(&b, \" <%s>\", a.Name)\n\t\t\t} else {\n\t\t\t\tfmt.Fprintf(&b, \" [%s]\", a.Name)\n\t\t\t}\n\t\t}\n")
+	b.WriteString("\t\tif len(cmd.Flags) > 0 {\n\t\t\tb.WriteString(\" [flags]\")\n\t\t}\n\t\tb.WriteString(\"\\n\")\n")
+	b.WriteString("\t\tif cmd.Description != \"\" {\n\t\t\tfmt.Fprintf(&b, \"%s\\n\", cmd.Description)\n\t\t}\n")
+	b.WriteString("\t\tif len(cmd.Flags) > 0 {\n\t\t\tb.WriteString(\"\\nFlags:\\n\")\n\t\t\tfor _, fl := range cmd.Flags {\n\t\t\t\tshort := \"  \"\n\t\t\t\tif fl.Short != \"\" {\n\t\t\t\t\tshort = \"-\" + fl.Short + \",\"\n\t\t\t\t}\n\t\t\t\tdef := \"\"\n\t\t\t\tif fl.Default != \"\" {\n\t\t\t\t\tdef = fmt.Sprintf(\" (default %q)\", fl.Default)\n\t\t\t\t}\n\t\t\t\tfmt.Fprintf(&b, \"  %-4s --%-16s %s%s\\n\", short, fl.Name, fl.Help, def)\n\t\t\t}\n\t\t}\n\t\treturn b.String()\n\t}\n\treturn c.Usage()\n}\n\n")
+
 	// Run method.
 	fmt.Fprintf(b, "// Run executes one CLI invocation using explicit args and writers, returning a POSIX exit code.\n")
 	fmt.Fprintf(b, "func (c *%s) Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {\n", cliType)
-	b.WriteString("\t_ = stdin\n\tif len(args) == 0 || args[0] == \"-h\" || args[0] == \"--help\" || args[0] == \"help\" {\n\t\t_, _ = io.WriteString(stdout, c.Usage())\n\t\treturn 0\n\t}\n")
+	b.WriteString("\t_ = stdin\n\tif stdout == nil {\n\t\tstdout = io.Discard\n\t}\n\tif stderr == nil {\n\t\tstderr = io.Discard\n\t}\n\tif len(args) == 0 || args[0] == \"-h\" || args[0] == \"--help\" || args[0] == \"help\" {\n\t\t_, _ = io.WriteString(stdout, c.Usage())\n\t\treturn 0\n\t}\n")
 	b.WriteString("\tif c.dispatcher == nil {\n\t\t_, _ = fmt.Fprintf(stderr, \"error: CLI dispatcher not configured\\n\")\n\t\treturn 1\n\t}\n")
 	b.WriteString("\tsub := args[0]\n\trest := args[1:]\n\tswitch sub {\n")
 	for _, cmd := range cli.Commands {
@@ -239,7 +264,11 @@ func (c *emitContext) emitCLICommandRunner(b *strings.Builder, cli ir.CLISpec, c
 	fmt.Fprintf(b, "func (c *%s) run%s(ctx context.Context, args []string, stdout, stderr io.Writer) int {\n", cliType, cExp)
 	b.WriteString("\tboolFlags := map[string]bool{")
 	for _, fl := range cmd.Flags {
-		if rt := resolveType(c.prog, fl.Type); rt != nil && rt.Kind == ir.TypeBool {
+		rt := resolveType(c.prog, fl.Type)
+		if rt != nil && rt.Kind == ir.TypeOption {
+			rt = resolveType(c.prog, rt.Elem)
+		}
+		if rt != nil && rt.Kind == ir.TypeBool {
 			fmt.Fprintf(b, "%q: true, ", fl.Name)
 		}
 	}
@@ -262,7 +291,7 @@ func (c *emitContext) emitCLICommandRunner(b *strings.Builder, cli ir.CLISpec, c
 	b.WriteString("\tif err != nil {\n\t\t_, _ = fmt.Fprintf(stderr, \"usage error: %v\\n\", err)\n")
 	fmt.Fprintf(b, "\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n", cli.Name, cmd.Name)
 	b.WriteString("\t\treturn 2\n\t}\n")
-	b.WriteString("\tif help {\n\t\t_, _ = io.WriteString(stdout, c.Usage())\n\t\treturn 0\n\t}\n")
+	fmt.Fprintf(b, "\tif help {\n\t\t_, _ = io.WriteString(stdout, c.CommandUsage(%q))\n\t\treturn 0\n\t}\n", cmd.Name)
 
 	reqArgs := 0
 	for _, a := range cmd.Args {
@@ -305,6 +334,24 @@ func (c *emitContext) emitCLIValueParse(b *strings.Builder, rawExpr, dstExpr, na
 	if rt == nil {
 		return
 	}
+	isOpt := false
+	elemT := t
+	if rt.Kind == ir.TypeOption {
+		isOpt = true
+		elemT = rt.Elem
+		rt = resolveType(c.prog, elemT)
+		if rt == nil {
+			return
+		}
+	}
+	elemGoT := c.goTypeExpr(elemT)
+	assignVal := func(expr string) {
+		if isOpt {
+			fmt.Fprintf(b, "\t\t\t_optVal := %s\n\t\t\t%s = &_optVal\n", expr, dstExpr)
+		} else {
+			fmt.Fprintf(b, "\t\t\t%s = %s\n", dstExpr, expr)
+		}
+	}
 	switch rt.Kind {
 	case ir.TypeUtf8:
 		fmt.Fprintf(b, "\t\t\tif !utf8.ValidString(%s) {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"validation error: %s invalid utf-8\\n\")\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n", rawExpr, name, cliName, cmdName)
@@ -314,15 +361,26 @@ func (c *emitContext) emitCLIValueParse(b *strings.Builder, rawExpr, dstExpr, na
 		if rt.Max > 0 {
 			fmt.Fprintf(b, "\t\t\tif uint64(len(%s)) > %d {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"validation error: %s length exceeds max %d\\n\")\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n", rawExpr, rt.Max, name, rt.Max, cliName, cmdName)
 		}
-		fmt.Fprintf(b, "\t\t\t%s = %s\n", dstExpr, rawExpr)
+		if elemGoT != "string" {
+			assignVal(fmt.Sprintf("%s(%s)", elemGoT, rawExpr))
+		} else {
+			assignVal(rawExpr)
+		}
 	case ir.TypeBool:
-		fmt.Fprintf(b, "\t\t\tpv, perr := strconv.ParseBool(%s)\n\t\t\tif perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid bool for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n\t\t\t%s = pv\n", rawExpr, name, cliName, cmdName, dstExpr)
+		fmt.Fprintf(b, "\t\t\tpv, perr := strconv.ParseBool(%s)\n\t\t\tif perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid bool for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n", rawExpr, name, cliName, cmdName)
+		assignVal(fmt.Sprintf("%s(pv)", elemGoT))
 	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64, ir.TypeFixed, ir.TypeTimestamp, ir.TypeDuration:
-		fmt.Fprintf(b, "\t\t\tpv, perr := strconv.ParseInt(%s, 10, %d)\n\t\t\tif perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid int for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n\t\t\t%s = %s(pv)\n", rawExpr, intBitSize(rt.Kind), name, cliName, cmdName, dstExpr, c.goTypeExpr(t))
+		fmt.Fprintf(b, "\t\t\tpv, perr := strconv.ParseInt(%s, 10, %d)\n\t\t\tif perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid int for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n", rawExpr, intBitSize(rt.Kind), name, cliName, cmdName)
+		assignVal(fmt.Sprintf("%s(pv)", elemGoT))
 	case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
-		fmt.Fprintf(b, "\t\t\tpv, perr := strconv.ParseUint(%s, 10, %d)\n\t\t\tif perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid uint for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n\t\t\t%s = %s(pv)\n", rawExpr, uintBitSize(rt.Kind), name, cliName, cmdName, dstExpr, c.goTypeExpr(t))
+		fmt.Fprintf(b, "\t\t\tpv, perr := strconv.ParseUint(%s, 10, %d)\n\t\t\tif perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid uint for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n", rawExpr, uintBitSize(rt.Kind), name, cliName, cmdName)
+		assignVal(fmt.Sprintf("%s(pv)", elemGoT))
 	default:
-		fmt.Fprintf(b, "\t\t\tif perr := DecodeStrictJSON([]byte(%s), &%s); perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid JSON for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n", rawExpr, dstExpr, name, cliName, cmdName)
+		fmt.Fprintf(b, "\t\t\tvar _parsed %s\n\t\t\tif perr := DecodeStrictJSON([]byte(%s), &_parsed); perr != nil {\n\t\t\t\t_, _ = fmt.Fprintf(stderr, \"usage error: invalid JSON for %s: %%v\\n\", perr)\n\t\t\t\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\t\t\t\treturn 2\n\t\t\t}\n", elemGoT, rawExpr, name, cliName, cmdName)
+		c.emitInlineValidateBlock(b, "_parsed", name, elemT, func(ev string) string {
+			return fmt.Sprintf("\t_, _ = fmt.Fprintf(stderr, \"validation error: %s: %%v\\n\", %s)\n\tc.tracer.Record(TraceEvent{Profile: \"cli\", Component: %q, Operation: %q, Outcome: \"rejected\", ErrorCode: ErrCodeValidation})\n\treturn 2", name, ev, cliName, cmdName)
+		})
+		assignVal("_parsed")
 	}
 }
 
@@ -383,9 +441,29 @@ func (c *emitContext) emitCLIClientAdapter(b *strings.Builder, cli ir.CLISpec, c
 			usedFields := make(map[string]bool)
 			assignParam := func(paramName string, paramType *ir.Type) {
 				targetField := matchCLIParamToRecordField(c.prog, paramName, paramType, inRec, usedFields)
-				if targetField != nil {
-					usedFields[targetField.Name] = true
-					fmt.Fprintf(b, "\treq.%s = input.%s\n", goExported(targetField.Name), goExported(paramName))
+				if targetField == nil {
+					return
+				}
+				usedFields[targetField.Name] = true
+				inExpr := "input." + goExported(paramName)
+				reqField := "req." + goExported(targetField.Name)
+				rf := resolveType(c.prog, targetField.Type)
+				rp := resolveType(c.prog, paramType)
+				fOpt := rf != nil && rf.Kind == ir.TypeOption
+				pOpt := rp != nil && rp.Kind == ir.TypeOption
+				switch {
+				case ir.EqualType(targetField.Type, paramType):
+					fmt.Fprintf(b, "\t%s = %s\n", reqField, inExpr)
+				case pOpt && !fOpt:
+					fmt.Fprintf(b, "\tif %s != nil {\n\t\t%s = %s(*%s)\n\t}\n", inExpr, reqField, c.goTypeExpr(targetField.Type), inExpr)
+				case !pOpt && fOpt:
+					elemT := c.goTypeExpr(rf.Elem)
+					fmt.Fprintf(b, "\t{\n\t\t_optVal := %s(%s)\n\t\t%s = &_optVal\n\t}\n", elemT, inExpr, reqField)
+				case pOpt && fOpt:
+					elemT := c.goTypeExpr(rf.Elem)
+					fmt.Fprintf(b, "\tif %s != nil {\n\t\t_optVal := %s(*%s)\n\t\t%s = &_optVal\n\t}\n", inExpr, elemT, inExpr, reqField)
+				default:
+					fmt.Fprintf(b, "\t%s = %s(%s)\n", reqField, c.goTypeExpr(targetField.Type), inExpr)
 				}
 			}
 			for _, a := range cmd.Args {
@@ -435,6 +513,15 @@ func cliTypesCompatible(prog *ir.Program, fieldType, paramType *ir.Type) bool {
 	}
 	rf := resolveType(prog, fieldType)
 	rp := resolveType(prog, paramType)
+	if rf == nil || rp == nil {
+		return false
+	}
+	if rf.Kind == ir.TypeOption {
+		rf = resolveType(prog, rf.Elem)
+	}
+	if rp.Kind == ir.TypeOption {
+		rp = resolveType(prog, rp.Elem)
+	}
 	if rf == nil || rp == nil {
 		return false
 	}

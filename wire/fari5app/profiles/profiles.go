@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -196,7 +198,12 @@ func Generate(prog *ir.Program, opts Options) (*Bundle, ir.DiagList) {
 	// Always emit shared types, boundary validators, errors, trace recorder, and compiled IR functions.
 	typesSrc, err := ctx.emitTypesGo()
 	if err != nil {
-		diags.Add(ir.NewDiag(ir.ErrSyntax, ir.Span{}, "emit types.go: %v", err))
+		var ce *irCompileError
+		if errors.As(err, &ce) && ce != nil {
+			diags.Add(ir.NewDiag(ce.Code, ce.Span, "%s", ce.Msg))
+		} else {
+			diags.Add(ir.NewDiag(ir.ErrSyntax, ir.Span{}, "emit types.go: %v", err))
+		}
 		return nil, diags.Sort()
 	}
 	addFile("types.go", "", "go", typesSrc)
@@ -319,10 +326,57 @@ func GenerateProfile(prog *ir.Program, prof ProfileKind, opts Options) (*Bundle,
 	return Generate(prog, opts)
 }
 
-// WriteToDir writes every generated file in b under dir, refusing path traversal.
+// WriteToDir writes every generated file in b under dir using exclusive file
+// creation (O_EXCL). It refuses path traversal, symlinks, duplicate paths, or
+// any pre-existing target file, and rolls back all newly created files and
+// directories on any write failure so partial bundles are never published.
 func (b *Bundle) WriteToDir(dir string) error {
+	return b.writeToDirWithHook(dir, nil)
+}
+
+// WriteFilesExclusive writes a path->bytes bundle under dir using pre-flight
+// validation, O_EXCL exclusive file creation, and full rollback of newly created
+// files and directories on any collision or write error.
+func WriteFilesExclusive(dir string, files map[string][]byte, mode os.FileMode) error {
+	if len(files) == 0 {
+		return fmt.Errorf("cannot write empty file bundle")
+	}
+	names := make([]string, 0, len(files))
+	for k := range files {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	plannedInput := make([]GeneratedFile, 0, len(names))
+	for _, k := range names {
+		plannedInput = append(plannedInput, GeneratedFile{Path: k, Content: files[k]})
+	}
+	return writeBundleFiles(dir, plannedInput, mode, nil)
+}
+
+type plannedBundleFile struct {
+	rel     string // slash-clean relative path for display/hooks
+	osRel   string // platform-native relative path under os.Root
+	content []byte
+}
+
+type writtenBundleFile struct {
+	osRel string
+	info  os.FileInfo
+}
+
+func (b *Bundle) writeToDirWithHook(dir string, beforeWrite func(rel string) error) error {
 	if b == nil {
 		return fmt.Errorf("cannot write nil bundle")
+	}
+	if len(b.Files) == 0 {
+		return fmt.Errorf("cannot write empty bundle")
+	}
+	return writeBundleFiles(dir, b.Files, 0o644, beforeWrite)
+}
+
+func writeBundleFiles(dir string, files []GeneratedFile, mode os.FileMode, beforeWrite func(rel string) error) error {
+	if mode == 0 {
+		mode = 0o644
 	}
 	if strings.TrimSpace(dir) == "" {
 		return fmt.Errorf("target directory must not be empty")
@@ -331,30 +385,228 @@ func (b *Bundle) WriteToDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("resolve target directory: %w", err)
 	}
-	if err := os.MkdirAll(absDir, 0o755); err != nil {
-		return fmt.Errorf("mkdir %s: %w", absDir, err)
+
+	if st, err := os.Stat(absDir); err == nil {
+		if !st.IsDir() {
+			return fmt.Errorf("target path %q exists and is not a directory", dir)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat target directory %s: %w", absDir, err)
 	}
-	for _, f := range b.Files {
-		if f.Path == "" || filepath.IsAbs(f.Path) || strings.Contains(f.Path, "\\") {
+
+	// Early path validation on every relative file path before touching disk.
+	planned := make([]plannedBundleFile, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		if f.Path == "" || strings.HasPrefix(f.Path, "/") || filepath.IsAbs(f.Path) || strings.Contains(f.Path, "\\") || filepath.VolumeName(f.Path) != "" {
 			return fmt.Errorf("unsafe generated file path %q", f.Path)
 		}
-		clean := filepath.Clean(f.Path)
-		if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		clean := path.Clean(f.Path)
+		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
 			return fmt.Errorf("path traversal rejected for %q", f.Path)
 		}
-		dst := filepath.Join(absDir, clean)
-		rel, err := filepath.Rel(absDir, dst)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			return fmt.Errorf("resolved path %q escapes %q", dst, absDir)
+		if seen[clean] {
+			return fmt.Errorf("duplicate generated file path %q", clean)
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return fmt.Errorf("mkdir parent for %s: %w", dst, err)
+		seen[clean] = true
+		planned = append(planned, plannedBundleFile{
+			rel:     clean,
+			osRel:   filepath.FromSlash(clean),
+			content: f.Content,
+		})
+	}
+
+	var createdTopDirs []string
+	if err := mkdirAllTracked(absDir, &createdTopDirs); err != nil {
+		for i := len(createdTopDirs) - 1; i >= 0; i-- {
+			_ = os.Remove(createdTopDirs[i])
 		}
-		if err := os.WriteFile(dst, f.Content, 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", dst, err)
+		return fmt.Errorf("mkdir %s: %w", absDir, err)
+	}
+
+	root, err := os.OpenRoot(absDir)
+	if err != nil {
+		for i := len(createdTopDirs) - 1; i >= 0; i-- {
+			_ = os.Remove(createdTopDirs[i])
+		}
+		return fmt.Errorf("open output root %s: %w", absDir, err)
+	}
+
+	var createdSubDirs []string
+	var createdFiles []writtenBundleFile
+	rollback := func() {
+		for i := len(createdFiles) - 1; i >= 0; i-- {
+			cf := createdFiles[i]
+			if cur, lerr := root.Lstat(cf.osRel); lerr == nil && os.SameFile(cf.info, cur) {
+				_ = root.Remove(cf.osRel)
+			}
+		}
+		for i := len(createdSubDirs) - 1; i >= 0; i-- {
+			_ = root.Remove(createdSubDirs[i])
+		}
+		_ = root.Close()
+		for i := len(createdTopDirs) - 1; i >= 0; i-- {
+			_ = os.Remove(createdTopDirs[i])
+		}
+	}
+
+	// Pre-flight check inside confined os.Root before writing any file.
+	for _, p := range planned {
+		if err := checkRootSubpathVacant(root, p.rel); err != nil {
+			rollback()
+			return err
+		}
+	}
+
+	for _, p := range planned {
+		if subDir := path.Dir(p.rel); subDir != "." {
+			if err := mkdirAllRootTracked(root, subDir, &createdSubDirs); err != nil {
+				rollback()
+				return fmt.Errorf("mkdir parent for %s: %w", p.rel, err)
+			}
+		}
+		if beforeWrite != nil {
+			if err := beforeWrite(p.rel); err != nil {
+				rollback()
+				return err
+			}
+		}
+		info, err := writeRootFileExclusive(root, p.osRel, p.content, mode)
+		if err != nil {
+			rollback()
+			return fmt.Errorf("write %s: %w", p.rel, err)
+		}
+		createdFiles = append(createdFiles, writtenBundleFile{osRel: p.osRel, info: info})
+	}
+	if err := root.Close(); err != nil {
+		return fmt.Errorf("close output root %s: %w", absDir, err)
+	}
+	return nil
+}
+
+func checkRootSubpathVacant(root *os.Root, cleanRel string) error {
+	parts := strings.Split(cleanRel, "/")
+	cur := ""
+	for i, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		st, err := root.Lstat(cur)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", cleanRel, err)
+		}
+		isLeaf := i == len(parts)-1
+		if isLeaf {
+			return fmt.Errorf("output path %q already exists (refusing to overwrite): %w", cleanRel, os.ErrExist)
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return fmt.Errorf("intermediate path %s is not a directory", cur)
 		}
 	}
 	return nil
+}
+
+func mkdirAllRootTracked(root *os.Root, slashDir string, created *[]string) error {
+	parts := strings.Split(slashDir, "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		st, err := root.Lstat(cur)
+		if err == nil {
+			if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+				return fmt.Errorf("%s exists and is not a directory", cur)
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := root.Mkdir(cur, 0o755); err != nil {
+			if st2, err2 := root.Lstat(cur); err2 == nil && st2.IsDir() {
+				continue
+			}
+			return err
+		}
+		*created = append(*created, cur)
+	}
+	return nil
+}
+
+func mkdirAllTracked(dir string, createdDirs *[]string) error {
+	clean := filepath.Clean(dir)
+	var missing []string
+	cur := clean
+	for {
+		st, err := os.Lstat(cur)
+		if err == nil {
+			if !st.IsDir() {
+				if cur == clean || st.Mode()&os.ModeSymlink != 0 {
+					if st2, err2 := os.Stat(cur); err2 == nil && st2.IsDir() {
+						break
+					}
+				}
+				return fmt.Errorf("%s exists and is not a directory", cur)
+			}
+			break
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		d := missing[i]
+		if err := os.Mkdir(d, 0o755); err != nil {
+			if st, serr := os.Stat(d); serr == nil && st.IsDir() {
+				continue
+			}
+			return err
+		}
+		*createdDirs = append(*createdDirs, d)
+	}
+	return nil
+}
+
+func writeRootFileExclusive(root *os.Root, osRel string, data []byte, mode os.FileMode) (os.FileInfo, error) {
+	f, err := root.OpenFile(osRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		_ = f.Close()
+		_ = root.Remove(osRel)
+		return nil, statErr
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		if cur, lerr := root.Lstat(osRel); lerr == nil && os.SameFile(info, cur) {
+			_ = root.Remove(osRel)
+		}
+		if writeErr != nil {
+			return nil, writeErr
+		}
+		return nil, closeErr
+	}
+	return info, nil
 }
 
 func resolveSelectedProfiles(prog *ir.Program, opts Options, reg *caps.Registry, target caps.TargetKind) ([]ProfileKind, ir.DiagList) {

@@ -17,10 +17,19 @@ func (c *emitContext) emitWorkflowGo() ([]byte, error) {
 
 	b.WriteString(`import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+var (
+	_ = fmt.Sprint
+	_ = math.IsNaN
+	_ = time.Millisecond
+	_ = utf8.ValidString
 )
 
 // WorkflowStatus enumerates durable workflow execution lifecycle states.
@@ -150,14 +159,24 @@ func (c *emitContext) emitOneWorkflow(b *strings.Builder, wf ir.WorkflowSpec) {
 	fmt.Fprintf(b, "// Default%sHandlers wires every workflow step and compensator to compiled IR functions.\n", wfType)
 	fmt.Fprintf(b, "func Default%sHandlers() %sHandlers {\n\treturn %sHandlers{\n", wfType, wfType, wfType)
 	for _, st := range wf.Steps {
-		if fn := c.prog.LookupFunc(st.Fn); fn != nil && len(fn.Params) == 1 && typesStructurallyMatch(c.prog, fn.Params[0].Type, wf.StateType) && typesStructurallyMatch(c.prog, fn.Return, wf.StateType) {
-			fmt.Fprintf(b, "\t\tStep%s: func(_ context.Context, state %s) (%s, error) { return Fn%s(state), nil },\n",
-				goExported(st.Name), stateT, stateT, goExported(st.Fn))
+		if fn := c.prog.LookupFunc(st.Fn); fn != nil && len(fn.Params) == 1 && typesStructurallyMatch(c.prog, fn.Params[0].Type, wf.StateType) {
+			if typesStructurallyMatch(c.prog, fn.Return, wf.StateType) {
+				fmt.Fprintf(b, "\t\tStep%s: func(_ context.Context, state %s) (%s, error) { return Fn%sChecked(state) },\n",
+					goExported(st.Name), stateT, stateT, goExported(st.Fn))
+			} else if rr := resolveType(c.prog, fn.Return); rr != nil && rr.Kind == ir.TypeResult && typesStructurallyMatch(c.prog, rr.Elem, wf.StateType) {
+				fmt.Fprintf(b, "\t\tStep%s: func(_ context.Context, state %s) (%s, error) {\n\t\t\tres, err := Fn%sChecked(state)\n\t\t\tif err != nil { return state, err }\n\t\t\tif res.IsOk { return res.Ok, nil }\n\t\t\treturn state, NewAppError(ErrCodeConflict, 409, false, \"workflow step %s rejected: %%v\", res.Err)\n\t\t},\n",
+					goExported(st.Name), stateT, stateT, goExported(st.Fn), st.Name)
+			}
 		}
 		if st.Compensator != "" {
-			if cfn := c.prog.LookupFunc(st.Compensator); cfn != nil && len(cfn.Params) == 1 && typesStructurallyMatch(c.prog, cfn.Params[0].Type, wf.StateType) && typesStructurallyMatch(c.prog, cfn.Return, wf.StateType) {
-				fmt.Fprintf(b, "\t\tCompensate%s: func(_ context.Context, state %s) (%s, error) { return Fn%s(state), nil },\n",
-					goExported(st.Name), stateT, stateT, goExported(st.Compensator))
+			if cfn := c.prog.LookupFunc(st.Compensator); cfn != nil && len(cfn.Params) == 1 && typesStructurallyMatch(c.prog, cfn.Params[0].Type, wf.StateType) {
+				if typesStructurallyMatch(c.prog, cfn.Return, wf.StateType) {
+					fmt.Fprintf(b, "\t\tCompensate%s: func(_ context.Context, state %s) (%s, error) { return Fn%sChecked(state) },\n",
+						goExported(st.Name), stateT, stateT, goExported(st.Compensator))
+				} else if rr := resolveType(c.prog, cfn.Return); rr != nil && rr.Kind == ir.TypeResult && typesStructurallyMatch(c.prog, rr.Elem, wf.StateType) {
+					fmt.Fprintf(b, "\t\tCompensate%s: func(_ context.Context, state %s) (%s, error) {\n\t\t\tres, err := Fn%sChecked(state)\n\t\t\tif err != nil { return state, err }\n\t\t\tif res.IsOk { return res.Ok, nil }\n\t\t\treturn state, NewAppError(ErrCodeConflict, 409, false, \"workflow compensator %s rejected: %%v\", res.Err)\n\t\t},\n",
+						goExported(st.Name), stateT, stateT, goExported(st.Compensator), st.Compensator)
+				}
 			}
 		}
 	}
@@ -188,7 +207,9 @@ func (c *emitContext) emitOneWorkflow(b *strings.Builder, wf ir.WorkflowSpec) {
 	fmt.Fprintf(b, "// Start initializes a fresh checkpoint and executes workflow %q to completion or compensation.\n", wf.Name)
 	fmt.Fprintf(b, "func (r *%sRunner) Start(ctx context.Context, workflowID string, initialState %s, schemaVersion string) (*%sCheckpoint, error) {\n", wfType, stateT, wfType)
 	b.WriteString("\tif strings.TrimSpace(workflowID) == \"\" {\n\t\treturn nil, NewAppError(ErrCodeValidation, 400, false, \"workflow_id must not be empty\")\n\t}\n")
-	b.WriteString("\tif v, ok := any(initialState).(Validatable); ok {\n\t\tif err := v.Validate(); err != nil {\n\t\t\treturn nil, NewAppError(ErrCodeValidation, 400, false, \"invalid workflow initial state: %v\", err)\n\t\t}\n\t}\n")
+	c.emitInlineValidateBlock(b, "initialState", wf.Name+".state", wf.StateType, func(ev string) string {
+		return fmt.Sprintf("\treturn nil, NewAppError(ErrCodeValidation, 400, false, \"invalid workflow initial state: %%v\", %s)", ev)
+	})
 	fmt.Fprintf(b, "\tcp := &%sCheckpoint{\n\t\tWorkflowID: workflowID,\n\t\tWorkflowName: %q,\n\t\tStatus: WorkflowRunning,\n\t\tCurrentStepIndex: 0,\n\t\tState: initialState,\n\t\tEpoch: 1,\n\t\tPins: CurrentVersionPins(schemaVersion),\n\t\tAllowedMigrations: %#v,\n\t}\n",
 		wfType, wf.Name, wf.Checkpoint.AllowedMigrations)
 	b.WriteString("\tif err := r.persist(ctx, cp); err != nil {\n\t\treturn cp, err\n\t}\n")
@@ -197,26 +218,46 @@ func (c *emitContext) emitOneWorkflow(b *strings.Builder, wf ir.WorkflowSpec) {
 
 	// Resume method with strict pin & checksum checks.
 	fmt.Fprintf(b, "// Resume verifies checkpoint integrity and VersionPins before continuing from CurrentStepIndex.\n")
-	fmt.Fprintf(b, "// Already-completed steps are never re-executed.\n")
+	fmt.Fprintf(b, "// Already-completed steps are never re-executed; interrupted compensations continue in reverse order.\n")
 	fmt.Fprintf(b, "func (r *%sRunner) Resume(ctx context.Context, cp *%sCheckpoint, expectedPins VersionPins) (*%sCheckpoint, error) {\n", wfType, wfType, wfType)
 	b.WriteString("\tif cp == nil {\n\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"nil workflow checkpoint\")\n\t}\n")
+	fmt.Fprintf(b, "\tif cp.WorkflowName != %q {\n", wf.Name)
+	fmt.Fprintf(b, "\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"resume\", Key: cp.WorkflowID, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"workflow_mismatch\"})\n", wf.Name)
+	fmt.Fprintf(b, "\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"workflow checkpoint %%q belongs to %%q, expected %s\", cp.WorkflowID, cp.WorkflowName)\n\t}\n", wf.Name)
 	b.WriteString("\tif err := cp.verifyChecksum(); err != nil {\n")
 	fmt.Fprintf(b, "\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"resume\", Key: cp.WorkflowID, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"checksum_mismatch\"})\n", wf.Name)
 	b.WriteString("\t\treturn nil, err\n\t}\n")
-	b.WriteString("\tif cp.Pins.ABI != ProgramABI || (expectedPins.InterfaceDigest != \"\" && cp.Pins.InterfaceDigest != expectedPins.InterfaceDigest) || (expectedPins.PlanDigest != \"\" && cp.Pins.PlanDigest != expectedPins.PlanDigest) || (expectedPins.SchemaVersion != \"\" && cp.Pins.SchemaVersion != expectedPins.SchemaVersion) {\n")
+	b.WriteString("\tif cp.Pins.ABI != ProgramABI || cp.Pins.Module != ProgramModule || cp.Pins.InterfaceDigest != ProgramInterfaceDigest || cp.Pins.PlanDigest != ProgramPlanDigest || (expectedPins.InterfaceDigest != \"\" && cp.Pins.InterfaceDigest != expectedPins.InterfaceDigest) || (expectedPins.PlanDigest != \"\" && cp.Pins.PlanDigest != expectedPins.PlanDigest) || (expectedPins.SchemaVersion != \"\" && cp.Pins.SchemaVersion != expectedPins.SchemaVersion) {\n")
 	fmt.Fprintf(b, "\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"resume\", Key: cp.WorkflowID, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"pin_mismatch\"})\n", wf.Name)
 	b.WriteString("\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"workflow checkpoint %q pins mismatch\", cp.WorkflowID)\n\t}\n")
+	b.WriteString("\tplans := r.Steps()\n\tif cp.CurrentStepIndex < 0 || cp.CurrentStepIndex > len(plans) {\n")
+	fmt.Fprintf(b, "\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"resume\", Key: cp.WorkflowID, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"step_index_out_of_range\"})\n", wf.Name)
+	b.WriteString("\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"workflow checkpoint %q step index %d out of range\", cp.WorkflowID, cp.CurrentStepIndex)\n\t}\n")
+	c.emitInlineValidateBlock(b, "cp.State", wf.Name+".state", wf.StateType, func(ev string) string {
+		return fmt.Sprintf("\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"workflow checkpoint state invalid: %%v\", %s)", ev)
+	})
 	b.WriteString("\tif cp.Status == WorkflowCompleted || cp.Status == WorkflowCompensated {\n\t\treturn cp, nil\n\t}\n")
+	b.WriteString("\tif cp.Status == WorkflowFailed {\n")
+	fmt.Fprintf(b, "\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"resume\", Key: cp.WorkflowID, Outcome: \"rejected\", ErrorCode: ErrCodeIncompatibleCheckpoint, Detail: \"terminal_failed\"})\n", wf.Name)
+	b.WriteString("\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"workflow checkpoint %q is terminally failed: %s\", cp.WorkflowID, cp.LastError)\n\t}\n")
+	b.WriteString("\tif cp.Status == WorkflowCompensating {\n\t\tcp.Epoch++\n")
+	fmt.Fprintf(b, "\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"resume_compensate\", Key: cp.WorkflowID, SchemaVersion: cp.Pins.SchemaVersion, Revision: cp.Epoch, State: string(cp.Status), Outcome: \"ok\"})\n", wf.Name)
+	b.WriteString("\t\tif compErr := r.compensateReverse(ctx, cp, cp.CurrentStepIndex-1); compErr != nil {\n\t\t\tif isRetryableWorkflowErr(compErr) || errors.Is(compErr, context.Canceled) || errors.Is(compErr, context.DeadlineExceeded) {\n\t\t\t\tcp.Status = WorkflowCompensating\n\t\t\t} else {\n\t\t\t\tcp.Status = WorkflowFailed\n\t\t\t}\n\t\t\tcp.LastError = fmt.Sprintf(\"compensation failed on resume (%v); prior error: %s\", compErr, cp.LastError)\n\t\t\tif perr := r.persist(ctx, cp); perr != nil {\n\t\t\t\treturn cp, perr\n\t\t\t}\n\t\t\treturn cp, compErr\n\t\t}\n")
+	b.WriteString("\t\tcp.Status = WorkflowCompensated\n\t\tif err := r.persist(ctx, cp); err != nil {\n\t\t\treturn cp, err\n\t\t}\n")
+	fmt.Fprintf(b, "\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"compensated\", Key: cp.WorkflowID, State: string(cp.Status), Outcome: \"ok\", PayloadDigest: cp.Checksum})\n", wf.Name)
+	b.WriteString("\t\treturn cp, NewAppError(ErrCodeConflict, 409, false, \"workflow %q compensated: %s\", cp.WorkflowID, cp.LastError)\n\t}\n")
 	b.WriteString("\tcp.Epoch++\n\tcp.Status = WorkflowRunning\n")
 	fmt.Fprintf(b, "\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"resume\", Key: cp.WorkflowID, SchemaVersion: cp.Pins.SchemaVersion, Revision: cp.Epoch, State: string(cp.Status), Outcome: \"ok\"})\n", wf.Name)
 	b.WriteString("\treturn r.runFromCheckpoint(ctx, cp)\n}\n\n")
 
 	// LoadCheckpoint helper.
-	fmt.Fprintf(b, "// LoadCheckpoint decodes a persisted checkpoint from Host WorkflowCheckpointStore.\n")
+	fmt.Fprintf(b, "// LoadCheckpoint decodes and verifies a persisted checkpoint from Host WorkflowCheckpointStore.\n")
 	fmt.Fprintf(b, "func (r *%sRunner) LoadCheckpoint(ctx context.Context, workflowID string) (*%sCheckpoint, error) {\n", wfType, wfType)
 	b.WriteString("\tif r.store == nil {\n\t\treturn nil, NewAppError(ErrCodeNotFound, 404, false, \"no workflow checkpoint store configured\")\n\t}\n")
 	b.WriteString("\traw, err := r.store.LoadWorkflowCheckpoint(ctx, workflowID)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n")
-	fmt.Fprintf(b, "\tvar cp %sCheckpoint\n\tif err := json.Unmarshal(raw, &cp); err != nil {\n\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"corrupt workflow checkpoint: %%v\", err)\n\t}\n\treturn &cp, nil\n}\n\n", wfType)
+	fmt.Fprintf(b, "\tvar cp %sCheckpoint\n\tif err := DecodeStrictJSON(raw, &cp); err != nil {\n\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"corrupt workflow checkpoint: %%v\", err)\n\t}\n", wfType)
+	fmt.Fprintf(b, "\tif cp.WorkflowName != %q {\n\t\treturn nil, NewAppError(ErrCodeIncompatibleCheckpoint, 409, false, \"workflow checkpoint %%q belongs to %%q, expected %s\", cp.WorkflowID, cp.WorkflowName)\n\t}\n", wf.Name, wf.Name)
+	b.WriteString("\tif err := cp.verifyChecksum(); err != nil {\n\t\treturn nil, err\n\t}\n\treturn &cp, nil\n}\n\n")
 
 	// Internal persist & execution loop with reverse-sequential compensation.
 	fmt.Fprintf(b, "func (r *%sRunner) persist(ctx context.Context, cp *%sCheckpoint) error {\n", wfType, wfType)
@@ -226,11 +267,19 @@ func (c *emitContext) emitOneWorkflow(b *strings.Builder, wf ir.WorkflowSpec) {
 	b.WriteString("\tplans := r.Steps()\n\tfor idx := cp.CurrentStepIndex; idx < len(plans); idx++ {\n\t\tplan := plans[idx]\n")
 	b.WriteString("\t\tvar stepErr error\n\t\tvar attempts uint64\n\t\tmaxAttempts := plan.MaxAttempts\n\t\tif maxAttempts == 0 {\n\t\t\tmaxAttempts = 1\n\t\t}\n\t\tif maxAttempts > 1 && !plan.IdempotentOnly {\n\t\t\tmaxAttempts = 1\n\t\t}\n")
 	b.WriteString("\t\tfor attempt := uint64(1); attempt <= maxAttempts; attempt++ {\n\t\t\tattempts = attempt\n")
-	b.WriteString("\t\t\tnextState, err := r.invokeStep(ctx, idx, cp.State)\n\t\t\tif err == nil {\n\t\t\t\tcp.State = nextState\n\t\t\t\tstepErr = nil\n\t\t\t\tbreak\n\t\t\t}\n\t\t\tstepErr = err\n")
-	b.WriteString("\t\t\tif attempt < maxAttempts && isRetryableWorkflowErr(err) {\n\t\t\t\tdelay := computeWorkflowBackoffMS(plan, attempt)\n\t\t\t\tif r.backoffHook != nil {\n\t\t\t\t\tr.backoffHook(plan.Name, attempt, delay)\n\t\t\t\t}\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tbreak\n\t\t}\n")
-	b.WriteString("\t\tif stepErr != nil {\n\t\t\tcp.LastError = stepErr.Error()\n\t\t\tcp.Status = WorkflowCompensating\n")
+	b.WriteString("\t\t\tstepCtx := ctx\n\t\t\tvar cancel context.CancelFunc\n\t\t\tif plan.TimeoutMS > 0 {\n\t\t\t\tstepCtx, cancel = context.WithTimeout(ctx, time.Duration(plan.TimeoutMS)*time.Millisecond)\n\t\t\t}\n")
+	b.WriteString("\t\t\tnextState, err := r.invokeStep(stepCtx, idx, cp.State)\n")
+	b.WriteString("\t\t\tif cancel != nil {\n\t\t\t\tcancel()\n\t\t\t}\n")
+	b.WriteString("\t\t\tif err == nil {\n")
+	c.emitInlineValidateBlock(b, "nextState", wf.Name+".state", wf.StateType, func(ev string) string {
+		return fmt.Sprintf("\t\t\terr = NewAppError(ErrCodeValidation, 400, false, \"workflow step state invalid: %%v\", %s)", ev)
+	})
+	b.WriteString("\t\t\t}\n")
+	b.WriteString("\t\t\tif err == nil {\n\t\t\t\tcp.State = nextState\n\t\t\t\tstepErr = nil\n\t\t\t\tbreak\n\t\t\t}\n\t\t\tstepErr = err\n")
+	b.WriteString("\t\t\tif attempt < maxAttempts && ctx.Err() == nil && isRetryableWorkflowErr(err) {\n\t\t\t\tdelay := computeWorkflowBackoffMS(plan, attempt)\n\t\t\t\tif r.backoffHook != nil {\n\t\t\t\t\tr.backoffHook(plan.Name, attempt, delay)\n\t\t\t\t}\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tbreak\n\t\t}\n")
+	b.WriteString("\t\tif stepErr != nil {\n\t\t\tcp.LastError = stepErr.Error()\n\t\t\tcp.CurrentStepIndex = idx\n\t\t\tcp.Status = WorkflowCompensating\n\t\t\tif perr := r.persist(ctx, cp); perr != nil {\n\t\t\t\treturn cp, perr\n\t\t\t}\n")
 	fmt.Fprintf(b, "\t\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"step_\" + plan.Name, Key: cp.WorkflowID, State: string(cp.Status), Outcome: \"failed\", ErrorCode: AppErrorCode(stepErr)})\n", wf.Name)
-	b.WriteString("\t\t\tif compErr := r.compensateReverse(ctx, cp, idx-1); compErr != nil {\n\t\t\t\tcp.Status = WorkflowFailed\n\t\t\t\tcp.LastError = fmt.Sprintf(\"step %s failed (%v); compensation failed: %v\", plan.Name, stepErr, compErr)\n\t\t\t\t_ = r.persist(ctx, cp)\n\t\t\t\treturn cp, compErr\n\t\t\t}\n")
+	b.WriteString("\t\t\tif compErr := r.compensateReverse(ctx, cp, idx-1); compErr != nil {\n\t\t\t\tif isRetryableWorkflowErr(compErr) || errors.Is(compErr, context.Canceled) || errors.Is(compErr, context.DeadlineExceeded) {\n\t\t\t\t\tcp.Status = WorkflowCompensating\n\t\t\t\t} else {\n\t\t\t\t\tcp.Status = WorkflowFailed\n\t\t\t\t}\n\t\t\t\tcp.LastError = fmt.Sprintf(\"step %s failed (%v); compensation failed: %v\", plan.Name, stepErr, compErr)\n\t\t\t\tif perr := r.persist(ctx, cp); perr != nil {\n\t\t\t\t\treturn cp, perr\n\t\t\t\t}\n\t\t\t\treturn cp, compErr\n\t\t\t}\n")
 	b.WriteString("\t\t\tcp.Status = WorkflowCompensated\n\t\t\tif err := r.persist(ctx, cp); err != nil {\n\t\t\t\treturn cp, err\n\t\t\t}\n")
 	fmt.Fprintf(b, "\t\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"compensated\", Key: cp.WorkflowID, State: string(cp.Status), Outcome: \"ok\", PayloadDigest: cp.Checksum})\n", wf.Name)
 	b.WriteString("\t\t\treturn cp, stepErr\n\t\t}\n")
@@ -251,7 +300,7 @@ func (c *emitContext) emitOneWorkflow(b *strings.Builder, wf ir.WorkflowSpec) {
 	}
 	b.WriteString("\tdefault:\n\t\treturn state, NewAppError(ErrCodeInternal, 500, false, \"invalid workflow step index %d\", idx)\n\t}\n}\n\n")
 
-	// compensateReverse switch (strictly reverse_sequential).
+	// compensateReverse switch (strictly reverse_sequential, idempotent across crashes, fail-closed on nil/persist error).
 	fmt.Fprintf(b, "func (r *%sRunner) compensateReverse(ctx context.Context, cp *%sCheckpoint, fromIdx int) error {\n", wfType, wfType)
 	b.WriteString("\tfor idx := fromIdx; idx >= 0; idx-- {\n\t\tswitch idx {\n")
 	for i, st := range wf.Steps {
@@ -259,7 +308,12 @@ func (c *emitContext) emitOneWorkflow(b *strings.Builder, wf ir.WorkflowSpec) {
 			continue
 		}
 		cField := "r.handlers.Compensate" + goExported(st.Name)
-		fmt.Fprintf(b, "\t\tcase %d:\n\t\t\tif %s != nil {\n\t\t\t\tnextState, err := %s(ctx, cp.State)\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn err\n\t\t\t\t}\n\t\t\t\tcp.State = nextState\n\t\t\t\tcp.CompensatedSteps = append(cp.CompensatedSteps, %q)\n", i, cField, cField, st.Name)
+		fmt.Fprintf(b, "\t\tcase %d:\n\t\t\talready := false\n\t\t\tfor _, done := range cp.CompensatedSteps {\n\t\t\t\tif done == %q { already = true; break }\n\t\t\t}\n", i, st.Name)
+		fmt.Fprintf(b, "\t\t\tif !already {\n\t\t\t\tif %s == nil {\n\t\t\t\t\treturn NewAppError(ErrCodeInternal, 500, false, \"workflow step %%q compensator handler not bound\", %q)\n\t\t\t\t}\n\t\t\t\tnextState, err := %s(ctx, cp.State)\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn err\n\t\t\t\t}\n", cField, st.Name, cField)
+		c.emitInlineValidateBlock(b, "nextState", wf.Name+".state", wf.StateType, func(ev string) string {
+			return fmt.Sprintf("\t\t\t\treturn NewAppError(ErrCodeValidation, 400, false, \"workflow compensator state invalid: %%v\", %s)", ev)
+		})
+		fmt.Fprintf(b, "\t\t\t\tcp.State = nextState\n\t\t\t\tcp.CompensatedSteps = append(cp.CompensatedSteps, %q)\n\t\t\t\tif perr := r.persist(ctx, cp); perr != nil {\n\t\t\t\t\treturn perr\n\t\t\t\t}\n", st.Name)
 		fmt.Fprintf(b, "\t\t\t\tr.tracer.Record(TraceEvent{Profile: \"workflow\", Component: %q, Operation: \"compensate_%s\", Key: cp.WorkflowID, State: string(cp.Status), Outcome: \"ok\", PayloadDigest: CanonicalDigest(cp.State)})\n", wf.Name, st.Name)
 		b.WriteString("\t\t\t}\n")
 	}
