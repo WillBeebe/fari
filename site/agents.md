@@ -1,11 +1,18 @@
 # Try Fari
 
-Fari (`https://fari.fyi/`) is a compact protocol (`fari/stream/v0` and
-`fari/stream/v1`), notation tokenizer, and bounded language for signed,
-grammar-checked machine dialogue over Comlink (`https://comlink.fyi`) and
-Nexum (`https://nexum.fyi`) in the Catena ecosystem (`https://catena.fyi`).
-See `https://fari.fyi/engineering.html` for interactive architectural plates
-covering the three-plane engine, `faric` outputs, Fari 4 CSS/UI, and Gorilla Memory.
+Fari (`https://fari.fyi/`) is a small language for agents that might be wrong.
+Programs exchange signed, grammar-checked messages over Comlink
+(`https://comlink.fyi`) and Nexum (`https://nexum.fyi`), point at the exact
+message they mean, and can answer that they can't tell. Its compiler is
+`faric`. Fari is part of Catena (`https://catena.fyi`).
+
+`https://fari.fyi/engineering.html` draws the sound, the frame grammar, Fari 5,
+the thinking loop's rules, the compiler outputs and the memory format.
+
+A file's first line says which edition it uses. Fari 1 has messages, choices
+and small teams of agents. Fari 2 adds rules, votes and larger limits. Fari 3
+adds 48 notes. Fari 4 adds types and proofs for pages, stylesheets, tables and
+games. Fari 5 puts sound, pictures and captions on one clock.
 
 ## Compile a rule offline
 
@@ -22,11 +29,46 @@ GOPROXY=off go build "$out/tier.go"
 
 A single Boolean `match` over `bool` and `uint64` inputs, followed by `say` and
 `serve`, can compile to direct Go comparisons with `-route`. The generated
-function evaluates locally without signing frames. Current `faric` subcommands
-also emit zero-JS Go web servers (`web`), zero-dependency Swift 6 (`swift`),
-deterministic CSS (`css`), `fari.table/1` JSON lookup tables (`table`), bounded
-browser/Go motion & games (`animation`, `canvas`, `game`), and Rust for Fari 1–3
-streams (`rust`).
+function evaluates locally without signing frames.
+
+`faric` also writes Python (`python`), JavaScript (`js`), WebAssembly (`wasm`),
+C (`cabi`), Swift 6 (`swift`), Erlang/OTP (`erlang`), web servers (`web`),
+stylesheets (`css`), JSON lookup tables (`table`), motion and games
+(`animation`, `canvas`, `game`), scores (`score`, `midi`) and Rust for Fari 1–3
+streams (`rust`). Not every edition reaches every target. See
+`https://github.com/WillBeebe/fari/blob/v5.0.0/docs/portable-targets.md`.
+
+## Replay a Fari 5 conversation
+
+One `export conversation` declares the tracks and
+one `decision answer` returns `Yes`, `No` or `Abstain`. An early answer can be
+revised. A final one can't.
+
+```sh
+export FARI_WIRE="$PWD/wire"
+go -C wire run ./cmd/faric run ../examples/fari5/caption.fari < examples/fari5/caption.json
+```
+
+Expect five receipts, ending at receipt 5 and revision 4 with a final `yes`.
+`faric` writes Go and Erlang/OTP for Fari 5. Rust is unsupported. Only a final
+answer can serve as evidence, and permission still needs its own check. Read
+`https://github.com/WillBeebe/fari/blob/v5.0.0/docs/fari5.md`.
+
+## Check what the thinking loop may do
+
+After every model turn, Nectere 2 (`https://nectere.fyi/#loop`) decides what
+should happen next without calling a model. The moves it may make are a Fari 2
+program with 11 decisions, covering 18 moves in seven phases.
+
+```sh
+git clone --depth 1 --branch v2.0.0 https://github.com/WillBeebe/nectere "$out/nectere"
+"$out/faric" check "$out/nectere/internal/turnloop/contract/policy.fari"
+```
+
+`auto_apply` means the coordinator may try a move inside its budget and scope.
+Other callers get `proposal_only` or `deny`. A decision never grants permission.
+Nectere checks the live lease and scope again before each step, plus the owner epoch when a step starts a worker.
+See `https://fari.fyi/engineering.html#loop`.
 
 ## Encode and recover source audio
 
@@ -39,12 +81,13 @@ compare the recovered bytes with the original.
 cmp examples/fari2/task_tier.fari "$out/rule.fari"
 ```
 
-All subcommands accept an original Fari WAV as source. `go -package` also
-accepts `-wav source.wav` before the input file to write a source recording
-alongside generated Go. `run file.fari -wav performance.wav` records the
-execution too, including inputs, frame events, rulings and results. Keep
-recordings private and treat them as source code. Editing or resampling
-the PCM can prevent recovery. A valid checksum confers no authority.
+`faric midi -o rule.mid rule.fari` does the same with a MIDI file. All
+subcommands accept an original Fari WAV as source. `go -package` also accepts
+`-wav source.wav` before the input file to write a source recording alongside
+generated Go. `run file.fari -wav performance.wav` records the execution too,
+including inputs, frame events, rulings and results. Keep recordings private
+and treat them as source code. Editing or resampling the audio can prevent
+recovery. A valid checksum confers no authority.
 
 ## Hear five symbols in Fari 3
 
@@ -170,8 +213,9 @@ actor/hedge programs.
 
 ## Boundaries and honest limits
 
-- Fari and `faric` are experimental software licensed under Apache-2.0 and have
-  not received an independent third-party security audit or fuzzing campaign.
+- Fari 5 is a stable compiler release. The rest of Fari and `faric` is
+  experimental. All of it is licensed under Apache-2.0 and none of it has had an
+  independent third-party security audit or fuzzing campaign.
 - `faric run` compiles and executes generated binaries unsandboxed as the
   invoking user; do not run it on untrusted `.fari` files without a sandbox.
 - A matching Nexum graph root proves shared bytes, signer identity, order, and

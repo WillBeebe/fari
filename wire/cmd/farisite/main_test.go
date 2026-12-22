@@ -30,7 +30,7 @@ func realSiteDir(t *testing.T) string {
 func cloneSiteDir(t *testing.T, srcRoot string) string {
 	t.Helper()
 	dstRoot := t.TempDir()
-	for _, sub := range []string{"player", "listen", "memoria"} {
+	for _, sub := range []string{"fonts", "player", "listen", "memoria", "memoria/fonts"} {
 		if err := os.MkdirAll(filepath.Join(dstRoot, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -375,7 +375,7 @@ func TestFarisiteValidationRejects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(engPath, append(raw, []byte(`<div id="plate-01"></div>`)...), 0o644); err != nil {
+			if err := os.WriteFile(engPath, append(raw, []byte(`<div id="dwg-01"></div>`)...), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if err := run([]string{"-check", "-site", dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "duplicate id") {

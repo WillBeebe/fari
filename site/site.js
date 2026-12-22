@@ -1,13 +1,154 @@
+/* Fari's homepage: recorded conversations, a checker for them, and the compiler's real output.
+   Programs run in this browser. Nothing is sent anywhere. */
 (() => {
-  "use strict";
-  document.body.classList.add("ready");
+"use strict";
+
+// Five recorded conversations. Every envelope below was signed by the real Fari
+// stream with throwaway keys and checked by a second replica, so the page can
+// verify it again. site_test.go replays all of them.
+// The first one ran on a local Comlink call between two Nectere members.
+const NECTERE_CAPTURE = [
+    {"id":"c797f905189558e479e8abf51a281b3d5d8b9b3b64ebcdb27dad01b3992465bf","root":"e0fec206449123e1ed3598ed55963dc1423fe4fa881c1879b8bcbbae798866bf","envelope":{"from":"a","tokens":[64850,64869,64884,64882,64889,64800,64873,64878,64800,64818,64821,64816,64814],"kind":"say","salt":"1ff9b1dae1e70401802762b8e1728e13","seq":1,"sig":"juHqeypiyp+rJoHA9vDyDzbNwZPcs8WcYZcV0WSmO6SROgiMMk/3OPkD7n4LG7QhKROJ8R+iW6xCY7tK1zSCAQ=="}},
+    {"id":"d1cec5aa9eb5572628f73b1835cd5fd67fd3900a3275e9a80b29fe4abd5856f0","root":"b2e09e3e6172d7a31b912db4a01f57a98e9a238f8bc7063dc5d5b6e7e99d8be6","envelope":{"from":"b","tokens":[64877,64883,64800,64879,64882,64800,64883,64869,64867,64879,64878,64868,64883,64831],"kind":"which","reply_to":"c797f905189558e479e8abf51a281b3d5d8b9b3b64ebcdb27dad01b3992465bf","salt":"74a8d837e288f0fa252f20fccadde82a","seq":2,"sig":"jAlu8EvWP0qJhLrLwFmUSD/Hn6WQa33nx9XHB2ZS7xfV34roMMq2n0a2q3lQp32A8u+qCcgQaHuQluESSA1BCA=="}},
+    {"id":"626bf0df1d812363ec0c017a3c80bfb0432180409ca61e495f22f62c72be1634","root":"622738c0e243fb82e1df19bee19b9124c9f48c73dcac044d77f68a2eb6d9aa81","envelope":{"from":"a","tokens":[64818,64821,64816,64800,64877,64883,64814],"kind":"clarify","reply_to":"d1cec5aa9eb5572628f73b1835cd5fd67fd3900a3275e9a80b29fe4abd5856f0","salt":"1c14b00438778a23f016b1abaa315407","seq":3,"sig":"1d0to6jwSoPdT1gGaFB2OxuuMm1hflH1gg30LfjqjHXb5BQSHXTtoaSOKBaqT6oLYn0n5rBaVNRidPTjMnDcCw=="}}
+  ];
+const CALLS = {
+  "nectere": {"protocol":"fari/stream/v1","call":"04242be8723f0a88e89df2a8597b34fbd254ff2a7fd8d24e3518cbe577f0656d","bundle":"74b30d1a64132271312d035d3c9cfe90dd346e5b1d971e4cbf352d3ad553256f","authors":[{"signing_key":"LXwYDN8o2l+rQUTf/F5heK/50/X5SWwXxa9aI8YnhJo=","encryption_key":"owxK/pyWt1RtJW6NuQOaPzTS5lwRtb0AKzwZBGsbLTo="},{"signing_key":"0a1QZptiXg/Id1OMC6+zTXpOCrx0117YRJPNMzEreno=","encryption_key":"Wl1j8s5/RJkhqc5qgBLY72eTTMKyrvYVxsxY22xp6X0="}]},
+  "answer": {"protocol":"fari/stream/v1","call":"3d27d431d2c34dd574f49b5be1fd338242a034b9168315bbcda029ad3ad334f1","bundle":"7b42de32d6cb94e4384e01bbe9db5c69da83c2a92263521bbd34e105bd05b20a","authors":[{"signing_key":"2bYo8llINl+JfF0X2g8FEU2iPVj/XU2WKhwjKYlJ1lI=","encryption_key":"w1/Am5OkEPoNIapc5dkHJG81zrZBB8aQaXiZwHGLgmU="},{"signing_key":"KflOTtnWWUGih9f9oSCiTv5Tb5KATvO8U2dFdzD79FU=","encryption_key":"88FeDmk2frfarrPwN01LC4Fe/kAffpU9ZKkjkOt/pwI="}],"turns":[{"envelope":{"from":"a","tokens":[0,16,31,47,63],"kind":"say","salt":"d267ae9f88fd422bacac63ca7187da60","seq":1,"sig":"Wqq9Fwcx1SPR8xMiB4vcRRtrOatCNbm81UuMGycDVH2U5ObY+T9VvcIcPBR/QwC7wPOylO1tkbPnZLeMg3esDg=="},"id":"c7d05b95edd3d6fe1455b34c7edb0c5196ed3df66027fbd1fc9d35d0271bcd8e","root":"4950278de54eaace1b8db89a900466804c68cb7533c5853178be983657a25423"},{"envelope":{"from":"b","tokens":[0,16,31,47,63],"kind":"echo","reply_to":"c7d05b95edd3d6fe1455b34c7edb0c5196ed3df66027fbd1fc9d35d0271bcd8e","salt":"82923d3329ee023bdc04a024e1a0eac2","seq":2,"sig":"KE4+7VR70YPlr7FOx/us1dBi0WeK73UDAm1VVcQCTN/pt58RiFQ7NZQb8VcXd11RzYKqNMVI4GNVXwmR96HLAQ=="},"id":"479bf5b7af8516c44d3e6f767c91757e933bd3e5a3bb2d372fef0dc130ac04f6","root":"60ca1ca14079c47336e32d51614a0327836458e6a0f8621aefa86a60c9af5c79"}]},
+  "done": {"protocol":"fari/stream/v1","call":"c7c8f2d1492744b605cf167bfbdbb9cfb223168aff40a605dcf2fff4037879bf","bundle":"67fd29db8a2f192eff153ca7416fc92f0b68f7334965757476d7de06d7d5b142","authors":[{"signing_key":"Q3im4frUX8hNN44EkdjqxiHSx9+WouJREDLqgcb31sI=","encryption_key":"q+gcd/Mc9w2zbtzZmBIv+kBK67cCmEhFIP0mu4eY7ws="},{"signing_key":"PUQtHLcYprMHw021rblnRCBJCd8SBwMSdFkU2dwGjuw=","encryption_key":"lh7kaLlSgnpFxSVQfpwv7uxH61wN2dL4yd5WV5Vpfmw="}],"turns":[{"envelope":{"from":"a","tokens":[7,0,6,1,7,3,7,3,6,5,6,4],"kind":"say","salt":"98ab29cfe61be5675b2e85115a002d06","seq":1,"sig":"bo7LlHbDEMjn9prVaqkuBTcXqD4bSk707nRdW1Ts2oGSHqjU1ZWV4F8Nmeq/wjxn2HD00fJcHWuzMBrx+JRjCw=="},"id":"11ad80f0699fc9812c8edbfb2c13cc8a1772c803671ff16bbc11aa4e03111bb5","root":"7fea7cb318e05bd2bc6ca023274b63c5255f0cd94662dd5fffddb90e990f1422"},{"envelope":{"from":"b","tokens":[7,0,6,1,7,3,7,3,6,5,6,4],"kind":"echo","reply_to":"11ad80f0699fc9812c8edbfb2c13cc8a1772c803671ff16bbc11aa4e03111bb5","salt":"4cfb458c5a4e3c43e21891748c1d7502","seq":2,"sig":"K69L6Mw068kJlUWJCgwmdVWDvjTn4oJ9regffELNmKF5P41W9816HShPXmPVv8RBPvQ3wjDwqufrYg60rEPIDQ=="},"id":"845c1acd46cc8c87baa356944310ab0a72175e1d65cca811c3bb9e74e6ccfba2","root":"360b010590ba9bb812e895a97fbf78072169d7f903e976cc8fbf98f9f7048388"}]},
+  "repair": {"protocol":"fari/stream/v0","call":"8f40c3a6ef613057a63d9c7fd91ae7259a59b40eb9141134af7a875199b2e576","bundle":"22acd14670f9e2a30538156eaf71407f2c8facd7c488c2e1ff582b07668d9b2e","authors":[{"signing_key":"iY01pvPDogA6l7hciIy2xSAEQMKgup9d0zgpeNEQDJo=","encryption_key":"wJFL1qqs6+jhTTwRtcVttzUW0T63vo/3iEZ4+boikxk="},{"signing_key":"pkZGbkSR1G0EqYiJNDKDHXUsLvju7j3qteaV2YbI9fs=","encryption_key":"C8LuXBfDbA1q9/H47BDCacc942nf/8UjBz7kpkfAIxU="}],"turns":[{"envelope":{"from":"a","tokens":[1,3,5],"kind":"part","salt":"1601d7442ecdb362adab11c6ee6e722e","seq":1,"sig":"Ll8s1Q7Z9nTBJVvvnTzeH74dZvcqQ+oGrt/gK4eaL3Gsprw4m/loccfpuPOgWo20rgwcnieIGCyPmPyugTEEDQ=="},"id":"118806f9d8299bb83e90d46c3d1f80ef0ebc016b7bcffadd588bf7cdf4cc172e","root":"57d7e56319babd176c6ca8e7cc85a05c3a612eb54b3e24661bc9345c0d859979"},{"envelope":{"from":"a","tokens":[0,10,9,8,5],"kind":"end","reply_to":"118806f9d8299bb83e90d46c3d1f80ef0ebc016b7bcffadd588bf7cdf4cc172e","salt":"c6a6cba9bdf38413d18a7e8b761326a1","seq":2,"sig":"A9Iwu+YuASucqNnnBfa0LAaFg8hRTa+igOy0z4uhWAiwxP90hnQ+1kMvlEYf8A3CuTOE5JdQds90FJoKrNKBDQ=="},"id":"02f3661c7fa2398523ad0f8ee6c51b30674bcea48760bf1f396feaa99ef2dea4","root":"acf868f066ea610400156818b72a35c83034c648d476ec307236eebf17ecc973"},{"envelope":{"from":"b","tokens":[1,5,8,0,10,9,8,5],"kind":"echo","reply_to":"02f3661c7fa2398523ad0f8ee6c51b30674bcea48760bf1f396feaa99ef2dea4","salt":"cf09fe0606333f656b6f300dc7c37f88","seq":3,"sig":"JM0mO9whuA8W/IvYhv+DmAGTbC1G6IGL47cwChown3+0KA8FkK8DNQDF4RshUa8gvpI21DJVuVDCSdYcYr+HBg=="},"id":"3d2fc593532db369b0ef2eedaa5bb9792dc2ed520fe507a6c5d90d07dc06bdfe","root":"4bb98da3674c7d29e3025140c02a11bf1f3df09dd50990e2f172d849175eff08"},{"envelope":{"from":"a","tokens":[],"kind":"refer","reply_to":"3d2fc593532db369b0ef2eedaa5bb9792dc2ed520fe507a6c5d90d07dc06bdfe","salt":"d4c89b5feadcc1ac36ee84bccd9e9f23","seq":4,"sig":"YEsYmw0vdUQIuCqpJr9XnYNsjOpjB4wNYOuUqpY7WZKJXMjXBllPTZnkciBuWj9BupJm71kboYBlwum9tRxIDw=="},"id":"c0aaa7ea990fb98061ce39b3dff55bfaaab4ed1e3048a005c2ccb4f95a9cfd45","root":"b4e3b1e7f66a9f1c60987c744a81e6ad9fd575d218153b2da7e42407f8f4a85b"},{"envelope":{"from":"b","tokens":[],"kind":"which","reply_to":"c0aaa7ea990fb98061ce39b3dff55bfaaab4ed1e3048a005c2ccb4f95a9cfd45","salt":"762e79aaf1ff17395119f5337d3cc5ab","seq":5,"sig":"ee7R7B02miCnKrUA3UMJHCb3YM6TG2+FbFK7bl6Z9EvapjnULYMuNT6oO7kWv/OseJIMwAKGG47E7qbSUhK+CQ=="},"id":"c72b9f173b27d41848a5ce7097f416a9e171593fea248c3e664531382bbd7245","root":"718d072049dcb851e9490a6691c3b88dcafd9f994294839ca00ac8eb64f6cb2e"},{"envelope":{"from":"a","tokens":[1,3,5,0,10,9,8,5],"kind":"clarify","reply_to":"c72b9f173b27d41848a5ce7097f416a9e171593fea248c3e664531382bbd7245","salt":"688777bb5bc9944f1d467255dc0949c0","seq":6,"sig":"R83gfUCjjHejAkCB+23egS6tiKJY7wk8p3L24U/BDRMa6vyFA+zETnT8xtjS3aRxTwpVVkvTnwR0L67VVl3UCA=="},"id":"02710dfa510b47b656cd7e521673baa6997ebb7a724aa632ac77a57fe35ac103","root":"33f0115fa8f080d88b6578f70c0d8b0c5b131226ebe88df47325d0f47f07bbc9"},{"envelope":{"from":"b","tokens":[1,3,5,0,10,9,8,5],"kind":"echo","reply_to":"02710dfa510b47b656cd7e521673baa6997ebb7a724aa632ac77a57fe35ac103","salt":"3c4857d1c48fb7f24989b0c3626abd87","seq":7,"sig":"7mfZQOrtzmLnHTcoju6JceAW/pV/OPSH6GcOkejYt78qFMvv/M8+fa18rRJTC7U2unA1O5IOEwMXRf819SN9Cg=="},"id":"f174655462a18e6e1213ef3afbc395023470b30977a838770fe5bd48606f908e","root":"b20b8d78642469448c5a1b4ab294c470463179a2dea671529c29854125593935"}]},
+  "stream": {"protocol":"fari/stream/v0","call":"9eb23385adfd572bcd04619c0de74b59d03c4eb1efa5a78e4f87a83fe75d3485","bundle":"64a2fcac09d6d55d4daf45b91753c54b80b55474f13f7591fe90eaaf91a5e8ca","authors":[{"signing_key":"Nc0OX7Dd9PnuTJF8chxqSu0vJt1fACm03sUtz2AaZ/M=","encryption_key":"cFcfSj981K40+RpPd/XJcmjzPEk2EDjBtdD6lEV+GWs="},{"signing_key":"GQq0UItJPEOJovwFjBgLR/vobVAleAChDI8VbQxTX9g=","encryption_key":"WETpI5jJgO37J4qw0vQQiTC5USwjwDaBvW/PP7gSUxo="}],"turns":[{"envelope":{"from":"a","tokens":[1,2],"kind":"part","salt":"ca06f54935dca47ed7697074ede5f429","seq":1,"sig":"AjseblIHFw3I9mY8USJdP92DwurY7Sz/Osflgxav+la7CTcPsp6QaHgRQvDpQniBgekCleKKb4JXA9bILURgBw=="},"id":"cbe8d0bf50d9cd008b4190855017889c05eab332d17c2351395ca4f8600231d6","root":"ded818e856c744c9d447bffcfc8628132c425f13489c2e8f960d02c481378af9"},{"envelope":{"from":"b","tokens":[9],"kind":"part","salt":"8e5e30f334394be565c9302e727246a9","seq":2,"sig":"MAzQUiHK2Q4rRAcpi9GUg/F6CUvg5yjsFMzImOaD/Aw31FZE3nOoYxsvRXLAhkjM/qnwyrxVQQGeBqWI8XAmCQ=="},"id":"5158162b1a31bf7f49129417b47ff815cc8d9c1ec595518de99d2fee6e08fc24","root":"c69484bcd4c7829a4ae986c8a94d6d38d035f43ea0f6957c67c27d30185fa6c3"},{"envelope":{"from":"a","tokens":[3],"kind":"part","reply_to":"cbe8d0bf50d9cd008b4190855017889c05eab332d17c2351395ca4f8600231d6","salt":"4d2a6899c2cef31487a62dd4d277d258","seq":3,"sig":"HagsxD1kEkV9Gi2WqaBnGbwBQbOxZJlypyfMmLqDdUPQPYLd3XId7GBTt1OAlb7up0H9hFzhrzSxe8cjVEGvAQ=="},"id":"3a584c816219b7efebe7107bf7824c3f71670e8ececfd95b5ea62770b12e2360","root":"8e41c6c0b07b1e869c251cf9c045bb6113a215a5e044da256496a8b9eaa5d059"},{"envelope":{"from":"b","tokens":[],"kind":"cancel","reply_to":"5158162b1a31bf7f49129417b47ff815cc8d9c1ec595518de99d2fee6e08fc24","salt":"089e70ed912bceccbbe32d756a242a33","seq":4,"sig":"nuOg/SQ/9lOIKSYu5Rp38Irs+Qbp4yuEvHkwLlqX27hJKABtIvbfwJtonqKGKhVYvljRGeQYfe4tzLE1houwDA=="},"id":"2f5110409ef507b57cd43b09357eb4b69a01c06943d56e791ced1aca90bd3554","root":"d32b23e38ebea5cf25bf889e7cba099a3aa581f2fc3b9d39a36387b388292513"},{"envelope":{"from":"a","tokens":[4],"kind":"end","reply_to":"3a584c816219b7efebe7107bf7824c3f71670e8ececfd95b5ea62770b12e2360","salt":"fd7e562b170b83be56b628052ae6ed9c","seq":5,"sig":"CjjlAwhbGMvXM+oN1/F/rDlG6Zoou6vtAW0PQmTYTNUDv1yOnbKTUeQxta1vaj0nR732x1U3EVqxtuJNaLjOBw=="},"id":"67f99b78a07e9f7a88f920d4cb9022dc0bc20abd352b7c12770bfa447b46d48a","root":"6e84c7744232819386bd73d50f8219b8e734f756c82f8d71c77e27bce5eed91b"}]},
+  "vote0": {"protocol":"fari/stream/v1","call":"7cd432da6deea635de74ac3d32cfd275c7d5511bd16fd4b45e54050dbb81b50c","bundle":"9107bf028fe446ca708337e26bf521ae8d7f1ef5443636bf0420c9d1a5464247","authors":[{"signing_key":"FQYZUECbTbXg1xMYmxC5t+px2qGVYF2MRQtzaycm6U0=","encryption_key":"zJsABmLhqRyjAYJcXQPYOKluzwCQgylTgKR18MU8kC4="},{"signing_key":"d/3wg1b+CQLILZ7MKgOWq5HKlqBCvnCS2W7ZrST9QzQ=","encryption_key":"isjrFex0QxPGrCcFNlCqsZuzb+ghQA2PIqWEwbT5yDc="}],"turns":[{"envelope":{"from":"a","tokens":[7,3,6,8,6,9,7,0],"kind":"say","salt":"59ca89b611ad514dd4c36805b537b514","seq":1,"sig":"/QDcyFDn0sK/etpOdmCL+kmXhhp2zH88IDYV+Py9yERg3FNjPT99WmosLwLpY2A3PYtDZhm4FCDICkcTznfNAw=="},"id":"2154163c1830d7bff719b32528a073e7b5923ddea1bb13d0ea28f40bbf51cb6b","root":"1d6c85d4059a31bd553c9f8807e847b0aecc3551633b057ded30c7aec8b69436"},{"envelope":{"from":"b","tokens":[],"kind":"which","reply_to":"2154163c1830d7bff719b32528a073e7b5923ddea1bb13d0ea28f40bbf51cb6b","salt":"e560674a6d3ff55b640284001970e37c","seq":2,"sig":"hYc7pBfc5Q9OUBryAiVbIeUN9A35RWwlZRlg4On7oDXOAhU4pNPQSK4gxi+Yvor1PEvpkRrv6JO46dRBpnjnCA=="},"id":"543cb942e30cb3ff5aea46f9e7ba9ae5bca1325b26dc88c3f5472936493bb8c0","root":"30fcd51028a1d43ee7ce3315b50ced26c2e5b64bb16e0760153ee7101863c623"}]},
+  "vote1": {"protocol":"fari/stream/v1","call":"d4dc7fb9a176ce8eada3ff99907e89a85dbab5d5534c6a6dadfe76ec60335b43","bundle":"a7a8591162dc2f66f571bbd82393915bfdf5651eb08cca03a3bad59128db6453","authors":[{"signing_key":"XoTE59gM3pQphPVa5mgYZGcXCWWi3wW6XwgFBiajvVY=","encryption_key":"XcRwlvhKKpM7Wi/FFHa1GVXXuM0chKziwwVYWQ2JN2U="},{"signing_key":"8iEm2I9EqDHU1fzBR1mpF78YL6JsbOqWGo3ZKFWOvV0=","encryption_key":"J9y3iGn0+fG3xfSWS8BT6PWPPos4sfWE9DtNQf/fXVc="}],"turns":[{"envelope":{"from":"a","tokens":[7,3,6,8,6,9,7,0],"kind":"say","salt":"f9cb92ff6a63b7ff822cd68023976ae2","seq":1,"sig":"2R7S7alnoGmoTgW54WlQqAJX/XazUhAxz9O421vlKx0+LVNWqo7nZSlDZpwteWxzzv/mw8G6nwTUPdhR+yo+Cw=="},"id":"57285d1d2fe55c8da8a30d78169d91eb313a25815d97ed13ed03a9e6c92184ff","root":"3cc245211d222ff5ccaac84d32f92a7b73c909d1bc281a5436acd6cf817fd893"},{"envelope":{"from":"b","tokens":[7,9,6,5,7,3],"kind":"echo","reply_to":"57285d1d2fe55c8da8a30d78169d91eb313a25815d97ed13ed03a9e6c92184ff","salt":"6ba04bb57d6a365e87c7b5e9230e6361","seq":2,"sig":"Q9ZSP+bkHDGXwfbWYjSzrCml8MRf2R92ZQfokykEU1rU/HbSbTngOMgns6x7IVhGXBwiq9zCf7pTBPWb6hcbCg=="},"id":"cb2dcf81687d69f1bcbb83a60aa982782ca87210f58efe985d8fd1d1f30ff472","root":"e98458750c418dc9be866367db5cd6aee570af32030ff571942e68866ef424ea"}]},
+  "vote4": {"protocol":"fari/stream/v1","call":"f8163b380361f24613ae9ddb1e855a2fa95aa6efc5619f84e7708a35f9ad3a61","bundle":"5cf3c896e95e66ea8feba9df6534938d4f3c72ecb5ffb499fba7f7f6a3a16e58","authors":[{"signing_key":"BwbR1l8q9xusrbeqLZZ6xFXApG6jGiZkWdzh7ftvrZw=","encryption_key":"iYEDEgvNOq+dTGLdt2HseFT6G1sc40mmahIpbg1hMyM="},{"signing_key":"393VxJ62eFu4Z9jnsfnenlzmXEgVF9tF5olLa8KdNlo=","encryption_key":"D2a214W3DFjTdjfoK78oLpldflx3lBEE//UAFjoQkTo="}],"turns":[{"envelope":{"from":"a","tokens":[7,3,6,8,6,9,7,0],"kind":"say","salt":"ee155219f5587a6b0923345a91e84a37","seq":1,"sig":"d3WlFF902ByAgYzIO8vVg0XqIolz5DenjSsbuNHHk44hRtjCgHjd/oyuWYLTWj6gSD6k90339nz1QagxbyRwCQ=="},"id":"48cdfb5ab0d1dfd0039931d52f26bab0a5031b2ae611979d1bd0cc29dbf6869b","root":"cb10664c08dc101e8e4f44515afb598c2e466d08b1341d5fe67347c26212703a"},{"envelope":{"from":"b","tokens":[6,14,6,15],"kind":"refer","reply_to":"48cdfb5ab0d1dfd0039931d52f26bab0a5031b2ae611979d1bd0cc29dbf6869b","salt":"0a1208f09bcfaf8dd0b73e691f2be706","seq":2,"sig":"PhhL83eWwgKzL9OnxYeqNdgAne+904TvCrWC2OCBhrNJDA9JrozdoaFqh290S+e6lvdNM5PHXE3ehH43oYtXCg=="},"id":"4667dd7ea7563ebc0d427c116a73adf2f05cbd93baa5ff0501af8890cb44cba8","root":"8c1cc3082f525e53596fea89212ed7d26659b18ed8ef32c168f2fd0d27649bec"}]}
+};
+CALLS.nectere.turns = NECTERE_CAPTURE;
+
+const SCENES = {
+  nectere: {
+    name: "The missing unit", names: { a: "Coordinator", b: "Worker" }, text: true,
+    intro: "One agent tells another to retry in 250. The other one asks before it guesses.",
+    steps: [
+      { call: "nectere", i: 0, title: "Something is missing", text: "The worker gets a number and no unit. The message has its own name, F1, so anyone can point at it later." },
+      { call: "nectere", i: 1, title: "It asks", text: "Guessing would have been quicker. It asks instead, and points at F1, so there’s no doubt what the question is about." },
+      { call: "nectere", i: 2, title: "One answer", text: "The answer points at the question. A question can be answered once. Nothing here changes a task or gives anyone permission." }
+    ]
+  },
+  answer: {
+    name: "Five notes and an echo", names: { a: "A", b: "B" }, file: "answer.fari",
+    intro: "A plays five notes. B plays them back, and the program checks every one.",
+    steps: [
+      { call: "answer", i: 0, title: "Five notes", text: "Each note can be any of 64. That makes 1,073,741,824 different tunes of five." },
+      { call: "answer", i: 1, title: "The same five", text: "The program compares all five notes. If one were different, it would stop here." }
+    ]
+  },
+  repair: {
+    name: "Say it again", names: { a: "A", b: "B" }, file: "repair.fari",
+    intro: "Two agents find out they heard different things, then sort it out.",
+    steps: [
+      { call: "repair", i: 0, title: "A starts early", text: "Three notes, marked as unfinished. Nobody can quote them yet." },
+      { call: "repair", i: 1, title: "A finishes", text: "Five more notes close the message. Both sides now hold the same eight." },
+      { call: "repair", i: 2, title: "B heard it differently", text: "Two notes are wrong. The signature is still good, because it proves who said this. It can’t prove they heard right." },
+      { call: "repair", i: 3, title: "A points", text: "No new words. A only points at the message with the wrong notes." },
+      { call: "repair", i: 4, title: "B asks which one", text: "The question stays open until A answers it." },
+      { call: "repair", i: 5, title: "A answers once", text: "All eight notes again, pointing at the question. A second answer would be refused." },
+      { call: "repair", i: 6, title: "Now they match", text: "The program compares the two tunes before it goes on." }
+    ]
+  },
+  stream: {
+    name: "Both at once", names: { a: "A", b: "B" }, source: "fari 1\n# docs/transport.md: two speakers, two open streams, one cancelled.\nfirst = a <part><01><02>\nother = b <part><09>\nmore = a <part><03> @first\ndrop = b <cancel> @other\nfinal = a <end><04> @more",
+    intro: "Two agents talk at the same time. One changes its mind.",
+    steps: [
+      { call: "stream", i: 0, title: "A starts", text: "Two notes, marked as unfinished." },
+      { call: "stream", i: 1, title: "So does B", text: "Each side can have one unfinished message open. They don’t get in each other’s way." },
+      { call: "stream", i: 2, title: "A adds a note", text: "It has to point at its own last piece, so nothing can go missing in the middle." },
+      { call: "stream", i: 3, title: "B takes it back", text: "Nobody can quote a cancelled message." },
+      { call: "stream", i: 4, title: "A finishes", text: "The whole message is 1, 2, 3, 4." }
+    ]
+  },
+  vote: {
+    name: "Five reviewers vote", names: { a: "Coordinator", b: "Reviewer" }, file: "vote.fari", text: true,
+    intro: "Should we ship? Three say yes, one says no, and one can’t say.",
+    steps: [
+      { call: "vote0", i: 0, tally: "", title: "The question goes out", text: "All five reviewers get the same word, each on a line of its own." },
+      { call: "vote0", i: 1, who: "Reviewer 1", tally: "?", title: "One can’t say", text: "An empty which is how this program writes “I abstain.” It counts as a reply. It doesn’t count as a vote." },
+      { call: "vote1", i: 1, who: "Reviewer 2", tally: "?yyy", title: "Three say yes", text: "Reviewers 3 and 4 send the same answer." },
+      { call: "vote4", i: 1, who: "Reviewer 5", tally: "?yyyn", title: "One says no", text: "All five have replied, and four of them voted." },
+      { call: "done", i: 0, tally: "?yyyn", title: "It passes", text: "The program wanted at least three votes and a majority. It got three out of four." },
+      { call: "done", i: 1, who: "Reviewer 2", tally: "?yyyn", title: "Message received", text: "The reviewer reads it back and the program checks the word." }
+    ]
+  }
+};
+// How deep links used to number the steps still works: /1 is the first turn.
+const RULES = {
+  say: "one whole message, never empty.", part: "a piece of an unfinished message.",
+  end: "closes the sender’s own open message.", cancel: "takes back the sender’s own open message.",
+  which: "asks about something the other side said.", clarify: "answers an open question, once.",
+  echo: "repeats something, pointing at it.", refer: "points at an earlier message.",
+  teach: "an example to learn from, never an order."
+};
+
+function frameOf(sc, n) {
+  const step = SCENES[sc].steps[n], turn = CALLS[step.call].turns[step.i];
+  return { ...turn.envelope, id: turn.id, root: turn.root, step };
+}
+// Which step of the scene a reply points at. Each reviewer has their own copy of the first message.
+function pointsAt(sc, n) {
+  const f = frameOf(sc, n);
+  if (!f.reply_to) return 0;
+  const call = CALLS[f.step.call].turns, at = call.findIndex(t => t.id === f.reply_to);
+  const hit = SCENES[sc].steps.findIndex(s => s.i === at && (s.call === f.step.call || at === 0 && /^vote/.test(f.step.call)));
+  return hit + 1;
+}
+const escapeText = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// Nectere sends one token per byte, 0xFD00 plus the byte. Fari 1 and 2 spell a letter as two notes.
+function wordsOf(sc, f) {
+  if (!SCENES[sc].text || !f.tokens.length) return "";
+  if (f.tokens[0] >= 0xfd00) return new TextDecoder().decode(Uint8Array.from(f.tokens, t => t & 255));
+  let out = "";
+  for (let i = 0; i < f.tokens.length; i += 2) out += String.fromCharCode(f.tokens[i] * 16 + f.tokens[i + 1]);
+  return out;
+}
+const notesOf = f => f.tokens.length && f.tokens[0] >= 0xfd00 ? f.tokens.flatMap(t => [t >> 4 & 15, t & 15]) : f.tokens;
+// The notes of one message, low to high. The title of the figure is the message itself, so this is decoration.
+function tune(notes) {
+  if (!notes.length) return "";
+  const top = Math.max(...notes) > 15 ? 63 : 15, gap = notes.length > 16 ? 11 : 22, r = notes.length > 16 ? 3.6 : 6;
+  const w = notes.length * gap + 12;
+  return `<svg class="tune" viewBox="0 0 ${w} 58" width="${w}" height="58" aria-hidden="true">` + notes.map((v, i) => {
+    const x = 9 + i * gap, y = 48 - v / top * 38;
+    return `<path d="M${x} 56V${y.toFixed(1)}"/><circle cx="${x}" cy="${y.toFixed(1)}" r="${r}"/>`;
+  }).join("") + "</svg>";
+}
+const glyphs = tokens => tokens.map(t => "&lt;" + String(t).padStart(2, "0") + "&gt;").join("");
+
+function turnHTML(sc, n, on) {
+  const scene = SCENES[sc], f = frameOf(sc, n), at = pointsAt(sc, n), words = wordsOf(sc, f);
+  const what = words ? `<span class="words">“${escapeText(words)}”</span>`
+    : f.tokens.length ? `<span class="notes">${glyphs(f.tokens)}</span>` : `<span class="hush">${f.kind === "which" ? "Which one?" : f.kind === "cancel" ? "Never mind." : "That one."}</span>`;
+  return `<li class="turn ${f.from === "a" ? "me-a" : "me-b"}"><button type="button" class="bub k-${f.kind}" data-step="${n}" aria-pressed="${on}">` +
+    `<span class="who">F${n + 1} · ${f.step.who || scene.names[f.from]} · <i>${f.kind}</i></span>${what}${tune(notesOf(f))}` +
+    (at ? `<span class="ref">points at F${at}</span>` : "") + "</button></li>";
+}
+const chatHTML = (sc, n) => SCENES[sc].steps.map((_, i) => turnHTML(sc, i, i === n)).join("");
+function tallyHTML(marks) {
+  const word = { "?": "abstained", y: "yes", n: "no" };
+  return `<p class="tally" aria-label="Votes so far">${[0, 1, 2, 3, 4].map(i =>
+    `<span class="${marks[i] === "y" ? "yes" : marks[i] === "n" ? "nay" : marks[i] ? "abs" : ""}">${i + 1}<small>${word[marks[i]] || "waiting"}</small></span>`).join("")}</p>`;
+}
+function aboutHTML(sc, n) {
+  const f = frameOf(sc, n), s = f.step;
+  return `<p class="count">Message ${n + 1} of ${SCENES[sc].steps.length}</p><h3>${s.title}</h3><p>${s.text}</p>` +
+    (s.tally !== undefined ? tallyHTML(s.tally) : "") + `<p class="rule"><b>${f.kind}</b> ${RULES[f.kind]}</p>`;
+}
 
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const press = (list, on) => list.forEach(b => b.setAttribute("aria-pressed", String(on(b))));
 
-  const ROUTES = ["dialogue", "inspector", "faric", "guide"];
-  // Concert pitches from wire/notation/sound.go. The reversible PCM uses
-  // four-millisecond cells two octaves higher than this listening preview.
+  /* ---- sound ----
+     Pitches from wire/notation/sound.go. The saved recording uses 4 ms cells;
+     here each note lasts long enough to hear. */
   const MILLI_HZ = [
     130813, 146832, 164814, 174614, 195998, 220000, 246942, 261626,
     293665, 329628, 349228, 391995, 440000, 493883, 523251, 587330,
@@ -18,1280 +159,667 @@
     1523344, 1567982, 1613927, 1661219, 1709896, 1760000, 1811572, 1864655,
     1919294, 1975533, 2033421, 2093005, 2154334, 2217461, 2282438, 2349318
   ];
-  const NOTE_NAMES = [
-    "C3", "D3", "E3", "F3", "G3", "A3", "B3", "C4",
-    "D4", "E4", "F4", "G4", "A4", "B4", "C5", "D5"
-  ];
-  const BEAT_MS = 300;
-
-  function symToHz(sym) {
-    return (MILLI_HZ[sym] || 0) / 1000;
-  }
-
-  function symToName(sym) {
-    const note = NOTE_NAMES[sym];
-    const hz = symToHz(sym).toFixed(3) + " Hz";
-    return note ? note + " · " + hz : hz;
-  }
-
-  let audioCtx = null;
-  let playTimers = [];
-  const scheduled = new Set();
-  function stopAudio() {
-    dialoguePlayer.reset();
-    compilerPlayer.reset();
-    for (const osc of scheduled) osc.stop();
-    scheduled.clear();
-    playTimers.forEach(clearTimeout);
-    playTimers = [];
-    $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
-    const ps = $("#play-step-btn span");
-    const pa = $("#play-all-btn span");
-    if (ps) ps.textContent = "Play step";
-    if (pa) pa.textContent = "Play dialogue";
-  }
-
-  function ensureAudio() {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) { notify("Web Audio is unavailable in this browser."); return false; }
-      audioCtx = new AC();
-    }
-    if (audioCtx.state === "suspended") audioCtx.resume();
+  const BEAT = 300;
+  let audio = null, timers = [];
+  const live = new Set();
+  function wake() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return false;
+    audio ||= new Ctx();
+    if (audio.state === "suspended") audio.resume();
     return true;
   }
-
-  function playTone(sym, voice, when) {
-    const hz = symToHz(sym);
-    if (!hz || !audioCtx) return;
-    const osc = audioCtx.createOscillator();
-    const osc2 = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    const g2 = audioCtx.createGain();
-    const pan = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
-    osc.type = voice === 0 ? "triangle" : "sine";
-    osc2.type = "sine";
-    osc.frequency.setValueAtTime(hz, when);
-    osc2.frequency.setValueAtTime(hz * (voice === 0 ? 2 : 3), when);
-    gain.gain.setValueAtTime(0.0001, when);
-    if (sym === 0) {
-      // A damped C3 fits inside one beat, leaving the breath silent.
-      gain.gain.linearRampToValueAtTime(0.15, when + 0.014);
-      gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.23);
-      g2.gain.setValueAtTime(0.04, when);
-      g2.gain.exponentialRampToValueAtTime(0.0005, when + 0.12);
-    } else if (voice === 0) {
-      gain.gain.linearRampToValueAtTime(0.16, when + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0008, when + 0.42);
-      g2.gain.setValueAtTime(0.05, when);
-      g2.gain.exponentialRampToValueAtTime(0.0005, when + 0.16);
-    } else {
-      gain.gain.linearRampToValueAtTime(0.11, when + 0.045);
-      gain.gain.setValueAtTime(0.10, when + 0.2);
-      gain.gain.exponentialRampToValueAtTime(0.0008, when + 0.46);
-      g2.gain.setValueAtTime(0.028, when);
-      g2.gain.exponentialRampToValueAtTime(0.0005, when + 0.34);
-    }
+  function tone(note, second, at, long = 0.44, loud = 0.15, side = second ? 0.35 : -0.35) {
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.type = second ? "sine" : "triangle";
+    osc.frequency.value = MILLI_HZ[note] / 1000;
+    // The lowest note is damped, so a pause between words stays a pause.
+    const end = at + (note === 0 ? Math.min(long, 0.23) : long);
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.linearRampToValueAtTime(loud, at + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
     osc.connect(gain);
-    osc2.connect(g2);
-    g2.connect(gain);
-    if (pan) {
-      pan.pan.setValueAtTime(voice === 0 ? -0.35 : 0.35, when);
-      gain.connect(pan);
-      pan.connect(audioCtx.destination);
-    } else {
-      gain.connect(audioCtx.destination);
-    }
-    for (const node of [osc, osc2]) {
-      scheduled.add(node);
-      node.onended = () => scheduled.delete(node);
-      node.start(when);
-      node.stop(when + (sym === 0 ? 0.24 : 0.5));
-    }
+    if (audio.createStereoPanner) {
+      const pan = audio.createStereoPanner();
+      pan.pan.value = side;
+      gain.connect(pan).connect(audio.destination);
+    } else gain.connect(audio.destination);
+    live.add(osc);
+    osc.onended = () => live.delete(osc);
+    osc.start(at);
+    osc.stop(end + 0.02);
+  }
+  // One token. A Nectere byte plays as two chords: its high half in the left ear, its low half in the right.
+  function sing(token, second, at) {
+    if (token < 64) return tone(token, second, at);
+    [12, 8, 4, 0].forEach((shift, i) => tone(token >> shift & 15, second, at + (i > 1 ? BEAT / 2000 : 0), 0.145, i < 2 ? 0.05 : 0.11, i % 2 ? 1 : -1));
+  }
+  function hush() {
+    timers.forEach(clearTimeout);
+    timers = [];
+    live.forEach(osc => osc.stop());
+    live.clear();
+    $$(".tune .on").forEach(el => el.classList.remove("on"));
+    playOne.textContent = "Play this message";
+    playAll.textContent = "Play it all";
   }
 
-  // Slow preview of score.WriteTokens. Each byte splits across the ears.
-  // Keep the high byte even when every token shares Nectere’s FD prefix.
-  function playToken(token, st, when) {
-    if (!st.request) return playTone(token, st.from === "a" ? 0 : 1, when);
-    for (const [i, shift] of [12, 8, 4, 0].entries()) {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      const at = when + (i >= 2 ? BEAT_MS / 2000 : 0);
-      osc.type = st.from === "a" ? "triangle" : "sine";
-      osc.frequency.setValueAtTime(symToHz((token >> shift) & 15), at);
-      gain.gain.setValueAtTime(0, at);
-      gain.gain.linearRampToValueAtTime(i < 2 ? 0.055 : 0.12, at + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.145);
-      osc.connect(gain);
-      if (audioCtx.createStereoPanner) {
-        const pan = audioCtx.createStereoPanner();
-        pan.pan.setValueAtTime(i % 2 ? 1 : -1, at);
-        gain.connect(pan);
-        pan.connect(audioCtx.destination);
-      } else {
-        gain.connect(audioCtx.destination);
-      }
-      scheduled.add(osc);
-      osc.onended = () => scheduled.delete(osc);
-      osc.start(at);
-      osc.stop(at + 0.15);
+  /* ---- fari 5: an answer that can change ---- */
+  const EVENTS = [
+    {
+      "answer": "Waiting.",
+      "tone": "",
+      "lines": [6, 10],
+      "text": "A short piece of sound comes in, and it’s loud. Nobody has described it yet, so there’s nothing to compare.",
+      "note": "Revision 1."
+    },
+    {
+      "answer": "No, so far.",
+      "tone": "",
+      "lines": [7, 11, 12, 20],
+      "text": "The caption says “quiet”. That doesn’t fit a loud sound. The answer is no, and it’s marked as early.",
+      "note": "Revision 2."
+    },
+    {
+      "answer": "Yes, so far.",
+      "tone": "",
+      "lines": [7, 11, 12, 19],
+      "text": "The caption is corrected to “loud”. The early no is taken back.",
+      "note": "Revision 3."
+    },
+    {
+      "answer": "Yes, so far.",
+      "tone": "",
+      "lines": [13],
+      "text": "No more sound is coming. The caption could still change, so the last answer stands while the program waits.",
+      "note": "Still revision 3."
+    },
+    {
+      "answer": "Yes. Final.",
+      "tone": "good",
+      "lines": [13, 19],
+      "text": "Nothing can change any more. Only a final answer can be used as evidence, and somebody else still checks permission.",
+      "note": "Revision 4."
     }
-  }
-
-  let notifyTimer = null;
-  function notify(msg) {
-    const el = $("#copy-status");
-    if (!el) return;
-    el.textContent = msg;
-    clearTimeout(notifyTimer);
-    notifyTimer = setTimeout(() => { el.textContent = ""; }, 2600);
-  }
-
-  async function sha256Hex(str) {
-    const data = new TextEncoder().encode(str);
-    if (window.crypto && window.crypto.subtle) {
-      const buf = await window.crypto.subtle.digest("SHA-256", data);
-      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-    }
-    return null;
-  }
-
-  // Captured after decryption on two disposable local Comlink handsets.
-  // nectere_test.go replays the public example against the pinned stream.
-  const NECTERE_CAPTURE = [
-    {"id":"c797f905189558e479e8abf51a281b3d5d8b9b3b64ebcdb27dad01b3992465bf","root":"e0fec206449123e1ed3598ed55963dc1423fe4fa881c1879b8bcbbae798866bf","envelope":{"from":"a","tokens":[64850,64869,64884,64882,64889,64800,64873,64878,64800,64818,64821,64816,64814],"kind":"say","salt":"1ff9b1dae1e70401802762b8e1728e13","seq":1,"sig":"juHqeypiyp+rJoHA9vDyDzbNwZPcs8WcYZcV0WSmO6SROgiMMk/3OPkD7n4LG7QhKROJ8R+iW6xCY7tK1zSCAQ=="}},
-    {"id":"d1cec5aa9eb5572628f73b1835cd5fd67fd3900a3275e9a80b29fe4abd5856f0","root":"b2e09e3e6172d7a31b912db4a01f57a98e9a238f8bc7063dc5d5b6e7e99d8be6","envelope":{"from":"b","tokens":[64877,64883,64800,64879,64882,64800,64883,64869,64867,64879,64878,64868,64883,64831],"kind":"which","reply_to":"c797f905189558e479e8abf51a281b3d5d8b9b3b64ebcdb27dad01b3992465bf","salt":"74a8d837e288f0fa252f20fccadde82a","seq":2,"sig":"jAlu8EvWP0qJhLrLwFmUSD/Hn6WQa33nx9XHB2ZS7xfV34roMMq2n0a2q3lQp32A8u+qCcgQaHuQluESSA1BCA=="}},
-    {"id":"626bf0df1d812363ec0c017a3c80bfb0432180409ca61e495f22f62c72be1634","root":"622738c0e243fb82e1df19bee19b9124c9f48c73dcac044d77f68a2eb6d9aa81","envelope":{"from":"a","tokens":[64818,64821,64816,64800,64877,64883,64814],"kind":"clarify","reply_to":"d1cec5aa9eb5572628f73b1835cd5fd67fd3900a3275e9a80b29fe4abd5856f0","salt":"1c14b00438778a23f016b1abaa315407","seq":3,"sig":"1d0to6jwSoPdT1gGaFB2OxuuMm1hflH1gg30LfjqjHXb5BQSHXTtoaSOKBaqT6oLYn0n5rBaVNRidPTjMnDcCw=="}}
   ];
-
-  function nectereTurn(copy, i) {
-    const { id, root, envelope } = NECTERE_CAPTURE[i];
-    const { from, kind, tokens, seq, reply_to: replyTo } = envelope;
-    const to = from === "a" ? "b" : "a";
-    const text = new TextDecoder().decode(Uint8Array.from(tokens, t => t & 255));
-    const request = { swarm_id: "S", action: "send", peer: to === "a" ? "coordinator" : "worker", kind };
-    if (replyTo) request.reply_to = "F" + i;
-    request.text = text;
-    return {
-      ...copy, from, to, kind, tokens, seq, replyTo, text, request, envelope, id,
-      root: root.slice(0, 6), refLabel: replyTo ? "@F" + i : ""
-    };
+  const film = $("#film"), caption = $("#caption-code");
+  let frame = 5;
+  function showEvent(n) {
+    frame = n;
+    press($$("button", film), b => +b.dataset.r === n);
+    const e = EVENTS[n - 1];
+    $("#film-say").innerHTML = `<p class="big ${e.tone}">${e.answer}</p><p>${e.text}</p><p class="small mut">Receipt ${n}. ${e.note}</p>`;
+    $$(".row", caption).forEach((row, i) => row.classList.toggle("lit", e.lines.includes(i + 1)));
   }
-
-  // Default input and receipt prefixes from a run of examples/fari3/answer.fari.
-  const ANSWER = [0, 16, 31, 47, 63];
-  const SCENARIOS = {
-    nectere: {
-      title: "The missing unit",
-      file: "/ nex_fari · replay",
-      protocol: "fari/stream/v1",
-      left: ["Coordinator", "seat a"],
-      right: ["Worker", "seat b"],
-      defaultStep: 0,
-      steps: [
-        {
-          short: "Say", status: ["ok", "F1 · Statement"],
-          title: "The coordinator sets a delay",
-          desc: "The worker receives a number without a unit. The first frame ID gives the worker an exact message to ask about.",
-          outcome: "The coordinator left out the unit. Select <b>Which?</b> to ask about frame F1.",
-          rule: "say carries one complete message.", parents: "first turn"
-        },
-        {
-          short: "Which?", status: ["ok", "F2 · Question"],
-          title: "The worker asks about frame F1",
-          desc: "The worker reads the thread with nex_fari and uses the statement’s ID as reply_to. The question gets its own ID, F2.",
-          outcome: "The worker cites F1. Select <b>Clarify</b> to see which frame the answer cites.",
-          rule: "which asks about a previous peer turn.", parents: "F1 (statement)"
-        },
-        {
-          short: "Clarify", status: ["ok", "F3 · Answer"],
-          title: "The coordinator answers frame F2",
-          desc: "The answer closes the worker’s question. The interval is a quarter of a second. This conversation does not change a task or grant permission to run it.",
-          outcome: "The coordinator answers F2. The stream allows one answer to that question.",
-          rule: "clarify answers an open peer question once.", parents: "F1 (author’s last turn), F2 (question)"
-        }
-      ].map(nectereTurn)
-    },
-    answer: {
-      title: "Five notes, one echo",
-      file: "/ examples/fari3/answer.fari",
-      protocol: "fari/stream/v1 (fari 3)",
-      pitches: 64,
-      left: ["Peer A", "speaker · keyA"],
-      right: ["Peer B", "listener · keyB"],
-      panel: false,
-      defaultStep: 0,
-      steps: [
-        {
-          short: "Call", seq: 1, from: "a", to: "b", kind: "say",
-          tokens: ANSWER, replyTo: "", refLabel: "",
-          status: ["ok", "Five symbols"], root: "abc985",
-          title: "Peer A plays five notes",
-          desc: "The input in answer.fari starts with a short C3 and ends on D7. Each of the five positions can hold any of 64 symbols, including repeats.",
-          outcome: "<strong>64⁵ = 1,073,741,824 possible sequences.</strong> Play the dialogue to hear the five notes on the left, then the same five on the right.",
-          rule: "say carries the five input symbols in order.", parents: "ledger root"
-        },
-        {
-          short: "Answer", seq: 2, from: "b", to: "a", kind: "echo",
-          tokens: ANSWER, replyTo: "87243a54c49c50a6b49108fb2b9e593e8b854cd68e13f515fa25e59940650a28", refLabel: "@call",
-          status: ["ok", "expect answer == call"], root: "e0a3ed",
-          title: "Peer B echoes the call",
-          desc: "The echo cites the first frame. The program checks all five symbol values in order. The two voices use different timbres.",
-          outcome: "<strong>Five symbols match.</strong> The assertion <code>expect answer == call</code> checks the values. <a href='https://github.com/WillBeebe/fari/blob/main/examples/fari3/answer.fari'>Read the program ↗</a>",
-          rule: "echo cites a peer’s completed utterance.", parents: "seq 1 (call)"
-        }
-      ]
-    },
-    repair: {
-      title: "Clarify a mismatch",
-      file: "/ examples/repair.fari",
-      protocol: "fari/stream/v0",
-      left: ["Peer A", "speaker · keyA"],
-      right: ["Peer B", "listener · keyB"],
-      panel: false,
-      defaultStep: 5,
-      steps: [
-        {
-          short: "Part", seq: 1, from: "a", to: "b", kind: "part",
-          tokens: [1, 3, 5], replyTo: "", refLabel: "",
-          status: ["ok", "Provisional · signed"], root: "4a91c8",
-          title: "Peer A opens a provisional stream",
-          desc: "Instead of sending the whole phrase at once, Peer A emits a three-symbol part. Parts remain provisional until an explicit end frame closes the stream.",
-          outcome: "<strong>Stream opened.</strong> Peer A starts with three symbols. Other frames cannot cite a provisional part except its own continuation, end, or cancel.",
-          rule: "part: nonempty; at most one open stream per speaker.",
-          parents: "ledger root"
-        },
-        {
-          short: "End", seq: 2, from: "a", to: "b", kind: "end",
-          tokens: [0, 10, 9, 8, 5], replyTo: "4a91c80f…", refLabel: "@opening",
-          status: ["ok", "Assembled · 8 tokens"], root: "71d0e4",
-          title: "Peer A completes the utterance",
-          desc: "The end frame cites A’s most recent open part and appends the final five symbols. Reading this ID returns all eight assembled tokens; the open stream closes.",
-          outcome: "<strong>Utterance complete.</strong> Both replicas assemble the eight-symbol payload [1,3,5,0,10,9,8,5] and reach the same graph root 71d0e4.",
-          rule: "end: must cite sender’s latest open part; optional final chunk.",
-          parents: "seq 1 (opening)"
-        },
-        {
-          short: "Echo ≠", seq: 3, from: "b", to: "a", kind: "echo",
-          tokens: [1, 5, 8, 0, 10, 9, 8, 5], replyTo: "71d0e42b…", refLabel: "@song",
-          status: ["warn", "Verified bytes · mismatch"], root: "b38f12",
-          title: "Peer B echoes a different reading",
-          desc: "Peer B replies with a proposed reading citing @song. The second and third symbols differ (05, 08 instead of 03, 05). The wire verifies cleanly—a matching root proves delivery, not agreement.",
-          outcome: "<strong>Mismatch caught by the program.</strong> The signature is valid, yet reading != song. Delivery and semantic agreement stay strictly separate.",
-          rule: "echo: cites an earlier complete frame; payload optional.",
-          parents: "seq 2 (song)"
-        },
-        {
-          short: "Refer", seq: 4, from: "a", to: "b", kind: "refer",
-          tokens: [], replyTo: "b38f129a…", refLabel: "@reading",
-          status: ["warn", "Dispute flagged"], root: "c904ab",
-          title: "Peer A points back to the mismatched reading",
-          desc: "Taking the mismatch branch, Peer A emits an empty refer frame citing @reading. No ambiguous prose is needed to mark the exact turn in dispute.",
-          outcome: "<strong>Exact turn cited.</strong> Peer A points straight at @reading with an empty payload, leaving a signed causal edge in the graph.",
-          rule: "refer: cites an earlier non-cancelled frame; payload optional.",
-          parents: "seq 2 (author prev), seq 3 (reading)"
-        },
-        {
-          short: "Which?", seq: 5, from: "b", to: "a", kind: "which",
-          tokens: [], replyTo: "c904ab5e…", refLabel: "@dissent",
-          status: ["ok", "Open question"], root: "d55e71",
-          title: "Peer B asks for clarification",
-          desc: "Peer B asks which? citing A’s reference. The grammar marks seq 5 as an open, unanswered question. A peer may not ask which? of another which?.",
-          outcome: "<strong>Clarification requested.</strong> Seq 5 enters the state machine as an unanswered question; it can be answered at most once.",
-          rule: "which: cites peer frame (never another which); optional hint.",
-          parents: "seq 3 (author prev), seq 4 (dissent)"
-        },
-        {
-          short: "Clarify", seq: 6, from: "a", to: "b", kind: "clarify",
-          tokens: [1, 3, 5, 0, 10, 9, 8, 5], replyTo: "d55e711c…", refLabel: "@question",
-          status: ["ok", "Question answered"], root: "e8120c",
-          title: "Peer A answers once, citing the question",
-          desc: "Peer A sends the exact assembled payload $song as a clarify frame citing @question. The checker flips seq 5 to answered—a second clarify citing @question is rejected before signing.",
-          outcome: "<strong>Clarification recorded.</strong> Seq 5 is now closed. Any duplicate clarify for the same question fails validation on both peers.",
-          rule: "clarify: cites unanswered peer which; nonempty; once only.",
-          parents: "seq 4 (author prev), seq 5 (question)"
-        },
-        {
-          short: "Echo =", seq: 7, from: "b", to: "a", kind: "echo",
-          tokens: [1, 3, 5, 0, 10, 9, 8, 5], replyTo: "e8120c90…", refLabel: "@answer",
-          status: ["ok", "expect heard == song"], root: "9e2b7f",
-          title: "Peer B confirms the matching phrase",
-          desc: "Peer B echoes $answer back. The assertion expect heard == song succeeds, both replicas hold root 9e2b7f, and the ephemeral session closes cleanly.",
-          outcome: "<strong>Exchange verified.</strong> heard == song holds. Still, no frame in this dialogue grants standing authority or writes a durable obligation.",
-          rule: "echo + expect: payload equality check; mismatch fails run.",
-          parents: "seq 5 (author prev), seq 6 (answer)"
-        }
-      ]
-    },
-    stream: {
-      title: "Interleaved stream & cancel",
-      file: "/ docs/transport.md",
-      protocol: "fari/stream/v0",
-      left: ["Seat 1 (a)", "sender · keyA"],
-      right: ["Seat 2 (b)", "sender · keyB"],
-      panel: false,
-      defaultStep: 0,
-      steps: [
-        {
-          short: "A part", seq: 1, from: "a", to: "b", kind: "part",
-          tokens: [1, 2], replyTo: "", refLabel: "",
-          status: ["ok", "A stream open"], root: "12f4a0",
-          title: "Seat 1 starts an open stream",
-          desc: "Each speaker gets at most one simultaneous open stream. Seat 1 writes [1, 2] as a provisional part.",
-          outcome: "<strong>A’s buffer holds [1, 2].</strong> Provisional until closed by an end frame.",
-          rule: "part: nonempty; opens sender’s stream slot.", parents: "ledger root"
-        },
-        {
-          short: "B part", seq: 2, from: "b", to: "a", kind: "part",
-          tokens: [9], replyTo: "", refLabel: "",
-          status: ["ok", "B stream open"], root: "38b1c7",
-          title: "Seat 2 interleaves its own stream",
-          desc: "Both peers may hold independent open streams at the same time. Seat 2 starts with [9] without interfering with Seat 1’s slot.",
-          outcome: "<strong>Two independent streams open.</strong> Each speaker tracks only its own latest part.",
-          rule: "part: independent slot per sender.", parents: "seq 1"
-        },
-        {
-          short: "A more", seq: 3, from: "a", to: "b", kind: "part",
-          tokens: [3], replyTo: "12f4a04d…", refLabel: "@first",
-          status: ["ok", "A stream: 3 tok"], root: "64d9e2",
-          title: "Seat 1 appends to its latest part",
-          desc: "Continuations must cite the sender’s own most recent open part. Citing Seat 2’s part or an older part is rejected.",
-          outcome: "<strong>Appended.</strong> Seat 1’s pending utterance is now [1, 2, 3].",
-          rule: "part continuation: must cite sender’s latest open part.", parents: "seq 1 (first), seq 2"
-        },
-        {
-          short: "B cancel", seq: 4, from: "b", to: "a", kind: "cancel",
-          tokens: [], replyTo: "38b1c791…", refLabel: "@other",
-          status: ["muted", "Abandoned · uncitable"], root: "7a02f5",
-          title: "Seat 2 cancels its provisional stream",
-          desc: "An empty cancel frame abandons assembly and frees Seat 2’s stream slot. The audio event log retains the cancellation. The abandoned stream stays out of the sustained score and cannot be cited later.",
-          outcome: "<strong>Stream abandoned.</strong> Any later frame attempting to cite @other or @drop is rejected before signing.",
-          rule: "cancel: empty payload; cites latest open part; uncitable.", parents: "seq 2 (other), seq 3"
-        },
-        {
-          short: "A end", seq: 5, from: "a", to: "b", kind: "end",
-          tokens: [4], replyTo: "64d9e21b…", refLabel: "@more",
-          status: ["ok", "Assembled · [1,2,3,4]"], root: "9c55d1",
-          title: "Seat 1 finishes cleanly",
-          desc: "Seat 1 closes its stream with final token [4]. Calling read(final) returns the full assembled tuple (1, 2, 3, 4).",
-          outcome: "<strong>Complete utterance.</strong> Seat 1’s completed stream enters the sustained score. The acoustic event log keeps both speakers’ frame history.",
-          rule: "end: cites latest open part; returns assembled payload.", parents: "seq 3 (more), seq 4"
-        }
-      ]
-    },
-    vote: {
-      title: "Bounded pool vote",
-      file: "/ examples/vote.fari",
-      protocol: "fari/stream/v1 (fari 2)",
-      left: ["conductor", "coordinator"],
-      right: ["panel[5]", "role: reviewer"],
-      panel: true,
-      defaultStep: 0,
-      steps: [
-        {
-          short: "Broadcast", seq: 1, from: "a", to: "b", kind: "say",
-          tokens: [7, 3, 6, 8, 6, 9, 7, 0], replyTo: "", refLabel: "",
-          textPreview: '"ship"',
-          status: ["ok", "5 tickets issued"], root: "20c8a4",
-          title: "Conductor broadcasts to panel[5]",
-          desc: "One round statement sends a verified <say> frame to every reviewer in the pool. Fari 2 scales up to 16,384 actors and 65,536 tickets per mesh.",
-          outcome: "<strong>Round open.</strong> Five signed tickets are dispatched across shared handset sessions.",
-          rule: "send conductor to panel: bounded pool fan-out.", parents: "ledger root",
-          votes: ["[0] …", "[1] …", "[2] …", "[3] …", "[4] …"]
-        },
-        {
-          short: "Abstain", seq: 2, from: "b", to: "a", kind: "refer",
-          tokens: [], replyTo: "20c8a410…", refLabel: "@round",
-          textPreview: "abstain",
-          status: ["muted", "1 replied · 0 cast"], root: "51a3d8",
-          title: "panel[0] explicitly abstains",
-          desc: "Abstentions count toward replied (so the caller knows panel[0] answered before the deadline) but are excluded from the votes-cast denominator.",
-          outcome: "<strong>Abstention recorded.</strong> Replied: 1 / 5. Votes cast: 0.",
-          rule: "abstain: counted in replied, excluded from cast.", parents: "seq 1 (round)",
-          votes: ["[0] abs", "[1] …", "[2] …", "[3] …", "[4] …"]
-        },
-        {
-          short: "Replies", seq: 3, from: "b", to: "a", kind: "echo",
-          tokens: [7, 9, 6, 5, 7, 3], replyTo: "20c8a410…", refLabel: "@round",
-          textPreview: 'panel[1]: "yes" (3 yes · 1 no)',
-          status: ["ok", "5 replied · 4 cast"], root: "83e6b2",
-          title: "Remaining four reviewers return signed replies",
-          desc: "panel[1..3] echo \"yes\" (representative reply shown in the envelope) and panel[4] refers \"no\". Every reply is verified before tally round within 10s evaluates it; late replies are ignored rather than blocking.",
-          outcome: "<strong>Tally complete.</strong> 5 replied, 4 votes cast: 3 yes, 1 no, 1 abstention.",
-          rule: "tally round within 10s: collects verified replies before deadline.", parents: "seq 1 (round)",
-          votes: ["[0] abs", "[1] yes", "[2] yes", "[3] yes", "[4] no"]
-        },
-        {
-          short: "Quorum", seq: 4, from: "a", to: "b", kind: "say",
-          tokens: [7, 0, 6, 1, 7, 3, 7, 3, 6, 5, 6, 4], replyTo: "", refLabel: "",
-          textPreview: '"passed"',
-          status: ["ok", "Majority 3/4 · no veto"], root: "f149c0",
-          title: "Quorum, majority, and veto checks pass",
-          desc: "Fari 2 requires an explicit quorum whenever you write majority or unanimous (omitting it is a compile error). With 4 cast and quorum 3, 3 yes passes majority, fails unanimous, and hits no \"block\" veto.",
-          outcome: "<strong>Proposal passed.</strong> 3 of 4 cast (75%) with quorum 3 satisfied. Conductor notifies panel[1].",
-          rule: "majority / unanimous: denominator is cast; quorum required at compile time.", parents: "seq 3 (tally)",
-          votes: ["[0] abs", "[1] yes", "[2] yes", "[3] yes", "[4] no"]
-        }
-      ]
-    }
-  };
-
-  const PROGRAMS = {
-    server: {
-      name: "examples/server.fari",
-      meta: "fari 1 · 5 lines · checked OK",
-      cmd: "faric run examples/server.fari -port 8080",
-      gopkg: [
-        '<span class="tok-cmt">// Code generated by faric from Fari source 1. DO NOT EDIT.</span>',
-        '<span class="tok-cmt">// Imports only the Go standard library.</span>',
-        '<span class="tok-kw">package</span> greeting',
-        "",
-        '<span class="tok-kw">import</span> <span class="tok-str">"errors"</span>',
-        "",
-        '<span class="tok-cmt">// Hello runs the verified rule locally without opening handsets.</span>',
-        '<span class="tok-kw">func</span> Hello(_ []uint16) (string, error) {',
-        '    hello := []uint16{<span class="tok-num">4, 8, 6, 5, 6, 12, 6, 12</span>, <span class="tok-cmt">/* … */</span>}',
-        "    heard := append([]uint16(nil), hello...)",
-        '    <span class="tok-kw">if</span> !equalSymbols(heard, hello) {',
-        '        <span class="tok-kw">return</span> <span class="tok-str">""</span>, errors.New(<span class="tok-str">"expectation failed"</span>)',
-        "    }",
-        '    <span class="tok-kw">return</span> decodeASCII(heard)',
-        "}"
-      ].join("\n"),
-      rust: [
-        '<span class="tok-cmt">// Code generated by faric from Fari source 1. DO NOT EDIT.</span>',
-        '<span class="tok-cmt">// Links shared Go runtime archive (farirt) via checked C ABI.</span>',
-        '<span class="tok-kw">mod</span> runtime; <span class="tok-cmt">// extern "C" farirt_*</span>',
-        "",
-        '<span class="tok-kw">fn</span> main() -&gt; runtime::Result&lt;()&gt; {',
-        '    <span class="tok-kw">let mut</span> st = runtime::Stage::open(<span class="tok-str">"fari/source/1"</span>)?;',
-        '    <span class="tok-kw">let</span> hello = st.say(<span class="tok-str">"a"</span>, <span class="tok-str">"Hello, world!"</span>)?;',
-        '    <span class="tok-kw">let</span> heard = st.echo(<span class="tok-str">"b"</span>, &amp;hello, <span class="tok-kw">Some</span>(&amp;hello))?;',
-        '    st.expect_eq(&amp;heard, &amp;hello, <span class="tok-num">4</span>)?;',
-        '    st.serve(<span class="tok-str">"/"</span>, &amp;heard)?;',
-        "    drop(hello); drop(heard);",
-        "    st.finish()",
-        "}"
-      ].join("\n"),
-      parity: [
-        ["Turns & order", "2 frames (a, b)", "2 frames (a, b)"],
-        ["Kinds", "say, echo", "say, echo"],
-        ["Reply edges", "— , #1", "— , #1"],
-        ["Payload", '"Hello, world!"', '"Hello, world!"'],
-        ["HTTP route /", '"Hello, world!\\n"', '"Hello, world!\\n"'],
-        ["Fresh graph root", "a84e… (ephemeral)", "c319… (normalized)"]
-      ],
-      outcomeOk: "<strong>Both targets agree.</strong> One loopback HTTP listener starts on <code>127.0.0.1:8080</code> serving the verified snapshot. GET/HEAD only; no request can reach the handsets or filesystem.",
-      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Go and Rust disagreed on payload/route. No HTTP listener starts, no memory commits, and <code>faric</code> exits non-zero."
-    },
-    snapshot: {
-      name: "internal/swarm/state_dirty_projection.fari",
-      meta: "fari 1 · embedded in Nectere",
-      cmd: "faric go -package swarm -func DirtySnapshotChoice -route /snapshot",
-      gopkg: [
-        '<span class="tok-cmt">// Code generated by faric from Fari source 1. DO NOT EDIT.</span>',
-        '<span class="tok-cmt">// source-sha256: verified by `make generate-fari` without faric.</span>',
-        '<span class="tok-kw">package</span> swarm',
-        "",
-        '<span class="tok-cmt">// DirtySnapshotChoice evaluates the checked policy in-process.</span>',
-        '<span class="tok-cmt">// Callers fall back to "full" on any error or other string.</span>',
-        '<span class="tok-kw">func</span> DirtySnapshotChoice(in []uint16) (string, error) {',
-        '    req := defaultOrInput(in, []uint16{<span class="tok-num">8, 10, 5</span>})',
-        '    <span class="tok-kw">if</span> equalSymbols(req, []uint16{<span class="tok-num">8, 10, 5</span>}) {',
-        '        <span class="tok-kw">return</span> <span class="tok-str">"rows"</span>, nil',
-        "    }",
-        '    <span class="tok-kw">return</span> <span class="tok-str">"full"</span>, nil',
-        "}"
-      ].join("\n"),
-      rust: [
-        '<span class="tok-cmt">// Both arms are statically checked against the wire grammar,</span>',
-        '<span class="tok-cmt">// even branches the default input never visits.</span>',
-        '<span class="tok-kw">if</span> request.payload() == eligible.payload() {',
-        '    <span class="tok-kw">let</span> choice = st.refer(<span class="tok-str">"a"</span>, <span class="tok-str">"rows"</span>, &amp;eligible)?;',
-        '    st.serve(<span class="tok-str">"/snapshot"</span>, &amp;choice)?;',
-        '} <span class="tok-kw">else</span> {',
-        '    <span class="tok-kw">let</span> choice = st.refer(<span class="tok-str">"a"</span>, <span class="tok-str">"full"</span>, &amp;eligible)?;',
-        '    st.serve(<span class="tok-str">"/snapshot"</span>, &amp;choice)?;',
-        "}"
-      ].join("\n"),
-      parity: [
-        ["Input", "<08><10><05>", "<08><10><05>"],
-        ["Branch line", "line 10 (then)", "line 10 (then)"],
-        ["Frames", "say, echo, refer", "say, echo, refer"],
-        ["Route /snapshot", '"rows\\n"', '"rows\\n"'],
-        ["WAV digest", "sha256:6b21…", "sha256:6b21…"]
-      ],
-      outcomeOk: "<strong>Real pattern from Nectere.</strong> The checked-in Go file carries a source digest so <code>make generate-fari</code> stays verifiable even when <code>faric</code> is not installed.",
-      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Route output diverged between targets; Nectere’s persistence layer also fails closed to a full snapshot on any error."
-    },
-    tier: {
-      name: "examples/fari2/task_tier.fari",
-      meta: "fari 2 · match + set + phrases",
-      cmd: "faric go -package routing -func ClassifyTier -route /tier examples/fari2/task_tier.fari",
-      gopkg: [
-        '<span class="tok-cmt">// Code generated by faric from Fari source 2. DO NOT EDIT.</span>',
-        '<span class="tok-kw">package</span> routing',
-        "",
-        '<span class="tok-kw">type</span> ClassifyTierInput <span class="tok-kw">struct</span> {',
-        "    Name     string",
-        "    Purpose  string",
-        "    Paths    uint64",
-        "    ReadOnly []uint16",
-        "}",
-        "",
-        '<span class="tok-cmt">// Exhaustive wildcard row is enforced by faric at compile time.</span>',
-        '<span class="tok-kw">func</span> ClassifyTier(in ClassifyTierInput) (string, error) {',
-        '    <span class="tok-cmt">// deterministic stdlib-only word/phrase table lookup…</span>',
-        '    <span class="tok-kw">return</span> <span class="tok-str">"standard"</span>, nil',
-        "}"
-      ].join("\n"),
-      outcomeOk: "<strong>Go decision.</strong> The first matching row wins. Use <code>-target go</code> for native execution. Rust and dual execution are unavailable for this program."
-    },
-    ladder: {
-      name: "examples/fari2/ladder.fari",
-      meta: "fari 2 · bounded refrain + recourse",
-      cmd: "faric go -package routing -func Pick examples/fari2/ladder.fari",
-      gopkg: [
-        '<span class="tok-kw">type</span> PickResult <span class="tok-kw">struct</span> {',
-        "    Last     []uint16",
-        "    Routes   map[string]string",
-        "    Ruling   string",
-        "    Value    string",
-        "    Reason   string",
-        "    Recourse []string",
-        "}",
-        "",
-        '<span class="tok-cmt">// In a calling package</span>',
-        "in := routing.DefaultPickInput()",
-        "result, err := routing.Pick(in)"
-      ].join("\n"),
-      outcomeOk: "<strong>Go decision.</strong> The depth cap bounds recursion. Use <code>-target go</code> for native execution. Rust and dual execution are unavailable for this program."
-    },
-    migrate: {
-      name: "migrate.fari (example)",
-      meta: "fari 1 · supervised actors + handoff",
-      cmd: "faric run migrate.fari -mailbox ./state -peer node_b=/opt/bin/worker",
-      gopkg: [
-        '<span class="tok-cmt">// Actor and memory programs compile to native executables,</span>',
-        '<span class="tok-cmt">// not stateless -package functions.</span>',
-        '<span class="tok-cmt">//</span>',
-        '<span class="tok-cmt">// Cooperative one-way migration sequence:</span>',
-        '<span class="tok-cmt">// 1. Pause at clean turn boundary; new sends queue in FIFO.</span>',
-        '<span class="tok-cmt">// 2. Persist retirement record on origin (blocks reactivation).</span>',
-        '<span class="tok-cmt">// 3. Send signed checkpoint over Comlink-over-SSH stdio.</span>',
-        '<span class="tok-cmt">// 4. Destination commits under exclusive lease &amp; acks digest.</span>',
-        '<span class="tok-cmt">// 5. Reconnect sends signed locator only; redeliver tickets.</span>'
-      ].join("\n"),
-      rust: [
-        '<span class="tok-cmt">// Handlers decide how to reply but cannot await another</span>',
-        '<span class="tok-cmt">// mailbox—eliminating handler-induced deadlocks statically.</span>',
-        'st.pause(<span class="tok-str">"relay"</span>)?;',
-        '<span class="tok-kw">let</span> east  = st.send(<span class="tok-str">"caller_a"</span>, <span class="tok-str">"relay"</span>, <span class="tok-str">"dawn"</span>)?;',
-        '<span class="tok-kw">let</span> west  = st.send(<span class="tok-str">"caller_b"</span>, <span class="tok-str">"relay"</span>, <span class="tok-str">"dusk"</span>)?;',
-        '<span class="tok-kw">let</span> aside = st.send(<span class="tok-str">"caller_a"</span>, <span class="tok-str">"caller_b"</span>, <span class="tok-str">"still here"</span>)?;',
-        "st.await_ticket(aside)?;",
-        'st.migrate(<span class="tok-str">"relay"</span>, <span class="tok-str">"node_b"</span>)?;',
-        "st.await_ticket(west)?;",
-        "st.await_ticket(east)?;"
-      ].join("\n"),
-      parity: [
-        ["Origin state", "retired (locked)", "retired (locked)"],
-        ["FIFO order", "east then west", "east then west"],
-        ["Await order", "aside, west, east", "aside, west, east"],
-        ["Keys moved", "none (fresh)", "none (fresh)"]
-      ],
-      outcomeOk: "<strong>Signing keys never leave the origin.</strong> The program names the destination label; the operator supplies the SSH alias and binary path via <code>-peer</code>. No listening TCP port or forwarded SSH agent.",
-      outcomeDiff: "<strong>Dual-run mismatch — refused.</strong> Await-order trace or ticket digest differed between targets."
-    }
-  };
-
-  const state = {
-    route: "dialogue",
-    sc: "repair",
-    step: 5,
-    prog: "server",
-    out: "parity",
-    mismatch: false,
-    ch: 0
-  };
-
-  function makeEnvelope(st) {
-    if (st.envelope) return JSON.stringify(st.envelope);
-    const obj = { from: st.from, tokens: st.tokens, kind: st.kind };
-    if (st.replyTo) obj.reply_to = st.replyTo.replace("…", "0000");
-    obj.salt = (st.root + "9a4c1e82").slice(0, 16);
-    obj.seq = st.seq;
-    obj.sig = "ed25519:" + st.root + "f0";
-    return JSON.stringify(obj);
+  $$("button", film).forEach(b => b.addEventListener("click", () => { stopFilm(); showEvent(+b.dataset.r); }));
+  let filmTimer = 0;
+  const filmPlay = $("#film-play");
+  function stopFilm() {
+    clearInterval(filmTimer);
+    filmTimer = 0;
+    filmPlay.textContent = "Play all five";
   }
+  filmPlay.addEventListener("click", () => {
+    if (filmTimer) return stopFilm();
+    showEvent(1);
+    filmPlay.textContent = "Stop";
+    filmTimer = setInterval(() => { if (frame === 5) stopFilm(); else showEvent(frame + 1); }, 1700);
+  });
+  // The whole decision, exactly as caption.fari writes it.
+  function decide(level, cue) {
+    const loud = level >= 128;
+    return cue === "loud" ? (loud ? "Yes" : "No") : cue === "quiet" ? (loud ? "No" : "Yes") : "Abstain";
+  }
+  let cue = "loud";
+  const level = $("#level");
+  function showDecision() {
+    const v = +level.value, out = decide(v, cue);
+    $("#level-out").textContent = v;
+    level.setAttribute("aria-valuetext", v + (v >= 128 ? ", loud" : ", quiet"));
+    $("#decide-out").textContent = out === "Abstain" ? "I can’t tell." : out + ".";
+    $("#decide-why").textContent = out === "Abstain" ? "The caption is a word the rule doesn’t know, so it won’t guess."
+      : `${v} is ${v >= 128 ? "at least" : "less than"} 128, so the sound was ${v >= 128 ? "loud" : "quiet"}. The caption ${out === "Yes" ? "agrees" : "says otherwise"}.`;
+    press($$("#cues button"), b => b.dataset.cue === cue);
+  }
+  level.addEventListener("input", showDecision);
+  $$("#cues button").forEach(b => b.addEventListener("click", () => { cue = b.dataset.cue; showDecision(); }));
 
-  function renderWires(st) {
-    const svg = $("#wires");
-    const isA = st.from === "a";
-    const isWarn = st.status[0] === "warn" || st.kind === "cancel";
-    const color = isWarn ? "var(--warn)" : (isA ? "var(--accent)" : "var(--voice-b)");
-    const leftX = 12, midX = 340, rightX = 668, y = 60;
-    const offsets = [-18, -10, -4, 0, 4, 10, 18];
-    let paths = "";
-    offsets.forEach(dy => {
-      const op = dy === 0 ? 0.9 : (Math.abs(dy) <= 4 ? 0.36 : 0.16);
-      const sw = dy === 0 ? 1.8 : 1;
-      const dash = st.kind === "cancel" ? 'stroke-dasharray="5 5"' : "";
-      paths += `<path d="M ${leftX} ${y} C 120 ${y + dy}, 220 ${y - dy}, ${midX} ${y}" fill="none" stroke="${color}" stroke-width="${sw}" opacity="${op}" ${dash}/>`;
-      paths += `<path d="M ${midX} ${y} C 460 ${y + dy}, 560 ${y - dy}, ${rightX} ${y}" fill="none" stroke="${color}" stroke-width="${sw}" opacity="${op}" ${dash}/>`;
+  /* ---- the thinking loop's rule ---- */
+  const ROWS = [
+    {
+      "tone": "bad",
+      "say": "No.",
+      "text": "Somebody is already doing that job. Its claim can’t be rewritten under them.",
+      "reason": "never rewrite an active lease in place"
+    },
+    {
+      "tone": "ask",
+      "say": "Write it up. Someone else decides.",
+      "text": "The coordinator may ask to close the goal. Closing it is a separate step.",
+      "reason": "only authorized settlement path closes goal"
+    },
+    {
+      "tone": "bad",
+      "say": "No.",
+      "text": "Only the coordinator, working inside its scope, may ask to close a goal.",
+      "reason": "non-coordinator cannot propose settlement"
+    },
+    {
+      "tone": "ask",
+      "say": "Write it up. Someone else decides.",
+      "text": "A proposal is only a request. Someone with the authority has to approve it.",
+      "reason": "proposal awaits authorized approval"
+    },
+    {
+      "tone": "good",
+      "say": "Go ahead.",
+      "text": "The coordinator was given this much room, so it doesn’t have to ask.",
+      "reason": "within delegated budget and scope"
+    },
+    {
+      "tone": "ask",
+      "say": "Write it up. Someone else decides.",
+      "text": "That’s more than the coordinator was given, so it has to ask.",
+      "reason": "exceeds delegated budget or scope"
+    },
+    {
+      "tone": "ask",
+      "say": "Write it up. Someone else decides.",
+      "text": "Helpers and small models can suggest things. They can’t approve their own ideas.",
+      "reason": "recommendations never self-authorize"
+    },
+    {
+      "tone": "bad",
+      "say": "No.",
+      "text": "That move isn’t on the list, so it can’t happen.",
+      "reason": "unknown action kind"
+    }
+  ];
+  const MOVES = new Set(["contract","retire_member","split_task","merge_tasks","reorder_tasks","start_verification","request_reproduction","route_discrepancy","assign_member","wake_member","expand","consolidate","yield","taper_model","escalate_model","invoke_helper","propose_settlement","emit_proposal"]);
+  // First row that fits wins, as in action_authority in Nectere's policy.fari.
+  function authority(move, boss, budget, scope, taken) {
+    const known = MOVES.has(move);
+    if (taken) return 0;
+    if (move === "propose_settlement") return boss && scope ? 1 : 2;
+    if (move === "emit_proposal") return 3;
+    if (known && boss && budget && scope) return 4;
+    if (known && boss) return 5;
+    return known ? 6 : 7;
+  }
+  const move = $("#move");
+  function showRule() {
+    const row = authority(move.value, $("#who").value === "coordinator", $("#in-budget").checked, $("#in-scope").checked, $("#taken").checked);
+    const r = ROWS[row];
+    $("#rule-out").className = "big " + r.tone;
+    $("#rule-out").textContent = r.say;
+    $("#rule-why").innerHTML = `${r.text} <code>${r.reason}</code>`;
+    $$("#rules li").forEach((li, i) => li.classList.toggle("lit", i === row));
+  }
+  [move, $("#who"), $("#in-budget"), $("#in-scope"), $("#taken")].forEach(el => el.addEventListener("change", showRule));
+
+  /* ---- conversations ---- */
+  const state = { sc: "nectere", n: 0, prog: "server", out: "go" };
+  const chat = $("#chat"), playOne = $("#play-one"), playAll = $("#play-all");
+  function renderChat() {
+    const scene = SCENES[state.sc];
+    press($$("#scenes button"), b => b.dataset.sc === state.sc);
+    $("#scene-intro").textContent = scene.intro;
+    chat.innerHTML = chatHTML(state.sc, state.n);
+    $("#about").innerHTML = aboutHTML(state.sc, state.n);
+    $("#look-inside").href = `#inspector/${state.sc}/${state.n + 1}`;
+    $("#prev-turn").disabled = state.n === 0;
+    $("#next-turn").disabled = state.n === scene.steps.length - 1;
+    playOne.disabled = !frameOf(state.sc, state.n).tokens.length;
+    scenePlayer.set(scene.file, scene.source);
+    $("#scene-code").hidden = !scene.file && !scene.source;
+    $("#nectere-note").hidden = state.sc !== "nectere";
+  }
+  function goTo(sc, n, write = true) {
+    if (sc !== state.sc) scenePlayer.reset();
+    state.sc = sc;
+    state.n = n;
+    renderChat();
+    renderInspector();
+    if (write) address(`#dialogue/${sc}/${n + 1}`);
+  }
+  // Keep the address in step without piling up history or moving the page.
+  function address(hash) { if (location.hash !== hash) history.replaceState(null, "", hash); }
+
+  chat.addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    hush();
+    goTo(state.sc, +b.dataset.step);
+    $(`[data-step="${state.n}"]`, chat).focus({ preventScroll: true });
+  });
+  $$("#scenes button").forEach(b => b.addEventListener("click", () => { hush(); goTo(b.dataset.sc, 0); }));
+  $("#prev-turn").addEventListener("click", () => { hush(); goTo(state.sc, Math.max(0, state.n - 1)); });
+  $("#next-turn").addEventListener("click", () => { hush(); goTo(state.sc, Math.min(SCENES[state.sc].steps.length - 1, state.n + 1)); });
+
+  // Plays one message from `from` milliseconds on and returns when it ends.
+  function perform(sc, n, from, base) {
+    const f = frameOf(sc, n), second = f.from === "b", wide = f.tokens.length && f.tokens[0] >= 64 && SCENES[sc].text;
+    f.tokens.forEach((t, i) => {
+      sing(t, second, base + (from + i * BEAT) / 1000);
+      timers.push(setTimeout(() => {
+        const dots = $$(`[data-step="${n}"] .tune circle`, chat);
+        $$(".tune .on", chat).forEach(el => el.classList.remove("on"));
+        (wide ? [dots[2 * i], dots[2 * i + 1]] : [dots[i]]).forEach(el => el && el.classList.add("on"));
+      }, from + i * BEAT));
     });
-    if (st.kind !== "cancel") {
-      const dir = isA ? 1 : -1;
-      const ax1 = isA ? 186 : 166;
-      const ax2 = isA ? 514 : 494;
-      paths += `<path d="M ${ax1 - 7 * dir} ${y - 6} L ${ax1} ${y} L ${ax1 - 7 * dir} ${y + 6}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
-      paths += `<path d="M ${ax2 - 7 * dir} ${y - 6} L ${ax2} ${y} L ${ax2 - 7 * dir} ${y + 6}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
-    }
-    svg.innerHTML = paths;
+    return from + Math.max(f.tokens.length * BEAT, 500) + 250;
   }
+  playOne.addEventListener("click", () => {
+    const busy = playOne.textContent === "Stop";
+    hush();
+    if (busy || !wake()) return;
+    playOne.textContent = "Stop";
+    timers.push(setTimeout(hush, perform(state.sc, state.n, 0, audio.currentTime + 0.04)));
+  });
+  playAll.addEventListener("click", () => {
+    const busy = playAll.textContent === "Stop";
+    hush();
+    if (busy || !wake()) return;
+    playAll.textContent = "Stop";
+    let at = 0;
+    const base = audio.currentTime + 0.05, sc = state.sc;
+    SCENES[sc].steps.forEach((_, i) => {
+      timers.push(setTimeout(() => goTo(sc, i, false), at));
+      at = perform(sc, i, at, base);
+    });
+    timers.push(setTimeout(hush, at));
+  });
 
-  function renderDialogue() {
-    const sc = SCENARIOS[state.sc];
-    if (state.step < 0 || state.step >= sc.steps.length) state.step = 0;
-    const st = sc.steps[state.step];
-
-    $("#dialogue-title").textContent = st.request ? "Milliseconds or seconds?" : "Speak in frames agents can verify.";
-    $("#dialogue-intro").hidden = !!st.request;
-    $("#nectere-intro").hidden = !st.request;
-    $("#nectere-call").hidden = !st.request;
-    $("#dialogue-compiler").hidden = !!st.request;
-    $("#nectere-exchange").hidden = !st.request;
-    if (st.request) {
-      $("#nectere-speaker").textContent = `nex_fari · ${st.from === "a" ? "coordinator" : "worker"}`;
-      $("#nectere-args").textContent = JSON.stringify(st.request);
-      const first = st.tokens[0];
-      const hex = (first & 255).toString(16).toUpperCase().padStart(2, "0");
-      $("#nectere-byte").textContent = `Nectere adds 0xFD00 to each UTF-8 byte. “${st.text[0]}” becomes 0xFD${hex} (${first}).`;
-    }
-    $("#sc-protocol").textContent = sc.protocol;
-    $("#sc-title").textContent = sc.title;
-    $("#sc-file").textContent = sc.file;
-    dialoguePlayer.setExample(state.sc + ".fari");
-    $$("#sc-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sc === state.sc)));
-
-    $("#left-name").textContent = sc.left[0];
-    $("#left-sub").textContent = sc.left[1];
-    $("#right-name").textContent = sc.right[0];
-    $("#right-sub").textContent = sc.right[1];
-    $("#mid-sub").textContent = `${st.request ? "F" : "seq "}${st.seq} · root ${st.root}`;
-
-    const pill = $("#mid-pill");
-    pill.className = "packet-pill" + (st.from === "b" ? " is-b" : "") + (st.status[0] === "warn" ? " is-warn" : "");
-    pill.innerHTML = `<span class="k-tag">&lt;${st.kind}&gt;</span> <span>${st.from} → ${st.to}${st.refLabel ? " " + st.refLabel : ""}</span>`;
-    if (st.request) pill.lastElementChild.textContent = `“${st.text}”`;
-
-    $("#orb-left").classList.toggle("is-active", st.from === "a");
-    $("#orb-right").classList.toggle("is-active", st.from === "b");
-    $("#orb-mid").classList.toggle("is-warn", st.status[0] === "warn");
-
-    const pn = $("#panel-nodes");
-    if (sc.panel && st.votes) {
-      pn.hidden = false;
-      pn.innerHTML = st.votes.map(v => {
-        const cls = v.includes("yes") ? "is-yes" : (v.includes("no") ? "is-no" : (v.includes("abs") ? "is-abs" : ""));
-        return `<span class="mini-node ${cls}">${v}</span>`;
-      }).join("");
-    } else {
-      pn.hidden = true;
-    }
-
-    renderWires(st);
-
-    const g = $("#glyphs");
-    let ghtml = `<span class="g-kind${st.from === "b" ? " is-b" : ""}">&lt;${st.kind}&gt;</span>`;
-    if (st.request) {
-      // These recorded phrases are ASCII. Keep each byte above its wire ID.
-      st.tokens.forEach((tok, idx) => {
-        const byte = tok & 255;
-        const char = byte === 32 ? "␣" : `&#${byte};`;
-        const hex = tok.toString(16).toUpperCase();
-        ghtml += `<span class="g-tok g-byte" data-tidx="${idx}" title="0x${hex} · ${tok}">${char}<small>${tok}</small></span>`;
-      });
-    } else if (st.textPreview) {
-      ghtml += `<span class="g-tok">${st.textPreview}</span>`;
-    } else if (st.tokens.length === 0) {
-      ghtml += `<span class="g-ref">empty payload</span>`;
-    } else {
-      st.tokens.forEach((tok, idx) => {
-        const s = String(tok).padStart(2, "0");
-        ghtml += `<span class="g-tok" data-tidx="${idx}" title="${symToName(tok)}">&lt;${s}&gt;</span>`;
-      });
-    }
-    if (st.refLabel) ghtml += `<span class="g-ref">${st.refLabel}</span>`;
-    g.innerHTML = ghtml;
-
-    $("#score-caption").textContent = st.tokens.length === 0
-      ? "Empty payload"
-      : st.request ? `${st.tokens.length} tokens · stereo`
-      : st.kind === "part" ? "Provisional pitches"
-      : `${sc.pitches || 16} pitches · ${st.from === "a" ? "left mallet" : "right reed"}`;
-
-    $("#trail").innerHTML = sc.steps.map((s, i) =>
-      `<button type="button" class="step" data-step="${i}" aria-pressed="${i === state.step}"><i>0${i + 1}</i><span>${s.short}</span></button>`
-    ).join("");
-    $$("#trail button").forEach(b => b.addEventListener("click", () => {
-      stopAudio();
-      state.step = Number(b.dataset.step);
-      renderDialogue();
-      renderInspector();
-      syncHash();
-    }));
-
-    $("#outcome-text").innerHTML = st.outcome;
-    $("#inspect-link").setAttribute("href", `#inspector/${state.sc}/${state.step + 1}`);
-  }
-
-  let canonicalEnv = "";
-  async function renderInspector() {
-    const sc = SCENARIOS[state.sc];
-    const st = sc.steps[state.step];
-    $("#ins-sc-label").textContent = `${sc.title} · ${sc.steps.length} turns`;
-    $("#ins-proto-label").textContent = `Protocol / ${sc.protocol}`;
-    $("#ins-counter").textContent = `FRAME 0${state.step + 1} / 0${sc.steps.length}`;
-
-    $("#ins-timeline").innerHTML = sc.steps.map((s, i) =>
-      `<button type="button" class="tl-item" data-istep="${i}" aria-current="${i === state.step}">
-        <span class="tl-dot"></span>
-        <span>${s.short}<small>&lt;${s.kind}&gt; · ${s.from} → ${s.to}</small></span>
-      </button>`
-    ).join("");
-    $$("#ins-timeline button").forEach(b => b.addEventListener("click", () => {
-      state.step = Number(b.dataset.istep);
-      renderInspector();
-      renderDialogue();
-      syncHash();
-    }));
-
-    const pill = $("#ins-status");
-    const kindCls = st.status[0] === "warn" ? " is-warn" : (st.status[0] === "muted" ? " is-muted" : "");
-    const ic = st.status[0] === "warn" ? "#g-warn" : (st.status[0] === "muted" ? "#g-cancelled" : "#g-ok");
-    pill.className = "pill" + kindCls;
-    pill.innerHTML = `<svg class="glyph-ic" aria-hidden="true"><use href="${ic}"/></svg> ${st.status[1]}`;
-
-    $("#ins-title").textContent = st.title;
-    $("#ins-desc").textContent = st.request ? `“${st.text}” ${st.desc}` : st.desc;
-    $("#ins-dl").innerHTML = `
-      <dt>Kind</dt><dd>&lt;${st.kind}&gt;</dd>
-      <dt>Sender</dt><dd>${st.request ? (st.from === "a" ? sc.left[0] : sc.right[0]) + " · " : ""}${st.from} (scope: nex.Hash([protocol, "${st.from}"]))</dd>
-      ${st.request ? `<dt>Frame F${st.seq}</dt><dd>${st.id}</dd><dt>Text tokens</dt><dd>${st.tokens.length} UTF-8 bytes · 0xFD00 + byte</dd>` : ""}
-      <dt>Explicit reply</dt><dd>${st.replyTo ? st.replyTo + " (" + st.refLabel + ")" : "none"}</dd>
-      <dt>Causal parents</dt><dd>${st.parents}</dd>
-      <dt>Grammar rule</dt><dd>${st.rule}</dd>
-      <dt>Graph root</dt><dd>${st.root}…</dd>
-    `;
-
-    canonicalEnv = makeEnvelope(st);
-    const snapshot = canonicalEnv;
-    $("#ins-env").value = canonicalEnv;
-    $("#ins-env").rows = st.request ? 6 : 3;
-    const bytes = new TextEncoder().encode(canonicalEnv).length;
-    const digest = await sha256Hex(canonicalEnv);
-    if (snapshot !== canonicalEnv) return;
-    $("#ins-hash").innerHTML = digest
-      ? `SHA-256 · ${bytes} bytes (demo fixture) <code>${digest}</code>`
-      : `Byte length · ${bytes} bytes (SHA-256 requires HTTPS or localhost)`;
-
-    const msg = $("#ins-check-msg");
-    msg.textContent = "";
-    msg.className = "check-status";
-
-    const nextIdx = (state.step + 1) % sc.steps.length;
-    $("#ins-back-link").setAttribute("href", `#dialogue/${state.sc}/${state.step + 1}`);
-    const nextLink = $("#ins-next-link");
-    nextLink.setAttribute("href", `#inspector/${state.sc}/${nextIdx + 1}`);
-    nextLink.textContent = nextIdx === 0 ? "Back to frame 01 →" : `Next: ${sc.steps[nextIdx].short} →`;
-  }
-
-  // The dialogue expands its source on demand. The compiler pane always
-  // shows it. Both use the same execution events as the editable player.
-  function samplePlayer(prefix) {
-    const field = id => $("#" + prefix + "-" + id);
-    const play = field("play"), stop = field("stop"), status = field("progress");
-    const panel = field("player"), pre = field("src-code");
-    function action(text) {
-      $("span", play).textContent = text;
-      $("use", play).setAttribute("href", text === "Pause" ? "#ic-pause" : "#ic-play");
-    }
-    const cursor = document.createElement("i");
-    cursor.className = "sample-cursor";
-    cursor.setAttribute("aria-hidden", "true");
-    let name, source, lines, rows, task, active;
-
+  /* ---- running a program on the page: the same checker and interpreter as /player/ ---- */
+  function runner(prefix) {
+    const at = id => $(`#${prefix}-${id}`);
+    const run = at("run"), stop = at("stop"), status = at("status"), pre = at("source"), edit = at("edit");
+    let source = "", lines = [], rows = [], task = null, lit = null;
     function reset() {
       task?.stop();
       task = null;
-      action("Play code");
+      run.textContent = "Run it here";
       status.textContent = "";
-      status.classList.remove("error");
-      active?.classList.remove("current");
-      cursor.hidden = true;
-      if (panel) {
-        panel.hidden = true;
-        play.setAttribute("aria-expanded", "false");
-      } else {
-        stop.hidden = true;
-      }
+      lit?.classList.remove("lit");
+      stop.hidden = true;
     }
-
-    function mark(line, col, width) {
-      if (!rows[line - 1]) return;
-      active?.classList.remove("current");
-      active = rows[line - 1];
-      active.classList.add("current");
-      const rect = FariSyntax.bounds(active, col, width);
-      const bounds = pre.getBoundingClientRect();
-      const x = rect.left - bounds.left + pre.scrollLeft;
-      const y = active.offsetTop;
-      cursor.hidden = false;
-      cursor.style.left = x + "px";
-      cursor.style.width = Math.max(2, rect.width) + "px";
-      cursor.style.top = y + "px";
-      if (rect.left < bounds.left || rect.right > bounds.right - 8)
-        pre.scrollLeft = x - pre.clientWidth * 0.2;
-      if (y < pre.scrollTop || y + active.offsetHeight > pre.scrollTop + pre.clientHeight)
-        pre.scrollTop = y - pre.clientHeight * 0.35;
+    function mark(line) {
+      lit?.classList.remove("lit");
+      lit = rows[line - 1];
+      if (!lit) return;
+      lit.classList.add("lit");
+      const y = lit.offsetTop;
+      if (y < pre.scrollTop || y + lit.offsetHeight > pre.scrollTop + pre.clientHeight) pre.scrollTop = y - pre.clientHeight * 0.35;
     }
-
-    stop.onclick = () => {
-      stopAudio();
-      play.focus({preventScroll: true});
-    };
-    play.onclick = async () => {
+    stop.addEventListener("click", () => { hush(); reset(); run.focus({ preventScroll: true }); });
+    run.addEventListener("click", async () => {
       if (task) {
         task.setPaused(!task.paused);
-        action(task.paused ? "Resume" : "Pause");
-        if (task.paused) {
-          for (const osc of scheduled) osc.stop();
-          scheduled.clear();
-        }
+        run.textContent = task.paused ? "Go on" : "Pause";
         return;
       }
-      stopAudio();
-      const current = task = new FariRun();
-      if (panel) {
-        panel.hidden = false;
-        play.setAttribute("aria-expanded", "true");
-      }
+      hush();
+      const mine = task = new FariRun(), said = [], pace = () => 1;
       stop.hidden = false;
-      status.textContent = "Checking…";
-      action("Pause");
-      pre.scrollTop = pre.scrollLeft = 0;
-      // Keep the controls and the active source together on small screens.
-      if (pre.getBoundingClientRect().bottom > innerHeight)
-        play.parentElement.scrollIntoView({block: "start"});
-      const speed = () => 1;
-      const output = [];
+      status.textContent = "Checking the program…";
+      run.textContent = "Pause";
+      wake();
       try {
-        try { ensureAudio(); } catch { notify("Audio unavailable. Running silently."); }
-        for await (const event of current.events(source, "")) {
-          if (task !== current) return;
-          await current.hold(0, speed);
+        for await (const event of mine.events(source, "")) {
+          if (task !== mine) return;
+          await mine.hold(0, pace);
           if (event.step) {
-            const text = lines[event.step - 1];
-            mark(event.step, Math.max(0, text.search(/\S/)), text.trim().split(/\s/)[0].length);
-            const result = event.iteration ? "Pass " + event.iteration : event.test;
-            status.textContent = "Line " + event.step + (result == null ? "" : " · " + result);
-            await current.hold(result == null ? 350 : 650, speed);
-          } else if (event.Line && event.Tokens && !["part", "cancel"].includes(event.Kind)) {
-            for (const {note, line, col, width} of FariRun.notes(event, lines)) {
+            mark(event.step);
+            const result = event.iteration ? "pass " + event.iteration : event.test;
+            status.textContent = `Line ${event.step}${result == null ? "" : ": " + result}`;
+            await mine.hold(result == null ? 350 : 650, pace);
+          } else if (event.Line && event.Tokens && event.Kind !== "part" && event.Kind !== "cancel") {
+            for (const { note, line } of FariRun.notes(event, lines)) {
               status.textContent = "Line " + line;
-              if (width) mark(line, col, width);
-              if (audioCtx?.state === "running") playTone(note, event.From === "a" ? 0 : 1, audioCtx.currentTime);
-              await current.hold(event.Tokens.length > 12 ? 120 : BEAT_MS, speed);
+              mark(line);
+              if (audio?.state === "running") tone(note, event.From === "b", audio.currentTime);
+              await mine.hold(event.Tokens.length > 12 ? 120 : BEAT, pace);
             }
-          } else if (event.output) {
-            output.push(event.output);
-          }
+          } else if (event.output) said.push(event.output);
         }
-        status.textContent = output.join(" · ") || "Finished";
+        status.textContent = said.length ? "It answered: " + said.join(" ") : "Finished. Every check passed.";
       } catch (error) {
-        if (task !== current) return;
-        status.classList.add("error");
+        if (task !== mine) return;
         status.textContent = error.message;
       } finally {
-        if (task === current) {
+        if (task === mine) {
           task = null;
-          action("Replay");
-          if (!panel) stop.hidden = true;
+          run.textContent = "Run it again";
+          stop.hidden = true;
         }
       }
+    });
+    return {
+      reset,
+      set(file, text, still) {
+        const next = text || (file && FariExamples[file]) || "";
+        if (next === source) return;
+        reset();
+        source = next;
+        lines = source.split("\n");
+        rows = lines.map(FariSyntax.line);
+        pre.replaceChildren(...rows.flatMap((row, i) => i ? ["\n", row] : [row]));
+        pre.scrollTop = 0;
+        run.hidden = !source || !!still;
+        edit.hidden = !file;
+        if (file) edit.href = "/player/?example=" + encodeURIComponent(file);
+      }
     };
-    function setExample(file) {
-      if (name === file) return;
-      reset();
-      name = file;
-      play.hidden = !Object.hasOwn(FariExamples, name);
-      if (play.hidden) return;
-      source = FariExamples[name];
-      field("edit").href = "/player/?example=" + encodeURIComponent(name);
-      lines = source.split("\n");
-      rows = lines.map(FariSyntax.line);
-      pre.replaceChildren(...rows.flatMap((row, i) => i ? ["\n", row] : [row]), cursor);
-      pre.scrollTop = pre.scrollLeft = 0;
-    }
-    return { setExample, reset };
   }
+  const scenePlayer = runner("scene"), progPlayer = runner("prog");
 
-  const dialoguePlayer = samplePlayer("sc");
-  const compilerPlayer = samplePlayer("fc");
-  window.addEventListener("pagehide", stopAudio);
-
-  function renderCompiler() {
-    const p = PROGRAMS[state.prog] || PROGRAMS.server;
-    $("#fc-cmd").textContent = p.cmd;
-    $("#fc-src-name").textContent = p.name;
-    $("#fc-src-meta").textContent = p.meta;
-    compilerPlayer.setExample((state.prog === "tier" ? "task_tier" : state.prog) + ".fari");
-    $$("#fc-prog-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.prog === state.prog)));
-    const output = p[state.out] ? state.out : "gopkg";
-    $$("#fc-out-seg button").forEach(b => {
-      b.hidden = !p[b.dataset.out];
-      b.setAttribute("aria-pressed", String(b.dataset.out === output));
-    });
-
-    const area = $("#fc-out-area");
-    const mBtn = $("#fc-mismatch-btn");
-    if (output === "parity") {
-      mBtn.hidden = false;
-      mBtn.textContent = state.mismatch ? "Restore match" : "Simulate mismatch";
-      const diffIdx = Math.min(3, p.parity.length - 1);
-      const rows = p.parity.map(([lbl, g, r], idx) => {
-        const diff = state.mismatch && idx === diffIdx;
-        const rVal = diff ? '"<diverged>"' : r;
-        const stTxt = diff ? "DIFF ✕" : "MATCH ✓";
-        return `<div class="parity-row${diff ? " is-diff" : ""}">
-          <span class="p-lbl">${lbl}</span>
-          <span>Go: ${g}</span>
-          <span>Rust: ${rVal}</span>
-          <span class="p-st">${stTxt}</span>
-        </div>`;
-      }).join("");
-      const verdict = state.mismatch
-        ? '<div class="parity-verdict is-diff">exit 1 · dual-run divergence · output withheld · no writes committed</div>'
-        : '<div class="parity-verdict">exit 0 · Go ≡ Rust · ready to publish single result</div>';
-      area.innerHTML = `<div class="parity">${rows}${verdict}</div>`;
-      $("#fc-outcome-text").innerHTML = state.mismatch ? p.outcomeDiff : p.outcomeOk;
-    } else {
-      mBtn.hidden = true;
-      area.innerHTML = `<pre class="code-pre">${p[output]}</pre>`;
-      $("#fc-outcome-text").innerHTML = p.outcomeOk;
-    }
+  /* ---- look inside one message ---- */
+  const wire = $("#wire");
+  let original = "";
+  const CHECKS = [
+    [/invalid envelope/, "This isn’t readable as a Fari message any more."],
+    [/noncanonical/, "Same meaning, different spelling. Fari allows one spelling only, so nobody can slip in a second version."],
+    [/sender or sequence/, "The place in line or the sender is wrong, so it can’t be the next message."],
+    [/commitment or signature/, "The signature doesn’t fit these contents. Something changed after it was signed."],
+    [/./, "The grammar refuses it before anyone looks at the signature."]
+  ];
+  // Rebuild the call up to this message, then open the text in the box as the next one.
+  async function verify(text) {
+    const step = SCENES[state.sc].steps[state.n], call = CALLS[step.call];
+    const copy = await FariVerify.replica(call);
+    for (let i = 0; i < step.i; i++) await copy.open(JSON.stringify(call.turns[i].envelope));
+    return copy.open(text);
   }
-
-  function renderEngraving() {
-    const svg = $("#engraving");
-    if (!svg) return;
-    let g1 = "", g2 = "";
-    for (let i = 0; i < 20; i++) {
-      const r = 128 - i * 4.9;
-      const dx = i * 2.1;
-      const op = (0.16 + (i === 0 || i === 19 ? 0.55 : (i % 4 === 0 ? 0.24 : 0.08))).toFixed(2);
-      const sw = i === 0 ? 1.4 : 0.9;
-      g1 += `<circle cx="${182 + dx}" cy="155" r="${r.toFixed(1)}" opacity="${op}" stroke-width="${sw}"/>`;
-      g2 += `<circle cx="${330 - dx}" cy="155" r="${r.toFixed(1)}" opacity="${op}" stroke-width="${sw}"/>`;
-    }
-    svg.innerHTML = `<g style="color:var(--accent);">${g1}</g><g style="color:var(--voice-b);opacity:.85;">${g2}</g>`;
+  async function renderInspector() {
+    const f = frameOf(state.sc, state.n), scene = SCENES[state.sc], at = pointsAt(state.sc, state.n), words = wordsOf(state.sc, f);
+    const { step, id, root, ...envelope } = f;
+    original = JSON.stringify(envelope);
+    wire.value = original;
+    $("#ins-pick").innerHTML = scene.steps.map((_, i) => `<button type="button" class="chip" data-n="${i}" aria-pressed="${i === state.n}">F${i + 1}<span class="vh"> of ${scene.name}</span></button>`).join("");
+    $("#ins-name").textContent = `${scene.name}, message ${state.n + 1} of ${scene.steps.length}`;
+    $("#ins-back").href = `#dialogue/${state.sc}/${state.n + 1}`;
+    $("#ins-parts").innerHTML = [
+      ["from", `Who said it. ${f.from === "a" ? scene.names.a : step.who || scene.names.b} is ${f.from}.`, f.from],
+      ["tokens", words ? `The words “${escapeText(words)}”, spelled out.` : f.tokens.length ? "The notes." : "Empty. This message only points.", f.tokens.length + " in all"],
+      ["kind", RULES[f.kind].replace(/^./, c => c.toUpperCase()), f.kind],
+      ["reply_to", at ? `Points at F${at} by its fingerprint.` : "Not there, because it answers nothing.", f.reply_to || "none"],
+      ["salt", "Sixteen random bytes, so two equal messages never look equal from outside.", f.salt],
+      ["seq", "Its place in line. Nothing can be dropped or shuffled.", f.seq],
+      ["sig", "The sender’s signature over everything above, and over everything said before it.", f.sig]
+    ].map(([k, t, v]) => `<div><dt>${k}</dt><dd>${t}<code>${v}</code></dd></div>`).join("");
+    $("#ins-id").textContent = id;
+    $("#ins-root").textContent = root;
+    say("Change something in the box, then check it.", "");
   }
-
-  function renderGuide() {
-    $("#folio-label").textContent = `Step 0${state.ch + 1} of 03`;
-    $$("#chapters button").forEach(b => b.setAttribute("aria-pressed", String(Number(b.dataset.ch) === state.ch)));
-    $$(".ch-body article").forEach(a => { a.hidden = Number(a.dataset.chapter) !== state.ch; });
+  function say(text, tone, code) {
+    const out = $("#ins-msg");
+    out.className = "big " + tone;
+    out.textContent = text;
+    $("#ins-code").textContent = code || "";
   }
-
-  function syncHash() {
-    let target = `#${state.route}`;
-    if (state.route === "dialogue" || state.route === "inspector") {
-      target = `#${state.route}/${state.sc}/${state.step + 1}`;
-    } else if (state.route === "faric" && state.prog !== "server") {
-      target = `#faric/${state.prog}`;
-    } else if (state.route === "guide" && state.ch > 0) {
-      target = `#guide/0${state.ch + 1}`;
-    }
-    if (location.hash !== target) {
-      history.replaceState(null, "", target);
-    }
-  }
-
-  function showRoute(route, moveFocus) {
-    stopAudio();
-    if (!ROUTES.includes(route)) route = "dialogue";
-    state.route = route;
-    document.body.dataset.page = route;
-    ROUTES.forEach(id => {
-      const el = $("#" + id);
-      if (el) el.hidden = id !== route;
-    });
-    $$("[data-nav]").forEach(a => {
-      if (a.dataset.nav === route) a.setAttribute("aria-current", "page");
-      else a.removeAttribute("aria-current");
-    });
-    if (moveFocus) {
-      window.scrollTo({ top: 0, behavior: "instant" });
-      const h1 = $(`#${route} h1`);
-      if (h1) h1.focus({ preventScroll: true });
-    }
-  }
-
-  function focusMain() {
-    const main = $("#main");
-    main.focus({ preventScroll: true });
-    main.scrollIntoView({ block: "start" });
-  }
-
-  $(".skip").addEventListener("click", e => {
-    e.preventDefault();
-    focusMain();
-  });
-
-  function applyHash(moveFocus) {
-    const raw = (location.hash || "").replace(/^#/, "");
-    if (raw === "main") {
-      showRoute(state.route, false);
-      focusMain();
-      return;
-    }
-    if (!raw) {
-      showRoute("dialogue", moveFocus);
-      renderDialogue();
-      renderInspector();
-      return;
-    }
-    const parts = raw.split("/").filter(Boolean);
-    const route = ROUTES.includes(parts[0]) ? parts[0] : "dialogue";
-    if ((route === "dialogue" || route === "inspector") && Object.hasOwn(SCENARIOS, parts[1])) {
-      state.sc = parts[1];
-      const n = parseInt(parts[2], 10);
-      if (!Number.isNaN(n) && n >= 1 && n <= SCENARIOS[state.sc].steps.length) {
-        state.step = n - 1;
-      } else {
-        state.step = SCENARIOS[state.sc].defaultStep;
-      }
-      renderDialogue();
-      renderInspector();
-    } else if (route === "faric" && Object.hasOwn(PROGRAMS, parts[1])) {
-      state.prog = parts[1];
-      state.mismatch = false;
-      renderCompiler();
-    } else if (route === "guide" && parts[1]) {
-      const n = parseInt(parts[1], 10);
-      if (!Number.isNaN(n) && n >= 1 && n <= 3) {
-        state.ch = n - 1;
-        renderGuide();
-      }
-    }
-    showRoute(route, moveFocus);
-  }
-
-  // Copy setup brief with clipboard fallback to inline textarea
-  async function copyBrief(e) {
-    e.preventDefault();
-    const ta = $("#agent-instructions");
-    const text = ta ? ta.value : "";
-    if (!text) {
-      window.location.href = "/agents.md";
-      return;
-    }
+  async function check() {
+    const text = wire.value;
+    say("Checking…", "");
     try {
-      await navigator.clipboard.writeText(text);
-      notify("Setup brief copied — paste into your agent.");
-    } catch {
-      ta.hidden = false;
-      ta.focus();
-      ta.select();
-      notify("Clipboard unavailable — copy the setup brief below.");
+      const got = await verify(text);
+      if (wire.value !== text) return;
+      const f = frameOf(state.sc, state.n);
+      if (got.id === f.id && got.root === f.root) say("It’s good. The signature fits, and so does its place in the conversation.", "good", "root " + got.root);
+      else say("The signature fits a different message.", "bad");
+    } catch (error) {
+      if (wire.value !== text) return;
+      if (error.message === "unsupported" || !window.crypto?.subtle) {
+        say(text === original ? "Every byte matches the recording. This browser can’t check the signature itself." : "This is no longer the recorded message. This browser can’t check the signature itself.", text === original ? "good" : "bad");
+      } else say(CHECKS.find(([re]) => re.test(error.message))[1], "bad", error.message);
     }
   }
-
-  $$("[data-brief]").forEach(el => el.addEventListener("click", copyBrief));
-  $$("[data-copy-cmd]").forEach(btn => btn.addEventListener("click", async () => {
-    const code = btn.parentElement.querySelector("code");
-    if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code.textContent);
-      notify("Copied to clipboard.");
-    } catch {
-      notify("Select the command to copy.");
-    }
-  }));
-
-  $$("#sc-seg button").forEach(b => b.addEventListener("click", () => {
-    stopAudio();
-    state.sc = b.dataset.sc;
-    state.step = SCENARIOS[state.sc].defaultStep;
-    renderDialogue();
-    renderInspector();
-    syncHash();
-  }));
-
-  $("#ins-verify-btn").addEventListener("click", async () => {
-    const val = $("#ins-env").value;
-    const msg = $("#ins-check-msg");
-    if (val === canonicalEnv) {
-      msg.textContent = "Exact byte match with the example.";
-      msg.className = "check-status ok";
-      return;
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(val);
-    } catch {
-      msg.textContent = "Invalid JSON. Check quotes and punctuation.";
-      msg.className = "check-status bad";
-      return;
-    }
-    const remarshaled = JSON.stringify(parsed);
-    const snapshot = canonicalEnv;
-    const h = await sha256Hex(val);
-    if (snapshot !== canonicalEnv || val !== $("#ins-env").value) return;
-    const suffix = h ? ` (SHA-256 ${h.slice(0, 12)}…)` : "";
-    if (remarshaled !== val) {
-      msg.textContent = `Different JSON spelling${suffix}. Check whitespace and escaping.`;
-      msg.className = "check-status bad";
-    } else {
-      msg.textContent = `The content or key order changed${suffix}.`;
-      msg.className = "check-status bad";
-    }
+  $("#ins-pick").addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    hush();
+    goTo(state.sc, +b.dataset.n, false);
+    address(`#inspector/${state.sc}/${state.n + 1}`);
+    $(`#ins-pick [data-n="${state.n}"]`).focus({ preventScroll: true });
   });
-
-  $("#ins-reset-btn").addEventListener("click", () => {
-    $("#ins-env").value = canonicalEnv;
-    const msg = $("#ins-check-msg");
-    msg.textContent = "Original example restored.";
-    msg.className = "check-status";
+  $("#ins-check").addEventListener("click", check);
+  $("#ins-reset").addEventListener("click", () => { wire.value = original; check(); });
+  $("#ins-note").addEventListener("click", () => {
+    const f = JSON.parse(original);
+    if (f.tokens.length) f.tokens[0] = f.tokens[0] === 1 ? 2 : f.tokens[0] ^ 1; else f.tokens = [1];
+    wire.value = JSON.stringify(f);
+    check();
   });
+  $("#ins-space").addEventListener("click", () => { wire.value = original.replace(",", ", "); check(); });
 
-  $("#play-step-btn").addEventListener("click", () => {
-    if ($("#play-step-btn span").textContent === "Stop") { stopAudio(); return; }
-    stopAudio();
-    if (!ensureAudio()) return;
-    const st = SCENARIOS[state.sc].steps[state.step];
-    if (st.tokens.length === 0) {
-      notify("This frame has no payload symbols to preview.");
-      return;
+  /* ---- what faric makes ---- */
+  const PROGRAMS = {
+    "server": {
+      "name": "server.fari",
+      "file": "server.fari",
+      "say": "Say hello, check that it was heard, then put it on a web page.",
+      "outs": [
+        {
+          "id": "go",
+          "label": "Go",
+          "code": "// Code generated by faric from Fari source 1. DO NOT EDIT.\n// Source SHA256: f7f088ee93b9401be8d1e54693119a6d0313461310e8c6cc8f37906cba87d19b\n\npackage greeting\n\nimport \"errors\"\n\n// Hello evaluates a Fari program locally. A nil input uses the source default.\nfunc Hello(input []uint16) (string, error) {\n    if input != nil {\n        return \"\", errors.New(\"program does not declare input\")\n    }\n    return \"Hello, world!\", nil\n}",
+          "cmd": "faric go -package greeting -func Hello -route / server.fari",
+          "note": "The whole file. The compiler worked out the answer in advance, so the function only has to return it. It uses nothing outside Go’s standard library."
+        },
+        {
+          "id": "rust",
+          "label": "Rust",
+          "code": "let v_hello = s.send(2, \"hello\", \"a\", \"say\", &[4, 8, 6, 5, 6, 12, 6, 12, 6, 15, 2, 12, 2, 0, 7, 7, 6, 15, 7, 2, 6, 12, 6, 4, 2, 1], \"\")?;\nlet v_heard = s.send(3, \"heard\", \"b\", \"echo\", &v_hello.tokens, &v_hello.id)?;\nif !(v_heard.tokens == v_hello.tokens) {\n    return s.fail(4, \"expect heard == hello\");\n}\ndrop(v_hello);\ns.serve(5, \"/\", &v_heard.tokens)?;\ndrop(v_heard);\nOk(())",
+          "cmd": "faric rust server.fari",
+          "note": "Part of a longer file. This version sends both messages, signs them and compares them while it runs."
+        },
+        {
+          "id": "python",
+          "label": "Python",
+          "code": "v_hello = (4, 8, 6, 5, 6, 12, 6, 12, 6, 15, 2, 12, 2, 0, 7, 7, 6, 15, 7, 2, 6, 12, 6, 4, 2, 1)\n_last = v_hello\nv_heard = v_hello\n_last = v_heard\nif not ((v_heard == v_hello)):\n    raise FariRuntimeError(\"line 4: expect failed\")\nif \"/\" in _routes:\n    raise FariRuntimeError(\"line 5: duplicate route /\")\nif len(v_heard) == 0:\n    raise FariRuntimeError(\"line 5: serve requires nonempty payload at /\")\n_rt_1 = _f2_decode_text(v_heard)\n_routes[\"/\"] = _rt_1",
+          "cmd": "faric python server.fari",
+          "note": "Part of a longer file. The words travel as notes until the last step. The numbers are the notes for “Hello, world!”."
+        },
+        {
+          "id": "run",
+          "label": "What it does",
+          "code": " 1  a  hello      <say><04><08><06><05><06><12><06><12><06><15><02><12><02><00><07><07><06><15><07><02><06><12><06><04><02><01>\n 2  b  heard      <echo><04><08><06><05><06><12><06><12><06><15><02><12><02><00><07><07><06><15><07><02><06><12><06><04><02><01>\n2 verified frames  root 40e677da1947a1e32b4e291af49b37bf1efa66364f8a5679328e1dfe7e16e10d\n{\"/\":\"Hello, world!\\n\"}",
+          "cmd": "faric run server.fari -plan",
+          "note": "Go and Rust each run the whole program. The page goes up only if every message matches. Each run makes new keys, so the long number at the end is different every time."
+        },
+        {
+          "id": "differ",
+          "label": "If they disagree",
+          "code": "if x.StreamVersion != y.StreamVersion || x.Seq != y.Seq || x.Line != y.Line || x.Name != y.Name || x.From != y.From || x.Kind != y.Kind ||\n    x.parent != y.parent || !slices.Equal(x.Tokens, y.Tokens) {\n    return fmt.Errorf(\"Go and Rust disagree at frame %d (Go line %d, Rust line %d)\", i+1, x.Line, y.Line)\n}",
+          "cmd": "faric run server.fari",
+          "note": "Then nothing is published, and this is the message you get. The lines are from <a href=\"https://github.com/WillBeebe/fari/blob/v5.0.0/wire/internal/compare/compare.go\">compare.go</a>, which checks the two runs against each other."
+        }
+      ]
+    },
+    "snapshot": {
+      "name": "snapshot.fari",
+      "file": "snapshot.fari",
+      "say": "Should the app save only the rows that changed, or everything? Three notes answer three yes-or-no questions.",
+      "outs": [
+        {
+          "id": "go",
+          "label": "Go",
+          "code": "func Snapshot(input []uint16) (string, error) {\n    if input == nil {\n        input = fari_Snapshot_lit0\n    }\n    if len(input) == 0 || len(input) > 256 {\n        return \"\", errors.New(\"expected 1 to 256 input symbols\")\n    }\n    for _, symbol := range input {\n        if symbol > 15 {\n            return \"\", errors.New(\"input symbol outside 00-15\")\n        }\n    }\n    if slices.Equal(input, fari_Snapshot_lit0) {\n        return \"rows\", nil\n    } else {\n        return \"full\", nil\n    }\n}",
+          "cmd": "faric go -package swarm -func Snapshot -route /snapshot snapshot.fari",
+          "note": "It checks what it was given before it decides anything."
+        },
+        {
+          "id": "python",
+          "label": "Python",
+          "code": "v_request = v_input\n_last = v_request\nv_eligible = (8, 10, 5)\n_last = v_eligible\nif (v_request == v_eligible):\n    v_choice = (7, 2, 6, 15, 7, 7, 7, 3)\n    _last = v_choice\n    if \"/snapshot\" in _routes:\n        raise FariRuntimeError(\"line 11: duplicate route /snapshot\")\n    if len(v_choice) == 0:\n        raise FariRuntimeError(\"line 11: serve requires nonempty payload at /snapshot\")\n    _rt_1 = _f2_decode_text(v_choice)\n    _routes[\"/snapshot\"] = _rt_1",
+          "cmd": "faric python snapshot.fari",
+          "note": "Part of a longer file. The eight notes spell “rows”."
+        },
+        {
+          "id": "run",
+          "label": "What it does",
+          "code": " 1  a  request    <say><08><10><05>\n 2  b  eligible   <echo><08><10><05>\n 3  a  choice     <refer><07><02><06><15><07><07><07><03>\n3 verified frames  root 590f77bd3cdcbf63fb8ae69d6596d8f158b2f52042cd06e6b58169f98a340931\n{\"/snapshot\":\"rows\\n\"}",
+          "cmd": "faric run snapshot.fari -plan",
+          "note": "Go and Rust agreed on all three messages."
+        }
+      ]
+    },
+    "tier": {
+      "name": "task_tier.fari",
+      "file": "task_tier.fari",
+      "say": "How big a model does this job need? The first line that fits decides.",
+      "outs": [
+        {
+          "id": "go",
+          "label": "Go",
+          "code": "var l_chosen_5 string\nif fari_ClassifyTier_has_critical_words(in.Name) {\n    l_chosen_5 = \"critical\"\n} else if strings.Contains(in.Purpose, \"race condition\") || strings.Contains(in.Purpose, \"breaking change\") {\n    l_chosen_5 = \"critical\"\n} else if in.Paths >= uint64(10) {\n    l_chosen_5 = \"complex\"\n} else if fari_ClassifyTier_has_lite_words(in.Name) && in.Paths <= uint64(3) && (len(in_read_only_3) == 1 && in_read_only_3[0] == 1) {\n    l_chosen_5 = \"trivial\"\n} else {\n    l_chosen_5 = \"standard\"\n}",
+          "cmd": "faric go -package routing -func ClassifyTier -route /tier task_tier.fari",
+          "note": "The table became plain comparisons, in the same order."
+        },
+        {
+          "id": "python",
+          "label": "Python",
+          "code": "if not _mm_5 and (_f2_set_match(\"in\", _f2_decode_text(_mc_1), _F2_SET_TUP_critical_words, _F2_SET_FS_critical_words)):\n    v_chosen = (6, 3, 7, 2, 6, 9, 7, 4, 6, 9, 6, 3, 6, 1, 6, 12)\n    _mm_5 = True",
+          "cmd": "faric python task_tier.fari",
+          "note": "One row of the table. The other four look the same."
+        },
+        {
+          "id": "run",
+          "label": "What it does",
+          "code": " 1  a  answer     <say><07><03><07><04><06><01><06><14><06><04><06><01><07><02><06><04>\n1 verified frames  root fb97137a00bbd3036619d49ce36193fc42379ad50b5c0ff27aab52ce5594af46\n{\"/tier\":\"standard\\n\"}",
+          "cmd": "faric run -target go task_tier.fari -plan",
+          "note": "With nothing filled in, the job is “standard”. The two-way check only covers simpler programs, so this one runs once, in Go."
+        }
+      ]
+    },
+    "ladder": {
+      "name": "ladder.fari",
+      "file": "ladder.fari",
+      "say": "Walk down a list of models until one is allowed and working. A person is the last resort.",
+      "outs": [
+        {
+          "id": "go",
+          "label": "Go",
+          "code": "func fari_Pick_ref_pick_first_s(depth int, p_candidates string) (string, error) {\n    if depth > 16 {\n        return \"\", errors.New(\"refrain pick_first exceeded depth 16\")\n    }\n    l_head_6 := fari_Pick_firstOfStr(p_candidates)\n    _ = l_head_6\n    if len(l_head_6) == 0 {\n        return \"\", nil\n    }\n    if fari_Pick_has_allowed(l_head_6) && !fari_Pick_has_unavailable(l_head_6) {\n        return l_head_6, nil\n    }\n    rv_7, re_8 := fari_Pick_ref_pick_first_s(depth+1, fari_Pick_afterStr(p_candidates))\n    if re_8 != nil {\n        return \"\", re_8\n    }\n    return rv_7, nil\n}",
+          "cmd": "faric go -package routing -func Pick ladder.fari",
+          "note": "It may call itself 16 times and no more. That limit comes from the program."
+        },
+        {
+          "id": "python",
+          "label": "Python",
+          "code": "def _f2_ref_pick_first(v_candidates: tuple[int, ...], _depth: int = 0) -> tuple[int, ...]:\n    if _depth > 16:\n        raise FariRuntimeError(\"refrain depth exceeded\")\n    _last: tuple[int, ...] = ()\n    _streams: dict[str, list[int]] = {}\n    v_head = _f2_encode_ascii_raw(_f2_first_of(_f2_decode_text(v_candidates)))\n    if (len(v_head) == 0):\n        return ()\n    if ((_f2_set_match(\"in\", _f2_decode_text(v_head), _F2_SET_TUP_allowed, _F2_SET_FS_allowed)) and ((not (_f2_set_match(\"in\", _f2_decode_text(v_head), _F2_SET_TUP_unavailable, _F2_SET_FS_unavailable))))):\n        return v_head\n    return _f2_ref_pick_first(_f2_encode_ascii_raw(_f2_after(_f2_decode_text(v_candidates))), _depth + 1)",
+          "cmd": "faric python ladder.fari",
+          "note": "The same walk, with the same limit."
+        },
+        {
+          "id": "run",
+          "label": "What it does",
+          "code": "ruling: grant value=\"tier-b\" reason=\"first eligible candidate\"\nrecourse: [\"tier-b\" \"human-review\"]",
+          "cmd": "faric run -target go ladder.fari -text",
+          "note": "It skips the two broken models. The reason comes with the answer, and so does who to ask next."
+        }
+      ]
+    },
+    "migrate": {
+      "name": "migrate.fari",
+      "file": "migrate.fari",
+      "say": "Move a busy agent to another machine without losing its messages.",
+      "outs": [
+        {
+          "id": "go",
+          "label": "Go",
+          "code": "if err := s.Control(\"pause\", \"relay\", \"\", 0); err != nil {\n    return err\n}\nif err := s.Send(\"caller_a\", \"relay\", \"east\", \"say\", \"\", fari_lit0); err != nil {\n    return err\n}\nif err := s.Send(\"caller_b\", \"relay\", \"west\", \"say\", \"\", fari_lit1); err != nil {\n    return err\n}\nif err := s.Send(\"caller_a\", \"caller_b\", \"aside\", \"say\", \"\", fari_lit2); err != nil {\n    return err\n}\nif _, err := s.Await(\"aside\"); err != nil {\n    return err\n}\nif err := s.Control(\"migrate\", \"relay\", \"node_b\", 0); err != nil {\n    return err\n}\nif _, err := s.Await(\"west\"); err != nil {\n    return err\n}\nif _, err := s.Await(\"east\"); err != nil {\n    return err\n}",
+          "cmd": "faric go migrate.fari",
+          "note": "Pause, take two messages, move, then answer both from the new home."
+        },
+        {
+          "id": "rust",
+          "label": "Rust",
+          "code": "s.control(\"pause\",\"relay\",\"\",0)?;\ns.send(\"caller_a\",\"relay\",\"east\",\"say\",\"\",&[6, 4, 6, 1, 7, 7, 6, 14])?;\ns.send(\"caller_b\",\"relay\",\"west\",\"say\",\"\",&[6, 4, 7, 5, 7, 3, 6, 11])?;\ns.send(\"caller_a\",\"caller_b\",\"aside\",\"say\",\"\",&[7, 3, 7, 4, 6, 9, 6, 12, 6, 12, 2, 0, 6, 8, 6, 5, 7, 2, 6, 5])?;\ns.wait(\"aside\")?;\ns.control(\"migrate\",\"relay\",\"node_b\",0)?;\ns.wait(\"west\")?;\ns.wait(\"east\")?;",
+          "cmd": "faric rust migrate.fari",
+          "note": "The same eight steps in Rust."
+        },
+        {
+          "id": "run",
+          "label": "What it does",
+          "code": "still here\nstill here\ndusk\ndusk\ndawn\ndawn",
+          "cmd": "faric run -target go local.fari -mailbox box -peer local=loopback -text",
+          "note": "A rehearsal on one machine, with node_b swapped for a second copy next door. Both waiting messages are answered after the move."
+        }
+      ]
+    },
+    "caption": {
+      "name": "caption.fari",
+      "source": "fari 5\n\n# One signed 20 ms block and a revisable description of it.\nexport conversation caption_check\n    window pts audience reader events 2 bytes 1024 deadline 2000 ms\n    track speech PCM<16000,1,320> count 1 from comlink clock pcm read reader\n    track caption Utf8<0,16> count 1 from prompt clock pts read reader\n    map pcm to pts error 0 ms\n    join speech to caption unique\n    measure level = amplitude speech 0\n    measure cue = text caption 0\n    preview answer\n    final answer after all\nend\n\ndecision answer\n    let loud = level >= 128\n    return match cue\n        \"loud\"  -> if loud then Yes else No\n        \"quiet\" -> if loud then No else Yes\n        _       -> Abstain\n    end\nend",
+      "still": true,
+      "say": "Does the caption match the sound? This one is Fari 5, and it needs version 5 of the compiler.",
+      "outs": [
+        {
+          "id": "go",
+          "label": "Go",
+          "code": "func Answer(level uint64, cue string) (Verdict, error) {\n    if uint64(len(cue)) > 16 {\n        return 0, fmt.Errorf(\"length %d outside [0,16]\", len(cue))\n    }\n    if !utf8.ValidString(cue) {\n        return 0, errors.New(\"invalid UTF-8 string\")\n    }\n    loud := (level >= 128)\n    _ = loud\n    f4v5 := cue\n    _ = f4v5\n    var f4v6 Verdict\n    f4v7 := false\n    if !f4v7 {\n        if f4v5 == \"loud\" {\n            var f4v8 Verdict\n            if loud {\n                f4v8 = VerdictYes\n            } else {\n                f4v8 = VerdictNo\n            }\n            f4v6 = f4v8\n            f4v7 = true\n        }\n    …",
+          "cmd": "faric go -package caption caption.fari",
+          "note": "The start of the decision. The rest of the 621 lines keep track of clocks, limits and corrections."
+        },
+        {
+          "id": "erlang",
+          "label": "Erlang",
+          "code": "f_answer(_V1_level, _V2_cue) ->\n    begin\n    _V3_loud = (_V1_level >= 128),\n    case {_V2_cue} of\n        {<<\"loud\">>} -> case _V3_loud of true -> 'Yes'; false -> 'No' end;\n        {<<\"quiet\">>} -> case _V3_loud of true -> 'No'; false -> 'Yes' end;\n        {_} -> 'Abstain'\n    end\n    end.",
+          "cmd": "faric erlang caption.fari",
+          "note": "The same decision for Erlang. The file around it is an actor that a supervisor can restart."
+        }
+      ]
     }
-    $("#play-step-btn span").textContent = "Stop";
-    const now = audioCtx.currentTime + 0.04;
-    st.tokens.forEach((sym, i) => {
-      playToken(sym, st, now + i * BEAT_MS / 1000);
-      playTimers.push(setTimeout(() => {
-        $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
-        const el = $(`.g-tok[data-tidx="${i}"]`);
-        if (el) el.classList.add("is-playing");
-      }, 40 + i * BEAT_MS));
-    });
-    playTimers.push(setTimeout(stopAudio, st.tokens.length * BEAT_MS + 260));
-  });
-
-  $("#play-all-btn").addEventListener("click", () => {
-    if ($("#play-all-btn span").textContent === "Stop") { stopAudio(); return; }
-    stopAudio();
-    if (!ensureAudio()) return;
-    const sc = SCENARIOS[state.sc];
-    $("#play-all-btn span").textContent = "Stop";
-    let offsetMs = 0;
-    const base = audioCtx.currentTime + 0.05;
-    sc.steps.forEach((st, sIdx) => {
-      playTimers.push(setTimeout(() => {
-        state.step = sIdx;
-        renderDialogue();
-        renderInspector();
-        syncHash();
-        $("#play-all-btn span").textContent = "Stop";
-      }, offsetMs));
-      const playToks = (st.kind === "cancel" || st.kind === "part") ? [] : st.tokens;
-      if (playToks.length === 0) {
-        offsetMs += 520;
-      } else {
-        playToks.forEach((sym, tIdx) => {
-          playToken(sym, st, base + (offsetMs + tIdx * BEAT_MS) / 1000);
-          playTimers.push(setTimeout(() => {
-            $$(".g-tok.is-playing").forEach(el => el.classList.remove("is-playing"));
-            const el = $(`.g-tok[data-tidx="${tIdx}"]`);
-            if (el) el.classList.add("is-playing");
-          }, 50 + offsetMs + tIdx * BEAT_MS));
-        });
-        offsetMs += (playToks.length + 1) * BEAT_MS;
-      }
-    });
-    playTimers.push(setTimeout(stopAudio, offsetMs + 150));
-  });
-
-  $$("#fc-prog-seg button").forEach(b => b.addEventListener("click", () => {
-    stopAudio();
+  };
+  function renderProgram() {
+    const p = PROGRAMS[state.prog];
+    if (!p.outs.some(o => o.id === state.out)) state.out = p.outs[0].id;
+    const out = p.outs.find(o => o.id === state.out);
+    press($$("#progs button"), b => b.dataset.prog === state.prog);
+    $("#prog-say").textContent = p.say;
+    $("#prog-name").textContent = p.name;
+    progPlayer.set(p.file, p.source, p.still);
+    $("#outs").innerHTML = p.outs.map(o => `<button type="button" class="chip" data-out="${o.id}" aria-pressed="${o.id === state.out}">${o.label}</button>`).join("");
+    $("#out-code").textContent = out.code;
+    $("#out-note").innerHTML = out.note;
+    $("#out-cmd").textContent = out.cmd;
+  }
+  $$("#progs button").forEach(b => b.addEventListener("click", () => {
+    hush();
     state.prog = b.dataset.prog;
-    state.mismatch = false;
-    renderCompiler();
-    syncHash();
+    renderProgram();
+    address(state.prog === "server" ? "#faric" : "#faric/" + state.prog);
   }));
-  $$("#fc-out-seg button").forEach(b => b.addEventListener("click", () => {
+  $("#outs").addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (!b) return;
     state.out = b.dataset.out;
-    renderCompiler();
-  }));
-  $("#fc-mismatch-btn").addEventListener("click", () => {
-    state.mismatch = !state.mismatch;
-    renderCompiler();
+    renderProgram();
+    $(`#outs [data-out="${state.out}"]`).focus({ preventScroll: true });
   });
 
-  $$("#chapters button").forEach(b => b.addEventListener("click", () => {
-    state.ch = Number(b.dataset.ch);
-    renderGuide();
-    syncHash();
-  }));
-  $$("[data-ch-jump]").forEach(a => a.addEventListener("click", e => {
-    e.preventDefault();
-    state.ch = Number(a.dataset.chJump);
-    renderGuide();
-    syncHash();
-  }));
-
-  // Site theme toggle synced with Catena engineering pages (dark editorial default)
-  const themeBtn = $("#theme-toggle");
-  const THEME_KEY = "catena.siteTheme.v1";
-  const LEGACY_THEME_KEY = "fari-theme";
-  function applyTheme(mode) {
-    const next = mode === "light" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
-    if (themeBtn) {
-      themeBtn.setAttribute("aria-pressed", String(next === "light"));
-      themeBtn.textContent = next === "light" ? "Dark mode" : "Light mode";
+  /* ---- addresses other sites already link to ---- */
+  function route() {
+    const [page, name, n] = location.hash.slice(1).split("/");
+    if ((page === "dialogue" || page === "inspector") && Object.hasOwn(SCENES, name)) {
+      const k = Math.min(Math.max(parseInt(n, 10) || 1, 1), SCENES[name].steps.length) - 1;
+      hush();
+      goTo(name, k, false);
+    } else if (page === "faric" && Object.hasOwn(PROGRAMS, name)) {
+      state.prog = name;
+      renderProgram();
     }
+    const spot = page === "guide" && /^0?[1-4]$/.test(name || "") ? $("#guide-0" + (+name)) : name && document.getElementById(page);
+    if (spot) spot.scrollIntoView();
   }
-  let savedTheme = document.documentElement.getAttribute("data-theme") || "dark";
-  try {
-    const shared = localStorage.getItem(THEME_KEY);
-    if (shared === "light" || shared === "dark") {
-      savedTheme = shared;
-    } else {
-      const legacy = localStorage.getItem(LEGACY_THEME_KEY);
-      if (legacy === "light" || legacy === "dark") savedTheme = legacy;
-    }
-  } catch { /* ignore storage restriction */ }
-  applyTheme(savedTheme);
-  if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
-      const cur = document.documentElement.getAttribute("data-theme") || "dark";
-      const next = cur === "light" ? "dark" : "light";
-      applyTheme(next);
-      try {
-        localStorage.setItem(THEME_KEY, next);
-        localStorage.setItem(LEGACY_THEME_KEY, next);
-      } catch { /* ignore */ }
-    });
-  }
+  window.addEventListener("hashchange", route);
+  window.addEventListener("pagehide", () => { hush(); scenePlayer.reset(); progPlayer.reset(); });
 
-  window.addEventListener("hashchange", () => applyHash(true));
-
-  renderDialogue();
+  caption.replaceChildren(...caption.textContent.split("\n").map(FariSyntax.line).flatMap((row, i) => i ? ["\n", row] : [row]));
+  showEvent(5);
+  showDecision();
+  showRule();
+  renderChat();
   renderInspector();
-  renderCompiler();
-  renderEngraving();
-  renderGuide();
-  applyHash(false);
+  renderProgram();
+  if (location.hash) route();
 })();

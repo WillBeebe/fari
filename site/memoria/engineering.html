@@ -1,870 +1,254 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <title>Memoria Engineering Blueprints — DWG CAT-MEM-001..004 · Catena Ecosystem</title>
-  <meta name="description" content="Architectural blueprint schematics for Memoria: SHA-256 count banks and atomic publish, adaptive edge pruning (3B to 308.87M) and async neighborhood clocks, Fari 4 routing and precision policies, and Catena cross-repo advisory boundaries plus memoria-metrics-v1.">
-  <link rel="canonical" href="https://fari.fyi/memoria/engineering.html">
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="icon" type="image/png" sizes="128x128" href="./favicon.png">
-  <link rel="shortcut icon" href="./favicon.ico">
-  <link rel="stylesheet" href="./tokens.css">
-  <link rel="stylesheet" href="./shell.css">
-  <link rel="stylesheet" href="./blueprint.css">
-  <link rel="stylesheet" href="./style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memoria engineering: it can only touch the reflection</title>
+<meta name="description" content="Memoria engineering: the waterline authority boundary, count bank growth, sleeping observer ring, TurnLoop moon phases, Fari 4 routing predicates, limits, and all 22 verified source notes.">
+<meta name="theme-color" content="#0a1f6b">
+<link rel="canonical" href="https://fari.fyi/memoria/engineering.html">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fari.fyi/memoria/engineering.html">
+<meta property="og:title" content="Memoria engineering">
+<meta property="og:description" content="Memoria engineering: the waterline authority boundary, count bank growth, sleeping observer ring, TurnLoop moon phases, Fari 4 routing predicates, limits, and all 22 verified source notes.">
+<meta name="twitter:card" content="summary">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" href="./favicon.png" sizes="128x128">
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="stylesheet" href="./fonts.css">
+<link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./shell.css">
+<link rel="stylesheet" href="./blueprint.css">
+<link rel="stylesheet" href="./identity.css">
+<link rel="preload" href="./fonts/newsreader-italic.woff2" as="font" type="font/woff2" crossorigin>
 </head>
-<body data-root="." data-project="memoria" data-page="engineering" data-world="memoria" data-signature-theme="dark" data-world-mode="native">
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header data-catena-shell="header">
-    <nav data-page-nav>
-      <a href="#dwg-01">CAT-MEM-001</a>
-      <a href="#dwg-02">CAT-MEM-002</a>
-      <a href="#dwg-03">CAT-MEM-003</a>
-      <a href="#dwg-04">CAT-MEM-004</a>
-      <a href="#boundaries">Audit Caveats</a>
-    </nav>
-  </header>
-
-  <main id="main" class="eco-main">
-    <section class="hero" aria-labelledby="eng-title">
-      <div style="display:flex;align-items:center;gap:14px;margin-bottom:12px;">
-        <img src="./memoria.svg" width="54" height="54" alt="Memoria moonlit lake emblem" style="border-radius:14px;">
-        <div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;">
-            <span class="mm-pill">06 · MEMORIA CORE</span>
-            <span class="mm-pill is-sand">4 BLUEPRINT PLATES · DWG CAT-MEM-001..004</span>
-          </div>
-          <div class="mono" style="font-size:12px;color:var(--fg-dim);margin-top:4px;">Content-addressed count banks · Adaptive pruning · Fari 4 routing · Advisory boundary</div>
-        </div>
-      </div>
-      <h1 id="eng-title" class="mm-display" style="font-size:clamp(32px,4.2vw,52px);margin:4px 0 12px;">Memoria Engineering Blueprints</h1>
-      <p class="hero-lead">
-        Exploded architectural schematics of Catena’s core predictive memory engine — from immutable
-        <code>tell-abc-v1</code> SHA-256 count banks and atomic <code>.publishing</code> swaps to <code>3B &rarr; 308.87M</code>
-        adaptive edge pruning, Fari 4 routing/precision rules, and cross-repo advisory boundaries across Nectere,
-        Comlink, Cogitamus, and <code>memoria-metrics-v1</code>. Switch freely across Cyanotype 1954, Vellum Diazo,
-        Mechanics 1962, and Slate CAD.
-      </p>
-      <div class="hero-actions">
-        <a class="mm-btn is-primary" href="#dwg-01">Inspect Plates CAT-MEM-001..004</a>
-        <a class="mm-btn" href="./index.html#forecast-lab">Interactive Precision &amp; Tamper Lab</a>
-        <a class="mm-btn" href="./index.html">&larr; Memoria Overview</a>
-      </div>
-    </section>
-
-    <!-- ====================================================================== -->
-    <!-- DWG CAT-MEM-001: Count Bank, Atomic Publish & Pin-Only Reader          -->
-    <!-- ====================================================================== -->
-    <section class="section" id="dwg-01" aria-labelledby="dwg01-h">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Blueprint Plate 01 · Immutable Storage &amp; Content-Addressed Reader</div>
-          <h2 class="section-title mm-display" id="dwg01-h">DWG CAT-MEM-001 — SHA-256 Count Bank, Atomic Publish &amp; Pin-Only Reader</h2>
-          <p class="section-lead">
-            Strict single-pass <code>Contribution</code> decoding, <code>.publishing</code> directory lock +
-            <code>fsync</code> visibility point, and fail-closed <code>bank.Open</code> that never reads mutable
-            <code>&lt;room&gt;/current</code>.
-          </p>
-        </div>
-      </div>
-
-      <section class="bp-sheet" data-bp-id="cat-mem-001" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-001 Blueprint">
-        <div class="bp-toolbar">
-          <div class="bp-toolbar-group">
-            <span class="bp-plate-tag">PLATE 01</span>
-            <span class="bp-plate-title">CAT-MEM-001 · SHA-256 COUNT BANK &amp; PIN-ONLY READER</span>
-          </div>
-          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
-          <div class="bp-toolbar-group">
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
-            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
-            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
-            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
-            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
-          </div>
-        </div>
-
-        <div class="bp-viewport">
-          <div class="bp-stage">
-            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-001 SHA-256 Count Bank and Pin-Only Reader">
-              <defs>
-                <pattern id="mem1-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
-                </pattern>
-                <pattern id="mem1-hcross" width="10" height="10" patternUnits="userSpaceOnUse">
-                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke"/>
-                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.5"/>
-                </pattern>
-                <marker id="mem1-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
-                </marker>
-                <marker id="mem1-arr-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl"/>
-                </marker>
-                <marker id="mem1-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp"/>
-                </marker>
-              </defs>
-
-              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
-              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
-              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
-              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
-              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
-              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
-              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
-              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
-              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
-
-              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-001 · CONTENT-ADDRESSED COUNT BANK, ATOMIC PUBLISH &amp; PIN-ONLY READER</text>
-
-              <!-- 01 Learner Packet -->
-              <g data-callout="01"
-                 data-callout-title="01 · Bounded Discrete Learner Packet (bank/learn.go · packet.go)"
-                 data-callout-body="Each contributor records exactly 12 discrete outcomes over 9 contexts x 3 symbols (27 integer cells, sum == 12). Raw histories never leave the learner. Strict single-pass JSON decoding rejects duplicate keys, extra fields, missing fields, null counters, and malformed IDs."
-                 data-callout-cite="shared.fari · bank/learn.go · bank/packet.go"
-                 data-callout-badge="12 EVENTS / PKT">
-                <rect x="40" y="70" width="286" height="156" rx="4" class="bp-box-filled"/>
-                <rect x="40" y="70" width="286" height="26" rx="4" fill="url(#mem1-h45)"/>
-                <line x1="40" y1="96" x2="326" y2="96" class="bp-line"/>
-                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">LEARNER CONTRIBUTION PKT</text>
-                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">{schema, group, id, counts[27]}</text>
-                <text x="54" y="136" class="bp-text-sub" dominant-baseline="central">Index: (3*a + b)*3 + outcome</text>
-                <text x="54" y="156" class="bp-text-sub" dominant-baseline="central">sum(counts) == 12 per writer</text>
-                <text x="54" y="176" class="bp-text-sub" dominant-baseline="central">Rejects dup keys &amp; extra fields</text>
-                <text x="54" y="204" class="bp-text-stamp" dominant-baseline="central">ZERO RAW HISTORIES ON WIRE</text>
-                <g class="bp-callout-pin" transform="translate(310,83)"><circle r="10"/><text>1</text></g>
-              </g>
-
-              <line x1="326" y1="148" x2="378" y2="148" class="bp-wire-nc bp-flow" marker-end="url(#mem1-arr-nc)"/>
-              <text x="352" y="134" class="bp-text-dim" text-anchor="middle">Merge</text>
-
-              <!-- 02 Atomic Publisher -->
-              <g data-callout="02"
-                 data-callout-title="02 · Atomic Publisher &amp; Visibility Point (bank/publish.go)"
-                 data-callout-body="Acquires <room>/.publishing lock, checks expected == current ('memoria: stale base'), checks contributor IDs against sorted <base>.ids ('memoria: duplicate writer', max 1,000,000 writers), fsyncs <sha256>.ids and <sha256>.json, and only last atomically replaces <room>/current. Preview() hashes without disk writes."
-                 data-callout-cite="bank/publish.go · docs/advisory-boundary.md"
-                 data-callout-badge="FSYNC + RENAME">
-                <rect x="380" y="70" width="300" height="156" rx="4" class="bp-box-filled"/>
-                <rect x="380" y="70" width="300" height="26" rx="4" fill="url(#mem1-h45)"/>
-                <line x1="380" y1="96" x2="680" y2="96" class="bp-line"/>
-                <text x="394" y="83" class="bp-text-label" dominant-baseline="central">ATOMIC PUBLISHER (.PUBLISHING)</text>
-                <text x="394" y="116" class="bp-text-mono" dominant-baseline="central">1. Lock .publishing + check base</text>
-                <text x="394" y="136" class="bp-text-mono" dominant-baseline="central">2. Dedup writer IDs vs &lt;base&gt;.ids</text>
-                <text x="394" y="156" class="bp-text-mono" dominant-baseline="central">3. fsync(&lt;sha256&gt;.ids + .json)</text>
-                <text x="394" y="176" class="bp-text-mono" dominant-baseline="central">4. Atomic rename -&gt; current</text>
-                <text x="394" y="204" class="bp-text-stamp" dominant-baseline="central">STALE BASE &amp; DUP WRITER REJECTED</text>
-                <g class="bp-callout-pin" transform="translate(664,83)"><circle r="10"/><text>2</text></g>
-              </g>
-
-              <line x1="680" y1="148" x2="726" y2="148" class="bp-wire-cl bp-flow" marker-end="url(#mem1-arr-cl)"/>
-              <text x="703" y="134" class="bp-text-dim" text-anchor="middle">Store</text>
-
-              <!-- 03 Immutable Snapshot Object -->
-              <g data-callout="03"
-                 data-callout-title="03 · Content-Addressed Immutable Snapshot (tell-abc-v1)"
-                 data-callout-body="Stored at <room>/<64-hex-sha256>.json (<= 4,096 B) paired with <sha256>.ids. Binds schema hash to shared.fari, chains parent via previous, enforces 1 <= writers <= 1,000,000, cell bounds 0..12,000,000, and sum(counts) == 12 * writers."
-                 data-callout-cite="shared.fari · bank/reader.go"
-                 data-callout-badge="<= 4,096 B">
-                <rect x="728" y="70" width="272" height="156" rx="4" class="bp-box-cutaway"/>
-                <rect x="728" y="70" width="272" height="26" rx="4" fill="url(#mem1-h45)"/>
-                <line x1="728" y1="96" x2="1000" y2="96" class="bp-line"/>
-                <text x="742" y="83" class="bp-text-label" dominant-baseline="central">IMMUTABLE &lt;SHA256&gt;.JSON</text>
-                <text x="742" y="116" class="bp-text-mono" dominant-baseline="central">schema: tell-abc-v1-eaf8b3...</text>
-                <text x="742" y="136" class="bp-text-sub" dominant-baseline="central">previous: null | 64-hex parent</text>
-                <text x="742" y="156" class="bp-text-sub" dominant-baseline="central">registry: sha256(sorted .ids)</text>
-                <text x="742" y="176" class="bp-text-sub" dominant-baseline="central">sum(counts) == 12 * writers</text>
-                <text x="742" y="204" class="bp-text-stamp" dominant-baseline="central">IMMUTABLE · CONTENT-ADDRESSED</text>
-                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10"/><text>3</text></g>
-              </g>
-
-              <!-- Wire down from 03 -> 04 (Pin-Only Reader) & 05 (Tamper Reject) -->
-              <path d="M 864 226 L 864 252 L 265 252 L 265 278" class="bp-wire-nc bp-flow" marker-end="url(#mem1-arr-nc)"/>
-              <path d="M 864 252 L 765 252 L 765 278" class="bp-wire-stamp" marker-end="url(#mem1-arr-stamp)"/>
-              <rect x="444" y="243" width="176" height="18" class="bp-box-filled" stroke="none"/>
-              <text x="532" y="252" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">Design B: Pinned Read Only</text>
-
-              <!-- 04 Pin-Only Reader -->
-              <g data-callout="04"
-                 data-callout-title="04 · Independent Pin-Only Reader (bank.Open — Ignores current)"
-                 data-callout-body="bank.Open(fs, room, trustedPin) NEVER reads mutable <room>/current. Bounds file read via io.LimitReader(f, 4097), checks sha256(raw) == trustedPin, round-trips canonical json.Marshal(s) == raw, and computes unit-prior forecasts (count[k]+1)/(n+3) with nil on ties."
-                 data-callout-cite="bank/reader.go · docs/advisory-boundary.md"
-                 data-callout-badge="DESIGN B PIN">
-                <rect x="40" y="280" width="460" height="156" rx="4" class="bp-box-filled"/>
-                <rect x="40" y="280" width="460" height="26" rx="4" fill="url(#mem1-h45)"/>
-                <line x1="40" y1="306" x2="500" y2="306" class="bp-line"/>
-                <text x="54" y="293" class="bp-text-label" dominant-baseline="central">PIN-ONLY READER: BANK.OPEN(FS, ROOM, PIN)</text>
-                <text x="54" y="326" class="bp-text-mono" dominant-baseline="central">io.LimitReader(f, 4097) + sha256(raw) == pin</text>
-                <text x="54" y="346" class="bp-text-mono" dominant-baseline="central">bytes.Equal(json.Marshal(s), raw) canonical check</text>
-                <text x="54" y="366" class="bp-text-sub" dominant-baseline="central">Unit prior: P(k) = (count[k] + 1) / (evidence + 3)</text>
-                <text x="54" y="386" class="bp-text-sub" dominant-baseline="central">Safe under partial rollout &amp; failed retry races</text>
-                <text x="54" y="414" class="bp-text-stamp" dominant-baseline="central">ZERO FALLBACK TO MUTABLE CURRENT</text>
-                <g class="bp-callout-pin" transform="translate(484,293)"><circle r="10"/><text>4</text></g>
-              </g>
-
-              <!-- 05 Tamper / Tie Abstention Gate -->
-              <g data-callout="05"
-                 data-callout-title="05 · Fail-Closed Tamper, Size &amp; Tie Abstention Gate"
-                 data-callout-body="Any altered byte, >4,096 B file, noncanonical key order, wrong room, or wrong schema fails closed before returning counts. Unseen contexts or tied leaders return Prediction == nil (never silently defaulting to 'A'), preserving the caller's authoritative baseline."
-                 data-callout-cite="bank/reader.go · bank/precision.go"
-                 data-callout-badge="FAIL CLOSED">
-                <rect x="530" y="280" width="470" height="156" rx="4" class="bp-box-dashed"/>
-                <rect x="530" y="280" width="470" height="26" rx="4" fill="url(#mem1-hcross)"/>
-                <line x1="530" y1="306" x2="1000" y2="306" class="bp-line"/>
-                <text x="544" y="293" class="bp-text-label" dominant-baseline="central">TAMPER, NONCANONICAL &amp; TIE ABSTENTION</text>
-                <text x="544" y="326" class="bp-text-mono" dominant-baseline="central">Tamper / &gt;4 KiB -&gt; Err digest mismatch</text>
-                <text x="544" y="346" class="bp-text-mono" dominant-baseline="central">Unseen / Tie    -&gt; Forecast.Prediction = nil</text>
-                <text x="544" y="366" class="bp-text-sub" dominant-baseline="central">Never defaults to "A" · Never mutates room state</text>
-                <text x="544" y="386" class="bp-text-sub" dominant-baseline="central">Caller logs unavailable/abstain &amp; keeps baseline</text>
-                <text x="544" y="414" class="bp-text-stamp" dominant-baseline="central">SHA-256 CHECKS INTEGRITY, NOT TRUTH</text>
-                <g class="bp-callout-pin" transform="translate(984,293)"><circle r="10"/><text>5</text></g>
-              </g>
-
-              <!-- 06 Shared Experiment Catalog -->
-              <g data-callout="06"
-                 data-callout-title="06 · Cross-Repo Experiment Catalog (lessons/policy.fari)"
-                 data-callout-body="lessons.Check verifies primary study digests across Memoria, Cogitamus, and Nectere (lessons/records.json) and returns Withhold on missing/mismatched files, cross-room queries, or active holds. A passing benchmark never authorizes live production routing."
-                 data-callout-cite="lessons/catalog.go · lessons/policy.fari · lessons/records.json"
-                 data-callout-badge="LESSONS CHECK">
-                <rect x="40" y="468" width="960" height="108" rx="4" class="bp-box-accent"/>
-                <line x1="40" y1="494" x2="1000" y2="494" class="bp-line"/>
-                <text x="54" y="481" class="bp-text-label" dominant-baseline="central">SHARED EXPERIMENT MEMORY &amp; STUDY AUDIT (LESSONS/POLICY.FARI)</text>
-                <text x="54" y="516" class="bp-text-mono" dominant-baseline="central">make verify -&gt; verifies 416 snapshots, bank/publish/reader, routing tables &amp; lessons catalog</text>
-                <text x="54" y="538" class="bp-text-sub" dominant-baseline="central">Pure Go 1.26 stdlib (zero external deps in go.mod) · Go implementation pinned to Fari 4 sources</text>
-                <text x="54" y="560" class="bp-text-stamp" dominant-baseline="central">ZERO NETWORK · ZERO GPU · ZERO EXTERNAL DEPS</text>
-                <g class="bp-callout-pin" transform="translate(984,481)"><circle r="10"/><text>6</text></g>
-              </g>
-            </svg>
-          </div>
-        </div>
-
-        <div class="bp-callout-panel" aria-live="polite">
-          <span class="bp-callout-index" data-callout-out="index">01</span>
-          <div class="bp-callout-content">
-            <h4 data-callout-out="title">01 · Bounded Discrete Learner Packet (bank/learn.go · packet.go)</h4>
-            <p data-callout-out="body">Click any assembly above to inspect atomic publication, canonical JSON bounds, and pin-only verification.</p>
-          </div>
-          <div class="bp-callout-meta">
-            <span class="bp-callout-cite" data-callout-out="cite">shared.fari · bank/learn.go · packet.go</span>
-            <span class="bp-callout-badge" data-callout-out="badge">12 EVENTS / PKT</span>
-          </div>
-        </div>
-
-        <div class="bp-legend">
-          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Content-Addressed Snapshot Flow</span>
-          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Immutable Disk Persistence</span>
-          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Fail-Closed Tamper / Tie Abstention</span>
-        </div>
-
-        <div class="bp-title-block">
-          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">SHA-256 COUNT BANK &amp; PIN-ONLY READER</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-001</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · STORAGE FLOW</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 1 OF 4</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Footprint</span><span class="bp-tb-stamp">GO 1.26 · 0 DEPS</span></div>
-        </div>
-      </section>
-    </section>
-
-    <!-- ====================================================================== -->
-    <!-- DWG CAT-MEM-002: Adaptive Edge Pruning & Sleeping Neighborhoods        -->
-    <!-- ====================================================================== -->
-    <section class="section" id="dwg-02" aria-labelledby="dwg02-h">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Blueprint Plate 02 · Sparse Speculation, Pruning &amp; Async Clocks</div>
-          <h2 class="section-title mm-display" id="dwg02-h">DWG CAT-MEM-002 — Adaptive Edge Pruning, Sleeping Neighborhoods &amp; Async Clocks</h2>
-          <p class="section-lead">
-            How Memoria stays asleep <code>99.99442%</code> of the time while cutting graph search from
-            <code>3B &rarr; 308.87M</code> edges (<code>-89.704%</code>), catching <code>999/1,000</code> slowdowns,
-            and finishing <code>4,194,304</code> delayed jobs in <code>76.15%</code> less simulated time.
-          </p>
-        </div>
-      </div>
-
-      <section class="bp-sheet" data-bp-id="cat-mem-002" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-002 Blueprint">
-        <div class="bp-toolbar">
-          <div class="bp-toolbar-group">
-            <span class="bp-plate-tag">PLATE 02</span>
-            <span class="bp-plate-title">CAT-MEM-002 · ADAPTIVE PRUNING &amp; ASYNC NEIGHBORHOODS</span>
-          </div>
-          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
-          <div class="bp-toolbar-group">
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
-            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
-            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
-            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
-            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
-          </div>
-        </div>
-
-        <div class="bp-viewport">
-          <div class="bp-stage">
-            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-002 Adaptive Pruning and Sleeping Neighborhoods">
-              <defs>
-                <pattern id="mem2-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
-                </pattern>
-                <marker id="mem2-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
-                </marker>
-                <marker id="mem2-arr-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr"/>
-                </marker>
-                <marker id="mem2-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp"/>
-                </marker>
-              </defs>
-
-              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
-              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
-              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
-              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
-              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
-              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
-              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
-              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
-              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
-
-              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-002 · ADAPTIVE EDGE PRUNING, SLEEPING NEIGHBORHOODS &amp; ASYNC CLOCKS</text>
-
-              <!-- 01 Adaptive Pruning Engine -->
-              <g data-callout="01"
-                 data-callout-title="01 · Adaptive Graph Edge Pruning (3B -&gt; 308.87M Edges)"
-                 data-callout-body="Across 1,000 observers on a 4,096-relay ring predicting 1,000 steps ahead (speculate/), adaptive pruning cuts expanded edges from 3,000,000,000 to 308,870,400 (-89.704%) and peak frontier width from 2,001 to 198 while retaining 99.9938% of probability mass on average."
-                 data-callout-cite="speculate/README.md · speculate/results/score.json"
-                 data-callout-badge="-89.704% EDGES">
-                <rect x="40" y="70" width="310" height="164" rx="4" class="bp-box-cutaway"/>
-                <rect x="40" y="70" width="310" height="26" rx="4" fill="url(#mem2-h45)"/>
-                <line x1="40" y1="96" x2="350" y2="96" class="bp-line"/>
-                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">ADAPTIVE EDGE PRUNING</text>
-                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">Edges:    3B -&gt; 308.87M (-89.7%)</text>
-                <text x="54" y="138" class="bp-text-mono" dominant-baseline="central">Frontier: 2,001 -&gt; 198 peak</text>
-                <text x="54" y="160" class="bp-text-mono" dominant-baseline="central">Mass:     99.9938% retained</text>
-                <text x="54" y="182" class="bp-text-sub" dominant-baseline="central">1,000 signals x 1,000 steps</text>
-                <text x="54" y="212" class="bp-text-stamp" dominant-baseline="central">REGIONAL SHARING BEATS LEAF-ONLY</text>
-                <g class="bp-callout-pin" transform="translate(334,83)"><circle r="10"/><text>1</text></g>
-              </g>
-
-              <line x1="350" y1="152" x2="388" y2="152" class="bp-wire-nc bp-flow" marker-end="url(#mem2-arr-nc)"/>
-
-              <!-- 02 Sleeping Observer Wake Gate -->
-              <g data-callout="02"
-                 data-callout-title="02 · Sleeping Observer &amp; Surprise Wake Gate (99.99442% Asleep)"
-                 data-callout-body="An observer stays asleep comparing neighbor progress against a short stored Memoria forecast, spending 99.99442% of simulated observer time asleep (excluding initial forecast/receipt checks). Across 100 sparse simulations it catches 999/1,000 slowdowns with 529 alerts across 99,000 unchanged cases."
-                 data-callout-cite="speculate/README.md · speculate/results/replication.json"
-                 data-callout-badge="99.99442% ASLEEP">
-                <rect x="390" y="70" width="290" height="164" rx="4" class="bp-box-filled"/>
-                <rect x="390" y="70" width="290" height="26" rx="4" fill="url(#mem2-h45)"/>
-                <line x1="390" y1="96" x2="680" y2="96" class="bp-line"/>
-                <text x="404" y="83" class="bp-text-label" dominant-baseline="central">SLEEPING WAKE DETECTOR</text>
-                <text x="404" y="116" class="bp-text-mono" dominant-baseline="central">Asleep:   99.99442% sim time</text>
-                <text x="404" y="138" class="bp-text-mono" dominant-baseline="central">Detected: 999 / 1,000 slowdowns</text>
-                <text x="404" y="160" class="bp-text-mono" dominant-baseline="central">False:    529 / 99,000 unchanged</text>
-                <text x="404" y="182" class="bp-text-sub" dominant-baseline="central">Compares progress vs short pin</text>
-                <text x="404" y="212" class="bp-text-stamp" dominant-baseline="central">ADVISORY RIPPLE ONLY</text>
-                <g class="bp-callout-pin" transform="translate(664,83)"><circle r="10"/><text>2</text></g>
-              </g>
-
-              <line x1="680" y1="152" x2="718" y2="152" class="bp-wire-fr bp-flow" marker-end="url(#mem2-arr-fr)"/>
-
-              <!-- 03 Async Neighborhood Clocks -->
-              <g data-callout="03"
-                 data-callout-title="03 · Asynchronous Per-Neighborhood Evidence Clocks (pulse/)"
-                 data-callout-body="Eliminates global round synchronization by giving every neighborhood its own evidence clock. Across 4,194,304 delayed-service jobs, independent clocks finish in 76.15% less simulated time while keeping the adaptive reader asleep 69.75% of the time at 4.09 tasks/neighborhood/tick."
-                 data-callout-cite="pulse/README.md · fari.fyi/memoria/pulse.html"
-                 data-callout-badge="-76.15% TIME">
-                <rect x="720" y="70" width="280" height="164" rx="4" class="bp-box-filled"/>
-                <rect x="720" y="70" width="280" height="26" rx="4" fill="url(#mem2-h45)"/>
-                <line x1="720" y1="96" x2="1000" y2="96" class="bp-line"/>
-                <text x="734" y="83" class="bp-text-label" dominant-baseline="central">ASYNC EVIDENCE CLOCKS</text>
-                <text x="734" y="116" class="bp-text-mono" dominant-baseline="central">Workload: 4,194,304 jobs</text>
-                <text x="734" y="138" class="bp-text-mono" dominant-baseline="central">Sim Time: -76.15% vs lockstep</text>
-                <text x="734" y="160" class="bp-text-mono" dominant-baseline="central">Reader:   69.75% asleep</text>
-                <text x="734" y="182" class="bp-text-sub" dominant-baseline="central">4.09 tasks / neighborhood / tick</text>
-                <text x="734" y="212" class="bp-text-stamp" dominant-baseline="central">ZERO GLOBAL BARRIER STALL</text>
-                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10"/><text>3</text></g>
-              </g>
-
-              <!-- 04 Recursive 4-Level Neighborhoods & Distant Peer Check -->
-              <g data-callout="04"
-                 data-callout-title="04 · Recursive 4-Level Hierarchy &amp; Distant Peer Surprise Check"
-                 data-callout-body="Before waking the root across a 4-level neighborhood hierarchy, an isolated surprise asks one distant peer (neighborhood/). Across 3,200 scattered slowdowns, distant peer confirmation raised detection from 135 to 3,200 while waking the root in only 5 of 28,800 ordinary windows."
-                 data-callout-cite="neighborhood/README.md · cogitamus/base/neighborhood/"
-                 data-callout-badge="135 -> 3,200">
-                <rect x="40" y="268" width="466" height="164" rx="4" class="bp-box-filled"/>
-                <rect x="40" y="268" width="466" height="26" rx="4" fill="url(#mem2-h45)"/>
-                <line x1="40" y1="294" x2="506" y2="294" class="bp-line"/>
-                <text x="54" y="281" class="bp-text-label" dominant-baseline="central">RECURSIVE 4-LEVEL NEIGHBORHOODS</text>
-                <text x="54" y="314" class="bp-text-mono" dominant-baseline="central">Isolated surprise -&gt; ask 1 distant peer first</text>
-                <text x="54" y="336" class="bp-text-mono" dominant-baseline="central">Scattered slowdowns caught: 135 -&gt; 3,200 / 3,200</text>
-                <text x="54" y="358" class="bp-text-sub" dominant-baseline="central">False root wakes: 5 / 28,800 ordinary windows (0.017%)</text>
-                <text x="54" y="380" class="bp-text-sub" dominant-baseline="central">Each level frozen before training parent hierarchy</text>
-                <text x="54" y="410" class="bp-text-stamp" dominant-baseline="central">SHARED BY COGITAMUS BASE/NEIGHBORHOOD</text>
-                <g class="bp-callout-pin" transform="translate(490,281)"><circle r="10"/><text>4</text></g>
-              </g>
-
-              <!-- 05 Associative Beam & Partner Recall -->
-              <g data-callout="05"
-                 data-callout-title="05 · 12-Path Backtracking Beam &amp; 120-Peer Contact Recall"
-                 data-callout-body="beam/ explores up to 12 paths concurrently and reopens saved branches on contradicting receipts (108/128 paths vs 62 single-choice; 3-path backtracking matches 108). neighborhood/partners/ selects useful contacts from 120 peers on 1,013/1,024 first choices; efficiency/ cuts peer probes by 73%."
-                 data-callout-cite="beam/frontier.fari · neighborhood/partners/ · efficiency/"
-                 data-callout-badge="1,013 / 1,024">
-                <rect x="534" y="268" width="466" height="164" rx="4" class="bp-box-filled"/>
-                <rect x="534" y="268" width="466" height="26" rx="4" fill="url(#mem2-h45)"/>
-                <line x1="534" y1="294" x2="1000" y2="294" class="bp-line"/>
-                <text x="548" y="281" class="bp-text-label" dominant-baseline="central">12-PATH BACKTRACKING BEAM &amp; PEER RECALL</text>
-                <text x="548" y="314" class="bp-text-mono" dominant-baseline="central">beam/frontier.fari: 62 -&gt; 108 / 128 w/ receipts</text>
-                <text x="548" y="336" class="bp-text-mono" dominant-baseline="central">partners/: 1,013 / 1,024 first picks (120 peers)</text>
-                <text x="548" y="358" class="bp-text-sub" dominant-baseline="central">invite/: reusing order saved 96.33% consultations</text>
-                <text x="548" y="380" class="bp-text-sub" dominant-baseline="central">efficiency/: 73% fewer peer tasks vs fixed 128</text>
-                <text x="548" y="410" class="bp-text-stamp" dominant-baseline="central">BOUNDED READ-ONLY PROBE ENGINES</text>
-                <g class="bp-callout-pin" transform="translate(984,281)"><circle r="10"/><text>5</text></g>
-              </g>
-
-              <!-- 06 Honest Scope Bar -->
-              <g data-callout="06"
-                 data-callout-title="06 · Honest Scope of Simulated Metrics"
-                 data-callout-body="Per speculate/README.md, simulated observer sleep (99.99442%) and pruning (-89.704%, just short of the 90% target) exclude separate receipt verification and cache setup and make zero claim about hardware CPU residency, energy, or LLM throughput."
-                 data-callout-cite="speculate/README.md · pulse/README.md"
-                 data-callout-badge="HONEST LIMITS">
-                <rect x="40" y="468" width="960" height="108" rx="4" class="bp-box-accent"/>
-                <line x1="40" y1="494" x2="1000" y2="494" class="bp-line"/>
-                <text x="54" y="481" class="bp-text-label" dominant-baseline="central">SIMULATED SCALE BOUNDARIES &amp; NEGATIVE CONTROLS</text>
-                <text x="54" y="516" class="bp-text-mono" dominant-baseline="central">99.99442% asleep = simulated observer ticks (excludes receipt checks &amp; initial cache build)</text>
-                <text x="54" y="538" class="bp-text-sub" dominant-baseline="central">Adaptive pruning reached -89.704% (reported honestly short of 90% target); shifted history drops to 22/1,000</text>
-                <text x="54" y="560" class="bp-text-stamp" dominant-baseline="central">ALL 8 REPLAY PAGES VERIFIABLE OFFLINE WITH GO 1.26+</text>
-                <g class="bp-callout-pin" transform="translate(984,481)"><circle r="10"/><text>6</text></g>
-              </g>
-            </svg>
-          </div>
-        </div>
-
-        <div class="bp-callout-panel" aria-live="polite">
-          <span class="bp-callout-index" data-callout-out="index">01</span>
-          <div class="bp-callout-content">
-            <h4 data-callout-out="title">01 · Adaptive Graph Edge Pruning (3B -&gt; 308.87M Edges)</h4>
-            <p data-callout-out="body">Click any assembly to inspect pruning ratios, wake detection, async clocks, and distant-peer consultation.</p>
-          </div>
-          <div class="bp-callout-meta">
-            <span class="bp-callout-cite" data-callout-out="cite">speculate/README.md · results/score.json</span>
-            <span class="bp-callout-badge" data-callout-out="badge">-89.704% EDGES</span>
-          </div>
-        </div>
-
-        <div class="bp-legend">
-          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Pruned Forecast &amp; Wake Signal</span>
-          <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Async Neighborhood Evidence Clock</span>
-          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Reported Metric Scope Gate</span>
-        </div>
-
-        <div class="bp-title-block">
-          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">ADAPTIVE PRUNING &amp; ASYNC NEIGHBORHOODS</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-002</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · SPARSE GRAPH</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 2 OF 4</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Pruning</span><span class="bp-tb-stamp">3B -&gt; 308.87M</span></div>
-        </div>
-      </section>
-    </section>
-
-    <!-- ====================================================================== -->
-    <!-- DWG CAT-MEM-003: Fari 4 Routing Policies, Precision & Vote Separation  -->
-    <!-- ====================================================================== -->
-    <section class="section" id="dwg-03" aria-labelledby="dwg03-h">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Blueprint Plate 03 · Pure Fari 4 Decision Rules &amp; Precision</div>
-          <h2 class="section-title mm-display" id="dwg03-h">DWG CAT-MEM-003 — Fari 4 Routing Policies, Adaptive Precision &amp; Vote Isolation</h2>
-          <p class="section-lead">
-            Exact pure-Fari 4 decision boundaries compiled to Go (<code>Consult</code>, <code>SwitchSource</code>,
-            <code>NextStage</code>, <code>Restart</code>, <code>ContinueTrial</code>), SHA-256-pinned training tables,
-            and strict isolation between observed banks and teacher vote banks.
-          </p>
-        </div>
-      </div>
-
-      <section class="bp-sheet" data-bp-id="cat-mem-003" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-003 Blueprint">
-        <div class="bp-toolbar">
-          <div class="bp-toolbar-group">
-            <span class="bp-plate-tag">PLATE 03</span>
-            <span class="bp-plate-title">CAT-MEM-003 · FARI 4 ROUTING &amp; PRECISION POLICIES</span>
-          </div>
-          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
-          <div class="bp-toolbar-group">
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
-            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
-            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
-            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
-            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
-          </div>
-        </div>
-
-        <div class="bp-viewport">
-          <div class="bp-stage">
-            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-003 Fari 4 Routing Policies and Precision">
-              <defs>
-                <pattern id="mem3-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
-                </pattern>
-                <marker id="mem3-arr-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr"/>
-                </marker>
-                <marker id="mem3-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
-                </marker>
-              </defs>
-
-              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
-              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
-              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
-              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
-              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
-              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
-              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
-              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
-              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
-
-              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-003 · FARI 4 ROUTING POLICIES, PINNED TABLES &amp; FORECAST ISOLATION</text>
-
-              <!-- 01 Compiled Fari 4 Routing Predicates -->
-              <g data-callout="01"
-                 data-callout-title="01 · Pure Fari 4 Routing Predicates (routing/policy.fari)"
-                 data-callout-body="Five total, side-effect-free Fari 4 refrains compiled into Go: consult(not same &amp;&amp; wins>=3 &amp;&amp; wins>=2*losses), switch_source(matched &amp;&amp; margin>0 &amp;&amp; lead>=margin), next_stage(streak>=59 -> 2, <=52 -> 1), restart(debt>=18), and continue_trial(hit &amp;&amp; !promoted &amp;&amp; remaining>0)."
-                 data-callout-cite="routing/policy.fari · routing/internal/rules/policy_gen.go"
-                 data-callout-badge="FARI 4 PURE">
-                <rect x="40" y="70" width="466" height="172" rx="4" class="bp-box-cutaway"/>
-                <rect x="40" y="70" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
-                <line x1="40" y1="96" x2="506" y2="96" class="bp-line"/>
-                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">COMPILED FARI 4 ROUTING RULES (POLICY.FARI)</text>
-                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">consult:        !same &amp;&amp; wins&gt;=3 &amp;&amp; wins&gt;=2*loss</text>
-                <text x="54" y="138" class="bp-text-mono" dominant-baseline="central">switch_source:  matched &amp;&amp; margin&gt;0 &amp;&amp; lead&gt;=m</text>
-                <text x="54" y="160" class="bp-text-mono" dominant-baseline="central">next_stage:     streak&gt;=59 -&gt; 2 | &lt;=52 -&gt; 1</text>
-                <text x="54" y="182" class="bp-text-mono" dominant-baseline="central">restart:        debt &gt;= 18 | continue_trial</text>
-                <text x="54" y="218" class="bp-text-stamp" dominant-baseline="central">ZERO EFFECTS ! {} · TYPE-BOUNDED RANGES</text>
-                <g class="bp-callout-pin" transform="translate(490,83)"><circle r="10"/><text>1</text></g>
-              </g>
-
-              <line x1="506" y1="156" x2="532" y2="156" class="bp-wire-fr bp-flow" marker-end="url(#mem3-arr-fr)"/>
-
-              <!-- 02 Pinned Training Tables & Sealed Rounds -->
-              <g data-callout="02"
-                 data-callout-title="02 · SHA-256 Pinned Training Tables &amp; Sealed Probe Rounds"
-                 data-callout-body="routing.LoadTables verifies 4 compiled-in training digests (budget, intrinsic, targeting, adaptive) with zero evaluation rows or hidden calendars loaded. Reader.Open seals all 8 topic choices before any grade arrives; Reader.Resolve rejects stale, altered, or foreign rounds without mutating counters."
-                 data-callout-cite="routing/tables.go · routing/reader.go · routing/ledger.go"
-                 data-callout-badge="SEALED ROUNDS">
-                <rect x="534" y="70" width="466" height="172" rx="4" class="bp-box-filled"/>
-                <rect x="534" y="70" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
-                <line x1="534" y1="96" x2="1000" y2="96" class="bp-line"/>
-                <text x="548" y="83" class="bp-text-label" dominant-baseline="central">PINNED TABLES &amp; SEALED 8-TOPIC ROUNDS</text>
-                <text x="548" y="116" class="bp-text-mono" dominant-baseline="central">4 training JSONs verified by compiled SHA-256</text>
-                <text x="548" y="138" class="bp-text-sub" dominant-baseline="central">Zero eval rows, calendars, or hidden roles loaded</text>
-                <text x="548" y="160" class="bp-text-mono" dominant-baseline="central">Open() seals 8 picks -&gt; Resolve() verifies round</text>
-                <text x="548" y="182" class="bp-text-sub" dominant-baseline="central">Never substitutes false for an unavailable grade</text>
-                <text x="548" y="218" class="bp-text-stamp" dominant-baseline="central">GUARDED SHIFT REQUIRES LOCAL WINDOW (1..32)</text>
-                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10"/><text>2</text></g>
-              </g>
-
-              <!-- 03 Adaptive Precision Policy -->
-              <g data-callout="03"
-                 data-callout-title="03 · Adaptive Minimum-Decimal Precision (precision/policy.fari)"
-                 data-callout-body="Selects the fewest decimal places (0..5) preserving a unique leader while stored counts stay identical. Frozen Qwen3 8B scored 169/256 at 5 decimals and 169/256 with 0-decimal values zero-padded; Fari's direct counter scored 191/256. Unresolvable ties within 5 dp return nil."
-                 data-callout-cite="precision/policy.fari · bank/precision.go · docs/precision.md"
-                 data-callout-badge="0..5 DECIMALS">
-                <rect x="40" y="274" width="466" height="162" rx="4" class="bp-box-filled"/>
-                <rect x="40" y="274" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
-                <line x1="40" y1="300" x2="506" y2="300" class="bp-line"/>
-                <text x="54" y="287" class="bp-text-label" dominant-baseline="central">ADAPTIVE PRECISION (PRECISION/POLICY.FARI)</text>
-                <text x="54" y="320" class="bp-text-mono" dominant-baseline="central">Auto mode: shortest width 0..5 w/ unique leader</text>
-                <text x="54" y="342" class="bp-text-sub" dominant-baseline="central">Same 3 stored counts serve small &amp; high-dp readers</text>
-                <text x="54" y="364" class="bp-text-mono" dominant-baseline="central">Qwen3 8B: 169 (5dp) == 169 (0dp padded)</text>
-                <text x="54" y="386" class="bp-text-sub" dominant-baseline="central">Direct Fari counter: 191 / 256 · Tie -&gt; abstain</text>
-                <text x="54" y="416" class="bp-text-stamp" dominant-baseline="central">SEPARATES INFORMATION FROM EXTRA DIGITS</text>
-                <g class="bp-callout-pin" transform="translate(490,287)"><circle r="10"/><text>3</text></g>
-              </g>
-
-              <!-- 04 Separate Teacher Vote Bank -->
-              <g data-callout="04"
-                 data-callout-title="04 · Separate Teacher Vote Bank (handoff/votes.fari · routing/forecast.go)"
-                 data-callout-body="Teacher forecasts live in an isolated vote bank evaluated via TeacherVotes.Posterior(logits, T), rejecting T<=0, Inf/NaN, or sum(votes)>1,000,000. Across 9,216 14B teacher forecasts -> frozen 8B student, validation jumped 337 -> 828/1,152 (zero vote cell leaves bare student unchanged)."
-                 data-callout-cite="handoff/votes.fari · routing/forecast.go · docs/handoff.md"
-                 data-callout-badge="337 -> 828">
-                <rect x="534" y="274" width="466" height="162" rx="4" class="bp-box-filled"/>
-                <rect x="534" y="274" width="466" height="26" rx="4" fill="url(#mem3-h45)"/>
-                <line x1="534" y1="300" x2="1000" y2="300" class="bp-line"/>
-                <text x="548" y="287" class="bp-text-label" dominant-baseline="central">ISOLATED TEACHER VOTE BANK (VOTES.FARI)</text>
-                <text x="548" y="320" class="bp-text-mono" dominant-baseline="central">TeacherVotes.Posterior(logits, T) (sum &lt;= 1M)</text>
-                <text x="548" y="342" class="bp-text-mono" dominant-baseline="central">Bare 8B: 337 | 14B handoff: 828 / 1,152</text>
-                <text x="548" y="364" class="bp-text-sub" dominant-baseline="central">Zero votes {0,0,0} leaves student unchanged</text>
-                <text x="548" y="386" class="bp-text-sub" dominant-baseline="central">Forecasts NEVER enter bank.Learn observed stream</text>
-                <text x="548" y="416" class="bp-text-stamp" dominant-baseline="central">STRICT FORECAST / OBSERVATION FIREWALL</text>
-                <g class="bp-callout-pin" transform="translate(984,287)"><circle r="10"/><text>4</text></g>
-              </g>
-
-              <!-- 05 10,000-Round Horizon & Adaptive Blend Summary -->
-              <g data-callout="05"
-                 data-callout-title="05 · Long-Run Horizon, Renewal &amp; Adaptive Curiosity Controls"
-                 data-callout-body="Across 10,000 rounds with 16 hidden shifts: stopping probes after 96 rounds beat no-probe (78.73% vs 78.50%), renewal alarm hit 83.21%, intrinsic curiosity adopted 1,085/3,746 quiet improvers, and adaptive curiosity added +47,305 correct forecasts across 256 two-switch networks."
-                 data-callout-cite="budget/long-run.md · renewal/ · intrinsic/ · adaptive/"
-                 data-callout-badge="10K ROUNDS">
-                <rect x="40" y="468" width="960" height="108" rx="4" class="bp-box-accent"/>
-                <line x1="40" y1="494" x2="1000" y2="494" class="bp-line"/>
-                <text x="54" y="481" class="bp-text-label" dominant-baseline="central">LONG-HORIZON SHIFT &amp; ADAPTIVE CURIOSITY BENCHMARKS (10,000 ROUNDS)</text>
-                <text x="54" y="516" class="bp-text-mono" dominant-baseline="central">Horizon: 78.73% vs 78.50% | Renewal (16 shifts): 83.21% vs 76.18% | Intrinsic: 1,085/3,746</text>
-                <text x="54" y="538" class="bp-text-sub" dominant-baseline="central">Adaptive curiosity: +47,305 forecasts over best fixed blend across 256 dual-switch networks · Domain links: 1,937/2,048</text>
-                <text x="54" y="560" class="bp-text-stamp" dominant-baseline="central">ALL POLICIES REWRITTEN IN PURE GO + FARI 4 (ZERO PYTHON CORE)</text>
-                <g class="bp-callout-pin" transform="translate(984,481)"><circle r="10"/><text>5</text></g>
-              </g>
-            </svg>
-          </div>
-        </div>
-
-        <div class="bp-callout-panel" aria-live="polite">
-          <span class="bp-callout-index" data-callout-out="index">01</span>
-          <div class="bp-callout-content">
-            <h4 data-callout-out="title">01 · Pure Fari 4 Routing Predicates (routing/policy.fari)</h4>
-            <p data-callout-out="body">Click any assembly to inspect pure Fari 4 predicates, SHA-256 training tables, and vote-bank isolation.</p>
-          </div>
-          <div class="bp-callout-meta">
-            <span class="bp-callout-cite" data-callout-out="cite">routing/policy.fari · policy_gen.go</span>
-            <span class="bp-callout-badge" data-callout-out="badge">FARI 4 PURE</span>
-          </div>
-        </div>
-
-        <div class="bp-legend">
-          <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Pure Fari 4 Compiled Policy</span>
-          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Forecast / Observation Firewall</span>
-        </div>
-
-        <div class="bp-title-block">
-          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">FARI 4 ROUTING &amp; PRECISION POLICIES</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-003</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · POLICY RULES</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 3 OF 4</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Rules</span><span class="bp-tb-stamp">FARI 4 -&gt; GO</span></div>
-        </div>
-      </section>
-    </section>
-
-    <!-- ====================================================================== -->
-    <!-- DWG CAT-MEM-004: Advisory Boundary, Metrics & Catena Integrations      -->
-    <!-- ====================================================================== -->
-    <section class="section" id="dwg-04" aria-labelledby="dwg04-h">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Blueprint Plate 04 · Ecosystem Advisory Boundary &amp; Durable Metrics</div>
-          <h2 class="section-title mm-display" id="dwg04-h">DWG CAT-MEM-004 — Catena Authority Boundary, Durable Metrics &amp; Core Integrations</h2>
-          <p class="section-lead">
-            How Memoria plugs into <strong>Nectere</strong>, <strong>Comlink</strong>, and <strong>Cogitamus</strong>
-            while leaving cryptographic authority untouched in <strong>Nexum</strong>, <strong>Fides</strong>, and
-            <strong>Speculum</strong>, plus the driver-free <code>memoria-metrics-v1</code> ledger contract.
-          </p>
-        </div>
-      </div>
-
-      <section class="bp-sheet" data-bp-id="cat-mem-004" data-bp-theme="cyanotype" aria-label="DWG CAT-MEM-004 Blueprint">
-        <div class="bp-toolbar">
-          <div class="bp-toolbar-group">
-            <span class="bp-plate-tag">PLATE 04</span>
-            <span class="bp-plate-title">CAT-MEM-004 · ECOSYSTEM BOUNDARY &amp; METRICS V1</span>
-          </div>
-          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
-          <div class="bp-toolbar-group">
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
-            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
-            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
-            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
-            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
-            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
-          </div>
-        </div>
-
-        <div class="bp-viewport">
-          <div class="bp-stage">
-            <svg viewBox="0 0 1040 620" role="img" aria-label="DWG CAT-MEM-004 Ecosystem Advisory Boundary and Metrics">
-              <defs>
-                <pattern id="mem4-h45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke"/>
-                </pattern>
-                <pattern id="mem4-hcross" width="10" height="10" patternUnits="userSpaceOnUse">
-                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke"/>
-                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.5"/>
-                </pattern>
-                <marker id="mem4-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc"/>
-                </marker>
-                <marker id="mem4-arr-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl"/>
-                </marker>
-              </defs>
-
-              <rect x="14" y="14" width="1012" height="592" class="bp-frame"/>
-              <rect x="22" y="22" width="996" height="576" class="bp-frame-inner"/>
-              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
-              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
-              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
-              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
-              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
-              <text x="8" y="340" class="bp-text-dimension" text-anchor="middle">B</text>
-              <text x="8" y="515" class="bp-text-dimension" text-anchor="middle">C</text>
-
-              <text x="38" y="46" class="bp-text-title">DWG CAT-MEM-004 · CATENA ADVISORY BOUNDARY, DURABLE METRICS V1 &amp; CORE INTEGRATIONS</text>
-
-              <!-- 01 Untouched Cryptographic Authority Plane -->
-              <g data-callout="01"
-                 data-callout-title="01 · Untouched Cryptographic Authority Plane (Nexum · Fides · Speculum · Comlink)"
-                 data-callout-body="Memoria has ZERO write or approval access to Nexum TaskLeases, WitnessReviews, Accords, Fides standing ledgers, Speculum reproducible build capsules, or Comlink X25519/Ed25519 admission policies."
-                 data-callout-cite="docs/advisory-boundary.md §1-2"
-                 data-callout-badge="ZERO AUTHORITY">
-                <rect x="40" y="68" width="960" height="84" rx="4" class="bp-box-dashed"/>
-                <rect x="40" y="68" width="960" height="24" rx="4" fill="url(#mem4-hcross)"/>
-                <line x1="40" y1="92" x2="1000" y2="92" class="bp-line"/>
-                <text x="54" y="80" class="bp-text-label" dominant-baseline="central">CRYPTOGRAPHIC AUTHORITY PLANE (STRICTLY UNTOUCHED BY MEMORIA)</text>
-                <text x="54" y="114" class="bp-text-mono" dominant-baseline="central">Nexum (Leases/Witness/Accords) · Fides (Standing) · Speculum (Capsules) · Comlink (E2EE/CallPolicy)</text>
-                <text x="54" y="136" class="bp-text-stamp" dominant-baseline="central">HARD FIREWALL: MEMORIA CANNOT GRANT, REVOKE, SIGN, OR APPROVE</text>
-                <g class="bp-callout-pin" transform="translate(984,80)"><circle r="10"/><text>1</text></g>
-              </g>
-
-              <!-- 02 Nectere Integration -->
-              <g data-callout="02"
-                 data-callout-title="02 · Nectere Advisory Routing (nectere/internal/memrouting)"
-                 data-callout-body="Consumes discrete [0..2] buckets &amp; binary hit outcomes for opt-in domain routing, Fari 4 SwitchSource shift guards, curiosity probes, and mesh partner recall. Crash-hardened SealSnapshot + RecoverLock; ExplicitModelPin and quota gates always take precedence."
-                 data-callout-cite="nectere/internal/memrouting/ · nectere/docs/memoria-routing.md"
-                 data-callout-badge="NECTERE">
-                <rect x="40" y="182" width="292" height="172" rx="4" class="bp-box-filled"/>
-                <rect x="40" y="182" width="292" height="26" rx="4" fill="url(#mem4-h45)"/>
-                <line x1="40" y1="208" x2="332" y2="208" class="bp-line"/>
-                <text x="54" y="195" class="bp-text-label" dominant-baseline="central">NECTERE · MEMROUTING</text>
-                <text x="54" y="228" class="bp-text-mono" dominant-baseline="central">internal/memrouting/snapshot.go</text>
-                <text x="54" y="248" class="bp-text-sub" dominant-baseline="central">Domain routing &amp; shift guard</text>
-                <text x="54" y="268" class="bp-text-sub" dominant-baseline="central">Curiosity probes &amp; partner recall</text>
-                <text x="54" y="288" class="bp-text-sub" dominant-baseline="central">SealSnapshot + RecoverLock crash</text>
-                <text x="54" y="308" class="bp-text-sub" dominant-baseline="central">Subordinate to ExplicitModelPin</text>
-                <text x="54" y="336" class="bp-text-stamp" dominant-baseline="central">DISCRETE BUCKETS ONLY</text>
-                <g class="bp-callout-pin" transform="translate(316,195)"><circle r="10"/><text>2</text></g>
-              </g>
-
-              <!-- 03 Comlink Integration -->
-              <g data-callout="03"
-                 data-callout-title="03 · Comlink Metadata-Only Relay Health (comlink/internal/relayhealth)"
-                 data-callout-body="Ranks relay paths strictly from bounded delivery outcomes (not_submitted, refused, switch_accepted, unknown, call_closed) and latency counters. Rejects any Event.Text, speech, ciphertext, prompts, or peer names before ingestion."
-                 data-callout-cite="comlink/internal/relayhealth/ · comlink/docs/MEMORIA_ROUTING.md"
-                 data-callout-badge="COMLINK">
-                <rect x="374" y="182" width="292" height="172" rx="4" class="bp-box-filled"/>
-                <rect x="374" y="182" width="292" height="26" rx="4" fill="url(#mem4-h45)"/>
-                <line x1="374" y1="208" x2="666" y2="208" class="bp-line"/>
-                <text x="388" y="195" class="bp-text-label" dominant-baseline="central">COMLINK · RELAYHEALTH</text>
-                <text x="388" y="228" class="bp-text-mono" dominant-baseline="central">internal/relayhealth/</text>
-                <text x="388" y="248" class="bp-text-sub" dominant-baseline="central">Bounded delivery.Envelope outcomes</text>
-                <text x="388" y="268" class="bp-text-sub" dominant-baseline="central">Latency &amp; ack-flag ranking only</text>
-                <text x="388" y="288" class="bp-text-sub" dominant-baseline="central">Rejects Event.Text != "" fail-closed</text>
-                <text x="388" y="308" class="bp-text-sub" dominant-baseline="central">Zero speech / ciphertext visibility</text>
-                <text x="388" y="336" class="bp-text-stamp" dominant-baseline="central">ZERO-TRANSCRIPT ISOLATION</text>
-                <g class="bp-callout-pin" transform="translate(650,195)"><circle r="10"/><text>3</text></g>
-              </g>
-
-              <!-- 04 Cogitamus Integration -->
-              <g data-callout="04"
-                 data-callout-title="04 · Cogitamus Vote-Bank Handoff (cogitamus/handoff)"
-                 data-callout-body="Isolated cogitamus-votes-v1 snapshots sealed inside single Ed25519 Fari frames blend with frozen LinearFrozenStudent logits at T=8.0 (+39.41 pp lift). Tampered frames abstain 1,152/1,152 to bare softmax."
-                 data-callout-cite="cogitamus/handoff/ · cogitamus/docs/memoria-handoff.md"
-                 data-callout-badge="COGITAMUS">
-                <rect x="708" y="182" width="292" height="172" rx="4" class="bp-box-filled"/>
-                <rect x="708" y="182" width="292" height="26" rx="4" fill="url(#mem4-h45)"/>
-                <line x1="708" y1="208" x2="1000" y2="208" class="bp-line"/>
-                <text x="722" y="195" class="bp-text-label" dominant-baseline="central">COGITAMUS · VOTE HANDOFF</text>
-                <text x="722" y="228" class="bp-text-mono" dominant-baseline="central">cogitamus/handoff/blend.go</text>
-                <text x="722" y="248" class="bp-text-sub" dominant-baseline="central">cogitamus-votes-v1 (isolated room)</text>
-                <text x="722" y="268" class="bp-text-sub" dominant-baseline="central">T=8.0 blend: 35.16% -&gt; 74.57%</text>
-                <text x="722" y="288" class="bp-text-sub" dominant-baseline="central">WeightsDigest() locked immutable</text>
-                <text x="722" y="308" class="bp-text-sub" dominant-baseline="central">base/neighborhood recursive check</text>
-                <text x="722" y="336" class="bp-text-stamp" dominant-baseline="central">ZERO WEIGHT MUTATION</text>
-                <g class="bp-callout-pin" transform="translate(984,195)"><circle r="10"/><text>4</text></g>
-              </g>
-
-              <!-- Wires down to 05 Durable Metrics v1 -->
-              <path d="M 186 354 L 186 390" class="bp-wire-nc bp-flow" marker-end="url(#mem4-arr-nc)"/>
-              <path d="M 520 354 L 520 390" class="bp-wire-cl bp-flow" marker-end="url(#mem4-arr-cl)"/>
-              <path d="M 854 354 L 854 390" class="bp-wire-nc bp-flow" marker-end="url(#mem4-arr-nc)"/>
-
-              <!-- 05 Canonical Durable Metrics v1 Contract -->
-              <g data-callout="05"
-                 data-callout-title="05 · Canonical Durable Metrics Frame Contract (memoria/metrics/frame.go)"
-                 data-callout-body="Driver-free Go stdlib package defining schema 'memoria-metrics-v1': strict closed allowlist, <= 16 KiB frame cap, 9 disjoint histogram buckets (count/duration/bytes), 4-bucket Root elapsed/rework tracking (UnknownBucket=3), 366-day max span, and math/bits overflow-checked uint64 merges."
-                 data-callout-cite="metrics/frame.go · metrics/frame_test.go"
-                 data-callout-badge="METRICS V1">
-                <rect x="40" y="392" width="960" height="184" rx="4" class="bp-box-cutaway"/>
-                <rect x="40" y="392" width="960" height="26" rx="4" fill="url(#mem4-h45)"/>
-                <line x1="40" y1="418" x2="1000" y2="418" class="bp-line"/>
-                <text x="54" y="405" class="bp-text-label" dominant-baseline="central">DURABLE METRICS LEDGER CONTRACT (MEMORIA-METRICS-V1 · METRICS/FRAME.GO)</text>
-                <line x1="510" y1="418" x2="510" y2="544" class="bp-line-dim"/>
-                <text x="54" y="442" class="bp-text-mono" dominant-baseline="central">Schema:         "memoria-metrics-v1"</text>
-                <text x="54" y="464" class="bp-text-mono" dominant-baseline="central">MaxFrameBytes:  16 KiB (16 &lt;&lt; 10)</text>
-                <text x="54" y="486" class="bp-text-mono" dominant-baseline="central">Histograms:     9 disjoint buckets (count|dur|bytes)</text>
-                <text x="54" y="508" class="bp-text-mono" dominant-baseline="central">RootBuckets:    4 buckets (idx 3 = UnknownBucket)</text>
-                <text x="54" y="530" class="bp-text-sub" dominant-baseline="central">Driver-free Go stdlib · closed allowlist validation</text>
-
-                <text x="526" y="442" class="bp-text-mono" dominant-baseline="central">MaxElapsedMS:   366 days monotonic span bound</text>
-                <text x="526" y="464" class="bp-text-mono" dominant-baseline="central">Overflow Guard: math/bits.Add64 -&gt; ErrOverflow</text>
-                <text x="526" y="486" class="bp-text-mono" dominant-baseline="central">Errors:         ErrInvalid | ErrSchema | ErrBounds</text>
-                <text x="526" y="508" class="bp-text-sub" dominant-baseline="central">Canonical deterministic JSON + SHA-256 digestable</text>
-                <text x="526" y="530" class="bp-text-sub" dominant-baseline="central">Feeds Catena telemetry without leaking secrets</text>
-
-                <line x1="40" y1="546" x2="1000" y2="546" class="bp-line-dim"/>
-                <text x="54" y="562" class="bp-text-stamp" dominant-baseline="central">FIRST-CLASS CORE MEMORY LAYER (06) ACROSS ALL CATENA 1.0 SITES</text>
-                <g class="bp-callout-pin" transform="translate(984,405)"><circle r="10"/><text>5</text></g>
-              </g>
-            </svg>
-          </div>
-        </div>
-
-        <div class="bp-callout-panel" aria-live="polite">
-          <span class="bp-callout-index" data-callout-out="index">01</span>
-          <div class="bp-callout-content">
-            <h4 data-callout-out="title">01 · Untouched Cryptographic Authority Plane (Nexum · Fides · Speculum · Comlink)</h4>
-            <p data-callout-out="body">Click any assembly to inspect cross-repo integrations and the canonical memoria-metrics-v1 frame contract.</p>
-          </div>
-          <div class="bp-callout-meta">
-            <span class="bp-callout-cite" data-callout-out="cite">docs/advisory-boundary.md §1-2</span>
-            <span class="bp-callout-badge" data-callout-out="badge">ZERO AUTHORITY</span>
-          </div>
-        </div>
-
-        <div class="bp-legend">
-          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Advisory Snapshot / Metrics Flow</span>
-          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Metadata-Only Transport Signal</span>
-          <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Hard Cryptographic Authority Firewall</span>
-        </div>
-
-        <div class="bp-title-block">
-          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">ECOSYSTEM BOUNDARY &amp; METRICS V1</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-MEM-004</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · ECOSYSTEM MAP</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">CATENA 1.0 · 4 OF 4</span></div>
-          <div class="bp-tb-cell"><span class="bp-tb-k">Invariant</span><span class="bp-tb-stamp">ADVISORY ONLY</span></div>
-        </div>
-      </section>
-    </section>
-
-    <section class="section" id="boundaries" aria-labelledby="bounds-hd">
-      <div class="notice notice-warn">
-        <strong id="bounds-hd">Verification &amp; Operational Limits:</strong>
-        Memoria is experimental software (Apache-2.0) and has not received an independent third-party audit.
-        SHA-256 snapshot pins detect accidental or unauthorized alteration, never publisher authenticity or ground
-        truth. When an environment’s underlying rules shift, stale count snapshots can underperform an unassisted
-        baseline — callers must retain independent verification and evaluate against a no-memory control.
-      </div>
-    </section>
-  </main>
-
-  <footer data-catena-shell="footer"></footer>
-
-  <script src="./ecosystem.js" defer></script>
+<body data-root="." data-project="memoria" data-page="engineering">
+<a class="skip" href="#main">Skip to content</a>
+<nav class="top" aria-label="Catena ecosystem">
+  <a class="me" href="/memoria/">Memoria</a>
+  <span class="kin"><a href="https://catena.fyi/engineering.html">Catena</a><a href="https://nectere.fyi/engineering.html">Nectere</a><a href="https://cogitamus.fyi/engineering.html">Cogitamus</a><a href="https://fari.fyi/engineering.html">Fari</a><a href="https://comlink.fyi/engineering.html">Comlink</a><a href="https://nexum.fyi/engineering.html">Nexum</a><a href="https://eventum.fyi/engineering.html">Eventum</a></span>
+  <span class="loc"><a href="/memoria/">Overview</a><a href="/memoria/engineering.html" class="on" aria-current="page">Engineering</a><a href="https://github.com/WillBeebe/memoria#readme">README</a></span>
+</nav>
+<main id="main" tabindex="-1">
+
+<header class="w eh split lean">
+  <h1>It can only touch the reflection</h1>
+  <div>
+    <p class="lede mut">Everything above the waterline decides. Memoria lives below it. It can ripple the image, and it cannot move the mountain.</p>
+    <nav class="jump" aria-label="On this page"><a href="#dwg-04">Waterline</a><a href="#dwg-01">Count bank</a><a href="#dwg-02">Pruning & sleep</a><a href="#loop">Thinking loop</a><a href="#dwg-03">Snapshot contract</a><a href="#tables">Limits & tables</a><a href="#notes">All 22 notes</a></nav>
+  </div>
+</header>
+
+<div id="dwg-04" data-bp-id="cat-mem-004">
+  <figure class="fig">
+<div class="pan wide"><svg class="art" viewBox="0 0 1440 800" fill="currentColor" role="group" aria-label="Five authority holders above a waterline and Memoria’s advisory scope in the reflection"><path d="M875.1 180.1h0M602.5 337.7h0M640.1 253.9h0M136 260.7h0M1399.8 137.4h0M91.7 33.9h0M493.5 38.8h0M1390.9 346.3h0M1415.2 55.6h0M622 313.2h0M616.3 302.6h0M878.8 389.6h0M432 39.3h0M92 23.7h0M1112.5 158.1h0M302.8 372.7h0" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M604.8 268.1h0M457.4 249.2h0M1070.7 138.9h0M554 10.2h0M1057.3 35.6h0M671.3 141.2h0M500.9 337h0M443.3 205.8h0M1072.9 217.8h0M861.4 241.5h0M1023.2 54h0M1095.4 261.5h0M1034.1 126h0M714.3 196.5h0M600.9 213.2h0M595.9 135.3h0M195.4 326.7h0M127.5 297.6h0M199.6 250.1h0M80.7 211.2h0M1334.9 396.2h0M127.3 374.8h0M391 25.2h0M1361.3 120.7h0M132.8 296.5h0M752.9 272.8h0M1013.3 19.7h0M1067.1 49h0M789.1 157h0M761.1 76h0M141.9 228.3h0M602.2 362.2h0M313.2 340.1h0M533.3 4.9h0M544.1 200.5h0M224.5 13h0M606.8 386.3h0M319.8 322.6h0M18 352.9h0M575.2 222.1h0M428.2 244.3h0M276.6 174.6h0M233.2 263.6h0M465.4 207.2h0M604.6 357.1h0M99.2 345.7h0M167.8 131.2h0M565.4 378.3h0M395.2 21.8h0M574 163.4h0M15.2 230.7h0M8.2 28.5h0M931.3 240h0M587.6 113h0M745.2 266.2h0M362.7 48.5h0M1214.8 43.7h0M816.2 35.4h0" fill="none" stroke="#b9cbf7" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M257.1 110.4h0M1066.9 391.1h0M604 303.8h0M907.5 249.5h0M591.7 367.5h0M819.8 280.1h0M666.1 108.2h0M1404.4 118.7h0M4 52.3h0M1188.8 295.6h0M552.6 305.6h0M627.4 39.5h0M333.4 373.7h0M201.8 148.8h0M819.6 217.4h0M183.5 94.8h0M473.8 284.2h0M638.8 89.9h0M23.9 377.3h0M877.1 2.8h0M901.1 65.7h0M94.7 334.6h0M679.7 2h0M1313 98h0M566.9 281.3h0M94.1 253.5h0M1384.6 165.2h0M1233.6 353.1h0M138 11.4h0M451.9 63.1h0M336 4.9h0M1036.8 285.8h0M250.2 96.7h0M0.9 59.5h0M1162.1 380h0M212.2 256.2h0M344.3 241.2h0M1285.9 115.2h0M468.9 91.9h0M1189 277.1h0M71.8 154.9h0M688.5 351.2h0M1012.1 329.9h0M293.6 30.6h0M529.5 49h0M285.1 240.6h0M398.5 61.4h0" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M838.8 51h0M543.8 374.9h0M1080.9 2h0M985 126.9h0M1037.7 231.1h0M833.7 184.4h0M420.5 129.2h0M1142.4 283.3h0M447.9 248.2h0M973.5 282.3h0M638.4 85.4h0M439.5 302.9h0" fill="none" stroke="#b9cbf7" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M1217.5 57.3h0M805.9 248.8h0M548.5 72.4h0M751.9 250.1h0M13.3 373.6h0" fill="none" stroke="#ffffff" stroke-width="2.7" stroke-linecap="round" opacity="0.95"/><path d="M1013.7 333.9h0M972.6 151.2h0M1024.9 228.1h0" fill="none" stroke="#b9cbf7" stroke-width="2.7" stroke-linecap="round" opacity="0.95"/><circle cx="585" cy="128" r="70" fill="#fff3bd"/><path d="M0 470L0 347.8L16 342.8L32 340.5L48 340.4L64 342L80 345.5L96 351.2L112 359.6L128 370.9L144 384.7L160 400L176 415.4L192 428.8L208 438.4L224 442.8L240 441.4L256 434.5L272 423.4L288 409.9L304 396L320 383.3L336 373.1L352 365.7L368 360.9L384 358L400 356.3L416 355.2L432 354.7L448 355.2L464 357.4L480 362.1L496 369.6L512 379.7L528 391.4L544 403.3L560 413.8L576 421.3L592 424.7L608 423.8L624 419.2L640 412.1L656 404.1L672 396.6L688 390.6L704 386.4L720 383.8L736 381.9L752 379.8L768 376.9L784 372.8L800 368L816 363.4L832 360.3L848 359.7L864 362.2L880 367.8L896 375.7L912 384.7L928 393.3L944 400.2L960 404.7L976 406.6L992 406.5L1008 405.5L1024 404.5L1040 404.2L1056 404.9L1072 406.1L1088 406.8L1104 406L1120 402.7L1136 396.4L1152 387.5L1168 376.9L1184 366.3L1200 357.4L1216 351.5L1232 349.6L1248 351.6L1264 357.1L1280 364.6L1296 373L1312 381.2L1328 388.3L1344 394.5L1360 400L1376 405.3L1392 411L1408 417L1424 422.8L1440 427.2L1440 470Z" fill="#18389c"/><rect x="0" y="470" width="1440" height="330" fill="#0b3f86"/><path d="M47 470Q117.4 355 163 240Q175 230 187 240Q232.6 355 303 470Z" fill="#2c55cf"/><path d="M187 240Q232.6 355 303 470H175L175 235Z" fill="#1f43b0"/><path d="M47 470Q117.4 566.6 163 654Q175 663.2 187 654Q232.6 566.6 303 470Z" fill="#155a9c"/><text x="175" y="214" font-size="27" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Comlink</text><text x="175" y="426" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Circuits and consent</text><text x="175" y="447" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Revocation, RAM switch</text><text x="175" y="518" font-size="15.5" fill="#74f5dc" font-weight="600" text-anchor="middle">Relay health hints</text><text x="175" y="540" font-size="14" fill="#f1f6ff" text-anchor="middle">from metadata only</text><a class="no" href="#c20" aria-label="Note 20"><circle cx="175" cy="586" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="175" y="590.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">20</text></a><path d="M322 470Q392.4 339 438 208Q450 198 462 208Q507.6 339 578 470Z" fill="#2c55cf"/><path d="M462 208Q507.6 339 578 470H450L450 203Z" fill="#1f43b0"/><path d="M322 470Q392.4 580.04 438 679.6Q450 690.0799999999999 462 679.6Q507.6 580.04 578 470Z" fill="#155a9c"/><text x="450" y="182" font-size="27" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Nexum</text><text x="450" y="426" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Leases, reviews, Accords</text><text x="450" y="447" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Every acceptance digest</text><text x="450" y="518" font-size="15.5" fill="#fff3bd" font-weight="600" text-anchor="middle">Nothing</text><text x="450" y="540" font-size="14" fill="#f1f6ff" text-anchor="middle">Read-only provenance tags</text><a class="no" href="#c18" aria-label="Note 18"><circle cx="450" cy="586" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="450" y="590.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">18</text></a><path d="M592 470Q662.4 362.5 708 255Q720 245 732 255Q777.6 362.5 848 470Z" fill="#2c55cf"/><path d="M732 255Q777.6 362.5 848 470H720L720 250Z" fill="#1f43b0"/><path d="M592 470Q662.4 560.3 708 642Q720 650.6 732 642Q777.6 560.3 848 470Z" fill="#155a9c"/><text x="720" y="229" font-size="27" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Nectere</text><text x="720" y="426" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">GoalPlan, path leases</text><text x="720" y="447" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Pinned models, quota gates</text><text x="720" y="518" font-size="15.5" fill="#74f5dc" font-weight="600" text-anchor="middle">Routing, probe budgets</text><text x="720" y="540" font-size="14" fill="#f1f6ff" text-anchor="middle">Partner recall, opt-in</text><a class="no" href="#c19" aria-label="Note 19"><circle cx="720" cy="586" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="720" y="590.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">19</text></a><path d="M862 470Q932.4 345 978 220Q990 210 1002 220Q1047.6 345 1118 470Z" fill="#2c55cf"/><path d="M1002 220Q1047.6 345 1118 470H990L990 215Z" fill="#1f43b0"/><path d="M862 470Q932.4 575 978 670Q990 680 1002 670Q1047.6 575 1118 470Z" fill="#155a9c"/><text x="990" y="194" font-size="27" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Fides</text><text x="990" y="426" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Verified worker standing</text><text x="990" y="447" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Dissents and appeals</text><text x="990" y="518" font-size="15.5" fill="#fff3bd" font-weight="600" text-anchor="middle">Nothing</text><text x="990" y="540" font-size="14" fill="#f1f6ff" text-anchor="middle">Counts never replace standing</text><a class="no" href="#c18" aria-label="Note 18"><circle cx="990" cy="586" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="990" y="590.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">18</text></a><path d="M1137 470Q1207.4 356 1253 242Q1265 232 1277 242Q1322.6 356 1393 470Z" fill="#2c55cf"/><path d="M1277 242Q1322.6 356 1393 470H1265L1265 237Z" fill="#1f43b0"/><path d="M1137 470Q1207.4 565.76 1253 652.4Q1265 661.52 1277 652.4Q1322.6 565.76 1393 470Z" fill="#155a9c"/><text x="1265" y="216" font-size="27" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Speculum</text><text x="1265" y="426" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Reproducible builds</text><text x="1265" y="447" font-size="14.5" fill="#ffffff" font-weight="500" text-anchor="middle">Independent signing keys</text><text x="1265" y="518" font-size="15.5" fill="#fff3bd" font-weight="600" text-anchor="middle">Nothing</text><text x="1265" y="540" font-size="14" fill="#f1f6ff" text-anchor="middle">Snapshots attest no build</text><a class="no" href="#c18" aria-label="Note 18"><circle cx="1265" cy="586" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="1265" y="590.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">18</text></a><g opacity=".32"><path d="M508.9 570L598.6 570" stroke="#fff3bd" stroke-width="2"/><path d="M525.6 576.2L571.8 576.2" stroke="#fff3bd" stroke-width="2"/><path d="M513.6 582.4L567.2 582.4" stroke="#fff3bd" stroke-width="2"/><path d="M597 588.6L634 588.6" stroke="#fff3bd" stroke-width="2"/><path d="M572.3 594.8L630.8 594.8" stroke="#fff3bd" stroke-width="2"/><path d="M584.7 601L663.8 601" stroke="#fff3bd" stroke-width="2"/><path d="M557.5 607.2L604.6 607.2" stroke="#fff3bd" stroke-width="2"/><path d="M495.3 613.4L606.4 613.4" stroke="#fff3bd" stroke-width="2"/><path d="M560.4 619.6L645.4 619.6" stroke="#fff3bd" stroke-width="2"/><path d="M562.5 625.8L636 625.8" stroke="#fff3bd" stroke-width="2"/><path d="M513.1 632L577.5 632" stroke="#fff3bd" stroke-width="2"/><path d="M568 638.2L658.3 638.2" stroke="#fff3bd" stroke-width="2"/><path d="M486.4 644.4L598.6 644.4" stroke="#fff3bd" stroke-width="2"/><path d="M496.1 650.6L552.5 650.6" stroke="#fff3bd" stroke-width="2"/><path d="M512.4 656.8L635.4 656.8" stroke="#fff3bd" stroke-width="2"/><path d="M545.8 663L587.6 663" stroke="#fff3bd" stroke-width="2"/><path d="M482.8 669.2L528.7 669.2" stroke="#fff3bd" stroke-width="2"/><path d="M504.4 675.4L642.4 675.4" stroke="#fff3bd" stroke-width="2"/><path d="M513.3 681.6L583.3 681.6" stroke="#fff3bd" stroke-width="2"/><path d="M493.1 687.8L610.7 687.8" stroke="#fff3bd" stroke-width="2"/><path d="M487 694L602.2 694" stroke="#fff3bd" stroke-width="2"/><path d="M465.1 700.2L579 700.2" stroke="#fff3bd" stroke-width="2"/><path d="M492.8 706.4L545.7 706.4" stroke="#fff3bd" stroke-width="2"/><path d="M604.5 712.6L716.7 712.6" stroke="#fff3bd" stroke-width="2"/><path d="M606.3 718.8L652.5 718.8" stroke="#fff3bd" stroke-width="2"/><path d="M463.3 725L520 725" stroke="#fff3bd" stroke-width="2"/><path d="M590.8 731.2L670.2 731.2" stroke="#fff3bd" stroke-width="2"/><path d="M448.2 737.4L525 737.4" stroke="#fff3bd" stroke-width="2"/><path d="M496.8 743.6L585.8 743.6" stroke="#fff3bd" stroke-width="2"/><path d="M679.5 749.8L713 749.8" stroke="#fff3bd" stroke-width="2"/><path d="M575.5 756L691.8 756" stroke="#fff3bd" stroke-width="2"/><path d="M479.9 762.2L602.1 762.2" stroke="#fff3bd" stroke-width="2"/><path d="M608.6 768.4L721.9 768.4" stroke="#fff3bd" stroke-width="2"/><path d="M471.8 774.6L579.5 774.6" stroke="#fff3bd" stroke-width="2"/><path d="M563.1 780.8L643.5 780.8" stroke="#fff3bd" stroke-width="2"/><path d="M517.5 787L596.7 787" stroke="#fff3bd" stroke-width="2"/></g><path d="M0 470L1440 470" stroke="#74f5dc" stroke-width="3"/><text x="64" y="60" font-size="16" fill="#fff3bd" font-weight="600">Above: what holds authority</text><text x="1376" y="60" font-size="14" class="m" fill="#b9cbf7" text-anchor="end">CAT-MEM-004</text><a class="no" href="#c21" aria-label="Note 21"><circle cx="790" cy="716" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="790" y="720.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">21</text></a><text x="816" y="721" font-size="15" fill="#f1f6ff">Cogitamus borrows a sealed vote bank</text><a class="no" href="#c22" aria-label="Note 22"><circle cx="1126" cy="716" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="1126" y="720.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">22</text></a><text x="1152" y="721" font-size="15" fill="#f1f6ff">Metrics leave as counts only</text><text x="64" y="766" font-size="16" fill="#74f5dc" font-weight="600">Below: what Memoria may suggest</text><text x="1376" y="766" font-size="16" fill="#f1f6ff" text-anchor="end">Unpinned, stale, tied or tampered memory abstains</text></svg></div>
+<div class="narrow"><svg class="art" viewBox="0 0 390 1128" fill="currentColor" role="group" aria-label="Five authority holders above Memoria’s advisory scope across the waterline"><rect x="0" y="0" width="390" height="1128" fill="#0a1f6b"/><path d="M163.2 101.3h0M173.4 76.2h0M379.1 41.2h0M24.8 10.2h0" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M331.8 64.6h0M163.8 80.4h0M123.9 74.8h0M290 41.7h0M150 3h0M286.3 10.7h0M135.7 101.1h0M290.6 65.3h0M233.3 72.4h0M277.1 16.2h0M296.7 78.5h0M280.1 37.8h0" fill="none" stroke="#b9cbf7" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M289 117.3h0M163.6 91.1h0M245.8 74.8h0M160.2 110.3h0M222 84h0M380.4 35.6h0M1.1 15.7h0" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M227.2 15.3h0M147.3 112.5h0M292.7 0.6h0M266.8 38.1h0" fill="none" stroke="#b9cbf7" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M329.7 17.2h0M218.3 74.6h0" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" opacity="0.95"/><path d="M274.5 100.2h0" fill="none" stroke="#b9cbf7" stroke-width="1.9" stroke-linecap="round" opacity="0.95"/><circle cx="336" cy="48" r="24" fill="#fff3bd"/><text x="18" y="38" font-size="14" fill="#fff3bd" font-weight="600">Above the waterline: authority</text><text x="18" y="60" font-size="14" fill="#74f5dc" font-weight="600">Below: what Memoria may suggest</text><text x="18" y="82" font-size="12.5" class="m" fill="#b9cbf7">CAT-MEM-004</text><rect x="0" y="188" width="390" height="86" fill="#0b3f86"/><path d="M0 188L390 188" stroke="#74f5dc" stroke-width="2.5"/><text x="18" y="138" font-size="24" class="d" fill="#f1f6ff" font-style="italic">Comlink</text><text x="18" y="160" font-size="13.5" fill="#f1f6ff" font-weight="500">Circuits and consent</text><text x="18" y="178" font-size="13" fill="#b9cbf7">Revocation, RAM switch</text><text x="18" y="216" font-size="14.5" fill="#74f5dc" font-weight="600">Relay health hints</text><text x="18" y="238" font-size="13.5" fill="#f1f6ff">from metadata only</text><a class="no" href="#c20" aria-label="Note 20"><circle cx="360" cy="226" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="360" y="230.6" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">20</text></a><rect x="0" y="368" width="390" height="86" fill="#0b3f86"/><path d="M0 368L390 368" stroke="#74f5dc" stroke-width="2.5"/><text x="18" y="318" font-size="24" class="d" fill="#f1f6ff" font-style="italic">Nexum</text><text x="18" y="340" font-size="13.5" fill="#f1f6ff" font-weight="500">Leases, reviews, Accords</text><text x="18" y="358" font-size="13" fill="#b9cbf7">Every acceptance digest</text><text x="18" y="396" font-size="14.5" fill="#fff3bd" font-weight="600">Nothing</text><text x="18" y="418" font-size="13.5" fill="#f1f6ff">Read-only provenance tags</text><a class="no" href="#c18" aria-label="Note 18"><circle cx="360" cy="406" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="360" y="410.6" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">18</text></a><rect x="0" y="548" width="390" height="86" fill="#0b3f86"/><path d="M0 548L390 548" stroke="#74f5dc" stroke-width="2.5"/><text x="18" y="498" font-size="24" class="d" fill="#f1f6ff" font-style="italic">Nectere</text><text x="18" y="520" font-size="13.5" fill="#f1f6ff" font-weight="500">GoalPlan, path leases</text><text x="18" y="538" font-size="13" fill="#b9cbf7">Pinned models, quota gates</text><text x="18" y="576" font-size="14.5" fill="#74f5dc" font-weight="600">Routing, probe budgets</text><text x="18" y="598" font-size="13.5" fill="#f1f6ff">Partner recall, opt-in</text><a class="no" href="#c19" aria-label="Note 19"><circle cx="360" cy="586" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="360" y="590.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">19</text></a><rect x="0" y="728" width="390" height="86" fill="#0b3f86"/><path d="M0 728L390 728" stroke="#74f5dc" stroke-width="2.5"/><text x="18" y="678" font-size="24" class="d" fill="#f1f6ff" font-style="italic">Fides</text><text x="18" y="700" font-size="13.5" fill="#f1f6ff" font-weight="500">Verified worker standing</text><text x="18" y="718" font-size="13" fill="#b9cbf7">Dissents and appeals</text><text x="18" y="756" font-size="14.5" fill="#fff3bd" font-weight="600">Nothing</text><text x="18" y="778" font-size="13.5" fill="#f1f6ff">Counts never replace standing</text><a class="no" href="#c18" aria-label="Note 18"><circle cx="360" cy="766" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="360" y="770.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">18</text></a><rect x="0" y="908" width="390" height="86" fill="#0b3f86"/><path d="M0 908L390 908" stroke="#74f5dc" stroke-width="2.5"/><text x="18" y="858" font-size="24" class="d" fill="#f1f6ff" font-style="italic">Speculum</text><text x="18" y="880" font-size="13.5" fill="#f1f6ff" font-weight="500">Reproducible builds</text><text x="18" y="898" font-size="13" fill="#b9cbf7">Independent signing keys</text><text x="18" y="936" font-size="14.5" fill="#fff3bd" font-weight="600">Nothing</text><text x="18" y="958" font-size="13.5" fill="#f1f6ff">Snapshots attest no build</text><a class="no" href="#c18" aria-label="Note 18"><circle cx="360" cy="946" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="360" y="950.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">18</text></a><path d="M0 1014L390 1014" stroke="#74f5dc" stroke-width="2.5"/><text x="18" y="1043" font-size="14" fill="#f1f6ff">Cogitamus borrows a sealed vote bank</text><a class="no" href="#c21" aria-label="Note 21"><circle cx="360" cy="1038" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="360" y="1042.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">21</text></a><text x="18" y="1079" font-size="14" fill="#f1f6ff">Metrics leave as counts only</text><a class="no" href="#c22" aria-label="Note 22"><circle cx="360" cy="1074" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="360" y="1078.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">22</text></a><text x="195" y="1114" font-size="13" fill="#fff3bd" text-anchor="middle">Unpinned, stale, tied or tampered memory abstains</text></svg></div>
+<figcaption class="w">Plate CAT-MEM-004. Five authority holders above the waterline and Memoria’s strictly subordinate advisory scope below it. Notes 18 to 22 explain each peak, the borrowed vote bank and the metrics ledger.</figcaption>
+</figure>
+</div>
+
+<section class="sec deep flush plate-band" id="dwg-01" data-bp-id="cat-mem-001">
+  <div class="w">
+    <h2>What a room remembers after AC</h2>
+    <p class="lede mut">Three counters, growing as contributors arrive. The eighth moon is the one on the homepage: 5,470 observations, 76% for A. No transcript is stored at any size.</p>
+  </div>
+  <div class="gap-s"><figure class="fig">
+<div class="pan wide"><svg class="art" viewBox="0 0 1440 530" fill="currentColor" role="group" aria-label="Eight snapshots of three counters growing from 1 to 5,470 observations, with count bank pipeline stages 1 through 6"><text x="64" y="66" font-size="28" class="d" fill="#fff3bd" font-style="italic">A</text><text x="94" y="65" font-size="16" fill="#b9cbf7">followed most often</text><text x="264" y="66" font-size="28" class="d" fill="#74f5dc" font-style="italic">B</text><text x="308" y="66" font-size="28" class="d" fill="#c3b8ff" font-style="italic">C</text><text x="1376" y="60" font-size="14" class="m" fill="#b9cbf7" text-anchor="end">CAT-MEM-001</text><circle cx="110" cy="226" r="14.2" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><circle cx="110" cy="226" r="7.2" fill="#c3b8ff"/><text x="110" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">1</text><text x="110" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">0 · 0 · 1</text><circle cx="268" cy="226" r="15.1" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M268 226L268 217.9A8.078460969082652 8.078460969082652 0 0 1 275 230Z" fill="#fff3bd"/><path d="M268 226L275 230A8.078460969082652 8.078460969082652 0 0 1 261 230Z" fill="#74f5dc"/><path d="M268 226L261 230A8.078460969082652 8.078460969082652 0 0 1 268 217.9Z" fill="#c3b8ff"/><text x="268" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">3</text><text x="268" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">1 · 1 · 1</text><circle cx="426" cy="226" r="18.1" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M426 226L426 214.9A11.091168824543143 11.091168824543143 0 1 1 418.9 234.5Z" fill="#fff3bd"/><path d="M426 226L418.9 234.5A11.091168824543143 11.091168824543143 0 0 1 415.1 224.1Z" fill="#74f5dc"/><path d="M426 226L415.1 224.1A11.091168824543143 11.091168824543143 0 0 1 426 214.9Z" fill="#c3b8ff"/><text x="426" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">18</text><text x="426" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">11 · 3 · 4</text><circle cx="584" cy="226" r="23.7" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M584 226L584 209.3A16.733126291998992 16.733126291998992 0 1 1 570.5 235.8Z" fill="#fff3bd"/><path d="M584 226L570.5 235.8A16.733126291998992 16.733126291998992 0 0 1 567.7 222.1Z" fill="#74f5dc"/><path d="M584 226L567.7 222.1A16.733126291998992 16.733126291998992 0 0 1 584 209.3Z" fill="#c3b8ff"/><text x="584" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">80</text><text x="584" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">52 · 11 · 17</text><circle cx="742" cy="226" r="28.8" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M742 226L742 204.2A21.829087149927503 21.829087149927503 0 1 1 720.6 230.3Z" fill="#fff3bd"/><path d="M742 226L720.6 230.3A21.829087149927503 21.829087149927503 0 0 1 722.7 215.8Z" fill="#74f5dc"/><path d="M742 226L722.7 215.8A21.829087149927503 21.829087149927503 0 0 1 742 204.2Z" fill="#c3b8ff"/><text x="742" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">174</text><text x="742" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">125 · 19 · 30</text><circle cx="900" cy="226" r="44" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M900 226L900 189A36.991611768347894 36.991611768347894 0 1 1 863 225.7Z" fill="#fff3bd"/><path d="M900 226L863 225.7A36.991611768347894 36.991611768347894 0 0 1 872.5 201.3Z" fill="#74f5dc"/><path d="M900 226L872.5 201.3A36.991611768347894 36.991611768347894 0 0 1 900 189Z" fill="#c3b8ff"/><text x="900" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">667</text><text x="900" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">501 · 77 · 89</text><circle cx="1084" cy="226" r="75.6" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M1084 226L1084 157.4A68.58434308994543 68.58434308994543 0 1 1 1015.4 226.2Z" fill="#fff3bd"/><path d="M1084 226L1015.4 226.2A68.58434308994543 68.58434308994543 0 0 1 1034.5 178.5Z" fill="#74f5dc"/><path d="M1084 226L1034.5 178.5A68.58434308994543 68.58434308994543 0 0 1 1084 157.4Z" fill="#c3b8ff"/><text x="1084" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">2,720</text><text x="1084" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">2039 · 332 · 349</text><circle cx="1268" cy="226" r="101.8" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M1268 226L1268 131.2A94.75133801808286 94.75133801808286 0 1 1 1173.4 220.3Z" fill="#fff3bd"/><path d="M1268 226L1173.4 220.3A94.75133801808286 94.75133801808286 0 0 1 1203.8 156.3Z" fill="#74f5dc"/><path d="M1268 226L1203.8 156.3A94.75133801808286 94.75133801808286 0 0 1 1268 131.2Z" fill="#c3b8ff"/><text x="1268" y="376" font-size="26" class="d" fill="#f1f6ff" text-anchor="middle">5,470</text><text x="1268" y="402" font-size="14" fill="#b9cbf7" text-anchor="middle">4155 · 667 · 648</text><path d="M110 468L1310 468" stroke="#284599" stroke-width="1.5"/><a class="no" href="#c1" aria-label="Note 1"><circle cx="110" cy="468" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="110" y="472.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">1</text></a><text x="110" y="504" font-size="15" fill="#b9cbf7" text-anchor="middle">Packet</text><a class="no" href="#c2" aria-label="Note 2"><circle cx="350" cy="468" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="350" y="472.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">2</text></a><text x="350" y="504" font-size="15" fill="#b9cbf7" text-anchor="middle">Atomic publish</text><a class="no" href="#c3" aria-label="Note 3"><circle cx="590" cy="468" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="590" y="472.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">3</text></a><text x="590" y="504" font-size="15" fill="#b9cbf7" text-anchor="middle">Snapshot</text><a class="no" href="#c4" aria-label="Note 4"><circle cx="830" cy="468" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="830" y="472.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">4</text></a><text x="830" y="504" font-size="15" fill="#b9cbf7" text-anchor="middle">Pin-only open</text><a class="no" href="#c5" aria-label="Note 5"><circle cx="1070" cy="468" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="1070" y="472.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">5</text></a><text x="1070" y="504" font-size="15" fill="#b9cbf7" text-anchor="middle">Fail-closed</text><a class="no" href="#c6" aria-label="Note 6"><circle cx="1310" cy="468" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="1310" y="472.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">6</text></a><text x="1310" y="504" font-size="15" fill="#b9cbf7" text-anchor="middle">Catalog</text></svg></div>
+<div class="narrow"><svg class="art" viewBox="0 0 390 900" fill="currentColor" role="group" aria-label="Eight snapshots of three counters growing from 1 to 5,470 observations"><text x="18" y="36" font-size="22" class="d" fill="#fff3bd" font-style="italic">A</text><text x="42" y="35" font-size="13.5" fill="#b9cbf7">most often</text><text x="134" y="36" font-size="22" class="d" fill="#74f5dc" font-style="italic">B</text><text x="168" y="36" font-size="22" class="d" fill="#c3b8ff" font-style="italic">C</text><text x="372" y="35" font-size="12.5" class="m" fill="#b9cbf7" text-anchor="end">CAT-MEM-001</text><circle cx="104" cy="136" r="13.6" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><circle cx="104" cy="136" r="6.6" fill="#c3b8ff"/><text x="104" y="208" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">1</text><text x="104" y="228" font-size="13" fill="#b9cbf7" text-anchor="middle">0 · 0 · 1</text><circle cx="286" cy="136" r="14" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M286 136L286 129A7.004589468389948 7.004589468389948 0 0 1 292.1 139.5Z" fill="#fff3bd"/><path d="M286 136L292.1 139.5A7.004589468389948 7.004589468389948 0 0 1 279.9 139.5Z" fill="#74f5dc"/><path d="M286 136L279.9 139.5A7.004589468389948 7.004589468389948 0 0 1 286 129Z" fill="#c3b8ff"/><text x="286" y="208" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">3</text><text x="286" y="228" font-size="13" fill="#b9cbf7" text-anchor="middle">1 · 1 · 1</text><circle cx="104" cy="322" r="15.5" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M104 322L104 313.5A8.460731598529184 8.460731598529184 0 1 1 98.6 328.5Z" fill="#fff3bd"/><path d="M104 322L98.6 328.5A8.460731598529184 8.460731598529184 0 0 1 95.7 320.5Z" fill="#74f5dc"/><path d="M104 322L95.7 320.5A8.460731598529184 8.460731598529184 0 0 1 104 313.5Z" fill="#c3b8ff"/><text x="104" y="394" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">18</text><text x="104" y="414" font-size="13" fill="#b9cbf7" text-anchor="middle">11 · 3 · 4</text><circle cx="286" cy="322" r="18.2" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M286 322L286 310.8A11.187677707799512 11.187677707799512 0 1 1 276.9 328.6Z" fill="#fff3bd"/><path d="M286 322L276.9 328.6A11.187677707799512 11.187677707799512 0 0 1 275.1 319.4Z" fill="#74f5dc"/><path d="M286 322L275.1 319.4A11.187677707799512 11.187677707799512 0 0 1 286 310.8Z" fill="#c3b8ff"/><text x="286" y="394" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">80</text><text x="286" y="414" font-size="13" fill="#b9cbf7" text-anchor="middle">52 · 11 · 17</text><circle cx="104" cy="508" r="20.7" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M104 508L104 494.3A13.650725455798293 13.650725455798293 0 1 1 90.6 510.7Z" fill="#fff3bd"/><path d="M104 508L90.6 510.7A13.650725455798293 13.650725455798293 0 0 1 91.9 501.6Z" fill="#74f5dc"/><path d="M104 508L91.9 501.6A13.650725455798293 13.650725455798293 0 0 1 104 494.3Z" fill="#c3b8ff"/><text x="104" y="580" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">174</text><text x="104" y="600" font-size="13" fill="#b9cbf7" text-anchor="middle">125 · 19 · 30</text><circle cx="286" cy="508" r="28" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M286 508L286 487A20.97927902136815 20.97927902136815 0 1 1 265 507.9Z" fill="#fff3bd"/><path d="M286 508L265 507.9A20.97927902136815 20.97927902136815 0 0 1 270.4 494Z" fill="#74f5dc"/><path d="M286 508L270.4 494A20.97927902136815 20.97927902136815 0 0 1 286 487Z" fill="#c3b8ff"/><text x="286" y="580" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">667</text><text x="286" y="600" font-size="13" fill="#b9cbf7" text-anchor="middle">501 · 77 · 89</text><circle cx="104" cy="694" r="43.2" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M104 694L104 657.8A36.24909916014029 36.24909916014029 0 1 1 67.8 694.1Z" fill="#fff3bd"/><path d="M104 694L67.8 694.1A36.24909916014029 36.24909916014029 0 0 1 77.8 668.9Z" fill="#74f5dc"/><path d="M104 694L77.8 668.9A36.24909916014029 36.24909916014029 0 0 1 104 657.8Z" fill="#c3b8ff"/><text x="104" y="766" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">2,720</text><text x="104" y="786" font-size="13" fill="#b9cbf7" text-anchor="middle">2039 · 332 · 349</text><circle cx="286" cy="694" r="55.9" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M286 694L286 645.1A48.896480042073385 48.896480042073385 0 1 1 237.2 691.1Z" fill="#fff3bd"/><path d="M286 694L237.2 691.1A48.896480042073385 48.896480042073385 0 0 1 252.9 658Z" fill="#74f5dc"/><path d="M286 694L252.9 658A48.896480042073385 48.896480042073385 0 0 1 286 645.1Z" fill="#c3b8ff"/><text x="286" y="766" font-size="21" class="d" fill="#f1f6ff" text-anchor="middle">5,470</text><text x="286" y="786" font-size="13" fill="#b9cbf7" text-anchor="middle">4155 · 667 · 648</text><path d="M35 856L355 856" stroke="#284599" stroke-width="1.5"/><a class="no" href="#c1" aria-label="Note 1"><circle cx="35" cy="856" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="35" y="860.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">1</text></a><a class="no" href="#c2" aria-label="Note 2"><circle cx="99" cy="856" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="99" y="860.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">2</text></a><a class="no" href="#c3" aria-label="Note 3"><circle cx="163" cy="856" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="163" y="860.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">3</text></a><a class="no" href="#c4" aria-label="Note 4"><circle cx="227" cy="856" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="227" y="860.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">4</text></a><a class="no" href="#c5" aria-label="Note 5"><circle cx="291" cy="856" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="291" y="860.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">5</text></a><a class="no" href="#c6" aria-label="Note 6"><circle cx="355" cy="856" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="355" y="860.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">6</text></a></svg></div>
+<figcaption class="w">Plate CAT-MEM-001. Eight snapshots of one context cell (AC) from 1 to 5,470 observations, and the six-step count bank and reader contract (notes 1 to 6).</figcaption>
+</figure></div>
+</section>
+
+<section class="sec raise flush plate-band" id="dwg-02" data-bp-id="cat-mem-002">
+  <div class="w">
+    <h2>Mostly, it sleeps</h2>
+    <p class="lede mut">Simulated observers compare neighbor progress against a short stored forecast and wake only on surprise. Area comparison shows adaptive pruning from 3 billion edges to 308,870,400.</p>
+  </div>
+  <div class="gap-s"><figure class="fig">
+<div class="pan wide"><svg class="art" viewBox="0 0 1440 736" fill="currentColor" role="group" aria-label="Ring of 1,000 observers with one awake, slowdown detection counts, and proportional edge pruning area comparison"><path d="M360 88L360 60M361.6 88L361.8 60M363.3 88L363.6 60M364.9 88L365.5 60.1M366.6 88.1L367.3 60.1M368.2 88.1L369.1 60.1M369.9 88.2L370.9 60.2M371.5 88.3L372.8 60.3M373.2 88.3L374.6 60.4M374.8 88.4L376.4 60.5M376.5 88.5L378.2 60.6M378.1 88.6L380 60.7M379.7 88.7L381.8 60.8M381.4 88.9L383.7 61M383 89L385.5 61.1M384.7 89.2L387.3 61.3M386.3 89.3L389.1 61.5M387.9 89.5L390.9 61.7M389.6 89.7L392.7 61.9M391.2 89.9L394.5 62.1M392.8 90.1L396.3 62.3M394.5 90.3L398.2 62.5M396.1 90.5L400 62.8M397.7 90.7L401.8 63M399.4 91L403.6 63.3M401 91.2L405.4 63.6M402.6 91.5L407.2 63.9M404.2 91.8L409 64.2M405.9 92L410.8 64.5M407.5 92.3L412.5 64.8M409.1 92.6L414.3 65.1M410.7 93L416.1 65.5M412.3 93.3L417.9 65.8M413.9 93.6L419.7 66.2M415.5 94L421.5 66.6M417.2 94.3L423.3 67M418.8 94.7L425 67.4M420.4 95L426.8 67.8M422 95.4L428.6 68.2M423.6 95.8L430.4 68.7M425.2 96.2L432.1 69.1M426.7 96.6L433.9 69.6M428.3 97.1L435.6 70M429.9 97.5L437.4 70.5M431.5 97.9L439.2 71M433.1 98.4L440.9 71.5M434.7 98.9L442.7 72M436.3 99.3L444.4 72.6M437.8 99.8L446.1 73.1M439.4 100.3L447.9 73.6M441 100.8L449.6 74.2M442.5 101.3L451.3 74.8M444.1 101.9L453.1 75.3M445.6 102.4L454.8 75.9M447.2 102.9L456.5 76.5M448.7 103.5L458.2 77.1M450.3 104.1L459.9 77.8M451.8 104.6L461.7 78.4M453.4 105.2L463.4 79M454.9 105.8L465.1 79.7M456.4 106.4L466.8 80.4M458 107L468.4 81M459.5 107.6L470.1 81.7M461 108.3L471.8 82.4M462.5 108.9L473.5 83.1M464.1 109.5L475.2 83.9M465.6 110.2L476.8 84.6M467.1 110.9L478.5 85.3M468.6 111.6L480.2 86.1M470.1 112.2L481.8 86.8M471.6 112.9L483.5 87.6M473 113.6L485.1 88.4M474.5 114.4L486.8 89.2M476 115.1L488.4 90M477.5 115.8L490 90.8M478.9 116.6L491.7 91.6M480.4 117.3L493.3 92.4M481.9 118.1L494.9 93.3M483.3 118.8L496.5 94.1M484.8 119.6L498.1 95M486.2 120.4L499.7 95.9M487.7 121.2L501.3 96.8M489.1 122L502.9 97.6M490.5 122.8L504.5 98.5M491.9 123.7L506.1 99.5M493.4 124.5L507.6 100.4M494.8 125.3L509.2 101.3M496.2 126.2L510.7 102.3M497.6 127L512.3 103.2M499 127.9L513.8 104.2M500.4 128.8L515.4 105.1M501.8 129.7L516.9 106.1M503.2 130.6L518.5 107.1M504.5 131.5L520 108.1M505.9 132.4L521.5 109.1M507.3 133.3L523 110.1M508.6 134.2L524.5 111.2M510 135.2L526 112.2M511.3 136.1L527.5 113.3M512.7 137.1L529 114.3M514 138L530.5 115.4M515.3 139L531.9 116.5M516.7 140L533.4 117.5M518 141L534.8 118.6M519.3 142L536.3 119.7M520.6 143L537.7 120.9M521.9 144L539.2 122M523.2 145L540.6 123.1M524.5 146L542 124.2M525.7 147.1L543.4 125.4M527 148.1L544.9 126.6M528.3 149.2L546.3 127.7M529.5 150.2L547.6 128.9M530.8 151.3L549 130.1M532 152.4L550.4 131.3M533.3 153.5L551.8 132.5M534.5 154.6L553.1 133.7M535.7 155.7L554.5 134.9M536.9 156.8L555.8 136.1M538.1 157.9L557.2 137.4M539.4 159L558.5 138.6M540.5 160.1L559.8 139.9M541.7 161.3L561.2 141.1M542.9 162.4L562.5 142.4M544.1 163.6L563.8 143.7M545.3 164.7L565.1 144.9M546.4 165.9L566.3 146.2M547.6 167.1L567.6 147.5M548.7 168.3L568.9 148.8M549.9 169.5L570.1 150.2M551 170.6L571.4 151.5M552.1 171.9L572.6 152.8M553.2 173.1L573.9 154.2M554.3 174.3L575.1 155.5M555.4 175.5L576.3 156.9M556.5 176.7L577.5 158.2M557.6 178L578.7 159.6M558.7 179.2L579.9 161M559.8 180.5L581.1 162.4M560.8 181.7L582.3 163.7M561.9 183L583.4 165.1M562.9 184.3L584.6 166.6M564 185.5L585.8 168M565 186.8L586.9 169.4M566 188.1L588 170.8M567 189.4L589.1 172.3M568 190.7L590.3 173.7M569 192L591.4 175.2M570 193.3L592.5 176.6M571 194.7L593.5 178.1M572 196L594.6 179.5M572.9 197.3L595.7 181M573.9 198.7L596.7 182.5M574.8 200L597.8 184M575.8 201.4L598.8 185.5M576.7 202.7L599.9 187M577.6 204.1L600.9 188.5M578.5 205.5L601.9 190M579.4 206.8L602.9 191.5M580.3 208.2L603.9 193.1M581.2 209.6L604.9 194.6M582.1 211L605.8 196.2M583 212.4L606.8 197.7M583.8 213.8L607.7 199.3M584.7 215.2L608.7 200.8M585.5 216.6L609.6 202.4M586.3 218.1L610.5 203.9M587.2 219.5L611.5 205.5M588 220.9L612.4 207.1M588.8 222.3L613.2 208.7M589.6 223.8L614.1 210.3M590.4 225.2L615 211.9M591.2 226.7L615.9 213.5M591.9 228.1L616.7 215.1M592.7 229.6L617.6 216.7M593.4 231.1L618.4 218.3M594.2 232.5L619.2 220M594.9 234L620 221.6M595.6 235.5L620.8 223.2M596.4 237L621.6 224.9M597.1 238.4L622.4 226.5M597.8 239.9L623.2 228.2M598.4 241.4L623.9 229.8M599.1 242.9L624.7 231.5M599.8 244.4L625.4 233.2M600.5 245.9L626.1 234.8M601.1 247.5L626.9 236.5M601.7 249L627.6 238.2M602.4 250.5L628.3 239.9M603 252L629 241.6M603.6 253.6L629.6 243.2M604.2 255.1L630.3 244.9M604.8 256.6L631 246.6M605.4 258.2L631.6 248.3M605.9 259.7L632.2 250.1M606.5 261.3L632.9 251.8M607.1 262.8L633.5 253.5M607.6 264.4L634.1 255.2M608.1 265.9L634.7 256.9M608.7 267.5L635.2 258.7M609.2 269L635.8 260.4M609.7 270.6L636.4 262.1M610.2 272.2L636.9 263.9M610.7 273.7L637.4 265.6M611.1 275.3L638 267.3M611.6 276.9L638.5 269.1M612.1 278.5L639 270.8M612.5 280.1L639.5 272.6M612.9 281.7L640 274.4M613.4 283.3L640.4 276.1M613.8 284.8L640.9 277.9M614.2 286.4L641.3 279.6M614.6 288L641.8 281.4M615 289.6L642.2 283.2M615.3 291.2L642.6 285M615.7 292.8L643 286.7M616 294.5L643.4 288.5M616.4 296.1L643.8 290.3M616.7 297.7L644.2 292.1M617 299.3L644.5 293.9M617.4 300.9L644.9 295.7M617.7 302.5L645.2 297.5M618 304.1L645.5 299.2M618.2 305.8L645.8 301M618.5 307.4L646.1 302.8M618.8 309L646.4 304.6M619 310.6L646.7 306.4M619.3 312.3L647 308.2M619.5 313.9L647.2 310M619.7 315.5L647.5 311.8M619.9 317.2L647.7 313.7M620.1 318.8L647.9 315.5M620.3 320.4L648.1 317.3M620.5 322.1L648.3 319.1M620.7 323.7L648.5 320.9M620.8 325.3L648.7 322.7M621 327L648.9 324.5M621.1 328.6L649 326.3M621.3 330.3L649.2 328.2M621.4 331.9L649.3 330M621.5 333.5L649.4 331.8M621.6 335.2L649.5 333.6M621.7 336.8L649.6 335.4M621.7 338.5L649.7 337.2M621.8 340.1L649.8 339.1M621.9 341.8L649.9 340.9M621.9 343.4L649.9 342.7M622 345.1L649.9 344.5M622 346.7L650 346.4M622 348.4L650 348.2M622 350L650 350M622 351.6L650 351.8M622 353.3L650 353.6M622 354.9L649.9 355.5M621.9 356.6L649.9 357.3M621.9 358.2L649.9 359.1M621.8 359.9L649.8 360.9M621.7 361.5L649.7 362.8M621.7 363.2L649.6 364.6M621.6 364.8L649.5 366.4M621.5 366.5L649.4 368.2M621.4 368.1L649.3 370M621.3 369.7L649.2 371.8M621.1 371.4L649 373.7M621 373L648.9 375.5M620.8 374.7L648.7 377.3M620.7 376.3L648.5 379.1M620.5 377.9L648.3 380.9M620.3 379.6L648.1 382.7M620.1 381.2L647.9 384.5M619.9 382.8L647.7 386.3M619.7 384.5L647.5 388.2M619.5 386.1L647.2 390M619.3 387.7L647 391.8M619 389.4L646.7 393.6M618.8 391L646.4 395.4M618.5 392.6L646.1 397.2M618.2 394.2L645.8 399M618 395.9L645.5 400.8M617.7 397.5L645.2 402.5M617.4 399.1L644.9 404.3M617 400.7L644.5 406.1M616.7 402.3L644.2 407.9M616.4 403.9L643.8 409.7M616 405.5L643.4 411.5M615.7 407.2L643 413.3M615.3 408.8L642.6 415M615 410.4L642.2 416.8M614.6 412L641.8 418.6M614.2 413.6L641.3 420.4M613.8 415.2L640.9 422.1M613.4 416.7L640.4 423.9M612.9 418.3L640 425.6M612.5 419.9L639.5 427.4M612.1 421.5L639 429.2M611.6 423.1L638.5 430.9M611.1 424.7L638 432.7M610.7 426.3L637.4 434.4M610.2 427.8L636.9 436.1M609.7 429.4L636.4 437.9M609.2 431L635.8 439.6M608.7 432.5L635.2 441.3M608.1 434.1L634.7 443.1M607.6 435.6L634.1 444.8M607.1 437.2L633.5 446.5M606.5 438.7L632.9 448.2M605.9 440.3L632.2 449.9M605.4 441.8L631.6 451.7M604.8 443.4L631 453.4M604.2 444.9L630.3 455.1M603.6 446.4L629.6 456.8M603 448L629 458.4M602.4 449.5L628.3 460.1M601.7 451L627.6 461.8M601.1 452.5L626.9 463.5M600.5 454.1L626.1 465.2M599.8 455.6L625.4 466.8M599.1 457.1L624.7 468.5M598.4 458.6L623.9 470.2M597.8 460.1L623.2 471.8M597.1 461.6L622.4 473.5M596.4 463L621.6 475.1M595.6 464.5L620.8 476.8M594.9 466L620 478.4M594.2 467.5L619.2 480M593.4 468.9L618.4 481.7M592.7 470.4L617.6 483.3M591.9 471.9L616.7 484.9M591.2 473.3L615.9 486.5M590.4 474.8L615 488.1M589.6 476.2L614.1 489.7M588.8 477.7L613.2 491.3M588 479.1L612.4 492.9M587.2 480.5L611.5 494.5M586.3 481.9L610.5 496.1M585.5 483.4L609.6 497.6M584.7 484.8L608.7 499.2M583.8 486.2L607.7 500.7M583 487.6L606.8 502.3M582.1 489L605.8 503.8M581.2 490.4L604.9 505.4M580.3 491.8L603.9 506.9M579.4 493.2L602.9 508.5M578.5 494.5L601.9 510M577.6 495.9L600.9 511.5M576.7 497.3L599.9 513M575.8 498.6L598.8 514.5M574.8 500L597.8 516M573.9 501.3L596.7 517.5M572.9 502.7L595.7 519M572 504L594.6 520.5M571 505.3L593.5 521.9M570 506.7L592.5 523.4M569 508L591.4 524.8M568 509.3L590.3 526.3M567 510.6L589.1 527.7M566 511.9L588 529.2M565 513.2L586.9 530.6M564 514.5L585.8 532M562.9 515.7L584.6 533.4M561.9 517L583.4 534.9M560.8 518.3L582.3 536.3M559.8 519.5L581.1 537.6M558.7 520.8L579.9 539M557.6 522L578.7 540.4M556.5 523.3L577.5 541.8M555.4 524.5L576.3 543.1M554.3 525.7L575.1 544.5M553.2 526.9L573.9 545.8M552.1 528.1L572.6 547.2M551 529.4L571.4 548.5M549.9 530.5L570.1 549.8M548.7 531.7L568.9 551.2M547.6 532.9L567.6 552.5M546.4 534.1L566.3 553.8M545.3 535.3L565.1 555.1M544.1 536.4L563.8 556.3M542.9 537.6L562.5 557.6M541.7 538.7L561.2 558.9M540.5 539.9L559.8 560.1M539.4 541L558.5 561.4M538.1 542.1L557.2 562.6M536.9 543.2L555.8 563.9M535.7 544.3L554.5 565.1M534.5 545.4L553.1 566.3M533.3 546.5L551.8 567.5M532 547.6L550.4 568.7M530.8 548.7L549 569.9M529.5 549.8L547.6 571.1M528.3 550.8L546.3 572.3M527 551.9L544.9 573.4M525.7 552.9L543.4 574.6M524.5 554L542 575.8M523.2 555L540.6 576.9M521.9 556L539.2 578M520.6 557L537.7 579.1M519.3 558L536.3 580.3M518 559L534.8 581.4M516.7 560L533.4 582.5M515.3 561L531.9 583.5M514 562L530.5 584.6M512.7 562.9L529 585.7M511.3 563.9L527.5 586.7M510 564.8L526 587.8M508.6 565.8L524.5 588.8M507.3 566.7L523 589.9M505.9 567.6L521.5 590.9M504.5 568.5L520 591.9M503.2 569.4L518.5 592.9M501.8 570.3L516.9 593.9M500.4 571.2L515.4 594.9M499 572.1L513.8 595.8M497.6 573L512.3 596.8M496.2 573.8L510.7 597.7M494.8 574.7L509.2 598.7M493.4 575.5L507.6 599.6M491.9 576.3L506.1 600.5M490.5 577.2L504.5 601.5M489.1 578L502.9 602.4M487.7 578.8L501.3 603.2M486.2 579.6L499.7 604.1M484.8 580.4L498.1 605M483.3 581.2L496.5 605.9M481.9 581.9L494.9 606.7M480.4 582.7L493.3 607.6M478.9 583.4L491.7 608.4M477.5 584.2L490 609.2M476 584.9L488.4 610M474.5 585.6L486.8 610.8M473 586.4L485.1 611.6M471.6 587.1L483.5 612.4M470.1 587.8L481.8 613.2M468.6 588.4L480.2 613.9M467.1 589.1L478.5 614.7M465.6 589.8L476.8 615.4M464.1 590.5L475.2 616.1M462.5 591.1L473.5 616.9M461 591.7L471.8 617.6M459.5 592.4L470.1 618.3M458 593L468.4 619M456.4 593.6L466.8 619.6M454.9 594.2L465.1 620.3M453.4 594.8L463.4 621M451.8 595.4L461.7 621.6M450.3 595.9L459.9 622.2M448.7 596.5L458.2 622.9M447.2 597.1L456.5 623.5M445.6 597.6L454.8 624.1M444.1 598.1L453.1 624.7M442.5 598.7L451.3 625.2M441 599.2L449.6 625.8M439.4 599.7L447.9 626.4M437.8 600.2L446.1 626.9M436.3 600.7L444.4 627.4M434.7 601.1L442.7 628M433.1 601.6L440.9 628.5M431.5 602.1L439.2 629M429.9 602.5L437.4 629.5M428.3 602.9L435.6 630M426.7 603.4L433.9 630.4M425.2 603.8L432.1 630.9M423.6 604.2L430.4 631.3M422 604.6L428.6 631.8M420.4 605L426.8 632.2M418.8 605.3L425 632.6M417.2 605.7L423.3 633M415.5 606L421.5 633.4M413.9 606.4L419.7 633.8M412.3 606.7L417.9 634.2M410.7 607L416.1 634.5M409.1 607.4L414.3 634.9M407.5 607.7L412.5 635.2M405.9 608L410.8 635.5M404.2 608.2L409 635.8M402.6 608.5L407.2 636.1M401 608.8L405.4 636.4M399.4 609L403.6 636.7M397.7 609.3L401.8 637M396.1 609.5L400 637.2M394.5 609.7L398.2 637.5M392.8 609.9L396.3 637.7M391.2 610.1L394.5 637.9M389.6 610.3L392.7 638.1M387.9 610.5L390.9 638.3M386.3 610.7L389.1 638.5M384.7 610.8L387.3 638.7M383 611L385.5 638.9M381.4 611.1L383.7 639M379.7 611.3L381.8 639.2M378.1 611.4L380 639.3M376.5 611.5L378.2 639.4M374.8 611.6L376.4 639.5M373.2 611.7L374.6 639.6M371.5 611.7L372.8 639.7M369.9 611.8L370.9 639.8M368.2 611.9L369.1 639.9M366.6 611.9L367.3 639.9M364.9 612L365.5 639.9M363.3 612L363.6 640M361.6 612L361.8 640M360 612L360 640M358.4 612L358.2 640M356.7 612L356.4 640M355.1 612L354.5 639.9M353.4 611.9L352.7 639.9M351.8 611.9L350.9 639.9M350.1 611.8L349.1 639.8M348.5 611.7L347.2 639.7M346.8 611.7L345.4 639.6M345.2 611.6L343.6 639.5M343.5 611.5L341.8 639.4M341.9 611.4L340 639.3M340.3 611.3L338.2 639.2M338.6 611.1L336.3 639M337 611L334.5 638.9M335.3 610.8L332.7 638.7M333.7 610.7L330.9 638.5M332.1 610.5L329.1 638.3M330.4 610.3L327.3 638.1M328.8 610.1L325.5 637.9M327.2 609.9L323.7 637.7M325.5 609.7L321.8 637.5M323.9 609.5L320 637.2M322.3 609.3L318.2 637M320.6 609L316.4 636.7M319 608.8L314.6 636.4M317.4 608.5L312.8 636.1M315.8 608.2L311 635.8M314.1 608L309.2 635.5M312.5 607.7L307.5 635.2M310.9 607.4L305.7 634.9M309.3 607L303.9 634.5M307.7 606.7L302.1 634.2M306.1 606.4L300.3 633.8M304.5 606L298.5 633.4M302.8 605.7L296.7 633M301.2 605.3L295 632.6M299.6 605L293.2 632.2M298 604.6L291.4 631.8M296.4 604.2L289.6 631.3M294.8 603.8L287.9 630.9M293.3 603.4L286.1 630.4M291.7 602.9L284.4 630M290.1 602.5L282.6 629.5M288.5 602.1L280.8 629M286.9 601.6L279.1 628.5M285.3 601.1L277.3 628M283.7 600.7L275.6 627.4M282.2 600.2L273.9 626.9M280.6 599.7L272.1 626.4M279 599.2L270.4 625.8M277.5 598.7L268.7 625.2M275.9 598.1L266.9 624.7M274.4 597.6L265.2 624.1M272.8 597.1L263.5 623.5M271.3 596.5L261.8 622.9M269.7 595.9L260.1 622.2M268.2 595.4L258.3 621.6M266.6 594.8L256.6 621M265.1 594.2L254.9 620.3M263.6 593.6L253.2 619.6M262 593L251.6 619M260.5 592.4L249.9 618.3M259 591.7L248.2 617.6M257.5 591.1L246.5 616.9M255.9 590.5L244.8 616.1M254.4 589.8L243.2 615.4M252.9 589.1L241.5 614.7M251.4 588.4L239.8 613.9M249.9 587.8L238.2 613.2M248.4 587.1L236.5 612.4M247 586.4L234.9 611.6M245.5 585.6L233.2 610.8M244 584.9L231.6 610M242.5 584.2L230 609.2M241.1 583.4L228.3 608.4M239.6 582.7L226.7 607.6M238.1 581.9L225.1 606.7M236.7 581.2L223.5 605.9M235.2 580.4L221.9 605M233.8 579.6L220.3 604.1M232.3 578.8L218.7 603.2M230.9 578L217.1 602.4M229.5 577.2L215.5 601.5M228.1 576.3L213.9 600.5M226.6 575.5L212.4 599.6M225.2 574.7L210.8 598.7M223.8 573.8L209.3 597.7M222.4 573L207.7 596.8M221 572.1L206.2 595.8M219.6 571.2L204.6 594.9M218.2 570.3L203.1 593.9M216.8 569.4L201.5 592.9M215.5 568.5L200 591.9M214.1 567.6L198.5 590.9M212.7 566.7L197 589.9M211.4 565.8L195.5 588.8M210 564.8L194 587.8M208.7 563.9L192.5 586.7M207.3 562.9L191 585.7M206 562L189.5 584.6M204.7 561L188.1 583.5M203.3 560L186.6 582.5M202 559L185.2 581.4M200.7 558L183.7 580.3M199.4 557L182.3 579.1M198.1 556L180.8 578M196.8 555L179.4 576.9M195.5 554L178 575.8M194.3 552.9L176.6 574.6M193 551.9L175.1 573.4M191.7 550.8L173.7 572.3M190.5 549.8L172.4 571.1M189.2 548.7L171 569.9M188 547.6L169.6 568.7M186.7 546.5L168.2 567.5M185.5 545.4L166.9 566.3M184.3 544.3L165.5 565.1M183.1 543.2L164.2 563.9M181.9 542.1L162.8 562.6M180.6 541L161.5 561.4M179.5 539.9L160.2 560.1M178.3 538.7L158.8 558.9M177.1 537.6L157.5 557.6M175.9 536.4L156.2 556.3M174.7 535.3L154.9 555.1M173.6 534.1L153.7 553.8M172.4 532.9L152.4 552.5M171.3 531.7L151.1 551.2M170.1 530.5L149.9 549.8M169 529.4L148.6 548.5M167.9 528.1L147.4 547.2M166.8 526.9L146.1 545.8M165.7 525.7L144.9 544.5M164.6 524.5L143.7 543.1M163.5 523.3L142.5 541.8M162.4 522L141.3 540.4M161.3 520.8L140.1 539M160.2 519.5L138.9 537.6M159.2 518.3L137.7 536.3M158.1 517L136.6 534.9M157.1 515.7L135.4 533.4M156 514.5L134.2 532M155 513.2L133.1 530.6M154 511.9L132 529.2M153 510.6L130.9 527.7M152 509.3L129.7 526.3M151 508L128.6 524.8M150 506.7L127.5 523.4M149 505.3L126.5 521.9M148 504L125.4 520.5M147.1 502.7L124.3 519M146.1 501.3L123.3 517.5M145.2 500L122.2 516M144.2 498.6L121.2 514.5M143.3 497.3L120.1 513M142.4 495.9L119.1 511.5M141.5 494.5L118.1 510M140.6 493.2L117.1 508.5M139.7 491.8L116.1 506.9M138.8 490.4L115.1 505.4M137.9 489L114.2 503.8M137 487.6L113.2 502.3M136.2 486.2L112.3 500.7M135.3 484.8L111.3 499.2M134.5 483.4L110.4 497.6M133.7 481.9L109.5 496.1M132.8 480.5L108.5 494.5M132 479.1L107.6 492.9M131.2 477.7L106.8 491.3M130.4 476.2L105.9 489.7M129.6 474.8L105 488.1M128.8 473.3L104.1 486.5M128.1 471.9L103.3 484.9M127.3 470.4L102.4 483.3M126.6 468.9L101.6 481.7M125.8 467.5L100.8 480M125.1 466L100 478.4M124.4 464.5L99.2 476.8M123.6 463L98.4 475.1M122.9 461.6L97.6 473.5M122.2 460.1L96.8 471.8M121.6 458.6L96.1 470.2M120.9 457.1L95.3 468.5M120.2 455.6L94.6 466.8M119.5 454.1L93.9 465.2M118.9 452.5L93.1 463.5M118.3 451L92.4 461.8M117.6 449.5L91.7 460.1M117 448L91 458.4M116.4 446.4L90.4 456.8M115.8 444.9L89.7 455.1M115.2 443.4L89 453.4M114.6 441.8L88.4 451.7M114.1 440.3L87.8 449.9M113.5 438.7L87.1 448.2M112.9 437.2L86.5 446.5M112.4 435.6L85.9 444.8M111.9 434.1L85.3 443.1M111.3 432.5L84.8 441.3M110.8 431L84.2 439.6M110.3 429.4L83.6 437.9M109.8 427.8L83.1 436.1M109.3 426.3L82.6 434.4M108.9 424.7L82 432.7M108.4 423.1L81.5 430.9M107.9 421.5L81 429.2M107.5 419.9L80.5 427.4M107.1 418.3L80 425.6M106.6 416.7L79.6 423.9M106.2 415.2L79.1 422.1M105.8 413.6L78.7 420.4M105.4 412L78.2 418.6M105 410.4L77.8 416.8M104.7 408.8L77.4 415M104.3 407.2L77 413.3M104 405.5L76.6 411.5M103.6 403.9L76.2 409.7M103.3 402.3L75.8 407.9M103 400.7L75.5 406.1M102.6 399.1L75.1 404.3M102.3 397.5L74.8 402.5M102 395.9L74.5 400.8M101.8 394.2L74.2 399M101.5 392.6L73.9 397.2M101.2 391L73.6 395.4M101 389.4L73.3 393.6M100.7 387.7L73 391.8M100.5 386.1L72.8 390M100.3 384.5L72.5 388.2M100.1 382.8L72.3 386.3M99.9 381.2L72.1 384.5M99.7 379.6L71.9 382.7M99.5 377.9L71.7 380.9M99.3 376.3L71.5 379.1M99.2 374.7L71.3 377.3M99 373L71.1 375.5M98.9 371.4L71 373.7M98.7 369.7L70.8 371.8M98.6 368.1L70.7 370M98.5 366.5L70.6 368.2M98.4 364.8L70.5 366.4M98.3 363.2L70.4 364.6M98.3 361.5L70.3 362.8M98.2 359.9L70.2 360.9M98.1 358.2L70.1 359.1M98.1 356.6L70.1 357.3M98 354.9L70.1 355.5M98 353.3L70 353.6M98 351.6L70 351.8M98 350L70 350M98 348.4L70 348.2M98 346.7L70 346.4M98 345.1L70.1 344.5M98.1 343.4L70.1 342.7M98.1 341.8L70.1 340.9M98.2 340.1L70.2 339.1M98.3 338.5L70.3 337.2M98.3 336.8L70.4 335.4M98.4 335.2L70.5 333.6M98.5 333.5L70.6 331.8M98.6 331.9L70.7 330M98.7 330.3L70.8 328.2M98.9 328.6L71 326.3M99 327L71.1 324.5M99.2 325.3L71.3 322.7M99.3 323.7L71.5 320.9M99.5 322.1L71.7 319.1M99.7 320.4L71.9 317.3M99.9 318.8L72.1 315.5M100.1 317.2L72.3 313.7M100.3 315.5L72.5 311.8M100.5 313.9L72.8 310M100.7 312.3L73 308.2M101 310.6L73.3 306.4M101.2 309L73.6 304.6M101.5 307.4L73.9 302.8M101.8 305.8L74.2 301M102 304.1L74.5 299.2M102.3 302.5L74.8 297.5M102.6 300.9L75.1 295.7M103 299.3L75.5 293.9M103.3 297.7L75.8 292.1M103.6 296.1L76.2 290.3M104 294.5L76.6 288.5M104.3 292.8L77 286.7M104.7 291.2L77.4 285M105 289.6L77.8 283.2M105.4 288L78.2 281.4M105.8 286.4L78.7 279.6M106.2 284.8L79.1 277.9M106.6 283.3L79.6 276.1M107.1 281.7L80 274.4M107.5 280.1L80.5 272.6M107.9 278.5L81 270.8M108.4 276.9L81.5 269.1M108.9 275.3L82 267.3M109.3 273.7L82.6 265.6M109.8 272.2L83.1 263.9M110.3 270.6L83.6 262.1M110.8 269L84.2 260.4M111.3 267.5L84.8 258.7M111.9 265.9L85.3 256.9M112.4 264.4L85.9 255.2M112.9 262.8L86.5 253.5M113.5 261.3L87.1 251.8M114.1 259.7L87.8 250.1M114.6 258.2L88.4 248.3M115.2 256.6L89 246.6M115.8 255.1L89.7 244.9M116.4 253.6L90.4 243.2M117 252L91 241.6M117.6 250.5L91.7 239.9M118.3 249L92.4 238.2M118.9 247.5L93.1 236.5M119.5 245.9L93.9 234.8M120.2 244.4L94.6 233.2M120.9 242.9L95.3 231.5M121.6 241.4L96.1 229.8M122.2 239.9L96.8 228.2M122.9 238.4L97.6 226.5M123.6 237L98.4 224.9M124.4 235.5L99.2 223.2M125.1 234L100 221.6M125.8 232.5L100.8 220M126.6 231.1L101.6 218.3M127.3 229.6L102.4 216.7M128.1 228.1L103.3 215.1M128.8 226.7L104.1 213.5M129.6 225.2L105 211.9M130.4 223.8L105.9 210.3M131.2 222.3L106.8 208.7M132 220.9L107.6 207.1M132.8 219.5L108.5 205.5M133.7 218.1L109.5 203.9M134.5 216.6L110.4 202.4M135.3 215.2L111.3 200.8M136.2 213.8L112.3 199.3M137 212.4L113.2 197.7M137.9 211L114.2 196.2M138.8 209.6L115.1 194.6M139.7 208.2L116.1 193.1M140.6 206.8L117.1 191.5M141.5 205.5L118.1 190M142.4 204.1L119.1 188.5M143.3 202.7L120.1 187M144.2 201.4L121.2 185.5M145.2 200L122.2 184M146.1 198.7L123.3 182.5M147.1 197.3L124.3 181M148 196L125.4 179.5M149 194.7L126.5 178.1M150 193.3L127.5 176.6M151 192L128.6 175.2M152 190.7L129.7 173.7M153 189.4L130.9 172.3M154 188.1L132 170.8M155 186.8L133.1 169.4M156 185.5L134.2 168M157.1 184.3L135.4 166.6M158.1 183L136.6 165.1M159.2 181.7L137.7 163.7M160.2 180.5L138.9 162.4M161.3 179.2L140.1 161M162.4 178L141.3 159.6M163.5 176.7L142.5 158.2M164.6 175.5L143.7 156.9M165.7 174.3L144.9 155.5M166.8 173.1L146.1 154.2M167.9 171.9L147.4 152.8M169 170.6L148.6 151.5M170.1 169.5L149.9 150.2M171.3 168.3L151.1 148.8M172.4 167.1L152.4 147.5M173.6 165.9L153.7 146.2M174.7 164.7L154.9 144.9M175.9 163.6L156.2 143.7M177.1 162.4L157.5 142.4M178.3 161.3L158.8 141.1M179.5 160.1L160.2 139.9M180.6 159L161.5 138.6M181.9 157.9L162.8 137.4M183.1 156.8L164.2 136.1M184.3 155.7L165.5 134.9M185.5 154.6L166.9 133.7M186.7 153.5L168.2 132.5M188 152.4L169.6 131.3M189.2 151.3L171 130.1M190.5 150.2L172.4 128.9M191.7 149.2L173.7 127.7M193 148.1L175.1 126.6M194.3 147.1L176.6 125.4M195.5 146L178 124.2M196.8 145L179.4 123.1M198.1 144L180.8 122M199.4 143L182.3 120.9M200.7 142L183.7 119.7M202 141L185.2 118.6M203.3 140L186.6 117.5M204.7 139L188.1 116.5M206 138L189.5 115.4M207.3 137.1L191 114.3M208.7 136.1L192.5 113.3M210 135.2L194 112.2M211.4 134.2L195.5 111.2M212.7 133.3L197 110.1M214.1 132.4L198.5 109.1M215.5 131.5L200 108.1M216.8 130.6L201.5 107.1M218.2 129.7L203.1 106.1M219.6 128.8L204.6 105.1M221 127.9L206.2 104.2M222.4 127L207.7 103.2M223.8 126.2L209.3 102.3M225.2 125.3L210.8 101.3M226.6 124.5L212.4 100.4M228.1 123.7L213.9 99.5M229.5 122.8L215.5 98.5M230.9 122L217.1 97.6M232.3 121.2L218.7 96.8M233.8 120.4L220.3 95.9M235.2 119.6L221.9 95M236.7 118.8L223.5 94.1M238.1 118.1L225.1 93.3M239.6 117.3L226.7 92.4M241.1 116.6L228.3 91.6M242.5 115.8L230 90.8M244 115.1L231.6 90M245.5 114.4L233.2 89.2M247 113.6L234.9 88.4M248.4 112.9L236.5 87.6M249.9 112.2L238.2 86.8M251.4 111.6L239.8 86.1M252.9 110.9L241.5 85.3M254.4 110.2L243.2 84.6M255.9 109.5L244.8 83.9M257.5 108.9L246.5 83.1M259 108.3L248.2 82.4M260.5 107.6L249.9 81.7M262 107L251.6 81M263.6 106.4L253.2 80.4M265.1 105.8L254.9 79.7M266.6 105.2L256.6 79M268.2 104.6L258.3 78.4M269.7 104.1L260.1 77.8M271.3 103.5L261.8 77.1M272.8 102.9L263.5 76.5M274.4 102.4L265.2 75.9M275.9 101.9L266.9 75.3M277.5 101.3L268.7 74.8M279 100.8L270.4 74.2M280.6 100.3L272.1 73.6M282.2 99.8L273.9 73.1M283.7 99.3L275.6 72.6M285.3 98.9L277.3 72M286.9 98.4L279.1 71.5M288.5 97.9L280.8 71M290.1 97.5L282.6 70.5M291.7 97.1L284.4 70M293.3 96.6L286.1 69.6M294.8 96.2L287.9 69.1M296.4 95.8L289.6 68.7M298 95.4L291.4 68.2M299.6 95L293.2 67.8M301.2 94.7L295 67.4M302.8 94.3L296.7 67M304.5 94L298.5 66.6M306.1 93.6L300.3 66.2M307.7 93.3L302.1 65.8M309.3 93L303.9 65.5M310.9 92.6L305.7 65.1M312.5 92.3L307.5 64.8M314.1 92L309.2 64.5M315.8 91.8L311 64.2M317.4 91.5L312.8 63.9M319 91.2L314.6 63.6M320.6 91L316.4 63.3M322.3 90.7L318.2 63M323.9 90.5L320 62.8M325.5 90.3L321.8 62.5M327.2 90.1L323.7 62.3M328.8 89.9L325.5 62.1M330.4 89.7L327.3 61.9M332.1 89.5L329.1 61.7M333.7 89.3L330.9 61.5M335.3 89.2L332.7 61.3M337 89L334.5 61.1M338.6 88.9L336.3 61M340.3 88.7L338.2 60.8M341.9 88.6L340 60.7M343.5 88.5L341.8 60.6M345.2 88.4L343.6 60.5M346.8 88.3L345.4 60.4M348.5 88.3L347.2 60.3M350.1 88.2L349.1 60.2M351.8 88.1L350.9 60.1M353.4 88.1L352.7 60.1M355.1 88L354.5 60.1M356.7 88L356.4 60M358.4 88L358.2 60" fill="none" stroke="#6f94ff" stroke-width="1.1"/><circle cx="576.2" cy="202.1" r="15" fill="none" stroke="#74f5dc" stroke-width="1.6" opacity="0.9"/><circle cx="576.2" cy="202.1" r="30" fill="none" stroke="#74f5dc" stroke-width="1.6" opacity="0.8"/><circle cx="576.2" cy="202.1" r="45" fill="none" stroke="#74f5dc" stroke-width="1.6" opacity="0.7"/><circle cx="576.2" cy="202.1" r="60" fill="none" stroke="#74f5dc" stroke-width="1.6" opacity="0.6"/><circle cx="576.2" cy="202.1" r="75" fill="none" stroke="#74f5dc" stroke-width="1.6" opacity="0.4"/><circle cx="576.2" cy="202.1" r="90" fill="none" stroke="#74f5dc" stroke-width="1.6" opacity="0.3"/><circle cx="576.2" cy="202.1" r="105" fill="none" stroke="#74f5dc" stroke-width="1.6" opacity="0.2"/><path d="M571.2 205.4L605.9 181.6" fill="none" stroke="#fff3bd" stroke-width="7" stroke-linecap="round"/><text x="360" y="330" font-size="66" class="d" fill="#fff3bd" text-anchor="middle">99.99442%</text><text x="360" y="372" font-size="18" fill="#f1f6ff" text-anchor="middle">of observer time asleep</text><text x="360" y="400" font-size="15" fill="#b9cbf7" text-anchor="middle">1,000 observers on 4,096 relays</text><a class="no" href="#c8" aria-label="Note 8"><circle cx="596" cy="168" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="596" y="172.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">8</text></a><text x="1376" y="42" font-size="14" class="m" fill="#b9cbf7" text-anchor="end">CAT-MEM-002</text><text x="800" y="96" font-size="58" class="d" fill="#f1f6ff">999 of 1,000</text><text x="800" y="130" font-size="16.5" fill="#b9cbf7">slowdowns noticed within 200 steps, median delay 25</text><text x="800" y="218" font-size="58" class="d" fill="#f1f6ff">529 of 99,000</text><text x="800" y="252" font-size="16.5" fill="#b9cbf7">quiet observers woken for nothing in the same window</text><circle cx="930" cy="470" r="150" fill="#1b3fa8"/><circle cx="930" cy="571.9" r="48.1" fill="#74f5dc"/><text x="930" y="410" font-size="20" fill="#f1f6ff" font-weight="600" text-anchor="middle">3 billion edges</text><text x="1110" y="476" font-size="42" class="d" fill="#74f5dc">308,870,400</text><text x="1110" y="506" font-size="16" fill="#b9cbf7">edges after adaptive pruning.</text><text x="1110" y="529" font-size="16" fill="#b9cbf7">That is 89.704% less, just short</text><text x="1110" y="552" font-size="16" fill="#b9cbf7">of the 90% goal. By area.</text><a class="no" href="#c7" aria-label="Note 7"><circle cx="792" cy="470" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="792" y="474.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">7</text></a><path d="M64 658L1376 658" stroke="#3158c4" stroke-width="1.5"/><a class="no" href="#c9" aria-label="Note 9"><circle cx="130" cy="694" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="130" y="698.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">9</text></a><text x="156" y="699" font-size="15" fill="#f1f6ff">Async clocks (−76.15%)</text><a class="no" href="#c10" aria-label="Note 10"><circle cx="480" cy="694" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="480" y="698.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">10</text></a><text x="506" y="699" font-size="15" fill="#f1f6ff">4-level distant peer</text><a class="no" href="#c11" aria-label="Note 11"><circle cx="850" cy="694" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="850" y="698.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">11</text></a><text x="876" y="699" font-size="15" fill="#f1f6ff">12-path beam &amp; peers</text><a class="no" href="#c12" aria-label="Note 12"><circle cx="1210" cy="694" r="15" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="1210" y="698.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">12</text></a><text x="1236" y="699" font-size="15" fill="#f1f6ff">Simulated scope</text></svg></div>
+<div class="narrow"><svg class="art" viewBox="0 0 390 900" fill="currentColor" role="group" aria-label="Ring of 1,000 observers with one awake and edge pruning comparison"><path d="M195 58L195 42M197.3 58L197.6 42M199.7 58.1L200.2 42.1M202 58.2L202.9 42.2M204.3 58.3L205.5 42.4M206.7 58.5L208.1 42.6M209 58.7L210.7 42.8M211.3 59L213.3 43.1M213.6 59.3L215.9 43.5M216 59.6L218.5 43.8M218.3 60L221 44.3M220.6 60.5L223.6 44.8M222.9 60.9L226.2 45.3M225.1 61.4L228.7 45.8M227.4 62L231.3 46.5M229.7 62.6L233.8 47.1M231.9 63.2L236.3 47.8M234.2 63.9L238.9 48.6M236.4 64.6L241.4 49.3M238.6 65.3L243.8 50.2M240.8 66.1L246.3 51M243 66.9L248.8 52M245.2 67.8L251.2 52.9M247.4 68.7L253.6 53.9M249.5 69.6L256 55M251.6 70.6L258.4 56.1M253.7 71.6L260.8 57.2M255.8 72.6L263.1 58.3M257.9 73.7L265.4 59.6M260 74.8L267.7 60.8M262 76L270 62.1M264 77.1L272.3 63.4M266 78.4L274.5 64.8M268 79.6L276.7 66.2M269.9 80.9L278.9 67.6M271.9 82.2L281 69.1M273.8 83.6L283.2 70.6M275.6 85L285.3 72.2M277.5 86.4L287.3 73.8M279.3 87.9L289.4 75.4M281.1 89.4L291.4 77.1M282.9 90.9L293.4 78.8M284.7 92.4L295.4 80.5M286.4 94L297.3 82.3M288.1 95.6L299.2 84.1M289.8 97.2L301.1 85.9M291.4 98.9L302.9 87.8M293 100.6L304.7 89.7M294.6 102.3L306.5 91.6M296.1 104.1L308.2 93.6M297.6 105.9L309.9 95.6M299.1 107.7L311.6 97.6M300.6 109.5L313.2 99.7M302 111.4L314.8 101.7M303.4 113.2L316.4 103.8M304.8 115.1L317.9 106M306.1 117.1L319.4 108.1M307.4 119L320.8 110.3M308.6 121L322.2 112.5M309.9 123L323.6 114.7M311 125L324.9 117M312.2 127L326.2 119.3M313.3 129.1L327.4 121.6M314.4 131.2L328.7 123.9M315.4 133.3L329.8 126.2M316.4 135.4L330.9 128.6M317.4 137.5L332 131M318.3 139.6L333.1 133.4M319.2 141.8L334.1 135.8M320.1 144L335 138.2M320.9 146.2L336 140.7M321.7 148.4L336.8 143.2M322.4 150.6L337.7 145.6M323.1 152.8L338.4 148.1M323.8 155.1L339.2 150.7M324.4 157.3L339.9 153.2M325 159.6L340.5 155.7M325.6 161.9L341.2 158.3M326.1 164.1L341.7 160.8M326.5 166.4L342.2 163.4M327 168.7L342.7 166M327.4 171L343.2 168.5M327.7 173.4L343.5 171.1M328 175.7L343.9 173.7M328.3 178L344.2 176.3M328.5 180.3L344.4 178.9M328.7 182.7L344.6 181.5M328.8 185L344.8 184.1M328.9 187.3L344.9 186.8M329 189.7L345 189.4M329 192L345 192M329 194.3L345 194.6M328.9 196.7L344.9 197.2M328.8 199L344.8 199.9M328.7 201.3L344.6 202.5M328.5 203.7L344.4 205.1M328.3 206L344.2 207.7M328 208.3L343.9 210.3M327.7 210.6L343.5 212.9M327.4 213L343.2 215.5M327 215.3L342.7 218M326.5 217.6L342.2 220.6M326.1 219.9L341.7 223.2M325.6 222.1L341.2 225.7M325 224.4L340.5 228.3M324.4 226.7L339.9 230.8M323.8 228.9L339.2 233.3M323.1 231.2L338.4 235.9M322.4 233.4L337.7 238.4M321.7 235.6L336.8 240.8M320.9 237.8L336 243.3M320.1 240L335 245.8M319.2 242.2L334.1 248.2M318.3 244.4L333.1 250.6M317.4 246.5L332 253M316.4 248.6L330.9 255.4M315.4 250.7L329.8 257.8M314.4 252.8L328.7 260.1M313.3 254.9L327.4 262.4M312.2 257L326.2 264.7M311 259L324.9 267M309.9 261L323.6 269.3M308.6 263L322.2 271.5M307.4 265L320.8 273.7M306.1 266.9L319.4 275.9M304.8 268.9L317.9 278M303.4 270.8L316.4 280.2M302 272.6L314.8 282.3M300.6 274.5L313.2 284.3M299.1 276.3L311.6 286.4M297.6 278.1L309.9 288.4M296.1 279.9L308.2 290.4M294.6 281.7L306.5 292.4M293 283.4L304.7 294.3M291.4 285.1L302.9 296.2M289.8 286.8L301.1 298.1M288.1 288.4L299.2 299.9M286.4 290L297.3 301.7M284.7 291.6L295.4 303.5M282.9 293.1L293.4 305.2M281.1 294.6L291.4 306.9M279.3 296.1L289.4 308.6M277.5 297.6L287.3 310.2M275.6 299L285.3 311.8M273.8 300.4L283.2 313.4M271.9 301.8L281 314.9M269.9 303.1L278.9 316.4M268 304.4L276.7 317.8M266 305.6L274.5 319.2M264 306.9L272.3 320.6M262 308L270 321.9M260 309.2L267.7 323.2M257.9 310.3L265.4 324.4M255.8 311.4L263.1 325.7M253.7 312.4L260.8 326.8M251.6 313.4L258.4 327.9M249.5 314.4L256 329M247.4 315.3L253.6 330.1M245.2 316.2L251.2 331.1M243 317.1L248.8 332M240.8 317.9L246.3 333M238.6 318.7L243.8 333.8M236.4 319.4L241.4 334.7M234.2 320.1L238.9 335.4M231.9 320.8L236.3 336.2M229.7 321.4L233.8 336.9M227.4 322L231.3 337.5M225.1 322.6L228.7 338.2M222.9 323.1L226.2 338.7M220.6 323.5L223.6 339.2M218.3 324L221 339.7M216 324.4L218.5 340.2M213.6 324.7L215.9 340.5M211.3 325L213.3 340.9M209 325.3L210.7 341.2M206.7 325.5L208.1 341.4M204.3 325.7L205.5 341.6M202 325.8L202.9 341.8M199.7 325.9L200.2 341.9M197.3 326L197.6 342M195 326L195 342M192.7 326L192.4 342M190.3 325.9L189.8 341.9M188 325.8L187.1 341.8M185.7 325.7L184.5 341.6M183.3 325.5L181.9 341.4M181 325.3L179.3 341.2M178.7 325L176.7 340.9M176.4 324.7L174.1 340.5M174 324.4L171.5 340.2M171.7 324L169 339.7M169.4 323.5L166.4 339.2M167.1 323.1L163.8 338.7M164.9 322.6L161.3 338.2M162.6 322L158.7 337.5M160.3 321.4L156.2 336.9M158.1 320.8L153.7 336.2M155.8 320.1L151.1 335.4M153.6 319.4L148.6 334.7M151.4 318.7L146.2 333.8M149.2 317.9L143.7 333M147 317.1L141.2 332M144.8 316.2L138.8 331.1M142.6 315.3L136.4 330.1M140.5 314.4L134 329M138.4 313.4L131.6 327.9M136.3 312.4L129.2 326.8M134.2 311.4L126.9 325.7M132.1 310.3L124.6 324.4M130 309.2L122.3 323.2M128 308L120 321.9M126 306.9L117.7 320.6M124 305.6L115.5 319.2M122 304.4L113.3 317.8M120.1 303.1L111.1 316.4M118.1 301.8L109 314.9M116.2 300.4L106.8 313.4M114.4 299L104.7 311.8M112.5 297.6L102.7 310.2M110.7 296.1L100.6 308.6M108.9 294.6L98.6 306.9M107.1 293.1L96.6 305.2M105.3 291.6L94.6 303.5M103.6 290L92.7 301.7M101.9 288.4L90.8 299.9M100.2 286.8L88.9 298.1M98.6 285.1L87.1 296.2M97 283.4L85.3 294.3M95.4 281.7L83.5 292.4M93.9 279.9L81.8 290.4M92.4 278.1L80.1 288.4M90.9 276.3L78.4 286.4M89.4 274.5L76.8 284.3M88 272.6L75.2 282.3M86.6 270.8L73.6 280.2M85.2 268.9L72.1 278M83.9 266.9L70.6 275.9M82.6 265L69.2 273.7M81.4 263L67.8 271.5M80.1 261L66.4 269.3M79 259L65.1 267M77.8 257L63.8 264.7M76.7 254.9L62.6 262.4M75.6 252.8L61.3 260.1M74.6 250.7L60.2 257.8M73.6 248.6L59.1 255.4M72.6 246.5L58 253M71.7 244.4L56.9 250.6M70.8 242.2L55.9 248.2M69.9 240L55 245.8M69.1 237.8L54 243.3M68.3 235.6L53.2 240.8M67.6 233.4L52.3 238.4M66.9 231.2L51.6 235.9M66.2 228.9L50.8 233.3M65.6 226.7L50.1 230.8M65 224.4L49.5 228.3M64.4 222.1L48.8 225.7M63.9 219.9L48.3 223.2M63.5 217.6L47.8 220.6M63 215.3L47.3 218M62.6 213L46.8 215.5M62.3 210.6L46.5 212.9M62 208.3L46.1 210.3M61.7 206L45.8 207.7M61.5 203.7L45.6 205.1M61.3 201.3L45.4 202.5M61.2 199L45.2 199.9M61.1 196.7L45.1 197.2M61 194.3L45 194.6M61 192L45 192M61 189.7L45 189.4M61.1 187.3L45.1 186.8M61.2 185L45.2 184.1M61.3 182.7L45.4 181.5M61.5 180.3L45.6 178.9M61.7 178L45.8 176.3M62 175.7L46.1 173.7M62.3 173.4L46.5 171.1M62.6 171L46.8 168.5M63 168.7L47.3 166M63.5 166.4L47.8 163.4M63.9 164.1L48.3 160.8M64.4 161.9L48.8 158.3M65 159.6L49.5 155.7M65.6 157.3L50.1 153.2M66.2 155.1L50.8 150.7M66.9 152.8L51.6 148.1M67.6 150.6L52.3 145.6M68.3 148.4L53.2 143.2M69.1 146.2L54 140.7M69.9 144L55 138.2M70.8 141.8L55.9 135.8M71.7 139.6L56.9 133.4M72.6 137.5L58 131M73.6 135.4L59.1 128.6M74.6 133.3L60.2 126.2M75.6 131.2L61.3 123.9M76.7 129.1L62.6 121.6M77.8 127L63.8 119.3M79 125L65.1 117M80.1 123L66.4 114.7M81.4 121L67.8 112.5M82.6 119L69.2 110.3M83.9 117.1L70.6 108.1M85.2 115.1L72.1 106M86.6 113.2L73.6 103.8M88 111.4L75.2 101.7M89.4 109.5L76.8 99.7M90.9 107.7L78.4 97.6M92.4 105.9L80.1 95.6M93.9 104.1L81.8 93.6M95.4 102.3L83.5 91.6M97 100.6L85.3 89.7M98.6 98.9L87.1 87.8M100.2 97.2L88.9 85.9M101.9 95.6L90.8 84.1M103.6 94L92.7 82.3M105.3 92.4L94.6 80.5M107.1 90.9L96.6 78.8M108.9 89.4L98.6 77.1M110.7 87.9L100.6 75.4M112.5 86.4L102.7 73.8M114.4 85L104.7 72.2M116.2 83.6L106.8 70.6M118.1 82.2L109 69.1M120.1 80.9L111.1 67.6M122 79.6L113.3 66.2M124 78.4L115.5 64.8M126 77.1L117.7 63.4M128 76L120 62.1M130 74.8L122.3 60.8M132.1 73.7L124.6 59.6M134.2 72.6L126.9 58.3M136.3 71.6L129.2 57.2M138.4 70.6L131.6 56.1M140.5 69.6L134 55M142.6 68.7L136.4 53.9M144.8 67.8L138.8 52.9M147 66.9L141.2 52M149.2 66.1L143.7 51M151.4 65.3L146.2 50.2M153.6 64.6L148.6 49.3M155.8 63.9L151.1 48.6M158.1 63.2L153.7 47.8M160.3 62.6L156.2 47.1M162.6 62L158.7 46.5M164.9 61.4L161.3 45.8M167.1 60.9L163.8 45.3M169.4 60.5L166.4 44.8M171.7 60L169 44.3M174 59.6L171.5 43.8M176.4 59.3L174.1 43.5M178.7 59L176.7 43.1M181 58.7L179.3 42.8M183.3 58.5L181.9 42.6M185.7 58.3L184.5 42.4M188 58.2L187.1 42.2M190.3 58.1L189.8 42.1M192.7 58L192.4 42" fill="none" stroke="#6f94ff" stroke-width="1.1"/><circle cx="305.6" cy="116.3" r="10" fill="none" stroke="#74f5dc" stroke-width="1.4" opacity="0.8"/><circle cx="305.6" cy="116.3" r="20" fill="none" stroke="#74f5dc" stroke-width="1.4" opacity="0.7"/><circle cx="305.6" cy="116.3" r="30" fill="none" stroke="#74f5dc" stroke-width="1.4" opacity="0.6"/><circle cx="305.6" cy="116.3" r="40" fill="none" stroke="#74f5dc" stroke-width="1.4" opacity="0.4"/><circle cx="305.6" cy="116.3" r="50" fill="none" stroke="#74f5dc" stroke-width="1.4" opacity="0.3"/><path d="M302.3 118.6L323.7 103.9" fill="none" stroke="#fff3bd" stroke-width="5" stroke-linecap="round"/><text x="195" y="184" font-size="36" class="d" fill="#fff3bd" text-anchor="middle">99.99442%</text><text x="195" y="210" font-size="14" fill="#f1f6ff" text-anchor="middle">of observer time asleep</text><text x="195" y="230" font-size="12.5" fill="#b9cbf7" text-anchor="middle">1,000 observers · 4,096 relays</text><a class="no" href="#c8" aria-label="Note 8"><circle cx="340" cy="78" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="340" y="82.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">8</text></a><text x="18" y="412" font-size="36" class="d" fill="#f1f6ff">999 of 1,000</text><text x="18" y="436" font-size="13.5" fill="#b9cbf7">slowdowns caught in 200 steps (median 25)</text><text x="18" y="492" font-size="36" class="d" fill="#f1f6ff">529 of 99,000</text><text x="18" y="516" font-size="13.5" fill="#b9cbf7">quiet observers woken for nothing</text><circle cx="104" cy="672" r="78" fill="#1b3fa8"/><circle cx="104" cy="725" r="25" fill="#74f5dc"/><text x="104" y="644" font-size="15" fill="#f1f6ff" font-weight="600" text-anchor="middle">3 billion</text><text x="200" y="656" font-size="28" class="d" fill="#74f5dc">308,870,400</text><text x="200" y="680" font-size="13" fill="#b9cbf7">edges after pruning.</text><text x="200" y="699" font-size="13" fill="#b9cbf7">89.704% fewer</text><text x="200" y="718" font-size="13" fill="#b9cbf7">(target 90%). By area.</text><a class="no" href="#c7" aria-label="Note 7"><circle cx="356" cy="738" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="356" y="742.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">7</text></a><path d="M24 812L366 812" stroke="#3158c4" stroke-width="1.5"/><a class="no" href="#c9" aria-label="Note 9"><circle cx="54" cy="846" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="54" y="850.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">9</text></a><a class="no" href="#c10" aria-label="Note 10"><circle cx="148" cy="846" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="148" y="850.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">10</text></a><a class="no" href="#c11" aria-label="Note 11"><circle cx="242" cy="846" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="242" y="850.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">11</text></a><a class="no" href="#c12" aria-label="Note 12"><circle cx="336" cy="846" r="14" fill="#06124a" stroke="#74f5dc" stroke-width="2"/><text x="336" y="850.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">12</text></a></svg></div>
+<figcaption class="w">Plate CAT-MEM-002. Ring of 1,000 simulated observers on 4,096 relays, slowdown detection counts, and proportional pruning area (notes 7 to 12).</figcaption>
+</figure></div>
+</section>
+
+<section class="sec deep flush plate-band" id="loop">
+  <div class="w split lean">
+    <h2 class="moon">The thinking loop at the waterline</h2>
+    <p class="lede mut">In <a href="https://nectere.fyi/engineering.html#loop">Nectere 2.0.0</a>, <code>TurnLoop</code> runs after every model turn and on five non-turn triggers without calling a model. Before reading a single byte from Memoria, <code>MemoriaPin.ShouldAbstain</code> checks six fail-closed gates. Only a full moon may advise.</p>
+  </div>
+  <div class="gap-s"><figure class="fig">
+<div class="pan wide"><svg class="art" viewBox="0 0 1440 540" fill="currentColor" role="img" aria-label="Seven moon phases at the waterline showing each MemoriaPin.ShouldAbstain reason code and the verified advisory ripple"><path d="M1170 172.5h0M1028.1 197.7h0M1378.1 170.3h0M552.4 97.2h0M1044 250.3h0M1326.4 122.7h0M693.2 86.2h0M1357 160.1h0M20.4 6.4h0M1053.4 194.7h0M1159.5 42.8h0M297.1 84.1h0M1044.9 62.8h0M515.7 4.5h0M1421.9 93.7h0M561.1 167.4h0M1249 136h0M970.4 86.6h0M992 124.3h0M543.6 4h0M477.4 73.4h0M206.1 217.4h0M689 199.9h0M874.9 85.9h0M1301.7 79.7h0M1300.8 199.1h0M1106.1 65.1h0M192.1 13.4h0M437.1 201.7h0M1096 172h0M1329.8 158.9h0M559.5 157.5h0M220.2 114.2h0M74.5 61.8h0M1092.2 138.2h0M381.9 62.2h0M302.7 20h0" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M600.1 89.9h0M824.7 109.7h0M11.6 105.7h0M774.9 100.3h0M322.6 202.2h0M668.8 134.2h0M42.5 86.5h0M704.4 148.3h0M1342.6 177.9h0M584.3 69.4h0M228 145.4h0M1197.6 132.1h0M567 22h0M615.8 160.7h0M268.8 118h0M7.2 49.8h0M53.5 145.3h0M1294.7 188h0M683.9 73.9h0M63.5 254h0M1295.5 20.6h0M568.2 144.7h0M181.8 227h0M945.7 165.7h0M173.6 221.7h0M872.6 196.7h0M961.2 18.5h0M534.8 178h0M526.7 1.8h0M939.7 159.9h0M289.2 74.6h0M727.8 84.2h0M1339.5 78.3h0" fill="none" stroke="#b9cbf7" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M381.6 72.3h0M21.7 136.9h0M1135.3 174h0M608.1 189.8h0M370.5 19.8h0M1409.6 130.4h0M6.1 132.8h0M835.8 76h0M1215.7 10.2h0M657.6 136.1h0" fill="none" stroke="#b9cbf7" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M399.6 175.2h0M262.6 139.3h0M81.9 5.3h0M594.3 89.5h0M961.8 71h0M904.5 55.9h0M55.4 3.2h0M987.8 73.9h0M1405 20.1h0" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M1151.9 106.1h0M855.9 52h0M841 122.4h0" fill="none" stroke="#b9cbf7" stroke-width="2.4" stroke-linecap="round" opacity="0.95"/><path d="M1009.2 83.5h0" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" opacity="0.95"/><rect x="0" y="280" width="1440" height="260" fill="#0b3f86"/><path d="M0 280L1440 280" stroke="#74f5dc" stroke-width="3"/><text x="64" y="46" font-size="16" fill="#fff3bd" font-weight="600">Above the waterline: TurnLoop checks MemoriaPin.ShouldAbstain before reading a byte</text><text x="1376" y="46" font-size="14" class="m" fill="#b9cbf7" text-anchor="end">nectere v2.0.0</text><circle cx="116" cy="154" r="42" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><circle cx="116" cy="154" r="37" fill="none" stroke="#3152a8" stroke-width="1.2" stroke-dasharray="4 4"/><text x="116" y="226" font-size="18" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">No pin</text><text x="116" y="250" font-size="13.5" class="m" fill="#b9cbf7" text-anchor="middle">pin == nil</text><text x="116" y="322" font-size="14" class="m" fill="#74f5dc" font-weight="600" text-anchor="middle">missing_evidence</text><text x="116" y="348" font-size="15" fill="#f1f6ff" font-weight="600" text-anchor="middle">Abstain</text><path d="M88 392L144 392" stroke="#3569ad" stroke-width="1.8"/><circle cx="317" cy="154" r="42" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M317 112A42 42 0 0 1 317 196A28.6 42 0 0 0 317 112Z" fill="#fff3bd" opacity=".55"/><text x="317" y="226" font-size="18" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Bad room or SHA</text><text x="317" y="250" font-size="13.5" class="m" fill="#b9cbf7" text-anchor="middle">blank / non-64-hex</text><text x="317" y="322" font-size="14" class="m" fill="#74f5dc" font-weight="600" text-anchor="middle">missing_evidence</text><text x="317" y="348" font-size="15" fill="#f1f6ff" font-weight="600" text-anchor="middle">Abstain</text><path d="M289 392L345 392" stroke="#3569ad" stroke-width="1.8"/><circle cx="518" cy="154" r="42" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M518 112A42 42 0 0 1 518 196A14.7 42 0 0 0 518 112Z" fill="#fff3bd" opacity=".75"/><text x="518" y="226" font-size="18" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Untrusted</text><text x="518" y="250" font-size="13.5" class="m" fill="#b9cbf7" text-anchor="middle">!pin.Trusted</text><text x="518" y="322" font-size="14" class="m" fill="#74f5dc" font-weight="600" text-anchor="middle">missing_evidence</text><text x="518" y="348" font-size="15" fill="#f1f6ff" font-weight="600" text-anchor="middle">Abstain</text><path d="M490 392L546 392" stroke="#3569ad" stroke-width="1.8"/><circle cx="719" cy="154" r="42" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M719 112A42 42 0 0 1 719 196Z" fill="#fff3bd" opacity=".85"/><text x="719" y="226" font-size="18" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">No clock window</text><text x="719" y="250" font-size="13.5" class="m" fill="#b9cbf7" text-anchor="middle">zero time / max_age ≤ 0</text><text x="719" y="322" font-size="14" class="m" fill="#74f5dc" font-weight="600" text-anchor="middle">missing_evidence</text><text x="719" y="348" font-size="15" fill="#f1f6ff" font-weight="600" text-anchor="middle">Abstain</text><path d="M691 392L747 392" stroke="#3569ad" stroke-width="1.8"/><circle cx="920" cy="154" r="42" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M920 112A42 42 0 1 1 920 196A18.9 42 0 0 1 920 112Z" fill="#c3b8ff" opacity=".85"/><text x="920" y="226" font-size="18" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Future or stale</text><text x="920" y="250" font-size="13.5" class="m" fill="#b9cbf7" text-anchor="middle">age &lt; 0 or &gt; max_age</text><text x="920" y="322" font-size="14" class="m" fill="#74f5dc" font-weight="600" text-anchor="middle">stale_authority</text><text x="920" y="348" font-size="15" fill="#f1f6ff" font-weight="600" text-anchor="middle">Abstain</text><path d="M892 392L948 392" stroke="#3569ad" stroke-width="1.8"/><circle cx="1121" cy="154" r="42" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M1121 112A42 42 0 0 1 1121 196Z" fill="#fff3bd" opacity=".85"/><path d="M1121 112A42 42 0 0 0 1121 196Z" fill="#74f5dc" opacity=".85"/><path d="M1121 112L1121 196" stroke="#06124a" stroke-width="3"/><text x="1121" y="226" font-size="18" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">Tied leader</text><text x="1121" y="250" font-size="13.5" class="m" fill="#b9cbf7" text-anchor="middle">pin.Tied == true</text><text x="1121" y="322" font-size="14" class="m" fill="#74f5dc" font-weight="600" text-anchor="middle">no_change</text><text x="1121" y="348" font-size="15" fill="#f1f6ff" font-weight="600" text-anchor="middle">Abstain</text><path d="M1093 392L1149 392" stroke="#3569ad" stroke-width="1.8"/><circle cx="1322" cy="154" r="42" fill="#0d2266" stroke="#fff3bd" stroke-width="2"/><circle cx="1322" cy="154" r="52" fill="none" stroke="#fff3bd" stroke-width="1.5" opacity=".45"/><circle cx="1322" cy="154" r="42" fill="#fff3bd"/><text x="1322" y="226" font-size="18" class="d" fill="#fff3bd" text-anchor="middle" font-style="italic">Verified pin</text><text x="1322" y="250" font-size="13.5" class="m" fill="#b9cbf7" text-anchor="middle">64-hex · fresh · trusted</text><text x="1322" y="322" font-size="14" class="m" fill="#fff3bd" font-weight="600" text-anchor="middle">ok</text><text x="1322" y="348" font-size="15" fill="#fff3bd" font-weight="600" text-anchor="middle">Advise only</text><ellipse cx="1322" cy="406" rx="46" ry="9" fill="none" stroke="#fff3bd" stroke-width="1.6" opacity="0.8"/><ellipse cx="1322" cy="406" rx="68" ry="14" fill="none" stroke="#fff3bd" stroke-width="1.6" opacity="0.6"/><ellipse cx="1322" cy="406" rx="90" ry="19" fill="none" stroke="#fff3bd" stroke-width="1.6" opacity="0.5"/><ellipse cx="1322" cy="406" rx="112" ry="24" fill="none" stroke="#fff3bd" stroke-width="1.6" opacity="0.3"/><path d="M64 458L1376 458" stroke="#2c5fa3" stroke-width="1.2"/><text x="64" y="492" font-size="15" fill="#f1f6ff">Pin rules: 64-hex SHA-256 only (never &lt;room&gt;/current) · 4 MiB snapshot read cap · 256 aggregate records max · CallerMemoria may OpAdvise only</text><text x="64" y="518" font-size="14.5" fill="#b9cbf7">Live leases, owner epochs, fences and scopes remain above the waterline in Nectere and Nexum.</text></svg></div>
+<div class="narrow"><svg class="art" viewBox="0 0 390 890" fill="currentColor" role="img" aria-label="Seven moon phases showing every MemoriaPin abstain condition and advisory limit"><rect x="0" y="0" width="390" height="890" fill="#06124a"/><rect x="0" y="750" width="390" height="140" fill="#0b3f86"/><path d="M0 750L390 750" stroke="#74f5dc" stroke-width="3"/><text x="18" y="34" font-size="19" class="d" fill="#fff3bd" font-style="italic">MemoriaPin.ShouldAbstain</text><text x="372" y="34" font-size="12.5" class="m" fill="#b9cbf7" text-anchor="end">v2.0.0</text><circle cx="42" cy="94" r="22" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><circle cx="42" cy="94" r="17" fill="none" stroke="#3152a8" stroke-width="1.2" stroke-dasharray="4 4"/><text x="76" y="84" font-size="18" class="d" fill="#f1f6ff" font-style="italic">No pin</text><text x="76" y="104" font-size="12.5" class="m" fill="#b9cbf7">pin == nil</text><text x="76" y="124" font-size="12.5" class="m" fill="#74f5dc" font-weight="600">missing_evidence · Abstain</text><path d="M18 140L372 140" stroke="#203a82" stroke-width="1"/><circle cx="42" cy="188" r="22" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M42 166A22 22 0 0 1 42 210A15 22 0 0 0 42 166Z" fill="#fff3bd" opacity=".55"/><text x="76" y="178" font-size="18" class="d" fill="#f1f6ff" font-style="italic">Bad room or SHA</text><text x="76" y="198" font-size="12.5" class="m" fill="#b9cbf7">blank / non-64-hex</text><text x="76" y="218" font-size="12.5" class="m" fill="#74f5dc" font-weight="600">missing_evidence · Abstain</text><path d="M18 234L372 234" stroke="#203a82" stroke-width="1"/><circle cx="42" cy="282" r="22" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M42 260A22 22 0 0 1 42 304A7.7 22 0 0 0 42 260Z" fill="#fff3bd" opacity=".75"/><text x="76" y="272" font-size="18" class="d" fill="#f1f6ff" font-style="italic">Untrusted</text><text x="76" y="292" font-size="12.5" class="m" fill="#b9cbf7">!pin.Trusted</text><text x="76" y="312" font-size="12.5" class="m" fill="#74f5dc" font-weight="600">missing_evidence · Abstain</text><path d="M18 328L372 328" stroke="#203a82" stroke-width="1"/><circle cx="42" cy="376" r="22" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M42 354A22 22 0 0 1 42 398Z" fill="#fff3bd" opacity=".85"/><text x="76" y="366" font-size="18" class="d" fill="#f1f6ff" font-style="italic">No clock window</text><text x="76" y="386" font-size="12.5" class="m" fill="#b9cbf7">zero time / max_age ≤ 0</text><text x="76" y="406" font-size="12.5" class="m" fill="#74f5dc" font-weight="600">missing_evidence · Abstain</text><path d="M18 422L372 422" stroke="#203a82" stroke-width="1"/><circle cx="42" cy="470" r="22" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M42 448A22 22 0 1 1 42 492A9.9 22 0 0 1 42 448Z" fill="#c3b8ff" opacity=".85"/><text x="76" y="460" font-size="18" class="d" fill="#f1f6ff" font-style="italic">Future or stale</text><text x="76" y="480" font-size="12.5" class="m" fill="#b9cbf7">age &lt; 0 or &gt; max_age</text><text x="76" y="500" font-size="12.5" class="m" fill="#74f5dc" font-weight="600">stale_authority · Abstain</text><path d="M18 516L372 516" stroke="#203a82" stroke-width="1"/><circle cx="42" cy="564" r="22" fill="#0d2266" stroke="#74f5dc" stroke-width="2"/><path d="M42 542A22 22 0 0 1 42 586Z" fill="#fff3bd" opacity=".85"/><path d="M42 542A22 22 0 0 0 42 586Z" fill="#74f5dc" opacity=".85"/><path d="M42 542L42 586" stroke="#06124a" stroke-width="3"/><text x="76" y="554" font-size="18" class="d" fill="#f1f6ff" font-style="italic">Tied leader</text><text x="76" y="574" font-size="12.5" class="m" fill="#b9cbf7">pin.Tied == true</text><text x="76" y="594" font-size="12.5" class="m" fill="#74f5dc" font-weight="600">no_change · Abstain</text><path d="M18 610L372 610" stroke="#203a82" stroke-width="1"/><circle cx="42" cy="658" r="22" fill="#0d2266" stroke="#fff3bd" stroke-width="2"/><circle cx="42" cy="658" r="32" fill="none" stroke="#fff3bd" stroke-width="1.5" opacity=".45"/><circle cx="42" cy="658" r="22" fill="#fff3bd"/><text x="76" y="648" font-size="18" class="d" fill="#fff3bd" font-style="italic">Verified pin</text><text x="76" y="668" font-size="12.5" class="m" fill="#b9cbf7">64-hex · fresh · trusted</text><text x="76" y="688" font-size="12.5" class="m" fill="#fff3bd" font-weight="600">ok · Advise only</text><text x="18" y="784" font-size="13" fill="#f1f6ff">64-hex SHA-256 only (never &lt;room&gt;/current)</text><text x="18" y="806" font-size="13" fill="#f1f6ff">4 MiB read cap · 256 aggregate records max</text><text x="18" y="828" font-size="13" fill="#f1f6ff">CallerMemoria may OpAdvise only; leases decide</text></svg></div>
+<figcaption class="w">Each abstain condition in MemoriaPin.ShouldAbstain drawn as a moon phase at the waterline, with its exact ReasonCode from Nectere v2.0.0.</figcaption>
+</figure></div>
+  <div class="w gap">
+    <table class="data">
+<caption>Ordered evaluation in <a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/internal/turnloop/contract/snapshot.go">internal/turnloop/contract/snapshot.go</a> and <a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/internal/turnloop/evidence/memoria_boundary.go">internal/turnloop/evidence/memoria_boundary.go</a> at Nectere 2.0.0. Pinned reads cap at 4 MiB (<code>MaxMemoriaSnapshotBytes</code>) and 256 aggregate records (<code>MaxMemoriaAggregateRecords</code>).</caption>
+<thead><tr><th scope="col">Condition in MemoriaPin.ShouldAbstain</th><th scope="col">ReasonCode</th><th scope="col">Moon phase</th><th scope="col">What TurnLoop does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>pin == nil</code></th><td data-l="ReasonCode:"><code>missing_evidence</code></td><td data-l="Moon phase:">New moon</td><td data-l="What TurnLoop does:">Abstains; runs deterministic policy without Memoria.</td></tr>
+<tr><th scope="row">Blank room or non-64-hex <code>version_sha256</code></th><td data-l="ReasonCode:"><code>missing_evidence</code></td><td data-l="Moon phase:">Thin crescent</td><td data-l="What TurnLoop does:">Abstains; never falls back to mutable <code>&lt;room&gt;/current</code>.</td></tr>
+<tr><th scope="row"><code>!pin.Trusted</code></th><td data-l="ReasonCode:"><code>missing_evidence</code></td><td data-l="Moon phase:">Waxing crescent</td><td data-l="What TurnLoop does:">Abstains fail-closed; untrusted pin is never opened.</td></tr>
+<tr><th scope="row">Zero <code>observed_at</code> or <code>max_age &lt;= 0</code></th><td data-l="ReasonCode:"><code>missing_evidence</code></td><td data-l="Moon phase:">Half moon</td><td data-l="What TurnLoop does:">Abstains; missing clock window is never treated as fresh.</td></tr>
+<tr><th scope="row"><code>age &lt; 0</code> (future) or <code>age &gt; max_age</code></th><td data-l="ReasonCode:"><code>stale_authority</code></td><td data-l="Moon phase:">Waning gibbous</td><td data-l="What TurnLoop does:">Abstains; future-dated or expired evidence is ignored.</td></tr>
+<tr><th scope="row"><code>pin.Tied == true</code></th><td data-l="ReasonCode:"><code>no_change</code></td><td data-l="Moon phase:">Split eclipse</td><td data-l="What TurnLoop does:">Abstains without bias; incumbent choice stays intact.</td></tr>
+<tr><th scope="row">Valid 64-hex pin inside window</th><td data-l="ReasonCode:"><code>ok</code></td><td data-l="Moon phase:">Full moon</td><td data-l="What TurnLoop does:">May advise only (<code>CallerMemoria</code> / <code>OpAdvise</code>); leases still decide.</td></tr>
+</tbody>
+</table>
+  </div>
+  <div class="w trio gap">
+    <div>
+      <h3>64-hex pin only</h3>
+      <p class="mut"><code>CheckMemoriaPin</code> validates the room name and 64-character lowercase SHA-256 digest before any file read. Mutable <code>&lt;room&gt;/current</code> is never read on a decision path.</p>
+    </div>
+    <div>
+      <h3>Bounded advisory reads</h3>
+      <p class="mut">Snapshot reads cap at 4 MiB (<code>MaxMemoriaSnapshotBytes</code>) and 256 aggregate buckets (<code>MaxMemoriaAggregateRecords</code>) under schema <code>nectere/turnloop-memoria-outcomes/v1</code>. Forecasts never enter outcome streams.</p>
+    </div>
+    <div>
+      <h3>Held-out promotion gate</h3>
+      <p class="mut"><code>ComparePolicyReplays</code> blocks promoting any candidate policy unless held-out traces improve primary outcomes without raising rework, failures, timeouts, abandoned runs, or extra billable calls.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec moon-band flush plate-band" id="dwg-03" data-bp-id="cat-mem-003">
+  <div class="w">
+    <h2>The snapshot contract</h2>
+    <div class="contract-grid gap-s">
+      <div><h3>Counts, never words</h3><p>27 counters per room, nine contexts of three. Canonical JSON, at most 4,096 bytes, at <code>&lt;room&gt;/&lt;sha256&gt;.json</code>.</p></div>
+      <div><h3>Pinned by digest</h3><p>Readers check SHA-256 before use. A digest catches alteration. It does not say who published it.</p></div>
+      <div><h3>Abstain on a tie</h3><p>Missing, stale, noncanonical or tied state changes nothing about the caller’s own routing.</p></div>
+      <div><h3>Decimals add little</h3><p>At five places the 8B reader got 169 of 256. Whole numbers padded with zeros matched it.</p></div>
+      <div><h3>Counting still wins</h3><p>Fari’s direct forecast got 191 of 256, ahead of every model reader in that study.</p></div>
+      <div><h3>Old evidence can hurt</h3><p>When the rule changed, the same snapshot lowered accuracy. Recheck the population first.</p></div>
+    </div>
+  </div>
+  <div class="gap"><figure class="fig">
+<div class="pan wide"><svg class="art" viewBox="0 0 1440 320" fill="currentColor" role="group" aria-label="Five stages of Fari 4 routing predicates, pinned training tables, adaptive precision, isolated teacher vote bank and long-run controls"><text x="64" y="34" font-size="14" class="m" fill="#06124a">CAT-MEM-003 · Pure Fari 4 policies &amp; isolated streams</text><path d="M64 74L1376 74" stroke="#c5b47a" stroke-width="1.5"/><a class="no" href="#c13" aria-label="Note 13"><circle cx="80" cy="74" r="15" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="80" y="78.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">13</text></a><text x="64" y="122" font-size="22" class="d" fill="#06124a" font-style="italic">5 Fari 4 refrains</text><text x="64" y="156" font-size="15.5" fill="#1a2a5e">consult · switch_source</text><text x="64" y="181" font-size="15.5" fill="#1a2a5e">next_stage · restart</text><text x="64" y="206" font-size="15.5" fill="#1a2a5e">continue_trial</text><a class="no" href="#c14" aria-label="Note 14"><circle cx="356" cy="74" r="15" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="356" y="78.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">14</text></a><text x="340" y="122" font-size="22" class="d" fill="#06124a" font-style="italic">4 pinned tables</text><text x="340" y="156" font-size="15.5" fill="#1a2a5e">budget · intrinsic</text><text x="340" y="181" font-size="15.5" fill="#1a2a5e">targeting · adaptive</text><text x="340" y="206" font-size="15.5" fill="#1a2a5e">SHA-256 verified</text><a class="no" href="#c15" aria-label="Note 15"><circle cx="632" cy="74" r="15" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="632" y="78.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">15</text></a><text x="616" y="122" font-size="22" class="d" fill="#06124a" font-style="italic">Adaptive precision</text><text x="616" y="156" font-size="15.5" fill="#1a2a5e">0..5 decimals or Auto</text><text x="616" y="181" font-size="15.5" fill="#1a2a5e">Stored counts untouched</text><text x="616" y="206" font-size="15.5" fill="#1a2a5e">Fari 191 vs 8B 169/256</text><a class="no" href="#c16" aria-label="Note 16"><circle cx="908" cy="74" r="15" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="908" y="78.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">16</text></a><text x="892" y="122" font-size="22" class="d" fill="#06124a" font-style="italic">Separate vote bank</text><text x="892" y="156" font-size="15.5" fill="#1a2a5e">handoff/votes.fari</text><text x="892" y="181" font-size="15.5" fill="#1a2a5e">TeacherVotes.Posterior</text><text x="892" y="206" font-size="15.5" fill="#1a2a5e">Never enters observed room</text><a class="no" href="#c17" aria-label="Note 17"><circle cx="1184" cy="74" r="15" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="1184" y="78.9" text-anchor="middle" font-size="14" font-weight="600" fill="#fff3bd">17</text></a><text x="1168" y="122" font-size="22" class="d" fill="#06124a" font-style="italic">10,000-round controls</text><text x="1168" y="156" font-size="15.5" fill="#1a2a5e">Renewal alarm 83.21%</text><text x="1168" y="181" font-size="15.5" fill="#1a2a5e">Intrinsic +1,085/3,746</text><text x="1168" y="206" font-size="15.5" fill="#1a2a5e">Adaptive +47,305</text><path d="M64 250L1376 250" stroke="#c5b47a" stroke-width="1.5"/><text x="64" y="286" font-size="16" fill="#06124a" font-weight="600">Observed outcomes (tell-abc-v1) and teacher forecasts (handoff/votes.fari) never share a room.</text></svg></div>
+<div class="narrow"><svg class="art" viewBox="0 0 390 580" fill="currentColor" role="group" aria-label="Fari 4 routing predicates, pinned training tables, precision and isolated vote bank"><text x="18" y="30" font-size="13" class="m" fill="#06124a">CAT-MEM-003 · Fari 4 policies</text><a class="no" href="#c13" aria-label="Note 13"><circle cx="32" cy="78" r="14" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="32" y="82.5" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">13</text></a><text x="58" y="84" font-size="20" class="d" fill="#06124a" font-style="italic">5 Fari 4 refrains</text><text x="58" y="108" font-size="13" fill="#1a2a5e">consult · switch_source · next_stage</text><text x="58" y="127" font-size="13" fill="#1a2a5e">restart · continue_trial</text><path d="M18 140L372 140" stroke="#c5b47a" stroke-width="1.2"/><a class="no" href="#c14" aria-label="Note 14"><circle cx="32" cy="170" r="14" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="32" y="174.6" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">14</text></a><text x="58" y="176" font-size="20" class="d" fill="#06124a" font-style="italic">4 pinned training tables</text><text x="58" y="200" font-size="13" fill="#1a2a5e">budget · intrinsic · targeting · adaptive</text><text x="58" y="219" font-size="13" fill="#1a2a5e">SHA-256 checked on load</text><path d="M18 232L372 232" stroke="#c5b47a" stroke-width="1.2"/><a class="no" href="#c15" aria-label="Note 15"><circle cx="32" cy="262" r="14" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="32" y="266.6" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">15</text></a><text x="58" y="268" font-size="20" class="d" fill="#06124a" font-style="italic">Adaptive precision</text><text x="58" y="292" font-size="13" fill="#1a2a5e">0..5 decimals or Auto; stored unchanged</text><text x="58" y="311" font-size="13" fill="#1a2a5e">Fari 191 vs 8B 169 of 256</text><path d="M18 324L372 324" stroke="#c5b47a" stroke-width="1.2"/><a class="no" href="#c16" aria-label="Note 16"><circle cx="32" cy="354" r="14" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="32" y="358.6" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">16</text></a><text x="58" y="360" font-size="20" class="d" fill="#06124a" font-style="italic">Separate vote bank</text><text x="58" y="384" font-size="13" fill="#1a2a5e">handoff/votes.fari · TeacherVotes.Posterior</text><text x="58" y="403" font-size="13" fill="#1a2a5e">Never re-enters observed rooms</text><path d="M18 416L372 416" stroke="#c5b47a" stroke-width="1.2"/><a class="no" href="#c17" aria-label="Note 17"><circle cx="32" cy="446" r="14" fill="#06124a" stroke="#06124a" stroke-width="2"/><text x="32" y="450.6" text-anchor="middle" font-size="13" font-weight="600" fill="#fff3bd">17</text></a><text x="58" y="452" font-size="20" class="d" fill="#06124a" font-style="italic">10,000-round controls</text><text x="58" y="476" font-size="13" fill="#1a2a5e">Renewal 83.21% · Intrinsic 1,085/3,746</text><text x="58" y="495" font-size="13" fill="#1a2a5e">Adaptive +47,305 forecasts</text><text x="18" y="556" font-size="13.5" fill="#06124a" font-weight="600">Forecasts never re-enter observed rooms.</text></svg></div>
+<figcaption class="w">Plate CAT-MEM-003. Pure Fari 4 routing refrains, four pinned training tables, adaptive precision, and the isolated teacher vote bank (notes 13 to 17).</figcaption>
+</figure></div>
+</section>
+
+<section class="sec" id="tables">
+  <div class="split lean">
+    <h2>Hard bounds, pure rules, and measured baselines</h2>
+    <p class="lede mut">Every figure below is read from checked-in Go code, Fari 4 policies, or recorded study artifacts.</p>
+  </div>
+  <div class="gap">
+    <h3>Wire and contract limits</h3>
+    <table class="data">
+<caption>Exact hard bounds checked in Go and Fari 4 source across Memoria and Nectere 2.0.0.</caption>
+<thead><tr><th scope="col">Surface</th><th scope="col">Hard limit</th><th scope="col">Enforced in</th><th scope="col">Failure behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Snapshot file size</th><td data-l="Hard limit:">4,096 bytes</td><td data-l="Enforced in:"><code>bank/reader.go</code></td><td data-l="Failure behavior:"><code>io.LimitReader(f, 4097)</code> rejects oversized or altered files.</td></tr>
+<tr><th scope="row">Snapshot room shape</th><td data-l="Hard limit:">27 cells (9 contexts × 3 symbols)</td><td data-l="Enforced in:"><code>shared.fari</code>, <code>bank/reader.go</code></td><td data-l="Failure behavior:">Rejects any length != 27 or cell outside 0..12,000,000.</td></tr>
+<tr><th scope="row">Writer &amp; evidence totals</th><td data-l="Hard limit:">12 events/writer · max 1,000,000 writers</td><td data-l="Enforced in:"><code>bank/publish.go</code>, <code>bank/reader.go</code></td><td data-l="Failure behavior:">Requires <code>sum(counts) == 12 * writers</code> and unique sorted <code>.ids</code>.</td></tr>
+<tr><th scope="row">Metrics frame size</th><td data-l="Hard limit:">16 KiB (<code>MaxFrameBytes</code>)</td><td data-l="Enforced in:"><code>metrics/frame.go</code></td><td data-l="Failure behavior:">Strict decoder rejects unknown keys, duplicate keys, nulls, or oversize JSON.</td></tr>
+<tr><th scope="row">Metrics histograms &amp; roots</th><td data-l="Hard limit:">9 disjoint buckets · 4 root buckets (<code>UnknownBucket=3</code>)</td><td data-l="Enforced in:"><code>metrics/frame.go</code></td><td data-l="Failure behavior:">366-day max elapsed span; <code>math/bits</code> overflow-checked <code>uint64</code> merges.</td></tr>
+<tr><th scope="row">TurnLoop advisory read</th><td data-l="Hard limit:">4 MiB · 256 aggregate records</td><td data-l="Enforced in:"><code>internal/turnloop/evidence/memoria_boundary.go</code> (Nectere v2.0.0)</td><td data-l="Failure behavior:">Reads only by 64-hex SHA-256; rejects forecasts from outcome streams.</td></tr>
+</tbody>
+</table>
+  </div>
+  <div class="gap">
+    <h3>Pure Fari 4 routing predicates</h3>
+    <table class="data">
+<caption>All five pure Fari 4 refrains from <a href="https://github.com/WillBeebe/memoria/blob/main/routing/policy.fari">routing/policy.fari</a>, compiled into <a href="https://github.com/WillBeebe/memoria/blob/main/routing/internal/rules/policy_gen.go">routing/internal/rules/policy_gen.go</a>. Zero I/O, zero mutable state.</caption>
+<thead><tr><th scope="col">Refrain (routing/policy.fari)</th><th scope="col">Inputs</th><th scope="col">Exact pure rule</th><th scope="col">Role</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>consult</code></th><td data-l="Inputs:"><code>same, wins, double_losses</code></td><td data-l="Exact pure rule:"><code>not same and wins &gt;= 3 and wins &gt;= double_losses</code></td><td data-l="Role:">Peer advice gate</td></tr>
+<tr><th scope="row"><code>switch_source</code></th><td data-l="Inputs:"><code>matched, lead, margin</code></td><td data-l="Exact pure rule:"><code>matched and margin &gt; 0 and lead &gt;= margin</code></td><td data-l="Role:">Shift switch guard</td></tr>
+<tr><th scope="row"><code>next_stage</code></th><td data-l="Inputs:"><code>phase, streak</code></td><td data-l="Exact pure rule:"><code>streak &gt;= 59 -&gt; 2; streak &lt;= 52 and phase == 2 -&gt; 1; else phase</code></td><td data-l="Role:">Hysteresis stage</td></tr>
+<tr><th scope="row"><code>restart</code></th><td data-l="Inputs:"><code>debt</code></td><td data-l="Exact pure rule:"><code>debt &gt;= 18</code></td><td data-l="Role:">Renewal probe alarm</td></tr>
+<tr><th scope="row"><code>continue_trial</code></th><td data-l="Inputs:"><code>hit, promoted, remaining</code></td><td data-l="Exact pure rule:"><code>hit and not promoted and remaining &gt; 0</code></td><td data-l="Role:">Trial continuation</td></tr>
+</tbody>
+</table>
+  </div>
+  <div class="gap">
+    <h3>Verified study baselines and scope</h3>
+    <table class="data">
+<caption>Headline study results paired with their controls and explicit limits from repository docs and JSON artifacts.</caption>
+<thead><tr><th scope="col">Study</th><th scope="col">Primary measured result</th><th scope="col">Control / baseline</th><th scope="col">Honest scope limit</th></tr></thead>
+<tbody>
+<tr><th scope="row">Precision (<a href="https://github.com/WillBeebe/memoria/blob/main/docs/precision.md">precision</a>)</th><td data-l="Primary measured result:">8B: 169/256 at 5 dp = 169/256 padded 0 dp; Fari: 191/256</td><td data-l="Control / baseline:">14B: 176/256 at 5 dp (175 padded)</td><td data-l="Honest scope limit:">Recorded logits on 256 held-out questions; old snapshots hurt after rule shifts.</td></tr>
+<tr><th scope="row">Sleeping neighborhoods (<a href="https://github.com/WillBeebe/memoria/blob/main/speculate/README.md">speculate</a>)</th><td data-l="Primary measured result:">3B → 308,870,400 edges (−89.704%); 99.99442% asleep; 999/1,000 caught</td><td data-l="Control / baseline:">529/99,000 false wakes; missed 90% prune goal</td><td data-l="Honest scope limit:">Simulated ring; excludes receipt checks, cache setup, CPU, energy, and LLM throughput.</td></tr>
+<tr><th scope="row">Async curiosity (<a href="https://github.com/WillBeebe/memoria/blob/main/pulse/README.md">pulse</a>)</th><td data-l="Primary measured result:">−76.15% simulated time across 4,194,304 delayed jobs; 69.75% asleep</td><td data-l="Control / baseline:">Global barrier: 2,536.58 vs 604.92 ticks</td><td data-l="Honest scope limit:">Simulated service draws; does not predict live inference throughput.</td></tr>
+<tr><th scope="row">Recursive hierarchy (<a href="https://github.com/WillBeebe/memoria/blob/main/neighborhood/README.md">neighborhood</a>)</th><td data-l="Primary measured result:">Distant-peer check: 135 → 3,200 scattered slowdowns caught</td><td data-l="Control / baseline:">5 ordinary root wakes in 28,800 windows</td><td data-l="Honest scope limit:">Fixed synthetic topology; positive schedule check is never proof of cause.</td></tr>
+<tr><th scope="row">Peers &amp; efficiency (<a href="https://github.com/WillBeebe/memoria/blob/main/neighborhood/partners/README.md">partners</a>, <a href="https://github.com/WillBeebe/memoria/blob/main/efficiency/README.md">efficiency</a>)</th><td data-l="Primary measured result:">1,013/1,024 useful first choices; 73.0% fewer peer probes</td><td data-l="Control / baseline:">Empty reader: 41/1,024; single-pair onset slower (47 vs 18)</td><td data-l="Honest scope limit:">Synthetic matched tasks; does not measure correlated LLM evidence.</td></tr>
+<tr><th scope="row">Linked facts (<a href="https://github.com/WillBeebe/memoria/blob/main/reach/README.md">reach</a>)</th><td data-l="Primary measured result:">64 reads: 16 linked records cleared 95% in all five million-record trials; 17 cleared it in four</td><td data-l="Control / baseline:">Fixed quota per link: 7. Smaller directory: 2</td><td data-l="Honest scope limit:">Exact references and a streaming sum; no model or live reasoning. Newer than the 8b7bb890 pin.</td></tr>
+<tr><th scope="row">Beam &amp; vote handoff (<a href="https://github.com/WillBeebe/memoria/blob/main/docs/twelve.md">beam</a>, <a href="https://github.com/WillBeebe/memoria/blob/main/docs/handoff.md">handoff</a>)</th><td data-l="Primary measured result:">12-path beam: 108/128 routes; 14B→8B handoff: 337 → 828/1,152</td><td data-l="Control / baseline:">Single-path: 62/128; direct 14B lookup: 824/1,152</td><td data-l="Honest scope limit:">Synthetic graph and 32 rooms; student added 4 decisions (p = 0.5).</td></tr>
+</tbody>
+</table>
+  </div>
+</section>
+
+<section class="sec deep" id="boundaries">
+  <div class="split lean">
+    <h2 class="moon">What Memoria does not claim</h2>
+    <p class="lede mut">A useful boundary states where the evidence stops.</p>
+  </div>
+  <ul class="facts gap-s">
+    <li><strong>A SHA-256 digest is integrity, not authorship.</strong> <code>bank.Open</code> catches any altered byte, wrong room, or noncanonical JSON. Only an independent trusted publisher or signed control plane establishes where the pin came from.</li>
+    <li><strong>Simulated sleep is not hardware power or latency.</strong> The 99.99442% observer sleep rate and 89.704% edge reduction exclude separate receipt verification and cache setup, and make no claim about CPU residency, energy, or LLM throughput.</li>
+    <li><strong>Stale populations lower accuracy.</strong> When the underlying distribution shifts, reusing an old room snapshot can perform worse than starting fresh. Callers must re-verify the population and rely on shift guards.</li>
+    <li><strong>No independent security audit yet.</strong> Neither Memoria (Catena 1.0.1 commit <code>8b7bb890</code>) nor the companion Catena 1.0.1 layers have completed an independent security audit, and the independent two-person pilot is still open.</li>
+  </ul>
+</section>
+
+<div class="notes-wrap" id="notes">
+  <section class="ix" id="notes-bank">
+<h3>Count bank and reader</h3>
+<ol start="1">
+<li id="c1"><b><i>1</i>Bounded Discrete Learner Packet (bank/learn.go · packet.go)</b><p>Each contributor records exactly 12 discrete outcomes over 9 contexts x 3 symbols (27 integer cells, sum == 12). Raw histories never leave the learner. Strict single-pass JSON decoding rejects duplicate keys, extra fields, missing fields, null counters, and malformed IDs.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/shared.fari">shared.fari</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/bank/learn.go">bank/learn.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/bank/packet.go">bank/packet.go</a></code></li>
+<li id="c2"><b><i>2</i>Atomic Publisher &amp; Visibility Point (bank/publish.go)</b><p>Acquires &lt;room&gt;/.publishing lock, checks expected == current ('memoria: stale base'), checks contributor IDs against sorted &lt;base&gt;.ids ('memoria: duplicate writer', max 1,000,000 writers), fsyncs &lt;sha256&gt;.ids and &lt;sha256&gt;.json, and only last atomically replaces &lt;room&gt;/current. Preview() hashes without disk writes.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/bank/publish.go">bank/publish.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/docs/advisory-boundary.md">docs/advisory-boundary.md</a></code></li>
+<li id="c3"><b><i>3</i>Content-Addressed Immutable Snapshot (tell-abc-v1)</b><p>Stored at &lt;room&gt;/&lt;64-hex-sha256&gt;.json (≤ 4,096 B) paired with &lt;sha256&gt;.ids. Binds schema hash to shared.fari, chains parent via previous, enforces 1 ≤ writers ≤ 1,000,000, cell bounds 0–12,000,000, and sum(counts) == 12 * writers.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/shared.fari">shared.fari</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/bank/reader.go">bank/reader.go</a></code></li>
+<li id="c4"><b><i>4</i>Independent Pin-Only Reader (bank.Open — Ignores current)</b><p>bank.Open(root, room, version) never reads mutable &lt;room&gt;/current. It bounds the file read with io.LimitReader(f, 4097), verifies sha256(raw) == version, round-trips canonical json.Marshal(s) == raw, and computes unit-prior forecasts (count[k]+1)/(n+3) with nil on ties.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/bank/reader.go#L43">bank/reader.go:43</a>; <a href="https://github.com/WillBeebe/memoria/blob/main/docs/advisory-boundary.md">docs/advisory-boundary.md</a></code></li>
+<li id="c5"><b><i>5</i>Fail-Closed Tamper, Size &amp; Tie Abstention Gate</b><p>Any altered byte, &gt;4,096 B file, noncanonical key order, wrong room, or wrong schema fails closed before returning counts. Unseen contexts or tied leaders return Prediction == nil (never silently defaulting to 'A'), preserving the caller's authoritative baseline.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/bank/reader.go">bank/reader.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/bank/precision.go">bank/precision.go</a></code></li>
+<li id="c6"><b><i>6</i>Cross-Repo Experiment Catalog (lessons/policy.fari)</b><p>lessons.Check verifies primary study digests across Memoria, Cogitamus, and Nectere (lessons/records.json) and returns Withhold on missing/mismatched files, cross-room queries, or active holds. A passing benchmark never authorizes live production routing.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/lessons/catalog.go">lessons/catalog.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/lessons/policy.fari">lessons/policy.fari</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/lessons/records.json">lessons/records.json</a></code></li>
+</ol>
+</section>
+<section class="ix" id="notes-pruning">
+<h3>Pruning, sleep and clocks</h3>
+<ol start="7">
+<li id="c7"><b><i>7</i>Adaptive Graph Edge Pruning (3B -&gt; 308.87M Edges)</b><p>Across 1,000 observers on a 4,096-relay ring predicting 1,000 steps ahead (speculate/), adaptive pruning cuts expanded edges from 3,000,000,000 to 308,870,400 (-89.704%) and peak frontier width from 2,001 to 198 while retaining 99.9938% of probability mass on average.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/speculate/README.md">speculate/README.md</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/speculate/results/score.json">speculate/results/score.json</a></code></li>
+<li id="c8"><b><i>8</i>Sleeping Observer &amp; Surprise Wake Gate (99.99442% Asleep)</b><p>An observer stays asleep comparing neighbor progress against a short stored Memoria forecast, spending 99.99442% of simulated observer time asleep (excluding initial forecast/receipt checks). Across 100 sparse simulations it catches 999/1,000 slowdowns with 529 alerts across 99,000 unchanged cases.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/speculate/README.md">speculate/README.md</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/speculate/results/replication.json">speculate/<wbr>results/<wbr>replication.json</a></code></li>
+<li id="c9"><b><i>9</i>Asynchronous Per-Neighborhood Evidence Clocks (pulse/)</b><p>Eliminates global round synchronization by giving every neighborhood its own evidence clock. Across 4,194,304 delayed-service jobs, independent clocks finish in 76.15% less simulated time while keeping the adaptive reader asleep 69.75% of the time at 4.09 tasks/neighborhood/tick.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/pulse/README.md">pulse/README.md</a>; <a href="https://github.com/WillBeebe/memoria/blob/main/pulse/policy.fari">pulse/policy.fari</a></code></li>
+<li id="c10"><b><i>10</i>Recursive 4-Level Hierarchy &amp; Distant Peer Surprise Check</b><p>Before waking the root across a 4-level neighborhood hierarchy, an isolated surprise asks one distant peer (neighborhood/). Across 3,200 scattered slowdowns, distant peer confirmation raised detection from 135 to 3,200 while waking the root in only 5 of 28,800 ordinary windows.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/neighborhood/README.md">neighborhood/README.md</a> · <a href="https://github.com/WillBeebe/cogitamus/tree/main/base/neighborhood">cogitamus/base/neighborhood/</a></code></li>
+<li id="c11"><b><i>11</i>12-Path Backtracking Beam &amp; 120-Peer Contact Recall</b><p>beam/ explores up to 12 paths concurrently and reopens saved branches on contradicting receipts (108/128 paths vs 62 single-choice; 3-path backtracking matches 108). neighborhood/partners/ selects useful contacts from 120 peers on 1,013/1,024 first choices; efficiency/ cuts peer probes by 73%.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/beam/frontier.fari">beam/frontier.fari</a> · <a href="https://github.com/WillBeebe/memoria/tree/main/neighborhood/partners">neighborhood/partners/</a> · <a href="https://github.com/WillBeebe/memoria/tree/main/efficiency">efficiency/</a></code></li>
+<li id="c12"><b><i>12</i>Honest Scope of Simulated Metrics</b><p>Per speculate/README.md, simulated observer sleep (99.99442%) and pruning (-89.704%, just short of the 90% target) exclude separate receipt verification and cache setup and make zero claim about hardware CPU residency, energy, or LLM throughput.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/speculate/README.md">speculate/README.md</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/pulse/README.md">pulse/README.md</a></code></li>
+</ol>
+</section>
+<section class="ix" id="notes-routing">
+<h3>Routing and precision</h3>
+<ol start="13">
+<li id="c13"><b><i>13</i>Pure Fari 4 Routing Predicates (routing/policy.fari)</b><p>Five total, side-effect-free Fari 4 refrains compiled into Go: consult(not same &amp;&amp; wins≥3 &amp;&amp; wins≥double_losses), switch_source(matched &amp;&amp; margin&gt;0 &amp;&amp; lead≥margin), next_stage(streak≥59 → 2, ≤52 → 1), restart(debt≥18), and continue_trial(hit &amp;&amp; !promoted &amp;&amp; remaining&gt;0).</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/routing/policy.fari">routing/policy.fari</a>; <a href="https://github.com/WillBeebe/memoria/blob/main/routing/internal/rules/policy_gen.go">routing/<wbr>internal/<wbr>rules/<wbr>policy_<wbr>gen.go</a></code></li>
+<li id="c14"><b><i>14</i>SHA-256 Pinned Training Tables &amp; Sealed Probe Rounds</b><p>routing.LoadTables verifies 4 compiled-in training digests (budget, intrinsic, targeting, adaptive) with zero evaluation rows or hidden calendars loaded. Reader.Open seals all 8 topic choices before any grade arrives; Reader.Resolve rejects stale, altered, or foreign rounds without mutating counters.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/routing/tables.go">routing/tables.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/routing/reader.go">routing/reader.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/routing/ledger.go">routing/ledger.go</a></code></li>
+<li id="c15"><b><i>15</i>Adaptive Minimum-Decimal Precision (precision/policy.fari)</b><p>Selects the fewest decimal places (0–5) preserving a unique leader while stored counts stay identical. Frozen Qwen3 8B scored 169/256 at 5 decimals and 169/256 with 0-decimal values zero-padded; Fari's direct counter scored 191/256. Unresolvable ties within 5 dp return nil.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/precision/policy.fari">precision/policy.fari</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/bank/precision.go">bank/precision.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/docs/precision.md">docs/precision.md</a></code></li>
+<li id="c16"><b><i>16</i>Separate Teacher Vote Bank (handoff/votes.fari · routing/forecast.go)</b><p>Teacher forecasts live in an isolated vote bank evaluated via TeacherVotes.Posterior(logits, T), rejecting T≤0, Inf/NaN, or sum(votes)&gt;1,000,000. Across 9,216 14B teacher forecasts → frozen 8B student, validation jumped 337 → 828/1,152 (zero vote cell leaves bare student unchanged).</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/handoff/votes.fari">handoff/votes.fari</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/routing/forecast.go">routing/forecast.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/docs/handoff.md">docs/handoff.md</a></code></li>
+<li id="c17"><b><i>17</i>Long-Run Horizon, Renewal &amp; Adaptive Curiosity Controls</b><p>Across 10,000 rounds with 16 hidden shifts: stopping probes after 96 rounds beat no-probe (78.73% vs 78.50%), renewal alarm hit 83.21%, intrinsic curiosity adopted 1,085/3,746 quiet improvers, and adaptive curiosity added +47,305 correct forecasts across 256 two-switch networks.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/budget/long-run.md">budget/long-run.md</a> · <a href="https://github.com/WillBeebe/memoria/tree/main/renewal">renewal/</a> · <a href="https://github.com/WillBeebe/memoria/tree/main/intrinsic">intrinsic/</a> · <a href="https://github.com/WillBeebe/memoria/tree/main/adaptive">adaptive/</a></code></li>
+</ol>
+</section>
+<section class="ix" id="notes-boundary">
+<h3>Boundary and metrics</h3>
+<ol start="18">
+<li id="c18"><b><i>18</i>Untouched Cryptographic Authority Plane (Nexum · Fides · Speculum · Comlink)</b><p>Memoria has ZERO write or approval access to Nexum TaskLeases, WitnessReviews, Accords, Fides standing ledgers, Speculum reproducible build capsules, or Comlink X25519/Ed25519 admission policies.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/docs/advisory-boundary.md">docs/advisory-boundary.md</a></code></li>
+<li id="c19"><b><i>19</i>Nectere Advisory Routing (nectere/internal/memrouting)</b><p>Consumes discrete [0–2] buckets &amp; binary hit outcomes for opt-in domain routing, Fari 4 SwitchSource shift guards, curiosity probes, and mesh partner recall. Crash-hardened SealSnapshot + RecoverLock; ExplicitModelPin and quota gates always take precedence.</p><code><a href="https://github.com/WillBeebe/nectere/tree/main/internal/memrouting">nectere/internal/memrouting/</a> · <a href="https://github.com/WillBeebe/nectere/blob/main/docs/memoria-routing.md">nectere/docs/memoria-routing.md</a></code></li>
+<li id="c20"><b><i>20</i>Comlink Metadata-Only Relay Health (comlink/internal/relayhealth)</b><p>Ranks relay paths strictly from bounded delivery outcomes (not_submitted, refused, switch_accepted, unknown, call_closed) and latency counters. Rejects any Event.Text, speech, ciphertext, prompts, or peer names before ingestion.</p><code><a href="https://github.com/WillBeebe/comlink/blob/main/internal/relayhealth/tracker.go">comlink/<wbr>internal/<wbr>relayhealth/<wbr>tracker.go</a>; <a href="https://github.com/WillBeebe/comlink/blob/main/internal/relayhealth/policy.fari">comlink/<wbr>internal/<wbr>relayhealth/<wbr>policy.fari</a></code></li>
+<li id="c21"><b><i>21</i>Cogitamus Vote-Bank Handoff (cogitamus/handoff)</b><p>Isolated cogitamus-votes-v1 snapshots sealed inside single Ed25519 Fari frames blend with frozen LinearFrozenStudent logits at T=8.0 (+39.41 pp lift). Tampered frames abstain 1,152/1,152 to bare softmax.</p><code><a href="https://github.com/WillBeebe/cogitamus/tree/main/handoff">cogitamus/handoff/</a> · <a href="https://github.com/WillBeebe/cogitamus/blob/main/docs/memoria-handoff.md">cogitamus/<wbr>docs/<wbr>memoria-handoff.md</a></code></li>
+<li id="c22"><b><i>22</i>Canonical Durable Metrics Frame Contract (memoria/metrics/frame.go)</b><p>Driver-free Go stdlib package defining schema 'memoria-metrics-v1': strict closed allowlist, ≤ 16 KiB frame cap, 9 disjoint histogram buckets (count/duration/bytes), 4-bucket Root elapsed/rework tracking (UnknownBucket=3), 366-day max span, and math/bits overflow-checked uint64 merges.</p><code><a href="https://github.com/WillBeebe/memoria/blob/main/metrics/frame.go">metrics/frame.go</a> · <a href="https://github.com/WillBeebe/memoria/blob/main/metrics/frame_test.go">metrics/frame_test.go</a></code></li>
+</ol>
+</section>
+</div>
+
+</main>
+<footer class="foot">
+  <div class="w">
+    <p class="foot-me">Memoria</p>
+    <ul><li><a href="./index.html">Overview</a></li><li><a href="./replay.html">Core Replay</a></li><li><a href="https://github.com/WillBeebe/memoria/blob/main/docs/advisory-boundary.md">Advisory Boundary</a></li><li><a href="https://nectere.fyi/engineering.html#loop">Nectere TurnLoop</a></li><li><a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">AGENTS.md</a></li><li><a href="https://github.com/WillBeebe/memoria">GitHub</a></li><li><a href="https://github.com/WillBeebe/memoria/blob/main/LICENSE">Apache-2.0</a></li></ul>
+    <p class="foot-note">Engineering reference for Memoria (Catena 1.0.1, commit 8b7bb890). All 22 notes and all tables trace directly to source files linked above. No independent security audit has been completed yet.</p>
+  </div>
+</footer>
+<script src="./ecosystem.js" defer></script>
 </body>
 </html>

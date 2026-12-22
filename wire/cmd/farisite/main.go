@@ -40,6 +40,7 @@ var listenAssets = []string{
 var memoriaAssets = []string{
 	"memoria/index.html",
 	"memoria/engineering.html",
+	"memoria/fonts.css",
 	"memoria/tokens.css",
 	"memoria/shell.css",
 	"memoria/blueprint.css",
@@ -54,6 +55,14 @@ var memoriaAssets = []string{
 	"memoria/favicon.svg",
 	"memoria/favicon.png",
 	"memoria/favicon.ico",
+	"memoria/fonts/newsreader-italic.woff2",
+	"memoria/fonts/instrument-sans.woff2",
+	"memoria/fonts/ibm-plex-mono-400.woff2",
+	"memoria/fonts/ibm-plex-mono-500.woff2",
+	"memoria/fonts/ibm-plex-mono-600.woff2",
+	"memoria/fonts/newsreader-OFL.txt",
+	"memoria/fonts/instrument-sans-OFL.txt",
+	"memoria/fonts/ibm-plex-mono-OFL.txt",
 	"memoria/replay.html",
 	"memoria/pulse.html",
 	"memoria/speculate.html",
@@ -63,15 +72,28 @@ var memoriaAssets = []string{
 	"memoria/invite.html",
 }
 
+var fontAssets = []string{
+	"fonts/instrument-serif.woff2",
+	"fonts/instrument-serif-italic.woff2",
+	"fonts/instrument-sans.woff2",
+	"fonts/ibm-plex-mono-400.woff2",
+	"fonts/ibm-plex-mono-500.woff2",
+	"fonts/ibm-plex-mono-600.woff2",
+	"fonts/instrument-serif-OFL.txt",
+	"fonts/instrument-sans-OFL.txt",
+	"fonts/ibm-plex-mono-OFL.txt",
+}
+
 var assets = buildAssetsList()
 
 var textAssets = buildTextAssetsList()
 
 func buildAssetsList() []string {
-	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+26)
+	out := make([]string, 0, len(playerAssets)+len(listenAssets)+len(memoriaAssets)+len(fontAssets)+32)
 	out = append(out, playerAssets...)
 	out = append(out, listenAssets...)
 	out = append(out, memoriaAssets...)
+	out = append(out, fontAssets...)
 	out = append(out,
 		"listen/classic.m4a",
 		"listen/symphony.m4a",
@@ -85,8 +107,10 @@ func buildAssetsList() []string {
 		"player/fari.wasm.gz",
 		"index.html",
 		"engineering.html",
+		"fonts.css",
 		"style.css",
 		"identity.css",
+		"verify.js",
 		"site.js",
 		"identity.js",
 		"tokens.css",
@@ -112,15 +136,17 @@ func buildTextAssetsList() []string {
 	out = append(out, playerAssets...)
 	out = append(out, listenAssets...)
 	for _, name := range memoriaAssets {
-		if !strings.HasSuffix(name, ".png") && !strings.HasSuffix(name, ".ico") {
+		if !strings.HasSuffix(name, ".png") && !strings.HasSuffix(name, ".ico") && !strings.HasSuffix(name, ".woff2") {
 			out = append(out, name)
 		}
 	}
 	out = append(out,
 		"index.html",
 		"engineering.html",
+		"fonts.css",
 		"style.css",
 		"identity.css",
+		"verify.js",
 		"site.js",
 		"identity.js",
 		"device-dark.svg",
@@ -178,7 +204,7 @@ var (
 	workloadRE  = regexp.MustCompile(`(?s)^\s*window\.FARI_WORKLOAD\s*=\s*(.+?)\s*;?\s*$`)
 	prototypeRE = regexp.MustCompile(`(?i)~/repos/|/tmp/|ecosystem-mocks|DESIGN_SYSTEM\.md|fairi\.fyi|fari-perf|\.\./shared/|\.\./catena/`)
 	ecoNavRE    = regexp.MustCompile(`(?s)<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>`)
-	ecoRailRE   = regexp.MustCompile(`(?s)Catena.*?Nectere.*?Cogitamus.*?Fari.*?Comlink.*?Nexum.*?Memoria.*?Eventum`)
+	ecoRailRE   = regexp.MustCompile(`(?s)Fari.*?Catena.*?Nectere.*?Cogitamus.*?Comlink.*?Nexum.*?Memoria.*?Eventum`)
 	htmlIDRE    = regexp.MustCompile(`\bid="([^"]+)"`)
 	htmlNoQuot  = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 )
@@ -618,7 +644,7 @@ func checkSurfaces(root string) error {
 		`href="#inspector"`,
 		`href="#faric"`,
 		`href="#guide"`,
-		`href="/engineering.html"`,
+		`href="./engineering.html"`,
 		`href="/player/"`,
 		`href="/listen/"`,
 		`href="/memoria/"`,
@@ -630,7 +656,7 @@ func checkSurfaces(root string) error {
 	}
 	railMatch := ecoNavRE.FindStringSubmatch(index)
 	if len(railMatch) < 2 || !ecoRailRE.MatchString(railMatch[1]) {
-		return errors.New("index.html ecosystem rail must list Catena, Nectere, Cogitamus, Fari, Comlink, Nexum, Memoria, Eventum in order")
+		return errors.New("index.html ecosystem rail must list Fari, then Catena, Nectere, Cogitamus, Comlink, Nexum, Memoria, Eventum in order")
 	}
 
 	for _, name := range textAssets {
@@ -682,7 +708,7 @@ func writeDist(root, outDir string, wasmBytes []byte) error {
 	if err := os.RemoveAll(outDir); err != nil {
 		return err
 	}
-	for _, sub := range []string{"", "player", "listen", "memoria"} {
+	for _, sub := range []string{"", "fonts", "player", "listen", "memoria", "memoria/fonts"} {
 		if err := os.MkdirAll(filepath.Join(outDir, sub), 0o755); err != nil {
 			return err
 		}

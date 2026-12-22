@@ -36,6 +36,7 @@ LISTEN = (
 MEMORIA = (
     "memoria/index.html",
     "memoria/engineering.html",
+    "memoria/fonts.css",
     "memoria/tokens.css",
     "memoria/shell.css",
     "memoria/blueprint.css",
@@ -50,6 +51,14 @@ MEMORIA = (
     "memoria/favicon.svg",
     "memoria/favicon.png",
     "memoria/favicon.ico",
+    "memoria/fonts/newsreader-italic.woff2",
+    "memoria/fonts/instrument-sans.woff2",
+    "memoria/fonts/ibm-plex-mono-400.woff2",
+    "memoria/fonts/ibm-plex-mono-500.woff2",
+    "memoria/fonts/ibm-plex-mono-600.woff2",
+    "memoria/fonts/newsreader-OFL.txt",
+    "memoria/fonts/instrument-sans-OFL.txt",
+    "memoria/fonts/ibm-plex-mono-OFL.txt",
     "memoria/replay.html",
     "memoria/pulse.html",
     "memoria/speculate.html",
@@ -59,10 +68,23 @@ MEMORIA = (
     "memoria/invite.html",
 )
 
+FONTS = (
+    "fonts/instrument-serif.woff2",
+    "fonts/instrument-serif-italic.woff2",
+    "fonts/instrument-sans.woff2",
+    "fonts/ibm-plex-mono-400.woff2",
+    "fonts/ibm-plex-mono-500.woff2",
+    "fonts/ibm-plex-mono-600.woff2",
+    "fonts/instrument-serif-OFL.txt",
+    "fonts/instrument-sans-OFL.txt",
+    "fonts/ibm-plex-mono-OFL.txt",
+)
+
 ASSETS = (
     *PLAYER,
     *LISTEN,
     *MEMORIA,
+    *FONTS,
     "listen/classic.m4a",
     "listen/symphony.m4a",
     "listen/voices.m4a",
@@ -75,8 +97,10 @@ ASSETS = (
     "player/fari.wasm.gz",
     "index.html",
     "engineering.html",
+    "fonts.css",
     "style.css",
     "identity.css",
+    "verify.js",
     "site.js",
     "identity.js",
     "tokens.css",
@@ -98,11 +122,13 @@ ASSETS = (
 TEXT_ASSETS = (
     *PLAYER,
     *LISTEN,
-    *(name for name in MEMORIA if not name.endswith((".png", ".ico"))),
+    *(name for name in MEMORIA if not name.endswith((".png", ".ico", ".woff2"))),
     "index.html",
     "engineering.html",
+    "fonts.css",
     "style.css",
     "identity.css",
+    "verify.js",
     "site.js",
     "identity.js",
     "device-dark.svg",
@@ -146,7 +172,7 @@ PROTOTYPE_RE = re.compile(
 )
 
 ECO_RAIL_RE = re.compile(
-    r'Catena.*?Nectere.*?Cogitamus.*?Fari.*?Comlink.*?Nexum.*?Memoria.*?Eventum',
+    r'Fari.*?Catena.*?Nectere.*?Cogitamus.*?Comlink.*?Nexum.*?Memoria.*?Eventum',
     re.DOTALL,
 )
 
@@ -177,7 +203,7 @@ def check_surfaces(root: Path) -> None:
         'href="#inspector"',
         'href="#faric"',
         'href="#guide"',
-        'href="/engineering.html"',
+        'href="./engineering.html"',
         'href="/player/"',
         'href="/listen/"',
         'href="/memoria/"',
@@ -187,7 +213,7 @@ def check_surfaces(root: Path) -> None:
             raise ValueError(f"index.html missing required navigation target: {required}")
     rail_match = re.search(r'<nav[^>]*aria-label="Catena ecosystem"[^>]*>(.*?)</nav>', index, re.DOTALL)
     if not rail_match or not ECO_RAIL_RE.search(rail_match.group(1)):
-        raise ValueError("index.html ecosystem rail must list Catena, Nectere, Cogitamus, Fari, Comlink, Nexum, Memoria, Eventum in order")
+        raise ValueError("index.html ecosystem rail must list Fari, then Catena, Nectere, Cogitamus, Comlink, Nexum, Memoria, Eventum in order")
 
     for name in TEXT_ASSETS:
         text = (root / name).read_text(encoding="utf-8")
@@ -323,9 +349,8 @@ def main() -> int:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir()
-    (out / "player").mkdir()
-    (out / "listen").mkdir()
-    (out / "memoria").mkdir()
+    for folder in ("fonts", "player", "listen", "memoria", "memoria/fonts"):
+        (out / folder).mkdir()
     for name in ASSETS:
         if name == "player/fari.wasm.gz":
             (out / "player/fari.wasm").write_bytes(wasm)

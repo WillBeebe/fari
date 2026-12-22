@@ -1,495 +1,336 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#071423">
-  <base href="/memoria/">
-  <title>Memoria — The Sleeping Lake · Core Predictive Memory · Catena Ecosystem</title>
-  <link rel="canonical" href="https://fari.fyi/memoria/">
-  <meta name="description" content="I remember the slowdown. I don't remember what you said. Catena's core predictive memory layer: SHA-256 count snapshots, adaptive edge pruning (3B to 308.87M), durable metrics frames, and strict zero-authority advisory boundaries.">
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="icon" type="image/png" sizes="128x128" href="./favicon.png">
-  <link rel="shortcut icon" href="./favicon.ico">
-  <link rel="stylesheet" href="./identity.css">
-  <link rel="stylesheet" href="./tokens.css">
-  <link rel="stylesheet" href="./shell.css">
-  <link rel="stylesheet" href="./blueprint.css">
-  <link rel="stylesheet" href="./style.css">
-  <style>#p0:checked~.options [for=p0]{color:#102824;background:#9aeaca}#p0:checked~.readings .d0{display:grid}#p0:focus-visible~.options [for=p0]{outline:3px solid #ffc577}
-#p1:checked~.options [for=p1]{color:#102824;background:#9aeaca}#p1:checked~.readings .d1{display:grid}#p1:focus-visible~.options [for=p1]{outline:3px solid #ffc577}
-#p2:checked~.options [for=p2]{color:#102824;background:#9aeaca}#p2:checked~.readings .d2{display:grid}#p2:focus-visible~.options [for=p2]{outline:3px solid #ffc577}
-#p3:checked~.options [for=p3]{color:#102824;background:#9aeaca}#p3:checked~.readings .d3{display:grid}#p3:focus-visible~.options [for=p3]{outline:3px solid #ffc577}
-#p4:checked~.options [for=p4]{color:#102824;background:#9aeaca}#p4:checked~.readings .d4{display:grid}#p4:focus-visible~.options [for=p4]{outline:3px solid #ffc577}
-#p5:checked~.options [for=p5]{color:#102824;background:#9aeaca}#p5:checked~.readings .d5{display:grid}#p5:focus-visible~.options [for=p5]{outline:3px solid #ffc577}</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memoria: I remember the slowdown. I don’t remember what you said.</title>
+<meta name="description" content="Memoria is shared memory for AI agents. It keeps counts of what happened and never what anyone said. It can offer a hint. It can’t make a decision.">
+<meta name="theme-color" content="#0a1f6b">
+<base href="/memoria/">
+<link rel="canonical" href="https://fari.fyi/memoria/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fari.fyi/memoria/">
+<meta property="og:title" content="Memoria: I remember the slowdown.">
+<meta property="og:description" content="Memoria is shared memory for AI agents. It keeps counts of what happened and never what anyone said. It can offer a hint. It can’t make a decision.">
+<meta name="twitter:card" content="summary">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" href="./favicon.png" sizes="128x128">
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="stylesheet" href="./fonts.css">
+<link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./shell.css">
+<link rel="stylesheet" href="./identity.css">
+<link rel="stylesheet" href="./style.css">
+<link rel="preload" href="./fonts/newsreader-italic.woff2" as="font" type="font/woff2" crossorigin>
 </head>
-<body data-root="." data-project="memoria" data-page="home" data-world="memoria" data-signature-theme="dark" data-world-mode="native">
-  <a class="skip-link" href="#main">Skip to content</a>
+<body data-root="." data-project="memoria" data-page="index">
+<a class="skip" href="#main">Skip to content</a>
+<nav class="top" aria-label="Catena ecosystem">
+  <a class="me" href="/memoria/" aria-current="page">Memoria</a>
+  <span class="kin"><a href="https://catena.fyi/">Catena</a><a href="https://nectere.fyi/">Nectere</a><a href="https://cogitamus.fyi/">Cogitamus</a><a href="https://fari.fyi/">Fari</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://eventum.fyi/">Eventum</a></span>
+  <span class="loc"><a href="/memoria/" class="on">Overview</a><a href="/memoria/engineering.html">Engineering</a><a href="https://github.com/WillBeebe/memoria#readme">README</a></span>
+</nav>
+<main id="main" tabindex="-1">
 
-  <header data-catena-shell="header">
-    <div class="eco-hd-top">
-      <a class="eco-brand" href="./index.html"><img src="./memoria.svg" width="24" height="24" alt="" style="border-radius:6px;display:block;"><span>Memoria</span><span class="eco-brand-ver hide-sm">Memory</span></a>
-      <nav class="eco-rail" aria-label="Catena distributed cognitive architecture">
-        <a class="eco-rail-link" href="https://catena.fyi/"><span class="eco-dot eco-dot-catena" aria-hidden="true"></span><span>Catena</span></a>
-        <a class="eco-rail-link" href="https://nectere.fyi/"><span class="eco-dot eco-dot-nectere" aria-hidden="true"></span><span>Nectere</span></a>
-        <a class="eco-rail-link" href="https://cogitamus.fyi/"><span class="eco-dot eco-dot-cogitamus" aria-hidden="true"></span><span>Cogitamus</span></a>
-        <a class="eco-rail-link" href="https://fari.fyi/"><span class="eco-dot eco-dot-fari" aria-hidden="true"></span><span>Fari</span></a>
-        <a class="eco-rail-link" href="https://comlink.fyi/"><span class="eco-dot eco-dot-comlink" aria-hidden="true"></span><span>Comlink</span></a>
-        <a class="eco-rail-link" href="https://nexum.fyi/"><span class="eco-dot eco-dot-nexum" aria-hidden="true"></span><span>Nexum</span></a>
-        <a class="eco-rail-link is-active" aria-current="page" href="./index.html"><span class="eco-dot eco-dot-memoria" aria-hidden="true"></span><span>Memoria</span></a>
-        <a class="eco-rail-link" href="https://eventum.fyi/"><span class="eco-dot eco-dot-eventum" aria-hidden="true"></span><span>Eventum</span></a>
-      </nav>
-      <div class="eco-actions">
-        <button type="button" class="eco-ctrl-btn" id="cid-memoria-lineup-btn" aria-expanded="false" aria-controls="cid-memoria-lineup">Lineup (19) &#x25BE;</button>
-        <button type="button" class="eco-ctrl-btn" data-eco-theme-toggle aria-pressed="false" hidden>Light mode</button>
-        <a class="eco-ctrl-btn is-primary hide-sm" href="https://github.com/WillBeebe/memoria">GitHub</a>
+<div class="hero" id="lake" data-cid-mount="memoria" data-awake="false">
+  <button type="button" class="hero-stage" id="lake-stage" data-cid-stage aria-label="Wake the water">
+    <div class="wide-art"><svg class="art" viewBox="0 0 1440 920" fill="currentColor" role="img" aria-label="A full moon over a still lake with concentric turquoise ripples" id="lake-art"><path d="M736.7 270.3h0M602.5 430.6h0M1080.9 2.6h0M91.7 43.2h0M1415.2 70.8h0M622 399.3h0M878.8 496.8h0M92 30.2h0M1142.4 361.2h0M302.8 475.2h0M1053.2 248.7h0M493.6 476.4h0M422.8 368.8h0M1298 288.8h0M1213.8 358.7h0M332.9 0.3h0M1161.1 467.7h0" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M1225.1 274.4h0M457.4 317.8h0M604 387.3h0M861.4 307.9h0M819.8 357.1h0M1188.8 376.9h0M1334.9 505.1h0M333.4 476.5h0M183.5 120.9h0M23.9 481h0M602.2 461.8h0M533.3 6.2h0M1313 124.9h0M94.1 323.2h0M18 449.9h0M138 14.6h0M276.6 222.6h0M336 6.2h0M604.6 455.3h0M0.9 75.8h0M167.8 167.3h0M212.2 326.6h0M8.2 36.4h0M71.8 197.5h0M745.2 339.4h0M201.9 372.8h0M1110.7 499.2h0M119.3 409h0M1258.4 90.3h0M974.1 329.8h0M1433.2 381.6h0M1385.9 499h0M874.8 396.9h0M1091.2 498.6h0M63.3 246.5h0M645.6 414.1h0M757.1 292.1h0M90.9 81.7h0M1318.2 87.9h0M1417.4 427.9h0M333.8 502.6h0M1320.3 360.5h0M596.4 222.8h0M1138.5 302.1h0" fill="none" stroke="#b9cbf7" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M875.1 229.7h0M640.1 323.7h0M136 332.4h0M616.3 385.8h0M973.5 360h0M439.5 386.2h0M868.8 380.4h0M1186.4 3.8h0M1057.1 301.3h0M1344.6 439.4h0M395.8 236.3h0M1409.9 5.7h0M776.1 410.6h0M980.3 300.6h0M758.5 450.5h0" fill="none" stroke="#fff3bd" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M604.8 341.8h0M716.1 268.3h0M907.5 318.1h0M443.3 262.4h0M956.2 251.1h0M600.9 271.8h0M1404.4 151.4h0M195.4 416.6h0M199.6 318.9h0M127.3 477.9h0M1361.3 153.9h0M752.9 347.8h0M94.7 426.6h0M544.1 255.6h0M606.8 492.5h0M1384.6 210.6h0M575.2 283.2h0M233.2 336h0M1036.8 364.3h0M99.2 440.8h0M565.4 482.3h0M344.3 307.5h0M1189 353.3h0M931.3 306h0M688.5 447.7h0M19.2 152.5h0M795.9 296.6h0M947.8 425h0M690.7 467h0M808.6 325.7h0M1305.6 102.7h0M1066.5 305.9h0M239.3 3.6h0M29.5 363.4h0M224 469.3h0M1153.5 499.9h0M1338.2 246h0M1365.9 226h0M809.9 428.1h0M466.7 324.6h0M199 479.2h0M341 327.1h0" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M1066.9 498.6h0M500.9 429.6h0M591.7 468.6h0M1072.9 277.7h0M1095.4 333.5h0M714.3 250.5h0M72.9 85.9h0M4 66.7h0M127.5 379.5h0M552.6 389.6h0M80.7 269.3h0M819.6 277.2h0M132.8 378h0M473.8 362.3h0M143.6 278.5h0M141.9 291h0M877.1 3.5h0M313.2 433.6h0M679.7 2.6h0M566.9 358.6h0M319.8 411.3h0M1233.6 450.2h0M428.2 311.4h0M465.4 264.1h0M1162.1 484.5h0M1295.6 236.5h0M1285.9 146.9h0M15.2 294.2h0M1012.1 420.6h0M285.1 306.8h0M455.6 349.5h0M207.5 509.8h0M724.2 237.7h0M1419.8 171.1h0M310.5 257.7h0M152.5 506.8h0M1280 222.4h0M1021.1 423.2h0M709.5 301.6h0M1173.5 300.8h0" fill="none" stroke="#fff3bd" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M543.8 478h0M1399.8 175.2h0M1037.7 294.7h0M1390.9 441.5h0M833.7 235.1h0M1313.1 68.2h0M447.9 316.4h0M551.2 337.2h0M47.1 296.5h0M116.8 331.8h0" fill="none" stroke="#b9cbf7" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M805.9 317.2h0M751.9 318.9h0" fill="none" stroke="#ffffff" stroke-width="2.9" stroke-linecap="round" opacity="0.95"/><path d="M1013.7 425.7h0" fill="none" stroke="#b9cbf7" stroke-width="2.9" stroke-linecap="round" opacity="0.95"/><path d="M1024.9 290.9h0M13.3 476.4h0M539.4 504.3h0" fill="none" stroke="#fff3bd" stroke-width="2.9" stroke-linecap="round" opacity="0.95"/><circle cx="720" cy="330" r="128" fill="#fff3bd" class="moon-disc"/><path d="M0 520L0 491.6L16 493.6L32 485.3L48 467.8L64 444.1L80 418.4L96 395.1L112 378L128 369.5L144 369.9L160 377.7L176 389.7L192 401.7L208 409.6L224 410.3L240 402.2L256 385.8L272 363.1L288 337.7L304 313.8L320 295.1L336 284.4L352 282.8L368 289.6L384 302.5L400 318.2L416 333.2L432 344.3L448 349.5L464 348.2L480 341.3L496 331.1L512 320.5L528 312.4L544 309.3L560 312.6L576 322.4L592 337.8L608 356.7L624 376.6L640 395.1L656 410.1L672 420.6L688 426.1L704 427.3L720 425.5L736 422.3L752 419.3L768 418L784 419.3L800 423.4L816 430.2L832 438.8L848 448.3L864 457.3L880 464.5L896 469L912 469.7L928 466.4L944 459.1L960 448.4L976 435.1L992 420.8L1008 406.9L1024 395.1L1040 386.4L1056 381.5L1072 380.5L1088 382.3L1104 385.6L1120 388.3L1136 388.5L1152 384.5L1168 375.3L1184 361.3L1200 343.5L1216 324.2L1232 306.3L1248 292.4L1264 284.9L1280 284.9L1296 292.2L1312 305.3L1328 321.4L1344 337.1L1360 349.3L1376 355.4L1392 354.4L1408 346.9L1424 335L1440 322L1440 520Z" fill="#1a3da6"/><path d="M0 520L0 360.9L16 369.8L32 381.4L48 392.5L64 401.9L80 410L96 419.1L112 431L128 446.5L144 463.8L160 479.6L176 490.1L192 493.2L208 489L224 480.2L240 470.4L256 462.9L272 458.7L288 456.7L304 454.6L320 450L336 442.4L352 433.1L368 425L384 420.9L400 421.8L416 426.3L432 431.2L448 432.9L464 429L480 419.6L496 406.9L512 394.5L528 385.2L544 380.2L560 378.3L576 377.2L592 374.9L608 370.9L624 367L640 366.3L656 371.8L672 384.4L688 402.9L704 423.5L720 442.3L736 456.3L752 464.7L768 469.1L784 472.2L800 476L816 480.8L832 485.1L848 486.1L864 481.7L880 471.7L896 458.2L912 444.9L928 435.4L944 431.6L960 432.8L976 436.3L992 438.7L1008 437.5L1024 432.5L1040 425.4L1056 419L1072 415.1L1088 414L1104 413.8L1120 411.5L1136 404.8L1152 393.4L1168 379.4L1184 366.6L1200 358.6L1216 357.8L1232 363.6L1248 373.7L1264 384.8L1280 394.7L1296 402.9L1312 411L1328 421.4L1344 435.3L1360 452.4L1376 469.8L1392 483.7L1408 491L1424 490.7L1440 484.3L1440 520Z" fill="#13308a"/><path d="M0 520L0 426L16 428.5L32 434.3L48 441.4L64 447.3L80 450.6L96 451.8L112 452.7L128 455.4L144 460.8L160 468L176 474.6L192 478.5L208 478.9L224 476.7L240 474.4L256 474L272 476.2L288 479.5L304 481.9L320 481.6L336 478.5L352 474.3L368 471.5L384 471.9L400 475.4L416 480.2L432 484.1L448 485.5L464 484.8L480 483.8L496 484.7L512 488.5L528 494.6L544 500.7L560 504.4L576 504.5L592 502L608 498.9L624 497.2L640 497.7L656 499.3L672 499.5L688 496.6L704 490.2L720 481.8L736 474L752 468.7L768 466.2L784 465.1L800 463.1L816 458.8L832 452.4L848 445.8L864 441.4L880 440.6L896 443L912 446.5L928 448.8L944 448.5L960 446.4L976 444.3L992 444.3L1008 447.3L1024 452.1L1040 456.4L1056 458L1072 456.3L1088 452.3L1104 448.6L1120 447L1136 448L1152 450.2L1168 451.4L1184 449.9L1200 445.9L1216 441L1232 437.8L1248 438.1L1264 441.5L1280 446.5L1296 450.5L1312 452.3L1328 452.4L1344 452.7L1360 455.4L1376 461.5L1392 470L1408 478.6L1424 484.9L1440 488.1L1440 520Z" fill="#0d2470"/><rect x="0" y="520" width="1440" height="400" fill="#0c5a94"/><g class="wake"><ellipse class="rip" cx="720" cy="690" rx="60" ry="12" fill="none" stroke="#74f5dc" stroke-width="2" opacity="1"/><ellipse class="rip" cx="720" cy="690" rx="142" ry="31" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.9"/><ellipse class="rip" cx="720" cy="690" rx="224" ry="50" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.8"/><ellipse class="rip" cx="720" cy="690" rx="306" ry="69" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.7"/><ellipse class="rip" cx="720" cy="690" rx="388" ry="88" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.6"/><ellipse class="rip" cx="720" cy="690" rx="470" ry="107" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.5"/><ellipse class="rip" cx="720" cy="690" rx="552" ry="126" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.4"/><ellipse class="rip" cx="720" cy="690" rx="634" ry="145" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.3"/><ellipse class="rip" cx="720" cy="690" rx="716" ry="164" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.2"/></g><g class="refl"><path d="M592.3 534L807.4 534" stroke="#fff3bd" stroke-width="2.5"/><path d="M622.8 545L784.1 545" stroke="#fff3bd" stroke-width="2.5"/><path d="M605.3 556L811.1 556" stroke="#fff3bd" stroke-width="2.5"/><path d="M622.9 567L786.8 567" stroke="#fff3bd" stroke-width="2.5"/><path d="M663.1 578L767.2 578" stroke="#fff3bd" stroke-width="2.5"/><path d="M651.9 589L761.2 589" stroke="#fff3bd" stroke-width="2.5"/><path d="M610.6 600L806.8 600" stroke="#fff3bd" stroke-width="2.5"/><path d="M617.9 611L813.8 611" stroke="#fff3bd" stroke-width="2.5"/><path d="M662 622L772.5 622" stroke="#fff3bd" stroke-width="2.5"/><path d="M665.3 633L769.2 633" stroke="#fff3bd" stroke-width="2.5"/><path d="M645.4 644L790.3 644" stroke="#fff3bd" stroke-width="2.5"/><path d="M611.1 655L791.5 655" stroke="#fff3bd" stroke-width="2.5"/><path d="M585.9 666L821.2 666" stroke="#fff3bd" stroke-width="2.5"/><path d="M597.7 677L826.4 677" stroke="#fff3bd" stroke-width="2.5"/><path d="M652.3 688L781 688" stroke="#fff3bd" stroke-width="2.5"/><path d="M667.7 699L757.6 699" stroke="#fff3bd" stroke-width="2.5"/><path d="M590.6 710L807.6 710" stroke="#fff3bd" stroke-width="2.5"/><path d="M688.2 721L744.7 721" stroke="#fff3bd" stroke-width="2.5"/><path d="M599.2 732L820 732" stroke="#fff3bd" stroke-width="2.5"/><path d="M626.4 743L804 743" stroke="#fff3bd" stroke-width="2.5"/><path d="M629 754L795.4 754" stroke="#fff3bd" stroke-width="2.5"/><path d="M677.1 765L750.2 765" stroke="#fff3bd" stroke-width="2.5"/><path d="M645.1 776L790.7 776" stroke="#fff3bd" stroke-width="2.5"/><path d="M643.1 787L780.3 787" stroke="#fff3bd" stroke-width="2.5"/><path d="M638.2 798L787.7 798" stroke="#fff3bd" stroke-width="2.5"/><path d="M618.8 809L812.3 809" stroke="#fff3bd" stroke-width="2.5"/><path d="M611.8 820L802.5 820" stroke="#fff3bd" stroke-width="2.5"/><path d="M622.2 831L804.6 831" stroke="#fff3bd" stroke-width="2.5"/><path d="M657.9 842L785 842" stroke="#fff3bd" stroke-width="2.5"/><path d="M601.6 853L821.5 853" stroke="#fff3bd" stroke-width="2.5"/><path d="M633.6 864L803.6 864" stroke="#fff3bd" stroke-width="2.5"/><path d="M588.1 875L811.3 875" stroke="#fff3bd" stroke-width="2.5"/><path d="M684.2 886L749.8 886" stroke="#fff3bd" stroke-width="2.5"/><path d="M588.6 897L820.2 897" stroke="#fff3bd" stroke-width="2.5"/></g></svg></div>
+    <div class="small-art"><svg class="art" viewBox="0 0 640 570" fill="currentColor" role="img" aria-label="A full moon over a still lake with concentric turquoise ripples" id="lake-small"><path d="M37.5 101.3h0M372.2 143.2h0M54 259.5h0M37 284.9h0M164.1 89.9h0M465.1 9.9h0M56.9 265.9h0M618 19h0M483.7 241.7h0M93.3 97h0M614.7 226.1h0M123.1 280h0M263.4 14.9h0M1.1 112.7h0M501 185.7h0" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M631.4 100h0M61 156h0M173.1 298.2h0M65.9 214.4h0M297.7 253.1h0M277.4 183h0M505.5 276.9h0M559.9 124.5h0" fill="none" stroke="#b9cbf7" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><path d="M339 254.9h0M298.9 60.5h0M543 20.1h0M568.6 0.2h0M413.5 252.7h0M284.3 284.4h0M402.1 90h0M611.1 83h0M376.2 138.8h0M319.9 93.5h0M487.7 29.7h0M45 58.1h0M338.1 57.1h0M487.2 159h0M507.8 58.6h0M521.6 281.2h0M329 130.3h0M38.3 2.5h0M152.8 267.8h0M262 305.6h0M16.2 278.8h0M26.4 305.5h0M189.2 270h0M133.9 230.2h0M470.4 230.3h0M188.2 89.2h0M255.7 26.7h0M306.4 73.9h0" fill="none" stroke="#fff3bd" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M369.1 123.3h0M389.2 89h0M333.9 288.3h0M92.8 110.9h0M415.9 133h0M352.9 134.1h0M57 280.1h0M369.6 240.5h0M410.8 305.4h0M622.9 115h0M587.9 104.6h0M203.6 121.5h0M152.8 23.4h0M202.8 251.9h0M324.2 264.9h0M590.9 14.6h0M557.3 214.8h0M537.4 227.1h0M460.3 119.4h0M602.7 66.2h0M510.6 1.6h0" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M98.8 81.7h0M283.3 221.1h0" fill="none" stroke="#fff3bd" stroke-width="2.7" stroke-linecap="round" opacity="0.95"/><path d="M0.9 96.1h0" fill="none" stroke="#ffffff" stroke-width="2.7" stroke-linecap="round" opacity="0.95"/><path d="M315.7 121.4h0M363.7 7.1h0M563.2 290h0M502.6 206.8h0M342.8 82.6h0M448 262h0M54.4 115.3h0M359.2 214.4h0M558.9 0.1h0M446 116.8h0M524.2 100.4h0M600.6 74.4h0M309.2 5.3h0M425.8 9.2h0M475.4 123.7h0M212.5 158.5h0M477.6 49.4h0M552.7 273.6h0M252 50h0M303.7 274.1h0M569.2 277.3h0M410.1 147.1h0M437.7 134.1h0M359.4 235h0M538.1 50.3h0M373.3 77.2h0" fill="none" stroke="#b9cbf7" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M72.8 4.1h0M323.2 37.1h0M26.2 57.5h0" fill="none" stroke="#b9cbf7" stroke-width="2.7" stroke-linecap="round" opacity="0.95"/><path d="M539.5 253.3h0M80 283.2h0M389.7 217.8h0M338.9 50.5h0M344.6 235.9h0M482.8 265h0" fill="none" stroke="#fff3bd" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/><circle cx="320" cy="196" r="86" fill="#fff3bd" class="moon-disc"/><path d="M0 320L0 303L16 297L32 266.7L48 236.9L64 230L80 243.7L96 254.6L112 242.3L128 210.6L144 183L160 179.1L176 196.5L192 214.6L208 216.1L224 203.4L240 193.7L256 201.5L272 225L288 249.9L304 263.1L320 263.3L336 259.3L352 260.6L368 269.9L384 282.4L400 289.7L416 286L432 271.1L448 252.2L464 238.9L480 236.7L496 240.7L512 238.7L528 222.3L544 196.9L560 179.6L576 183.3L592 203.3L608 219.9L624 217.6L640 201.2L640 320Z" fill="#1a3da6"/><path d="M0 320L0 224.6L16 238.6L32 251.6L48 264.6L64 286.3L80 303L96 299L112 286.7L128 282L144 277L160 265.2L176 260.7L192 266.7L208 264.3L224 248.3L240 236.7L256 234.3L272 229.9L288 228.9L304 246.7L320 273.4L336 287.7L352 292.3L368 298.5L384 297L400 280.8L416 267.7L432 269.2L448 270.5L464 262.2L480 256.6L496 255.5L512 244.1L528 226.4L544 224L560 237.3L576 249.7L592 262.7L608 284.8L624 301.9L640 298.6L640 320Z" fill="#13308a"/><path d="M0 320L0 262.6L16 268.7L32 276.8L48 278.7L64 283.9L80 293.1L96 294.3L112 291.9L128 295.3L144 296.2L160 291.1L176 292.1L192 298.1L208 298.3L224 299.4L240 307.4L256 310.6L272 306.7L288 306.9L304 306.4L320 296.7L336 288.2L352 286L368 279.8L384 272L400 273.5L416 276.6L432 274L448 275.6L464 281.6L480 280L496 275.5L512 277.4L528 276.7L544 270.6L560 271.4L576 277.6L592 278.7L608 282.2L624 293.5L640 300.5L640 320Z" fill="#0d2470"/><rect x="0" y="320" width="640" height="250" fill="#0c5a94"/><g class="wake"><ellipse class="rip" cx="320" cy="430" rx="42" ry="8" fill="none" stroke="#74f5dc" stroke-width="2" opacity="1"/><ellipse class="rip" cx="320" cy="430" rx="88" ry="21" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.9"/><ellipse class="rip" cx="320" cy="430" rx="134" ry="34" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.8"/><ellipse class="rip" cx="320" cy="430" rx="180" ry="47" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.6"/><ellipse class="rip" cx="320" cy="430" rx="226" ry="60" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.5"/><ellipse class="rip" cx="320" cy="430" rx="272" ry="73" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.4"/><ellipse class="rip" cx="320" cy="430" rx="318" ry="86" fill="none" stroke="#74f5dc" stroke-width="2" opacity="0.3"/></g><g class="refl"><path d="M242.8 334L372.9 334" stroke="#fff3bd" stroke-width="2.2"/><path d="M260.6 345L359.4 345" stroke="#fff3bd" stroke-width="2.2"/><path d="M250.7 356L375.1 356" stroke="#fff3bd" stroke-width="2.2"/><path d="M260.7 367L360.9 367" stroke="#fff3bd" stroke-width="2.2"/><path d="M284.4 378L349.5 378" stroke="#fff3bd" stroke-width="2.2"/><path d="M277.5 389L346 389" stroke="#fff3bd" stroke-width="2.2"/><path d="M253.8 400L372.5 400" stroke="#fff3bd" stroke-width="2.2"/><path d="M258.3 411L376.6 411" stroke="#fff3bd" stroke-width="2.2"/><path d="M283.9 422L352.6 422" stroke="#fff3bd" stroke-width="2.2"/><path d="M285.8 433L350.7 433" stroke="#fff3bd" stroke-width="2.2"/><path d="M274.3 444L363 444" stroke="#fff3bd" stroke-width="2.2"/><path d="M253.7 455L363.6 455" stroke="#fff3bd" stroke-width="2.2"/><path d="M239.3 466L380.9 466" stroke="#fff3bd" stroke-width="2.2"/><path d="M246.5 477L384 477" stroke="#fff3bd" stroke-width="2.2"/><path d="M278.2 488L357.5 488" stroke="#fff3bd" stroke-width="2.2"/><path d="M287 499L343.9 499" stroke="#fff3bd" stroke-width="2.2"/><path d="M241.8 510L373 510" stroke="#fff3bd" stroke-width="2.2"/><path d="M298.9 521L336.4 521" stroke="#fff3bd" stroke-width="2.2"/><path d="M247.2 532L380.2 532" stroke="#fff3bd" stroke-width="2.2"/><path d="M263.2 543L370.9 543" stroke="#fff3bd" stroke-width="2.2"/></g></svg></div>
+  </button>
+  <div class="tx">
+    <h1>I remember the slowdown.<br>I don’t remember what you said.</h1>
+  </div>
+</div>
+
+<section class="sec deep" id="intro">
+  <div class="split">
+    <h2 class="moon">You may want to take a look.</h2>
+    <div>
+      <p class="lede">A new agent starts its first shift. Somewhere else, other agents have seen this pattern before. Memoria shares what they counted, and stops there. It can’t reassign work or approve it.</p>
+      <div class="acts" data-cid-controls>
+        <button type="button" class="cta solid" id="wake-btn" aria-pressed="false">Wake the water</button>
+        <a class="cta" href="./engineering.html">See the waterline</a>
       </div>
+      <p class="lake-reply" id="lake-reply" data-cid-reply aria-live="polite">The water is still. Nothing looks slow.</p>
     </div>
-    <nav data-page-nav>
-      <a href="#invariant">Advisory Invariant</a>
-      <a href="#forecast-lab">Precision Lab</a>
-      <a href="#integrations">Core Integrations</a>
-      <a href="#studios">8 Replay Studios</a>
-    </nav>
-  </header>
-  <div class="cid-lineup" id="cid-memoria-lineup" hidden role="region" aria-label="Catena 1.0 full 19-product lineup">
-    <div class="cid-lm-grid">
-      <div>
-        <h2 class="cid-lm-h">Core Rails (00–07)</h2>
-        <a class="cid-lm-a" href="https://catena.fyi/"><span class="cid-lm-no">00</span><span class="cid-lm-n">Catena</span></a>
-        <a class="cid-lm-a" href="https://nectere.fyi/"><span class="cid-lm-no">04</span><span class="cid-lm-n">Nectere</span></a>
-        <a class="cid-lm-a" href="https://cogitamus.fyi/"><span class="cid-lm-no">05</span><span class="cid-lm-n">Cogitamus</span></a>
-        <a class="cid-lm-a" href="https://fari.fyi/"><span class="cid-lm-no">03</span><span class="cid-lm-n">Fari</span></a>
-        <a class="cid-lm-a" href="https://comlink.fyi/"><span class="cid-lm-no">01</span><span class="cid-lm-n">Comlink</span></a>
-        <a class="cid-lm-a" href="https://nexum.fyi/"><span class="cid-lm-no">02</span><span class="cid-lm-n">Nexum</span></a>
-        <a class="cid-lm-a cur" href="./index.html" aria-current="page"><span class="cid-lm-no">06</span><span class="cid-lm-n">Memoria</span></a>
-        <a class="cid-lm-a" href="https://eventum.fyi/"><span class="cid-lm-no">07</span><span class="cid-lm-n">Eventum</span></a>
+  </div>
+</section>
+
+<section class="sec" id="how">
+  <div class="split">
+    <h2>Counts, not conversations.</h2>
+    <p class="lede mut">When an agent finishes something, it can add to a tally: this happened, then that happened. Add up enough tallies and a pattern shows. Nobody has to share what was said to get there.</p>
+  </div>
+  <div class="gap">
+    <div class="wide-art"><svg class="art" viewBox="0 0 1312 380" fill="currentColor" role="img" aria-label="Four moons made of counts. One count tells you little. At 5,470 counts it is clear that A usually comes next."><path d="M0 318L1312 318" stroke="#284599" stroke-width="1.5"/><circle cx="110" cy="150" r="14.4" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><circle cx="110" cy="150" r="7.4" fill="#c3b8ff"/><text x="110" y="360" font-size="23" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">one count</text><circle cx="350" cy="150" r="25.7" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M350 150L350 131.3A18.700866112198806 18.700866112198806 0 1 1 334.9 161Z" fill="#fff3bd"/><path d="M350 150L334.9 161A18.700866112198806 18.700866112198806 0 0 1 331.8 145.6Z" fill="#74f5dc"/><path d="M350 150L331.8 145.6A18.700866112198806 18.700866112198806 0 0 1 350 131.3Z" fill="#c3b8ff"/><text x="350" y="360" font-size="23" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">80 counts</text><circle cx="672" cy="150" r="49.7" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M672 150L672 107.3A42.67340725921168 42.67340725921168 0 1 1 629.3 149.7Z" fill="#fff3bd"/><path d="M672 150L629.3 149.7A42.67340725921168 42.67340725921168 0 0 1 640.3 121.5Z" fill="#74f5dc"/><path d="M672 150L640.3 121.5A42.67340725921168 42.67340725921168 0 0 1 672 107.3Z" fill="#c3b8ff"/><text x="672" y="360" font-size="23" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">667 counts</text><circle cx="1100" cy="150" r="118" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M1100 150L1100 39A111.02241665473139 111.02241665473139 0 1 1 989.2 143.3Z" fill="#fff3bd"/><path d="M1100 150L989.2 143.3A111.02241665473139 111.02241665473139 0 0 1 1024.8 68.4Z" fill="#74f5dc"/><path d="M1100 150L1024.8 68.4A111.02241665473139 111.02241665473139 0 0 1 1100 39Z" fill="#c3b8ff"/><text x="1100" y="360" font-size="23" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">5,470 counts</text><text x="1231" y="116" font-size="32" class="d" fill="#fff3bd" font-style="italic">A</text><text x="1231" y="138" font-size="16" fill="#b9cbf7">most often</text><text x="965" y="96" font-size="32" class="d" fill="#c3b8ff" text-anchor="end" font-style="italic">C</text><text x="965" y="166" font-size="32" class="d" fill="#74f5dc" text-anchor="end" font-style="italic">B</text></svg></div>
+    <div class="small-art"><svg class="art" viewBox="0 0 390 476" fill="currentColor" role="img" aria-label="Four moons made of counts. One count tells you little. At 5,470 counts it is clear that A usually comes next."><circle cx="100" cy="104" r="13.9" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><circle cx="100" cy="104" r="6.9" fill="#c3b8ff"/><text x="100" y="176" font-size="19" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">one count</text><circle cx="290" cy="104" r="21.2" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M290 104L290 89.8A14.228730157199227 14.228730157199227 0 1 1 278.5 112.4Z" fill="#fff3bd"/><path d="M290 104L278.5 112.4A14.228730157199227 14.228730157199227 0 0 1 276.2 100.7Z" fill="#74f5dc"/><path d="M290 104L276.2 100.7A14.228730157199227 14.228730157199227 0 0 1 290 89.8Z" fill="#c3b8ff"/><text x="290" y="176" font-size="19" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">80 counts</text><circle cx="100" cy="304" r="36.8" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M100 304L100 274.2A29.76023568906672 29.76023568906672 0 1 1 70.2 303.8Z" fill="#fff3bd"/><path d="M100 304L70.2 303.8A29.76023568906672 29.76023568906672 0 0 1 77.9 284.1Z" fill="#74f5dc"/><path d="M100 304L77.9 284.1A29.76023568906672 29.76023568906672 0 0 1 100 274.2Z" fill="#c3b8ff"/><text x="100" y="408" font-size="19" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">667 counts</text><circle cx="290" cy="304" r="81" fill="none" stroke="#74f5dc" stroke-width="1.2" opacity="0.7"/><path d="M290 304L290 230A74.0426924805302 74.0426924805302 0 1 1 216.1 299.5Z" fill="#fff3bd"/><path d="M290 304L216.1 299.5A74.0426924805302 74.0426924805302 0 0 1 239.8 249.5Z" fill="#74f5dc"/><path d="M290 304L239.8 249.5A74.0426924805302 74.0426924805302 0 0 1 290 230Z" fill="#c3b8ff"/><text x="290" y="408" font-size="19" class="d" fill="#f1f6ff" text-anchor="middle" font-style="italic">5,470 counts</text><text x="18" y="456" font-size="24" class="d" fill="#fff3bd" font-style="italic">A</text><text x="40" y="455" font-size="14.5" fill="#b9cbf7">came next most often</text><text x="212" y="456" font-size="24" class="d" fill="#74f5dc" font-style="italic">B</text><text x="246" y="456" font-size="24" class="d" fill="#c3b8ff" font-style="italic">C</text></svg></div>
+  </div>
+  <div class="trio gap">
+    <div>
+      <h3>Count what happened</h3>
+      <p class="mut">A shared tally is called a room. It holds 27 numbers and fits in 4 kilobytes. Prompts, speech and answers stay with whoever had them.</p>
+    </div>
+    <div>
+      <h3>Check it’s the same file</h3>
+      <p class="mut">Every tally is named by its own fingerprint, a code worked out from its contents. Change one number and the fingerprint stops matching.</p>
+    </div>
+    <div>
+      <h3>When in doubt, say nothing</h3>
+      <p class="mut">If the tally is missing, old, changed or tied, Memoria stays quiet. The agent carries on the way it would have anyway.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec moon-band" id="forecast-lab">
+  <div class="split">
+    <h2>What usually comes next?</h2>
+    <p class="lede">In this practice room, 4,096 simulated contributors each watched twelve letters go by and counted what followed. Pick the last two letters you saw, and ask the room.</p>
+  </div>
+  <div class="ask-grid gap">
+    <div class="ask-moon" id="mm-moon" aria-hidden="true"></div>
+    <div>
+      <h3>You just saw</h3>
+      <div class="words" role="group" aria-label="The last two letters">
+        <button type="button" class="word" data-mm-seen="AA" aria-pressed="false">A, A</button>
+        <button type="button" class="word" data-mm-seen="AB" aria-pressed="false">A, B</button>
+        <button type="button" class="word" data-mm-seen="AC" aria-pressed="true">A, C</button>
+        <button type="button" class="word" data-mm-seen="BA" aria-pressed="false">B, A</button>
+        <button type="button" class="word" data-mm-seen="BB" aria-pressed="false">B, B</button>
+        <button type="button" class="word" data-mm-seen="BC" aria-pressed="false">B, C</button>
+        <button type="button" class="word" data-mm-seen="CA" aria-pressed="false">C, A</button>
+        <button type="button" class="word" data-mm-seen="CB" aria-pressed="false">C, B</button>
+        <button type="button" class="word" data-mm-seen="CC" aria-pressed="false">C, C</button>
       </div>
-      <div>
-        <h2 class="cid-lm-h">Verification &amp; Trust</h2>
-        <a class="cid-lm-a" href="https://speculum.fyi/"><span class="cid-lm-no">08</span><span class="cid-lm-n">Speculum</span></a>
-        <a class="cid-lm-a" href="https://vestigium.fyi/"><span class="cid-lm-no">09</span><span class="cid-lm-n">Vestigium</span></a>
-        <a class="cid-lm-a" href="https://catena.fyi/concordia/"><span class="cid-lm-no">14</span><span class="cid-lm-n">Concordia</span></a>
-        <a class="cid-lm-a" href="https://catena.fyi/instantia/"><span class="cid-lm-no">11</span><span class="cid-lm-n">Instantia</span></a>
-        <a class="cid-lm-a" href="https://fides.fyi/"><span class="cid-lm-no">18</span><span class="cid-lm-n">Fides</span></a>
+      <div class="ask-say" aria-live="polite">
+        <p class="big" id="mm-lab-verdict">Probably A.</p>
+        <p class="ask-why" id="mm-lab-status">After A then C, the room counted 5,470 letters. A came next 4,155 times.</p>
       </div>
-      <div>
-        <h2 class="cid-lm-h">Agreements &amp; Compute</h2>
-        <a class="cid-lm-a" href="https://catena.fyi/legatus/"><span class="cid-lm-no">10</span><span class="cid-lm-n">Legatus</span></a>
-        <a class="cid-lm-a" href="https://fabrica.fyi/"><span class="cid-lm-no">12</span><span class="cid-lm-n">Fabrica</span></a>
-        <a class="cid-lm-a" href="https://pactum.fyi/"><span class="cid-lm-no">13</span><span class="cid-lm-n">Pactum</span></a>
-      </div>
-      <div>
-        <h2 class="cid-lm-h">Workspace &amp; Discovery</h2>
-        <a class="cid-lm-a" href="https://catena.fyi/forum/"><span class="cid-lm-no">15</span><span class="cid-lm-n">Forum</span></a>
-        <a class="cid-lm-a" href="https://conspectus.fyi/"><span class="cid-lm-no">16</span><span class="cid-lm-n">Conspectus</span></a>
-        <a class="cid-lm-a" href="https://catena.fyi/extensions/"><span class="cid-lm-no">17</span><span class="cid-lm-n">Extensions</span></a>
+      <dl class="shares">
+        <div id="mm-sym-A" class="is-win"><dt>A</dt><dd id="mm-pct-A">76%</dd></div>
+        <div id="mm-sym-B"><dt>B</dt><dd id="mm-pct-B">12%</dd></div>
+        <div id="mm-sym-C"><dt>C</dt><dd id="mm-pct-C">12%</dd></div>
+      </dl>
+      <h3 class="gap-m">Now give it a reason to doubt</h3>
+      <div class="words" role="group" aria-label="What is wrong with the tally">
+        <button type="button" class="word" data-mm-fault="ok" aria-pressed="true">Nothing’s wrong</button>
+        <button type="button" class="word" data-mm-fault="tie" aria-pressed="false">A tie for first</button>
+        <button type="button" class="word" data-mm-fault="unseen" aria-pressed="false">Never counted</button>
+        <button type="button" class="word" data-mm-fault="tamper" aria-pressed="false">File was changed</button>
       </div>
     </div>
   </div>
 
-  <!-- Full-bleed Sleeping Lake Hero -->
-  <section class="mm-hero-band" aria-labelledby="mm-title">
-    <div class="mm-hero-in">
-      <div class="mm-hero-top">
-        <div class="mm-brand-pill">
-          <img src="./memoria.svg" width="26" height="26" alt="" style="border-radius:7px;">
-          <span>06 · MEMORIA · CATENA 1.0 CORE MEMORY LAYER · GO 1.26 + FARI 4</span>
-        </div>
-        <h1 id="mm-title" class="mm-hero-title">
-          I remember the slowdown.
-          <em>I don’t remember what you said.</em>
-        </h1>
-        <p class="mm-hero-lead">
-          Shared predictive memory for the Catena ecosystem — content-addressed <strong>SHA-256 count snapshots</strong>
-          that guide routing, curiosity probes, and relay health with <strong>zero transcripts</strong> and
-          <strong>zero cryptographic authority</strong>. Most of the time, the lake sleeps.
-        </p>
-        <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:4px;">
-          <a class="mm-btn is-primary" href="./engineering.html">Engineering Blueprints (4 Plates) &rarr;</a>
-          <a class="mm-btn" href="#forecast-lab">Test Adaptive Precision &amp; Fail-Safe</a>
-          <a class="mm-btn" href="./replay.html">Open Live Replay &rarr;</a>
-          <a class="mm-btn" href="https://github.com/WillBeebe/memoria">Source on GitHub</a>
-        </div>
-        <div class="mm-device-row">
-          <span class="mm-device-icons" aria-hidden="true">
-            <img class="mm-device-dark" src="./device-dark.svg" width="44" height="26" alt="">
-            <img class="mm-device-light" src="./device-light.svg" width="44" height="26" alt="">
-          </span>
-          <span><strong>Moonlit crest</strong> &mdash; Secondary device mark · <span class="mono">github.com/WillBeebe/memoria</span></span>
-        </div>
-        <div class="mm-identity-strip" id="cid-memoria-mount" data-cid-mount="memoria" hidden>
-          <div data-cid-stage><svg viewBox="0 0 800 480" aria-hidden="true"><g class="stars"></g><g class="moon"></g><g class="ridges"></g><g class="water"></g><g class="reflection"></g><g class="wake"></g></svg></div>
-          <div data-cid-controls><button type="button" class="cid-btn-strong" tabindex="-1"></button><button type="button" data-cid-reset tabindex="-1"></button></div>
-          <div data-cid-reply></div>
-        </div>
-      </div>
-
-      <!-- Interactive Sleeping Lake Panorama -->
-      <div id="mm-lake-card" class="mm-lake-card" data-awake="false">
-        <button type="button" id="mm-lake-stage" class="mm-lake-stage" aria-label="Click to wake the moonlit lake and raise an advisory ripple">
-          <svg id="mm-lake-svg" class="mm-lake-art" viewBox="-1200 0 3200 480" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-            <g class="stars" fill="currentColor"></g>
-            <g class="moon">
-              <circle cx="401" cy="168" r="102" fill="none" stroke="currentColor" opacity="0.22"/>
-              <circle cx="401" cy="168" r="95" fill="none" stroke="currentColor" opacity="0.34"/>
-              <circle cx="401" cy="168" r="64" fill="currentColor"/>
-            </g>
-            <g class="ridges">
-              <path fill="#547c80" d="M-1200 174L0 133 205 187 410 202 710 154 925 173 2000 120V293H-1200Z"/>
-              <path fill="#385d65" d="M-1200 220L-160 122 170 205 428 240 804 157 2000 177V293H-1200Z"/>
-              <path fill="#21474f" d="M-1200 280L-180 155 305 230 480 245 978 150 2000 132V293H-1200Z"/>
-              <path fill="#112f39" d="M-1200 188L-44 168 300 254 500 268 865 203 2000 140V293H-1200Z"/>
-              <path fill="#0b222c" d="M-1200 165L-30 217 240 265 461 282 890 210 2000 194V293H-1200Z"/>
-            </g>
-            <rect x="-1200" y="292" width="3200" height="188" fill="#0a202a"/>
-            <g class="water" stroke="#a9c6b7"></g>
-            <g class="reflection" stroke="currentColor" stroke-width="1.6"></g>
-            <g class="wake" stroke="#a0eed3" stroke-width="2" fill="none"></g>
-          </svg>
-        </button>
-        <div class="mm-lake-bar">
-          <div>
-            <p id="mm-lake-reply" class="mm-lake-reply" aria-live="polite">The water is still — 99.99442% of observer steps stay asleep.</p>
-            <div class="mono" style="font-size:11px;color:var(--fg-mute);margin-top:3px;">
-              Strictly advisory · Click the lake or button to trigger an advisory wake ripple. Never reassigns or approves work.
-            </div>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" id="mm-wake-btn" class="mm-btn is-primary">Wake the water</button>
-            <a class="mm-btn" href="./engineering.html#dwg-02">Inspect Pruning Plate &rarr;</a>
-          </div>
-        </div>
-      </div>
-
-      <!-- Core KPI Strip -->
-      <div class="mm-kpi-strip" aria-label="Verified Memoria engineering baselines">
-        <div class="mm-kpi">
-          <div class="mm-kpi-val">3B &rarr; 308.87M</div>
-          <div class="mm-kpi-lbl">Expanded edges pruned (<code>-89.704%</code>) · peak frontier slashed <code>2,001 &rarr; 198</code></div>
-        </div>
-        <div class="mm-kpi">
-          <div class="mm-kpi-val is-sand">99.9938% / 99.994%</div>
-          <div class="mm-kpi-lbl">Probability mass retained · simulated observer time asleep (<code>999/1,000</code> slowdowns caught)</div>
-        </div>
-        <div class="mm-kpi">
-          <div class="mm-kpi-val">-76.15% Time</div>
-          <div class="mm-kpi-lbl">Async neighborhood clocks across <code>4,194,304</code> delayed jobs (<code>69.75%</code> sleep, 4.09 tasks/tick)</div>
-        </div>
-        <div class="mm-kpi">
-          <div class="mm-kpi-val is-sand">0 Transcripts</div>
-          <div class="mm-kpi-lbl">Immutable <code>&lt;= 4,096 B</code> SHA-256 JSON snapshots (27 discrete counts) + <code>memoria-metrics-v1</code></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <main id="main" class="eco-main">
-    <!-- 1. The Memoria Advisory Invariant -->
-    <section id="invariant" class="section" aria-labelledby="inv-hd">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Ecosystem Contract · docs/advisory-boundary.md</div>
-          <h2 id="inv-hd" class="section-title mm-display">The Memoria Advisory Invariant</h2>
-          <p class="section-lead">
-            Keep Memoria strictly advisory and content-addressed (versioned SHA-256 count snapshots that guide ordering,
-            routing, and probe budgets), while <strong>Nexum</strong>, <strong>Fides</strong>, <strong>Speculum</strong>,
-            and <strong>Comlink</strong> keep cryptographic authority, verification, and zero-transcript isolation untouched.
-          </p>
-        </div>
-        <a class="mm-btn" href="./engineering.html#dwg-04">Inspect Boundary Plate CAT-MEM-004 &rarr;</a>
-      </div>
-
-      <div class="mm-inv-grid">
-        <article class="mm-inv-card">
-          <span class="mm-pill">CLAUSE 01 · ZERO AUTHORITY</span>
-          <h3>Suggests, never commands</h3>
-          <p>
-            Memoria never grants permissions, issues or revokes Nexum <code>TaskLease</code>s, validates or overrides
-            <code>WitnessReview</code> gates or Accords, alters signed <code>GoalPlan</code> DAGs, authorizes Comlink
-            calls, or mutates frozen model weights.
-          </p>
-        </article>
-        <article class="mm-inv-card is-sand">
-          <span class="mm-pill is-sand">CLAUSE 02 · ZERO TRANSCRIPTS</span>
-          <h3>Counts only, streams isolated</h3>
-          <p>
-            Snapshots accept only bounded discrete outcomes and metadata; raw speech, prompts, and test answers never
-            enter rooms, and forecasts (<code>handoff/votes.fari</code>) never re-enter observed outcome streams
-            (<code>tell-abc-v1</code>).
-          </p>
-        </article>
-        <article class="mm-inv-card">
-          <span class="mm-pill">CLAUSE 03 · FAIL-SAFE ABSTENTION</span>
-          <h3>Pin-only, fail closed to baseline</h3>
-          <p>
-            Unpinned, missing, stale, tampered (SHA-256 mismatch), noncanonical, or tied Memoria state abstains cleanly
-            (<code>Prediction == nil</code> / <code>Source == ""</code>) without falling back to mutable
-            <code>&lt;room&gt;/current</code>.
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <!-- 2. Interactive Forecast, Precision & Fail-Safe Lab -->
-    <section id="forecast-lab" class="section" aria-labelledby="flab-hd">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Interactive Spec Lab · shared.fari · precision/policy.fari · bank/reader.go</div>
-          <h2 id="flab-hd" class="section-title mm-display">Same stored counts, adaptive decimals, fail-closed checks.</h2>
-          <p class="section-lead">
-            Switch display precision (<code>0..5</code> or <code>Auto</code>) to inspect exact unit-prior
-            <code>(count + 1) / (n + 3)</code> math on 5,470 observations — then inject a tie, unseen context, or
-            SHA-256 tamper to verify fail-safe abstention.
-          </p>
-        </div>
-      </div>
-
-      <div class="mm-lab-shell">
-        <div class="mm-lab-grid">
-          <div>
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-              <span class="mono" style="font-size:12px;font-weight:700;color:var(--mm-sand);">CONTEXT: CABB AC · 27-CELL ROOM</span>
-              <span id="mm-lab-verdict" class="mm-pill">ADVISORY FORECAST: A (0 dp)</span>
-            </div>
-
-            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-top:12px;">DISPLAY PRECISION (STORED COUNTS UNCHANGED)</div>
-            <div class="mm-dec-row" role="group" aria-label="Decimal places">
-              <button type="button" class="mm-dec-btn is-active" data-mm-dec="auto">Auto</button>
-              <button type="button" class="mm-dec-btn" data-mm-dec="0">0 dp</button>
-              <button type="button" class="mm-dec-btn" data-mm-dec="1">1 dp</button>
-              <button type="button" class="mm-dec-btn" data-mm-dec="2">2 dp</button>
-              <button type="button" class="mm-dec-btn" data-mm-dec="3">3 dp</button>
-              <button type="button" class="mm-dec-btn" data-mm-dec="4">4 dp</button>
-              <button type="button" class="mm-dec-btn" data-mm-dec="5">5 dp</button>
-            </div>
-
-            <div class="mm-readout-cards">
-              <div id="mm-sym-A" class="mm-sym-card is-win">
-                <div class="mm-sym-letter">SYMBOL A</div>
-                <div id="mm-pct-A" class="mm-sym-pct">40%</div>
-                <div id="mm-cnt-A" class="mm-sym-cnt">2,192 obs</div>
-              </div>
-              <div id="mm-sym-B" class="mm-sym-card">
-                <div class="mm-sym-letter">SYMBOL B</div>
-                <div id="mm-pct-B" class="mm-sym-pct">35%</div>
-                <div id="mm-cnt-B" class="mm-sym-cnt">1,916 obs</div>
-              </div>
-              <div id="mm-sym-C" class="mm-sym-card">
-                <div class="mm-sym-letter">SYMBOL C</div>
-                <div id="mm-pct-C" class="mm-sym-pct">25%</div>
-                <div id="mm-cnt-C" class="mm-sym-cnt">1,362 obs</div>
-              </div>
-            </div>
-
-            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-top:14px;">INJECT FAILURE / ABSTENTION CONDITION</div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
-              <button type="button" class="mm-btn is-active" data-mm-fault="ok">Verified Snapshot</button>
-              <button type="button" class="mm-btn" data-mm-fault="tie">Tied Leader</button>
-              <button type="button" class="mm-btn" data-mm-fault="unseen">Unseen Context (AA)</button>
-              <button type="button" class="mm-btn" data-mm-fault="tamper">Inject SHA-256 Tamper</button>
-            </div>
-
-            <div id="mm-lab-status" class="mm-status-bar" aria-live="polite"></div>
-          </div>
-
-          <div>
-            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-bottom:8px;">
-              CANONICAL IMMUTABLE SNAPSHOT (<code>&lt;sha256&gt;.json</code> &lt;= 4,096 B)
-            </div>
-            <pre id="mm-snap-json" class="mm-snap-code"></pre>
-            <div class="mono" style="font-size:11px;color:var(--fg-dim);margin-top:10px;">
-              Precision finding: frozen Qwen3 8B scored <code>169/256</code> at 5 decimals and matched <code>169/256</code> with 0-decimal values zero-padded; Fari’s direct counter scored <code>191/256</code>.
-            </div>
-          </div>
-        </div>
-      </div>
-    
-      <div class="mm-precision-wrap">
-        <div class="panel" id="precision">
-          <h3>Decimal precision readout (<span class="mono">policy.fari</span>)</h3>
-          <div class="top">After the last pair <b>CABB<em>AC</em></b></div>
-          <fieldset><legend>Decimal places</legend>
-          <input id="p0" name="places" type="radio">
+  <div class="precision-split">
+    <div id="precision">
+      <h3>Do more decimals help?</h3>
+      <p>Not much. These are the counts after A then C, written six ways. The counts never change. Memoria normally shows just enough digits to tell first place from the rest.</p>
+      <fieldset>
+        <legend>Decimal places</legend>
+        <input id="p0" name="places" type="radio">
 <input id="p1" name="places" type="radio">
 <input id="p2" name="places" type="radio" checked>
 <input id="p3" name="places" type="radio">
 <input id="p4" name="places" type="radio">
 <input id="p5" name="places" type="radio">
-          <div class="options"><label for="p0">0</label>
+        <div class="options"><label for="p0">0</label>
 <label for="p1">1</label>
 <label for="p2">2</label>
 <label for="p3">3</label>
 <label for="p4">4</label>
 <label for="p5">5</label></div>
-          <div class="readings" aria-live="polite"><div class="rates d0"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>76%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>12%</strong></div>
-<div class="rates d1"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>76.0%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.2%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.8%</strong></div>
-<div class="rates d2"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.96%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.19%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.85%</strong></div>
-<div class="rates d3"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.960%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.194%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.846%</strong></div>
-<div class="rates d4"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.9598%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.1938%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.8464%</strong></div>
-<div class="rates d5"><b>A</b><span>4,155</span><i style="--n:75.960%"></i><strong>75.95978%</strong><b>B</b><span>667</span><i style="--n:12.194%"></i><strong>12.19378%</strong><b>C</b><span>648</span><i style="--n:11.846%"></i><strong>11.84644%</strong></div></div>
-          </fieldset>
-        </div>
-        <div class="table-card">
-          <h3>Sweep over decimal places</h3>
-          <table>
-            <thead>
-              <tr><th>Places</th><th>Tokens</th><th>8B</th><th>8B<br>padded</th><th>14B</th><th>14B<br>padded</th></tr>
-            </thead>
-            <tbody><tr><th scope="row">0</th><td>65</td><td>156</td><td>156</td><td>170</td><td>170</td></tr>
+        <div class="readings" aria-live="polite"><div class="rates d0"><b>A</b><span>4,155</span><i data-pct="75.960"></i><strong>76%</strong><b>B</b><span>667</span><i data-pct="12.194"></i><strong>12%</strong><b>C</b><span>648</span><i data-pct="11.846"></i><strong>12%</strong></div>
+<div class="rates d1"><b>A</b><span>4,155</span><i data-pct="75.960"></i><strong>76.0%</strong><b>B</b><span>667</span><i data-pct="12.194"></i><strong>12.2%</strong><b>C</b><span>648</span><i data-pct="11.846"></i><strong>11.8%</strong></div>
+<div class="rates d2"><b>A</b><span>4,155</span><i data-pct="75.960"></i><strong>75.96%</strong><b>B</b><span>667</span><i data-pct="12.194"></i><strong>12.19%</strong><b>C</b><span>648</span><i data-pct="11.846"></i><strong>11.85%</strong></div>
+<div class="rates d3"><b>A</b><span>4,155</span><i data-pct="75.960"></i><strong>75.960%</strong><b>B</b><span>667</span><i data-pct="12.194"></i><strong>12.194%</strong><b>C</b><span>648</span><i data-pct="11.846"></i><strong>11.846%</strong></div>
+<div class="rates d4"><b>A</b><span>4,155</span><i data-pct="75.960"></i><strong>75.9598%</strong><b>B</b><span>667</span><i data-pct="12.194"></i><strong>12.1938%</strong><b>C</b><span>648</span><i data-pct="11.846"></i><strong>11.8464%</strong></div>
+<div class="rates d5"><b>A</b><span>4,155</span><i data-pct="75.960"></i><strong>75.95978%</strong><b>B</b><span>667</span><i data-pct="12.194"></i><strong>12.19378%</strong><b>C</b><span>648</span><i data-pct="11.846"></i><strong>11.84644%</strong></div></div>
+      </fieldset>
+    </div>
+    <div>
+      <h3>Counting beat the models</h3>
+      <p>We asked 256 questions the room hadn’t seen. Simple counting got 191 right. Language models reading the same tallies got 177 at best, and extra decimals moved them only a little.</p>
+      <details class="scores">
+        <summary>See every score</summary>
+        <p>Right answers out of 256 for two sizes of the Qwen3 model. “Even width” means the shorter numbers were filled out with zeros, so every prompt was the same length. <a href="https://github.com/WillBeebe/memoria/blob/main/docs/precision.md">Read the study</a>.</p>
+        <table class="sweep-tbl">
+          <thead>
+            <tr><th scope="col">Decimals</th><th scope="col">Prompt tokens</th><th scope="col">8B</th><th scope="col">8B, even width</th><th scope="col">14B</th><th scope="col">14B, even width</th></tr>
+          </thead>
+          <tbody><tr><th scope="row">0</th><td>65</td><td>156</td><td>156</td><td>170</td><td>170</td></tr>
 <tr><th scope="row">1</th><td>71</td><td>163</td><td>166</td><td>169</td><td>168</td></tr>
 <tr><th scope="row">2</th><td>74</td><td>170</td><td>168</td><td>171</td><td>171</td></tr>
 <tr><th scope="row">3</th><td>77</td><td>171</td><td>166</td><td>170</td><td>166</td></tr>
 <tr><th scope="row">4</th><td>80</td><td>171</td><td>168</td><td>175</td><td>177</td></tr>
 <tr><th scope="row">5</th><td>83</td><td>169</td><td>169</td><td>176</td><td>175</td></tr></tbody>
-          </table>
-        </div>
-      </div>
+        </table>
+      </details>
+    </div>
+  </div>
 </section>
 
-    <!-- 3. First-Class Ecosystem Integrations -->
-    <section id="integrations" class="section" aria-labelledby="int-hd">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Live Across Catena Core · Pure Go 1.26 Stdlib + Fari 4</div>
-          <h2 id="int-hd" class="section-title mm-display">Where Memoria runs across the stack.</h2>
-        </div>
-        <a class="mm-btn" href="./engineering.html">Inspect All 4 Blueprints &rarr;</a>
+<section class="sec raise" id="invariant">
+  <div class="split">
+    <h2>It can only touch the reflection.</h2>
+    <p class="lede mut">Think of a mountain above a lake. The mountain is everything that decides: permissions, reviews, signatures. Memoria is the water. It can ripple the picture. It can’t move the mountain.</p>
+  </div>
+  <div class="split gap">
+    <div>
+      <h3>What it may do</h3>
+      <ul class="lines">
+        <li>Suggest which kind of agent tends to do well at a job.</li>
+        <li>Suggest who’s worth asking for help.</li>
+        <li>Suggest where to look first when something seems slow.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What it can’t do</h3>
+      <ul class="lines">
+        <li>Give anyone permission, or take it away.</li>
+        <li>Approve work, or overrule a review.</li>
+        <li>Answer a call, or listen to one.</li>
+        <li>Change a model.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="gap-m"><a href="./engineering.html#dwg-04">See the whole waterline drawn out</a>, or <a href="https://github.com/WillBeebe/memoria/blob/main/docs/advisory-boundary.md">read the rule itself</a>.</p>
+</section>
+
+<section class="sec deep" id="loop">
+  <div class="split">
+    <h2 class="moon">Many ways to stay quiet. One way to speak.</h2>
+    <p class="lede mut">After every turn, <a href="https://nectere.fyi/#loop">Nectere’s thinking loop</a> stops to ask what should happen next. It follows plain rules and never calls a model to decide. Memoria can hand it a note: “here’s a tally you might want.” Before the loop opens that note, it checks it. Try spoiling one.</p>
+  </div>
+
+  <div class="pin-grid gap" id="pin-lab">
+    <div class="pin-moon" id="pin-moon" aria-hidden="true"></div>
+    <div>
+      <div class="words" id="pin-presets" role="group" aria-label="Kinds of note">
+        <button type="button" class="word" data-pin-preset="good" aria-pressed="true">A good note</button>
+        <button type="button" class="word" data-pin-preset="missing" aria-pressed="false">No note</button>
+        <button type="button" class="word" data-pin-preset="altered" aria-pressed="false">Bad fingerprint</button>
+        <button type="button" class="word" data-pin-preset="untrusted" aria-pressed="false">Unknown sender</button>
+        <button type="button" class="word" data-pin-preset="undated" aria-pressed="false">No date</button>
+        <button type="button" class="word" data-pin-preset="stale" aria-pressed="false">Too old</button>
+        <button type="button" class="word" data-pin-preset="future" aria-pressed="false">From the future</button>
+        <button type="button" class="word" data-pin-preset="tied" aria-pressed="false">A tie</button>
       </div>
-
-      <div class="mm-int-grid">
-        <article class="mm-int-card">
-          <div class="mm-int-top">
-            <h3 style="margin:0;font-size:17px;">Nectere · Advisory Routing &amp; Probes</h3>
-            <span class="mm-pill">nectere/internal/memrouting</span>
-          </div>
-          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
-            Opt-in domain routing, Fari 4 shift switch guard (<code>SwitchSource</code>), selective-feedback curiosity
-            probes (<code>routing.Reader</code>), mesh partner recall (<code>Promote</code>), and atomic crash-safe
-            snapshot locking (<code>SealSnapshot</code> / <code>RecoverLock</code>). Never overrides <code>ExplicitModelPin</code> or quotas.
-          </p>
-        </article>
-
-        <article class="mm-int-card">
-          <div class="mm-int-top">
-            <h3 style="margin:0;font-size:17px;">Comlink · Metadata-Only Relay Health</h3>
-            <span class="mm-pill">comlink/internal/relayhealth</span>
-          </div>
-          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
-            Ranks relays solely from bounded transport outcomes (<code>not_submitted</code>, <code>refused</code>,
-            <code>switch_accepted</code>, <code>unknown</code>, <code>call_closed</code>) and latency counters.
-            Explicitly rejects any payload containing speech text, ciphertext, prompts, or peer names.
-          </p>
-        </article>
-
-        <article class="mm-int-card">
-          <div class="mm-int-top">
-            <h3 style="margin:0;font-size:17px;">Cogitamus · Teacher Vote-Bank Handoff</h3>
-            <span class="mm-pill is-sand">cogitamus/handoff</span>
-          </div>
-          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
-            Publishes teacher forecasts into isolated <code>cogitamus-votes-v1</code> rooms and seals 27 counts into
-            one Ed25519-signed Fari frame. Lifts frozen student accuracy <code>+39.41 pp</code> (<code>405 &rarr; 859/1,152</code>)
-            at <code>T = 8.0</code> with byte-identical <code>WeightsDigest()</code>.
-          </p>
-        </article>
-
-        <article class="mm-int-card">
-          <div class="mm-int-top">
-            <h3 style="margin:0;font-size:17px;">Durable Metrics Ledger (<code>memoria-metrics-v1</code>)</h3>
-            <span class="mm-pill">memoria/metrics/frame.go</span>
-          </div>
-          <p style="margin:0;font-size:13.5px;color:var(--fg-dim);line-height:1.55;">
-            Driver-free stdlib wire contract for cross-ecosystem telemetry: canonical JSON capped at <code>16 KiB</code>,
-            closed allowlist, 9 disjoint histogram buckets, 4-bucket root elapsed/rework tracking (index 3 = unknown),
-            and overflow-checked <code>uint64</code> merge semantics.
-          </p>
-        </article>
+      <div class="pin-readout" aria-live="polite">
+        <p class="big good" id="pin-verdict">It may speak.</p>
+        <p class="pin-why" id="pin-why">The note is 120 seconds old and the limit here is 300. The loop may read it as advice. It still checks its own permissions before it acts.</p>
+        <p class="small mut">What the loop writes down: <code id="pin-reason">ok</code></p>
       </div>
-    </section>
-
-    <!-- 4. All 8 Interactive Replay Studios & Core Modules -->
-    <section id="studios" class="section" aria-labelledby="studios-hd">
-      <div class="section-hd">
-        <div>
-          <div class="kicker">Interactive Replays &amp; 29 Verified Studies · fari.fyi/memoria/</div>
-          <h2 id="studios-hd" class="section-title mm-display">Eight interactive replay studios, backed by pure Go.</h2>
-        </div>
+      <div class="pin-slider">
+        <label for="age-sec">How old is the note? <output id="age-sec-out" for="age-sec">120 seconds</output></label>
+        <input type="range" id="age-sec" min="-120" max="600" step="10" value="120">
       </div>
+      <fieldset class="pin-row">
+        <legend>Or spoil it yourself</legend>
+        <label><input type="checkbox" id="pin-present" checked> There’s a note</label>
+        <label><input type="checkbox" id="pin-room" checked> It names a room</label>
+        <label><input type="checkbox" id="pin-hex" checked> It has a proper fingerprint</label>
+        <label><input type="checkbox" id="pin-trusted" checked> The sender is trusted</label>
+        <label><input type="checkbox" id="pin-clock" checked> It’s dated</label>
+        <label><input type="checkbox" id="pin-tied"> The tally is tied</label>
+      </fieldset>
+    </div>
+  </div>
+  <p class="small mut gap-m">This page follows the same checks, in the same order, as Nectere 2.0.0. The 300-second limit is only for this demo. <a href="./engineering.html#loop">See every phase of the moon</a>, with the code behind it.</p>
+</section>
 
-      <div style="display:flex;flex-wrap:wrap;gap:8px;">
-        <button type="button" class="mm-btn is-active" data-studio-filter="all">All 8 Studios</button>
-        <button type="button" class="mm-btn" data-studio-filter="pruning">Pruning &amp; Async Clocks</button>
-        <button type="button" class="mm-btn" data-studio-filter="peers">Peers &amp; Consilium</button>
-        <button type="button" class="mm-btn" data-studio-filter="core">Core Bank &amp; Replay</button>
+<section class="sec" id="integrations">
+  <div class="split">
+    <h2>Three listeners. None of them has to obey.</h2>
+    <dl class="says">
+      <div><dt>Nectere, choosing who does what</dt><dd class="mut">If you turn it on, Nectere can look at past results when it picks an agent for a job. A model you chose yourself always wins, and so do spending limits.</dd></div>
+      <div><dt>Comlink, choosing a path for a call</dt><dd class="mut">It remembers which relays got calls through and how long they took. It refuses any record that contains words from the call.</dd></div>
+      <div><dt>Cogitamus, borrowing a teacher’s counts</dt><dd class="mut">A small model that never changes got 405 of 1,152 answers right alone. With a larger model’s tallies beside it, it got 859.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="sec raise" id="studios">
+  <div class="split">
+    <h2>Most of the time, it sleeps.</h2>
+    <p class="lede mut">These come from simulations, not from live systems. They test one idea: a watcher that remembers what normal looks like can sleep until something doesn’t.</p>
+  </div>
+  <dl class="nums gap" aria-label="Results from simulation">
+    <div><dt>of the time, simulated watchers were asleep</dt><dd class="moon">99.994%</dd></div>
+    <div><dt>slowdowns were still noticed</dt><dd class="aqua">999 of 1,000</dd></div>
+    <div><dt>less simulated time when groups stopped waiting for each other</dt><dd>76%</dd></div>
+    <div><dt>conversations stored</dt><dd class="aqua">0</dd></div>
+  </dl>
+  <h3 class="gap">Play the studies back</h3>
+  <div class="words" role="group" aria-label="Filter the studies">
+    <button type="button" class="word" data-studio-filter="all" aria-pressed="true">All eight</button>
+    <button type="button" class="word" data-studio-filter="pruning" aria-pressed="false">Sleeping and waking</button>
+    <button type="button" class="word" data-studio-filter="peers" aria-pressed="false">Asking for help</button>
+    <button type="button" class="word" data-studio-filter="core" aria-pressed="false">Counting</button>
+  </div>
+  <ul class="studies">
+    <li data-studio-cat="core"><a href="./replay.html">The first forecast</a><p class="mut">Contributors add their counts, room by room. Watch the guesses get better.</p></li>
+    <li data-studio-cat="pruning"><a href="./speculate.html">What wakes a neighborhood?</a><p class="mut">A thousand watchers sleep on a ring. Follow one as the first surprise arrives.</p></li>
+    <li data-studio-cat="pruning"><a href="./pulse.html">Who has to wait?</a><p class="mut">The same 4,194,304 jobs, run twice. Once everyone waits for everyone. Once they don’t.</p></li>
+    <li data-studio-cat="pruning"><a href="./neighborhood.html">Who else saw it?</a><p class="mut">Each group notices one odd thing. Asking one group far away turned 135 catches into 3,200, out of 3,200.</p></li>
+    <li data-studio-cat="peers"><a href="./partners.html">Who is worth asking?</a><p class="mut">One question, 120 possible helpers. With memory, 1,013 of 1,024 first choices were useful. Without it, 41 were.</p></li>
+    <li data-studio-cat="peers"><a href="./balance.html">Ask an old friend, or meet someone new?</a><p class="mut">Halfway through, the two sides of the network trade places without warning.</p></li>
+    <li data-studio-cat="peers"><a href="./invite.html">When is a second opinion worth it?</a><p class="mut">The learner caught 35 more problems than working alone, and 84 fewer than always asking.</p></li>
+    <li data-studio-cat="core"><a href="https://github.com/WillBeebe/memoria/blob/main/lessons/README.md">What have we already tried?</a><p class="mut">A shared notebook of experiments across Memoria, Cogitamus and Nectere, each with a fingerprint for its evidence.</p></li>
+  </ul>
+</section>
+
+<section class="sec" id="whats-new">
+  <div class="split">
+    <h2>What’s new.</h2>
+    <dl class="says">
+      <div><dt>Catena 1.0.1 includes Memoria</dt><dd class="mut">The release names one exact version of Memoria that works with the rest of the family. No outside security audit has been done yet, and the two-person trial is still open.</dd></div>
+      <div><dt>Nectere 2 checks every note</dt><dd class="mut">Its <a href="https://nectere.fyi/#loop">thinking loop</a> can now read a tally as advice, after the checks above.</dd></div>
+      <div><dt>Fari 5 is out</dt><dd class="mut">Memoria’s small decision rules are written in <a href="https://fari.fyi/#fari-5">Fari</a>, so you can read exactly how it decides to stay quiet.</dd></div>
+      <div><dt>A new study: how many facts fit in one decision?</dt><dd class="mut">Each fact pointed to the next, somewhere in a million records. With 64 lookups allowed, sixteen in a row came back right at least 95% of the time, in all five trials. It’s newer than the Catena release. <a href="https://github.com/WillBeebe/memoria/blob/main/reach/README.md">Read the study</a>.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="sec deep" id="start">
+  <div class="split">
+    <div>
+      <h2>Try it on your own machine.</h2>
+      <p class="lede mut">You need Go 1.26 or newer. You don’t need a graphics card, an account or, once it’s downloaded, a network.</p>
+      <div class="cmd">
+        <pre class="code" id="cmd-verify" tabindex="0"><code>git clone https://github.com/WillBeebe/memoria.git
+cd memoria
+make verify
+go test -race -short ./...</code></pre>
+        <button type="button" class="copy" data-copy="cmd-verify">Copy</button>
       </div>
-
-      <div class="mm-studio-grid">
-        <a class="mm-studio-card" data-studio-cat="core" href="./replay.html">
-          <div class="mm-int-top"><strong>01 · Core Bank Replay</strong><span class="mm-pill">replay.html</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">416 pilot, confirmation &amp; scale snapshots verified offline across 32 rooms and 4,096 simulated contributors.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">Qwen 8B: 93 &rarr; 155 · Fari counter: 191 / 256</div>
-        
-          <div class="mm-studio-foot">Open replay.html &rarr;</div>
-        </a>
-        <a class="mm-studio-card" data-studio-cat="pruning" href="./speculate.html">
-          <div class="mm-int-top"><strong>02 · Sleeping Neighborhoods</strong><span class="mm-pill">speculate.html</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">1,000 observers predicting 1,000 steps ahead on a 4,096-relay ring; trace exact wake events and pruning.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">3B &rarr; 308.87M edges · 999/1,000 caught · 99.99442% asleep</div>
-        
-          <div class="mm-studio-foot">Open speculate.html &rarr;</div>
-        </a>
-        <a class="mm-studio-card" data-studio-cat="pruning" href="./pulse.html">
-          <div class="mm-int-top"><strong>03 · Asynchronous Curiosity</strong><span class="mm-pill">pulse.html</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Per-neighborhood evidence clocks eliminate global lockstep stalls under delayed service draws.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">4,194,304 jobs · -76.15% time · 69.75% asleep</div>
-        
-          <div class="mm-studio-foot">Open pulse.html &rarr;</div>
-        </a>
-        <a class="mm-studio-card" data-studio-cat="pruning" href="./neighborhood.html">
-          <div class="mm-int-top"><strong>04 · Recursive Neighborhoods</strong><span class="mm-pill">neighborhood.html</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Distant-peer surprise check before waking the wider 4-level hierarchy across 3,200 scattered slowdowns.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">Detection 135 &rarr; 3,200 · 5/28,800 false wakes</div>
-        
-          <div class="mm-studio-foot">Open neighborhood.html &rarr;</div>
-        </a>
-        <a class="mm-studio-card" data-studio-cat="peers" href="./partners.html">
-          <div class="mm-int-top"><strong>05 · Remembering Peers</strong><span class="mm-pill is-sand">partners.html</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">120 candidate peers per group, 1 question budget; tracks partner drift and safe re-adoption on return.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-sand);margin-top:auto;">1,013 / 1,024 useful first choices</div>
-        
-          <div class="mm-studio-foot">Open partners.html &rarr;</div>
-        </a>
-        <a class="mm-studio-card" data-studio-cat="peers" href="./balance.html">
-          <div class="mm-int-top"><strong>06 · Local Exploration &amp; Consilium</strong><span class="mm-pill is-sand">balance.html</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Compares responsive solo exploration vs fixed spacing vs two negotiating specialists when regions swap.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-sand);margin-top:auto;">+101 incidents vs fixed · +74 vs 2 specialists</div>
-        
-          <div class="mm-studio-foot">Open balance.html &rarr;</div>
-        </a>
-        <a class="mm-studio-card" data-studio-cat="peers" href="./invite.html">
-          <div class="mm-int-top"><strong>07 · Selective Consultation</strong><span class="mm-pill is-sand">invite.html</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Measures when invoking a second strategist pays off — keeping negative controls where controls beat learned gates.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-sand);margin-top:auto;">Order reuse saved 96.33% consultations</div>
-        
-          <div class="mm-studio-foot">Open invite.html &rarr;</div>
-        </a>
-        <a class="mm-studio-card" data-studio-cat="core" href="https://github.com/WillBeebe/memoria/tree/main/lessons">
-          <div class="mm-int-top"><strong>08 · Shared Experiment Memory</strong><span class="mm-pill">lessons/</span></div>
-          <p style="margin:0;font-size:12.5px;color:var(--fg-dim);line-height:1.5;">Cross-repo verified catalog (<code>lessons/policy.fari</code>) spanning Memoria, Cogitamus, and Nectere; returns <code>Withhold</code> on mismatch.</p>
-          <div class="mono" style="font-size:11px;color:var(--mm-mint);margin-top:auto;">make verify · go test -race -short ./...</div>
-        
-          <div class="mm-studio-foot">Inspect lessons/ on GitHub &rarr;</div>
-        </a>
+      <p class="gap-m"><a href="https://github.com/WillBeebe/memoria/blob/main/docs/usage.md">How to start your own room</a></p>
+    </div>
+    <div>
+      <h2>Working with an agent?</h2>
+      <p class="lede mut">Give it this. It covers what Memoria may do and how to check the work. The longer version is <a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">AGENTS.md</a>.</p>
+      <div class="cmd">
+        <pre class="code" id="agent-brief-text" tabindex="0"><code>Memoria (layer 06 of Catena 1.0.1, commit 8b7bb890)
+- Go 1.26+ standard library only, plus small rules written in Fari.
+- Memoria advises. It never grants a lease, overrides a review or changes model weights.
+- Open a snapshot by its full 64-character SHA-256: bank.Open(root, room, version). Never read &lt;room&gt;/current to decide anything.
+- Keep forecasts (handoff/votes.fari) out of observed rooms (tell-abc-v1).
+- In Nectere 2's TurnLoop, MemoriaPin.ShouldAbstain ignores a pin that is missing, unnamed, malformed, untrusted, undated, from the future, stale or tied.
+- Check your work offline: make verify &amp;&amp; go test -race -short ./...</code></pre>
+        <button type="button" class="copy" data-copy="agent-brief-text">Copy</button>
       </div>
-    </section>
-  </main>
+    </div>
+  </div>
+</section>
 
-  <footer data-catena-shell="footer"></footer>
-
-  <script src="./identity.js" defer></script>
-  <script src="./ecosystem.js" defer></script>
-  <script src="./site.js" defer></script>
+</main>
+<footer class="foot">
+  <div class="w">
+    <p class="foot-me">Memoria</p>
+    <ul><li><a href="./engineering.html">Engineering</a></li><li><a href="./replay.html">The first forecast</a></li><li><a href="https://github.com/WillBeebe/memoria/blob/main/docs/usage.md">How to use it</a></li><li><a href="https://github.com/WillBeebe/memoria/blob/main/docs/advisory-boundary.md">The rule it lives by</a></li><li><a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">For agents</a></li><li><a href="https://github.com/WillBeebe/memoria">GitHub</a></li><li><a href="https://github.com/WillBeebe/memoria/blob/main/LICENSE">Apache-2.0</a></li></ul>
+    <p class="foot-note">Memoria is layer 06 of Catena 1.0.1, at commit 8b7bb890. Sleep, waiting and slowdown figures come from simulations. No outside security audit has been done yet.</p>
+  </div>
+</footer>
+<script src="./ecosystem.js" defer></script>
+<script src="./identity.js" defer></script>
+<script src="./site.js" defer></script>
 </body>
 </html>

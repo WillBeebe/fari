@@ -1,0 +1,528 @@
+fari 4
+export stylesheet fari_site_identity
+  rule "h1, .top .me"
+    font_style = "italic"
+  end
+  rule "[data-page=\"index\"] .top"
+    background = "#d41a63"
+  end
+  rule ".hero"
+    position = "relative"
+    background = "#d41a63"
+    overflow = "clip"
+  end
+  rule ".small-art"
+    display = "none"
+  end
+  rule ".hero .tx"
+    position = "absolute"
+    left = "var(--pad)"
+    top = "3.4vw"
+    width = "54vw"
+  end
+  rule ".hero h1"
+    font_size = "clamp(88px, 16vw, 340px)"
+    line_height = ".92"
+  end
+  rule ".hero .ask"
+    margin_top = "1.9vw"
+    max_width = "27ch"
+    font_size = "clamp(20px, 1.8vw, 40px)"
+    line_height = "1.4"
+    font_weight = "500"
+  end
+  rule ".hero .cta"
+    border_color = "var(--ink)"
+  end
+  rule ".head"
+    opacity = "0"
+    transition = "transform .4s linear"
+  end
+  rule ".cell"
+    transition = "fill .15s ease"
+  end
+  rule "[data-note] .head"
+    opacity = "1"
+  end
+  rule "[data-note=\"0\"] .cell[data-i=\"0\"], [data-note=\"1\"] .cell[data-i=\"1\"], [data-note=\"2\"] .cell[data-i=\"2\"], [data-note=\"3\"] .cell[data-i=\"3\"], [data-note=\"4\"] .cell[data-i=\"4\"]"
+    fill = "#ffffff"
+  end
+  rule "[data-note=\"0\"] #dusk-art .head"
+    transform = "translateX(144px)"
+  end
+  rule "[data-note=\"1\"] #dusk-art .head"
+    transform = "translateX(432px)"
+  end
+  rule "[data-note=\"2\"] #dusk-art .head"
+    transform = "translateX(720px)"
+  end
+  rule "[data-note=\"3\"] #dusk-art .head"
+    transform = "translateX(1008px)"
+  end
+  rule "[data-note=\"4\"] #dusk-art .head"
+    transform = "translateX(1296px)"
+  end
+  rule "[data-note=\"0\"] #dusk-small .head"
+    transform = "translateX(40px)"
+  end
+  rule "[data-note=\"1\"] #dusk-small .head"
+    transform = "translateX(120px)"
+  end
+  rule "[data-note=\"2\"] #dusk-small .head"
+    transform = "translateX(200px)"
+  end
+  rule "[data-note=\"3\"] #dusk-small .head"
+    transform = "translateX(280px)"
+  end
+  rule "[data-note=\"4\"] #dusk-small .head"
+    transform = "translateX(360px)"
+  end
+  rule ".vh"
+    position = "absolute"
+    width = "1px"
+    height = "1px"
+    overflow = "hidden"
+    clip_path = "inset(50%)"
+    white_space = "nowrap"
+  end
+  rule ".sun"
+    background = "#ffe28a"
+    color = "#2b0638"
+    token bg = "#ffe28a"
+    token ink = "#2b0638"
+    token mut = "#4a0d4e"
+    token acc = "#2b0638"
+    token hot = "#b3173f"
+    token cite = "#8f1236"
+    token hair = "#c9a23c"
+    token cta_c = "#2b0638"
+    token cta_bg = "#2b0638"
+    token cta_ink = "#fff4de"
+  end
+  rule ".cor"
+    background = "#ff5638"
+    color = "#2b0638"
+    token bg = "#ff5638"
+    token ink = "#2b0638"
+    token mut = "#2b0638"
+    token acc = "#2b0638"
+    token hot = "#2b0638"
+    token cite = "#2b0638"
+    token hair = "#b3173f"
+    token cta_c = "#2b0638"
+    token cta_bg = "#2b0638"
+    token cta_ink = "#fff4de"
+  end
+  rule ".amber"
+    background = "#ff9a2b"
+    color = "#2b0638"
+    token bg = "#ff9a2b"
+    token ink = "#2b0638"
+    token mut = "#2b0638"
+    token acc = "#2b0638"
+    token hot = "#2b0638"
+    token cite = "#2b0638"
+    token hair = "#b3173f"
+    token cta_c = "#2b0638"
+    token cta_bg = "#2b0638"
+    token cta_ink = "#fff4de"
+  end
+  rule ".big"
+    font_family = "var(--display)"
+    font_size = "clamp(36px, 4.2vw, 86px)"
+    line_height = "1.05"
+    letter_spacing = "-.015em"
+    text_wrap = "balance"
+  end
+  rule ".good"
+    color = "var(--hot)"
+  end
+  rule ".bad"
+    color = "#ff8a72"
+  end
+  rule ".tap, .chip"
+    display = "inline-flex"
+    align_items = "center"
+    min_height = "46px"
+    padding = "0 20px"
+    border = "2px solid var(--cta-c)"
+    border_radius = "99px"
+    background = "none"
+    font_weight = "600"
+    font_size = ".94rem"
+    line_height = "1.2"
+    text_decoration = "none"
+    text_align = "left"
+  end
+  rule ".tap:hover, .chip:hover"
+    text_decoration = "underline 2px"
+    text_underline_offset = "5px"
+  end
+  rule ".tap.on, .chip[aria-pressed=\"true\"]"
+    background = "var(--cta-bg)"
+    border_color = "var(--cta-bg)"
+    color = "var(--cta-ink)"
+  end
+  rule ".tap:disabled"
+    opacity = ".42"
+    cursor = "default"
+    text_decoration = "none"
+  end
+  rule ".picks"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "10px"
+    margin_top = "26px"
+  end
+  rule ".duo"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
+    gap = "40px var(--gap)"
+    align_items = "start"
+  end
+  rule "output"
+    font_family = "var(--mono)"
+    font_weight = "500"
+  end
+  rule "input[type=\"range\"]"
+    display = "block"
+    width = "100%"
+    height = "44px"
+    margin = "0 0 8px"
+    accent_color = "var(--acc)"
+  end
+  rule ".slide"
+    margin_top = "26px"
+  end
+  rule ".asks"
+    display = "grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    gap = "20px"
+  end
+  rule ".asks label"
+    font_weight = "600"
+  end
+  rule "select"
+    display = "block"
+    width = "100%"
+    min_height = "52px"
+    margin_top = "8px"
+    padding = "0 14px"
+    border = "2px solid var(--cta-c)"
+    border_radius = "14px"
+    background_color = "var(--deep)"
+    color = "#fff4de"
+    font_weight = "500"
+  end
+  rule ".slide"
+    display = "flex"
+    justify_content = "space-between"
+    gap = "20px"
+    font_weight = "600"
+  end
+  rule ".deep .code"
+    background = "#2b0638"
+  end
+  rule ".data tbody th code, .data td:last-child"
+    overflow_wrap = "normal"
+  end
+  rule ".decl li"
+    display = "grid"
+    grid_template_columns = "minmax(0, 4fr) minmax(0, 7fr)"
+  end
+  rule ".decl b"
+    font_family = "var(--mono)"
+    font_size = ".88rem"
+    overflow_wrap = "anywhere"
+  end
+  rule ".codes"
+    max_width = "76em"
+    padding_top = "16px"
+    line_height = "2"
+  end
+  rule ".tune-row"
+    margin_top = "26px"
+  end
+  rule ".tune-row input"
+    max_width = "760px"
+  end
+  rule ".tune-row .mut"
+    margin_top = "18px"
+    min_height = "3.2em"
+  end
+  rule "#strip .slot, #strip-small .slot, .nt"
+    cursor = "pointer"
+  end
+  rule ".nt path"
+    stroke = "#a5437f"
+    stroke_width = "2"
+  end
+  rule ".nt.on path"
+    stroke = "#ffe28a"
+  end
+  rule ".nt.on circle"
+    stroke = "#fff4de"
+    stroke_width = "3"
+  end
+  rule ".nt.now circle"
+    fill = "#ffffff"
+  end
+  rule ".slot.sel .tag"
+    text_decoration = "underline 3px"
+  end
+  rule ".slot.hot>path"
+    fill = "#ffffff"
+  end
+  rule ".ways"
+    margin_top = "22px"
+  end
+  rule ".ways li"
+    border_top = "1px solid var(--hair)"
+  end
+  rule ".ways button"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) minmax(0, 1.15fr)"
+    gap = "2px 24px"
+    width = "100%"
+    min_height = "52px"
+    padding = "12px 0"
+    border = "0"
+    background = "none"
+    font_weight = "600"
+    text_align = "left"
+    align_items = "baseline"
+  end
+  rule ".ways button:hover"
+    text_decoration = "underline 2px"
+    text_underline_offset = "4px"
+  end
+  rule ".ways code"
+    font_weight = "400"
+    color = "var(--mut)"
+  end
+  rule ".ways .lit button"
+    color = "var(--hot)"
+  end
+  rule ".ways .lit code"
+    color = "var(--hot)"
+  end
+  rule ".glog"
+    max_height = "15em"
+    margin_top = "20px"
+    overflow = "auto"
+    font_family = "var(--mono)"
+    font_size = ".88rem"
+    line_height = "1.9"
+  end
+  rule ".glog li"
+    white_space = "pre-wrap"
+  end
+  rule ".no-way"
+    color = "#ff8a72"
+  end
+  rule ".g-say"
+    min_height = "9em"
+    margin_top = "26px"
+  end
+  rule ".jrail"
+    display = "grid"
+    gap = "10px"
+    margin = "26px 0 0"
+  end
+  rule ".jrail div"
+    position = "relative"
+    height = "56px"
+    border_radius = "10px"
+    background = "#2b0638"
+    overflow = "hidden"
+  end
+  rule ".jrail span, .jrail i"
+    position = "absolute"
+    top = "0"
+    bottom = "0"
+    border_radius = "8px"
+  end
+  rule ".jrail span"
+    display = "flex"
+    align_items = "center"
+    justify_content = "center"
+    font_weight = "600"
+    font_size = ".88rem"
+  end
+  rule ".j-pic"
+    background = "#4a0d4e"
+    color = "#fff4de"
+  end
+  rule ".j-pic+.j-pic"
+    background = "#fff4de"
+    color = "#2b0638"
+  end
+  rule ".j-may"
+    background = "#5e3418"
+  end
+  rule ".j-snd"
+    background = "#7d3270"
+    color = "#fff4de"
+  end
+  rule ".j-snd+.j-snd"
+    background = "#ff9a2b"
+    color = "#2b0638"
+  end
+  rule ".j-say"
+    min_height = "9em"
+  end
+  rule ".j-say .big+p"
+    margin_top = "12px"
+  end
+  rule ".srcs"
+    margin_bottom = "0"
+  end
+  rule "#g-kind"
+    margin_bottom = "24px"
+  end
+  rule ".g-say .big+p"
+    margin_top = "10px"
+  end
+  rule ".code+p"
+    margin_top = "14px"
+  end
+  rule ".code .keyword"
+    color = "#ff9cc0"
+  end
+  rule ".code .comment"
+    color = "#c79bc4"
+  end
+  rule ".code .string"
+    color = "#ffe28a"
+  end
+  rule ".code .symbol, .code .number"
+    color = "#ffb13d"
+  end
+  rule ".code .kind"
+    color = "#ff8a72"
+  end
+  rule ".code .reference"
+    color = "#ffd0e0"
+  end
+  rule ".code .voice"
+    color = "#ffffff"
+    font_weight = "600"
+  end
+  rule ".code .operator"
+    color = "#f2c4cf"
+  end
+  rule ".row"
+    display = "inline-block"
+    min_width = "100%"
+  end
+  rule ".row.lit"
+    background = "#6b1a5f"
+  end
+  rule ".file"
+    margin_bottom = "10px"
+    font_family = "var(--mono)"
+    font_size = ".88rem"
+    font_weight = "500"
+  end
+  rule ".foot"
+    background = "var(--deep)"
+  end
+  rule ".ix ol"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    gap = "0 var(--gap)"
+  end
+  rule ".ix h3"
+    font_style = "italic"
+    color = "var(--hot)"
+  end
+  rule ".ix li"
+    display = "grid"
+    grid_template_columns = "minmax(0, 4fr) minmax(0, 7fr)"
+    gap = "0 28px"
+    padding = "24px 0"
+    border_top = "1px solid var(--hair)"
+    align_content = "start"
+  end
+  rule ".ix li b"
+    grid_row = "span 2"
+  end
+  rule ".ix li p"
+    margin = "0 0 8px"
+  end
+  rule ".ix li code"
+    grid_column = "2"
+  end
+  rule ".ix li i"
+    display = "block"
+    margin_bottom = "8px"
+    font_family = "var(--display)"
+    font_weight = "400"
+    font_size = "2.1rem"
+    line_height = "1"
+    color = "var(--acc)"
+  end
+  rule ".pop i"
+    font_family = "var(--display)"
+    font_size = "1.5rem"
+    color = "#b3173f"
+  end
+  media "(max-width: 900px)"
+    rule ".wide-art"
+      display = "none"
+    end
+    rule ".small-art"
+      display = "block"
+    end
+    rule ".small-art .art"
+      max_width = "640px"
+      margin = "0 auto"
+    end
+    rule ".hero .tx"
+      position = "static"
+      width = "auto"
+      padding = "26px var(--pad) 0"
+    end
+    rule ".hero h1"
+      font_size = "clamp(88px, 27vw, 210px)"
+    end
+    rule ".hero .ask"
+      margin_top = "20px"
+      max_width = "32ch"
+    end
+    rule ".duo"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".g-say, .j-say"
+      min_height = "7em"
+    end
+  end
+  media "(max-width: 760px)"
+    rule ".ix ol"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".ix li"
+      grid_template_columns = "minmax(0, 1fr)"
+      gap = "8px"
+      padding = "22px 0"
+    end
+    rule ".ix li code"
+      grid_column = "1"
+    end
+    rule ".ix li b"
+      grid_row = "auto"
+    end
+    rule ".ix li i"
+      display = "inline"
+      margin_right = "12px"
+    end
+    rule ".picks"
+      gap = "8px"
+    end
+    rule ".asks, .ways button, .decl li"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".tap, .chip"
+      padding = "0 16px"
+    end
+  end
+end
