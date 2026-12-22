@@ -2,6 +2,8 @@
 
 Fari 5 is the source edition shipped with `faric v5.0.0`. A conversation declares the inputs, clock relationships, permitted audience, measurements and settlement rule for one bounded window. The compiler checks one pure decision against the declared measurements. The host supplies verified observations.
 
+For `export application`, see the separate [experimental application profile](applications.md). It is not part of the v5.0.0 conversation ABI.
+
 ## Try a corrected caption
 
 Run from the Fari checkout with Go installed and the dependencies in [wire/go.mod](../wire/go.mod) available.

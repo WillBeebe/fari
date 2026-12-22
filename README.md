@@ -93,6 +93,10 @@ See [docs/transport.md](docs/transport.md) for the canonical JSON envelope, caus
 
 ## Try It Today
 
+### Build a Fari 5 application (experimental)
+
+The opt-in [application profile](docs/applications.md) adds bounded computation, state machines, actors, service bundles and UI rendering alongside the existing [conversation profile](docs/fari5.md). Start with `faric app -experimental-app -caps-json` for target support. `faric test` runs executable specifications; `faric assess` estimates migration candidates without converting source.
+
 ### Compile a decision offline
 
 With Go 1.26+ installed, run these commands from the checkout root. They check a rule and generate an importable Go function using only the standard library and this checkout:

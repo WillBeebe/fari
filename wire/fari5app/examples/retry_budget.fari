@@ -1,0 +1,42 @@
+fari 5
+
+export application retry_budget
+
+export pure fn remaining(attempt: Int64) -> Int64
+    if attempt >= 3i64 then
+        0i64
+    else
+        3i64 - attempt
+    end
+end
+
+export pure fn valid_budget(attempt: Int64) -> Bool
+    let left: Int64 = remaining(attempt)
+    if attempt < 3i64 then
+        left + attempt == 3i64
+    else
+        left == 0i64
+    end
+end
+
+generator attempts
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 32
+end
+
+property budget_saturates
+    forall attempt: Int64 from attempts
+    invariant valid_budget(attempt)
+    max_cases 32
+    shrink_max_steps 8
+end
+
+scenario last_attempt
+    entry remaining
+    seed 1
+    event at 0 ms call 2i64
+    assert one_left remaining(2i64) == 1i64 "one attempt remains"
+    assert exhausted remaining(3i64) == 0i64 "the third attempt exhausts the budget"
+end
