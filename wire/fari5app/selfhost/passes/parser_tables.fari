@@ -1,0 +1,228 @@
+fari 5
+export application parser_tables
+
+profile
+    max_loop_steps 2048
+end
+
+export choice DeclKind
+    DeclUnknown
+    DeclProfile
+    DeclImport
+    DeclType
+    DeclRecord
+    DeclChoice
+    DeclArena
+    DeclFunc
+    DeclEffect
+    DeclStateMachine
+    DeclActor
+    DeclSupervisor
+    DeclService
+    DeclWorkflow
+    DeclStore
+    DeclProtocol
+    DeclCLI
+    DeclClient
+    DeclUI
+    DeclGenerator
+    DeclProperty
+    DeclScenario
+end
+
+export choice OpKind
+    OpBlock
+    OpOr
+    OpAnd
+    OpBitOr
+    OpBitXor
+    OpBitAnd
+    OpEq
+    OpNe
+    OpLt
+    OpLe
+    OpGt
+    OpGe
+    OpShl
+    OpShr
+    OpAdd
+    OpSub
+    OpMul
+    OpDiv
+    OpMod
+    OpCast
+    OpUnary
+    OpPostfix
+    OpAtom
+end
+
+export choice ExprNode
+    LitNode(val: Int64)
+    UnaryNode(op: OpKind, child: Ref<AstArena, ExprNode>)
+    BinNode(op: OpKind, left: Ref<AstArena, ExprNode>, right: Ref<AstArena, ExprNode>)
+end
+
+export arena AstArena<ExprNode, 64>
+
+export record AstBuildSummary
+    node_count: UInt64
+    op_count: UInt64
+    leaf_sum: Int64
+    max_depth: UInt64
+    valid: Bool
+end
+
+export decision op_precedence(op: OpKind) -> UInt8
+    match op
+        OpBlock -> 0
+        OpOr -> 1
+        OpAnd -> 2
+        OpBitOr -> 3
+        OpBitXor -> 4
+        OpBitAnd -> 5
+        OpEq -> 6
+        OpNe -> 6
+        OpLt -> 6
+        OpLe -> 6
+        OpGt -> 6
+        OpGe -> 6
+        OpShl -> 7
+        OpShr -> 7
+        OpAdd -> 8
+        OpSub -> 8
+        OpMul -> 9
+        OpDiv -> 9
+        OpMod -> 9
+        OpCast -> 10
+        OpUnary -> 11
+        OpPostfix -> 12
+        OpAtom -> 13
+    end
+end
+
+export decision needs_parens(parent: OpKind, child: OpKind, is_right: Bool) -> Bool
+    let pp: UInt8 = op_precedence(parent)
+    let cp: UInt8 = op_precedence(child)
+    match parent
+        OpCast -> cp < 10
+        OpUnary -> cp < 11
+        OpPostfix -> cp < 12
+        OpAtom -> false
+        OpBlock -> false
+        _ -> if is_right then cp <= pp else cp < pp end
+    end
+end
+
+pure fn put_decl(m: Map<Utf8<0, 32>, DeclKind, 32>, k: Utf8<0, 32>, v: DeclKind) -> Map<Utf8<0, 32>, DeclKind, 32>
+    let res: Result<Map<Utf8<0, 32>, DeclKind, 32>, Unit> = m.put(k, v)
+    match res
+        Ok(next) -> next
+        Err(_) -> m
+    end
+end
+
+export decision classify_decl(word: Utf8<0, 32>) -> DeclKind
+    let m0: Map<Utf8<0, 32>, DeclKind, 32> = map_new<Utf8<0, 32>, DeclKind, 32>()
+    let m1: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m0, "profile", DeclProfile)
+    let m2: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m1, "import", DeclImport)
+    let m3: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m2, "type", DeclType)
+    let m4: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m3, "record", DeclRecord)
+    let m5: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m4, "choice", DeclChoice)
+    let m6: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m5, "arena", DeclArena)
+    let m7: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m6, "fn", DeclFunc)
+    let m8: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m7, "decision", DeclFunc)
+    let m9: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m8, "effect", DeclEffect)
+    let m10: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m9, "state_machine", DeclStateMachine)
+    let m11: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m10, "actor", DeclActor)
+    let m12: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m11, "supervisor", DeclSupervisor)
+    let m13: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m12, "service", DeclService)
+    let m14: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m13, "workflow", DeclWorkflow)
+    let m15: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m14, "store", DeclStore)
+    let m16: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m15, "protocol", DeclProtocol)
+    let m17: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m16, "cli", DeclCLI)
+    let m18: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m17, "client", DeclClient)
+    let m19: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m18, "ui", DeclUI)
+    let m20: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m19, "generator", DeclGenerator)
+    let m21: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m20, "property", DeclProperty)
+    let m22: Map<Utf8<0, 32>, DeclKind, 32> = put_decl(m21, "scenario", DeclScenario)
+    m22.get(word).unwrap_or(DeclUnknown)
+end
+
+pure fn push_ref(q: Queue<Ref<AstArena, ExprNode>, 64>, r: Ref<AstArena, ExprNode>) -> Queue<Ref<AstArena, ExprNode>, 64>
+    let res: Result<Queue<Ref<AstArena, ExprNode>, 64>, Unit> = q.push(r)
+    match res
+        Ok(next) -> next
+        Err(_) -> q
+    end
+end
+
+record AstWalkStep
+    q: Queue<Ref<AstArena, ExprNode>, 64>
+    nodes: UInt64
+    ops: UInt64
+    sum: Int64
+    depth: UInt64
+end
+
+export decision build_and_measure_ast(vals: Seq<Int64, 0, 16>, op: OpKind) -> AstBuildSummary
+    let ar: Arena<AstArena, ExprNode, 64> = arena_new<AstArena, ExprNode, 64>()
+    let init_root: Option<Ref<AstArena, ExprNode>> = None<Ref<AstArena, ExprNode>>
+    let root_opt: Option<Ref<AstArena, ExprNode>> = fold vals init init_root max_steps 16 |acc, v|
+        let leaf_res: Result<Ref<AstArena, ExprNode>, Unit> = ar.alloc(LitNode(v))
+        match leaf_res
+            Err(_) -> fold_break(None<Ref<AstArena, ExprNode>>)
+            Ok(leaf_ref) -> match acc
+                None -> fold_continue(Some(leaf_ref))
+                Some(prev_ref) -> match ar.alloc(BinNode(op, prev_ref, leaf_ref))
+                    Ok(bin_ref) -> fold_continue(Some(bin_ref))
+                    Err(_) -> fold_break(None<Ref<AstArena, ExprNode>>)
+                end
+            end
+        end
+    end
+    match root_opt
+        None -> AstBuildSummary {
+            node_count: ar.len(),
+            op_count: 0,
+            leaf_sum: 0,
+            max_depth: 0,
+            valid: vals.len() == 0
+        }
+        Some(root_ref) -> do
+            let q0: Queue<Ref<AstArena, ExprNode>, 64> = queue_new<Ref<AstArena, ExprNode>, 64>()
+            let q1: Queue<Ref<AstArena, ExprNode>, 64> = push_ref(q0, root_ref)
+            repeat max_iters 64 with q: Queue<Ref<AstArena, ExprNode>, 64> = q1, nodes: UInt64 = 0, ops: UInt64 = 0, sum: Int64 = 0, depth: UInt64 = 0
+                let popped: (Option<Ref<AstArena, ExprNode>>, Queue<Ref<AstArena, ExprNode>, 64>) = q.pop()
+                if !popped.0.is_some() then
+                    break AstBuildSummary {
+                        node_count: nodes,
+                        op_count: ops,
+                        leaf_sum: sum,
+                        max_depth: depth,
+                        valid: nodes == ar.len()
+                    }
+                end
+                let cur_ref: Ref<AstArena, ExprNode> = popped.0.unwrap_or(root_ref)
+                let opt_node: Option<ExprNode> = ar.get(cur_ref)
+                if !opt_node.is_some() then
+                    break AstBuildSummary {
+                        node_count: nodes,
+                        op_count: ops,
+                        leaf_sum: sum,
+                        max_depth: depth,
+                        valid: false
+                    }
+                end
+                let step: AstWalkStep = match opt_node
+                    None -> AstWalkStep { q: popped.1, nodes: nodes, ops: ops, sum: sum, depth: depth }
+                    Some(node) -> match node
+                        LitNode(lv) -> AstWalkStep { q: popped.1, nodes: nodes + 1, ops: ops, sum: sum + lv, depth: depth }
+                        UnaryNode(_, ch) -> AstWalkStep { q: push_ref(popped.1, ch), nodes: nodes + 1, ops: ops + 1, sum: sum, depth: depth + 1 }
+                        BinNode(_, lref, rref) -> AstWalkStep { q: push_ref(push_ref(popped.1, lref), rref), nodes: nodes + 1, ops: ops + 1, sum: sum, depth: depth + 1 }
+                    end
+                end
+                continue(step.q, step.nodes, step.ops, step.sum, step.depth)
+            end
+        end
+    end
+end

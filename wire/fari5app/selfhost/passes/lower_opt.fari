@@ -1,0 +1,163 @@
+fari 5
+export application lower_opt
+
+profile
+    max_loop_steps 2048
+end
+
+export choice IrOpKind
+    IrConst
+    IrAdd
+    IrSub
+    IrMul
+    IrCopy
+    IrDead
+    IrRet
+end
+
+export record IrInst
+    id: UInt32
+    op: IrOpKind
+    lhs: Int64
+    rhs: Int64
+    live: Bool
+    cost: UInt32
+end
+
+export arena IrArena<IrInst, 64>
+
+export record OptPassStats
+    input_insts: UInt64
+    folded_consts: UInt64
+    dead_eliminated: UInt64
+    output_insts: UInt64
+    total_cost: UInt64
+    plan_checksum: UInt64
+end
+
+export decision fold_const_inst(inst: IrInst) -> IrInst
+    match inst.op
+        IrAdd -> if inst.lhs > -1000000000 && inst.lhs < 1000000000 && inst.rhs > -1000000000 && inst.rhs < 1000000000 then
+            IrInst { ..inst, op: IrConst, lhs: inst.lhs + inst.rhs, rhs: 0, cost: 1 }
+        else
+            inst
+        end
+        IrSub -> if inst.lhs > -1000000000 && inst.lhs < 1000000000 && inst.rhs > -1000000000 && inst.rhs < 1000000000 then
+            IrInst { ..inst, op: IrConst, lhs: inst.lhs - inst.rhs, rhs: 0, cost: 1 }
+        else
+            inst
+        end
+        IrMul -> if inst.lhs > -100000 && inst.lhs < 100000 && inst.rhs > -100000 && inst.rhs < 100000 then
+            IrInst { ..inst, op: IrConst, lhs: inst.lhs * inst.rhs, rhs: 0, cost: 1 }
+        else
+            inst
+        end
+        _ -> inst
+    end
+end
+
+pure fn op_tag_u64(op: IrOpKind) -> UInt64
+    match op
+        IrConst -> 1
+        IrAdd -> 2
+        IrSub -> 3
+        IrMul -> 4
+        IrCopy -> 5
+        IrDead -> 6
+        IrRet -> 7
+    end
+end
+
+pure fn push_sched(pq: PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32>, r: Ref<IrArena, IrInst>, prio: UInt32) -> PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32>
+    let res: Result<PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32>, Unit> = pq.push(r, prio)
+    match res
+        Ok(next) -> next
+        Err(_) -> pq
+    end
+end
+
+record BuildOptAcc
+    pq: PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32>
+    folded: UInt64
+    dead: UInt64
+end
+
+record OptWalkStep
+    out_n: UInt64
+    tot_cost: UInt64
+    csum: UInt64
+end
+
+export decision schedule_and_optimize(insts: Seq<IrInst, 0, 32>) -> OptPassStats
+    let ar: Arena<IrArena, IrInst, 64> = arena_new<IrArena, IrInst, 64>()
+    let pq0: PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32> = pqueue_new<Ref<IrArena, IrInst>, UInt32, asc, 32>()
+    let init_acc: BuildOptAcc = BuildOptAcc { pq: pq0, folded: 0, dead: 0 }
+    let built: BuildOptAcc = fold insts init init_acc max_steps 32 |acc, raw|
+        let is_dead: Bool = match raw.op
+            IrDead -> true
+            _ -> !raw.live
+        end
+        if is_dead then
+            fold_continue(BuildOptAcc { ..acc, dead: acc.dead + 1 })
+        else
+            let opt_inst: IrInst = fold_const_inst(raw)
+            let was_folded: UInt64 = match raw.op
+                IrAdd -> match opt_inst.op
+                    IrConst -> 1
+                    _ -> 0
+                end
+                IrSub -> match opt_inst.op
+                    IrConst -> 1
+                    _ -> 0
+                end
+                IrMul -> match opt_inst.op
+                    IrConst -> 1
+                    _ -> 0
+                end
+                _ -> 0
+            end
+            match ar.alloc(opt_inst)
+                Ok(rf) -> fold_continue(BuildOptAcc {
+                    pq: push_sched(acc.pq, rf, opt_inst.cost),
+                    folded: acc.folded + was_folded,
+                    dead: acc.dead
+                })
+                Err(_) -> fold_break(acc)
+            end
+        end
+    end
+    repeat max_iters 33 with pq: PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32> = built.pq, out_n: UInt64 = 0, tot_cost: UInt64 = 0, csum: UInt64 = 1469598103934665603
+        let popped: (Option<Ref<IrArena, IrInst>>, PQueue<Ref<IrArena, IrInst>, UInt32, asc, 32>) = pq.pop()
+        if !popped.0.is_some() then
+            break OptPassStats {
+                input_insts: insts.len(),
+                folded_consts: built.folded,
+                dead_eliminated: built.dead,
+                output_insts: out_n,
+                total_cost: tot_cost,
+                plan_checksum: csum
+            }
+        end
+        let step: OptWalkStep = match popped.0
+            None -> OptWalkStep { out_n: out_n, tot_cost: tot_cost, csum: csum }
+            Some(rf) -> match ar.get(rf)
+                None -> OptWalkStep { out_n: out_n, tot_cost: tot_cost, csum: csum }
+                Some(inst) -> do
+                    let mag: UInt64 = if inst.lhs < 0 then
+                        if inst.lhs < -9223372036854775807 then
+                            9223372036854775808u64
+                        else
+                            (0 - inst.lhs) as UInt64
+                        end
+                    else
+                        inst.lhs as UInt64
+                    end
+                    let mix: UInt64 = ((csum ^ op_tag_u64(inst.op)) ^ (inst.id as UInt64)) ^ mag
+                    let next_sum: UInt64 = (mix & 281474976710655) * 31 + (inst.cost as UInt64) + 1
+                    OptWalkStep { out_n: out_n + 1, tot_cost: tot_cost + (inst.cost as UInt64), csum: next_sum }
+                end
+            end
+        end
+        continue(popped.1, step.out_n, step.tot_cost, step.csum)
+    end
+end

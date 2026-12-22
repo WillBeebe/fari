@@ -1,0 +1,59 @@
+# Fari 5 applications (experimental)
+
+`export application` defines a bounded program with the `fari.application/1` interface. It is separate from [`export conversation`](fari5.md). A conversation does not need a new flag, and the application compiler does not change the conversation format.
+
+Opt in with `-experimental-app` before or after the command name, or set `FARI_EXPERIMENTAL_APP=1` for the commands that handle application source: `app`, `test`, `check`, `fmt`, `explain` and `interface`. For applications with imports, pass `-modules dir` to resolve pinned dependencies. For `internal/` dependencies, identify the importing module explicitly: `-importer` on `app` and `test`, or `-module` on `check`, `explain` and `interface`. `assess` does not require opt-in.
+
+## Try it offline
+
+Run these commands from the Fari checkout with Go 1.26 or later and the pinned dependencies cached. If necessary, run `go -C wire mod download` while online first. Use a new directory for outputs: generation is not an update-in-place operation.
+
+```sh
+out=$(mktemp -d)
+GOWORK=off GOPROXY=off go -C wire build -mod=readonly -trimpath -o "$out/faric" ./cmd/faric
+src=wire/fari5app/examples
+"$out/faric" app -experimental-app -caps-json -o "$out/caps.json"
+(
+  export FARI_EXPERIMENTAL_APP=1
+  "$out/faric" check "$src/retry_budget.fari"
+  "$out/faric" explain -json "$src/retry_budget.fari"
+  "$out/faric" test -seed 42 -json "$src/retry_budget.fari"
+  "$out/faric" app -profile go -target go_lib -outdir "$out/health" "$src/health_fold.fari"
+)
+```
+
+The [retry example](../wire/fari5app/examples/retry_budget.fari) combines an explicit scenario with a generated property. The scenario checks the boundary at attempts two and three. The property checks 32 generated inputs using a repeatable seed. Keep the input, seed and compiler revision when reporting a failure. The reference evaluator is the default. To check the same scenario and property on the reference evaluator, Go, GJS and Python, add `-targets eval,go,js,python` before the source filename. Inspect `target_outcomes` for actual execution status; generating a runner is not the same as executing it.
+
+The [health fold](../wire/fari5app/examples/health_fold.fari) accepts at most 64 observations. It validates the full input before stopping at the third consecutive healthy sample. The Go output is an importable package, not a server or a process launcher. Use `-profile js` or `-profile python` with `-outdir` for portable code and declarations. Support is per operation: inspect the matrix from the compiler you actually built, and check diagnostics for the selected source. A profile name is not a guarantee that every program can run on that target.
+
+`test` exits unsuccessfully with `status: "no_tests"` in the JSON report if the program has neither a scenario nor a property. Use `check` for validation without running tests.
+
+## Application JSON versus host values
+
+`json_encode` and `json_decode` use the application data model. A 64-bit integer is a JSON number, not a quoted string: for example, `9007199254740993` must survive a round trip exactly. In JavaScript use the generated codec, not a conversion through `Number`. A choice uses a `variant` discriminator with its payload fields at the same object level, for example `{"count":2,"variant":"Ready"}`. These are application documents, not the in-memory representation of a generated Go struct, a JavaScript binding, or a transport message.
+
+## Generate a service and its inspector
+
+The [job service](../wire/fari5app/examples/job_service.fari) declares six related profiles and a UI in one program. Build the backend and interactive inspector in separate directories:
+
+```sh
+"$out/faric" app -experimental-app -profile bundle -outdir "$out/jobs" "$src/job_service.fari"
+"$out/faric" app -experimental-app -profile ui -interactive -outdir "$out/inspector" "$src/job_service.fari"
+(
+  cd "$out/jobs"
+  go mod init example.org/jobs
+  GOWORK=off GOPROXY=off go build -mod=readonly ./...
+)
+```
+
+`bundle` emits the declared service, workflow, store, protocol, CLI and client profiles together with shared types and a manifest. Request a single named profile instead when only that surface is needed. Each of these profiles needs `-outdir` for its complete set of files or `-o manifest.json` for metadata alone; a single Go file is not a complete bundle. The compiler refuses to overwrite existing output files. The inspector uses the HTML and companion assets together; serve the output directory at a site root. Interactive output requires explicit opt-in. Rendering a view does not open a network connection or authorize a backend operation.
+
+The host still owns listeners, credentials, durable storage, schema approval and external execution. Checkpointing is not a promise of exactly-once delivery. Reconcile uncertain requests before retrying them. See [dispatch recovery](../wire/fari5app/examples/dispatch_recovery.fari) for the state-machine example and [quorum orchestration](../wire/fari5app/examples/quorum_orch.fari) for actors. The optional [Nexum bridge](../wire/fari5app/nexumbridge) is for checking replay evidence, not granting permission to act.
+
+For OTP, use `-profile otp -outdir dir` for the complete output. A supervised application needs both its worker and supervisor modules. With `-o name.erl`, keep the sibling supervisor module alongside the worker; stdout alone cannot carry both.
+
+## Evaluate candidates and run the gate
+
+`"$out/faric" assess -json -o "$out/assessment.json" .` inventories the repository without porting its code. Use `-workspace` on a parent of multiple Git repositories. The analysis estimates **candidates** from source constructs; it does not compile them or prove a replacement. Report existing authored Fari, generated files, candidate estimates and externally attested replacements separately. Evidence pins can bind a claim to a particular source revision, but `assess` does not execute the supplied trace or verify that a deployment actually retired the claimed code. Tests and generated code are not new authored production code.
+
+Run `bash scripts/check-applications.sh` with Go, a race-capable C toolchain, Rust, Erlang/OTP 27+, Python 3 and GJS on `PATH`. It builds the compiler, runs the scenario and property, verifies the emitted bundle and UI assets, builds the standalone Go module and runs the relevant package tests with the race detector. The self-host tests cover the bootstrap passes, not replacement of the entire Go compiler. The gate does not publish anything, deploy a service or change a downstream version pin.

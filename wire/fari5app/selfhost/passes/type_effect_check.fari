@@ -1,0 +1,565 @@
+fari 5
+export application type_effect_check
+
+profile
+    max_loop_steps 2048
+end
+
+export choice TypeTag
+    TyUnit
+    TyBool
+    TyInt
+    TyUInt
+    TyUtf8
+    TyBytes
+    TySeq
+    TyMap
+    TyHostHandle
+    TyTicket
+    TyClosure
+    TyOnceClosure
+    TyRecord
+    TyChoice
+    TyNever
+end
+
+export choice EffKind
+    EffPure
+    EffFail
+    EffAwait
+    EffClock
+    EffRand
+    EffStore
+    EffSpawn
+    EffSend
+    EffSupervise
+    EffCompensate
+    EffCheckpoint
+    EffPresent
+    EffStream
+    EffExternal
+end
+
+export choice UseKind
+    UseReusable
+    UseAffine
+    UseLinear
+end
+
+export choice CheckVerdict
+    CheckOk
+    CheckTypeErr
+    CheckEffectErr
+    CheckEscapeErr
+    CheckUseErr
+    CheckBoundErr
+end
+
+export record SymEntry
+    ty: TypeTag
+    use_kind: UseKind
+    consumed: Bool
+    cap_bound: UInt64
+end
+
+export choice BindingOp
+    BindSym(name: Utf8<1, 64>, ty: TypeTag, bound: UInt64)
+    UseSym(name: Utf8<1, 64>)
+    CaptureInClosure(name: Utf8<1, 64>, is_once: Bool)
+    PerformEff(eff: EffKind)
+    BranchBegin
+    BranchNext
+    BranchEnd
+    ReturnScope
+end
+
+export record TypeCheckSummary
+    checked_syms: UInt64
+    errors: UInt64
+    linear_remaining: UInt64
+    missing_effects: UInt64
+    verdict: CheckVerdict
+end
+
+export decision type_use_discipline(ty: TypeTag) -> UseKind
+    match ty
+        TyTicket -> UseLinear
+        TyOnceClosure -> UseLinear
+        TyHostHandle -> UseAffine
+        _ -> UseReusable
+    end
+end
+
+export decision is_serializable_tag(ty: TypeTag) -> Bool
+    match ty
+        TyHostHandle -> false
+        TyOnceClosure -> false
+        _ -> true
+    end
+end
+
+export decision eff_code(e: EffKind) -> UInt8
+    match e
+        EffPure -> 0
+        EffFail -> 1
+        EffAwait -> 2
+        EffClock -> 3
+        EffRand -> 4
+        EffStore -> 5
+        EffSpawn -> 6
+        EffSend -> 7
+        EffSupervise -> 8
+        EffCompensate -> 9
+        EffCheckpoint -> 10
+        EffPresent -> 11
+        EffStream -> 12
+        EffExternal -> 13
+    end
+end
+
+export decision check_binary_types(op_group: UInt8, lhs: TypeTag, rhs: TypeTag) -> CheckVerdict
+    # op_group: 0 = arithmetic, 1 = logical, 2 = equality/order
+    if op_group == 0 then
+        match lhs
+            TyInt -> match rhs
+                TyInt -> CheckOk
+                _ -> CheckTypeErr
+            end
+            TyUInt -> match rhs
+                TyUInt -> CheckOk
+                _ -> CheckTypeErr
+            end
+            _ -> CheckTypeErr
+        end
+    else
+        if op_group == 1 then
+            match lhs
+                TyBool -> match rhs
+                    TyBool -> CheckOk
+                    _ -> CheckTypeErr
+                end
+                _ -> CheckTypeErr
+            end
+        else
+            match lhs
+                TyHostHandle -> CheckTypeErr
+                TyClosure -> CheckTypeErr
+                TyOnceClosure -> CheckTypeErr
+                _ -> if lhs == rhs then CheckOk else CheckTypeErr end
+            end
+        end
+    end
+end
+
+pure fn add_eff_code(s: Set<UInt8, 16>, c: UInt8) -> Set<UInt8, 16>
+    let res: Result<Set<UInt8, 16>, Unit> = s.add(c)
+    match res
+        Ok(next) -> next
+        Err(_) -> s
+    end
+end
+
+export decision check_effect_subset(declared: Seq<EffKind, 0, 16>, required: Seq<EffKind, 0, 16>) -> CheckVerdict
+    let s0: Set<UInt8, 16> = set_new<UInt8, 16>()
+    let decl_set: Set<UInt8, 16> = fold declared init s0 max_steps 16 |acc, e|
+        fold_continue(add_eff_code(acc, eff_code(e)))
+    end
+    fold required init CheckOk max_steps 16 |acc, r|
+        match r
+            EffPure -> fold_continue(acc)
+            _ -> if decl_set.has(eff_code(r)) then
+                fold_continue(acc)
+            else
+                fold_break(CheckEffectErr)
+            end
+        end
+    end
+end
+
+pure fn put_sym(m: Map<Utf8<1, 64>, SymEntry, 128>, k: Utf8<1, 64>, v: SymEntry) -> Map<Utf8<1, 64>, SymEntry, 128>
+    let res: Result<Map<Utf8<1, 64>, SymEntry, 128>, Unit> = m.put(k, v)
+    match res
+        Ok(next) -> next
+        Err(_) -> m
+    end
+end
+
+pure fn first_err(cur: CheckVerdict, cand: CheckVerdict) -> CheckVerdict
+    match cur
+        CheckOk -> cand
+        _ -> cur
+    end
+end
+
+record BranchFrame
+    base: Map<Utf8<1, 64>, SymEntry, 128>
+    merged: Map<Utf8<1, 64>, SymEntry, 128>
+    has_arm: Bool
+end
+
+record BranchMergeRes
+    merged: Map<Utf8<1, 64>, SymEntry, 128>
+    mismatches: UInt64
+end
+
+pure fn count_unspent_linear(syms: Map<Utf8<1, 64>, SymEntry, 128>) -> UInt64
+    let entries: Seq<(Utf8<1, 64>, SymEntry), 0, 128> = syms.entries()
+    fold entries init 0 max_steps 128 |cnt, kv|
+        let e: SymEntry = kv.1
+        let is_unspent: Bool = match e.use_kind
+            UseLinear -> !e.consumed
+            _ -> false
+        end
+        if is_unspent then fold_continue(cnt + 1) else fold_continue(cnt) end
+    end
+end
+
+pure fn count_unspent_local_linear(base: Map<Utf8<1, 64>, SymEntry, 128>, arm: Map<Utf8<1, 64>, SymEntry, 128>) -> UInt64
+    let entries: Seq<(Utf8<1, 64>, SymEntry), 0, 128> = arm.entries()
+    fold entries init 0 max_steps 128 |cnt, kv|
+        if base.has(kv.0) then
+            fold_continue(cnt)
+        else
+            let e: SymEntry = kv.1
+            let is_unspent: Bool = match e.use_kind
+                UseLinear -> !e.consumed
+                _ -> false
+            end
+            if is_unspent then fold_continue(cnt + 1) else fold_continue(cnt) end
+        end
+    end
+end
+
+pure fn restrict_to_base(base: Map<Utf8<1, 64>, SymEntry, 128>, arm: Map<Utf8<1, 64>, SymEntry, 128>) -> Map<Utf8<1, 64>, SymEntry, 128>
+    let m0: Map<Utf8<1, 64>, SymEntry, 128> = map_new<Utf8<1, 64>, SymEntry, 128>()
+    let entries: Seq<(Utf8<1, 64>, SymEntry), 0, 128> = base.entries()
+    fold entries init m0 max_steps 128 |acc, kv|
+        let updated: SymEntry = arm.get(kv.0).unwrap_or(kv.1)
+        fold_continue(put_sym(acc, kv.0, updated))
+    end
+end
+
+pure fn merge_arm_syms(
+    base: Map<Utf8<1, 64>, SymEntry, 128>,
+    prev: Map<Utf8<1, 64>, SymEntry, 128>,
+    cur: Map<Utf8<1, 64>, SymEntry, 128>
+) -> BranchMergeRes
+    let m0: Map<Utf8<1, 64>, SymEntry, 128> = map_new<Utf8<1, 64>, SymEntry, 128>()
+    let init_r: BranchMergeRes = BranchMergeRes { merged: m0, mismatches: 0 }
+    let entries: Seq<(Utf8<1, 64>, SymEntry), 0, 128> = base.entries()
+    fold entries init init_r max_steps 128 |acc, kv|
+        let k: Utf8<1, 64> = kv.0
+        let be: SymEntry = kv.1
+        let pe: SymEntry = prev.get(k).unwrap_or(be)
+        let ce: SymEntry = cur.get(k).unwrap_or(be)
+        let bad: UInt64 = match be.use_kind
+            UseLinear -> if pe.consumed != ce.consumed then 1 else 0 end
+            _ -> 0
+        end
+        let merged_e: SymEntry = SymEntry { ..be, consumed: pe.consumed || ce.consumed }
+        fold_continue(BranchMergeRes {
+            merged: put_sym(acc.merged, k, merged_e),
+            mismatches: acc.mismatches + bad
+        })
+    end
+end
+
+pure fn push_frame(fs: Seq<BranchFrame, 0, 4>, fr: BranchFrame) -> Seq<BranchFrame, 0, 4>
+    let res: Result<Seq<BranchFrame, 0, 4>, Unit> = fs.append(fr)
+    match res
+        Ok(next) -> next
+        Err(_) -> fs
+    end
+end
+
+pure fn pop_frame(fs: Seq<BranchFrame, 0, 4>) -> Seq<BranchFrame, 0, 4>
+    let n: UInt64 = fs.len()
+    if n == 0 then fs else fs.slice(0, n - 1) end
+end
+
+record ScopeWalkState
+    syms: Map<Utf8<1, 64>, SymEntry, 128>
+    frames: Seq<BranchFrame, 0, 4>
+    returned: Bool
+    checked: UInt64
+    errs: UInt64
+    missing_effs: UInt64
+    verdict: CheckVerdict
+end
+
+export decision check_scope_ops(declared_effs: Seq<EffKind, 0, 16>, ops: Seq<BindingOp, 0, 128>) -> TypeCheckSummary
+    let s0: Set<UInt8, 16> = set_new<UInt8, 16>()
+    let decl_set: Set<UInt8, 16> = fold declared_effs init s0 max_steps 16 |acc, e|
+        fold_continue(add_eff_code(acc, eff_code(e)))
+    end
+    let m0: Map<Utf8<1, 64>, SymEntry, 128> = map_new<Utf8<1, 64>, SymEntry, 128>()
+    let f0: Seq<BranchFrame, 0, 4> = [; cap 4]
+    let init_st: ScopeWalkState = ScopeWalkState {
+        syms: m0,
+        frames: f0,
+        returned: false,
+        checked: 0,
+        errs: 0,
+        missing_effs: 0,
+        verdict: CheckOk
+    }
+    let final_st: ScopeWalkState = fold ops init init_st max_steps 128 |acc, op|
+        match op
+            BranchBegin -> if acc.returned then
+                fold_continue(acc)
+            else
+                let fr: BranchFrame = BranchFrame { base: acc.syms, merged: acc.syms, has_arm: false }
+                fold_continue(ScopeWalkState { ..acc, frames: push_frame(acc.frames, fr) })
+            end
+            BranchNext -> do
+                let n: UInt64 = acc.frames.len()
+                if n == 0 then
+                    fold_continue(acc)
+                else
+                    let rest: Seq<BranchFrame, 0, 4> = pop_frame(acc.frames)
+                    let top_opt: Option<BranchFrame> = acc.frames.get(n - 1)
+                    match top_opt
+                        None -> fold_continue(acc)
+                        Some(fr) -> if acc.returned then
+                            fold_continue(ScopeWalkState {
+                                ..acc,
+                                syms: fr.base,
+                                frames: push_frame(rest, fr),
+                                returned: false
+                            })
+                        else
+                            let loc_err: UInt64 = count_unspent_local_linear(fr.base, acc.syms)
+                            if !fr.has_arm then
+                                let next_fr: BranchFrame = BranchFrame {
+                                    base: fr.base,
+                                    merged: restrict_to_base(fr.base, acc.syms),
+                                    has_arm: true
+                                }
+                                let next_v: CheckVerdict = if loc_err > 0 then first_err(acc.verdict, CheckUseErr) else acc.verdict end
+                                fold_continue(ScopeWalkState {
+                                    ..acc,
+                                    syms: fr.base,
+                                    frames: push_frame(rest, next_fr),
+                                    returned: false,
+                                    errs: acc.errs + loc_err,
+                                    verdict: next_v
+                                })
+                            else
+                                let mres: BranchMergeRes = merge_arm_syms(fr.base, fr.merged, acc.syms)
+                                let tot_e: UInt64 = loc_err + mres.mismatches
+                                let next_fr: BranchFrame = BranchFrame {
+                                    base: fr.base,
+                                    merged: mres.merged,
+                                    has_arm: true
+                                }
+                                let next_v: CheckVerdict = if tot_e > 0 then first_err(acc.verdict, CheckUseErr) else acc.verdict end
+                                fold_continue(ScopeWalkState {
+                                    ..acc,
+                                    syms: fr.base,
+                                    frames: push_frame(rest, next_fr),
+                                    returned: false,
+                                    errs: acc.errs + tot_e,
+                                    verdict: next_v
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+            BranchEnd -> do
+                let n: UInt64 = acc.frames.len()
+                if n == 0 then
+                    fold_continue(acc)
+                else
+                    let rest: Seq<BranchFrame, 0, 4> = pop_frame(acc.frames)
+                    let top_opt: Option<BranchFrame> = acc.frames.get(n - 1)
+                    match top_opt
+                        None -> fold_continue(acc)
+                        Some(fr) -> if acc.returned then
+                            if fr.has_arm then
+                                fold_continue(ScopeWalkState {
+                                    ..acc,
+                                    syms: fr.merged,
+                                    frames: rest,
+                                    returned: false
+                                })
+                            else
+                                fold_continue(ScopeWalkState {
+                                    ..acc,
+                                    syms: fr.base,
+                                    frames: rest,
+                                    returned: true
+                                })
+                            end
+                        else
+                            let loc_err: UInt64 = count_unspent_local_linear(fr.base, acc.syms)
+                            if !fr.has_arm then
+                                let next_v: CheckVerdict = if loc_err > 0 then first_err(acc.verdict, CheckUseErr) else acc.verdict end
+                                fold_continue(ScopeWalkState {
+                                    ..acc,
+                                    syms: restrict_to_base(fr.base, acc.syms),
+                                    frames: rest,
+                                    returned: false,
+                                    errs: acc.errs + loc_err,
+                                    verdict: next_v
+                                })
+                            else
+                                let mres: BranchMergeRes = merge_arm_syms(fr.base, fr.merged, acc.syms)
+                                let tot_e: UInt64 = loc_err + mres.mismatches
+                                let next_v: CheckVerdict = if tot_e > 0 then first_err(acc.verdict, CheckUseErr) else acc.verdict end
+                                fold_continue(ScopeWalkState {
+                                    ..acc,
+                                    syms: mres.merged,
+                                    frames: rest,
+                                    returned: false,
+                                    errs: acc.errs + tot_e,
+                                    verdict: next_v
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+            ReturnScope -> if acc.returned then
+                fold_continue(acc)
+            else
+                let unspent: UInt64 = count_unspent_linear(acc.syms)
+                let next_v: CheckVerdict = if unspent > 0 then first_err(acc.verdict, CheckUseErr) else acc.verdict end
+                fold_continue(ScopeWalkState {
+                    ..acc,
+                    returned: true,
+                    errs: acc.errs + unspent,
+                    verdict: next_v
+                })
+            end
+            BindSym(name, ty, bound) -> if acc.returned then
+                fold_continue(acc)
+            else
+                let needs_bound: Bool = match ty
+                    TySeq -> true
+                    TyMap -> true
+                    _ -> false
+                end
+                if needs_bound && bound == 0 then
+                    fold_continue(ScopeWalkState {
+                        ..acc,
+                        errs: acc.errs + 1,
+                        verdict: first_err(acc.verdict, CheckBoundErr)
+                    })
+                else
+                    let entry: SymEntry = SymEntry {
+                        ty: ty,
+                        use_kind: type_use_discipline(ty),
+                        consumed: false,
+                        cap_bound: bound
+                    }
+                    fold_continue(ScopeWalkState {
+                        ..acc,
+                        syms: put_sym(acc.syms, name, entry),
+                        checked: acc.checked + 1
+                    })
+                end
+            end
+            UseSym(name) -> if acc.returned then
+                fold_continue(acc)
+            else
+                match acc.syms.get(name)
+                    None -> fold_continue(ScopeWalkState {
+                        ..acc,
+                        errs: acc.errs + 1,
+                        verdict: first_err(acc.verdict, CheckTypeErr)
+                    })
+                    Some(entry) -> match entry.use_kind
+                        UseReusable -> fold_continue(acc)
+                        _ -> if entry.consumed then
+                            fold_continue(ScopeWalkState {
+                                ..acc,
+                                errs: acc.errs + 1,
+                                verdict: first_err(acc.verdict, CheckUseErr)
+                            })
+                        else
+                            let updated: SymEntry = SymEntry { ..entry, consumed: true }
+                            fold_continue(ScopeWalkState {
+                                ..acc,
+                                syms: put_sym(acc.syms, name, updated)
+                            })
+                        end
+                    end
+                end
+            end
+            CaptureInClosure(name, is_once) -> if acc.returned then
+                fold_continue(acc)
+            else
+                match acc.syms.get(name)
+                    None -> fold_continue(ScopeWalkState {
+                        ..acc,
+                        errs: acc.errs + 1,
+                        verdict: first_err(acc.verdict, CheckTypeErr)
+                    })
+                    Some(entry) -> match entry.ty
+                        TyHostHandle -> fold_continue(ScopeWalkState {
+                            ..acc,
+                            errs: acc.errs + 1,
+                            verdict: first_err(acc.verdict, CheckEscapeErr)
+                        })
+                        _ -> match entry.use_kind
+                            UseReusable -> fold_continue(acc)
+                            _ -> if !is_once then
+                                fold_continue(ScopeWalkState {
+                                    ..acc,
+                                    errs: acc.errs + 1,
+                                    verdict: first_err(acc.verdict, CheckUseErr)
+                                })
+                            else
+                                if entry.consumed then
+                                    fold_continue(ScopeWalkState {
+                                        ..acc,
+                                        errs: acc.errs + 1,
+                                        verdict: first_err(acc.verdict, CheckUseErr)
+                                    })
+                                else
+                                    let updated: SymEntry = SymEntry { ..entry, consumed: true }
+                                    fold_continue(ScopeWalkState {
+                                        ..acc,
+                                        syms: put_sym(acc.syms, name, updated)
+                                    })
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            PerformEff(eff) -> if acc.returned then
+                fold_continue(acc)
+            else
+                match eff
+                    EffPure -> fold_continue(acc)
+                    _ -> if decl_set.has(eff_code(eff)) then
+                        fold_continue(acc)
+                    else
+                        fold_continue(ScopeWalkState {
+                            ..acc,
+                            errs: acc.errs + 1,
+                            missing_effs: acc.missing_effs + 1,
+                            verdict: first_err(acc.verdict, CheckEffectErr)
+                        })
+                    end
+                end
+            end
+        end
+    end
+    let rem_linear: UInt64 = if final_st.returned then 0 else count_unspent_linear(final_st.syms) end
+    let final_verdict: CheckVerdict = if rem_linear > 0 then
+        first_err(final_st.verdict, CheckUseErr)
+    else
+        final_st.verdict
+    end
+    let final_errs: UInt64 = final_st.errs + rem_linear
+    TypeCheckSummary {
+        checked_syms: final_st.checked,
+        errors: final_errs,
+        linear_remaining: rem_linear,
+        missing_effects: final_st.missing_effs,
+        verdict: final_verdict
+    }
+end
