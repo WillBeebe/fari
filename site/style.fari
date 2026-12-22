@@ -1695,6 +1695,9 @@ export stylesheet fari_style
     font_size = "12px"
     color = "var(--dim)"
   end
+  rule "footer .network"
+    flex_wrap = "wrap"
+  end
   rule ".footer-right"
     display = "inline-flex"
     align_items = "center"

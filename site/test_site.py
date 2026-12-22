@@ -67,6 +67,9 @@ class FariSiteTest(unittest.TestCase):
             'href="/listen/"',
             'href="/memoria/"',
             'href="/engineering.html"',
+            'href="https://cogitamus.fyi/engineering.html"',
+            'href="https://fari.fyi/memoria/engineering.html"',
+            'href="https://eventum.fyi/engineering.html"',
             'href="/agents.md"',
         ):
             self.assertIn(token, src)
@@ -158,7 +161,18 @@ class FariSiteTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             dist = clone / "dist"
             self.assertTrue((dist / "engineering.html").is_file())
+            self.assertTrue((dist / "memoria" / "engineering.html").is_file())
             self.assertTrue((dist / "player" / "fari.wasm").is_file())
+
+            built_home = (dist / "index.html").read_text(encoding="utf-8")
+            built_hrefs = set(re.findall(r'<a\b[^>]*\bhref="([^"]+)"', built_home))
+            for blueprint_href in (
+                "/engineering.html",
+                "https://cogitamus.fyi/engineering.html",
+                "https://fari.fyi/memoria/engineering.html",
+                "https://eventum.fyi/engineering.html",
+            ):
+                self.assertIn(blueprint_href, built_hrefs)
 
             sys.path.insert(0, str(CHECK_PUBLIC_SCRIPT.parent))
             import check_public_site  # noqa: E402
