@@ -20,7 +20,7 @@ src=wire/fari5app/examples
 )
 ```
 
-The [retry example](../wire/fari5app/examples/retry_budget.fari) combines an explicit scenario with a generated property. The scenario checks the boundary at attempts two and three. The property checks 32 generated inputs using a repeatable seed. Keep the input, seed and compiler revision when reporting a failure. The reference evaluator is the default; generating a runner is not the same as executing it.
+The [retry example](../wire/fari5app/examples/retry_budget.fari) combines an explicit scenario with a generated property. The scenario checks the boundary at attempts two and three. The property checks 32 generated inputs using a repeatable seed. Keep the input, seed and compiler revision when reporting a failure. The reference evaluator is the default. To check the same scenario and property on the reference evaluator, Go, GJS and Python, add `-targets eval,go,js,python` before the source filename. Inspect `target_outcomes` for actual execution status; generating a runner is not the same as executing it.
 
 The [health fold](../wire/fari5app/examples/health_fold.fari) accepts at most 64 observations. It validates the full input before stopping at the third consecutive healthy sample. The Go output is an importable package, not a server or a process launcher. Use `-profile js` or `-profile python` with `-outdir` for portable code and declarations. Support is per operation: inspect the matrix from the compiler you actually built, and check diagnostics for the selected source. A profile name is not a guarantee that every program can run on that target.
 

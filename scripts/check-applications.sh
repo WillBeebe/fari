@@ -32,7 +32,7 @@ fi
 "$faric" app -experimental-app -caps-json -o "$out/caps.json"
 export FARI_EXPERIMENTAL_APP=1
 "$faric" check "$spec"
-"$faric" test -seed 42 -json -o "$out/report.json" "$spec"
+"$faric" test -seed 42 -targets eval,go,js,python -json -o "$out/report.json" "$spec"
 "$faric" app -profile bundle -outdir "$out/bundle" "$service"
 "$faric" app -profile ui -interactive -outdir "$out/ui" "$service"
 
@@ -59,6 +59,10 @@ require([s['scenario'] for s in report['scenarios']] == ['last_attempt'], 'scena
 checks = report['scenarios'][0]['assertions']
 require(len(checks) == 2 and all(c['passed'] for c in checks), 'missing or failing assertions')
 require([p['cases_run'] for p in report['properties']] == [32], 'property not exercised')
+for result in report['scenarios'] + report['properties']:
+    outcomes = result['target_outcomes']
+    require({o['target'] for o in outcomes} == {'eval', 'go', 'js', 'python'}, 'target omitted')
+    require(all(o['status'] == 'ok' for o in outcomes), 'target execution failed')
 
 bundle = out / 'bundle'
 manifest = json.loads((bundle / 'manifest.json').read_text())
