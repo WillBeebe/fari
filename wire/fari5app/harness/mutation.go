@@ -180,7 +180,10 @@ func VerifyWrongArithmeticMutation(baseline *ir.Program, fnName string, args []e
 		return MutationResult{Mutation: MutWrongArithmetic}, gErr
 	}
 	gotOutcome := ExecuteGoCall(emitMut, gOut.Code, pkg, mutFn, args, optTimeoutOrDefault(opts))
-	caught := !gotOutcome.Passed || gotOutcome.CanonicalDigest != wantDigest
+	// Only count a genuine target execution divergence or runtime trap as caught;
+	// never treat an infrastructure/compile error or unsupported rejection as a valid catch.
+	caught := gotOutcome.Status != OutcomeInfraError && gotOutcome.Status != OutcomeUnsupported &&
+		(gotOutcome.Status == OutcomeTrap || gotOutcome.CanonicalDigest != wantDigest)
 	repro := &PortableRepro{
 		Schema:             ReproSchemaVersion,
 		Kind:               "mutation",

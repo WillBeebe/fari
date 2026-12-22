@@ -106,7 +106,7 @@ func TestEmitAndExecuteStandaloneRunnersAll4Targets(t *testing.T) {
 	}
 	t.Logf("STANDALONE_PYTHON_RUNNER ok: %s", strings.TrimSpace(string(pyOut)))
 
-	// 3. Execute standalone JS runner via `/usr/bin/gjs -m`.
+	// 3. Execute standalone JS runner via `gjs -m`.
 	jsDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(jsDir, "mod.mjs"), bundle.JSMod, 0o600); err != nil {
 		t.Fatalf("write mod.mjs: %v", err)
@@ -114,7 +114,11 @@ func TestEmitAndExecuteStandaloneRunnersAll4Targets(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(jsDir, "runner.mjs"), bundle.JSScript, 0o600); err != nil {
 		t.Fatalf("write runner.mjs: %v", err)
 	}
-	jsCmd := exec.Command("/usr/bin/gjs", "-m", filepath.Join(jsDir, "runner.mjs"))
+	gjsBin, err := exec.LookPath("gjs")
+	if err != nil {
+		t.Fatalf("gjs required in PATH: %v", err)
+	}
+	jsCmd := exec.Command(gjsBin, "-m", filepath.Join(jsDir, "runner.mjs"))
 	jsCmd.Dir = jsDir
 	jsOut, err := jsCmd.CombinedOutput()
 	if err != nil {

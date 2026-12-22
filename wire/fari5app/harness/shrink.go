@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"strings"
+
 	"github.com/WillBeebe/fari/wire/fari5app/eval"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
@@ -317,51 +319,120 @@ func ShrinkNamedInputs(inputs []NamedInput, maxSteps int, stillFails func([]Name
 }
 
 // ShrinkScenarioSpec shrinks sc's event slice via ddmin using evalScenario(cand),
-// returning the minimized ScenarioSpec, shrink step count, and resulting ScenarioResult.
+// remapping fault AtStep indices to their surviving events, preserving the original
+// failure mode (never converting a logic/assertion failure into a setup or unbound-var
+// evaluation error), and returning the minimized ScenarioSpec, shrink step count, and
+// resulting ScenarioResult.
 func ShrinkScenarioSpec(sc ir.ScenarioSpec, maxSteps int, evalScenario func(ir.ScenarioSpec) (*ScenarioResult, error)) (ir.ScenarioSpec, int, *ScenarioResult, error) {
+	baseRes, baseErr := evalScenario(sc)
+	if baseErr != nil {
+		return sc, 0, baseRes, baseErr
+	}
+	if baseRes == nil || baseRes.Passed {
+		return sc, 0, baseRes, nil
+	}
+	return shrinkScenarioSpecWithBaseline(sc, baseRes, maxSteps, evalScenario)
+}
+
+func sameScenarioFailureMode(base, cand *ScenarioResult) bool {
+	if cand == nil || cand.Passed {
+		return false
+	}
+	if base == nil || base.Repro == nil {
+		// Without a baseline repro, still reject obvious setup/unbound-var/static errors.
+		if cand.Repro != nil && isScenarioSetupOrStaticField(cand.Repro.DivergentField) {
+			return false
+		}
+		return true
+	}
+	if cand.Repro == nil {
+		return false
+	}
+	baseField := base.Repro.DivergentField
+	candField := cand.Repro.DivergentField
+	if baseField != "" && candField != baseField {
+		return false
+	}
+	if base.Repro.Kind != "" && cand.Repro.Kind != "" && cand.Repro.Kind != base.Repro.Kind {
+		return false
+	}
+	if !isScenarioSetupOrStaticField(baseField) && isScenarioSetupOrStaticField(candField) {
+		return false
+	}
+	return true
+}
+
+func isScenarioSetupOrStaticField(field string) bool {
+	if field == "" {
+		return false
+	}
+	return strings.HasPrefix(field, "assertion_eval:") ||
+		field == "event_eval" ||
+		field == "call_args" ||
+		field == "target_unsupported" ||
+		field == "target_infra_error"
+}
+
+func shrinkScenarioSpecWithBaseline(
+	sc ir.ScenarioSpec,
+	baseRes *ScenarioResult,
+	maxSteps int,
+	evalScenario func(ir.ScenarioSpec) (*ScenarioResult, error),
+) (ir.ScenarioSpec, int, *ScenarioResult, error) {
 	if maxSteps <= 0 {
 		maxSteps = 50
 	}
-	origLen := len(sc.Events)
-	var latestRes *ScenarioResult
-	var latestErr error
 
-	minEvents, steps := ShrinkSequence(sc.Events, maxSteps, func(candEvents []ir.ScenarioEventSpec) bool {
+	type indexedEvent struct {
+		origIdx int
+		ev      ir.ScenarioEventSpec
+	}
+	indexed := make([]indexedEvent, len(sc.Events))
+	for i, ev := range sc.Events {
+		indexed[i] = indexedEvent{origIdx: i, ev: ev}
+	}
+
+	buildCand := func(pairs []indexedEvent) ir.ScenarioSpec {
 		cand := sc
-		cand.Events = candEvents
-		// Remap fault AtStep bounds to valid indices when shrinking events.
-		var keptFaults []ir.FaultInjectionSpec
-		for _, f := range sc.Faults {
-			if f.AtStep < len(candEvents) {
-				keptFaults = append(keptFaults, f)
-			}
+		cand.Events = make([]ir.ScenarioEventSpec, len(pairs))
+		origToNew := make(map[int]int, len(pairs))
+		for newIdx, p := range pairs {
+			cand.Events[newIdx] = p.ev
+			origToNew[p.origIdx] = newIdx
 		}
-		cand.Faults = keptFaults
+		if len(sc.Faults) > 0 {
+			var keptFaults []ir.FaultInjectionSpec
+			for _, f := range sc.Faults {
+				if newIdx, ok := origToNew[f.AtStep]; ok {
+					remapped := f
+					remapped.AtStep = newIdx
+					keptFaults = append(keptFaults, remapped)
+				}
+			}
+			cand.Faults = keptFaults
+		}
+		return cand
+	}
+
+	latestRes := baseRes
+	minPairs, steps := ShrinkSequence(indexed, maxSteps, func(candPairs []indexedEvent) bool {
+		cand := buildCand(candPairs)
 		res, err := evalScenario(cand)
 		if err != nil {
-			latestErr = err
-			return true
+			// Do not shrink a real scenario failure into an unrelated harness setup error.
+			return false
 		}
-		if res != nil && !res.Passed {
+		if sameScenarioFailureMode(baseRes, res) {
 			latestRes = res
-			latestErr = nil
 			return true
 		}
 		return false
 	})
 
-	minSC := sc
-	minSC.Events = minEvents
-	if len(minSC.Faults) > 0 && len(minEvents) < origLen {
-		var keptFaults []ir.FaultInjectionSpec
-		for _, f := range minSC.Faults {
-			if f.AtStep < len(minEvents) {
-				keptFaults = append(keptFaults, f)
-			}
-		}
-		minSC.Faults = keptFaults
+	minSC := buildCand(minPairs)
+	if len(minPairs) == len(indexed) && baseRes != nil {
+		return minSC, steps, baseRes, nil
 	}
-
 	res, err := evalScenario(minSC)
 	if err != nil && latestRes != nil {
 		return minSC, steps, latestRes, nil
@@ -372,6 +443,5 @@ func ShrinkScenarioSpec(sc ir.ScenarioSpec, maxSteps int, evalScenario func(ir.S
 	if err != nil {
 		return minSC, steps, res, err
 	}
-	_ = latestErr
 	return minSC, steps, res, nil
 }

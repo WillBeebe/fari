@@ -28,6 +28,59 @@ const (
 	TargetOTP    TargetKind = "otp"
 )
 
+// IsKnownTarget reports whether t is a recognized P7 harness target.
+func IsKnownTarget(t TargetKind) bool {
+	switch t {
+	case TargetEval, TargetGo, TargetPython, TargetJS, TargetOTP:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllSupportedTargets returns all built-in P7 harness targets in canonical order.
+func AllSupportedTargets() []TargetKind {
+	return []TargetKind{TargetEval, TargetGo, TargetPython, TargetJS, TargetOTP}
+}
+
+// NormalizeTargets deduplicates targets in deterministic caller order while preserving
+// unknown target names so callers fail closed explicitly rather than dropping them.
+func NormalizeTargets(targets []TargetKind) []TargetKind {
+	if len(targets) == 0 {
+		return nil
+	}
+	seen := make(map[TargetKind]bool, len(targets))
+	out := make([]TargetKind, 0, len(targets))
+	for _, t := range targets {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func hasNonEvalTargets(targets []TargetKind) bool {
+	for _, t := range targets {
+		if t != TargetEval {
+			return true
+		}
+	}
+	return false
+}
+
+// OutcomeStatus classifies how a target execution concluded, strictly separating
+// genuine Fari runtime traps from unsupported targets and toolchain/compile errors.
+type OutcomeStatus string
+
+const (
+	OutcomeOK          OutcomeStatus = "ok"
+	OutcomeTrap        OutcomeStatus = "trap"
+	OutcomeUnsupported OutcomeStatus = "unsupported"
+	OutcomeInfraError  OutcomeStatus = "infra_error"
+)
+
 // VirtualClock provides a deterministic, monotonic virtual millisecond clock
 // for P7 scenario/property/actor execution with zero wall-clock dependencies.
 type VirtualClock struct {
@@ -111,16 +164,18 @@ type ReproEvent struct {
 
 // TargetOutcome records the canonical execution result of a single target runtime.
 type TargetOutcome struct {
-	Target            TargetKind `json:"target"`
-	Passed            bool       `json:"passed"`
-	ValueJSON         string     `json:"value_json,omitempty"`
-	CanonicalDigest   string     `json:"canonical_digest,omitempty"`
-	TraceDigest       string     `json:"trace_digest,omitempty"`
-	CheckpointDigest  string     `json:"checkpoint_digest,omitempty"`
-	TransitionDigests []string   `json:"transition_digests,omitempty"`
-	ElapsedVirtualMS  int64      `json:"elapsed_virtual_ms,omitempty"`
-	ExitCode          int        `json:"exit_code"`
-	Error             string     `json:"error,omitempty"`
+	Target            TargetKind    `json:"target"`
+	Status            OutcomeStatus `json:"status,omitempty"`
+	TrapCode          string        `json:"trap_code,omitempty"`
+	Passed            bool          `json:"passed"`
+	ValueJSON         string        `json:"value_json,omitempty"`
+	CanonicalDigest   string        `json:"canonical_digest,omitempty"`
+	TraceDigest       string        `json:"trace_digest,omitempty"`
+	CheckpointDigest  string        `json:"checkpoint_digest,omitempty"`
+	TransitionDigests []string      `json:"transition_digests,omitempty"`
+	ElapsedVirtualMS  int64         `json:"elapsed_virtual_ms,omitempty"`
+	ExitCode          int           `json:"exit_code"`
+	Error             string        `json:"error,omitempty"`
 }
 
 // PortableRepro captures a deterministic, delta-debugged minimal reproducer
@@ -215,15 +270,18 @@ type GoldenTrace struct {
 
 // RunOptions configures scenario, property, and differential harness runs.
 type RunOptions struct {
-	Limits       *eval.Limits
-	Capabilities map[string]bool
-	Targets      []TargetKind
-	ToolTimeout  time.Duration
-	PythonBin    string
-	GJSBin       string
-	ErlBin       string
-	ErlcBin      string
-	GoldenTrace  *GoldenTrace
+	Limits         *eval.Limits
+	Capabilities   map[string]bool
+	Targets        []TargetKind
+	Seed           uint64
+	ShrinkMaxSteps int
+	ClockMS        int64
+	ToolTimeout    time.Duration
+	PythonBin      string
+	GJSBin         string
+	ErlBin         string
+	ErlcBin        string
+	GoldenTrace    *GoldenTrace
 	// InitialMachineInput supplies the InitFn input value for P2 state-machine scenarios.
 	InitialMachineInput *eval.Value
 	// InitialFuncArgs supplies initial positional arguments for functional scenario calls.
@@ -247,20 +305,22 @@ type ScenarioResult struct {
 
 // AssertionResult records one evaluated ScenarioAssertion outcome.
 type AssertionResult struct {
-	Name    string  `json:"name"`
-	Passed  bool    `json:"passed"`
-	Message string  `json:"message,omitempty"`
-	Span    ir.Span `json:"span,omitempty"`
+	Name      string  `json:"name"`
+	Passed    bool    `json:"passed"`
+	EvalError bool    `json:"eval_error,omitempty"`
+	Message   string  `json:"message,omitempty"`
+	Span      ir.Span `json:"span,omitempty"`
 }
 
 // PropertyResult reports the full outcome of executing one P7 PropertySpec.
 type PropertyResult struct {
-	Property     string         `json:"property"`
-	Passed       bool           `json:"passed"`
-	Seed         uint64         `json:"seed"`
-	CasesRun     int            `json:"cases_run"`
-	CasesSkipped int            `json:"cases_skipped"`
-	VirtualClock *VirtualClock  `json:"virtual_clock,omitempty"`
-	Repro        *PortableRepro `json:"repro,omitempty"`
-	Error        string         `json:"error,omitempty"`
+	Property       string          `json:"property"`
+	Passed         bool            `json:"passed"`
+	Seed           uint64          `json:"seed"`
+	CasesRun       int             `json:"cases_run"`
+	CasesSkipped   int             `json:"cases_skipped"`
+	VirtualClock   *VirtualClock   `json:"virtual_clock,omitempty"`
+	TargetOutcomes []TargetOutcome `json:"target_outcomes,omitempty"`
+	Repro          *PortableRepro  `json:"repro,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
