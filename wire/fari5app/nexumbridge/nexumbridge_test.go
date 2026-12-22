@@ -36,14 +36,17 @@ func TestCoreFari5AppHasZeroNexumImports(t *testing.T) {
 	}
 	fari5Root := filepath.Clean(filepath.Join(filepath.Dir(thisFile), ".."))
 
-	corePkgs := []string{
-		"ir", "caps", "frontend", "eval",
-		"emitgo", "emitjs", "emitpy", "emitotp",
-		"profiles", "ui", "assess",
+	entries, err := filepath.Glob(filepath.Join(fari5Root, "*"))
+	if err != nil {
+		t.Fatalf("Glob(%s): %v", fari5Root, err)
 	}
 	fset := token.NewFileSet()
-	for _, pkg := range corePkgs {
-		pkgDir := filepath.Join(fari5Root, pkg)
+	checkedPkgs := 0
+	for _, pkgDir := range entries {
+		pkg := filepath.Base(pkgDir)
+		if pkg == "nexumbridge" || strings.HasPrefix(pkg, ".") {
+			continue
+		}
 		parsedCount := 0
 		err := filepath.WalkDir(pkgDir, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -77,9 +80,12 @@ func TestCoreFari5AppHasZeroNexumImports(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WalkDir(%s): %v", pkgDir, err)
 		}
-		if parsedCount == 0 {
-			t.Fatalf("core package %s had zero non-test Go files", pkg)
+		if parsedCount > 0 {
+			checkedPkgs++
 		}
+	}
+	if checkedPkgs < 14 {
+		t.Fatalf("expected >= 14 sibling packages under wire/fari5app checked, got %d", checkedPkgs)
 	}
 }
 
@@ -998,7 +1004,7 @@ func TestNonTerminalRejectedFailedCancelledBundlesFailClosed(t *testing.T) {
 	}
 	evFail := eval.AdmittedEvent{
 		Seq: 1, Kind: eval.EventInput, TimestampMS: 1000,
-		Payload: eval.ChoiceVal("FailEvent", "FailStep", 1, eval.NamedValue{Name: "msg", Value: eval.StringVal("step_failed")}),
+		Payload: eval.ChoiceVal("FailEvent", "FailStep", 1, eval.NamedValue{Name: "msg", Value: eval.StringVal("SECRET_FAIL_PAYLOAD")}),
 	}
 	trFail, err := mFail.Step(evFail, nil)
 	if err != nil || !trFail.Accepted || trFail.Reply.Kind != eval.ReplyFailed {
@@ -1064,6 +1070,20 @@ func TestNonTerminalRejectedFailedCancelledBundlesFailClosed(t *testing.T) {
 				t.Fatalf("%s: FinalReplyKind got %q, want %q", tc.name, b.Terminal.FinalReplyKind, tc.wantKind)
 			}
 
+			raw, err := b.MarshalCanonicalJSON()
+			if err != nil {
+				t.Fatalf("%s: MarshalCanonicalJSON: %v", tc.name, err)
+			}
+			if tc.name == "failed_final_step" {
+				if b.Events[0].ReplyReason != "result_err" || b.Terminal.FinalReplyReason != "result_err" {
+					t.Fatalf("failed_final_step must sanitize reply reason to result_err, got event=%q terminal=%q",
+						b.Events[0].ReplyReason, b.Terminal.FinalReplyReason)
+				}
+				if bytes.Contains(raw, []byte("SECRET_FAIL_PAYLOAD")) {
+					t.Fatalf("public replay evidence JSON leaked raw failure payload SECRET_FAIL_PAYLOAD: %s", string(raw))
+				}
+			}
+
 			priv := &nexumbridge.PrivateReplayInputs{
 				Program:           tc.prog,
 				InitialCheckpoint: &tc.initCP,
@@ -1071,12 +1091,17 @@ func TestNonTerminalRejectedFailedCancelledBundlesFailClosed(t *testing.T) {
 				Events:            tc.events,
 				ReplayOptions:     &eval.ReplayOptions{Capabilities: capsMap},
 			}
+			if tc.name == "failed_final_step" {
+				nonTermRes, nonTermErr := nexumbridge.VerifyOfflineReplay(b, priv, false)
+				if nonTermErr != nil || nonTermRes.Status != nexumbridge.StatusVerified || nonTermRes.InitialAnchor != nexumbridge.AnchorGenesisInitialInput {
+					t.Fatalf("failed_final_step offline trace verification (requireTerminal=false) failed: res=%+v err=%v", nonTermRes, nonTermErr)
+				}
+			}
 			offRes, err := nexumbridge.VerifyOfflineReplay(b, priv, true)
 			if err == nil || offRes.Status != nexumbridge.StatusRejected || !errors.Is(err, nexumbridge.ErrProvisionalNotAuthorized) {
 				t.Fatalf("%s: VerifyOfflineReplay(requireTerminal=true) must reject with ErrProvisionalNotAuthorized, got status=%s err=%v", tc.name, offRes.Status, err)
 			}
 
-			raw, _ := b.MarshalCanonicalJSON()
 			handoff, pins, _, _, _ := makeSettledHandoffFixture(
 				t, goalID, "n2-"+tc.name, criteriaHash, acceptanceHash, methodHash, slot, raw, true, 1,
 			)

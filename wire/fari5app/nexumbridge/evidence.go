@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/eval"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
@@ -22,6 +24,11 @@ const (
 
 	replayEvidenceDigestDomain = "fari/nexum/replay-evidence/1"
 	executionIdentityDomain    = "fari/nexum/execution-identity/1"
+
+	// redactedFailedReplyReason is the fixed public reply_reason published whenever
+	// a transition returns eval.ReplyFailed, preventing raw private Err payloads
+	// (which eval renders via Value.String()) from leaking into public receipts.
+	redactedFailedReplyReason = "result_err"
 )
 
 // VerificationStatus classifies the outcome of offline replay and settled verification.
@@ -140,6 +147,11 @@ type ReplayEvidenceBundle struct {
 }
 
 // BuildOptions configures public replay-evidence bundle construction.
+//
+// InitialInput may only be supplied when initCP is an unmigrated genesis checkpoint
+// whose state equals eval.Init(prog, *InitialInput). For non-genesis (mid-run) or
+// migrated checkpoints, omit InitialInput so the bundle commits directly to
+// initial_checkpoint_state without asserting unverifiable genesis provenance.
 type BuildOptions struct {
 	MethodPolicyDigest string
 	InitialInput       *eval.Value
@@ -168,6 +180,16 @@ func ComputeExecutionIdentity(prog *ir.Program, pins ir.VersionPins, deps []ir.I
 	if prog == nil {
 		return ""
 	}
+	return computeExecutionIdentityFields(prog.ABI, prog.Edition, prog.Module, pins, prog.Profile, deps, initStateDigest)
+}
+
+func computeExecutionIdentityFields(
+	abi, edition, module string,
+	pins ir.VersionPins,
+	profile ir.Profile,
+	deps []ir.ImportPin,
+	initStateDigest string,
+) string {
 	sortedDeps := canonicalSortedImports(deps)
 	return nex.Hash(struct {
 		Domain          string         `json:"domain"`
@@ -180,11 +202,11 @@ func ComputeExecutionIdentity(prog *ir.Program, pins ir.VersionPins, deps []ir.I
 		InitStateDigest string         `json:"init_state_digest"`
 	}{
 		Domain:          executionIdentityDomain,
-		ABI:             prog.ABI,
-		Edition:         prog.Edition,
-		Module:          prog.Module,
+		ABI:             abi,
+		Edition:         edition,
+		Module:          module,
 		VersionPins:     pins,
-		CompilerProfile: prog.Profile,
+		CompilerProfile: profile,
 		Dependencies:    sortedDeps,
 		InitStateDigest: initStateDigest,
 	})
@@ -192,6 +214,7 @@ func ComputeExecutionIdentity(prog *ir.Program, pins ir.VersionPins, deps []ir.I
 
 // BuildReplayEvidenceBundle replays recorded events offline from initCP against prog and
 // produces a canonical fari.replay-evidence/1 receipt with private payloads redacted.
+// It performs zero live application effect execution.
 func BuildReplayEvidenceBundle(
 	prog *ir.Program,
 	initCP eval.Checkpoint,
@@ -204,9 +227,19 @@ func BuildReplayEvidenceBundle(
 	if vr, diags := ir.Verify(prog); diags.HasErrors() || !vr.Valid {
 		return nil, nil, fmt.Errorf("%w: invalid program: %s", ErrTamperedEvidence, diags.Error())
 	}
-	if opts.MethodPolicyDigest == "" {
+	if err := validateProgramPins(prog); err != nil {
+		return nil, nil, err
+	}
+	if strings.TrimSpace(opts.MethodPolicyDigest) == "" {
 		return nil, nil, fmt.Errorf("%w: empty method policy digest", ErrPolicyMismatch)
 	}
+	if opts.ControlledInputRef != "" && strings.TrimSpace(opts.ControlledInputRef) == "" {
+		return nil, nil, fmt.Errorf("%w: whitespace-only controlled_input_ref", ErrTamperedEvidence)
+	}
+	if initCP.State.Kind == "" {
+		return nil, nil, fmt.Errorf("%w: initial checkpoint state is empty", ErrTamperedEvidence)
+	}
+
 	sealedInit := initCP.Clone()
 	if sealedInit.CheckpointDigest == "" {
 		var err error
@@ -216,27 +249,48 @@ func BuildReplayEvidenceBundle(
 		}
 	}
 
+	pins := eval.ComputeVersionPins(prog)
+	effectiveInit, migrated, err := resolveInitialCheckpoint(prog, sealedInit, pins, opts.ReplayOptions)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if opts.InitialInput != nil {
+		if err := verifyInitialInputConsistency(prog, effectiveInit, *opts.InitialInput, opts.ReplayOptions, migrated); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	trace, mm, err := eval.Replay(prog, sealedInit, events, opts.ReplayOptions)
 	if err != nil {
 		return nil, nil, err
 	}
 	if mm != nil {
-		return nil, nil, fmt.Errorf("%w: %s", ErrTraceMismatch, mm.Error())
+		return nil, nil, fmt.Errorf("%w: %w", ErrTraceMismatch, mm)
+	}
+	if !isSHA256Hex(trace.TraceDigest) {
+		return nil, nil, fmt.Errorf("%w: replay produced missing or invalid trace_digest", ErrTraceMismatch)
+	}
+	if trace.InitialCheckpointHash != effectiveInit.CheckpointDigest {
+		return nil, nil, fmt.Errorf("%w: initial checkpoint hash mismatch (%s != %s)",
+			ErrPinMismatch, trace.InitialCheckpointHash, effectiveInit.CheckpointDigest)
 	}
 
-	pins := eval.ComputeVersionPins(prog)
 	deps := canonicalSortedImports(prog.Imports)
-	initStateDig := sealedInit.State.Digest()
+	initStateDig := effectiveInit.State.Digest()
 	execID := ComputeExecutionIdentity(prog, pins, deps, initStateDig)
 	methodHash := ComputeMethodHash(opts.MethodPolicyDigest)
 
 	initRefKind := "initial_checkpoint_state"
-	initVal := sealedInit.State
+	initVal := effectiveInit.State
 	if opts.InitialInput != nil {
 		initRefKind = "initial_input"
 		initVal = *opts.InitialInput
 	}
-	initRef := makeValueDigestRef(initRefKind, initVal, opts.ControlledInputRef)
+	initRef, err := makeValueDigestRef(initRefKind, initVal, opts.ControlledInputRef)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: initial input commitment failed: %v", ErrTamperedEvidence, err)
+	}
 
 	redactedEvents := make([]RedactedEventRecord, len(trace.Entries))
 	for i, entry := range trace.Entries {
@@ -245,13 +299,13 @@ func BuildReplayEvidenceBundle(
 		hasPayload := ev.Payload.Kind != ""
 		var pRef *EvidenceDigestRef
 		if hasPayload {
-			ref := makeValueDigestRef("event_payload", ev.Payload, "")
+			ref, refErr := makeValueDigestRef("event_payload", ev.Payload, "")
+			if refErr != nil {
+				return nil, nil, fmt.Errorf("%w: event %d payload commitment failed: %v", ErrTamperedEvidence, i, refErr)
+			}
 			pRef = &ref
 		}
-		var repDig string
-		if tr.Reply.Kind != eval.ReplyNone || tr.Reply.Value.Kind != "" {
-			repDig = valueDigest(tr.Reply.Value)
-		}
+		repKind, repReason, repDig := publicReplySummary(tr.Reply)
 		rejCode, rejReason := "", ""
 		if tr.Rejection != nil {
 			rejCode = string(tr.Rejection.Code)
@@ -271,8 +325,8 @@ func BuildReplayEvidenceBundle(
 			PayloadRef:         pRef,
 			Accepted:           tr.Accepted,
 			ResultStateDigest:  tr.StateDigest,
-			ReplyKind:          tr.Reply.Kind,
-			ReplyReason:        tr.Reply.Reason,
+			ReplyKind:          repKind,
+			ReplyReason:        repReason,
 			ReplyDigest:        repDig,
 			RejectionCode:      rejCode,
 			RejectionReason:    rejReason,
@@ -285,12 +339,7 @@ func BuildReplayEvidenceBundle(
 	var finalReplyReason string
 	var finalReplyDig string
 	if n := len(trace.Entries); n > 0 {
-		lastRep := trace.Entries[n-1].Transition.Reply
-		finalReplyKind = lastRep.Kind
-		finalReplyReason = lastRep.Reason
-		if lastRep.Kind != eval.ReplyNone || lastRep.Value.Kind != "" {
-			finalReplyDig = valueDigest(lastRep.Value)
-		}
+		finalReplyKind, finalReplyReason, finalReplyDig = publicReplySummary(trace.Entries[n-1].Transition.Reply)
 	}
 	lastAccepted := len(trace.Entries) > 0 && trace.Entries[len(trace.Entries)-1].Transition.Accepted
 	authoritative := !opts.ProvisionalPreview && lastAccepted && finalReplyKind == eval.ReplyTerminal
@@ -350,12 +399,33 @@ func computeBundleDigest(b *ReplayEvidenceBundle) string {
 	})
 }
 
+func publicReplyReason(rep eval.Reply) string {
+	if rep.Kind == eval.ReplyFailed {
+		return redactedFailedReplyReason
+	}
+	return rep.Reason
+}
+
+func publicReplySummary(rep eval.Reply) (eval.ReplyKind, string, string) {
+	var repDig string
+	if rep.Kind != eval.ReplyNone || rep.Value.Kind != "" {
+		repDig = valueDigest(rep.Value)
+	}
+	return rep.Kind, publicReplyReason(rep), repDig
+}
+
+func normalizeSHA256Pin(s string) string {
+	return strings.TrimPrefix(s, "sha256:")
+}
+
 func canonicalSortedImports(in []ir.ImportPin) []ir.ImportPin {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make([]ir.ImportPin, len(in))
 	for i, imp := range in {
+		imp.InterfaceDigest = normalizeSHA256Pin(imp.InterfaceDigest)
+		imp.SourceDigest = normalizeSHA256Pin(imp.SourceDigest)
 		imp.Span = ir.Span{}
 		out[i] = imp
 	}
@@ -371,20 +441,29 @@ func canonicalSortedImports(in []ir.ImportPin) []ir.ImportPin {
 	return out
 }
 
-func valueDigest(v eval.Value) string {
+func valueDigestAndSize(v eval.Value) (string, uint64, error) {
 	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", 0, err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), uint64(len(raw)), nil
+}
+
+func valueDigest(v eval.Value) string {
+	dig, _, err := valueDigestAndSize(v)
 	if err != nil {
 		sum := sha256.Sum256([]byte(v.Digest()))
 		return hex.EncodeToString(sum[:])
 	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return dig
 }
 
-func makeValueDigestRef(kind string, v eval.Value, controlledRef string) EvidenceDigestRef {
-	raw, _ := json.Marshal(v)
-	sum := sha256.Sum256(raw)
-	dig := hex.EncodeToString(sum[:])
+func makeValueDigestRef(kind string, v eval.Value, controlledRef string) (EvidenceDigestRef, error) {
+	dig, size, err := valueDigestAndSize(v)
+	if err != nil {
+		return EvidenceDigestRef{}, err
+	}
 	refURI := controlledRef
 	if refURI == "" {
 		refURI = "controlled://sha256/" + dig
@@ -392,10 +471,221 @@ func makeValueDigestRef(kind string, v eval.Value, controlledRef string) Evidenc
 	return EvidenceDigestRef{
 		Kind:        kind,
 		Digest:      dig,
-		ByteSize:    uint64(len(raw)),
+		ByteSize:    size,
 		Redacted:    true,
 		EvidenceRef: refURI,
+	}, nil
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
 	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func validateProgramPins(prog *ir.Program) error {
+	if prog == nil {
+		return fmt.Errorf("%w: program is nil", ErrMissingInput)
+	}
+	if prog.ABI != ir.ABI {
+		return fmt.Errorf("%w: unsupported ABI %q (expected %q)", ErrPinMismatch, prog.ABI, ir.ABI)
+	}
+	if prog.Edition != ir.Edition {
+		return fmt.Errorf("%w: missing or unsupported edition %q (expected %q)", ErrPinMismatch, prog.Edition, ir.Edition)
+	}
+	if strings.TrimSpace(prog.Module) == "" || prog.Module != strings.TrimSpace(prog.Module) {
+		return fmt.Errorf("%w: missing or malformed module pin %q", ErrPinMismatch, prog.Module)
+	}
+	if prog.StateMachine == nil {
+		return fmt.Errorf("%w: program %q does not declare a state_machine", ErrPinMismatch, prog.Module)
+	}
+	if strings.TrimSpace(prog.Profile.Name) == "" || prog.Profile.Name != strings.TrimSpace(prog.Profile.Name) {
+		return fmt.Errorf("%w: missing compiler profile name pin", ErrPinMismatch)
+	}
+	if prog.Profile.MaxLoopSteps == 0 || prog.Profile.MaxTypeNodes == 0 {
+		return fmt.Errorf("%w: compiler profile bounds must be positive", ErrPinMismatch)
+	}
+	if prog.Metadata != nil {
+		if sv, present := prog.Metadata["schema_version"]; present {
+			if strings.TrimSpace(sv) == "" || sv != strings.TrimSpace(sv) {
+				return fmt.Errorf("%w: empty or malformed schema_version pin %q", ErrPinMismatch, sv)
+			}
+		}
+	}
+	if prog.Source == nil || len(prog.Source.Bytes) == 0 {
+		return fmt.Errorf("%w: program missing source bytes", ErrPinMismatch)
+	}
+	if prog.Source.SHA256 != "" {
+		if !isSHA256Hex(prog.Source.SHA256) {
+			return fmt.Errorf("%w: malformed program source sha256 pin %q", ErrPinMismatch, prog.Source.SHA256)
+		}
+		if sha256Hex(prog.Source.Bytes) != prog.Source.SHA256 {
+			return fmt.Errorf("%w: program source bytes digest disagrees with source sha256 pin", ErrPinMismatch)
+		}
+	}
+	return validateDependencies(canonicalSortedImports(prog.Imports), false)
+}
+
+func validateDependencies(deps []ir.ImportPin, requireCanonical bool) error {
+	if len(deps) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(deps))
+	for i, imp := range deps {
+		if strings.TrimSpace(imp.Module) == "" || imp.Module != strings.TrimSpace(imp.Module) {
+			return fmt.Errorf("%w: dependency[%d] missing or malformed module name", ErrPinMismatch, i)
+		}
+		if _, dup := seen[imp.Module]; dup {
+			return fmt.Errorf("%w: duplicate dependency pin for module %q", ErrPinMismatch, imp.Module)
+		}
+		seen[imp.Module] = struct{}{}
+		if !isSHA256Hex(imp.InterfaceDigest) {
+			return fmt.Errorf("%w: dependency %q missing or malformed interface_digest pin", ErrPinMismatch, imp.Module)
+		}
+		if !isSHA256Hex(imp.SourceDigest) {
+			return fmt.Errorf("%w: dependency %q missing or malformed source_digest pin", ErrPinMismatch, imp.Module)
+		}
+		if requireCanonical && imp.Span != (ir.Span{}) {
+			return fmt.Errorf("%w: dependency %q carries non-zero source span in public bundle", ErrTamperedEvidence, imp.Module)
+		}
+	}
+	if requireCanonical {
+		canonical := canonicalSortedImports(deps)
+		if !reflect.DeepEqual(deps, canonical) {
+			return fmt.Errorf("%w: dependency pins are not in canonical sorted order", ErrPinMismatch)
+		}
+	}
+	return nil
+}
+
+func validateVersionPinsComplete(vp ir.VersionPins, label string) error {
+	if !isSHA256Hex(vp.SourceDigest) {
+		return fmt.Errorf("%w: %s missing or malformed source_digest pin", ErrPinMismatch, label)
+	}
+	if !isSHA256Hex(vp.InterfaceDigest) {
+		return fmt.Errorf("%w: %s missing or malformed interface_digest pin", ErrPinMismatch, label)
+	}
+	if !isSHA256Hex(vp.PlanDigest) {
+		return fmt.Errorf("%w: %s missing or malformed plan_digest pin", ErrPinMismatch, label)
+	}
+	if strings.TrimSpace(vp.SchemaVersion) == "" || vp.SchemaVersion != strings.TrimSpace(vp.SchemaVersion) {
+		return fmt.Errorf("%w: %s missing or malformed schema_version pin", ErrPinMismatch, label)
+	}
+	if strings.TrimSpace(vp.CompilerProfile) == "" || vp.CompilerProfile != strings.TrimSpace(vp.CompilerProfile) {
+		return fmt.Errorf("%w: %s missing or malformed compiler_profile pin", ErrPinMismatch, label)
+	}
+	return nil
+}
+
+func isGenesisCheckpoint(cp eval.Checkpoint) bool {
+	if cp.LastEvent != nil || len(cp.PendingTickets) > 0 || cp.NextOpSeq > 0 || len(cp.EffectCallsByName) > 0 {
+		return false
+	}
+	if cp.Counters["events_admitted"] > 0 || cp.Counters["events_rejected"] > 0 ||
+		cp.Counters["effect_calls"] > 0 || cp.Counters["reservations_held"] > 0 ||
+		cp.Counters["reservations_released"] > 0 {
+		return false
+	}
+	return true
+}
+
+func resolveInitialCheckpoint(
+	prog *ir.Program,
+	sealedInit eval.Checkpoint,
+	targetPins ir.VersionPins,
+	replayOpts *eval.ReplayOptions,
+) (eval.Checkpoint, bool, error) {
+	if sealedInit.Schema != eval.CheckpointSchemaVersion {
+		return eval.Checkpoint{}, false, fmt.Errorf("%w: unsupported checkpoint schema %q (expected %q)",
+			ErrPinMismatch, sealedInit.Schema, eval.CheckpointSchemaVersion)
+	}
+	if err := validateVersionPinsComplete(sealedInit.VersionPins, "initial_checkpoint"); err != nil {
+		return eval.Checkpoint{}, false, err
+	}
+	recomputed, err := eval.SealCheckpoint(sealedInit)
+	if err != nil {
+		return eval.Checkpoint{}, false, fmt.Errorf("%w: failed sealing checkpoint: %v", ErrTamperedEvidence, err)
+	}
+	if !isSHA256Hex(sealedInit.CheckpointDigest) || sealedInit.CheckpointDigest != recomputed.CheckpointDigest {
+		return eval.Checkpoint{}, false, fmt.Errorf("%w: initial checkpoint digest mismatch", ErrPinMismatch)
+	}
+
+	hasMigration := replayOpts != nil && replayOpts.Migration != nil
+	if sealedInit.VersionPins == targetPins {
+		if sealedInit.Module != prog.Module {
+			return eval.Checkpoint{}, false, fmt.Errorf("%w: initial checkpoint module %q != program module %q",
+				ErrPinMismatch, sealedInit.Module, prog.Module)
+		}
+		return sealedInit, false, nil
+	}
+	if !hasMigration {
+		return eval.Checkpoint{}, false, fmt.Errorf("%w: initial checkpoint version_pins mismatch without explicit migration", ErrPinMismatch)
+	}
+
+	mOpts := &eval.MachineOptions{
+		ReplayMode: true,
+		Migration:  replayOpts.Migration,
+	}
+	if replayOpts != nil {
+		mOpts.Limits = replayOpts.Limits
+		mOpts.Capabilities = replayOpts.Capabilities
+		mOpts.Authority = replayOpts.Authority
+	}
+	migratedMach, err := eval.Restore(prog, sealedInit, mOpts)
+	if err != nil {
+		return eval.Checkpoint{}, false, fmt.Errorf("%w: checkpoint migration restore failed: %w", ErrPinMismatch, err)
+	}
+	effectiveInit, err := migratedMach.Checkpoint()
+	if err != nil {
+		return eval.Checkpoint{}, false, fmt.Errorf("%w: migrated initial checkpoint failed: %v", ErrPinMismatch, err)
+	}
+	return effectiveInit, true, nil
+}
+
+func verifyInitialInputConsistency(
+	prog *ir.Program,
+	effectiveInit eval.Checkpoint,
+	input eval.Value,
+	replayOpts *eval.ReplayOptions,
+	migrated bool,
+) error {
+	if migrated || !isGenesisCheckpoint(effectiveInit) {
+		return fmt.Errorf("%w: initial_input can only be attested for an unmigrated genesis checkpoint; omit InitialInput to commit initial_checkpoint_state", ErrPinMismatch)
+	}
+	if input.Kind == "" {
+		return fmt.Errorf("%w: initial_input has empty kind", ErrPinMismatch)
+	}
+	mOpts := &eval.MachineOptions{
+		InitialEpoch: effectiveInit.Epoch,
+		ClockMS:      effectiveInit.ClockMS,
+		ReplayMode:   true,
+	}
+	if replayOpts != nil {
+		mOpts.Limits = replayOpts.Limits
+		mOpts.Capabilities = replayOpts.Capabilities
+		mOpts.Authority = replayOpts.Authority
+	}
+	mach, err := eval.Init(prog, input.Clone(), mOpts)
+	if err != nil {
+		return fmt.Errorf("%w: initial_input invalid for program init: %w", ErrPinMismatch, err)
+	}
+	if mach.State().Digest() != effectiveInit.State.Digest() {
+		return fmt.Errorf("%w: initial_input state digest %s disagrees with genesis checkpoint state digest %s",
+			ErrPinMismatch, mach.State().Digest(), effectiveInit.State.Digest())
+	}
+	return nil
 }
 
 func summarizePendingTickets(tickets []eval.PendingTicket) []PendingEffectSummary {
