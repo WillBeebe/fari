@@ -34,6 +34,9 @@ func TestApplicationPinsAndDisjointABIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if bytes.Contains(appJSON, []byte("uses_million8")) || bytes.Contains(appJSON, []byte("million8_schemas")) {
+		t.Fatalf("fari.application/1 descriptor unexpectedly includes Million8 fields:\n%s", appJSON)
+	}
 
 	root := fstest.MapFS{
 		appID + ".json": {Data: appJSON},
@@ -269,5 +272,173 @@ func TestApplicationTransitiveAndSourcePins(t *testing.T) {
 	srcPinRoot[leafID+".fari"] = &fstest.MapFile{Data: append([]byte("# comment edits source digest\n"), leafSrc...)}
 	if _, err := LoadApplication(srcPinRoot, "example.org/apps/consumer", pMidIface.Pin); err == nil {
 		t.Fatal("LoadApplication must fail when source-pinned dependency source changes")
+	}
+}
+
+func TestApplicationV2PinsAndMixedGraph(t *testing.T) {
+	const wordToolsID = "example.org/apps/word_tools"
+	wtSrc, err := os.ReadFile("../../fari5app/examples/word_tools.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtRes, diags := frontend.Compile(wordToolsID+".fari", wtSrc)
+	if diags.HasErrors() || wtRes == nil || wtRes.Program == nil {
+		t.Fatalf("frontend.Compile word_tools.fari failed: %s", diags.Error())
+	}
+	wtIface, err := DescribeApplication(wordToolsID, wtRes.Program)
+	if err != nil {
+		t.Fatalf("DescribeApplication word_tools failed: %v", err)
+	}
+	if wtIface.ABI != ApplicationABI2 || wtIface.Explain.ABI != ApplicationABI2 || !wtIface.Explain.Work.UsesMillion8 {
+		t.Fatalf("expected fari.application/2 descriptor for word_tools, got abi=%q explain=%+v", wtIface.ABI, wtIface.Explain)
+	}
+	if strings.Join(wtIface.Explain.Million8Schemas, ",") != "AudioCausal1,Raw" {
+		t.Fatalf("unexpected million8_schemas for word_tools: %v", wtIface.Explain.Million8Schemas)
+	}
+	wtJSON, err := json.MarshalIndent(wtIface, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := fstest.MapFS{
+		wordToolsID + ".json": {Data: wtJSON},
+		wordToolsID + ".fari": {Data: wtSrc},
+	}
+
+	loaded, err := LoadApplication(root, "example.org/apps/consumer", wtIface.Pin)
+	if err != nil {
+		t.Fatalf("LoadApplication word_tools failed: %v", err)
+	}
+	if loaded.EffectiveABI() != ApplicationABI2 {
+		t.Fatalf("loaded EffectiveABI = %q, want %q", loaded.EffectiveABI(), ApplicationABI2)
+	}
+	if verified, err := VerifyApplicationInterface(root, "example.org/apps/consumer", wtIface.Pin); err != nil || verified.ABI != ApplicationABI2 {
+		t.Fatalf("VerifyApplicationInterface word_tools failed: iface=%+v err=%v", verified, err)
+	}
+
+	// Comment-only edit preserves fari.application/2 interface pin.
+	root[wordToolsID+".fari"] = &fstest.MapFile{Data: append([]byte("# interface-preserving comment\n"), wtSrc...)}
+	if _, err := LoadApplication(root, "example.org/apps/consumer", wtIface.Pin); err != nil {
+		t.Fatalf("comment edit invalidated fari.application/2 pin: %v", err)
+	}
+
+	// Schema drift and ABI-downgrading edits MUST fail closed.
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{"schema_drift", "Million8<AudioCausal1>", "Million8<SpectralCenteredV1>"},
+		{"return_type_drift", "-> UInt32\n  bin_value", "-> UInt64\n  bin_value"},
+	} {
+		bad := bytes.Replace(wtSrc, []byte(tc.from), []byte(tc.to), 1)
+		if bytes.Equal(bad, wtSrc) {
+			t.Fatalf("failed to mutate %s", tc.name)
+		}
+		root[wordToolsID+".fari"] = &fstest.MapFile{Data: bad}
+		if _, err := LoadApplication(root, "example.org/apps/consumer", wtIface.Pin); err == nil {
+			t.Fatalf("expected failure on %s", tc.name)
+		}
+	}
+	root[wordToolsID+".fari"] = &fstest.MapFile{Data: wtSrc}
+
+	// Tampered descriptor metadata (ABI downgrade, missing uses_million8, bogus schema) MUST fail.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ApplicationInterface)
+	}{
+		{"abi_downgrade_to_v1", func(a *ApplicationInterface) { a.ABI = ApplicationABI }},
+		{"explain_abi_mismatch", func(a *ApplicationInterface) { a.Explain.ABI = ApplicationABI }},
+		{"missing_uses_million8", func(a *ApplicationInterface) { a.Explain.Work.UsesMillion8 = false }},
+		{"unknown_schema", func(a *ApplicationInterface) { a.Explain.Million8Schemas = []string{"AudioCausal1", "BogusSchema9"} }},
+		{"unsorted_schemas", func(a *ApplicationInterface) { a.Explain.Million8Schemas = []string{"Raw", "AudioCausal1"} }},
+	} {
+		var tampered ApplicationInterface
+		_ = json.Unmarshal(wtJSON, &tampered)
+		tc.mutate(&tampered)
+		badJSON, _ := json.Marshal(tampered)
+		root[wordToolsID+".json"] = &fstest.MapFile{Data: badJSON}
+		if _, err := VerifyApplicationInterface(root, "example.org/apps/consumer", wtIface.Pin); err == nil {
+			t.Fatalf("VerifyApplicationInterface accepted tampered descriptor %s", tc.name)
+		}
+		if _, err := LoadApplication(root, "example.org/apps/consumer", wtIface.Pin); err == nil {
+			t.Fatalf("LoadApplication accepted tampered descriptor %s", tc.name)
+		}
+	}
+	root[wordToolsID+".json"] = &fstest.MapFile{Data: wtJSON}
+
+	// Cross-ABI substitution between fari.conversation/2 and fari.application/2 MUST fail.
+	avSrc, err := os.ReadFile("../../../examples/fari5/av_check.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	avProg, err := fari5.Compile(avSrc, "av_check.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const convV2ID = "example.org/media/av_check"
+	convV2Iface, err := DescribeConversation(convV2ID, avProg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convV2JSON, _ := json.Marshal(convV2Iface)
+	crossRoot := fstest.MapFS{
+		wordToolsID + ".json": {Data: wtJSON},
+		wordToolsID + ".fari": {Data: wtSrc},
+		convV2ID + ".json":    {Data: convV2JSON},
+		convV2ID + ".fari":    {Data: avSrc},
+	}
+	if _, err := LoadApplication(crossRoot, "example.org/apps/consumer", convV2Iface.Pin); err == nil {
+		t.Fatal("LoadApplication must reject fari.conversation/2 descriptor")
+	}
+	if _, err := LoadConversation(crossRoot, "example.org/apps/consumer", wtIface.Pin, core.NewDeclInterfaceCache()); err == nil {
+		t.Fatal("LoadConversation must reject fari.application/2 descriptor")
+	}
+
+	// Transitive mixed graph: v1 leaf + v2 mid imported by consumer.
+	v1LeafID := "example.org/apps/v1_leaf"
+	v1LeafSrc := []byte("fari 5\nexport application v1_leaf\nexport pure fn leaf_ok(x: Int64) -> Int64\n  x + 1\nend\n")
+	v1LeafRes, v1Diags := frontend.Compile(v1LeafID+".fari", v1LeafSrc)
+	if v1Diags.HasErrors() {
+		t.Fatalf("compile v1 leaf: %s", v1Diags.Error())
+	}
+	v1LeafIface, err := DescribeApplication(v1LeafID, v1LeafRes.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1LeafIface.ABI != ApplicationABI {
+		t.Fatalf("v1 leaf ABI = %q, want %q", v1LeafIface.ABI, ApplicationABI)
+	}
+	v1LeafJSON, _ := json.MarshalIndent(v1LeafIface, "", "  ")
+
+	v2MidID := "example.org/apps/v2_mid"
+	v2MidSrc := []byte("fari 5\nexport application v2_mid\n" +
+		"import \"" + v1LeafID + "\" interface \"sha256:" + v1LeafIface.Pin.Digest + "\"\n" +
+		"import \"" + wordToolsID + "\" interface \"sha256:" + wtIface.Pin.Digest + "\"\n" +
+		"export pure fn mid_id() -> Result<MillionID, Unit>\n  million_id(7u32)\nend\n")
+	v2MidRes, v2Diags := frontend.Compile(v2MidID+".fari", v2MidSrc)
+	if v2Diags.HasErrors() {
+		t.Fatalf("compile v2 mid: %s", v2Diags.Error())
+	}
+	v2MidIface, err := DescribeApplication(v2MidID, v2MidRes.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2MidIface.ABI != ApplicationABI2 || len(v2MidIface.Imports) != 2 {
+		t.Fatalf("unexpected v2 mid interface: %+v", v2MidIface)
+	}
+	v2MidJSON, _ := json.MarshalIndent(v2MidIface, "", "  ")
+
+	mixedRoot := fstest.MapFS{
+		wordToolsID + ".json": {Data: wtJSON},
+		wordToolsID + ".fari": {Data: wtSrc},
+		v1LeafID + ".json":    {Data: v1LeafJSON},
+		v1LeafID + ".fari":    {Data: v1LeafSrc},
+		v2MidID + ".json":     {Data: v2MidJSON},
+		v2MidID + ".fari":     {Data: v2MidSrc},
+	}
+	if _, err := LoadApplication(mixedRoot, "example.org/apps/top", v2MidIface.Pin); err != nil {
+		t.Fatalf("LoadApplication mixed v1/v2 graph failed: %v", err)
+	}
+	if _, err := VerifyApplicationInterface(mixedRoot, "example.org/apps/top", v2MidIface.Pin); err != nil {
+		t.Fatalf("VerifyApplicationInterface mixed v1/v2 graph failed: %v", err)
 	}
 }

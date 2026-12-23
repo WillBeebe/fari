@@ -11,14 +11,22 @@ import (
 
 	"github.com/WillBeebe/fari/wire/fari5app/frontend"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/million8cat"
 )
 
-// ApplicationABI identifies exported Fari 5 Application Profile modules.
-// It is strictly disjoint from fari.conversation/1 and pure fari.go_library/1 modules.
+// ApplicationABI identifies exported Fari 5 Application Profile v1 modules.
+// It is strictly disjoint from fari.conversation/1, fari.conversation/2, and pure fari.go_library/1 modules.
 const ApplicationABI = ir.ABI
 
+// ApplicationABI2 identifies exported Fari 5 Application Profile v2 modules with native Million8 support.
+const ApplicationABI2 = ir.ABI2
+
+func isSupportedApplicationABI(abi string) bool {
+	return abi == ApplicationABI || abi == ApplicationABI2
+}
+
 // ApplicationInterface describes a verified, content-addressed fari.application/1
-// provider without leaking implementation bodies or filesystem paths.
+// or fari.application/2 provider without leaking implementation bodies or filesystem paths.
 type ApplicationInterface struct {
 	ABI string `json:"abi"`
 	Pin
@@ -31,13 +39,18 @@ type ApplicationInterface struct {
 	Explain         ir.ExplainReport `json:"explain"`
 }
 
-// DescribeApplication verifies p and builds its canonical fari.application/1 descriptor.
+// DescribeApplication verifies p and builds its canonical fari.application/1 or
+// fari.application/2 descriptor using p.EffectiveABI() without altering v1 descriptors.
 func DescribeApplication(id string, p *ir.Program) (ApplicationInterface, error) {
 	if !validPath(id) || p == nil {
 		return ApplicationInterface{}, fmt.Errorf("invalid application module %q", id)
 	}
-	if p.ABI != "" && p.ABI != ApplicationABI {
+	if p.ABI != "" && !isSupportedApplicationABI(p.ABI) {
 		return ApplicationInterface{}, fmt.Errorf("incompatible application ABI %q for %q", p.ABI, id)
+	}
+	effABI := p.EffectiveABI()
+	if p.ABI == ApplicationABI2 && effABI != ApplicationABI2 {
+		return ApplicationInterface{}, fmt.Errorf("incompatible application ABI %q for %q (expected %q)", p.ABI, id, effABI)
 	}
 	vr, diags := ir.Verify(p)
 	if diags.HasErrors() || vr == nil || !vr.Valid {
@@ -48,12 +61,12 @@ func DescribeApplication(id string, p *ir.Program) (ApplicationInterface, error)
 		return ApplicationInterface{}, fmt.Errorf("explain application %q: %w", id, err)
 	}
 	normExp := *exp
-	normExp.ABI = ApplicationABI
+	normExp.ABI = effABI
 	normExp.Imports = normalizeAppImports(exp.Imports)
 	imports := normalizeAppImports(p.Imports)
 
 	return ApplicationInterface{
-		ABI:             ApplicationABI,
+		ABI:             effABI,
 		Pin:             Pin{Module: id, Digest: vr.InterfaceDigest},
 		SourceDigest:    vr.SourceDigest,
 		CanonicalSource: exp.CanonicalSourceDigest,
@@ -158,8 +171,8 @@ func readAndCheckAppDescriptor(root fs.FS, pin Pin) (ApplicationInterface, error
 	if err := l.readDescriptor(pin.Module, &iface); err != nil {
 		return ApplicationInterface{}, err
 	}
-	if iface.ABI != ApplicationABI {
-		return ApplicationInterface{}, fmt.Errorf("incompatible application ABI %q for %q (want %q)", iface.ABI, pin.Module, ApplicationABI)
+	if !isSupportedApplicationABI(iface.ABI) {
+		return ApplicationInterface{}, fmt.Errorf("incompatible application ABI %q for %q (want %q or %q)", iface.ABI, pin.Module, ApplicationABI, ApplicationABI2)
 	}
 	if iface.Pin != pin || !hexDigest.MatchString(iface.SourceDigest) || !hexDigest.MatchString(iface.CanonicalSource) || !hexDigest.MatchString(iface.PlanDigest) {
 		return ApplicationInterface{}, fmt.Errorf("application interface mismatch for %q", pin.Module)
@@ -167,7 +180,7 @@ func readAndCheckAppDescriptor(root fs.FS, pin Pin) (ApplicationInterface, error
 	if iface.ProfileDigest != digest(iface.Profile) {
 		return ApplicationInterface{}, fmt.Errorf("application profile digest mismatch for %q", pin.Module)
 	}
-	if iface.Explain.ABI != ApplicationABI ||
+	if iface.Explain.ABI != iface.ABI ||
 		iface.Explain.Module == "" ||
 		iface.Explain.InterfaceDigest != pin.Digest ||
 		iface.Explain.PlanDigest != iface.PlanDigest ||
@@ -175,6 +188,24 @@ func readAndCheckAppDescriptor(root fs.FS, pin Pin) (ApplicationInterface, error
 		iface.Explain.CanonicalSourceDigest != iface.CanonicalSource ||
 		!appImportsEqual(iface.Imports, iface.Explain.Imports) {
 		return ApplicationInterface{}, fmt.Errorf("inconsistent application explain metadata for %q", pin.Module)
+	}
+	switch iface.ABI {
+	case ApplicationABI:
+		if iface.Explain.Work.UsesMillion8 || len(iface.Explain.Million8Schemas) > 0 {
+			return ApplicationInterface{}, fmt.Errorf("application %q declares %s with Million8 metadata", pin.Module, iface.ABI)
+		}
+	case ApplicationABI2:
+		if !iface.Explain.Work.UsesMillion8 {
+			return ApplicationInterface{}, fmt.Errorf("application %q declares %s without uses_million8 metadata", pin.Module, iface.ABI)
+		}
+		for i, schema := range iface.Explain.Million8Schemas {
+			if i > 0 && iface.Explain.Million8Schemas[i-1] >= schema {
+				return ApplicationInterface{}, fmt.Errorf("application %q has unsorted or duplicate Million8 schema %q", pin.Module, schema)
+			}
+			if _, ok := million8cat.LookupSchema(schema); !ok {
+				return ApplicationInterface{}, fmt.Errorf("application %q references unknown Million8 schema %q", pin.Module, schema)
+			}
+		}
 	}
 	seen := make(map[string]bool, len(iface.Imports))
 	for _, imp := range iface.Imports {
@@ -266,6 +297,8 @@ func (al *appLoader) loadRecursive(importer string, pin Pin, expectedSource stri
 	}
 	if checked.ABI != iface.ABI || checked.Pin != pin || checked.ProfileDigest != iface.ProfileDigest ||
 		checked.Explain.Module != iface.Explain.Module ||
+		checked.Explain.Work.UsesMillion8 != iface.Explain.Work.UsesMillion8 ||
+		!slices.Equal(checked.Explain.Million8Schemas, iface.Explain.Million8Schemas) ||
 		!reflect.DeepEqual(checked.Profile, iface.Profile) ||
 		!appImportsEqual(checked.Imports, iface.Imports) ||
 		!maps.Equal(checked.Explain.TypeBounds, iface.Explain.TypeBounds) ||

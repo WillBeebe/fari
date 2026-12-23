@@ -416,11 +416,19 @@ func command(args []string) (err error) {
 				rep = &cp
 			}
 			if jsonOut {
-				data, err := json.MarshalIndent(rep, "", "  ")
+				var data []byte
+				if rep.Work.UsesMillion8 {
+					data, err = formatMillion8AppExplainJSON(rep)
+				} else {
+					data, err = json.MarshalIndent(rep, "", "  ")
+					if err == nil {
+						data = append(data, '\n')
+					}
+				}
 				if err != nil {
 					return err
 				}
-				_, err = os.Stdout.Write(append(data, '\n'))
+				_, err = os.Stdout.Write(data)
 				return err
 			}
 			_, err = io.WriteString(os.Stdout, formatAppExplain(rep))
@@ -610,14 +618,23 @@ func command(args []string) (err error) {
 		return writeCodeOutput(output, ".js", generated, 0600)
 	case "explain":
 		var rep spec.ExplainReport
+		var m8Prog *fari5.Program
 		if linked != nil {
 			rep = linked.Explain
+			if fari5.IsFari5(src) {
+				if p, err := fari5.Compile(src, file); err == nil && p.Contract().IsMillion8() {
+					m8Prog = p
+				}
+			}
 		} else if fari5.IsFari5(src) {
 			p, err := fari5.Compile(src, file)
 			if err != nil {
 				return fmt.Errorf("%s: %w", file, err)
 			}
 			rep = p.Explain()
+			if p.Contract().IsMillion8() {
+				m8Prog = p
+			}
 		} else if syntax.IsFari4(src) {
 			rep, err = fari4.Explain(src, file, spec.DefaultProfile())
 			if err != nil {
@@ -628,6 +645,17 @@ func command(args []string) (err error) {
 				return fmt.Errorf("%s: %w", file, err)
 			}
 			rep = fari4.ExplainLegacy(src, file)
+		}
+		if m8Prog != nil {
+			enrichMillion8ConversationExplain(m8Prog, &rep)
+			if jsonOut {
+				data, err := formatMillion8ConversationExplainJSON(m8Prog, rep)
+				if err != nil {
+					return err
+				}
+				_, err = os.Stdout.Write(data)
+				return err
+			}
 		}
 		if jsonOut {
 			data, err := fari4.FormatExplainJSON(rep)

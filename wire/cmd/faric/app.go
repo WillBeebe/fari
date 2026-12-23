@@ -1096,6 +1096,21 @@ func formatAppExplain(rep *ir.ExplainReport) string {
 	if len(rep.Checkpoints) > 0 {
 		fmt.Fprintf(&b, "checkpoints: %d\n", len(rep.Checkpoints))
 	}
+	if m8 := buildAppMillion8Explain(rep); m8 != nil {
+		fmt.Fprintf(&b, "uses_million8: %t\n", m8.UsesMillion8)
+		fmt.Fprintf(&b, "million8_word_bytes: %d\n", m8.WordBytes)
+		fmt.Fprintf(&b, "million8_max_id: %d\n", m8.MaxID)
+		if len(m8.Schemas) > 0 {
+			fmt.Fprintf(&b, "million8_schemas:\n")
+			for _, s := range m8.Schemas {
+				fmt.Fprintf(&b, "  %s: domain=%d family=%s schema_digest=%s bundle_digest=%s words=%d..%d timing=%s lookahead=%d rounding=%s\n",
+					s.ID, s.Domain, s.Family, s.SchemaDigest, s.BundleDigest, s.MinWords, s.MaxWords, s.Timing, s.LookaheadFrames, s.Rounding)
+			}
+		}
+		fmt.Fprintf(&b, "backend_support: supported=%s unsupported=%s\n",
+			strings.Join(m8.BackendSupport.Supported, ","),
+			strings.Join(m8.BackendSupport.Unsupported, ","))
+	}
 	return b.String()
 }
 

@@ -99,7 +99,10 @@ func differential(stdout io.Writer) (err error) {
 	if err := media(out); err != nil {
 		return err
 	}
-	if err := runGo(out, "test", "-mod=readonly", "-count=1", "./cmd/observation-replay", "./internal/observation", "./cmd/faridiff",
+	if err := million8Checks(".", out); err != nil {
+		return err
+	}
+	if err := runGo(out, "test", "-mod=readonly", "-count=1", "./million8cat", "./cmd/observation-replay", "./internal/observation", "./cmd/faridiff",
 		"./fari4/coordinator/...", "./fari4/media/...", "./fari5/...", "./cmd/media-eval", "./fari4/modules"); err != nil {
 		return err
 	}
@@ -108,4 +111,173 @@ func differential(stdout io.Writer) (err error) {
 		return err
 	}
 	return runGo(out, "run", "-mod=readonly", "./cmd/faridiff", "-generator", o.generator, "-seed", o.seed, "-budget", o.budget, "-out", filepath.Join(dir, "witness"))
+}
+
+var million8VetPkgs = []string{
+	"./million8cat",
+	"./fari5",
+	"./fari5/plan",
+	"./fari5/runtime",
+	"./fari4/modules",
+	"./fari5app/ir",
+	"./fari5app/frontend",
+	"./fari5app/caps",
+	"./fari5app/eval",
+	"./fari5app/emitgo",
+	"./fari5app/emitjs",
+	"./fari5app/emitpy",
+	"./fari5app/emitotp",
+	"./fari5app/examples",
+	"./cmd/faric",
+	"./cmd/faricheck",
+}
+
+var million8Suites = []suite{
+	{
+		pkg:  "./million8cat",
+		race: true,
+		required: []string{
+			"TestCatalogSchemasAndImmutability",
+			"TestLegacyBundlePinParity",
+			"TestValidParentJoinMatrix",
+			"TestResolveAndExtractBandBin",
+			"TestResolveAndExtractFeature",
+			"TestResolveAndExtractTile",
+			"TestConstantsAndByteCodecPin",
+			"TestGoldenVectors",
+			"TestAllOneMillionIDsAcrossAllLanes",
+			"TestReservedIDsAndMalformedInputsRejected",
+			"TestPackWordsAndUnpackWords",
+			"TestBundleDigest",
+			"TestPaddedWindowWords",
+			"TestByteWindowFramingAndTrailingZeros",
+			"TestDecodeByteWindowRejectsInvalidWindows",
+			"TestParseRoutingRouteText",
+			"TestCaptionRecordEncodeAndParse",
+		},
+	},
+	{
+		pkg:     "./fari5",
+		pattern: "TestMillion8",
+		required: []string{
+			"TestMillion8ParseAndFormatIdempotent",
+			"TestMillion8CompileContractExplainAndDigests",
+			"TestMillion8ExactPackedByteBudget",
+			"TestMillion8UniqueJoinForeignClockAndLegacySchemas",
+			"TestMillion8CodegenGoAndErlang",
+			"TestMillion8ReferenceInterpreterRFC7Cases",
+			"TestMillion8DiagnosticsSpanAccurate",
+			"TestMillion8NoForbiddenImports",
+		},
+	},
+	{
+		pkg:     "./fari5/runtime",
+		race:    true,
+		pattern: "TestReplay8JSONTrace|TestConcurrentAndInterleavedOrderInvariance|TestInterruptionRecoveryDeadlineAndRaceCancellation|TestObserve8ValidationQuotasAndRecording|TestAllZeroWordIsNotGap|TestUniqueOverlapAndUncertainClockWatermark|TestUnusedLaneReservedIDsEventQuotaAndImmutability",
+		required: []string{
+			"TestReplay8JSONTrace",
+			"TestConcurrentAndInterleavedOrderInvariance",
+			"TestInterruptionRecoveryDeadlineAndRaceCancellation",
+			"TestObserve8ValidationQuotasAndRecording",
+			"TestAllZeroWordIsNotGap",
+			"TestUniqueOverlapAndUncertainClockWatermark",
+			"TestUnusedLaneReservedIDsEventQuotaAndImmutability",
+		},
+	},
+	{
+		pkg:     "./fari4/modules",
+		race:    true,
+		pattern: "TestConversationPinsAndCache|TestConversationV2PinsAndWarmCacheDrift|TestApplicationPinsAndDisjointABIs|TestApplicationV2PinsAndMixedGraph",
+		required: []string{
+			"TestConversationPinsAndCache",
+			"TestConversationV2PinsAndWarmCacheDrift",
+			"TestApplicationPinsAndDisjointABIs",
+			"TestApplicationV2PinsAndMixedGraph",
+		},
+	},
+	{
+		pkg:     "./fari5app/ir",
+		pattern: "TestMillion8|TestEffectiveABIAndDigestSensitivity",
+		required: []string{
+			"TestMillion8TypesEqualityAndSchemaInvariance",
+			"TestMillion8ConstLiteralValidation",
+			"TestMillion8AllOpsValidAndJSONRoundTrip",
+			"TestMillion8StaticBoundsAndTypeDiagnostics",
+			"TestMillion8RejectJSONEncodeDecode",
+			"TestEffectiveABIAndDigestSensitivity",
+			"TestMillion8IRNoForbiddenImports",
+		},
+	},
+	{
+		pkg:     "./fari5app/frontend",
+		pattern: "TestMillion8Frontend",
+		required: []string{
+			"TestMillion8FrontendEndToEndAndFormatterIdempotent",
+			"TestMillion8FrontendLiteralValidation",
+			"TestMillion8FrontendSchemaInvariance",
+			"TestMillion8FrontendStaticBoundsDiagnostics",
+			"TestMillion8FrontendRejectsJSONEncodeDecode",
+			"TestMillion8FrontendShadowingUserFunctionsPreservesV1",
+			"TestMillion8FrontendEffectiveABIIffUsed",
+			"TestMillion8FrontendNoForbiddenImports",
+		},
+	},
+	{
+		pkg:     "./fari5app/caps",
+		pattern: "TestMillion8TargetAdmissionsAndRejections",
+		required: []string{
+			"TestMillion8TargetAdmissionsAndRejections",
+		},
+	},
+	{
+		pkg:     "./fari5app/eval",
+		pattern: "TestMillion8Eval",
+		required: []string{
+			"TestMillion8EvalFullOpsAndRoundTrips",
+			"TestMillion8EvalRejectsInvalidInputsAndTile144WithoutPanic",
+		},
+	},
+	{
+		pkg:     "./fari5app/emitgo",
+		pattern: "TestEmitGoPreservesV1CleanlyWithoutMillion8Runtime|TestWordToolsExampleParityEvalAndCompiledGo|TestEmitGoMillion8AllOpsTile144AndRepeatSwapParity",
+		required: []string{
+			"TestEmitGoPreservesV1CleanlyWithoutMillion8Runtime",
+			"TestWordToolsExampleParityEvalAndCompiledGo",
+			"TestEmitGoMillion8AllOpsTile144AndRepeatSwapParity",
+		},
+	},
+	{
+		pkg:     "./fari5app/emitjs",
+		pattern: "TestEmitJSRejectsMillion8FailClosed",
+		required: []string{
+			"TestEmitJSRejectsMillion8FailClosed",
+		},
+	},
+	{
+		pkg:     "./fari5app/emitpy",
+		pattern: "TestEmitPyRejectsMillion8FailClosed",
+		required: []string{
+			"TestEmitPyRejectsMillion8FailClosed",
+		},
+	},
+	{
+		pkg:     "./fari5app/emitotp",
+		pattern: "TestEmitOTPRejectsMillion8FailClosed",
+		required: []string{
+			"TestEmitOTPRejectsMillion8FailClosed",
+		},
+	},
+	{
+		pkg:     "./cmd/faric",
+		pattern: "TestMillion8ConversationCLI|TestMillion8WordToolsAppCLI|TestOfflineDecisionCompiler",
+		required: []string{
+			"TestMillion8ConversationCLI",
+			"TestMillion8WordToolsAppCLI",
+			"TestOfflineDecisionCompiler",
+		},
+	},
+}
+
+func million8Checks(dir string, out io.Writer) error {
+	return runMediaSuites(dir, out, million8Suites, million8VetPkgs)
 }
