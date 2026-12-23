@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -232,11 +233,141 @@ func castNumericUint(v Value, kind ir.TypeKind, span ir.Span) (Value, error) {
 	}
 }
 
+// checkedOutput returns the bounded type and error type of a collection or text op whose
+// declared output is Result<T, E>, or nil when the output is plain.
+func checkedOutput(prog *ir.Program, e *ir.Expr) (okT, errT *ir.Type) {
+	rt := resolveTypeShallow(prog, e.Type)
+	if rt == nil || rt.Kind != ir.TypeResult {
+		return nil, nil
+	}
+	return resolveTypeShallow(prog, rt.Elem), rt.Err
+}
+
+// splitPartMax is the longest part a str_split with a Result output accepts, or 0 for no limit.
+func splitPartMax(prog *ir.Program, e *ir.Expr) uint64 {
+	okT, _ := checkedOutput(prog, e)
+	if okT == nil {
+		return 0
+	}
+	if el := resolveTypeShallow(prog, okT.Elem); el != nil && el.Kind == ir.TypeUtf8 {
+		return el.Max
+	}
+	return 0
+}
+
+// boundsErrExpr builds the E value a checked op reports, following the reference
+// evaluator's defaults. The Go engine evaluates it and the client emits it, so they agree.
+func boundsErrExpr(prog *ir.Program, errT *ir.Type, op string, sp ir.Span) *ir.Expr {
+	fields := func(decls []ir.FieldDecl) []ir.FieldInit {
+		inits := make([]ir.FieldInit, len(decls))
+		for i, f := range decls {
+			inits[i] = ir.FieldInit{Name: f.Name, Value: boundsErrExpr(prog, f.Type, op, sp), Span: sp}
+		}
+		return inits
+	}
+	rt := resolveTypeShallow(prog, errT)
+	if rt != nil {
+		switch rt.Kind {
+		case ir.TypeBool:
+			return ir.EBool(false, sp)
+		case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64:
+			return ir.EInt(-1, errT, sp)
+		case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
+			return ir.EUInt(1, errT, sp)
+		case ir.TypeUtf8, ir.TypeBytes:
+			msg := fmt.Sprintf("%s out of bounds", op)
+			if rt.Max > 0 && uint64(len(msg)) > rt.Max {
+				msg = msg[:rt.Max]
+			}
+			if uint64(len(msg)) < rt.Min {
+				msg += strings.Repeat(" ", int(rt.Min)-len(msg))
+			}
+			if rt.Kind == ir.TypeBytes {
+				return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstBytes, BytesVal: []byte(msg), Type: errT, Span: sp}
+			}
+			return ir.EStr(msg, rt.Max, sp)
+		case ir.TypeRecord:
+			return &ir.Expr{Kind: ir.ExprRecord, TypeName: rt.Name, Fields: fields(rt.Fields), Type: errT, Span: sp}
+		case ir.TypeChoice:
+			if len(rt.Variants) > 0 {
+				v := rt.Variants[0]
+				return &ir.Expr{Kind: ir.ExprChoice, TypeName: rt.Name, Variant: v.Name, Fields: fields(v.Fields), Type: errT, Span: sp}
+			}
+		}
+	}
+	return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Type: errT, Span: sp}
+}
+
+// opName is the collection or text op e performs, as named in its messages.
+func opName(e *ir.Expr) string {
+	if e.Kind == ir.ExprStringOp {
+		return string(e.StringOp)
+	}
+	return string(e.CollOp)
+}
+
+// boundedOut wraps the collection or text an op produced in its declared Result, if it has one.
+func (ev *Evaluator) boundedOut(e *ir.Expr, out Value) (Value, error) {
+	okT, _ := checkedOutput(ev.prog, e)
+	if okT == nil {
+		return out, nil
+	}
+	n := uint64(len(out.Seq))
+	switch out.Kind {
+	case ValMap:
+		n = uint64(len(out.Map))
+	case ValStr:
+		n = uint64(len(out.Str))
+	}
+	if n < okT.Min || n > okT.Max {
+		return ev.boundsErr(e)
+	}
+	return VOk(out), nil
+}
+
+func (ev *Evaluator) boundsErr(e *ir.Expr) (Value, error) {
+	_, errT := checkedOutput(ev.prog, e)
+	v, err := ev.eval(boundsErrExpr(ev.prog, errT, opName(e), e.Span), newRootScope(nil))
+	if err != nil {
+		return VUnit(), err
+	}
+	return VErr(v), nil
+}
+
+// sliceRange evaluates the two indices of a slice op and clamps them to n. An inverted range
+// gives ok=false for a Result output and an error for a plain one.
+func (ev *Evaluator) sliceRange(e *ir.Expr, sc *evalScope, n int) (lo, hi uint64, ok bool, err error) {
+	loV, err := ev.eval(e.Args[0], sc)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	hiV, err := ev.eval(e.Args[1], sc)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	lo, hi = uintIndexFromValue(loV), uintIndexFromValue(hiV)
+	if lo > hi {
+		if okT, _ := checkedOutput(ev.prog, e); okT != nil {
+			return 0, 0, false, nil
+		}
+		return 0, 0, false, ir.NewDiag(ir.ErrBound, e.Span, "%s range [%d:%d] is inverted", opName(e), lo, hi)
+	}
+	return min(lo, uint64(n)), min(hi, uint64(n)), true, nil
+}
+
 func intIndexFromValue(v Value) int {
 	if v.Kind == ValInt {
 		return int(v.Int)
 	}
 	return int(v.Uint)
+}
+
+// uintIndexFromValue keeps the full UInt64 range, unlike intIndexFromValue; a negative index is 0.
+func uintIndexFromValue(v Value) uint64 {
+	if v.Kind == ValInt {
+		return uint64(max(v.Int, 0))
+	}
+	return v.Uint
 }
 
 func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
@@ -271,7 +402,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 			return VUnit(), err
 		}
 		out := append(append([]Value(nil), sv.Seq...), elem)
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.CollSeqConcat:
 		sv, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -284,7 +415,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		out := make([]Value, 0, len(sv.Seq)+len(other.Seq))
 		out = append(out, sv.Seq...)
 		out = append(out, other.Seq...)
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.CollSeqReverse:
 		sv, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -300,36 +431,18 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		if err != nil {
 			return VUnit(), err
 		}
-		startV, err := ev.eval(e.Args[0], sc)
+		lo, hi, ok, err := ev.sliceRange(e, sc, len(sv.Seq))
 		if err != nil {
 			return VUnit(), err
 		}
-		endV, err := ev.eval(e.Args[1], sc)
-		if err != nil {
-			return VUnit(), err
-		}
-		lo := intIndexFromValue(startV)
-		hi := intIndexFromValue(endV)
-		if lo < 0 {
-			lo = 0
-		}
-		if hi < 0 {
-			hi = 0
-		}
-		if lo > len(sv.Seq) {
-			lo = len(sv.Seq)
-		}
-		if hi > len(sv.Seq) {
-			hi = len(sv.Seq)
-		}
-		if lo > hi {
-			lo = hi
+		if !ok {
+			return ev.boundsErr(e)
 		}
 		out := make([]Value, hi-lo)
-		for i := lo; i < hi; i++ {
-			out[i-lo] = sv.Seq[i].Clone()
+		for i := range out {
+			out[i] = sv.Seq[lo+uint64(i)].Clone()
 		}
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.CollSeqFilter:
 		sv, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -531,7 +644,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 			cp[k] = v.Clone()
 		}
 		cp[keyStr] = vv
-		return VMap(cp), nil
+		return ev.boundedOut(e, VMap(cp))
 	case ir.CollMapDelete:
 		mv, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -606,7 +719,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		if err != nil {
 			return VUnit(), err
 		}
-		return VSeq(setInsertSorted(sv.Seq, elem)...), nil
+		return ev.boundedOut(e, VSeq(setInsertSorted(sv.Seq, elem)...))
 	case ir.CollSetRemove:
 		sv, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -639,7 +752,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		for _, v := range bv.Seq {
 			out = setInsertSorted(out, v)
 		}
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.CollSetIntersect:
 		av, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -655,7 +768,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 				out = setInsertSorted(out, v)
 			}
 		}
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.CollSetDiff:
 		av, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -671,7 +784,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 				out = setInsertSorted(out, v)
 			}
 		}
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.CollSetItems:
 		sv, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -704,7 +817,7 @@ func (ev *Evaluator) evalCollOp(e *ir.Expr, sc *evalScope) (Value, error) {
 			out = append(out, v.Clone())
 		}
 		out = append(out, elem)
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.CollQueuePeek:
 		qv, err := ev.eval(e.Target, sc)
 		if err != nil {
@@ -874,7 +987,19 @@ func (ev *Evaluator) invokeSortKey(e *ir.Expr, sc *evalScope, arg Value) (Value,
 	return ev.invokeCallable(e, sc, arg)
 }
 
+// withTarget returns e with its first argument as the target when it has none: the frontend
+// lowers str_join(list, sep) to two arguments, and list.join(sep) to a target and one.
+func withTarget(e *ir.Expr) *ir.Expr {
+	if e.Target != nil || len(e.Args) == 0 {
+		return e
+	}
+	out := *e
+	out.Target, out.Args = e.Args[0], e.Args[1:]
+	return &out
+}
+
 func (ev *Evaluator) evalStringOp(e *ir.Expr, sc *evalScope) (Value, error) {
+	e = withTarget(e)
 	sv, err := ev.eval(e.Target, sc)
 	if err != nil {
 		return VUnit(), err
@@ -907,64 +1032,31 @@ func (ev *Evaluator) evalStringOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		}
 		return VSome(VUint(uint64(runes[idx]))), nil
 	case ir.StrByteSlice:
-		loV, err := ev.eval(e.Args[0], sc)
+		lo, hi, ok, err := ev.sliceRange(e, sc, len(s))
 		if err != nil {
 			return VUnit(), err
 		}
-		hiV, err := ev.eval(e.Args[1], sc)
-		if err != nil {
-			return VUnit(), err
-		}
-		lo := intIndexFromValue(loV)
-		hi := intIndexFromValue(hiV)
-		if lo < 0 {
-			lo = 0
-		}
-		if hi < 0 {
-			hi = 0
-		}
-		if lo > len(s) {
-			lo = len(s)
-		}
-		if hi > len(s) {
-			hi = len(s)
-		}
-		if lo > hi {
-			lo = hi
+		if !ok {
+			return ev.boundsErr(e)
 		}
 		sub := s[lo:hi]
 		if !utf8.ValidString(sub) {
+			if okT, _ := checkedOutput(ev.prog, e); okT != nil {
+				return ev.boundsErr(e)
+			}
 			return VUnit(), ir.NewDiag(ir.ErrBound, e.Span, "byte_slice [%d:%d] splits a UTF-8 scalar", lo, hi)
 		}
-		return VStr(sub), nil
+		return ev.boundedOut(e, VStr(sub))
 	case ir.StrScalarSlice:
-		loV, err := ev.eval(e.Args[0], sc)
-		if err != nil {
-			return VUnit(), err
-		}
-		hiV, err := ev.eval(e.Args[1], sc)
-		if err != nil {
-			return VUnit(), err
-		}
 		runes := []rune(s)
-		lo := intIndexFromValue(loV)
-		hi := intIndexFromValue(hiV)
-		if lo < 0 {
-			lo = 0
+		lo, hi, ok, err := ev.sliceRange(e, sc, len(runes))
+		if err != nil {
+			return VUnit(), err
 		}
-		if hi < 0 {
-			hi = 0
+		if !ok {
+			return ev.boundsErr(e)
 		}
-		if lo > len(runes) {
-			lo = len(runes)
-		}
-		if hi > len(runes) {
-			hi = len(runes)
-		}
-		if lo > hi {
-			lo = hi
-		}
-		return VStr(string(runes[lo:hi])), nil
+		return ev.boundedOut(e, VStr(string(runes[lo:hi])))
 	case ir.StrSplit:
 		sep, err := ev.eval(e.Args[0], sc)
 		if err != nil {
@@ -972,10 +1064,14 @@ func (ev *Evaluator) evalStringOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		}
 		parts := strings.Split(s, sep.Str)
 		out := make([]Value, len(parts))
+		partMax := splitPartMax(ev.prog, e)
 		for i, p := range parts {
+			if partMax > 0 && uint64(len(p)) > partMax {
+				return ev.boundsErr(e)
+			}
 			out[i] = VStr(p)
 		}
-		return VSeq(out...), nil
+		return ev.boundedOut(e, VSeq(out...))
 	case ir.StrJoin:
 		sep, err := ev.eval(e.Args[0], sc)
 		if err != nil {
@@ -985,7 +1081,7 @@ func (ev *Evaluator) evalStringOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		for i, item := range sv.Seq {
 			parts[i] = item.String()
 		}
-		return VStr(strings.Join(parts, sep.Str)), nil
+		return ev.boundedOut(e, VStr(strings.Join(parts, sep.Str)))
 	case ir.StrTrim:
 		return VStr(strings.TrimSpace(s)), nil
 	case ir.StrConcat:
@@ -993,7 +1089,7 @@ func (ev *Evaluator) evalStringOp(e *ir.Expr, sc *evalScope) (Value, error) {
 		if err != nil {
 			return VUnit(), err
 		}
-		return VStr(s + other.Str), nil
+		return ev.boundedOut(e, VStr(s+other.Str))
 	case ir.StrContains:
 		sub, err := ev.eval(e.Args[0], sc)
 		if err != nil {

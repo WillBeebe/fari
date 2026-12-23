@@ -492,8 +492,8 @@ def _fari_decode_json_ast(ast: FariJsonValue | None, schema: dict[str, Any] | No
     if kind == "Bytes":
         if ast.kind != "string":
             raise ValueError("expected JSON hex string for Bytes")
-        res = _fari_bytes_hex_decode(ast.value, s["max"], "hex")
-        if isinstance(res, FariErr) or len(res.value) < s["min"]:
+        res = _fari_bytes_hex_decode(ast.value, s["min"], s["max"], "hex")
+        if isinstance(res, FariErr):
             raise ValueError("invalid bytes")
         return res.value
     if kind == "Fixed":

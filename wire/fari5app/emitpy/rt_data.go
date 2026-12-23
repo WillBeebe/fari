@@ -58,34 +58,42 @@ def _fari_seq_get(seq: list[Any], idx: Any, mode: str, err_val: Any) -> Any:
     return seq[i]
 
 
-def _fari_seq_slice(seq: list[Any], s_idx: Any, e_idx: Any, out_max: int, mode: str, err_val: Any) -> Any:
-    s = _fari_idx(s_idx, "seq_slice")
-    e = _fari_idx(e_idx, "seq_slice")
-    valid = 0 <= s <= e <= len(seq) and (out_max <= 0 or (e - s) <= out_max)
-    if not valid:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"seq_slice out of bounds [{s}:{e}] on len {len(seq)}")
-    out = list(seq[s:e])
+def _fari_out_of_bounds(mode: str, err_val: Any, msg: str) -> Any:
+    """A broken bound is Err for a Result output and an F5-BOUND trap for a plain one."""
+    if mode == "result":
+        return _fari_err(err_val)
+    _fari_fail("F5-BOUND", msg)
+
+
+def _fari_bounded(out: Any, n: int, out_min: int, out_max: int, mode: str, err_val: Any, op: str) -> Any:
+    if n < out_min or (out_max > 0 and n > out_max):
+        return _fari_out_of_bounds(mode, err_val, f"{op} length {n} outside {out_min}..{out_max}")
     return _fari_ok(out) if mode == "result" else out
 
 
-def _fari_seq_append(seq: list[Any], elem: Any, out_max: int, mode: str, err_val: Any) -> Any:
-    if out_max > 0 and len(seq) + 1 > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"seq_append exceeds max capacity {out_max}")
-    out = [*seq, elem]
-    return _fari_ok(out) if mode == "result" else out
+def _fari_range(s_idx: Any, e_idx: Any, n: int, op: str) -> tuple[int, int] | None:
+    """Clamps slice indices to n; None means the range is inverted."""
+    lo, hi = _fari_idx(s_idx, op), _fari_idx(e_idx, op)
+    return None if lo < 0 or hi < lo else (min(lo, n), min(hi, n))
 
 
-def _fari_seq_concat(a: list[Any], b: list[Any], out_max: int, mode: str, err_val: Any) -> Any:
-    if out_max > 0 and len(a) + len(b) > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"seq_concat exceeds max capacity {out_max}")
-    out = [*a, *b]
-    return _fari_ok(out) if mode == "result" else out
+def _fari_inverted(s_idx: Any, e_idx: Any, mode: str, err_val: Any, op: str) -> Any:
+    return _fari_out_of_bounds(mode, err_val, f"{op} inverted range [{s_idx}:{e_idx}]")
+
+
+def _fari_seq_slice(seq: list[Any], s_idx: Any, e_idx: Any, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
+    r = _fari_range(s_idx, e_idx, len(seq), "seq_slice")
+    if r is None:
+        return _fari_inverted(s_idx, e_idx, mode, err_val, "seq_slice")
+    return _fari_bounded(list(seq[r[0]:r[1]]), r[1] - r[0], out_min, out_max, mode, err_val, "seq_slice")
+
+
+def _fari_seq_append(seq: list[Any], elem: Any, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
+    return _fari_bounded([*seq, elem], len(seq) + 1, out_min, out_max, mode, err_val, "seq_append")
+
+
+def _fari_seq_concat(a: list[Any], b: list[Any], out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
+    return _fari_bounded([*a, *b], len(a) + len(b), out_min, out_max, mode, err_val, "seq_concat")
 
 
 def _fari_seq_reverse(seq: list[Any]) -> list[Any]:
@@ -306,7 +314,7 @@ def _fari_set_union(a: FariSet[Any], b: FariSet[Any], out_max: int, mode: str, e
     return _fari_ok(res) if mode == "result" else res
 
 
-def _fari_set_intersect(a: FariSet[Any], b: FariSet[Any], out_max: int) -> FariSet[Any]:
+def _fari_set_intersect(a: FariSet[Any], b: FariSet[Any], out_max: int, mode: str, err_val: Any) -> Any:
     cap = out_max if out_max > 0 else min(a.max, b.max)
     nxt: list[Any] = []
     i, j = 0, 0
@@ -318,10 +326,10 @@ def _fari_set_intersect(a: FariSet[Any], b: FariSet[Any], out_max: int) -> FariS
             j += 1
         else:
             nxt.append(a.items[i]); i += 1; j += 1
-    return FariSet(max=cap, items=tuple(nxt))
+    return _fari_bounded(FariSet(max=cap, items=tuple(nxt)), len(nxt), 0, cap, mode, err_val, "set_intersect")
 
 
-def _fari_set_diff(a: FariSet[Any], b: FariSet[Any], out_max: int) -> FariSet[Any]:
+def _fari_set_diff(a: FariSet[Any], b: FariSet[Any], out_max: int, mode: str, err_val: Any) -> Any:
     cap = out_max if out_max > 0 else a.max
     nxt: list[Any] = []
     i, j = 0, 0
@@ -336,7 +344,7 @@ def _fari_set_diff(a: FariSet[Any], b: FariSet[Any], out_max: int) -> FariSet[An
             j += 1
         else:
             i += 1; j += 1
-    return FariSet(max=cap, items=tuple(nxt))
+    return _fari_bounded(FariSet(max=cap, items=tuple(nxt)), len(nxt), 0, cap, mode, err_val, "set_diff")
 
 
 def _fari_set_items(s: FariSet[Any]) -> list[Any]:
@@ -512,47 +520,27 @@ def _fari_str_scalar_at(s: str, idx: Any, mode: str, err_val: Any) -> Any:
     return ord(s[i])
 
 
-def _fari_str_byte_slice(s: str, s_idx: Any, e_idx: Any, out_max: int, mode: str, err_val: Any) -> Any:
+def _fari_str_byte_slice(s: str, s_idx: Any, e_idx: Any, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
     b = _fari_utf8_encode(s)
-    lo, hi = _fari_idx(s_idx, "byte_slice"), _fari_idx(e_idx, "byte_slice")
-    if lo < 0 or hi < lo:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"byte_slice inverted range [{lo}:{hi}]")
-    if lo > len(b):
-        lo = len(b)
-    if hi > len(b):
-        hi = len(b)
-    if out_max > 0 and hi - lo > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"byte_slice exceeds max bytes {out_max}")
+    r = _fari_range(s_idx, e_idx, len(b), "byte_slice")
+    if r is None:
+        return _fari_inverted(s_idx, e_idx, mode, err_val, "byte_slice")
     try:
-        dec = b[lo:hi].decode("utf-8", errors="strict")
+        dec = b[r[0]:r[1]].decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         if mode == "result":
             return _fari_err(err_val)
         _fari_fail("F5-UTF8", "byte_slice does not fall on valid UTF-8 boundary")
-    return _fari_ok(dec) if mode == "result" else dec
+    return _fari_bounded(dec, r[1] - r[0], out_min, out_max, mode, err_val, "byte_slice")
 
 
-def _fari_str_scalar_slice(s: str, s_idx: Any, e_idx: Any, out_max: int, mode: str, err_val: Any) -> Any:
+def _fari_str_scalar_slice(s: str, s_idx: Any, e_idx: Any, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
     _fari_utf8_encode(s)
-    lo, hi = _fari_idx(s_idx, "scalar_slice"), _fari_idx(e_idx, "scalar_slice")
-    if lo < 0 or hi < lo:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"scalar_slice inverted range [{lo}:{hi}]")
-    if lo > len(s):
-        lo = len(s)
-    if hi > len(s):
-        hi = len(s)
-    sub = s[lo:hi]
-    if out_max > 0 and len(_fari_utf8_encode(sub)) > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"scalar_slice exceeds max UTF-8 bytes {out_max}")
-    return _fari_ok(sub) if mode == "result" else sub
+    r = _fari_range(s_idx, e_idx, len(s), "scalar_slice")
+    if r is None:
+        return _fari_inverted(s_idx, e_idx, mode, err_val, "scalar_slice")
+    sub = s[r[0]:r[1]]
+    return _fari_bounded(sub, len(_fari_utf8_encode(sub)), out_min, out_max, mode, err_val, "scalar_slice")
 
 
 _FARI_TRIM_WS = "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
@@ -583,33 +571,24 @@ def _fari_str_split(s: str, sep: str, max_seq: int, max_elem_bytes: int, mode: s
     return _fari_ok(parts) if mode == "result" else parts
 
 
-def _fari_str_join(seq: list[str], sep: str, out_max: int, mode: str, err_val: Any) -> Any:
+def _fari_str_join(seq: list[str], sep: str, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
     joined = sep.join(seq)
-    if out_max > 0 and len(joined.encode("utf-8")) > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"str_join exceeds max bytes {out_max}")
-    return _fari_ok(joined) if mode == "result" else joined
+    return _fari_bounded(joined, len(joined.encode("utf-8")), out_min, out_max, mode, err_val, "str_join")
 
 
-def _fari_str_concat(a: str, b: str, out_max: int, mode: str, err_val: Any) -> Any:
+def _fari_str_concat(a: str, b: str, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
     cat = a + b
-    if out_max > 0 and len(cat.encode("utf-8")) > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"str_concat exceeds max bytes {out_max}")
-    return _fari_ok(cat) if mode == "result" else cat
+    return _fari_bounded(cat, len(cat.encode("utf-8")), out_min, out_max, mode, err_val, "str_concat")
 
 
-def _fari_str_from_bytes(b: bytes, out_max: int, err_val: Any) -> Result[str, Any]:
+def _fari_str_from_bytes(b: bytes, out_min: int, out_max: int, err_val: Any) -> Result[str, Any]:
     if not isinstance(b, (bytes, bytearray)):
         return _fari_err(err_val)
-    if out_max > 0 and len(b) > out_max:
-        return _fari_err(err_val)
     try:
-        return _fari_ok(bytes(b).decode("utf-8", errors="strict"))
+        s = bytes(b).decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         return _fari_err(err_val)
+    return _fari_bounded(s, len(b), out_min, out_max, "result", err_val, "str_from_bytes")
 
 
 def _fari_bytes_at(b: bytes, idx: Any, mode: str, err_val: Any) -> Any:
@@ -624,52 +603,30 @@ def _fari_bytes_at(b: bytes, idx: Any, mode: str, err_val: Any) -> Any:
     return b[i]
 
 
-def _fari_bytes_slice(b: bytes, s_idx: Any, e_idx: Any, out_max: int, mode: str, err_val: Any) -> Any:
-    lo, hi = _fari_idx(s_idx, "bytes_slice"), _fari_idx(e_idx, "bytes_slice")
-    if lo < 0 or hi < lo:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", "bytes_slice inverted range")
-    if lo > len(b):
-        lo = len(b)
-    if hi > len(b):
-        hi = len(b)
-    if out_max > 0 and hi - lo > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", f"bytes_slice exceeds max bytes {out_max}")
-    out = b[lo:hi]
-    return _fari_ok(out) if mode == "result" else out
+def _fari_bytes_slice(b: bytes, s_idx: Any, e_idx: Any, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
+    r = _fari_range(s_idx, e_idx, len(b), "bytes_slice")
+    if r is None:
+        return _fari_inverted(s_idx, e_idx, mode, err_val, "bytes_slice")
+    return _fari_bounded(b[r[0]:r[1]], r[1] - r[0], out_min, out_max, mode, err_val, "bytes_slice")
 
 
-def _fari_bytes_concat(a: bytes, b: bytes, out_max: int, mode: str, err_val: Any) -> Any:
-    if out_max > 0 and len(a) + len(b) > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", "bytes_concat exceeds max bytes")
-    out = a + b
-    return _fari_ok(out) if mode == "result" else out
+def _fari_bytes_concat(a: bytes, b: bytes, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
+    return _fari_bounded(a + b, len(a) + len(b), out_min, out_max, mode, err_val, "bytes_concat")
 
 
-def _fari_bytes_hex_encode(b: bytes, out_max: int, mode: str, err_val: Any) -> Any:
+def _fari_bytes_hex_encode(b: bytes, out_min: int, out_max: int, mode: str, err_val: Any) -> Any:
     h = b.hex()
-    if out_max > 0 and len(h) > out_max:
-        if mode == "result":
-            return _fari_err(err_val)
-        _fari_fail("F5-BOUND", "bytes_hex_encode exceeds max bytes")
-    return _fari_ok(h) if mode == "result" else h
+    return _fari_bounded(h, len(h), out_min, out_max, mode, err_val, "bytes_hex_encode")
 
 
-def _fari_bytes_hex_decode(s: str, out_max: int, err_val: Any) -> Result[bytes, Any]:
+def _fari_bytes_hex_decode(s: str, out_min: int, out_max: int, err_val: Any) -> Result[bytes, Any]:
     if not isinstance(s, str) or len(s) % 2 != 0 or not re.fullmatch(r"[0-9a-fA-F]*", s):
         return _fari_err(err_val)
     try:
         out = bytes.fromhex(s)
     except ValueError:
         return _fari_err(err_val)
-    if out_max > 0 and len(out) > out_max:
-        return _fari_err(err_val)
-    return _fari_ok(out)
+    return _fari_bounded(out, len(out), out_min, out_max, "result", err_val, "bytes_hex_decode")
 
 
 # --- Bounded Regex helpers ---

@@ -301,6 +301,20 @@ function _checkedMod(a, b) {
   return a % b;
 }
 
+// Checks a result against its integer type.
+function _checkInt(v, min, max) {
+  if (!(v >= min && v <= max)) throw FariUIError.boundary('integer out of range', 'arith');
+  return v === 0 ? 0 : Number(v);
+}
+
+// Numbers here are float64, which rounds past 2^53, so a result that large is checked exactly.
+function _intBin(op, a, b, min, max) {
+  const calc = (x, y) => (op === '+' ? x + y : op === '-' ? x - y : x * y);
+  const v = calc(a, b);
+  const rounded = Number.isInteger(v) && !Number.isSafeInteger(v);
+  return _checkInt(rounded ? calc(BigInt(a), BigInt(b)) : v, min, max);
+}
+
 function _castInt(v, minVal, maxExcl) {
   if (typeof v !== 'number' || !Number.isFinite(v)) {
     throw FariUIError.boundary('non-finite cast to signed integer', 'cast');
@@ -323,19 +337,22 @@ function _castUint(v, maxExcl) {
   return t === 0 ? 0 : t;
 }
 
-function _bitNot(a) {
-  return Number(~BigInt(Math.trunc(a)));
+function _wrapInt(big, bits, signed) {
+  return Number(signed ? BigInt.asIntN(bits, big) : BigInt.asUintN(bits, big));
 }
 
-function _bitBin(op, a, b) {
+function _bitNot(a, bits = 64, signed = true) {
+  return _wrapInt(~BigInt(Math.trunc(a)), bits, signed);
+}
+
+function _bitBin(op, a, b, bits = 64, signed = true) {
   const ba = BigInt(Math.trunc(a));
   const bb = BigInt(Math.trunc(b));
   if (op === '&') return Number(ba & bb);
   if (op === '|') return Number(ba | bb);
   if (op === '^') return Number(ba ^ bb);
-  if (b < 0 || b >= 64) throw FariUIError.boundary('invalid shift amount', 'arith');
-  if (op === '<<') return Number(BigInt.asIntN(64, ba << bb));
-  return Number(ba >> bb);
+  if (b < 0 || b >= bits) throw FariUIError.boundary('invalid shift amount', 'arith');
+  return _wrapInt(op === '<<' ? ba << bb : ba >> bb, bits, signed);
 }
 
 function _utf8Encode(s) {
@@ -389,8 +406,10 @@ function _utf8Decode(bytes) {
   return out;
 }
 
-function _strSplit(s, sep) {
-  return sep === '' ? Array.from(s) : s.split(sep);
+// partMax limits the bytes in each part for a Result output; null means one is too long.
+function _strSplit(s, sep, partMax = 0) {
+  const parts = sep === '' ? Array.from(s) : s.split(sep);
+  return partMax > 0 && parts.some((p) => _utf8ByteLen(p) > partMax) ? null : parts;
 }
 
 function _strByteAt(s, idx) {
@@ -399,13 +418,7 @@ function _strByteAt(s, idx) {
 }
 
 function _strByteSlice(s, lo, hi) {
-  const b = _utf8Encode(s);
-  let a = lo < 0 ? 0 : lo;
-  let z = hi < 0 ? 0 : hi;
-  if (a > b.length) a = b.length;
-  if (z > b.length) z = b.length;
-  if (a > z) a = z;
-  return _utf8Decode(b.slice(a, z));
+  return _utf8Decode(_seqSlice(_utf8Encode(s), lo, hi, 'byte_slice'));
 }
 
 function _strScalarAt(s, idx) {
@@ -414,23 +427,31 @@ function _strScalarAt(s, idx) {
 }
 
 function _strScalarSlice(s, lo, hi) {
-  const arr = Array.from(s);
-  let a = lo < 0 ? 0 : lo;
-  let z = hi < 0 ? 0 : hi;
-  if (a > arr.length) a = arr.length;
-  if (z > arr.length) z = arr.length;
-  if (a > z) a = z;
-  return arr.slice(a, z).join('');
+  return _seqSlice(Array.from(s), lo, hi, 'scalar_slice').join('');
 }
 
-function _seqSlice(s, lo, hi) {
-  const arr = s || [];
-  let a = lo < 0 ? 0 : lo;
-  let z = hi < 0 ? 0 : hi;
-  if (a > arr.length) a = arr.length;
-  if (z > arr.length) z = arr.length;
-  if (a > z) a = z;
-  return arr.slice(a, z);
+// Indices past the end are clamped to it; an inverted range is an error.
+function _seqSlice(s, lo, hi, op = 'seq_slice') {
+  const a = Math.max(lo, 0), z = Math.max(hi, 0);
+  if (a > z) throw FariUIError.boundary(op + ' range [' + lo + ':' + hi + '] is inverted', op);
+  return (s || []).slice(a, z);
+}
+
+// Runs a slice for a Result output: null stands for the error a plain output would throw.
+function _trySlice(slice, s, lo, hi) {
+  try {
+    return slice(s, lo, hi);
+  } catch (e) {
+    if (e instanceof FariUIError) return null;
+    throw e;
+  }
+}
+
+// Wraps a collection or text in the op's declared Result<T<min..max>, E>; null is always Err.
+function _bounded(out, min, max, err) {
+  if (out === null) return { err };
+  const n = typeof out === 'string' ? _utf8ByteLen(out) : Array.isArray(out) ? out.length : Object.keys(out).length;
+  return n < min || n > max ? { err } : { ok: out };
 }
 
 function _seqZip(a, b) {

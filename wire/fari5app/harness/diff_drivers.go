@@ -746,6 +746,7 @@ classify_fari_trap(error, {fari_type_mismatch, _, _}) -> {trap, <<"F5-TYPE">>};
 classify_fari_trap(error, float_unsupported) -> {trap, <<"F5-FLOAT">>};
 classify_fari_trap(error, {fari_json_error, float_unsupported}) -> {trap, <<"F5-FLOAT">>};
 classify_fari_trap(error, invalid_utf8) -> {trap, <<"F5-UTF8">>};
+classify_fari_trap(error, {fari_invalid_utf8, _}) -> {trap, <<"F5-UTF8">>};
 classify_fari_trap(error, {fari_cast_utf8, _}) -> {trap, <<"F5-UTF8">>};
 classify_fari_trap(error, json_type_mismatch) -> {trap, <<"F5-JSON">>};
 classify_fari_trap(error, {missing_field, _}) -> {trap, <<"F5-JSON">>};
