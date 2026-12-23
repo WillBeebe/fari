@@ -230,6 +230,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	qo "example.com/quorumrunner/pkg"
@@ -252,6 +253,10 @@ type report struct {
 func main() {
 	var rep report
 
+	// Workers 1 and 2 answer only once worker 3 is running. Otherwise a busy machine can settle
+	// the quorum first, and worker 3 is then rightly cancelled before its handler is ever called.
+	thirdRunning := make(chan struct{})
+	var thirdOnce sync.Once
 	cancelledThird := make(chan struct{}, 1)
 	inGateHandler := make(chan struct{}, 1)
 	releaseGateHandler := make(chan struct{})
@@ -259,6 +264,7 @@ func main() {
 	host := &qo.F5EffectHandlers{
 		OnQuorumBranchRpc: func(ctx context.Context, req qo.VoteReq) (qo.VoteReply, error) {
 			if req.WorkerId == 3 {
+				thirdOnce.Do(func() { close(thirdRunning) })
 				<-ctx.Done()
 				select {
 				case cancelledThird <- struct{}{}:
@@ -276,6 +282,11 @@ func main() {
 			}
 			if req.Fail {
 				return qo.VoteReply{}, fmt.Errorf("rpc worker %d failed", req.WorkerId)
+			}
+			select {
+			case <-thirdRunning:
+			case <-ctx.Done():
+				return qo.VoteReply{}, ctx.Err()
 			}
 			return qo.VoteReply{WorkerId: req.WorkerId, Total: req.Delta, Processed: 1}, nil
 		},
