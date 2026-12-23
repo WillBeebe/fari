@@ -1,0 +1,42 @@
+fari 5
+
+# Native 8-channel Million8 observation conversation (catena8_v1).
+export conversation av_check
+    window pts audience reader events 8 bytes 16384 deadline 2000 ms
+    observations million8 catena8_v1
+    track msg Obs<DialogueBytes1,256> count 1 from userin clock pts read reader
+    track routing Obs<RoutingBytes1,256> count 1 from router clock pts read reader
+    track sub Obs<CaptionsBytes1,512> count 1 from subtitle clock pts read reader
+    track sound Obs<AudioCausal1> count 1 from spectrum clock pts read reader
+    track noise Obs<NoiseCausal1> count 1 from monitor clock pts read reader
+    track frames Obs<VideoTiles1> count 1 from camera clock pts read reader
+    track motion Obs<Motion1> count 1 from movement clock pts read reader
+    track still Obs<StillTiles1> count 1 from reference clock pts read reader
+    join noise to sound parent
+    join motion to frames parent
+    measure prompt = text msg 0
+    measure target = route_text routing 0
+    measure cue = text sub 0
+    measure bandbin = band_bin sound 0 12
+    measure rails = feature noise 0 near_rail
+    measure delta = tile frames 0 8 4 motion
+    measure moved = feature motion 0 moved_fraction
+    measure flat = tile still 0 8 4 flatness
+    preview answer
+    final answer after all
+end
+
+decision answer
+    if prompt != "check" or target != "av" or rails > 500
+        return Abstain
+    end
+    let active = bandbin >= 70 and moved >= 300000 and delta >= 100000
+    if flat < 600000
+        return Abstain
+    end
+    return match cue
+        "moving" -> if active then Yes else No
+        "still"  -> if active then No else Yes
+        _        -> Abstain
+    end
+end

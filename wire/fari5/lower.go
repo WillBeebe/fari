@@ -19,18 +19,30 @@ import (
 func (f *File) lower(c plan.Contract, cache *core.DeclInterfaceCache) (*spec.ModuleIR, error) {
 	var params, args []string
 	var fields strings.Builder
-	for i, m := range c.Measures {
-		typ := "UInt"
-		if m.Op == "text" {
-			for _, t := range c.Tracks {
-				if t.ID == m.Track {
-					typ = trackType(t)
+	if c.IsMillion8() {
+		for i, m := range c.Observations.Measures {
+			typ := "UInt"
+			if c.MeasureIsText(i) {
+				typ = fmt.Sprintf("Utf8<0,%d>", c.MeasureMaxBytes(i))
+			}
+			params = append(params, m.Name+": "+typ)
+			fmt.Fprintf(&fields, "    value%d : %s\n", i, typ)
+			args = append(args, fmt.Sprintf("e.value%d", i))
+		}
+	} else {
+		for i, m := range c.Measures {
+			typ := "UInt"
+			if m.Op == "text" {
+				for _, t := range c.Tracks {
+					if t.ID == m.Track {
+						typ = trackType(t)
+					}
 				}
 			}
+			params = append(params, m.Name+": "+typ)
+			fmt.Fprintf(&fields, "    value%d : %s\n", i, typ)
+			args = append(args, fmt.Sprintf("e.value%d", i))
 		}
-		params = append(params, m.Name+": "+typ)
-		fmt.Fprintf(&fields, "    value%d : %s\n", i, typ)
-		args = append(args, fmt.Sprintf("e.value%d", i))
 	}
 	var b bytes.Buffer
 	b.WriteString("fari 4\nchoice Verdict derives Data, Eq\n    Yes\n    No\n    Abstain\nend\n")

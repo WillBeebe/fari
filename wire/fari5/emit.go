@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/codegen"
+	"github.com/WillBeebe/fari/wire/fari5/plan"
 )
 
 // GoLibrary emits a pure actor plus an Open function for a live host.
@@ -52,19 +53,22 @@ func Contract() runtime.Contract {
 	emitFields(b, c.Joins)
 	b.WriteString("},\nMeasures:[]runtime.Measure{\n")
 	emitFields(b, c.Measures)
-	b.WriteString(`},
-    }
+	b.WriteString("},\n")
+	if c.IsMillion8() {
+		emitObservations(b, c.Observations)
+	}
+	b.WriteString(`    }
 }
 
 // Admit converts a projected event into the checked actor input.
 func Admit(v runtime.Event)(Event,error){
     if len(v.Values)!=`)
-	fmt.Fprint(b, len(c.Measures))
+	fmt.Fprint(b, c.MeasureCount())
 	b.WriteString(` {return Event{}, ErrInvalidEvent}
     return NewEvent(v.Epoch,v.Revision,v.Receipt,v.Worker,v.Request,v.Failed,v.Changed,v.Finished,v.Cancelled,v.Valid`)
-	for i, m := range c.Measures {
+	for i := 0; i < c.MeasureCount(); i++ {
 		field := "Number"
-		if m.Op == "text" {
+		if c.MeasureIsText(i) {
 			field = "Text"
 		}
 		fmt.Fprintf(b, ",v.Values[%d].%s", i, field)
@@ -90,7 +94,35 @@ func OutcomeOf(step Step) (runtime.Outcome,error){
 	}
 	b.WriteString(`    return out,nil
 }
-
+`)
+	if c.IsMillion8() {
+		b.WriteString(`
+// Open8 binds a fresh checked Million8 observation session to grants supplied by the host.
+func Open8(b runtime.ObsBinding) (*runtime.ObsSession,error) {
+    state,err:=Initial(b.Epoch)
+    if err!=nil{return nil,err}
+    return runtime.Bind8(Contract(),b,func(v runtime.Event)(runtime.Outcome,error){
+        e,err:=Admit(v)
+        if err!=nil{return runtime.Outcome{},err}
+        step,err:=NextTurn(state,e)
+        if err!=nil{return runtime.Outcome{},err}
+        state=step.State()
+        return OutcomeOf(step)
+    })
+}
+`)
+		if main {
+			b.WriteString(`
+func main(){
+    if err:=runtime.Replay8(os.Stdin,os.Stdout,Open8);err!=nil{
+        fmt.Fprintln(os.Stderr,err)
+        os.Exit(1)
+    }
+}
+`)
+		}
+	} else {
+		b.WriteString(`
 // Open binds a fresh checked session to grants supplied by the host.
 func Open(b runtime.Binding) (*runtime.Session,error) {
     state,err:=Initial(b.Epoch)
@@ -105,8 +137,8 @@ func Open(b runtime.Binding) (*runtime.Session,error) {
     })
 }
 `)
-	if main {
-		b.WriteString(`
+		if main {
+			b.WriteString(`
 func main(){
     if err:=runtime.Replay(os.Stdin,os.Stdout,Open);err!=nil{
         fmt.Fprintln(os.Stderr,err)
@@ -114,8 +146,27 @@ func main(){
     }
 }
 `)
+		}
 	}
 	return format.Source(b.Bytes())
+}
+
+func emitObservations(b *bytes.Buffer, obs *plan.ObservationPlan) {
+	fmt.Fprintf(b, "Observations:&runtime.ObservationPlan{\nCatalog:%q,\nTracks:[]runtime.ObsTrack{\n", obs.Catalog)
+	for _, t := range obs.Tracks {
+		fmt.Fprintf(b, "{ID:%q,Source:%q,Clock:%q,Schema:%q,SchemaDigest:%q,Domain:%d,Count:%d,MinWords:%d,MaxWords:%d,MaxBytes:%d,Timing:%q,LookaheadFrames:%d},\n",
+			t.ID, t.Source, t.Clock, t.Schema, t.SchemaDigest, t.Domain, t.Count, t.MinWords, t.MaxWords, t.MaxBytes, t.Timing, t.LookaheadFrames)
+	}
+	b.WriteString("},\nJoins:[]runtime.ObsJoin{\n")
+	for _, j := range obs.Joins {
+		fmt.Fprintf(b, "{Left:%q,Right:%q,Kind:%q},\n", j.Left, j.Right, j.Kind)
+	}
+	b.WriteString("},\nMeasures:[]runtime.ObsMeasure{\n")
+	for _, m := range obs.Measures {
+		fmt.Fprintf(b, "{Name:%q,Op:%q,Track:%q,Field:%q,Index:%d,WordIndex:%d,Lane:%d,FlatID:%d,Component:%d,Band:%d,TileX:%d,TileY:%d,ResultKind:%q,Unit:%q,Lower:%d,Upper:%d,MaxBytes:%d},\n",
+			m.Name, m.Op, m.Track, m.Field, m.Index, m.WordIndex, m.Lane, m.FlatID, m.Component, m.Band, m.TileX, m.TileY, m.ResultKind, m.Unit, m.Lower, m.Upper, m.MaxBytes)
+	}
+	b.WriteString("},\n},\n")
 }
 
 // The enclosing slice fixes the element type. Elide its package qualifier.

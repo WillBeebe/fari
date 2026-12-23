@@ -118,7 +118,7 @@ func Parse(src []byte, name string) (*File, error) {
 				return nil, l.fail("LIMIT", "more than 256 conversation declarations")
 			}
 			switch l.fields[0] {
-			case "window", "track", "map", "join", "measure", "preview", "final", "record":
+			case "window", "observations", "track", "map", "join", "measure", "preview", "final", "record":
 				f.declarations = append(f.declarations, l)
 			default:
 				return nil, l.fail("SYNTAX", "unknown conversation declaration %q", l.fields[0])

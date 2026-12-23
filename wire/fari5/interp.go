@@ -36,7 +36,8 @@ func (p *Program) initial(epoch uint64) (*interpreter, error) {
 }
 
 func (a *interpreter) turn(v plan.Event) (plan.Outcome, error) {
-	if len(v.Values) != len(a.p.contract.Measures) {
+	n := a.p.contract.MeasureCount()
+	if len(v.Values) != n {
 		return plan.Outcome{}, fmt.Errorf("F5-ACTOR: invalid event arity")
 	}
 	fields := map[string]interp.Value{
@@ -46,9 +47,9 @@ func (a *interpreter) turn(v plan.Event) (plan.Outcome, error) {
 		"changed": interp.BoolVal(v.Changed), "finished": interp.BoolVal(v.Finished),
 		"cancelled": interp.BoolVal(v.Cancelled), "valid": interp.BoolVal(v.Valid),
 	}
-	for i, m := range a.p.contract.Measures {
+	for i := 0; i < n; i++ {
 		value := interp.UintVal(v.Values[i].Number)
-		if m.Op == "text" {
+		if a.p.contract.MeasureIsText(i) {
 			value = interp.StringVal(v.Values[i].Text)
 		}
 		fields[fmt.Sprintf("value%d", i)] = value
