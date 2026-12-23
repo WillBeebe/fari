@@ -1,0 +1,18 @@
+{
+  "schema": "cogitamus/spectral-24-million/v1",
+  "profile": "fari/million8/v1",
+  "input": "stereo 44100 Hz float32",
+  "padding_samples": [1024, 1025],
+  "window": "2048-point symmetric Hann",
+  "hop_samples": 512,
+  "count": "floor(unpadded_stereo_frame_count/512) + 1",
+  "spectrum": "mean of the two channel power spectra from a real FFT",
+  "edges_hz": "26 geometrically spaced values from 780 to 12700 inclusive, subtract 700 from each",
+  "bands": "24 overlapping triangular filters in ascending order, each built using 3 consecutive edges, normalized to unit sum over FFT bins",
+  "relative_db": "10 log10 of each filtered power divided by max(1e-24, peak filtered power in the frame), with ratio clipped to [1e-6,1]",
+  "positions": "ascending groups of 3 consecutive bands, lowest frequency first",
+  "quantization": "for band j in a group, round ties to even after multiplying (dB + 60) by ((levels[j] - 1) / 60)",
+  "levels": [100, 100, 100],
+  "id": "10000 * first + 100 * second + third",
+  "model": "none, describes input observations only"
+}

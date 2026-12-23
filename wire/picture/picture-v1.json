@@ -1,0 +1,13 @@
+{
+  "schema": "cogitamus/picture-tiles/v1",
+  "profile": "fari/million8/v1",
+  "input": "1280x720, planar 8-bit YUV 4:2:0, limited-range BT.709, progressive",
+  "state": "one chronological stream from its first decoded frame, with an independently agreed Cogitamus Base lesson and a reset on source change",
+  "grid": "16 columns by 9 rows of 80x80 luma pixels, row-major, top left first",
+  "sample": "20 by 20 per tile, both coordinates start at 2 and advance by 4 luma pixels",
+  "lanes": ["shadow", "highlight", "edge", "flatness", "texture", "isolated detail", "chroma", "motion"],
+  "units": "normalized local control values in [0,1], including Base forecasts, not pixel samples or probabilities",
+  "quantization": "round to nearest integer after multiplying by 999999, with exact ties rounded up",
+  "transport": "one complete frame is two ordered unreferenced say turns of 72 words each, 40 high-first nibbles per word, first tiles 0 through 71 then 72 through 143, verify both before delivery",
+  "segment": "up to 64 complete frames, never split a frame across segments, agree on fresh call ID and start frame independently"
+}
