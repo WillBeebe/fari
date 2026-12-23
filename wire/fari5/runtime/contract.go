@@ -14,3 +14,7 @@ type Value = plan.Value
 type Transition = plan.Transition
 type Ticket = plan.Ticket
 type Outcome = plan.Outcome
+type ObservationPlan = plan.ObservationPlan
+type ObsTrack = plan.ObsTrack
+type ObsJoin = plan.ObsJoin
+type ObsMeasure = plan.ObsMeasure
