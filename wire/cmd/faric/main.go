@@ -31,6 +31,7 @@ import (
 var version = "devel"
 
 const usage = `usage: faric version
+       faric media profile | pack WORD | unpack HEX | pin SCHEMA_SHA256
        faric check [-wav source.wav | -o source.fari] file.fari
        faric check|explain|interface [-experimental-app] -module path [-modules dir] [-interfaces-only] file.fari
        faric fmt [-experimental-app] [-o formatted.fari] file.fari
@@ -67,7 +68,7 @@ const usage = `usage: faric version
 Application profiles and commands (faric app, faric test, and fari 5 export application in check|fmt|explain|interface) require -experimental-app or FARI_EXPERIMENTAL_APP=1.
 faric assess and all non-application commands work without opt-in.
 
-Every command also accepts a Fari WAV as source. Treat it as code.
+Commands that read Fari source also accept a Fari WAV. Treat it as code.
 -wav contains recoverable source, including comments. Run audio also records inputs and results.
 Default build writes executable and executable-rust. Default run compares both.
 Fari 5 defaults to Go and reads an offline conversation replay from stdin.
@@ -116,6 +117,8 @@ func command(args []string) (err error) {
 		}
 	}
 	switch op {
+	case "media":
+		return mediaCommand(args[1:], os.Stdout)
 	case "version", "--version":
 		if len(args) != 1 {
 			return errors.New("usage: faric version")

@@ -47,6 +47,12 @@ jobs:
         with:
           go-version-file: wire/go.mod
           cache-dependency-path: wire/go.sum
+      - name: Check Fari audio and video profiles
+        run: |
+          go -C wire test -mod=readonly -count=1 ./million
+          go -C wire test -mod=readonly -count=1 -run '^TestMedia(Offline|Rejected)$' ./cmd/faric
+          go -C wire test -mod=readonly -count=1 -race ./spectral ./picture
+          go -C wire vet -mod=readonly ./million ./internal/mediasegment ./spectral ./picture
       - name: Verify that missing, skipped and failing tests block the native checks
         run: go -C wire test -mod=readonly -count=1 -v ./cmd/faricheck
 
