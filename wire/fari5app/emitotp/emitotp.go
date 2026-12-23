@@ -68,6 +68,9 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 	if diags.HasErrors() || !adm.Admitted {
 		return nil, diags
 	}
+	if prog.UsesMillion8() {
+		return nil, ir.DiagList{ir.NewDiag(ir.ErrTarget, ir.Span{}, "target %s does not support Million8 decoding/types", caps.TargetErlangOTP).WithTarget(string(caps.TargetErlangOTP))}
+	}
 
 	modName := opts.Module
 	if modName == "" {

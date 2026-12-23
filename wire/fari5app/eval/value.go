@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/million8cat"
 )
 
 // CanonicalNaNBits is the deterministic IEEE-754 quiet NaN bit pattern used under NaNCanonical.
@@ -50,6 +51,10 @@ const (
 	ValContinuation ValueKind = "continuation"
 	ValChannel      ValueKind = "channel"
 	ValHostHandle   ValueKind = "host_handle"
+	ValMillionID    ValueKind = "million_id"
+	ValMillion8     ValueKind = "million8"
+	ValBandBin      ValueKind = "band_bin"
+	ValLevelCode    ValueKind = "level_code"
 )
 
 // NamedValue holds a deterministic name->Value pair (record/variant/capture fields).
@@ -155,6 +160,10 @@ type Value struct {
 	ChannelID      string `json:"channel_id,omitempty"`
 	HandleKind     string `json:"handle_kind,omitempty"`
 	HandleID       string `json:"handle_id,omitempty"`
+
+	// Million8 payloads.
+	Million8Schema string   `json:"million8_schema,omitempty"`
+	Million8IDs    []uint32 `json:"million8_ids,omitempty"`
 }
 
 // --- Value Constructors ---
@@ -347,6 +356,27 @@ func HostHandleVal(kind, id string) Value {
 	return Value{Kind: ValHostHandle, HandleKind: kind, HandleID: id}
 }
 
+func MillionIDVal(id uint32) Value {
+	return Value{Kind: ValMillionID, UintVal: uint64(id)}
+}
+
+func Million8Val(schema string, ids [8]uint32) Value {
+	if schema == "" {
+		schema = million8cat.SchemaRaw
+	}
+	cp := make([]uint32, 8)
+	copy(cp, ids[:])
+	return Value{Kind: ValMillion8, Million8Schema: schema, Million8IDs: cp}
+}
+
+func BandBinVal(v uint32) Value {
+	return Value{Kind: ValBandBin, UintVal: uint64(v)}
+}
+
+func LevelCodeVal(v uint32) Value {
+	return Value{Kind: ValLevelCode, UintVal: uint64(v)}
+}
+
 // Field looks up a named field on a ValRecord or ValChoice.
 func (v Value) Field(name string) (Value, bool) {
 	for _, f := range v.Fields {
@@ -389,6 +419,10 @@ func (v Value) Clone() Value {
 	if len(v.BytesVal) > 0 {
 		out.BytesVal = make([]byte, len(v.BytesVal))
 		copy(out.BytesVal, v.BytesVal)
+	}
+	if len(v.Million8IDs) > 0 {
+		out.Million8IDs = make([]uint32, len(v.Million8IDs))
+		copy(out.Million8IDs, v.Million8IDs)
 	}
 	if len(v.Elems) > 0 {
 		out.Elems = make([]Value, len(v.Elems))
@@ -536,6 +570,10 @@ func (v Value) ApproxBytes() uint64 {
 		return uint64(16 + len(v.ChannelID))
 	case ValHostHandle:
 		return uint64(16 + len(v.HandleKind) + len(v.HandleID))
+	case ValMillionID, ValBandBin, ValLevelCode:
+		return 4
+	case ValMillion8:
+		return uint64(32 + len(v.Million8Schema) + len(v.Million8IDs)*4)
 	default:
 		return 16
 	}
@@ -817,6 +855,45 @@ func CompareValue(a, b Value) (int, error) {
 			return 1, nil
 		}
 		return CompareValue(*a.Inner, *b.Inner)
+	case ValMillionID, ValBandBin, ValLevelCode:
+		if a.UintVal < b.UintVal {
+			return -1, nil
+		}
+		if a.UintVal > b.UintVal {
+			return 1, nil
+		}
+		return 0, nil
+	case ValMillion8:
+		sa := a.Million8Schema
+		if sa == "" {
+			sa = million8cat.SchemaRaw
+		}
+		sb := b.Million8Schema
+		if sb == "" {
+			sb = million8cat.SchemaRaw
+		}
+		if sa != sb {
+			return 0, newErr(ErrTypeMismatch, ir.Span{}, "cannot compare Million8 values with different schemas %q and %q", sa, sb)
+		}
+		minLen := len(a.Million8IDs)
+		if len(b.Million8IDs) < minLen {
+			minLen = len(b.Million8IDs)
+		}
+		for i := 0; i < minLen; i++ {
+			if a.Million8IDs[i] < b.Million8IDs[i] {
+				return -1, nil
+			}
+			if a.Million8IDs[i] > b.Million8IDs[i] {
+				return 1, nil
+			}
+		}
+		if len(a.Million8IDs) < len(b.Million8IDs) {
+			return -1, nil
+		}
+		if len(a.Million8IDs) > len(b.Million8IDs) {
+			return 1, nil
+		}
+		return 0, nil
 	default:
 		return 0, newErr(ErrTypeMismatch, ir.Span{}, "value kind %s is not comparable", a.Kind)
 	}
@@ -1010,6 +1087,21 @@ func (v Value) String() string {
 			parts[i] = e.String()
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
+	case ValMillionID:
+		return fmt.Sprintf("<%06d>", v.UintVal)
+	case ValBandBin:
+		return fmt.Sprintf("BandBin(%d)", v.UintVal)
+	case ValLevelCode:
+		return fmt.Sprintf("LevelCode(%06d)", v.UintVal)
+	case ValMillion8:
+		if len(v.Million8IDs) == million8cat.Lanes {
+			var b strings.Builder
+			for _, id := range v.Million8IDs {
+				fmt.Fprintf(&b, "<%06d>", id)
+			}
+			return b.String()
+		}
+		return fmt.Sprintf("Million8<%s>(len=%d)", v.Million8Schema, len(v.Million8IDs))
 	default:
 		return fmt.Sprintf("%s", v.Kind)
 	}

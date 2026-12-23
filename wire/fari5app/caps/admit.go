@@ -308,6 +308,9 @@ func (c *admitCtx) checkProgram() {
 		c.requireFeature(FeatScenarios, gen.Span, fmt.Sprintf("generator %q", gen.Name))
 		c.checkType(gen.OutputType, gen.Span, gen.Name+".output", map[string]bool{})
 	}
+	if c.prog.UsesMillion8() && !c.usedFeat[FeatMillion8] {
+		c.requireFeature(FeatMillion8, ir.Span{}, "Million8 decoding/types")
+	}
 }
 
 func (c *admitCtx) checkEffectKind(ek ir.EffectKind, sp ir.Span, owner string) {
@@ -339,6 +342,13 @@ func (c *admitCtx) checkType(t *ir.Type, sp ir.Span, owner string, seen map[stri
 		sp = t.Span
 	}
 	c.rep.CheckedTypes++
+	if ir.IsMillion8TypeKind(t.Kind) {
+		c.usedFeat[FeatMillion8] = true
+		if !c.spec.AllowsType(t.Kind) || !c.spec.AllowsFeature(FeatMillion8) {
+			c.reject(sp, "target %s does not support Million8 decoding/types (type %s in %s)", c.spec.Target, t.Kind, owner)
+			return
+		}
+	}
 	if !c.spec.AllowsType(t.Kind) {
 		c.reject(sp, "type %s in %s is unsupported on target %s", t.Kind, owner, c.spec.Target)
 		return
@@ -415,8 +425,15 @@ func (c *admitCtx) checkPattern(p *ir.Pattern, fallback ir.Span) {
 		sp = fallback
 	}
 	switch p.Kind {
-	case ir.PatWildcard, ir.PatVar, ir.PatConst, ir.PatRange, ir.PatTuple, ir.PatRecord, ir.PatChoice,
+	case ir.PatWildcard, ir.PatVar, ir.PatRange, ir.PatTuple, ir.PatRecord, ir.PatChoice,
 		ir.PatSome, ir.PatNone, ir.PatOk, ir.PatErr:
+	case ir.PatConst:
+		if p.Const != nil && p.Const.ConstKind == ir.ConstMillion8 {
+			c.usedFeat[FeatMillion8] = true
+			if !c.spec.AllowsType(ir.TypeMillion8) || !c.spec.AllowsFeature(FeatMillion8) {
+				c.reject(sp, "target %s does not support Million8 decoding/types (Million8 literal pattern)", c.spec.Target)
+			}
+		}
 	case ir.PatJsonPresence:
 		c.requireFeature(FeatJsonCodec, sp, "json_presence pattern")
 	default:
@@ -508,6 +525,11 @@ func (c *admitCtx) checkExpr(e *ir.Expr) {
 				c.reject(e.Span, "type Duration in constant is unsupported on target %s", c.spec.Target)
 			}
 			c.requireFeature(FeatTimeDuration, e.Span, string(e.ConstKind)+" constant")
+		case ir.ConstMillion8:
+			c.usedFeat[FeatMillion8] = true
+			if !c.spec.AllowsType(ir.TypeMillion8) || !c.spec.AllowsFeature(FeatMillion8) {
+				c.reject(e.Span, "target %s does not support Million8 decoding/types (Million8 constant)", c.spec.Target)
+			}
 		default:
 			c.reject(e.Span, "constant kind %q is unsupported on target %s", e.ConstKind, c.spec.Target)
 		}
@@ -613,6 +635,16 @@ func (c *admitCtx) checkExpr(e *ir.Expr) {
 		c.requireFeature(FeatOrchestration, e.Span, string(e.Kind))
 	case ir.ExprCompensate:
 		c.requireFeature(FeatCompensation, e.Span, "compensate")
+	case ir.ExprMillion8Op:
+		switch e.Million8Op {
+		case ir.M8MillionID, ir.M8IDValue, ir.M8Word8, ir.M8Lane, ir.M8LaneAt,
+			ir.M8Pack8, ir.M8Unpack8, ir.M8Parse8, ir.M8Spell8,
+			ir.M8BandBin, ir.M8BinValue, ir.M8Feature, ir.M8LevelValue,
+			ir.M8Tile, ir.M8AsRaw, ir.M8AsSchema:
+			c.requireFeature(FeatMillion8, e.Span, "Million8 decoding/types ("+string(e.Million8Op)+")")
+		default:
+			c.reject(e.Span, "million8 op %q is unsupported on target %s", e.Million8Op, c.spec.Target)
+		}
 	default:
 		c.reject(e.Span, "expression kind %q is unsupported on target %s", e.Kind, c.spec.Target)
 	}

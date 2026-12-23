@@ -58,6 +58,11 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 	if report == nil || !report.Admitted || diags.HasErrors() {
 		return out, diags.Err()
 	}
+	if prog.UsesMillion8() {
+		d := ir.NewDiag(ir.ErrTarget, ir.Span{}, "target %s does not support Million8 decoding/types", caps.TargetJSESM).WithTarget(string(caps.TargetJSESM))
+		out.Diagnostics = append(out.Diagnostics, d)
+		return out, out.Diagnostics.Err()
+	}
 
 	vr, vdiags := ir.Verify(prog)
 	out.Verify = vr

@@ -39,6 +39,8 @@ func (c *exprCompiler) exprType(scope *lexScope, e *ir.Expr) *ir.Type {
 			return ir.TUtf8(0, uint64(max(1, len(e.StrVal))))
 		case ir.ConstBytes:
 			return ir.TBytes(0, uint64(max(1, len(e.BytesVal))))
+		case ir.ConstMillion8:
+			return ir.TMillion8("Raw")
 		}
 	case ir.ExprVar, ir.ExprMove, ir.ExprCopy:
 		if b := scope.lookup(e.Name); b != nil && b.typ != nil {
@@ -234,6 +236,8 @@ func (c *exprCompiler) exprType(scope *lexScope, e *ir.Expr) *ir.Type {
 		return c.inferRegexOpType(scope, e)
 	case ir.ExprTimeOp:
 		return c.inferTimeOpType(scope, e)
+	case ir.ExprMillion8Op:
+		return c.inferMillion8OpType(scope, e)
 	case ir.ExprCall:
 		if callee := c.em.prog.LookupFunc(e.Name); callee != nil && callee.Return != nil {
 			return callee.Return

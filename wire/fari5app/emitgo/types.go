@@ -136,6 +136,8 @@ func (e *emitter) canonicalTypeKey(t *ir.Type) string {
 			pStrs[i] = e.canonicalTypeKey(p)
 		}
 		return fmt.Sprintf("Closure(%s)->%s:%v:%s", strings.Join(pStrs, ","), e.canonicalTypeKey(rt.Return), rt.Once, rt.Effects.String())
+	case ir.TypeMillion8:
+		return "Million8<" + rt.Name + ">"
 	default:
 		return string(rt.Kind)
 	}
@@ -306,6 +308,18 @@ func (e *emitter) goType(t *ir.Type) string {
 	case ir.TypeChannel:
 		e.useHelper("p2p3types")
 		return fmt.Sprintf("F5Channel[%s]", e.goType(t.Elem))
+	case ir.TypeMillionID:
+		e.useHelper("million8")
+		return "F5MillionID"
+	case ir.TypeMillion8:
+		e.useHelper("million8")
+		return "F5Million8"
+	case ir.TypeBandBin:
+		e.useHelper("million8")
+		return "F5BandBin"
+	case ir.TypeLevelCode:
+		e.useHelper("million8")
+		return "F5LevelCode"
 	default:
 		e.useHelper("unit")
 		return "F5Unit"
@@ -772,8 +786,11 @@ func (e *emitter) ensureCmpFunc(t *ir.Type) string {
 		b.WriteString("\tif a == b { return 0 }\n\tif !a { return -1 }\n\treturn 1\n")
 	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64,
 		ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64,
-		ir.TypeFixed, ir.TypeTimestamp, ir.TypeDuration:
+		ir.TypeFixed, ir.TypeTimestamp, ir.TypeDuration,
+		ir.TypeMillionID, ir.TypeBandBin, ir.TypeLevelCode:
 		b.WriteString("\tif a < b { return -1 }\n\tif a > b { return 1 }\n\treturn 0\n")
+	case ir.TypeMillion8:
+		b.WriteString("\tfor i := 0; i < 8; i++ {\n\t\tif a[i] < b[i] { return -1 }\n\t\tif a[i] > b[i] { return 1 }\n\t}\n\treturn 0\n")
 	case ir.TypeFloat64:
 		f5math := e.useImport("f5math", "math")
 		fmt.Fprintf(&b, "\tif %s.IsNaN(a) && %s.IsNaN(b) { return 0 }\n", f5math, f5math)
@@ -927,6 +944,18 @@ func (e *emitter) ensureValidator(t *ir.Type) string {
 				fmt.Fprintf(&b, "\tif uint64(len(v)) > %d { return %s.Errorf(\"bytes length %%d exceeds max %d\", len(v)) }\n", rt.Max, f5fmt, rt.Max)
 			}
 		}
+	case ir.TypeMillionID, ir.TypeLevelCode:
+		hasCheck = true
+		e.useHelper("million8")
+		b.WriteString("\tif err := f5Million8CheckID(v); err != nil { return err }\n")
+	case ir.TypeBandBin:
+		hasCheck = true
+		e.useHelper("million8")
+		b.WriteString("\tif err := f5Million8CheckBandBin(v); err != nil { return err }\n")
+	case ir.TypeMillion8:
+		hasCheck = true
+		e.useHelper("million8")
+		b.WriteString("\tif err := f5Million8ValidateWord(v); err != nil { return err }\n")
 	case ir.TypeSeq:
 		elemV := e.ensureValidator(rt.Elem)
 		if rt.Min > 0 || rt.Max > 0 || elemV != "" {

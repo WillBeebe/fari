@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/million8cat"
 )
 
 // resolveNamed resolves a TypeNamed chain via prog without mutating t.
@@ -536,6 +537,61 @@ func ValidateValue(prog *ir.Program, typ *ir.Type, val Value, path string, sp ir
 			return Value{}, newErr(ErrInvalidInput, sp, "%s: HostHandle kind %q mismatches expected %q", path, val.HandleKind, rt.Name)
 		}
 		return val, nil
+	case ir.TypeMillionID:
+		if val.Kind != ValMillionID {
+			return Value{}, newErr(ErrInvalidInput, sp, "%s: expected MillionID, got %s", path, val.Kind)
+		}
+		if val.UintVal >= uint64(million8cat.Count) {
+			return Value{}, newErr(ErrBoundsViolation, sp, "%s: MillionID %d out of range [0, %d]", path, val.UintVal, million8cat.MaxID)
+		}
+		return MillionIDVal(uint32(val.UintVal)), nil
+	case ir.TypeMillion8:
+		if val.Kind != ValMillion8 {
+			return Value{}, newErr(ErrInvalidInput, sp, "%s: expected Million8, got %s", path, val.Kind)
+		}
+		wantSchema := rt.Name
+		if wantSchema == "" {
+			wantSchema = million8cat.SchemaRaw
+		}
+		if _, ok := million8cat.LookupSchema(wantSchema); !ok {
+			return Value{}, newErr(ErrInvalidInput, sp, "%s: unknown Million8 schema %q", path, wantSchema)
+		}
+		if val.Million8Schema != "" && val.Million8Schema != wantSchema {
+			return Value{}, newErr(ErrInvalidInput, sp, "%s: Million8 schema %q mismatches expected %q", path, val.Million8Schema, wantSchema)
+		}
+		if len(val.Million8IDs) != million8cat.Lanes {
+			return Value{}, newErr(ErrBoundsViolation, sp, "%s: Million8 requires %d lanes, got %d", path, million8cat.Lanes, len(val.Million8IDs))
+		}
+		var ids [million8cat.Lanes]uint32
+		var w million8cat.Word
+		for i, id := range val.Million8IDs {
+			mid := million8cat.ID(id)
+			if !mid.Valid() {
+				return Value{}, newErr(ErrBoundsViolation, sp, "%s: Million8 lane %d ID %d out of range [0, %d]", path, i, id, million8cat.MaxID)
+			}
+			ids[i] = id
+			w[i] = mid
+		}
+		if err := w.Validate(); err != nil {
+			return Value{}, newErr(ErrBoundsViolation, sp, "%s: %v", path, err)
+		}
+		return Million8Val(wantSchema, ids), nil
+	case ir.TypeBandBin:
+		if val.Kind != ValBandBin {
+			return Value{}, newErr(ErrInvalidInput, sp, "%s: expected BandBin, got %s", path, val.Kind)
+		}
+		if val.UintVal >= 100 {
+			return Value{}, newErr(ErrBoundsViolation, sp, "%s: BandBin %d out of range [0, 99]", path, val.UintVal)
+		}
+		return BandBinVal(uint32(val.UintVal)), nil
+	case ir.TypeLevelCode:
+		if val.Kind != ValLevelCode {
+			return Value{}, newErr(ErrInvalidInput, sp, "%s: expected LevelCode, got %s", path, val.Kind)
+		}
+		if val.UintVal >= uint64(million8cat.Count) {
+			return Value{}, newErr(ErrBoundsViolation, sp, "%s: LevelCode %d out of range [0, %d]", path, val.UintVal, million8cat.MaxID)
+		}
+		return LevelCodeVal(uint32(val.UintVal)), nil
 	case ir.TypeNamed:
 		// Opaque named type: accept matching nominal record/value.
 		return val, nil

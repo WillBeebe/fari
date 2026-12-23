@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/million8cat"
 )
 
 // EvalOptions configures a single EvalFunc invocation.
@@ -764,6 +765,8 @@ func (ev *evalSession) evalExpr(env *envFrame, e *ir.Expr) (Value, error) {
 		return ev.evalRegexOp(env, e)
 	case ir.ExprTimeOp:
 		return ev.evalTimeOp(env, e)
+	case ir.ExprMillion8Op:
+		return ev.evalMillion8Op(env, e)
 	case ir.ExprCall:
 		fn := ev.prog.LookupFunc(e.Name)
 		if fn == nil {
@@ -905,6 +908,32 @@ func (ev *evalSession) evalConst(e *ir.Expr) (Value, error) {
 		return v, nil
 	case ir.ConstBytes:
 		v := BytesVal(e.BytesVal)
+		if err := ev.budget.chargeAlloc(v.ApproxBytes(), e.Span); err != nil {
+			return Value{}, err
+		}
+		return v, nil
+	case ir.ConstMillion8:
+		if len(e.Million8IDs) != million8cat.Lanes {
+			return Value{}, newErr(ErrBoundsViolation, e.Span, "million8 constant requires %d lanes, got %d", million8cat.Lanes, len(e.Million8IDs))
+		}
+		var ids [million8cat.Lanes]uint32
+		var w million8cat.Word
+		for i, id := range e.Million8IDs {
+			mid := million8cat.ID(id)
+			if !mid.Valid() {
+				return Value{}, newErr(ErrBoundsViolation, e.Span, "million8 constant lane %d ID %d out of range [0, %d]", i, id, million8cat.MaxID)
+			}
+			ids[i] = id
+			w[i] = mid
+		}
+		if err := w.Validate(); err != nil {
+			return Value{}, newErr(ErrBoundsViolation, e.Span, "invalid million8 constant: %v", err)
+		}
+		schema := million8cat.SchemaRaw
+		if rt != nil && rt.Kind == ir.TypeMillion8 && rt.Name != "" {
+			schema = rt.Name
+		}
+		v := Million8Val(schema, ids)
 		if err := ev.budget.chargeAlloc(v.ApproxBytes(), e.Span); err != nil {
 			return Value{}, err
 		}

@@ -329,6 +329,8 @@ func valueToJsonValTyped(prog *ir.Program, typ *ir.Type, v Value, sp ir.Span) (*
 		return &JsonVal{Kind: ir.JsonString, Str: v.StrVal}, nil
 	case ValBytes:
 		return &JsonVal{Kind: ir.JsonString, Str: hex.EncodeToString(v.BytesVal)}, nil
+	case ValMillionID, ValMillion8, ValBandBin, ValLevelCode:
+		return nil, newErr(ErrJsonInvalid, sp, "cannot JSON-encode %s: Million8 types are not JSON-serializable", v.Kind)
 	case ValSeq, ValSet, ValQueue, ValTuple:
 		arr := make([]*JsonVal, len(v.Elems))
 		for i, el := range v.Elems {

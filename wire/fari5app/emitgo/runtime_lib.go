@@ -22,6 +22,12 @@ func (e *emitter) buildRuntimeSection() string {
 			e.useHelper("option")
 		}
 	}
+	if e.helpers["million8"] {
+		e.useHelper("option")
+		e.useHelper("result")
+		e.useHelper("unit")
+		e.useHelper("trap")
+	}
 
 	if e.helpers["trap"] || e.helpers["math"] || e.helpers["cast"] || e.helpers["fixed"] || e.helpers["time"] || len(e.prog.Functions) > 0 {
 		f5fmt := e.useImport("f5fmt", "fmt")
@@ -1117,6 +1123,10 @@ func (a *F5Arena[T]) UnmarshalJSON(data []byte) error {
 			f5strings := e.useImport("f5strings", "strings")
 			b.WriteString(emitAppJsonFixedHelpers(f5big, f5fmt, f5strconv, f5strings))
 		}
+	}
+
+	if e.helpers["million8"] {
+		b.WriteString(e.buildMillion8RuntimeSection())
 	}
 
 	b.WriteString(p2p3RT)

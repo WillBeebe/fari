@@ -1,0 +1,42 @@
+fari 5
+export application word_tools
+
+profile name "word_tools" max_loop_steps 256 max_alloc_bytes 4096 max_call_depth 8
+
+export pure fn example() -> Million8<Raw>
+  million8("<000000><000001><065536><999999><000042><001234><000000><000000>")
+end
+
+export pure fn first_high_id() -> UInt32
+  match million_id(65536u32)
+    Ok(id) -> id_value(id)
+    Err(_) -> 0u32
+  end
+end
+
+export pure fn read_air(w: Million8<AudioCausal1>) -> UInt32
+  bin_value(band_bin(w, 23u32))
+end
+
+export pure fn pack_word(w: Million8<Raw>) -> Bytes<20, 20>
+  pack8(w)
+end
+
+export pure fn unpack_word(raw: Bytes<20, 20>) -> Result<Million8<Raw>, Unit>
+  unpack8(raw)
+end
+
+export pure fn spell_word(w: Million8<Raw>) -> Utf8<64, 64>
+  spell8(w)
+end
+
+export pure fn parse_word(text: Utf8<64, 64>) -> Result<Million8<Raw>, Unit>
+  parse8(text)
+end
+
+export pure fn roundtrip_word(w: Million8<Raw>) -> Result<Million8<Raw>, Unit>
+  match unpack8(pack8(w))
+    Ok(unpacked) -> parse8(spell8(unpacked))
+    Err(_) -> Err(())
+  end
+end

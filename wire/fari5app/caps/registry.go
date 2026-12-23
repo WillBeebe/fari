@@ -78,6 +78,7 @@ const (
 	FeatUISharedSubset FeatureKey = "p5_ui_shared_subset"
 	FeatScenarios      FeatureKey = "p7_scenarios"
 	FeatHostHandles    FeatureKey = "host_handles"
+	FeatMillion8       FeatureKey = "million8"
 )
 
 // NumericSemantics captures exact target integer/boolean/float representation properties.
@@ -330,6 +331,14 @@ func allCoreTypes(withFloat, withPQueue, withArena, withRuntimeHandles bool) map
 	return m
 }
 
+func allowMillion8Types(m map[ir.TypeKind]bool) map[ir.TypeKind]bool {
+	m[ir.TypeMillionID] = true
+	m[ir.TypeMillion8] = true
+	m[ir.TypeBandBin] = true
+	m[ir.TypeLevelCode] = true
+	return m
+}
+
 func allCollOps(withPQueue, withArena bool) map[ir.CollOp]bool {
 	m := map[ir.CollOp]bool{
 		ir.CollSeqMap:       true,
@@ -422,10 +431,10 @@ func buildDefaultRegistry() *Registry {
 	erlReserved := []string{"after", "and", "andalso", "band", "begin", "bnot", "bor", "bsl", "bsr", "bxor", "case", "catch", "cond", "div", "end", "fun", "if", "let", "not", "of", "or", "orelse", "receive", "rem", "try", "when", "xor"}
 	swiftReserved := []string{"actor", "associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func", "import", "init", "inout", "internal", "let", "open", "operator", "private", "protocol", "public", "rethrows", "static", "struct", "subscript", "typealias", "var"}
 
-	goAppTypes := allCoreTypes(true, true, true, true)
+	goAppTypes := allowMillion8Types(allCoreTypes(true, true, true, true))
 	goAppTypes[ir.TypeChannel] = true
 
-	testTypes := allCoreTypes(true, true, true, true)
+	testTypes := allowMillion8Types(allCoreTypes(true, true, true, true))
 	testTypes[ir.TypeChannel] = true
 
 	specs := map[TargetKind]TargetSpec{
@@ -443,7 +452,7 @@ func buildDefaultRegistry() *Registry {
 				FeatActors: true, FeatSupervision: true, FeatOrchestration: true, FeatCompensation: true,
 				FeatService: true, FeatWorkflow: true, FeatStore: true, FeatProtocol: true, FeatCLI: true, FeatClient: true,
 				FeatUIStaticSSR: true, FeatUIInteractive: true, FeatUIStreams: true, FeatUICanvasSVG: true, FeatUICSS: true, FeatUISharedSubset: true,
-				FeatScenarios: false, FeatHostHandles: false,
+				FeatScenarios: false, FeatHostHandles: false, FeatMillion8: true,
 			},
 			AllowedTypes: goAppTypes,
 			AllowedEffects: map[ir.EffectKind]bool{
@@ -470,9 +479,9 @@ func buildDefaultRegistry() *Registry {
 				FeatActors: false, FeatSupervision: false, FeatOrchestration: false, FeatCompensation: false,
 				FeatService: false, FeatWorkflow: false, FeatStore: false, FeatCLI: false, FeatClient: false,
 				FeatUIStaticSSR: false, FeatUIInteractive: false, FeatUIStreams: false, FeatUICanvasSVG: false, FeatUICSS: false, FeatUISharedSubset: false,
-				FeatScenarios: false, FeatHostHandles: false,
+				FeatScenarios: false, FeatHostHandles: false, FeatMillion8: true,
 			},
-			AllowedTypes: allCoreTypes(true, true, true, false),
+			AllowedTypes: allowMillion8Types(allCoreTypes(true, true, true, false)),
 			AllowedEffects: map[ir.EffectKind]bool{
 				ir.EffPure: true, ir.EffFail: true,
 			},
@@ -493,7 +502,7 @@ func buildDefaultRegistry() *Registry {
 				FeatActors: false, FeatSupervision: false, FeatOrchestration: false, FeatCompensation: false,
 				FeatService: false, FeatWorkflow: false, FeatStore: false, FeatProtocol: false, FeatCLI: false, FeatClient: false,
 				FeatUIStaticSSR: false, FeatUIInteractive: false, FeatUIStreams: false, FeatUICanvasSVG: false, FeatUICSS: false, FeatUISharedSubset: false,
-				FeatScenarios: false, FeatHostHandles: false,
+				FeatScenarios: false, FeatHostHandles: false, FeatMillion8: false,
 			},
 			AllowedTypes: allCoreTypes(true, true, true, false),
 			AllowedEffects: map[ir.EffectKind]bool{
@@ -517,7 +526,7 @@ func buildDefaultRegistry() *Registry {
 				FeatActors: false, FeatSupervision: false, FeatOrchestration: false, FeatCompensation: false,
 				FeatService: false, FeatWorkflow: false, FeatStore: false, FeatProtocol: false, FeatCLI: false, FeatClient: false,
 				FeatUIStaticSSR: false, FeatUIInteractive: false, FeatUIStreams: false, FeatUICanvasSVG: false, FeatUICSS: false, FeatUISharedSubset: false,
-				FeatScenarios: false, FeatHostHandles: false,
+				FeatScenarios: false, FeatHostHandles: false, FeatMillion8: false,
 			},
 			AllowedTypes: allCoreTypes(true, true, true, false),
 			AllowedEffects: map[ir.EffectKind]bool{
@@ -541,7 +550,7 @@ func buildDefaultRegistry() *Registry {
 				FeatProtocol: true,
 				FeatService:  false, FeatWorkflow: false, FeatStore: false, FeatCLI: false, FeatClient: false,
 				FeatUIStaticSSR: false, FeatUIInteractive: false, FeatUIStreams: false, FeatUICanvasSVG: false, FeatUICSS: false, FeatUISharedSubset: false,
-				FeatScenarios: false, FeatHostHandles: false,
+				FeatScenarios: false, FeatHostHandles: false, FeatMillion8: false,
 			},
 			AllowedTypes: allCoreTypes(false, true, true, true),
 			AllowedEffects: map[ir.EffectKind]bool{
@@ -567,7 +576,7 @@ func buildDefaultRegistry() *Registry {
 				FeatActors: false, FeatSupervision: false, FeatOrchestration: false, FeatCompensation: false,
 				FeatService: false, FeatWorkflow: false, FeatStore: false, FeatProtocol: false, FeatCLI: false, FeatClient: false,
 				FeatUIStaticSSR: true, FeatUIInteractive: true, FeatUIStreams: true, FeatUICanvasSVG: true, FeatUICSS: true, FeatUISharedSubset: true,
-				FeatScenarios: false, FeatHostHandles: false,
+				FeatScenarios: false, FeatHostHandles: false, FeatMillion8: false,
 			},
 			AllowedTypes: func() map[ir.TypeKind]bool {
 				m := allCoreTypes(true, false, false, false)
@@ -595,7 +604,7 @@ func buildDefaultRegistry() *Registry {
 				FeatActors: false, FeatSupervision: false, FeatOrchestration: false, FeatCompensation: false,
 				FeatService: false, FeatWorkflow: false, FeatStore: false, FeatProtocol: false, FeatCLI: false, FeatClient: false,
 				FeatUIStaticSSR: true, FeatUIInteractive: true, FeatUIStreams: false, FeatUICanvasSVG: false, FeatUICSS: false, FeatUISharedSubset: true,
-				FeatScenarios: false, FeatHostHandles: false,
+				FeatScenarios: false, FeatHostHandles: false, FeatMillion8: false,
 			},
 			AllowedTypes: allCoreTypes(true, false, false, false),
 			AllowedEffects: map[ir.EffectKind]bool{
@@ -620,7 +629,7 @@ func buildDefaultRegistry() *Registry {
 				FeatActors: true, FeatSupervision: true, FeatOrchestration: true, FeatCompensation: true,
 				FeatService: true, FeatWorkflow: true, FeatStore: true, FeatProtocol: true, FeatCLI: true, FeatClient: true,
 				FeatUIStaticSSR: true, FeatUIInteractive: true, FeatUIStreams: true, FeatUICanvasSVG: true, FeatUICSS: true, FeatUISharedSubset: true,
-				FeatScenarios: true, FeatHostHandles: false,
+				FeatScenarios: true, FeatHostHandles: false, FeatMillion8: true,
 			},
 			AllowedTypes: testTypes,
 			AllowedEffects: map[ir.EffectKind]bool{

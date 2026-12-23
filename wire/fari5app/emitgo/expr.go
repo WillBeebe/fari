@@ -522,6 +522,25 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 				}
 				nexts[i] = v
 			}
+			// Guard against bare-var aliasing when an earlier init target is read by a later arg.
+			for k := 1; k < len(nexts); k++ {
+				aliased := false
+				for m := 0; m < k && m < len(lf.inits); m++ {
+					if nexts[k] == lf.inits[m].goVar {
+						aliased = true
+						break
+					}
+				}
+				if aliased {
+					tmp := fmt.Sprintf("_cArg_%d", c.em.allocID())
+					argT := lf.inits[k].typ
+					if argT == nil {
+						argT = c.exprType(scope, e.Args[k])
+					}
+					fmt.Fprintf(c.out, "var %s %s = %s\n", tmp, c.em.goType(argT), nexts[k])
+					nexts[k] = tmp
+				}
+			}
 			for i, nv := range nexts {
 				fmt.Fprintf(c.out, "%s = %s\n", lf.inits[i].goVar, nv)
 			}
@@ -562,6 +581,8 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 		return c.emitJsonOpTo(scope, target, e, targetType)
 	case ir.ExprTimeOp:
 		return c.emitTimeOpTo(scope, target, e, targetType)
+	case ir.ExprMillion8Op:
+		return c.emitMillion8OpTo(scope, target, e, targetType)
 	case ir.ExprMakeClosure:
 		return c.emitMakeClosureTo(scope, target, e, targetType)
 	case ir.ExprCallClosure:
@@ -775,6 +796,14 @@ func (c *exprCompiler) emitConst(e *ir.Expr, t *ir.Type) string {
 			parts[i] = fmt.Sprintf("0x%02x", by)
 		}
 		return fmt.Sprintf("[]byte{%s}", strings.Join(parts, ", "))
+	case ir.ConstMillion8:
+		c.em.useHelper("million8")
+		if len(e.Million8IDs) != 8 {
+			return "F5Million8{}"
+		}
+		return fmt.Sprintf("F5Million8{%d, %d, %d, %d, %d, %d, %d, %d}",
+			e.Million8IDs[0], e.Million8IDs[1], e.Million8IDs[2], e.Million8IDs[3],
+			e.Million8IDs[4], e.Million8IDs[5], e.Million8IDs[6], e.Million8IDs[7])
 	default:
 		return c.em.zeroExpr(t)
 	}

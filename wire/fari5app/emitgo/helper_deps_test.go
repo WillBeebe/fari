@@ -45,6 +45,17 @@ func TestEachOpCompilesOnItsOwn(t *testing.T) {
 		"bytes_concat":   "(b: Bytes<0, 8>) -> Bytes<0, 16>\n  bytes_concat(b, b)",
 		"slice_result":   "(s: Seq<Int64, 0, 4>) -> Result<Seq<Int64, 1, 2>, Unit>\n  seq_slice(s, 0u64, 2u64)",
 		"map_put_result": "(m: Map<Int64, Bool, 4>) -> Result<Map<Int64, Bool, 1>, Unit>\n  map_put(m, 1, true)",
+		"m8_million_id":  "(x: UInt32) -> Result<MillionID, Unit>\n  million_id(x)",
+		"m8_id_value":    "(id: MillionID) -> UInt32\n  id_value(id)",
+		"m8_lane":        "(w: Million8<Raw>) -> MillionID\n  lane(w, 0)",
+		"m8_lane_at":     "(w: Million8<Raw>, idx: UInt32) -> Option<MillionID>\n  lane_at(w, idx)",
+		"m8_pack8":       "(w: Million8<Raw>) -> Bytes<20, 20>\n  pack8(w)",
+		"m8_unpack8":     "(b: Bytes<20, 20>) -> Result<Million8<Raw>, Unit>\n  unpack8(b)",
+		"m8_spell8":      "(w: Million8<Raw>) -> Utf8<64, 64>\n  spell8(w)",
+		"m8_parse8":      "(s: Utf8<64, 64>) -> Result<Million8<Raw>, Unit>\n  parse8(s)",
+		"m8_band_bin":    "(w: Million8<AudioCausal1>) -> UInt32\n  bin_value(band_bin(w, 23))",
+		"m8_feature":     "(w: Million8<NoiseCausal1>) -> UInt32\n  level_value(feature(w, \"rms\"))",
+		"m8_tile":        "(fs: Seq<Million8<VideoTiles1>, 144, 144>) -> UInt32\n  level_value(tile(fs, 15, 8, \"motion\"))",
 	}
 	fset := token.NewFileSet()
 	stdlib := importer.ForCompiler(fset, "source", nil)

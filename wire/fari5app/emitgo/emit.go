@@ -297,6 +297,7 @@ var reservedRuntimeTopNames = map[string]bool{
 	"F5EffectHandlers":          true, "F5RecordedEvent": true, "F5StepOutcome": true,
 	"F5ReplayResult": true, "F5StateMachine": true, "F5ActorSystem": true,
 	"F5Float64Policy": true, "F5RoundingMode": true,
+	"F5MillionID": true, "F5Million8": true, "F5BandBin": true, "F5LevelCode": true,
 }
 
 func newEmitter(prog *ir.Program, target caps.TargetKind, pkgName string, rep *caps.AdmissionReport) *emitter {
@@ -457,7 +458,7 @@ func (e *emitter) generate() (string, error) {
 		schemaVer = e.prog.Metadata["schema_version"]
 	}
 	out.WriteString("const (\n")
-	fmt.Fprintf(&out, "\tFariABI = %q\n", ir.ABI)
+	fmt.Fprintf(&out, "\tFariABI = %q\n", e.prog.EffectiveABI())
 	fmt.Fprintf(&out, "\tFariEdition = %q\n", ir.Edition)
 	fmt.Fprintf(&out, "\tFariModule = %q\n", e.prog.Module)
 	fmt.Fprintf(&out, "\tFariTarget = %q\n", string(e.target))
