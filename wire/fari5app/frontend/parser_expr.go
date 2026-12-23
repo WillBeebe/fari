@@ -870,6 +870,17 @@ func (p *parser) parsePattern() *Pattern {
 				pat.Span = spanJoin(t.Span, rp.Span)
 			}
 			return pat
+		case "million8":
+			if p.peek().Kind == TokLParen {
+				args, named, rp := p.parseCallArgs()
+				call := &CallExpr{
+					exprBase:  exprBase{spanJoin(t.Span, rp.Span)},
+					Callee:    &IdentExpr{exprBase: exprBase{t.Span}, Name: t.Lexeme},
+					Args:      args,
+					NamedArgs: named,
+				}
+				return &Pattern{Kind: ir.PatConst, Const: call, Span: spanJoin(t.Span, rp.Span)}
+			}
 		}
 		// Qualified choice pattern: ChoiceName.VariantName(...)
 		if startsUpper(t.Lexeme) && p.peek().Kind == TokDot {

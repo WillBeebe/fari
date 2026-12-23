@@ -1,11 +1,13 @@
-// Package frontend implements the Fari 5 Application Profile (`fari.application/1`)
-// compiler frontend: span-accurate lexer, recursive-descent parser, canonical formatter,
+// Package frontend implements the Fari 5 Application Profile (`fari.application/1`
+// and `fari.application/2` with native Million8 support) compiler frontend:
+// span-accurate lexer, recursive-descent parser, canonical formatter,
 // type/effect/bound/exhaustiveness checker, closure defunctionalizer, and lowering into
 // verified *ir.Program plans.
 //
-// This package depends exclusively on the Go standard library and wire/fari5app/ir.
-// It keeps the existing Fari 5 conversation profile (`export conversation`) untouched
-// and recognizes opt-in `fari 5` + `export application <name>` modules.
+// This package depends exclusively on the Go standard library, wire/fari5app/ir,
+// and wire/million8cat (itself stdlib-only). It keeps the existing Fari 5
+// conversation profile (`export conversation`) untouched and recognizes opt-in
+// `fari 5` + `export application <name>` modules.
 package frontend
 
 import (

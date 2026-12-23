@@ -23,6 +23,7 @@ const (
 	ConstDuration  ConstKind = "duration"
 	ConstString    ConstKind = "string"
 	ConstBytes     ConstKind = "bytes"
+	ConstMillion8  ConstKind = "million8"
 )
 
 // UnaryOp identifies unary operations.
@@ -208,6 +209,28 @@ const (
 	DurationFromUnit TimeOp = "duration_from_unit"
 )
 
+// Million8Op identifies native Million8 value, codec, projection, and schema operations.
+type Million8Op string
+
+const (
+	M8MillionID  Million8Op = "million_id"
+	M8IDValue    Million8Op = "id_value"
+	M8Word8      Million8Op = "word8"
+	M8Lane       Million8Op = "lane"
+	M8LaneAt     Million8Op = "lane_at"
+	M8Pack8      Million8Op = "pack8"
+	M8Unpack8    Million8Op = "unpack8"
+	M8Parse8     Million8Op = "parse8"
+	M8Spell8     Million8Op = "spell8"
+	M8BandBin    Million8Op = "band_bin"
+	M8BinValue   Million8Op = "bin_value"
+	M8Feature    Million8Op = "feature"
+	M8LevelValue Million8Op = "level_value"
+	M8Tile       Million8Op = "tile"
+	M8AsRaw      Million8Op = "as_raw"
+	M8AsSchema   Million8Op = "as_schema"
+)
+
 // PatternKind identifies match patterns.
 type PatternKind string
 
@@ -340,6 +363,7 @@ const (
 	ExprBytesOp        ExprKind = "bytes_op"
 	ExprRegexOp        ExprKind = "regex_op"
 	ExprTimeOp         ExprKind = "time_op"
+	ExprMillion8Op     ExprKind = "million8_op"
 	ExprCall           ExprKind = "call"
 	ExprMakeClosure    ExprKind = "make_closure"
 	ExprCallClosure    ExprKind = "call_closure"
@@ -466,6 +490,13 @@ type Expr struct {
 	CompArg     *Expr              `json:"comp_arg,omitempty"`
 	Reason      string             `json:"reason,omitempty"`
 	DeadlineMS  uint64             `json:"deadline_ms,omitempty"`
+
+	// Native Million8 literals and operations (fari.application/2).
+	Million8Op     Million8Op `json:"million8_op,omitempty"`
+	Million8IDs    []uint32   `json:"million8_ids,omitempty"`
+	Million8Schema string     `json:"million8_schema,omitempty"`
+	TileX          int        `json:"tile_x,omitempty"`
+	TileY          int        `json:"tile_y,omitempty"`
 }
 
 // StmtKind classifies statement-level nodes inside ExprBlock or handlers.

@@ -29,6 +29,13 @@ func constPatKey(e *Expr) (string, bool) {
 		return fmt.Sprintf("uint:%d", e.UintVal), true
 	case ConstString:
 		return "str:" + e.StrVal, true
+	case ConstMillion8:
+		if len(e.Million8IDs) == 8 {
+			return fmt.Sprintf("million8:%06d,%06d,%06d,%06d,%06d,%06d,%06d,%06d",
+				e.Million8IDs[0], e.Million8IDs[1], e.Million8IDs[2], e.Million8IDs[3],
+				e.Million8IDs[4], e.Million8IDs[5], e.Million8IDs[6], e.Million8IDs[7]), true
+		}
+		return "", false
 	default:
 		return "", false
 	}

@@ -606,6 +606,10 @@ func (vs *verifyState) checkJsonOpExpr(ctx *checkCtx, e *Expr) *Type {
 			vs.addDiag(NewDiag(ErrSerializable, exprs[0].Span, "json_encode operand is not serializable: %s", reason))
 			return nil
 		}
+		if bad, reason := ContainsMillion8Type(vs.prog, types[0]); bad {
+			vs.addDiag(NewDiag(ErrSerializable, exprs[0].Span, "json_encode rejected: %s", reason))
+			return nil
+		}
 		def := TResult(TUtf8(0, 4096), TUnit())
 		if e.Type == nil {
 			return def
@@ -655,6 +659,10 @@ func (vs *verifyState) checkJsonOpExpr(ctx *checkCtx, e *Expr) *Type {
 			vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_decode target type is not serializable: %s", reason))
 			return nil
 		}
+		if bad, reason := ContainsMillion8Type(vs.prog, res.Elem); bad {
+			vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_decode rejected: %s", reason))
+			return nil
+		}
 		return e.Type
 	case JsonPresenceOf, JsonGetField:
 		wantOps := 2
@@ -698,6 +706,10 @@ func (vs *verifyState) checkJsonOpExpr(ctx *checkCtx, e *Expr) *Type {
 					vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_presence_of element type is not serializable: %s", reason))
 					return nil
 				}
+				if bad, reason := ContainsMillion8Type(vs.prog, res.Elem); bad {
+					vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_presence_of rejected: %s", reason))
+					return nil
+				}
 			}
 			return e.Type
 		}
@@ -706,6 +718,10 @@ func (vs *verifyState) checkJsonOpExpr(ctx *checkCtx, e *Expr) *Type {
 			if res.Elem != nil {
 				if serOK, reason := IsSerializable(vs.prog, res.Elem); !serOK {
 					vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_get_field element type is not serializable: %s", reason))
+					return nil
+				}
+				if bad, reason := ContainsMillion8Type(vs.prog, res.Elem); bad {
+					vs.addDiag(NewDiag(ErrSerializable, e.Span, "json_get_field rejected: %s", reason))
 					return nil
 				}
 			}

@@ -3,6 +3,8 @@ package ir
 import (
 	"fmt"
 	"sort"
+
+	"github.com/WillBeebe/fari/wire/million8cat"
 )
 
 // VerifyResult contains the deterministic outcome, digests, explain report, and diagnostics of Verify.
@@ -29,6 +31,7 @@ type verifyState struct {
 	maxCollCap   uint64
 	closures     int
 	usesFloat64  bool
+	usesMillion8 bool
 	typeNodes    int
 	callGraph    map[string][]string
 	nextBindID   uint64
@@ -88,8 +91,8 @@ func Verify(prog *Program) (*VerifyResult, DiagList) {
 		activeVNodes: make(map[*VNodeSpec]bool),
 	}
 
-	if prog.ABI != ABI {
-		vs.addDiag(NewDiag(ErrSyntax, Span{}, "unsupported ABI %q; expected %q", prog.ABI, ABI))
+	if prog.ABI != ABI && prog.ABI != ABI2 {
+		vs.addDiag(NewDiag(ErrSyntax, Span{}, "unsupported ABI %q; expected %q or %q", prog.ABI, ABI, ABI2))
 	}
 	if prog.Edition != "" && prog.Edition != Edition {
 		vs.addDiag(NewDiag(ErrSyntax, Span{}, "unsupported edition %q; expected %q", prog.Edition, Edition))
@@ -397,6 +400,19 @@ func (vs *verifyState) checkType(t *Type, sp Span, owner string, visiting map[st
 		vs.checkType(t.Msg, sp, owner+".msg", visiting)
 		vs.checkType(t.Reply, sp, owner+".reply", visiting)
 	case TypeVar, TypeHostHandle:
+		return
+	case TypeMillionID, TypeBandBin, TypeLevelCode:
+		vs.usesMillion8 = true
+		return
+	case TypeMillion8:
+		vs.usesMillion8 = true
+		if t.Name == "" {
+			vs.addDiag(NewDiag(ErrType, sp, "Million8 in %s requires explicit schema ID", owner))
+			return
+		}
+		if _, ok := million8cat.LookupSchema(t.Name); !ok {
+			vs.addDiag(NewDiag(ErrType, sp, "unknown Million8 schema %q in %s", t.Name, owner))
+		}
 		return
 	default:
 		vs.addDiag(NewDiag(ErrKind, sp, "unknown type kind %q in %s", t.Kind, owner))

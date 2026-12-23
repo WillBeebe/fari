@@ -8,6 +8,8 @@ import (
 	"math"
 	"sort"
 	"strconv"
+
+	"github.com/WillBeebe/fari/wire/million8cat"
 )
 
 const (
@@ -258,8 +260,13 @@ func ComputeInterfaceDigest(prog *Program) string {
 		uiNodes[i] = canonUISig(u)
 	}
 
+	abi := prog.ABI
+	if prog.EffectiveABI() == ABI2 && (abi == "" || abi == ABI) {
+		abi = ABI2
+	}
+
 	root := cList(
-		cText(prog.ABI),
+		cText(abi),
 		cText(prog.Edition),
 		cText(prog.Module),
 		canonProfile(prog.Profile),
@@ -502,6 +509,10 @@ func (cs *canonState) canonType(t *Type, depth int) canonNode {
 		extra = append(extra, cs.canonType(t.Msg, depth+1), cs.canonType(t.Reply, depth+1))
 	case TypeVar:
 		extra = append(extra, cText(string(t.Use)), cBool(t.NeedsData), cBool(t.NeedsEq), cBool(t.NeedsOrd))
+	case TypeMillion8:
+		if s, ok := million8cat.LookupSchema(t.Name); ok {
+			extra = append(extra, cText(s.SchemaDigest))
+		}
 	}
 	return cList(extra...)
 }
@@ -729,6 +740,27 @@ func (cs *canonState) canonExpr(e *Expr, depth int) canonNode {
 		capNodes[i] = cList(cText(cb.Name), cs.canonType(cb.Type, depth+1), cs.canonExpr(cb.Value, depth+1))
 	}
 	fields = append(fields, cList(capNodes...))
+
+	if e.Kind == ExprMillion8Op || e.ConstKind == ConstMillion8 || e.Million8Op != "" || len(e.Million8IDs) > 0 || e.Million8Schema != "" || e.TileX != 0 || e.TileY != 0 {
+		idNodes := make([]canonNode, len(e.Million8IDs))
+		for i, id := range e.Million8IDs {
+			idNodes[i] = cUint(uint64(id))
+		}
+		var schemaDigest string
+		if e.Million8Schema != "" {
+			if s, ok := million8cat.LookupSchema(e.Million8Schema); ok {
+				schemaDigest = s.SchemaDigest
+			}
+		}
+		fields = append(fields,
+			cText(string(e.Million8Op)),
+			cText(e.Million8Schema),
+			cText(schemaDigest),
+			cInt(int64(e.TileX)),
+			cInt(int64(e.TileY)),
+			cList(idNodes...),
+		)
+	}
 
 	return cList(fields...)
 }

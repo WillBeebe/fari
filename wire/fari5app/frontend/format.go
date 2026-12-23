@@ -243,7 +243,7 @@ func formatTypeExprDepth(t *TypeExpr, depth int) string {
 			args = append(args, strconv.FormatUint(n, 10))
 		}
 		args = append(args, t.Labels...)
-	case "Float64", "Timestamp", "Duration", "HostHandle":
+	case "Float64", "Timestamp", "Duration", "HostHandle", "Million8":
 		args = append(args, t.Labels...)
 	case "Seq", "Map", "Set", "Queue", "Channel":
 		for _, a := range t.Args {

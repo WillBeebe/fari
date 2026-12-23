@@ -41,6 +41,7 @@ func Lower(f *File) (*ir.Program, ir.DiagList) {
 	l.lowerStateMachine()
 	l.lowerActorsAndSupervisors()
 	l.lowerP4ToP7Specs()
+	l.prog.ABI = l.prog.EffectiveABI()
 
 	if l.diags.HasErrors() {
 		return l.prog, l.diags.Sort()
@@ -666,6 +667,24 @@ func (l *lowerer) lowerType(te *TypeExpr, subst map[string]*ir.Type) *ir.Type {
 			kind = te.Labels[0]
 		}
 		out = ir.THostHandle(kind)
+	case "MillionID":
+		expectNoTypeArgs()
+		out = ir.TMillionID()
+	case "BandBin":
+		expectNoTypeArgs()
+		out = ir.TBandBin()
+	case "LevelCode":
+		expectNoTypeArgs()
+		out = ir.TLevelCode()
+	case "Million8":
+		if len(te.Args) > 0 || len(te.Nums) > 0 || len(te.Labels) != 1 {
+			l.addErr(ir.ErrType, te.Span, "Million8 requires exactly 1 schema ID label (e.g. Million8<Raw>)")
+		}
+		var schema string
+		if len(te.Labels) >= 1 {
+			schema = te.Labels[0]
+		}
+		out = ir.TMillion8(schema)
 	default:
 		if len(te.Args) > 0 {
 			argTypes := make([]*ir.Type, len(te.Args))
@@ -811,8 +830,10 @@ func (l *lowerer) estimateTypeBytesDepth(t *ir.Type, seen map[string]bool, depth
 		return 1
 	case ir.TypeInt16, ir.TypeUInt16:
 		return 2
-	case ir.TypeInt32, ir.TypeUInt32:
+	case ir.TypeInt32, ir.TypeUInt32, ir.TypeMillionID, ir.TypeBandBin, ir.TypeLevelCode:
 		return 4
+	case ir.TypeMillion8:
+		return 20
 	case ir.TypeInt64, ir.TypeUInt64, ir.TypeFloat64, ir.TypeFixed, ir.TypeTimestamp, ir.TypeDuration, ir.TypeRef:
 		return 8
 	case ir.TypeUtf8, ir.TypeBytes:

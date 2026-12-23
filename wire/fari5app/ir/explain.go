@@ -51,6 +51,7 @@ type WorkBoundSummary struct {
 	MaxActors                int    `json:"max_actors"`
 	DefunctionalizedClosures int    `json:"defunctionalized_closures"`
 	UsesFloat64              bool   `json:"uses_float64"`
+	UsesMillion8             bool   `json:"uses_million8,omitempty"`
 }
 
 // ExplainReport exposes deterministic compiler provenance, bounds, effects,
@@ -70,6 +71,7 @@ type ExplainReport struct {
 	Ownership             []OwnershipEvent    `json:"ownership,omitempty"`
 	Checkpoints           []CheckpointExplain `json:"checkpoints,omitempty"`
 	Coverage              []CoverageSummary   `json:"coverage,omitempty"`
+	Million8Schemas       []string            `json:"million8_schemas,omitempty"`
 	Work                  WorkBoundSummary    `json:"work"`
 }
 
@@ -86,8 +88,12 @@ func Explain(prog *Program) (*ExplainReport, error) {
 }
 
 func buildExplainReport(prog *Program, state *verifyState) *ExplainReport {
+	abi := prog.ABI
+	if prog.EffectiveABI() == ABI2 && (abi == "" || abi == ABI) {
+		abi = ABI2
+	}
 	rep := &ExplainReport{
-		ABI:                   prog.ABI,
+		ABI:                   abi,
 		Module:                prog.Module,
 		SourceDigest:          ComputeSourceDigest(prog),
 		CanonicalSourceDigest: ComputeCanonicalSourceDigest(prog),
@@ -124,6 +130,11 @@ func buildExplainReport(prog *Program, state *verifyState) *ExplainReport {
 		rep.Work.MaxCollectionCap = state.maxCollCap
 		rep.Work.DefunctionalizedClosures = state.closures
 		rep.Work.UsesFloat64 = state.usesFloat64
+		rep.Work.UsesMillion8 = state.usesMillion8
+	}
+	if prog.UsesMillion8() {
+		rep.Work.UsesMillion8 = true
+		rep.Million8Schemas = prog.collectMillion8Schemas()
 	}
 	rep.Work.MaxActors = len(prog.Actors)
 	if prog.StateMachine != nil {

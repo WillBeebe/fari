@@ -106,6 +106,12 @@ func (l *lowerer) lowerCallExpr(sc *lowerScope, x *CallExpr, expected *ir.Type) 
 			}
 			return l.lowerChoiceCall(sc, owner, id.Name, x.Args, x.Span)
 		}
+		// User-defined functions take precedence over Million8 built-ins if shadowed.
+		if l.prog.LookupFunc(id.Name) == nil {
+			if e, t, handled := l.lowerMillion8Builtin(sc, id.Name, x.TypeArgs, x.Args, x.NamedArgs, expected, x.Span); handled {
+				return e, t
+			}
+		}
 		// Declared function call.
 		l.rejectNamedArgs(x.NamedArgs, id.Name)
 		l.rejectTypeArgs(x.TypeArgs, id.Name)
@@ -182,7 +188,9 @@ func (l *lowerer) lowerMethodCall(sc *lowerScope, rawTarget Expr, method string,
 	if !(rt.Kind == ir.TypeSeq && method == "sort") {
 		l.rejectNamedArgs(named, "."+method)
 	}
-	l.rejectTypeArgs(targs, "."+method)
+	if !(rt.Kind == ir.TypeMillion8 && method == "as_schema") {
+		l.rejectTypeArgs(targs, "."+method)
+	}
 	switch rt.Kind {
 	case ir.TypeOption:
 		switch method {
@@ -216,6 +224,8 @@ func (l *lowerer) lowerMethodCall(sc *lowerScope, rawTarget Expr, method string,
 		return l.lowerJsonMethod(sc, tgt, rt, method, rawArgs, expected, sp)
 	case ir.TypeTimestamp, ir.TypeDuration:
 		return l.lowerTimeMethod(sc, tgt, rt, method, targs, rawArgs, expected, sp)
+	case ir.TypeMillion8, ir.TypeMillionID, ir.TypeBandBin, ir.TypeLevelCode:
+		return l.lowerMillion8Method(sc, tgt, rt, method, targs, rawArgs, expected, sp)
 	}
 	l.addErr(ir.ErrType, sp, "unknown method %q on type %s", method, tt)
 	return &ir.Expr{Kind: ir.ExprConst, ConstKind: ir.ConstUnit, Span: sp}, nil
@@ -265,6 +275,10 @@ func (l *lowerer) lowerSeqMethod(sc *lowerScope, tgt *ir.Expr, rt *ir.Type, meth
 		l.checkArgCount(sc, "Seq.reverse", rawArgs, 0, sp)
 		retT := ir.TSeq(rt.Elem, rt.Min, rt.Max)
 		return &ir.Expr{Kind: ir.ExprCollectionOp, CollOp: ir.CollSeqReverse, Target: tgt, Type: retT, Span: sp}, retT
+	case "tile":
+		if elem := l.resolveType(rt.Elem); elem != nil && elem.Kind == ir.TypeMillion8 {
+			return l.lowerMillion8TileArgs(sc, tgt, rawArgs, sp)
+		}
 	case "distinct":
 		l.checkArgCount(sc, "Seq.distinct", rawArgs, 0, sp)
 		minOut := uint64(0)

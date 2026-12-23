@@ -58,7 +58,7 @@ func allowedExprChildren(k ExprKind) (uint32, bool) {
 		return childTarget | childValue, true
 	case ExprJsonLit:
 		return childValue | childArgs | childFields, true
-	case ExprJsonOp, ExprStringOp, ExprBytesOp, ExprRegexOp, ExprTimeOp:
+	case ExprJsonOp, ExprStringOp, ExprBytesOp, ExprRegexOp, ExprTimeOp, ExprMillion8Op:
 		return childTarget | childValue | childArgs, true
 	case ExprUnary, ExprPerform:
 		return childValue | childArgs, true
@@ -167,6 +167,7 @@ func (vs *verifyState) checkUnexpectedExprChildren(ctx *checkCtx, e *Expr) {
 		}
 		vs.addDiag(NewDiag(ErrType, e.Span, "expression %s does not accept branches", e.Kind))
 	}
+	vs.checkUnexpectedMillion8Fields(e)
 }
 
 func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
@@ -621,6 +622,8 @@ func (vs *verifyState) checkExpr(ctx *checkCtx, e *Expr) *Type {
 		inferred = vs.checkRegexOpExpr(ctx, e)
 	case ExprTimeOp:
 		inferred = vs.checkTimeOpExpr(ctx, e)
+	case ExprMillion8Op:
+		inferred = vs.checkMillion8OpExpr(ctx, e)
 	case ExprCall:
 		inferred = vs.checkCallExpr(ctx, e)
 	case ExprMakeClosure:
@@ -761,6 +764,8 @@ func (vs *verifyState) checkJsonLitExpr(ctx *checkCtx, e *Expr) *Type {
 		if at != nil {
 			if ok, reason := IsSerializable(vs.prog, at); !ok {
 				vs.addDiag(NewDiag(ErrSerializable, a.Span, "json array element %d not serializable: %s", i, reason))
+			} else if bad, reason := ContainsMillion8Type(vs.prog, at); bad {
+				vs.addDiag(NewDiag(ErrSerializable, a.Span, "json array element %d rejected: %s", i, reason))
 			}
 		}
 	}
@@ -778,6 +783,8 @@ func (vs *verifyState) checkJsonLitExpr(ctx *checkCtx, e *Expr) *Type {
 		if ft != nil {
 			if ok, reason := IsSerializable(vs.prog, ft); !ok {
 				vs.addDiag(NewDiag(ErrSerializable, f.Span, "json object field %q not serializable: %s", f.Name, reason))
+			} else if bad, reason := ContainsMillion8Type(vs.prog, ft); bad {
+				vs.addDiag(NewDiag(ErrSerializable, f.Span, "json object field %q rejected: %s", f.Name, reason))
 			}
 		}
 	}
@@ -785,6 +792,9 @@ func (vs *verifyState) checkJsonLitExpr(ctx *checkCtx, e *Expr) *Type {
 	if e.Value != nil {
 		valT = vs.checkExpr(ctx, e.Value)
 		if valT != nil {
+			if bad, reason := ContainsMillion8Type(vs.prog, valT); bad {
+				vs.addDiag(NewDiag(ErrSerializable, e.Span, "json literal value rejected: %s", reason))
+			}
 			rvt := vs.resolveType(valT)
 			if rvt != nil {
 				switch e.JsonKind {
@@ -813,6 +823,11 @@ func (vs *verifyState) checkJsonLitExpr(ctx *checkCtx, e *Expr) *Type {
 		if e.JsonKind == JsonMissing && rt.Kind != TypeJsonPresence {
 			vs.addDiag(NewDiag(ErrType, e.Span, "json missing literal requires JsonPresence type, got %s", e.Type))
 			return nil
+		}
+		if rt.Kind == TypeJsonPresence && rt.Elem != nil {
+			if bad, reason := ContainsMillion8Type(vs.prog, rt.Elem); bad {
+				vs.addDiag(NewDiag(ErrSerializable, e.Span, "json presence element type rejected: %s", reason))
+			}
 		}
 		if rt.Kind == TypeJsonPresence && e.JsonKind != JsonMissing && e.JsonKind != JsonNull && valT != nil && rt.Elem != nil {
 			if !vs.exprFitsType(e.Value, valT, rt.Elem) {
@@ -1099,6 +1114,8 @@ func (vs *verifyState) checkConstExpr(e *Expr) *Type {
 			n = 1
 		}
 		return TBytes(0, n)
+	case ConstMillion8:
+		return vs.checkConstMillion8(e)
 	default:
 		vs.addDiag(NewDiag(ErrKind, e.Span, "unknown constant kind %q", e.ConstKind))
 		return nil

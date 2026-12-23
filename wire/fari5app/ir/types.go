@@ -141,6 +141,10 @@ const (
 	TypeContinuation TypeKind = "Continuation"
 	TypeChannel      TypeKind = "Channel"
 	TypeHostHandle   TypeKind = "HostHandle"
+	TypeMillionID    TypeKind = "MillionID"
+	TypeMillion8     TypeKind = "Million8"
+	TypeBandBin      TypeKind = "BandBin"
+	TypeLevelCode    TypeKind = "LevelCode"
 )
 
 // FieldDecl declares one named field in a Record, Choice variant, or Closure env.
@@ -313,6 +317,12 @@ func TChannel(elem *Type, maxQueue uint64) *Type {
 func THostHandle(kind string) *Type {
 	return &Type{Kind: TypeHostHandle, Name: kind, Use: UseLinear}
 }
+func TMillionID() *Type { return &Type{Kind: TypeMillionID} }
+func TMillion8(schema string) *Type {
+	return &Type{Kind: TypeMillion8, Name: schema}
+}
+func TBandBin() *Type   { return &Type{Kind: TypeBandBin} }
+func TLevelCode() *Type { return &Type{Kind: TypeLevelCode} }
 
 // String formats t in canonical human-readable Fari 5 syntax.
 func (t *Type) String() string {
@@ -331,8 +341,11 @@ func (t *Type) stringVisited(depth int, seen map[*Type]bool) string {
 	}
 	switch t.Kind {
 	case TypeUnit, TypeNever, TypeBool, TypeInt8, TypeInt16, TypeInt32, TypeInt64,
-		TypeUInt8, TypeUInt16, TypeUInt32, TypeUInt64:
+		TypeUInt8, TypeUInt16, TypeUInt32, TypeUInt64,
+		TypeMillionID, TypeBandBin, TypeLevelCode:
 		return string(t.Kind)
+	case TypeMillion8:
+		return fmt.Sprintf("Million8<%s>", t.Name)
 	case TypeFixed:
 		if t.Precision > 0 {
 			return fmt.Sprintf("Fixed<%d,%d,%s>", t.Scale, t.Precision, t.Rounding)
@@ -528,8 +541,11 @@ func equalTypeVisited(a, b *Type, depth int, seen map[[2]*Type]bool) bool {
 	}
 	switch a.Kind {
 	case TypeUnit, TypeNever, TypeBool, TypeInt8, TypeInt16, TypeInt32, TypeInt64,
-		TypeUInt8, TypeUInt16, TypeUInt32, TypeUInt64:
+		TypeUInt8, TypeUInt16, TypeUInt32, TypeUInt64,
+		TypeMillionID, TypeBandBin, TypeLevelCode:
 		return true
+	case TypeMillion8:
+		return a.Name == b.Name
 	case TypeFixed:
 		return a.Scale == b.Scale && a.Precision == b.Precision && a.Rounding == b.Rounding
 	case TypeFloat64:
@@ -704,7 +720,8 @@ func checkEqOrdDepth(prog *Program, t *Type, needOrd bool, seen map[string]bool,
 	switch t.Kind {
 	case TypeUnit, TypeBool, TypeInt8, TypeInt16, TypeInt32, TypeInt64,
 		TypeUInt8, TypeUInt16, TypeUInt32, TypeUInt64,
-		TypeFixed, TypeTimestamp, TypeDuration, TypeUtf8, TypeBytes, TypeRef:
+		TypeFixed, TypeTimestamp, TypeDuration, TypeUtf8, TypeBytes, TypeRef,
+		TypeMillionID, TypeMillion8, TypeBandBin, TypeLevelCode:
 		return true
 	case TypeFloat64:
 		if needOrd {
@@ -803,7 +820,8 @@ func isSerializableDepth(prog *Program, t *Type, seen map[string]bool, seenPtrs 
 	case TypeUnit, TypeNever, TypeBool, TypeInt8, TypeInt16, TypeInt32, TypeInt64,
 		TypeUInt8, TypeUInt16, TypeUInt32, TypeUInt64,
 		TypeFixed, TypeTimestamp, TypeDuration, TypeUtf8, TypeBytes, TypeJsonValue,
-		TypeRef, TypeContinuation, TypeActorRef:
+		TypeRef, TypeContinuation, TypeActorRef,
+		TypeMillionID, TypeMillion8, TypeBandBin, TypeLevelCode:
 		return true, ""
 	case TypeFloat64:
 		if t.Float == nil {

@@ -148,7 +148,7 @@ func (p *parser) parseType() *TypeExpr {
 				te.Labels = append(te.Labels, rmTok.Lexeme)
 			}
 		}
-	case "Timestamp", "Duration", "HostHandle":
+	case "Timestamp", "Duration", "HostHandle", "Million8":
 		lbl, _ := p.expectFieldIdent(te.Name + " parameter")
 		te.Labels = append(te.Labels, lbl.Lexeme)
 	case "Seq":

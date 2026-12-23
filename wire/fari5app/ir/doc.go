@@ -1,9 +1,11 @@
-// Package ir defines the unified Fari 5 Application Profile (fari.application/1)
-// typed intermediate representation, independent plan verifier, deterministic
-// identity digests, and explain reporting.
+// Package ir defines the unified Fari 5 Application Profile (fari.application/1
+// and fari.application/2 with native Million8 support) typed intermediate
+// representation, independent plan verifier, deterministic identity digests,
+// and explain reporting.
 //
-// Package boundaries: wire/fari5app/ir imports only the Go standard library.
-// It never imports emitters, host runtimes, or nexum/v3.
+// Package boundaries: wire/fari5app/ir imports only the Go standard library and
+// wire/million8cat (itself stdlib-only). It never imports emitters, host
+// runtimes, nexum/v3, cogitamus, nectere, nex, spectral, or picture.
 package ir
 
 import (
@@ -14,8 +16,12 @@ import (
 )
 
 const (
-	// ABI identifies the Fari 5 Application Profile interface contract.
+	// ABI identifies the Fari 5 Application Profile v1 interface contract.
 	ABI = "fari.application/1"
+
+	// ABI2 identifies the Fari 5 Application Profile v2 interface contract
+	// with native Million8 types and operations.
+	ABI2 = "fari.application/2"
 
 	// Edition is the source language edition selector.
 	Edition = "fari 5"
