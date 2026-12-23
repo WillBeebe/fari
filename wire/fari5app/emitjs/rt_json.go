@@ -396,7 +396,7 @@ function _fariToJsonPlain(val, schema) {
     case "Timestamp": case "Duration":
       return _fariJsonRawToken(val.value.toString());
     case "Bytes":
-      return _fariBytesHexEncode(val, 0, "plain", null);
+      return _fariBytesHexEncode(val, 0, 0, "plain", null);
     case "Seq":
       return val.map((x) => _fariToJsonPlain(x, s.elem));
     case "Set": case "Queue":
@@ -516,9 +516,8 @@ function _fariDecodeJsonAst(ast, schema) {
     }
     case "Bytes": {
       if (ast.kind !== "string") throw "expected JSON hex string for Bytes";
-      const res = _fariBytesHexDecode(ast.value, s.max, "hex");
+      const res = _fariBytesHexDecode(ast.value, s.min, s.max, "hex");
       if (!res.ok) throw "invalid hex bytes";
-      if (res.value.length < s.min) throw "bytes shorter than min";
       return res.value;
     }
     case "Fixed": {

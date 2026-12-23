@@ -1039,19 +1039,19 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 	tgtT := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Target))
 	outMode := "plain"
 	errExpr := "null"
-	var outMax uint64
+	var outMin, outMax uint64
 	if targetType != nil {
 		if targetType.Kind == ir.TypeResult {
 			outMode = "result"
 			errExpr = sc.defaultErrExpr(targetType.Err)
 			inner := sc.em.resolveType(targetType.Elem)
 			if inner != nil {
-				outMax = inner.Max
+				outMin, outMax = inner.Min, inner.Max
 			}
 		} else if targetType.Kind == ir.TypeOption {
 			outMode = "option"
 		} else {
-			outMax = targetType.Max
+			outMin, outMax = targetType.Min, targetType.Max
 		}
 	}
 
@@ -1122,13 +1122,13 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 	case ir.CollSeqSlice:
 		lo := sc.emitOperand(e.Args[0], nil)
 		hi := sc.emitExpr(e.Args[1], nil)
-		return fmt.Sprintf("_fariSeqSlice(%s, %s, %s, %d, %s, %s)", tgt, lo, hi, outMax, jsQuote(outMode), errExpr)
+		return fmt.Sprintf("_fariSeqSlice(%s, %s, %s, %d, %d, %s, %s)", tgt, lo, hi, outMin, outMax, jsQuote(outMode), errExpr)
 	case ir.CollSeqAppend:
 		v := sc.emitExpr(e.Args[0], nil)
-		return fmt.Sprintf("_fariSeqAppend(%s, %s, %d, %s, %s)", tgt, v, outMax, jsQuote(outMode), errExpr)
+		return fmt.Sprintf("_fariSeqAppend(%s, %s, %d, %d, %s, %s)", tgt, v, outMin, outMax, jsQuote(outMode), errExpr)
 	case ir.CollSeqConcat:
 		rhs := sc.emitExpr(e.Args[0], nil)
-		return fmt.Sprintf("_fariSeqConcat(%s, %s, %d, %s, %s)", tgt, rhs, outMax, jsQuote(outMode), errExpr)
+		return fmt.Sprintf("_fariSeqConcat(%s, %s, %d, %d, %s, %s)", tgt, rhs, outMin, outMax, jsQuote(outMode), errExpr)
 	case ir.CollSeqReverse:
 		return fmt.Sprintf("_fariSeqReverse(%s)", tgt)
 	case ir.CollSeqDistinct:
@@ -1164,9 +1164,9 @@ func (sc *fnScope) emitCollOp(e *ir.Expr, targetType *ir.Type) string {
 	case ir.CollSetUnion:
 		return fmt.Sprintf("_fariSetUnion(%s, %s, %d, %s, %s, %s)", tgt, sc.emitExpr(e.Args[0], nil), outMax, jsQuote(outMode), errExpr, elemSch)
 	case ir.CollSetIntersect:
-		return fmt.Sprintf("_fariSetIntersect(%s, %s, %d, %s)", tgt, sc.emitExpr(e.Args[0], nil), outMax, elemSch)
+		return fmt.Sprintf("_fariSetIntersect(%s, %s, %d, %s, %s, %s)", tgt, sc.emitExpr(e.Args[0], nil), outMax, jsQuote(outMode), errExpr, elemSch)
 	case ir.CollSetDiff:
-		return fmt.Sprintf("_fariSetDiff(%s, %s, %d, %s)", tgt, sc.emitExpr(e.Args[0], nil), outMax, elemSch)
+		return fmt.Sprintf("_fariSetDiff(%s, %s, %d, %s, %s, %s)", tgt, sc.emitExpr(e.Args[0], nil), outMax, jsQuote(outMode), errExpr, elemSch)
 	case ir.CollSetItems:
 		return fmt.Sprintf("_fariSetItems(%s)", tgt)
 	case ir.CollSetLen:

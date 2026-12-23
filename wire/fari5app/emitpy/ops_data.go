@@ -73,7 +73,7 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 	}
 	outMode := "plain"
 	errVal := "None"
-	var outMax uint64
+	var outMin, outMax uint64
 	okRT := sc.em.resolveType(targetType)
 	if okRT != nil {
 		if okRT.Kind == ir.TypeResult {
@@ -84,7 +84,7 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 			outMode = "option"
 		}
 		if okRT != nil && outMode != "option" {
-			outMax = okRT.Max
+			outMin, outMax = okRT.Min, okRT.Max
 		}
 	}
 	switch e.StringOp {
@@ -97,9 +97,9 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 	case ir.StrScalarAt:
 		return fmt.Sprintf("_fari_str_scalar_at(%s, %s, %s, %s)", tgt, argAt(1), pyQuote(outMode), errVal)
 	case ir.StrByteSlice:
-		return fmt.Sprintf("_fari_str_byte_slice(%s, %s, %s, %d, %s, %s)", tgt, argAt(1), argAt(2), outMax, pyQuote(outMode), errVal)
+		return fmt.Sprintf("_fari_str_byte_slice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
 	case ir.StrScalarSlice:
-		return fmt.Sprintf("_fari_str_scalar_slice(%s, %s, %s, %d, %s, %s)", tgt, argAt(1), argAt(2), outMax, pyQuote(outMode), errVal)
+		return fmt.Sprintf("_fari_str_scalar_slice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
 	case ir.StrSplit:
 		var elMax uint64
 		if okRT != nil && okRT.Kind == ir.TypeSeq && okRT.Elem != nil {
@@ -112,7 +112,7 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 		}
 		return fmt.Sprintf("_fari_str_split(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMax, elMax, pyQuote(outMode), errVal)
 	case ir.StrJoin:
-		return fmt.Sprintf("_fari_str_join(%s, %s, %d, %s, %s)", tgt, argAt(1), outMax, pyQuote(outMode), errVal)
+		return fmt.Sprintf("_fari_str_join(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
 	case ir.StrContains:
 		return fmt.Sprintf("(%s in %s)", argAt(1), tgt)
 	case ir.StrStartsWith:
@@ -124,9 +124,9 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 	case ir.StrToBytes:
 		return fmt.Sprintf("_fari_utf8_encode(%s)", tgt)
 	case ir.StrFromBytes:
-		return fmt.Sprintf("_fari_str_from_bytes(%s, %d, %s)", tgt, outMax, errVal)
+		return fmt.Sprintf("_fari_str_from_bytes(%s, %d, %d, %s)", tgt, outMin, outMax, errVal)
 	case ir.StrConcat:
-		return fmt.Sprintf("_fari_str_concat(%s, %s, %d, %s, %s)", tgt, argAt(1), outMax, pyQuote(outMode), errVal)
+		return fmt.Sprintf("_fari_str_concat(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
 	case ir.StrEq:
 		return fmt.Sprintf("(%s == %s)", tgt, argAt(1))
 	}
@@ -156,18 +156,19 @@ func (sc *fnScope) emitBytesOp(e *ir.Expr, targetType *ir.Type) string {
 	}
 	outMode := "plain"
 	errVal := "None"
-	var outMax uint64
+	var outMin, outMax uint64
 	if targetType != nil {
 		if targetType.Kind == ir.TypeResult {
 			outMode = "result"
 			errVal = sc.defaultErrExpr(targetType.Err)
 			if targetType.Elem != nil {
-				outMax = sc.em.resolveType(targetType.Elem).Max
+				okT := sc.em.resolveType(targetType.Elem)
+				outMin, outMax = okT.Min, okT.Max
 			}
 		} else if targetType.Kind == ir.TypeOption {
 			outMode = "option"
 		} else {
-			outMax = targetType.Max
+			outMin, outMax = targetType.Min, targetType.Max
 		}
 	}
 	switch e.BytesOp {
@@ -176,15 +177,15 @@ func (sc *fnScope) emitBytesOp(e *ir.Expr, targetType *ir.Type) string {
 	case ir.BytesAt:
 		return fmt.Sprintf("_fari_bytes_at(%s, %s, %s, %s)", tgt, argAt(1), pyQuote(outMode), errVal)
 	case ir.BytesSlice:
-		return fmt.Sprintf("_fari_bytes_slice(%s, %s, %s, %d, %s, %s)", tgt, argAt(1), argAt(2), outMax, pyQuote(outMode), errVal)
+		return fmt.Sprintf("_fari_bytes_slice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
 	case ir.BytesConcat:
-		return fmt.Sprintf("_fari_bytes_concat(%s, %s, %d, %s, %s)", tgt, argAt(1), outMax, pyQuote(outMode), errVal)
+		return fmt.Sprintf("_fari_bytes_concat(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
 	case ir.BytesEq:
 		return fmt.Sprintf("(%s == %s)", tgt, argAt(1))
 	case ir.BytesHexEncode:
-		return fmt.Sprintf("_fari_bytes_hex_encode(%s, %d, %s, %s)", tgt, outMax, pyQuote(outMode), errVal)
+		return fmt.Sprintf("_fari_bytes_hex_encode(%s, %d, %d, %s, %s)", tgt, outMin, outMax, pyQuote(outMode), errVal)
 	case ir.BytesHexDecode:
-		return fmt.Sprintf("_fari_bytes_hex_decode(%s, %d, %s)", tgt, outMax, errVal)
+		return fmt.Sprintf("_fari_bytes_hex_decode(%s, %d, %d, %s)", tgt, outMin, outMax, errVal)
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bytes op %q is not supported by Python", e.BytesOp).WithTarget(string(caps.TargetPython)))
 	return "None"

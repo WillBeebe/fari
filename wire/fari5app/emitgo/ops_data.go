@@ -17,7 +17,7 @@ func (c *exprCompiler) wrapBoundedAssign(target string, outT *ir.Type, maxBound 
 			lim = maxBound
 		}
 		c.em.useHelper("result")
-		fmt.Fprintf(c.out, "if uint64(%s) > uint64(%d) {\n", lenExpr, lim)
+		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) {\n", belowMin(okT.Min, lenExpr), lenExpr, lim)
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: false, Err: %s}\n", target, c.em.goType(rt.Elem), c.em.goType(rt.Err), c.em.defaultErrExpr(rt.Err, errMsg))
 		c.out.WriteString("} else {\n")
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: true, Val: %s}\n", target, c.em.goType(rt.Elem), c.em.goType(rt.Err), valExpr)
@@ -30,9 +30,37 @@ func (c *exprCompiler) wrapBoundedAssign(target string, outT *ir.Type, maxBound 
 		if maxBound > 0 && maxBound < lim {
 			lim = maxBound
 		}
-		fmt.Fprintf(c.out, "if uint64(%s) > uint64(%d) { panic(F5TrapError{Code: %q, Message: %q}) }\n", lenExpr, lim, string(ir.ErrBound), errMsg)
+		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) { panic(F5TrapError{Code: %q, Message: %q}) }\n",
+			belowMin(rt.Min, lenExpr), lenExpr, lim, string(ir.ErrBound), errMsg)
 	}
 	fmt.Fprintf(c.out, "%s = %s\n", target, valExpr)
+}
+
+// belowMin is the "too short, or" half of a bounds condition; a zero minimum needs none.
+func belowMin(min uint64, lenExpr string) string {
+	if min == 0 {
+		return ""
+	}
+	return fmt.Sprintf("uint64(%s) < uint64(%d) || ", lenExpr, min)
+}
+
+// wrapSliceAssign assigns a slice whose runtime helper also reported whether the range was
+// valid: an invalid one is Err for a Result output and an F5-BOUND trap for a plain one.
+func (c *exprCompiler) wrapSliceAssign(target string, outT *ir.Type, maxBound uint64, valVar, okVar, op string) {
+	rt := c.em.resolveAlias(outT)
+	isResult := rt != nil && rt.Kind == ir.TypeResult
+	if isResult {
+		c.em.useHelper("result")
+		fmt.Fprintf(c.out, "if !%s {\n%s = F5Result[%s, %s]{Ok: false, Err: %s}\n} else {\n",
+			okVar, target, c.em.goType(rt.Elem), c.em.goType(rt.Err), c.em.defaultErrExpr(rt.Err, op+" invalid range"))
+	} else {
+		c.em.useHelper("trap")
+		fmt.Fprintf(c.out, "if !%s { panic(F5TrapError{Code: %q, Message: %q}) }\n", okVar, string(ir.ErrBound), op+" invalid range")
+	}
+	c.wrapBoundedAssign(target, outT, maxBound, valVar, fmt.Sprintf("len(%s)", valVar), op+" length out of bounds")
+	if isResult {
+		c.out.WriteString("}\n")
+	}
 }
 
 func (c *exprCompiler) emitCallableLambda(scope *lexScope, fnExpr *ir.Expr, fnName string, params []*ir.Type, retT *ir.Type) (string, bool) {
@@ -144,9 +172,10 @@ func (c *exprCompiler) emitCollOpTo(scope *lexScope, target string, e *ir.Expr, 
 		fmt.Fprintf(c.out, "%s = F5Option[%s]{Some: false}\n}\n", target, elGo)
 	case ir.CollSeqSlice:
 		c.em.useHelper("seq")
-		sliced := fmt.Sprintf("_slic_%d", c.em.allocID())
-		fmt.Fprintf(c.out, "%s := f5SeqSlice(%s, uint64(%s), uint64(%s))\n", sliced, recV, argVs[0], argVs[1])
-		c.wrapBoundedAssign(target, targetType, e.Capacity, sliced, fmt.Sprintf("len(%s)", sliced), "seq_slice capacity exceeded")
+		id := c.em.allocID()
+		sliced, inRange := fmt.Sprintf("_slic_%d", id), fmt.Sprintf("_slok_%d", id)
+		fmt.Fprintf(c.out, "%s, %s := f5SeqSlice(%s, uint64(%s), uint64(%s))\n", sliced, inRange, recV, argVs[0], argVs[1])
+		c.wrapSliceAssign(target, targetType, e.Capacity, sliced, inRange, "seq_slice")
 	case ir.CollSeqAppend:
 		c.em.useHelper("seq")
 		app := fmt.Sprintf("_app_%d", c.em.allocID())
@@ -547,12 +576,20 @@ func (c *exprCompiler) emitStringOpTo(scope *lexScope, target string, e *ir.Expr
 		sv := fmt.Sprintf("_sbs_%d", c.em.allocID())
 		ov := fmt.Sprintf("_sbok_%d", c.em.allocID())
 		fmt.Fprintf(c.out, "%s, %s := f5StrByteSlice(%s, uint64(%s), uint64(%s))\n", sv, ov, ops[0], ops[1], ops[2])
-		c.emitCheckedUtf8Result(target, targetType, e.Capacity, sv, ov, "invalid utf-8 boundary or bound in byte_slice")
+		f5utf8 := c.em.useImport("f5utf8", "unicode/utf8")
+		if rtOut := c.em.resolveAlias(targetType); rtOut != nil && rtOut.Kind == ir.TypeResult {
+			fmt.Fprintf(c.out, "%s = %s && %s.ValidString(%s)\n", ov, ov, f5utf8, sv)
+		} else {
+			c.em.useHelper("trap")
+			fmt.Fprintf(c.out, "if !%s.ValidString(%s) { panic(F5TrapError{Code: \"F5-UTF8\", Message: \"byte_slice splits a UTF-8 character\"}) }\n", f5utf8, sv)
+		}
+		c.wrapSliceAssign(target, targetType, e.Capacity, sv, ov, "byte_slice")
 	case ir.StrScalarSlice:
 		c.em.useHelper("str")
-		sv := fmt.Sprintf("_sss_%d", c.em.allocID())
-		fmt.Fprintf(c.out, "%s := f5StrScalarSlice(%s, uint64(%s), uint64(%s))\n", sv, ops[0], ops[1], ops[2])
-		c.wrapBoundedAssign(target, targetType, e.Capacity, sv, fmt.Sprintf("len(%s)", sv), "scalar_slice capacity exceeded")
+		id := c.em.allocID()
+		sv, ov := fmt.Sprintf("_sss_%d", id), fmt.Sprintf("_ssok_%d", id)
+		fmt.Fprintf(c.out, "%s, %s := f5StrScalarSlice(%s, uint64(%s), uint64(%s))\n", sv, ov, ops[0], ops[1], ops[2])
+		c.wrapSliceAssign(target, targetType, e.Capacity, sv, ov, "scalar_slice")
 	case ir.StrTrim:
 		f5str := c.em.useImport("f5strings", "strings")
 		fmt.Fprintf(c.out, "%s = %s.TrimSpace(%s)\n", target, f5str, ops[0])
@@ -597,26 +634,6 @@ func (c *exprCompiler) emitStringOpTo(scope *lexScope, target string, e *ir.Expr
 	return false
 }
 
-func (c *exprCompiler) emitCheckedUtf8Result(target string, targetType *ir.Type, capHint uint64, valVar, okVar, errMsg string) {
-	rt := c.em.resolveAlias(targetType)
-	if rt != nil && rt.Kind == ir.TypeResult {
-		okT := c.em.resolveAlias(rt.Elem)
-		lim := okT.Max
-		if capHint > 0 && (lim == 0 || capHint < lim) {
-			lim = capHint
-		}
-		c.em.useHelper("result")
-		fmt.Fprintf(c.out, "if !%s || (%d > 0 && uint64(len(%s)) > uint64(%d)) {\n", okVar, lim, valVar, lim)
-		fmt.Fprintf(c.out, "%s = F5Result[string, %s]{Ok: false, Err: %s}\n", target, c.em.goType(rt.Err), c.em.defaultErrExpr(rt.Err, errMsg))
-		c.out.WriteString("} else {\n")
-		fmt.Fprintf(c.out, "%s = F5Result[string, %s]{Ok: true, Val: %s}\n}\n", target, c.em.goType(rt.Err), valVar)
-		return
-	}
-	c.em.useHelper("trap")
-	fmt.Fprintf(c.out, "if !%s { panic(F5TrapError{Code: %q, Message: %q}) }\n", okVar, string(ir.ErrBound), errMsg)
-	c.wrapBoundedAssign(target, targetType, capHint, valVar, fmt.Sprintf("len(%s)", valVar), errMsg)
-}
-
 func (c *exprCompiler) emitBytesOpTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
 	ops, term := c.collectOrderedOperands(scope, e)
 	if term {
@@ -634,9 +651,10 @@ func (c *exprCompiler) emitBytesOpTo(scope *lexScope, target string, e *ir.Expr,
 		fmt.Fprintf(c.out, "%s = %s.Equal(%s, %s)\n", target, f5bytes, ops[0], ops[1])
 	case ir.BytesSlice:
 		c.em.useHelper("bytes")
-		bs := fmt.Sprintf("_bsl_%d", c.em.allocID())
-		fmt.Fprintf(c.out, "%s := f5BytesSlice(%s, uint64(%s), uint64(%s))\n", bs, ops[0], ops[1], ops[2])
-		c.wrapBoundedAssign(target, targetType, e.Capacity, bs, fmt.Sprintf("len(%s)", bs), "bytes_slice capacity exceeded")
+		id := c.em.allocID()
+		bs, ov := fmt.Sprintf("_bsl_%d", id), fmt.Sprintf("_bsok_%d", id)
+		fmt.Fprintf(c.out, "%s, %s := f5BytesSlice(%s, uint64(%s), uint64(%s))\n", bs, ov, ops[0], ops[1], ops[2])
+		c.wrapSliceAssign(target, targetType, e.Capacity, bs, ov, "bytes_slice")
 	case ir.BytesConcat:
 		c.em.useHelper("bytes")
 		bc := fmt.Sprintf("_bconc_%d", c.em.allocID())

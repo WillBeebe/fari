@@ -16,6 +16,13 @@ func (e *emitter) buildRuntimeSection() string {
 		p2p3RT = e.buildP2P3RuntimeSection()
 	}
 
+	// These groups return Option values, so they need its type even when the program does not.
+	for _, group := range []string{"str", "map", "queue", "pqueue", "arena"} {
+		if e.helpers[group] {
+			e.useHelper("option")
+		}
+	}
+
 	if e.helpers["trap"] || e.helpers["math"] || e.helpers["cast"] || e.helpers["fixed"] || e.helpers["time"] || len(e.prog.Functions) > 0 {
 		f5fmt := e.useImport("f5fmt", "fmt")
 		b.WriteString("type F5TrapError struct {\n\tCode    string\n\tMessage string\n}\n\n")
@@ -67,7 +74,7 @@ func (e *emitter) buildRuntimeSection() string {
 		b.WriteString("\t*r = F5Result[T, E]{Ok: raw.Ok, Val: raw.Val, Err: raw.Err}\n\treturn nil\n}\n\n")
 	}
 
-	if e.helpers["seq"] || e.helpers["map"] || e.helpers["pqueue"] {
+	if e.helpers["seq"] || e.helpers["map"] || e.helpers["queue"] || e.helpers["pqueue"] {
 		e.tupleArities[2] = true
 	}
 	if len(e.tupleArities) > 0 {
@@ -640,14 +647,15 @@ func f5FromUnixMillis(v int64, to string) int64 { return f5MustScaleTimeUnit(v, 
 
 	if e.helpers["seq"] {
 		f5slices := e.useImport("f5slices", "slices")
-		b.WriteString(`func f5SeqSlice[T any](s []T, start, end uint64) []T {
+		b.WriteString(`// f5SeqSlice clamps past-the-end indices and reports false for an inverted range.
+func f5SeqSlice[T any](s []T, start, end uint64) ([]T, bool) {
+	if start > end { return nil, false }
 	n := uint64(len(s))
 	if start > n { start = n }
 	if end > n { end = n }
-	if start >= end { return make([]T, 0) }
 	out := make([]T, end-start)
 	copy(out, s[start:end])
-	return out
+	return out, true
 }
 
 func f5SeqAppend[T any](s []T, x T) []T {
@@ -718,7 +726,6 @@ func f5SeqZip[A, B any](a []A, b []B) []F5Tuple2[A, B] {
 	}
 
 	if e.helpers["str"] {
-		f5utf8 := e.useImport("f5utf8", "unicode/utf8")
 		b.WriteString(`func f5StrScalarAt(s string, idx uint64) F5Option[uint32] {
 	var i uint64
 	for _, r := range s {
@@ -728,18 +735,17 @@ func f5SeqZip[A, B any](a []A, b []B) []F5Tuple2[A, B] {
 	return F5Option[uint32]{Some: false}
 }
 
+// The slice helpers clamp past-the-end indices and report false for an inverted range.
 func f5StrByteSlice(s string, start, end uint64) (string, bool) {
+	if start > end { return "", false }
 	n := uint64(len(s))
 	if start > n { start = n }
 	if end > n { end = n }
-	if start > end { return "", true }
-	sub := s[start:end]
-	if !` + f5utf8 + `.ValidString(sub) { return "", false }
-	return sub, true
+	return s[start:end], true
 }
 
-func f5StrScalarSlice(s string, start, end uint64) string {
-	if start >= end { return "" }
+func f5StrScalarSlice(s string, start, end uint64) (string, bool) {
+	if start >= end { return "", start == end }
 	var i uint64
 	var outStart = -1
 	var outEnd = len(s)
@@ -748,23 +754,23 @@ func f5StrScalarSlice(s string, start, end uint64) string {
 		if i == end { outEnd = pos; break }
 		i++
 	}
-	if outStart < 0 { return "" }
-	if outStart > outEnd { return "" }
-	return s[outStart:outEnd]
+	if outStart < 0 { return "", true }
+	return s[outStart:outEnd], true
 }
 
 `)
 	}
 
 	if e.helpers["bytes"] {
-		b.WriteString(`func f5BytesSlice(s []byte, start, end uint64) []byte {
+		b.WriteString(`// f5BytesSlice clamps past-the-end indices and reports false for an inverted range.
+func f5BytesSlice(s []byte, start, end uint64) ([]byte, bool) {
+	if start > end { return nil, false }
 	n := uint64(len(s))
 	if start > n { start = n }
 	if end > n { end = n }
-	if start >= end { return make([]byte, 0) }
 	out := make([]byte, end-start)
 	copy(out, s[start:end])
-	return out
+	return out, true
 }
 
 func f5BytesConcat(a, b []byte) []byte {

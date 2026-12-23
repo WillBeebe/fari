@@ -792,9 +792,9 @@ func (e *emitter) collectionOpExpr(ex *ir.Expr, pre *[]string) string {
 	case ir.CollSetUnion:
 		return e.wrapCollOp(ex, fmt.Sprintf("ordsets:union(%s, %s)", target, args[0]), "length", "set_union")
 	case ir.CollSetIntersect:
-		return fmt.Sprintf("ordsets:intersection(%s, %s)", target, args[0])
+		return e.wrapCollOp(ex, fmt.Sprintf("ordsets:intersection(%s, %s)", target, args[0]), "length", "set_intersect")
 	case ir.CollSetDiff:
-		return fmt.Sprintf("ordsets:subtract(%s, %s)", target, args[0])
+		return e.wrapCollOp(ex, fmt.Sprintf("ordsets:subtract(%s, %s)", target, args[0]), "length", "set_diff")
 	case ir.CollSetItems:
 		return fmt.Sprintf("ordsets:to_list(%s)", target)
 	case ir.CollQueueNew:

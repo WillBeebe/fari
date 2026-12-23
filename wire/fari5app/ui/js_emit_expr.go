@@ -283,11 +283,11 @@ func emitJSExpr(e *ir.Expr, prog *ir.Program) (string, error) {
 		case ir.OpNot:
 			return fmt.Sprintf("(!(%s))", opJS), nil
 		case ir.OpNeg:
-			return fmt.Sprintf("(-(%s))", opJS), nil
+			return emitJSInt(prog, e.Type, fmt.Sprintf("(-(%s))", opJS)), nil
 		case ir.OpAbs:
-			return fmt.Sprintf("Math.abs(%s)", opJS), nil
+			return emitJSInt(prog, e.Type, fmt.Sprintf("Math.abs(%s)", opJS)), nil
 		case ir.OpBitNot:
-			return fmt.Sprintf("_bitNot(%s)", opJS), nil
+			return fmt.Sprintf("_bitNot(%s%s)", opJS, jsIntWidth(prog, e.Type)), nil
 		case ir.OpFloatIsNaN:
 			return fmt.Sprintf("Number.isNaN(%s)", opJS), nil
 		case ir.OpFloatIsInf:
@@ -323,13 +323,13 @@ func emitJSExpr(e *ir.Expr, prog *ir.Program) (string, error) {
 		case ir.OpGe:
 			return fmt.Sprintf("(_cmpVals(%s, %s) >= 0)", l, r), nil
 		case ir.OpAdd:
-			return fmt.Sprintf("((%s) + (%s))", l, r), nil
+			return emitJSIntBin(prog, e.Type, "+", l, r), nil
 		case ir.OpSub:
-			return fmt.Sprintf("((%s) - (%s))", l, r), nil
+			return emitJSIntBin(prog, e.Type, "-", l, r), nil
 		case ir.OpMul:
-			return fmt.Sprintf("((%s) * (%s))", l, r), nil
+			return emitJSIntBin(prog, e.Type, "*", l, r), nil
 		case ir.OpDiv:
-			return fmt.Sprintf("_checkedDiv(%s, %s, %t)", l, r, isFloat), nil
+			return emitJSInt(prog, e.Type, fmt.Sprintf("_checkedDiv(%s, %s, %t)", l, r, isFloat)), nil
 		case ir.OpMod:
 			if isFloat {
 				return "", ir.NewDiag(ir.ErrTarget, e.Span, "unsupported float64 binary op %q", e.BinOp)
@@ -342,9 +342,9 @@ func emitJSExpr(e *ir.Expr, prog *ir.Program) (string, error) {
 		case ir.OpBitXor:
 			return fmt.Sprintf("_bitBin('^', %s, %s)", l, r), nil
 		case ir.OpShl:
-			return fmt.Sprintf("_bitBin('<<', %s, %s)", l, r), nil
+			return fmt.Sprintf("_bitBin('<<', %s, %s%s)", l, r, jsIntWidth(prog, e.Type)), nil
 		case ir.OpShr:
-			return fmt.Sprintf("_bitBin('>>', %s, %s)", l, r), nil
+			return fmt.Sprintf("_bitBin('>>', %s, %s%s)", l, r, jsIntWidth(prog, e.Type)), nil
 		default:
 			return "", ir.NewDiag(ir.ErrTarget, e.Span, "unsupported UI binary op %q", e.BinOp)
 		}
@@ -489,6 +489,65 @@ func isFloatExpr(prog *ir.Program, e *ir.Expr) bool {
 	return rt != nil && rt.Kind == ir.TypeFloat64
 }
 
+// emitJSInt is the client-side counterpart of Evaluator.checkInt.
+func emitJSInt(prog *ir.Program, t *ir.Type, valJS string) string {
+	bits, signed, ok := intWidth(prog, t)
+	if !ok {
+		return valJS
+	}
+	return fmt.Sprintf("_checkInt(%s, %s)", valJS, jsIntRange(bits, signed))
+}
+
+func emitJSIntBin(prog *ir.Program, t *ir.Type, op, l, r string) string {
+	bits, signed, ok := intWidth(prog, t)
+	if !ok {
+		return fmt.Sprintf("((%s) %s (%s))", l, op, r)
+	}
+	return fmt.Sprintf("_intBin('%s', %s, %s, %s)", op, l, r, jsIntRange(bits, signed))
+}
+
+// jsIntRange is the "min, max" of an integer type; float64 cannot hold the 64-bit limits, so
+// those are BigInt literals.
+func jsIntRange(bits uint, signed bool) string {
+	suffix := ""
+	if bits == 64 {
+		suffix = "n"
+	}
+	if signed {
+		return fmt.Sprintf("%d%s, %d%s", int64(-1)<<(bits-1), suffix, uint64(1)<<(bits-1)-1, suffix)
+	}
+	return fmt.Sprintf("0, %d%s", uint64(math.MaxUint64)>>(64-bits), suffix)
+}
+
+// jsIntWidth is the trailing ", bits, signed" arguments of the client's bit operations.
+func jsIntWidth(prog *ir.Program, t *ir.Type) string {
+	bits, signed, ok := intWidth(prog, t)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf(", %d, %t", bits, signed)
+}
+
+// emitJSBounded is the client-side counterpart of Evaluator.boundedOut.
+func emitJSBounded(e *ir.Expr, prog *ir.Program, outJS string) (string, error) {
+	okT, errT := checkedOutput(prog, e)
+	if okT == nil {
+		return outJS, nil
+	}
+	errJS, err := emitJSExpr(boundsErrExpr(prog, errT, opName(e), e.Span), prog)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("_bounded(%s, %d, %d, %s)", outJS, okT.Min, okT.Max, errJS), nil
+}
+
+func emitJSSlice(e *ir.Expr, prog *ir.Program, fn, target, lo, hi string) (string, error) {
+	if okT, _ := checkedOutput(prog, e); okT != nil {
+		return emitJSBounded(e, prog, fmt.Sprintf("_trySlice(%s, %s, %s, %s)", fn, target, lo, hi))
+	}
+	return fmt.Sprintf("%s(%s, %s, %s)", fn, target, lo, hi), nil
+}
+
 func emitJSCollOp(e *ir.Expr, prog *ir.Program) (string, error) {
 	t, err := emitJSExpr(e.Target, prog)
 	if err != nil {
@@ -514,13 +573,13 @@ func emitJSCollOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("[...(%s || []), %s]", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("[...(%s || []), %s]", t, a0))
 	case ir.CollSeqConcat:
 		a0, err := argJS(0)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("[...(%s || []), ...(%s || [])]", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("[...(%s || []), ...(%s || [])]", t, a0))
 	case ir.CollSeqReverse:
 		return fmt.Sprintf("[...(%s || [])].reverse()", t), nil
 	case ir.CollSeqSlice:
@@ -532,7 +591,7 @@ func emitJSCollOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_seqSlice(%s, %s, %s)", t, a0, a1), nil
+		return emitJSSlice(e, prog, "_seqSlice", t, a0, a1)
 	case ir.CollSeqFilter:
 		fn, err := emitJSCallable(e, prog)
 		if err != nil {
@@ -628,7 +687,7 @@ func emitJSCollOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_recUpdate(%s, [[_valStr(%s), %s]])", t, a0, a1), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("_recUpdate(%s, [[_valStr(%s), %s]])", t, a0, a1))
 	case ir.CollMapDelete:
 		a0, err := argJS(0)
 		if err != nil {
@@ -654,7 +713,7 @@ func emitJSCollOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_setAdd(%s, %s)", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("_setAdd(%s, %s)", t, a0))
 	case ir.CollSetRemove:
 		a0, err := argJS(0)
 		if err != nil {
@@ -666,19 +725,19 @@ func emitJSCollOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_setUnion(%s, %s)", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("_setUnion(%s, %s)", t, a0))
 	case ir.CollSetIntersect:
 		a0, err := argJS(0)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_setIntersect(%s, %s)", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("_setIntersect(%s, %s)", t, a0))
 	case ir.CollSetDiff:
 		a0, err := argJS(0)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_setDiff(%s, %s)", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("_setDiff(%s, %s)", t, a0))
 	case ir.CollSetItems:
 		return fmt.Sprintf("[...(%s || [])]", t), nil
 	case ir.CollQueueNew:
@@ -690,7 +749,7 @@ func emitJSCollOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("[...(%s || []), %s]", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("[...(%s || []), %s]", t, a0))
 	case ir.CollQueuePeek:
 		return fmt.Sprintf("((_q) => _q.length > 0 ? { _opt: 'some', value: _q[0] } : { _opt: 'none' })(%s || [])", t), nil
 	case ir.CollQueuePop:
@@ -724,6 +783,7 @@ func emitJSCallable(e *ir.Expr, prog *ir.Program) (string, error) {
 }
 
 func emitJSStringOp(e *ir.Expr, prog *ir.Program) (string, error) {
+	e = withTarget(e)
 	t, err := emitJSExpr(e.Target, prog)
 	if err != nil {
 		return "", err
@@ -760,7 +820,7 @@ func emitJSStringOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_strByteSlice(String(%s), %s, %s)", t, a0, a1), nil
+		return emitJSSlice(e, prog, "_strByteSlice", fmt.Sprintf("String(%s)", t), a0, a1)
 	case ir.StrScalarSlice:
 		a0, err := argJS(0)
 		if err != nil {
@@ -770,19 +830,22 @@ func emitJSStringOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_strScalarSlice(String(%s), %s, %s)", t, a0, a1), nil
+		return emitJSSlice(e, prog, "_strScalarSlice", fmt.Sprintf("String(%s)", t), a0, a1)
 	case ir.StrSplit:
 		a0, err := argJS(0)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("_strSplit(String(%s), String(%s))", t, a0), nil
+		if partMax := splitPartMax(prog, e); partMax > 0 {
+			return emitJSBounded(e, prog, fmt.Sprintf("_strSplit(String(%s), String(%s), %d)", t, a0, partMax))
+		}
+		return emitJSBounded(e, prog, fmt.Sprintf("_strSplit(String(%s), String(%s))", t, a0))
 	case ir.StrJoin:
 		a0, err := argJS(0)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("((%s || []).map(_valStr).join(String(%s)))", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("((%s || []).map(_valStr).join(String(%s)))", t, a0))
 	case ir.StrTrim:
 		return fmt.Sprintf("String(%s).trim()", t), nil
 	case ir.StrConcat:
@@ -790,7 +853,7 @@ func emitJSStringOp(e *ir.Expr, prog *ir.Program) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("(String(%s) + String(%s))", t, a0), nil
+		return emitJSBounded(e, prog, fmt.Sprintf("(String(%s) + String(%s))", t, a0))
 	case ir.StrContains:
 		a0, err := argJS(0)
 		if err != nil {

@@ -937,6 +937,61 @@ func (ev *Evaluator) evalStmt(st *ir.Stmt, sc *evalScope) (Value, any, error) {
 	}
 }
 
+// intWidth returns the size of an integer type, or ok=false for any other type.
+func intWidth(prog *ir.Program, t *ir.Type) (bits uint, signed, ok bool) {
+	rt := resolveTypeShallow(prog, t)
+	if rt == nil {
+		return 0, false, false
+	}
+	switch rt.Kind {
+	case ir.TypeInt8:
+		return 8, true, true
+	case ir.TypeInt16:
+		return 16, true, true
+	case ir.TypeInt32:
+		return 32, true, true
+	case ir.TypeInt64:
+		return 64, true, true
+	case ir.TypeUInt8:
+		return 8, false, true
+	case ir.TypeUInt16:
+		return 16, false, true
+	case ir.TypeUInt32:
+		return 32, false, true
+	case ir.TypeUInt64:
+		return 64, false, true
+	default:
+		return 0, false, false
+	}
+}
+
+// wrapInt keeps the low bits of v that fit the integer type t, as shifts and ~ do.
+func (ev *Evaluator) wrapInt(v Value, t *ir.Type) Value {
+	bits, signed, ok := intWidth(ev.prog, t)
+	switch {
+	case !ok:
+		return v
+	case signed && v.Kind == ValInt:
+		return VInt(v.Int << (64 - bits) >> (64 - bits))
+	case !signed && v.Kind == ValUint:
+		return VUint(v.Uint << (64 - bits) >> (64 - bits))
+	default:
+		return v
+	}
+}
+
+// checkInt reports an error when v is outside the integer type t. Values hold 64 bits at run
+// time, so arithmetic on a narrower type has to be checked against its declared width.
+func (ev *Evaluator) checkInt(v Value, err error, t *ir.Type, span ir.Span) (Value, error) {
+	if err != nil {
+		return VUnit(), err
+	}
+	if w := ev.wrapInt(v, t); w.Int != v.Int || w.Uint != v.Uint {
+		return VUnit(), ir.NewDiag(ir.ErrBound, span, "%s is out of range for %s", v.String(), t)
+	}
+	return v, nil
+}
+
 func (ev *Evaluator) evalUnary(e *ir.Expr, sc *evalScope) (Value, error) {
 	op := e.Value
 	if op == nil {
@@ -956,7 +1011,7 @@ func (ev *Evaluator) evalUnary(e *ir.Expr, sc *evalScope) (Value, error) {
 		if v.Int == math.MinInt64 {
 			return VUnit(), ir.NewDiag(ir.ErrBound, e.Span, "integer negation overflow")
 		}
-		return VInt(-v.Int), nil
+		return ev.checkInt(VInt(-v.Int), nil, e.Type, e.Span)
 	case ir.OpAbs:
 		if v.Kind == ValFloat {
 			return VFloat(math.Abs(v.Float)), nil
@@ -965,12 +1020,12 @@ func (ev *Evaluator) evalUnary(e *ir.Expr, sc *evalScope) (Value, error) {
 			if v.Int == math.MinInt64 {
 				return VUnit(), ir.NewDiag(ir.ErrBound, e.Span, "integer abs overflow")
 			}
-			return VInt(-v.Int), nil
+			return ev.checkInt(VInt(-v.Int), nil, e.Type, e.Span)
 		}
 		return VInt(v.Int), nil
 	case ir.OpBitNot:
 		if v.Kind == ValUint {
-			return VUint(^v.Uint), nil
+			return ev.wrapInt(VUint(^v.Uint), e.Type), nil
 		}
 		return VInt(^v.Int), nil
 	case ir.OpFloatIsNaN:
@@ -1036,6 +1091,19 @@ func (ev *Evaluator) evalBinary(e *ir.Expr, sc *evalScope) (Value, error) {
 	if lv.Kind == ValFloat && rv.Kind == ValFloat {
 		return ev.evalFloatBin(e.BinOp, lv.Float, rv.Float, e.Span)
 	}
+	if e.BinOp == ir.OpShl || e.BinOp == ir.OpShr {
+		if bits, _, ok := intWidth(ev.prog, e.Type); ok && uintIndexFromValue(rv) >= uint64(bits) {
+			return VUnit(), ir.NewDiag(ir.ErrBound, e.Span, "invalid shift amount %s", rv.String())
+		}
+	}
+	v, err := ev.evalIntegerBin(e, lv, rv)
+	if err == nil && e.BinOp == ir.OpShl {
+		return ev.wrapInt(v, e.Type), nil
+	}
+	return ev.checkInt(v, err, e.Type, e.Span)
+}
+
+func (ev *Evaluator) evalIntegerBin(e *ir.Expr, lv, rv Value) (Value, error) {
 	if lv.Kind == ValUint && rv.Kind == ValUint {
 		return ev.evalUintBin(e.BinOp, lv.Uint, rv.Uint, e.Span)
 	}
@@ -1107,9 +1175,6 @@ func (ev *Evaluator) evalIntBin(op ir.BinOp, a, b int64, span ir.Span) (Value, e
 	case ir.OpMod:
 		if b == 0 {
 			return VUnit(), ir.NewDiag(ir.ErrBound, span, "modulo by zero")
-		}
-		if a == math.MinInt64 && b == -1 {
-			return VUnit(), ir.NewDiag(ir.ErrBound, span, "int64 modulo overflow")
 		}
 		return VInt(a % b), nil
 	case ir.OpBitAnd:

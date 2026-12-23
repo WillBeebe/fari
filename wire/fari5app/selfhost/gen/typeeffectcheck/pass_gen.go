@@ -343,7 +343,11 @@ func f5UIntBinOp[T ~uint8 | ~uint16 | ~uint32 | ~uint64](op string, a, b T, pol 
 	return T(res)
 }
 
-func f5SeqSlice[T any](s []T, start, end uint64) []T {
+// f5SeqSlice clamps past-the-end indices and reports false for an inverted range.
+func f5SeqSlice[T any](s []T, start, end uint64) ([]T, bool) {
+	if start > end {
+		return nil, false
+	}
 	n := uint64(len(s))
 	if start > n {
 		start = n
@@ -351,12 +355,9 @@ func f5SeqSlice[T any](s []T, start, end uint64) []T {
 	if end > n {
 		end = n
 	}
-	if start >= end {
-		return make([]T, 0)
-	}
 	out := make([]T, end-start)
 	copy(out, s[start:end])
-	return out
+	return out, true
 }
 
 func f5SeqAppend[T any](s []T, x T) []T {
@@ -2678,9 +2679,12 @@ func f5Impl_pop_frame(f5Depth int, v_fs_221 []f5UserTy_BranchFrame) []f5UserTy_B
 			var _tmp_228 uint64
 			_ = _tmp_228
 			_tmp_228 = f5UIntBinOp("sub", v_n_224, uint64(1), "checked")
-			_slic_229 := f5SeqSlice(v_fs_221, uint64(uint64(0)), uint64(_tmp_228))
+			_slic_229, _slok_229 := f5SeqSlice(v_fs_221, uint64(uint64(0)), uint64(_tmp_228))
+			if !_slok_229 {
+				panic(F5TrapError{Code: "F5-BOUND", Message: "seq_slice invalid range"})
+			}
 			if uint64(len(_slic_229)) > uint64(4) {
-				panic(F5TrapError{Code: "F5-BOUND", Message: "seq_slice capacity exceeded"})
+				panic(F5TrapError{Code: "F5-BOUND", Message: "seq_slice length out of bounds"})
 			}
 			_f5Ret_222 = _slic_229
 		}
