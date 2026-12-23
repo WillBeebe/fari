@@ -226,20 +226,47 @@ func main() {
 }
 
 func run(args []string, stdout io.Writer) error {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "build":
+			return runBuildOrCheck(args[1:], false, stdout)
+		case "check":
+			return runBuildOrCheck(args[1:], true, stdout)
+		case "audit":
+			return runAudit(args[1:], stdout)
+		case "wasm-refresh":
+			return runWasmRefresh(args[1:], stdout)
+		case "css":
+			return runCSS(args[1:], stdout)
+		default:
+			return fmt.Errorf("unknown subcommand %q (valid: build, check, audit, wasm-refresh, css)", args[0])
+		}
+	}
+	return runBuildOrCheck(args, false, stdout)
+}
+
+func runBuildOrCheck(args []string, forceCheck bool, stdout io.Writer) error {
 	fs := flag.NewFlagSet("farisite", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var opt options
 	fs.BoolVar(&opt.wasm, "wasm", false, "rebuild the checked-in player and Go bridge from wire/ before building")
 	fs.BoolVar(&opt.sync, "sync", false, "rewrite the inline setup brief in index.html from agents.md")
-	fs.BoolVar(&opt.check, "check", false, "verify assets, vercel.json, brief parity, and hygiene without writing dist/")
+	if !forceCheck {
+		fs.BoolVar(&opt.check, "check", false, "verify assets, vercel.json, brief parity, and hygiene without writing dist/")
+	}
 	fs.StringVar(&opt.siteRoot, "site", "", "path to site directory (default: auto-detected site/)")
 	fs.StringVar(&opt.wireRoot, "wire", "", "path to wire module directory (default: sibling wire/)")
-	fs.StringVar(&opt.outDir, "out", "", "output directory for built assets (default: <site>/dist)")
+	if !forceCheck {
+		fs.StringVar(&opt.outDir, "out", "", "output directory for built assets (default: <site>/dist)")
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	if forceCheck {
+		opt.check = true
 	}
 
 	root, err := resolveSiteRoot(opt.siteRoot)
@@ -254,6 +281,35 @@ func run(args []string, stdout io.Writer) error {
 		opt.outDir = filepath.Join(root, "dist")
 	}
 	return execute(opt, stdout)
+}
+
+func runWasmRefresh(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("farisite wasm-refresh", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var siteRoot, wireRoot string
+	fs.StringVar(&siteRoot, "site", "", "path to site directory (default: auto-detected site/)")
+	fs.StringVar(&wireRoot, "wire", "", "path to wire module directory (default: sibling wire/)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	root, err := resolveSiteRoot(siteRoot)
+	if err != nil {
+		return err
+	}
+	if wireRoot == "" {
+		wireRoot = filepath.Join(filepath.Dir(root), "wire")
+	}
+	if err := buildPlayer(root, wireRoot); err != nil {
+		return err
+	}
+	if _, err := readAndVerifyWasm(root); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, "Refreshed player/fari.wasm.gz, player/wasm_exec.js, and player/LICENSE")
+	return err
 }
 
 func resolveSiteRoot(explicit string) (string, error) {
@@ -274,6 +330,7 @@ func resolveSiteRoot(explicit string) (string, error) {
 			filepath.Join(cwd, "site"),
 			filepath.Join(cwd, "..", "site"),
 			filepath.Join(cwd, "..", "..", "site"),
+			filepath.Join(cwd, "..", "..", "..", "site"),
 		} {
 			if isSiteRoot(cand) {
 				return filepath.Abs(cand)
@@ -335,7 +392,29 @@ func execute(opt options, stdout io.Writer) error {
 	}
 
 	if opt.check {
-		_, err := fmt.Fprintf(stdout, "OK (%d assets verified)\n", len(assets))
+		tmp, err := os.MkdirTemp("", "farisite-check-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if err := writeDist(opt.siteRoot, tmp, wasmBytes); err != nil {
+			return err
+		}
+		repoRoot := filepath.Dir(opt.siteRoot)
+		if info, err := os.Stat(filepath.Join(repoRoot, "README.md")); err == nil && !info.IsDir() {
+			if errs, err := auditPublicSite(tmp, repoRoot); err != nil {
+				return err
+			} else if len(errs) > 0 {
+				return fmt.Errorf("public site audit failed:\n%s", strings.Join(errs, "\n"))
+			}
+		} else {
+			if _, errs, err := auditBuiltPages(tmp); err != nil {
+				return err
+			} else if len(errs) > 0 {
+				return fmt.Errorf("public page audit failed:\n%s", strings.Join(errs, "\n"))
+			}
+		}
+		_, err = fmt.Fprintf(stdout, "OK (%d assets verified)\n", len(assets))
 		return err
 	}
 	if err := writeDist(opt.siteRoot, opt.outDir, wasmBytes); err != nil {

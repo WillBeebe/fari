@@ -1,0 +1,202 @@
+fari 4
+export stylesheet memoria_identity
+  rule ".top .me"
+    font_size = "clamp(1.5rem, 2.1vw, 1.9rem)"
+  end
+  rule ".moon"
+    color = "var(--hot)"
+  end
+  rule ".aqua"
+    color = "var(--acc)"
+  end
+  rule ".small-art"
+    display = "none"
+  end
+  rule ".vh"
+    position = "absolute"
+    width = "1px"
+    height = "1px"
+    overflow = "hidden"
+    clip_path = "inset(50%)"
+    white_space = "nowrap"
+  end
+  rule ".moon-band"
+    background = "#fff3bd"
+    color = "#06124a"
+    token bg = "#fff3bd"
+    token ink = "#06124a"
+    token mut = "#1e306e"
+    token acc = "#0a4d7c"
+    token hot = "#06124a"
+    token cite = "#0a4d7c"
+    token hair = "#c5b47a"
+    token cta_c = "#06124a"
+    token cta_bg = "#06124a"
+    token cta_ink = "#fff3bd"
+  end
+  rule ".moon-band .code"
+    background = "#06124a"
+    color = "#f1f6ff"
+  end
+  rule ".picks"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "10px"
+    margin_top = "20px"
+  end
+  rule ".chip, .tap"
+    display = "inline-flex"
+    align_items = "center"
+    justify_content = "center"
+    min_height = "44px"
+    padding = "0 18px"
+    border = "1.5px solid var(--cta-c)"
+    border_radius = "99px"
+    background = "none"
+    color = "inherit"
+    font_weight = "600"
+    font_size = ".92rem"
+    line_height = "1.2"
+    text_decoration = "none"
+  end
+  rule ".chip:hover, .tap:hover"
+    text_decoration = "underline 2px"
+    text_underline_offset = "5px"
+  end
+  rule ".chip[aria-pressed=\"true\"], .tap.on"
+    background = "var(--cta-bg)"
+    border_color = "var(--cta-bg)"
+    color = "var(--cta-ink)"
+  end
+  rule ".big"
+    font_family = "var(--display)"
+    font_weight = "var(--dw)"
+    font_style = "var(--ds)"
+    font_size = "clamp(32px, 3.4vw, 64px)"
+    line_height = "1.06"
+    letter_spacing = "-.015em"
+  end
+  rule ".good"
+    color = "var(--acc)"
+  end
+  rule ".warn"
+    color = "var(--hot)"
+  end
+  rule ".moon-band .good"
+    color = "#0a4d7c"
+  end
+  rule ".moon-band .warn"
+    color = "#7c240a"
+  end
+  rule ".ix"
+    padding = "clamp(56px, 5vw, 92px) var(--pad) 0"
+  end
+  rule ".ix h3"
+    font_size = "clamp(30px, 3.1vw, 46px)"
+    color = "var(--hot)"
+    margin_bottom = "26px"
+  end
+  rule ".ix ol"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    gap = "34px 72px"
+  end
+  rule ".ix li"
+    padding_left = "58px"
+    position = "relative"
+  end
+  rule ".ix li b i"
+    position = "absolute"
+    left = "0"
+    top = "-6px"
+    font_family = "var(--display)"
+    font_weight = "300"
+    font_style = "italic"
+    font_size = "2.2rem"
+    line_height = "1"
+    color = "var(--acc)"
+  end
+  rule ".ix li p"
+    margin = "8px 0"
+    color = "var(--mut)"
+  end
+  rule ".ix li code"
+    color = "var(--cite)"
+  end
+  rule ".pop i"
+    font_family = "var(--display)"
+    font_style = "italic"
+    font_size = "1.5rem"
+    color = "#0a4d7c"
+  end
+  rule ".foot"
+    background = "var(--deep)"
+    border_top = "1px solid var(--hair)"
+  end
+  rule ".foot-me"
+    color = "var(--hot)"
+  end
+  rule ".plate-band"
+    padding_top = "clamp(56px, 5.5vw, 96px)"
+    padding_bottom = "clamp(44px, 4.5vw, 76px)"
+  end
+  rule ".notes-wrap"
+    padding_bottom = "clamp(64px, 6vw, 108px)"
+  end
+  rule ".cmd"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "14px"
+    align_items = "flex-start"
+    margin_top = "20px"
+  end
+  rule ".cmd .code"
+    flex = "1 1 280px"
+    min_width = "0"
+  end
+  rule ".deep .code"
+    background = "#0a1f6b"
+  end
+  rule ".contract-grid"
+    display = "grid"
+    grid_template_columns = "repeat(3, minmax(0, 1fr))"
+    gap = "40px 48px"
+  end
+  rule ".contract-grid h3"
+    margin_bottom = "10px"
+  end
+  media "(max-width: 900px)"
+    rule ".wide-art"
+      display = "none"
+    end
+    rule ".small-art"
+      display = "block"
+    end
+    rule ".small-art .art"
+      max_width = "640px"
+      margin = "0 auto"
+    end
+    rule ".ix ol"
+      grid_template_columns = "minmax(0, 1fr)"
+      gap = "28px"
+    end
+    rule ".contract-grid"
+      grid_template_columns = "repeat(2, minmax(0, 1fr))"
+      gap = "28px 32px"
+    end
+  end
+  media "(max-width: 760px)"
+    rule ".ix li"
+      padding_left = "46px"
+    end
+    rule ".ix li b i"
+      font_size = "1.85rem"
+    end
+    rule ".chip, .tap"
+      min_height = "42px"
+      padding = "0 15px"
+    end
+    rule ".contract-grid"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+  end
+end

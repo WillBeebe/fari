@@ -1,0 +1,380 @@
+fari 4
+export stylesheet memoria_style
+  rule ".hero"
+    position = "relative"
+    background = "var(--bg)"
+    overflow = "clip"
+  end
+  rule ".hero-stage"
+    display = "block"
+    width = "100%"
+    padding = "0"
+    border = "0"
+    background = "none"
+    cursor = "pointer"
+  end
+  rule ".hero .tx"
+    position = "absolute"
+    left = "0"
+    right = "0"
+    top = "26px"
+    text_align = "center"
+    padding = "0 var(--pad)"
+    pointer_events = "none"
+  end
+  rule ".hero h1"
+    font_size = "clamp(40px, 5.42vw, 96px)"
+    line_height = "1.02"
+    letter_spacing = "-.02em"
+    color = "var(--ink)"
+  end
+  rule ".hero .wake .rip"
+    transition = "opacity .45s ease, stroke-width .45s ease"
+  end
+  rule ".hero[data-awake=\"false\"] .wake .rip"
+    opacity = ".42"
+  end
+  rule ".hero[data-awake=\"true\"] .wake .rip"
+    stroke = "#fff3bd"
+    stroke_width = "2.6"
+  end
+  rule ".hero[data-awake=\"true\"] .moon-disc"
+    filter = "drop-shadow(0 0 28px rgba(255, 243, 189, .55))"
+  end
+  rule "#intro h2"
+    font_size = "clamp(38px, 4.72vw, 84px)"
+    color = "var(--hot)"
+  end
+  rule ".lake-reply"
+    margin_top = "22px"
+    font_size = "1.05rem"
+    font_weight = "500"
+    color = "var(--acc)"
+    min_height = "3.2em"
+  end
+  rule ".gap-m"
+    margin_top = "34px"
+  end
+  rule ".trio h3+p, .split h3+p, .precision-split h3+p"
+    margin_top = "12px"
+  end
+  rule ".trio p"
+    max_width = "44ch"
+  end
+  rule ".says"
+    display = "grid"
+    gap = "26px"
+  end
+  rule ".says dt, .shares dt"
+    font_family = "var(--display)"
+    font_style = "italic"
+    font_weight = "300"
+  end
+  rule ".says dt"
+    font_size = "clamp(23px, 1.9vw, 34px)"
+    line_height = "1.18"
+  end
+  rule ".says dd"
+    margin_top = "8px"
+    max_width = "54ch"
+  end
+  rule ".lines"
+    display = "grid"
+    gap = "12px"
+    margin_top = "16px"
+    font_size = "1.08rem"
+  end
+  rule "#start h2+.lede"
+    margin_top = "20px"
+    padding_top = "0"
+  end
+  rule ".words"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "2px 26px"
+    margin_top = "12px"
+  end
+  rule ".word"
+    min_height = "44px"
+    padding = "0"
+    border = "0"
+    background = "none"
+    color = "var(--ink)"
+    font_weight = "600"
+    font_size = "1.02rem"
+    text_align = "left"
+  end
+  rule ".word:hover"
+    text_decoration = "underline 2px"
+    text_underline_offset = "7px"
+  end
+  rule ".word[aria-pressed=\"true\"]"
+    text_decoration = "underline 4px var(--acc)"
+    text_underline_offset = "7px"
+  end
+  rule ".ask-grid, .pin-grid"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
+    gap = "36px var(--gap)"
+    align_items = "center"
+  end
+  rule ".ask-moon .art"
+    max_width = "520px"
+    margin = "0 auto"
+  end
+  rule ".ask-say"
+    margin_top = "26px"
+  end
+  rule ".ask-say .big"
+    color = "#0a4d7c"
+  end
+  rule ".ask-why"
+    margin_top = "10px"
+    max_width = "46ch"
+    font_size = "1.1rem"
+    min_height = "3.3em"
+  end
+  rule ".shares"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "8px 44px"
+    margin_top = "20px"
+  end
+  rule ".shares div"
+    display = "flex"
+    align_items = "baseline"
+    gap = "12px"
+  end
+  rule ".shares dt"
+    font_size = "2rem"
+    line_height = "1.1"
+  end
+  rule ".shares dd"
+    font_weight = "600"
+    font_variant_numeric = "tabular-nums"
+  end
+  rule ".shares .is-win dd"
+    text_decoration = "underline 4px var(--acc)"
+    text_underline_offset = "7px"
+  end
+  rule ".pin-moon .art"
+    max_width = "640px"
+    margin = "0 auto"
+  end
+  rule ".pin-readout"
+    margin_top = "26px"
+  end
+  rule ".pin-why"
+    margin = "10px 0 14px"
+    max_width = "50ch"
+    font_size = "1.1rem"
+    min_height = "4.9em"
+  end
+  rule ".pin-slider"
+    display = "grid"
+    gap = "4px"
+    max_width = "540px"
+    margin_top = "22px"
+  end
+  rule ".pin-slider label"
+    display = "flex"
+    flex_wrap = "wrap"
+    justify_content = "space-between"
+    gap = "4px 16px"
+    font_weight = "600"
+  end
+  rule ".pin-slider input"
+    width = "100%"
+    height = "42px"
+    accent_color = "var(--acc)"
+  end
+  rule ".pin-row"
+    margin_top = "18px"
+  end
+  rule ".pin-row legend"
+    font_weight = "600"
+  end
+  rule ".pin-row label"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "10px"
+    min_height = "44px"
+    margin_right = "26px"
+    cursor = "pointer"
+  end
+  rule ".pin-row input"
+    width = "20px"
+    height = "20px"
+    accent_color = "var(--acc)"
+  end
+  rule ".precision-split"
+    display = "grid"
+    grid_template_columns = "minmax(0, .95fr) minmax(0, 1.05fr)"
+    gap = "36px var(--gap)"
+    align_items = "start"
+    margin_top = "clamp(64px, 6.5vw, 120px)"
+  end
+  rule "#precision input[name=\"places\"]"
+    position = "absolute"
+    width = "1px"
+    height = "1px"
+    overflow = "hidden"
+    clip_path = "inset(50%)"
+  end
+  rule "#precision fieldset"
+    margin_top = "20px"
+  end
+  rule "#precision legend"
+    font_weight = "600"
+  end
+  rule "#precision .options"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "0 22px"
+    margin_bottom = "16px"
+  end
+  rule "#precision .options label"
+    display = "inline-flex"
+    align_items = "center"
+    justify_content = "center"
+    min_width = "28px"
+    min_height = "44px"
+    font_weight = "600"
+    font_size = "1.1rem"
+    cursor = "pointer"
+  end
+  rule "#precision .rates"
+    display = "none"
+    grid_template_columns = "28px 66px minmax(0, 1fr) 82px"
+    gap = "12px 14px"
+    align_items = "center"
+    font_family = "var(--mono)"
+    font_size = ".9rem"
+  end
+  rule "#precision .rates b"
+    font_size = "1rem"
+  end
+  rule "#precision .rates span"
+    color = "var(--mut)"
+    text_align = "right"
+  end
+  rule "#precision .rates strong"
+    text_align = "right"
+  end
+  rule "#precision .rates i"
+    display = "block"
+    height = "12px"
+    border_radius = "99px"
+    background = "#dfd096"
+    position = "relative"
+    overflow = "hidden"
+  end
+  rule "#precision .rates i::after"
+    content = "\"\""
+    position = "absolute"
+    left = "0"
+    top = "0"
+    bottom = "0"
+    width = "var(--n, 25%)"
+    background = "#0a4d7c"
+    border_radius = "99px"
+  end
+  rule "#p0:checked~.options [for=\"p0\"], #p1:checked~.options [for=\"p1\"], #p2:checked~.options [for=\"p2\"], #p3:checked~.options [for=\"p3\"], #p4:checked~.options [for=\"p4\"], #p5:checked~.options [for=\"p5\"]"
+    text_decoration = "underline 4px var(--acc)"
+    text_underline_offset = "7px"
+  end
+  rule "#p0:checked~.readings .d0, #p1:checked~.readings .d1, #p2:checked~.readings .d2, #p3:checked~.readings .d3, #p4:checked~.readings .d4, #p5:checked~.readings .d5"
+    display = "grid"
+  end
+  rule "#p0:focus-visible~.options [for=\"p0\"], #p1:focus-visible~.options [for=\"p1\"], #p2:focus-visible~.options [for=\"p2\"], #p3:focus-visible~.options [for=\"p3\"], #p4:focus-visible~.options [for=\"p4\"], #p5:focus-visible~.options [for=\"p5\"]"
+    outline = "3px solid #0a4d7c"
+    outline_offset = "3px"
+  end
+  rule ".scores"
+    margin_top = "20px"
+  end
+  rule ".scores summary"
+    min_height = "44px"
+    font_weight = "600"
+    cursor = "pointer"
+  end
+  rule ".scores p"
+    margin_top = "8px"
+  end
+  rule ".sweep-tbl"
+    width = "100%"
+    border_collapse = "collapse"
+    font_size = ".9rem"
+    margin_top = "16px"
+  end
+  rule ".sweep-tbl th, .sweep-tbl td"
+    padding = "10px 12px 10px 0"
+    border_bottom = "1px solid var(--hair)"
+    text_align = "right"
+    font_variant_numeric = "tabular-nums"
+  end
+  rule ".sweep-tbl th:first-child, .sweep-tbl td:first-child"
+    text_align = "left"
+  end
+  rule ".sweep-tbl thead th"
+    border_bottom = "2px solid #06124a"
+    font_weight = "600"
+  end
+  rule ".studies"
+    display = "grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    gap = "34px var(--gap)"
+    margin_top = "26px"
+  end
+  rule ".studies a"
+    font_family = "var(--display)"
+    font_style = "italic"
+    font_weight = "300"
+    font_size = "clamp(25px, 2.2vw, 38px)"
+    line_height = "1.15"
+    color = "var(--hot)"
+    text_decoration = "underline 1px"
+  end
+  rule ".studies a:hover"
+    text_decoration = "underline 2px"
+  end
+  rule ".studies p"
+    margin_top = "10px"
+    max_width = "50ch"
+  end
+  rule ".cmd .code"
+    white_space = "pre-wrap"
+    overflow_wrap = "break-word"
+  end
+  media "(max-width: 900px)"
+    rule ".hero .tx"
+      position = "static"
+      padding = "24px var(--pad) 10px"
+    end
+    rule ".hero h1"
+      font_size = "clamp(29px, 7.9vw, 64px)"
+    end
+    rule ".ask-grid, .pin-grid, .precision-split, .studies"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".ask-moon .art"
+      max_width = "340px"
+    end
+    rule ".pin-moon .art"
+      max_width = "440px"
+    end
+  end
+  media "(max-width: 760px)"
+    rule ".nums"
+      grid_template_columns = "minmax(0, 1fr)"
+      gap = "26px"
+    end
+    rule ".sweep-tbl"
+      font_size = ".8rem"
+    end
+    rule "#precision .rates"
+      grid_template_columns = "24px 58px minmax(0, 1fr) 78px"
+      gap = "10px"
+    end
+  end
+end

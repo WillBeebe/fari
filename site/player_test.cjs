@@ -1,4 +1,4 @@
-// Run "python3 site/build.py" first. Exercise the actual assets shipped by
+// Run "go -C wire run ./cmd/farisite build" first. Exercise the actual assets shipped by
 // the static site with Node's WebAssembly runtime, without a local faric.
 'use strict';
 const assert = require('node:assert/strict');

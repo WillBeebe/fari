@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -99,16 +101,21 @@ func collectFiles(t *testing.T, root string) map[string][]byte {
 
 func TestFarisiteCheckRealSite(t *testing.T) {
 	siteDir := realSiteDir(t)
-	var out bytes.Buffer
-	if err := run([]string{"-check", "-site", siteDir}, &out); err != nil {
-		t.Fatalf("farisite -check failed: %v", err)
-	}
-	if !strings.Contains(out.String(), fmt.Sprintf("OK (%d assets verified)", len(assets))) {
-		t.Fatalf("unexpected check output: %q", out.String())
+	for _, args := range [][]string{
+		{"-check", "-site", siteDir},
+		{"check", "-site", siteDir},
+	} {
+		var out bytes.Buffer
+		if err := run(args, &out); err != nil {
+			t.Fatalf("farisite %v failed: %v", args, err)
+		}
+		if !strings.Contains(out.String(), fmt.Sprintf("OK (%d assets verified)", len(assets))) {
+			t.Fatalf("unexpected check output for %v: %q", args, out.String())
+		}
 	}
 }
 
-func TestFarisiteBuildAndPythonParity(t *testing.T) {
+func TestFarisiteBuildAndSubcommandParity(t *testing.T) {
 	siteDir := realSiteDir(t)
 	goDist := filepath.Join(t.TempDir(), "dist")
 
@@ -149,35 +156,18 @@ func TestFarisiteBuildAndPythonParity(t *testing.T) {
 		}
 	}
 
-	// Verify byte-for-byte parity against site/build.py when python3 is installed.
-	if _, err := exec.LookPath("python3"); err == nil {
-		pySite := cloneSiteDir(t, siteDir)
-		if err := copyFile(filepath.Join(siteDir, "build.py"), filepath.Join(pySite, "build.py")); err != nil {
-			t.Fatal(err)
-		}
-		pyCheck := exec.Command("python3", "-B", "build.py", "--check")
-		pyCheck.Dir = pySite
-		if pyCheckOut, err := pyCheck.CombinedOutput(); err != nil {
-			t.Fatalf("python3 build.py --check failed: %v\n%s", err, pyCheckOut)
-		}
-		pyBuild := exec.Command("python3", "-B", "build.py")
-		pyBuild.Dir = pySite
-		if pyBuildOut, err := pyBuild.CombinedOutput(); err != nil {
-			t.Fatalf("python3 build.py failed: %v\n%s", err, pyBuildOut)
-		}
-
-		pyDistFiles := collectFiles(t, filepath.Join(pySite, "dist"))
-		if len(pyDistFiles) != len(gotFiles) {
-			t.Fatalf("parity mismatch: farisite emitted %d files, build.py emitted %d files", len(gotFiles), len(pyDistFiles))
-		}
-		for name, pyData := range pyDistFiles {
-			goData, ok := gotFiles[name]
-			if !ok {
-				t.Fatalf("build.py emitted %s which farisite omitted", name)
-			}
-			if !bytes.Equal(goData, pyData) {
-				t.Fatalf("byte-for-byte parity mismatch on %s", name)
-			}
+	subDist := filepath.Join(t.TempDir(), "sub-dist")
+	out.Reset()
+	if err := run([]string{"build", "-site", siteDir, "-out", subDist}, &out); err != nil {
+		t.Fatalf("farisite build subcommand failed: %v", err)
+	}
+	subFiles := collectFiles(t, subDist)
+	if len(subFiles) != len(gotFiles) {
+		t.Fatalf("subcommand dist has %d files, want %d", len(subFiles), len(gotFiles))
+	}
+	for name, want := range gotFiles {
+		if !bytes.Equal(subFiles[name], want) {
+			t.Fatalf("subcommand dist mismatch on %s", name)
 		}
 	}
 }
@@ -406,7 +396,10 @@ func TestFarisiteValidationRejects(t *testing.T) {
 	t.Run("cli_errors", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"-bogus"},
-			{"extra-arg"},
+			{"unknown-subcmd"},
+			{"build", "extra-arg"},
+			{"check", "-out", "/tmp/x"},
+			{"audit", "a", "b"},
 			{"-site", t.TempDir()},
 		} {
 			if err := run(args, io.Discard); err == nil {
@@ -439,5 +432,259 @@ func TestFarisiteWasmBuild(t *testing.T) {
 	wasm := gunzipFile(t, filepath.Join(siteDir, "player", "fari.wasm.gz"))
 	if !bytes.HasPrefix(wasm, []byte("\x00asm")) {
 		t.Fatalf("rebuilt wasm missing magic header")
+	}
+
+	out.Reset()
+	if err := run([]string{"wasm-refresh", "-site", siteDir, "-wire", wireDir}, &out); err != nil {
+		t.Fatalf("farisite wasm-refresh failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Refreshed player/fari.wasm.gz") {
+		t.Fatalf("unexpected wasm-refresh output: %q", out.String())
+	}
+}
+
+type railItem struct {
+	label string
+	href  string
+}
+
+func extractRail(t *testing.T, src string) []railItem {
+	t.Helper()
+	nav := ecoNavRE.FindStringSubmatch(src)
+	if len(nav) < 2 {
+		t.Fatal("missing Catena ecosystem rail")
+	}
+	linkRE := regexp.MustCompile(`<a\b[^>]*\bhref="([^"]+)"[^>]*>([^<]+)</a>`)
+	matches := linkRE.FindAllStringSubmatch(nav[1], -1)
+	items := make([]railItem, 0, len(matches))
+	for _, m := range matches {
+		items = append(items, railItem{label: m[2], href: m[1]})
+	}
+	return items
+}
+
+func TestAssetInventoryIncludesEngineeringAndSharedAssets(t *testing.T) {
+	siteDir := realSiteDir(t)
+	if len(assets) != 86 {
+		t.Fatalf("len(assets) = %d, want 86", len(assets))
+	}
+	expectedText := []string{
+		"engineering.html", "fonts.css", "verify.js", "tokens.css", "shell.css", "blueprint.css",
+		"ecosystem.js", "identity.css", "identity.js", "device-dark.svg", "device-light.svg",
+		"memoria/engineering.html", "memoria/fonts.css", "memoria/tokens.css", "memoria/shell.css",
+		"memoria/blueprint.css", "memoria/style.css", "memoria/ecosystem.js", "memoria/site.js",
+		"memoria/identity.css", "memoria/identity.js", "memoria/device-dark.svg", "memoria/device-light.svg",
+		"memoria/favicon.svg", "memoria/fonts/newsreader-OFL.txt", "memoria/fonts/instrument-sans-OFL.txt",
+		"memoria/fonts/ibm-plex-mono-OFL.txt",
+	}
+	for _, name := range expectedText {
+		if !slices.Contains(assets, name) {
+			t.Errorf("missing %s from assets", name)
+		}
+		if !slices.Contains(textAssets, name) {
+			t.Errorf("missing %s from textAssets", name)
+		}
+		info, err := os.Stat(filepath.Join(siteDir, filepath.FromSlash(name)))
+		if err != nil || info.IsDir() {
+			t.Errorf("missing file %s: %v", name, err)
+		}
+	}
+
+	expectedBin := append([]string{
+		"memoria/favicon.png", "memoria/favicon.ico",
+		"memoria/fonts/newsreader-italic.woff2", "memoria/fonts/instrument-sans.woff2",
+		"memoria/fonts/ibm-plex-mono-400.woff2", "memoria/fonts/ibm-plex-mono-500.woff2",
+		"memoria/fonts/ibm-plex-mono-600.woff2",
+	}, fontAssets...)
+	for _, bin := range expectedBin {
+		if !slices.Contains(assets, bin) {
+			t.Errorf("missing %s from assets", bin)
+		}
+		if slices.Contains(textAssets, bin) {
+			t.Errorf("binary %s must not be in textAssets", bin)
+		}
+		info, err := os.Stat(filepath.Join(siteDir, filepath.FromSlash(bin)))
+		if err != nil || info.IsDir() {
+			t.Errorf("missing binary file %s: %v", bin, err)
+		}
+	}
+}
+
+func TestHomepagePreservesViewsAndCatenaRail(t *testing.T) {
+	siteDir := realSiteDir(t)
+	raw, err := os.ReadFile(filepath.Join(siteDir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	for _, tok := range []string{
+		`id="dialogue"`, `id="inspector"`, `id="faric"`, `id="guide"`,
+		`id="agent-instructions"`, `id="fari-5"`, `id="loop"`,
+		`href="/player/"`, `href="/listen/"`, `href="/memoria/"`,
+		`href="./engineering.html"`, `href="/agents.md"`,
+	} {
+		if !strings.Contains(src, tok) {
+			t.Errorf("index.html missing %s", tok)
+		}
+	}
+	wantRail := []railItem{
+		{"Fari", "./index.html"},
+		{"Catena", "https://catena.fyi/"},
+		{"Nectere", "https://nectere.fyi/"},
+		{"Cogitamus", "https://cogitamus.fyi/"},
+		{"Comlink", "https://comlink.fyi/"},
+		{"Nexum", "https://nexum.fyi/"},
+		{"Memoria", "https://fari.fyi/memoria/"},
+		{"Eventum", "https://eventum.fyi/"},
+		{"Overview", "./index.html"},
+		{"Engineering", "./engineering.html"},
+		{"README", "https://github.com/WillBeebe/fari#readme"},
+	}
+	if got := extractRail(t, src); !slices.Equal(got, wantRail) {
+		t.Fatalf("index.html rail = %v, want %v", got, wantRail)
+	}
+}
+
+func TestEngineeringPageContractsAndSoundFrequencies(t *testing.T) {
+	siteDir := realSiteDir(t)
+	raw, err := os.ReadFile(filepath.Join(siteDir, "engineering.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := string(raw)
+	if !strings.Contains(eng, `<body data-root="." data-project="fari" data-page="engineering">`) {
+		t.Error("engineering.html missing body data contract")
+	}
+	for _, asset := range []string{`href="./tokens.css"`, `href="./shell.css"`, `href="./blueprint.css"`, `src="./ecosystem.js"`} {
+		if !strings.Contains(eng, asset) {
+			t.Errorf("engineering.html missing %s", asset)
+		}
+	}
+	wantRailSlice := []railItem{
+		{"Catena", "https://catena.fyi/engineering.html"},
+		{"Nectere", "https://nectere.fyi/engineering.html"},
+		{"Cogitamus", "https://cogitamus.fyi/engineering.html"},
+		{"Comlink", "https://comlink.fyi/engineering.html"},
+		{"Nexum", "https://nexum.fyi/engineering.html"},
+		{"Memoria", "https://fari.fyi/memoria/engineering.html"},
+		{"Eventum", "https://eventum.fyi/engineering.html"},
+	}
+	if got := extractRail(t, eng); len(got) < 8 || !slices.Equal(got[1:8], wantRailSlice) {
+		t.Fatalf("engineering.html rail[1:8] = %v, want %v", got, wantRailSlice)
+	}
+	for _, section := range []string{`id="loop"`, `id="fari-5"`, `id="notes"`} {
+		if !strings.Contains(eng, section) {
+			t.Errorf("engineering.html missing %s", section)
+		}
+	}
+	for _, plate := range []string{"cat-far-001", "cat-far-002", "cat-far-003", "cat-far-004"} {
+		if !strings.Contains(eng, `data-bp-id="`+plate+`"`) {
+			t.Errorf("engineering.html missing plate %s", plate)
+		}
+	}
+	for _, forbidden := range []string{"../shared/", "../catena/", "fari-perf", "~/repos/", "fairi.fyi", `id="agent-brief"`} {
+		if strings.Contains(eng, forbidden) {
+			t.Errorf("engineering.html must not contain %q", forbidden)
+		}
+	}
+
+	soundPath := filepath.Join(filepath.Dir(siteDir), "wire", "notation", "sound.go")
+	soundRaw, err := os.ReadFile(soundPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goBlock := regexp.MustCompile(`(?s)var milliHz = \[\.\.\.\]uint32\{(.*?)\}`).FindStringSubmatch(string(soundRaw))
+	if len(goBlock) < 2 {
+		t.Fatal("missing milliHz table in wire/notation/sound.go")
+	}
+	numRE := regexp.MustCompile(`\b\d+\b`)
+	parseNums := func(s string) []int {
+		strs := numRE.FindAllString(s, -1)
+		out := make([]int, len(strs))
+		for i, v := range strs {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[i] = n
+		}
+		return out
+	}
+	goFreqs := parseNums(goBlock[1])
+	if len(goFreqs) != 64 {
+		t.Fatalf("len(goFreqs) = %d, want 64", len(goFreqs))
+	}
+	jsBlock := regexp.MustCompile(`(?s)const MILLI_HZ = \[(.*?)\];`).FindStringSubmatch(eng)
+	if len(jsBlock) < 2 {
+		t.Fatal("missing MILLI_HZ in engineering.html")
+	}
+	jsFreqs := parseNums(jsBlock[1])
+	if !slices.Equal(jsFreqs, goFreqs) {
+		t.Fatalf("engineering.html MILLI_HZ differs from wire/notation/sound.go")
+	}
+}
+
+func TestMemoriaPreservesReplayAndAddsCatenaRail(t *testing.T) {
+	siteDir := realSiteDir(t)
+	memRaw, err := os.ReadFile(filepath.Join(siteDir, "memoria", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := string(memRaw)
+	if !strings.Contains(mem, `<base href="/memoria/">`) {
+		t.Error("memoria/index.html missing base href")
+	}
+	wantRail := []railItem{
+		{"Memoria", "/memoria/"},
+		{"Catena", "https://catena.fyi/"},
+		{"Nectere", "https://nectere.fyi/"},
+		{"Cogitamus", "https://cogitamus.fyi/"},
+		{"Fari", "https://fari.fyi/"},
+		{"Comlink", "https://comlink.fyi/"},
+		{"Nexum", "https://nexum.fyi/"},
+		{"Eventum", "https://eventum.fyi/"},
+		{"Overview", "/memoria/"},
+		{"Engineering", "/memoria/engineering.html"},
+		{"README", "https://github.com/WillBeebe/memoria#readme"},
+	}
+	if got := extractRail(t, mem); !slices.Equal(got, wantRail) {
+		t.Fatalf("memoria/index.html rail = %v, want %v", got, wantRail)
+	}
+	for _, tok := range []string{
+		`data-project="memoria" data-page="index"`, `data-cid-mount="memoria"`, `id="loop"`,
+		"https://eventum.fyi/", "./engineering.html", "./fonts.css", "./style.css", "./site.js", "./ecosystem.js",
+		"./replay.html", "./pulse.html", "./speculate.html", "./neighborhood.html", "./partners.html", "./balance.html", "./invite.html",
+		`id="p0"`, `id="p1"`, `id="p2"`, `id="p3"`, `id="p4"`, `id="p5"`,
+	} {
+		if !strings.Contains(mem, tok) {
+			t.Errorf("memoria/index.html missing %s", tok)
+		}
+	}
+	if regexp.MustCompile(`@[a-z]+@`).MatchString(mem) {
+		t.Error("memoria/index.html contains unreplaced placeholder")
+	}
+	if strings.Contains(mem, "memoria.fyi") {
+		t.Error("memoria/index.html contains memoria.fyi")
+	}
+
+	memEngRaw, err := os.ReadFile(filepath.Join(siteDir, "memoria", "engineering.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memEng := string(memEngRaw)
+	if strings.Contains(memEng, "<base") {
+		t.Error("memoria/engineering.html must not contain <base")
+	}
+	for _, tok := range []string{
+		`data-project="memoria" data-page="engineering"`, `id="loop"`,
+		"CAT-MEM-001", "CAT-MEM-002", "CAT-MEM-003", "CAT-MEM-004",
+		`data-bp-id="cat-mem-001"`, `data-bp-id="cat-mem-002"`, `data-bp-id="cat-mem-003"`, `data-bp-id="cat-mem-004"`,
+	} {
+		if !strings.Contains(memEng, tok) {
+			t.Errorf("memoria/engineering.html missing %s", tok)
+		}
+	}
+	if strings.Contains(memEng, "memoria.fyi") {
+		t.Error("memoria/engineering.html contains memoria.fyi")
 	}
 }
