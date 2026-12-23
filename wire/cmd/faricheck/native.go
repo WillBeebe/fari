@@ -17,6 +17,7 @@ type suite struct {
 	required []string
 	pattern  string
 	env      []string
+	race     bool
 }
 
 func native(platform string, out io.Writer) error {
@@ -81,7 +82,12 @@ func (s suite) run(dir string, out io.Writer) error {
 		}
 		s.pattern = "^(" + strings.Join(slices.Sorted(maps.Keys(parents)), "|") + ")$"
 	}
-	cmd := goCommand("test", "-mod=readonly", "-count=1", "-json", "-run", s.pattern, s.pkg)
+	args := []string{"test", "-mod=readonly", "-count=1"}
+	if s.race {
+		args = append(args, "-race")
+	}
+	args = append(args, "-json", "-run", s.pattern, s.pkg)
+	cmd := goCommand(args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Env, s.env...)
 	cmd.Stderr = os.Stderr

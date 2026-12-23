@@ -18,12 +18,14 @@ func main() {
 	switch {
 	case len(args) == 2 && args[0] == "native":
 		err = native(args[1], os.Stdout)
+	case len(args) == 1 && args[0] == "media":
+		err = media(os.Stdout)
 	case len(args) == 1 && args[0] == "differential":
 		err = differential(os.Stdout)
 	case len(args) >= 2 && len(args) <= 3 && args[0] == "observation":
 		err = buildObservation(args[1:])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: faricheck native linux|macos | faricheck differential | faricheck observation OUTPUT_DIR [SOURCE.fari]")
+		fmt.Fprintln(os.Stderr, "usage: faricheck native linux|macos | faricheck media | faricheck differential | faricheck observation OUTPUT_DIR [SOURCE.fari]")
 		os.Exit(2)
 	}
 	if err != nil {

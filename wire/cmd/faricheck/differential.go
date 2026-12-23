@@ -96,6 +96,9 @@ func differential(stdout io.Writer) (err error) {
 		return err
 	}
 	fmt.Fprintf(out, "Erlang/OTP %d\n", release)
+	if err := media(out); err != nil {
+		return err
+	}
 	if err := runGo(out, "test", "-mod=readonly", "-count=1", "./cmd/observation-replay", "./internal/observation", "./cmd/faridiff",
 		"./fari4/coordinator/...", "./fari4/media/...", "./fari5/...", "./cmd/media-eval", "./fari4/modules"); err != nil {
 		return err

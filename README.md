@@ -58,6 +58,9 @@ Sound, pictures and words never arrive at the same moment. A Fari 5 program can 
 
 One program can read audio, images, video and revised captions on one clock. The [timing example](examples/fari5/timing.fari) matches two speech blocks to video frames and uses a still picture to choose between them. See the [Fari 5 guide](docs/fari5.md) for the whole language, and the [release notes](docs/ship.md#fari-5-release) for what was checked.
 
+> [!NOTE]
+> **Million8 media carrier vs. Fari source-language availability:** [`wire/million/README.md`](wire/million/README.md) documents `fari/million8/v1`, the 20-byte / 40-wire-token observation carrier (eight ordered IDs in `0–999,999`) used by [`wire/spectral`](wire/spectral) and [`wire/picture`](wire/picture) over `fari/stream/v1`, plus the offline `faric media` (`profile`, `pack`, `unpack`, `pin`) CLI commands. That carrier support is strictly separate from Fari source-language availability: existing Fari 1–5 `.fari` grammars, notation BPE tokens (`0–511`), 64 acoustic pitches, and stream protocols keep their current definitions, and `.fari` source-language/target support is governed by `faric` compiler profiles (`faric check`, `faric app -experimental-app -caps-json`) rather than wire carrier packing.
+
 Replay the corrected caption from the repository root:
 
 ```sh
@@ -87,7 +90,8 @@ After every model turn, [Nectere](https://nectere.fyi/#loop) decides what the te
 
 | Subsystem | Verified Status & Facts | Reference |
 | :--- | :--- | :--- |
-| **`faric` CLI Targets** | `wire/cmd/faric` subcommands: `check`, `explain`, `css`, `swift`, `web`, `table`, `game`, `canvas`, `animation`, `go`, `rust`, `build`, `run`. `faric web` emits stdlib HTTP servers enforcing `script-src 'none'` (`4,096` row / `16 KiB` POST caps); `rust` covers Fari 1–3 streams only. | [`wire/cmd/faric`](wire/cmd/faric) · [`docs/fari4/web.md`](docs/fari4/web.md) |
+| **`faric` CLI Targets** | `wire/cmd/faric` subcommands: `check`, `explain`, `css`, `swift`, `web`, `table`, `game`, `canvas`, `animation`, `go`, `rust`, `build`, `run`, `app`, `test`, `media`. `faric web` emits stdlib HTTP servers enforcing `script-src 'none'` (`4,096` row / `16 KiB` POST caps); `rust` covers Fari 1–3 streams only. | [`wire/cmd/faric`](wire/cmd/faric) · [`docs/fari4/web.md`](docs/fari4/web.md) |
+| **Million8 Media Carrier (`fari/million8/v1`)** | Wire/carrier profile only (`8` ordered IDs in `0–999,999` packed into `20 B` / `40` wire tokens) for [`wire/spectral`](wire/spectral) and [`wire/picture`](wire/picture) over `fari/stream/v1`, with offline `faric media` (`profile`, `pack`, `unpack`, `pin`). Distinct from Fari 1–5 `.fari` source syntax and compiler targets. | [`wire/million/README.md`](wire/million/README.md) |
 | **Decision Table JSON (`faric table`)** | Compiles finite Fari decision rules to standalone JSON lookup tables so external runtimes, browsers, and services can evaluate shared rule definitions without linking a Fari runtime. | [`docs/fari4/table.md`](docs/fari4/table.md) |
 | **Gorilla Memory (`.ftm` / `FGI1`)** | Binary timeline compression: **`2.25×`** on Phase XI v2 (`541,696 -> 241,248 B`, `14.25 B/ev`), **`1.13×–48.30×`** across benchmark series, **`3.51×`** Mixed v2 (`268,435,456 -> 76,419,754 B`, Go `50.53 M/s`, Rust `66.96 M/s`), `FGI1` selective seek **`169.8 µs`** vs `43,280.9 µs` (`255×` on `1,048,576` synthetic events). | [`docs/gorilla.md`](docs/gorilla.md) · [`bench/timeline/README.md`](bench/timeline/README.md) |
 | **Acoustic & 16-Voice Choir** | `32 kHz` 16-bit stereo PCM (`128` samples / `4 ms` / `512 B` per symbol), `64` pitches, up to `16` choir voices (`choirMaxLog2Singers = 14`), plus WASM browser player (`fari.wasm.gz`, `3,773,234 B`) & `/listen/`. | [`wire/notation/sound.go`](wire/notation/sound.go) · [`wire/score/acoustic.go`](wire/score/acoustic.go) |
@@ -279,7 +283,7 @@ The [original baseline](docs/fari4/10-conformance.md) covers 55 examples at `716
 
 ## Tests & Website
 
-The [native checks](wire/cmd/faricheck) fail if a required test is missing or a selected test skips. Run `go -C wire run ./cmd/faricheck native linux` with Rust, GJS and Node.js for audio, model guides, JavaScript rendering and the two 10,000-actor tests. The timed round runs separately from the race suite and must finish within 30 seconds. Run `go -C wire run ./cmd/faricheck native macos` with Swift 6 and the macOS SDK for the library, surface, stylesheet and CLI checks. The [compiler workflow](.github/workflows/differential.yml) runs both.
+The [native checks](wire/cmd/faricheck) fail if a required test is missing or a selected test skips. Run `go -C wire run -mod=readonly ./cmd/faricheck media` for the explicit local Go media gate (`./cmd/faric` required media and offline-decision tests, `-race` checks for `./million`, `./spectral`, and `./picture`, and `go vet`), which CI reuses directly in [`.github/workflows/differential.yml`](.github/workflows/differential.yml) and `faricheck differential`. Run `go -C wire run ./cmd/faricheck native linux` with Rust, GJS and Node.js for audio, model guides, JavaScript rendering and the two 10,000-actor tests. The timed round runs separately from the race suite and must finish within 30 seconds. Run `go -C wire run ./cmd/faricheck native macos` with Swift 6 and the macOS SDK for the library, surface, stylesheet and CLI checks. The [compiler workflow](.github/workflows/differential.yml) runs these gates.
 
 ```sh
 (cd wire && go build -mod=readonly -o wire . && go test -race ./... && go vet ./...)

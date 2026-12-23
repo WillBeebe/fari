@@ -114,6 +114,7 @@ for module in health bundle; do
   )
 done
 unset FARI_EXPERIMENTAL_APP
-pkgs=(./cmd/faric/... ./fari5/... ./fari5app/... ./fari4/modules/... ./internal/selfhost/...)
+go -C wire run -mod=readonly ./cmd/faricheck media
+pkgs=(./cmd/faric/... ./cmd/faricheck ./fari5/... ./fari5app/... ./fari4/modules/... ./internal/selfhost/...)
 go -C wire vet -mod=readonly "${pkgs[@]}"
 go -C wire test -mod=readonly -race -count=1 "${pkgs[@]}"
