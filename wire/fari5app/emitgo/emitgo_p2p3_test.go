@@ -408,10 +408,14 @@ func TestP3QuorumDeadlineCompensationActorsAndSupervisor(t *testing.T) {
 	// 1) Quorum 2-of-3 returns fast 2 answers & cancels slow branch 3 cleanly without leak
 	var mu sync.Mutex
 	var compLog []string
+	// Let the slow handler enter before the two fast votes can reach quorum.
+	// A branch cancelled before dispatch cannot report cancellation here.
+	slowStarted := make(chan struct{})
 	cancelledSlow := make(chan struct{}, 1)
 	host := &F5EffectHandlers{
 		OnVoteEffect: func(ctx context.Context, req int64) (int64, error) {
 			if req == 3 {
+				close(slowStarted)
 				select {
 				case <-time.After(400 * time.Millisecond):
 					return 30, nil
@@ -423,6 +427,16 @@ func TestP3QuorumDeadlineCompensationActorsAndSupervisor(t *testing.T) {
 			if req == 99 {
 				<-ctx.Done()
 				return 0, ctx.Err()
+			}
+			if req == 1 || req == 2 {
+				select {
+				case <-slowStarted:
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				case <-time.After(time.Second):
+					t.Error("third quorum branch did not start")
+					return 0, context.DeadlineExceeded
+				}
 			}
 			return req * 10, nil
 		},
