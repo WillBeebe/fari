@@ -22,6 +22,7 @@ type Segment struct {
 	next      *stream.Stream
 	sender    string
 	remaining int
+	completed int
 }
 
 // New pins an ordered pair for at most limit observations.
@@ -42,8 +43,9 @@ func New(callID, bundle string, sender, receiver nex.Public, limit int) (*Segmen
 }
 
 // step serializes complete observations, including all turns and application
-// checks. A rejected second turn must also retire the first turn's transcript.
-func (s *Segment) step(words []million.Word, raw [][]byte, turn func([]million.Word, *[]byte) error) error {
+// checks. A rejected turn retires the entire segment before any partial output
+// becomes visible to the caller.
+func (s *Segment) step(words []million.Word, raw [][]byte, precheck func() error, turn func([]million.Word, *[]byte) error) error {
 	if s == nil {
 		return ErrClosed
 	}
@@ -56,6 +58,12 @@ func (s *Segment) step(words []million.Word, raw [][]byte, turn func([]million.W
 		s.next = nil
 		return errors.New("media: invalid observation size")
 	}
+	if precheck != nil {
+		if err := precheck(); err != nil {
+			s.next = nil
+			return err
+		}
+	}
 	n := len(words) / len(raw)
 	for i := range raw {
 		if err := turn(words[i*n:(i+1)*n], &raw[i]); err != nil {
@@ -63,6 +71,7 @@ func (s *Segment) step(words []million.Word, raw [][]byte, turn func([]million.W
 			return err
 		}
 	}
+	s.completed++
 	s.remaining--
 	if s.remaining == 0 {
 		s.next = nil
@@ -70,9 +79,19 @@ func (s *Segment) step(words []million.Word, raw [][]byte, turn func([]million.W
 	return nil
 }
 
-// Sign writes ordered envelopes to private scratch space. Discard it on error.
+// Sign prevalidates all words and writes ordered envelopes into private scratch
+// space, publishing them into raw only after every turn succeeds. Any error
+// leaves raw untouched and retires the segment.
 func (s *Segment) Sign(key nex.Identity, words []million.Word, raw [][]byte) error {
-	return s.step(words, raw, func(part []million.Word, out *[]byte) error {
+	staged := make([][]byte, len(raw))
+	err := s.step(words, staged, func() error {
+		for _, w := range words {
+			if err := w.Validate(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, func(part []million.Word, out *[]byte) error {
 		packed := make([]byte, 0, len(part)*million.Size)
 		for _, w := range part {
 			b, err := w.Pack()
@@ -88,12 +107,22 @@ func (s *Segment) Sign(key nex.Identity, words []million.Word, raw [][]byte) err
 		*out = msg
 		return nil
 	})
+	if err != nil {
+		for i := range staged {
+			clear(staged[i])
+		}
+		return err
+	}
+	copy(raw, staged)
+	return nil
 }
 
-// Open decodes into private scratch space. Only a successful return authorizes
-// release of any of these words to the calling application.
+// Open verifies all turns into private scratch space and publishes decoded
+// words only after every turn succeeds. Any error leaves words untouched and
+// retires the segment.
 func (s *Segment) Open(raw [][]byte, words []million.Word) error {
-	return s.step(words, raw, func(part []million.Word, in *[]byte) error {
+	staged := make([]million.Word, len(words))
+	err := s.step(staged, raw, nil, func(part []million.Word, in *[]byte) error {
 		f, err := s.next.Open(s.sender, *in)
 		if err != nil {
 			return err
@@ -113,6 +142,37 @@ func (s *Segment) Open(raw [][]byte, words []million.Word) error {
 		}
 		return nil
 	})
+	if err != nil {
+		clear(staged)
+		return err
+	}
+	copy(words, staged)
+	return nil
+}
+
+// Remaining reports how many complete observations remain before rotation,
+// or 0 once the segment is closed, retired, or exhausted.
+func (s *Segment) Remaining() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.next == nil {
+		return 0
+	}
+	return s.remaining
+}
+
+// Completed reports the number of complete observations admitted or verified
+// before any failure, closure, or exhaustion.
+func (s *Segment) Completed() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.completed
 }
 
 // Close retires the transcript, including when delivery is uncertain.

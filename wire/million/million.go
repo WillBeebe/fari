@@ -42,6 +42,32 @@ func BundleDigest(schemaDigest string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// SchemaDigest returns the canonical lower-case hex SHA-256 digest of exact
+// application schema bytes. It rejects empty input and the bare carrier Profile
+// identifier, which cannot stand in for an application schema.
+func SchemaDigest(schema []byte) (string, error) {
+	if len(schema) == 0 {
+		return "", fmt.Errorf("million: schema bytes must not be empty")
+	}
+	if string(schema) == Profile {
+		return "", fmt.Errorf("million: schema bytes must identify an application schema, not bare profile %q", Profile)
+	}
+	sum := sha256.Sum256(schema)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// BundleDigestForSchema derives the vocabulary pin for stream.NewV1 directly
+// from exact application schema bytes. This prevents passing a bare profile
+// name where a 64-character schema digest is required, though callers must
+// still bind application-level tokenizers or models independently.
+func BundleDigestForSchema(schema []byte) (string, error) {
+	digest, err := SchemaDigest(schema)
+	if err != nil {
+		return "", err
+	}
+	return BundleDigest(digest)
+}
+
 // Validate rejects reserved values. Check wider integers before converting to ID.
 func (w Word) Validate() error {
 	for i, id := range w {
