@@ -634,14 +634,16 @@ wait_restart(SupPid, OldPid, Tries) ->
 	if err != nil {
 		t.Fatalf("erl execution failed: %v\n%s", err, raw)
 	}
-	idx := strings.Index(string(raw), "OTP_JSON:")
-	if idx < 0 {
+	// Erlang logs the crashes this driver causes on purpose to the same stream, and a late one
+	// can follow the JSON. Read only the marker's own line.
+	_, rest, ok := strings.Cut(string(raw), "OTP_JSON:")
+	if !ok {
 		t.Fatalf("missing OTP_JSON marker in erl output:\n%s", raw)
 	}
-	line := strings.TrimSpace(string(raw)[idx+len("OTP_JSON:"):])
+	line, _, _ := strings.Cut(rest, "\n")
 	var rep canonicalQuorumStepReport
 	if err := json.Unmarshal([]byte(line), &rep); err != nil {
-		t.Fatalf("unmarshal OTP JSON failed: %v\nraw: %s", err, line)
+		t.Fatalf("unmarshal OTP JSON failed: %v\nraw: %s", err, raw)
 	}
 	return rep
 }
