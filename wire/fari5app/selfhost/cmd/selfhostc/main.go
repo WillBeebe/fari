@@ -218,14 +218,20 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 }
 
 func selectGoTarget(prog *ir.Program) caps.TargetKind {
-	if len(prog.Effects) > 0 || len(prog.Actors) > 0 || len(prog.Supervisors) > 0 ||
-		prog.StateMachine != nil || len(prog.Services) > 0 || len(prog.Workflows) > 0 || len(prog.Stores) > 0 {
-		return caps.TargetGoApp
-	}
+	hasFnEff := false
 	for _, fn := range prog.Functions {
 		if len(fn.Effects) > 0 {
-			return caps.TargetGoApp
+			hasFnEff = true
+			break
 		}
+	}
+	isApp, err := parsertables.TrySelectGoTargetIsApp(
+		len(prog.Effects) > 0, len(prog.Actors) > 0, len(prog.Supervisors) > 0,
+		prog.StateMachine != nil, len(prog.Services) > 0, len(prog.Workflows) > 0,
+		len(prog.Stores) > 0, hasFnEff,
+	)
+	if err == nil && isApp {
+		return caps.TargetGoApp
 	}
 	return caps.TargetGoLib
 }
@@ -260,17 +266,15 @@ func runPass1LexerSource(src []byte, sum *selfhost.PassAuditSummary) error {
 		return fmt.Errorf("selfhost lexer_tables detected %d lex error(s) in source", lexErrors)
 	}
 
-	for _, hdrKw := range []string{"fari", "export", "application"} {
-		cls, err := lexertables.TryLookupKeyword(hdrKw)
-		if err != nil {
-			return fmt.Errorf("selfhost lexer_tables LookupKeyword(%q) trapped: %w", hdrKw, err)
-		}
-		if cls.Tag != lexertables.KeywordClass_KwHeader().Tag {
-			return fmt.Errorf("selfhost lexer_tables failed header keyword classification for %q (got %s)", hdrKw, cls.Tag)
-		}
+	hdrOk, err := lexertables.TryCheckHeaderKeywords([]string{"fari", "export", "application"})
+	if err != nil {
+		return fmt.Errorf("selfhost lexer_tables CheckHeaderKeywords trapped: %w", err)
+	}
+	if !hdrOk {
+		return fmt.Errorf("selfhost lexer_tables failed header keyword classification")
 	}
 
-	var kwClassified uint64
+	var words []string
 	inStr, strEsc, inComment := false, false, false
 	for i := 0; i < len(cleanSrc); {
 		b := cleanSrc[i]
@@ -302,34 +306,33 @@ func runPass1LexerSource(src []byte, sum *selfhost.PassAuditSummary) error {
 			i++
 			continue
 		}
-		if isASCIIIdentStart(b) {
+		if lexertables.IsAsciiIdentStart(b) {
 			start := i
 			i++
-			for i < len(cleanSrc) && (isASCIIIdentStart(cleanSrc[i]) || (cleanSrc[i] >= '0' && cleanSrc[i] <= '9')) {
+			for i < len(cleanSrc) && lexertables.IsAsciiIdentCont(cleanSrc[i]) {
 				i++
 			}
 			word := string(cleanSrc[start:i])
 			if len(word) <= 32 {
-				cls, err := lexertables.TryLookupKeyword(word)
-				if err != nil {
-					return fmt.Errorf("selfhost lexer_tables LookupKeyword(%q) trapped: %w", word, err)
-				}
-				if cls.Tag != lexertables.KeywordClass_KwNone().Tag {
-					kwClassified++
-				}
+				words = append(words, word)
 			}
 			continue
 		}
 		i++
 	}
+	var kwClassified uint64
+	for off := 0; off < len(words); off += 64 {
+		end := min(off+64, len(words))
+		n, err := lexertables.TryClassifyAndCountKeywords(words[off:end])
+		if err != nil {
+			return fmt.Errorf("selfhost lexer_tables ClassifyAndCountKeywords trapped: %w", err)
+		}
+		kwClassified += n
+	}
 	sum.LexTokensScanned = lexTokens
 	sum.LexLines = lexLines
 	sum.LexKeywordsClassified = kwClassified
 	return nil
-}
-
-func isASCIIIdentStart(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
 }
 
 // runPass1ReservedPackage mirrors emitgo's package-name validation (emitgo/emit.go)
@@ -420,7 +423,6 @@ func runPass2ParserTables(prog *ir.Program, sum *selfhost.PassAuditSummary) erro
 	}
 
 	const fnvOffset uint64 = 14695981039346656037
-	const fnvPrime uint64 = 1099511628211
 	precChecksum := fnvOffset
 	var parenChecks, parensNeeded uint64
 	var precErr error
@@ -428,42 +430,16 @@ func runPass2ParserTables(prog *ir.Program, sum *selfhost.PassAuditSummary) erro
 		if precErr != nil {
 			return
 		}
-		pp, err := parsertables.TryOpPrecedence(parentOp)
+		step, err := parsertables.TryEvalParenChecksumStep(precChecksum, parentOp, childOp, isRight)
 		if err != nil {
-			precErr = fmt.Errorf("selfhost parser_tables OpPrecedence(%s) trapped: %w", parentOp.Tag, err)
-			return
-		}
-		cp, err := parsertables.TryOpPrecedence(childOp)
-		if err != nil {
-			precErr = fmt.Errorf("selfhost parser_tables OpPrecedence(%s) trapped: %w", childOp.Tag, err)
-			return
-		}
-		need, err := parsertables.TryNeedsParens(parentOp, childOp, isRight)
-		if err != nil {
-			precErr = fmt.Errorf("selfhost parser_tables NeedsParens(%s,%s,%v) trapped: %w", parentOp.Tag, childOp.Tag, isRight, err)
+			precErr = fmt.Errorf("selfhost parser_tables EvalParenChecksumStep(%s,%s,%v) trapped: %w", parentOp.Tag, childOp.Tag, isRight, err)
 			return
 		}
 		parenChecks++
-		if need {
+		if step.Needed {
 			parensNeeded++
 		}
-		var flags uint64
-		if isRight {
-			flags |= 1
-		}
-		if need {
-			flags |= 2
-		}
-		precChecksum ^= uint64(pp) | (uint64(cp) << 8) | (flags << 16)
-		precChecksum *= fnvPrime
-		for i := 0; i < len(parentOp.Tag); i++ {
-			precChecksum ^= uint64(parentOp.Tag[i])
-			precChecksum *= fnvPrime
-		}
-		for i := 0; i < len(childOp.Tag); i++ {
-			precChecksum ^= uint64(childOp.Tag[i])
-			precChecksum *= fnvPrime
-		}
+		precChecksum = step.PrecChecksum
 	}
 
 	weights := make([]int64, 0, len(prog.Functions))
@@ -545,61 +521,11 @@ func mapExprOpKind(e *ir.Expr) parsertables.OpKind {
 	if e == nil {
 		return parsertables.OpKind_OpAtom()
 	}
-	switch e.Kind {
-	case ir.ExprBinary:
-		switch e.BinOp {
-		case ir.OpOr:
-			return parsertables.OpKind_OpOr()
-		case ir.OpAnd:
-			return parsertables.OpKind_OpAnd()
-		case ir.OpBitOr:
-			return parsertables.OpKind_OpBitOr()
-		case ir.OpBitXor:
-			return parsertables.OpKind_OpBitXor()
-		case ir.OpBitAnd:
-			return parsertables.OpKind_OpBitAnd()
-		case ir.OpEq:
-			return parsertables.OpKind_OpEq()
-		case ir.OpNe:
-			return parsertables.OpKind_OpNe()
-		case ir.OpLt:
-			return parsertables.OpKind_OpLt()
-		case ir.OpLe:
-			return parsertables.OpKind_OpLe()
-		case ir.OpGt:
-			return parsertables.OpKind_OpGt()
-		case ir.OpGe:
-			return parsertables.OpKind_OpGe()
-		case ir.OpShl:
-			return parsertables.OpKind_OpShl()
-		case ir.OpShr:
-			return parsertables.OpKind_OpShr()
-		case ir.OpAdd:
-			return parsertables.OpKind_OpAdd()
-		case ir.OpSub:
-			return parsertables.OpKind_OpSub()
-		case ir.OpMul:
-			return parsertables.OpKind_OpMul()
-		case ir.OpDiv:
-			return parsertables.OpKind_OpDiv()
-		case ir.OpMod:
-			return parsertables.OpKind_OpMod()
-		default:
-			return parsertables.OpKind_OpAtom()
-		}
-	case ir.ExprUnary:
-		return parsertables.OpKind_OpUnary()
-	case ir.ExprCast:
-		return parsertables.OpKind_OpCast()
-	case ir.ExprField, ir.ExprTupleIndex, ir.ExprOptionIsSome, ir.ExprOptionUnwrapOr,
-		ir.ExprCall, ir.ExprCallClosure, ir.ExprCollectionOp, ir.ExprStringOp,
-		ir.ExprBytesOp, ir.ExprRegexOp, ir.ExprJsonOp, ir.ExprTimeOp:
-		return parsertables.OpKind_OpPostfix()
-	case ir.ExprBlock, ir.ExprIf, ir.ExprMatch, ir.ExprFold, ir.ExprRepeat, ir.ExprLet:
-		return parsertables.OpKind_OpBlock()
-	default:
+	op, err := parsertables.TryClassifyIrExprOp(selfhostClampUTF8(string(e.Kind), 32), selfhostClampUTF8(string(e.BinOp), 16))
+	if err != nil {
 		return parsertables.OpKind_OpAtom()
 	}
+	return op
 }
 
 func runPass4PlanVerify(prog *ir.Program, vres *ir.VerifyResult, checkpointSerializable bool, sum *selfhost.PassAuditSummary) error {
@@ -701,6 +627,19 @@ func runPass4PlanVerify(prog *ir.Program, vres *ir.VerifyResult, checkpointSeria
 	}
 	if !planRep.Valid {
 		return fmt.Errorf("selfhost plan_verify rejected program: %s", planRep.FirstError.Tag)
+	}
+	capErr, err := planverify.TryVerifyProfileCaps(
+		prog.Profile.MaxLoopSteps,
+		prog.Profile.MaxAllocBytes,
+		uint64(max(0, prog.Profile.MaxCallDepth)),
+		uint64(max(0, prog.Profile.MaxActors)),
+		uint64(max(0, prog.Profile.MaxPendingTickets)),
+	)
+	if err != nil {
+		return fmt.Errorf("selfhost plan_verify VerifyProfileCaps trapped: %w", err)
+	}
+	if capErr.Tag != planverify.PlanErrorKind_PlanOk().Tag {
+		return fmt.Errorf("selfhost plan_verify rejected profile caps: %s", capErr.Tag)
 	}
 	sum.PlanValid = planRep.Valid
 	sum.PlanWorstSteps = planRep.WorstSteps

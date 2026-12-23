@@ -19,9 +19,9 @@ const (
 	FariTarget          = "go_lib"
 	FariSchemaVersion   = "1"
 	FariCompilerProfile = "fari5app-default"
-	FariSourceDigest    = "80318da35fd63b0483c7f6e926318b5bc469a7c464da1856a8150e819a52a429"
-	FariInterfaceDigest = "a6af8759b794e0bab17053108fdff41d8f6353a2916f6b11eafbf568299521ee"
-	FariPlanDigest      = "0690e8f562548ddf5c87e0d6e8fff9765f0c2a25f9371b17084c4589a28a03de"
+	FariSourceDigest    = "852549f52481ac6381f512762232e23421076bb4cfa529b41ce9cd673c2483f5"
+	FariInterfaceDigest = "a17c91f0b04e0afce0d3ade6fcb8ac9d7e039e25676eee4f019e235ea201b8db"
+	FariPlanDigest      = "f1040d479ca31445b7c6d9a6cdf8a04ff6288eb7185fb22fcaf5b3872f175a5a"
 )
 
 type F5TrapError struct {
@@ -1191,6 +1191,32 @@ func f5Valid_359(v []TokEmit) error {
 func f5Valid_376(v []uint8) error {
 	if uint64(len(v)) > 64 {
 		return f5fmt.Errorf("seq length %d exceeds max 64", len(v))
+	}
+	_ = v
+	return nil
+}
+
+func f5Valid_453(v []string) error {
+	if uint64(len(v)) > 64 {
+		return f5fmt.Errorf("seq length %d exceeds max 64", len(v))
+	}
+	for _, item := range v {
+		if err := f5Valid_49(item); err != nil {
+			return err
+		}
+	}
+	_ = v
+	return nil
+}
+
+func f5Valid_465(v []string) error {
+	if uint64(len(v)) > 16 {
+		return f5fmt.Errorf("seq length %d exceeds max 16", len(v))
+	}
+	for _, item := range v {
+		if err := f5Valid_49(item); err != nil {
+			return err
+		}
 	}
 	_ = v
 	return nil
@@ -3074,7 +3100,297 @@ func TryScanTokens(v_input_420 []uint8) (ret LexBuilder, err error) {
 	return ScanTokens(v_input_420), nil
 }
 
+func f5Impl_is_ascii_ident_start(f5Depth int, v_b_434 uint8) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_b_434
+	var _f5Ret_435 bool
+	var _tmp_436 bool
+	_ = _tmp_436
+	var _tmp_437 bool
+	_ = _tmp_437
+	var _tmp_438 bool
+	_ = _tmp_438
+	_tmp_438 = f5Cmp_8(v_b_434, uint8(65)) >= 0
+	if _tmp_438 {
+		_tmp_437 = f5Cmp_8(v_b_434, uint8(90)) <= 0
+	} else {
+		_tmp_437 = false
+	}
+	if _tmp_437 {
+		_tmp_436 = true
+	} else {
+		var _tmp_439 bool
+		_ = _tmp_439
+		_tmp_439 = f5Cmp_8(v_b_434, uint8(97)) >= 0
+		if _tmp_439 {
+			_tmp_436 = f5Cmp_8(v_b_434, uint8(122)) <= 0
+		} else {
+			_tmp_436 = false
+		}
+	}
+	if _tmp_436 {
+		_f5Ret_435 = true
+	} else {
+		_f5Ret_435 = f5Eq_10(v_b_434, uint8(95))
+	}
+	return _f5Ret_435
+}
+
+func IsAsciiIdentStart(v_b_434 uint8) bool {
+	return f5Impl_is_ascii_ident_start(0, v_b_434)
+}
+
+// TryIsAsciiIdentStart validates bounds before evaluation and converts runtime traps to error.
+func TryIsAsciiIdentStart(v_b_434 uint8) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return IsAsciiIdentStart(v_b_434), nil
+}
+
+func f5Impl_is_ascii_ident_cont(f5Depth int, v_b_440 uint8) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_b_440
+	var _f5Ret_441 bool
+	var _tmp_442 bool
+	_ = _tmp_442
+	_tmp_442 = f5Impl_is_ascii_ident_start(f5Depth, v_b_440)
+	if _tmp_442 {
+		_f5Ret_441 = true
+	} else {
+		var _tmp_443 bool
+		_ = _tmp_443
+		_tmp_443 = f5Cmp_8(v_b_440, uint8(48)) >= 0
+		if _tmp_443 {
+			_f5Ret_441 = f5Cmp_8(v_b_440, uint8(57)) <= 0
+		} else {
+			_f5Ret_441 = false
+		}
+	}
+	return _f5Ret_441
+}
+
+func IsAsciiIdentCont(v_b_440 uint8) bool {
+	return f5Impl_is_ascii_ident_cont(0, v_b_440)
+}
+
+// TryIsAsciiIdentCont validates bounds before evaluation and converts runtime traps to error.
+func TryIsAsciiIdentCont(v_b_440 uint8) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return IsAsciiIdentCont(v_b_440), nil
+}
+
+func f5Impl_is_header_keyword(f5Depth int, v_cls_444 KeywordClass) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_cls_444
+	if err := f5Valid_50(v_cls_444); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	var _f5Ret_445 bool
+	_scrut_446 := v_cls_444
+	_ = _scrut_446
+	_matched_447 := false
+	if !_matched_447 {
+		if _scrut_446.Tag == "KwHeader" {
+			_matched_447 = true
+			_f5Ret_445 = true
+		}
+	}
+	if !_matched_447 {
+		_matched_447 = true
+		_f5Ret_445 = false
+	}
+	return _f5Ret_445
+}
+
+func IsHeaderKeyword(v_cls_444 KeywordClass) bool {
+	return f5Impl_is_header_keyword(0, v_cls_444)
+}
+
+// TryIsHeaderKeyword validates bounds before evaluation and converts runtime traps to error.
+func TryIsHeaderKeyword(v_cls_444 KeywordClass) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return IsHeaderKeyword(v_cls_444), nil
+}
+
+func f5Impl_is_keyword_present(f5Depth int, v_cls_448 KeywordClass) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_cls_448
+	if err := f5Valid_50(v_cls_448); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	var _f5Ret_449 bool
+	_scrut_450 := v_cls_448
+	_ = _scrut_450
+	_matched_451 := false
+	if !_matched_451 {
+		if _scrut_450.Tag == "KwNone" {
+			_matched_451 = true
+			_f5Ret_449 = false
+		}
+	}
+	if !_matched_451 {
+		_matched_451 = true
+		_f5Ret_449 = true
+	}
+	return _f5Ret_449
+}
+
+func IsKeywordPresent(v_cls_448 KeywordClass) bool {
+	return f5Impl_is_keyword_present(0, v_cls_448)
+}
+
+// TryIsKeywordPresent validates bounds before evaluation and converts runtime traps to error.
+func TryIsKeywordPresent(v_cls_448 KeywordClass) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return IsKeywordPresent(v_cls_448), nil
+}
+
+func f5Impl_classify_and_count_keywords(f5Depth int, v_words_452 []string) uint64 {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_words_452
+	if err := f5Valid_453(v_words_452); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	var _f5Ret_454 uint64
+	_fItems_455 := v_words_452
+	var _fAcc_456 uint64 = uint64(0)
+f5Fold_457:
+	for _fIdx_458 := uint64(0); _fIdx_458 < uint64(len(_fItems_455)) && _fIdx_458 < uint64(64); _fIdx_458++ {
+		var v_w_459 string = _fItems_455[_fIdx_458]
+		_ = v_w_459
+		var v_acc_460 uint64 = _fAcc_456
+		_ = v_acc_460
+		var _tmp_461 bool
+		_ = _tmp_461
+		var _tmp_462 KeywordClass
+		_ = _tmp_462
+		_tmp_462 = f5Impl_lookup_keyword(f5Depth, v_w_459)
+		_tmp_461 = f5Impl_is_keyword_present(f5Depth, _tmp_462)
+		if _tmp_461 {
+			var _tmp_463 uint64
+			_ = _tmp_463
+			_tmp_463 = f5UIntBinOp("add", v_acc_460, uint64(1), "checked")
+			_fAcc_456 = _tmp_463
+			continue f5Fold_457
+		} else {
+			_fAcc_456 = v_acc_460
+			continue f5Fold_457
+		}
+	}
+	_f5Ret_454 = _fAcc_456
+	return _f5Ret_454
+}
+
+func ClassifyAndCountKeywords(v_words_452 []string) uint64 {
+	return f5Impl_classify_and_count_keywords(0, v_words_452)
+}
+
+// TryClassifyAndCountKeywords validates bounds before evaluation and converts runtime traps to error.
+func TryClassifyAndCountKeywords(v_words_452 []string) (ret uint64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return ClassifyAndCountKeywords(v_words_452), nil
+}
+
+func f5Impl_check_header_keywords(f5Depth int, v_words_464 []string) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_words_464
+	if err := f5Valid_465(v_words_464); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	var _f5Ret_466 bool
+	_fItems_467 := v_words_464
+	var _fAcc_468 bool = true
+f5Fold_469:
+	for _fIdx_470 := uint64(0); _fIdx_470 < uint64(len(_fItems_467)) && _fIdx_470 < uint64(16); _fIdx_470++ {
+		var v_w_471 string = _fItems_467[_fIdx_470]
+		_ = v_w_471
+		var v_acc_472 bool = _fAcc_468
+		_ = v_acc_472
+		var _tmp_473 bool
+		_ = _tmp_473
+		_tmp_473 = !v_acc_472
+		if _tmp_473 {
+			_fAcc_468 = false
+			break f5Fold_469
+		} else {
+			var _tmp_474 bool
+			_ = _tmp_474
+			var _tmp_475 KeywordClass
+			_ = _tmp_475
+			_tmp_475 = f5Impl_lookup_keyword(f5Depth, v_w_471)
+			_tmp_474 = f5Impl_is_header_keyword(f5Depth, _tmp_475)
+			_fAcc_468 = _tmp_474
+			continue f5Fold_469
+		}
+	}
+	_f5Ret_466 = _fAcc_468
+	return _f5Ret_466
+}
+
+func CheckHeaderKeywords(v_words_464 []string) bool {
+	return f5Impl_check_header_keywords(0, v_words_464)
+}
+
+// TryCheckHeaderKeywords validates bounds before evaluation and converts runtime traps to error.
+func TryCheckHeaderKeywords(v_words_464 []string) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return CheckHeaderKeywords(v_words_464), nil
+}
+
 const (
-	FariSelfHostAuditDigest    = "689dfcf34fe74a4e60b8456b2986b7603798dc558b8d24cf195bf7c705a3d17f"
-	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+	FariSelfHostAuditDigest    = "5d2a3bbb9d2bc5ed85a3d06c03ebd95fed2ed8e1fdfd4edcc1e7437fea475c86"
+	FariSelfHostCompilerDigest = "908349de7f7f7043b0e7c23d98f85ab2673f9827dc1de97dc86c540f74878574"
 )

@@ -314,3 +314,45 @@ export decision scan_tokens(input: Seq<UInt8, 0, 64>) -> LexBuilder
         error_count: out.error_count + unterm_err
     }
 end
+
+export decision is_ascii_ident_start(b: UInt8) -> Bool
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+end
+
+export decision is_ascii_ident_cont(b: UInt8) -> Bool
+    is_ascii_ident_start(b) || (b >= 48u8 && b <= 57u8)
+end
+
+export decision is_header_keyword(cls: KeywordClass) -> Bool
+    match cls
+        KwHeader -> true
+        _ -> false
+    end
+end
+
+export decision is_keyword_present(cls: KeywordClass) -> Bool
+    match cls
+        KwNone -> false
+        _ -> true
+    end
+end
+
+export decision classify_and_count_keywords(words: Seq<Utf8<0, 32>, 0, 64>) -> UInt64
+    fold words init 0u64 max_steps 64 |acc, w|
+        if is_keyword_present(lookup_keyword(w)) then
+            fold_continue(acc + 1u64)
+        else
+            fold_continue(acc)
+        end
+    end
+end
+
+export decision check_header_keywords(words: Seq<Utf8<0, 32>, 0, 16>) -> Bool
+    fold words init true max_steps 16 |acc, w|
+        if !acc then
+            fold_break(false)
+        else
+            fold_continue(is_header_keyword(lookup_keyword(w)))
+        end
+    end
+end

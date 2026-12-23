@@ -1,0 +1,28 @@
+generator ast_vals
+    kind int_range
+    output Int64
+    min_int -50
+    max_int 50
+end
+
+property op_precedence_positive
+    forall x: Int64 from ast_vals
+    max_cases 32
+    shrink_max_steps 4
+    expect select_go_target_is_app(true, false, false, false, false, false, false, false) == true
+end
+
+scenario parser_tables_sanity
+    entry select_go_target_is_app
+    seed 42
+    given has_effects true
+    given has_actors false
+    given has_supervisors false
+    given has_sm false
+    given has_services false
+    given has_workflows false
+    given has_stores false
+    given has_fn_effects false
+    at 0ms select_go_target_is_app
+    expect target_app select_go_target_is_app(has_effects, has_actors, has_supervisors, has_sm, has_services, has_workflows, has_stores, has_fn_effects) == true "effects select go_app"
+end

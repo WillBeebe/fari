@@ -9,6 +9,7 @@ import (
 	f5slices "slices"
 	f5sort "sort"
 	f5sync "sync"
+	f5utf8 "unicode/utf8"
 )
 
 const (
@@ -18,9 +19,9 @@ const (
 	FariTarget          = "go_lib"
 	FariSchemaVersion   = "1"
 	FariCompilerProfile = "fari5app-default"
-	FariSourceDigest    = "e93b6c5dbca5c425abb834e91beec820911288f7590c8c1153fd59e02b5aa8e2"
-	FariInterfaceDigest = "c72f6a1e1f774ca8ae223e308d5d6d8d2a235709a2c7288f37eadbb80043b4b7"
-	FariPlanDigest      = "48f53954fab368fc223beafbe428b7d365d57537f46462450515a39f5f12e83e"
+	FariSourceDigest    = "85053209bbe9f04a595588e51d7d096f9998826d09b9a6dbe635c1ffed230628"
+	FariInterfaceDigest = "9eae1a6cfd70eeeae0f67dbfd7de94bbc8d1daa316f8b464142ac8bf4c267eef"
+	FariPlanDigest      = "07788397eba1cc467259709040313498597b3122f0789f0904abbcb204f3a51a"
 )
 
 type F5TrapError struct {
@@ -812,6 +813,17 @@ func f5Cmp_134(a, b uint32) int {
 		return 1
 	}
 	return 0
+}
+
+func f5Valid_200(v string) error {
+	if !f5utf8.ValidString(v) {
+		return f5fmt.Errorf("invalid UTF-8 string")
+	}
+	if uint64(len(v)) > 16 {
+		return f5fmt.Errorf("utf8 length %d exceeds max 16", len(v))
+	}
+	_ = v
+	return nil
 }
 
 func f5Impl_fold_const_inst(f5Depth int, v_inst_1 IrInst) IrInst {
@@ -1654,7 +1666,156 @@ func TryScheduleAndOptimize(v_insts_65 []IrInst) (ret OptPassStats, err error) {
 	return ScheduleAndOptimize(v_insts_65), nil
 }
 
+func f5Impl_map_opt_bin_op(f5Depth int, v_op_name_199 string) IrOpKind {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_op_name_199
+	if err := f5Valid_200(v_op_name_199); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	var _f5Ret_201 IrOpKind
+	var _tmp_202 bool
+	_ = _tmp_202
+	_tmp_202 = (v_op_name_199 == "add")
+	if _tmp_202 {
+		_f5Ret_201 = IrOpKind{Tag: "IrAdd"}
+	} else {
+		var _tmp_203 bool
+		_ = _tmp_203
+		_tmp_203 = (v_op_name_199 == "sub")
+		if _tmp_203 {
+			_f5Ret_201 = IrOpKind{Tag: "IrSub"}
+		} else {
+			var _tmp_204 bool
+			_ = _tmp_204
+			_tmp_204 = (v_op_name_199 == "mul")
+			if _tmp_204 {
+				_f5Ret_201 = IrOpKind{Tag: "IrMul"}
+			} else {
+				_f5Ret_201 = IrOpKind{Tag: "IrCopy"}
+			}
+		}
+	}
+	return _f5Ret_201
+}
+
+func MapOptBinOp(v_op_name_199 string) IrOpKind {
+	return f5Impl_map_opt_bin_op(0, v_op_name_199)
+}
+
+// TryMapOptBinOp validates bounds before evaluation and converts runtime traps to error.
+func TryMapOptBinOp(v_op_name_199 string) (ret IrOpKind, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return MapOptBinOp(v_op_name_199), nil
+}
+
+func f5Impl_is_foldable_bin_op(f5Depth int, v_op_205 IrOpKind) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_op_205
+	if err := f5Valid_3(v_op_205); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	var _f5Ret_206 bool
+	_scrut_207 := v_op_205
+	_ = _scrut_207
+	_matched_208 := false
+	if !_matched_208 {
+		if _scrut_207.Tag == "IrAdd" {
+			_matched_208 = true
+			_f5Ret_206 = true
+		}
+	}
+	if !_matched_208 {
+		if _scrut_207.Tag == "IrSub" {
+			_matched_208 = true
+			_f5Ret_206 = true
+		}
+	}
+	if !_matched_208 {
+		if _scrut_207.Tag == "IrMul" {
+			_matched_208 = true
+			_f5Ret_206 = true
+		}
+	}
+	if !_matched_208 {
+		_matched_208 = true
+		_f5Ret_206 = false
+	}
+	return _f5Ret_206
+}
+
+func IsFoldableBinOp(v_op_205 IrOpKind) bool {
+	return f5Impl_is_foldable_bin_op(0, v_op_205)
+}
+
+// TryIsFoldableBinOp validates bounds before evaluation and converts runtime traps to error.
+func TryIsFoldableBinOp(v_op_205 IrOpKind) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return IsFoldableBinOp(v_op_205), nil
+}
+
+func f5Impl_mix_opt_batch_checksum(f5Depth int, v_cur_sum_209 uint64, v_batch_sum_210 uint64) uint64 {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_cur_sum_209
+	_ = v_batch_sum_210
+	var _f5Ret_211 uint64
+	{
+		var _tmp_212 uint64
+		_ = _tmp_212
+		_tmp_212 = v_cur_sum_209 ^ v_batch_sum_210
+		var v_xored_213 uint64 = _tmp_212
+		_ = v_xored_213
+		var _tmp_214 uint64
+		_ = _tmp_214
+		var _tmp_215 uint64
+		_ = _tmp_215
+		_tmp_215 = v_xored_213 & uint64(4294967295)
+		_tmp_214 = f5UIntBinOp("mul", _tmp_215, uint64(16777619), "checked")
+		var _tmp_216 uint64
+		_ = _tmp_216
+		_tmp_216 = f5ShiftOp(v_xored_213, int64(uint64(32)), 64, "shr")
+		_f5Ret_211 = _tmp_214 ^ _tmp_216
+	}
+	return _f5Ret_211
+}
+
+func MixOptBatchChecksum(v_cur_sum_209 uint64, v_batch_sum_210 uint64) uint64 {
+	return f5Impl_mix_opt_batch_checksum(0, v_cur_sum_209, v_batch_sum_210)
+}
+
+// TryMixOptBatchChecksum validates bounds before evaluation and converts runtime traps to error.
+func TryMixOptBatchChecksum(v_cur_sum_209 uint64, v_batch_sum_210 uint64) (ret uint64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return MixOptBatchChecksum(v_cur_sum_209, v_batch_sum_210), nil
+}
+
 const (
-	FariSelfHostAuditDigest    = "259fdae554735e0bb5ede376581c31d4f2546f237718323160079ad67c97790e"
-	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+	FariSelfHostAuditDigest    = "8b9240b008080fd4572a761e915133f41404c7f4d6c3b6d376339b9790aa670e"
+	FariSelfHostCompilerDigest = "908349de7f7f7043b0e7c23d98f85ab2673f9827dc1de97dc86c540f74878574"
 )

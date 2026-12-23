@@ -20,9 +20,9 @@ const (
 	FariTarget          = "go_lib"
 	FariSchemaVersion   = "1"
 	FariCompilerProfile = "fari5app-default"
-	FariSourceDigest    = "8a4922b5eab4349138193b7f78d333a8dbedd43211a38b28144b20d0aa796e0e"
-	FariInterfaceDigest = "26b19240a7419a2f485511528cc359e2ba98bca0ec4edb37eb734545bb6531d5"
-	FariPlanDigest      = "6776d8065311ac6883010e388536f910154b10c67fe432f02ee4ce8ba27c9c2d"
+	FariSourceDigest    = "dccf4fda782a0a70f8eade97a374c8a2fd25057c35da0a32a1555a00da0fa188"
+	FariInterfaceDigest = "d7f33a51be5a0cde69ddfa31eac172a58880861b9afba3049602d4ed662bef26"
+	FariPlanDigest      = "0b234dd01705b912d9204fc7caa7425baa69560bd98348d5b50e4b5ae40d4c2f"
 )
 
 type F5TrapError struct {
@@ -342,6 +342,80 @@ func f5UIntBinOp[T ~uint8 | ~uint16 | ~uint32 | ~uint64](op string, a, b T, pol 
 		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("unsigned integer %s overflow", op)})
 	}
 	return T(res)
+}
+
+func f5RoundFloat(v float64, rnd string) float64 {
+	switch rnd {
+	case "half_even":
+		return f5math.RoundToEven(v)
+	case "half_up":
+		return f5math.Round(v)
+	case "floor":
+		return f5math.Floor(v)
+	case "ceil":
+		return f5math.Ceil(v)
+	default:
+		return f5math.Trunc(v)
+	}
+}
+
+func f5CastSigned[From ~int8 | ~int16 | ~int32 | ~int64, To ~int8 | ~int16 | ~int32 | ~int64](v From, minV, maxV int64) (To, error) {
+	if int64(v) < minV || int64(v) > maxV {
+		return 0, f5fmt.Errorf("signed cast overflow: %d not in [%d, %d]", v, minV, maxV)
+	}
+	return To(v), nil
+}
+
+func f5CastSignedToUInt[From ~int8 | ~int16 | ~int32 | ~int64, To ~uint8 | ~uint16 | ~uint32 | ~uint64](v From, maxV uint64) (To, error) {
+	if v < 0 || uint64(v) > maxV {
+		return 0, f5fmt.Errorf("signed-to-unsigned cast overflow: %d", v)
+	}
+	return To(v), nil
+}
+
+func f5CastUIntToSigned[From ~uint8 | ~uint16 | ~uint32 | ~uint64, To ~int8 | ~int16 | ~int32 | ~int64](v From, minV, maxV int64) (To, error) {
+	_ = minV
+	if uint64(v) > uint64(maxV) {
+		return 0, f5fmt.Errorf("unsigned-to-signed cast overflow: %d > %d", v, maxV)
+	}
+	return To(v), nil
+}
+
+func f5CastUInt[From ~uint8 | ~uint16 | ~uint32 | ~uint64, To ~uint8 | ~uint16 | ~uint32 | ~uint64](v From, maxV uint64) (To, error) {
+	if uint64(v) > maxV {
+		return 0, f5fmt.Errorf("unsigned cast overflow: %d > %d", v, maxV)
+	}
+	return To(v), nil
+}
+
+func f5FloatToInt64(v float64, minV, maxV int64, rnd string) (int64, error) {
+	if f5math.IsNaN(v) || f5math.IsInf(v, 0) {
+		return 0, f5fmt.Errorf("cannot cast non-finite float %v to int", v)
+	}
+	r := f5RoundFloat(v, rnd)
+	if r < float64(minV) || r >= 9223372036854775808.0 {
+		return 0, f5fmt.Errorf("float cast out of signed range: %v", v)
+	}
+	iv := int64(r)
+	if iv < minV || iv > maxV {
+		return 0, f5fmt.Errorf("float cast out of bounds [%d, %d]: %v", minV, maxV, v)
+	}
+	return iv, nil
+}
+
+func f5FloatToUInt64(v float64, maxV uint64, rnd string) (uint64, error) {
+	if f5math.IsNaN(v) || f5math.IsInf(v, 0) {
+		return 0, f5fmt.Errorf("cannot cast non-finite float %v to uint", v)
+	}
+	r := f5RoundFloat(v, rnd)
+	if r < 0 || r >= 18446744073709551616.0 {
+		return 0, f5fmt.Errorf("float cast out of uint range: %v", v)
+	}
+	uv := uint64(r)
+	if uv > maxV {
+		return 0, f5fmt.Errorf("float cast exceeds uint max %d: %v", maxV, v)
+	}
+	return uv, nil
 }
 
 type F5MapEntry[K, V any] struct {
@@ -1175,6 +1249,11 @@ type f5UserTy_AstWalkStep struct {
 	Depth uint64                   `json:"depth"`
 }
 
+type ParenEvalStep struct {
+	PrecChecksum uint64 `json:"prec_checksum"`
+	Needed       bool   `json:"needed"`
+}
+
 func f5Valid_2(v OpKind) error {
 	switch v.Tag {
 	case "OpBlock":
@@ -1306,6 +1385,17 @@ func f5Cmp_162(a, b uint64) int {
 }
 
 func f5Eq_163(a, b uint64) bool { return f5Cmp_162(a, b) == 0 }
+
+func f5Valid_254(v string) error {
+	if !f5utf8.ValidString(v) {
+		return f5fmt.Errorf("invalid UTF-8 string")
+	}
+	if uint64(len(v)) > 16 {
+		return f5fmt.Errorf("utf8 length %d exceeds max 16", len(v))
+	}
+	_ = v
+	return nil
+}
 
 func f5Impl_op_precedence(f5Depth int, v_op_1 OpKind) uint8 {
 	f5Depth = f5AssertDepth(f5Depth)
@@ -2327,7 +2417,521 @@ func TryBuildAndMeasureAst(v_vals_117 []int64, v_op_118 OpKind) (ret AstBuildSum
 	return BuildAndMeasureAst(v_vals_117, v_op_118), nil
 }
 
+func f5Impl_select_go_target_is_app(f5Depth int, v_has_effects_237 bool, v_has_actors_238 bool, v_has_supervisors_239 bool, v_has_sm_240 bool, v_has_services_241 bool, v_has_workflows_242 bool, v_has_stores_243 bool, v_has_fn_effects_244 bool) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_has_effects_237
+	_ = v_has_actors_238
+	_ = v_has_supervisors_239
+	_ = v_has_sm_240
+	_ = v_has_services_241
+	_ = v_has_workflows_242
+	_ = v_has_stores_243
+	_ = v_has_fn_effects_244
+	var _f5Ret_245 bool
+	var _tmp_246 bool
+	_ = _tmp_246
+	var _tmp_247 bool
+	_ = _tmp_247
+	var _tmp_248 bool
+	_ = _tmp_248
+	var _tmp_249 bool
+	_ = _tmp_249
+	var _tmp_250 bool
+	_ = _tmp_250
+	var _tmp_251 bool
+	_ = _tmp_251
+	if v_has_effects_237 {
+		_tmp_251 = true
+	} else {
+		_tmp_251 = v_has_actors_238
+	}
+	if _tmp_251 {
+		_tmp_250 = true
+	} else {
+		_tmp_250 = v_has_supervisors_239
+	}
+	if _tmp_250 {
+		_tmp_249 = true
+	} else {
+		_tmp_249 = v_has_sm_240
+	}
+	if _tmp_249 {
+		_tmp_248 = true
+	} else {
+		_tmp_248 = v_has_services_241
+	}
+	if _tmp_248 {
+		_tmp_247 = true
+	} else {
+		_tmp_247 = v_has_workflows_242
+	}
+	if _tmp_247 {
+		_tmp_246 = true
+	} else {
+		_tmp_246 = v_has_stores_243
+	}
+	if _tmp_246 {
+		_f5Ret_245 = true
+	} else {
+		_f5Ret_245 = v_has_fn_effects_244
+	}
+	return _f5Ret_245
+}
+
+func SelectGoTargetIsApp(v_has_effects_237 bool, v_has_actors_238 bool, v_has_supervisors_239 bool, v_has_sm_240 bool, v_has_services_241 bool, v_has_workflows_242 bool, v_has_stores_243 bool, v_has_fn_effects_244 bool) bool {
+	return f5Impl_select_go_target_is_app(0, v_has_effects_237, v_has_actors_238, v_has_supervisors_239, v_has_sm_240, v_has_services_241, v_has_workflows_242, v_has_stores_243, v_has_fn_effects_244)
+}
+
+// TrySelectGoTargetIsApp validates bounds before evaluation and converts runtime traps to error.
+func TrySelectGoTargetIsApp(v_has_effects_237 bool, v_has_actors_238 bool, v_has_supervisors_239 bool, v_has_sm_240 bool, v_has_services_241 bool, v_has_workflows_242 bool, v_has_stores_243 bool, v_has_fn_effects_244 bool) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return SelectGoTargetIsApp(v_has_effects_237, v_has_actors_238, v_has_supervisors_239, v_has_sm_240, v_has_services_241, v_has_workflows_242, v_has_stores_243, v_has_fn_effects_244), nil
+}
+
+func f5Impl_classify_ir_expr_op(f5Depth int, v_expr_kind_252 string, v_bin_op_253 string) OpKind {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_expr_kind_252
+	if err := f5Valid_21(v_expr_kind_252); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_bin_op_253
+	if err := f5Valid_254(v_bin_op_253); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	var _f5Ret_255 OpKind
+	var _tmp_256 bool
+	_ = _tmp_256
+	_tmp_256 = (v_expr_kind_252 == "binary")
+	if _tmp_256 {
+		var _tmp_257 bool
+		_ = _tmp_257
+		_tmp_257 = (v_bin_op_253 == "or")
+		if _tmp_257 {
+			_f5Ret_255 = OpKind{Tag: "OpOr"}
+		} else {
+			var _tmp_258 bool
+			_ = _tmp_258
+			_tmp_258 = (v_bin_op_253 == "and")
+			if _tmp_258 {
+				_f5Ret_255 = OpKind{Tag: "OpAnd"}
+			} else {
+				var _tmp_259 bool
+				_ = _tmp_259
+				_tmp_259 = (v_bin_op_253 == "bit_or")
+				if _tmp_259 {
+					_f5Ret_255 = OpKind{Tag: "OpBitOr"}
+				} else {
+					var _tmp_260 bool
+					_ = _tmp_260
+					_tmp_260 = (v_bin_op_253 == "bit_xor")
+					if _tmp_260 {
+						_f5Ret_255 = OpKind{Tag: "OpBitXor"}
+					} else {
+						var _tmp_261 bool
+						_ = _tmp_261
+						_tmp_261 = (v_bin_op_253 == "bit_and")
+						if _tmp_261 {
+							_f5Ret_255 = OpKind{Tag: "OpBitAnd"}
+						} else {
+							var _tmp_262 bool
+							_ = _tmp_262
+							_tmp_262 = (v_bin_op_253 == "eq")
+							if _tmp_262 {
+								_f5Ret_255 = OpKind{Tag: "OpEq"}
+							} else {
+								var _tmp_263 bool
+								_ = _tmp_263
+								_tmp_263 = (v_bin_op_253 == "ne")
+								if _tmp_263 {
+									_f5Ret_255 = OpKind{Tag: "OpNe"}
+								} else {
+									var _tmp_264 bool
+									_ = _tmp_264
+									_tmp_264 = (v_bin_op_253 == "lt")
+									if _tmp_264 {
+										_f5Ret_255 = OpKind{Tag: "OpLt"}
+									} else {
+										var _tmp_265 bool
+										_ = _tmp_265
+										_tmp_265 = (v_bin_op_253 == "le")
+										if _tmp_265 {
+											_f5Ret_255 = OpKind{Tag: "OpLe"}
+										} else {
+											var _tmp_266 bool
+											_ = _tmp_266
+											_tmp_266 = (v_bin_op_253 == "gt")
+											if _tmp_266 {
+												_f5Ret_255 = OpKind{Tag: "OpGt"}
+											} else {
+												var _tmp_267 bool
+												_ = _tmp_267
+												_tmp_267 = (v_bin_op_253 == "ge")
+												if _tmp_267 {
+													_f5Ret_255 = OpKind{Tag: "OpGe"}
+												} else {
+													var _tmp_268 bool
+													_ = _tmp_268
+													_tmp_268 = (v_bin_op_253 == "shl")
+													if _tmp_268 {
+														_f5Ret_255 = OpKind{Tag: "OpShl"}
+													} else {
+														var _tmp_269 bool
+														_ = _tmp_269
+														_tmp_269 = (v_bin_op_253 == "shr")
+														if _tmp_269 {
+															_f5Ret_255 = OpKind{Tag: "OpShr"}
+														} else {
+															var _tmp_270 bool
+															_ = _tmp_270
+															_tmp_270 = (v_bin_op_253 == "add")
+															if _tmp_270 {
+																_f5Ret_255 = OpKind{Tag: "OpAdd"}
+															} else {
+																var _tmp_271 bool
+																_ = _tmp_271
+																_tmp_271 = (v_bin_op_253 == "sub")
+																if _tmp_271 {
+																	_f5Ret_255 = OpKind{Tag: "OpSub"}
+																} else {
+																	var _tmp_272 bool
+																	_ = _tmp_272
+																	_tmp_272 = (v_bin_op_253 == "mul")
+																	if _tmp_272 {
+																		_f5Ret_255 = OpKind{Tag: "OpMul"}
+																	} else {
+																		var _tmp_273 bool
+																		_ = _tmp_273
+																		_tmp_273 = (v_bin_op_253 == "div")
+																		if _tmp_273 {
+																			_f5Ret_255 = OpKind{Tag: "OpDiv"}
+																		} else {
+																			var _tmp_274 bool
+																			_ = _tmp_274
+																			_tmp_274 = (v_bin_op_253 == "mod")
+																			if _tmp_274 {
+																				_f5Ret_255 = OpKind{Tag: "OpMod"}
+																			} else {
+																				_f5Ret_255 = OpKind{Tag: "OpAtom"}
+																			}
+																		}
+																	}
+																}
+															}
+														}
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	} else {
+		var _tmp_275 bool
+		_ = _tmp_275
+		_tmp_275 = (v_expr_kind_252 == "unary")
+		if _tmp_275 {
+			_f5Ret_255 = OpKind{Tag: "OpUnary"}
+		} else {
+			var _tmp_276 bool
+			_ = _tmp_276
+			_tmp_276 = (v_expr_kind_252 == "cast")
+			if _tmp_276 {
+				_f5Ret_255 = OpKind{Tag: "OpCast"}
+			} else {
+				var _tmp_277 bool
+				_ = _tmp_277
+				var _tmp_278 bool
+				_ = _tmp_278
+				var _tmp_279 bool
+				_ = _tmp_279
+				var _tmp_280 bool
+				_ = _tmp_280
+				var _tmp_281 bool
+				_ = _tmp_281
+				var _tmp_282 bool
+				_ = _tmp_282
+				var _tmp_283 bool
+				_ = _tmp_283
+				var _tmp_284 bool
+				_ = _tmp_284
+				var _tmp_285 bool
+				_ = _tmp_285
+				var _tmp_286 bool
+				_ = _tmp_286
+				var _tmp_287 bool
+				_ = _tmp_287
+				var _tmp_288 bool
+				_ = _tmp_288
+				_tmp_288 = (v_expr_kind_252 == "field")
+				if _tmp_288 {
+					_tmp_287 = true
+				} else {
+					_tmp_287 = (v_expr_kind_252 == "tuple_index")
+				}
+				if _tmp_287 {
+					_tmp_286 = true
+				} else {
+					_tmp_286 = (v_expr_kind_252 == "option_is_some")
+				}
+				if _tmp_286 {
+					_tmp_285 = true
+				} else {
+					_tmp_285 = (v_expr_kind_252 == "option_unwrap_or")
+				}
+				if _tmp_285 {
+					_tmp_284 = true
+				} else {
+					_tmp_284 = (v_expr_kind_252 == "call")
+				}
+				if _tmp_284 {
+					_tmp_283 = true
+				} else {
+					_tmp_283 = (v_expr_kind_252 == "call_closure")
+				}
+				if _tmp_283 {
+					_tmp_282 = true
+				} else {
+					_tmp_282 = (v_expr_kind_252 == "collection_op")
+				}
+				if _tmp_282 {
+					_tmp_281 = true
+				} else {
+					_tmp_281 = (v_expr_kind_252 == "string_op")
+				}
+				if _tmp_281 {
+					_tmp_280 = true
+				} else {
+					_tmp_280 = (v_expr_kind_252 == "bytes_op")
+				}
+				if _tmp_280 {
+					_tmp_279 = true
+				} else {
+					_tmp_279 = (v_expr_kind_252 == "regex_op")
+				}
+				if _tmp_279 {
+					_tmp_278 = true
+				} else {
+					_tmp_278 = (v_expr_kind_252 == "json_op")
+				}
+				if _tmp_278 {
+					_tmp_277 = true
+				} else {
+					_tmp_277 = (v_expr_kind_252 == "time_op")
+				}
+				if _tmp_277 {
+					_f5Ret_255 = OpKind{Tag: "OpPostfix"}
+				} else {
+					var _tmp_289 bool
+					_ = _tmp_289
+					var _tmp_290 bool
+					_ = _tmp_290
+					var _tmp_291 bool
+					_ = _tmp_291
+					var _tmp_292 bool
+					_ = _tmp_292
+					var _tmp_293 bool
+					_ = _tmp_293
+					var _tmp_294 bool
+					_ = _tmp_294
+					_tmp_294 = (v_expr_kind_252 == "block")
+					if _tmp_294 {
+						_tmp_293 = true
+					} else {
+						_tmp_293 = (v_expr_kind_252 == "if")
+					}
+					if _tmp_293 {
+						_tmp_292 = true
+					} else {
+						_tmp_292 = (v_expr_kind_252 == "match")
+					}
+					if _tmp_292 {
+						_tmp_291 = true
+					} else {
+						_tmp_291 = (v_expr_kind_252 == "fold")
+					}
+					if _tmp_291 {
+						_tmp_290 = true
+					} else {
+						_tmp_290 = (v_expr_kind_252 == "repeat")
+					}
+					if _tmp_290 {
+						_tmp_289 = true
+					} else {
+						_tmp_289 = (v_expr_kind_252 == "let")
+					}
+					if _tmp_289 {
+						_f5Ret_255 = OpKind{Tag: "OpBlock"}
+					} else {
+						_f5Ret_255 = OpKind{Tag: "OpAtom"}
+					}
+				}
+			}
+		}
+	}
+	return _f5Ret_255
+}
+
+func ClassifyIrExprOp(v_expr_kind_252 string, v_bin_op_253 string) OpKind {
+	return f5Impl_classify_ir_expr_op(0, v_expr_kind_252, v_bin_op_253)
+}
+
+// TryClassifyIrExprOp validates bounds before evaluation and converts runtime traps to error.
+func TryClassifyIrExprOp(v_expr_kind_252 string, v_bin_op_253 string) (ret OpKind, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return ClassifyIrExprOp(v_expr_kind_252, v_bin_op_253), nil
+}
+
+func f5Impl_eval_paren_checksum_step(f5Depth int, v_cur_sum_295 uint64, v_parent_op_296 OpKind, v_child_op_297 OpKind, v_is_right_298 bool) ParenEvalStep {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_cur_sum_295
+	_ = v_parent_op_296
+	if err := f5Valid_2(v_parent_op_296); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_child_op_297
+	if err := f5Valid_2(v_child_op_297); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_is_right_298
+	var _f5Ret_299 ParenEvalStep
+	{
+		var _tmp_300 uint64
+		_ = _tmp_300
+		var _tmp_301 uint8
+		_ = _tmp_301
+		_tmp_301 = f5Impl_op_precedence(f5Depth, v_parent_op_296)
+		var _castV_302 uint64
+		var _castE_303 error
+		_castV_302, _castE_303 = f5CastUInt[uint8, uint64](_tmp_301, 18446744073709551615)
+		if _castE_303 != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: _castE_303.Error()})
+		} else {
+			_tmp_300 = _castV_302
+		}
+		var v_pp_304 uint64 = _tmp_300
+		_ = v_pp_304
+		var _tmp_305 uint64
+		_ = _tmp_305
+		var _tmp_306 uint8
+		_ = _tmp_306
+		_tmp_306 = f5Impl_op_precedence(f5Depth, v_child_op_297)
+		var _castV_307 uint64
+		var _castE_308 error
+		_castV_307, _castE_308 = f5CastUInt[uint8, uint64](_tmp_306, 18446744073709551615)
+		if _castE_308 != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: _castE_308.Error()})
+		} else {
+			_tmp_305 = _castV_307
+		}
+		var v_cp_309 uint64 = _tmp_305
+		_ = v_cp_309
+		var _tmp_310 bool
+		_ = _tmp_310
+		_tmp_310 = f5Impl_needs_parens(f5Depth, v_parent_op_296, v_child_op_297, v_is_right_298)
+		var v_need_311 bool = _tmp_310
+		_ = v_need_311
+		var _tmp_312 uint64
+		_ = _tmp_312
+		if v_is_right_298 {
+			_tmp_312 = uint64(1)
+		} else {
+			_tmp_312 = uint64(0)
+		}
+		var v_f_right_313 uint64 = _tmp_312
+		_ = v_f_right_313
+		var _tmp_314 uint64
+		_ = _tmp_314
+		if v_need_311 {
+			_tmp_314 = uint64(2)
+		} else {
+			_tmp_314 = uint64(0)
+		}
+		var v_f_need_315 uint64 = _tmp_314
+		_ = v_f_need_315
+		var _tmp_316 uint64
+		_ = _tmp_316
+		var _tmp_317 uint64
+		_ = _tmp_317
+		var _tmp_318 uint64
+		_ = _tmp_318
+		_tmp_318 = f5ShiftOp(v_cp_309, int64(uint64(8)), 64, "shl")
+		_tmp_317 = v_pp_304 | _tmp_318
+		var _tmp_319 uint64
+		_ = _tmp_319
+		var _tmp_320 uint64
+		_ = _tmp_320
+		_tmp_320 = v_f_right_313 | v_f_need_315
+		_tmp_319 = f5ShiftOp(_tmp_320, int64(uint64(16)), 64, "shl")
+		_tmp_316 = _tmp_317 | _tmp_319
+		var v_packed_321 uint64 = _tmp_316
+		_ = v_packed_321
+		var _tmp_322 uint64
+		_ = _tmp_322
+		_tmp_322 = v_cur_sum_295 ^ v_packed_321
+		var v_x1_323 uint64 = _tmp_322
+		_ = v_x1_323
+		var _tmp_324 uint64
+		_ = _tmp_324
+		var _tmp_325 uint64
+		_ = _tmp_325
+		var _tmp_326 uint64
+		_ = _tmp_326
+		_tmp_326 = v_x1_323 & uint64(4294967295)
+		_tmp_325 = f5UIntBinOp("mul", _tmp_326, uint64(16777619), "checked")
+		var _tmp_327 uint64
+		_ = _tmp_327
+		_tmp_327 = f5ShiftOp(v_x1_323, int64(uint64(32)), 64, "shr")
+		_tmp_324 = _tmp_325 ^ _tmp_327
+		var v_next_sum_328 uint64 = _tmp_324
+		_ = v_next_sum_328
+		_f5Ret_299 = ParenEvalStep{PrecChecksum: v_next_sum_328, Needed: v_need_311}
+	}
+	return _f5Ret_299
+}
+
+func EvalParenChecksumStep(v_cur_sum_295 uint64, v_parent_op_296 OpKind, v_child_op_297 OpKind, v_is_right_298 bool) ParenEvalStep {
+	return f5Impl_eval_paren_checksum_step(0, v_cur_sum_295, v_parent_op_296, v_child_op_297, v_is_right_298)
+}
+
+// TryEvalParenChecksumStep validates bounds before evaluation and converts runtime traps to error.
+func TryEvalParenChecksumStep(v_cur_sum_295 uint64, v_parent_op_296 OpKind, v_child_op_297 OpKind, v_is_right_298 bool) (ret ParenEvalStep, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return EvalParenChecksumStep(v_cur_sum_295, v_parent_op_296, v_child_op_297, v_is_right_298), nil
+}
+
 const (
-	FariSelfHostAuditDigest    = "0aa39a22ac29a481da1cb06defaa7bdac261d152c463307f55bceb875a29940e"
-	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+	FariSelfHostAuditDigest    = "32f3d5428c09a6537c197e0636b41f92b1836cefe4533c4b350057dcf84740c7"
+	FariSelfHostCompilerDigest = "908349de7f7f7043b0e7c23d98f85ab2673f9827dc1de97dc86c540f74878574"
 )

@@ -226,3 +226,129 @@ export decision build_and_measure_ast(vals: Seq<Int64, 0, 16>, op: OpKind) -> As
         end
     end
 end
+
+export decision select_go_target_is_app(
+    has_effects: Bool,
+    has_actors: Bool,
+    has_supervisors: Bool,
+    has_sm: Bool,
+    has_services: Bool,
+    has_workflows: Bool,
+    has_stores: Bool,
+    has_fn_effects: Bool
+) -> Bool
+    has_effects || has_actors || has_supervisors || has_sm || has_services || has_workflows || has_stores || has_fn_effects
+end
+
+export decision classify_ir_expr_op(expr_kind: Utf8<0, 32>, bin_op: Utf8<0, 16>) -> OpKind
+    if expr_kind.eq("binary") then
+        if bin_op.eq("or") then
+            OpOr
+        else
+            if bin_op.eq("and") then
+                OpAnd
+            else
+                if bin_op.eq("bit_or") then
+                    OpBitOr
+                else
+                    if bin_op.eq("bit_xor") then
+                        OpBitXor
+                    else
+                        if bin_op.eq("bit_and") then
+                            OpBitAnd
+                        else
+                            if bin_op.eq("eq") then
+                                OpEq
+                            else
+                                if bin_op.eq("ne") then
+                                    OpNe
+                                else
+                                    if bin_op.eq("lt") then
+                                        OpLt
+                                    else
+                                        if bin_op.eq("le") then
+                                            OpLe
+                                        else
+                                            if bin_op.eq("gt") then
+                                                OpGt
+                                            else
+                                                if bin_op.eq("ge") then
+                                                    OpGe
+                                                else
+                                                    if bin_op.eq("shl") then
+                                                        OpShl
+                                                    else
+                                                        if bin_op.eq("shr") then
+                                                            OpShr
+                                                        else
+                                                            if bin_op.eq("add") then
+                                                                OpAdd
+                                                            else
+                                                                if bin_op.eq("sub") then
+                                                                    OpSub
+                                                                else
+                                                                    if bin_op.eq("mul") then
+                                                                        OpMul
+                                                                    else
+                                                                        if bin_op.eq("div") then
+                                                                            OpDiv
+                                                                        else
+                                                                            if bin_op.eq("mod") then
+                                                                                OpMod
+                                                                            else
+                                                                                OpAtom
+                                                                            end
+                                                                        end
+                                                                    end
+                                                                end
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    else
+        if expr_kind.eq("unary") then
+            OpUnary
+        else
+            if expr_kind.eq("cast") then
+                OpCast
+            else
+                if expr_kind.eq("field") || expr_kind.eq("tuple_index") || expr_kind.eq("option_is_some") || expr_kind.eq("option_unwrap_or") || expr_kind.eq("call") || expr_kind.eq("call_closure") || expr_kind.eq("collection_op") || expr_kind.eq("string_op") || expr_kind.eq("bytes_op") || expr_kind.eq("regex_op") || expr_kind.eq("json_op") || expr_kind.eq("time_op") then
+                    OpPostfix
+                else
+                    if expr_kind.eq("block") || expr_kind.eq("if") || expr_kind.eq("match") || expr_kind.eq("fold") || expr_kind.eq("repeat") || expr_kind.eq("let") then
+                        OpBlock
+                    else
+                        OpAtom
+                    end
+                end
+            end
+        end
+    end
+end
+
+export record ParenEvalStep
+    prec_checksum: UInt64
+    needed: Bool
+end
+
+export decision eval_paren_checksum_step(cur_sum: UInt64, parent_op: OpKind, child_op: OpKind, is_right: Bool) -> ParenEvalStep
+    let pp: UInt64 = op_precedence(parent_op) as UInt64
+    let cp: UInt64 = op_precedence(child_op) as UInt64
+    let need: Bool = needs_parens(parent_op, child_op, is_right)
+    let f_right: UInt64 = if is_right then 1u64 else 0u64 end
+    let f_need: UInt64 = if need then 2u64 else 0u64 end
+    let packed: UInt64 = pp | (cp << 8u64) | ((f_right | f_need) << 16u64)
+    let x1: UInt64 = cur_sum ^ packed
+    let next_sum: UInt64 = ((x1 & 4294967295u64) * 16777619u64) ^ (x1 >> 32u64)
+    ParenEvalStep { prec_checksum: next_sum, needed: need }
+end

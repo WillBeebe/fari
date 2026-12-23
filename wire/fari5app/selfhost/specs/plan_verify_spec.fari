@@ -1,0 +1,22 @@
+generator quorum_vals
+    kind int_range
+    output UInt64
+    min_int 1
+    max_int 16
+end
+
+property valid_quorum_k_le_n
+    forall n: UInt64 from quorum_vals
+    max_cases 16
+    shrink_max_steps 4
+    expect verify_quorum_1of_n(n) == true
+end
+
+scenario plan_verify_sanity
+    entry verify_quorum_1of_n
+    seed 42
+    given n 3u
+    at 0ms verify_quorum_1of_n
+    expect quorum_ok verify_quorum_1of_n(n) == true "1 of 3 quorum valid"
+    expect linkage_ok verify_stage_linkage_pred("abc", "abc", true, true, true, true, true) == true "matching linkage passes"
+end

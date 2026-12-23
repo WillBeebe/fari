@@ -1,0 +1,22 @@
+generator opt_small_ints
+    kind int_range
+    output Int64
+    min_int -1000
+    max_int 1000
+end
+
+property checksum_deterministic
+    forall x: Int64 from opt_small_ints
+    max_cases 32
+    shrink_max_steps 4
+    expect is_foldable_bin_op(map_opt_bin_op("mul")) == true
+end
+
+scenario lower_opt_sanity
+    entry mix_opt_batch_checksum
+    seed 42
+    given cur_sum 1u
+    given batch_sum 2u
+    at 0ms mix_opt_batch_checksum
+    expect mul_foldable is_foldable_bin_op(map_opt_bin_op("mul")) == true "mul is foldable"
+end

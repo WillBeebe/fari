@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"maps"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 	"github.com/WillBeebe/fari/wire/fari5app/selfhost"
@@ -11,6 +13,39 @@ import (
 )
 
 func runPass3TypeEffect(prog *ir.Program, sum *selfhost.PassAuditSummary) (bool, error) {
+	if prog.Profile.AllowFloat64 {
+		fv, err := typeeffectcheck.TryCheckFloat64PolicyNames(
+			string(prog.Profile.Float64.NaN),
+			string(prog.Profile.Float64.Inf),
+			string(prog.Profile.Float64.Rounding),
+		)
+		if err != nil {
+			return false, fmt.Errorf("selfhost type_effect_check CheckFloat64PolicyNames trapped: %w", err)
+		}
+		if fv.Tag != typeeffectcheck.CheckVerdict_CheckOk().Tag {
+			return false, fmt.Errorf("selfhost type_effect_check rejected float64 policy: %s", fv.Tag)
+		}
+	}
+	hasP2 := len(prog.Effects) > 0 || prog.StateMachine != nil
+	hasP3 := len(prog.Actors) > 0 || len(prog.Supervisors) > 0
+	hasUI := len(prog.UIs) > 0
+	targetName := "go_lib"
+	if selectGoTarget(prog) == "go_app" {
+		targetName = "go_app"
+	}
+	cv, err := typeeffectcheck.TryCheckCapsAdmission(targetName, hasP2, hasP3, hasUI)
+	if err != nil || cv.Tag != typeeffectcheck.CheckVerdict_CheckOk().Tag {
+		return false, fmt.Errorf("selfhost type_effect_check CheckCapsAdmission failed: %v %s", err, cv.Tag)
+	}
+	for _, td := range prog.Types {
+		if td.Body != nil {
+			tag, bound := mapTypeTag(prog, td.Body)
+			bv, err := typeeffectcheck.TryCheckIrTypeBounds(tag, td.Body.Min, bound, bound)
+			if err != nil || bv.Tag != typeeffectcheck.CheckVerdict_CheckOk().Tag {
+				return false, fmt.Errorf("selfhost type_effect_check CheckIrTypeBounds failed for type %q: %v %s", td.Name, err, bv.Tag)
+			}
+		}
+	}
 	for i := range prog.Functions {
 		checked, binOps, skipped, err := runPass3FuncCheck(prog, &prog.Functions[i])
 		if err != nil {
@@ -131,7 +166,6 @@ func runPass5LowerOpt(prog *ir.Program, sum *selfhost.PassAuditSummary) (uint64,
 	insts := extractOptInsts(prog)
 
 	const fnvOffset uint64 = 14695981039346656037
-	const fnvPrime uint64 = 1099511628211
 	combinedChecksum := fnvOffset
 	var totalIn, totalFolded, totalDead, totalOut uint64
 
@@ -155,8 +189,7 @@ func runPass5LowerOpt(prog *ir.Program, sum *selfhost.PassAuditSummary) (uint64,
 			totalFolded += optStats.FoldedConsts
 			totalDead += optStats.DeadEliminated
 			totalOut += optStats.OutputInsts
-			combinedChecksum ^= optStats.PlanChecksum
-			combinedChecksum *= fnvPrime
+			combinedChecksum = loweropt.MixOptBatchChecksum(combinedChecksum, optStats.PlanChecksum)
 		}
 	}
 
@@ -251,20 +284,8 @@ func foldExprTreeWithLowerOpt(e *ir.Expr) (uint64, error) {
 		e.Left.ConstKind == ir.ConstInt && e.Right.ConstKind == ir.ConstInt &&
 		(e.Left.Type == nil || e.Left.Type.Kind == ir.TypeInt64) &&
 		(e.Right.Type == nil || e.Right.Type.Kind == ir.TypeInt64) {
-		var op loweropt.IrOpKind
-		foldable := false
-		switch e.BinOp {
-		case ir.OpAdd:
-			op = loweropt.IrOpKind_IrAdd()
-			foldable = true
-		case ir.OpSub:
-			op = loweropt.IrOpKind_IrSub()
-			foldable = true
-		case ir.OpMul:
-			op = loweropt.IrOpKind_IrMul()
-			foldable = true
-		}
-		if foldable {
+		op := loweropt.MapOptBinOp(string(e.BinOp))
+		if loweropt.IsFoldableBinOp(op) {
 			res, err := loweropt.TryFoldConstInst(loweropt.IrInst{
 				Id:   1,
 				Op:   op,
@@ -326,10 +347,7 @@ func foldStmtTreeWithLowerOpt(st *ir.Stmt) (uint64, error) {
 	return folded, nil
 }
 
-const (
-	maxScopeOps     = 128
-	reusableSoftCap = 100
-)
+const maxScopeOps = 128
 
 type symMeta struct {
 	symName string
@@ -340,7 +358,7 @@ type symMeta struct {
 }
 
 func isTrackedTag(tag typeeffectcheck.TypeTag) bool {
-	return tag.Tag == "TyTicket" || tag.Tag == "TyOnceClosure" || tag.Tag == "TyHostHandle"
+	return typeeffectcheck.IsTrackedTag(tag)
 }
 
 func inferBindTag(prog *ir.Program, declT *ir.Type, val *ir.Expr) (typeeffectcheck.TypeTag, uint64) {
@@ -382,30 +400,48 @@ func (w *scopeEmitter) setErr(err error) {
 	}
 }
 
+func selfhostClampUTF8(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
 func (w *scopeEmitter) allocSymName(name string) string {
 	w.nextSymID++
 	suffix := fmt.Sprintf("#%d", w.nextSymID)
-	if len(name)+len(suffix) <= 64 {
-		return name + suffix
+	clean := strings.ToValidUTF8(name, "!")
+	if len(clean)+len(suffix) <= 64 {
+		return clean + suffix
 	}
 	prefixLen := 64 - 16 - len(suffix)
 	if prefixLen < 1 {
 		prefixLen = 1
 	}
-	return name[:prefixLen] + "_" + selfhost.SHA256Hex([]byte(name))[:15] + suffix
+	prefix := selfhostClampUTF8(clean, prefixLen)
+	if prefix == "" {
+		prefix = "s"
+	}
+	return prefix + "_" + selfhost.SHA256Hex([]byte(name))[:15] + suffix
 }
 
 func (w *scopeEmitter) emit(op typeeffectcheck.BindingOp, critical bool) bool {
-	limit := reusableSoftCap
-	if critical {
-		limit = maxScopeOps
+	act, err := typeeffectcheck.TryCheckScopeEmitRule(critical, uint64(len(w.ops)))
+	if err != nil {
+		w.setErr(fmt.Errorf("selfhost type_effect_check CheckScopeEmitRule trapped: %w", err))
+		return false
 	}
-	if len(w.ops) >= limit {
-		if critical {
-			w.setErr(fmt.Errorf("selfhost type_effect_check scope capacity exceeded (%d ops) while emitting %s", maxScopeOps, op.Tag))
-		} else {
-			w.skippedReusableOps++
-		}
+	switch act.Tag {
+	case typeeffectcheck.ScopeEmitAction_EmitErrCapacity().Tag:
+		w.setErr(fmt.Errorf("selfhost type_effect_check scope capacity exceeded (%d ops) while emitting %s", maxScopeOps, op.Tag))
+		return false
+	case typeeffectcheck.ScopeEmitAction_EmitSkipReusable().Tag:
+		w.skippedReusableOps++
 		return false
 	}
 	w.ops = append(w.ops, op)
@@ -622,39 +658,17 @@ func (w *scopeEmitter) checkBinaryExpr(e *ir.Expr) {
 	}
 	lt, _ := mapTypeTag(w.prog, e.Left.Type)
 	rt, _ := mapTypeTag(w.prog, e.Right.Type)
-	var group uint8
-	applicable := false
-	switch e.BinOp {
-	case ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpDiv, ir.OpMod, ir.OpBitAnd, ir.OpBitOr, ir.OpBitXor:
-		if lt.Tag == "TyInt" || lt.Tag == "TyUInt" || rt.Tag == "TyInt" || rt.Tag == "TyUInt" {
-			group = 0
-			applicable = true
-		}
-	case ir.OpShl, ir.OpShr:
-		// Fari 5 IR allows unsigned shift counts on signed integers (ir/verify_expr.go:1402).
-		if rt.Tag == "TyUInt" && (lt.Tag == "TyInt" || lt.Tag == "TyUInt") {
-			rt = lt
-		}
-		group = 0
-		applicable = true
-	case ir.OpAnd, ir.OpOr:
-		group = 1
-		applicable = true
-	case ir.OpEq, ir.OpNe, ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe:
-		group = 2
-		applicable = true
-	}
-	if !applicable {
+	res, err := typeeffectcheck.TryCheckIrBinaryOp(selfhostClampUTF8(string(e.BinOp), 16), lt, rt)
+	if err != nil {
+		w.setErr(fmt.Errorf("selfhost type_effect_check CheckIrBinaryOp trapped: %w", err))
 		return
 	}
-	verdict, err := typeeffectcheck.TryCheckBinaryTypes(group, lt, rt)
-	if err != nil {
-		w.setErr(fmt.Errorf("selfhost type_effect_check CheckBinaryTypes trapped: %w", err))
+	if !res.Applicable {
 		return
 	}
 	w.binOpsChecked++
-	if verdict.Tag != typeeffectcheck.CheckVerdict_CheckOk().Tag {
-		w.setErr(fmt.Errorf("selfhost type_effect_check rejected binary op %s (%s, %s) with %s", e.BinOp, lt.Tag, rt.Tag, verdict.Tag))
+	if res.Verdict.Tag != typeeffectcheck.CheckVerdict_CheckOk().Tag {
+		w.setErr(fmt.Errorf("selfhost type_effect_check rejected binary op %s (%s, %s) with %s", e.BinOp, lt.Tag, rt.Tag, res.Verdict.Tag))
 	}
 }
 
@@ -853,15 +867,7 @@ func extractOptInsts(prog *ir.Program) []loweropt.IrInst {
 			case ir.ExprBinary:
 				if e.Left != nil && e.Right != nil && e.Left.Kind == ir.ExprConst && e.Right.Kind == ir.ExprConst &&
 					e.Left.ConstKind == ir.ConstInt && e.Right.ConstKind == ir.ConstInt {
-					op := loweropt.IrOpKind_IrCopy()
-					switch e.BinOp {
-					case ir.OpAdd:
-						op = loweropt.IrOpKind_IrAdd()
-					case ir.OpSub:
-						op = loweropt.IrOpKind_IrSub()
-					case ir.OpMul:
-						op = loweropt.IrOpKind_IrMul()
-					}
+					op := loweropt.MapOptBinOp(string(e.BinOp))
 					insts = append(insts, loweropt.IrInst{Id: nextID, Op: op, Lhs: e.Left.IntVal, Rhs: e.Right.IntVal, Live: true, Cost: 3})
 					nextID++
 				}
@@ -905,27 +911,12 @@ func mapProgEffect(prog *ir.Program, name string) typeeffectcheck.EffKind {
 	return mapEffKind(ir.EffectKind(name))
 }
 
-var effKindMap = map[ir.EffectKind]func() typeeffectcheck.EffKind{
-	ir.EffPure:       typeeffectcheck.EffKind_EffPure,
-	ir.EffFail:       typeeffectcheck.EffKind_EffFail,
-	ir.EffAwait:      typeeffectcheck.EffKind_EffAwait,
-	ir.EffClock:      typeeffectcheck.EffKind_EffClock,
-	ir.EffRand:       typeeffectcheck.EffKind_EffRand,
-	ir.EffStore:      typeeffectcheck.EffKind_EffStore,
-	ir.EffSpawn:      typeeffectcheck.EffKind_EffSpawn,
-	ir.EffSend:       typeeffectcheck.EffKind_EffSend,
-	ir.EffSupervise:  typeeffectcheck.EffKind_EffSupervise,
-	ir.EffCompensate: typeeffectcheck.EffKind_EffCompensate,
-	ir.EffCheckpoint: typeeffectcheck.EffKind_EffCheckpoint,
-	ir.EffPresent:    typeeffectcheck.EffKind_EffPresent,
-	ir.EffStream:     typeeffectcheck.EffKind_EffStream,
-}
-
 func mapEffKind(ef ir.EffectKind) typeeffectcheck.EffKind {
-	if fn, ok := effKindMap[ef]; ok {
-		return fn()
+	res, err := typeeffectcheck.TryEffKindFromName(selfhostClampUTF8(string(ef), 32))
+	if err != nil {
+		return typeeffectcheck.EffKind_EffExternal()
 	}
-	return typeeffectcheck.EffKind_EffExternal()
+	return res
 }
 
 func mapTypeTag(prog *ir.Program, t *ir.Type) (typeeffectcheck.TypeTag, uint64) {
@@ -941,35 +932,9 @@ func mapTypeTagDepth(prog *ir.Program, t *ir.Type, depth int) (typeeffectcheck.T
 			return mapTypeTagDepth(prog, td.Body, depth+1)
 		}
 	}
-	switch t.Kind {
-	case ir.TypeUnit:
-		return typeeffectcheck.TypeTag_TyUnit(), 0
-	case ir.TypeBool:
-		return typeeffectcheck.TypeTag_TyBool(), 0
-	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64:
-		return typeeffectcheck.TypeTag_TyInt(), 0
-	case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
-		return typeeffectcheck.TypeTag_TyUInt(), 0
-	case ir.TypeUtf8:
-		return typeeffectcheck.TypeTag_TyUtf8(), t.Max
-	case ir.TypeBytes:
-		return typeeffectcheck.TypeTag_TyBytes(), t.Max
-	case ir.TypeSeq:
-		return typeeffectcheck.TypeTag_TySeq(), t.Max
-	case ir.TypeMap:
-		return typeeffectcheck.TypeTag_TyMap(), t.Max
-	case ir.TypeHostHandle:
-		return typeeffectcheck.TypeTag_TyHostHandle(), 0
-	case ir.TypeTicket:
-		return typeeffectcheck.TypeTag_TyTicket(), 0
-	case ir.TypeClosure:
-		if t.Once {
-			return typeeffectcheck.TypeTag_TyOnceClosure(), 0
-		}
-		return typeeffectcheck.TypeTag_TyClosure(), 0
-	case ir.TypeChoice:
-		return typeeffectcheck.TypeTag_TyChoice(), 0
-	default:
-		return typeeffectcheck.TypeTag_TyRecord(), 0
+	tag, err := typeeffectcheck.TryTypeTagFromKindName(selfhostClampUTF8(string(t.Kind), 32), t.Once)
+	if err != nil {
+		tag = typeeffectcheck.TypeTag_TyRecord()
 	}
+	return tag, t.Max
 }

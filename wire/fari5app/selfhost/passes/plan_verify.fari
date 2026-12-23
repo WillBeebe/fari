@@ -259,3 +259,63 @@ export decision verify_plan(spec: PlanSpec) -> PlanVerifyReport
         cycle_detected: cg.cycle_detected
     }
 end
+
+export decision verify_profile_caps(
+    max_loop_steps: UInt64,
+    max_alloc_bytes: UInt64,
+    max_call_depth: UInt64,
+    max_actors: UInt64,
+    max_pending_tickets: UInt64
+) -> PlanErrorKind
+    if max_loop_steps == 0u64 || max_alloc_bytes == 0u64 || max_call_depth == 0u64 then
+        PlanZeroBound
+    else
+        if max_loop_steps > 1048576u64 || max_alloc_bytes > 67108864u64 || max_call_depth > 256u64 || max_actors > 4096u64 || max_pending_tickets > 4096u64 then
+            PlanBudgetExceeded
+        else
+            PlanOk
+        end
+    end
+end
+
+export decision verify_stage_linkage_pred(
+    want_comp: Utf8<0, 128>,
+    got_comp: Utf8<0, 128>,
+    verify_audit: Bool,
+    audit_match: Bool,
+    src_match: Bool,
+    iface_match: Bool,
+    plan_match: Bool
+) -> Bool
+    if want_comp.eq("") || !got_comp.eq(want_comp) then
+        false
+    else
+        if !verify_audit then
+            true
+        else
+            audit_match && src_match && iface_match && plan_match
+        end
+    end
+end
+
+export decision verify_audit_completeness(
+    plan_valid: Bool,
+    reach_nodes: UInt64,
+    lex_tokens: UInt64,
+    lex_kws: UInt64,
+    ast_nodes: UInt64,
+    ast_checks: UInt64,
+    ast_csum: UInt64,
+    bin_ops: UInt64,
+    opt_in: UInt64,
+    opt_csum: UInt64
+) -> Bool
+    plan_valid && reach_nodes > 1u64 && lex_tokens > 0u64 && lex_kws > 0u64 && ast_nodes > 0u64 && ast_checks > 0u64 && ast_csum != 0u64 && bin_ops > 0u64 && opt_in > 0u64 && opt_csum != 0u64
+end
+
+export decision verify_quorum_1of_n(n: UInt64) -> Bool
+    match verify_quorum_bounds(1u64, n)
+        PlanOk -> true
+        _ -> false
+    end
+end

@@ -161,3 +161,33 @@ export decision schedule_and_optimize(insts: Seq<IrInst, 0, 32>) -> OptPassStats
         continue(popped.1, step.out_n, step.tot_cost, step.csum)
     end
 end
+
+export pure fn map_opt_bin_op(op_name: Utf8<0, 16>) -> IrOpKind
+    if op_name.eq("add") then
+        IrAdd
+    else
+        if op_name.eq("sub") then
+            IrSub
+        else
+            if op_name.eq("mul") then
+                IrMul
+            else
+                IrCopy
+            end
+        end
+    end
+end
+
+export pure fn is_foldable_bin_op(op: IrOpKind) -> Bool
+    match op
+        IrAdd -> true
+        IrSub -> true
+        IrMul -> true
+        _ -> false
+    end
+end
+
+export pure fn mix_opt_batch_checksum(cur_sum: UInt64, batch_sum: UInt64) -> UInt64
+    let xored: UInt64 = cur_sum ^ batch_sum
+    ((xored & 4294967295u64) * 16777619u64) ^ (xored >> 32u64)
+end

@@ -8,6 +8,7 @@ import (
 	f5bits "math/bits"
 	f5slices "slices"
 	f5sort "sort"
+	f5utf8 "unicode/utf8"
 )
 
 const (
@@ -17,9 +18,9 @@ const (
 	FariTarget          = "go_lib"
 	FariSchemaVersion   = "1"
 	FariCompilerProfile = "fari5app-default"
-	FariSourceDigest    = "62ceaab1362f8ab6536818a5077f3f9df1d52ab50e9c35a55c87b8c2468600a0"
-	FariInterfaceDigest = "65c896056c1e6f8a5b8cc82beac15ac8d6020d9c001f638209a180f033ee4d3f"
-	FariPlanDigest      = "0353866a54c59c81356dd02b24e3c07f954549a0596fe91fee5a511d9b900ee6"
+	FariSourceDigest    = "aa80cb707b90fcf9db531d7b9a6097914c30141febc2dccc25bd6666ddadbf13"
+	FariInterfaceDigest = "9fe20fd61fef8f58188fe4ca3419cd5fa313008845f0dfce03698c57daa7fe03"
+	FariPlanDigest      = "16fc5f003659f4892dc3ad735b077c8ab3060ac03fd27204c90077f67ab385fb"
 )
 
 type F5TrapError struct {
@@ -964,6 +965,17 @@ func f5Valid_260(v PlanSpec) error {
 	}
 	if err := f5Valid_62(v.Edges); err != nil {
 		return err
+	}
+	_ = v
+	return nil
+}
+
+func f5Valid_364(v string) error {
+	if !f5utf8.ValidString(v) {
+		return f5fmt.Errorf("invalid UTF-8 string")
+	}
+	if uint64(len(v)) > 128 {
+		return f5fmt.Errorf("utf8 length %d exceeds max 128", len(v))
 	}
 	_ = v
 	return nil
@@ -2197,7 +2209,313 @@ func TryVerifyPlan(v_spec_259 PlanSpec) (ret PlanVerifyReport, err error) {
 	return VerifyPlan(v_spec_259), nil
 }
 
+func f5Impl_verify_profile_caps(f5Depth int, v_max_loop_steps_343 uint64, v_max_alloc_bytes_344 uint64, v_max_call_depth_345 uint64, v_max_actors_346 uint64, v_max_pending_tickets_347 uint64) PlanErrorKind {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_max_loop_steps_343
+	_ = v_max_alloc_bytes_344
+	_ = v_max_call_depth_345
+	_ = v_max_actors_346
+	_ = v_max_pending_tickets_347
+	var _f5Ret_348 PlanErrorKind
+	var _tmp_349 bool
+	_ = _tmp_349
+	var _tmp_350 bool
+	_ = _tmp_350
+	var _tmp_351 bool
+	_ = _tmp_351
+	_tmp_351 = f5Eq_7(v_max_loop_steps_343, uint64(0))
+	if _tmp_351 {
+		_tmp_350 = true
+	} else {
+		_tmp_350 = f5Eq_7(v_max_alloc_bytes_344, uint64(0))
+	}
+	if _tmp_350 {
+		_tmp_349 = true
+	} else {
+		_tmp_349 = f5Eq_7(v_max_call_depth_345, uint64(0))
+	}
+	if _tmp_349 {
+		_f5Ret_348 = PlanErrorKind{Tag: "PlanZeroBound"}
+	} else {
+		var _tmp_352 bool
+		_ = _tmp_352
+		var _tmp_353 bool
+		_ = _tmp_353
+		var _tmp_354 bool
+		_ = _tmp_354
+		var _tmp_355 bool
+		_ = _tmp_355
+		var _tmp_356 bool
+		_ = _tmp_356
+		_tmp_356 = f5Cmp_6(v_max_loop_steps_343, uint64(1048576)) > 0
+		if _tmp_356 {
+			_tmp_355 = true
+		} else {
+			_tmp_355 = f5Cmp_6(v_max_alloc_bytes_344, uint64(67108864)) > 0
+		}
+		if _tmp_355 {
+			_tmp_354 = true
+		} else {
+			_tmp_354 = f5Cmp_6(v_max_call_depth_345, uint64(256)) > 0
+		}
+		if _tmp_354 {
+			_tmp_353 = true
+		} else {
+			_tmp_353 = f5Cmp_6(v_max_actors_346, uint64(4096)) > 0
+		}
+		if _tmp_353 {
+			_tmp_352 = true
+		} else {
+			_tmp_352 = f5Cmp_6(v_max_pending_tickets_347, uint64(4096)) > 0
+		}
+		if _tmp_352 {
+			_f5Ret_348 = PlanErrorKind{Tag: "PlanBudgetExceeded"}
+		} else {
+			_f5Ret_348 = PlanErrorKind{Tag: "PlanOk"}
+		}
+	}
+	return _f5Ret_348
+}
+
+func VerifyProfileCaps(v_max_loop_steps_343 uint64, v_max_alloc_bytes_344 uint64, v_max_call_depth_345 uint64, v_max_actors_346 uint64, v_max_pending_tickets_347 uint64) PlanErrorKind {
+	return f5Impl_verify_profile_caps(0, v_max_loop_steps_343, v_max_alloc_bytes_344, v_max_call_depth_345, v_max_actors_346, v_max_pending_tickets_347)
+}
+
+// TryVerifyProfileCaps validates bounds before evaluation and converts runtime traps to error.
+func TryVerifyProfileCaps(v_max_loop_steps_343 uint64, v_max_alloc_bytes_344 uint64, v_max_call_depth_345 uint64, v_max_actors_346 uint64, v_max_pending_tickets_347 uint64) (ret PlanErrorKind, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return VerifyProfileCaps(v_max_loop_steps_343, v_max_alloc_bytes_344, v_max_call_depth_345, v_max_actors_346, v_max_pending_tickets_347), nil
+}
+
+func f5Impl_verify_stage_linkage_pred(f5Depth int, v_want_comp_357 string, v_got_comp_358 string, v_verify_audit_359 bool, v_audit_match_360 bool, v_src_match_361 bool, v_iface_match_362 bool, v_plan_match_363 bool) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_want_comp_357
+	if err := f5Valid_364(v_want_comp_357); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_got_comp_358
+	if err := f5Valid_364(v_got_comp_358); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_verify_audit_359
+	_ = v_audit_match_360
+	_ = v_src_match_361
+	_ = v_iface_match_362
+	_ = v_plan_match_363
+	var _f5Ret_365 bool
+	var _tmp_366 bool
+	_ = _tmp_366
+	var _tmp_367 bool
+	_ = _tmp_367
+	_tmp_367 = (v_want_comp_357 == "")
+	if _tmp_367 {
+		_tmp_366 = true
+	} else {
+		var _tmp_368 bool
+		_ = _tmp_368
+		_tmp_368 = (v_got_comp_358 == v_want_comp_357)
+		_tmp_366 = !_tmp_368
+	}
+	if _tmp_366 {
+		_f5Ret_365 = false
+	} else {
+		var _tmp_369 bool
+		_ = _tmp_369
+		_tmp_369 = !v_verify_audit_359
+		if _tmp_369 {
+			_f5Ret_365 = true
+		} else {
+			var _tmp_370 bool
+			_ = _tmp_370
+			var _tmp_371 bool
+			_ = _tmp_371
+			if v_audit_match_360 {
+				_tmp_371 = v_src_match_361
+			} else {
+				_tmp_371 = false
+			}
+			if _tmp_371 {
+				_tmp_370 = v_iface_match_362
+			} else {
+				_tmp_370 = false
+			}
+			if _tmp_370 {
+				_f5Ret_365 = v_plan_match_363
+			} else {
+				_f5Ret_365 = false
+			}
+		}
+	}
+	return _f5Ret_365
+}
+
+func VerifyStageLinkagePred(v_want_comp_357 string, v_got_comp_358 string, v_verify_audit_359 bool, v_audit_match_360 bool, v_src_match_361 bool, v_iface_match_362 bool, v_plan_match_363 bool) bool {
+	return f5Impl_verify_stage_linkage_pred(0, v_want_comp_357, v_got_comp_358, v_verify_audit_359, v_audit_match_360, v_src_match_361, v_iface_match_362, v_plan_match_363)
+}
+
+// TryVerifyStageLinkagePred validates bounds before evaluation and converts runtime traps to error.
+func TryVerifyStageLinkagePred(v_want_comp_357 string, v_got_comp_358 string, v_verify_audit_359 bool, v_audit_match_360 bool, v_src_match_361 bool, v_iface_match_362 bool, v_plan_match_363 bool) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return VerifyStageLinkagePred(v_want_comp_357, v_got_comp_358, v_verify_audit_359, v_audit_match_360, v_src_match_361, v_iface_match_362, v_plan_match_363), nil
+}
+
+func f5Impl_verify_audit_completeness(f5Depth int, v_plan_valid_372 bool, v_reach_nodes_373 uint64, v_lex_tokens_374 uint64, v_lex_kws_375 uint64, v_ast_nodes_376 uint64, v_ast_checks_377 uint64, v_ast_csum_378 uint64, v_bin_ops_379 uint64, v_opt_in_380 uint64, v_opt_csum_381 uint64) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_plan_valid_372
+	_ = v_reach_nodes_373
+	_ = v_lex_tokens_374
+	_ = v_lex_kws_375
+	_ = v_ast_nodes_376
+	_ = v_ast_checks_377
+	_ = v_ast_csum_378
+	_ = v_bin_ops_379
+	_ = v_opt_in_380
+	_ = v_opt_csum_381
+	var _f5Ret_382 bool
+	var _tmp_383 bool
+	_ = _tmp_383
+	var _tmp_384 bool
+	_ = _tmp_384
+	var _tmp_385 bool
+	_ = _tmp_385
+	var _tmp_386 bool
+	_ = _tmp_386
+	var _tmp_387 bool
+	_ = _tmp_387
+	var _tmp_388 bool
+	_ = _tmp_388
+	var _tmp_389 bool
+	_ = _tmp_389
+	var _tmp_390 bool
+	_ = _tmp_390
+	if v_plan_valid_372 {
+		_tmp_390 = f5Cmp_6(v_reach_nodes_373, uint64(1)) > 0
+	} else {
+		_tmp_390 = false
+	}
+	if _tmp_390 {
+		_tmp_389 = f5Cmp_6(v_lex_tokens_374, uint64(0)) > 0
+	} else {
+		_tmp_389 = false
+	}
+	if _tmp_389 {
+		_tmp_388 = f5Cmp_6(v_lex_kws_375, uint64(0)) > 0
+	} else {
+		_tmp_388 = false
+	}
+	if _tmp_388 {
+		_tmp_387 = f5Cmp_6(v_ast_nodes_376, uint64(0)) > 0
+	} else {
+		_tmp_387 = false
+	}
+	if _tmp_387 {
+		_tmp_386 = f5Cmp_6(v_ast_checks_377, uint64(0)) > 0
+	} else {
+		_tmp_386 = false
+	}
+	if _tmp_386 {
+		_tmp_385 = !f5Eq_7(v_ast_csum_378, uint64(0))
+	} else {
+		_tmp_385 = false
+	}
+	if _tmp_385 {
+		_tmp_384 = f5Cmp_6(v_bin_ops_379, uint64(0)) > 0
+	} else {
+		_tmp_384 = false
+	}
+	if _tmp_384 {
+		_tmp_383 = f5Cmp_6(v_opt_in_380, uint64(0)) > 0
+	} else {
+		_tmp_383 = false
+	}
+	if _tmp_383 {
+		_f5Ret_382 = !f5Eq_7(v_opt_csum_381, uint64(0))
+	} else {
+		_f5Ret_382 = false
+	}
+	return _f5Ret_382
+}
+
+func VerifyAuditCompleteness(v_plan_valid_372 bool, v_reach_nodes_373 uint64, v_lex_tokens_374 uint64, v_lex_kws_375 uint64, v_ast_nodes_376 uint64, v_ast_checks_377 uint64, v_ast_csum_378 uint64, v_bin_ops_379 uint64, v_opt_in_380 uint64, v_opt_csum_381 uint64) bool {
+	return f5Impl_verify_audit_completeness(0, v_plan_valid_372, v_reach_nodes_373, v_lex_tokens_374, v_lex_kws_375, v_ast_nodes_376, v_ast_checks_377, v_ast_csum_378, v_bin_ops_379, v_opt_in_380, v_opt_csum_381)
+}
+
+// TryVerifyAuditCompleteness validates bounds before evaluation and converts runtime traps to error.
+func TryVerifyAuditCompleteness(v_plan_valid_372 bool, v_reach_nodes_373 uint64, v_lex_tokens_374 uint64, v_lex_kws_375 uint64, v_ast_nodes_376 uint64, v_ast_checks_377 uint64, v_ast_csum_378 uint64, v_bin_ops_379 uint64, v_opt_in_380 uint64, v_opt_csum_381 uint64) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return VerifyAuditCompleteness(v_plan_valid_372, v_reach_nodes_373, v_lex_tokens_374, v_lex_kws_375, v_ast_nodes_376, v_ast_checks_377, v_ast_csum_378, v_bin_ops_379, v_opt_in_380, v_opt_csum_381), nil
+}
+
+func f5Impl_verify_quorum_1of_n(f5Depth int, v_n_391 uint64) bool {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_n_391
+	var _f5Ret_392 bool
+	var _tmp_393 PlanErrorKind
+	_ = _tmp_393
+	_tmp_393 = f5Impl_verify_quorum_bounds(f5Depth, uint64(1), v_n_391)
+	_scrut_394 := _tmp_393
+	_ = _scrut_394
+	_matched_395 := false
+	if !_matched_395 {
+		if _scrut_394.Tag == "PlanOk" {
+			_matched_395 = true
+			_f5Ret_392 = true
+		}
+	}
+	if !_matched_395 {
+		_matched_395 = true
+		_f5Ret_392 = false
+	}
+	return _f5Ret_392
+}
+
+func VerifyQuorum1ofN(v_n_391 uint64) bool {
+	return f5Impl_verify_quorum_1of_n(0, v_n_391)
+}
+
+// TryVerifyQuorum1ofN validates bounds before evaluation and converts runtime traps to error.
+func TryVerifyQuorum1ofN(v_n_391 uint64) (ret bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if te, ok := r.(F5TrapError); ok {
+				err = te
+				return
+			}
+			panic(r)
+		}
+	}()
+	return VerifyQuorum1ofN(v_n_391), nil
+}
+
 const (
-	FariSelfHostAuditDigest    = "5d884716ccf2b7547d607d452e3648a1f96655cb636159b9107031252c031de5"
-	FariSelfHostCompilerDigest = "48e5fd1be58084d91951ad2929c9173957e9e2329e187de80035269c28a4c0d4"
+	FariSelfHostAuditDigest    = "df00dec1413e38ea789403e28fab35bbeb51e9b2c2ce850d5e509c28cb829179"
+	FariSelfHostCompilerDigest = "908349de7f7f7043b0e7c23d98f85ab2673f9827dc1de97dc86c540f74878574"
 )

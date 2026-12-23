@@ -563,3 +563,227 @@ export decision check_scope_ops(declared_effs: Seq<EffKind, 0, 16>, ops: Seq<Bin
         verdict: final_verdict
     }
 end
+
+export decision is_tracked_tag(ty: TypeTag) -> Bool
+    match ty
+        TyTicket -> true
+        TyOnceClosure -> true
+        TyHostHandle -> true
+        _ -> false
+    end
+end
+
+export decision eff_kind_from_name(name: Utf8<0, 32>) -> EffKind
+    if name.eq("pure") then
+        EffPure
+    else
+        if name.eq("fail") then
+            EffFail
+        else
+            if name.eq("await") then
+                EffAwait
+            else
+                if name.eq("clock") then
+                    EffClock
+                else
+                    if name.eq("rand") then
+                        EffRand
+                    else
+                        if name.eq("store") then
+                            EffStore
+                        else
+                            if name.eq("spawn") then
+                                EffSpawn
+                            else
+                                if name.eq("send") then
+                                    EffSend
+                                else
+                                    if name.eq("supervise") then
+                                        EffSupervise
+                                    else
+                                        if name.eq("compensate") then
+                                            EffCompensate
+                                        else
+                                            if name.eq("checkpoint") then
+                                                EffCheckpoint
+                                            else
+                                                if name.eq("present") then
+                                                    EffPresent
+                                                else
+                                                    if name.eq("stream") then
+                                                        EffStream
+                                                    else
+                                                        EffExternal
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export decision type_tag_from_kind_name(kind: Utf8<0, 32>, is_once: Bool) -> TypeTag
+    if kind.eq("Unit") then
+        TyUnit
+    else
+        if kind.eq("Bool") then
+            TyBool
+        else
+            if kind.eq("Int8") || kind.eq("Int16") || kind.eq("Int32") || kind.eq("Int64") then
+                TyInt
+            else
+                if kind.eq("UInt8") || kind.eq("UInt16") || kind.eq("UInt32") || kind.eq("UInt64") then
+                    TyUInt
+                else
+                    if kind.eq("Utf8") then
+                        TyUtf8
+                    else
+                        if kind.eq("Bytes") then
+                            TyBytes
+                        else
+                            if kind.eq("Seq") then
+                                TySeq
+                            else
+                                if kind.eq("Map") then
+                                    TyMap
+                                else
+                                    if kind.eq("HostHandle") then
+                                        TyHostHandle
+                                    else
+                                        if kind.eq("Ticket") then
+                                            TyTicket
+                                        else
+                                            if kind.eq("Closure") then
+                                                if is_once then TyOnceClosure else TyClosure end
+                                            else
+                                                if kind.eq("Choice") then
+                                                    TyChoice
+                                                else
+                                                    TyRecord
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export record BinaryRuleResult
+    applicable: Bool
+    verdict: CheckVerdict
+end
+
+export decision check_ir_binary_op(bin_op: Utf8<0, 16>, lhs: TypeTag, rhs: TypeTag) -> BinaryRuleResult
+    let is_arith: Bool = bin_op.eq("add") || bin_op.eq("sub") || bin_op.eq("mul") || bin_op.eq("div") || bin_op.eq("mod") || bin_op.eq("bit_and") || bin_op.eq("bit_or") || bin_op.eq("bit_xor")
+    if is_arith then
+        let lhs_num: Bool = match lhs
+            TyInt -> true
+            TyUInt -> true
+            _ -> false
+        end
+        let rhs_num: Bool = match rhs
+            TyInt -> true
+            TyUInt -> true
+            _ -> false
+        end
+        if lhs_num || rhs_num then
+            BinaryRuleResult { applicable: true, verdict: check_binary_types(0u8, lhs, rhs) }
+        else
+            BinaryRuleResult { applicable: false, verdict: CheckOk }
+        end
+    else
+        if bin_op.eq("shl") || bin_op.eq("shr") then
+            let lhs_num: Bool = match lhs
+                TyInt -> true
+                TyUInt -> true
+                _ -> false
+            end
+            let rhs_uint: Bool = match rhs
+                TyUInt -> true
+                _ -> false
+            end
+            let eff_rhs: TypeTag = if rhs_uint && lhs_num then lhs else rhs end
+            BinaryRuleResult { applicable: true, verdict: check_binary_types(0u8, lhs, eff_rhs) }
+        else
+            if bin_op.eq("and") || bin_op.eq("or") then
+                BinaryRuleResult { applicable: true, verdict: check_binary_types(1u8, lhs, rhs) }
+            else
+                if bin_op.eq("eq") || bin_op.eq("ne") || bin_op.eq("lt") || bin_op.eq("le") || bin_op.eq("gt") || bin_op.eq("ge") then
+                    BinaryRuleResult { applicable: true, verdict: check_binary_types(2u8, lhs, rhs) }
+                else
+                    BinaryRuleResult { applicable: false, verdict: CheckOk }
+                end
+            end
+        end
+    end
+end
+
+export choice ScopeEmitAction
+    EmitAppend
+    EmitSkipReusable
+    EmitErrCapacity
+end
+
+export decision check_scope_emit_rule(critical: Bool, cur_len: UInt64) -> ScopeEmitAction
+    let limit: UInt64 = if critical then 128u64 else 100u64 end
+    if cur_len >= limit then
+        if critical then EmitErrCapacity else EmitSkipReusable end
+    else
+        EmitAppend
+    end
+end
+
+export decision check_ir_type_bounds(ty: TypeTag, min_b: UInt64, max_b: UInt64, max_cap: UInt64) -> CheckVerdict
+    if min_b > max_b then
+        CheckBoundErr
+    else
+        let needs_cap: Bool = match ty
+            TySeq -> true
+            TyMap -> true
+            TyBytes -> true
+            TyUtf8 -> true
+            _ -> false
+        end
+        if needs_cap && max_b == 0u64 then
+            if max_cap == 0u64 then CheckBoundErr else CheckOk end
+        else
+            if max_cap > 0u64 && max_b > max_cap then
+                CheckBoundErr
+            else
+                CheckOk
+            end
+        end
+    end
+end
+
+export decision check_float64_policy_names(nan_pol: Utf8<0, 16>, inf_pol: Utf8<0, 16>, round_pol: Utf8<0, 16>) -> CheckVerdict
+    let nan_ok: Bool = nan_pol.eq("reject") || nan_pol.eq("canonical") || nan_pol.eq("allow")
+    let inf_ok: Bool = inf_pol.eq("reject") || inf_pol.eq("allow")
+    let rnd_ok: Bool = round_pol.eq("half_even") || round_pol.eq("half_up") || round_pol.eq("toward_zero")
+    if nan_ok && inf_ok && rnd_ok then CheckOk else CheckTypeErr end
+end
+
+export decision check_caps_admission(target: Utf8<0, 16>, has_p2: Bool, has_p3: Bool, has_ui: Bool) -> CheckVerdict
+    if target.eq("go_lib") then
+        if has_p2 || has_p3 || has_ui then CheckEffectErr else CheckOk end
+    else
+        if target.eq("go_app") then
+            CheckOk
+        else
+            CheckTypeErr
+        end
+    end
+end

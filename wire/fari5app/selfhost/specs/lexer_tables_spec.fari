@@ -1,0 +1,14 @@
+generator lex_bytes
+    kind int_range
+    output UInt8
+    min_int 0
+    max_int 127
+end
+
+property ident_start_implies_cont
+    forall b: UInt8 from lex_bytes
+    max_cases 32
+    shrink_max_steps 4
+    expect is_ascii_ident_cont(b) == true
+    precondition is_ascii_ident_start(b) == true
+end

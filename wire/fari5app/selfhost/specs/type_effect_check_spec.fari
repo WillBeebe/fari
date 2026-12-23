@@ -1,0 +1,13 @@
+generator scope_lens
+    kind int_range
+    output UInt64
+    min_int 0
+    max_int 140
+end
+
+property float64_policy_valid
+    forall n: UInt64 from scope_lens
+    max_cases 16
+    shrink_max_steps 4
+    expect check_float64_policy_names("canonical", "reject", "half_even") == check_float64_policy_names("reject", "reject", "half_even")
+end
