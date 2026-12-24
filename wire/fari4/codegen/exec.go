@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -174,13 +175,11 @@ func isHex64(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c-'0' > 9) && ((c|0x20)-'a' > 5) {
-			return false
-		}
+	ok, err := codegenw5.TryIsHex64([]byte(s))
+	if err != nil {
+		return false
 	}
-	return true
+	return ok
 }
 
 func collectFrameSends(expr spec.ExprIR, out *[]*spec.IRFrameSend) {

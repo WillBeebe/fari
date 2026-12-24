@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari4/bounds"
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -42,18 +42,12 @@ type PythonOutput struct {
 	PlanJSON           []byte
 }
 
-var pyIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// Python 3.11+ hard keywords plus reserved dunder/special identifiers.
-var pyKeywords = map[string]bool{
-	"False": true, "None": true, "True": true,
-	"and": true, "as": true, "assert": true, "async": true, "await": true,
-	"break": true, "class": true, "continue": true, "def": true, "del": true,
-	"elif": true, "else": true, "except": true, "finally": true, "for": true,
-	"from": true, "global": true, "if": true, "import": true, "in": true,
-	"is": true, "lambda": true, "nonlocal": true, "not": true, "or": true,
-	"pass": true, "raise": true, "return": true, "try": true, "while": true,
-	"with": true, "yield": true,
+func pyIsKeyword(s string) bool {
+	if len(s) > 8 || !w5ValidUTF8Cap(s, 1024) {
+		return false
+	}
+	ok, err := codegenw5.TryIsPyKeyword(s)
+	return err == nil && ok
 }
 
 // Built-in Python runtime/typing names that generated top-level user symbols must not shadow.
@@ -74,18 +68,35 @@ var pyReservedTopNames = map[string]bool{
 }
 
 func pyValidPackage(pkg string) bool {
+	if w5ValidUTF8Cap(pkg, 1024) {
+		if ok, err := codegenw5.TryPyValidPackage(pkg); err == nil {
+			return ok
+		}
+	}
 	if pkg == "" {
 		return true
 	}
 	for _, seg := range strings.Split(pkg, ".") {
-		if seg == "" || !pyIdentRe.MatchString(seg) || pyKeywords[seg] {
+		if seg == "" || pyIsKeyword(seg) {
 			return false
+		}
+		for i := 0; i < len(seg); i++ {
+			b := seg[i]
+			ok := (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_' || (i > 0 && b >= '0' && b <= '9')
+			if !ok {
+				return false
+			}
 		}
 	}
 	return true
 }
 
 func pySanitizeIdent(s string) string {
+	if w5ValidUTF8Cap(s, 1024) {
+		if res, err := codegenw5.TryPySanitizeIdent(s); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	if s == "" {
 		return "v"
 	}
@@ -104,13 +115,18 @@ func pySanitizeIdent(s string) string {
 	if out == "" {
 		out = "v"
 	}
-	if pyKeywords[out] {
+	if pyIsKeyword(out) {
 		out += "_"
 	}
 	return out
 }
 
 func pyFieldIdent(s string) string {
+	if w5ValidUTF8Cap(s, 1024) {
+		if res, err := codegenw5.TryPyWrapIdent(0, s); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	if isPositionalFieldName(s) {
 		return "f" + s[1:]
 	}
@@ -122,6 +138,11 @@ func pyFieldIdent(s string) string {
 }
 
 func pyVarIdent(s string) string {
+	if w5ValidUTF8Cap(s, 1024) {
+		if res, err := codegenw5.TryPyWrapIdent(1, s); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	if s == "" || s == "_" {
 		return "_unused"
 	}
@@ -133,6 +154,11 @@ func pyVarIdent(s string) string {
 }
 
 func pyTypeIdent(s string) string {
+	if w5ValidUTF8Cap(s, 1024) {
+		if res, err := codegenw5.TryPyWrapIdent(2, s); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	out := pySanitizeIdent(s)
 	if pyReservedTopNames[out] {
 		return "F4_" + out
@@ -141,6 +167,11 @@ func pyTypeIdent(s string) string {
 }
 
 func pyFuncIdent(s string) string {
+	if w5ValidUTF8Cap(s, 1024) {
+		if res, err := codegenw5.TryPyWrapIdent(3, s); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	out := pySanitizeIdent(s)
 	if pyReservedTopNames[out] {
 		return "f4_" + out
@@ -167,7 +198,7 @@ func pyPascalIdent(s string) string {
 	if res[0] >= '0' && res[0] <= '9' {
 		res = "F" + res
 	}
-	if pyKeywords[res] {
+	if pyIsKeyword(res) {
 		res += "_"
 	}
 	return res
@@ -201,7 +232,7 @@ func pySnakeIdent(s string) string {
 	if out[0] >= '0' && out[0] <= '9' {
 		out = "_" + out
 	}
-	if pyKeywords[out] {
+	if pyIsKeyword(out) {
 		out += "_"
 	}
 	return out
@@ -307,11 +338,11 @@ func pyGenericSuffix(names []string) string {
 }
 
 func pyIsBuiltInNominal(name string) bool {
-	switch name {
-	case "Option", "Result", "Verdict", "Ruling", "Line", "RangeError", "ArithError":
-		return true
+	if !w5ValidUTF8Cap(name, 64) {
+		return false
 	}
-	return false
+	ok, err := codegenw5.TryPyIsBuiltinNominal(name)
+	return err == nil && ok
 }
 
 func (e *pyLibEmitter) isNominalQuantityAlias(name string) (spec.TypeDefIR, *spec.TQuantity, bool) {

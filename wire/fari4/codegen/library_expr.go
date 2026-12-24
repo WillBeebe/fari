@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/bounds"
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -13,23 +14,13 @@ import (
 // with emitter temporaries/helpers, standard library imports used by emitted
 // Go code, or Go's predeclared universe identifiers.
 func isReservedGoValueIdent(id string) bool {
-	if strings.HasPrefix(id, "f4v") || strings.HasPrefix(id, "f4_") || strings.HasPrefix(id, "fariTable_") {
-		return true
+	if w5ValidUTF8Cap(id, 128) {
+		ok, err := codegenw5.TryIsReservedGoValueIdent(id)
+		if err == nil {
+			return ok
+		}
 	}
-	switch id {
-	case "err", "init", "boolIdx", "f4ValidateAny", "f4Validatable",
-		// Standard library package identifiers imported by emitted Go code.
-		"bits", "bytes", "context", "errors", "fmt", "strings", "utf8",
-		// Go predeclared constants, types, and built-in functions.
-		"true", "false", "iota", "nil",
-		"any", "bool", "byte", "comparable", "complex64", "complex128",
-		"error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
-		"rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
-		"append", "cap", "clear", "close", "complex", "copy", "delete", "imag",
-		"len", "make", "max", "min", "new", "panic", "print", "println", "real", "recover":
-		return true
-	}
-	return false
+	return strings.HasPrefix(id, "f4v") || strings.HasPrefix(id, "f4_") || strings.HasPrefix(id, "fariTable_")
 }
 
 func (e *libEmitter) refrainGoName(name string) string {
@@ -154,10 +145,11 @@ type finiteDim struct {
 }
 
 func mulBounded(total, factor, max int) (int, bool) {
-	if total <= 0 || factor <= 0 || max <= 0 || total > max/factor {
+	res, err := codegenw5.TryMulBoundedI64(int64(total), int64(factor), int64(max))
+	if err != nil || !res.Ok {
 		return 0, false
 	}
-	return total * factor, true
+	return int(res.Val), true
 }
 
 func scrutineeMatchesDim(expr spec.ExprIR, dim finiteDim) bool {

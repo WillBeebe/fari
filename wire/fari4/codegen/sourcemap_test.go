@@ -10,7 +10,7 @@ import (
 )
 
 func TestVLQRoundTrip(t *testing.T) {
-	vals := []int{0, 1, -1, 15, -15, 16, -16, 31, -31, 32, -32, 1024, -1024, 1<<20, -(1 << 20), 1<<30 - 1}
+	vals := []int{0, 1, -1, 15, -15, 16, -16, 31, -31, 32, -32, 1024, -1024, 1 << 20, -(1 << 20), 1<<30 - 1}
 	for _, v := range vals {
 		var b strings.Builder
 		encodeVLQ(&b, v)

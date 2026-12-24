@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/internal/targetpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
@@ -306,6 +307,11 @@ func exprTypeOf(expr spec.ExprIR) spec.Type {
 }
 
 func isPositionalFieldName(name string) bool {
+	if len(name) >= 2 && len(name) <= 1024 {
+		if ok, err := codegenw5.TryIsPositionalFieldName([]byte(name)); err == nil {
+			return ok
+		}
+	}
 	if len(name) < 2 || name[0] != '_' {
 		return false
 	}

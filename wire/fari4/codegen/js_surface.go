@@ -96,11 +96,11 @@ type jsSurfEmitter struct {
 	records map[string]spec.RecordDefIR
 	tables  map[string]string
 
-	loop           string
-	loopOrdinal    int
-	matchBindings  map[string]string
-	ordinal        int
-	slotsSeq       int
+	loop          string
+	loopOrdinal   int
+	matchBindings map[string]string
+	ordinal       int
+	slotsSeq      int
 
 	body    bytes.Buffer
 	dts     bytes.Buffer

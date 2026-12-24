@@ -5,130 +5,42 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
-// swiftLibKeywords lists Swift 6 keywords that must be backtick-escaped when
-// emitted as identifiers in generated Swift source.
-var swiftLibKeywords = map[string]bool{
-	"Any":             true,
-	"Protocol":        true,
-	"Self":            true,
-	"Type":            true,
-	"actor":           true,
-	"any":             true,
-	"as":              true,
-	"associatedtype":  true,
-	"async":           true,
-	"await":           true,
-	"borrowing":       true,
-	"break":           true,
-	"case":            true,
-	"catch":           true,
-	"class":           true,
-	"consuming":       true,
-	"continue":        true,
-	"default":         true,
-	"defer":           true,
-	"deinit":          true,
-	"do":              true,
-	"else":            true,
-	"enum":            true,
-	"extension":       true,
-	"fallthrough":     true,
-	"false":           true,
-	"fileprivate":     true,
-	"for":             true,
-	"func":            true,
-	"guard":           true,
-	"if":              true,
-	"import":          true,
-	"in":              true,
-	"init":            true,
-	"inout":           true,
-	"internal":        true,
-	"is":              true,
-	"isolated":        true,
-	"let":             true,
-	"nil":             true,
-	"nonisolated":     true,
-	"open":            true,
-	"operator":        true,
-	"package":         true,
-	"precedencegroup": true,
-	"private":         true,
-	"protocol":        true,
-	"public":          true,
-	"repeat":          true,
-	"rethrows":        true,
-	"return":          true,
-	"self":            true,
-	"sending":         true,
-	"some":            true,
-	"static":          true,
-	"struct":          true,
-	"subscript":       true,
-	"super":           true,
-	"switch":          true,
-	"throw":           true,
-	"throws":          true,
-	"true":            true,
-	"try":             true,
-	"typealias":       true,
-	"var":             true,
-	"where":           true,
-	"while":           true,
+func swiftLibIsKeyword(s string) bool {
+	if len(s) > 16 || !w5ValidUTF8Cap(s, 1024) {
+		return false
+	}
+	ok, err := codegenw5.TryIsSwiftKeyword(s)
+	return err == nil && ok
 }
 
-// swiftLibUnbacktickableKeywords lists Swift reserved tokens that cannot be
-// reliably used as member/type identifiers even when wrapped in backticks.
-var swiftLibUnbacktickableKeywords = map[string]bool{
-	"Protocol":  true,
-	"Self":      true,
-	"Type":      true,
-	"_":         true,
-	"deinit":    true,
-	"init":      true,
-	"self":      true,
-	"subscript": true,
-	"super":     true,
-}
-
-// swiftLibForbiddenNamespaces lists names rejected for SwiftOptions.Namespace
-// because they collide with Swift/Foundation standard types or reserved words.
-var swiftLibForbiddenNamespaces = map[string]bool{
-	"Any":        true,
-	"Array":      true,
-	"Bool":       true,
-	"Codable":    true,
-	"Data":       true,
-	"Dictionary": true,
-	"Double":     true,
-	"Equatable":  true,
-	"Error":      true,
-	"FariError":  true,
-	"Foundation": true,
-	"Hashable":   true,
-	"Int":        true,
-	"Protocol":   true,
-	"Self":       true,
-	"Sendable":   true,
-	"String":     true,
-	"Swift":      true,
-	"Type":       true,
-	"UInt16":     true,
-	"UInt64":     true,
-	"UInt8":      true,
-	"Void":       true,
-	"_":          true,
+func swiftLibIsUnbacktickable(s string) bool {
+	if len(s) > 16 || !w5ValidUTF8Cap(s, 1024) {
+		return false
+	}
+	ok, err := codegenw5.TryIsSwiftUnbacktickable(s)
+	return err == nil && ok
 }
 
 func swiftLibValidNamespace(ns string) bool {
+	if w5ValidUTF8Cap(ns, 1024) {
+		if ok, err := codegenw5.TrySwiftValidNamespace(ns); err == nil {
+			return ok
+		}
+	}
 	if ns == "" {
 		return true
 	}
-	if swiftLibKeywords[ns] || swiftLibForbiddenNamespaces[ns] {
+	if swiftLibIsKeyword(ns) {
 		return false
+	}
+	if w5ValidUTF8Cap(ns, 1024) {
+		if bad, err := codegenw5.TryIsSwiftForbiddenNs(ns); err == nil && bad {
+			return false
+		}
 	}
 	for i, r := range ns {
 		if i == 0 {
@@ -149,15 +61,7 @@ func swiftLibIsTypeKind(k spec.Kind) bool {
 }
 
 func swiftLibIsPositionalFieldName(name string) bool {
-	if len(name) < 2 || name[0] != '_' {
-		return false
-	}
-	for i := 1; i < len(name); i++ {
-		if name[i] < '0' || name[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return isPositionalFieldName(name)
 }
 
 func swiftLibVariantFieldName(f spec.FieldIR, idx int) string {
@@ -172,6 +76,11 @@ func swiftLibVariantFieldIsPositional(f spec.FieldIR) bool {
 }
 
 func swiftLibSanitizeRunes(s string) (string, bool) {
+	if w5ValidUTF8Cap(s, 1024) {
+		if res, err := codegenw5.TrySwiftSanitizeRunes(s); err == nil && res.Ok {
+			return string(res.Out), res.Changed
+		}
+	}
 	var b strings.Builder
 	changed := false
 	for _, r := range s {
@@ -186,13 +95,18 @@ func swiftLibSanitizeRunes(s string) (string, bool) {
 }
 
 func swiftLibEscapeIdent(raw string) string {
+	if w5ValidUTF8Cap(raw, 1024) {
+		if res, err := codegenw5.TrySwiftEscapeIdent(raw); err == nil && res.Ok {
+			return res.Val
+		}
+	}
 	if raw == "" {
 		return "f4Value"
 	}
-	if swiftLibUnbacktickableKeywords[raw] {
+	if swiftLibIsUnbacktickable(raw) {
 		return "f4_" + raw
 	}
-	if swiftLibKeywords[raw] {
+	if swiftLibIsKeyword(raw) {
 		return "`" + raw + "`"
 	}
 	return raw
@@ -225,7 +139,7 @@ func swiftLibRawTypeIdent(s string) string {
 	if res == "" || swiftLibStartsWithDigit(res) || changed {
 		return "F4_" + res
 	}
-	if swiftLibUnbacktickableKeywords[res] {
+	if swiftLibIsUnbacktickable(res) {
 		return "F4_" + res
 	}
 	return res
@@ -234,7 +148,7 @@ func swiftLibRawTypeIdent(s string) string {
 // swiftLibTypeIdent converts a Fari type/nominal name into a valid Swift type identifier.
 func swiftLibTypeIdent(s string) string {
 	raw := swiftLibRawTypeIdent(s)
-	if swiftLibKeywords[raw] {
+	if swiftLibIsKeyword(raw) {
 		return "`" + raw + "`"
 	}
 	return raw
@@ -267,7 +181,7 @@ func swiftLibRawLowerIdent(s string) string {
 	if res == "" || res == "_" || swiftLibStartsWithDigit(res) || changed {
 		return "f4_" + res
 	}
-	if swiftLibUnbacktickableKeywords[res] {
+	if swiftLibIsUnbacktickable(res) {
 		return "f4_" + res
 	}
 	return res
@@ -281,6 +195,11 @@ func swiftLibLowerIdent(s string) string {
 
 // swiftLibCodingKeyIdent builds a collision-free Swift enum case name for CodingKeys.
 func swiftLibCodingKeyIdent(jsonKey string) string {
+	if w5ValidUTF8Cap(jsonKey, 1024) {
+		if res, err := codegenw5.TrySwiftCodingKeyIdent(jsonKey); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	clean, _ := swiftLibSanitizeRunes(jsonKey)
 	if clean == "" {
 		return "f4_key"
