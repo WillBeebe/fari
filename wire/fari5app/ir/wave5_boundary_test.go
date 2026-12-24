@@ -84,3 +84,52 @@ func TestWave5IRBoundaries(t *testing.T) {
 		t.Fatalf("TryCheckEffectDeclRules = (%+v, %v), want BackoffInverted=true UnsafeRetry=true", chk, err)
 	}
 }
+
+func TestWave5DiagLessNegativeOffsets(t *testing.T) {
+	// Negative start offset must sort before zero/positive offset (no uint64 wrap).
+	a := &ir.Diag{Code: ir.ErrType, Message: "neg-start", Span: ir.Span{File: "a.fari", Start: ir.Pos{Offset: -1}}}
+	b := &ir.Diag{Code: ir.ErrType, Message: "zero-start", Span: ir.Span{File: "a.fari", Start: ir.Pos{Offset: 0}}}
+	sorted := ir.DiagList{b, a}.Sort()
+	if len(sorted) != 2 || sorted[0] != a || sorted[1] != b {
+		t.Fatalf("Sort({b, a}) = [%v, %v], want [a(offset=-1), b(offset=0)]", sorted[0], sorted[1])
+	}
+	if primary := (ir.DiagList{a, b}).Primary(); primary != a {
+		t.Fatalf("Primary({a, b}) = %v, want a(offset=-1)", primary)
+	}
+	if primary := (ir.DiagList{b, a}).Primary(); primary != a {
+		t.Fatalf("Primary({b, a}) = %v, want a(offset=-1)", primary)
+	}
+
+	// Negative end offset tie-breaker when start offsets are equal.
+	e1 := &ir.Diag{Code: ir.ErrType, Message: "neg-end", Span: ir.Span{File: "a.fari", Start: ir.Pos{Offset: -5}, End: ir.Pos{Offset: -2}}}
+	e2 := &ir.Diag{Code: ir.ErrType, Message: "zero-end", Span: ir.Span{File: "a.fari", Start: ir.Pos{Offset: -5}, End: ir.Pos{Offset: 0}}}
+	sortedEnd := ir.DiagList{e2, e1}.Sort()
+	if len(sortedEnd) != 2 || sortedEnd[0] != e1 || sortedEnd[1] != e2 {
+		t.Fatalf("Sort({e2, e1}) = [%v, %v], want [e1(end=-2), e2(end=0)]", sortedEnd[0], sortedEnd[1])
+	}
+	if primary := (ir.DiagList{e2, e1}).Primary(); primary != e1 {
+		t.Fatalf("Primary({e2, e1}) = %v, want e1(end=-2)", primary)
+	}
+
+	// Direct boundary check on TryDiagLessOrder with signed Int64 extremes.
+	if less, err := irw5.TryDiagLessOrder(irw5.DiagLessInput{
+		Pa: 2, Pb: 2, AStart: math.MinInt64, BStart: -1,
+	}); err != nil || !less {
+		t.Fatalf("TryDiagLessOrder(MinInt64 < -1) = (%v, %v), want (true, nil)", less, err)
+	}
+	if less, err := irw5.TryDiagLessOrder(irw5.DiagLessInput{
+		Pa: 2, Pb: 2, AStart: -1, BStart: 0,
+	}); err != nil || !less {
+		t.Fatalf("TryDiagLessOrder(-1 < 0) = (%v, %v), want (true, nil)", less, err)
+	}
+	if less, err := irw5.TryDiagLessOrder(irw5.DiagLessInput{
+		Pa: 2, Pb: 2, AStart: 0, BStart: -1,
+	}); err != nil || less {
+		t.Fatalf("TryDiagLessOrder(0 < -1) = (%v, %v), want (false, nil)", less, err)
+	}
+	if less, err := irw5.TryDiagLessOrder(irw5.DiagLessInput{
+		Pa: 2, Pb: 2, AStart: -5, BStart: -5, AEnd: -2, BEnd: 0,
+	}); err != nil || !less {
+		t.Fatalf("TryDiagLessOrder(end -2 < 0) = (%v, %v), want (true, nil)", less, err)
+	}
+}

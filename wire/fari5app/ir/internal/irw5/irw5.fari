@@ -34,10 +34,10 @@ export record DiagLessInput
     pa: UInt16
     pb: UInt16
     file_cmp: Int8
-    a_start: UInt64
-    b_start: UInt64
-    a_end: UInt64
-    b_end: UInt64
+    a_start: Int64
+    b_start: Int64
+    a_end: Int64
+    b_end: Int64
     target_cmp: Int8
     msg_cmp: Int8
 end
