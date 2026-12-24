@@ -44,7 +44,12 @@ func TestWave5AssessBoundaries(t *testing.T) {
 		if !ok || got != hexLo {
 			t.Fatalf("normalizeDigest >256B padded = (%q, %v), want (%q, true)", got, ok, hexLo)
 		}
-		// Zero digest, short, invalid hex, invalid UTF-8 must be rejected.
+		paddedOuterOnly := strings.Repeat(" ", 200) + "SHA256:" + hexUp + strings.Repeat(" ", 200)
+		got, ok = normalizeDigest(paddedOuterOnly)
+		if !ok || got != hexLo {
+			t.Fatalf("normalizeDigest >256B outer-padded = (%q, %v), want (%q, true)", got, ok, hexLo)
+		}
+		// Zero digest, short, invalid hex, invalid UTF-8, and double-prefixed (>256B and <=256B) must be rejected.
 		for _, bad := range []string{
 			strings.Repeat("0", 64),
 			"sha256:" + strings.Repeat("0", 64),
@@ -52,6 +57,12 @@ func TestWave5AssessBoundaries(t *testing.T) {
 			strings.Repeat("a", 65),
 			strings.Repeat("g", 64),
 			string([]byte{0xff}) + hexLo,
+			"sha256:sha256:" + strings.Repeat("a", 64),
+			strings.Repeat(" ", 200) + "sha256:sha256:" + strings.Repeat("a", 64),
+			"sha256:" + strings.Repeat(" ", 260) + "sha256:" + strings.Repeat("a", 64),
+			"sha256:" + strings.Repeat(" ", 260) + "sha256:" + strings.Repeat("a", 57),
+			"sha256:" + strings.Repeat(" ", 260) + strings.Repeat("0", 64),
+			strings.Repeat("a", 300),
 		} {
 			if _, ok := normalizeDigest(bad); ok {
 				t.Fatalf("normalizeDigest(%q) unexpectedly accepted", bad)
@@ -101,6 +112,33 @@ func TestWave5AssessBoundaries(t *testing.T) {
 		if sp, ok := classifyGoImportSelector(badUTF8Pkg, "Open", 4, 4); !ok || sp.Tag != "host_db_sql" {
 			t.Fatalf("invalid UTF-8 sqlite pkg mismatch: %+v %v", sp, ok)
 		}
+		// Oversized (>256B) and invalid-UTF-8 selectors on known stdlib packages must match 5f8549f parity.
+		longSel := strings.Repeat("A", 257)
+		if sp, ok := classifyGoImportSelector("os", longSel, 1, 1); !ok || sp.Tag != "host_fs_io" || sp.Phase != PhaseNativeHost || !sp.NativeHost || sp.Detail != "os."+longSel+" filesystem responsibility" {
+			t.Fatalf("os.<257B> mismatch: %+v %v", sp, ok)
+		}
+		if sp, ok := classifyGoImportSelector("strings", longSel, 1, 1); !ok || sp.Tag != "f5_0_string_ops" || sp.Phase != PhaseP1 || sp.Detail != "strings."+longSel+" requires P1 string transforms" {
+			t.Fatalf("strings.<257B> mismatch: %+v %v", sp, ok)
+		}
+		if _, ok := classifyGoImportSelector("errors", longSel, 1, 1); ok {
+			t.Fatalf("errors.<257B> should be baseline eligible (matched=false)")
+		}
+		if _, ok := classifyGoImportSelector("path/filepath", longSel, 1, 1); ok {
+			t.Fatalf("path/filepath.<257B> should be baseline eligible (matched=false)")
+		}
+		if sp, ok := classifyGoImportSelector("fmt", "Print"+longSel, 2, 2); !ok || sp.Tag != "host_fs_io" || sp.Phase != PhaseNativeHost || !sp.NativeHost || sp.Detail != "fmt.Print"+longSel+" stdio/writer IO" {
+			t.Fatalf("fmt.Print<257B> mismatch: %+v %v", sp, ok)
+		}
+		if sp, ok := classifyGoImportSelector("fmt", "Sprintf"+longSel, 2, 2); !ok || sp.Tag != "unknown_external_dep" || sp.Phase != PhaseUnknown || !sp.Unknown || sp.Detail != "fmt.Sprintf"+longSel+" unmodeled formatting/IO" {
+			t.Fatalf("fmt.Sprintf<257B> mismatch: %+v %v", sp, ok)
+		}
+		badSel := "X" + string([]byte{0xff})
+		if sp, ok := classifyGoImportSelector("net/http", badSel, 3, 3); !ok || sp.Tag != "p4_service_route" || sp.Phase != PhaseP4 || sp.Detail != "http."+badSel+" route/handler modeling requires P4" {
+			t.Fatalf("net/http.<badUTF8> mismatch: %+v %v", sp, ok)
+		}
+		if sp, ok := classifyGoImportSelector("fmt", "Fscan"+badSel, 3, 3); !ok || sp.Tag != "host_fs_io" || sp.Phase != PhaseNativeHost || sp.Detail != "fmt.Fscan"+badSel+" stdio/writer IO" {
+			t.Fatalf("fmt.Fscan<badUTF8> mismatch: %+v %v", sp, ok)
+		}
 
 		if sp, ok := classifyJSImportedPackage("node:fs/promises", 5); !ok || sp.Tag != "host_fs_io" {
 			t.Fatalf("node:fs/promises mismatch: %+v %v", sp, ok)
@@ -114,6 +152,32 @@ func TestWave5AssessBoundaries(t *testing.T) {
 		longNode := "node:crypto/" + strings.Repeat("z", 520)
 		if sp, ok := classifyJSImportedPackage(longNode, 7); !ok || sp.Tag != "host_crypto" || !strings.HasSuffix(sp.Detail, longNode) {
 			t.Fatalf("long node:crypto pkg mismatch: %+v %v", sp, ok)
+		}
+		// Oversized (>512B) and invalid-UTF-8 JS imports with react/preact/lit/empty roots must not hit exact exemptions.
+		for _, tc := range []struct {
+			pkg        string
+			wantDetail string
+		}{
+			{"react/" + strings.Repeat("x", 520), "unassessed JS/TS package import: "},
+			{"preact/" + strings.Repeat("x", 520), "unassessed JS/TS package import: "},
+			{"lit/" + strings.Repeat("x", 520), "unassessed JS/TS package import: "},
+			{"/" + strings.Repeat("x", 520), "unassessed JS/TS package import: "},
+			{"node:/" + strings.Repeat("x", 520), "unmodeled Node built-in import: "},
+			{"node:react/" + strings.Repeat("x", 520), "unmodeled Node built-in import: "},
+			{"@scope/pkg/" + strings.Repeat("x", 520), "unassessed JS/TS package import: "},
+			{"react/" + string([]byte{0xff}), "unassessed JS/TS package import: "},
+			{"/" + string([]byte{0xff}), "unassessed JS/TS package import: "},
+		} {
+			sp, ok := classifyJSImportedPackage(tc.pkg, 8)
+			if !ok || sp.Tag != "unknown_external_dep" || sp.Phase != PhaseUnknown || !sp.Unknown || sp.Detail != tc.wantDetail+tc.pkg {
+				t.Fatalf("classifyJSImportedPackage(%q) = (%+v, %v), want unknown_external_dep with detail prefix %q", tc.pkg, sp, ok, tc.wantDetail)
+			}
+		}
+		if _, ok := classifyJSImportedPackage("./"+strings.Repeat("x", 520), 9); ok {
+			t.Fatalf("long relative ./ import should return matched=false")
+		}
+		if sp, ok := classifyJSImportedPackage("node:fs/"+string([]byte{0xff}), 9); !ok || sp.Tag != "host_fs_io" || sp.Phase != PhaseNativeHost {
+			t.Fatalf("node:fs/<badUTF8> mismatch: %+v %v", sp, ok)
 		}
 	})
 

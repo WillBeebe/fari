@@ -908,7 +908,7 @@ func classifyJSImportedPackage(pkg string, ln int) (BlockerSpan, bool) {
 		isNode := strings.HasPrefix(pkg, "node:")
 		core := strings.TrimPrefix(pkg, "node:")
 		root := strings.Split(core, "/")[0]
-		if len(root) <= 64 && utf8.ValidString(root) {
+		if root != "" && len(root) <= 64 && utf8.ValidString(root) && (isNode || (root != "react" && root != "preact" && root != "lit")) {
 			probe := root
 			if isNode {
 				probe = "node:" + root

@@ -1122,19 +1122,24 @@ var goImportPkgSuffix = map[string]string{
 }
 
 func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan, bool) {
-	if len(pkgPath) > 512 || len(sel) > 256 || !utf8.ValidString(pkgPath) || !utf8.ValidString(sel) {
+	if len(pkgPath) > 512 || !utf8.ValidString(pkgPath) {
 		if strings.HasPrefix(pkgPath, "crypto/") || pkgPath == "crypto" {
 			return BlockerSpan{Tag: "host_crypto", StartLine: start, EndLine: end, Phase: PhaseNativeHost, NativeHost: true, Detail: pkgPath + "." + sel}, true
 		}
 		if strings.Contains(pkgPath, "sqlite") || strings.Contains(pkgPath, "postgres") || strings.Contains(pkgPath, "pgx") || strings.Contains(pkgPath, "mysql") {
 			return BlockerSpan{Tag: "host_db_sql", StartLine: start, EndLine: end, Phase: PhaseNativeHost, NativeHost: true, Detail: pkgPath + "." + sel}, true
 		}
-		if pkgPath == "fmt" && (strings.HasPrefix(sel, "Print") || strings.HasPrefix(sel, "Fprint") || strings.HasPrefix(sel, "Scan") || strings.HasPrefix(sel, "Fscan")) {
-			return BlockerSpan{Tag: "host_fs_io", StartLine: start, EndLine: end, Phase: PhaseNativeHost, NativeHost: true, Detail: "fmt." + sel + " stdio/writer IO"}, true
-		}
 		return BlockerSpan{Tag: "unknown_external_dep", StartLine: start, EndLine: end, Phase: PhaseUnknown, Unknown: true, Detail: pkgPath + "." + sel + " unassessed external/stdlib dependency"}, true
 	}
-	out, err := assessw5.TryClassifyGoImportSelector(pkgPath, sel)
+	selArg := sel
+	if len(sel) > 256 || !utf8.ValidString(sel) {
+		if pkgPath == "fmt" && (strings.HasPrefix(sel, "Print") || strings.HasPrefix(sel, "Fprint") || strings.HasPrefix(sel, "Scan") || strings.HasPrefix(sel, "Fscan")) {
+			selArg = "Print"
+		} else {
+			selArg = "__oversized__"
+		}
+	}
+	out, err := assessw5.TryClassifyGoImportSelector(pkgPath, selArg)
 	if err != nil {
 		panic(fmt.Sprintf("assessw5.TryClassifyGoImportSelector: %v", err))
 	}

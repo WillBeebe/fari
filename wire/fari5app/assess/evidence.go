@@ -29,11 +29,14 @@ func normalizeDigest(raw string) (string, bool) {
 	s := raw
 	if len(s) > 256 {
 		s = strings.TrimSpace(s)
-		if len(s) >= 7 && strings.EqualFold(s[:7], "sha256:") {
-			s = strings.TrimSpace(s[7:])
-		}
 		if len(s) > 256 {
-			return "", false
+			if len(s) < 7 || !strings.EqualFold(s[:7], "sha256:") {
+				return "", false
+			}
+			s = strings.TrimSpace(s[7:])
+			if len(s) != 64 || strings.EqualFold(s[:7], "sha256:") {
+				return "", false
+			}
 		}
 	}
 	out, err := assessw5.TryNormalizeSha256Digest(s)
