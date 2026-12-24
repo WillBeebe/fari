@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitpy/internal/emitpyw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -225,54 +226,30 @@ func pyTypeHint(prog *ir.Program, t *ir.Type) string {
 	if t == nil {
 		return "Unit"
 	}
-	switch t.Kind {
-	case ir.TypeUnit:
-		return "None"
-	case ir.TypeNever:
-		return "Never"
-	case ir.TypeBool:
-		return "bool"
-	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64,
-		ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
-		return string(t.Kind)
-	case ir.TypeFixed:
-		return "FariFixed"
-	case ir.TypeFloat64:
-		return "float"
-	case ir.TypeTimestamp:
-		return "FariTimestamp"
-	case ir.TypeDuration:
-		return "FariDuration"
-	case ir.TypeUtf8:
-		return "str"
-	case ir.TypeBytes:
-		return "bytes"
-	case ir.TypeSeq:
-		return fmt.Sprintf("list[%s]", pyTypeHint(prog, t.Elem))
-	case ir.TypeMap:
-		return fmt.Sprintf("FariMap[%s, %s]", pyTypeHint(prog, t.Key), pyTypeHint(prog, t.Elem))
-	case ir.TypeSet:
-		return fmt.Sprintf("FariSet[%s]", pyTypeHint(prog, t.Elem))
-	case ir.TypeQueue:
-		return fmt.Sprintf("FariQueue[%s]", pyTypeHint(prog, t.Elem))
-	case ir.TypePQueue:
-		prio := "None"
-		if t.Priority != nil {
-			prio = pyTypeHint(prog, t.Priority)
+	if prim, err := emitpyw5.TryPyPrimitiveType(string(t.Kind)); err == nil && prim.Some {
+		return prim.Val
+	}
+	if cp, err := emitpyw5.TryPlanPyContainer(string(t.Kind)); err == nil {
+		switch cp.Mode.Tag {
+		case "PyContSingle":
+			return cp.Prefix + pyTypeHint(prog, t.Elem) + cp.Suffix
+		case "PyContPair":
+			first := t.Key
+			second := t.Elem
+			if t.Kind == ir.TypeResult {
+				first = t.Elem
+				second = t.Err
+			}
+			return cp.Prefix + pyTypeHint(prog, first) + cp.Sep + pyTypeHint(prog, second) + cp.Suffix
+		case "PyContPQueue":
+			prio := cp.DefaultSecond
+			if t.Priority != nil {
+				prio = pyTypeHint(prog, t.Priority)
+			}
+			return cp.Prefix + pyTypeHint(prog, t.Elem) + cp.Sep + prio + cp.Suffix
 		}
-		return fmt.Sprintf("FariPQueue[%s, %s]", pyTypeHint(prog, t.Elem), prio)
-	case ir.TypeArena:
-		return fmt.Sprintf("FariArena[%s]", pyTypeHint(prog, t.Elem))
-	case ir.TypeRef:
-		return fmt.Sprintf("FariRef[%s]", pyTypeHint(prog, t.Elem))
-	case ir.TypeOption:
-		return fmt.Sprintf("Option[%s]", pyTypeHint(prog, t.Elem))
-	case ir.TypeResult:
-		return fmt.Sprintf("Result[%s, %s]", pyTypeHint(prog, t.Elem), pyTypeHint(prog, t.Err))
-	case ir.TypeJsonValue:
-		return "FariJsonValue"
-	case ir.TypeJsonPresence:
-		return fmt.Sprintf("FariJsonPresence[%s]", pyTypeHint(prog, t.Elem))
+	}
+	switch t.Kind {
 	case ir.TypeTuple:
 		if len(t.Elems) == 0 {
 			return "tuple[()]"
@@ -299,8 +276,6 @@ func pyTypeHint(prog *ir.Program, t *ir.Type) string {
 			return t.Name
 		}
 		return "Any"
-	case ir.TypeClosure:
-		return "FariClosure"
 	default:
 		return "Any"
 	}

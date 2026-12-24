@@ -6,8 +6,10 @@ import (
 	"regexp/syntax"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitpy/internal/emitpyw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -87,20 +89,19 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 			outMin, outMax = okRT.Min, okRT.Max
 		}
 	}
-	switch e.StringOp {
-	case ir.StrByteLen:
-		return fmt.Sprintf("_fari_str_byte_len(%s)", tgt)
-	case ir.StrScalarLen:
-		return fmt.Sprintf("_fari_str_scalar_len(%s)", tgt)
-	case ir.StrByteAt:
-		return fmt.Sprintf("_fari_str_byte_at(%s, %s, %s, %s)", tgt, argAt(1), pyQuote(outMode), errVal)
-	case ir.StrScalarAt:
-		return fmt.Sprintf("_fari_str_scalar_at(%s, %s, %s, %s)", tgt, argAt(1), pyQuote(outMode), errVal)
-	case ir.StrByteSlice:
-		return fmt.Sprintf("_fari_str_byte_slice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
-	case ir.StrScalarSlice:
-		return fmt.Sprintf("_fari_str_scalar_slice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
-	case ir.StrSplit:
+	plan, err := emitpyw5.TryPlanPyStringOp(string(e.StringOp))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "string op %q is not supported by Python", e.StringOp).WithTarget(string(caps.TargetPython)))
+		return "None"
+	}
+	switch plan.Action.Tag {
+	case "StrOpUnary1":
+		return fmt.Sprintf("%s(%s)", plan.Helper, tgt)
+	case "StrOpAt":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, tgt, argAt(1), pyQuote(outMode), errVal)
+	case "StrOpSlice":
+		return fmt.Sprintf("%s(%s, %s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
+	case "StrOpSplit":
 		var elMax uint64
 		if okRT != nil && okRT.Kind == ir.TypeSeq && okRT.Elem != nil {
 			if el := sc.em.resolveType(okRT.Elem); el != nil {
@@ -110,24 +111,18 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 		if e.Capacity > 0 && (outMax == 0 || e.Capacity < outMax) {
 			outMax = e.Capacity
 		}
-		return fmt.Sprintf("_fari_str_split(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMax, elMax, pyQuote(outMode), errVal)
-	case ir.StrJoin:
-		return fmt.Sprintf("_fari_str_join(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
-	case ir.StrContains:
+		return fmt.Sprintf("%s(%s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), outMax, elMax, pyQuote(outMode), errVal)
+	case "StrOpJoin", "StrOpConcat":
+		return fmt.Sprintf("%s(%s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
+	case "StrOpContains":
 		return fmt.Sprintf("(%s in %s)", argAt(1), tgt)
-	case ir.StrStartsWith:
-		return fmt.Sprintf("%s.startswith(%s)", tgt, argAt(1))
-	case ir.StrEndsWith:
-		return fmt.Sprintf("%s.endswith(%s)", tgt, argAt(1))
-	case ir.StrTrim:
-		return fmt.Sprintf("_fari_str_trim(%s, %d, %s, %s)", tgt, outMax, pyQuote(outMode), errVal)
-	case ir.StrToBytes:
-		return fmt.Sprintf("_fari_utf8_encode(%s)", tgt)
-	case ir.StrFromBytes:
-		return fmt.Sprintf("_fari_str_from_bytes(%s, %d, %d, %s)", tgt, outMin, outMax, errVal)
-	case ir.StrConcat:
-		return fmt.Sprintf("_fari_str_concat(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
-	case ir.StrEq:
+	case "StrOpMethod1":
+		return fmt.Sprintf("%s.%s(%s)", tgt, plan.Helper, argAt(1))
+	case "StrOpTrim":
+		return fmt.Sprintf("%s(%s, %d, %s, %s)", plan.Helper, tgt, outMax, pyQuote(outMode), errVal)
+	case "StrOpFromBytes":
+		return fmt.Sprintf("%s(%s, %d, %d, %s)", plan.Helper, tgt, outMin, outMax, errVal)
+	case "StrOpEq":
 		return fmt.Sprintf("(%s == %s)", tgt, argAt(1))
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "string op %q is not supported by Python", e.StringOp).WithTarget(string(caps.TargetPython)))
@@ -171,21 +166,26 @@ func (sc *fnScope) emitBytesOp(e *ir.Expr, targetType *ir.Type) string {
 			outMin, outMax = targetType.Min, targetType.Max
 		}
 	}
-	switch e.BytesOp {
-	case ir.BytesLen:
-		return fmt.Sprintf("len(%s)", tgt)
-	case ir.BytesAt:
-		return fmt.Sprintf("_fari_bytes_at(%s, %s, %s, %s)", tgt, argAt(1), pyQuote(outMode), errVal)
-	case ir.BytesSlice:
-		return fmt.Sprintf("_fari_bytes_slice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
-	case ir.BytesConcat:
-		return fmt.Sprintf("_fari_bytes_concat(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
-	case ir.BytesEq:
+	plan, err := emitpyw5.TryPlanPyBytesOp(string(e.BytesOp))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bytes op %q is not supported by Python", e.BytesOp).WithTarget(string(caps.TargetPython)))
+		return "None"
+	}
+	switch plan.Action.Tag {
+	case "BytesOpLen":
+		return fmt.Sprintf("%s(%s)", plan.Helper, tgt)
+	case "BytesOpAt":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, tgt, argAt(1), pyQuote(outMode), errVal)
+	case "BytesOpSlice":
+		return fmt.Sprintf("%s(%s, %s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), argAt(2), outMin, outMax, pyQuote(outMode), errVal)
+	case "BytesOpConcat":
+		return fmt.Sprintf("%s(%s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), outMin, outMax, pyQuote(outMode), errVal)
+	case "BytesOpEq":
 		return fmt.Sprintf("(%s == %s)", tgt, argAt(1))
-	case ir.BytesHexEncode:
-		return fmt.Sprintf("_fari_bytes_hex_encode(%s, %d, %d, %s, %s)", tgt, outMin, outMax, pyQuote(outMode), errVal)
-	case ir.BytesHexDecode:
-		return fmt.Sprintf("_fari_bytes_hex_decode(%s, %d, %d, %s)", tgt, outMin, outMax, errVal)
+	case "BytesOpHexEncode":
+		return fmt.Sprintf("%s(%s, %d, %d, %s, %s)", plan.Helper, tgt, outMin, outMax, pyQuote(outMode), errVal)
+	case "BytesOpHexDecode":
+		return fmt.Sprintf("%s(%s, %d, %d, %s)", plan.Helper, tgt, outMin, outMax, errVal)
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bytes op %q is not supported by Python", e.BytesOp).WithTarget(string(caps.TargetPython)))
 	return "None"
@@ -288,58 +288,33 @@ func (sc *fnScope) emitTimeOp(e *ir.Expr, targetType *ir.Type) string {
 			args[i] = sc.emitExpr(a, nil)
 		}
 	}
-	switch e.TimeOp {
-	case ir.TimeAdd:
-		return fmt.Sprintf("_fari_time_add(%s, %s)", args[0], args[1])
-	case ir.TimeSub:
-		return fmt.Sprintf("_fari_time_sub(%s, %s)", args[0], args[1])
-	case ir.TimeDiff:
-		u := e.TimeUnit
-		if u == "" && targetType != nil {
-			u = targetType.Unit
+	tKind, tUnit := "", ""
+	if targetType != nil {
+		tKind = string(targetType.Kind)
+		tUnit = string(targetType.Unit)
+	}
+	plan, err := emitpyw5.TryPlanPyTimeOp(string(e.TimeOp), string(e.TimeUnit), tKind, tUnit)
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "time op %q is not supported by Python", e.TimeOp).WithTarget(string(caps.TargetPython)))
+		return "None"
+	}
+	switch plan.Action.Tag {
+	case "TimeOpBin2":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, args[0], args[1])
+	case "TimeOpDiff":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, args[0], args[1], pyQuote(plan.Unit))
+	case "TimeOpUnary1":
+		return fmt.Sprintf("%s(%s)", plan.Helper, args[0])
+	case "TimeOpFromUnixMS":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, args[0], pyQuote(plan.Unit))
+	case "TimeOpDurToUnit":
+		unitPy := fmt.Sprintf("(%s or %s.unit)", pyQuote(plan.Unit), args[0])
+		if plan.WantDuration {
+			return fmt.Sprintf("_fari_time_make(\"duration\", %s(%s.value, %s.unit, %s), %s)", plan.Helper, args[0], args[0], unitPy, unitPy)
 		}
-		return fmt.Sprintf("_fari_time_diff(%s, %s, %s)", args[0], args[1], pyQuote(string(u)))
-	case ir.TimeCompare:
-		return fmt.Sprintf("_fari_time_compare(%s, %s)", args[0], args[1])
-	case ir.TimeUnixMillis:
-		return fmt.Sprintf("_fari_time_unix_millis(%s)", args[0])
-	case ir.TimeFromUnixMS:
-		u := ir.TimeMS
-		if targetType != nil && targetType.Unit != "" {
-			u = targetType.Unit
-		}
-		return fmt.Sprintf("_fari_time_from_unix_millis(%s, %s)", args[0], pyQuote(string(u)))
-	case ir.DurationAdd:
-		return fmt.Sprintf("_fari_duration_add(%s, %s)", args[0], args[1])
-	case ir.DurationSub:
-		return fmt.Sprintf("_fari_duration_sub(%s, %s)", args[0], args[1])
-	case ir.DurationMul:
-		return fmt.Sprintf("_fari_duration_mul(%s, %s)", args[0], args[1])
-	case ir.DurationDiv:
-		return fmt.Sprintf("_fari_duration_div(%s, %s)", args[0], args[1])
-	case ir.DurationToUnit:
-		u := e.TimeUnit
-		if u == "" && targetType != nil && targetType.Kind == ir.TypeDuration {
-			u = targetType.Unit
-		}
-		unitPy := fmt.Sprintf("(%s or %s.unit)", pyQuote(string(u)), args[0])
-		if targetType != nil && targetType.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fari_time_make(\"duration\", _fari_scale_unit(%s.value, %s.unit, %s), %s)", args[0], args[0], unitPy, unitPy)
-		}
-		return fmt.Sprintf("_fari_scale_unit(%s.value, %s.unit, %s)", args[0], args[0], unitPy)
-	case ir.DurationFromUnit:
-		u := e.TimeUnit
-		if u == "" && targetType != nil && targetType.Unit != "" {
-			u = targetType.Unit
-		}
-		if u == "" {
-			u = ir.TimeMS
-		}
-		outU := u
-		if targetType != nil && targetType.Unit != "" {
-			outU = targetType.Unit
-		}
-		return fmt.Sprintf("_fari_time_make(\"duration\", _fari_scale_unit(_fari_as_int(\"Int64\", %s), %s, %s), %s)", args[0], pyQuote(string(u)), pyQuote(string(outU)), pyQuote(string(outU)))
+		return fmt.Sprintf("%s(%s.value, %s.unit, %s)", plan.Helper, args[0], args[0], unitPy)
+	case "TimeOpDurFromUnit":
+		return fmt.Sprintf("_fari_time_make(\"duration\", %s(_fari_as_int(\"Int64\", %s), %s, %s), %s)", plan.Helper, args[0], pyQuote(plan.Unit), pyQuote(plan.OutUnit), pyQuote(plan.OutUnit))
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "time op %q is not supported by Python", e.TimeOp).WithTarget(string(caps.TargetPython)))
 	return "None"
@@ -607,84 +582,97 @@ func translateRE2ToPy(pat string) (string, error) {
 	return b.String(), nil
 }
 
+var pyRe2OpMap = map[syntax.Op]emitpyw5.Re2Op{
+	syntax.OpNoMatch: emitpyw5.Re2Op_Re2NoMatch(), syntax.OpEmptyMatch: emitpyw5.Re2Op_Re2EmptyMatch(),
+	syntax.OpLiteral: emitpyw5.Re2Op_Re2Literal(), syntax.OpCharClass: emitpyw5.Re2Op_Re2CharClass(),
+	syntax.OpAnyCharNotNL: emitpyw5.Re2Op_Re2AnyCharNotNL(), syntax.OpAnyChar: emitpyw5.Re2Op_Re2AnyChar(),
+	syntax.OpBeginLine: emitpyw5.Re2Op_Re2BeginLine(), syntax.OpEndLine: emitpyw5.Re2Op_Re2EndLine(),
+	syntax.OpBeginText: emitpyw5.Re2Op_Re2BeginText(), syntax.OpEndText: emitpyw5.Re2Op_Re2EndText(),
+	syntax.OpWordBoundary: emitpyw5.Re2Op_Re2WordBoundary(), syntax.OpNoWordBoundary: emitpyw5.Re2Op_Re2NoWordBoundary(),
+	syntax.OpCapture: emitpyw5.Re2Op_Re2Capture(), syntax.OpStar: emitpyw5.Re2Op_Re2Star(),
+	syntax.OpPlus: emitpyw5.Re2Op_Re2Plus(), syntax.OpQuest: emitpyw5.Re2Op_Re2Quest(),
+	syntax.OpRepeat: emitpyw5.Re2Op_Re2Repeat(), syntax.OpConcat: emitpyw5.Re2Op_Re2Concat(),
+	syntax.OpAlternate: emitpyw5.Re2Op_Re2Alternate(),
+}
+
+func toF5PyRe2Op(op syntax.Op) emitpyw5.Re2Op {
+	if v, ok := pyRe2OpMap[op]; ok {
+		return v
+	}
+	return emitpyw5.Re2Op_Re2Other()
+}
+
 func isValidPyGroupName(name string) bool {
-	if name == "" {
+	if name == "" || !utf8.ValidString(name) {
 		return false
 	}
-	for i, r := range name {
-		if i == 0 {
-			if r != '_' && !unicode.IsLetter(r) {
+	if len(name) <= 256 {
+		if st, err := emitpyw5.TryClassifyPyGroupName(name); err == nil {
+			switch st.Tag {
+			case "IdentValid":
+				return true
+			case "IdentInvalid":
 				return false
+			case "IdentNeedsUnicode":
+				return checkPyUnicodeRunes(name)
 			}
-		} else if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			return false
 		}
 	}
-	return true
+	return checkPyUnicodeRunes(name)
 }
 
 func escapePyRegexRune(b *strings.Builder, r rune, inClass bool) {
-	if r < 0x20 || r >= 0x7f {
-		if r <= 0xff {
-			fmt.Fprintf(b, `\x%02x`, r)
-		} else if r <= 0xffff {
-			fmt.Fprintf(b, `\u%04x`, r)
-		} else {
-			fmt.Fprintf(b, `\U%08x`, r)
-		}
-		return
-	}
-	if inClass {
-		switch r {
-		case '\\', '-', ']', '[', '^':
+	if res, err := emitpyw5.TryEscapePyRegexRune(uint32(r), inClass); err == nil {
+		switch res.Kind.Tag {
+		case "EscLiteral":
+			b.WriteString(res.Text)
+		case "EscBackslashRune":
 			b.WriteByte('\\')
+			b.WriteRune(r)
+		default:
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
 		return
 	}
-	switch r {
-	case '\\', '^', '$', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|':
-		b.WriteByte('\\')
-	}
-	b.WriteRune(r)
+	fmt.Fprintf(b, `\U%08x`, r)
 }
 
 func writePyCharRange(b *strings.Builder, lo, hi rune) {
-	if lo > hi {
+	if lo < 0 || hi < 0 || lo > hi {
 		return
 	}
-	if lo <= 0xdfff && hi >= 0xd800 {
-		if lo < 0xd800 {
-			writePyCharRange(b, lo, 0xd7ff)
-		}
-		if hi > 0xdfff {
-			writePyCharRange(b, 0xe000, hi)
-		}
+	plan, err := emitpyw5.TrySplitPyCharRange(uint32(lo), uint32(hi))
+	if err != nil {
 		return
 	}
-	escapePyRegexRune(b, lo, true)
-	if hi > lo {
-		b.WriteByte('-')
-		escapePyRegexRune(b, hi, true)
+	emitSeg := func(s, e rune) {
+		escapePyRegexRune(b, s, true)
+		if e > s {
+			b.WriteByte('-')
+			escapePyRegexRune(b, e, true)
+		}
+	}
+	if plan.Count >= 1 {
+		emitSeg(rune(plan.Lo1), rune(plan.Hi1))
+	}
+	if plan.Count >= 2 {
+		emitSeg(rune(plan.Lo2), rune(plan.Hi2))
 	}
 }
 
 func needsPyQuantWrap(sub *syntax.Regexp) bool {
-	switch sub.Op {
-	case syntax.OpConcat, syntax.OpAlternate, syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:
-		return true
-	case syntax.OpLiteral:
-		return len(sub.Rune) != 1
+	if wrap, err := emitpyw5.TryNeedsPyQuantWrap(toF5PyRe2Op(sub.Op), uint64(len(sub.Rune))); err == nil {
+		return wrap
 	}
 	return false
 }
 
 func writeRE2AsPy(b *strings.Builder, re *syntax.Regexp, seenNames map[string]bool) error {
+	if tok, err := emitpyw5.TryRe2SimplePyToken(toF5PyRe2Op(re.Op)); err == nil && tok.Some {
+		b.WriteString(tok.Val)
+		return nil
+	}
 	switch re.Op {
-	case syntax.OpNoMatch:
-		b.WriteString(`[^\s\S]`)
-	case syntax.OpEmptyMatch:
-		b.WriteString(`(?:)`)
 	case syntax.OpLiteral:
 		if len(re.Rune) == 0 {
 			b.WriteString(`(?:)`)
@@ -718,22 +706,6 @@ func writeRE2AsPy(b *strings.Builder, re *syntax.Regexp, seenNames map[string]bo
 			writePyCharRange(b, re.Rune[i], re.Rune[i+1])
 		}
 		b.WriteByte(']')
-	case syntax.OpAnyCharNotNL:
-		b.WriteString(`[^\n]`)
-	case syntax.OpAnyChar:
-		b.WriteString(`[\s\S]`)
-	case syntax.OpBeginLine:
-		b.WriteString(`(?:\A|(?<=\n))`)
-	case syntax.OpEndLine:
-		b.WriteString(`(?:\Z|(?=\n))`)
-	case syntax.OpBeginText:
-		b.WriteString(`\A`)
-	case syntax.OpEndText:
-		b.WriteString(`\Z`)
-	case syntax.OpWordBoundary:
-		b.WriteString(`(?a:\b)`)
-	case syntax.OpNoWordBoundary:
-		b.WriteString(`(?a:\B)`)
 	case syntax.OpCapture:
 		if re.Name != "" {
 			if !isValidPyGroupName(re.Name) {

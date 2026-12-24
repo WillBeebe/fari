@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitjs/internal/emitjsw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -51,24 +52,17 @@ func (sc *fnScope) emitConst(e *ir.Expr, targetType *ir.Type) string {
 			lit = fmt.Sprintf("%v", e.FloatVal)
 		}
 		return fmt.Sprintf("_fariFloatGuard(%s, %s, %s)", lit, jsQuote(string(pol.NaN)), jsQuote(string(pol.Inf)))
-	case ir.ConstTimestamp:
-		u := e.TimeUnit
-		if u == "" && targetType != nil {
-			u = targetType.Unit
+	case ir.ConstTimestamp, ir.ConstDuration:
+		var fallback ir.TimeUnit
+		if targetType != nil {
+			fallback = targetType.Unit
 		}
-		if u == "" {
-			u = ir.TimeMS
+		u := resolveJSTimeUnit(e.TimeUnit, fallback)
+		tag := "timestamp"
+		if e.ConstKind == ir.ConstDuration {
+			tag = "duration"
 		}
-		return fmt.Sprintf("_fariTimeMake(\"timestamp\", %dn, %s)", e.IntVal, jsQuote(string(u)))
-	case ir.ConstDuration:
-		u := e.TimeUnit
-		if u == "" && targetType != nil {
-			u = targetType.Unit
-		}
-		if u == "" {
-			u = ir.TimeMS
-		}
-		return fmt.Sprintf("_fariTimeMake(\"duration\", %dn, %s)", e.IntVal, jsQuote(string(u)))
+		return fmt.Sprintf("_fariTimeMake(%q, %dn, %s)", tag, e.IntVal, jsQuote(string(u)))
 	case ir.ConstString:
 		return jsQuote(e.StrVal)
 	case ir.ConstBytes:
@@ -103,53 +97,37 @@ func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
 	if vt == nil {
 		vt = sc.em.resolveType(targetType)
 	}
-	pol := e.Overflow
-	if pol == "" {
-		pol = ir.OverflowChecked
+	vtKind := ""
+	if vt != nil {
+		vtKind = string(vt.Kind)
 	}
-	switch e.UnaryOp {
-	case ir.OpNot:
+	plan, err := emitjsw5.TryPlanJsUnary(string(e.UnaryOp), vtKind, string(e.Overflow))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "unary op %q is not supported by JS ESM", e.UnaryOp).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	}
+	switch plan.Action.Tag {
+	case "UnaryNot":
 		return fmt.Sprintf("(!(%s))", v)
-	case ir.OpBitNot:
-		if vt != nil && ir.IsInt(vt) {
-			return fmt.Sprintf("_fariBitNot(%s, %s)", jsQuote(string(vt.Kind)), v)
-		}
+	case "UnaryBitNot":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, jsQuote(vtKind), v)
+	case "UnaryFloatIsNaN":
+		return fmt.Sprintf("Number.isNaN(%s)", v)
+	case "UnaryFloatIsInf":
+		return fmt.Sprintf("(!Number.isNaN(%s) && !Number.isFinite(%s))", v, v)
+	case "UnaryFixedHelper", "UnaryDurationHelper":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, v, jsQuote(plan.Overflow))
+	case "UnaryFloatGuard":
+		return fmt.Sprintf("_fariFloatGuard(%s(%s), %s)", plan.Helper, v, sc.floatPolicyExpr(vt))
+	case "UnaryIntHelper":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, jsQuote(vtKind), v, jsQuote(plan.Overflow))
+	case "UnaryErrBitNot":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bit_not requires integer type on JS ESM").WithTarget(string(caps.TargetJSESM)))
 		return "undefined"
-	case ir.OpFloatIsNaN:
-		return fmt.Sprintf("Number.isNaN(%s)", v)
-	case ir.OpFloatIsInf:
-		return fmt.Sprintf("(!Number.isNaN(%s) && !Number.isFinite(%s))", v, v)
-	case ir.OpNeg:
-		if vt != nil && vt.Kind == ir.TypeFixed {
-			return fmt.Sprintf("_fariFixedNeg(%s, %s)", v, jsQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fariDurationNeg(%s, %s)", v, jsQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeFloat64 {
-			ft := sc.floatPolicyExpr(vt)
-			return fmt.Sprintf("_fariFloatGuard(-(%s), %s)", v, ft)
-		}
-		if vt != nil && ir.IsSignedInt(vt) {
-			return fmt.Sprintf("_fariIntNeg(%s, %s, %s)", jsQuote(string(vt.Kind)), v, jsQuote(string(pol)))
-		}
+	case "UnaryErrNeg":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "negation unsupported on type %v for JS ESM", vt).WithTarget(string(caps.TargetJSESM)))
 		return "undefined"
-	case ir.OpAbs:
-		if vt != nil && vt.Kind == ir.TypeFixed {
-			return fmt.Sprintf("_fariFixedAbs(%s, %s)", v, jsQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fariDurationAbs(%s, %s)", v, jsQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeFloat64 {
-			ft := sc.floatPolicyExpr(vt)
-			return fmt.Sprintf("_fariFloatGuard(Math.abs(%s), %s)", v, ft)
-		}
-		if vt != nil && ir.IsSignedInt(vt) {
-			return fmt.Sprintf("_fariIntAbs(%s, %s, %s)", jsQuote(string(vt.Kind)), v, jsQuote(string(pol)))
-		}
+	case "UnaryErrAbs":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "abs unsupported on type %v for JS ESM", vt).WithTarget(string(caps.TargetJSESM)))
 		return "undefined"
 	}
@@ -158,8 +136,29 @@ func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
 }
 
 func (em *emitter) effectiveFloatPolicy(vt *ir.Type) ir.Float64Policy {
+	allowF64 := em.prog != nil && em.prog.Profile.AllowFloat64
+	var pNan, pInf, pRnd string
+	if allowF64 {
+		pNan = string(em.prog.Profile.Float64.NaN)
+		pInf = string(em.prog.Profile.Float64.Inf)
+		pRnd = string(em.prog.Profile.Float64.Rounding)
+	}
+	hasType := vt != nil && vt.Kind == ir.TypeFloat64 && vt.Float != nil
+	var tNan, tInf, tRnd string
+	if hasType {
+		tNan = string(vt.Float.NaN)
+		tInf = string(vt.Float.Inf)
+		tRnd = string(vt.Float.Rounding)
+	}
+	if out, err := emitjsw5.TryResolveFloatPolicy(allowF64, pNan, pInf, pRnd, hasType, tNan, tInf, tRnd); err == nil {
+		return ir.Float64Policy{
+			NaN:      ir.NaNPolicy(out.Nan),
+			Inf:      ir.InfPolicy(out.Inf),
+			Rounding: ir.RoundingMode(out.Rounding),
+		}
+	}
 	pol := ir.DefaultFloat64Policy()
-	if em.prog != nil && em.prog.Profile.AllowFloat64 {
+	if allowF64 {
 		if em.prog.Profile.Float64.NaN != "" {
 			pol.NaN = em.prog.Profile.Float64.NaN
 		}
@@ -170,7 +169,7 @@ func (em *emitter) effectiveFloatPolicy(vt *ir.Type) ir.Float64Policy {
 			pol.Rounding = em.prog.Profile.Float64.Rounding
 		}
 	}
-	if vt != nil && vt.Kind == ir.TypeFloat64 && vt.Float != nil {
+	if hasType {
 		pol = *vt.Float
 	}
 	return pol
@@ -235,123 +234,62 @@ func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 	if cmpT == nil {
 		cmpT = rt
 	}
-	if cmpT != nil && cmpT.Kind == ir.TypeFloat64 {
-		polL := sc.em.effectiveFloatPolicy(lt)
-		polR := sc.em.effectiveFloatPolicy(rt)
-		nanPol := polL.NaN
-		if polL.NaN == ir.NaNAllow || polR.NaN == ir.NaNAllow {
-			nanPol = ir.NaNAllow
-		} else if polL.NaN == ir.NaNReject || polR.NaN == ir.NaNReject {
-			nanPol = ir.NaNReject
-		}
-		switch e.BinOp {
-		case ir.OpEq:
-			return fmt.Sprintf("_fariFloatRel(\"==\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
-		case ir.OpNe:
-			return fmt.Sprintf("_fariFloatRel(\"!=\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
-		case ir.OpLt:
-			return fmt.Sprintf("_fariFloatRel(\"<\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
-		case ir.OpLe:
-			return fmt.Sprintf("_fariFloatRel(\"<=\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
-		case ir.OpGt:
-			return fmt.Sprintf("_fariFloatRel(\">\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
-		case ir.OpGe:
-			return fmt.Sprintf("_fariFloatRel(\">=\", %s, %s, %s)", lv, rv, jsQuote(string(nanPol)))
-		}
+	cmpKind := ""
+	if cmpT != nil {
+		cmpKind = string(cmpT.Kind)
 	}
-	sch := sc.em.schemaRef(cmpT)
-	switch e.BinOp {
-	case ir.OpEq:
-		return fmt.Sprintf("_fariEqTyped(%s, %s, %s)", sch, lv, rv)
-	case ir.OpNe:
-		return fmt.Sprintf("!_fariEqTyped(%s, %s, %s)", sch, lv, rv)
-	case ir.OpLt:
-		return fmt.Sprintf("(_fariCmpTyped(%s, %s, %s) < 0)", sch, lv, rv)
-	case ir.OpLe:
-		return fmt.Sprintf("(_fariCmpTyped(%s, %s, %s) <= 0)", sch, lv, rv)
-	case ir.OpGt:
-		return fmt.Sprintf("(_fariCmpTyped(%s, %s, %s) > 0)", sch, lv, rv)
-	case ir.OpGe:
-		return fmt.Sprintf("(_fariCmpTyped(%s, %s, %s) >= 0)", sch, lv, rv)
+	numKind, typeRnd := "", ""
+	if numT != nil {
+		numKind = string(numT.Kind)
+		typeRnd = string(numT.Rounding)
 	}
-
-	pol := e.Overflow
-	if pol == "" {
-		pol = ir.OverflowChecked
-	}
-
-	if numT != nil && numT.Kind == ir.TypeFixed {
-		rnd := e.Rounding
-		if rnd == "" {
-			rnd = numT.Rounding
-		}
-		if rnd == "" {
-			rnd = ir.RoundHalfEven
-		}
-		switch e.BinOp {
-		case ir.OpAdd:
-			return fmt.Sprintf("_fariFixedAdd(%s, %s, %s, %s)", lv, rv, jsQuote(string(rnd)), jsQuote(string(pol)))
-		case ir.OpSub:
-			return fmt.Sprintf("_fariFixedSub(%s, %s, %s, %s)", lv, rv, jsQuote(string(rnd)), jsQuote(string(pol)))
-		case ir.OpMul:
-			return fmt.Sprintf("_fariFixedMul(%s, %s, %s, %s)", lv, rv, jsQuote(string(rnd)), jsQuote(string(pol)))
-		case ir.OpDiv:
-			return fmt.Sprintf("_fariFixedDiv(%s, %s, %s, %s)", lv, rv, jsQuote(string(rnd)), jsQuote(string(pol)))
-		case ir.OpMod:
-			return fmt.Sprintf("_fariFixedMod(%s, %s, %s)", lv, rv, jsQuote(string(pol)))
-		default:
-			sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Fixed for JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
-			return "undefined"
-		}
-	}
-
-	if numT != nil && numT.Kind == ir.TypeFloat64 {
-		ft := sc.floatPolicyExpr(numT)
-		switch e.BinOp {
-		case ir.OpAdd:
-			return fmt.Sprintf("_fariFloatGuard((%s) + (%s), %s)", lv, rv, ft)
-		case ir.OpSub:
-			return fmt.Sprintf("_fariFloatGuard((%s) - (%s), %s)", lv, rv, ft)
-		case ir.OpMul:
-			return fmt.Sprintf("_fariFloatGuard((%s) * (%s), %s)", lv, rv, ft)
-		case ir.OpDiv:
-			return fmt.Sprintf("_fariFloatDiv(%s, %s, %s)", lv, rv, ft)
-		default:
-			sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Float64 for JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
-			return "undefined"
-		}
-	}
-
-	if numT != nil && !ir.IsInt(numT) {
-		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on type %s for JS ESM", e.BinOp, numT.Kind).WithTarget(string(caps.TargetJSESM)))
+	plan, err := emitjsw5.TryPlanJsBinary(string(e.BinOp), cmpKind, numKind, numT != nil, string(e.Overflow), string(e.Rounding), typeRnd)
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q is not supported by JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
 		return "undefined"
 	}
-	if numT == nil {
-		numT = ir.TInt64()
-	}
-	ks := jsQuote(string(numT.Kind))
-	ps := jsQuote(string(pol))
-	switch e.BinOp {
-	case ir.OpAdd:
-		return fmt.Sprintf("_fariIntAdd(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpSub:
-		return fmt.Sprintf("_fariIntSub(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpMul:
-		return fmt.Sprintf("_fariIntMul(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpDiv:
-		return fmt.Sprintf("_fariIntDiv(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpMod:
-		return fmt.Sprintf("_fariIntMod(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpBitAnd:
-		return fmt.Sprintf("_fariBitAnd(%s, %s, %s)", ks, lv, rv)
-	case ir.OpBitOr:
-		return fmt.Sprintf("_fariBitOr(%s, %s, %s)", ks, lv, rv)
-	case ir.OpBitXor:
-		return fmt.Sprintf("_fariBitXor(%s, %s, %s)", ks, lv, rv)
-	case ir.OpShl:
-		return fmt.Sprintf("_fariBitShl(%s, %s, %s)", ks, lv, rv)
-	case ir.OpShr:
-		return fmt.Sprintf("_fariBitShr(%s, %s, %s)", ks, lv, rv)
+	switch plan.Action.Tag {
+	case "BinFloatRel":
+		polL := sc.em.effectiveFloatPolicy(lt)
+		polR := sc.em.effectiveFloatPolicy(rt)
+		nanPol, mErr := emitjsw5.TryMergeFloatNanPolicy(string(polL.NaN), string(polR.NaN))
+		if mErr != nil {
+			if polL.NaN == ir.NaNAllow || polR.NaN == ir.NaNAllow {
+				nanPol = string(ir.NaNAllow)
+			} else if polL.NaN == ir.NaNReject || polR.NaN == ir.NaNReject {
+				nanPol = string(ir.NaNReject)
+			} else {
+				nanPol = string(polL.NaN)
+			}
+		}
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, jsQuote(plan.OpSym), lv, rv, jsQuote(nanPol))
+	case "BinEqTyped":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, sc.em.schemaRef(cmpT), lv, rv)
+	case "BinNeTyped":
+		return fmt.Sprintf("!%s(%s, %s, %s)", plan.Helper, sc.em.schemaRef(cmpT), lv, rv)
+	case "BinCmpTyped":
+		return fmt.Sprintf("(%s(%s, %s, %s) %s 0)", plan.Helper, sc.em.schemaRef(cmpT), lv, rv, plan.OpSym)
+	case "BinFixedArith":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, lv, rv, jsQuote(plan.Rounding), jsQuote(plan.Overflow))
+	case "BinFixedMod":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, lv, rv, jsQuote(plan.Overflow))
+	case "BinFloatGuard":
+		return fmt.Sprintf("%s((%s) %s (%s), %s)", plan.Helper, lv, plan.OpSym, rv, sc.floatPolicyExpr(numT))
+	case "BinFloatDiv":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, lv, rv, sc.floatPolicyExpr(numT))
+	case "BinIntArith":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, jsQuote(plan.NumKind), lv, rv, jsQuote(plan.Overflow))
+	case "BinIntBit":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, jsQuote(plan.NumKind), lv, rv)
+	case "BinErrFixed":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Fixed for JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	case "BinErrFloat":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Float64 for JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	case "BinErrNonInt":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on type %s for JS ESM", e.BinOp, numT.Kind).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q is not supported by JS ESM", e.BinOp).WithTarget(string(caps.TargetJSESM)))
 	return "undefined"
@@ -366,17 +304,12 @@ func (sc *fnScope) emitCast(e *ir.Expr, targetType *ir.Type) string {
 	if dstT == nil {
 		return sc.emitExpr(e.Value, srcT)
 	}
-	pol := e.Overflow
-	if pol == "" {
-		pol = ir.OverflowChecked
+	pol := resolveJSOverflow(e.Overflow)
+	var dstRnd ir.RoundingMode
+	if dstT.Kind == ir.TypeFixed {
+		dstRnd = dstT.Rounding
 	}
-	rm := e.Rounding
-	if rm == "" && dstT.Kind == ir.TypeFixed && dstT.Rounding != "" {
-		rm = dstT.Rounding
-	}
-	if rm == "" {
-		rm = ir.RoundHalfEven
-	}
+	rm := resolveJSRounding(e.Rounding, dstRnd)
 	if dstT.Kind == ir.TypeResult {
 		val := sc.emitOperand(e.Value, srcT)
 		if sc.terminated {
@@ -410,18 +343,19 @@ func (sc *fnScope) convertValue(sp ir.Span, val string, srcT, dstT *ir.Type, pol
 	if dstT == nil {
 		return val
 	}
-	if ir.EqualType(srcT, dstT) {
-		return val
+	srcKind := ""
+	if srcT != nil {
+		srcKind = string(srcT.Kind)
 	}
-	if ir.IsNumeric(dstT) {
-		srcKind := ""
-		if srcT != nil {
-			srcKind = string(srcT.Kind)
-			if !ir.IsNumeric(srcT) {
-				sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cannot cast %s to %s on JS ESM", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetJSESM)))
-				return "undefined"
-			}
-		}
+	plan, err := emitjsw5.TryPlanJsCast(ir.EqualType(srcT, dstT), srcKind, srcT != nil, string(dstT.Kind), string(pol), string(rm), string(dstT.Rounding))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cast from %s to %s is not supported by JS ESM", srcKind, dstT.Kind).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	}
+	switch plan.Action.Tag {
+	case "CastIdentity":
+		return val
+	case "CastNumeric":
 		nanPol, infPol := "reject", "reject"
 		if dstT.Kind == ir.TypeFloat64 {
 			polF := sc.em.effectiveFloatPolicy(dstT)
@@ -429,77 +363,56 @@ func (sc *fnScope) convertValue(sp ir.Span, val string, srcT, dstT *ir.Type, pol
 		}
 		return fmt.Sprintf("_fariCastNumeric(%s, %s, %s, %d, %d, %s, %s, %s, %s)",
 			val, jsQuote(srcKind), jsQuote(string(dstT.Kind)),
-			dstT.Scale, dstT.Precision, jsQuote(string(rm)), jsQuote(string(pol)),
+			dstT.Scale, dstT.Precision, jsQuote(plan.Rounding), jsQuote(plan.Overflow),
 			jsQuote(nanPol), jsQuote(infPol))
-	}
-	if dstT.Kind == ir.TypeTimestamp && srcT != nil && srcT.Kind == ir.TypeTimestamp {
+	case "CastErrNonNumeric":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cannot cast %s to %s on JS ESM", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	case "CastTimestamp":
 		return fmt.Sprintf("_fariTimeMake(\"timestamp\", _fariScaleUnit(%s.value, %s.unit, %s), %s)", val, val, jsQuote(string(dstT.Unit)), jsQuote(string(dstT.Unit)))
-	}
-	if dstT.Kind == ir.TypeDuration && srcT != nil && srcT.Kind == ir.TypeDuration {
+	case "CastDuration":
 		return fmt.Sprintf("_fariTimeMake(\"duration\", _fariScaleUnit(%s.value, %s.unit, %s), %s)", val, val, jsQuote(string(dstT.Unit)), jsQuote(string(dstT.Unit)))
-	}
-	if dstT.Kind == ir.TypeSeq {
+	case "CastSeq":
 		tmp := sc.em.nextTemp("seqc")
 		sc.line("const %s = _fariValidate(%s, %s.slice(), \"cast\");", tmp, sc.em.schemaRef(dstT), val)
 		return tmp
-	}
-	if dstT.Kind == ir.TypeUtf8 || dstT.Kind == ir.TypeBytes {
-		return fmt.Sprintf("_fariValidate(%s, %s, \"cast\")", sc.em.schemaRef(dstT), val)
-	}
-	if srcT != nil && srcT.Kind != dstT.Kind {
+	case "CastErrMismatch":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cast from %s to %s is not supported by JS ESM", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetJSESM)))
 		return "undefined"
+	default:
+		return fmt.Sprintf("_fariValidate(%s, %s, \"cast\")", sc.em.schemaRef(dstT), val)
 	}
-	return fmt.Sprintf("_fariValidate(%s, %s, \"cast\")", sc.em.schemaRef(dstT), val)
 }
 
 func (sc *fnScope) defaultErrExpr(errT *ir.Type) string {
 	et := sc.em.resolveType(errT)
-	if et == nil || et.Kind == ir.TypeUnit {
-		return "null"
+	kind := ""
+	if et != nil {
+		kind = string(et.Kind)
 	}
-	switch et.Kind {
-	case ir.TypeBool:
-		return "false"
-	case ir.TypeInt64, ir.TypeUInt64:
-		return "1n"
-	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32:
-		return "1"
-	case ir.TypeFixed:
-		return fmt.Sprintf("_fariFixedMake(0n, %d, %d, \"checked\")", et.Scale, et.Precision)
-	case ir.TypeFloat64:
-		return "0"
-	case ir.TypeTimestamp:
-		u := et.Unit
-		if u == "" {
-			u = ir.TimeMS
-		}
-		return fmt.Sprintf("_fariTimeMake(\"timestamp\", 0n, %s)", jsQuote(string(u)))
-	case ir.TypeDuration:
-		u := et.Unit
-		if u == "" {
-			u = ir.TimeMS
-		}
-		return fmt.Sprintf("_fariTimeMake(\"duration\", 0n, %s)", jsQuote(string(u)))
-	case ir.TypeUtf8:
+	plan, err := emitjsw5.TryPlanJsDefaultErr(kind)
+	if err != nil {
 		return `"error"`
-	case ir.TypeBytes:
-		return `new Uint8Array([101, 114, 114])`
-	case ir.TypeSeq:
-		return "[]"
-	case ir.TypeOption:
-		return "_fariNone()"
-	case ir.TypeTuple:
+	}
+	switch plan.Action.Tag {
+	case "DefErrLiteral":
+		return plan.Literal
+	case "DefErrFixed":
+		return fmt.Sprintf("_fariFixedMake(0n, %d, %d, \"checked\")", et.Scale, et.Precision)
+	case "DefErrTimestamp", "DefErrDuration":
+		u := resolveJSTimeUnit(et.Unit, "")
+		tag := "timestamp"
+		if plan.Action.Tag == "DefErrDuration" {
+			tag = "duration"
+		}
+		return fmt.Sprintf("_fariTimeMake(%q, 0n, %s)", tag, jsQuote(string(u)))
+	case "DefErrTuple":
 		parts := make([]string, len(et.Elems))
 		for i, el := range et.Elems {
 			parts[i] = sc.defaultErrExpr(el)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
-	case ir.TypeJsonValue:
-		return "_fariJsonLit(\"null\", null)"
-	case ir.TypeJsonPresence:
-		return "_fariJsonPresenceOf(_fariJsonLit(\"null\", null), \"\", false, null)"
-	case ir.TypeChoice:
+	case "DefErrChoice":
 		if len(et.Variants) > 0 {
 			v := et.Variants[0]
 			hasTag := false
@@ -518,7 +431,7 @@ func (sc *fnScope) defaultErrExpr(errT *ir.Type) string {
 			}
 			return fmt.Sprintf("_fariChoiceBrand(%s, { %s })", jsQuote(v.Name), strings.Join(parts, ", "))
 		}
-	case ir.TypeRecord:
+	case "DefErrRecord":
 		parts := make([]string, len(et.Fields))
 		for i, f := range et.Fields {
 			parts[i] = fmt.Sprintf("%s: %s", propKey(f.Name), sc.defaultErrExpr(f.Type))
@@ -1337,25 +1250,30 @@ func (em *emitter) pqPopWithPrio(tgtT, outT *ir.Type) bool {
 
 func (sc *fnScope) detectPopShape(t *ir.Type) string {
 	t = sc.em.resolveType(t)
-	if t == nil {
-		return "pair"
-	}
-	if t.Kind == ir.TypeOption {
+	isOpt := t != nil && t.Kind == ir.TypeOption
+	innerIsPair := false
+	secondIsQ := false
+	if isOpt {
 		inner := sc.em.resolveType(t.Elem)
 		if inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
+			innerIsPair = true
 			second := sc.em.resolveType(inner.Elems[1])
-			if second != nil && (second.Kind == ir.TypeQueue || second.Kind == ir.TypePQueue) {
-				return "option_pair"
-			}
+			secondIsQ = second != nil && (second.Kind == ir.TypeQueue || second.Kind == ir.TypePQueue)
 		}
-		return "option"
+	}
+	if shape, err := emitjsw5.TryPlanJsPopShape(isOpt, innerIsPair, secondIsQ); err == nil {
+		return shape
 	}
 	return "pair"
 }
 
 func (sc *fnScope) fitLen(bigExpr string, targetType *ir.Type) string {
-	if targetType != nil && targetType.Kind != ir.TypeUInt64 && ir.IsInt(targetType) {
-		return fmt.Sprintf("_fariFitInt(%s, %s, \"checked\")", jsQuote(string(targetType.Kind)), bigExpr)
+	tKind := ""
+	if targetType != nil {
+		tKind = string(targetType.Kind)
+	}
+	if need, err := emitjsw5.TryJsNeedsFitLen(targetType != nil, tKind); err == nil && need {
+		return fmt.Sprintf("_fariFitInt(%s, %s, \"checked\")", jsQuote(tKind), bigExpr)
 	}
 	return bigExpr
 }

@@ -1,0 +1,967 @@
+fari 5
+
+export application emitpyw5
+
+profile
+    name "emitpyw5"
+    max_loop_steps 1048576
+    max_alloc_bytes 33554432
+    max_call_depth 32
+end
+
+export choice IdentStatus
+    IdentValid
+    IdentInvalid
+    IdentNeedsUnicode
+end
+
+export choice EscapeKind
+    EscPassThrough
+    EscLiteral
+    EscBackslashRune
+end
+
+export record EscapeRune
+    kind: EscapeKind
+    text: Utf8<0, 16>
+end
+
+export record CharRangePlan
+    count: UInt8
+    lo1: UInt32
+    hi1: UInt32
+    lo2: UInt32
+    hi2: UInt32
+end
+
+export choice Re2Op
+    Re2NoMatch
+    Re2EmptyMatch
+    Re2Literal
+    Re2CharClass
+    Re2AnyCharNotNL
+    Re2AnyChar
+    Re2BeginLine
+    Re2EndLine
+    Re2BeginText
+    Re2EndText
+    Re2WordBoundary
+    Re2NoWordBoundary
+    Re2Capture
+    Re2Star
+    Re2Plus
+    Re2Quest
+    Re2Repeat
+    Re2Concat
+    Re2Alternate
+    Re2Other
+end
+
+export record FloatPolicyOut
+    nan: Utf8<0, 16>
+    inf: Utf8<0, 16>
+    rounding: Utf8<0, 32>
+end
+
+export choice PyContainerMode
+    PyContNone
+    PyContSingle
+    PyContPair
+    PyContPQueue
+end
+
+export record PyContainerPlan
+    mode: PyContainerMode
+    prefix: Utf8<0, 32>
+    sep: Utf8<0, 8>
+    suffix: Utf8<0, 8>
+    default_second: Utf8<0, 16>
+end
+
+export choice UnaryAction
+    UnaryNot
+    UnaryBitNot
+    UnaryFloatIsNaN
+    UnaryFloatIsInf
+    UnaryFixedHelper
+    UnaryDurationHelper
+    UnaryFloatGuard
+    UnaryIntHelper
+    UnaryErrBitNot
+    UnaryErrNeg
+    UnaryErrAbs
+    UnaryErrUnsupported
+end
+
+export record UnaryPlan
+    action: UnaryAction
+    helper: Utf8<0, 32>
+    overflow: Utf8<0, 16>
+end
+
+export choice BinaryAction
+    BinFloatRel
+    BinEq
+    BinNe
+    BinCmp
+    BinFixedArith
+    BinFixedMod
+    BinFloatGuard
+    BinFloatDiv
+    BinIntArith
+    BinIntBit
+    BinErrFixed
+    BinErrFloat
+    BinErrNonInt
+    BinErrUnsupported
+end
+
+export record BinaryPlan
+    action: BinaryAction
+    helper: Utf8<0, 32>
+    op_sym: Utf8<0, 8>
+    num_kind: Utf8<0, 32>
+    overflow: Utf8<0, 16>
+    rounding: Utf8<0, 32>
+end
+
+export choice CastAction
+    CastIdentity
+    CastNumeric
+    CastTimestamp
+    CastDuration
+    CastSeq
+    CastValidate
+    CastErrNonNumeric
+    CastErrMismatch
+end
+
+export record CastPlan
+    action: CastAction
+    overflow: Utf8<0, 16>
+    rounding: Utf8<0, 32>
+end
+
+export choice DefaultErrAction
+    DefErrLiteral
+    DefErrFixed
+    DefErrTimestamp
+    DefErrDuration
+    DefErrTuple
+    DefErrChoice
+    DefErrRecord
+end
+
+export record DefaultErrPlan
+    action: DefaultErrAction
+    literal: Utf8<0, 80>
+end
+
+export choice StrOpAction
+    StrOpUnary1
+    StrOpAt
+    StrOpSlice
+    StrOpSplit
+    StrOpJoin
+    StrOpContains
+    StrOpMethod1
+    StrOpTrim
+    StrOpFromBytes
+    StrOpConcat
+    StrOpEq
+    StrOpUnsupported
+end
+
+export record StrOpPlan
+    action: StrOpAction
+    helper: Utf8<0, 32>
+end
+
+export choice BytesOpAction
+    BytesOpLen
+    BytesOpAt
+    BytesOpSlice
+    BytesOpConcat
+    BytesOpEq
+    BytesOpHexEncode
+    BytesOpHexDecode
+    BytesOpUnsupported
+end
+
+export record BytesOpPlan
+    action: BytesOpAction
+    helper: Utf8<0, 32>
+end
+
+export choice TimeOpAction
+    TimeOpBin2
+    TimeOpDiff
+    TimeOpUnary1
+    TimeOpFromUnixMS
+    TimeOpDurToUnit
+    TimeOpDurFromUnit
+    TimeOpUnsupported
+end
+
+export record TimeOpPlan
+    action: TimeOpAction
+    helper: Utf8<0, 32>
+    unit: Utf8<0, 8>
+    out_unit: Utf8<0, 8>
+    want_duration: Bool
+end
+
+pure fn is_ascii_letter(cp: UInt32) -> Bool
+    (cp >= 65u32 && cp <= 90u32) || (cp >= 97u32 && cp <= 122u32)
+end
+
+pure fn is_ascii_digit(cp: UInt32) -> Bool
+    cp >= 48u32 && cp <= 57u32
+end
+
+pure fn is_py_ascii_ident_start(cp: UInt32) -> Bool
+    cp == 95u32 || is_ascii_letter(cp)
+end
+
+pure fn is_py_ascii_ident_cont(cp: UInt32) -> Bool
+    is_py_ascii_ident_start(cp) || is_ascii_digit(cp)
+end
+
+export pure fn is_py_keyword(s: Utf8<0, 256>) -> Bool
+    let g1: Bool = s.eq("False") || s.eq("None") || s.eq("True") || s.eq("and") || s.eq("as") || s.eq("assert") || s.eq("async") || s.eq("await")
+    let g2: Bool = s.eq("break") || s.eq("class") || s.eq("continue") || s.eq("def") || s.eq("del") || s.eq("elif") || s.eq("else") || s.eq("except")
+    let g3: Bool = s.eq("finally") || s.eq("for") || s.eq("from") || s.eq("global") || s.eq("if") || s.eq("import") || s.eq("in") || s.eq("is")
+    let g4: Bool = s.eq("lambda") || s.eq("nonlocal") || s.eq("not") || s.eq("or") || s.eq("pass") || s.eq("raise") || s.eq("return") || s.eq("try")
+    let g5: Bool = s.eq("while") || s.eq("with") || s.eq("yield") || s.eq("bool") || s.eq("int") || s.eq("float") || s.eq("str") || s.eq("bytes")
+    let g6: Bool = s.eq("list") || s.eq("tuple") || s.eq("dict") || s.eq("set") || s.eq("object") || s.eq("Exception") || s.eq("FariRuntimeError")
+    g1 || g2 || g3 || g4 || g5 || g6
+end
+
+export pure fn is_py_module_reserved(s: Utf8<0, 256>) -> Bool
+    let r1: Bool = s.eq("json") || s.eq("math") || s.eq("re") || s.eq("copy") || s.eq("len") || s.eq("range") || s.eq("abs") || s.eq("min")
+    let r2: Bool = s.eq("max") || s.eq("isinstance") || s.eq("getattr") || s.eq("sorted") || s.eq("enumerate") || s.eq("zip") || s.eq("bytearray")
+    let r3: Bool = s.eq("ValueError") || s.eq("TypeError") || s.eq("Fraction") || s.eq("FariSome") || s.eq("FariNone") || s.eq("FariOk") || s.eq("FariErr")
+    let r4: Bool = s.eq("FariFixed") || s.eq("FariTimestamp") || s.eq("FariDuration") || s.eq("FariMap") || s.eq("FariSet") || s.eq("FariQueue")
+    let r5: Bool = s.eq("FariPQueue") || s.eq("FariArena") || s.eq("FariRef") || s.eq("FariJsonValue") || s.eq("FariJsonPresence") || s.eq("FariClosure")
+    let r6: Bool = s.eq("Option") || s.eq("Result") || s.eq("Any")
+    r1 || r2 || r3 || r4 || r5 || r6
+end
+
+export pure fn is_py_reserved_prefix(name: Utf8<0, 256>) -> Bool
+    name.starts_with("_fari") || name.starts_with("__fari")
+end
+
+pure fn scan_py_ident_chars(name: Utf8<0, 256>) -> IdentStatus
+    let n: UInt64 = name.scalar_len()
+    if n == 0u64 then
+        IdentInvalid
+    else
+        repeat max_iters 257 with i: UInt64 = 0u64, has_uni: Bool = false
+            if i >= n then
+                break if has_uni then IdentNeedsUnicode else IdentValid end
+            end
+            let cp: UInt32 = name.scalar_at(i).unwrap_or(0u32)
+            let ni: UInt64 = i + 1u64
+            if cp < 128u32 then
+                let ok: Bool = if i == 0u64 then is_py_ascii_ident_start(cp) else is_py_ascii_ident_cont(cp) end
+                if !ok then
+                    break IdentInvalid
+                end
+                continue(ni, has_uni)
+            else
+                continue(ni, true)
+            end
+        end
+    end
+end
+
+export pure fn classify_py_ident(name: Utf8<0, 256>) -> IdentStatus
+    if name.byte_len() == 0u64 || is_py_keyword(name) || is_py_reserved_prefix(name) then
+        IdentInvalid
+    else
+        scan_py_ident_chars(name)
+    end
+end
+
+export pure fn classify_py_top_ident(name: Utf8<0, 256>) -> IdentStatus
+    if is_py_module_reserved(name) then
+        IdentInvalid
+    else
+        classify_py_ident(name)
+    end
+end
+
+export pure fn classify_py_group_name(name: Utf8<0, 256>) -> IdentStatus
+    scan_py_ident_chars(name)
+end
+
+pure fn hex_nibble(d: UInt32) -> Utf8<0, 1>
+    match d
+        0u32 -> "0"
+        1u32 -> "1"
+        2u32 -> "2"
+        3u32 -> "3"
+        4u32 -> "4"
+        5u32 -> "5"
+        6u32 -> "6"
+        7u32 -> "7"
+        8u32 -> "8"
+        9u32 -> "9"
+        10u32 -> "a"
+        11u32 -> "b"
+        12u32 -> "c"
+        13u32 -> "d"
+        14u32 -> "e"
+        _ -> "f"
+    end
+end
+
+pure fn format_x2_hex(cp: UInt32) -> Utf8<0, 16>
+    let d1: Utf8<0, 1> = hex_nibble((cp >> 4u32) & 15u32)
+    let d0: Utf8<0, 1> = hex_nibble(cp & 15u32)
+    let s1: Utf8<0, 3> = "\\x".concat(d1)
+    let s2: Utf8<0, 4> = s1.concat(d0)
+    s2
+end
+
+pure fn format_u4_hex(cp: UInt32) -> Utf8<0, 16>
+    let d3: Utf8<0, 1> = hex_nibble((cp >> 12u32) & 15u32)
+    let d2: Utf8<0, 1> = hex_nibble((cp >> 8u32) & 15u32)
+    let d1: Utf8<0, 1> = hex_nibble((cp >> 4u32) & 15u32)
+    let d0: Utf8<0, 1> = hex_nibble(cp & 15u32)
+    let s1: Utf8<0, 3> = "\\u".concat(d3)
+    let s2: Utf8<0, 4> = s1.concat(d2)
+    let s3: Utf8<0, 5> = s2.concat(d1)
+    let s4: Utf8<0, 6> = s3.concat(d0)
+    s4
+end
+
+pure fn format_u8_hex(cp: UInt32) -> Utf8<0, 16>
+    let d7: Utf8<0, 1> = hex_nibble((cp >> 28u32) & 15u32)
+    let d6: Utf8<0, 1> = hex_nibble((cp >> 24u32) & 15u32)
+    let d5: Utf8<0, 1> = hex_nibble((cp >> 20u32) & 15u32)
+    let d4: Utf8<0, 1> = hex_nibble((cp >> 16u32) & 15u32)
+    let d3: Utf8<0, 1> = hex_nibble((cp >> 12u32) & 15u32)
+    let d2: Utf8<0, 1> = hex_nibble((cp >> 8u32) & 15u32)
+    let d1: Utf8<0, 1> = hex_nibble((cp >> 4u32) & 15u32)
+    let d0: Utf8<0, 1> = hex_nibble(cp & 15u32)
+    let s1: Utf8<0, 3> = "\\U".concat(d7)
+    let s2: Utf8<0, 4> = s1.concat(d6)
+    let s3: Utf8<0, 5> = s2.concat(d5)
+    let s4: Utf8<0, 6> = s3.concat(d4)
+    let s5: Utf8<0, 7> = s4.concat(d3)
+    let s6: Utf8<0, 8> = s5.concat(d2)
+    let s7: Utf8<0, 9> = s6.concat(d1)
+    let s8: Utf8<0, 10> = s7.concat(d0)
+    s8
+end
+
+export pure fn escape_py_rune(cp: UInt32) -> EscapeRune
+    match cp
+        34u32 -> EscapeRune { kind: EscLiteral, text: "\\\"" }
+        92u32 -> EscapeRune { kind: EscLiteral, text: "\\\\" }
+        10u32 -> EscapeRune { kind: EscLiteral, text: "\\n" }
+        13u32 -> EscapeRune { kind: EscLiteral, text: "\\r" }
+        9u32 -> EscapeRune { kind: EscLiteral, text: "\\t" }
+        8u32 -> EscapeRune { kind: EscLiteral, text: "\\b" }
+        12u32 -> EscapeRune { kind: EscLiteral, text: "\\f" }
+        _ -> if cp < 32u32 || cp == 127u32 then
+            EscapeRune { kind: EscLiteral, text: format_x2_hex(cp) }
+        else
+            if cp > 65535u32 then
+                EscapeRune { kind: EscLiteral, text: format_u8_hex(cp) }
+            else
+                if cp > 127u32 then
+                    EscapeRune { kind: EscLiteral, text: format_u4_hex(cp) }
+                else
+                    EscapeRune { kind: EscPassThrough, text: "" }
+                end
+            end
+        end
+    end
+end
+
+pure fn concat2048(a: Utf8<0, 2048>, b: Utf8<0, 2048>) -> Result<Utf8<0, 2048>, UInt8>
+    let res: Result<Utf8<0, 2048>, Unit> = a.concat(b)
+    match res
+        Ok(v) -> Ok(v)
+        Err(_) -> Err(1u8)
+    end
+end
+
+export pure fn quote_py_str(s: Utf8<0, 256>) -> Result<Utf8<0, 2048>, UInt8>
+    let n: UInt64 = s.scalar_len()
+    let body: (Bool, Utf8<0, 2048>) = repeat max_iters 257 with i: UInt64 = 0u64, run_start: UInt64 = 0u64, acc: Utf8<0, 2048> = "\""
+        if i >= n then
+            if i > run_start then
+                let tail: Utf8<0, 256> = s.scalar_slice(run_start, i)
+                let tr: Result<Utf8<0, 2048>, UInt8> = concat2048(acc, tail)
+                let ok_t: Bool = match tr
+                    Ok(_) -> true
+                    Err(_) -> false
+                end
+                let tv: Utf8<0, 2048> = match tr
+                    Ok(v) -> v
+                    Err(_) -> ""
+                end
+                break (ok_t, tv)
+            else
+                break (true, acc)
+            end
+        end
+        let cp: UInt32 = s.scalar_at(i).unwrap_or(0u32)
+        let esc: EscapeRune = escape_py_rune(cp)
+        let ni: UInt64 = i + 1u64
+        let is_pass: Bool = match esc.kind
+            EscPassThrough -> true
+            _ -> false
+        end
+        if is_pass then
+            continue(ni, run_start, acc)
+        end
+        let flushed: Result<Utf8<0, 2048>, UInt8> = if i > run_start then
+            let seg: Utf8<0, 256> = s.scalar_slice(run_start, i)
+            concat2048(acc, seg)
+        else
+            Ok(acc)
+        end
+        let step_r: Result<Utf8<0, 2048>, UInt8> = match flushed
+            Ok(a1) -> concat2048(a1, esc.text)
+            Err(e) -> Err(e)
+        end
+        let ok_s: Bool = match step_r
+            Ok(_) -> true
+            Err(_) -> false
+        end
+        if !ok_s then
+            break (false, "")
+        end
+        let a2: Utf8<0, 2048> = match step_r
+            Ok(v) -> v
+            Err(_) -> ""
+        end
+        continue(ni, ni, a2)
+    end
+    if !body.0 then Err(1u8) else concat2048(body.1, "\"") end
+end
+
+pure fn concat256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Result<Utf8<0, 256>, UInt8>
+    let res: Result<Utf8<0, 256>, Unit> = a.concat(b)
+    match res
+        Ok(v) -> Ok(v)
+        Err(_) -> Err(1u8)
+    end
+end
+
+export pure fn clean_py_ident(s: Utf8<0, 256>) -> Result<Utf8<0, 256>, UInt8>
+    let n: UInt64 = s.scalar_len()
+    if n == 0u64 then
+        Ok("v")
+    else
+        let out: (Bool, Utf8<0, 256>) = repeat max_iters 257 with i: UInt64 = 0u64, run_start: UInt64 = 0u64, acc: Utf8<0, 256> = ""
+            if i >= n then
+                if i > run_start then
+                    let tail: Utf8<0, 256> = s.scalar_slice(run_start, i)
+                    let tr: Result<Utf8<0, 256>, UInt8> = concat256(acc, tail)
+                    let ok_t: Bool = match tr
+                        Ok(_) -> true
+                        Err(_) -> false
+                    end
+                    let tv: Utf8<0, 256> = match tr
+                        Ok(v) -> v
+                        Err(_) -> ""
+                    end
+                    break (ok_t, tv)
+                else
+                    break (true, acc)
+                end
+            end
+            let cp: UInt32 = s.scalar_at(i).unwrap_or(0u32)
+            let ni: UInt64 = i + 1u64
+            if is_py_ascii_ident_cont(cp) then
+                continue(ni, run_start, acc)
+            end
+            let flushed: Result<Utf8<0, 256>, UInt8> = if i > run_start then
+                let seg: Utf8<0, 256> = s.scalar_slice(run_start, i)
+                concat256(acc, seg)
+            else
+                Ok(acc)
+            end
+            let step_r: Result<Utf8<0, 256>, UInt8> = match flushed
+                Ok(a1) -> concat256(a1, "_")
+                Err(e) -> Err(e)
+            end
+            let ok_s: Bool = match step_r
+                Ok(_) -> true
+                Err(_) -> false
+            end
+            if !ok_s then
+                break (false, "")
+            end
+            let a2: Utf8<0, 256> = match step_r
+                Ok(v) -> v
+                Err(_) -> ""
+            end
+            continue(ni, ni, a2)
+        end
+        if !out.0 then Err(1u8) else Ok(out.1) end
+    end
+end
+
+export pure fn escape_py_regex_rune(cp: UInt32, in_class: Bool) -> EscapeRune
+    if cp < 32u32 || cp >= 127u32 then
+        if cp <= 255u32 then
+            EscapeRune { kind: EscLiteral, text: format_x2_hex(cp) }
+        else
+            if cp <= 65535u32 then
+                EscapeRune { kind: EscLiteral, text: format_u4_hex(cp) }
+            else
+                EscapeRune { kind: EscLiteral, text: format_u8_hex(cp) }
+            end
+        end
+    else
+        if in_class then
+            let need_esc: Bool = cp == 92u32 || cp == 45u32 || cp == 93u32 || cp == 91u32 || cp == 94u32
+            if need_esc then EscapeRune { kind: EscBackslashRune, text: "" } else EscapeRune { kind: EscPassThrough, text: "" } end
+        else
+            let m1: Bool = cp == 92u32 || cp == 94u32 || cp == 36u32 || cp == 46u32 || cp == 42u32 || cp == 43u32 || cp == 63u32 || cp == 40u32
+            let m2: Bool = cp == 41u32 || cp == 91u32 || cp == 93u32 || cp == 123u32 || cp == 125u32 || cp == 124u32
+            if m1 || m2 then EscapeRune { kind: EscBackslashRune, text: "" } else EscapeRune { kind: EscPassThrough, text: "" } end
+        end
+    end
+end
+
+export pure fn split_py_char_range(lo: UInt32, hi: UInt32) -> CharRangePlan
+    if lo > hi then
+        CharRangePlan { count: 0u8, lo1: 0u32, hi1: 0u32, lo2: 0u32, hi2: 0u32 }
+    else
+        if lo <= 57343u32 && hi >= 55296u32 then
+            let has_low: Bool = lo < 55296u32
+            let has_high: Bool = hi > 57343u32
+            if has_low && has_high then
+                CharRangePlan { count: 2u8, lo1: lo, hi1: 55295u32, lo2: 57344u32, hi2: hi }
+            else
+                if has_low then
+                    CharRangePlan { count: 1u8, lo1: lo, hi1: 55295u32, lo2: 0u32, hi2: 0u32 }
+                else
+                    if has_high then
+                        CharRangePlan { count: 1u8, lo1: 57344u32, hi1: hi, lo2: 0u32, hi2: 0u32 }
+                    else
+                        CharRangePlan { count: 0u8, lo1: 0u32, hi1: 0u32, lo2: 0u32, hi2: 0u32 }
+                    end
+                end
+            end
+        else
+            CharRangePlan { count: 1u8, lo1: lo, hi1: hi, lo2: 0u32, hi2: 0u32 }
+        end
+    end
+end
+
+export pure fn needs_py_quant_wrap(op: Re2Op, rune_len: UInt64) -> Bool
+    match op
+        Re2Concat -> true
+        Re2Alternate -> true
+        Re2Star -> true
+        Re2Plus -> true
+        Re2Quest -> true
+        Re2Repeat -> true
+        Re2Literal -> rune_len != 1u64
+        _ -> false
+    end
+end
+
+export pure fn re2_simple_py_token(op: Re2Op) -> Option<Utf8<0, 32>>
+    match op
+        Re2NoMatch -> Some("[^\\s\\S]")
+        Re2EmptyMatch -> Some("(?:)")
+        Re2AnyCharNotNL -> Some("[^\\n]")
+        Re2AnyChar -> Some("[\\s\\S]")
+        Re2BeginLine -> Some("(?:\\A|(?<=\\n))")
+        Re2EndLine -> Some("(?:\\Z|(?=\\n))")
+        Re2BeginText -> Some("\\A")
+        Re2EndText -> Some("\\Z")
+        Re2WordBoundary -> Some("(?a:\\b)")
+        Re2NoWordBoundary -> Some("(?a:\\B)")
+        _ -> None
+    end
+end
+
+export pure fn py_primitive_type(kind: Utf8<0, 32>) -> Option<Utf8<0, 32>>
+    match kind
+        "Unit" -> Some("None")
+        "Never" -> Some("Never")
+        "Bool" -> Some("bool")
+        "Int8" -> Some("Int8")
+        "Int16" -> Some("Int16")
+        "Int32" -> Some("Int32")
+        "Int64" -> Some("Int64")
+        "UInt8" -> Some("UInt8")
+        "UInt16" -> Some("UInt16")
+        "UInt32" -> Some("UInt32")
+        "UInt64" -> Some("UInt64")
+        "Fixed" -> Some("FariFixed")
+        "Float64" -> Some("float")
+        "Timestamp" -> Some("FariTimestamp")
+        "Duration" -> Some("FariDuration")
+        "Utf8" -> Some("str")
+        "Bytes" -> Some("bytes")
+        "JsonValue" -> Some("FariJsonValue")
+        "Closure" -> Some("FariClosure")
+        _ -> None
+    end
+end
+
+export pure fn plan_py_container(kind: Utf8<0, 32>) -> PyContainerPlan
+    match kind
+        "Seq" -> PyContainerPlan { mode: PyContSingle, prefix: "list[", sep: "", suffix: "]", default_second: "" }
+        "Map" -> PyContainerPlan { mode: PyContPair, prefix: "FariMap[", sep: ", ", suffix: "]", default_second: "" }
+        "Set" -> PyContainerPlan { mode: PyContSingle, prefix: "FariSet[", sep: "", suffix: "]", default_second: "" }
+        "Queue" -> PyContainerPlan { mode: PyContSingle, prefix: "FariQueue[", sep: "", suffix: "]", default_second: "" }
+        "PQueue" -> PyContainerPlan { mode: PyContPQueue, prefix: "FariPQueue[", sep: ", ", suffix: "]", default_second: "None" }
+        "Arena" -> PyContainerPlan { mode: PyContSingle, prefix: "FariArena[", sep: "", suffix: "]", default_second: "" }
+        "Ref" -> PyContainerPlan { mode: PyContSingle, prefix: "FariRef[", sep: "", suffix: "]", default_second: "" }
+        "Option" -> PyContainerPlan { mode: PyContSingle, prefix: "Option[", sep: "", suffix: "]", default_second: "" }
+        "Result" -> PyContainerPlan { mode: PyContPair, prefix: "Result[", sep: ", ", suffix: "]", default_second: "" }
+        "JsonPresence" -> PyContainerPlan { mode: PyContSingle, prefix: "FariJsonPresence[", sep: "", suffix: "]", default_second: "" }
+        _ -> PyContainerPlan { mode: PyContNone, prefix: "", sep: "", suffix: "", default_second: "" }
+    end
+end
+
+export pure fn resolve_float_policy(allow_f64: Bool, prof_nan: Utf8<0, 16>, prof_inf: Utf8<0, 16>, prof_rnd: Utf8<0, 32>, has_type_override: Bool, type_nan: Utf8<0, 16>, type_inf: Utf8<0, 16>, type_rnd: Utf8<0, 32>) -> FloatPolicyOut
+    if has_type_override then
+        FloatPolicyOut { nan: type_nan, inf: type_inf, rounding: type_rnd }
+    else
+        let nan: Utf8<0, 16> = if allow_f64 && prof_nan.byte_len() > 0u64 then prof_nan else "reject" end
+        let inf: Utf8<0, 16> = if allow_f64 && prof_inf.byte_len() > 0u64 then prof_inf else "reject" end
+        let rnd: Utf8<0, 32> = if allow_f64 && prof_rnd.byte_len() > 0u64 then prof_rnd else "half_even" end
+        FloatPolicyOut { nan: nan, inf: inf, rounding: rnd }
+    end
+end
+
+export pure fn merge_float_nan_policy(left_nan: Utf8<0, 16>, right_nan: Utf8<0, 16>) -> Utf8<0, 16>
+    if left_nan.eq("allow") || right_nan.eq("allow") then
+        "allow"
+    else
+        if left_nan.eq("reject") || right_nan.eq("reject") then "reject" else left_nan end
+    end
+end
+
+export pure fn resolve_overflow(pol: Utf8<0, 16>) -> Utf8<0, 16>
+    if pol.byte_len() == 0u64 then "checked" else pol end
+end
+
+export pure fn resolve_rounding(expr_rnd: Utf8<0, 32>, type_rnd: Utf8<0, 32>) -> Utf8<0, 32>
+    if expr_rnd.byte_len() > 0u64 then
+        expr_rnd
+    else
+        if type_rnd.byte_len() > 0u64 then type_rnd else "half_even" end
+    end
+end
+
+export pure fn resolve_time_unit(u: Utf8<0, 8>, fallback: Utf8<0, 8>) -> Utf8<0, 8>
+    if u.byte_len() > 0u64 then
+        u
+    else
+        if fallback.byte_len() > 0u64 then fallback else "ms" end
+    end
+end
+
+pure fn is_signed_int_kind(k: Utf8<0, 32>) -> Bool
+    k.eq("Int8") || k.eq("Int16") || k.eq("Int32") || k.eq("Int64")
+end
+
+pure fn is_uint_kind(k: Utf8<0, 32>) -> Bool
+    k.eq("UInt8") || k.eq("UInt16") || k.eq("UInt32") || k.eq("UInt64")
+end
+
+pure fn is_int_kind(k: Utf8<0, 32>) -> Bool
+    is_signed_int_kind(k) || is_uint_kind(k)
+end
+
+pure fn is_numeric_kind(k: Utf8<0, 32>) -> Bool
+    is_int_kind(k) || k.eq("Fixed") || k.eq("Float64")
+end
+
+export pure fn py_is_primitive_schema_kind(k: Utf8<0, 32>) -> Bool
+    k.eq("Unit") || k.eq("Never") || k.eq("Bool") || is_int_kind(k)
+end
+
+export pure fn plan_py_unary(op: Utf8<0, 32>, vt_kind: Utf8<0, 32>, overflow: Utf8<0, 16>) -> UnaryPlan
+    let pol: Utf8<0, 16> = resolve_overflow(overflow)
+    match op
+        "not" -> UnaryPlan { action: UnaryNot, helper: "", overflow: pol }
+        "bit_not" -> if is_int_kind(vt_kind) then
+            UnaryPlan { action: UnaryBitNot, helper: "_fari_bit_not", overflow: pol }
+        else
+            UnaryPlan { action: UnaryErrBitNot, helper: "", overflow: pol }
+        end
+        "float_isnan" -> UnaryPlan { action: UnaryFloatIsNaN, helper: "math.isnan", overflow: pol }
+        "float_isinf" -> UnaryPlan { action: UnaryFloatIsInf, helper: "math.isinf", overflow: pol }
+        "neg" -> match vt_kind
+            "Fixed" -> UnaryPlan { action: UnaryFixedHelper, helper: "_fari_fixed_neg", overflow: pol }
+            "Duration" -> UnaryPlan { action: UnaryDurationHelper, helper: "_fari_duration_neg", overflow: pol }
+            "Float64" -> UnaryPlan { action: UnaryFloatGuard, helper: "-", overflow: pol }
+            _ -> if is_signed_int_kind(vt_kind) then
+                UnaryPlan { action: UnaryIntHelper, helper: "_fari_int_neg", overflow: pol }
+            else
+                UnaryPlan { action: UnaryErrNeg, helper: "", overflow: pol }
+            end
+        end
+        "abs" -> match vt_kind
+            "Fixed" -> UnaryPlan { action: UnaryFixedHelper, helper: "_fari_fixed_abs", overflow: pol }
+            "Duration" -> UnaryPlan { action: UnaryDurationHelper, helper: "_fari_duration_abs", overflow: pol }
+            "Float64" -> UnaryPlan { action: UnaryFloatGuard, helper: "abs", overflow: pol }
+            _ -> if is_signed_int_kind(vt_kind) then
+                UnaryPlan { action: UnaryIntHelper, helper: "_fari_int_abs", overflow: pol }
+            else
+                UnaryPlan { action: UnaryErrAbs, helper: "", overflow: pol }
+            end
+        end
+        _ -> UnaryPlan { action: UnaryErrUnsupported, helper: "", overflow: pol }
+    end
+end
+
+pure fn rel_op_sym(op: Utf8<0, 32>) -> Utf8<0, 8>
+    match op
+        "eq" -> "=="
+        "ne" -> "!="
+        "lt" -> "<"
+        "le" -> "<="
+        "gt" -> ">"
+        "ge" -> ">="
+        _ -> ""
+    end
+end
+
+export pure fn plan_py_binary(op: Utf8<0, 32>, cmp_kind: Utf8<0, 32>, num_kind: Utf8<0, 32>, has_num: Bool, overflow: Utf8<0, 16>, expr_rnd: Utf8<0, 32>, type_rnd: Utf8<0, 32>) -> BinaryPlan
+    let pol: Utf8<0, 16> = resolve_overflow(overflow)
+    let rnd: Utf8<0, 32> = resolve_rounding(expr_rnd, type_rnd)
+    let rsym: Utf8<0, 8> = rel_op_sym(op)
+    if rsym.byte_len() > 0u64 then
+        if cmp_kind.eq("Float64") then
+            BinaryPlan { action: BinFloatRel, helper: "_fari_float_rel", op_sym: rsym, num_kind: "Float64", overflow: pol, rounding: rnd }
+        else
+            match op
+                "eq" -> BinaryPlan { action: BinEq, helper: "_fari_eq", op_sym: "==", num_kind: cmp_kind, overflow: pol, rounding: rnd }
+                "ne" -> BinaryPlan { action: BinNe, helper: "_fari_eq", op_sym: "!=", num_kind: cmp_kind, overflow: pol, rounding: rnd }
+                _ -> BinaryPlan { action: BinCmp, helper: "_fari_cmp", op_sym: rsym, num_kind: cmp_kind, overflow: pol, rounding: rnd }
+            end
+        end
+    else
+        if has_num && num_kind.eq("Fixed") then
+            match op
+                "add" -> BinaryPlan { action: BinFixedArith, helper: "_fari_fixed_add", op_sym: "+", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "sub" -> BinaryPlan { action: BinFixedArith, helper: "_fari_fixed_sub", op_sym: "-", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "mul" -> BinaryPlan { action: BinFixedArith, helper: "_fari_fixed_mul", op_sym: "*", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "div" -> BinaryPlan { action: BinFixedArith, helper: "_fari_fixed_div", op_sym: "/", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "mod" -> BinaryPlan { action: BinFixedMod, helper: "_fari_fixed_mod", op_sym: "%", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                _ -> BinaryPlan { action: BinErrFixed, helper: "", op_sym: "", num_kind: "Fixed", overflow: pol, rounding: rnd }
+            end
+        else
+            if has_num && num_kind.eq("Float64") then
+                match op
+                    "add" -> BinaryPlan { action: BinFloatGuard, helper: "_fari_float_guard", op_sym: "+", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    "sub" -> BinaryPlan { action: BinFloatGuard, helper: "_fari_float_guard", op_sym: "-", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    "mul" -> BinaryPlan { action: BinFloatGuard, helper: "_fari_float_guard", op_sym: "*", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    "div" -> BinaryPlan { action: BinFloatDiv, helper: "_fari_float_div", op_sym: "/", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    _ -> BinaryPlan { action: BinErrFloat, helper: "", op_sym: "", num_kind: "Float64", overflow: pol, rounding: rnd }
+                end
+            else
+                if has_num && !is_int_kind(num_kind) then
+                    BinaryPlan { action: BinErrNonInt, helper: "", op_sym: "", num_kind: num_kind, overflow: pol, rounding: rnd }
+                else
+                    let nk: Utf8<0, 32> = if has_num then num_kind else "Int64" end
+                    match op
+                        "add" -> BinaryPlan { action: BinIntArith, helper: "_fari_int_add", op_sym: "+", num_kind: nk, overflow: pol, rounding: rnd }
+                        "sub" -> BinaryPlan { action: BinIntArith, helper: "_fari_int_sub", op_sym: "-", num_kind: nk, overflow: pol, rounding: rnd }
+                        "mul" -> BinaryPlan { action: BinIntArith, helper: "_fari_int_mul", op_sym: "*", num_kind: nk, overflow: pol, rounding: rnd }
+                        "div" -> BinaryPlan { action: BinIntArith, helper: "_fari_int_div", op_sym: "/", num_kind: nk, overflow: pol, rounding: rnd }
+                        "mod" -> BinaryPlan { action: BinIntArith, helper: "_fari_int_mod", op_sym: "%", num_kind: nk, overflow: pol, rounding: rnd }
+                        "bit_and" -> BinaryPlan { action: BinIntBit, helper: "_fari_bit_and", op_sym: "&", num_kind: nk, overflow: pol, rounding: rnd }
+                        "bit_or" -> BinaryPlan { action: BinIntBit, helper: "_fari_bit_or", op_sym: "|", num_kind: nk, overflow: pol, rounding: rnd }
+                        "bit_xor" -> BinaryPlan { action: BinIntBit, helper: "_fari_bit_xor", op_sym: "^", num_kind: nk, overflow: pol, rounding: rnd }
+                        "shl" -> BinaryPlan { action: BinIntBit, helper: "_fari_bit_shl", op_sym: "<<", num_kind: nk, overflow: pol, rounding: rnd }
+                        "shr" -> BinaryPlan { action: BinIntBit, helper: "_fari_bit_shr", op_sym: ">>", num_kind: nk, overflow: pol, rounding: rnd }
+                        _ -> BinaryPlan { action: BinErrUnsupported, helper: "", op_sym: "", num_kind: nk, overflow: pol, rounding: rnd }
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn plan_py_cast(same_type: Bool, src_kind: Utf8<0, 32>, has_src: Bool, dst_kind: Utf8<0, 32>, overflow: Utf8<0, 16>, expr_rnd: Utf8<0, 32>, dst_rnd: Utf8<0, 32>) -> CastPlan
+    let pol: Utf8<0, 16> = resolve_overflow(overflow)
+    let type_rnd: Utf8<0, 32> = if dst_kind.eq("Fixed") then dst_rnd else "" end
+    let rnd: Utf8<0, 32> = resolve_rounding(expr_rnd, type_rnd)
+    if same_type then
+        CastPlan { action: CastIdentity, overflow: pol, rounding: rnd }
+    else
+        if is_numeric_kind(dst_kind) then
+            if has_src && !is_numeric_kind(src_kind) then
+                CastPlan { action: CastErrNonNumeric, overflow: pol, rounding: rnd }
+            else
+                CastPlan { action: CastNumeric, overflow: pol, rounding: rnd }
+            end
+        else
+            if dst_kind.eq("Timestamp") && has_src && src_kind.eq("Timestamp") then
+                CastPlan { action: CastTimestamp, overflow: pol, rounding: rnd }
+            else
+                if dst_kind.eq("Duration") && has_src && src_kind.eq("Duration") then
+                    CastPlan { action: CastDuration, overflow: pol, rounding: rnd }
+                else
+                    if dst_kind.eq("Seq") then
+                        CastPlan { action: CastSeq, overflow: pol, rounding: rnd }
+                    else
+                        if dst_kind.eq("Utf8") || dst_kind.eq("Bytes") then
+                            CastPlan { action: CastValidate, overflow: pol, rounding: rnd }
+                        else
+                            if has_src && !src_kind.eq(dst_kind) then
+                                CastPlan { action: CastErrMismatch, overflow: pol, rounding: rnd }
+                            else
+                                CastPlan { action: CastValidate, overflow: pol, rounding: rnd }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn plan_py_default_err(kind: Utf8<0, 32>) -> DefaultErrPlan
+    match kind
+        "" -> DefaultErrPlan { action: DefErrLiteral, literal: "None" }
+        "Unit" -> DefaultErrPlan { action: DefErrLiteral, literal: "None" }
+        "Bool" -> DefaultErrPlan { action: DefErrLiteral, literal: "False" }
+        "Int8" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "Int16" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "Int32" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "Int64" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "UInt8" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "UInt16" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "UInt32" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "UInt64" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "Fixed" -> DefaultErrPlan { action: DefErrFixed, literal: "" }
+        "Float64" -> DefaultErrPlan { action: DefErrLiteral, literal: "0.0" }
+        "Timestamp" -> DefaultErrPlan { action: DefErrTimestamp, literal: "" }
+        "Duration" -> DefaultErrPlan { action: DefErrDuration, literal: "" }
+        "Utf8" -> DefaultErrPlan { action: DefErrLiteral, literal: "\"error\"" }
+        "Bytes" -> DefaultErrPlan { action: DefErrLiteral, literal: "b\"err\"" }
+        "Seq" -> DefaultErrPlan { action: DefErrLiteral, literal: "[]" }
+        "Option" -> DefaultErrPlan { action: DefErrLiteral, literal: "_fari_none()" }
+        "Tuple" -> DefaultErrPlan { action: DefErrTuple, literal: "" }
+        "JsonValue" -> DefaultErrPlan { action: DefErrLiteral, literal: "_fari_json_lit(\"null\")" }
+        "JsonPresence" -> DefaultErrPlan { action: DefErrLiteral, literal: "_fari_json_presence_of(_fari_json_lit(\"null\"), \"\", False, None)" }
+        "Choice" -> DefaultErrPlan { action: DefErrChoice, literal: "" }
+        "Record" -> DefaultErrPlan { action: DefErrRecord, literal: "" }
+        _ -> DefaultErrPlan { action: DefErrLiteral, literal: "\"error\"" }
+    end
+end
+
+export pure fn plan_py_pop_shape(is_option: Bool, inner_is_pair: Bool, second_is_queue_or_pq: Bool) -> Utf8<0, 16>
+    if !is_option then
+        "pair"
+    else
+        if inner_is_pair && second_is_queue_or_pq then "option_pair" else "option" end
+    end
+end
+
+export pure fn plan_py_string_op(op: Utf8<0, 32>) -> StrOpPlan
+    match op
+        "byte_len" -> StrOpPlan { action: StrOpUnary1, helper: "_fari_str_byte_len" }
+        "scalar_len" -> StrOpPlan { action: StrOpUnary1, helper: "_fari_str_scalar_len" }
+        "byte_at" -> StrOpPlan { action: StrOpAt, helper: "_fari_str_byte_at" }
+        "scalar_at" -> StrOpPlan { action: StrOpAt, helper: "_fari_str_scalar_at" }
+        "byte_slice" -> StrOpPlan { action: StrOpSlice, helper: "_fari_str_byte_slice" }
+        "scalar_slice" -> StrOpPlan { action: StrOpSlice, helper: "_fari_str_scalar_slice" }
+        "split" -> StrOpPlan { action: StrOpSplit, helper: "_fari_str_split" }
+        "join" -> StrOpPlan { action: StrOpJoin, helper: "_fari_str_join" }
+        "contains" -> StrOpPlan { action: StrOpContains, helper: "" }
+        "starts_with" -> StrOpPlan { action: StrOpMethod1, helper: "startswith" }
+        "ends_with" -> StrOpPlan { action: StrOpMethod1, helper: "endswith" }
+        "trim" -> StrOpPlan { action: StrOpTrim, helper: "_fari_str_trim" }
+        "to_bytes" -> StrOpPlan { action: StrOpUnary1, helper: "_fari_utf8_encode" }
+        "from_bytes" -> StrOpPlan { action: StrOpFromBytes, helper: "_fari_str_from_bytes" }
+        "concat" -> StrOpPlan { action: StrOpConcat, helper: "_fari_str_concat" }
+        "eq" -> StrOpPlan { action: StrOpEq, helper: "" }
+        _ -> StrOpPlan { action: StrOpUnsupported, helper: "" }
+    end
+end
+
+export pure fn plan_py_bytes_op(op: Utf8<0, 32>) -> BytesOpPlan
+    match op
+        "bytes_len" -> BytesOpPlan { action: BytesOpLen, helper: "len" }
+        "bytes_at" -> BytesOpPlan { action: BytesOpAt, helper: "_fari_bytes_at" }
+        "bytes_slice" -> BytesOpPlan { action: BytesOpSlice, helper: "_fari_bytes_slice" }
+        "bytes_concat" -> BytesOpPlan { action: BytesOpConcat, helper: "_fari_bytes_concat" }
+        "bytes_eq" -> BytesOpPlan { action: BytesOpEq, helper: "" }
+        "bytes_hex_encode" -> BytesOpPlan { action: BytesOpHexEncode, helper: "_fari_bytes_hex_encode" }
+        "bytes_hex_decode" -> BytesOpPlan { action: BytesOpHexDecode, helper: "_fari_bytes_hex_decode" }
+        _ -> BytesOpPlan { action: BytesOpUnsupported, helper: "" }
+    end
+end
+
+export pure fn plan_py_time_op(op: Utf8<0, 32>, expr_unit: Utf8<0, 8>, target_kind: Utf8<0, 32>, target_unit: Utf8<0, 8>) -> TimeOpPlan
+    match op
+        "time_add" -> TimeOpPlan { action: TimeOpBin2, helper: "_fari_time_add", unit: "", out_unit: "", want_duration: false }
+        "time_sub" -> TimeOpPlan { action: TimeOpBin2, helper: "_fari_time_sub", unit: "", out_unit: "", want_duration: false }
+        "time_diff" -> do
+            let u: Utf8<0, 8> = if expr_unit.byte_len() > 0u64 then expr_unit else target_unit end
+            TimeOpPlan { action: TimeOpDiff, helper: "_fari_time_diff", unit: u, out_unit: u, want_duration: false }
+        end
+        "time_compare" -> TimeOpPlan { action: TimeOpBin2, helper: "_fari_time_compare", unit: "", out_unit: "", want_duration: false }
+        "time_unix_millis" -> TimeOpPlan { action: TimeOpUnary1, helper: "_fari_time_unix_millis", unit: "", out_unit: "", want_duration: false }
+        "time_from_unix_millis" -> do
+            let u: Utf8<0, 8> = if target_unit.byte_len() > 0u64 then target_unit else "ms" end
+            TimeOpPlan { action: TimeOpFromUnixMS, helper: "_fari_time_from_unix_millis", unit: u, out_unit: u, want_duration: false }
+        end
+        "duration_add" -> TimeOpPlan { action: TimeOpBin2, helper: "_fari_duration_add", unit: "", out_unit: "", want_duration: false }
+        "duration_sub" -> TimeOpPlan { action: TimeOpBin2, helper: "_fari_duration_sub", unit: "", out_unit: "", want_duration: false }
+        "duration_mul" -> TimeOpPlan { action: TimeOpBin2, helper: "_fari_duration_mul", unit: "", out_unit: "", want_duration: false }
+        "duration_div" -> TimeOpPlan { action: TimeOpBin2, helper: "_fari_duration_div", unit: "", out_unit: "", want_duration: false }
+        "duration_to_unit" -> do
+            let is_dur: Bool = target_kind.eq("Duration")
+            let u: Utf8<0, 8> = if expr_unit.byte_len() > 0u64 then expr_unit else if is_dur then target_unit else "" end end
+            TimeOpPlan { action: TimeOpDurToUnit, helper: "_fari_scale_unit", unit: u, out_unit: u, want_duration: is_dur }
+        end
+        "duration_from_unit" -> do
+            let u: Utf8<0, 8> = resolve_time_unit(expr_unit, target_unit)
+            let out_u: Utf8<0, 8> = if target_unit.byte_len() > 0u64 then target_unit else u end
+            TimeOpPlan { action: TimeOpDurFromUnit, helper: "_fari_scale_unit", unit: u, out_unit: out_u, want_duration: true }
+        end
+        _ -> TimeOpPlan { action: TimeOpUnsupported, helper: "", unit: "", out_unit: "", want_duration: false }
+    end
+end
+
+# Control-flow transfer classification for IR expressions and statements:
+# Expr: 0=none, 1=always, 2=let, 3=block, 4=if, 5=match
+export pure fn py_ctrl_expr_kind(kind: Utf8<0, 32>) -> UInt8
+    match kind
+        "return" -> 1u8
+        "break" -> 1u8
+        "continue" -> 1u8
+        "fold_break" -> 1u8
+        "fold_continue" -> 1u8
+        "let" -> 2u8
+        "block" -> 3u8
+        "if" -> 4u8
+        "match" -> 5u8
+        _ -> 0u8
+    end
+end
+
+# Stmt: 0=none, 1=always, 2=expr_or_assign, 3=let, 4=if, 5=match
+export pure fn py_ctrl_stmt_kind(kind: Utf8<0, 32>) -> UInt8
+    match kind
+        "return" -> 1u8
+        "break" -> 1u8
+        "continue" -> 1u8
+        "expr" -> 2u8
+        "assign" -> 2u8
+        "let" -> 3u8
+        "if" -> 4u8
+        "match" -> 5u8
+        _ -> 0u8
+    end
+end

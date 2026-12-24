@@ -1,0 +1,969 @@
+fari 5
+
+export application emitjsw5
+
+profile
+    name "emitjsw5"
+    max_loop_steps 1048576
+    max_alloc_bytes 33554432
+    max_call_depth 32
+end
+
+export choice IdentStatus
+    IdentValid
+    IdentInvalid
+    IdentNeedsUnicode
+end
+
+export choice EscapeKind
+    EscPassThrough
+    EscLiteral
+    EscBackslashRune
+end
+
+export record EscapeRune
+    kind: EscapeKind
+    text: Utf8<0, 16>
+end
+
+export record CharRangePlan
+    count: UInt8
+    lo1: UInt32
+    hi1: UInt32
+    lo2: UInt32
+    hi2: UInt32
+end
+
+export choice Re2Op
+    Re2NoMatch
+    Re2EmptyMatch
+    Re2Literal
+    Re2CharClass
+    Re2AnyCharNotNL
+    Re2AnyChar
+    Re2BeginLine
+    Re2EndLine
+    Re2BeginText
+    Re2EndText
+    Re2WordBoundary
+    Re2NoWordBoundary
+    Re2Capture
+    Re2Star
+    Re2Plus
+    Re2Quest
+    Re2Repeat
+    Re2Concat
+    Re2Alternate
+    Re2Other
+end
+
+export record FloatPolicyOut
+    nan: Utf8<0, 16>
+    inf: Utf8<0, 16>
+    rounding: Utf8<0, 32>
+end
+
+export choice TsContainerMode
+    TsContNone
+    TsContSingle
+    TsContPair
+    TsContPQueue
+end
+
+export record TsContainerPlan
+    mode: TsContainerMode
+    prefix: Utf8<0, 32>
+    sep: Utf8<0, 8>
+    suffix: Utf8<0, 8>
+    default_second: Utf8<0, 16>
+end
+
+export choice UnaryAction
+    UnaryNot
+    UnaryBitNot
+    UnaryFloatIsNaN
+    UnaryFloatIsInf
+    UnaryFixedHelper
+    UnaryDurationHelper
+    UnaryFloatGuard
+    UnaryIntHelper
+    UnaryErrBitNot
+    UnaryErrNeg
+    UnaryErrAbs
+    UnaryErrUnsupported
+end
+
+export record UnaryPlan
+    action: UnaryAction
+    helper: Utf8<0, 32>
+    overflow: Utf8<0, 16>
+end
+
+export choice BinaryAction
+    BinFloatRel
+    BinEqTyped
+    BinNeTyped
+    BinCmpTyped
+    BinFixedArith
+    BinFixedMod
+    BinFloatGuard
+    BinFloatDiv
+    BinIntArith
+    BinIntBit
+    BinErrFixed
+    BinErrFloat
+    BinErrNonInt
+    BinErrUnsupported
+end
+
+export record BinaryPlan
+    action: BinaryAction
+    helper: Utf8<0, 32>
+    op_sym: Utf8<0, 8>
+    num_kind: Utf8<0, 32>
+    overflow: Utf8<0, 16>
+    rounding: Utf8<0, 32>
+end
+
+export choice CastAction
+    CastIdentity
+    CastNumeric
+    CastTimestamp
+    CastDuration
+    CastSeq
+    CastValidate
+    CastErrNonNumeric
+    CastErrMismatch
+end
+
+export record CastPlan
+    action: CastAction
+    overflow: Utf8<0, 16>
+    rounding: Utf8<0, 32>
+end
+
+export choice DefaultErrAction
+    DefErrLiteral
+    DefErrFixed
+    DefErrTimestamp
+    DefErrDuration
+    DefErrTuple
+    DefErrChoice
+    DefErrRecord
+end
+
+export record DefaultErrPlan
+    action: DefaultErrAction
+    literal: Utf8<0, 64>
+end
+
+export choice StrOpAction
+    StrOpFitLen
+    StrOpAt
+    StrOpSlice
+    StrOpSplit
+    StrOpJoin
+    StrOpMethod1
+    StrOpTrim
+    StrOpToBytes
+    StrOpFromBytes
+    StrOpConcat
+    StrOpEq
+    StrOpUnsupported
+end
+
+export record StrOpPlan
+    action: StrOpAction
+    helper: Utf8<0, 32>
+end
+
+export choice BytesOpAction
+    BytesOpLen
+    BytesOpAt
+    BytesOpSlice
+    BytesOpConcat
+    BytesOpEq
+    BytesOpHexEncode
+    BytesOpHexDecode
+    BytesOpUnsupported
+end
+
+export record BytesOpPlan
+    action: BytesOpAction
+    helper: Utf8<0, 32>
+end
+
+export choice TimeOpAction
+    TimeOpBin2
+    TimeOpDiff
+    TimeOpUnary1
+    TimeOpFromUnixMS
+    TimeOpDurToUnit
+    TimeOpDurFromUnit
+    TimeOpUnsupported
+end
+
+export record TimeOpPlan
+    action: TimeOpAction
+    helper: Utf8<0, 32>
+    unit: Utf8<0, 8>
+    out_unit: Utf8<0, 8>
+    want_duration: Bool
+end
+
+pure fn is_ascii_letter(cp: UInt32) -> Bool
+    (cp >= 65u32 && cp <= 90u32) || (cp >= 97u32 && cp <= 122u32)
+end
+
+pure fn is_ascii_digit(cp: UInt32) -> Bool
+    cp >= 48u32 && cp <= 57u32
+end
+
+pure fn is_js_ascii_ident_start(cp: UInt32) -> Bool
+    cp == 95u32 || cp == 36u32 || is_ascii_letter(cp)
+end
+
+pure fn is_js_ascii_ident_cont(cp: UInt32) -> Bool
+    is_js_ascii_ident_start(cp) || is_ascii_digit(cp)
+end
+
+pure fn is_clean_ident_ascii(cp: UInt32) -> Bool
+    is_ascii_letter(cp) || is_ascii_digit(cp) || cp == 95u32
+end
+
+export pure fn is_js_strict_keyword(s: Utf8<0, 256>) -> Bool
+    let g1: Bool = s.eq("arguments") || s.eq("await") || s.eq("break") || s.eq("case") || s.eq("catch") || s.eq("class") || s.eq("const") || s.eq("continue")
+    let g2: Bool = s.eq("debugger") || s.eq("default") || s.eq("delete") || s.eq("do") || s.eq("else") || s.eq("enum") || s.eq("eval") || s.eq("export")
+    let g3: Bool = s.eq("extends") || s.eq("false") || s.eq("finally") || s.eq("for") || s.eq("function") || s.eq("if") || s.eq("implements") || s.eq("import")
+    let g4: Bool = s.eq("in") || s.eq("instanceof") || s.eq("interface") || s.eq("let") || s.eq("new") || s.eq("null") || s.eq("package") || s.eq("private")
+    let g5: Bool = s.eq("protected") || s.eq("public") || s.eq("return") || s.eq("static") || s.eq("super") || s.eq("switch") || s.eq("this") || s.eq("throw")
+    let g6: Bool = s.eq("true") || s.eq("try") || s.eq("typeof") || s.eq("var") || s.eq("void") || s.eq("while") || s.eq("with") || s.eq("yield")
+    let g7: Bool = s.eq("undefined") || s.eq("NaN") || s.eq("Infinity") || s.eq("globalThis") || s.eq("Object") || s.eq("Array") || s.eq("Math") || s.eq("BigInt")
+    let g8: Bool = s.eq("Number") || s.eq("String") || s.eq("Boolean") || s.eq("Uint8Array") || s.eq("Error") || s.eq("RegExp") || s.eq("JSON") || s.eq("FariRuntimeError")
+    g1 || g2 || g3 || g4 || g5 || g6 || g7 || g8
+end
+
+export pure fn is_js_scope_builtin(s: Utf8<0, 256>) -> Bool
+    s.eq("Map") || s.eq("Set") || s.eq("DataView") || s.eq("ArrayBuffer") || is_js_strict_keyword(s)
+end
+
+export pure fn is_js_reserved_prefix(name: Utf8<0, 256>) -> Bool
+    name.starts_with("_fari") || name.starts_with("__fari")
+end
+
+pure fn scan_js_ident_chars(name: Utf8<0, 256>) -> IdentStatus
+    let n: UInt64 = name.scalar_len()
+    if n == 0u64 then
+        IdentInvalid
+    else
+        repeat max_iters 257 with i: UInt64 = 0u64, has_uni: Bool = false
+            if i >= n then
+                break if has_uni then IdentNeedsUnicode else IdentValid end
+            end
+            let cp: UInt32 = name.scalar_at(i).unwrap_or(0u32)
+            let ni: UInt64 = i + 1u64
+            if cp < 128u32 then
+                let ok: Bool = if i == 0u64 then is_js_ascii_ident_start(cp) else is_js_ascii_ident_cont(cp) end
+                if !ok then
+                    break IdentInvalid
+                end
+                continue(ni, has_uni)
+            else
+                continue(ni, true)
+            end
+        end
+    end
+end
+
+export pure fn classify_js_ident(name: Utf8<0, 256>) -> IdentStatus
+    if name.byte_len() == 0u64 || is_js_strict_keyword(name) || is_js_reserved_prefix(name) then
+        IdentInvalid
+    else
+        scan_js_ident_chars(name)
+    end
+end
+
+export pure fn classify_js_group_name(name: Utf8<0, 256>) -> IdentStatus
+    scan_js_ident_chars(name)
+end
+
+pure fn hex_nibble(d: UInt32) -> Utf8<0, 1>
+    match d
+        0u32 -> "0"
+        1u32 -> "1"
+        2u32 -> "2"
+        3u32 -> "3"
+        4u32 -> "4"
+        5u32 -> "5"
+        6u32 -> "6"
+        7u32 -> "7"
+        8u32 -> "8"
+        9u32 -> "9"
+        10u32 -> "a"
+        11u32 -> "b"
+        12u32 -> "c"
+        13u32 -> "d"
+        14u32 -> "e"
+        _ -> "f"
+    end
+end
+
+pure fn concat16(a: Utf8<0, 16>, b: Utf8<0, 16>) -> Result<Utf8<0, 16>, UInt8>
+    let res: Result<Utf8<0, 16>, Unit> = a.concat(b)
+    match res
+        Ok(v) -> Ok(v)
+        Err(_) -> Err(1u8)
+    end
+end
+
+pure fn format_u4_hex(cp: UInt32) -> Utf8<0, 16>
+    let d3: Utf8<0, 1> = hex_nibble((cp >> 12u32) & 15u32)
+    let d2: Utf8<0, 1> = hex_nibble((cp >> 8u32) & 15u32)
+    let d1: Utf8<0, 1> = hex_nibble((cp >> 4u32) & 15u32)
+    let d0: Utf8<0, 1> = hex_nibble(cp & 15u32)
+    let s1: Utf8<0, 3> = "\\u".concat(d3)
+    let s2: Utf8<0, 4> = s1.concat(d2)
+    let s3: Utf8<0, 5> = s2.concat(d1)
+    let s4: Utf8<0, 6> = s3.concat(d0)
+    s4
+end
+
+pure fn format_u_brace_hex(cp: UInt32) -> Result<Utf8<0, 16>, UInt8>
+    let built: (Bool, Utf8<0, 16>) = if cp == 0u32 then
+        (true, "0")
+    else
+        repeat max_iters 10 with rem: UInt32 = cp, acc: Utf8<0, 16> = ""
+            if rem == 0u32 then
+                break (true, acc)
+            end
+            let dig: Utf8<0, 1> = hex_nibble(rem & 15u32)
+            let nr: Result<Utf8<0, 16>, UInt8> = concat16(dig, acc)
+            let ok: Bool = match nr
+                Ok(_) -> true
+                Err(_) -> false
+            end
+            if !ok then
+                break (false, "")
+            end
+            let nv: Utf8<0, 16> = match nr
+                Ok(v) -> v
+                Err(_) -> ""
+            end
+            continue(rem >> 4u32, nv)
+        end
+    end
+    if !built.0 then
+        Err(1u8)
+    else
+        match concat16("\\u{", built.1)
+            Ok(p1) -> concat16(p1, "}")
+            Err(e) -> Err(e)
+        end
+    end
+end
+
+export pure fn escape_js_rune(cp: UInt32) -> EscapeRune
+    match cp
+        34u32 -> EscapeRune { kind: EscLiteral, text: "\\\"" }
+        92u32 -> EscapeRune { kind: EscLiteral, text: "\\\\" }
+        10u32 -> EscapeRune { kind: EscLiteral, text: "\\n" }
+        13u32 -> EscapeRune { kind: EscLiteral, text: "\\r" }
+        9u32 -> EscapeRune { kind: EscLiteral, text: "\\t" }
+        8u32 -> EscapeRune { kind: EscLiteral, text: "\\b" }
+        12u32 -> EscapeRune { kind: EscLiteral, text: "\\f" }
+        8232u32 -> EscapeRune { kind: EscLiteral, text: "\\u2028" }
+        8233u32 -> EscapeRune { kind: EscLiteral, text: "\\u2029" }
+        _ -> if cp < 32u32 || cp == 127u32 then
+            EscapeRune { kind: EscLiteral, text: format_u4_hex(cp) }
+        else
+            EscapeRune { kind: EscPassThrough, text: "" }
+        end
+    end
+end
+
+pure fn concat2048(a: Utf8<0, 2048>, b: Utf8<0, 2048>) -> Result<Utf8<0, 2048>, UInt8>
+    let res: Result<Utf8<0, 2048>, Unit> = a.concat(b)
+    match res
+        Ok(v) -> Ok(v)
+        Err(_) -> Err(1u8)
+    end
+end
+
+export pure fn quote_js_str(s: Utf8<0, 256>) -> Result<Utf8<0, 2048>, UInt8>
+    let n: UInt64 = s.scalar_len()
+    let body: (Bool, Utf8<0, 2048>) = repeat max_iters 257 with i: UInt64 = 0u64, run_start: UInt64 = 0u64, acc: Utf8<0, 2048> = "\""
+        if i >= n then
+            if i > run_start then
+                let tail: Utf8<0, 256> = s.scalar_slice(run_start, i)
+                let tr: Result<Utf8<0, 2048>, UInt8> = concat2048(acc, tail)
+                let ok_t: Bool = match tr
+                    Ok(_) -> true
+                    Err(_) -> false
+                end
+                let tv: Utf8<0, 2048> = match tr
+                    Ok(v) -> v
+                    Err(_) -> ""
+                end
+                break (ok_t, tv)
+            else
+                break (true, acc)
+            end
+        end
+        let cp: UInt32 = s.scalar_at(i).unwrap_or(0u32)
+        let esc: EscapeRune = escape_js_rune(cp)
+        let ni: UInt64 = i + 1u64
+        let is_pass: Bool = match esc.kind
+            EscPassThrough -> true
+            _ -> false
+        end
+        if is_pass then
+            continue(ni, run_start, acc)
+        end
+        let flushed: Result<Utf8<0, 2048>, UInt8> = if i > run_start then
+            let seg: Utf8<0, 256> = s.scalar_slice(run_start, i)
+            concat2048(acc, seg)
+        else
+            Ok(acc)
+        end
+        let step_r: Result<Utf8<0, 2048>, UInt8> = match flushed
+            Ok(a1) -> concat2048(a1, esc.text)
+            Err(e) -> Err(e)
+        end
+        let ok_s: Bool = match step_r
+            Ok(_) -> true
+            Err(_) -> false
+        end
+        if !ok_s then
+            break (false, "")
+        end
+        let a2: Utf8<0, 2048> = match step_r
+            Ok(v) -> v
+            Err(_) -> ""
+        end
+        continue(ni, ni, a2)
+    end
+    if !body.0 then
+        Err(1u8)
+    else
+        concat2048(body.1, "\"")
+    end
+end
+
+pure fn concat256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Result<Utf8<0, 256>, UInt8>
+    let res: Result<Utf8<0, 256>, Unit> = a.concat(b)
+    match res
+        Ok(v) -> Ok(v)
+        Err(_) -> Err(1u8)
+    end
+end
+
+export pure fn clean_js_ident(s: Utf8<0, 256>) -> Result<Utf8<0, 256>, UInt8>
+    let n: UInt64 = s.scalar_len()
+    if n == 0u64 then
+        Ok("v")
+    else
+        let out: (Bool, Utf8<0, 256>) = repeat max_iters 257 with i: UInt64 = 0u64, run_start: UInt64 = 0u64, acc: Utf8<0, 256> = ""
+            if i >= n then
+                if i > run_start then
+                    let tail: Utf8<0, 256> = s.scalar_slice(run_start, i)
+                    let tr: Result<Utf8<0, 256>, UInt8> = concat256(acc, tail)
+                    let ok_t: Bool = match tr
+                        Ok(_) -> true
+                        Err(_) -> false
+                    end
+                    let tv: Utf8<0, 256> = match tr
+                        Ok(v) -> v
+                        Err(_) -> ""
+                    end
+                    break (ok_t, tv)
+                else
+                    break (true, acc)
+                end
+            end
+            let cp: UInt32 = s.scalar_at(i).unwrap_or(0u32)
+            let ni: UInt64 = i + 1u64
+            if is_clean_ident_ascii(cp) then
+                continue(ni, run_start, acc)
+            end
+            let flushed: Result<Utf8<0, 256>, UInt8> = if i > run_start then
+                let seg: Utf8<0, 256> = s.scalar_slice(run_start, i)
+                concat256(acc, seg)
+            else
+                Ok(acc)
+            end
+            let step_r: Result<Utf8<0, 256>, UInt8> = match flushed
+                Ok(a1) -> concat256(a1, "_")
+                Err(e) -> Err(e)
+            end
+            let ok_s: Bool = match step_r
+                Ok(_) -> true
+                Err(_) -> false
+            end
+            if !ok_s then
+                break (false, "")
+            end
+            let a2: Utf8<0, 256> = match step_r
+                Ok(v) -> v
+                Err(_) -> ""
+            end
+            continue(ni, ni, a2)
+        end
+        if !out.0 then Err(1u8) else Ok(out.1) end
+    end
+end
+
+export pure fn escape_js_regex_rune(cp: UInt32, in_class: Bool) -> Result<EscapeRune, UInt8>
+    if cp < 32u32 || cp >= 127u32 then
+        match format_u_brace_hex(cp)
+            Ok(txt) -> Ok(EscapeRune { kind: EscLiteral, text: txt })
+            Err(e) -> Err(e)
+        end
+    else
+        if in_class then
+            let need_esc: Bool = cp == 92u32 || cp == 45u32 || cp == 93u32 || cp == 91u32 || cp == 94u32
+            if need_esc then Ok(EscapeRune { kind: EscBackslashRune, text: "" }) else Ok(EscapeRune { kind: EscPassThrough, text: "" }) end
+        else
+            let m1: Bool = cp == 92u32 || cp == 94u32 || cp == 36u32 || cp == 46u32 || cp == 42u32 || cp == 43u32 || cp == 63u32 || cp == 40u32
+            let m2: Bool = cp == 41u32 || cp == 91u32 || cp == 93u32 || cp == 123u32 || cp == 125u32 || cp == 124u32 || cp == 47u32
+            if m1 || m2 then Ok(EscapeRune { kind: EscBackslashRune, text: "" }) else Ok(EscapeRune { kind: EscPassThrough, text: "" }) end
+        end
+    end
+end
+
+export pure fn split_js_char_range(lo: UInt32, hi: UInt32) -> CharRangePlan
+    if lo > hi then
+        CharRangePlan { count: 0u8, lo1: 0u32, hi1: 0u32, lo2: 0u32, hi2: 0u32 }
+    else
+        if lo <= 57343u32 && hi >= 55296u32 then
+            let has_low: Bool = lo < 55296u32
+            let has_high: Bool = hi > 57343u32
+            if has_low && has_high then
+                CharRangePlan { count: 2u8, lo1: lo, hi1: 55295u32, lo2: 57344u32, hi2: hi }
+            else
+                if has_low then
+                    CharRangePlan { count: 1u8, lo1: lo, hi1: 55295u32, lo2: 0u32, hi2: 0u32 }
+                else
+                    if has_high then
+                        CharRangePlan { count: 1u8, lo1: 57344u32, hi1: hi, lo2: 0u32, hi2: 0u32 }
+                    else
+                        CharRangePlan { count: 0u8, lo1: 0u32, hi1: 0u32, lo2: 0u32, hi2: 0u32 }
+                    end
+                end
+            end
+        else
+            CharRangePlan { count: 1u8, lo1: lo, hi1: hi, lo2: 0u32, hi2: 0u32 }
+        end
+    end
+end
+
+export pure fn needs_js_quant_wrap(op: Re2Op, rune_len: UInt64) -> Bool
+    match op
+        Re2Concat -> true
+        Re2Alternate -> true
+        Re2Star -> true
+        Re2Plus -> true
+        Re2Quest -> true
+        Re2Repeat -> true
+        Re2Literal -> rune_len != 1u64
+        _ -> false
+    end
+end
+
+export pure fn re2_simple_js_token(op: Re2Op) -> Option<Utf8<0, 32>>
+    match op
+        Re2NoMatch -> Some("[^\\s\\S]")
+        Re2EmptyMatch -> Some("(?:)")
+        Re2AnyCharNotNL -> Some("[^\\n]")
+        Re2AnyChar -> Some("[\\s\\S]")
+        Re2BeginLine -> Some("(?:^|(?<=\\n))")
+        Re2EndLine -> Some("(?:$|(?=\\n))")
+        Re2BeginText -> Some("^")
+        Re2EndText -> Some("$")
+        Re2WordBoundary -> Some("\\b")
+        Re2NoWordBoundary -> Some("\\B")
+        _ -> None
+    end
+end
+
+export pure fn ts_primitive_type(kind: Utf8<0, 32>) -> Option<Utf8<0, 32>>
+    match kind
+        "Unit" -> Some("Unit")
+        "Never" -> Some("Never")
+        "Bool" -> Some("boolean")
+        "Int8" -> Some("Int8")
+        "Int16" -> Some("Int16")
+        "Int32" -> Some("Int32")
+        "UInt8" -> Some("UInt8")
+        "UInt16" -> Some("UInt16")
+        "UInt32" -> Some("UInt32")
+        "Int64" -> Some("Int64")
+        "UInt64" -> Some("UInt64")
+        "Fixed" -> Some("FariFixed")
+        "Float64" -> Some("number")
+        "Timestamp" -> Some("FariTimestamp")
+        "Duration" -> Some("FariDuration")
+        "Utf8" -> Some("string")
+        "Bytes" -> Some("Uint8Array")
+        "JsonValue" -> Some("JsonValue")
+        _ -> None
+    end
+end
+
+export pure fn plan_ts_container(kind: Utf8<0, 32>) -> TsContainerPlan
+    match kind
+        "Seq" -> TsContainerPlan { mode: TsContSingle, prefix: "readonly (", sep: "", suffix: ")[]", default_second: "" }
+        "Map" -> TsContainerPlan { mode: TsContPair, prefix: "FariMap<", sep: ", ", suffix: ">", default_second: "" }
+        "Set" -> TsContainerPlan { mode: TsContSingle, prefix: "FariSet<", sep: "", suffix: ">", default_second: "" }
+        "Queue" -> TsContainerPlan { mode: TsContSingle, prefix: "FariQueue<", sep: "", suffix: ">", default_second: "" }
+        "PQueue" -> TsContainerPlan { mode: TsContPQueue, prefix: "FariPQueue<", sep: ", ", suffix: ">", default_second: "Unit" }
+        "Arena" -> TsContainerPlan { mode: TsContSingle, prefix: "FariArena<", sep: "", suffix: ">", default_second: "" }
+        "Ref" -> TsContainerPlan { mode: TsContSingle, prefix: "FariRef<", sep: "", suffix: ">", default_second: "" }
+        "Option" -> TsContainerPlan { mode: TsContSingle, prefix: "Option<", sep: "", suffix: ">", default_second: "" }
+        "Result" -> TsContainerPlan { mode: TsContPair, prefix: "Result<", sep: ", ", suffix: ">", default_second: "" }
+        "JsonPresence" -> TsContainerPlan { mode: TsContSingle, prefix: "JsonPresence<", sep: "", suffix: ">", default_second: "" }
+        _ -> TsContainerPlan { mode: TsContNone, prefix: "", sep: "", suffix: "", default_second: "" }
+    end
+end
+
+export pure fn resolve_float_policy(allow_f64: Bool, prof_nan: Utf8<0, 16>, prof_inf: Utf8<0, 16>, prof_rnd: Utf8<0, 32>, has_type_override: Bool, type_nan: Utf8<0, 16>, type_inf: Utf8<0, 16>, type_rnd: Utf8<0, 32>) -> FloatPolicyOut
+    if has_type_override then
+        FloatPolicyOut { nan: type_nan, inf: type_inf, rounding: type_rnd }
+    else
+        let nan: Utf8<0, 16> = if allow_f64 && prof_nan.byte_len() > 0u64 then prof_nan else "reject" end
+        let inf: Utf8<0, 16> = if allow_f64 && prof_inf.byte_len() > 0u64 then prof_inf else "reject" end
+        let rnd: Utf8<0, 32> = if allow_f64 && prof_rnd.byte_len() > 0u64 then prof_rnd else "half_even" end
+        FloatPolicyOut { nan: nan, inf: inf, rounding: rnd }
+    end
+end
+
+export pure fn merge_float_nan_policy(left_nan: Utf8<0, 16>, right_nan: Utf8<0, 16>) -> Utf8<0, 16>
+    if left_nan.eq("allow") || right_nan.eq("allow") then
+        "allow"
+    else
+        if left_nan.eq("reject") || right_nan.eq("reject") then "reject" else left_nan end
+    end
+end
+
+export pure fn resolve_overflow(pol: Utf8<0, 16>) -> Utf8<0, 16>
+    if pol.byte_len() == 0u64 then "checked" else pol end
+end
+
+export pure fn resolve_rounding(expr_rnd: Utf8<0, 32>, type_rnd: Utf8<0, 32>) -> Utf8<0, 32>
+    if expr_rnd.byte_len() > 0u64 then
+        expr_rnd
+    else
+        if type_rnd.byte_len() > 0u64 then type_rnd else "half_even" end
+    end
+end
+
+export pure fn resolve_time_unit(u: Utf8<0, 8>, fallback: Utf8<0, 8>) -> Utf8<0, 8>
+    if u.byte_len() > 0u64 then
+        u
+    else
+        if fallback.byte_len() > 0u64 then fallback else "ms" end
+    end
+end
+
+pure fn is_signed_int_kind(k: Utf8<0, 32>) -> Bool
+    k.eq("Int8") || k.eq("Int16") || k.eq("Int32") || k.eq("Int64")
+end
+
+pure fn is_uint_kind(k: Utf8<0, 32>) -> Bool
+    k.eq("UInt8") || k.eq("UInt16") || k.eq("UInt32") || k.eq("UInt64")
+end
+
+pure fn is_int_kind(k: Utf8<0, 32>) -> Bool
+    is_signed_int_kind(k) || is_uint_kind(k)
+end
+
+pure fn is_numeric_kind(k: Utf8<0, 32>) -> Bool
+    is_int_kind(k) || k.eq("Fixed") || k.eq("Float64")
+end
+
+export pure fn js_is_primitive_schema_kind(k: Utf8<0, 32>) -> Bool
+    k.eq("Unit") || k.eq("Never") || k.eq("Bool") || is_int_kind(k)
+end
+
+export pure fn plan_js_unary(op: Utf8<0, 32>, vt_kind: Utf8<0, 32>, overflow: Utf8<0, 16>) -> UnaryPlan
+    let pol: Utf8<0, 16> = resolve_overflow(overflow)
+    match op
+        "not" -> UnaryPlan { action: UnaryNot, helper: "", overflow: pol }
+        "bit_not" -> if is_int_kind(vt_kind) then
+            UnaryPlan { action: UnaryBitNot, helper: "_fariBitNot", overflow: pol }
+        else
+            UnaryPlan { action: UnaryErrBitNot, helper: "", overflow: pol }
+        end
+        "float_isnan" -> UnaryPlan { action: UnaryFloatIsNaN, helper: "", overflow: pol }
+        "float_isinf" -> UnaryPlan { action: UnaryFloatIsInf, helper: "", overflow: pol }
+        "neg" -> match vt_kind
+            "Fixed" -> UnaryPlan { action: UnaryFixedHelper, helper: "_fariFixedNeg", overflow: pol }
+            "Duration" -> UnaryPlan { action: UnaryDurationHelper, helper: "_fariDurationNeg", overflow: pol }
+            "Float64" -> UnaryPlan { action: UnaryFloatGuard, helper: "-", overflow: pol }
+            _ -> if is_signed_int_kind(vt_kind) then
+                UnaryPlan { action: UnaryIntHelper, helper: "_fariIntNeg", overflow: pol }
+            else
+                UnaryPlan { action: UnaryErrNeg, helper: "", overflow: pol }
+            end
+        end
+        "abs" -> match vt_kind
+            "Fixed" -> UnaryPlan { action: UnaryFixedHelper, helper: "_fariFixedAbs", overflow: pol }
+            "Duration" -> UnaryPlan { action: UnaryDurationHelper, helper: "_fariDurationAbs", overflow: pol }
+            "Float64" -> UnaryPlan { action: UnaryFloatGuard, helper: "Math.abs", overflow: pol }
+            _ -> if is_signed_int_kind(vt_kind) then
+                UnaryPlan { action: UnaryIntHelper, helper: "_fariIntAbs", overflow: pol }
+            else
+                UnaryPlan { action: UnaryErrAbs, helper: "", overflow: pol }
+            end
+        end
+        _ -> UnaryPlan { action: UnaryErrUnsupported, helper: "", overflow: pol }
+    end
+end
+
+pure fn rel_op_sym(op: Utf8<0, 32>) -> Utf8<0, 8>
+    match op
+        "eq" -> "=="
+        "ne" -> "!="
+        "lt" -> "<"
+        "le" -> "<="
+        "gt" -> ">"
+        "ge" -> ">="
+        _ -> ""
+    end
+end
+
+export pure fn plan_js_binary(op: Utf8<0, 32>, cmp_kind: Utf8<0, 32>, num_kind: Utf8<0, 32>, has_num: Bool, overflow: Utf8<0, 16>, expr_rnd: Utf8<0, 32>, type_rnd: Utf8<0, 32>) -> BinaryPlan
+    let pol: Utf8<0, 16> = resolve_overflow(overflow)
+    let rnd: Utf8<0, 32> = resolve_rounding(expr_rnd, type_rnd)
+    let rsym: Utf8<0, 8> = rel_op_sym(op)
+    if rsym.byte_len() > 0u64 then
+        if cmp_kind.eq("Float64") then
+            BinaryPlan { action: BinFloatRel, helper: "_fariFloatRel", op_sym: rsym, num_kind: "Float64", overflow: pol, rounding: rnd }
+        else
+            match op
+                "eq" -> BinaryPlan { action: BinEqTyped, helper: "_fariEqTyped", op_sym: "==", num_kind: cmp_kind, overflow: pol, rounding: rnd }
+                "ne" -> BinaryPlan { action: BinNeTyped, helper: "_fariEqTyped", op_sym: "!=", num_kind: cmp_kind, overflow: pol, rounding: rnd }
+                _ -> BinaryPlan { action: BinCmpTyped, helper: "_fariCmpTyped", op_sym: rsym, num_kind: cmp_kind, overflow: pol, rounding: rnd }
+            end
+        end
+    else
+        if has_num && num_kind.eq("Fixed") then
+            match op
+                "add" -> BinaryPlan { action: BinFixedArith, helper: "_fariFixedAdd", op_sym: "+", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "sub" -> BinaryPlan { action: BinFixedArith, helper: "_fariFixedSub", op_sym: "-", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "mul" -> BinaryPlan { action: BinFixedArith, helper: "_fariFixedMul", op_sym: "*", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "div" -> BinaryPlan { action: BinFixedArith, helper: "_fariFixedDiv", op_sym: "/", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                "mod" -> BinaryPlan { action: BinFixedMod, helper: "_fariFixedMod", op_sym: "%", num_kind: "Fixed", overflow: pol, rounding: rnd }
+                _ -> BinaryPlan { action: BinErrFixed, helper: "", op_sym: "", num_kind: "Fixed", overflow: pol, rounding: rnd }
+            end
+        else
+            if has_num && num_kind.eq("Float64") then
+                match op
+                    "add" -> BinaryPlan { action: BinFloatGuard, helper: "_fariFloatGuard", op_sym: "+", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    "sub" -> BinaryPlan { action: BinFloatGuard, helper: "_fariFloatGuard", op_sym: "-", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    "mul" -> BinaryPlan { action: BinFloatGuard, helper: "_fariFloatGuard", op_sym: "*", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    "div" -> BinaryPlan { action: BinFloatDiv, helper: "_fariFloatDiv", op_sym: "/", num_kind: "Float64", overflow: pol, rounding: rnd }
+                    _ -> BinaryPlan { action: BinErrFloat, helper: "", op_sym: "", num_kind: "Float64", overflow: pol, rounding: rnd }
+                end
+            else
+                if has_num && !is_int_kind(num_kind) then
+                    BinaryPlan { action: BinErrNonInt, helper: "", op_sym: "", num_kind: num_kind, overflow: pol, rounding: rnd }
+                else
+                    let nk: Utf8<0, 32> = if has_num then num_kind else "Int64" end
+                    match op
+                        "add" -> BinaryPlan { action: BinIntArith, helper: "_fariIntAdd", op_sym: "+", num_kind: nk, overflow: pol, rounding: rnd }
+                        "sub" -> BinaryPlan { action: BinIntArith, helper: "_fariIntSub", op_sym: "-", num_kind: nk, overflow: pol, rounding: rnd }
+                        "mul" -> BinaryPlan { action: BinIntArith, helper: "_fariIntMul", op_sym: "*", num_kind: nk, overflow: pol, rounding: rnd }
+                        "div" -> BinaryPlan { action: BinIntArith, helper: "_fariIntDiv", op_sym: "/", num_kind: nk, overflow: pol, rounding: rnd }
+                        "mod" -> BinaryPlan { action: BinIntArith, helper: "_fariIntMod", op_sym: "%", num_kind: nk, overflow: pol, rounding: rnd }
+                        "bit_and" -> BinaryPlan { action: BinIntBit, helper: "_fariBitAnd", op_sym: "&", num_kind: nk, overflow: pol, rounding: rnd }
+                        "bit_or" -> BinaryPlan { action: BinIntBit, helper: "_fariBitOr", op_sym: "|", num_kind: nk, overflow: pol, rounding: rnd }
+                        "bit_xor" -> BinaryPlan { action: BinIntBit, helper: "_fariBitXor", op_sym: "^", num_kind: nk, overflow: pol, rounding: rnd }
+                        "shl" -> BinaryPlan { action: BinIntBit, helper: "_fariBitShl", op_sym: "<<", num_kind: nk, overflow: pol, rounding: rnd }
+                        "shr" -> BinaryPlan { action: BinIntBit, helper: "_fariBitShr", op_sym: ">>", num_kind: nk, overflow: pol, rounding: rnd }
+                        _ -> BinaryPlan { action: BinErrUnsupported, helper: "", op_sym: "", num_kind: nk, overflow: pol, rounding: rnd }
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn plan_js_cast(same_type: Bool, src_kind: Utf8<0, 32>, has_src: Bool, dst_kind: Utf8<0, 32>, overflow: Utf8<0, 16>, expr_rnd: Utf8<0, 32>, dst_rnd: Utf8<0, 32>) -> CastPlan
+    let pol: Utf8<0, 16> = resolve_overflow(overflow)
+    let type_rnd: Utf8<0, 32> = if dst_kind.eq("Fixed") then dst_rnd else "" end
+    let rnd: Utf8<0, 32> = resolve_rounding(expr_rnd, type_rnd)
+    if same_type then
+        CastPlan { action: CastIdentity, overflow: pol, rounding: rnd }
+    else
+        if is_numeric_kind(dst_kind) then
+            if has_src && !is_numeric_kind(src_kind) then
+                CastPlan { action: CastErrNonNumeric, overflow: pol, rounding: rnd }
+            else
+                CastPlan { action: CastNumeric, overflow: pol, rounding: rnd }
+            end
+        else
+            if dst_kind.eq("Timestamp") && has_src && src_kind.eq("Timestamp") then
+                CastPlan { action: CastTimestamp, overflow: pol, rounding: rnd }
+            else
+                if dst_kind.eq("Duration") && has_src && src_kind.eq("Duration") then
+                    CastPlan { action: CastDuration, overflow: pol, rounding: rnd }
+                else
+                    if dst_kind.eq("Seq") then
+                        CastPlan { action: CastSeq, overflow: pol, rounding: rnd }
+                    else
+                        if dst_kind.eq("Utf8") || dst_kind.eq("Bytes") then
+                            CastPlan { action: CastValidate, overflow: pol, rounding: rnd }
+                        else
+                            if has_src && !src_kind.eq(dst_kind) then
+                                CastPlan { action: CastErrMismatch, overflow: pol, rounding: rnd }
+                            else
+                                CastPlan { action: CastValidate, overflow: pol, rounding: rnd }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn plan_js_default_err(kind: Utf8<0, 32>) -> DefaultErrPlan
+    match kind
+        "" -> DefaultErrPlan { action: DefErrLiteral, literal: "null" }
+        "Unit" -> DefaultErrPlan { action: DefErrLiteral, literal: "null" }
+        "Bool" -> DefaultErrPlan { action: DefErrLiteral, literal: "false" }
+        "Int64" -> DefaultErrPlan { action: DefErrLiteral, literal: "1n" }
+        "UInt64" -> DefaultErrPlan { action: DefErrLiteral, literal: "1n" }
+        "Int8" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "Int16" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "Int32" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "UInt8" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "UInt16" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "UInt32" -> DefaultErrPlan { action: DefErrLiteral, literal: "1" }
+        "Fixed" -> DefaultErrPlan { action: DefErrFixed, literal: "" }
+        "Float64" -> DefaultErrPlan { action: DefErrLiteral, literal: "0" }
+        "Timestamp" -> DefaultErrPlan { action: DefErrTimestamp, literal: "" }
+        "Duration" -> DefaultErrPlan { action: DefErrDuration, literal: "" }
+        "Utf8" -> DefaultErrPlan { action: DefErrLiteral, literal: "\"error\"" }
+        "Bytes" -> DefaultErrPlan { action: DefErrLiteral, literal: "new Uint8Array([101, 114, 114])" }
+        "Seq" -> DefaultErrPlan { action: DefErrLiteral, literal: "[]" }
+        "Option" -> DefaultErrPlan { action: DefErrLiteral, literal: "_fariNone()" }
+        "Tuple" -> DefaultErrPlan { action: DefErrTuple, literal: "" }
+        "JsonValue" -> DefaultErrPlan { action: DefErrLiteral, literal: "_fariJsonLit(\"null\", null)" }
+        "JsonPresence" -> DefaultErrPlan { action: DefErrLiteral, literal: "_fariJsonPresenceOf(_fariJsonLit(\"null\", null), \"\", false, null)" }
+        "Choice" -> DefaultErrPlan { action: DefErrChoice, literal: "" }
+        "Record" -> DefaultErrPlan { action: DefErrRecord, literal: "" }
+        _ -> DefaultErrPlan { action: DefErrLiteral, literal: "\"error\"" }
+    end
+end
+
+export pure fn plan_js_pop_shape(is_option: Bool, inner_is_pair: Bool, second_is_queue_or_pq: Bool) -> Utf8<0, 16>
+    if !is_option then
+        "pair"
+    else
+        if inner_is_pair && second_is_queue_or_pq then "option_pair" else "option" end
+    end
+end
+
+export pure fn js_needs_fit_len(has_target: Bool, target_kind: Utf8<0, 32>) -> Bool
+    has_target && !target_kind.eq("UInt64") && is_int_kind(target_kind)
+end
+
+export pure fn plan_js_string_op(op: Utf8<0, 32>) -> StrOpPlan
+    match op
+        "byte_len" -> StrOpPlan { action: StrOpFitLen, helper: "_fariStrByteLen" }
+        "scalar_len" -> StrOpPlan { action: StrOpFitLen, helper: "_fariStrScalarLen" }
+        "byte_at" -> StrOpPlan { action: StrOpAt, helper: "_fariStrByteAt" }
+        "scalar_at" -> StrOpPlan { action: StrOpAt, helper: "_fariStrScalarAt" }
+        "byte_slice" -> StrOpPlan { action: StrOpSlice, helper: "_fariStrByteSlice" }
+        "scalar_slice" -> StrOpPlan { action: StrOpSlice, helper: "_fariStrScalarSlice" }
+        "split" -> StrOpPlan { action: StrOpSplit, helper: "_fariStrSplit" }
+        "join" -> StrOpPlan { action: StrOpJoin, helper: "_fariStrJoin" }
+        "contains" -> StrOpPlan { action: StrOpMethod1, helper: "includes" }
+        "starts_with" -> StrOpPlan { action: StrOpMethod1, helper: "startsWith" }
+        "ends_with" -> StrOpPlan { action: StrOpMethod1, helper: "endsWith" }
+        "trim" -> StrOpPlan { action: StrOpTrim, helper: "_fariStrTrim" }
+        "to_bytes" -> StrOpPlan { action: StrOpToBytes, helper: "_fariUtf8Encode" }
+        "from_bytes" -> StrOpPlan { action: StrOpFromBytes, helper: "_fariStrFromBytes" }
+        "concat" -> StrOpPlan { action: StrOpConcat, helper: "_fariStrConcat" }
+        "eq" -> StrOpPlan { action: StrOpEq, helper: "" }
+        _ -> StrOpPlan { action: StrOpUnsupported, helper: "" }
+    end
+end
+
+export pure fn plan_js_bytes_op(op: Utf8<0, 32>) -> BytesOpPlan
+    match op
+        "bytes_len" -> BytesOpPlan { action: BytesOpLen, helper: "" }
+        "bytes_at" -> BytesOpPlan { action: BytesOpAt, helper: "_fariBytesAt" }
+        "bytes_slice" -> BytesOpPlan { action: BytesOpSlice, helper: "_fariBytesSlice" }
+        "bytes_concat" -> BytesOpPlan { action: BytesOpConcat, helper: "_fariBytesConcat" }
+        "bytes_eq" -> BytesOpPlan { action: BytesOpEq, helper: "_fariEq" }
+        "bytes_hex_encode" -> BytesOpPlan { action: BytesOpHexEncode, helper: "_fariBytesHexEncode" }
+        "bytes_hex_decode" -> BytesOpPlan { action: BytesOpHexDecode, helper: "_fariBytesHexDecode" }
+        _ -> BytesOpPlan { action: BytesOpUnsupported, helper: "" }
+    end
+end
+
+export pure fn plan_js_time_op(op: Utf8<0, 32>, expr_unit: Utf8<0, 8>, target_kind: Utf8<0, 32>, target_unit: Utf8<0, 8>) -> TimeOpPlan
+    match op
+        "time_add" -> TimeOpPlan { action: TimeOpBin2, helper: "_fariTimeAdd", unit: "", out_unit: "", want_duration: false }
+        "time_sub" -> TimeOpPlan { action: TimeOpBin2, helper: "_fariTimeSub", unit: "", out_unit: "", want_duration: false }
+        "time_diff" -> do
+            let u: Utf8<0, 8> = if expr_unit.byte_len() > 0u64 then expr_unit else target_unit end
+            TimeOpPlan { action: TimeOpDiff, helper: "_fariTimeDiff", unit: u, out_unit: u, want_duration: false }
+        end
+        "time_compare" -> TimeOpPlan { action: TimeOpBin2, helper: "_fariTimeCompare", unit: "", out_unit: "", want_duration: false }
+        "time_unix_millis" -> TimeOpPlan { action: TimeOpUnary1, helper: "_fariTimeUnixMillis", unit: "", out_unit: "", want_duration: false }
+        "time_from_unix_millis" -> do
+            let u: Utf8<0, 8> = if target_unit.byte_len() > 0u64 then target_unit else "ms" end
+            TimeOpPlan { action: TimeOpFromUnixMS, helper: "_fariTimeFromUnixMillis", unit: u, out_unit: u, want_duration: false }
+        end
+        "duration_add" -> TimeOpPlan { action: TimeOpBin2, helper: "_fariDurationAdd", unit: "", out_unit: "", want_duration: false }
+        "duration_sub" -> TimeOpPlan { action: TimeOpBin2, helper: "_fariDurationSub", unit: "", out_unit: "", want_duration: false }
+        "duration_mul" -> TimeOpPlan { action: TimeOpBin2, helper: "_fariDurationMul", unit: "", out_unit: "", want_duration: false }
+        "duration_div" -> TimeOpPlan { action: TimeOpBin2, helper: "_fariDurationDiv", unit: "", out_unit: "", want_duration: false }
+        "duration_to_unit" -> do
+            let is_dur: Bool = target_kind.eq("Duration")
+            let u: Utf8<0, 8> = if expr_unit.byte_len() > 0u64 then expr_unit else if is_dur then target_unit else "" end end
+            TimeOpPlan { action: TimeOpDurToUnit, helper: "_fariScaleUnit", unit: u, out_unit: u, want_duration: is_dur }
+        end
+        "duration_from_unit" -> do
+            let u: Utf8<0, 8> = resolve_time_unit(expr_unit, target_unit)
+            let out_u: Utf8<0, 8> = if target_unit.byte_len() > 0u64 then target_unit else u end
+            TimeOpPlan { action: TimeOpDurFromUnit, helper: "_fariScaleUnit", unit: u, out_unit: out_u, want_duration: true }
+        end
+        _ -> TimeOpPlan { action: TimeOpUnsupported, helper: "", unit: "", out_unit: "", want_duration: false }
+    end
+end
+
+# Control-flow transfer classification for IR expressions and statements:
+# Expr: 0=none, 1=always, 2=let, 3=block, 4=if, 5=match
+export pure fn js_ctrl_expr_kind(kind: Utf8<0, 32>) -> UInt8
+    match kind
+        "return" -> 1u8
+        "break" -> 1u8
+        "continue" -> 1u8
+        "fold_break" -> 1u8
+        "fold_continue" -> 1u8
+        "let" -> 2u8
+        "block" -> 3u8
+        "if" -> 4u8
+        "match" -> 5u8
+        _ -> 0u8
+    end
+end
+
+# Stmt: 0=none, 1=always, 2=expr_or_assign, 3=let, 4=if, 5=match
+export pure fn js_ctrl_stmt_kind(kind: Utf8<0, 32>) -> UInt8
+    match kind
+        "return" -> 1u8
+        "break" -> 1u8
+        "continue" -> 1u8
+        "expr" -> 2u8
+        "assign" -> 2u8
+        "let" -> 3u8
+        "if" -> 4u8
+        "match" -> 5u8
+        _ -> 0u8
+    end
+end
