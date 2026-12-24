@@ -36,7 +36,7 @@ C (`cabi`), Swift 6 (`swift`), Erlang/OTP (`erlang`), web servers (`web`),
 stylesheets (`css`), JSON lookup tables (`table`), motion and games
 (`animation`, `canvas`, `game`), scores (`score`, `midi`) and Rust for Fari 1–3
 streams (`rust`). Not every edition reaches every target. See
-`https://github.com/WillBeebe/fari/blob/v5.0.0/docs/portable-targets.md`.
+`https://github.com/WillBeebe/fari/blob/v5.2.0/docs/portable-targets.md`.
 
 ## Replay a Fari 5 conversation
 
@@ -52,7 +52,7 @@ go -C wire run ./cmd/faric run ../examples/fari5/caption.fari < examples/fari5/c
 Expect five receipts, ending at receipt 5 and revision 4 with a final `yes`.
 `faric` writes Go and Erlang/OTP for Fari 5. Rust is unsupported. Only a final
 answer can serve as evidence, and permission still needs its own check. Read
-`https://github.com/WillBeebe/fari/blob/v5.0.0/docs/fari5.md`.
+`https://github.com/WillBeebe/fari/blob/v5.2.0/docs/fari5.md`.
 
 ## Check what the thinking loop may do
 

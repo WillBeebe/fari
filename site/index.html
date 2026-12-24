@@ -137,7 +137,7 @@ decision answer
         _       -&gt; Abstain
     end
 end</pre>
-<p class="small mut">This is the real program and its real replay. The lit lines are the ones that matter for the step you picked. <a href="https://github.com/WillBeebe/fari/blob/v5.0.0/docs/fari5.md">Read the Fari 5 guide</a>, or see <a href="./engineering.html#fari-5">all four tracks at once</a>.</p>
+<p class="small mut">This is the real program and its real replay. The lit lines are the ones that matter for the step you picked. <a href="https://github.com/WillBeebe/fari/blob/v5.2.0/docs/fari5.md">Read the Fari 5 guide</a>, or see <a href="./engineering.html#fari-5">all four tracks at once</a>.</p>
 </div>
 </div>
 </section>
@@ -187,7 +187,7 @@ end</pre>
 <li><span>Anyone else, with a move from the list</span><b class="ask">Ask</b></li>
 <li><span>Anything that isn’t on the list</span><b class="bad">No</b></li>
 </ol>
-<p class="small mut">These are the eight lines of one rule in <a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/internal/turnloop/contract/policy.fari">policy.fari</a>, in plain words. Ten more rules sit beside it. <a href="./engineering.html#loop">See the whole score</a>.</p>
+<p class="small mut">These are the eight lines of one rule in <a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/turnloop/contract/policy.fari">policy.fari</a>, in plain words. Ten more rules sit beside it. <a href="./engineering.html#loop">See the whole score</a>.</p>
 </div>
 </div>
 </section>
@@ -379,7 +379,7 @@ sent, err := endpoint.Send(ctx, keyA, &quot;say&quot;, []uint16{11, 15, 8}, &quo
 <li><code>faric run</code> runs a program as you, with everything you can reach. Put programs from strangers in a sandbox.</li>
 <li>Saved histories and mailboxes aren’t encrypted. Keep their folders private.</li>
 <li>Go and Rust share one runtime. A bug in it could fool both.</li>
-<li>Four checks are still open before the compiler loses its experimental label. The first is an outside security audit. <a href="https://github.com/WillBeebe/fari/blob/v5.0.0/docs/ship.md">Read all four</a>.</li>
+<li>Four checks are still open before the compiler loses its experimental label. The first is an outside security audit. <a href="https://github.com/WillBeebe/fari/blob/v5.2.0/docs/ship.md">Read all four</a>.</li>
 </ul></details>
 </div>
 </section>
@@ -428,7 +428,7 @@ C (`cabi`), Swift 6 (`swift`), Erlang/OTP (`erlang`), web servers (`web`),
 stylesheets (`css`), JSON lookup tables (`table`), motion and games
 (`animation`, `canvas`, `game`), scores (`score`, `midi`) and Rust for Fari 1–3
 streams (`rust`). Not every edition reaches every target. See
-`https://github.com/WillBeebe/fari/blob/v5.0.0/docs/portable-targets.md`.
+`https://github.com/WillBeebe/fari/blob/v5.2.0/docs/portable-targets.md`.
 
 ## Replay a Fari 5 conversation
 
@@ -444,7 +444,7 @@ go -C wire run ./cmd/faric run ../examples/fari5/caption.fari &lt; examples/fari
 Expect five receipts, ending at receipt 5 and revision 4 with a final `yes`.
 `faric` writes Go and Erlang/OTP for Fari 5. Rust is unsupported. Only a final
 answer can serve as evidence, and permission still needs its own check. Read
-`https://github.com/WillBeebe/fari/blob/v5.0.0/docs/fari5.md`.
+`https://github.com/WillBeebe/fari/blob/v5.2.0/docs/fari5.md`.
 
 ## Check what the thinking loop may do
 
@@ -627,7 +627,7 @@ actor/hedge programs.
 <footer class="foot">
   <div class="w">
     <p class="foot-me">Fari</p>
-    <ul><li><a href="#dialogue">Conversations</a></li><li><a href="#inspector">Inside a message</a></li><li><a href="#faric">The compiler</a></li><li><a href="#guide">Start here</a></li><li><a href="/player/">Player</a></li><li><a href="/listen/">Listen</a></li><li><a href="/memoria/">Memoria</a></li><li><a href="https://github.com/WillBeebe/fari">Source on GitHub</a></li><li><a href="https://github.com/WillBeebe/fari/releases/tag/v5.0.0">Fari 5.0.0 release</a></li><li><a href="/agents.md">Agent brief</a></li></ul>
+    <ul><li><a href="#dialogue">Conversations</a></li><li><a href="#inspector">Inside a message</a></li><li><a href="#faric">The compiler</a></li><li><a href="#guide">Start here</a></li><li><a href="/player/">Player</a></li><li><a href="/listen/">Listen</a></li><li><a href="/memoria/">Memoria</a></li><li><a href="https://github.com/WillBeebe/fari">Source on GitHub</a></li><li><a href="https://github.com/WillBeebe/fari/releases/tag/v5.1.0">Fari 5.1.0 release</a></li><li><a href="/agents.md">Agent brief</a></li></ul>
     <p class="foot-note">Fari is experimental, open source under Apache-2.0, and has not had an independent security audit. A signed message shows who said it and when in the conversation. It never grants permission.</p>
   </div>
 </footer>

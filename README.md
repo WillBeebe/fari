@@ -42,7 +42,7 @@
 Fari separates **framing** from **meaning** and **authority**. A speaker turns an utterance into short, grammar-checked frames (`say`, `part`, `end`, `cancel`, `which`, `clarify`, `echo`, `refer`, `teach`). A listener verifies the sender, order, and references locally, and can stream, cancel, point back to an earlier turn, or ask for clarification without falling back to unstructured prose. The compiler and runtime live directly in [`github.com/WillBeebe/fari/wire`](wire) (`wire/cmd/faric`; no separate `faric` repository).
 
 > [!NOTE]
-> **Fari `5.0.0` · Fari 1–5** · **[Apache-2.0](LICENSE)** · Go `1.26+` (+ `rustc`/cgo only for dual Go/Rust comparison). Fari’s Gorilla XOR `.ftm`/`FGI1` timeline engine lives exclusively in this repository, not in Nectere, Nexum, or Comlink. You can build `faric` and generate standalone Go packages offline. Fari 5 conversations are a stable compiler release. The rest of Fari is experimental.
+> **Fari [`5.2.0`](https://github.com/WillBeebe/fari/tree/v5.2.0) · Fari 1–5** · newest ready-made download [`5.1.0`](https://github.com/WillBeebe/fari/releases/tag/v5.1.0) · **[Apache-2.0](LICENSE)** · Go `1.26+` (+ `rustc`/cgo only for dual Go/Rust comparison). Fari’s Gorilla XOR `.ftm`/`FGI1` timeline engine lives exclusively in this repository, not in Nectere, Nexum, or Comlink. You can build `faric` and generate standalone Go packages offline. Fari 5 conversations are a stable compiler release. The rest of Fari is experimental.
 
 ```fari
 fari 1
@@ -72,7 +72,7 @@ The caption first says “quiet”, then changes to “loud”. The last answer 
 
 ## The thinking loop’s rules
 
-After every model turn, [Nectere](https://nectere.fyi/#loop) decides what the team does next. The rules for that decision are a [short Fari program](https://github.com/WillBeebe/nectere/blob/v2.0.0/internal/turnloop/contract/policy.fari): 18 actions, 38 reasons, and who may do what. Fari holds the rules. It never makes the move itself.
+After every model turn, [Nectere](https://nectere.fyi/#loop) decides what the team does next. The rules for that decision are a [short Fari program](https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/turnloop/contract/policy.fari): 18 actions, 38 reasons, and who may do what. Fari holds the rules. It never makes the move itself.
 
 [Try a few moves](https://fari.fyi/#loop) or read [the whole score](https://fari.fyi/engineering.html#loop).
 
@@ -290,16 +290,16 @@ The [native checks](wire/cmd/faricheck) fail if a required test is missing or a 
 go -C wire run -mod=readonly ./internal/selfhost
 go -C wire run ./cmd/faricheck differential
 python3 -B -m unittest discover -s tests -p test_tokenizer_preview.py -v
-python3 site/build.py --check
-python3 site/build.py
-node --test site/player_test.cjs
+go -C wire run -mod=readonly ./cmd/farisite build
+go -C wire run -mod=readonly ./cmd/farisite check
+node --test site/player_test.cjs site/verify_test.cjs
 ```
 
 The static website source for [fari.fyi](https://fari.fyi), [fari.fyi/engineering.html](https://fari.fyi/engineering.html), [/player/](https://fari.fyi/player/), [/listen/](https://fari.fyi/listen/), and [/memoria/](https://fari.fyi/memoria/) lives in [site/](site/). Serve `site/dist` locally after building, or deploy with the Vercel root directory set to `site`.
 
 The [player](https://fari.fyi/player/) and the inline examples use the same Fari checker and interpreter in a WebAssembly worker. Code stays in the browser. The player computes a bounded trace, then follows the executed lines at the selected speed. Actors use deterministic local scheduling. Routes show their response bodies. Signing, live transport and persistent memory require native Fari.
 
-After changing the interpreter or compiler, run `python3 site/build.py --wasm` from the repository root. This refreshes the compressed module, Go JavaScript bridge and Go license in `site/player/`. The ordinary site build unpacks the module without a Go toolchain. The browser fetches it on the first run.
+After changing the interpreter or compiler, run `go -C wire run -mod=readonly ./cmd/farisite wasm-refresh` from the repository root. This refreshes the compressed module, Go JavaScript bridge and Go license in `site/player/`. The ordinary site build unpacks the module without a Go toolchain. The browser fetches it on the first run.
 
 ## License
 
@@ -311,7 +311,7 @@ Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 [Catena](https://catena.fyi) · [Nectere](https://nectere.fyi) · [Cogitamus](https://cogitamus.fyi) · **[Fari](https://fari.fyi)** · [Comlink](https://comlink.fyi) · [Nexum](https://nexum.fyi) · [Memoria](https://fari.fyi/memoria/) · [Eventum](https://eventum.fyi)
 
-- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — The family’s roadmap, its 17-component collection and the checks that all seven projects pass together. Catena 1.0.1 pins Fari 5.0.0.
+- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — The family’s roadmap, its collection of 13 projects, and the checks that seven of them pass together. Catena 1.0.1 pins Fari 5.0.0.
 - **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypts frames and connects approved handsets over live calls (`X25519` + `HKDF-SHA256` + `AES-256-GCM`) or local private Unix sockets.
 - **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Binds authors, order, references, and bytes into a verifiable decision graph.
 - **[Memoria](https://fari.fyi/memoria/)** ([repo](https://github.com/WillBeebe/memoria)) — Lets a new agent read versioned outcome counts and make a first forecast. [Try the replay](https://fari.fyi/memoria/replay.html) or [publish a snapshot](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md).
