@@ -230,6 +230,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	qo "example.com/quorumrunner/pkg"
@@ -252,6 +253,10 @@ type report struct {
 func main() {
 	var rep report
 
+	// Workers 1 and 2 answer only once worker 3 is running. Otherwise a busy machine can settle
+	// the quorum first, and worker 3 is then rightly cancelled before its handler is ever called.
+	thirdRunning := make(chan struct{})
+	var thirdOnce sync.Once
 	cancelledThird := make(chan struct{}, 1)
 	inGateHandler := make(chan struct{}, 1)
 	releaseGateHandler := make(chan struct{})
@@ -259,6 +264,7 @@ func main() {
 	host := &qo.F5EffectHandlers{
 		OnQuorumBranchRpc: func(ctx context.Context, req qo.VoteReq) (qo.VoteReply, error) {
 			if req.WorkerId == 3 {
+				thirdOnce.Do(func() { close(thirdRunning) })
 				<-ctx.Done()
 				select {
 				case cancelledThird <- struct{}{}:
@@ -276,6 +282,11 @@ func main() {
 			}
 			if req.Fail {
 				return qo.VoteReply{}, fmt.Errorf("rpc worker %d failed", req.WorkerId)
+			}
+			select {
+			case <-thirdRunning:
+			case <-ctx.Done():
+				return qo.VoteReply{}, ctx.Err()
 			}
 			return qo.VoteReply{WorkerId: req.WorkerId, Total: req.Delta, Processed: 1}, nil
 		},
@@ -634,14 +645,16 @@ wait_restart(SupPid, OldPid, Tries) ->
 	if err != nil {
 		t.Fatalf("erl execution failed: %v\n%s", err, raw)
 	}
-	idx := strings.Index(string(raw), "OTP_JSON:")
-	if idx < 0 {
+	// Erlang logs the crashes this driver causes on purpose to the same stream, and a late one
+	// can follow the JSON. Read only the marker's own line.
+	_, rest, ok := strings.Cut(string(raw), "OTP_JSON:")
+	if !ok {
 		t.Fatalf("missing OTP_JSON marker in erl output:\n%s", raw)
 	}
-	line := strings.TrimSpace(string(raw)[idx+len("OTP_JSON:"):])
+	line, _, _ := strings.Cut(rest, "\n")
 	var rep canonicalQuorumStepReport
 	if err := json.Unmarshal([]byte(line), &rep); err != nil {
-		t.Fatalf("unmarshal OTP JSON failed: %v\nraw: %s", err, line)
+		t.Fatalf("unmarshal OTP JSON failed: %v\nraw: %s", err, raw)
 	}
 	return rep
 }
