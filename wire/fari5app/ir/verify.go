@@ -931,63 +931,51 @@ func (vs *verifyState) isValidCast(from, to *Type) bool {
 }
 
 func isValidNaNPolicy(p NaNPolicy) bool {
-	return p == NaNReject || p == NaNCanonical || p == NaNAllow
+	return w5ValidBounded16(string(p), irw5TryIsValidNanPolicy)
 }
 
 func isValidInfPolicy(p InfPolicy) bool {
-	return p == InfReject || p == InfAllow
+	return w5ValidBounded16(string(p), irw5TryIsValidInfPolicy)
 }
 
 func isValidSortOrder(o SortOrder) bool {
-	return o == OrderAsc || o == OrderDesc
+	return w5ValidBounded16(string(o), irw5TryIsValidSortOrder)
 }
 
 func isValidOverflow(o OverflowPolicy) bool {
-	return o == "" || o == OverflowChecked || o == OverflowSaturating || o == OverflowExact
+	return w5ValidBounded16(string(o), irw5TryIsValidOverflowPolicy)
 }
 
 func isValidEffectKind(k EffectKind) bool {
-	switch k {
-	case EffPure, EffFail, EffAwait, EffClock, EffRand, EffStore, EffSpawn,
-		EffSend, EffSupervise, EffCompensate, EffCheckpoint, EffPresent, EffStream, EffExternal:
-		return true
-	default:
-		return false
-	}
+	return w5ValidBounded32(string(k), irw5TryIsValidEffectKind)
 }
 
 func isValidDelivery(d DeliverySemantics) bool {
-	return d == DeliveryAtMostOnce || d == DeliveryAtLeastOnceIdempotent || d == DeliveryReconcileRequired
+	return w5ValidBounded32(string(d), irw5TryIsValidDeliverySemantics)
 }
 
 func isValidBackoff(b BackoffKind) bool {
-	return b == "" || b == BackoffFixed || b == BackoffLinear || b == BackoffExponential
+	return w5ValidBounded32(string(b), irw5TryIsValidBackoffKind)
 }
 
 func isValidBackpressure(b BackpressurePolicy) bool {
-	return b == "" || b == BackpressureReject || b == BackpressureDropNewest || b == BackpressureBoundedBuffer || b == BackpressureBlockFail
+	return w5ValidBounded32(string(b), irw5TryIsValidBackpressurePolicy)
 }
 
 func isValidSupervisionStrategy(s SupervisionStrategy) bool {
-	return s == SuperviseOneForOne || s == SuperviseOneForAll || s == SuperviseRestForOne
+	return w5ValidBounded32(string(s), irw5TryIsValidSupervisionStrategy)
 }
 
 func isValidRestartPolicy(r RestartPolicy) bool {
-	return r == RestartPermanent || r == RestartTransient || r == RestartTemporary
+	return w5ValidBounded32(string(r), irw5TryIsValidRestartPolicy)
 }
 
 func isValidStoreKind(k StoreKind) bool {
-	return k == StoreKV || k == StoreRelational || k == StoreEventLog || k == StoreDocument
+	return w5ValidBounded32(string(k), irw5TryIsValidStoreKind)
 }
 
 func isValidVNodeKind(k VNodeKind) bool {
-	switch k {
-	case VNodeElement, VNodeText, VNodeBoundText, VNodeIf, VNodeKeyedEach,
-		VNodeVirtualList, VNodeTable, VNodeDialog, VNodeForm, VNodeSVG, VNodeCanvas, VNodeComponent:
-		return true
-	default:
-		return false
-	}
+	return w5ValidBounded32(string(k), irw5TryIsValidVnodeKind)
 }
 
 // exprFitsType verifies whether expr of inferred type actual is assignable to expected,

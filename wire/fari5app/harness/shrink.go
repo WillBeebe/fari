@@ -1,8 +1,6 @@
 package harness
 
 import (
-	"strings"
-
 	"github.com/WillBeebe/fari/wire/fari5app/eval"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
@@ -335,42 +333,11 @@ func ShrinkScenarioSpec(sc ir.ScenarioSpec, maxSteps int, evalScenario func(ir.S
 }
 
 func sameScenarioFailureMode(base, cand *ScenarioResult) bool {
-	if cand == nil || cand.Passed {
-		return false
-	}
-	if base == nil || base.Repro == nil {
-		// Without a baseline repro, still reject obvious setup/unbound-var/static errors.
-		if cand.Repro != nil && isScenarioSetupOrStaticField(cand.Repro.DivergentField) {
-			return false
-		}
-		return true
-	}
-	if cand.Repro == nil {
-		return false
-	}
-	baseField := base.Repro.DivergentField
-	candField := cand.Repro.DivergentField
-	if baseField != "" && candField != baseField {
-		return false
-	}
-	if base.Repro.Kind != "" && cand.Repro.Kind != "" && cand.Repro.Kind != base.Repro.Kind {
-		return false
-	}
-	if !isScenarioSetupOrStaticField(baseField) && isScenarioSetupOrStaticField(candField) {
-		return false
-	}
-	return true
+	return w5SameScenarioFailureMode(base, cand)
 }
 
 func isScenarioSetupOrStaticField(field string) bool {
-	if field == "" {
-		return false
-	}
-	return strings.HasPrefix(field, "assertion_eval:") ||
-		field == "event_eval" ||
-		field == "call_args" ||
-		field == "target_unsupported" ||
-		field == "target_infra_error"
+	return w5IsScenarioSetupOrStaticField(field)
 }
 
 func shrinkScenarioSpecWithBaseline(

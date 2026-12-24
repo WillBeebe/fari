@@ -1,0 +1,369 @@
+fari 5
+export application irw5
+
+profile
+    max_loop_steps 2048
+end
+
+export record TypeKindInfo
+    valid: Bool
+    is_signed_int: Bool
+    is_uint: Bool
+    is_int: Bool
+    is_numeric: Bool
+    is_million8: Bool
+    always_serializable: Bool
+    never_serializable: Bool
+    default_use: Utf8<0, 16>
+end
+
+export record CheckedUInt64
+    ok: Bool
+    value: UInt64
+end
+
+export record SliceBoundsResult
+    ok: Bool
+    min_out: UInt64
+    max_out: UInt64
+end
+
+export record DiagLessInput
+    a_nil: Bool
+    b_nil: Bool
+    pa: UInt16
+    pb: UInt16
+    file_cmp: Int8
+    a_start: UInt64
+    b_start: UInt64
+    a_end: UInt64
+    b_end: UInt64
+    target_cmp: Int8
+    msg_cmp: Int8
+end
+
+export record EffectDeclInput
+    kind: Utf8<0, 32>
+    has_req_cap: Bool
+    max_calls: UInt64
+    max_req_bytes: UInt64
+    max_res_bytes: UInt64
+    deadline_ms: UInt64
+    delivery: Utf8<0, 32>
+    backoff: Utf8<0, 32>
+    init_backoff_ms: UInt64
+    max_backoff_ms: UInt64
+    max_attempts: UInt64
+    idempotent: Bool
+    idempotent_only: Bool
+end
+
+export record EffectDeclCheck
+    invalid_kind: Bool
+    missing_cap: Bool
+    zero_bounds: Bool
+    invalid_delivery: Bool
+    invalid_backoff: Bool
+    backoff_inverted: Bool
+    unsafe_retry: Bool
+end
+
+export record Million8FieldCheck
+    bad_tile: Bool
+    bad_schema: Bool
+    bad_field: Bool
+    bad_index: Bool
+end
+
+export pure fn diag_precedence(code: Utf8<0, 32>) -> UInt16
+    match code
+        "F5-SYNTAX" -> 0u16
+        "F5-KIND" -> 1u16
+        "F5-TYPE" -> 2u16
+        "F5-INFER" -> 3u16
+        "F5-BOUND" -> 4u16
+        "F5-UNIT" -> 5u16
+        "F5-SIZE" -> 6u16
+        "F5-FLOAT" -> 7u16
+        "F5-COVER" -> 8u16
+        "F5-SHADOW" -> 9u16
+        "F5-RECUR" -> 10u16
+        "F5-USE" -> 11u16
+        "F5-ESCAPE" -> 12u16
+        "F5-SCOPE" -> 13u16
+        "F5-SERIALIZABLE" -> 14u16
+        "F5-EFFECT" -> 15u16
+        "F5-AUTH" -> 16u16
+        "F5-RETRY" -> 17u16
+        "F5-PROTOCOL" -> 18u16
+        "F5-BUDGET" -> 19u16
+        "F5-LIMIT" -> 20u16
+        "F5-PROOF" -> 21u16
+        "F5-TARGET" -> 22u16
+        _ -> 999u16
+    end
+end
+
+export pure fn diag_less_order(inp: DiagLessInput) -> Bool
+    if inp.a_nil || inp.b_nil then
+        !inp.a_nil && inp.b_nil
+    else
+        if inp.pa != inp.pb then
+            inp.pa < inp.pb
+        else
+            if inp.file_cmp != 0i8 then
+                inp.file_cmp < 0i8
+            else
+                if inp.a_start != inp.b_start then
+                    inp.a_start < inp.b_start
+                else
+                    if inp.a_end != inp.b_end then
+                        inp.a_end < inp.b_end
+                    else
+                        if inp.target_cmp != 0i8 then
+                            inp.target_cmp < 0i8
+                        else
+                            inp.msg_cmp < 0i8
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn combine_use(a: Utf8<0, 16>, b: Utf8<0, 16>) -> Utf8<0, 16>
+    if a.eq("linear") || b.eq("linear") then
+        "linear"
+    else
+        if a.eq("affine") || b.eq("affine") then
+            "affine"
+        else
+            "reusable"
+        end
+    end
+end
+
+export pure fn is_valid_time_unit(u: Utf8<0, 16>) -> Bool
+    match u
+        "ns" -> true
+        "us" -> true
+        "ms" -> true
+        "s" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_valid_rounding_mode(r: Utf8<0, 16>) -> Bool
+    match r
+        "half_even" -> true
+        "half_up" -> true
+        "trunc" -> true
+        "floor" -> true
+        "ceil" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_valid_nan_policy(p: Utf8<0, 16>) -> Bool
+    match p
+        "reject" -> true
+        "canonical" -> true
+        "allow" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_valid_inf_policy(p: Utf8<0, 16>) -> Bool
+    p.eq("reject") || p.eq("allow")
+end
+
+export pure fn is_valid_sort_order(o: Utf8<0, 16>) -> Bool
+    o.eq("asc") || o.eq("desc")
+end
+
+export pure fn is_valid_overflow_policy(o: Utf8<0, 16>) -> Bool
+    match o
+        "" -> true
+        "checked" -> true
+        "saturating" -> true
+        "exact" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_valid_effect_kind(k: Utf8<0, 32>) -> Bool
+    match k
+        "pure" -> true
+        "fail" -> true
+        "await" -> true
+        "clock" -> true
+        "rand" -> true
+        "store" -> true
+        "spawn" -> true
+        "send" -> true
+        "supervise" -> true
+        "compensate" -> true
+        "checkpoint" -> true
+        "present" -> true
+        "stream" -> true
+        "external" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_valid_delivery_semantics(d: Utf8<0, 32>) -> Bool
+    d.eq("at_most_once") || d.eq("at_least_once_idempotent") || d.eq("reconcile_required")
+end
+
+export pure fn is_valid_backoff_kind(b: Utf8<0, 32>) -> Bool
+    b.eq("") || b.eq("fixed") || b.eq("linear") || b.eq("exponential")
+end
+
+export pure fn is_valid_backpressure_policy(b: Utf8<0, 32>) -> Bool
+    match b
+        "" -> true
+        "reject" -> true
+        "drop_newest" -> true
+        "bounded_buffer" -> true
+        "block_fail" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_valid_supervision_strategy(s: Utf8<0, 32>) -> Bool
+    s.eq("one_for_one") || s.eq("one_for_all") || s.eq("rest_for_one")
+end
+
+export pure fn is_valid_restart_policy(r: Utf8<0, 32>) -> Bool
+    r.eq("permanent") || r.eq("transient") || r.eq("temporary")
+end
+
+export pure fn is_valid_store_kind(k: Utf8<0, 32>) -> Bool
+    k.eq("kv") || k.eq("relational") || k.eq("event_log") || k.eq("document")
+end
+
+export pure fn is_valid_vnode_kind(k: Utf8<0, 32>) -> Bool
+    match k
+        "element" -> true
+        "text" -> true
+        "bound_text" -> true
+        "if" -> true
+        "keyed_each" -> true
+        "virtual_list" -> true
+        "table" -> true
+        "dialog" -> true
+        "form" -> true
+        "svg" -> true
+        "canvas" -> true
+        "component" -> true
+        _ -> false
+    end
+end
+
+export pure fn classify_type_kind(kind: Utf8<0, 32>) -> TypeKindInfo
+    let signed_int: Bool = kind.eq("Int8") || kind.eq("Int16") || kind.eq("Int32") || kind.eq("Int64")
+    let unsigned_int: Bool = kind.eq("UInt8") || kind.eq("UInt16") || kind.eq("UInt32") || kind.eq("UInt64")
+    let is_int_v: Bool = signed_int || unsigned_int
+    let is_num: Bool = is_int_v || kind.eq("Fixed") || kind.eq("Float64")
+    let is_m8: Bool = kind.eq("MillionID") || kind.eq("Million8") || kind.eq("BandBin") || kind.eq("LevelCode")
+    let ser_misc0: Bool = kind.eq("Unit") || kind.eq("Never") || kind.eq("Bool") || kind.eq("Fixed") || kind.eq("Timestamp")
+    let ser_misc1: Bool = kind.eq("Duration") || kind.eq("Utf8") || kind.eq("Bytes") || kind.eq("JsonValue")
+    let ser_misc2: Bool = kind.eq("Ref") || kind.eq("Continuation") || kind.eq("ActorRef")
+    let always_ser: Bool = is_int_v || is_m8 || ser_misc0 || ser_misc1 || ser_misc2
+    let never_ser: Bool = kind.eq("HostHandle") || kind.eq("Channel")
+    let comp0: Bool = kind.eq("Float64") || kind.eq("Seq") || kind.eq("Map") || kind.eq("Set") || kind.eq("Queue") || kind.eq("PQueue")
+    let comp1: Bool = kind.eq("Tuple") || kind.eq("Record") || kind.eq("Choice") || kind.eq("Arena") || kind.eq("Option")
+    let comp2: Bool = kind.eq("Result") || kind.eq("Closure") || kind.eq("JsonPresence") || kind.eq("Named") || kind.eq("Var") || kind.eq("Ticket")
+    let known: Bool = always_ser || never_ser || comp0 || comp1 || comp2
+    let def_use: Utf8<0, 16> = if kind.eq("Ticket") || kind.eq("HostHandle") then "linear" else "reusable" end
+    TypeKindInfo {
+        valid: known,
+        is_signed_int: signed_int,
+        is_uint: unsigned_int,
+        is_int: is_int_v,
+        is_numeric: is_num,
+        is_million8: is_m8,
+        always_serializable: always_ser,
+        never_serializable: never_ser,
+        default_use: def_use,
+    }
+end
+
+export pure fn add_uint64_checked(a: UInt64, b: UInt64) -> CheckedUInt64
+    let max_u64: UInt64 = 18446744073709551615u64
+    if a > max_u64 - b then
+        CheckedUInt64 { ok: false, value: 0u64 }
+    else
+        CheckedUInt64 { ok: true, value: a + b }
+    end
+end
+
+export pure fn mul_uint64_checked(a: UInt64, b: UInt64) -> CheckedUInt64
+    let max_u64: UInt64 = 18446744073709551615u64
+    if a == 0u64 || b == 0u64 then
+        CheckedUInt64 { ok: true, value: 0u64 }
+    else
+        if a > max_u64 / b then
+            CheckedUInt64 { ok: false, value: 0u64 }
+        else
+            CheckedUInt64 { ok: true, value: a * b }
+        end
+    end
+end
+
+export pure fn clamp_uint64(limit: UInt64, v: UInt64) -> UInt64
+    if v < limit then v else limit end
+end
+
+export pure fn proven_slice_bounds(input_min: UInt64, input_max: UInt64, has_start: Bool, start_val: UInt64, has_end: Bool, end_val: UInt64) -> SliceBoundsResult
+    if has_start && has_end then
+        if start_val > end_val then
+            SliceBoundsResult { ok: false, min_out: 0u64, max_out: 0u64 }
+        else
+            let min_out: UInt64 = clamp_uint64(input_min, end_val) - clamp_uint64(input_min, start_val)
+            let max_out: UInt64 = clamp_uint64(input_max, end_val) - clamp_uint64(input_max, start_val)
+            SliceBoundsResult { ok: true, min_out: min_out, max_out: max_out }
+        end
+    else
+        let w0: UInt64 = if has_start then input_max - clamp_uint64(input_max, start_val) else input_max end
+        let w1: UInt64 = if has_end && end_val < w0 then end_val else w0 end
+        SliceBoundsResult { ok: true, min_out: 0u64, max_out: w1 }
+    end
+end
+
+export pure fn check_effect_decl_rules(inp: EffectDeclInput) -> EffectDeclCheck
+    let bad_kind: Bool = !inp.kind.eq("") && !is_valid_effect_kind(inp.kind)
+    let miss_cap: Bool = !inp.has_req_cap
+    let z_bounds: Bool = inp.max_calls == 0u64 || inp.max_req_bytes == 0u64 || inp.max_res_bytes == 0u64 || inp.deadline_ms == 0u64
+    let bad_deliv: Bool = !is_valid_delivery_semantics(inp.delivery)
+    let bad_bo: Bool = !is_valid_backoff_kind(inp.backoff)
+    let bo_inv: Bool = inp.max_backoff_ms > 0u64 && inp.init_backoff_ms > inp.max_backoff_ms
+    let unsafe_r: Bool = inp.max_attempts > 1u64 && inp.delivery.eq("at_most_once") && !inp.idempotent && !inp.idempotent_only
+    EffectDeclCheck {
+        invalid_kind: bad_kind,
+        missing_cap: miss_cap,
+        zero_bounds: z_bounds,
+        invalid_delivery: bad_deliv,
+        invalid_backoff: bad_bo,
+        backoff_inverted: bo_inv,
+        unsafe_retry: unsafe_r,
+    }
+end
+
+export pure fn is_valid_million8_id(id: UInt64) -> Bool
+    id <= 999999u64
+end
+
+export pure fn is_valid_million8_lane(index: Int64) -> Bool
+    index >= 0i64 && index < 8i64
+end
+
+export pure fn check_million8_op_fields(op: Utf8<0, 32>, has_tile: Bool, has_schema: Bool, has_field: Bool, index: Int64) -> Million8FieldCheck
+    Million8FieldCheck {
+        bad_tile: !op.eq("tile") && has_tile,
+        bad_schema: !op.eq("as_schema") && has_schema,
+        bad_field: !op.eq("feature") && !op.eq("tile") && has_field,
+        bad_index: !op.eq("lane") && !op.eq("band_bin") && index != 0i64,
+    }
+end

@@ -28,12 +28,7 @@ const (
 
 // Valid reports whether u is a supported time unit.
 func (u TimeUnit) Valid() bool {
-	switch u {
-	case TimeNS, TimeUS, TimeMS, TimeS:
-		return true
-	default:
-		return false
-	}
+	return w5ValidBounded16(string(u), irw5TryIsValidTimeUnit)
 }
 
 // RoundingMode specifies deterministic rounding behavior for Fixed and Float64.
@@ -49,12 +44,7 @@ const (
 
 // Valid reports whether r is a supported rounding mode.
 func (r RoundingMode) Valid() bool {
-	switch r {
-	case RoundHalfEven, RoundHalfUp, RoundTrunc, RoundFloor, RoundCeil:
-		return true
-	default:
-		return false
-	}
+	return w5ValidBounded16(string(r), irw5TryIsValidRoundingMode)
 }
 
 // NaNPolicy defines handling of IEEE-754 NaN values under the opt-in Float64 profile.
@@ -518,13 +508,7 @@ func (t *Type) disciplineVisited(depth int, seen map[*Type]bool) UseDiscipline {
 }
 
 func combineUse(a, b UseDiscipline) UseDiscipline {
-	if a == UseLinear || b == UseLinear {
-		return UseLinear
-	}
-	if a == UseAffine || b == UseAffine {
-		return UseAffine
-	}
-	return UseReusable
+	return w5CombineUse(a, b)
 }
 
 // EqualType reports structural equality of two normalized types.
@@ -667,12 +651,8 @@ func IsSignedInt(t *Type) bool {
 	if t == nil {
 		return false
 	}
-	switch t.Kind {
-	case TypeInt8, TypeInt16, TypeInt32, TypeInt64:
-		return true
-	default:
-		return false
-	}
+	info, ok := w5ClassifyTypeKind(t.Kind)
+	return ok && info.IsSignedInt
 }
 
 // IsUInt reports whether t is UInt8..UInt64.
@@ -680,12 +660,8 @@ func IsUInt(t *Type) bool {
 	if t == nil {
 		return false
 	}
-	switch t.Kind {
-	case TypeUInt8, TypeUInt16, TypeUInt32, TypeUInt64:
-		return true
-	default:
-		return false
-	}
+	info, ok := w5ClassifyTypeKind(t.Kind)
+	return ok && info.IsUint
 }
 
 // IsNumeric reports whether t supports arithmetic operations.
@@ -693,7 +669,8 @@ func IsNumeric(t *Type) bool {
 	if t == nil {
 		return false
 	}
-	return IsInt(t) || t.Kind == TypeFixed || t.Kind == TypeFloat64
+	info, ok := w5ClassifyTypeKind(t.Kind)
+	return ok && info.IsNumeric
 }
 
 // IsEq reports whether values of type t support deterministic equality.

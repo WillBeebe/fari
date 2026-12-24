@@ -35,16 +35,17 @@ func (vs *verifyState) checkConstMillion8(e *Expr) *Type {
 
 func (vs *verifyState) checkMillion8OpExpr(ctx *checkCtx, e *Expr) *Type {
 	vs.usesMillion8 = true
-	if e.Million8Op != M8Tile && (e.TileX != 0 || e.TileY != 0) {
+	fchk := w5CheckMillion8OpFields(e)
+	if fchk.BadTile {
 		vs.addDiag(NewDiag(ErrType, e.Span, "million8 op %s does not accept tile coordinates", e.Million8Op))
 	}
-	if e.Million8Op != M8AsSchema && e.Million8Schema != "" {
+	if fchk.BadSchema {
 		vs.addDiag(NewDiag(ErrType, e.Span, "million8 op %s does not accept million8_schema", e.Million8Op))
 	}
-	if e.Million8Op != M8Feature && e.Million8Op != M8Tile && e.Field != "" {
+	if fchk.BadField {
 		vs.addDiag(NewDiag(ErrType, e.Span, "million8 op %s does not accept field %q", e.Million8Op, e.Field))
 	}
-	if e.Million8Op != M8Lane && e.Million8Op != M8BandBin && e.Index != 0 {
+	if fchk.BadIndex {
 		vs.addDiag(NewDiag(ErrType, e.Span, "million8 op %s does not accept index %d", e.Million8Op, e.Index))
 	}
 

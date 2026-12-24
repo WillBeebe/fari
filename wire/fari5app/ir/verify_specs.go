@@ -22,25 +22,26 @@ func (vs *verifyState) verifyEffects() {
 			continue
 		}
 		seen[ef.Name] = ef.Span
-		if ef.Kind != "" && !isValidEffectKind(ef.Kind) {
+		chk := w5CheckEffectDeclRules(ef)
+		if chk.InvalidKind {
 			vs.addDiag(NewDiag(ErrEffect, ef.Span, "effect %q has invalid EffectKind %q", ef.Name, ef.Kind))
 		}
-		if ef.RequiredCapability == "" {
+		if chk.MissingCap {
 			vs.addDiag(NewDiag(ErrAuth, ef.Span, "effect %q requires non-empty RequiredCapability", ef.Name))
 		}
-		if ef.MaxCalls == 0 || ef.MaxRequestBytes == 0 || ef.MaxResultBytes == 0 || ef.DeadlineMS == 0 {
+		if chk.ZeroBounds {
 			vs.addDiag(NewDiag(ErrBound, ef.Span, "effect %q requires positive MaxCalls, MaxRequestBytes, MaxResultBytes, and DeadlineMS", ef.Name))
 		}
-		if !isValidDelivery(ef.Delivery) {
+		if chk.InvalidDelivery {
 			vs.addDiag(NewDiag(ErrEffect, ef.Span, "effect %q requires valid DeliverySemantics, got %q", ef.Name, ef.Delivery))
 		}
-		if !isValidBackoff(ef.Retry.Backoff) {
+		if chk.InvalidBackoff {
 			vs.addDiag(NewDiag(ErrRetry, ef.Span, "effect %q has invalid retry backoff %q", ef.Name, ef.Retry.Backoff))
 		}
-		if ef.Retry.MaxBackoffMS > 0 && ef.Retry.InitialBackoffMS > ef.Retry.MaxBackoffMS {
+		if chk.BackoffInverted {
 			vs.addDiag(NewDiag(ErrBound, ef.Span, "effect %q retry InitialBackoffMS (%d) exceeds MaxBackoffMS (%d)", ef.Name, ef.Retry.InitialBackoffMS, ef.Retry.MaxBackoffMS))
 		}
-		if ef.Retry.MaxAttempts > 1 && ef.Delivery == DeliveryAtMostOnce && !ef.Idempotent && !ef.Retry.IdempotentOnly {
+		if chk.UnsafeRetry {
 			vs.addDiag(NewDiag(ErrRetry, ef.Span, "effect %q cannot retry at_most_once delivery without Idempotent or IdempotentOnly proof", ef.Name))
 		}
 		vs.checkType(ef.RequestType, ef.Span, "effect."+ef.Name+".request", map[string]bool{})

@@ -1,0 +1,266 @@
+fari 5
+export application harnessw5
+
+profile
+    max_loop_steps 2048
+end
+
+export record ClockStep
+    new_ms: Int64
+    ticked: Bool
+end
+
+export record OutcomeCmpInput
+    want_status: Utf8<0, 32>
+    got_status: Utf8<0, 32>
+    want_trap_empty: Bool
+    got_trap_empty: Bool
+    trap_eq: Bool
+    digest_eq: Bool
+end
+
+export record GoldenStepCmpInput
+    w_seq: UInt64
+    g_seq: UInt64
+    w_accepted: Bool
+    g_accepted: Bool
+    w_epoch: UInt64
+    g_epoch: UInt64
+    w_clock_ms: Int64
+    g_clock_ms: Int64
+    state_digest_eq: Bool
+    reply_eq: Bool
+    w_pending_count: Int64
+    g_pending_count: Int64
+    checkpoint_eq: Bool
+end
+
+export record FaultStepPlan
+    drop_event: Bool
+    duplicate_event: Bool
+    reorder_event: Bool
+    delay_event: Bool
+    timeout_event: Bool
+    cancel_ticket: Bool
+    crash_after: Bool
+    corrupt_payload: Bool
+    exhaust_budget: Bool
+    delay_ms: Int64
+end
+
+export record ScenarioFailureCmpInput
+    cand_nil: Bool
+    cand_passed: Bool
+    base_nil: Bool
+    base_repro_nil: Bool
+    cand_repro_nil: Bool
+    base_field_empty: Bool
+    fields_eq: Bool
+    kinds_both_set: Bool
+    kinds_eq: Bool
+    base_is_static: Bool
+    cand_is_static: Bool
+end
+
+export pure fn is_known_target(t: Utf8<0, 16>) -> Bool
+    t.eq("eval") || t.eq("go") || t.eq("python") || t.eq("js") || t.eq("otp")
+end
+
+export pure fn advance_clock_to(cur_ms: Int64, ts_ms: Int64) -> ClockStep
+    if ts_ms > cur_ms then
+        ClockStep { new_ms: ts_ms, ticked: true }
+    else
+        ClockStep { new_ms: cur_ms, ticked: false }
+    end
+end
+
+export pure fn advance_clock_by(cur_ms: Int64, delta_ms: Int64) -> ClockStep
+    let max_i64: Int64 = 9223372036854775807i64
+    if delta_ms > 0i64 then
+        let next_ms: Int64 = if cur_ms > 0i64 && cur_ms > max_i64 - delta_ms then
+            max_i64
+        else
+            cur_ms + delta_ms
+        end
+        ClockStep { new_ms: next_ms, ticked: true }
+    else
+        ClockStep { new_ms: cur_ms, ticked: false }
+    end
+end
+
+export pure fn effective_outcome_status(status: Utf8<0, 32>, passed: Bool) -> Utf8<0, 32>
+    if !status.eq("") then
+        status
+    else
+        if passed then "ok" else "infra_error" end
+    end
+end
+
+export pure fn compare_outcomes_verdict(inp: OutcomeCmpInput) -> Utf8<0, 32>
+    if inp.got_status.eq("unsupported") then
+        "got_unsupported"
+    else
+        if inp.got_status.eq("infra_error") then
+            "got_infra"
+        else
+            if inp.want_status.eq("infra_error") then
+                "want_infra"
+            else
+                if !inp.want_status.eq(inp.got_status) then
+                    "status_mismatch"
+                else
+                    if inp.want_status.eq("trap") && (inp.want_trap_empty || inp.got_trap_empty || !inp.trap_eq) then
+                        "trap_mismatch"
+                    else
+                        if inp.want_status.eq("ok") && !inp.digest_eq then
+                            "value_mismatch"
+                        else
+                            "match"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn infra_exit_code(code: Int64) -> Int64
+    if code == 0i64 then 1i64 else code end
+end
+
+export pure fn caps_target_kind(has_sm: Bool, has_effects: Bool, has_actors: Bool) -> Utf8<0, 16>
+    if has_sm || has_effects || has_actors then "go_app" else "go_lib" end
+end
+
+export pure fn opt_shrink_max(opt_max: Int64, fallback: Int64) -> Int64
+    if opt_max > 0i64 then
+        opt_max
+    else
+        if fallback > 0i64 then fallback else 50i64 end
+    end
+end
+
+export pure fn classify_runner_envelope(ok: Bool, trap: Bool, infra: Bool) -> Utf8<0, 16>
+    if ok then
+        "ok"
+    else
+        if trap && !infra then "trap" else "infra_error" end
+    end
+end
+
+export pure fn compare_golden_steps(inp: GoldenStepCmpInput) -> Utf8<0, 32>
+    if inp.w_seq != inp.g_seq then
+        "event_seq"
+    else
+        if inp.w_accepted != inp.g_accepted then
+            "accepted"
+        else
+            if inp.w_epoch != inp.g_epoch then
+                "epoch"
+            else
+                if inp.w_clock_ms != inp.g_clock_ms then
+                    "clock_ms"
+                else
+                    if !inp.state_digest_eq then
+                        "state_digest"
+                    else
+                        if !inp.reply_eq then
+                            "reply"
+                        else
+                            if inp.w_pending_count != inp.g_pending_count then
+                                "pending_count"
+                            else
+                                if !inp.checkpoint_eq then "checkpoint_hash" else "" end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn plan_fault_step(kind: Utf8<0, 32>, raw_delay_ms: Int64, has_ticket: Bool) -> FaultStepPlan
+    let eff_delay: Int64 = if kind.eq("delay") then
+        if raw_delay_ms <= 0i64 then 100i64 else raw_delay_ms end
+    else
+        if kind.eq("timeout") then
+            if raw_delay_ms <= 0i64 then 60000i64 else raw_delay_ms end
+        else
+            0i64
+        end
+    end
+    FaultStepPlan {
+        drop_event: kind.eq("drop"),
+        duplicate_event: kind.eq("duplicate"),
+        reorder_event: kind.eq("reorder"),
+        delay_event: kind.eq("delay"),
+        timeout_event: kind.eq("timeout"),
+        cancel_ticket: kind.eq("timeout") && has_ticket,
+        crash_after: kind.eq("crash_restart"),
+        corrupt_payload: kind.eq("corrupt_payload"),
+        exhaust_budget: kind.eq("exhaust_budget"),
+        delay_ms: eff_delay,
+    }
+end
+
+export pure fn clamp_monotonic_clock_ms(prev_ms: Int64, cur_ms: Int64) -> Int64
+    if cur_ms < prev_ms then prev_ms else cur_ms end
+end
+
+pure fn has_assertion_eval_prefix(field: Utf8<0, 64>) -> Bool
+    if field.byte_len() < 15u64 then
+        false
+    else
+        let p0: Bool = field.byte_at(0u64).unwrap_or(0u8) == 97u8 && field.byte_at(1u64).unwrap_or(0u8) == 115u8 && field.byte_at(2u64).unwrap_or(0u8) == 115u8
+        let p1: Bool = field.byte_at(3u64).unwrap_or(0u8) == 101u8 && field.byte_at(4u64).unwrap_or(0u8) == 114u8 && field.byte_at(5u64).unwrap_or(0u8) == 116u8
+        let p2: Bool = field.byte_at(6u64).unwrap_or(0u8) == 105u8 && field.byte_at(7u64).unwrap_or(0u8) == 111u8 && field.byte_at(8u64).unwrap_or(0u8) == 110u8
+        let p3: Bool = field.byte_at(9u64).unwrap_or(0u8) == 95u8 && field.byte_at(10u64).unwrap_or(0u8) == 101u8 && field.byte_at(11u64).unwrap_or(0u8) == 118u8
+        let p4: Bool = field.byte_at(12u64).unwrap_or(0u8) == 97u8 && field.byte_at(13u64).unwrap_or(0u8) == 108u8 && field.byte_at(14u64).unwrap_or(0u8) == 58u8
+        p0 && p1 && p2 && p3 && p4
+    end
+end
+
+export pure fn is_scenario_setup_or_static_field(field: Utf8<0, 64>) -> Bool
+    if field.eq("") then
+        false
+    else
+        has_assertion_eval_prefix(field) || field.eq("event_eval") || field.eq("call_args") || field.eq("target_unsupported") || field.eq("target_infra_error")
+    end
+end
+
+export pure fn same_scenario_failure_mode(inp: ScenarioFailureCmpInput) -> Bool
+    if inp.cand_nil || inp.cand_passed then
+        false
+    else
+        if inp.base_nil || inp.base_repro_nil then
+            if !inp.cand_repro_nil && inp.cand_is_static then
+                false
+            else
+                true
+            end
+        else
+            if inp.cand_repro_nil then
+                false
+            else
+                if !inp.base_field_empty && !inp.fields_eq then
+                    false
+                else
+                    if inp.kinds_both_set && !inp.kinds_eq then
+                        false
+                    else
+                        if !inp.base_is_static && inp.cand_is_static then false else true end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn max_u64(a: UInt64, b: UInt64) -> UInt64
+    if a > b then a else b end
+end
+
+export pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a > b then a else b end
+end

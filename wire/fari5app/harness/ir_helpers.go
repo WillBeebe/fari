@@ -284,15 +284,9 @@ func resolveVarTypes(e *ir.Expr, prog *ir.Program, env map[string]*ir.Type) *ir.
 }
 
 func maxU64(a, b uint64) uint64 {
-	if a > b {
-		return a
-	}
-	return b
+	return w5MaxU64(a, b)
 }
 
 func max64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
+	return w5MaxI64(a, b)
 }
