@@ -631,7 +631,7 @@ function aboutHTML(sc, n) {
           "label": "If they disagree",
           "code": "if x.StreamVersion != y.StreamVersion || x.Seq != y.Seq || x.Line != y.Line || x.Name != y.Name || x.From != y.From || x.Kind != y.Kind ||\n    x.parent != y.parent || !slices.Equal(x.Tokens, y.Tokens) {\n    return fmt.Errorf(\"Go and Rust disagree at frame %d (Go line %d, Rust line %d)\", i+1, x.Line, y.Line)\n}",
           "cmd": "faric run server.fari",
-          "note": "Then nothing is published, and this is the message you get. The lines are from <a href=\"https://github.com/WillBeebe/fari/blob/v5.0.0/wire/internal/compare/compare.go\">compare.go</a>, which checks the two runs against each other."
+          "note": "Then nothing is published, and this is the message you get. The lines are from <a href=\"https://github.com/WillBeebe/fari/blob/v5.2.0/wire/internal/compare/compare.go\">compare.go</a>, which checks the two runs against each other."
         }
       ]
     },
