@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -92,5 +93,98 @@ func TestWave5WebBoundaryCapsAndUTF8(t *testing.T) {
 	if !strings.Contains(scoped, `[data-fari-scope="my-app"] { color: red; }`) ||
 		!strings.Contains(scoped, `[data-fari-scope="my-app"] .row, [data-fari-scope="my-app"] a`) {
 		t.Fatalf("unexpected scoped CSS:\n%s", scoped)
+	}
+}
+
+func TestWave5BuildWebWasmModuleBoundaryAndParity(t *testing.T) {
+	refWasm := func(contractSHA string) []byte {
+		tag := uint32(0)
+		if len(contractSHA) >= 8 {
+			if v, err := strconv.ParseUint(contractSHA[:8], 16, 32); err == nil {
+				tag = uint32(v) & 0x7fffffff
+			}
+		}
+		var lebTag []byte
+		v := tag
+		for {
+			b := byte(v & 0x7f)
+			v >>= 7
+			if v == 0 && (b&0x40) == 0 {
+				lebTag = append(lebTag, b)
+				break
+			}
+			lebTag = append(lebTag, b|0x80)
+		}
+		var mod bytes.Buffer
+		mod.Write([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})
+		mod.Write([]byte{0x01, 0x0a, 0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f})
+		mod.Write([]byte{0x03, 0x03, 0x02, 0x00, 0x01})
+		exp := []byte{
+			0x02,
+			0x0c, 'c', 'o', 'n', 't', 'r', 'a', 'c', 't', '_', 't', 'a', 'g', 0x00, 0x00,
+			0x0d, 'n', 'e', 'x', 't', '_', 'r', 'e', 'v', 'i', 's', 'i', 'o', 'n', 0x00, 0x01,
+		}
+		mod.WriteByte(0x07)
+		mod.WriteByte(byte(len(exp)))
+		mod.Write(exp)
+		body0 := append([]byte{0x00, 0x41}, lebTag...)
+		body0 = append(body0, 0x0b)
+		body1 := []byte{0x00, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x0b}
+		codeLen := 1 + 1 + len(body0) + 1 + len(body1)
+		mod.WriteByte(0x0a)
+		mod.WriteByte(byte(codeLen))
+		mod.WriteByte(0x02)
+		mod.WriteByte(byte(len(body0)))
+		mod.Write(body0)
+		mod.WriteByte(byte(len(body1)))
+		mod.Write(body1)
+		return mod.Bytes()
+	}
+
+	cases := []struct {
+		name string
+		sha  string
+	}{
+		{name: "empty", sha: ""},
+		{name: "short", sha: "deadbee"},
+		{name: "non_hex_8th_byte", sha: "0123456g"},
+		{name: "utf8_129_byte_mid_rune_cut", sha: "a" + strings.Repeat("é", 64)},
+		{name: "invalid_utf8_prefix", sha: "\xff\xfe012345"},
+		{name: "valid_hex_invalid_utf8_suffix", sha: "deadbeef\xff"},
+		{name: "valid_hex_long_utf8_suffix", sha: "deadbeef" + strings.Repeat("é", 64)},
+		{name: "uppercase_hex", sha: "DEADBEEF99"},
+		{name: "sleb128_sign_bit_0x40", sha: "00000040"},
+		{name: "high_bit_masked_zero", sha: "80000000"},
+		{name: "max_31bit_tag_0x7fffffff", sha: "ffffffff"},
+	}
+
+	zeroWasm := refWasm("")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildWebWasmModule(tc.sha)
+			want := refWasm(tc.sha)
+			if len(got) == 0 {
+				t.Fatalf("buildWebWasmModule(%q) returned empty/nil WASM", tc.sha)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("buildWebWasmModule(%q) mismatch:\n got=%x\nwant=%x", tc.sha, got, want)
+			}
+		})
+	}
+
+	// Explicitly assert the two gen-1 regression triggers match the valid tag==0 module.
+	if got := buildWebWasmModule("a" + strings.Repeat("é", 64)); !bytes.Equal(got, zeroWasm) {
+		t.Fatalf("129-byte multi-byte UTF-8 input did not produce valid tag==0 WASM")
+	}
+	if got := buildWebWasmModule("\xff\xfe012345"); !bytes.Equal(got, zeroWasm) {
+		t.Fatalf("invalid UTF-8 input did not produce valid tag==0 WASM")
+	}
+
+	// Direct Fari boundary check: Bytes<0, 8> accepts arbitrary 8 raw bytes and rejects 9.
+	if res, err := webw5.TryBuildWebWasmModule([]byte{0xff, 0xfe, '0', '1', '2', '3', '4', '5'}); err != nil || !res.Ok || !bytes.Equal(res.Out, zeroWasm) {
+		t.Fatalf("TryBuildWebWasmModule(8 raw invalid-UTF8 bytes) = (ok=%v, err=%v), want valid tag==0 WASM", res.Ok, err)
+	}
+	if _, err := webw5.TryBuildWebWasmModule(make([]byte, 9)); err == nil {
+		t.Fatal("expected TryBuildWebWasmModule to reject >8 bytes")
 	}
 }

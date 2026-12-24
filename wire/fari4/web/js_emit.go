@@ -2218,14 +2218,9 @@ func buildWebSourceMapV3(sourceFile string, jsCode []byte) []byte {
 // buildWebWasmModule builds a minimal, valid, deterministic WebAssembly binary
 // module exporting contract_tag() -> i32 and next_revision(i32) -> i32.
 func buildWebWasmModule(contractSHA string) []byte {
-	shaPrefix := contractSHA
-	if len(shaPrefix) > 128 {
-		shaPrefix = shaPrefix[:8]
-	}
-	if w5ValidUTF8Cap(shaPrefix, 128) {
-		if res, err := webw5.TryBuildWebWasmModule(shaPrefix); err == nil && res.Ok {
-			return res.Out
-		}
+	n := min(8, len(contractSHA))
+	if res, err := webw5.TryBuildWebWasmModule([]byte(contractSHA[:n])); err == nil && res.Ok {
+		return res.Out
 	}
 	return nil
 }

@@ -18,9 +18,9 @@ const (
 	FariTarget          = "go_lib"
 	FariSchemaVersion   = "1"
 	FariCompilerProfile = "fari4_web_w5"
-	FariSourceDigest    = "644730a6af06f505fcab1e2e7a6c86314d21202479b95a7e3f558a631e15c8ba"
-	FariInterfaceDigest = "7928c80445a9e0d4ea1d12c625cc294e050e036bbff70a0f8b9c322a86c1d697"
-	FariPlanDigest      = "cd4551620e5816072c11b3f48d186744a8f64cee9d1785d3150359ead566bc4b"
+	FariSourceDigest    = "bbaebab9e7b3c20d54b342adcd8c10782e5a0544464260d6eba623dc7fd3cd3b"
+	FariInterfaceDigest = "008a664e4d1c819beb2b727c4eb309a257f8534fbee533ed6cfeadf5577c8d0c"
+	FariPlanDigest      = "90280d5a03649ad5e552af3405ef80f36b86c4f32c0bc729c6e28a118f25aa40"
 )
 
 type F5TrapError struct {
@@ -746,12 +746,9 @@ func f5Valid_729(v WasmRes) error {
 	return nil
 }
 
-func f5Valid_745(v string) error {
-	if !f5utf8.ValidString(v) {
-		return f5fmt.Errorf("invalid UTF-8 string")
-	}
-	if uint64(len(v)) > 128 {
-		return f5fmt.Errorf("utf8 length %d exceeds max 128", len(v))
+func f5Valid_745(v []byte) error {
+	if uint64(len(v)) > 8 {
+		return f5fmt.Errorf("bytes length %d exceeds max 8", len(v))
 	}
 	_ = v
 	return nil
@@ -4199,7 +4196,7 @@ func fn_push_w(v_r_727 WasmRes, v_b_728 uint8) WasmRes {
 	return f5Impl_push_w(0, v_r_727, v_b_728)
 }
 
-func f5Impl_build_web_wasm_module(f5Depth int, v_contract_sha_744 string) WasmRes {
+func f5Impl_build_web_wasm_module(f5Depth int, v_contract_sha_744 []byte) WasmRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_contract_sha_744
@@ -4920,12 +4917,12 @@ func f5Impl_build_web_wasm_module(f5Depth int, v_contract_sha_744 string) WasmRe
 	return _f5Ret_746
 }
 
-func BuildWebWasmModule(v_contract_sha_744 string) WasmRes {
+func BuildWebWasmModule(v_contract_sha_744 []byte) WasmRes {
 	return f5Impl_build_web_wasm_module(0, v_contract_sha_744)
 }
 
 // TryBuildWebWasmModule validates bounds before evaluation and converts runtime traps to error.
-func TryBuildWebWasmModule(v_contract_sha_744 string) (ret WasmRes, err error) {
+func TryBuildWebWasmModule(v_contract_sha_744 []byte) (ret WasmRes, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if te, ok := r.(F5TrapError); ok {
