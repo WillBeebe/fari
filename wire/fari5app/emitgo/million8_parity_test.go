@@ -312,9 +312,9 @@ end
 		return eval.SeqVal(144, elems...)
 	}
 
-	videoSeq := makeTileSeq("VideoTiles1", 143, 7, 12345)   // (15,8) -> word 143, motion -> lane 7
-	stillSeq := makeTileSeq("StillTiles1", 0, 0, 23456)     // (0,0) -> word 0, shadow -> lane 0
-	picSeq := makeTileSeq("PictureTilesV1", 71, 6, 34567)   // (7,4) -> 4*16+7=71, chroma -> lane 6
+	videoSeq := makeTileSeq("VideoTiles1", 143, 7, 12345) // (15,8) -> word 143, motion -> lane 7
+	stillSeq := makeTileSeq("StillTiles1", 0, 0, 23456)   // (0,0) -> word 0, shadow -> lane 0
+	picSeq := makeTileSeq("PictureTilesV1", 71, 6, 34567) // (7,4) -> 4*16+7=71, chroma -> lane 6
 
 	evOut, err := eval.EvalFunc(prog, "all_ops", []eval.Value{
 		eval.Million8Val("AudioCausal1", audioIDs),

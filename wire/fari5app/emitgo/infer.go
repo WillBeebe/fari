@@ -1,6 +1,12 @@
 package emitgo
 
-import "github.com/WillBeebe/fari/wire/fari5app/ir"
+import (
+	"fmt"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
+	"github.com/WillBeebe/fari/wire/fari5app/ir"
+)
 
 func (c *exprCompiler) pqueuePrioType(rt *ir.Type) *ir.Type {
 	if rt.Priority != nil {
@@ -409,54 +415,64 @@ func (c *exprCompiler) inferCollOpType(scope *lexScope, e *ir.Expr) *ir.Type {
 	if rt == nil {
 		return ir.TUnit()
 	}
-	switch e.CollOp {
-	case ir.CollSeqLen, ir.CollMapLen, ir.CollSetLen, ir.CollQueueLen, ir.CollPQueueLen, ir.CollArenaLen:
-		return ir.TUInt64()
-	case ir.CollSeqGet, ir.CollMapGet, ir.CollQueuePeek, ir.CollPQueuePeek, ir.CollArenaGet:
-		return ir.TOption(rt.Elem)
-	case ir.CollMapHas, ir.CollSetHas:
-		return ir.TBool()
-	case ir.CollSeqSlice, ir.CollSeqAppend, ir.CollSeqConcat, ir.CollSeqReverse, ir.CollSeqSort, ir.CollSeqDistinct, ir.CollSeqFilter:
-		return ir.TSeq(rt.Elem, 0, max(1, rt.Max*2))
-	case ir.CollSeqPartition:
-		st := ir.TSeq(rt.Elem, 0, rt.Max)
-		return ir.TTuple(st, st)
-	case ir.CollSeqZip:
-		if len(e.Args) > 0 {
-			ra := c.em.resolveAlias(c.exprType(scope, e.Args[0]))
-			if ra != nil {
-				return ir.TSeq(ir.TTuple(rt.Elem, ra.Elem), 0, min(rt.Max, ra.Max))
-			}
-		}
-	case ir.CollSeqMap:
-		outE := c.callableReturnType(scope, e.Closure, e.Name)
-		if outE != nil {
-			return ir.TSeq(outE, rt.Min, rt.Max)
-		}
-	case ir.CollMapPut, ir.CollMapDelete:
-		return ir.TMap(rt.Key, rt.Elem, max(1, rt.Max+1))
-	case ir.CollMapKeys:
-		return ir.TSeq(rt.Key, 0, rt.Max)
-	case ir.CollMapEntries:
-		return ir.TSeq(ir.TTuple(rt.Key, rt.Elem), 0, rt.Max)
-	case ir.CollSetAdd, ir.CollSetRemove, ir.CollSetUnion, ir.CollSetIntersect, ir.CollSetDiff:
-		return ir.TSet(rt.Elem, max(1, rt.Max*2))
-	case ir.CollSetItems:
-		return ir.TSeq(rt.Elem, 0, rt.Max)
-	case ir.CollQueuePush:
-		return ir.TQueue(rt.Elem, max(1, rt.Max+1))
-	case ir.CollQueuePop:
-		return ir.TTuple(ir.TOption(rt.Elem), ir.TQueue(rt.Elem, rt.Max))
-	case ir.CollPQueuePush:
-		return ir.TPQueue(rt.Elem, rt.Priority, rt.Order, max(1, rt.Max+1))
-	case ir.CollPQueuePop:
-		return ir.TTuple(ir.TOption(rt.Elem), ir.TPQueue(rt.Elem, rt.Priority, rt.Order, rt.Max))
-	case ir.CollArenaAlloc:
-		return ir.TResult(ir.TRef(rt.Name, rt.Elem), ir.TUnit())
-	case ir.CollArenaSet:
-		return ir.TResult(rt, ir.TUnit())
+	op := string(e.CollOp)
+	if len(op) > 32 || !utf8.ValidString(op) {
+		return ir.TUnit()
 	}
-	return ir.TUnit()
+	var ra *ir.Type
+	var argMax uint64
+	if e.CollOp == ir.CollSeqZip && len(e.Args) > 0 {
+		ra = c.em.resolveAlias(c.exprType(scope, e.Args[0]))
+		if ra != nil {
+			argMax = ra.Max
+		}
+	}
+	plan, err := emitgow5.TryInferCollOpPlan(op, rt.Min, rt.Max, argMax, ra != nil)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryInferCollOpPlan: %v", err))
+	}
+	switch plan.Shape {
+	case "uint64":
+		return ir.TUInt64()
+	case "opt_elem":
+		return ir.TOption(rt.Elem)
+	case "bool":
+		return ir.TBool()
+	case "seq_elem":
+		return ir.TSeq(rt.Elem, plan.MinBound, plan.MaxBound)
+	case "seq_partition":
+		st := ir.TSeq(rt.Elem, 0, plan.MaxBound)
+		return ir.TTuple(st, st)
+	case "seq_zip":
+		return ir.TSeq(ir.TTuple(rt.Elem, ra.Elem), 0, plan.MaxBound)
+	case "seq_map":
+		if outE := c.callableReturnType(scope, e.Closure, e.Name); outE != nil {
+			return ir.TSeq(outE, plan.MinBound, plan.MaxBound)
+		}
+		return ir.TUnit()
+	case "map_same":
+		return ir.TMap(rt.Key, rt.Elem, plan.MaxBound)
+	case "seq_key":
+		return ir.TSeq(rt.Key, 0, plan.MaxBound)
+	case "seq_entries":
+		return ir.TSeq(ir.TTuple(rt.Key, rt.Elem), 0, plan.MaxBound)
+	case "set_elem":
+		return ir.TSet(rt.Elem, plan.MaxBound)
+	case "queue_elem":
+		return ir.TQueue(rt.Elem, plan.MaxBound)
+	case "queue_pop":
+		return ir.TTuple(ir.TOption(rt.Elem), ir.TQueue(rt.Elem, plan.MaxBound))
+	case "pqueue_elem":
+		return ir.TPQueue(rt.Elem, rt.Priority, rt.Order, plan.MaxBound)
+	case "pqueue_pop":
+		return ir.TTuple(ir.TOption(rt.Elem), ir.TPQueue(rt.Elem, rt.Priority, rt.Order, plan.MaxBound))
+	case "arena_alloc":
+		return ir.TResult(ir.TRef(rt.Name, rt.Elem), ir.TUnit())
+	case "arena_set":
+		return ir.TResult(rt, ir.TUnit())
+	default:
+		return ir.TUnit()
+	}
 }
 
 func (c *exprCompiler) callableReturnType(scope *lexScope, clExpr *ir.Expr, fnName string) *ir.Type {
@@ -474,108 +490,127 @@ func (c *exprCompiler) callableReturnType(scope *lexScope, clExpr *ir.Expr, fnNa
 	return nil
 }
 
-func (c *exprCompiler) inferStringOpType(scope *lexScope, e *ir.Expr) *ir.Type {
-	switch e.StringOp {
-	case ir.StrByteLen, ir.StrScalarLen:
+func opTypePlanToIR(p emitgow5.OpTypePlan) *ir.Type {
+	switch p.Kind {
+	case "UInt64":
 		return ir.TUInt64()
-	case ir.StrByteAt:
-		return ir.TOption(ir.TUInt8())
-	case ir.StrScalarAt:
-		return ir.TOption(ir.TUInt32())
-	case ir.StrContains, ir.StrStartsWith, ir.StrEndsWith, ir.StrEq:
+	case "UInt32":
+		return ir.TUInt32()
+	case "Bool":
 		return ir.TBool()
-	case ir.StrToBytes:
-		return ir.TBytes(0, 65536)
-	case ir.StrFromBytes:
-		return ir.TResult(ir.TUtf8(0, 65536), ir.TUnit())
-	case ir.StrSplit:
-		return ir.TSeq(ir.TUtf8(0, 65536), 0, 65536)
+	case "Bytes":
+		return ir.TBytes(p.MinBound, p.MaxBound)
+	case "Utf8":
+		return ir.TUtf8(p.MinBound, p.MaxBound)
+	case "MillionID":
+		return ir.TMillionID()
+	case "Million8":
+		return ir.TMillion8(p.Schema)
+	case "BandBin":
+		return ir.TBandBin()
+	case "LevelCode":
+		return ir.TLevelCode()
+	case "Option":
+		return ir.TOption(opTypePlanElemToIR(p.ElemKind, p.MinBound, p.MaxBound, p.Schema))
+	case "OptionSeq":
+		return ir.TOption(ir.TSeq(opTypePlanElemToIR(p.ElemKind, 0, p.InnerMax, p.Schema), p.MinBound, p.MaxBound))
+	case "Seq":
+		return ir.TSeq(opTypePlanElemToIR(p.ElemKind, 0, p.InnerMax, p.Schema), p.MinBound, p.MaxBound)
+	case "Result":
+		return ir.TResult(opTypePlanElemToIR(p.ElemKind, p.MinBound, p.MaxBound, p.Schema), ir.TUnit())
 	default:
+		return ir.TUnit()
+	}
+}
+
+func opTypePlanElemToIR(kind string, mn, mx uint64, schema string) *ir.Type {
+	switch kind {
+	case "UInt8":
+		return ir.TUInt8()
+	case "UInt32":
+		return ir.TUInt32()
+	case "Utf8":
+		return ir.TUtf8(mn, mx)
+	case "Bytes":
+		return ir.TBytes(mn, mx)
+	case "MillionID":
+		return ir.TMillionID()
+	case "Million8":
+		return ir.TMillion8(schema)
+	default:
+		return ir.TUnit()
+	}
+}
+
+func (c *exprCompiler) inferStringOpType(_ *lexScope, e *ir.Expr) *ir.Type {
+	op := string(e.StringOp)
+	if len(op) > 32 || !utf8.ValidString(op) {
 		return ir.TUtf8(0, 65536)
 	}
+	plan, err := emitgow5.TryInferStringOpPlan(op)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryInferStringOpPlan: %v", err))
+	}
+	return opTypePlanToIR(plan)
 }
 
 func (c *exprCompiler) inferBytesOpType(_ *lexScope, e *ir.Expr) *ir.Type {
-	switch e.BytesOp {
-	case ir.BytesLen:
-		return ir.TUInt64()
-	case ir.BytesAt:
-		return ir.TOption(ir.TUInt8())
-	case ir.BytesEq:
-		return ir.TBool()
-	case ir.BytesHexEncode:
-		return ir.TUtf8(0, 65536)
-	case ir.BytesHexDecode:
-		return ir.TResult(ir.TBytes(0, 65536), ir.TUnit())
-	default:
+	op := string(e.BytesOp)
+	if len(op) > 32 || !utf8.ValidString(op) {
 		return ir.TBytes(0, 65536)
 	}
+	plan, err := emitgow5.TryInferBytesOpPlan(op)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryInferBytesOpPlan: %v", err))
+	}
+	return opTypePlanToIR(plan)
 }
 
 func (c *exprCompiler) inferRegexOpType(_ *lexScope, e *ir.Expr) *ir.Type {
-	switch e.RegexOp {
-	case ir.RegexMatch:
-		return ir.TBool()
-	case ir.RegexFind:
-		return ir.TOption(ir.TUtf8(0, max(1, e.MaxInputBytes)))
-	case ir.RegexCapture:
-		return ir.TOption(ir.TSeq(ir.TUtf8(0, max(1, e.MaxInputBytes)), 0, 64))
-	default:
+	op := string(e.RegexOp)
+	if len(op) > 32 || !utf8.ValidString(op) {
 		return ir.TUtf8(0, 65536)
 	}
+	plan, err := emitgow5.TryInferRegexOpPlan(op, e.MaxInputBytes)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryInferRegexOpPlan: %v", err))
+	}
+	return opTypePlanToIR(plan)
 }
 
 func (c *exprCompiler) inferTimeOpType(scope *lexScope, e *ir.Expr) *ir.Type {
-	var firstT *ir.Type
+	var firstT, secondT *ir.Type
 	if e.Target != nil {
 		firstT = c.em.resolveAlias(c.exprType(scope, e.Target))
 	} else if len(e.Args) > 0 {
 		firstT = c.em.resolveAlias(c.exprType(scope, e.Args[0]))
 	}
-	u := ir.TimeMS
-	if firstT != nil && firstT.Unit.Valid() {
-		u = firstT.Unit
+	if len(e.Args) >= 2 {
+		secondT = c.em.resolveAlias(c.exprType(scope, e.Args[1]))
+	} else if len(e.Args) == 1 && e.Target != nil {
+		secondT = c.em.resolveAlias(c.exprType(scope, e.Args[0]))
 	}
-	switch e.TimeOp {
-	case ir.TimeUnixMillis:
+	op := string(e.TimeOp)
+	fu := ""
+	if firstT != nil {
+		fu = string(firstT.Unit)
+	}
+	eu := string(e.TimeUnit)
+	if len(op) > 32 || !utf8.ValidString(op) || len(fu) > 16 || !utf8.ValidString(fu) || len(eu) > 16 || !utf8.ValidString(eu) {
 		return ir.TInt64()
-	case ir.TimeFromUnixMS:
-		if e.TimeUnit.Valid() {
-			u = e.TimeUnit
-		}
-		return ir.TTimestamp(u)
-	case ir.TimeAdd:
-		return ir.TTimestamp(u)
-	case ir.TimeSub:
-		var secondT *ir.Type
-		if len(e.Args) >= 2 {
-			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[1]))
-		} else if len(e.Args) == 1 && e.Target != nil {
-			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[0]))
-		}
-		if secondT != nil && secondT.Kind == ir.TypeDuration {
-			return ir.TTimestamp(u)
-		}
-		return ir.TDuration(u)
-	case ir.TimeDiff, ir.DurationAdd, ir.DurationSub, ir.DurationMul:
-		return ir.TDuration(u)
-	case ir.TimeCompare:
+	}
+	plan, err := emitgow5.TryInferTimeOpPlan(op, fu, eu, secondT != nil && secondT.Kind == ir.TypeDuration)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryInferTimeOpPlan: %v", err))
+	}
+	switch plan.Kind {
+	case "Timestamp":
+		return ir.TTimestamp(ir.TimeUnit(plan.Unit))
+	case "Duration":
+		return ir.TDuration(ir.TimeUnit(plan.Unit))
+	case "Int8":
 		return ir.TInt8()
-	case ir.DurationDiv:
-		var secondT *ir.Type
-		if len(e.Args) >= 2 {
-			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[1]))
-		} else if len(e.Args) == 1 && e.Target != nil {
-			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[0]))
-		}
-		if secondT != nil && secondT.Kind == ir.TypeDuration {
-			return ir.TInt64()
-		}
-		return ir.TDuration(u)
-	case ir.DurationToUnit:
+	default:
 		return ir.TInt64()
-	case ir.DurationFromUnit:
-		return ir.TDuration(e.TimeUnit)
 	}
-	return ir.TInt64()
 }

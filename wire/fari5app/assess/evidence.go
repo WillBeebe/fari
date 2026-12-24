@@ -1,32 +1,49 @@
 package assess
 
 import (
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/assess/internal/assessw5"
 )
 
-var zeroHex64 = strings.Repeat("0", 64)
-
 func isValidEvidenceLevel(lvl EvidenceLevel) bool {
-	switch lvl {
-	case EvidenceCandidate, EvidenceCompiles, EvidenceReplayEquivalent, EvidenceLiveReplacement:
-		return true
-	default:
+	s := string(lvl)
+	if len(s) > 64 || !utf8.ValidString(s) {
 		return false
 	}
+	ok, err := assessw5.TryIsValidEvidenceLevel(s)
+	if err != nil {
+		panic(fmt.Sprintf("assessw5.TryIsValidEvidenceLevel: %v", err))
+	}
+	return ok
 }
 
 func normalizeDigest(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if len(s) >= 7 && strings.EqualFold(s[:7], "sha256:") {
-		s = s[7:]
-	}
-	s = strings.ToLower(strings.TrimSpace(s))
-	if !hex64Re.MatchString(s) || s == zeroHex64 {
+	if !utf8.ValidString(raw) {
 		return "", false
 	}
-	return s, true
+	s := raw
+	if len(s) > 256 {
+		s = strings.TrimSpace(s)
+		if len(s) >= 7 && strings.EqualFold(s[:7], "sha256:") {
+			s = strings.TrimSpace(s[7:])
+		}
+		if len(s) > 256 {
+			return "", false
+		}
+	}
+	out, err := assessw5.TryNormalizeSha256Digest(s)
+	if err != nil {
+		panic(fmt.Sprintf("assessw5.TryNormalizeSha256Digest: %v", err))
+	}
+	if !out.Ok {
+		return "", false
+	}
+	return out.Normalized, true
 }
 
 func applyEvidencePins(files []FileAssessment, pins []EvidencePin) []RejectedEvidencePin {
@@ -259,20 +276,44 @@ func initDefaultEvidence(fa *FileAssessment) {
 }
 
 func refreshProdFileLevelFromSymbols(fa *FileAssessment) {
-	bestRank := 0
-	bestLevel := EvidenceNone
-	for i := range fa.Symbols {
-		sym := &fa.Symbols[i]
-		if sym.AppProfileStatus == StatusEligible {
-			if sym.EvidenceLevel == EvidenceNone {
-				sym.EvidenceLevel = EvidenceCandidate
+	bestRank, bestLevel := 0, EvidenceNone
+	for off := 0; off < len(fa.Symbols); off += 4096 {
+		end := min(off+4096, len(fa.Symbols))
+		n := end - off
+		statuses := make([]string, n)
+		levels := make([]string, n)
+		origLevels := make([]EvidenceLevel, n)
+		for i := range n {
+			st := string(fa.Symbols[off+i].AppProfileStatus)
+			lv := string(fa.Symbols[off+i].EvidenceLevel)
+			origLevels[i] = fa.Symbols[off+i].EvidenceLevel
+			if len(st) > 32 || !utf8.ValidString(st) {
+				statuses[i] = "__other__"
+			} else {
+				statuses[i] = st
 			}
-			if r := EvidenceRank(sym.EvidenceLevel); r > bestRank {
-				bestRank = r
-				bestLevel = sym.EvidenceLevel
+			if len(lv) > 32 || !utf8.ValidString(lv) {
+				levels[i] = "__invalid__"
+			} else {
+				levels[i] = lv
 			}
-		} else {
-			sym.EvidenceLevel = EvidenceNone
+		}
+		res, err := assessw5.TryRefreshProdEvidence(statuses, levels)
+		if err != nil {
+			panic(fmt.Sprintf("assessw5.TryRefreshProdEvidence: %v", err))
+		}
+		if !res.Ok || len(res.Val.SymLevels) != n {
+			panic("assessw5.TryRefreshProdEvidence returned unexpected Err")
+		}
+		for i := range n {
+			if levels[i] == "__invalid__" && statuses[i] == string(StatusEligible) {
+				fa.Symbols[off+i].EvidenceLevel = origLevels[i]
+			} else {
+				fa.Symbols[off+i].EvidenceLevel = EvidenceLevel(res.Val.SymLevels[i])
+			}
+		}
+		if r := EvidenceRank(EvidenceLevel(res.Val.FileLevel)); r > bestRank {
+			bestRank, bestLevel = r, EvidenceLevel(res.Val.FileLevel)
 		}
 	}
 	fa.EvidenceLevel = bestLevel
@@ -282,13 +323,24 @@ func refreshFariFileLevelFromSymbols(fa *FileAssessment) {
 	if len(fa.Symbols) == 0 {
 		return
 	}
-	minRank := EvidenceRank(EvidenceLiveReplacement)
-	minLevel := EvidenceLiveReplacement
-	for i := range fa.Symbols {
-		r := EvidenceRank(fa.Symbols[i].EvidenceLevel)
-		if r < minRank {
-			minRank = r
-			minLevel = fa.Symbols[i].EvidenceLevel
+	minRank, minLevel := EvidenceRank(EvidenceLiveReplacement), EvidenceLiveReplacement
+	for off := 0; off < len(fa.Symbols); off += 4096 {
+		end := min(off+4096, len(fa.Symbols))
+		levels := make([]string, end-off)
+		for i := range levels {
+			lv := string(fa.Symbols[off+i].EvidenceLevel)
+			if len(lv) > 32 || !utf8.ValidString(lv) {
+				levels[i] = "__invalid__"
+			} else {
+				levels[i] = lv
+			}
+		}
+		chunkMin, err := assessw5.TryRefreshFariEvidence(string(EvidenceNone), levels)
+		if err != nil {
+			panic(fmt.Sprintf("assessw5.TryRefreshFariEvidence: %v", err))
+		}
+		if r := EvidenceRank(EvidenceLevel(chunkMin)); r < minRank {
+			minRank, minLevel = r, EvidenceLevel(chunkMin)
 		}
 	}
 	if minRank > EvidenceRank(fa.EvidenceLevel) {

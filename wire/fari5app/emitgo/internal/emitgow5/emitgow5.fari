@@ -1,0 +1,649 @@
+fari 5
+
+export application emitgow5
+
+profile
+    name "emitgow5"
+    max_loop_steps 2000000
+    max_alloc_bytes 33554432
+    max_call_depth 64
+end
+
+export record SignedRange
+    min_val: Int64
+    max_val: Int64
+end
+
+export record GoTypeShape
+    kind_class: Utf8<0, 32>
+    go_name: Utf8<0, 32>
+    helper: Utf8<0, 32>
+end
+
+export record NumericCastIn
+    from_kind: Utf8<0, 32>
+    to_kind: Utf8<0, 32>
+    from_rounding: Utf8<0, 32>
+    to_rounding: Utf8<0, 32>
+    from_float_rounding: Utf8<0, 32>
+end
+
+export record NumericCastPlan
+    mode: Utf8<0, 32>
+    need_fixed_helper: Bool
+    rounding: Utf8<0, 32>
+    min_i64: Int64
+    max_i64: Int64
+    max_u64: UInt64
+    ret_kind: Utf8<0, 8>
+end
+
+export record OpTypePlan
+    kind: Utf8<0, 32>
+    elem_kind: Utf8<0, 32>
+    err_kind: Utf8<0, 32>
+    min_bound: UInt64
+    max_bound: UInt64
+    inner_max: UInt64
+    schema: Utf8<0, 64>
+end
+
+export record TimeOpTypePlan
+    kind: Utf8<0, 32>
+    unit: Utf8<0, 16>
+end
+
+export record CollOpTypePlan
+    shape: Utf8<0, 32>
+    min_bound: UInt64
+    max_bound: UInt64
+end
+
+export record BoundedAssignPlan
+    mode: Utf8<0, 16>
+    helper: Utf8<0, 16>
+    check_min: Bool
+    min_val: UInt64
+    limit: UInt64
+end
+
+export record JsonPresenceMatchPlan
+    state_const: Utf8<0, 32>
+    check_kind: Bool
+    closes: Int64
+end
+
+export record DefaultErrPlan
+    mode: Utf8<0, 32>
+    need_unit_helper: Bool
+end
+
+export record ZeroExprPlan
+    mode: Utf8<0, 32>
+    need_json_helper: Bool
+end
+
+export pure fn is_go_keyword(s: Utf8<0, 64>) -> Bool
+    match s
+        "break" -> true
+        "case" -> true
+        "chan" -> true
+        "const" -> true
+        "continue" -> true
+        "default" -> true
+        "defer" -> true
+        "else" -> true
+        "fallthrough" -> true
+        "for" -> true
+        "func" -> true
+        "go" -> true
+        "goto" -> true
+        "if" -> true
+        "import" -> true
+        "interface" -> true
+        "map" -> true
+        "package" -> true
+        "range" -> true
+        "return" -> true
+        "select" -> true
+        "struct" -> true
+        "switch" -> true
+        "type" -> true
+        "var" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_reserved_runtime_top_name(s: Utf8<0, 64>) -> Bool
+    match s
+        "FariABI" -> true
+        "FariEdition" -> true
+        "FariModule" -> true
+        "FariTarget" -> true
+        "FariSourceDigest" -> true
+        "FariInterfaceDigest" -> true
+        "FariPlanDigest" -> true
+        "F5TrapError" -> true
+        "F5Unit" -> true
+        "F5Fixed" -> true
+        "F5Timestamp" -> true
+        "F5Duration" -> true
+        "F5Option" -> true
+        "F5Result" -> true
+        "F5Map" -> true
+        "F5MapEntry" -> true
+        "F5Set" -> true
+        "F5Queue" -> true
+        "F5PQueue" -> true
+        "F5PQueueItem" -> true
+        "F5Arena" -> true
+        "F5Ref" -> true
+        "F5JsonKind" -> true
+        "F5JsonValue" -> true
+        "F5JsonKV" -> true
+        "F5JsonPresence" -> true
+        "F5Ticket" -> true
+        "F5ActorRef" -> true
+        "F5Continuation" -> true
+        "F5Channel" -> true
+        "F5Limits" -> true
+        "F5Budget" -> true
+        "F5VersionPins" -> true
+        "F5CurrentPins" -> true
+        "F5PendingTicket" -> true
+        "F5ContinuationFrame" -> true
+        "F5Checkpoint" -> true
+        "F5EffectRequest" -> true
+        "F5EffectResponse" -> true
+        "F5EffectHost" -> true
+        "F5PreDispatchRefusalError" -> true
+        "F5EffectHandlers" -> true
+        "F5RecordedEvent" -> true
+        "F5StepOutcome" -> true
+        "F5ReplayResult" -> true
+        "F5StateMachine" -> true
+        "F5ActorSystem" -> true
+        "F5Float64Policy" -> true
+        "F5RoundingMode" -> true
+        "F5MillionID" -> true
+        "F5Million8" -> true
+        "F5BandBin" -> true
+        "F5LevelCode" -> true
+        _ -> false
+    end
+end
+
+export pure fn is_go_ident_char(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+end
+
+export pure fn is_valid_ascii_go_ident(s: Utf8<0, 256>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 then
+        false
+    else
+        let b0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+        let first_ok: Bool = (b0 >= 97u8 && b0 <= 122u8) || (b0 >= 65u8 && b0 <= 90u8) || b0 == 95u8
+        if !first_ok then
+            false
+        else
+            repeat max_iters 257 with i: UInt64 = 1u64
+                if i >= n then
+                    break true
+                end
+                if !is_go_ident_char(s.byte_at(i).unwrap_or(0u8)) then
+                    break false
+                end
+                continue(i + 1u64)
+            end
+        end
+    end
+end
+
+export pure fn contains_go_ident(expr: Utf8<0, 4096>, ident: Utf8<0, 256>) -> Bool
+    let id_len: UInt64 = ident.byte_len()
+    let ex_len: UInt64 = expr.byte_len()
+    if id_len == 0u64 || ex_len < id_len then
+        false
+    else
+        let max_pos: UInt64 = ex_len - id_len
+        let first_b: UInt8 = ident.byte_at(0u64).unwrap_or(0u8)
+        repeat max_iters 4097 with pos: UInt64 = 0u64
+            if pos > max_pos then
+                break false
+            end
+            let left_ok: Bool = pos == 0u64 || !is_go_ident_char(expr.byte_at(pos - 1u64).unwrap_or(0u8))
+            let right_pos: UInt64 = pos + id_len
+            let right_ok: Bool = right_pos == ex_len || !is_go_ident_char(expr.byte_at(right_pos).unwrap_or(0u8))
+            let matched: Bool = if left_ok && right_ok && expr.byte_at(pos).unwrap_or(0u8) == first_b then
+                repeat max_iters 257 with j: UInt64 = 1u64
+                    if j >= id_len then
+                        break true
+                    end
+                    if expr.byte_at(pos + j).unwrap_or(0u8) != ident.byte_at(j).unwrap_or(0u8) then
+                        break false
+                    end
+                    continue(j + 1u64)
+                end
+            else
+                false
+            end
+            if matched then
+                break true
+            end
+            continue(pos + 1u64)
+        end
+    end
+end
+
+export pure fn bit_width_for_kind(kind: Utf8<0, 32>) -> Int64
+    match kind
+        "Int8" -> 8i64
+        "UInt8" -> 8i64
+        "Int16" -> 16i64
+        "UInt16" -> 16i64
+        "Int32" -> 32i64
+        "UInt32" -> 32i64
+        _ -> 64i64
+    end
+end
+
+export pure fn signed_range_for_kind(kind: Utf8<0, 32>) -> SignedRange
+    match kind
+        "Int8" -> SignedRange { min_val: -128i64, max_val: 127i64 }
+        "Int16" -> SignedRange { min_val: -32768i64, max_val: 32767i64 }
+        "Int32" -> SignedRange { min_val: -2147483648i64, max_val: 2147483647i64 }
+        _ -> SignedRange { min_val: -9223372036854775807i64 - 1i64, max_val: 9223372036854775807i64 }
+    end
+end
+
+export pure fn uint_max_for_kind(kind: Utf8<0, 32>) -> UInt64
+    match kind
+        "UInt8" -> 255u64
+        "UInt16" -> 65535u64
+        "UInt32" -> 4294967295u64
+        _ -> 18446744073709551615u64
+    end
+end
+
+pure fn is_signed_int_kind(kind: Utf8<0, 32>) -> Bool
+    match kind
+        "Int8" -> true
+        "Int16" -> true
+        "Int32" -> true
+        "Int64" -> true
+        _ -> false
+    end
+end
+
+pure fn is_uint_kind(kind: Utf8<0, 32>) -> Bool
+    match kind
+        "UInt8" -> true
+        "UInt16" -> true
+        "UInt32" -> true
+        "UInt64" -> true
+        _ -> false
+    end
+end
+
+pure fn cast_plan(mode: Utf8<0, 32>, need_fixed: Bool, rnd: Utf8<0, 32>, sr: SignedRange, umax: UInt64, rk: Utf8<0, 8>) -> NumericCastPlan
+    NumericCastPlan {
+        mode: mode,
+        need_fixed_helper: need_fixed,
+        rounding: rnd,
+        min_i64: sr.min_val,
+        max_i64: sr.max_val,
+        max_u64: umax,
+        ret_kind: rk,
+    }
+end
+
+export pure fn classify_numeric_cast(in: NumericCastIn) -> NumericCastPlan
+    let zsr: SignedRange = SignedRange { min_val: 0i64, max_val: 0i64 }
+    let from_f: Bool = in.from_kind.eq("Fixed")
+    let to_f: Bool = in.to_kind.eq("Fixed")
+    let from_fl: Bool = in.from_kind.eq("Float64")
+    let to_fl: Bool = in.to_kind.eq("Float64")
+    let from_si: Bool = is_signed_int_kind(in.from_kind)
+    let to_si: Bool = is_signed_int_kind(in.to_kind)
+    let from_ui: Bool = is_uint_kind(in.from_kind)
+    let to_ui: Bool = is_uint_kind(in.to_kind)
+    if from_f && to_f then
+        let rnd: Utf8<0, 32> = if in.to_rounding.byte_len() == 0u64 then "half_even" else in.to_rounding end
+        cast_plan("fixed_to_fixed", true, rnd, zsr, 0u64, "err")
+    else
+        if from_f && to_si then
+            let rnd: Utf8<0, 32> = if in.from_rounding.byte_len() == 0u64 then "trunc" else in.from_rounding end
+            cast_plan("fixed_to_signed", true, rnd, signed_range_for_kind(in.to_kind), 0u64, "err")
+        else
+            if from_f && to_ui then
+                let rnd: Utf8<0, 32> = if in.from_rounding.byte_len() == 0u64 then "trunc" else in.from_rounding end
+                cast_plan("fixed_to_uint", true, rnd, zsr, uint_max_for_kind(in.to_kind), "err")
+            else
+                if from_si && to_f then
+                    cast_plan("signed_to_fixed", true, "", zsr, 0u64, "err")
+                else
+                    if from_ui && to_f then
+                        cast_plan("uint_to_fixed", true, "", zsr, 0u64, "err")
+                    else
+                        if from_fl && to_f then
+                            let rnd: Utf8<0, 32> = if in.to_rounding.byte_len() == 0u64 then in.from_float_rounding else in.to_rounding end
+                            cast_plan("float_to_fixed", true, rnd, zsr, 0u64, "err")
+                        else
+                            if from_f && to_fl then
+                                cast_plan("fixed_to_float", true, "", zsr, 0u64, "err")
+                            else
+                                if from_fl && to_si then
+                                    let rnd: Utf8<0, 32> = if in.from_float_rounding.byte_len() == 0u64 then "trunc" else in.from_float_rounding end
+                                    cast_plan("float_to_signed", false, rnd, signed_range_for_kind(in.to_kind), 0u64, "err")
+                                else
+                                    if from_fl && to_ui then
+                                        let rnd: Utf8<0, 32> = if in.from_float_rounding.byte_len() == 0u64 then "trunc" else in.from_float_rounding end
+                                        cast_plan("float_to_uint", false, rnd, zsr, uint_max_for_kind(in.to_kind), "err")
+                                    else
+                                        if to_fl then
+                                            cast_plan("any_to_float", false, "", zsr, 0u64, "err")
+                                        else
+                                            if from_si && to_si then
+                                                cast_plan("signed_to_signed", false, "", signed_range_for_kind(in.to_kind), 0u64, "err")
+                                            else
+                                                if from_si && to_ui then
+                                                    cast_plan("signed_to_uint", false, "", zsr, uint_max_for_kind(in.to_kind), "err")
+                                                else
+                                                    if from_ui && to_si then
+                                                        cast_plan("uint_to_signed", false, "", signed_range_for_kind(in.to_kind), 0u64, "err")
+                                                    else
+                                                        if from_ui && to_ui then
+                                                            cast_plan("uint_to_uint", false, "", zsr, uint_max_for_kind(in.to_kind), "err")
+                                                        else
+                                                            cast_plan("direct", false, "", zsr, 0u64, "")
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn type_direct(go_name: Utf8<0, 32>, helper: Utf8<0, 32>) -> GoTypeShape
+    GoTypeShape { kind_class: "direct", go_name: go_name, helper: helper }
+end
+
+pure fn type_wrap1(go_name: Utf8<0, 32>, helper: Utf8<0, 32>) -> GoTypeShape
+    GoTypeShape { kind_class: "wrap1", go_name: go_name, helper: helper }
+end
+
+pure fn type_wrap2(go_name: Utf8<0, 32>, helper: Utf8<0, 32>) -> GoTypeShape
+    GoTypeShape { kind_class: "wrap2", go_name: go_name, helper: helper }
+end
+
+pure fn type_special(cls: Utf8<0, 32>, helper: Utf8<0, 32>) -> GoTypeShape
+    GoTypeShape { kind_class: cls, go_name: "", helper: helper }
+end
+
+export pure fn classify_go_type_shape(kind: Utf8<0, 32>, tuple_arity: Int64) -> GoTypeShape
+    match kind
+        "Unit" -> type_direct("F5Unit", "unit")
+        "Never" -> type_direct("F5Unit", "unit")
+        "Bool" -> type_direct("bool", "")
+        "Int8" -> type_direct("int8", "")
+        "Int16" -> type_direct("int16", "")
+        "Int32" -> type_direct("int32", "")
+        "Int64" -> type_direct("int64", "")
+        "UInt8" -> type_direct("uint8", "")
+        "UInt16" -> type_direct("uint16", "")
+        "UInt32" -> type_direct("uint32", "")
+        "UInt64" -> type_direct("uint64", "")
+        "Fixed" -> type_direct("F5Fixed", "fixed")
+        "Float64" -> type_direct("float64", "")
+        "Timestamp" -> type_direct("F5Timestamp", "time")
+        "Duration" -> type_direct("F5Duration", "time")
+        "Utf8" -> type_direct("string", "")
+        "Bytes" -> type_direct("[]byte", "")
+        "Seq" -> type_special("seq", "")
+        "Map" -> type_wrap2("F5Map", "map")
+        "Set" -> type_wrap1("F5Set", "set")
+        "Queue" -> type_wrap1("F5Queue", "queue")
+        "PQueue" -> type_special("pqueue", "pqueue")
+        "Arena" -> type_wrap1("F5Arena", "arena")
+        "Ref" -> type_wrap1("F5Ref", "arena")
+        "Option" -> type_wrap1("F5Option", "option")
+        "Result" -> type_special("result", "result")
+        "JsonValue" -> type_direct("F5JsonValue", "json")
+        "JsonPresence" -> type_wrap1("F5JsonPresence", "json")
+        "Tuple" -> if tuple_arity == 0i64 then type_direct("F5Unit", "unit") else if tuple_arity == 1i64 then type_special("tuple1", "") else type_special("tupleN", "") end end
+        "Named" -> type_special("named", "")
+        "Var" -> type_special("var", "")
+        "Record" -> type_special("record", "")
+        "Choice" -> type_special("choice", "")
+        "Closure" -> type_special("closure", "")
+        "Ticket" -> type_wrap1("F5Ticket", "p2p3types")
+        "ActorRef" -> type_special("actor_ref", "p2p3types")
+        "Continuation" -> type_wrap1("F5Continuation", "p2p3types")
+        "Channel" -> type_wrap1("F5Channel", "p2p3types")
+        "MillionID" -> type_direct("F5MillionID", "million8")
+        "Million8" -> type_direct("F5Million8", "million8")
+        "BandBin" -> type_direct("F5BandBin", "million8")
+        "LevelCode" -> type_direct("F5LevelCode", "million8")
+        _ -> type_direct("F5Unit", "unit")
+    end
+end
+
+export pure fn classify_default_err_kind(kind: Utf8<0, 32>) -> DefaultErrPlan
+    match kind
+        "Unit" -> DefaultErrPlan { mode: "unit", need_unit_helper: true }
+        "Never" -> DefaultErrPlan { mode: "unit", need_unit_helper: true }
+        "Utf8" -> DefaultErrPlan { mode: "utf8", need_unit_helper: false }
+        "Bytes" -> DefaultErrPlan { mode: "bytes", need_unit_helper: false }
+        "Bool" -> DefaultErrPlan { mode: "bool", need_unit_helper: false }
+        "Int8" -> DefaultErrPlan { mode: "signed", need_unit_helper: false }
+        "Int16" -> DefaultErrPlan { mode: "signed", need_unit_helper: false }
+        "Int32" -> DefaultErrPlan { mode: "signed", need_unit_helper: false }
+        "Int64" -> DefaultErrPlan { mode: "signed", need_unit_helper: false }
+        "UInt8" -> DefaultErrPlan { mode: "uint", need_unit_helper: false }
+        "UInt16" -> DefaultErrPlan { mode: "uint", need_unit_helper: false }
+        "UInt32" -> DefaultErrPlan { mode: "uint", need_unit_helper: false }
+        "UInt64" -> DefaultErrPlan { mode: "uint", need_unit_helper: false }
+        "Choice" -> DefaultErrPlan { mode: "choice", need_unit_helper: false }
+        "Record" -> DefaultErrPlan { mode: "record", need_unit_helper: false }
+        _ -> DefaultErrPlan { mode: "zero", need_unit_helper: false }
+    end
+end
+
+export pure fn classify_zero_expr(kind: Utf8<0, 32>, has_fieldless_variant: Bool) -> ZeroExprPlan
+    if kind.eq("Seq") then
+        ZeroExprPlan { mode: "make_seq", need_json_helper: false }
+    else
+        if kind.eq("JsonValue") then
+            ZeroExprPlan { mode: "json_null", need_json_helper: true }
+        else
+            if kind.eq("Choice") && has_fieldless_variant then
+                ZeroExprPlan { mode: "choice_tag", need_json_helper: false }
+            else
+                ZeroExprPlan { mode: "new_zero", need_json_helper: false }
+            end
+        end
+    end
+end
+
+pure fn op_plan(k: Utf8<0, 32>, ek: Utf8<0, 32>, rk: Utf8<0, 32>, mn: UInt64, mx: UInt64, imx: UInt64, sc: Utf8<0, 64>) -> OpTypePlan
+    OpTypePlan { kind: k, elem_kind: ek, err_kind: rk, min_bound: mn, max_bound: mx, inner_max: imx, schema: sc }
+end
+
+export pure fn infer_string_op_plan(op: Utf8<0, 32>) -> OpTypePlan
+    match op
+        "byte_len" -> op_plan("UInt64", "", "", 0u64, 0u64, 0u64, "")
+        "scalar_len" -> op_plan("UInt64", "", "", 0u64, 0u64, 0u64, "")
+        "byte_at" -> op_plan("Option", "UInt8", "", 0u64, 0u64, 0u64, "")
+        "scalar_at" -> op_plan("Option", "UInt32", "", 0u64, 0u64, 0u64, "")
+        "contains" -> op_plan("Bool", "", "", 0u64, 0u64, 0u64, "")
+        "starts_with" -> op_plan("Bool", "", "", 0u64, 0u64, 0u64, "")
+        "ends_with" -> op_plan("Bool", "", "", 0u64, 0u64, 0u64, "")
+        "eq" -> op_plan("Bool", "", "", 0u64, 0u64, 0u64, "")
+        "to_bytes" -> op_plan("Bytes", "", "", 0u64, 65536u64, 0u64, "")
+        "from_bytes" -> op_plan("Result", "Utf8", "Unit", 0u64, 65536u64, 0u64, "")
+        "split" -> op_plan("Seq", "Utf8", "", 0u64, 65536u64, 65536u64, "")
+        _ -> op_plan("Utf8", "", "", 0u64, 65536u64, 0u64, "")
+    end
+end
+
+export pure fn infer_bytes_op_plan(op: Utf8<0, 32>) -> OpTypePlan
+    match op
+        "bytes_len" -> op_plan("UInt64", "", "", 0u64, 0u64, 0u64, "")
+        "bytes_at" -> op_plan("Option", "UInt8", "", 0u64, 0u64, 0u64, "")
+        "bytes_eq" -> op_plan("Bool", "", "", 0u64, 0u64, 0u64, "")
+        "bytes_hex_encode" -> op_plan("Utf8", "", "", 0u64, 65536u64, 0u64, "")
+        "bytes_hex_decode" -> op_plan("Result", "Bytes", "Unit", 0u64, 65536u64, 0u64, "")
+        _ -> op_plan("Bytes", "", "", 0u64, 65536u64, 0u64, "")
+    end
+end
+
+export pure fn infer_regex_op_plan(op: Utf8<0, 32>, max_input_bytes: UInt64) -> OpTypePlan
+    let mx: UInt64 = if max_input_bytes > 1u64 then max_input_bytes else 1u64 end
+    match op
+        "regex_match" -> op_plan("Bool", "", "", 0u64, 0u64, 0u64, "")
+        "regex_find" -> op_plan("Option", "Utf8", "", 0u64, mx, 0u64, "")
+        "regex_capture" -> op_plan("OptionSeq", "Utf8", "", 0u64, 64u64, mx, "")
+        _ -> op_plan("Utf8", "", "", 0u64, 65536u64, 0u64, "")
+    end
+end
+
+pure fn is_valid_time_unit(u: Utf8<0, 16>) -> Bool
+    u.eq("ns") || u.eq("us") || u.eq("ms") || u.eq("s")
+end
+
+export pure fn infer_time_op_plan(op: Utf8<0, 32>, first_unit: Utf8<0, 16>, expr_unit: Utf8<0, 16>, second_is_duration: Bool) -> TimeOpTypePlan
+    let u: Utf8<0, 16> = if is_valid_time_unit(first_unit) then first_unit else "ms" end
+    match op
+        "time_unix_millis" -> TimeOpTypePlan { kind: "Int64", unit: "" }
+        "time_from_unix_millis" -> TimeOpTypePlan { kind: "Timestamp", unit: if is_valid_time_unit(expr_unit) then expr_unit else u end }
+        "time_add" -> TimeOpTypePlan { kind: "Timestamp", unit: u }
+        "time_sub" -> TimeOpTypePlan { kind: if second_is_duration then "Timestamp" else "Duration" end, unit: u }
+        "time_diff" -> TimeOpTypePlan { kind: "Duration", unit: u }
+        "duration_add" -> TimeOpTypePlan { kind: "Duration", unit: u }
+        "duration_sub" -> TimeOpTypePlan { kind: "Duration", unit: u }
+        "duration_mul" -> TimeOpTypePlan { kind: "Duration", unit: u }
+        "time_compare" -> TimeOpTypePlan { kind: "Int8", unit: "" }
+        "duration_div" -> TimeOpTypePlan { kind: if second_is_duration then "Int64" else "Duration" end, unit: u }
+        "duration_to_unit" -> TimeOpTypePlan { kind: "Int64", unit: "" }
+        "duration_from_unit" -> TimeOpTypePlan { kind: "Duration", unit: expr_unit }
+        _ -> TimeOpTypePlan { kind: "Int64", unit: "" }
+    end
+end
+
+export pure fn infer_coll_op_plan(op: Utf8<0, 32>, min_b: UInt64, max_b: UInt64, arg_max: UInt64, has_arg: Bool) -> CollOpTypePlan
+    let dbl: UInt64 = if max_b > 9223372036854775807u64 then
+        18446744073709551615u64
+    else
+        if max_b == 0u64 then 1u64 else max_b * 2u64 end
+    end
+    let inc: UInt64 = if max_b == 18446744073709551615u64 then 18446744073709551615u64 else max_b + 1u64 end
+    let zip_max: UInt64 = if max_b < arg_max then max_b else arg_max end
+    match op
+        "seq_len" -> CollOpTypePlan { shape: "uint64", min_bound: 0u64, max_bound: 0u64 }
+        "map_len" -> CollOpTypePlan { shape: "uint64", min_bound: 0u64, max_bound: 0u64 }
+        "set_len" -> CollOpTypePlan { shape: "uint64", min_bound: 0u64, max_bound: 0u64 }
+        "queue_len" -> CollOpTypePlan { shape: "uint64", min_bound: 0u64, max_bound: 0u64 }
+        "pqueue_len" -> CollOpTypePlan { shape: "uint64", min_bound: 0u64, max_bound: 0u64 }
+        "arena_len" -> CollOpTypePlan { shape: "uint64", min_bound: 0u64, max_bound: 0u64 }
+        "seq_get" -> CollOpTypePlan { shape: "opt_elem", min_bound: 0u64, max_bound: 0u64 }
+        "map_get" -> CollOpTypePlan { shape: "opt_elem", min_bound: 0u64, max_bound: 0u64 }
+        "queue_peek" -> CollOpTypePlan { shape: "opt_elem", min_bound: 0u64, max_bound: 0u64 }
+        "pqueue_peek" -> CollOpTypePlan { shape: "opt_elem", min_bound: 0u64, max_bound: 0u64 }
+        "arena_get" -> CollOpTypePlan { shape: "opt_elem", min_bound: 0u64, max_bound: 0u64 }
+        "map_has" -> CollOpTypePlan { shape: "bool", min_bound: 0u64, max_bound: 0u64 }
+        "set_has" -> CollOpTypePlan { shape: "bool", min_bound: 0u64, max_bound: 0u64 }
+        "seq_slice" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: dbl }
+        "seq_append" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: dbl }
+        "seq_concat" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: dbl }
+        "seq_reverse" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: dbl }
+        "seq_sort" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: dbl }
+        "seq_distinct" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: dbl }
+        "seq_filter" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: dbl }
+        "seq_partition" -> CollOpTypePlan { shape: "seq_partition", min_bound: 0u64, max_bound: max_b }
+        "seq_zip" -> if has_arg then CollOpTypePlan { shape: "seq_zip", min_bound: 0u64, max_bound: zip_max } else CollOpTypePlan { shape: "unit", min_bound: 0u64, max_bound: 0u64 } end
+        "seq_map" -> CollOpTypePlan { shape: "seq_map", min_bound: min_b, max_bound: max_b }
+        "map_put" -> CollOpTypePlan { shape: "map_same", min_bound: 0u64, max_bound: inc }
+        "map_delete" -> CollOpTypePlan { shape: "map_same", min_bound: 0u64, max_bound: inc }
+        "map_keys" -> CollOpTypePlan { shape: "seq_key", min_bound: 0u64, max_bound: max_b }
+        "map_entries" -> CollOpTypePlan { shape: "seq_entries", min_bound: 0u64, max_bound: max_b }
+        "set_add" -> CollOpTypePlan { shape: "set_elem", min_bound: 0u64, max_bound: dbl }
+        "set_remove" -> CollOpTypePlan { shape: "set_elem", min_bound: 0u64, max_bound: dbl }
+        "set_union" -> CollOpTypePlan { shape: "set_elem", min_bound: 0u64, max_bound: dbl }
+        "set_intersect" -> CollOpTypePlan { shape: "set_elem", min_bound: 0u64, max_bound: dbl }
+        "set_diff" -> CollOpTypePlan { shape: "set_elem", min_bound: 0u64, max_bound: dbl }
+        "set_items" -> CollOpTypePlan { shape: "seq_elem", min_bound: 0u64, max_bound: max_b }
+        "queue_push" -> CollOpTypePlan { shape: "queue_elem", min_bound: 0u64, max_bound: inc }
+        "queue_pop" -> CollOpTypePlan { shape: "queue_pop", min_bound: 0u64, max_bound: max_b }
+        "pqueue_push" -> CollOpTypePlan { shape: "pqueue_elem", min_bound: 0u64, max_bound: inc }
+        "pqueue_pop" -> CollOpTypePlan { shape: "pqueue_pop", min_bound: 0u64, max_bound: max_b }
+        "arena_alloc" -> CollOpTypePlan { shape: "arena_alloc", min_bound: 0u64, max_bound: 0u64 }
+        "arena_set" -> CollOpTypePlan { shape: "arena_set", min_bound: 0u64, max_bound: 0u64 }
+        _ -> CollOpTypePlan { shape: "unit", min_bound: 0u64, max_bound: 0u64 }
+    end
+end
+
+export pure fn infer_million8_op_plan(op: Utf8<0, 32>, schema: Utf8<0, 64>, word_bytes: UInt64, literal_bytes: UInt64, raw_schema: Utf8<0, 64>) -> OpTypePlan
+    let eff_schema: Utf8<0, 64> = if schema.byte_len() == 0u64 then raw_schema else schema end
+    match op
+        "million_id" -> op_plan("Result", "MillionID", "Unit", 0u64, 0u64, 0u64, "")
+        "id_value" -> op_plan("UInt32", "", "", 0u64, 0u64, 0u64, "")
+        "bin_value" -> op_plan("UInt32", "", "", 0u64, 0u64, 0u64, "")
+        "level_value" -> op_plan("UInt32", "", "", 0u64, 0u64, 0u64, "")
+        "word8" -> op_plan("Million8", "", "", 0u64, 0u64, 0u64, raw_schema)
+        "as_raw" -> op_plan("Million8", "", "", 0u64, 0u64, 0u64, raw_schema)
+        "as_schema" -> op_plan("Million8", "", "", 0u64, 0u64, 0u64, eff_schema)
+        "lane" -> op_plan("MillionID", "", "", 0u64, 0u64, 0u64, "")
+        "lane_at" -> op_plan("Option", "MillionID", "", 0u64, 0u64, 0u64, "")
+        "pack8" -> op_plan("Bytes", "", "", word_bytes, word_bytes, 0u64, "")
+        "unpack8" -> op_plan("Result", "Million8", "Unit", 0u64, 0u64, 0u64, raw_schema)
+        "parse8" -> op_plan("Result", "Million8", "Unit", 0u64, 0u64, 0u64, raw_schema)
+        "spell8" -> op_plan("Utf8", "", "", literal_bytes, literal_bytes, 0u64, "")
+        "band_bin" -> op_plan("BandBin", "", "", 0u64, 0u64, 0u64, "")
+        "feature" -> op_plan("LevelCode", "", "", 0u64, 0u64, 0u64, "")
+        "tile" -> op_plan("LevelCode", "", "", 0u64, 0u64, 0u64, "")
+        _ -> op_plan("Unit", "", "", 0u64, 0u64, 0u64, "")
+    end
+end
+
+export pure fn plan_bounded_assign(out_is_result: Bool, ok_min: UInt64, ok_max: UInt64, max_bound: UInt64, has_len_expr: Bool) -> BoundedAssignPlan
+    if out_is_result then
+        let lim: UInt64 = if max_bound > 0u64 && (ok_max == 0u64 || max_bound < ok_max) then max_bound else ok_max end
+        BoundedAssignPlan { mode: "result", helper: "result", check_min: ok_min > 0u64, min_val: ok_min, limit: lim }
+    else
+        if ok_max > 0u64 && has_len_expr then
+            let lim: UInt64 = if max_bound > 0u64 && max_bound < ok_max then max_bound else ok_max end
+            BoundedAssignPlan { mode: "trap", helper: "trap", check_min: ok_min > 0u64, min_val: ok_min, limit: lim }
+        else
+            BoundedAssignPlan { mode: "direct", helper: "", check_min: false, min_val: 0u64, limit: 0u64 }
+        end
+    end
+end
+
+export pure fn plan_json_presence_match(json_state: Utf8<0, 32>, pat_name: Utf8<0, 64>, elem_is_json_value: Bool) -> JsonPresenceMatchPlan
+    if json_state.eq("missing") then
+        JsonPresenceMatchPlan { state_const: "F5JsonPresentMissing", check_kind: false, closes: 1i64 }
+    else
+        if json_state.eq("null") then
+            JsonPresenceMatchPlan { state_const: "F5JsonPresentNull", check_kind: false, closes: 1i64 }
+        else
+            if pat_name.eq("value") then
+                JsonPresenceMatchPlan { state_const: "F5JsonPresentValue", check_kind: false, closes: 1i64 }
+            else
+                if elem_is_json_value then
+                    JsonPresenceMatchPlan { state_const: "F5JsonPresentValue", check_kind: true, closes: 2i64 }
+                else
+                    JsonPresenceMatchPlan { state_const: "F5JsonPresentValue", check_kind: false, closes: 1i64 }
+                end
+            end
+        end
+    end
+end

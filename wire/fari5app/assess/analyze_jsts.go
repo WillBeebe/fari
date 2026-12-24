@@ -1,9 +1,13 @@
 package assess
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/assess/internal/assessw5"
 )
 
 var (
@@ -897,86 +901,63 @@ func findMatchingJSTok(slice []jsTok, openIdx int) int {
 }
 
 func classifyJSImportedPackage(pkg string, ln int) (BlockerSpan, bool) {
-	if pkg == "" || strings.HasPrefix(pkg, "./") || strings.HasPrefix(pkg, "../") {
-		return BlockerSpan{}, false
-	}
-	if pkg == "react" || pkg == "preact" || pkg == "lit" {
-		return BlockerSpan{}, false
-	}
-	isNodePrefixed := strings.HasPrefix(pkg, "node:")
-	core := strings.TrimPrefix(pkg, "node:")
-	root := strings.Split(core, "/")[0]
-
-	switch root {
-	case "assert":
-		return BlockerSpan{
-			Tag:          "app_unsupported_exceptions",
-			StartLine:    ln,
-			EndLine:      ln,
-			Phase:        PhaseUnsupported,
-			BlockedInApp: true,
-			Detail:       "node:assert throws AssertionError; requires Result conversion (" + pkg + ")",
-		}, true
-	case "crypto":
-		return BlockerSpan{
-			Tag:        "host_crypto",
-			StartLine:  ln,
-			EndLine:    ln,
-			Phase:      PhaseNativeHost,
-			NativeHost: true,
-			Detail:     "Node crypto host API: " + pkg,
-		}, true
-	case "fs":
-		return BlockerSpan{
-			Tag:        "host_fs_io",
-			StartLine:  ln,
-			EndLine:    ln,
-			Phase:      PhaseNativeHost,
-			NativeHost: true,
-			Detail:     "Node filesystem host API: " + pkg,
-		}, true
-	case "net", "dgram", "tls", "http", "https", "http2", "dns":
-		return BlockerSpan{
-			Tag:        "host_net_http",
-			StartLine:  ln,
-			EndLine:    ln,
-			Phase:      PhaseNativeHost,
-			NativeHost: true,
-			Detail:     "Node network/HTTP host API: " + pkg,
-		}, true
-	case "os", "child_process", "cluster", "worker_threads", "process":
-		return BlockerSpan{
-			Tag:        "host_process_exec",
-			StartLine:  ln,
-			EndLine:    ln,
-			Phase:      PhaseNativeHost,
-			NativeHost: true,
-			Detail:     "Node OS/process/worker host API: " + pkg,
-		}, true
-	case "test":
-		if isNodePrefixed {
-			return BlockerSpan{
-				Tag:        "host_test_harness",
-				StartLine:  ln,
-				EndLine:    ln,
-				Phase:      PhaseNativeHost,
-				NativeHost: true,
-				Detail:     "Node test harness: " + pkg,
-			}, true
+	if len(pkg) > 512 || !utf8.ValidString(pkg) {
+		if strings.HasPrefix(pkg, "./") || strings.HasPrefix(pkg, "../") {
+			return BlockerSpan{}, false
 		}
+		isNode := strings.HasPrefix(pkg, "node:")
+		core := strings.TrimPrefix(pkg, "node:")
+		root := strings.Split(core, "/")[0]
+		if len(root) <= 64 && utf8.ValidString(root) {
+			probe := root
+			if isNode {
+				probe = "node:" + root
+			}
+			res, err := assessw5.TryClassifyJsImportedPackage(probe)
+			if err != nil {
+				panic(fmt.Sprintf("assessw5.TryClassifyJsImportedPackage: %v", err))
+			}
+			if res.Ok {
+				return jsImportOutToSpan(res.Val, pkg, ln)
+			}
+		}
+		detail := "unassessed JS/TS package import: " + pkg
+		if isNode {
+			detail = "unmodeled Node built-in import: " + pkg
+		}
+		return BlockerSpan{Tag: "unknown_external_dep", StartLine: ln, EndLine: ln, Phase: PhaseUnknown, Unknown: true, Detail: detail}, true
 	}
+	res, err := assessw5.TryClassifyJsImportedPackage(pkg)
+	if err != nil {
+		panic(fmt.Sprintf("assessw5.TryClassifyJsImportedPackage: %v", err))
+	}
+	if !res.Ok {
+		panic("assessw5.TryClassifyJsImportedPackage returned Err")
+	}
+	return jsImportOutToSpan(res.Val, pkg, ln)
+}
 
+var jsDetailTmpl = map[string][2]string{
+	"js_assert":       {"node:assert throws AssertionError; requires Result conversion (", ")"},
+	"js_crypto":       {"Node crypto host API: ", ""},
+	"js_fs":           {"Node filesystem host API: ", ""},
+	"js_net":          {"Node network/HTTP host API: ", ""},
+	"js_proc":         {"Node OS/process/worker host API: ", ""},
+	"js_test":         {"Node test harness: ", ""},
+	"js_node_unknown": {"unmodeled Node built-in import: ", ""},
+}
+
+func jsImportOutToSpan(out assessw5.ImportClassOut, pkg string, ln int) (BlockerSpan, bool) {
+	if !out.Matched {
+		return BlockerSpan{}, false
+	}
 	detail := "unassessed JS/TS package import: " + pkg
-	if isNodePrefixed {
-		detail = "unmodeled Node built-in import: " + pkg
+	if tmpl, ok := jsDetailTmpl[out.DetailKind]; ok {
+		detail = tmpl[0] + pkg + tmpl[1]
 	}
 	return BlockerSpan{
-		Tag:       "unknown_external_dep",
-		StartLine: ln,
-		EndLine:   ln,
-		Phase:     PhaseUnknown,
-		Unknown:   true,
-		Detail:    detail,
+		Tag: out.Tag, StartLine: ln, EndLine: ln, Phase: Phase(out.Phase),
+		NativeHost: out.NativeHost, BlockedInApp: out.BlockedInApp, Unknown: out.Unknown, Detail: detail,
 	}, true
 }
 

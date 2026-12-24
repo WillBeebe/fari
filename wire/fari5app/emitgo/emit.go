@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -110,17 +112,31 @@ func EmitGo(prog *ir.Program, opts Options) (*Output, error) {
 	return Emit(prog, opts)
 }
 
-var goKeywords = map[string]bool{
-	"break": true, "case": true, "chan": true, "const": true, "continue": true,
-	"default": true, "defer": true, "else": true, "fallthrough": true, "for": true,
-	"func": true, "go": true, "goto": true, "if": true, "import": true,
-	"interface": true, "map": true, "package": true, "range": true, "return": true,
-	"select": true, "struct": true, "switch": true, "type": true, "var": true,
+func isGoKeyword(s string) bool {
+	if len(s) > 64 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := emitgow5.TryIsGoKeyword(s)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryIsGoKeyword: %v", err))
+	}
+	return ok
+}
+
+func isReservedRuntimeTopName(s string) bool {
+	if len(s) > 64 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := emitgow5.TryIsReservedRuntimeTopName(s)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryIsReservedRuntimeTopName: %v", err))
+	}
+	return ok
 }
 
 func resolvePackageName(explicit, module string) (string, *ir.Diag) {
 	if explicit != "" {
-		if !isValidGoIdent(explicit) || goKeywords[explicit] || explicit == "_" || explicit == "init" {
+		if !isValidGoIdent(explicit) || isGoKeyword(explicit) || explicit == "_" || explicit == "init" {
 			return "", ir.NewDiag(ir.ErrTarget, ir.Span{}, "invalid Go package name %q", explicit)
 		}
 		return explicit, nil
@@ -138,7 +154,7 @@ func resolvePackageName(explicit, module string) (string, *ir.Diag) {
 	if cand == "" || (cand[0] >= '0' && cand[0] <= '9') {
 		cand = "fariapp"
 	}
-	if goKeywords[cand] || cand == "init" || cand == "main" {
+	if isGoKeyword(cand) || cand == "init" || cand == "main" {
 		cand = "pkg_" + cand
 	}
 	return cand, nil
@@ -147,6 +163,22 @@ func resolvePackageName(explicit, module string) (string, *ir.Diag) {
 func isValidGoIdent(s string) bool {
 	if s == "" {
 		return false
+	}
+	if len(s) <= 256 {
+		asciiOnly := true
+		for i := 0; i < len(s); i++ {
+			if s[i] >= utf8.RuneSelf {
+				asciiOnly = false
+				break
+			}
+		}
+		if asciiOnly {
+			ok, err := emitgow5.TryIsValidAsciiGoIdent(s)
+			if err != nil {
+				panic(fmt.Sprintf("emitgow5.TryIsValidAsciiGoIdent: %v", err))
+			}
+			return ok
+		}
 	}
 	for i, r := range s {
 		if i == 0 {
@@ -282,29 +314,7 @@ type emitter struct {
 	diags            ir.DiagList
 }
 
-var reservedRuntimeTopNames = map[string]bool{
-	"FariABI": true, "FariEdition": true, "FariModule": true, "FariTarget": true,
-	"FariSourceDigest": true, "FariInterfaceDigest": true, "FariPlanDigest": true,
-	"F5TrapError": true, "F5Unit": true, "F5Fixed": true, "F5Timestamp": true, "F5Duration": true,
-	"F5Option": true, "F5Result": true, "F5Map": true, "F5MapEntry": true, "F5Set": true,
-	"F5Queue": true, "F5PQueue": true, "F5PQueueItem": true, "F5Arena": true, "F5Ref": true,
-	"F5JsonKind": true, "F5JsonValue": true, "F5JsonKV": true, "F5JsonPresence": true,
-	"F5Ticket": true, "F5ActorRef": true, "F5Continuation": true, "F5Channel": true,
-	"F5Limits": true, "F5Budget": true, "F5VersionPins": true, "F5CurrentPins": true,
-	"F5PendingTicket": true, "F5ContinuationFrame": true, "F5Checkpoint": true,
-	"F5EffectRequest": true, "F5EffectResponse": true, "F5EffectHost": true,
-	"F5PreDispatchRefusalError": true,
-	"F5EffectHandlers":          true, "F5RecordedEvent": true, "F5StepOutcome": true,
-	"F5ReplayResult": true, "F5StateMachine": true, "F5ActorSystem": true,
-	"F5Float64Policy": true, "F5RoundingMode": true,
-	"F5MillionID": true, "F5Million8": true, "F5BandBin": true, "F5LevelCode": true,
-}
-
 func newEmitter(prog *ir.Program, target caps.TargetKind, pkgName string, rep *caps.AdmissionReport) *emitter {
-	used := make(map[string]bool, len(reservedRuntimeTopNames))
-	for k := range reservedRuntimeTopNames {
-		used[k] = true
-	}
 	return &emitter{
 		prog:            prog,
 		target:          target,
@@ -315,7 +325,7 @@ func newEmitter(prog *ir.Program, target caps.TargetKind, pkgName string, rep *c
 		planDigest:      ir.ComputePlanDigest(prog),
 		imports:         make(map[string]string),
 		helpers:         make(map[string]bool),
-		usedTopNames:    used,
+		usedTopNames:    make(map[string]bool),
 		typeNames:       make(map[string]string),
 		namedBodies:     make(map[*ir.Type]string),
 		anonTypes:       make(map[string]string),
@@ -362,14 +372,14 @@ func (e *emitter) implFuncName(name string) string {
 
 func (e *emitter) allocTopName(candidate string, exported bool) string {
 	base := candidate
-	if !exported && (base == "init" || base == "main" || goKeywords[base]) {
+	if !exported && (base == "init" || base == "main" || isGoKeyword(base)) {
 		base = "fn_" + base
 	}
-	if exported && goKeywords[base] {
+	if exported && isGoKeyword(base) {
 		base = "X" + base
 	}
 	name := base
-	for i := 2; e.usedTopNames[name] || goKeywords[name]; i++ {
+	for i := 2; e.usedTopNames[name] || isReservedRuntimeTopName(name) || isGoKeyword(name); i++ {
 		name = fmt.Sprintf("%s_%d", base, i)
 	}
 	e.usedTopNames[name] = true

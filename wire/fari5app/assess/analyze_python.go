@@ -1,8 +1,12 @@
 package assess
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/assess/internal/assessw5"
 )
 
 var (
@@ -616,7 +620,11 @@ func containsIdent(s string, idents ...string) bool {
 }
 
 func isIdentChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+	ok, err := assessw5.TryIsIdentChar(b)
+	if err != nil {
+		panic(fmt.Sprintf("assessw5.TryIsIdentChar: %v", err))
+	}
+	return ok
 }
 
 func hasIdentAttr(line, ident string) bool {
@@ -631,9 +639,15 @@ func hasIdentSuffix(line, ident string, suffix byte) bool {
 	if ident == "" {
 		return false
 	}
+	if len(line) <= 4096 && len(ident) <= 256 && utf8.ValidString(line) && utf8.ValidString(ident) {
+		ok, err := assessw5.TryHasIdentSuffix(line, ident, suffix)
+		if err != nil {
+			panic(fmt.Sprintf("assessw5.TryHasIdentSuffix: %v", err))
+		}
+		return ok
+	}
 	needle := ident + string(suffix)
-	off := 0
-	for {
+	for off := 0; ; {
 		idx := strings.Index(line[off:], needle)
 		if idx < 0 {
 			return false

@@ -2,7 +2,9 @@ package emitgo
 
 import (
 	"fmt"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -187,26 +189,27 @@ func (c *exprCompiler) emitPatternConds(scope *lexScope, valExpr string, valT *i
 		return closes
 	case ir.PatJsonPresence:
 		c.em.useHelper("json")
-		closes := 0
-		switch {
-		case p.JsonState == ir.JsonMissing:
-			fmt.Fprintf(c.out, "if %s.State == F5JsonPresentMissing {\n", valExpr)
-			closes = 1
-		case p.JsonState == ir.JsonNull:
-			fmt.Fprintf(c.out, "if %s.State == F5JsonPresentNull {\n", valExpr)
-			closes = 1
-		case p.Name == "value":
-			fmt.Fprintf(c.out, "if %s.State == F5JsonPresentValue {\n", valExpr)
-			closes = 1
-		default:
-			fmt.Fprintf(c.out, "if %s.State == F5JsonPresentValue {\n", valExpr)
-			closes = 1
-			elR := c.em.resolveAlias(rt.Elem)
-			if elR != nil && elR.Kind == ir.TypeJsonValue {
-				fmt.Fprintf(c.out, "if %s.Val.Kind == F5JsonKind(%q) {\n", valExpr, string(p.JsonState))
-				closes++
-			}
+		var elR *ir.Type
+		if rt != nil {
+			elR = c.em.resolveAlias(rt.Elem)
 		}
+		elemIsJV := elR != nil && elR.Kind == ir.TypeJsonValue
+		jsState, pName := string(p.JsonState), p.Name
+		if len(jsState) > 32 || !utf8.ValidString(jsState) {
+			jsState = "__other__"
+		}
+		if len(pName) > 64 || !utf8.ValidString(pName) {
+			pName = "__other__"
+		}
+		plan, err := emitgow5.TryPlanJsonPresenceMatch(jsState, pName, elemIsJV)
+		if err != nil {
+			panic(fmt.Sprintf("emitgow5.TryPlanJsonPresenceMatch: %v", err))
+		}
+		fmt.Fprintf(c.out, "if %s.State == %s {\n", valExpr, plan.StateConst)
+		if plan.CheckKind {
+			fmt.Fprintf(c.out, "if %s.Val.Kind == F5JsonKind(%q) {\n", valExpr, string(p.JsonState))
+		}
+		closes := int(plan.Closes)
 		if len(p.Sub) == 1 && rt != nil && rt.Kind == ir.TypeJsonPresence {
 			subV := fmt.Sprintf("_jpv_%d", c.em.allocID())
 			fmt.Fprintf(c.out, "%s := %s.Val\n_ = %s\n", subV, valExpr, subV)

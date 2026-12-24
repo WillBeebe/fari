@@ -5,7 +5,9 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -988,16 +990,15 @@ func (c *exprCompiler) emitBinaryTo(scope *lexScope, target string, e *ir.Expr, 
 }
 
 func bitWidthForKind(k ir.TypeKind) int {
-	switch k {
-	case ir.TypeInt8, ir.TypeUInt8:
-		return 8
-	case ir.TypeInt16, ir.TypeUInt16:
-		return 16
-	case ir.TypeInt32, ir.TypeUInt32:
-		return 32
-	default:
+	ks := string(k)
+	if len(ks) > 32 || !utf8.ValidString(ks) {
 		return 64
 	}
+	w, err := emitgow5.TryBitWidthForKind(ks)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryBitWidthForKind: %v", err))
+	}
+	return int(w)
 }
 
 func (c *exprCompiler) emitCastTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
@@ -1092,103 +1093,89 @@ func (c *exprCompiler) emitCastTo(scope *lexScope, target string, e *ir.Expr, ta
 }
 
 func (c *exprCompiler) buildNumericCastExpr(from, to *ir.Type, val string) (string, string) {
-	// Convert to intermediate canonical call returning (dest, error).
-	switch {
-	case from.Kind == ir.TypeFixed && to.Kind == ir.TypeFixed:
-		c.em.useHelper("fixed")
-		rnd := string(to.Rounding)
-		if rnd == "" {
-			rnd = string(ir.RoundHalfEven)
-		}
-		return fmt.Sprintf("f5FixedToFixed(int64(%s), %d, %d, %d, %q)", val, from.Scale, to.Scale, to.Precision, rnd), "err"
-	case from.Kind == ir.TypeFixed && ir.IsSignedInt(to):
-		c.em.useHelper("fixed")
-		rnd := string(from.Rounding)
-		if rnd == "" {
-			rnd = string(ir.RoundTrunc)
-		}
-		minV, maxV := signedRange(to.Kind)
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FixedToInt64(int64(%s), %d, %d, %d, %q); return %s(x), err }()",
-			c.em.goType(to), val, from.Scale, minV, maxV, rnd, c.em.goType(to)), "err"
-	case from.Kind == ir.TypeFixed && ir.IsUInt(to):
-		c.em.useHelper("fixed")
-		rnd := string(from.Rounding)
-		if rnd == "" {
-			rnd = string(ir.RoundTrunc)
-		}
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FixedToUInt64(int64(%s), %d, %d, %q); return %s(x), err }()",
-			c.em.goType(to), val, from.Scale, uintMax(to.Kind), rnd, c.em.goType(to)), "err"
-	case ir.IsSignedInt(from) && to.Kind == ir.TypeFixed:
-		c.em.useHelper("fixed")
-		return fmt.Sprintf("f5Int64ToFixed(int64(%s), %d, %d)", val, to.Scale, to.Precision), "err"
-	case ir.IsUInt(from) && to.Kind == ir.TypeFixed:
-		c.em.useHelper("fixed")
-		return fmt.Sprintf("f5UInt64ToFixed(uint64(%s), %d, %d)", val, to.Scale, to.Precision), "err"
-	case from.Kind == ir.TypeFloat64 && to.Kind == ir.TypeFixed:
-		c.em.useHelper("fixed")
-		rnd := string(to.Rounding)
-		if rnd == "" && from.Float != nil {
-			rnd = string(from.Float.Rounding)
-		}
-		return fmt.Sprintf("f5Float64ToFixed(%s, %d, %d, %q)", val, to.Scale, to.Precision, rnd), "err"
-	case from.Kind == ir.TypeFixed && to.Kind == ir.TypeFloat64:
-		c.em.useHelper("fixed")
-		return fmt.Sprintf("%s(f5FixedToFloat64(int64(%s), %d)), error(nil)", c.emitCheckFloat64Call(to), val, from.Scale), "err"
-	case from.Kind == ir.TypeFloat64 && ir.IsSignedInt(to):
-		minV, maxV := signedRange(to.Kind)
-		rnd := string(ir.RoundTrunc)
-		if from.Float != nil && from.Float.Rounding != "" {
-			rnd = string(from.Float.Rounding)
-		}
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FloatToInt64(%s, %d, %d, %q); return %s(x), err }()",
-			c.em.goType(to), val, minV, maxV, rnd, c.em.goType(to)), "err"
-	case from.Kind == ir.TypeFloat64 && ir.IsUInt(to):
-		rnd := string(ir.RoundTrunc)
-		if from.Float != nil && from.Float.Rounding != "" {
-			rnd = string(from.Float.Rounding)
-		}
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FloatToUInt64(%s, %d, %q); return %s(x), err }()",
-			c.em.goType(to), val, uintMax(to.Kind), rnd, c.em.goType(to)), "err"
-	case to.Kind == ir.TypeFloat64:
-		return fmt.Sprintf("%s(float64(%s)), error(nil)", c.emitCheckFloat64Call(to), val), "err"
-	case ir.IsSignedInt(from) && ir.IsSignedInt(to):
-		minV, maxV := signedRange(to.Kind)
-		return fmt.Sprintf("f5CastSigned[%s, %s](%s, %d, %d)", c.em.goType(from), c.em.goType(to), val, minV, maxV), "err"
-	case ir.IsSignedInt(from) && ir.IsUInt(to):
-		return fmt.Sprintf("f5CastSignedToUInt[%s, %s](%s, %d)", c.em.goType(from), c.em.goType(to), val, uintMax(to.Kind)), "err"
-	case ir.IsUInt(from) && ir.IsSignedInt(to):
-		minV, maxV := signedRange(to.Kind)
-		return fmt.Sprintf("f5CastUIntToSigned[%s, %s](%s, %d, %d)", c.em.goType(from), c.em.goType(to), val, minV, maxV), "err"
-	case ir.IsUInt(from) && ir.IsUInt(to):
-		return fmt.Sprintf("f5CastUInt[%s, %s](%s, %d)", c.em.goType(from), c.em.goType(to), val, uintMax(to.Kind)), "err"
+	fk, tk := string(from.Kind), string(to.Kind)
+	fr, tr := string(from.Rounding), string(to.Rounding)
+	ffr := ""
+	if from.Float != nil {
+		ffr = string(from.Float.Rounding)
 	}
-	return fmt.Sprintf("%s(%s)", c.em.goType(to), val), ""
+	if len(fk) > 32 || len(tk) > 32 || len(fr) > 32 || len(tr) > 32 || len(ffr) > 32 ||
+		!utf8.ValidString(fk) || !utf8.ValidString(tk) || !utf8.ValidString(fr) || !utf8.ValidString(tr) || !utf8.ValidString(ffr) {
+		return fmt.Sprintf("%s(%s)", c.em.goType(to), val), ""
+	}
+	plan, err := emitgow5.TryClassifyNumericCast(emitgow5.NumericCastIn{
+		FromKind: fk, ToKind: tk, FromRounding: fr, ToRounding: tr, FromFloatRounding: ffr,
+	})
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryClassifyNumericCast: %v", err))
+	}
+	if plan.NeedFixedHelper {
+		c.em.useHelper("fixed")
+	}
+	switch plan.Mode {
+	case "fixed_to_fixed":
+		return fmt.Sprintf("f5FixedToFixed(int64(%s), %d, %d, %d, %q)", val, from.Scale, to.Scale, to.Precision, plan.Rounding), plan.RetKind
+	case "fixed_to_signed":
+		goTo := c.em.goType(to)
+		return fmt.Sprintf("func() (%s, error) { x, err := f5FixedToInt64(int64(%s), %d, %d, %d, %q); return %s(x), err }()",
+			goTo, val, from.Scale, plan.MinI64, plan.MaxI64, plan.Rounding, goTo), plan.RetKind
+	case "fixed_to_uint":
+		goTo := c.em.goType(to)
+		return fmt.Sprintf("func() (%s, error) { x, err := f5FixedToUInt64(int64(%s), %d, %d, %q); return %s(x), err }()",
+			goTo, val, from.Scale, plan.MaxU64, plan.Rounding, goTo), plan.RetKind
+	case "signed_to_fixed":
+		return fmt.Sprintf("f5Int64ToFixed(int64(%s), %d, %d)", val, to.Scale, to.Precision), plan.RetKind
+	case "uint_to_fixed":
+		return fmt.Sprintf("f5UInt64ToFixed(uint64(%s), %d, %d)", val, to.Scale, to.Precision), plan.RetKind
+	case "float_to_fixed":
+		return fmt.Sprintf("f5Float64ToFixed(%s, %d, %d, %q)", val, to.Scale, to.Precision, plan.Rounding), plan.RetKind
+	case "fixed_to_float":
+		return fmt.Sprintf("%s(f5FixedToFloat64(int64(%s), %d)), error(nil)", c.emitCheckFloat64Call(to), val, from.Scale), plan.RetKind
+	case "float_to_signed":
+		goTo := c.em.goType(to)
+		return fmt.Sprintf("func() (%s, error) { x, err := f5FloatToInt64(%s, %d, %d, %q); return %s(x), err }()",
+			goTo, val, plan.MinI64, plan.MaxI64, plan.Rounding, goTo), plan.RetKind
+	case "float_to_uint":
+		goTo := c.em.goType(to)
+		return fmt.Sprintf("func() (%s, error) { x, err := f5FloatToUInt64(%s, %d, %q); return %s(x), err }()",
+			goTo, val, plan.MaxU64, plan.Rounding, goTo), plan.RetKind
+	case "any_to_float":
+		return fmt.Sprintf("%s(float64(%s)), error(nil)", c.emitCheckFloat64Call(to), val), plan.RetKind
+	case "signed_to_signed":
+		return fmt.Sprintf("f5CastSigned[%s, %s](%s, %d, %d)", c.em.goType(from), c.em.goType(to), val, plan.MinI64, plan.MaxI64), plan.RetKind
+	case "signed_to_uint":
+		return fmt.Sprintf("f5CastSignedToUInt[%s, %s](%s, %d)", c.em.goType(from), c.em.goType(to), val, plan.MaxU64), plan.RetKind
+	case "uint_to_signed":
+		return fmt.Sprintf("f5CastUIntToSigned[%s, %s](%s, %d, %d)", c.em.goType(from), c.em.goType(to), val, plan.MinI64, plan.MaxI64), plan.RetKind
+	case "uint_to_uint":
+		return fmt.Sprintf("f5CastUInt[%s, %s](%s, %d)", c.em.goType(from), c.em.goType(to), val, plan.MaxU64), plan.RetKind
+	default:
+		return fmt.Sprintf("%s(%s)", c.em.goType(to), val), plan.RetKind
+	}
 }
 
 func signedRange(k ir.TypeKind) (int64, int64) {
-	switch k {
-	case ir.TypeInt8:
-		return math.MinInt8, math.MaxInt8
-	case ir.TypeInt16:
-		return math.MinInt16, math.MaxInt16
-	case ir.TypeInt32:
-		return math.MinInt32, math.MaxInt32
-	default:
+	ks := string(k)
+	if len(ks) > 32 || !utf8.ValidString(ks) {
 		return math.MinInt64, math.MaxInt64
 	}
+	sr, err := emitgow5.TrySignedRangeForKind(ks)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TrySignedRangeForKind: %v", err))
+	}
+	return sr.MinVal, sr.MaxVal
 }
 
 func uintMax(k ir.TypeKind) uint64 {
-	switch k {
-	case ir.TypeUInt8:
-		return math.MaxUint8
-	case ir.TypeUInt16:
-		return math.MaxUint16
-	case ir.TypeUInt32:
-		return math.MaxUint32
-	default:
+	ks := string(k)
+	if len(ks) > 32 || !utf8.ValidString(ks) {
 		return math.MaxUint64
 	}
+	mx, err := emitgow5.TryUintMaxForKind(ks)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryUintMaxForKind: %v", err))
+	}
+	return mx
 }
 
 func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
@@ -1278,12 +1265,23 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 }
 
 func isGoIdentChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	ok, err := emitgow5.TryIsGoIdentChar(b)
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryIsGoIdentChar: %v", err))
+	}
+	return ok
 }
 
 func containsGoIdent(expr, ident string) bool {
 	if ident == "" || expr == "" {
 		return false
+	}
+	if len(expr) <= 4096 && len(ident) <= 256 && utf8.ValidString(expr) && utf8.ValidString(ident) {
+		ok, err := emitgow5.TryContainsGoIdent(expr, ident)
+		if err != nil {
+			panic(fmt.Sprintf("emitgow5.TryContainsGoIdent: %v", err))
+		}
+		return ok
 	}
 	for start := 0; start <= len(expr)-len(ident); {
 		idx := strings.Index(expr[start:], ident)
