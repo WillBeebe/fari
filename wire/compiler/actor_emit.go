@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/actorpolicy"
 )
 
 //go:embed actors.rs
@@ -46,6 +48,68 @@ func (e *actorV1Emitter) lit(tokens []uint16, wantRust bool) (goExpr, rustNums s
 	return name, nums
 }
 
+func (e *actorV1Emitter) packReaction(reactions *[]actorpolicy.ActReaction, r *reaction) int32 {
+	if r == nil {
+		return -1
+	}
+	var litName string
+	if r.kind != "" && r.value.ref == "" && len(r.value.tokens) > 0 {
+		litName, _ = e.lit(r.value.tokens, false)
+	}
+	yesIdx := e.packReaction(reactions, r.yes)
+	noIdx := e.packReaction(reactions, r.no)
+	idx := int32(len(*reactions))
+	*reactions = append(*reactions, actorpolicy.ActReaction{
+		Line: int64(r.num), Kind: r.kind, ValRef: r.value.ref, LitName: litName,
+		Tokens: r.value.tokens, Threshold: r.threshold, Left: r.left, Right: r.right,
+		Op: r.op, Yes: yesIdx, No: noIdx,
+	})
+	return idx
+}
+
+func writeActPartsArgs(out *bytes.Buffer, indent int, parts []actorpolicy.ActPart, literal string, markers map[uint64]string, args ...string) {
+	for _, p := range parts {
+		switch p.Kind {
+		case actorpolicy.ActPartKind_ActText():
+			out.WriteString(p.Text)
+		case actorpolicy.ActPartKind_ActQuote():
+			out.WriteString(strconv.Quote(p.Text))
+		case actorpolicy.ActPartKind_ActUint():
+			out.WriteString(strconv.FormatUint(p.Num, 10))
+		case actorpolicy.ActPartKind_ActInt64():
+			out.WriteString(strconv.FormatInt(p.Snum, 10))
+		case actorpolicy.ActPartKind_ActNums():
+			writeNumbers(out, p.Tokens)
+		case actorpolicy.ActPartKind_ActSourceLiteral():
+			out.WriteString(literal)
+		case actorpolicy.ActPartKind_ActBodyMarker():
+			if markers != nil {
+				out.WriteString(markers[p.Num])
+			}
+		case actorpolicy.ActPartKind_ActArg():
+			out.WriteString(args[p.Num])
+		case actorpolicy.ActPartKind_ActQuoteArg():
+			out.WriteString(strconv.Quote(args[p.Num]))
+		case actorpolicy.ActPartKind_ActIndent():
+			writeGoIndent(out, indent+int(p.Num))
+		case actorpolicy.ActPartKind_ActFieldUc():
+			out.WriteString("m.")
+			if len(p.Text) > 0 {
+				b := p.Text[0]
+				if b >= 'a' && b <= 'z' {
+					b -= 'a' - 'A'
+				}
+				out.WriteByte(b)
+				out.WriteString(p.Text[1:])
+			}
+		}
+	}
+}
+
+func writeActParts(out *bytes.Buffer, parts []actorpolicy.ActPart, literal string, markers map[uint64]string) {
+	writeActPartsArgs(out, 0, parts, literal, markers)
+}
+
 // Both targets compile the orchestration and every handler branch. Only the
 // mailboxes, wire protocol and indexed reads are shared runtime operations.
 func emitActors(digest, source string, p actorProgram) (*Sources, error) {
@@ -61,254 +125,85 @@ func emitActorsWithOptions(digest, source string, p actorProgram, opt EmitOption
 	}
 	trace := p.trace || opt.Trace
 	literal := sourceLiteral(source)
-	var (
-		body, r    bytes.Buffer
-		emitter    actorV1Emitter
-		needSlices bool
-	)
-	if opt.Go {
-		body.Grow(512 + len(literal) + len(p.ops)*96 + len(p.handlers)*128)
-		fmt.Fprintf(&body, "func main() {\n\tif err := actor.Execute(os.Args[1:], os.Stdout, os.Stderr, %q, %q, %d, program, receive); err != nil {\n\t\tfmt.Fprintln(os.Stderr, \"fari:\", err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc program(s *actor.Script) error {\n\tif err := s.SetSource(%s); err != nil {\n\t\treturn err\n\t}\n", digest, p.memory, p.retain, literal)
+	var emitter actorV1Emitter
+
+	pools := make([]actorpolicy.ActThreadPool, len(p.threadPools))
+	for i, tp := range p.threadPools {
+		pools[i] = actorpolicy.ActThreadPool{Line: int64(tp.line), Name: tp.name, Threads: int64(tp.threads)}
 	}
-	if opt.Rust {
-		r.Grow(len(actorsRust) + len(literal) + 512 + len(p.ops)*96 + len(p.handlers)*128)
-		r.WriteString(actorsRust)
-		fmt.Fprintf(&r, "\nfn main(){run(%q,%q,%d);}\n#[allow(unused_variables)]\nfn program(s:&Script)->Result<(),()>{\ns.set_source(b%s)?;\n", digest, p.memory, p.retain, literal)
+	sups := make([]actorpolicy.ActControl, len(p.supervisors))
+	for i, c := range p.supervisors {
+		sups[i] = actorpolicy.ActControl{Line: int64(c.line), Op: c.op, Name: c.name, Arg: c.arg, Limit: int64(c.limit)}
 	}
-	traceStep := func(depth, line int) {
-		if opt.Go && trace && line > 0 {
-			writeGoIndent(&body, depth)
-			fmt.Fprintf(&body, "actor.TraceStep(%d)\n", line)
-		}
+	spawns := make([]actorpolicy.ActSpawn, len(p.spawns))
+	for i, a := range p.spawns {
+		spawns[i] = actorpolicy.ActSpawn{Line: int64(a.line), Name: a.name, Role: a.role, ThreadPool: a.threadPool, Supervisor: a.supervisor, Threads: int64(a.threads)}
 	}
-	writeIfErr := func(stmt string) {
-		body.WriteString("\tif err := ")
-		body.WriteString(stmt)
-		body.WriteString("; err != nil {\n\t\treturn err\n\t}\n")
-	}
-	control := func(c actorControl) {
-		if opt.Go {
-			writeIfErr(fmt.Sprintf("s.Control(%q, %q, %q, %d)", c.op, c.name, c.arg, c.limit))
+	ops := make([]actorpolicy.ActOp, len(p.ops))
+	for i, op := range p.ops {
+		ao := actorpolicy.ActOp{
+			Line: int64(op.num), Ticket: op.ticket, From: op.from, To: op.to, MsgKind: op.kind, Bind: op.bind,
+			Control: actorpolicy.ActControl{Line: int64(op.control.line), Op: op.control.op, Name: op.control.name, Arg: op.control.arg, Limit: int64(op.control.limit)},
 		}
-		if opt.Rust {
-			fmt.Fprintf(&r, "s.control(%q,%q,%q,%d)?;\n", c.op, c.name, c.arg, c.limit)
-		}
-	}
-	traceStep(1, p.memoryLine)
-	for _, tp := range p.threadPools {
-		traceStep(1, tp.line)
-		control(actorControl{op: "pool", name: tp.name, limit: tp.threads})
-	}
-	for _, c := range p.supervisors {
-		traceStep(1, c.line)
-		control(c)
-	}
-	for _, a := range p.spawns {
-		traceStep(1, a.line)
-		if a.threadPool != "" {
-			control(actorControl{op: "assign", name: a.name, arg: a.threadPool})
-		}
-		if a.threads > 1 {
-			control(actorControl{op: "threads", name: a.name, limit: a.threads})
-		}
-		if a.supervisor != "" {
-			control(actorControl{op: "watch", name: a.name, arg: a.supervisor})
-		}
-		if opt.Go {
-			writeIfErr(fmt.Sprintf("s.Spawn(%q, %q)", a.name, a.role))
-		}
-		if opt.Rust {
-			fmt.Fprintf(&r, "s.spawn(%q,%q)?;\n", a.name, a.role)
-		}
-	}
-	for _, op := range p.ops {
-		traceStep(1, op.num)
 		switch {
 		case op.control.op != "":
-			control(op.control)
+			ao.OpKind = 0
 		case op.from != "":
-			source, gv, rv := "", "nil", "&[]"
-			switch v := op.payload; {
-			case localWord(v.ref):
-				source = v.ref
-			case v.ref != "":
-				gv, rv = "v_"+v.ref, "&v_"+v.ref
+			ao.OpKind = 1
+			switch {
+			case localWord(op.payload.ref):
+				ao.PayloadKind, ao.PayloadRef = 0, op.payload.ref
+			case op.payload.ref != "":
+				ao.PayloadKind, ao.PayloadRef = 1, op.payload.ref
 			default:
-				if opt.Go {
-					goExpr, numStr := emitter.lit(v.tokens, opt.Rust)
-					gv = goExpr
-					if opt.Rust {
-						rv = "&[" + numStr + "]"
-					}
-				} else if opt.Rust {
-					rv = "&[" + formatNumbers(v.tokens) + "]"
+				ao.PayloadKind, ao.Tokens = 2, op.payload.tokens
+				if opt.Go && len(op.payload.tokens) > 0 {
+					ao.LitName, _ = emitter.lit(op.payload.tokens, false)
 				}
 			}
-			if opt.Go {
-				writeIfErr(fmt.Sprintf("s.Send(%q, %q, %q, %q, %q, %s)", op.from, op.to, op.ticket, op.kind, source, gv))
-			}
-			if opt.Rust {
-				fmt.Fprintf(&r, "s.send(%q,%q,%q,%q,%q,%s)?;\n", op.from, op.to, op.ticket, op.kind, source, rv)
-			}
 		case op.bind != "":
-			if opt.Go {
-				fmt.Fprintf(&body, "\tv_%s, err := s.Await(%q)\n\tif err != nil {\n\t\treturn err\n\t}\n\t_ = v_%s\n", op.bind, op.ticket, op.bind)
-			}
-			if opt.Rust {
-				fmt.Fprintf(&r, "let v_%s=s.wait(%q)?;\n", op.bind, op.ticket)
-			}
+			ao.OpKind = 2
 		default:
-			if opt.Go {
-				fmt.Fprintf(&body, "\tif _, err := s.Await(%q); err != nil {\n\t\treturn err\n\t}\n", op.ticket)
-			}
-			if opt.Rust {
-				fmt.Fprintf(&r, "s.wait(%q)?;\n", op.ticket)
-			}
+			ao.OpKind = 3
 		}
+		ops[i] = ao
 	}
-	if opt.Go {
-		body.WriteString("\treturn nil\n}\n\nfunc receive(m actor.Incoming) (actor.Reply, error) {\n")
+	var reactions []actorpolicy.ActReaction
+	handlers := make([]actorpolicy.ActHandler, len(p.handlers))
+	for i, h := range p.handlers {
+		handlers[i] = actorpolicy.ActHandler{Line: int64(h.line), Role: h.role, Kind: h.kind, Param: h.param, Root: emitter.packReaction(&reactions, h.body)}
 	}
-	if opt.Rust {
-		r.WriteString("Ok(())\n}\nfn receive(m:Incoming)->Result<Reply,()>{\n")
+	hoisted := make([]actorpolicy.ActHoist, len(emitter.hoisted))
+	for i, h := range emitter.hoisted {
+		hoisted[i] = actorpolicy.ActHoist{Name: h.name, Tokens: h.tokens}
 	}
-	for _, h := range p.handlers {
-		if opt.Go {
-			fmt.Fprintf(&body, "\tif m.Role == %q && m.Kind == %q {\n", h.role, h.kind)
-			traceStep(2, h.line)
-		}
-		if opt.Rust {
-			fmt.Fprintf(&r, "if m.role==%q && m.kind==%q {\n", h.role, h.kind)
-		}
-		if emitReaction(&body, &r, &emitter, h.param, h.body, 2, trace, opt) {
-			needSlices = true
-		}
-		if opt.Go {
-			body.WriteString("\t}\n")
-		}
-		if opt.Rust {
-			r.WriteString("}\n")
-		}
+
+	res, err := actorpolicy.TryEmitActorV1(actorpolicy.ActV1Req{
+		WantGo: opt.Go, WantRust: opt.Rust, Trace: trace, Digest: digest, Memory: p.memory, Retain: int64(p.retain),
+		Pools: pools, Supervisors: sups, Spawns: spawns, Ops: ops, Handlers: handlers, Reactions: reactions, Hoisted: hoisted,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("emit v1 actors: %w", err)
 	}
-	if opt.Go {
-		body.WriteString("\treturn actor.Reply{}, fmt.Errorf(\"unhandled %s for %s\", m.Kind, m.Role)\n}\n")
-		for _, h := range emitter.hoisted {
-			body.WriteString("\nvar ")
-			body.WriteString(h.name)
-			body.WriteString(" = []uint16{")
-			writeNumbers(&body, h.tokens)
-			body.WriteString("}\n")
-		}
-	}
-	if opt.Rust {
-		r.WriteString("Err(())\n}\n")
+	if res.Truncated {
+		return nil, fmt.Errorf("emit v1 actors: generated output exceeded policy buffer")
 	}
 
 	var goOut, rustOut []byte
 	if opt.Go {
 		var out bytes.Buffer
-		out.Grow(body.Len() + 192)
-		out.WriteString("// Code generated by faric. DO NOT EDIT.\npackage main\n\nimport (\n\t\"fmt\"\n\t\"github.com/WillBeebe/fari/wire/actor\"\n\t\"os\"\n")
-		if needSlices {
-			out.WriteString("\t\"slices\"\n")
-		}
-		out.WriteString(")\n\n")
-		out.Write(body.Bytes())
+		out.Grow(len(literal) + len(res.GoParts)*24)
+		writeActParts(&out, res.GoParts, literal, nil)
 		goOut = out.Bytes()
 	}
 	if opt.Rust {
+		var r bytes.Buffer
+		r.Grow(len(actorsRust) + len(literal) + len(res.RustParts)*24)
+		r.WriteString(actorsRust)
+		writeActParts(&r, res.RustParts, literal, nil)
 		rustOut = r.Bytes()
 	}
 	return &Sources{Go: goOut, Rust: rustOut, Actors: true, SourceVersion: p.version}, nil
-}
-
-func emitReaction(g, r *bytes.Buffer, emitter *actorV1Emitter, param string, b *reaction, depth int, trace bool, opt EmitOptions) (usedSlices bool) {
-	field := func(ref string) (string, string) {
-		if ref == param {
-			ref = "tokens"
-		}
-		return "m." + strings.ToUpper(ref[:1]) + ref[1:], "m." + ref
-	}
-	var test string
-	switch {
-	case b.kind != "":
-		if opt.Go && trace && b.num > 0 {
-			writeGoIndent(g, depth)
-			fmt.Fprintf(g, "actor.TraceStep(%d)\n", b.num)
-		}
-		gv, rv := "[]uint16{}", "vec![]"
-		if b.value.ref != "" {
-			gv, rv = field(b.value.ref)
-		} else if len(b.value.tokens) > 0 {
-			if opt.Go {
-				goExpr, numStr := emitter.lit(b.value.tokens, opt.Rust)
-				gv = goExpr
-				if opt.Rust {
-					rv = "vec![" + numStr + "]"
-				}
-			} else if opt.Rust {
-				rv = "vec![" + formatNumbers(b.value.tokens) + "]"
-			}
-		}
-		if opt.Go {
-			writeGoIndent(g, depth)
-			fmt.Fprintf(g, "return actor.Reply{Kind: %q, Tokens: %s, Line: %d}, nil\n", b.kind, gv, b.num)
-		}
-		if opt.Rust {
-			fmt.Fprintf(r, "return Ok(Reply{kind:%q.to_owned(),tokens:%s,line:%d});\n", b.kind, rv, b.num)
-		}
-		return false
-	case b.threshold != "":
-		if opt.Go {
-			test = "m.Confidence >= " + b.threshold
-		}
-		if opt.Rust {
-			fmt.Fprintf(r, "if m.confidence >= %sf64 {\n", b.threshold)
-		}
-	default:
-		gl, rl := field(b.left)
-		gr, rr := field(b.right)
-		if opt.Go {
-			usedSlices = true
-			neg := ""
-			if b.op == "!=" {
-				neg = "!"
-			}
-			test = fmt.Sprintf("%sslices.Equal(%s, %s)", neg, gl, gr)
-		}
-		if opt.Rust {
-			fmt.Fprintf(r, "if %s %s %s {\n", rl, b.op, rr)
-		}
-	}
-	if opt.Go {
-		writeGoIndent(g, depth)
-		if trace {
-			fmt.Fprintf(g, "if actor.TraceTest(%d, %s) {\n", b.num, test)
-		} else {
-			fmt.Fprintf(g, "if %s {\n", test)
-		}
-	}
-	if emitReaction(g, r, emitter, param, b.yes, depth+1, trace, opt) {
-		usedSlices = true
-	}
-	if opt.Go {
-		writeGoIndent(g, depth)
-		g.WriteString("} else {\n")
-	}
-	if opt.Rust {
-		r.WriteString("}else{\n")
-	}
-	if emitReaction(g, r, emitter, param, b.no, depth+1, trace, opt) {
-		usedSlices = true
-	}
-	if opt.Go {
-		writeGoIndent(g, depth)
-		g.WriteString("}\n")
-	}
-	if opt.Rust {
-		r.WriteString("}\n")
-	}
-	return usedSlices
 }
 
 var (
@@ -351,10 +246,17 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 	g.indent = 1
 	needTime := false
 
-	emitIfErr := func(stmt string) {
-		g.open("if ", stmt)
-		g.linef("return err")
-		g.close()
+	var emitErr error
+	emitV2 := func(kind uint8, num int64, f0, f1 bool, args ...string) {
+		if emitErr != nil {
+			return
+		}
+		parts, err := actorpolicy.TryEmitActorV2Stmt(kind, num, f0, f1)
+		if err != nil {
+			emitErr = err
+			return
+		}
+		writeActPartsArgs(&g.Buffer, g.indent, parts, "", nil, args...)
 	}
 
 	prepareStats := func(refs []string) map[string]string {
@@ -376,12 +278,9 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 			if out == nil {
 				out = map[string]string{}
 			}
-			nv := g.fresh("st")
-			g.linef("%s, err := s.%s(%q)", nv, method, ticket)
-			emitIfErr("err != nil")
+			nv, wv := g.fresh("st"), g.fresh("stw")
 			g.needEncUint = true
-			wv := g.fresh("stw")
-			g.linef("%s := %s(uint64(%s))", wv, g.h("encodeUint64"), nv)
+			emitV2(8, 0, false, false, nv, method, ticket, wv, g.h("encodeUint64"))
 			out[ref] = wv
 		}
 		return out
@@ -401,40 +300,36 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 	g.traceStep(p.memoryLine)
 	for _, tp := range p.threadPools {
 		g.traceStep(tp.line)
-		emitIfErr(fmt.Sprintf("err := s.Control(\"pool\", %q, \"\", %d); err != nil", tp.name, tp.threads))
+		emitV2(0, int64(tp.threads), false, false, "pool", tp.name, "")
 	}
 	for _, c := range p.supervisors {
 		g.traceStep(c.line)
-		emitIfErr(fmt.Sprintf("err := s.Control(%q, %q, %q, %d); err != nil", c.op, c.name, c.arg, c.limit))
+		emitV2(0, int64(c.limit), false, false, c.op, c.name, c.arg)
 	}
 	for _, h := range p.hostHandlers {
 		g.traceStep(h.line)
-		emitIfErr(fmt.Sprintf("err := s.Control(\"host\", %q, %q, 0); err != nil", h.role, h.kind))
+		emitV2(0, 0, false, false, "host", h.role, h.kind)
 	}
 	for _, a := range p.spawns {
 		g.traceStep(a.line)
 		if a.threadPool != "" {
-			emitIfErr(fmt.Sprintf("err := s.Control(\"assign\", %q, %q, 0); err != nil", a.name, a.threadPool))
+			emitV2(0, 0, false, false, "assign", a.name, a.threadPool)
 		}
 		if a.threads > 1 {
-			emitIfErr(fmt.Sprintf("err := s.Control(\"threads\", %q, \"\", %d); err != nil", a.name, a.threads))
+			emitV2(0, int64(a.threads), false, false, "threads", a.name, "")
 		}
 		if a.poolSize > 0 {
 			if a.supervisor != "" {
 				g.needStrconv = true
-				iv := g.fresh("i")
-				g.open("for ", iv, " := 0; ", iv, " < ", strconv.Itoa(a.poolSize), "; ", iv, "++")
-				// go/format omits spaces around + inside this call argument (go/printer cutoff=4 at depth>=2, prec(ADD)=4).
-				emitIfErr(fmt.Sprintf("err := s.Control(\"watch\", %q+strconv.Itoa(%s)+\"]\", %q, 0); err != nil", a.name+"[", iv, a.supervisor))
-				g.close()
+				emitV2(1, int64(a.poolSize), false, false, g.fresh("i"), a.name+"[", a.supervisor)
 			}
-			emitIfErr(fmt.Sprintf("err := s.SpawnPool(%q, %d, %q); err != nil", a.name, a.poolSize, a.role))
+			emitV2(2, int64(a.poolSize), false, false, a.name, a.role)
 			continue
 		}
 		if a.supervisor != "" {
-			emitIfErr(fmt.Sprintf("err := s.Control(\"watch\", %q, %q, 0); err != nil", a.name, a.supervisor))
+			emitV2(0, 0, false, false, "watch", a.name, a.supervisor)
 		}
-		emitIfErr(fmt.Sprintf("err := s.Spawn(%q, %q); err != nil", a.name, a.role))
+		emitV2(3, 0, false, false, a.name, a.role)
 	}
 
 	emitPayload := func(v actorValue) (source, gv string) {
@@ -449,16 +344,21 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 			return "", g.hoistDefaultSlice(v.tokens)
 		}
 	}
+	durExpr := func(op actorOp) string {
+		if op.within > 0 {
+			needTime = true
+			return fmt.Sprintf("time.Duration(%d)", int64(op.within))
+		}
+		return "0"
+	}
 
 	if p.hasActorRuling {
 		g.needErrors = true
-		g.ln("var fariRuling, fariRulingErr string")
-		g.ln("_ = fariRuling")
+		emitV2(10, 0, false, false)
 	}
 	for _, op := range p.ops {
 		switch op.opKind {
 		case actorOpElse, actorOpEnd, actorOpIf, actorOpExpect:
-			// Delimiters have no action. Tests report the evaluated result.
 		default:
 			g.traceStep(op.num)
 		}
@@ -466,69 +366,42 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 		case actorOpLegacy:
 			switch {
 			case op.control.op != "":
-				emitIfErr(fmt.Sprintf("err := s.Control(%q, %q, %q, %d); err != nil", op.control.op, op.control.name, op.control.arg, op.control.limit))
+				emitV2(0, int64(op.control.limit), false, false, op.control.op, op.control.name, op.control.arg)
 			case op.from != "":
 				source, gv := emitPayload(op.payload)
-				emitIfErr(fmt.Sprintf("err := s.Send(%q, %q, %q, %q, %q, %s); err != nil", op.from, op.to, op.ticket, op.kind, source, gv))
-			case op.bind != "":
-				g.linef("v_%s, err := s.Await(%q)", op.bind, op.ticket)
-				emitIfErr("err != nil")
-				g.linef("_ = v_%s", op.bind)
+				emitV2(4, 0, false, false, op.from, op.to, op.ticket, op.kind, source, gv)
 			default:
-				emitIfErr(fmt.Sprintf("_, err := s.Await(%q); err != nil", op.ticket))
+				emitV2(5, 0, op.bind != "", false, op.bind, op.ticket, "")
 			}
 		case actorOpGroupSend:
 			source, gv := emitPayload(op.payload)
-			emitIfErr(fmt.Sprintf("err := s.SendGroup(%q, %q, %q, %q, %q, %s); err != nil", op.from, op.to, op.ticket, op.kind, source, gv))
+			emitV2(4, 0, true, false, op.from, op.to, op.ticket, op.kind, source, gv)
 		case actorOpGroupAwait:
-			dur := "0"
-			if op.within > 0 {
-				needTime = true
-				dur = fmt.Sprintf("time.Duration(%d)", int64(op.within))
-			}
+			dur := durExpr(op)
 			switch op.awaitMode {
 			case "all", "any":
-				method := "AwaitGroupAll"
+				m := int64(1)
 				if op.awaitMode == "any" {
-					method = "AwaitGroupAny"
+					m = 2
 				}
-				if op.bind != "" {
-					g.linef("v_%s, err := s.%s(%q, %s)", op.bind, method, op.ticket, dur)
-					emitIfErr("err != nil")
-					g.linef("_ = v_%s", op.bind)
-				} else {
-					emitIfErr(fmt.Sprintf("_, err := s.%s(%q, %s); err != nil", method, op.ticket, dur))
-				}
+				emitV2(5, m, op.bind != "", true, op.bind, op.ticket, dur)
 			case "count":
 				var refs []string
 				collectExprRefs(op.countExpr, &refs)
-				stats := prepareStats(refs)
-				target := g.emitExpr(op.countExpr, lookupWith(stats))
+				target := g.emitExpr(op.countExpr, lookupWith(prepareStats(refs)))
+				cv := ""
 				if op.bind != "" {
-					cv := g.fresh("cnt")
-					g.linef("%s, err := s.AwaitGroupCount(%q, %s, %s)", cv, op.ticket, target, dur)
-					emitIfErr("err != nil")
+					cv = g.fresh("cnt")
 					g.needEncUint = true
-					g.linef("v_%s := %s(uint64(%s))", op.bind, g.h("encodeUint64"), cv)
-					g.linef("_ = v_%s", op.bind)
-				} else {
-					emitIfErr(fmt.Sprintf("_, err := s.AwaitGroupCount(%q, %s, %s); err != nil", op.ticket, target, dur))
 				}
+				emitV2(6, 0, op.bind != "", false, op.bind, cv, op.ticket, target, dur, g.h("encodeUint64"))
 			}
 		case actorOpGroupTally:
-			dur := "0"
-			if op.within > 0 {
-				needTime = true
-				dur = fmt.Sprintf("time.Duration(%d)", int64(op.within))
-			}
-			g.linef("t_%s, err := s.TallyGroup(%q, %s)", op.bind, op.ticket, dur)
-			emitIfErr("err != nil")
-			g.linef("_ = t_%s", op.bind)
+			emitV2(7, 0, false, false, op.bind, op.ticket, durExpr(op))
 		case actorOpBind:
 			var refs []string
 			collectExprRefs(op.bindExpr, &refs)
-			stats := prepareStats(refs)
-			g.linef("v_%s := %s", op.bind, g.emitExpr(op.bindExpr, lookupWith(stats)))
+			g.linef("v_%s := %s", op.bind, g.emitExpr(op.bindExpr, lookupWith(prepareStats(refs))))
 			g.linef("_ = v_%s", op.bind)
 		case actorOpExpect:
 			var refs []string
@@ -536,20 +409,16 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 			if op.reason != nil {
 				collectExprRefs(op.reason, &refs)
 			}
-			stats := prepareStats(refs)
-			g.emitExpect(op.line, op.cond, "", "", "", op.reason, op.expectText, lookupWith(stats))
+			g.emitExpect(op.line, op.cond, "", "", "", op.reason, op.expectText, lookupWith(prepareStats(refs)))
 		case actorOpFail:
 			var refs []string
 			collectExprRefs(op.reason, &refs)
-			stats := prepareStats(refs)
-			g.emitFail(op.reason, lookupWith(stats))
+			g.emitFail(op.reason, lookupWith(prepareStats(refs)))
 		case actorOpRest:
 		case actorOpIf:
 			var refs []string
 			collectCondRefs(op.cond, &refs)
-			stats := prepareStats(refs)
-			okVar := g.emitCond(op.cond, lookupWith(stats))
-			g.openIf(g.traceTest(op.num, okVar))
+			g.openIf(g.traceTest(op.num, g.emitCond(op.cond, lookupWith(prepareStats(refs)))))
 		case actorOpElse:
 			g.elseOpen()
 		case actorOpEnd:
@@ -558,19 +427,8 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 			hc := op.hedgeCall
 			var refs []string
 			collectExprRefs(hc.arg, &refs)
-			stats := prepareStats(refs)
-			argCode := g.emitExpr(hc.arg, lookupWith(stats))
-			call := fmt.Sprintf("fari_hedge_%s(s, %s, %d)", hc.hedge.name, argCode, hc.baseRound)
-			if hc.hedge.usesRuling {
-				call = fmt.Sprintf("fari_hedge_%s(s, %s, %d, &fariRuling, &fariRulingErr)", hc.hedge.name, argCode, hc.baseRound)
-			}
-			if op.bind != "" {
-				g.linef("v_%s, err := %s", op.bind, call)
-				emitIfErr("err != nil")
-				g.linef("_ = v_%s", op.bind)
-			} else {
-				emitIfErr(fmt.Sprintf("_, err := %s; err != nil", call))
-			}
+			argCode := g.emitExpr(hc.arg, lookupWith(prepareStats(refs)))
+			emitV2(9, int64(hc.baseRound), op.bind != "", hc.hedge.usesRuling, op.bind, hc.hedge.name, argCode)
 		case actorOpRuling:
 			var refs []string
 			if op.ruling.val != nil {
@@ -582,14 +440,11 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 			if op.ruling.unless != nil {
 				collectCondRefs(op.ruling.unless, &refs)
 			}
-			stats := prepareStats(refs)
-			emitActorRuling(g, op.num, op.ruling, "fariRuling", "fariRulingErr", false, lookupWith(stats))
+			emitActorRuling(g, op.num, op.ruling, "fariRuling", "fariRulingErr", false, lookupWith(prepareStats(refs)))
 		}
 	}
 	if p.hasActorRuling {
-		g.open(`if fariRulingErr != ""`)
-		g.ln("return errors.New(fariRulingErr)")
-		g.close()
+		emitV2(10, 0, true, false)
 	}
 	progBody := g.String()
 	g.Reset()
@@ -597,19 +452,27 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 	g.indent = 1
 
 	for _, h := range p.handlers {
-		g.open("if m.Role == ", strconv.Quote(h.role), " && m.Kind == ", strconv.Quote(h.kind))
+		emitV2(12, 0, false, false, h.role, h.kind)
+		g.indent++
 		g.traceStep(h.line)
-		emitReactionV2(g, h.param, h.body)
+		emitReactionV2(g, h.param, h.body, emitV2)
 		g.close()
+	}
+	if emitErr != nil {
+		return nil, fmt.Errorf("emit v2 actors: %w", emitErr)
 	}
 	recvBody := g.String()
 
 	g.Reset()
-	emitHedgeFunctions(g, p.hedges, &needTime)
+	if err := emitHedgeFunctions(g, p.hedges, &needTime); err != nil {
+		return nil, err
+	}
 	hedgeBody := g.String()
 
 	var helpers bytes.Buffer
-	g.writeHelpers(&helpers)
+	if err := g.writeHelpers(&helpers); err != nil {
+		return nil, err
+	}
 
 	extra := []string{"github.com/WillBeebe/fari/wire/actor"}
 	if needTime {
@@ -618,67 +481,25 @@ func emitActorsV2WithOptions(digest, source string, p actorProgram, opt EmitOpti
 	imps := slices.Compact(g.imports(extra...))
 
 	literal := sourceLiteral(source)
+	parts, err := actorpolicy.TryEmitActorV2Shell(actorpolicy.ActV2ShellReq{
+		Version:         int64(p.version),
+		Digest:          digest,
+		Memory:          p.memory,
+		Retain:          int64(p.retain),
+		HasHostHandlers: len(p.hostHandlers) > 0,
+		Imports:         imps,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("emit v2 actors shell: %w", err)
+	}
 	var out bytes.Buffer
 	out.Grow(len(progBody) + len(recvBody) + len(hedgeBody) + helpers.Len() + len(literal) + 512)
-	fmt.Fprintf(&out, "// Code generated by faric from Fari source %d. DO NOT EDIT.\n", p.version)
-	out.WriteString("package main\n\nimport (\n")
-	for _, imp := range imps {
-		out.WriteString("\t")
-		out.WriteString(strconv.Quote(imp))
-		out.WriteByte('\n')
-	}
-	out.WriteString(")\n\n")
-	if len(p.hostHandlers) > 0 {
-		fmt.Fprintf(&out, `var hostHandlers actor.HostHandlers
-
-func main() {
-	if err := runWithHosts(hostHandlers); err != nil {
-		fmt.Fprintln(os.Stderr, "fari:", err)
-		os.Exit(1)
-	}
-}
-
-func runWithHosts(hosts actor.HostHandlers) error {
-	return actor.ExecuteV1WithHosts(os.Args[1:], os.Stdout, os.Stderr, %q, %q, %d, program, receive, hosts)
-}
-
-func program(s *actor.Script) error {
-	if err := s.SetSource(%s); err != nil {
-		return err
-	}
-%s	return nil
-}
-
-func receive(m actor.Incoming) (actor.Reply, error) {
-%s	return actor.Reply{}, fmt.Errorf("unhandled %%s for %%s", m.Kind, m.Role)
-}
-`, digest, p.memory, p.retain, literal, progBody, recvBody)
-	} else {
-		execute := "ExecuteV1"
-		if p.version == 3 {
-			execute = "Execute64"
-		}
-		fmt.Fprintf(&out, `func main() {
-	if err := actor.%s(os.Args[1:], os.Stdout, os.Stderr, %q, %q, %d, program, receive); err != nil {
-		fmt.Fprintln(os.Stderr, "fari:", err)
-		os.Exit(1)
-	}
-}
-
-func program(s *actor.Script) error {
-	if err := s.SetSource(%s); err != nil {
-		return err
-	}
-%s	return nil
-}
-
-func receive(m actor.Incoming) (actor.Reply, error) {
-%s	return actor.Reply{}, fmt.Errorf("unhandled %%s for %%s", m.Kind, m.Role)
-}
-`, execute, digest, p.memory, p.retain, literal, progBody, recvBody)
-	}
-	out.WriteString(hedgeBody)
-	out.Write(helpers.Bytes())
+	writeActParts(&out, parts, literal, map[uint64]string{
+		1: progBody,
+		2: recvBody,
+		3: hedgeBody,
+		4: helpers.String(),
+	})
 
 	goOut := out.Bytes()
 	var rustOut []byte
@@ -688,7 +509,7 @@ func receive(m actor.Incoming) (actor.Reply, error) {
 	return &Sources{Go: goOut, Rust: rustOut, Actors: true, SourceVersion: p.version, RustUnsupported: unsupported}, nil
 }
 
-func emitReactionV2(g *tier1Go, param string, b *reaction) {
+func emitReactionV2(g *tier1Go, param string, b *reaction, emitV2 func(uint8, int64, bool, bool, ...string)) {
 	lookup := func(ref string) string {
 		if ref == "index" {
 			g.needEncUint = true
@@ -705,18 +526,16 @@ func emitReactionV2(g *tier1Go, param string, b *reaction) {
 	var test string
 	switch {
 	case b.abstain:
-		g.linef("return actor.Reply{Kind: \"which\", Tokens: nil, Line: %d}, nil", b.num)
+		emitV2(11, int64(b.num), true, false)
 		return
 	case b.kind != "":
-		var gv string
+		gv := "[]uint16{}"
 		if b.value.ref != "" {
 			gv = lookup(b.value.ref)
 		} else if len(b.value.tokens) > 0 {
 			gv = g.hoistDefaultSlice(b.value.tokens)
-		} else {
-			gv = "[]uint16{}"
 		}
-		g.linef("return actor.Reply{Kind: %q, Tokens: %s, Line: %d}, nil", b.kind, gv, b.num)
+		emitV2(11, int64(b.num), false, false, b.kind, gv)
 		return
 	case b.threshold != "":
 		test = "m.Confidence >= " + b.threshold
@@ -731,8 +550,8 @@ func emitReactionV2(g *tier1Go, param string, b *reaction) {
 		test = neg + "slices.Equal(" + lookup(b.left) + ", " + lookup(b.right) + ")"
 	}
 	g.openIf(g.traceTest(b.num, test))
-	emitReactionV2(g, param, b.yes)
+	emitReactionV2(g, param, b.yes, emitV2)
 	g.elseOpen()
-	emitReactionV2(g, param, b.no)
+	emitReactionV2(g, param, b.no, emitV2)
 	g.close()
 }

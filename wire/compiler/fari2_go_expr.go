@@ -3,9 +3,104 @@
 package compiler
 
 import (
+	"bytes"
+	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/goemitpolicy"
 )
+
+func writeGoPartsBuf(out *bytes.Buffer, indent int, parts []goemitpolicy.GoPart, args ...string) {
+	var scratch [24]byte
+	for _, p := range parts {
+		switch p.Kind {
+		case goemitpolicy.GoPartKind_GoText():
+			out.WriteString(p.Text)
+		case goemitpolicy.GoPartKind_GoQuote():
+			out.WriteString(strconv.Quote(p.Text))
+		case goemitpolicy.GoPartKind_GoUint():
+			out.Write(strconv.AppendUint(scratch[:0], p.Num, 10))
+		case goemitpolicy.GoPartKind_GoInt64():
+			out.Write(strconv.AppendInt(scratch[:0], p.Snum, 10))
+		case goemitpolicy.GoPartKind_GoIndent():
+			writeGoIndent(out, indent+int(p.Num))
+		case goemitpolicy.GoPartKind_GoRelIndent():
+			if d := indent + int(p.Snum); d > 0 {
+				writeGoIndent(out, d)
+			}
+		case goemitpolicy.GoPartKind_GoArg():
+			out.WriteString(args[p.Num])
+		case goemitpolicy.GoPartKind_GoQuoteArg():
+			out.WriteString(strconv.Quote(args[p.Num]))
+		}
+	}
+}
+
+func (g *tier1Go) writeParts(parts []goemitpolicy.GoPart, args ...string) {
+	writeGoPartsBuf(&g.Buffer, g.indent, parts, args...)
+}
+
+func (g *tier1Go) catchTarget() (inCatch bool, cerr, cok, clbl string) {
+	if len(g.catchStack) == 0 {
+		return false, "", "", ""
+	}
+	cf := g.catchStack[len(g.catchStack)-1]
+	cf.used = true
+	return true, cf.errVar, cf.caughtVar, cf.label
+}
+
+func (g *tier1Go) emitCatchParts(mayFail bool, mk func(hasZero, inCatch bool) ([]goemitpolicy.GoPart, error), args ...string) {
+	inCatch, cerr, cok, clbl := false, "", "", ""
+	if mayFail {
+		inCatch, cerr, cok, clbl = g.catchTarget()
+		if !inCatch {
+			g.needErrors = true
+		}
+	}
+	parts, err := mk(g.zero != "", inCatch)
+	if err != nil {
+		panic(err)
+	}
+	g.writeParts(parts, append([]string{g.zero, cerr, cok, clbl}, args...)...)
+}
+
+func (g *tier1Go) emitCtrl(kind uint8, errSimple, hasBreak bool, val string) {
+	inCatch, cerr, cok, clbl := false, "", "", ""
+	if kind >= 2 && kind <= 4 {
+		inCatch, cerr, cok, clbl = g.catchTarget()
+	}
+	parts, err := goemitpolicy.TryEmitGoCtrl(kind, g.zero != "", errSimple, inCatch, hasBreak, 0)
+	if err != nil {
+		panic(err)
+	}
+	g.writeParts(parts, g.zero, cerr, cok, clbl, val)
+}
+
+func (g *tier1Go) emitStmtBlock(kind uint8, flag0, mayFail bool, args ...string) {
+	g.emitCatchParts(mayFail, func(hz, ic bool) ([]goemitpolicy.GoPart, error) {
+		return goemitpolicy.TryEmitGoStmtBlock(kind, hz, ic, flag0)
+	}, args...)
+}
+
+func (g *tier1Go) emitLibServe(kind uint8, direct, mayFail bool, args ...string) {
+	g.emitCatchParts(mayFail, func(hz, ic bool) ([]goemitpolicy.GoPart, error) {
+		return goemitpolicy.TryEmitGoLibServe(kind, direct, hz, ic)
+	}, args...)
+}
+
+func goRepCode(r goRep) uint8 {
+	switch r {
+	case repUint64:
+		return 1
+	case repString:
+		return 2
+	case repBool:
+		return 3
+	default:
+		return 0
+	}
+}
 
 func (g *tier1Go) exprSliceLiteral(e *expr, lookup func(string) string) string {
 	if e.kind == exprIdent {
@@ -82,8 +177,10 @@ func (g *tier1Go) emitExprSlice(e *expr, lookup func(string) string) string {
 		return g.emitBestOf(e, repSlice, lookup)
 	case exprCall:
 		return g.boxVal(g.emitCall(e, lookup))
-	default:
+	case exprLit, exprIdent:
 		return g.exprSliceLiteral(e, lookup)
+	default:
+		panic(fmt.Sprintf("internal error: unexpected expression kind %d in emitExprSlice", e.kind))
 	}
 }
 
@@ -112,50 +209,35 @@ func (g *tier1Go) emitExprUint64(e *expr, lookup func(string) string) string {
 		lv := g.emitExprUint64(e.left, lookup)
 		rv := g.emitExprUint64(e.right, lookup)
 		res := g.fresh("n")
+		var aux0, aux1, aux2 string
+		zeroLit := e.right.kind == exprLit && e.right.isNum && e.right.numVal == 0
 		switch e.op {
 		case "plus":
 			g.needMathBits = true
-			cry := g.fresh("cry")
-			g.ln(res, ", ", cry, " := bits.Add64(", lv, ", ", rv, ", 0)")
-			g.open("if ", cry, " != 0")
-			g.emitFailMsg("integer overflow")
-			g.close()
+			aux0 = g.fresh("cry")
 		case "minus":
 			g.needMathBits = true
-			brw := g.fresh("brw")
-			g.ln(res, ", ", brw, " := bits.Sub64(", lv, ", ", rv, ", 0)")
-			g.open("if ", brw, " != 0")
-			g.emitFailMsg("integer underflow")
-			g.close()
+			aux0 = g.fresh("brw")
 		case "times":
 			g.needMathBits = true
-			hi := g.fresh("hi")
-			g.ln(hi, ", ", res, " := bits.Mul64(", lv, ", ", rv, ")")
-			g.open("if ", hi, " != 0")
-			g.emitFailMsg("integer overflow")
-			g.close()
+			aux0 = g.fresh("hi")
 		case "divided by":
-			// Even unreachable Go code cannot divide by a constant zero.
-			// Keep the error in Fari control flow so recourse can catch it.
-			if e.right.kind == exprLit && e.right.isNum && e.right.numVal == 0 {
-				divisor := g.fresh("divisor")
-				g.ln(divisor, " := ", rv)
-				rv = divisor
+			if zeroLit {
+				aux0 = g.fresh("divisor")
 			}
-			g.open("if ", rv, " == 0")
-			g.emitFailMsg("division by zero")
-			g.close()
-			g.ln(res, " := ", lv, " / ", rv)
 		case "percent of":
 			g.needMathBits = true
-			hi, lo, rem := g.fresh("phi"), g.fresh("plo"), g.fresh("prem")
-			g.ln(hi, ", ", lo, " := bits.Mul64(", lv, ", ", rv, ")")
-			g.open("if ", hi, " >= 100")
-			g.emitFailMsg("integer overflow")
-			g.close()
-			g.ln(res, ", ", rem, " := bits.Div64(", hi, ", ", lo, ", 100)")
-			g.ln("_ = ", rem)
+			aux0, aux1, aux2 = g.fresh("phi"), g.fresh("plo"), g.fresh("prem")
 		}
+		inCatch, cerr, cok, clbl := g.catchTarget()
+		if !inCatch {
+			g.needErrors = true
+		}
+		parts, err := goemitpolicy.TryEmitGoArith(e.op, zeroLit, g.zero != "", inCatch)
+		if err != nil {
+			panic(err)
+		}
+		g.writeParts(parts, g.zero, cerr, cok, clbl, lv, rv, res, aux0, aux1, aux2)
 		return res
 	case exprMinMax:
 		res := g.fresh("mm")
@@ -298,46 +380,25 @@ func (g *tier1Go) emitExprBool(e *expr, lookup func(string) string) string {
 
 func (g *tier1Go) emitPrefer(e *expr, rep goRep, lookup func(string) string) string {
 	if e.preferCond != nil {
-		if rep == repUint64 || rep == repBool {
-			cv := g.emitCondExpr(e.preferCond, lookup)
-			guard := cv
-			if e.preferUnless {
-				guard = negateBoolExpr(cv)
-			}
-			out := g.fresh("pf")
-			g.ln("var ", out, " ", goTypeStr(rep))
-			g.openIf(guard)
-			g.ln(out, " = ", g.emitValAs(e.args[0], rep, lookup))
-			g.elseOpen()
-			g.ln(out, " = ", g.emitValAs(e.args[1], rep, lookup))
-			g.close()
-			return out
+		guard := g.emitCondExpr(e.preferCond, lookup)
+		if e.preferUnless {
+			guard = negateBoolExpr(guard)
 		}
 		out := g.fresh("pf")
+		if rep == repUint64 || rep == repBool {
+			v0, v1 := g.emitValAs(e.args[0], rep, lookup), g.emitValAs(e.args[1], rep, lookup)
+			g.writeParts(goemitpolicy.EmitGoPrefer(0, false, 0), out, goTypeStr(rep), stripOuterParens(guard), v0, v1)
+			return out
+		}
 		used := g.fresh("pfu")
-		g.ln("var ", out, " ", goTypeStr(rep))
-		g.ln(used, " := false")
-		cv := g.emitCondExpr(e.preferCond, lookup)
-		guard := cv
-		if e.preferUnless {
-			guard = negateBoolExpr(cv)
-		}
-		g.openIf(guard)
+		g.writeParts(goemitpolicy.EmitGoPrefer(1, false, 0), out, goTypeStr(rep), used, stripOuterParens(guard))
+		g.indent += 2
 		v0 := g.emitValAs(e.args[0], rep, lookup)
-		g.open("if len(", v0, ") > 0")
-		g.ln(out, " = ", v0)
-		g.ln(used, " = true")
-		g.close()
-		g.close()
-		g.open("if !", used)
+		g.indent -= 2
+		g.indent++
 		v1 := g.emitValAs(e.args[1], rep, lookup)
-		g.ln(out, " = ", v1)
-		g.close()
-		if rep == repSlice {
-			g.open("if ", out, " == nil")
-			g.ln(out, " = []uint16{}")
-			g.close()
-		}
+		g.indent--
+		g.writeParts(goemitpolicy.EmitGoPrefer(2, rep == repSlice, 0), out, goTypeStr(rep), used, v0, v1)
 		return out
 	}
 
@@ -347,19 +408,16 @@ func (g *tier1Go) emitPrefer(e *expr, rep goRep, lookup func(string) string) str
 	out := g.fresh("pf")
 	g.ln("var ", out, " ", goTypeStr(rep))
 	for idx, arg := range e.args {
-		if idx == 0 {
-			g.ln(out, " = ", g.emitValAs(arg, rep, lookup))
-		} else {
-			g.open("if len(", out, ") == 0")
-			g.ln(out, " = ", g.emitValAs(arg, rep, lookup))
-			g.close()
+		if idx > 0 {
+			g.indent++
 		}
+		val := g.emitValAs(arg, rep, lookup)
+		if idx > 0 {
+			g.indent--
+		}
+		g.writeParts(goemitpolicy.EmitGoPrefer(3, false, uint64(idx)), out, val)
 	}
-	if rep == repSlice {
-		g.open("if ", out, " == nil")
-		g.ln(out, " = []uint16{}")
-		g.close()
-	}
+	g.writeParts(goemitpolicy.EmitGoPrefer(4, rep == repSlice, 0), out)
 	return out
 }
 
@@ -373,48 +431,23 @@ func (g *tier1Go) emitBestOf(e *expr, rep goRep, lookup func(string) string) str
 		tied = g.fresh("bt")
 		g.ln(tied, " := false")
 	}
-	cmp := " > "
-	if e.op == "lowest" {
-		cmp = " < "
-	}
+	repB := goRepCode(rep)
+	nibbleFn := g.h("cmpNibbleUint64")
 	for k := 1; k < len(e.args); k++ {
 		ck := g.emitValAs(e.args[k], rep, lookup)
 		sk := g.emitExprUint64(e.scores[k], lookup)
-		g.open("if ", sk, cmp, bs)
-		g.ln(bc, ", ", bs, " = ", ck, ", ", sk)
-		if tied != "" {
-			g.ln(tied, " = false")
+		arm, err := goemitpolicy.TryEmitGoBestArm(e.op == "lowest", e.tiebreak, repB)
+		if err != nil {
+			panic(err)
 		}
-		g.elseIfOpen(sk + " == " + bs)
-		switch e.tiebreak {
-		case "last":
-			g.ln(bc, " = ", ck)
-		case "lexical":
-			switch rep {
-			case repString:
-				g.open("if ", ck, " < ", bc)
-				g.ln(bc, " = ", ck)
-				g.close()
-			case repUint64:
-				g.needNibbleCmp = true
-				g.needMathBits = true
-				g.open("if ", g.h("cmpNibbleUint64"), "(", ck, ", ", bc, ") < 0")
-				g.ln(bc, " = ", ck)
-				g.close()
-			case repBool:
-				g.open("if !", ck, " && ", bc)
-				g.ln(bc, " = false")
-				g.close()
-			default:
-				g.needSlices = true
-				g.open("if slices.Compare(", ck, ", ", bc, ") < 0")
-				g.ln(bc, " = ", ck)
-				g.close()
-			}
-		case "fail":
-			g.ln(tied, " = true")
+		if arm.F0&1 != 0 {
+			g.needNibbleCmp = true
+			g.needMathBits = true
 		}
-		g.close()
+		if arm.F0&2 != 0 {
+			g.needSlices = true
+		}
+		g.writeParts(arm.F1, ck, sk, bc, bs, tied, nibbleFn)
 	}
 	if tied != "" {
 		g.open("if ", tied)
@@ -459,40 +492,40 @@ func (g *tier1Go) emitCall(e *expr, lookup func(string) string) goVal {
 	return goVal{code: out, rep: retRep}
 }
 
+func (g *tier1Go) decodeVal(kind uint8, wordCode string, maxSymbols int, checkStrOnly bool, label, ovPrefix, evPrefix, hName string) string {
+	outVar := ""
+	if !checkStrOnly {
+		outVar = g.fresh(ovPrefix)
+	}
+	var ev string
+	if !checkStrOnly {
+		ev = g.fresh(evPrefix)
+	}
+	inCatch, cerr, cok, clbl := g.catchTarget()
+	if !inCatch && maxSymbols > 0 && kind == 1 {
+		g.needErrors = true
+	}
+	parts, err := goemitpolicy.TryEmitGoDecode(kind, int64(maxSymbols), checkStrOnly, label, g.zero != "", inCatch)
+	if err != nil {
+		panic(err)
+	}
+	g.writeParts(parts, g.zero, cerr, cok, clbl, wordCode, outVar, ev, g.h(hName))
+	return outVar
+}
+
 func (g *tier1Go) decodeToUint64(wordCode string) string {
 	g.needDecUint = true
-	nv := g.fresh("nu")
-	ev := g.fresh("ne")
-	g.ln(nv, ", ", ev, " := ", g.h("decodeUint64"), "(", wordCode, ")")
-	g.open("if ", ev, " != nil")
-	g.emitRetErr(ev)
-	g.close()
-	return nv
+	return g.decodeVal(0, wordCode, 0, false, "", "nu", "ne", "decodeUint64")
 }
 
 func (g *tier1Go) decodeToText(wordCode string, maxSymbols int, label string) string {
-	if maxSymbols > 0 {
-		g.open("if len(", wordCode, ") > ", strconv.Itoa(maxSymbols))
-		g.emitFailMsg(label + " exceeds " + strconv.Itoa(maxSymbols) + " symbols")
-		g.close()
-	}
 	g.needDecText = true
-	tv, ev := g.fresh("dt"), g.fresh("de")
-	g.ln(tv, ", ", ev, " := ", g.h("decodeText"), "(", wordCode, ")")
-	g.open("if ", ev, " != nil")
-	g.emitRetErr(ev)
-	g.close()
-	return tv
+	return g.decodeVal(1, wordCode, maxSymbols, false, label, "dt", "de", "decodeText")
 }
 
 func (g *tier1Go) decodeToBool(wordCode string) string {
 	g.needDecBool = true
-	bv, ev := g.fresh("db"), g.fresh("de")
-	g.ln(bv, ", ", ev, " := ", g.h("decodeBool"), "(", wordCode, ")")
-	g.open("if ", ev, " != nil")
-	g.emitRetErr(ev)
-	g.close()
-	return bv
+	return g.decodeVal(2, wordCode, 0, false, "", "db", "de", "decodeBool")
 }
 
 func (g *tier1Go) emitDecodeTextExpr(e *expr, maxSymbols int, label string, lookup func(string) string) string {
@@ -505,10 +538,7 @@ func (g *tier1Go) emitDecodeTextExpr(e *expr, maxSymbols int, label string, look
 	v := g.emitVal(e, lookup)
 	if v.rep == repString {
 		if maxSymbols > 0 {
-			maxBytes := maxSymbols / 2
-			g.open("if len(", v.code, ") > ", strconv.Itoa(maxBytes))
-			g.emitFailMsg(label + " exceeds " + strconv.Itoa(maxSymbols) + " symbols")
-			g.close()
+			g.decodeVal(1, v.code, maxSymbols, true, label, "", "", "")
 		}
 		return v.code
 	}

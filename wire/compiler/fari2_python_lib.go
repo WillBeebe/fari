@@ -9,12 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/pyemitpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/fari/wire/notation"
@@ -22,134 +21,84 @@ import (
 
 // PythonLibraryOptions configures CompilePythonLibrary for Fari 1/2/3 programs.
 type PythonLibraryOptions struct {
-	Package      string // Optional Python package/module label.
-	Function     string // Base function name (defaults to "run").
-	Route        string // Optional single serve route to return directly.
-	RouteAdapter string // Optional serve-route adapter: "", "wsgi", "asgi", or "http".
-	Async        bool   // Emit async wrapper coroutines alongside sync functions.
-	Stubs        bool   // Populate PythonLibraryOutput.Stubs with .pyi stubs.
+	Package, Function, Route, RouteAdapter string
+	Async, Stubs                           bool
 }
 
 // PythonLibraryOutput holds generated Python 3.11+ code, optional .pyi stubs,
 // and the source SHA-256 hex digest.
 type PythonLibraryOutput struct {
-	Code         []byte
-	Stubs        []byte
+	Code, Stubs  []byte
 	SourceSHA256 string
 }
 
-var py2IdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+func writePyTupleInts(b *bytes.Buffer, toks []uint16) {
+	if len(toks) == 0 {
+		b.WriteString("()")
+		return
+	}
+	b.WriteByte('(')
+	var scratch [24]byte
+	for i, t := range toks {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.Write(strconv.AppendUint(scratch[:0], uint64(t), 10))
+	}
+	if len(toks) == 1 {
+		b.WriteString(",)")
+		return
+	}
+	b.WriteByte(')')
+}
 
-var py2Keywords = map[string]bool{
-	"False": true, "None": true, "True": true,
-	"and": true, "as": true, "assert": true, "async": true, "await": true,
-	"break": true, "class": true, "continue": true, "def": true, "del": true,
-	"elif": true, "else": true, "except": true, "finally": true, "for": true,
-	"from": true, "global": true, "if": true, "import": true, "in": true,
-	"is": true, "lambda": true, "nonlocal": true, "not": true, "or": true,
-	"pass": true, "raise": true, "return": true, "try": true, "while": true,
-	"with": true, "yield": true,
+func writePyPartsCtx(out *bytes.Buffer, parts []pyemitpolicy.PyPart, indent string, args ...string) error {
+	var scratch [24]byte
+	for _, p := range parts {
+		switch p.Kind {
+		case pyemitpolicy.PyPartKind_PyText():
+			out.WriteString(p.Text)
+		case pyemitpolicy.PyPartKind_PyUint():
+			out.Write(strconv.AppendUint(scratch[:0], p.Num, 10))
+		case pyemitpolicy.PyPartKind_PyQuote():
+			out.WriteString(py2Quote(p.Text))
+		case pyemitpolicy.PyPartKind_PyIdent():
+			b, err := pyemitpolicy.TryPyIdentBytes(p.Text)
+			if err != nil {
+				return fmt.Errorf("python ident %q: %w", p.Text, err)
+			}
+			out.Write(b)
+		case pyemitpolicy.PyPartKind_PyIndent():
+			out.WriteString(indent)
+			for range p.Num {
+				out.WriteString("    ")
+			}
+		case pyemitpolicy.PyPartKind_PyArg():
+			out.WriteString(args[p.Num])
+		case pyemitpolicy.PyPartKind_PyQuoteArg():
+			out.WriteString(py2Quote(args[p.Num]))
+		case pyemitpolicy.PyPartKind_PyMissingRouteArg():
+			out.WriteString(py2Quote("missing route " + args[p.Num]))
+		case pyemitpolicy.PyPartKind_PyLineErr():
+			out.WriteString(py2Quote(fmt.Sprintf("line %d: %s", p.Num, p.Text)))
+		case pyemitpolicy.PyPartKind_PyLineErrArg1():
+			out.WriteString(py2Quote(fmt.Sprintf("line %d: %s%s", p.Num, p.Text, args[1])))
+		}
+	}
+	return nil
 }
 
 func py2ValidPkg(pkg string) bool {
-	if pkg == "" {
-		return true
-	}
-	for _, seg := range strings.Split(pkg, ".") {
-		if seg == "" || !py2IdentRe.MatchString(seg) || py2Keywords[seg] {
-			return false
-		}
-	}
-	return true
-}
-
-func py2Ident(s string) string {
-	if s == "" {
-		return "v"
-	}
-	var b strings.Builder
-	for i, r := range s {
-		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || r == '_' || (i > 0 && r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else if i == 0 && r >= '0' && r <= '9' {
-			b.WriteByte('_')
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	out := b.String()
-	if out == "" {
-		out = "v"
-	}
-	if py2Keywords[out] {
-		out += "_"
-	}
-	return out
-}
-
-func py2Snake(s string) string {
-	if s == "" {
-		return "run"
-	}
-	var b strings.Builder
-	rs := []rune(s)
-	for i, r := range rs {
-		if unicode.IsUpper(r) {
-			if i > 0 && (unicode.IsLower(rs[i-1]) || unicode.IsDigit(rs[i-1])) {
-				b.WriteByte('_')
-			}
-			b.WriteRune(unicode.ToLower(r))
-		} else if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	out := strings.Trim(b.String(), "_")
-	for strings.Contains(out, "__") {
-		out = strings.ReplaceAll(out, "__", "_")
-	}
-	if out == "" {
-		out = "run"
-	}
-	if out[0] >= '0' && out[0] <= '9' {
-		out = "_" + out
-	}
-	if py2Keywords[out] {
-		out += "_"
-	}
-	return out
-}
-
-func py2Pascal(s string) string {
-	parts := strings.Split(py2Snake(s), "_")
-	var b strings.Builder
-	for _, p := range parts {
-		if p == "" {
-			continue
-		}
-		rs := []rune(p)
-		rs[0] = unicode.ToUpper(rs[0])
-		b.WriteString(string(rs))
-	}
-	out := b.String()
-	if out == "" {
-		return "Run"
-	}
-	if py2Keywords[out] {
-		out += "_"
-	}
-	return out
+	ok, err := pyemitpolicy.TryPyValidPkg(pkg)
+	return err == nil && ok
 }
 
 func py2Quote(s string) string {
-	var b strings.Builder
+	var b bytes.Buffer
 	b.Grow(len(s) + 2)
 	b.WriteByte('"')
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch c {
+		switch c := s[i]; c {
 		case '\\':
 			b.WriteString(`\\`)
 		case '"':
@@ -173,17 +122,9 @@ func py2Quote(s string) string {
 }
 
 func py2TupleInts(toks []uint16) string {
-	if len(toks) == 0 {
-		return "()"
-	}
-	parts := make([]string, len(toks))
-	for i, t := range toks {
-		parts[i] = strconv.FormatUint(uint64(t), 10)
-	}
-	if len(parts) == 1 {
-		return "(" + parts[0] + ",)"
-	}
-	return "(" + strings.Join(parts, ", ") + ")"
+	var b bytes.Buffer
+	writePyTupleInts(&b, toks)
+	return b.String()
 }
 
 // CompilePythonLibrary compiles a stateless Fari 1, 2, or 3 source program into
@@ -205,11 +146,14 @@ func CompilePythonLibrary(src []byte, opt PythonLibraryOptions) (*PythonLibraryO
 	if fnBase == "" {
 		fnBase = "run"
 	}
-	fnBase = py2Snake(fnBase)
-	if !py2IdentRe.MatchString(fnBase) || py2Keywords[fnBase] {
+	sb, err := pyemitpolicy.TryPySnakeAscii(fnBase)
+	if err != nil {
 		return nil, fmt.Errorf("invalid Python function name %q", opt.Function)
 	}
-
+	fnBase = string(sb)
+	if isKw, kwErr := pyemitpolicy.TryIsPyKeyword(fnBase); kwErr != nil || !py2ValidPkg(fnBase) || strings.ContainsRune(fnBase, '.') || isKw {
+		return nil, fmt.Errorf("invalid Python function name %q", opt.Function)
+	}
 	c, err := parseSource(src)
 	if err != nil {
 		return nil, err
@@ -222,19 +166,12 @@ func CompilePythonLibrary(src []byte, opt PythonLibraryOptions) (*PythonLibraryO
 			return nil, err
 		}
 	}
-
 	sum := sha256.Sum256(src)
 	shaHex := hex.EncodeToString(sum[:])
-
 	e := &py2Emitter{
-		c:        c,
-		opt:      opt,
-		fnBase:   fnBase,
-		shaHex:   shaHex,
-		maxSym:   notation.MaxSymbol,
-		maxFrame: c.lim.FrameSymbols,
-		maxStr:   limits.V1.InputTextBytes,
-		sets:     c.sets,
+		c: c, opt: opt, fnBase: fnBase, shaHex: shaHex,
+		maxSym: notation.MaxSymbol, maxFrame: c.lim.FrameSymbols,
+		maxStr: limits.V1.InputTextBytes, sets: c.sets,
 		refrains: make(map[string]*refrainDecl),
 	}
 	if c.version >= 3 {
@@ -243,14 +180,10 @@ func CompilePythonLibrary(src []byte, opt PythonLibraryOptions) (*PythonLibraryO
 	if e.maxFrame <= 0 {
 		e.maxFrame = limits.V1.FrameSymbols
 	}
-
 	if err := e.emitAll(); err != nil {
 		return nil, err
 	}
-	out := &PythonLibraryOutput{
-		Code:         bytes.Clone(e.out.Bytes()),
-		SourceSHA256: shaHex,
-	}
+	out := &PythonLibraryOutput{Code: bytes.Clone(e.out.Bytes()), SourceSHA256: shaHex}
 	if opt.Stubs {
 		out.Stubs = bytes.Clone(e.stubs.Bytes())
 	}
@@ -258,42 +191,60 @@ func CompilePythonLibrary(src []byte, opt PythonLibraryOptions) (*PythonLibraryO
 }
 
 type py2UnitMeta struct {
-	fnName      string
-	clsPrefix   string
-	namedInputs []namedInput
-	defaults    []uint16
-	routes      []routeField
-	allPaths    []string
-	boolRoutes  map[string]bool
-	hasRuling   bool
-	rulingBool  bool
-	hasRecourse bool
-	directRoute string
+	fnName, clsPrefix, directRoute     string
+	namedInputs                        []namedInput
+	defaults                           []uint16
+	routes                             []routeField
+	allPaths                           []string
+	boolRoutes                         map[string]bool
+	hasRuling, rulingBool, hasRecourse bool
 }
 
 type py2Emitter struct {
-	c        *compiler
-	opt      PythonLibraryOptions
-	fnBase   string
-	shaHex   string
-	maxSym   uint16
-	maxFrame int
-	maxStr   int
-
-	sets       map[string]wordSet
-	localSets  map[string]wordSet
-	refrains   map[string]*refrainDecl
-	refOrder   []string
-	units      []py2UnitMeta
-	exports    []string
-	tmpSeq     int
-	out        bytes.Buffer
-	stubs      bytes.Buffer
-	curRoutes  map[string]string
-	curBoolRts map[string]bool
-	curRulBool bool
-	curDirect  string
+	c                        *compiler
+	opt                      PythonLibraryOptions
+	fnBase, shaHex           string
+	maxSym                   uint16
+	maxFrame, maxStr, tmpSeq int
+	sets, localSets          map[string]wordSet
+	refrains                 map[string]*refrainDecl
+	refOrder, exports        []string
+	units                    []py2UnitMeta
+	out, stubs               bytes.Buffer
+	err                      error
+	curRoutes                map[string]string
+	curBoolRts               map[string]bool
+	curRulBool               bool
+	curDirect                string
 }
+
+func (e *py2Emitter) to(out *bytes.Buffer, indent string, args ...string) func([]pyemitpolicy.PyPart, error) {
+	return func(parts []pyemitpolicy.PyPart, err error) {
+		if e.err != nil {
+			return
+		}
+		if err != nil {
+			e.err = err
+			return
+		}
+		e.err = writePyPartsCtx(out, parts, indent, args...)
+	}
+}
+
+func (e *py2Emitter) put(indent string, args ...string) func([]pyemitpolicy.PyPart, error) {
+	return e.to(&e.out, indent, args...)
+}
+
+func (e *py2Emitter) strFn(b []byte, err error) string {
+	if e.err == nil && err != nil {
+		e.err = err
+	}
+	return string(b)
+}
+
+func (e *py2Emitter) ident(s string) string  { return e.strFn(pyemitpolicy.TryPyIdentBytes(s)) }
+func (e *py2Emitter) snake(s string) string  { return e.strFn(pyemitpolicy.TryPySnakeAscii(s)) }
+func (e *py2Emitter) pascal(s string) string { return e.strFn(pyemitpolicy.TryPyPascalAscii(s)) }
 
 func (e *py2Emitter) fresh(prefix string) string {
 	e.tmpSeq++
@@ -301,12 +252,9 @@ func (e *py2Emitter) fresh(prefix string) string {
 }
 
 func (e *py2Emitter) addExport(sym string) {
-	for _, x := range e.exports {
-		if x == sym {
-			return
-		}
+	if !slices.Contains(e.exports, sym) {
+		e.exports = append(e.exports, sym)
 	}
-	e.exports = append(e.exports, sym)
 }
 
 func (e *py2Emitter) emitAll() error {
@@ -317,17 +265,15 @@ func (e *py2Emitter) emitAll() error {
 	if len(decisions) > 0 && e.opt.Route != "" {
 		return fmt.Errorf("-route cannot be used with a file containing decision blocks")
 	}
-
-	// Collect all refrains reachable in the file.
 	e.collectRefrains(e.c.ir)
 	for _, d := range decisions {
 		e.collectRefrains(d.body)
 	}
-
 	e.emitHeader()
-	e.emitRuntimeHelpers()
 	e.emitWordSets(e.c.sets, "")
-
+	if e.err != nil {
+		return e.err
+	}
 	if len(decisions) == 0 {
 		u, err := e.emitUnit(e.fnBase, e.opt.Route, e.c.defaults, e.c.namedInputs, e.c.ir, nil)
 		if err != nil {
@@ -337,7 +283,10 @@ func (e *py2Emitter) emitAll() error {
 	} else {
 		seenFn := map[string]bool{}
 		for _, d := range decisions {
-			fn := py2Snake(d.name)
+			fn := e.snake(d.name)
+			if e.err != nil {
+				return fmt.Errorf("decision %s: %w", d.name, e.err)
+			}
 			if seenFn[fn] {
 				return fmt.Errorf("duplicate Python decision name %q", fn)
 			}
@@ -352,39 +301,35 @@ func (e *py2Emitter) emitAll() error {
 			e.units = append(e.units, u)
 		}
 	}
-
 	if err := e.emitRefrainDefs(); err != nil {
 		return err
 	}
-
 	if e.opt.RouteAdapter != "" {
 		if err := e.emitRouteAdapter(); err != nil {
 			return err
 		}
 	}
-
 	e.emitExports()
 	if e.opt.Stubs {
 		e.emitStubs()
 	}
-	return nil
+	return e.err
 }
 
 func (e *py2Emitter) collectRefrains(ir []*instruction) {
+	add := func(r *refrainDecl) {
+		if _, ok := e.refrains[r.name]; !ok {
+			e.refrains[r.name] = r
+			e.refOrder = append(e.refOrder, r.name)
+		}
+	}
 	for _, ins := range ir {
 		if ins.op == "refrain" && len(ins.matchRows) > 0 && ins.matchRows[0].refrain != nil {
-			r := ins.matchRows[0].refrain
-			if _, ok := e.refrains[r.name]; !ok {
-				e.refrains[r.name] = r
-				e.refOrder = append(e.refOrder, r.name)
-			}
+			add(ins.matchRows[0].refrain)
 		}
 		if ins.op == "_refrain" && len(ins.matchRows) > 0 && ins.matchRows[0].scope != nil {
 			for _, r := range ins.matchRows[0].scope.refrains {
-				if _, ok := e.refrains[r.name]; !ok {
-					e.refrains[r.name] = r
-					e.refOrder = append(e.refOrder, r.name)
-				}
+				add(r)
 			}
 		}
 		for _, row := range ins.matchRows {
@@ -399,303 +344,67 @@ func (e *py2Emitter) collectRefrains(ir []*instruction) {
 }
 
 func (e *py2Emitter) emitHeader() {
-	fmt.Fprintf(&e.out, "# Code generated by faric from Fari source %d. DO NOT EDIT.\n", e.c.version)
-	fmt.Fprintf(&e.out, "# Source SHA256: %s\n\n", e.shaHex)
-	e.out.WriteString("from __future__ import annotations\n\n")
-	if e.opt.RouteAdapter == "http" {
-		e.out.WriteString("import json\n")
-		e.out.WriteString("from http.server import BaseHTTPRequestHandler\n")
-		e.out.WriteString("from urllib.parse import parse_qs, urlsplit\n")
-	} else if e.opt.RouteAdapter == "wsgi" || e.opt.RouteAdapter == "asgi" {
-		e.out.WriteString("import json\n")
-		e.out.WriteString("from urllib.parse import parse_qs\n")
-	}
-	e.out.WriteString("from dataclasses import dataclass, field\n")
-	e.out.WriteString("from typing import Any, Callable, Final, Literal, Mapping, Sequence\n\n")
-
-	fmt.Fprintf(&e.out, "FARI_TARGET: Final[Literal[\"python\"]] = \"python\"\n")
-	fmt.Fprintf(&e.out, "FARI_VERSION: Final[int] = %d\n", e.c.version)
 	if e.opt.Package != "" {
-		fmt.Fprintf(&e.out, "FARI_PACKAGE: Final[str] = %s\n", py2Quote(e.opt.Package))
 		e.addExport("FARI_PACKAGE")
 	}
-	fmt.Fprintf(&e.out, "SOURCE_SHA256: Final[str] = %s\n\n", py2Quote(e.shaHex))
-
-	e.addExport("FARI_TARGET")
-	e.addExport("FARI_VERSION")
-	e.addExport("SOURCE_SHA256")
-	e.addExport("FariError")
-	e.addExport("FariValidationError")
-	e.addExport("FariRuntimeError")
-}
-
-func (e *py2Emitter) emitRuntimeHelpers() {
-	e.out.WriteString(`class FariError(Exception):
-    """Base error for Fari 1/2/3 Python libraries."""
-
-
-class FariValidationError(FariError):
-    """Raised when an input value violates a Fari symbol, integer, or ASCII constraint."""
-
-
-class FariRuntimeError(FariError):
-    """Raised on Fari expect/fail, overflow, underflow, division by zero, or route errors."""
-
-
-_F2_U64_MAX: Final[int] = 18446744073709551615
-`)
-	fmt.Fprintf(&e.out, "_F2_MAX_SYM: Final[int] = %d\n", e.maxSym)
-	fmt.Fprintf(&e.out, "_F2_MAX_FRAME: Final[int] = %d\n", e.maxFrame)
-	fmt.Fprintf(&e.out, "_F2_MAX_TEXT: Final[int] = %d\n\n", e.maxStr)
-
-	e.out.WriteString(`def _f2_check_word(w: Sequence[int], field_name: str = "input") -> tuple[int, ...]:
-    if isinstance(w, (str, bytes)):
-        raise FariValidationError(f"{field_name}: expected sequence of glyph ints, got {type(w).__name__}")
-    out: list[int] = []
-    for sym in w:
-        if isinstance(sym, bool) or not isinstance(sym, int) or sym < 0 or sym > _F2_MAX_SYM:
-            raise FariValidationError(f"{field_name}: symbol {sym!r} outside [0, {_F2_MAX_SYM}]")
-        out.append(sym)
-    if len(out) > _F2_MAX_FRAME:
-        raise FariValidationError(f"{field_name}: length {len(out)} exceeds {_F2_MAX_FRAME}")
-    return tuple(out)
-
-
-def _f2_check_u64(v: int, field_name: str = "input") -> int:
-    if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > _F2_U64_MAX:
-        raise FariValidationError(f"{field_name}: expected uint64, got {v!r}")
-    return v
-
-
-def _f2_check_bool(v: bool, field_name: str = "input") -> bool:
-    if not isinstance(v, bool):
-        raise FariValidationError(f"{field_name}: expected bool, got {type(v).__name__}")
-    return v
-
-
-def _f2_validate_text(s: str, field_name: str = "input") -> str:
-    if not isinstance(s, str):
-        raise FariValidationError(f"{field_name}: expected str, got {type(s).__name__}")
-    if len(s) > _F2_MAX_TEXT:
-        raise FariValidationError(f"{field_name}: string input exceeds {_F2_MAX_TEXT} ASCII bytes")
-    for ch in s:
-        code = ord(ch)
-        if code < 32 or code > 126:
-            raise FariValidationError(f"{field_name}: expected printable ASCII in string input")
-    return s
-
-
-def _f2_encode_u64(n: int) -> tuple[int, ...]:
-    n = _f2_check_u64(n, "uint64")
-    if n == 0:
-        return (0,)
-    nibbles: list[int] = []
-    while n > 0:
-        nibbles.append(n & 15)
-        n >>= 4
-    nibbles.reverse()
-    return tuple(nibbles)
-
-
-def _f2_decode_u64(w: tuple[int, ...]) -> int:
-    if len(w) == 0 or len(w) > 16 or (len(w) > 1 and w[0] == 0):
-        raise FariRuntimeError("expected canonical unsigned integer")
-    n = 0
-    for s in w:
-        if s < 0 or s > 15:
-            raise FariRuntimeError("expected canonical unsigned integer")
-        n = (n << 4) | s
-    return n
-
-
-def _f2_encode_text(s: str) -> tuple[int, ...]:
-    _f2_validate_text(s)
-    out: list[int] = []
-    for ch in s:
-        c = ord(ch)
-        out.append(c >> 4)
-        out.append(c & 15)
-    return tuple(out)
-
-
-def _f2_encode_ascii_raw(s: str) -> tuple[int, ...]:
-    out: list[int] = []
-    for ch in s:
-        c = ord(ch)
-        if c < 32 or c > 126:
-            c = ord("?")
-        out.append(c >> 4)
-        out.append(c & 15)
-    return tuple(out)
-
-
-def _f2_decode_text(w: tuple[int, ...]) -> str:
-    if len(w) % 2 != 0:
-        raise FariRuntimeError("expected printable ASCII")
-    chars: list[str] = []
-    for i in range(0, len(w), 2):
-        hi, lo = w[i], w[i + 1]
-        if hi < 0 or hi > 15 or lo < 0 or lo > 15:
-            raise FariRuntimeError("expected printable ASCII")
-        c = (hi << 4) | lo
-        if c < 32 or c > 126:
-            raise FariRuntimeError("expected printable ASCII")
-        chars.append(chr(c))
-    return "".join(chars)
-
-
-def _f2_encode_bool(b: bool) -> tuple[int, ...]:
-    return (1,) if b else (0,)
-
-
-def _f2_decode_bool(w: tuple[int, ...]) -> bool:
-    if w == (1,):
-        return True
-    if w == (0,):
-        return False
-    raise FariRuntimeError("expected boolean")
-
-
-def _f2_add(a: int, b: int) -> int:
-    r = a + b
-    if r > _F2_U64_MAX:
-        raise FariRuntimeError("integer overflow in plus")
-    return r
-
-
-def _f2_sub(a: int, b: int) -> int:
-    if a < b:
-        raise FariRuntimeError("integer underflow in minus")
-    return a - b
-
-
-def _f2_mul(a: int, b: int) -> int:
-    r = a * b
-    if r > _F2_U64_MAX:
-        raise FariRuntimeError("integer overflow in times")
-    return r
-
-
-def _f2_div(a: int, b: int) -> int:
-    if b == 0:
-        raise FariRuntimeError("division by zero")
-    return a // b
-
-
-def _f2_pct(p: int, total: int) -> int:
-    return (p * total) // 100
-
-
-def _f2_first_of(s: str) -> str:
-    parts = s.split(" ")
-    for p in parts:
-        if p:
-            return p
-    return ""
-
-
-def _f2_after(s: str) -> str:
-    parts = [p for p in s.split(" ") if p]
-    if len(parts) <= 1:
-        return ""
-    return " ".join(parts[1:])
-
-
-def _f2_count_of(s: str) -> int:
-    return sum(1 for p in s.split(" ") if p)
-
-
-def _f2_set_match(op: str, s: str, members: tuple[str, ...], member_set: frozenset[str]) -> bool:
-    if op == "in":
-        return s in member_set
-    if op == "any_in":
-        return any(tok in member_set for tok in s.split(" ") if tok)
-    if op == "all_in":
-        toks = [tok for tok in s.split(" ") if tok]
-        return len(toks) > 0 and all(tok in member_set for tok in toks)
-    if op == "none_in":
-        return all(tok not in member_set for tok in s.split(" ") if tok)
-    if op == "starts":
-        return any(s.startswith(m) for m in members)
-    if op == "ends":
-        return any(s.endswith(m) for m in members)
-    if op == "contains":
-        return any(m in s for m in members)
-    raise FariRuntimeError(f"unsupported set operator {op!r}")
-
-
-def _f2_best_of(
-    candidates: list[tuple[tuple[int, ...], int]],
-    highest: bool,
-    tiebreak: str,
-) -> tuple[int, ...]:
-    best_word, best_score = candidates[0]
-    tied = False
-    for w, sc in candidates[1:]:
-        better = sc > best_score if highest else sc < best_score
-        if better:
-            best_word, best_score = w, sc
-            tied = False
-        elif sc == best_score:
-            if tiebreak == "last":
-                best_word = w
-            elif tiebreak == "lexical":
-                if w < best_word:
-                    best_word = w
-            elif tiebreak == "fail":
-                tied = True
-    if tied and tiebreak == "fail":
-        raise FariRuntimeError("tie in best of")
-    return best_word
-
-
-`)
+	for _, sym := range []string{"FARI_TARGET", "FARI_VERSION", "SOURCE_SHA256", "FariError", "FariValidationError", "FariRuntimeError"} {
+		e.addExport(sym)
+	}
+	e.put("", e.shaHex, e.opt.Package)(pyemitpolicy.TryEmitPyPrelude(int32(e.c.version), e.opt.Package != "", e.opt.RouteAdapter, uint64(e.maxSym), uint64(e.maxFrame), uint64(e.maxStr)))
 }
 
 func (e *py2Emitter) emitWordSets(sets map[string]wordSet, prefix string) {
-	if len(sets) == 0 {
+	if len(sets) == 0 || e.err != nil {
 		return
 	}
 	names := make([]string, 0, len(sets))
 	for k := range sets {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
-		ws := sets[name]
-		tupName := "_F2_SET_TUP_" + prefix + py2Ident(name)
-		fsName := "_F2_SET_FS_" + prefix + py2Ident(name)
-		quoted := make([]string, len(ws.members))
-		for i, m := range ws.members {
-			quoted[i] = py2Quote(m)
+		id := e.ident(name)
+		tupName, fsName := "_F2_SET_TUP_"+prefix+id, "_F2_SET_FS_"+prefix+id
+		members := sets[name].members
+		e.put("", tupName)(pyemitpolicy.TryEmitPyWordSet(0, 0, uint64(len(members))))
+		for k, m := range members {
+			e.put("", m)(pyemitpolicy.TryEmitPyWordSet(1, uint64(k), uint64(len(members))))
 		}
-		tupLit := "()"
-		if len(quoted) == 1 {
-			tupLit = "(" + quoted[0] + ",)"
-		} else if len(quoted) > 1 {
-			tupLit = "(" + strings.Join(quoted, ", ") + ")"
-		}
-		fmt.Fprintf(&e.out, "%s: Final[tuple[str, ...]] = %s\n", tupName, tupLit)
-		fmt.Fprintf(&e.out, "%s: Final[frozenset[str]] = frozenset(%s)\n", fsName, tupName)
+		e.put("", tupName, fsName)(pyemitpolicy.TryEmitPyWordSet(2, 0, 0))
 	}
-	e.out.WriteByte('\n')
+	e.put("")(pyemitpolicy.TryEmitPyWordSet(3, 0, 0))
 }
 
-func (e *py2Emitter) setVarsFor(name string) (string, string) {
+func (e *py2Emitter) setVars(name string) (string, string) {
+	id := e.ident(name)
 	if e.localSets != nil {
-		if _, ok := e.localSets[name]; ok {
-			p := e.curLocalPrefix()
-			return "_F2_SET_TUP_" + p + py2Ident(name), "_F2_SET_FS_" + p + py2Ident(name)
+		if _, ok := e.localSets[name]; ok && len(e.units) > 0 {
+			p := e.units[len(e.units)-1].fnName + "_"
+			return "_F2_SET_TUP_" + p + id, "_F2_SET_FS_" + p + id
 		}
 	}
-	return "_F2_SET_TUP_" + py2Ident(name), "_F2_SET_FS_" + py2Ident(name)
+	return "_F2_SET_TUP_" + id, "_F2_SET_FS_" + id
 }
 
-func (e *py2Emitter) curLocalPrefix() string {
-	if len(e.units) > 0 {
-		return e.units[len(e.units)-1].fnName + "_"
+func (e *py2Emitter) emitUnitTypes(out *bytes.Buffer, u py2UnitMeta, isStub bool) {
+	if len(u.namedInputs) > 0 {
+		e.to(out, "", u.clsPrefix)(pyemitpolicy.TryEmitPyUnitSection(0, 0, 0, false, false, false, false))
+		for _, ni := range u.namedInputs {
+			tokStr := ""
+			if !isStub && ni.form == inputGlyph {
+				tokStr = py2TupleInts(ni.tokens)
+			}
+			e.to(out, "", e.snake(ni.name), ni.strDefault, tokStr)(pyemitpolicy.TryEmitPyUnitSection(1, uint8(ni.form), ni.numDefault, ni.boolDefault, isStub, false, false))
+		}
+		e.to(out, "", u.fnName, u.clsPrefix)(pyemitpolicy.TryEmitPyUnitSection(2, 0, 0, isStub, false, false, false))
 	}
-	return ""
+	if u.directRoute == "" {
+		e.to(out, "", u.clsPrefix)(pyemitpolicy.TryEmitPyUnitSection(3, 0, 0, u.hasRuling, u.rulingBool, u.hasRecourse, isStub))
+		for _, rf := range u.routes {
+			e.to(out, "", rf.field)(pyemitpolicy.TryEmitPyUnitSection(4, 0, 0, rf.isBool, isStub, false, false))
+		}
+		e.to(out, "")(pyemitpolicy.TryEmitPyUnitSection(5, 0, 0, isStub, false, false, false))
+	}
 }
 
 func (e *py2Emitter) emitUnit(fnName, route string, defaults []uint16, namedInputs []namedInput, ir []*instruction, localSets map[string]wordSet) (py2UnitMeta, error) {
@@ -716,13 +425,15 @@ func (e *py2Emitter) emitUnit(fnName, route string, defaults []uint16, namedInpu
 	}
 	var rfields []routeField
 	seenFields := map[string]string{}
-	fieldByPath := map[string]string{}
 	for _, path := range paths {
 		seg, ok := parseSingleSegRoute(path)
 		if !ok {
 			continue
 		}
-		field := py2Snake(seg)
+		field := e.snake(seg)
+		if e.err != nil {
+			return py2UnitMeta{}, fmt.Errorf("route %q: %w", path, e.err)
+		}
 		if field == "last" || field == "routes" || field == "ruling" || field == "value" || field == "reason" || field == "recourse" || field == "source_sha256" {
 			return py2UnitMeta{}, fmt.Errorf("route %q collides with reserved result field %q", path, field)
 		}
@@ -730,331 +441,179 @@ func (e *py2Emitter) emitUnit(fnName, route string, defaults []uint16, namedInpu
 			return py2UnitMeta{}, fmt.Errorf("route %q collides with %q on result field %q", path, prev, field)
 		}
 		seenFields[field] = path
-		fieldByPath[path] = field
 		rfields = append(rfields, routeField{path: path, varName: routes[path], field: field, isBool: boolRoutes[path]})
 	}
-	hasRuling, hasRecourse, _ := scanTier2Features(ir)
-
-	clsPrefix := py2Pascal(fnName)
+	hasRuling, hasRecourse, _, err := scanTier2Features(ir)
+	if err != nil {
+		return py2UnitMeta{}, err
+	}
+	clsPrefix := e.pascal(fnName)
 	meta := py2UnitMeta{
-		fnName:      fnName,
-		clsPrefix:   clsPrefix,
-		namedInputs: namedInputs,
-		defaults:    defaults,
-		routes:      rfields,
-		allPaths:    paths,
-		boolRoutes:  boolRoutes,
-		hasRuling:   hasRuling,
-		rulingBool:  rulingBool,
-		hasRecourse: hasRecourse,
-		directRoute: route,
+		fnName: fnName, clsPrefix: clsPrefix, namedInputs: namedInputs, defaults: defaults,
+		routes: rfields, allPaths: paths, boolRoutes: boolRoutes,
+		hasRuling: hasRuling, rulingBool: rulingBool, hasRecourse: hasRecourse, directRoute: route,
 	}
-
-	// Emit Input dataclass + default_<fn>_input() when namedInputs are present.
 	if len(namedInputs) > 0 {
-		inCls := clsPrefix + "Input"
-		defFn := "default_" + fnName + "_input"
-		e.addExport(inCls)
-		e.addExport(defFn)
-
-		fmt.Fprintf(&e.out, "@dataclass(frozen=True, slots=True)\nclass %s:\n", inCls)
-		for _, ni := range namedInputs {
-			fName := py2Snake(ni.name)
-			switch ni.form {
-			case inputGlyph:
-				fmt.Fprintf(&e.out, "    %s: tuple[int, ...] = %s\n", fName, py2TupleInts(ni.tokens))
-			case inputNum:
-				fmt.Fprintf(&e.out, "    %s: int = %d\n", fName, ni.numDefault)
-			case inputString:
-				fmt.Fprintf(&e.out, "    %s: str = %s\n", fName, py2Quote(ni.strDefault))
-			case inputBool:
-				bv := "False"
-				if ni.boolDefault {
-					bv = "True"
-				}
-				fmt.Fprintf(&e.out, "    %s: bool = %s\n", fName, bv)
-			}
-		}
-		e.out.WriteString("\n\n")
-		fmt.Fprintf(&e.out, "def %s() -> %s:\n    return %s()\n\n\n", defFn, inCls, inCls)
+		e.addExport(clsPrefix + "Input")
+		e.addExport("default_" + fnName + "_input")
 	}
-
-	// Emit Result dataclass when route == "".
-	retType := "str"
 	if route == "" {
-		resCls := clsPrefix + "Result"
-		retType = resCls
-		e.addExport(resCls)
-		fmt.Fprintf(&e.out, "@dataclass(frozen=True, slots=True)\nclass %s:\n", resCls)
-		e.out.WriteString("    last: tuple[int, ...] = ()\n")
-		e.out.WriteString("    routes: dict[str, str] = field(default_factory=dict)\n")
-		if hasRuling {
-			e.out.WriteString("    ruling: str = \"\"\n")
-			if rulingBool {
-				e.out.WriteString("    value: bool = False\n")
-			} else {
-				e.out.WriteString("    value: str = \"\"\n")
-			}
-			e.out.WriteString("    reason: str = \"\"\n")
-		}
-		if hasRecourse {
-			e.out.WriteString("    recourse: tuple[str, ...] = ()\n")
-		}
-		for _, rf := range rfields {
-			if rf.isBool {
-				fmt.Fprintf(&e.out, "    %s: bool = False\n", rf.field)
-			} else {
-				fmt.Fprintf(&e.out, "    %s: str = \"\"\n", rf.field)
-			}
-		}
-		e.out.WriteString("\n    @property\n    def source_sha256(self) -> str:\n        return SOURCE_SHA256\n\n\n")
-	} else if boolRoutes[route] {
-		retType = "bool"
+		e.addExport(clsPrefix + "Result")
 	}
-
 	e.addExport(fnName)
-	paramSig := fmt.Sprintf("input_tokens: Sequence[int] | None = None")
-	if len(namedInputs) > 0 {
-		paramSig = fmt.Sprintf("inp: %sInput | None = None", clsPrefix)
-	}
-	fmt.Fprintf(&e.out, "def %s(%s) -> %s:\n", fnName, paramSig, retType)
-	if len(namedInputs) > 0 {
-		fmt.Fprintf(&e.out, "    if inp is None:\n        inp = default_%s_input()\n", fnName)
-		for _, ni := range namedInputs {
-			vn := "v_" + py2Ident(ni.name)
-			fn := py2Snake(ni.name)
-			switch ni.form {
-			case inputGlyph:
-				fmt.Fprintf(&e.out, "    %s: tuple[int, ...] = _f2_check_word(inp.%s, %s)\n", vn, fn, py2Quote(ni.name))
-			case inputNum:
-				fmt.Fprintf(&e.out, "    %s: tuple[int, ...] = _f2_encode_u64(_f2_check_u64(inp.%s, %s))\n", vn, fn, py2Quote(ni.name))
-			case inputString:
-				fmt.Fprintf(&e.out, "    %s: tuple[int, ...] = _f2_encode_text(_f2_validate_text(inp.%s, %s))\n", vn, fn, py2Quote(ni.name))
-			case inputBool:
-				fmt.Fprintf(&e.out, "    %s: tuple[int, ...] = _f2_encode_bool(_f2_check_bool(inp.%s, %s))\n", vn, fn, py2Quote(ni.name))
-			}
-		}
-	} else {
-		fmt.Fprintf(&e.out, "    v_input: tuple[int, ...] = %s if input_tokens is None else _f2_check_word(input_tokens, \"input\")\n", py2TupleInts(defaults))
-	}
 
-	e.out.WriteString("    _last: tuple[int, ...] = ()\n")
-	e.out.WriteString("    _streams: dict[str, list[int]] = {}\n")
-	if len(paths) > 0 {
-		e.out.WriteString("    _routes: dict[str, str] = {}\n")
+	e.emitUnitTypes(&e.out, meta, false)
+	hasDirect, directBool := route != "", route != "" && boolRoutes[route]
+	defToks := ""
+	if len(namedInputs) == 0 {
+		defToks = py2TupleInts(defaults)
 	}
-	if hasRuling {
-		e.out.WriteString("    _ruling: str = \"\"\n")
-		if rulingBool {
-			e.out.WriteString("    _ruling_val: bool = False\n")
-		} else {
-			e.out.WriteString("    _ruling_val: str = \"\"\n")
-		}
-		e.out.WriteString("    _ruling_reason: str = \"\"\n")
+	e.put("", fnName, clsPrefix, defToks)(pyemitpolicy.TryEmitPyUnitSection(6, 0, 0, len(namedInputs) > 0, hasDirect, directBool, false))
+	for _, ni := range namedInputs {
+		e.put("", e.ident(ni.name), e.snake(ni.name), ni.name)(pyemitpolicy.TryEmitPyUnitSection(7, uint8(ni.form), 0, false, false, false, false))
 	}
-	if hasRecourse {
-		e.out.WriteString("    _recourse: list[str] = []\n")
-	}
+	e.put("")(pyemitpolicy.TryEmitPyUnitSection(8, 0, 0, len(paths) > 0, hasRuling, rulingBool, hasRecourse))
 
-	e.curRoutes = routes
-	e.curBoolRts = boolRoutes
-	e.curRulBool = rulingBool
-	e.curDirect = route
-
+	e.curRoutes, e.curBoolRts, e.curRulBool, e.curDirect = routes, boolRoutes, rulingBool, route
 	if err := e.emitSeq(ir, "    "); err != nil {
 		return py2UnitMeta{}, err
 	}
-
-	if route == "" {
-		var args []string
-		args = append(args, "last=_last")
-		if len(paths) > 0 {
-			args = append(args, "routes=_routes")
-		}
-		if hasRuling {
-			args = append(args, "ruling=_ruling", "value=_ruling_val", "reason=_ruling_reason")
-		}
-		if hasRecourse {
-			args = append(args, "recourse=tuple(_recourse)")
-		}
-		for _, rf := range rfields {
-			if rf.isBool {
-				args = append(args, fmt.Sprintf("%s=(_routes.get(%s) == \"true\")", rf.field, py2Quote(rf.path)))
-			} else {
-				args = append(args, fmt.Sprintf("%s=_routes.get(%s, \"\")", rf.field, py2Quote(rf.path)))
-			}
-		}
-		fmt.Fprintf(&e.out, "    return %sResult(%s)\n\n\n", clsPrefix, strings.Join(args, ", "))
-	} else {
-		fmt.Fprintf(&e.out, "    if %s not in _routes:\n        raise FariRuntimeError(%s)\n", py2Quote(route), py2Quote("missing route "+route))
-		if boolRoutes[route] {
-			fmt.Fprintf(&e.out, "    return _routes[%s] == \"true\"\n\n\n", py2Quote(route))
-		} else {
-			fmt.Fprintf(&e.out, "    return _routes[%s]\n\n\n", py2Quote(route))
-		}
-	}
-
 	if e.opt.Async {
-		asyncName := "async_" + fnName
-		e.addExport(asyncName)
-		argPass := "input_tokens"
-		if len(namedInputs) > 0 {
-			argPass = "inp"
-		}
-		fmt.Fprintf(&e.out, "async def %s(%s) -> %s:\n    return %s(%s)\n\n\n", asyncName, paramSig, retType, fnName, argPass)
+		e.addExport("async_" + fnName)
 	}
-
-	return meta, nil
+	recFlag := uint8(0)
+	if hasRecourse {
+		recFlag = 1
+	}
+	e.put("", clsPrefix, route)(pyemitpolicy.TryEmitPyUnitSection(9, recFlag, 0, hasDirect, directBool, len(paths) > 0, hasRuling))
+	if !hasDirect {
+		for _, rf := range rfields {
+			e.put("", rf.field, rf.path)(pyemitpolicy.TryEmitPyUnitSection(10, 0, 0, rf.isBool, false, false, false))
+		}
+	}
+	e.put("", fnName, clsPrefix)(pyemitpolicy.TryEmitPyUnitSection(11, 0, 0, hasDirect, len(namedInputs) > 0, directBool, e.opt.Async))
+	return meta, e.err
 }
 
 func (e *py2Emitter) emitSeq(ir []*instruction, baseIndent string) error {
 	indent := baseIndent
 	var stack []string
-	var bodyBufs []bytes.Buffer // for encore / recourse_tail
-	_ = bodyBufs
-
-	for idx := 0; idx < len(ir); idx++ {
-		ins := ir[idx]
+	for _, ins := range ir {
+		if e.err != nil {
+			return e.err
+		}
 		switch ins.op {
-		case "_decision", "_refrain", "decision", "refrain":
-			continue
+		case "_decision", "_refrain", "decision", "refrain", "_recourse", "_encore_guard":
 		case "rest":
-			fmt.Fprintf(&e.out, "%spass\n", indent)
-			continue
-		case "_recourse", "_encore_guard":
-			// Handled structurally via recourse_tail / encore.
-			continue
+			e.put(indent)(pyemitpolicy.TryEmitPyStmt(5, "", "", 0, 0, false, false))
 		case "memory", "recent", "remember":
 			return ins.err("Python libraries require stateless streams, unsupported operation %q", ins.op)
 		case "send":
-			if err := e.emitSend(ins, indent); err != nil {
-				return err
-			}
-		case "bind":
-			valExpr, err := e.emitWordExpr(ins.expr)
-			if err != nil {
-				return err
-			}
-			if ins.reason != nil {
-				recExpr, err := e.emitWordExpr(ins.reason)
-				if err != nil {
-					return err
-				}
-				fmt.Fprintf(&e.out, "%stry:\n%s    v_%s = %s\n%sexcept FariRuntimeError:\n%s    v_%s = %s\n",
-					indent, indent, py2Ident(ins.name), valExpr, indent, indent, py2Ident(ins.name), recExpr)
+			var p string
+			if ins.expr != nil {
+				p = e.expr(0, ins.expr)
+			} else if ins.copyName != "" {
+				p = "v_" + e.ident(ins.copyName)
 			} else {
-				fmt.Fprintf(&e.out, "%sv_%s = %s\n", indent, py2Ident(ins.name), valExpr)
+				p = py2TupleInts(ins.tokens)
 			}
+			e.put(indent, p, ins.who)(pyemitpolicy.TryEmitPyStmt(9, ins.name, ins.kind, 0, 0, false, false))
+		case "bind":
+			a0, a1 := e.expr(0, ins.expr), ""
+			if ins.reason != nil {
+				a1 = e.expr(0, ins.reason)
+			}
+			e.put(indent, a0, a1)(pyemitpolicy.TryEmitPyStmt(0, ins.name, "", 0, 0, ins.reason != nil, false))
 		case "if":
-			condStr, err := e.emitCondOrLegacy(ins)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(&e.out, "%sif %s:\n", indent, condStr)
+			e.put(indent, e.condOrLegacy(ins))(pyemitpolicy.TryEmitPyStmt(1, "", "", 0, 0, false, false))
 			stack = append(stack, "if")
 			indent += "    "
 		case "else":
 			if len(indent) >= 4 {
 				indent = indent[:len(indent)-4]
 			}
-			fmt.Fprintf(&e.out, "%selse:\n", indent)
+			e.put(indent)(pyemitpolicy.TryEmitPyStmt(2, "", "", 0, 0, false, false))
 			indent += "    "
 		case "repeat":
-			iv := e.fresh("rep")
-			fmt.Fprintf(&e.out, "%sfor %s in range(%d):\n", indent, iv, ins.count)
+			e.put(indent)(pyemitpolicy.TryEmitPyStmt(3, e.fresh("rep"), "", 0, uint64(ins.count), false, false))
 			stack = append(stack, "repeat")
 			indent += "    "
 		case "break":
-			fmt.Fprintf(&e.out, "%sbreak\n", indent)
+			e.put(indent)(pyemitpolicy.TryEmitPyStmt(4, "", "", 0, 0, false, false))
 		case "end":
 			if len(stack) > 0 {
-				kind := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				if len(indent) >= 4 {
 					indent = indent[:len(indent)-4]
 				}
-				if kind == "encore" {
-					// Closed inline by emitEncore.
-				}
 			}
 		case "expect":
-			condStr, err := e.emitCondOrLegacy(ins)
-			if err != nil {
-				return err
-			}
-			msgExpr := py2Quote(fmt.Sprintf("line %d: expect failed", ins.num))
+			a0, a1 := e.condOrLegacy(ins), ins.expectText
 			if ins.reason != nil {
-				rStr, err := e.emitTextExpr(ins.reason)
-				if err != nil {
-					return err
-				}
-				msgExpr = rStr
-			} else if ins.expectText != "" {
-				msgExpr = py2Quote(ins.expectText)
+				a1 = e.expr(2, ins.reason)
 			}
-			fmt.Fprintf(&e.out, "%sif not (%s):\n%s    raise FariRuntimeError(%s)\n", indent, condStr, indent, msgExpr)
+			e.put(indent, a0, a1)(pyemitpolicy.TryEmitPyStmt(7, "", "", uint64(ins.num), 0, ins.reason != nil, ins.reason == nil && ins.expectText != ""))
 		case "fail":
-			msgExpr := py2Quote(fmt.Sprintf("line %d: fail", ins.num))
+			a0, a1 := "", ""
 			if ins.expr != nil {
-				mStr, err := e.emitTextExpr(ins.expr)
-				if err != nil {
-					return err
-				}
-				msgExpr = mStr
+				a1 = e.expr(2, ins.expr)
 			}
 			if ins.cond != nil {
-				cs, err := e.emitCond(ins.cond)
-				if err != nil {
-					return err
-				}
-				fmt.Fprintf(&e.out, "%sif not (%s):\n%s    raise FariRuntimeError(%s)\n", indent, cs, indent, msgExpr)
-			} else {
-				fmt.Fprintf(&e.out, "%sraise FariRuntimeError(%s)\n", indent, msgExpr)
+				a0 = e.cond(ins.cond)
 			}
+			e.put(indent, a0, a1)(pyemitpolicy.TryEmitPyStmt(8, "", "", uint64(ins.num), 0, ins.cond != nil, ins.expr != nil))
 		case "ruling":
-			if err := e.emitRuling(ins, indent); err != nil {
-				return err
+			var a0, a1, a2 string
+			if ins.cond != nil {
+				a0 = e.cond(ins.cond)
 			}
+			isBool := ins.expr != nil && ins.expr.vkind == kindBool
+			if isBool {
+				a1 = e.expr(3, ins.expr)
+			} else if ins.expr != nil {
+				a1 = e.expr(2, ins.expr)
+			}
+			if ins.reason != nil {
+				a2 = e.expr(2, ins.reason)
+			}
+			e.put(indent, a0, a1, a2)(pyemitpolicy.TryEmitPyRuling(ins.kind, ins.cond != nil, ins.expr != nil, isBool, e.curRulBool, ins.reason != nil))
 		case "recourse_ladder":
-			if err := e.emitRecourseLadder(ins, indent); err != nil {
-				return err
+			ind := indent
+			if ins.cond != nil {
+				e.put(indent, e.cond(ins.cond))(pyemitpolicy.TryEmitPyRecourseLadder(0, ""))
+				ind += "    "
+			}
+			for _, item := range ins.matchCols {
+				e.put(ind, e.expr(2, item))(pyemitpolicy.TryEmitPyRecourseLadder(1, e.fresh("rc")))
 			}
 		case "serve":
-			if err := e.emitServe(ins, indent); err != nil {
-				return err
+			cs, isBool, tv := "", ins.expr != nil && ins.expr.vkind == kindBool, ""
+			if ins.cond != nil {
+				cs = e.cond(ins.cond)
 			}
+			if !isBool {
+				tv = e.fresh("rt")
+			}
+			e.put(indent, cs, ins.name)(pyemitpolicy.TryEmitPyStmt(12, ins.copyName, tv, uint64(ins.num), 0, ins.cond != nil, isBool))
 		case "return":
-			valExpr, err := e.emitWordExpr(ins.expr)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(&e.out, "%sreturn %s\n", indent, valExpr)
-		case "match_bind":
-			if err := e.emitMatchBind(ins, indent); err != nil {
-				return err
-			}
-		case "match_stmt":
-			if err := e.emitMatchStmt(ins, indent); err != nil {
+			e.put(indent, e.expr(0, ins.expr))(pyemitpolicy.TryEmitPyStmt(6, "", "", 0, 0, false, false))
+		case "match_bind", "match_stmt":
+			if err := e.emitMatch(ins, indent, ins.op == "match_stmt"); err != nil {
 				return err
 			}
 		case "recourse_tail":
 			if len(ins.matchRows) >= 2 {
 				ev := e.fresh("err")
-				fmt.Fprintf(&e.out, "%stry:\n", indent)
+				e.put(indent)(pyemitpolicy.TryEmitPyStmt(10, "", "", 0, 0, false, false))
 				if err := e.emitSeq(ins.matchRows[0].body, indent+"    "); err != nil {
 					return err
 				}
-				fmt.Fprintf(&e.out, "%sexcept FariRuntimeError as %s:\n", indent, ev)
 				rec := ins.matchRows[1]
-				if rec.errVar != "" {
-					fmt.Fprintf(&e.out, "%s    v_%s = _f2_encode_ascii_raw(str(%s))\n", indent, py2Ident(rec.errVar), ev)
-				}
+				e.put(indent)(pyemitpolicy.TryEmitPyStmt(11, rec.errVar, ev, 0, 0, len(rec.body) == 0, false))
 				if len(rec.body) > 0 {
 					if err := e.emitSeq(rec.body, indent+"    "); err != nil {
 						return err
 					}
-				} else {
-					fmt.Fprintf(&e.out, "%s    pass\n", indent)
 				}
 			} else if len(ins.matchRows) == 1 {
 				if err := e.emitSeq(ins.matchRows[0].body, indent); err != nil {
@@ -1069,7 +628,7 @@ func (e *py2Emitter) emitSeq(ir []*instruction, baseIndent string) error {
 			return ins.err("unsupported instruction %q in Python library target", ins.op)
 		}
 	}
-	return nil
+	return e.err
 }
 
 func (e *py2Emitter) emitEncore(ins *instruction, indent string) error {
@@ -1077,698 +636,273 @@ func (e *py2Emitter) emitEncore(ins *instruction, indent string) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	attempts := ins.count + 1
-	if attempts < 1 {
-		attempts = 1
-	}
-	iv := e.fresh("enc")
-	ev := e.fresh("err")
-	fmt.Fprintf(&e.out, "%sfor %s in range(%d):\n", indent, iv, attempts)
-	fmt.Fprintf(&e.out, "%s    try:\n", indent)
+	attempts := max(ins.count+1, 1)
+	iv, ev := e.fresh("enc"), e.fresh("err")
+	e.put(indent)(pyemitpolicy.TryEmitPyEncore(0, iv, ev, uint64(attempts), "", false, false))
 	if err := e.emitSeq(rows[0].body, indent+"        "); err != nil {
 		return err
 	}
-	fmt.Fprintf(&e.out, "%s        break\n", indent)
-	fmt.Fprintf(&e.out, "%s    except FariRuntimeError as %s:\n", indent, ev)
-	fmt.Fprintf(&e.out, "%s        if %s + 1 >= %d:\n", indent, iv, attempts)
-	if rec != nil {
-		if rec.errVar != "" {
-			fmt.Fprintf(&e.out, "%s            v_%s = _f2_encode_ascii_raw(str(%s))\n", indent, py2Ident(rec.errVar), ev)
-		}
-		if len(rec.body) > 0 {
-			if err := e.emitSeq(rec.body, indent+"            "); err != nil {
-				return err
-			}
-		} else {
-			fmt.Fprintf(&e.out, "%s            pass\n", indent)
-		}
-	} else {
-		fmt.Fprintf(&e.out, "%s            raise\n", indent)
+	hasRec, errVar, emptyBody := rec != nil, "", false
+	if hasRec {
+		errVar, emptyBody = rec.errVar, len(rec.body) == 0
 	}
-	return nil
+	e.put(indent)(pyemitpolicy.TryEmitPyEncore(1, iv, ev, uint64(attempts), errVar, hasRec, emptyBody))
+	if hasRec && !emptyBody {
+		return e.emitSeq(rec.body, indent+"            ")
+	}
+	return e.err
 }
 
-func (e *py2Emitter) emitSend(ins *instruction, indent string) error {
-	var payloadExpr string
-	if ins.expr != nil {
-		var err error
-		payloadExpr, err = e.emitWordExpr(ins.expr)
-		if err != nil {
-			return err
-		}
-	} else if ins.copyName != "" {
-		payloadExpr = "v_" + py2Ident(ins.copyName)
-	} else {
-		payloadExpr = py2TupleInts(ins.tokens)
+func (e *py2Emitter) emitMatch(ins *instruction, indent string, isStmt bool) error {
+	colVars := make([]string, len(ins.matchCols))
+	for i, col := range ins.matchCols {
+		cv := e.fresh("mc")
+		e.put(indent, e.expr(0, col))(pyemitpolicy.TryEmitPyMatch(0, 0, cv, "", "", "", false))
+		colVars[i] = cv
 	}
-	vn := "v_" + py2Ident(ins.name)
-	switch ins.kind {
-	case "part":
-		key := py2Quote(ins.who)
-		fmt.Fprintf(&e.out, "%s_p = %s\n", indent, payloadExpr)
-		fmt.Fprintf(&e.out, "%s_streams.setdefault(%s, []).extend(_p)\n", indent, key)
-		fmt.Fprintf(&e.out, "%s%s = _p\n", indent, vn)
-	case "end":
-		key := py2Quote(ins.who)
-		fmt.Fprintf(&e.out, "%s_acc = _streams.pop(%s, [])\n", indent, key)
-		fmt.Fprintf(&e.out, "%s_acc.extend(%s)\n", indent, payloadExpr)
-		fmt.Fprintf(&e.out, "%s%s = tuple(_acc)\n", indent, vn)
-		fmt.Fprintf(&e.out, "%s_last = %s\n", indent, vn)
-	case "cancel":
-		key := py2Quote(ins.who)
-		fmt.Fprintf(&e.out, "%s_streams.pop(%s, None)\n", indent, key)
-		fmt.Fprintf(&e.out, "%s%s = ()\n", indent, vn)
+	rows, recRow := splitMatchRecourse(ins.matchRows)
+	ind := indent
+	if recRow != nil {
+		ind += "    "
+	}
+	matched := e.fresh("mm")
+	e.put(indent)(pyemitpolicy.TryEmitPyMatch(1, 0, matched, "", "", "", recRow != nil))
+	rhs := func(r matchRow) string {
+		if r.failExpr != nil {
+			return e.expr(2, r.failExpr)
+		}
+		return e.expr(0, r.valExpr)
+	}
+	for _, row := range rows {
+		cs := e.matchRowCond(colVars, row.cells)
+		if isStmt {
+			e.put(ind, cs)(pyemitpolicy.TryEmitPyMatch(3, 0, matched, "", "", "", false))
+			if row.stmt != nil {
+				if err := e.emitSeq([]*instruction{row.stmt}, ind+"    "); err != nil {
+					return err
+				}
+			} else if len(row.body) > 0 {
+				if err := e.emitSeq(row.body, ind+"    "); err != nil {
+					return err
+				}
+			}
+		} else {
+			e.put(ind, cs, rhs(row))(pyemitpolicy.TryEmitPyMatch(2, 0, matched, ins.name, "", "", row.failExpr != nil))
+		}
+	}
+	e.put(ind)(pyemitpolicy.TryEmitPyMatch(4, uint64(ins.num), matched, "", "", "", false))
+	if recRow != nil {
+		if isStmt {
+			e.put(indent)(pyemitpolicy.TryEmitPyMatch(6, 0, "", "", e.fresh("err"), recRow.errVar, len(recRow.body) == 0))
+			if len(recRow.body) > 0 {
+				return e.emitSeq(recRow.body, indent+"    ")
+			}
+		} else {
+			e.put(indent, rhs(*recRow))(pyemitpolicy.TryEmitPyMatch(5, 0, "", ins.name, e.fresh("err"), recRow.errVar, recRow.failExpr != nil))
+		}
+	}
+	return e.err
+}
+
+func (e *py2Emitter) node(res pyemitpolicy.PyNodeResult, err error, args ...string) string {
+	if e.err != nil {
+		return ""
+	}
+	if err != nil {
+		e.err = err
+		return ""
+	}
+	if !res.Ok {
+		e.err = fmt.Errorf("%s", res.Err)
+		return ""
+	}
+	var out bytes.Buffer
+	if err := writePyPartsCtx(&out, res.Parts, "", args...); err != nil {
+		e.err = err
+		return ""
+	}
+	return out.String()
+}
+
+func (e *py2Emitter) exprList(want uint8, xs []*expr) string {
+	items := make([]string, len(xs))
+	for i, a := range xs {
+		items[i] = e.expr(want, a)
+	}
+	return strings.Join(items, ", ")
+}
+
+func (e *py2Emitter) expr(want uint8, x *expr) string {
+	if e.err != nil {
+		return ""
+	}
+	if x == nil {
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 254, "", "", 0, false, false, false)
+		return e.node(res, err)
+	}
+	switch x.kind {
+	case exprLit:
+		arg0, numV := "", x.numVal
+		if want == 2 && x.isStr {
+			arg0 = x.strVal
+		} else if !(want == 1 && x.isNum) && !(want == 3 && x.isBool) {
+			arg0 = py2TupleInts(litExprTokens(x))
+		}
+		if x.isBool && x.boolVal {
+			numV = 1
+		}
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 0, "", "", numV, x.isNum, x.isStr, x.isBool)
+		return e.node(res, err, arg0)
+	case exprIdent:
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 1, "", "", 0, false, false, false)
+		return e.node(res, err, e.ident(x.name))
+	case exprBin:
+		l, r := e.expr(1, x.left), e.expr(1, x.right)
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 2, x.op, "", 0, false, false, false)
+		return e.node(res, err, l, r)
+	case exprMinMax:
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 3, x.op, "", 0, false, false, false)
+		return e.node(res, err, e.exprList(1, x.args))
+	case exprFirstOf, exprAfter, exprCountOf, exprLower, exprTrim:
+		k := map[exprKind]uint8{exprFirstOf: 4, exprAfter: 5, exprCountOf: 6, exprLower: 7, exprTrim: 8}[x.kind]
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, k, "", "", 0, false, false, false)
+		return e.node(res, err, e.expr(2, x.left))
+	case exprPrefer:
+		if len(x.args) == 0 {
+			res, err := pyemitpolicy.TryEmitPyExprNode(want, 0, "", "", 0, false, false, false)
+			return e.node(res, err, "()")
+		}
+		if x.preferCond != nil && len(x.args) >= 2 {
+			res, err := pyemitpolicy.TryEmitPyExprNode(want, 9, "", "", 0, true, x.preferUnless, false)
+			return e.node(res, err, e.expr(0, x.args[0]), e.cond(x.preferCond), e.expr(0, x.args[1]))
+		}
+		cur := e.expr(0, x.args[len(x.args)-1])
+		if len(x.args) == 1 {
+			res, err := pyemitpolicy.TryEmitPyExprNode(want, 0, "", "", 0, false, false, false)
+			return e.node(res, err, cur)
+		}
+		for i := len(x.args) - 2; i >= 0; i-- {
+			w := uint8(0)
+			if i == 0 {
+				w = want
+			}
+			res, err := pyemitpolicy.TryEmitPyExprNode(w, 9, "", "", 0, false, false, false)
+			cur = e.node(res, err, e.expr(0, x.args[i]), cur)
+		}
+		return cur
+	case exprBestOf:
+		items := make([]string, len(x.args))
+		for i := range x.args {
+			items[i] = "(" + e.expr(0, x.args[i]) + ", " + e.expr(1, x.scores[i]) + ")"
+		}
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 10, x.op, x.tiebreak, 0, false, false, false)
+		return e.node(res, err, strings.Join(items, ", "))
+	case exprCall:
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 11, "", "", 0, x.isSelfCall || x.isRecCall, len(x.args) > 0, false)
+		return e.node(res, err, e.ident(x.name), e.exprList(0, x.args))
 	default:
-		fmt.Fprintf(&e.out, "%s%s = %s\n", indent, vn, payloadExpr)
-		fmt.Fprintf(&e.out, "%s_last = %s\n", indent, vn)
+		res, err := pyemitpolicy.TryEmitPyExprNode(want, 255, "", "", 0, false, false, false)
+		return e.node(res, err)
 	}
-	return nil
 }
 
-func (e *py2Emitter) emitRuling(ins *instruction, indent string) error {
-	ind := indent
-	if ins.cond != nil {
-		cs, err := e.emitCond(ins.cond)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&e.out, "%sif not (%s):\n", ind, cs)
-		ind += "    "
+func (e *py2Emitter) cond(c *cond) string {
+	if e.err != nil {
+		return ""
 	}
-	fmt.Fprintf(&e.out, "%sif _ruling != \"\":\n%s    raise FariRuntimeError(\"duplicate ruling\")\n", ind, ind)
-	var vv string
-	if ins.expr != nil && ins.expr.vkind == kindBool {
-		be, err := e.emitBoolExpr(ins.expr)
-		if err != nil {
-			return err
-		}
-		if e.curRulBool {
-			vv = be
-		} else {
-			vv = fmt.Sprintf("(\"true\" if (%s) else \"false\")", be)
-		}
-	} else if ins.expr == nil && e.curRulBool {
-		vv = "False"
-	} else if ins.expr == nil {
-		vv = "\"\""
-	} else {
-		var err error
-		vv, err = e.emitTextExpr(ins.expr)
-		if err != nil {
-			return err
-		}
+	if c == nil {
+		e.err = fmt.Errorf("missing condition")
+		return ""
 	}
-	rv := "\"\""
-	if ins.reason != nil {
-		var err error
-		rv, err = e.emitTextExpr(ins.reason)
-		if err != nil {
-			return err
+	switch c.kind {
+	case condCmp:
+		w := uint8(1)
+		if c.op == "==" || c.op == "!=" {
+			w = 0
 		}
+		res, err := pyemitpolicy.TryEmitPyCondNode(0, c.op)
+		return e.node(res, err, e.expr(w, c.left), e.expr(w, c.right))
+	case condBetween:
+		res, err := pyemitpolicy.TryEmitPyCondNode(1, "")
+		return e.node(res, err, e.expr(1, c.lo), e.expr(1, c.left), e.expr(1, c.hi))
+	case condSet:
+		tupV, fsV := e.setVars(c.setName)
+		res, err := pyemitpolicy.TryEmitPyCondNode(2, c.op)
+		return e.node(res, err, e.expr(2, c.left), tupV, fsV)
+	case condEmpty:
+		res, err := pyemitpolicy.TryEmitPyCondNode(3, "")
+		return e.node(res, err, e.expr(0, c.left))
+	case condNot:
+		res, err := pyemitpolicy.TryEmitPyCondNode(4, "")
+		return e.node(res, err, e.cond(c.a))
+	case condAnd, condOr:
+		k := uint8(5)
+		if c.kind == condOr {
+			k = 6
+		}
+		res, err := pyemitpolicy.TryEmitPyCondNode(k, "")
+		return e.node(res, err, e.cond(c.a), e.cond(c.b))
+	default:
+		res, err := pyemitpolicy.TryEmitPyCondNode(255, "")
+		return e.node(res, err)
 	}
-	fmt.Fprintf(&e.out, "%s_ruling = %s\n%s_ruling_val = %s\n%s_ruling_reason = %s\n", ind, py2Quote(ins.kind), ind, vv, ind, rv)
-	return nil
 }
 
-func (e *py2Emitter) emitRecourseLadder(ins *instruction, indent string) error {
-	ind := indent
-	if ins.cond != nil {
-		cs, err := e.emitCond(ins.cond)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&e.out, "%sif not (%s):\n", ind, cs)
-		ind += "    "
-	}
-	for _, item := range ins.matchCols {
-		tv, err := e.emitTextExpr(item)
-		if err != nil {
-			return err
-		}
-		tmp := e.fresh("rc")
-		fmt.Fprintf(&e.out, "%s%s = %s\n%sif %s == \"\":\n%s    raise FariRuntimeError(\"empty item in recourse ladder\")\n%s_recourse.append(%s)\n",
-			ind, tmp, tv, ind, tmp, ind, ind, tmp)
-	}
-	return nil
-}
-
-func (e *py2Emitter) emitServe(ins *instruction, indent string) error {
-	ind := indent
-	if ins.cond != nil {
-		cs, err := e.emitCond(ins.cond)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&e.out, "%sif not (%s):\n", ind, cs)
-		ind += "    "
-	}
-	fmt.Fprintf(&e.out, "%sif %s in _routes:\n%s    raise FariRuntimeError(%s)\n",
-		ind, py2Quote(ins.name), ind, py2Quote(fmt.Sprintf("line %d: duplicate route %s", ins.num, ins.name)))
-	vn := "v_" + py2Ident(ins.copyName)
-	if ins.expr != nil && ins.expr.vkind == kindBool {
-		fmt.Fprintf(&e.out, "%s_routes[%s] = \"true\" if _f2_decode_bool(%s) else \"false\"\n", ind, py2Quote(ins.name), vn)
-		return nil
-	}
-	tv := e.fresh("rt")
-	fmt.Fprintf(&e.out, "%sif len(%s) == 0:\n%s    raise FariRuntimeError(%s)\n",
-		ind, vn, ind, py2Quote(fmt.Sprintf("line %d: serve requires nonempty payload at %s", ins.num, ins.name)))
-	fmt.Fprintf(&e.out, "%s%s = _f2_decode_text(%s)\n%s_routes[%s] = %s\n", ind, tv, vn, ind, py2Quote(ins.name), tv)
-	return nil
-}
-
-func (e *py2Emitter) emitMatchBind(ins *instruction, indent string) error {
-	colVars := make([]string, len(ins.matchCols))
-	for i, col := range ins.matchCols {
-		cv := e.fresh("mc")
-		ce, err := e.emitWordExpr(col)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&e.out, "%s%s = %s\n", indent, cv, ce)
-		colVars[i] = cv
-	}
-	rows, recRow := splitMatchRecourse(ins.matchRows)
-	vn := "v_" + py2Ident(ins.name)
-	ind := indent
-	if recRow != nil {
-		fmt.Fprintf(&e.out, "%stry:\n", indent)
-		ind += "    "
-	}
-	matched := e.fresh("mm")
-	fmt.Fprintf(&e.out, "%s%s = False\n", ind, matched)
-	for _, row := range rows {
-		cond, err := e.emitMatchRowCond(colVars, ins.matchCols, row.cells)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&e.out, "%sif not %s and (%s):\n", ind, matched, cond)
-		if row.failExpr != nil {
-			fe, err := e.emitTextExpr(row.failExpr)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(&e.out, "%s    raise FariRuntimeError(%s)\n", ind, fe)
-		} else {
-			ve, err := e.emitWordExpr(row.valExpr)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(&e.out, "%s    %s = %s\n%s    %s = True\n", ind, vn, ve, ind, matched)
-		}
-	}
-	fmt.Fprintf(&e.out, "%sif not %s:\n%s    raise FariRuntimeError(%s)\n",
-		ind, matched, ind, py2Quote(fmt.Sprintf("line %d: no match row succeeded", ins.num)))
-
-	if recRow != nil {
-		ev := e.fresh("err")
-		fmt.Fprintf(&e.out, "%sexcept FariRuntimeError as %s:\n", indent, ev)
-		if recRow.errVar != "" {
-			fmt.Fprintf(&e.out, "%s    v_%s = _f2_encode_ascii_raw(str(%s))\n", indent, py2Ident(recRow.errVar), ev)
-		}
-		if recRow.failExpr != nil {
-			fe, err := e.emitTextExpr(recRow.failExpr)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(&e.out, "%s    raise FariRuntimeError(%s) from %s\n", indent, fe, ev)
-		} else {
-			ve, err := e.emitWordExpr(recRow.valExpr)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(&e.out, "%s    %s = %s\n", indent, vn, ve)
-		}
-	}
-	return nil
-}
-
-func (e *py2Emitter) emitMatchStmt(ins *instruction, indent string) error {
-	colVars := make([]string, len(ins.matchCols))
-	for i, col := range ins.matchCols {
-		cv := e.fresh("mc")
-		ce, err := e.emitWordExpr(col)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&e.out, "%s%s = %s\n", indent, cv, ce)
-		colVars[i] = cv
-	}
-	rows, recRow := splitMatchRecourse(ins.matchRows)
-	ind := indent
-	if recRow != nil {
-		fmt.Fprintf(&e.out, "%stry:\n", indent)
-		ind += "    "
-	}
-	matched := e.fresh("mm")
-	fmt.Fprintf(&e.out, "%s%s = False\n", ind, matched)
-	for _, row := range rows {
-		cond, err := e.emitMatchRowCond(colVars, ins.matchCols, row.cells)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&e.out, "%sif not %s and (%s):\n", ind, matched, cond)
-		fmt.Fprintf(&e.out, "%s    %s = True\n", ind, matched)
-		if row.stmt != nil {
-			if err := e.emitSeq([]*instruction{row.stmt}, ind+"    "); err != nil {
-				return err
-			}
-		} else if len(row.body) > 0 {
-			if err := e.emitSeq(row.body, ind+"    "); err != nil {
-				return err
-			}
-		}
-	}
-	fmt.Fprintf(&e.out, "%sif not %s:\n%s    raise FariRuntimeError(%s)\n",
-		ind, matched, ind, py2Quote(fmt.Sprintf("line %d: no match row succeeded", ins.num)))
-
-	if recRow != nil {
-		ev := e.fresh("err")
-		fmt.Fprintf(&e.out, "%sexcept FariRuntimeError as %s:\n", indent, ev)
-		if recRow.errVar != "" {
-			fmt.Fprintf(&e.out, "%s    v_%s = _f2_encode_ascii_raw(str(%s))\n", indent, py2Ident(recRow.errVar), ev)
-		}
-		if len(recRow.body) > 0 {
-			if err := e.emitSeq(recRow.body, indent+"    "); err != nil {
-				return err
-			}
-		} else {
-			fmt.Fprintf(&e.out, "%s    pass\n", indent)
-		}
-	}
-	return nil
-}
-
-func (e *py2Emitter) emitMatchRowCond(colVars []string, colExprs []*expr, cells []matchCell) (string, error) {
-	parts := make([]string, 0, len(cells))
+func (e *py2Emitter) matchRowCond(colVars []string, cells []matchCell) string {
+	var active []string
 	for i, cell := range cells {
 		if cell.kind == cellWild {
 			continue
 		}
-		colVar := colVars[i]
-		colExpr := colExprs[i]
-		var term string
+		var kind uint8
+		var a1, a2 string
 		switch cell.kind {
 		case cellEmpty:
-			term = fmt.Sprintf("(len(%s) == 0)", colVar)
+			kind = 1
 		case cellCmp:
+			kind = 2
+			w := uint8(1)
 			if cell.op == "==" || cell.op == "!=" {
-				rhs, err := e.emitWordExpr(cell.right)
-				if err != nil {
-					return "", err
-				}
-				term = fmt.Sprintf("(%s %s %s)", colVar, cell.op, rhs)
-			} else {
-				rhs, err := e.emitNumExpr(cell.right)
-				if err != nil {
-					return "", err
-				}
-				term = fmt.Sprintf("(_f2_decode_u64(%s) %s %s)", colVar, cell.op, rhs)
+				w = 0
 			}
+			a1 = e.expr(w, cell.right)
 		case cellBetween:
-			lo, err := e.emitNumExpr(cell.lo)
-			if err != nil {
-				return "", err
-			}
-			hi, err := e.emitNumExpr(cell.hi)
-			if err != nil {
-				return "", err
-			}
-			term = fmt.Sprintf("(%s <= _f2_decode_u64(%s) <= %s)", lo, colVar, hi)
+			kind, a1, a2 = 3, e.expr(1, cell.lo), e.expr(1, cell.hi)
 		case cellSet:
-			_ = colExpr
-			tupV, fsV := e.setVarsFor(cell.setName)
-			term = fmt.Sprintf("_f2_set_match(%s, _f2_decode_text(%s), %s, %s)", py2Quote(cell.op), colVar, tupV, fsV)
+			kind = 4
+			a1, a2 = e.setVars(cell.setName)
 		}
-		if cell.neg {
-			term = "(not " + term + ")"
-		}
-		parts = append(parts, term)
+		var buf bytes.Buffer
+		e.to(&buf, "", colVars[i], a1, a2)(pyemitpolicy.TryEmitPyMatchCell(kind, cell.op, cell.neg))
+		active = append(active, buf.String())
 	}
-	if len(parts) == 0 {
-		return "True", nil
+	if len(active) == 0 {
+		return "True"
 	}
-	return strings.Join(parts, " and "), nil
+	return strings.Join(active, " and ")
 }
 
-func (e *py2Emitter) emitCondOrLegacy(ins *instruction) (string, error) {
+func (e *py2Emitter) condOrLegacy(ins *instruction) string {
 	if ins.cond != nil {
-		return e.emitCond(ins.cond)
+		return e.cond(ins.cond)
 	}
-	lv := "v_" + py2Ident(ins.left)
-	rv := "v_" + py2Ident(ins.right)
-	return fmt.Sprintf("(%s %s %s)", lv, ins.test, rv), nil
-}
-
-func (e *py2Emitter) emitCond(c *cond) (string, error) {
-	switch c.kind {
-	case condCmp:
-		if c.op == "==" || c.op == "!=" {
-			l, err := e.emitWordExpr(c.left)
-			if err != nil {
-				return "", err
-			}
-			r, err := e.emitWordExpr(c.right)
-			if err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("(%s %s %s)", l, c.op, r), nil
-		}
-		l, err := e.emitNumExpr(c.left)
-		if err != nil {
-			return "", err
-		}
-		r, err := e.emitNumExpr(c.right)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("(%s %s %s)", l, c.op, r), nil
-	case condBetween:
-		lv, err := e.emitNumExpr(c.left)
-		if err != nil {
-			return "", err
-		}
-		lo, err := e.emitNumExpr(c.lo)
-		if err != nil {
-			return "", err
-		}
-		hi, err := e.emitNumExpr(c.hi)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("(%s <= %s <= %s)", lo, lv, hi), nil
-	case condSet:
-		sv, err := e.emitTextExpr(c.left)
-		if err != nil {
-			return "", err
-		}
-		tupV, fsV := e.setVarsFor(c.setName)
-		return fmt.Sprintf("_f2_set_match(%s, %s, %s, %s)", py2Quote(c.op), sv, tupV, fsV), nil
-	case condEmpty:
-		wv, err := e.emitWordExpr(c.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("(len(%s) == 0)", wv), nil
-	case condNot:
-		a, err := e.emitCond(c.a)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("(not (%s))", a), nil
-	case condAnd:
-		a, err := e.emitCond(c.a)
-		if err != nil {
-			return "", err
-		}
-		b, err := e.emitCond(c.b)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("((%s) and (%s))", a, b), nil
-	case condOr:
-		a, err := e.emitCond(c.a)
-		if err != nil {
-			return "", err
-		}
-		b, err := e.emitCond(c.b)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("((%s) or (%s))", a, b), nil
-	default:
-		return "", fmt.Errorf("unsupported condition kind %d in Python library target", c.kind)
-	}
-}
-
-func (e *py2Emitter) emitWordExpr(x *expr) (string, error) {
-	if x == nil {
-		return "()", nil
-	}
-	switch x.kind {
-	case exprLit:
-		return py2TupleInts(litExprTokens(x)), nil
-	case exprIdent:
-		return "v_" + py2Ident(x.name), nil
-	case exprBin:
-		n, err := e.emitNumExpr(x)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_encode_u64(%s)", n), nil
-	case exprMinMax:
-		n, err := e.emitNumExpr(x)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_encode_u64(%s)", n), nil
-	case exprFirstOf:
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_encode_ascii_raw(_f2_first_of(%s))", s), nil
-	case exprAfter:
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_encode_ascii_raw(_f2_after(%s))", s), nil
-	case exprCountOf:
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_encode_u64(_f2_count_of(%s))", s), nil
-	case exprLower:
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_encode_ascii_raw((%s).lower())", s), nil
-	case exprTrim:
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_encode_ascii_raw((%s).strip(\" \"))", s), nil
-	case exprPrefer:
-		if len(x.args) == 0 {
-			return "()", nil
-		}
-		if x.preferCond != nil && len(x.args) >= 2 {
-			cs, err := e.emitCond(x.preferCond)
-			if err != nil {
-				return "", err
-			}
-			a0, err := e.emitWordExpr(x.args[0])
-			if err != nil {
-				return "", err
-			}
-			a1, err := e.emitWordExpr(x.args[1])
-			if err != nil {
-				return "", err
-			}
-			if x.preferUnless {
-				return fmt.Sprintf("(%s if not (%s) else %s)", a0, cs, a1), nil
-			}
-			return fmt.Sprintf("(%s if (%s) else %s)", a0, cs, a1), nil
-		}
-		parts := make([]string, len(x.args))
-		for i, a := range x.args {
-			ae, err := e.emitWordExpr(a)
-			if err != nil {
-				return "", err
-			}
-			parts[i] = ae
-		}
-		// Pick first non-empty candidate.
-		exprStr := parts[len(parts)-1]
-		for i := len(parts) - 2; i >= 0; i-- {
-			exprStr = fmt.Sprintf("(%s or %s)", parts[i], exprStr)
-		}
-		return exprStr, nil
-	case exprBestOf:
-		pairs := make([]string, len(x.args))
-		for i := range x.args {
-			we, err := e.emitWordExpr(x.args[i])
-			if err != nil {
-				return "", err
-			}
-			se, err := e.emitNumExpr(x.scores[i])
-			if err != nil {
-				return "", err
-			}
-			pairs[i] = fmt.Sprintf("(%s, %s)", we, se)
-		}
-		hi := "True"
-		if x.op == "lowest" {
-			hi = "False"
-		}
-		tb := x.tiebreak
-		if tb == "" {
-			tb = "first"
-		}
-		return fmt.Sprintf("_f2_best_of([%s], %s, %s)", strings.Join(pairs, ", "), hi, py2Quote(tb)), nil
-	case exprCall:
-		args := make([]string, len(x.args))
-		for i, a := range x.args {
-			ae, err := e.emitWordExpr(a)
-			if err != nil {
-				return "", err
-			}
-			args[i] = ae
-		}
-		if x.isSelfCall || x.isRecCall {
-			args = append(args, "_depth + 1")
-		}
-		return fmt.Sprintf("_f2_ref_%s(%s)", py2Ident(x.name), strings.Join(args, ", ")), nil
-	default:
-		return "", fmt.Errorf("unsupported expression kind %d in Python library target", x.kind)
-	}
-}
-
-func (e *py2Emitter) emitNumExpr(x *expr) (string, error) {
-	if x == nil {
-		return "0", nil
-	}
-	switch x.kind {
-	case exprLit:
-		if x.isNum {
-			return strconv.FormatUint(x.numVal, 10), nil
-		}
-		return fmt.Sprintf("_f2_decode_u64(%s)", py2TupleInts(litExprTokens(x))), nil
-	case exprBin:
-		l, err := e.emitNumExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		r, err := e.emitNumExpr(x.right)
-		if err != nil {
-			return "", err
-		}
-		switch x.op {
-		case "plus":
-			return fmt.Sprintf("_f2_add(%s, %s)", l, r), nil
-		case "minus":
-			return fmt.Sprintf("_f2_sub(%s, %s)", l, r), nil
-		case "times":
-			return fmt.Sprintf("_f2_mul(%s, %s)", l, r), nil
-		case "divided by":
-			return fmt.Sprintf("_f2_div(%s, %s)", l, r), nil
-		case "percent of":
-			return fmt.Sprintf("_f2_pct(%s, %s)", l, r), nil
-		default:
-			return "", fmt.Errorf("unsupported binary operator %q", x.op)
-		}
-	case exprMinMax:
-		args := make([]string, len(x.args))
-		for i, a := range x.args {
-			ae, err := e.emitNumExpr(a)
-			if err != nil {
-				return "", err
-			}
-			args[i] = ae
-		}
-		return fmt.Sprintf("%s(%s)", x.op, strings.Join(args, ", ")), nil
-	case exprCountOf:
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_count_of(%s)", s), nil
-	default:
-		we, err := e.emitWordExpr(x)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_decode_u64(%s)", we), nil
-	}
-}
-
-func (e *py2Emitter) emitTextExpr(x *expr) (string, error) {
-	if x == nil {
-		return "\"\"", nil
-	}
-	if x.kind == exprLit && x.isStr {
-		return py2Quote(x.strVal), nil
-	}
-	if x.kind == exprFirstOf {
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_first_of(%s)", s), nil
-	}
-	if x.kind == exprAfter {
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("_f2_after(%s)", s), nil
-	}
-	if x.kind == exprLower {
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("(%s).lower()", s), nil
-	}
-	if x.kind == exprTrim {
-		s, err := e.emitTextExpr(x.left)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("(%s).strip(\" \")", s), nil
-	}
-	we, err := e.emitWordExpr(x)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("_f2_decode_text(%s)", we), nil
-}
-
-func (e *py2Emitter) emitBoolExpr(x *expr) (string, error) {
-	if x == nil {
-		return "False", nil
-	}
-	if x.kind == exprLit && x.isBool {
-		if x.boolVal {
-			return "True", nil
-		}
-		return "False", nil
-	}
-	we, err := e.emitWordExpr(x)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("_f2_decode_bool(%s)", we), nil
+	return fmt.Sprintf("(v_%s %s v_%s)", e.ident(ins.left), ins.test, e.ident(ins.right))
 }
 
 func (e *py2Emitter) emitRefrainDefs() error {
 	for _, name := range e.refOrder {
 		r := e.refrains[name]
-		params := make([]string, len(r.params))
+		e.put("", e.ident(r.name))(pyemitpolicy.TryEmitPyRefrainSection(0, r.recursive, false, int64(r.depth)))
 		for i, p := range r.params {
-			params[i] = fmt.Sprintf("v_%s: tuple[int, ...]", py2Ident(p))
+			e.put("", e.ident(p))(pyemitpolicy.TryEmitPyRefrainSection(1, r.recursive, i > 0, int64(r.depth)))
 		}
-		if r.recursive {
-			params = append(params, "_depth: int = 0")
-		}
-		fmt.Fprintf(&e.out, "def _f2_ref_%s(%s) -> tuple[int, ...]:\n", py2Ident(r.name), strings.Join(params, ", "))
-		if r.recursive {
-			maxD := r.depth
-			if maxD <= 0 {
-				maxD = 16
-			}
-			fmt.Fprintf(&e.out, "    if _depth > %d:\n        raise FariRuntimeError(\"refrain depth exceeded\")\n", maxD)
-		}
-		e.out.WriteString("    _last: tuple[int, ...] = ()\n    _streams: dict[str, list[int]] = {}\n")
+		e.put("")(pyemitpolicy.TryEmitPyRefrainSection(2, r.recursive, len(r.params) > 0, int64(r.depth)))
 		if err := e.emitSeq(r.body, "    "); err != nil {
 			return err
 		}
 		e.out.WriteString("    return _last\n\n\n")
 	}
-	return nil
+	return e.err
 }
 
 func (e *py2Emitter) emitRouteAdapter() error {
@@ -1779,320 +913,50 @@ func (e *py2Emitter) emitRouteAdapter() error {
 	if u.directRoute != "" {
 		return fmt.Errorf("-route-adapter cannot be combined with -route")
 	}
-	e.emitInputFromQueryHelper(u)
-
-	switch e.opt.RouteAdapter {
-	case "wsgi":
-		e.addExport("make_wsgi_app")
-		e.addExport("wsgi_app")
-		fmt.Fprintf(&e.out, `def make_wsgi_app(
-    input_builder: Callable[[Mapping[str, Any]], Any] | None = None,
-) -> Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]:
-    def _app(environ: Mapping[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
-        path = str(environ.get("PATH_INFO", "/") or "/")
-        qs = parse_qs(str(environ.get("QUERY_STRING", "")), keep_blank_values=True)
-        try:
-            inp = input_builder(environ) if input_builder is not None else _f2_input_from_query(qs)
-            res = %s(inp)
-        except FariError as exc:
-            body = str(exc).encode("utf-8")
-            start_response(
-                "400 Bad Request",
-                [
-                    ("Content-Type", "text/plain; charset=utf-8"),
-                    ("Content-Length", str(len(body))),
-                    ("X-Fari-Source-SHA256", SOURCE_SHA256),
-                ],
-            )
-            return [body]
-        if path in res.routes:
-            body = res.routes[path].encode("utf-8")
-            start_response(
-                "200 OK",
-                [
-                    ("Content-Type", "text/plain; charset=utf-8"),
-                    ("Content-Length", str(len(body))),
-                    ("X-Fari-Source-SHA256", SOURCE_SHA256),
-                ],
-            )
-            return [body]
-        body = b"not found"
-        start_response(
-            "404 Not Found",
-            [
-                ("Content-Type", "text/plain; charset=utf-8"),
-                ("Content-Length", str(len(body))),
-                ("X-Fari-Source-SHA256", SOURCE_SHA256),
-            ],
-        )
-        return [body]
-
-    return _app
-
-
-wsgi_app = make_wsgi_app()
-
-
-`, u.fnName)
-
-	case "asgi":
-		e.addExport("make_asgi_app")
-		e.addExport("asgi_app")
-		fmt.Fprintf(&e.out, `def make_asgi_app(
-    input_builder: Callable[[Mapping[str, Any]], Any] | None = None,
-) -> Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]:
-    async def _app(scope: Mapping[str, Any], receive: Callable[..., Any], send: Callable[..., Any]) -> None:
-        if scope.get("type") != "http":
-            raise FariRuntimeError(f"unsupported ASGI scope type {scope.get('type')!r}")
-        path = str(scope.get("path", "/") or "/")
-        raw_qs = scope.get("query_string", b"")
-        try:
-            if isinstance(raw_qs, bytes):
-                try:
-                    qs_str = raw_qs.decode("utf-8", errors="strict")
-                except UnicodeDecodeError as exc:
-                    raise FariValidationError("invalid UTF-8 query string") from exc
-            else:
-                qs_str = str(raw_qs)
-            qs = parse_qs(qs_str, keep_blank_values=True)
-            inp = input_builder(scope) if input_builder is not None else _f2_input_from_query(qs)
-            res = %s(inp)
-        except FariError as exc:
-            body = str(exc).encode("utf-8")
-            await send({
-                "type": "http.response.start",
-                "status": 400,
-                "headers": [
-                    (b"content-type", b"text/plain; charset=utf-8"),
-                    (b"content-length", str(len(body)).encode("ascii")),
-                    (b"x-fari-source-sha256", SOURCE_SHA256.encode("ascii")),
-                ],
-            })
-            await send({"type": "http.response.body", "body": body, "more_body": False})
-            return
-        if path in res.routes:
-            body = res.routes[path].encode("utf-8")
-            status = 200
-        else:
-            body = b"not found"
-            status = 404
-        await send({
-            "type": "http.response.start",
-            "status": status,
-            "headers": [
-                (b"content-type", b"text/plain; charset=utf-8"),
-                (b"content-length", str(len(body)).encode("ascii")),
-                (b"x-fari-source-sha256", SOURCE_SHA256.encode("ascii")),
-            ],
-        })
-        await send({"type": "http.response.body", "body": body, "more_body": False})
-
-    return _app
-
-
-asgi_app = make_asgi_app()
-
-
-`, u.fnName)
-
-	case "http":
-		e.addExport("make_http_handler")
-		e.addExport("FariHTTPRequestHandler")
-		fmt.Fprintf(&e.out, `def make_http_handler(
-    input_builder: Callable[[BaseHTTPRequestHandler], Any] | None = None,
-) -> type[BaseHTTPRequestHandler]:
-    class _Handler(BaseHTTPRequestHandler):
-        def _dispatch(self) -> None:
-            parsed = urlsplit(self.path)
-            path = parsed.path or "/"
-            qs = parse_qs(parsed.query, keep_blank_values=True)
-            try:
-                inp = input_builder(self) if input_builder is not None else _f2_input_from_query(qs)
-                res = %s(inp)
-            except FariError as exc:
-                self._write_response(400, str(exc).encode("utf-8"))
-                return
-            if path in res.routes:
-                self._write_response(200, res.routes[path].encode("utf-8"))
-            else:
-                self._write_response(404, b"not found")
-
-        def _write_response(self, status: int, body: bytes) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Fari-Source-SHA256", SOURCE_SHA256)
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self) -> None:
-            self._dispatch()
-
-        def do_POST(self) -> None:
-            self._dispatch()
-
-        def log_message(self, format: str, *args: Any) -> None:
-            return None
-
-    return _Handler
-
-
-FariHTTPRequestHandler = make_http_handler()
-
-
-`, u.fnName)
+	for _, sym := range map[string][]string{
+		"wsgi": {"make_wsgi_app", "wsgi_app"},
+		"asgi": {"make_asgi_app", "asgi_app"},
+		"http": {"make_http_handler", "FariHTTPRequestHandler"},
+	}[e.opt.RouteAdapter] {
+		e.addExport(sym)
 	}
-	return nil
-}
-
-func (e *py2Emitter) emitInputFromQueryHelper(u py2UnitMeta) {
 	if len(u.namedInputs) == 0 {
-		e.out.WriteString(`def _f2_input_from_query(qs: Mapping[str, list[str]]) -> tuple[int, ...] | None:
-    vals = qs.get("input")
-    if not vals or not vals[0]:
-        return None
-    raw = vals[0].strip()
-    if raw.startswith("["):
-        try:
-            parsed = json.loads(raw)
-        except (ValueError, TypeError) as exc:
-            raise FariValidationError(f"input: invalid JSON glyph array {raw!r}") from exc
-        if not isinstance(parsed, list):
-            raise FariValidationError(f"input: expected JSON array of ints, got {type(parsed).__name__}")
-        return _f2_check_word(parsed, "input")
-    try:
-        items = [int(x) for x in raw.split(",") if x.strip()]
-    except ValueError as exc:
-        raise FariValidationError(f"input: invalid glyph list {raw!r}") from exc
-    return _f2_check_word(items, "input")
-
-
-`)
-		return
-	}
-	fmt.Fprintf(&e.out, "def _f2_input_from_query(qs: Mapping[str, list[str]]) -> %sInput:\n", u.clsPrefix)
-	fmt.Fprintf(&e.out, "    base = default_%s_input()\n", u.fnName)
-	e.out.WriteString("    kwargs: dict[str, Any] = {\n")
-	for _, ni := range u.namedInputs {
-		fn := py2Snake(ni.name)
-		fmt.Fprintf(&e.out, "        %s: base.%s,\n", py2Quote(fn), fn)
-	}
-	e.out.WriteString("    }\n")
-	for _, ni := range u.namedInputs {
-		fn := py2Snake(ni.name)
-		fmt.Fprintf(&e.out, "    if %s in qs and qs[%s]:\n        _raw = qs[%s][0]\n", py2Quote(ni.name), py2Quote(ni.name), py2Quote(ni.name))
-		switch ni.form {
-		case inputNum:
-			fmt.Fprintf(&e.out, "        try:\n            kwargs[%s] = int(_raw)\n        except ValueError as exc:\n            raise FariValidationError(f\"%s: invalid int {_raw!r}\") from exc\n", py2Quote(fn), ni.name)
-		case inputString:
-			fmt.Fprintf(&e.out, "        kwargs[%s] = _raw\n", py2Quote(fn))
-		case inputBool:
-			fmt.Fprintf(&e.out, "        if _raw.lower() in (\"1\", \"true\", \"yes\"):\n            kwargs[%s] = True\n        elif _raw.lower() in (\"0\", \"false\", \"no\"):\n            kwargs[%s] = False\n        else:\n            raise FariValidationError(f\"%s: invalid bool {_raw!r}\")\n", py2Quote(fn), py2Quote(fn), ni.name)
-		case inputGlyph:
-			fmt.Fprintf(&e.out, "        _trimmed = _raw.strip()\n        if _trimmed.startswith(\"[\"):\n            try:\n                _parsed = json.loads(_trimmed)\n            except (ValueError, TypeError) as exc:\n                raise FariValidationError(f\"%s: invalid JSON glyph array {_raw!r}\") from exc\n            if not isinstance(_parsed, list):\n                raise FariValidationError(f\"%s: expected JSON array of ints\")\n            kwargs[%s] = _f2_check_word(_parsed, %s)\n        else:\n            try:\n                kwargs[%s] = _f2_check_word([int(x) for x in _trimmed.split(\",\") if x.strip()], %s)\n            except ValueError as exc:\n                raise FariValidationError(f\"%s: invalid glyph list {_raw!r}\") from exc\n",
-				ni.name, ni.name, py2Quote(fn), py2Quote(ni.name), py2Quote(fn), py2Quote(ni.name), ni.name)
+		e.put("")(pyemitpolicy.TryEmitPyQuerySection(0, 0))
+	} else {
+		e.put("", u.clsPrefix, u.fnName)(pyemitpolicy.TryEmitPyQuerySection(1, 0))
+		snakes := make([]string, len(u.namedInputs))
+		for i, ni := range u.namedInputs {
+			snakes[i] = e.snake(ni.name)
+			e.put("", snakes[i])(pyemitpolicy.TryEmitPyQuerySection(2, 0))
 		}
+		e.put("")(pyemitpolicy.TryEmitPyQuerySection(3, 0))
+		for i, ni := range u.namedInputs {
+			e.put("", ni.name, snakes[i])(pyemitpolicy.TryEmitPyQuerySection(4, uint8(ni.form)))
+		}
+		e.put("", u.clsPrefix)(pyemitpolicy.TryEmitPyQuerySection(5, 0))
 	}
-	fmt.Fprintf(&e.out, "    return %sInput(**kwargs)\n\n\n", u.clsPrefix)
+	e.put("", u.fnName)(pyemitpolicy.TryEmitPyRouteAdapterBody(e.opt.RouteAdapter))
+	return e.err
 }
 
 func (e *py2Emitter) emitExports() {
-	e.out.WriteString("__all__: Final[tuple[str, ...]] = (\n")
+	e.put("")(pyemitpolicy.TryEmitPyExportSection(0))
 	for _, sym := range e.exports {
-		fmt.Fprintf(&e.out, "    %s,\n", py2Quote(sym))
+		e.put("", sym)(pyemitpolicy.TryEmitPyExportSection(1))
 	}
-	e.out.WriteString(")\n")
+	e.put("")(pyemitpolicy.TryEmitPyExportSection(2))
 }
 
 func (e *py2Emitter) emitStubs() {
-	w := &e.stubs
-	fmt.Fprintf(w, "# Type stubs generated by faric from Fari source %d. DO NOT EDIT.\n", e.c.version)
-	fmt.Fprintf(w, "# Source SHA256: %s\n\n", e.shaHex)
-	w.WriteString("from __future__ import annotations\n\n")
-	if e.opt.RouteAdapter == "http" {
-		w.WriteString("from http.server import BaseHTTPRequestHandler\n")
+	e.to(&e.stubs, "", e.shaHex)(pyemitpolicy.TryEmitPyStubsFrame(0, int32(e.c.version), e.opt.Package != "", e.opt.RouteAdapter))
+	asyncFlag := uint8(0)
+	if e.opt.Async {
+		asyncFlag = 1
 	}
-	w.WriteString("from dataclasses import dataclass\n")
-	w.WriteString("from typing import Any, Callable, Final, Literal, Mapping, Sequence\n\n")
-	w.WriteString("FARI_TARGET: Final[Literal[\"python\"]]\n")
-	w.WriteString("FARI_VERSION: Final[int]\n")
-	if e.opt.Package != "" {
-		w.WriteString("FARI_PACKAGE: Final[str]\n")
-	}
-	w.WriteString("SOURCE_SHA256: Final[str]\n\n")
-	w.WriteString("class FariError(Exception): ...\n")
-	w.WriteString("class FariValidationError(FariError): ...\n")
-	w.WriteString("class FariRuntimeError(FariError): ...\n\n")
-
 	for _, u := range e.units {
-		if len(u.namedInputs) > 0 {
-			fmt.Fprintf(w, "@dataclass(frozen=True, slots=True)\nclass %sInput:\n", u.clsPrefix)
-			for _, ni := range u.namedInputs {
-				fn := py2Snake(ni.name)
-				switch ni.form {
-				case inputGlyph:
-					fmt.Fprintf(w, "    %s: tuple[int, ...] = ...\n", fn)
-				case inputNum:
-					fmt.Fprintf(w, "    %s: int = ...\n", fn)
-				case inputString:
-					fmt.Fprintf(w, "    %s: str = ...\n", fn)
-				case inputBool:
-					fmt.Fprintf(w, "    %s: bool = ...\n", fn)
-				}
-			}
-			fmt.Fprintf(w, "\ndef default_%s_input() -> %sInput: ...\n\n", u.fnName, u.clsPrefix)
-		}
-		retTy := "str"
-		if u.directRoute == "" {
-			retTy = u.clsPrefix + "Result"
-			fmt.Fprintf(w, "@dataclass(frozen=True, slots=True)\nclass %s:\n", retTy)
-			w.WriteString("    last: tuple[int, ...] = ...\n    routes: dict[str, str] = ...\n")
-			if u.hasRuling {
-				w.WriteString("    ruling: str = ...\n")
-				if u.rulingBool {
-					w.WriteString("    value: bool = ...\n")
-				} else {
-					w.WriteString("    value: str = ...\n")
-				}
-				w.WriteString("    reason: str = ...\n")
-			}
-			if u.hasRecourse {
-				w.WriteString("    recourse: tuple[str, ...] = ...\n")
-			}
-			for _, rf := range u.routes {
-				if rf.isBool {
-					fmt.Fprintf(w, "    %s: bool = ...\n", rf.field)
-				} else {
-					fmt.Fprintf(w, "    %s: str = ...\n", rf.field)
-				}
-			}
-			w.WriteString("    @property\n    def source_sha256(self) -> str: ...\n\n")
-		} else if u.boolRoutes[u.directRoute] {
-			retTy = "bool"
-		}
-		if len(u.namedInputs) > 0 {
-			fmt.Fprintf(w, "def %s(inp: %sInput | None = ...) -> %s: ...\n", u.fnName, u.clsPrefix, retTy)
-			if e.opt.Async {
-				fmt.Fprintf(w, "async def async_%s(inp: %sInput | None = ...) -> %s: ...\n", u.fnName, u.clsPrefix, retTy)
-			}
-		} else {
-			fmt.Fprintf(w, "def %s(input_tokens: Sequence[int] | None = ...) -> %s: ...\n", u.fnName, retTy)
-			if e.opt.Async {
-				fmt.Fprintf(w, "async def async_%s(input_tokens: Sequence[int] | None = ...) -> %s: ...\n", u.fnName, retTy)
-			}
-		}
+		e.emitUnitTypes(&e.stubs, u, true)
+		hasDirect := u.directRoute != ""
+		e.to(&e.stubs, "", u.fnName, u.clsPrefix, "")(pyemitpolicy.TryEmitPyUnitSection(6, asyncFlag, 0, len(u.namedInputs) > 0, hasDirect, hasDirect && u.boolRoutes[u.directRoute], true))
 	}
-
-	switch e.opt.RouteAdapter {
-	case "wsgi":
-		w.WriteString("\ndef make_wsgi_app(input_builder: Callable[[Mapping[str, Any]], Any] | None = ...) -> Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]: ...\n")
-		w.WriteString("wsgi_app: Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]\n")
-	case "asgi":
-		w.WriteString("\ndef make_asgi_app(input_builder: Callable[[Mapping[str, Any]], Any] | None = ...) -> Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]: ...\n")
-		w.WriteString("asgi_app: Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]\n")
-	case "http":
-		w.WriteString("\ndef make_http_handler(input_builder: Callable[[BaseHTTPRequestHandler], Any] | None = ...) -> type[BaseHTTPRequestHandler]: ...\n")
-		w.WriteString("FariHTTPRequestHandler: type[BaseHTTPRequestHandler]\n")
-	}
-	w.WriteString("\n__all__: Final[tuple[str, ...]]\n")
+	e.to(&e.stubs, "")(pyemitpolicy.TryEmitPyStubsFrame(1, int32(e.c.version), e.opt.Package != "", e.opt.RouteAdapter))
 }

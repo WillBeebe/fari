@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/goemitpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/fari5"
 	"github.com/WillBeebe/fari/wire/limits"
@@ -268,43 +269,31 @@ func (g *libraryEmitter) writeFail(b *bytes.Buffer, depth int, message string) {
 	b.WriteString(")\n")
 }
 
-func (g *libraryEmitter) writeInlineCmp(b *bytes.Buffer, lw, rw libraryWord, wantEq bool) bool {
-	var dynExpr string
-	var lit []uint16
+func (g *libraryEmitter) writeInlineCmp(b *bytes.Buffer, lw, rw libraryWord, wantEq bool) {
+	isDynLit, dynExpr := false, ""
+	var nToks uint64
+	var tok0 uint16
 	switch {
 	case lw.expr != "" && rw.expr == "":
-		dynExpr, lit = lw.expr, rw.literal
+		isDynLit, dynExpr, nToks = true, lw.expr, uint64(len(rw.literal))
+		if nToks == 1 {
+			tok0 = rw.literal[0]
+		}
 	case lw.expr == "" && rw.expr != "":
-		dynExpr, lit = rw.expr, lw.literal
-	default:
-		return false
-	}
-	if len(lit) == 0 {
-		b.WriteString("len(")
-		b.WriteString(dynExpr)
-		if wantEq {
-			b.WriteString(") == 0")
-		} else {
-			b.WriteString(") != 0")
+		isDynLit, dynExpr, nToks = true, rw.expr, uint64(len(lw.literal))
+		if nToks == 1 {
+			tok0 = lw.literal[0]
 		}
-		return true
 	}
-	if len(lit) == 1 {
-		b.WriteString("len(")
-		b.WriteString(dynExpr)
-		if wantEq {
-			b.WriteString(") == 1 && ")
-			b.WriteString(dynExpr)
-			b.WriteString("[0] == ")
-		} else {
-			b.WriteString(") != 1 || ")
-			b.WriteString(dynExpr)
-			b.WriteString("[0] != ")
-		}
-		b.WriteString(strconv.Itoa(int(lit[0])))
-		return true
+	a0, a1 := dynExpr, ""
+	if !isDynLit || nToks >= 2 {
+		a0, a1 = g.wordCode(lw), g.wordCode(rw)
 	}
-	return false
+	res := goemitpolicy.EmitGo1InlineCmp(wantEq, isDynLit, nToks, tok0)
+	if res.F0 {
+		g.slices = true
+	}
+	writeGoPartsBuf(b, 0, res.F1, a0, a1)
 }
 
 func (g *libraryEmitter) markRouteUsed(path string) {
@@ -323,33 +312,16 @@ func (g *libraryEmitter) emit(c *compiler) error {
 	if g.Route == "" {
 		result = g.Function + "Result"
 		g.zero = result + "{}"
-		g.decls.WriteString("type ")
-		g.decls.WriteString(result)
-		g.decls.WriteString(" struct {\n\tLast   []uint16\n\tRoutes map[string]string\n}\n\n")
 	}
-	g.decls.WriteString("// ")
-	g.decls.WriteString(g.Function)
-	g.decls.WriteString(" evaluates a Fari program locally. A nil input uses the source default.\nfunc ")
-	g.decls.WriteString(g.Function)
-	g.decls.WriteString("(input []uint16) (")
-	g.decls.WriteString(result)
-	g.decls.WriteString(", error) {\n")
-	if c.defaults == nil {
-		g.decls.WriteString("\tif input != nil {\n")
-		g.writeFail(&g.decls, 2, "program does not declare input")
-		g.decls.WriteString("\t}\n")
-	} else {
-		g.decls.WriteString("\tif input == nil {\n\t\tinput = ")
-		g.decls.WriteString(g.hoistLiteral(c.defaults))
-		g.decls.WriteString("\n\t}\n")
-		g.decls.WriteString("\tif len(input) == 0 || len(input) > ")
-		g.decls.WriteString(strconv.Itoa(limits.V0.InputSymbols))
-		g.decls.WriteString(" {\n")
-		g.writeFail(&g.decls, 2, fmt.Sprintf("expected 1 to %d input symbols", limits.V0.InputSymbols))
-		g.decls.WriteString("\t}\n\tfor _, symbol := range input {\n\t\tif symbol > 15 {\n")
-		g.writeFail(&g.decls, 3, "input symbol outside 00-15")
-		g.decls.WriteString("\t\t}\n\t}\n")
+	defLit := ""
+	if c.defaults != nil {
+		defLit = g.hoistLiteral(c.defaults)
 	}
+	headParts, err := goemitpolicy.TryEmitGo1LibHead(g.Function, g.Route != "", c.defaults != nil, int64(limits.V0.InputSymbols))
+	if err != nil {
+		return fmt.Errorf("emit go1 lib head: %w", err)
+	}
+	writeGoPartsBuf(&g.decls, 0, headParts, g.zero, defLit, fmt.Sprintf("expected 1 to %d input symbols", limits.V0.InputSymbols))
 
 	words := map[string]libraryWord{"input": {expr: "input", aliasesMem: true}}
 	streams := make(map[string][]libraryWord)
@@ -490,17 +462,7 @@ func (g *libraryEmitter) emit(c *compiler) error {
 			}
 			writeGoIndent(&g.body, depth)
 			g.body.WriteString("if ")
-			if !g.writeInlineCmp(&g.body, lw, rw, wantEq) {
-				g.slices = true
-				if !wantEq {
-					g.body.WriteByte('!')
-				}
-				g.body.WriteString("slices.Equal(")
-				g.body.WriteString(g.wordCode(lw))
-				g.body.WriteString(", ")
-				g.body.WriteString(g.wordCode(rw))
-				g.body.WriteByte(')')
-			}
+			g.writeInlineCmp(&g.body, lw, rw, wantEq)
 			g.body.WriteString(" {\n")
 			if i.op == "expect" {
 				g.writeFail(&g.body, depth+1, fmt.Sprintf("line %d: %s failed", i.num, i.text))
@@ -546,86 +508,37 @@ func (g *libraryEmitter) emit(c *compiler) error {
 	if !g.direct {
 		for _, path := range g.paths {
 			if g.routeUsed[path] {
-				g.decls.WriteString("\tvar ")
-				g.decls.WriteString(g.routes[path])
-				g.decls.WriteString(" string\n")
+				writeGoPartsBuf(&g.decls, 0, goemitpolicy.EmitGo1Tail(0, false, false, false), result, g.routes[path])
 			}
 		}
 	}
-	if g.Route == "" && g.lastUsed {
+	hasLast := g.Route == "" && g.lastUsed
+	if hasLast {
 		g.decls.WriteString("\tvar last []uint16\n")
 	}
-
 	if g.Route == "" {
-		lastExpr := ""
-		if g.lastUsed {
-			if g.lastMayAlias {
-				g.slices = true
-				lastExpr = "slices.Clone(last)"
-			} else {
-				lastExpr = "last"
-			}
+		if hasLast && g.lastMayAlias {
+			g.slices = true
 		}
-		if len(g.usedPaths) == 0 {
-			if lastExpr != "" {
-				fmt.Fprintf(&g.body, "\treturn %s{Last: %s}, nil\n", result, lastExpr)
-			} else {
-				fmt.Fprintf(&g.body, "\treturn %s{}, nil\n", result)
+		switch len(g.usedPaths) {
+		case 0:
+			writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(1, hasLast, g.lastMayAlias, false), result)
+		case 1:
+			p := g.usedPaths[0]
+			writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(2, hasLast, g.lastMayAlias, false), result, g.routes[p], p)
+		default:
+			writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(3, hasLast, g.lastMayAlias, false), result)
+			for _, p := range g.usedPaths {
+				writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(4, hasLast, g.lastMayAlias, false), result, g.routes[p])
 			}
-		} else if len(g.usedPaths) == 1 {
-			path := g.usedPaths[0]
-			rVar := g.routes[path]
-			g.body.WriteString("\tvar routes map[string]string\n\tif ")
-			g.body.WriteString(rVar)
-			g.body.WriteString(" != \"\" {\n\t\troutes = map[string]string{")
-			g.body.WriteString(strconv.Quote(path))
-			g.body.WriteString(": ")
-			g.body.WriteString(rVar)
-			g.body.WriteString("}\n\t}\n")
-			if lastExpr != "" {
-				fmt.Fprintf(&g.body, "\treturn %s{Last: %s, Routes: routes}, nil\n", result, lastExpr)
-			} else {
-				fmt.Fprintf(&g.body, "\treturn %s{Routes: routes}, nil\n", result)
+			writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(5, hasLast, g.lastMayAlias, false), result)
+			for _, p := range g.usedPaths {
+				writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(6, hasLast, g.lastMayAlias, false), result, g.routes[p], p)
 			}
-		} else {
-			g.body.WriteString("\tnRoutes := 0\n")
-			for _, path := range g.usedPaths {
-				rVar := g.routes[path]
-				g.body.WriteString("\tif ")
-				g.body.WriteString(rVar)
-				g.body.WriteString(" != \"\" {\n\t\tnRoutes++\n\t}\n")
-			}
-			g.body.WriteString("\tvar routes map[string]string\n\tif nRoutes > 0 {\n\t\troutes = make(map[string]string, nRoutes)\n")
-			for _, path := range g.usedPaths {
-				rVar := g.routes[path]
-				g.body.WriteString("\t\tif ")
-				g.body.WriteString(rVar)
-				g.body.WriteString(" != \"\" {\n\t\t\troutes[")
-				g.body.WriteString(strconv.Quote(path))
-				g.body.WriteString("] = ")
-				g.body.WriteString(rVar)
-				g.body.WriteString("\n\t\t}\n")
-			}
-			g.body.WriteString("\t}\n")
-			if lastExpr != "" {
-				fmt.Fprintf(&g.body, "\treturn %s{Last: %s, Routes: routes}, nil\n", result, lastExpr)
-			} else {
-				fmt.Fprintf(&g.body, "\treturn %s{Routes: routes}, nil\n", result)
-			}
+			writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(7, hasLast, g.lastMayAlias, false), result)
 		}
 	} else if !g.direct {
-		if !g.routeUsed[g.Route] {
-			g.writeFail(&g.body, 1, "missing route "+g.Route)
-		} else {
-			value := g.routes[g.Route]
-			g.body.WriteString("\tif ")
-			g.body.WriteString(value)
-			g.body.WriteString(" == \"\" {\n")
-			g.writeFail(&g.body, 2, "missing route "+g.Route)
-			g.body.WriteString("\t}\n\treturn ")
-			g.body.WriteString(value)
-			g.body.WriteString(", nil\n")
-		}
+		writeGoPartsBuf(&g.body, 0, goemitpolicy.EmitGo1Tail(8, false, false, g.routeUsed[g.Route]), g.zero, g.routes[g.Route], "missing route "+g.Route)
 	}
 	g.body.WriteString("}\n")
 	return nil
@@ -637,27 +550,9 @@ func (g *libraryEmitter) serve(i *instruction, w libraryWord, depth int) {
 	name := g.routes[i.name]
 	if !g.direct {
 		g.markRouteUsed(i.name)
-		writeGoIndent(&g.body, depth)
-		g.body.WriteString("if ")
-		g.body.WriteString(name)
-		g.body.WriteString(" != \"\" {\n")
-		g.writeFail(&g.body, depth+1, fmt.Sprintf("line %d: duplicate route %s", i.num, i.name))
-		writeGoIndent(&g.body, depth)
-		g.body.WriteString("}\n")
 	}
-	respond := func(d int, expr string) {
-		writeGoIndent(&g.body, d)
-		if g.direct {
-			g.body.WriteString("return ")
-			g.body.WriteString(expr)
-			g.body.WriteString(", nil\n")
-		} else {
-			g.body.WriteString(name)
-			g.body.WriteString(" = ")
-			g.body.WriteString(expr)
-			g.body.WriteByte('\n')
-		}
-	}
+	asciiOK := false
+	valArg := w.expr
 	if w.expr == "" {
 		if len(w.literal)%2 == 0 {
 			var text strings.Builder
@@ -669,55 +564,12 @@ func (g *libraryEmitter) serve(i *instruction, w libraryWord, depth int) {
 				text.WriteByte(byte(ch))
 			}
 			if text.Len()*2 == len(w.literal) {
-				respond(depth, strconv.Quote(text.String()))
-				return
+				asciiOK = true
+				valArg = strconv.Quote(text.String())
 			}
 		}
-		g.writeFail(&g.body, depth, fmt.Sprintf("line %d: expected printable ASCII at %s", i.num, i.name))
-		return
 	}
-	failMsg := fmt.Sprintf("line %d: expected printable ASCII at %s", i.num, i.name)
-	writeGoIndent(&g.body, depth)
-	g.body.WriteString("{\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("word := ")
-	g.body.WriteString(w.expr)
-	g.body.WriteByte('\n')
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("if len(word)%2 != 0 {\n")
-	g.writeFail(&g.body, depth+2, failMsg)
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("}\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("n := len(word) / 2\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("var stack [256]byte\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("var text []byte\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("if n <= len(stack) {\n")
-	writeGoIndent(&g.body, depth+2)
-	g.body.WriteString("text = stack[:n]\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("} else {\n")
-	writeGoIndent(&g.body, depth+2)
-	g.body.WriteString("text = make([]byte, n)\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("}\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("for j := range text {\n")
-	writeGoIndent(&g.body, depth+2)
-	g.body.WriteString("ch := word[2*j]<<4 | word[2*j+1]\n")
-	writeGoIndent(&g.body, depth+2)
-	g.body.WriteString("if ch < 32 || ch > 126 {\n")
-	g.writeFail(&g.body, depth+3, failMsg)
-	writeGoIndent(&g.body, depth+2)
-	g.body.WriteString("}\n")
-	writeGoIndent(&g.body, depth+2)
-	g.body.WriteString("text[j] = byte(ch)\n")
-	writeGoIndent(&g.body, depth+1)
-	g.body.WriteString("}\n")
-	respond(depth+1, "string(text)")
-	writeGoIndent(&g.body, depth)
-	g.body.WriteString("}\n")
+	dupMsg := fmt.Sprintf("line %d: duplicate route %s", i.num, i.name)
+	asciiMsg := fmt.Sprintf("line %d: expected printable ASCII at %s", i.num, i.name)
+	writeGoPartsBuf(&g.body, depth, goemitpolicy.EmitGo1Serve(g.direct, w.expr == "", asciiOK), g.zero, name, valArg, dupMsg, asciiMsg, "string(text)")
 }

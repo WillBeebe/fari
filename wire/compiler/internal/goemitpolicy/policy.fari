@@ -1,0 +1,1572 @@
+fari 5
+
+export application go_emit_policy
+
+profile
+    name "compiler_go_emit_policy"
+    max_loop_steps 2097152
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export choice GoPartKind
+    GoText
+    GoQuote
+    GoUint
+    GoInt64
+    GoSpaces
+    GoIndent
+    GoRustIndent
+    GoSourceLit
+    GoRustRuntime
+    GoDefaults
+    GoInstText
+    GoInstTokens
+    GoArg
+    GoQuoteArg
+    GoRelIndent
+end
+
+export record GoPart
+    kind: GoPartKind
+    text: Utf8<0, 4096>
+    num: UInt64
+    snum: Int64
+end
+
+export record GoLibRouteField
+    path: Utf8<0, 4096>
+    var_name: Utf8<0, 512>
+    field: Utf8<0, 512>
+    has_field: Bool
+    is_bool: Bool
+end
+
+export record GoDeadOp
+    op: Utf8<0, 32>
+    kind: Utf8<0, 16>
+end
+
+export record GoRouteSegRes
+    ok: Bool
+    start: UInt64
+end
+
+export record GoUnitFactor
+    suffix: Utf8<0, 16>
+    factor: UInt64
+end
+
+export record GoExecInput
+    name: Utf8<0, 128>
+    var_name: Utf8<0, 128>
+    form: UInt8
+    vkind_str: Utf8<0, 32>
+    is_plain: Bool
+    num_def: UInt64
+    bool_def: Bool
+    units: Seq<GoUnitFactor, 0, 16>
+end
+
+export record GoSetCliFlags
+    need_parse_glyphs: Bool
+    need_strconv: Bool
+    need_math_bits: Bool
+    need_validate_text: Bool
+    parts: Seq<GoPart, 0, 256>
+end
+
+export record GoStreamInst
+    op: Utf8<0, 32>
+    num: Int64
+    count: Int64
+    page: Int64
+    name: Utf8<0, 4096>
+    left: Utf8<0, 128>
+    right: Utf8<0, 128>
+    who: Utf8<0, 128>
+    kind: Utf8<0, 32>
+    copy_name: Utf8<0, 128>
+    reply: Utf8<0, 128>
+    test: Utf8<0, 16>
+    threshold: Utf8<0, 64>
+    has_cond: Bool
+    used: Bool
+end
+
+export record GoStreamInstRes
+    next_depth: Int64
+    go_parts: Seq<GoPart, 0, 256>
+    rust_parts: Seq<GoPart, 0, 256>
+end
+
+export record GoSetPlanRes
+    mode: UInt8
+    const_bool: Bool
+    helper: Utf8<0, 32>
+    std_fn: Utf8<0, 32>
+    need_flag: UInt8
+    used_set_map: Bool
+    used_set_fn: Bool
+    used_set_slice: Bool
+    used_set_ac: Bool
+    need_strings: Bool
+end
+
+pure fn empty_parts() -> Seq<GoPart, 0, 256>
+    let s: Seq<GoPart, 0, 256> = [; cap 256]
+    s
+end
+
+pure fn gp(xs: Seq<GoPart, 0, 256>, p: GoPart) -> Seq<GoPart, 0, 256>
+    let r: Result<Seq<GoPart, 0, 256>, Unit> = xs.append(p)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn gt(xs: Seq<GoPart, 0, 256>, s: Utf8<0, 4096>) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoText, text: s, num: 0u64, snum: 0i64 })
+end
+
+pure fn gq(xs: Seq<GoPart, 0, 256>, s: Utf8<0, 4096>) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoQuote, text: s, num: 0u64, snum: 0i64 })
+end
+
+pure fn gu(xs: Seq<GoPart, 0, 256>, u: UInt64) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoUint, text: "", num: u, snum: 0i64 })
+end
+
+pure fn gi(xs: Seq<GoPart, 0, 256>, n: Int64) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoInt64, text: "", num: 0u64, snum: n })
+end
+
+pure fn gspaces(xs: Seq<GoPart, 0, 256>, n: UInt64) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoSpaces, text: "", num: n, snum: 0i64 })
+end
+
+pure fn gind(xs: Seq<GoPart, 0, 256>, d: Int64) -> Seq<GoPart, 0, 256>
+    if d <= 0i64 then
+        xs
+    else
+        gp(xs, GoPart { kind: GoIndent, text: "", num: d as UInt64, snum: 0i64 })
+    end
+end
+
+pure fn rind(xs: Seq<GoPart, 0, 256>, d: Int64) -> Seq<GoPart, 0, 256>
+    if d <= 0i64 then
+        xs
+    else
+        gp(xs, GoPart { kind: GoRustIndent, text: "", num: d as UInt64, snum: 0i64 })
+    end
+end
+
+pure fn gsrc(xs: Seq<GoPart, 0, 256>) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoSourceLit, text: "", num: 0u64, snum: 0i64 })
+end
+
+pure fn grustrt(xs: Seq<GoPart, 0, 256>) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoRustRuntime, text: "", num: 0u64, snum: 0i64 })
+end
+
+pure fn gdefs(xs: Seq<GoPart, 0, 256>) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoDefaults, text: "", num: 0u64, snum: 0i64 })
+end
+
+pure fn ginsttext(xs: Seq<GoPart, 0, 256>) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoInstText, text: "", num: 0u64, snum: 0i64 })
+end
+
+pure fn ginsttoks(xs: Seq<GoPart, 0, 256>) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoInstTokens, text: "", num: 0u64, snum: 0i64 })
+end
+
+pure fn garg(xs: Seq<GoPart, 0, 256>, idx: UInt64) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoArg, text: "", num: idx, snum: 0i64 })
+end
+
+pure fn gqarg(xs: Seq<GoPart, 0, 256>, idx: UInt64) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoQuoteArg, text: "", num: idx, snum: 0i64 })
+end
+
+pure fn gr(xs: Seq<GoPart, 0, 256>, delta: Int64) -> Seq<GoPart, 0, 256>
+    gp(xs, GoPart { kind: GoRelIndent, text: "", num: 0u64, snum: delta })
+end
+
+pure fn str_eq(a: Utf8<0, 256>, b: Utf8<0, 64>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    if na != nb then
+        false
+    else
+        repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= na then
+                break true
+            end
+            if a.byte_at(i).unwrap_or(0u8) != b.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+export pure fn parse_single_seg_route(path: Utf8<0, 4096>) -> GoRouteSegRes
+    let n: UInt64 = path.byte_len()
+    if n < 2u64 || path.byte_at(0u64).unwrap_or(0u8) != 47u8 then
+        GoRouteSegRes { ok: false, start: 0u64 }
+    else
+        let c0: UInt8 = path.byte_at(1u64).unwrap_or(0u8)
+        if c0 < 97u8 || c0 > 122u8 then
+            GoRouteSegRes { ok: false, start: 0u64 }
+        else
+            let ok: Bool = repeat max_iters 4097 with i: UInt64 = 2u64
+                if i >= n then
+                    break true
+                end
+                let c: UInt8 = path.byte_at(i).unwrap_or(0u8)
+                let ok_c: Bool = (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+                if !ok_c then
+                    break false
+                end
+                let ni: UInt64 = i + 1u64
+                continue(ni)
+            end
+            GoRouteSegRes { ok: ok, start: 1u64 }
+        end
+    end
+end
+
+export pure fn is_send_last_dead(ops: Seq<GoDeadOp, 0, 4096>, idx: UInt64) -> Bool
+    let n: UInt64 = ops.len()
+    let def_op: GoDeadOp = GoDeadOp { op: "", kind: "" }
+    repeat max_iters 4097 with k: UInt64 = idx + 1u64, depth: Int64 = 0i64
+        if k >= n then
+            break false
+        end
+        let ins: GoDeadOp = ops.get(k).unwrap_or(def_op)
+        let nk: UInt64 = k + 1u64
+        if str_eq(ins.op, "if") || str_eq(ins.op, "repeat") || str_eq(ins.op, "recent") then
+            continue(nk, depth + 1i64)
+        end
+        if str_eq(ins.op, "else") || str_eq(ins.op, "end") then
+            if depth == 0i64 then
+                break false
+            end
+            let nd: Int64 = if str_eq(ins.op, "end") then depth - 1i64 else depth end
+            continue(nk, nd)
+        end
+        if str_eq(ins.op, "break") || str_eq(ins.op, "fail") || str_eq(ins.op, "expect") || str_eq(ins.op, "match_stmt") || str_eq(ins.op, "recourse_tail") || str_eq(ins.op, "encore") then
+            if depth == 0i64 then
+                break false
+            end
+            continue(nk, depth)
+        end
+        if str_eq(ins.op, "send") && depth == 0i64 && !str_eq(ins.kind, "part") && !str_eq(ins.kind, "cancel") then
+            break true
+        end
+        continue(nk, depth)
+    end
+end
+
+export pure fn emit_go_lib_file_head(version: Int64, sha_hex: Utf8<0, 128>, pkg: Utf8<0, 256>, imps: Seq<Utf8<0, 128>, 0, 32>) -> Seq<GoPart, 0, 256>
+    let h0: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gt(gi(gt(empty_parts(), "// Code generated by faric from Fari source "), version), ". DO NOT EDIT.\n// Source SHA256: "), sha_hex), "\n\npackage "), pkg), "\n\n")
+    let ni: UInt64 = imps.len()
+    if ni == 1u64 then
+        gt(gq(gt(h0, "import "), imps.get(0u64).unwrap_or("")), "\n\n")
+    else
+        if ni > 1u64 then
+            let s0: Seq<GoPart, 0, 256> = gt(h0, "import (\n")
+            let s1: Seq<GoPart, 0, 256> = repeat max_iters 33 with i: UInt64 = 0u64, acc: Seq<GoPart, 0, 256> = s0
+                if i >= ni then
+                    break acc
+                end
+                let next_i: UInt64 = i + 1u64
+                continue(next_i, gt(gq(gt(acc, "\t"), imps.get(i).unwrap_or("")), "\n"))
+            end
+            gt(s1, ")\n\n")
+        else
+            h0
+        end
+    end
+end
+
+# stage: 0=Input open, 1=Input close + Default open, 2=Default close, 3=Result open, 4=Result close, 5=func head
+export pure fn emit_go_lib_struct_section(stage: UInt8, version: Int64, fn_name: Utf8<0, 1024>, result_type: Utf8<0, 1024>, named_count: UInt64) -> Seq<GoPart, 0, 256>
+    if stage == 0u8 then
+        gt(gt(gt(empty_parts(), "type "), fn_name), "Input struct {\n")
+    else
+        if stage == 1u8 then
+            gt(gt(gt(gt(gt(gt(gt(empty_parts(), "}\n\nfunc Default"), fn_name), "Input() "), fn_name), "Input {\n\treturn "), fn_name), "Input{\n")
+        else
+            if stage == 2u8 then
+                gt(empty_parts(), "\t}\n}\n\n")
+            else
+                if stage == 3u8 then
+                    gt(gt(gt(empty_parts(), "type "), result_type), " struct {\n")
+                else
+                    if stage == 4u8 then
+                        gt(empty_parts(), "}\n\n")
+                    else
+                        if named_count > 0u64 then
+                            gt(gt(gt(gt(gt(gt(gt(gi(gt(gt(gt(empty_parts(), "// "), fn_name), " evaluates a Fari "), version), " program locally.\nfunc "), fn_name), "(in "), fn_name), "Input) ("), result_type), ", error) {\n")
+                        else
+                            gt(gt(gt(gt(gt(gi(gt(gt(gt(empty_parts(), "// "), fn_name), " evaluates a Fari "), version), " program locally. A nil input uses the source default.\nfunc "), fn_name), "(input []uint16) ("), result_type), ", error) {\n")
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+# kind: 0=struct field (val passed in arg 0, indent=\t, no suffix), 1=default field (val passed in arg 0, indent=\t\t, suffix=,)
+export pure fn emit_go_lib_struct_field(kind: UInt8, pad_spaces: UInt64, key: Utf8<0, 256>) -> Seq<GoPart, 0, 256>
+    let ind: Utf8<0, 8> = if kind == 1u8 then "\t\t" else "\t" end
+    let suf: Utf8<0, 8> = if kind == 1u8 then ",\n" else "\n" end
+    gt(garg(gspaces(gt(gt(empty_parts(), ind), key), pad_spaces), 0u64), suf)
+end
+
+export pure fn emit_go_lib_epilogue_head(result_type: Utf8<0, 1024>, inits: Seq<Utf8<0, 512>, 0, 16>, has_routes: Bool) -> Seq<GoPart, 0, 256>
+    let open: Utf8<0, 16> = if has_routes then "\tresult := " else "\treturn " end
+    let r0: Seq<GoPart, 0, 256> = gt(gt(gt(empty_parts(), open), result_type), "{")
+    let r1: Seq<GoPart, 0, 256> = repeat max_iters 17 with i: UInt64 = 0u64, acc: Seq<GoPart, 0, 256> = r0
+        if i >= inits.len() then
+            break acc
+        end
+        let a1: Seq<GoPart, 0, 256> = if i > 0u64 then gt(acc, ", ") else acc end
+        let ni: UInt64 = i + 1u64
+        continue(ni, gt(a1, inits.get(i).unwrap_or("")))
+    end
+    if has_routes then
+        gt(r1, "}\n")
+    else
+        gt(r1, "}, nil\n")
+    end
+end
+
+export pure fn emit_go_lib_epilogue_route(rf: GoLibRouteField, num_routes: UInt64) -> Seq<GoPart, 0, 256>
+    let a0: Seq<GoPart, 0, 256> = gt(gu(gt(gt(gt(empty_parts(), "\tif "), rf.var_name), " != \"\" {\n\t\tif result.Routes == nil {\n\t\t\tresult.Routes = make(map[string]string, "), num_routes), ")\n\t\t}\n")
+    let a1: Seq<GoPart, 0, 256> = gt(gt(gt(gq(gt(a0, "\t\tresult.Routes["), rf.path), "] = "), rf.var_name), "\n")
+    let a2: Seq<GoPart, 0, 256> = if rf.has_field then
+        if rf.is_bool then
+            gt(gt(gt(gt(gt(a1, "\t\tresult."), rf.field), " = "), rf.var_name), " == \"true\"\n")
+        else
+            gt(gt(gt(gt(gt(a1, "\t\tresult."), rf.field), " = "), rf.var_name), "\n")
+        end
+    else
+        a1
+    end
+    gt(a2, "\t}\n")
+end
+
+export pure fn emit_go_lib_epilogue_tail() -> Seq<GoPart, 0, 256>
+    gt(empty_parts(), "\treturn result, nil\n")
+end
+
+# stage: 0=main open + if decName=="", 1=available name item, 2=close if + switch open, 3=case item, 4=default + close
+export pure fn emit_go_dec_cli_section(stage: UInt8, single: Bool, name: Utf8<0, 512>, idx: UInt64) -> Seq<GoPart, 0, 256>
+    if stage == 0u8 then
+        let s0: Seq<GoPart, 0, 256> = gt(empty_parts(), "func main() {\n\tvar decName string\n\tvar pass []string\n\trawArgs := os.Args[1:]\n\tfor idx := 0; idx < len(rawArgs); idx++ {\n\t\targ := rawArgs[idx]\n\t\tif arg == \"-decision\" || arg == \"--decision\" {\n\t\t\tif idx+1 >= len(rawArgs) {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, errors.New(\"missing argument for -decision\")))\n\t\t\t}\n\t\t\tidx++\n\t\t\tdecName = rawArgs[idx]\n\t\t} else if strings.HasPrefix(arg, \"-decision=\") {\n\t\t\tdecName = arg[10:]\n\t\t} else if strings.HasPrefix(arg, \"--decision=\") {\n\t\t\tdecName = arg[11:]\n\t\t} else {\n\t\t\tpass = append(pass, arg)\n\t\t}\n\t}\n\tif decName == \"\" {\n")
+        if single then
+            gt(gq(gt(s0, "\t\tdecName = "), name), "\n")
+        else
+            gt(s0, "\t\tos.Exit(stage.ExitCode(os.Stderr, errors.New(\"select a decision with -decision NAME (available: ")
+        end
+    else
+        if stage == 1u8 then
+            let a0: Seq<GoPart, 0, 256> = if idx > 0u64 then gt(empty_parts(), ", ") else empty_parts() end
+            gt(a0, name)
+        else
+            if stage == 2u8 then
+                let s0: Seq<GoPart, 0, 256> = if single then empty_parts() else gt(empty_parts(), ")\")))\n") end
+                gt(s0, "\t}\n\tswitch decName {\n")
+            else
+                if stage == 3u8 then
+                    gt(gt(gt(gq(gt(empty_parts(), "\tcase "), name), ":\n\t\tfari_dec_"), name), "(pass)\n")
+                else
+                    gt(empty_parts(), "\tdefault:\n\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"unknown decision %q\", decName)))\n\t}\n}\n")
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_go_exec_header(version: Int64, imps: Seq<Utf8<0, 128>, 0, 32>) -> Seq<GoPart, 0, 256>
+    let s0: Seq<GoPart, 0, 256> = gt(gi(gt(empty_parts(), "// Code generated by faric from Fari source "), version), ". DO NOT EDIT.\npackage main\n\nimport (\n")
+    let s1: Seq<GoPart, 0, 256> = repeat max_iters 33 with i: UInt64 = 0u64, acc: Seq<GoPart, 0, 256> = s0
+        if i >= imps.len() then
+            break acc
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, gt(gq(gt(acc, "\t"), imps.get(i).unwrap_or("")), "\n"))
+    end
+    gt(gsrc(gt(s1, ")\n\nconst fariSource = ")), "\n\n")
+end
+
+# arg 0 = lit_expr (form 0) or str_def (form 2)
+export pure fn emit_go_set_cli_init(in0: GoExecInput) -> Seq<GoPart, 0, 256>
+    if in0.form == 0u8 then
+        gt(garg(gt(gt(gt(empty_parts(), "\t"), in0.var_name), " := "), 0u64), "\n")
+    else
+        if in0.form == 1u8 then
+            gt(gu(gt(gt(gt(empty_parts(), "\t"), in0.var_name), " := uint64("), in0.num_def), ")\n")
+        else
+            if in0.form == 2u8 then
+                gt(gqarg(gt(gt(gt(empty_parts(), "\t"), in0.var_name), " := "), 0u64), "\n")
+            else
+                let bs: Utf8<0, 8> = if in0.bool_def then "true" else "false" end
+                gt(gt(gt(gt(gt(empty_parts(), "\t"), in0.var_name), " := "), bs), "\n")
+            end
+        end
+    end
+end
+
+export pure fn emit_go_set_cli_switch_head(in_args: Bool) -> Seq<GoPart, 0, 256>
+    let args_src: Utf8<0, 32> = if in_args then "inArgs" else "os.Args[1:]" end
+    gt(gt(gt(empty_parts(), "\tvar rest []string\n\targs := "), args_src), "\n\tfor idx := 0; idx < len(args); idx++ {\n\t\targ := args[idx]\n\t\tvar kv string\n\t\tif arg == \"-set\" || arg == \"--set\" {\n\t\t\tif idx+1 >= len(args) {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, errors.New(\"missing argument for -set\")))\n\t\t\t}\n\t\t\tidx++\n\t\t\tkv = args[idx]\n\t\t} else if strings.HasPrefix(arg, \"-set=\") {\n\t\t\tkv = arg[5:]\n\t\t} else if strings.HasPrefix(arg, \"--set=\") {\n\t\t\tkv = arg[6:]\n\t\t} else {\n\t\t\trest = append(rest, arg)\n\t\t\tcontinue\n\t\t}\n\t\tk, v, ok := strings.Cut(kv, \"=\")\n\t\tif !ok {\n\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"expected -set name=value, got %q\", kv)))\n\t\t}\n\t\tswitch k {\n")
+end
+
+export pure fn emit_go_set_cli_case(version: Int64, in_sym_max: UInt64, h_parse_glyphs: Utf8<0, 64>, h_validate_text: Utf8<0, 64>, inp: GoExecInput) -> GoSetCliFlags
+    let def_uf: GoUnitFactor = GoUnitFactor { suffix: "", factor: 1u64 }
+    let c0: Seq<GoPart, 0, 256> = gt(gq(gt(empty_parts(), "\t\tcase "), inp.name), ":\n")
+    if inp.form == 0u8 then
+        let c1: Seq<GoPart, 0, 256> = if version == 3i64 then
+            gt(gu(gt(c0, "\t\t\ttoks, err := notation.Parse64(v, "), in_sym_max), ")\n")
+        else
+            gt(gt(gt(c0, "\t\t\ttoks, err := "), h_parse_glyphs), "(v)\n")
+        end
+        let c2: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gt(c1, "\t\t\tif err != nil {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": %w\", err)))\n\t\t\t}\n\t\t\t"), inp.var_name), " = toks\n")
+        GoSetCliFlags { need_parse_glyphs: true, need_strconv: false, need_math_bits: false, need_validate_text: false, parts: c2 }
+    else
+        if inp.form == 1u8 then
+            if inp.is_plain then
+                let c1: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gt(gt(gt(c0, "\t\t\tif len(v) == 0 || (len(v) > 1 && v[0] == '0') {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": invalid unsigned decimal %q\", v)))\n\t\t\t}\n\t\t\tn, err := strconv.ParseUint(v, 10, 64)\n\t\t\tif err != nil {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": %w\", err)))\n\t\t\t}\n\t\t\t"), inp.var_name), " = n\n")
+                GoSetCliFlags { need_parse_glyphs: false, need_strconv: true, need_math_bits: false, need_validate_text: false, parts: c1 }
+            else
+                let c1: Seq<GoPart, 0, 256> = gt(c0, "\t\t\traw, mult := v, uint64(1)\n\t\t\tswitch {\n")
+                let ures: (Seq<GoPart, 0, 256>, Bool) = repeat max_iters 17 with uidx: UInt64 = 0u64, uacc: Seq<GoPart, 0, 256> = c1, need_mul: Bool = false
+                    if uidx >= inp.units.len() then
+                        break (uacc, need_mul)
+                    end
+                    let uf: GoUnitFactor = inp.units.get(uidx).unwrap_or(def_uf)
+                    let u2: Seq<GoPart, 0, 256> = gt(gu(gt(gu(gt(gq(gt(uacc, "\t\t\tcase strings.HasSuffix(v, "), uf.suffix), "):\n\t\t\t\traw = v[:len(v)-"), uf.suffix.byte_len()), "]\n\t\t\t\tmult = "), uf.factor), "\n")
+                    let n_uidx: UInt64 = uidx + 1u64
+                    continue(n_uidx, u2, need_mul || uf.factor > 1u64)
+                end
+                let c2: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gt(gt(gt(ures.0, "\t\t\t}\n\t\t\tif len(raw) == 0 || (len(raw) > 1 && raw[0] == '0') {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": invalid "), inp.vkind_str), " %q\", v)))\n\t\t\t}\n\t\t\tbase, err := strconv.ParseUint(raw, 10, 64)\n\t\t\tif err != nil {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": %w\", err)))\n\t\t\t}\n")
+                let c3: Seq<GoPart, 0, 256> = if ures.1 then
+                    gt(gt(gt(gt(gt(c2, "\t\t\tvar n uint64\n\t\t\tif mult == 1 {\n\t\t\t\tn = base\n\t\t\t} else {\n\t\t\t\thi, lo := bits.Mul64(base, mult)\n\t\t\t\tif hi != 0 {\n\t\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": integer overflow %q\", v)))\n\t\t\t\t}\n\t\t\t\tn = lo\n\t\t\t}\n\t\t\t"), inp.var_name), " = n\n")
+                else
+                    gt(gt(gt(c2, "\t\t\t_ = mult\n\t\t\t"), inp.var_name), " = base\n")
+                end
+                GoSetCliFlags { need_parse_glyphs: false, need_strconv: true, need_math_bits: ures.1, need_validate_text: false, parts: c3 }
+            end
+        else
+            if inp.form == 2u8 then
+                let c1: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gt(gt(gt(c0, "\t\t\tif err := "), h_validate_text), "(v); err != nil {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": %w\", err)))\n\t\t\t}\n\t\t\t"), inp.var_name), " = v\n")
+                GoSetCliFlags { need_parse_glyphs: false, need_strconv: false, need_math_bits: false, need_validate_text: true, parts: c1 }
+            else
+                let c1: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gt(gt(gt(c0, "\t\t\tswitch v {\n\t\t\tcase \"true\":\n\t\t\t\t"), inp.var_name), " = true\n\t\t\tcase \"false\":\n\t\t\t\t"), inp.var_name), " = false\n\t\t\tdefault:\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input "), inp.name), ": expected true or false, got %q\", v)))\n\t\t\t}\n")
+                GoSetCliFlags { need_parse_glyphs: false, need_strconv: false, need_math_bits: false, need_validate_text: false, parts: c1 }
+            end
+        end
+    end
+end
+
+export pure fn emit_go_set_cli_tail() -> Seq<GoPart, 0, 256>
+    gt(empty_parts(), "\t\tdefault:\n\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"unknown input %q\", k)))\n\t\t}\n\t}\n")
+end
+
+export pure fn emit_go_ruling_epilogue(has_ruling: Bool, has_recourse: Bool, need_exit: Bool) -> Seq<GoPart, 0, 256>
+    let s0: Seq<GoPart, 0, 256> = if has_ruling then
+        gt(empty_parts(), "\t\tif fariRuling != \"\" {\n\t\t\tfmt.Printf(\"ruling: %s value=%q reason=%q\\n\", fariRuling, fariRulingVal, fariRulingReason)\n\t\t}\n")
+    else
+        empty_parts()
+    end
+    let s1: Seq<GoPart, 0, 256> = if has_recourse then
+        gt(s0, "\t\tif len(fariRecourse) > 0 {\n\t\t\tfmt.Printf(\"recourse: %q\\n\", fariRecourse)\n\t\t}\n")
+    else
+        s0
+    end
+    let s2: Seq<GoPart, 0, 256> = if has_ruling then
+        let ld: Utf8<0, 16> = if has_recourse then "fariRecourse" else "nil" end
+        gt(gt(gt(s1, "\t\ts.Ruling(fariRuling, fariRulingVal, fariRulingReason, "), ld), ")\n")
+    else
+        if has_recourse then
+            gt(s1, "\t\ts.Ruling(\"\", nil, \"\", fariRecourse)\n")
+        else
+            s1
+        end
+    end
+    let s3: Seq<GoPart, 0, 256> = gt(s2, "\t\treturn nil\n\t}))\n")
+    let s4: Seq<GoPart, 0, 256> = if need_exit then
+        gt(s3, "\tif code := stage.ExitCode(os.Stderr, err); code != 0 {\n\t\tos.Exit(code)\n\t}\n")
+    else
+        s3
+    end
+    gt(s4, "}\n")
+end
+
+export pure fn plan_set_test(op: Utf8<0, 16>, n_members: UInt64, has_ac: Bool) -> GoSetPlanRes
+    if str_eq(op, "in") then
+        if n_members == 0u64 then
+            GoSetPlanRes { mode: 0u8, const_bool: false, helper: "", std_fn: "", need_flag: 0u8, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: false }
+        else
+            if n_members == 1u64 then
+                GoSetPlanRes { mode: 1u8, const_bool: false, helper: "", std_fn: "", need_flag: 0u8, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: false }
+            else
+                GoSetPlanRes { mode: 2u8, const_bool: false, helper: "", std_fn: "", need_flag: 0u8, used_set_map: n_members > 16u64, used_set_fn: true, used_set_slice: false, used_set_ac: false, need_strings: false }
+            end
+        end
+    else
+        if str_eq(op, "any_in") || str_eq(op, "all_in") || str_eq(op, "none_in") then
+            let nf: UInt8 = if str_eq(op, "all_in") then 1u8 else if str_eq(op, "none_in") then 2u8 else 0u8 end end
+            if n_members == 0u64 then
+                GoSetPlanRes { mode: 0u8, const_bool: str_eq(op, "none_in"), helper: "", std_fn: "", need_flag: 0u8, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: false }
+            else
+                if n_members == 1u64 then
+                    let h: Utf8<0, 32> = if nf == 1u8 then "allInEq" else if nf == 2u8 then "noneInEq" else "anyInEq" end end
+                    GoSetPlanRes { mode: 3u8, const_bool: false, helper: h, std_fn: "", need_flag: nf, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: false }
+                else
+                    if n_members <= 16u64 then
+                        let h: Utf8<0, 32> = if nf == 1u8 then "allInFn" else if nf == 2u8 then "noneInFn" else "anyInFn" end end
+                        GoSetPlanRes { mode: 4u8, const_bool: false, helper: h, std_fn: "", need_flag: nf, used_set_map: false, used_set_fn: true, used_set_slice: false, used_set_ac: false, need_strings: false }
+                    else
+                        let h: Utf8<0, 32> = if nf == 1u8 then "allInMap" else if nf == 2u8 then "noneInMap" else "anyInMap" end end
+                        GoSetPlanRes { mode: 5u8, const_bool: false, helper: h, std_fn: "", need_flag: nf, used_set_map: true, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: false }
+                    end
+                end
+            end
+        else
+            if str_eq(op, "starts") || str_eq(op, "ends") || str_eq(op, "contains") then
+                if n_members == 0u64 then
+                    GoSetPlanRes { mode: 0u8, const_bool: false, helper: "", std_fn: "", need_flag: 0u8, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: false }
+                else
+                    if str_eq(op, "contains") && n_members >= 4u64 && has_ac then
+                        GoSetPlanRes { mode: 6u8, const_bool: false, helper: "", std_fn: "", need_flag: 0u8, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: true, need_strings: false }
+                    else
+                        if n_members <= 3u64 then
+                            let sf: Utf8<0, 32> = if str_eq(op, "ends") then "strings.HasSuffix" else if str_eq(op, "contains") then "strings.Contains" else "strings.HasPrefix" end end
+                            GoSetPlanRes { mode: 7u8, const_bool: false, helper: "", std_fn: sf, need_flag: 0u8, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: true }
+                        else
+                            let h: Utf8<0, 32> = if str_eq(op, "ends") then "hasSuffix" else if str_eq(op, "contains") then "hasContains" else "hasPrefix" end end
+                            let nf: UInt8 = if str_eq(op, "ends") then 1u8 else if str_eq(op, "contains") then 2u8 else 0u8 end end
+                            GoSetPlanRes { mode: 8u8, const_bool: false, helper: h, std_fn: "", need_flag: nf, used_set_map: false, used_set_fn: false, used_set_slice: true, used_set_ac: false, need_strings: true }
+                        end
+                    end
+                end
+            else
+                GoSetPlanRes { mode: 0u8, const_bool: false, helper: "", std_fn: "", need_flag: 0u8, used_set_map: false, used_set_fn: false, used_set_slice: false, used_set_ac: false, need_strings: false }
+            end
+        end
+    end
+end
+
+# args: 0=slice_code, 1=arr_name
+export pure fn emit_slice_lit_cmp(op: Utf8<0, 8>, n_toks: UInt64, tok0: UInt16) -> (Bool, Seq<GoPart, 0, 256>)
+    let p0: Seq<GoPart, 0, 256> = if n_toks == 0u64 then
+        if str_eq(op, "!=") then gt(garg(gt(empty_parts(), "len("), 0u64), ") != 0") else gt(garg(gt(empty_parts(), "len("), 0u64), ") == 0") end
+    else
+        if n_toks == 1u64 then
+            if str_eq(op, "!=") then
+                gt(gu(gt(garg(gt(garg(gt(empty_parts(), "(len("), 0u64), ") != 1 || "), 0u64), "[0] != "), tok0 as UInt64), ")")
+            else
+                gt(gu(gt(garg(gt(garg(gt(empty_parts(), "(len("), 0u64), ") == 1 && "), 0u64), "[0] == "), tok0 as UInt64), ")")
+            end
+        else
+            let pre: Utf8<0, 32> = if str_eq(op, "!=") then "!slices.Equal(" else "slices.Equal(" end
+            gt(garg(gt(garg(gt(empty_parts(), pre), 0u64), ", "), 1u64), "[:])")
+        end
+    end
+    (n_toks >= 2u64, p0)
+end
+
+pure fn def_stream_inst() -> GoStreamInst
+    GoStreamInst {
+        op: "", num: 0i64, count: 0i64, page: 0i64, name: "", left: "", right: "", who: "", kind: "",
+        copy_name: "", reply: "", test: "", threshold: "", has_cond: false, used: false
+    }
+end
+
+pure fn g_val(xs: Seq<GoPart, 0, 256>, name: Utf8<0, 128>) -> Seq<GoPart, 0, 256>
+    if str_eq(name, "input") then gt(xs, "s.Input") else gt(gt(gt(xs, "v_"), name), ".Tokens") end
+end
+
+pure fn r_val(xs: Seq<GoPart, 0, 256>, name: Utf8<0, 128>) -> Seq<GoPart, 0, 256>
+    if str_eq(name, "input") then gt(xs, "input") else gt(gt(gt(xs, "v_"), name), ".tokens") end
+end
+
+pure fn g_test(xs: Seq<GoPart, 0, 256>, trace: Bool, line: Int64, body: Utf8<0, 256>) -> Seq<GoPart, 0, 256>
+    if trace then gt(gt(gt(gi(gt(xs, "stage.TraceTest("), line), ", "), body), ")") else gt(xs, body) end
+end
+
+export pure fn emit_stream_head(version: Int64, digest: Utf8<0, 128>, has_defaults: Bool, trace: Bool, input_line: Int64, want_go: Bool, want_rust: Bool) -> GoStreamInstRes
+    let g_init: Seq<GoPart, 0, 256> = if want_go then
+        let go_main: Utf8<0, 16> = if version == 3i64 then "Main64" else if version >= 2i64 then "MainV1" else "Main" end end
+        let ga: Seq<GoPart, 0, 256> = gt(gq(gt(gt(gt(gi(gt(empty_parts(), "// Code generated by faric from Fari source "), version), ". DO NOT EDIT.\npackage main\n\nimport \"github.com/WillBeebe/fari/wire/stage\"\n\nfunc main() {\n\tstage."), go_main), "("), digest), ", ")
+        let gb: Seq<GoPart, 0, 256> = if !has_defaults then gt(ga, "nil") else gt(gdefs(gt(ga, "[]uint16{")), "}") end
+        let gc: Seq<GoPart, 0, 256> = gt(gb, ", stage.WithSource(fariSource, func(s *stage.Session) error {\n")
+        if trace && input_line > 0i64 then gt(gi(gt(gc, "\t\tstage.TraceStep("), input_line), ")\n") else gc end
+    else
+        empty_parts()
+    end
+    let r_init: Seq<GoPart, 0, 256> = if want_rust then
+        let ra: Seq<GoPart, 0, 256> = gt(gq(gt(gi(gt(empty_parts(), "// Code generated by faric from Fari source "), version), ". DO NOT EDIT.\nfn main() {\n    run("), digest), ", &[")
+        gt(gi(gt(gdefs(ra), "], "), version - 1i64), ", FARI_SOURCE);\n}\n\n#[allow(unused_variables)]\nfn program(s: &Session, input: &[u16]) -> Result<(), ()> {\n")
+    else
+        empty_parts()
+    end
+    GoStreamInstRes { next_depth: 1i64, go_parts: g_init, rust_parts: r_init }
+end
+
+export pure fn emit_stream_tail(want_go: Bool, want_rust: Bool) -> GoStreamInstRes
+    let g_end: Seq<GoPart, 0, 256> = if want_go then gt(gsrc(gt(empty_parts(), "\t\treturn nil\n\t}))\n}\n\nconst fariSource = ")), "\n") else empty_parts() end
+    let r_end: Seq<GoPart, 0, 256> = if want_rust then gt(gsrc(gt(grustrt(gt(empty_parts(), "    Ok(())\n}\n")), "\nconst FARI_SOURCE: &[u8] = b")), ";\n") else empty_parts() end
+    GoStreamInstRes { next_depth: 0i64, go_parts: g_end, rust_parts: r_end }
+end
+
+export pure fn emit_stream_release(want_go: Bool, want_rust: Bool, stmt_depth: Int64, name: Utf8<0, 128>) -> GoStreamInstRes
+    let go_d: Int64 = stmt_depth + 1i64
+    let g_rel: Seq<GoPart, 0, 256> = if want_go then
+        gt(gt(gt(gind(empty_parts(), go_d), "stage.Release(&v_"), name), ")\n")
+    else
+        empty_parts()
+    end
+    let r_rel: Seq<GoPart, 0, 256> = if want_rust then
+        gt(gt(gt(rind(empty_parts(), stmt_depth), "drop(v_"), name), ");\n")
+    else
+        empty_parts()
+    end
+    GoStreamInstRes { next_depth: stmt_depth, go_parts: g_rel, rust_parts: r_rel }
+end
+
+export pure fn emit_stream_inst(trace: Bool, want_go: Bool, want_rust: Bool, depth: Int64, ins: GoStreamInst) -> GoStreamInstRes
+    let is_close: Bool = str_eq(ins.op, "end") || str_eq(ins.op, "else")
+    let stmt_d: Int64 = if is_close then depth - 1i64 else depth end
+    let go_d: Int64 = stmt_d + 1i64
+    let plain: Bool = ins.num > 0i64 && !ins.has_cond && !str_eq(ins.op, "else") && !str_eq(ins.op, "end") && !str_eq(ins.op, "if") && !str_eq(ins.op, "expect") && !str_eq(ins.op, "repeat") && !str_eq(ins.op, "recent") && !str_eq(ins.op, "refrain") && !str_eq(ins.op, "encore") && !str_eq(ins.op, "recourse_tail")
+    let gt0: Seq<GoPart, 0, 256> = if want_go && trace && plain then gt(gi(gt(gind(empty_parts(), go_d), "stage.TraceStep("), ins.num), ")\n") else empty_parts() end
+    let r: Seq<GoPart, 0, 256> = empty_parts()
+
+    let gr: (Seq<GoPart, 0, 256>, Seq<GoPart, 0, 256>, Int64) = if str_eq(ins.op, "memory") then
+        let ga: Seq<GoPart, 0, 256> = if want_go then
+            let s: Seq<GoPart, 0, 256> = gt(gi(gt(gi(gt(gq(gt(gind(gt0, go_d), "if err := s.Gorilla("), ins.name), ", "), ins.count), ", "), ins.page), "); err != nil {\n")
+            gt(gind(gt(gind(s, go_d + 1i64), "return err\n"), go_d), "}\n")
+        else
+            gt0
+        end
+        let ra: Seq<GoPart, 0, 256> = if want_rust then
+            gt(gi(gt(gi(gt(gq(gt(rind(r, stmt_d), "s.gorilla("), ins.name), ", "), ins.count), ", "), ins.page), ")?;\n")
+        else
+            r
+        end
+        (ga, ra, stmt_d)
+    else
+        if str_eq(ins.op, "repeat") then
+            let ga: Seq<GoPart, 0, 256> = if want_go then
+                if trace then
+                    gt(gi(gt(gind(gt(gi(gt(gind(gt0, go_d), "for iteration := range "), ins.count), " {\n"), go_d + 1i64), "stage.TraceLoop("), ins.num), ", iteration+1)\n")
+                else
+                    gt(gi(gt(gind(gt0, go_d), "for range "), ins.count), " {\n")
+                end
+            else
+                gt0
+            end
+            let ra: Seq<GoPart, 0, 256> = if want_rust then gt(gi(gt(rind(r, stmt_d), "for _ in 0.."), ins.count), " {\n") else r end
+            (ga, ra, stmt_d + 1i64)
+        else
+            if str_eq(ins.op, "break") then
+                let ga: Seq<GoPart, 0, 256> = if want_go then gt(gind(gt0, go_d), "break\n") else gt0 end
+                let ra: Seq<GoPart, 0, 256> = if want_rust then gt(rind(r, stmt_d), "break;\n") else r end
+                (ga, ra, stmt_d)
+            else
+                if str_eq(ins.op, "recent") then
+                    let ga: Seq<GoPart, 0, 256> = if want_go then
+                        let s0: Seq<GoPart, 0, 256> = gt(gind(gt(gi(gt(gind(gt(gi(gt(gind(gt0, go_d), "for step := range "), ins.count), " {\n"), go_d + 1i64), "lesson, ok, err := s.Recent("), ins.count), ", step)\n"), go_d + 1i64), "if err != nil {\n")
+                        let s1: Seq<GoPart, 0, 256> = gt(gind(gt(gind(gt(gind(gt(gind(s0, go_d + 2i64), "return err\n"), go_d + 1i64), "}\n"), go_d + 1i64), "if !ok {\n"), go_d + 2i64), "break\n")
+                        let s2: Seq<GoPart, 0, 256> = gt(gind(s1, go_d + 1i64), "}\n")
+                        let s3: Seq<GoPart, 0, 256> = if trace then gt(gi(gt(gind(s2, go_d + 1i64), "stage.TraceLoop("), ins.num), ", step+1)\n") else s2 end
+                        let s4: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gind(s3, go_d + 1i64), "v_"), ins.left), ", v_"), ins.right)
+                        let s5: Seq<GoPart, 0, 256> = gt(gind(gt(s4, " := lesson.Observation, lesson.Decision\n"), go_d + 1i64), "_, _ = v_")
+                        gt(gt(gt(gt(s5, ins.left), ", v_"), ins.right), "\n")
+                    else
+                        gt0
+                    end
+                    let ra: Seq<GoPart, 0, 256> = if want_rust then
+                        let r0: Seq<GoPart, 0, 256> = gt(gi(gt(rind(r, stmt_d), "for step in 0.."), ins.count), " {\n")
+                        let r1: Seq<GoPart, 0, 256> = gt(gt(gt(gt(rind(r0, stmt_d + 1i64), "let Some((v_"), ins.left), ",v_"), ins.right)
+                        gt(gi(gt(r1, ")) = s.recent("), ins.count), ", step)? else { break; };\n")
+                    else
+                        r
+                    end
+                    (ga, ra, stmt_d + 1i64)
+                else
+                    if str_eq(ins.op, "remember") then
+                        let ga: Seq<GoPart, 0, 256> = if want_go then
+                            let s: Seq<GoPart, 0, 256> = gt(gt(gt(g_val(gt(g_val(gt(gi(gt(gind(gt0, go_d), "if err := s.Remember("), ins.num), ", "), ins.left), ", "), ins.right), ", "), ins.threshold), "); err != nil {\n")
+                            gt(gind(gt(gind(s, go_d + 1i64), "return err\n"), go_d), "}\n")
+                        else
+                            gt0
+                        end
+                        let ra: Seq<GoPart, 0, 256> = if want_rust then
+                            gt(gt(gt(r_val(gt(r_val(gt(gi(gt(rind(r, stmt_d), "s.remember("), ins.num), ", &"), ins.left), ", &"), ins.right), ", "), ins.threshold), "f64)?;\n")
+                        else
+                            r
+                        end
+                        (ga, ra, stmt_d)
+                    else
+                        if str_eq(ins.op, "if") || str_eq(ins.op, "expect") then
+                            if ins.threshold.byte_len() > 0u64 then
+                                let ga: Seq<GoPart, 0, 256> = if want_go then
+                                    let s0: Seq<GoPart, 0, 256> = gt(gt(gt(g_val(gt(g_val(gt(gi(gt(gind(gt0, go_d), "if ok, err := s.Recalls("), ins.num), ", "), ins.left), ", "), ins.right), ", "), ins.threshold), "); err != nil {\n")
+                                    gt(g_test(gt(gind(gt(gind(s0, go_d + 1i64), "return err\n"), go_d), "} else if "), trace, ins.num, "ok"), " {\n")
+                                else
+                                    gt0
+                                end
+                                let ra: Seq<GoPart, 0, 256> = if want_rust then
+                                    gt(gt(gt(r_val(gt(r_val(gt(gi(gt(rind(r, stmt_d), "if s.recalls("), ins.num), ", &"), ins.left), ", &"), ins.right), ", "), ins.threshold), "f64)? {\n")
+                                else
+                                    r
+                                end
+                                (ga, ra, stmt_d + 1i64)
+                            else
+                                let is_if: Bool = str_eq(ins.op, "if")
+                                let ga: Seq<GoPart, 0, 256> = if want_go then
+                                    let neg: Utf8<0, 8> = if str_eq(ins.test, "!=") then "!" else "" end
+                                    let s_cond0: Seq<GoPart, 0, 256> = if trace then gt(gi(gt(empty_parts(), "stage.TraceTest("), ins.num), ", ") else empty_parts() end
+                                    let s_cond1: Seq<GoPart, 0, 256> = gt(g_val(gt(g_val(gt(gt(s_cond0, neg), "stage.Equal("), ins.left), ", "), ins.right), ")")
+                                    let s_cond2: Seq<GoPart, 0, 256> = if trace then gt(s_cond1, ")") else s_cond1 end
+                                    let g_pre: Seq<GoPart, 0, 256> = if is_if then gt(gind(gt0, go_d), "if ") else gt(gind(gt0, go_d), "if !(") end
+                                    let g_mid: Seq<GoPart, 0, 256> = repeat max_iters 16 with ci: UInt64 = 0u64, acc: Seq<GoPart, 0, 256> = g_pre
+                                        if ci >= s_cond2.len() then
+                                            break acc
+                                        end
+                                        let next_ci: UInt64 = ci + 1u64
+                                        continue(next_ci, gp(acc, s_cond2.get(ci).unwrap_or(GoPart { kind: GoText, text: "", num: 0u64, snum: 0i64 })))
+                                    end
+                                    if is_if then
+                                        gt(g_mid, " {\n")
+                                    else
+                                        gt(gind(gt(ginsttext(gt(gi(gt(gind(gt(g_mid, ") {\n"), go_d + 1i64), "return stage.Failed("), ins.num), ", ")), ")\n"), go_d), "}\n")
+                                    end
+                                else
+                                    gt0
+                                end
+                                let ra: Seq<GoPart, 0, 256> = if want_rust then
+                                    let rp0: Seq<GoPart, 0, 256> = if is_if then gt(rind(r, stmt_d), "if ") else gt(rind(r, stmt_d), "if !(") end
+                                    let rp1: Seq<GoPart, 0, 256> = r_val(gt(gt(gt(r_val(rp0, ins.left), " "), ins.test), " "), ins.right)
+                                    if is_if then
+                                        gt(rp1, " {\n")
+                                    else
+                                        gt(rind(gt(ginsttext(gt(gi(gt(rind(gt(rp1, ") {\n"), stmt_d + 1i64), "return s.fail("), ins.num), ", ")), ");\n"), stmt_d), "}\n")
+                                    end
+                                else
+                                    r
+                                end
+                                (ga, ra, if is_if then stmt_d + 1i64 else stmt_d end)
+                            end
+                        else
+                            if str_eq(ins.op, "else") then
+                                let ga: Seq<GoPart, 0, 256> = if want_go then gt(gind(gt0, go_d), "} else {\n") else gt0 end
+                                let ra: Seq<GoPart, 0, 256> = if want_rust then gt(rind(r, stmt_d), "} else {\n") else r end
+                                (ga, ra, stmt_d + 1i64)
+                            else
+                                if str_eq(ins.op, "end") then
+                                    let ga: Seq<GoPart, 0, 256> = if want_go then gt(gind(gt0, go_d), "}\n") else gt0 end
+                                    let ra: Seq<GoPart, 0, 256> = if want_rust then gt(rind(r, stmt_d), "}\n") else r end
+                                    (ga, ra, stmt_d)
+                                else
+                                    if str_eq(ins.op, "serve") then
+                                        let ga: Seq<GoPart, 0, 256> = if want_go then
+                                            let s: Seq<GoPart, 0, 256> = gt(g_val(gt(gq(gt(gi(gt(gind(gt0, go_d), "if err := s.Serve("), ins.num), ", "), ins.name), ", "), ins.copy_name), "); err != nil {\n")
+                                            gt(gind(gt(gind(s, go_d + 1i64), "return err\n"), go_d), "}\n")
+                                        else
+                                            gt0
+                                        end
+                                        let ra: Seq<GoPart, 0, 256> = if want_rust then
+                                            gt(r_val(gt(gq(gt(gi(gt(rind(r, stmt_d), "s.serve("), ins.num), ", "), ins.name), ", &"), ins.copy_name), ")?;\n")
+                                        else
+                                            r
+                                        end
+                                        (ga, ra, stmt_d)
+                                    else
+                                        if str_eq(ins.op, "send") then
+                                            let ga: Seq<GoPart, 0, 256> = if want_go then
+                                                let s0: Seq<GoPart, 0, 256> = if ins.used then gt(gt(gt(gind(gt0, go_d), "v_"), ins.name), ", err := s.Send(") else gt(gind(gt0, go_d), "if _, err := s.Send(") end
+                                                let s1: Seq<GoPart, 0, 256> = gt(gq(gt(gq(gt(gq(gt(gi(s0, ins.num), ", "), ins.name), ", "), ins.who), ", "), ins.kind), ", ")
+                                                let s2: Seq<GoPart, 0, 256> = if ins.copy_name.byte_len() > 0u64 then
+                                                    g_val(s1, ins.copy_name)
+                                                else
+                                                    gt(ginsttoks(gt(s1, "[]uint16{")), "}")
+                                                end
+                                                let s3: Seq<GoPart, 0, 256> = gt(s2, ", ")
+                                                let s4: Seq<GoPart, 0, 256> = if ins.reply.byte_len() > 0u64 then gt(gt(gt(s3, "v_"), ins.reply), ".ID") else gt(s3, "\"\"") end
+                                                let s5: Seq<GoPart, 0, 256> = if ins.used then gt(gind(gt(s4, ")\n"), go_d), "if err != nil {\n") else gt(s4, "); err != nil {\n") end
+                                                gt(gind(gt(gind(s5, go_d + 1i64), "return err\n"), go_d), "}\n")
+                                            else
+                                                gt0
+                                            end
+                                            let ra: Seq<GoPart, 0, 256> = if want_rust then
+                                                let r0: Seq<GoPart, 0, 256> = if ins.used then gt(gt(gt(rind(r, stmt_d), "let v_"), ins.name), " = ") else rind(r, stmt_d) end
+                                                let r1: Seq<GoPart, 0, 256> = gt(gq(gt(gq(gt(gq(gt(gi(gt(r0, "s.send("), ins.num), ", "), ins.name), ", "), ins.who), ", "), ins.kind), ", ")
+                                                let r2: Seq<GoPart, 0, 256> = if ins.copy_name.byte_len() > 0u64 then
+                                                    let r2a: Seq<GoPart, 0, 256> = if !str_eq(ins.copy_name, "input") then gt(r1, "&") else r1 end
+                                                    r_val(r2a, ins.copy_name)
+                                                else
+                                                    gt(ginsttoks(gt(r1, "&[")), "]")
+                                                end
+                                                let r3: Seq<GoPart, 0, 256> = gt(r2, ", ")
+                                                let r4: Seq<GoPart, 0, 256> = if ins.reply.byte_len() > 0u64 then gt(gt(gt(r3, "&v_"), ins.reply), ".id") else gt(r3, "\"\"") end
+                                                gt(r4, ")?;\n")
+                                            else
+                                                r
+                                            end
+                                            (ga, ra, stmt_d)
+                                        else
+                                            (gt0, r, stmt_d)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    GoStreamInstRes { next_depth: gr.2, go_parts: gr.0, rust_parts: gr.1 }
+end
+
+pure fn add_fail_msg(xs: Seq<GoPart, 0, 256>, ind: Int64, msg: Utf8<0, 128>, has_zero: Bool, in_catch: Bool) -> Seq<GoPart, 0, 256>
+    if in_catch then
+        let s0: Seq<GoPart, 0, 256> = gt(gq(gt(garg(gr(xs, ind), 1u64), " = "), msg), "\n")
+        let s1: Seq<GoPart, 0, 256> = gt(garg(gr(s0, ind), 2u64), " = true\n")
+        gt(garg(gt(gr(s1, ind), "goto "), 3u64), "\n")
+    else
+        let s0: Seq<GoPart, 0, 256> = gt(gr(xs, ind), "return ")
+        let s1: Seq<GoPart, 0, 256> = if has_zero then gt(garg(s0, 0u64), ", ") else s0 end
+        gt(gq(gt(s1, "errors.New("), msg), ")\n")
+    end
+end
+
+export pure fn emit_go_ctrl(kind: UInt8, has_zero: Bool, err_is_ident_simple: Bool, in_catch: Bool, has_break_var: Bool, base_delta: Int64) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let res: Seq<GoPart, 0, 256> = if kind == 0u8 || kind == 1u8 || (kind >= 2u8 && kind <= 4u8 && !in_catch) then
+        let s0: Seq<GoPart, 0, 256> = gt(gr(e, base_delta), "return ")
+        let s1: Seq<GoPart, 0, 256> = if has_zero then gt(garg(s0, 0u64), ", ") else s0 end
+        if kind == 0u8 || kind == 2u8 then
+            gt(garg(s1, 4u64), "\n")
+        else
+            if kind == 1u8 || kind == 3u8 then
+                gt(gqarg(gt(s1, "errors.New("), 4u64), ")\n")
+            else
+                gt(garg(gt(s1, "errors.New("), 4u64), ")\n")
+            end
+        end
+    else
+        if kind == 2u8 || kind == 3u8 || kind == 4u8 then
+            let s0: Seq<GoPart, 0, 256> = gt(garg(gr(e, base_delta), 1u64), " = ")
+            let s1: Seq<GoPart, 0, 256> = if kind == 2u8 then
+                if err_is_ident_simple then gt(garg(s0, 4u64), ".Error()\n") else gt(garg(gt(s0, "("), 4u64), ").Error()\n") end
+            else
+                if kind == 3u8 then gt(gqarg(s0, 4u64), "\n") else gt(garg(s0, 4u64), "\n") end
+            end
+            let s2: Seq<GoPart, 0, 256> = gt(garg(gr(s1, base_delta), 2u64), " = true\n")
+            gt(garg(gt(gr(s2, base_delta), "goto "), 3u64), "\n")
+        else
+            if kind == 5u8 then
+                if has_break_var then
+                    gt(gr(gt(garg(gr(e, base_delta), 4u64), " = true\n"), base_delta), "break\n")
+                else
+                    gt(gr(e, base_delta), "break\n")
+                end
+            else
+                gt(garg(gt(gr(e, base_delta), "return "), 4u64), ", nil\n")
+            end
+        end
+    end
+    res
+end
+
+export pure fn emit_go_arith(op: Utf8<0, 16>, zero_div_lit: Bool, has_zero: Bool, in_catch: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let res: Seq<GoPart, 0, 256> = if str_eq(op, "plus") || str_eq(op, "minus") then
+        let fn_name: Utf8<0, 16> = if str_eq(op, "plus") then "bits.Add64(" else "bits.Sub64(" end
+        let msg: Utf8<0, 32> = if str_eq(op, "plus") then "integer overflow" else "integer underflow" end
+        let p0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gt(garg(gt(garg(gr(e, 0i64), 6u64), ", "), 7u64), " := "), fn_name), 4u64), ", "), 5u64), ", 0)\n")
+        let p1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(p0, 0i64), "if "), 7u64), " != 0 {\n")
+        let p2: Seq<GoPart, 0, 256> = add_fail_msg(p1, 1i64, msg, has_zero, in_catch)
+        gt(gr(p2, 0i64), "}\n")
+    else
+        if str_eq(op, "times") then
+            let p0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gr(e, 0i64), 7u64), ", "), 6u64), " := bits.Mul64("), 4u64), ", "), 5u64), ")\n")
+            let p1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(p0, 0i64), "if "), 7u64), " != 0 {\n")
+            let p2: Seq<GoPart, 0, 256> = add_fail_msg(p1, 1i64, "integer overflow", has_zero, in_catch)
+            gt(gr(p2, 0i64), "}\n")
+        else
+            if str_eq(op, "divided by") then
+                let p0: Seq<GoPart, 0, 256> = if zero_div_lit then
+                    gt(garg(gt(garg(gr(e, 0i64), 7u64), " := "), 5u64), "\n")
+                else
+                    e
+                end
+                let d_idx: UInt64 = if zero_div_lit then 7u64 else 5u64 end
+                let p1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(p0, 0i64), "if "), d_idx), " == 0 {\n")
+                let p2: Seq<GoPart, 0, 256> = add_fail_msg(p1, 1i64, "division by zero", has_zero, in_catch)
+                let p3: Seq<GoPart, 0, 256> = gt(gr(p2, 0i64), "}\n")
+                gt(garg(gt(garg(gt(garg(gr(p3, 0i64), 6u64), " := "), 4u64), " / "), d_idx), "\n")
+            else
+                if str_eq(op, "percent of") then
+                    let p0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gr(e, 0i64), 7u64), ", "), 8u64), " := bits.Mul64("), 4u64), ", "), 5u64), ")\n")
+                    let p1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(p0, 0i64), "if "), 7u64), " >= 100 {\n")
+                    let p2: Seq<GoPart, 0, 256> = add_fail_msg(p1, 1i64, "integer overflow", has_zero, in_catch)
+                    let p3: Seq<GoPart, 0, 256> = gt(gr(p2, 0i64), "}\n")
+                    let p4: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gr(p3, 0i64), 6u64), ", "), 9u64), " := bits.Div64("), 7u64), ", "), 8u64), ", 100)\n")
+                    gt(garg(gt(gr(p4, 0i64), "_ = "), 9u64), "\n")
+                else
+                    e
+                end
+            end
+        end
+    end
+    res
+end
+
+export pure fn emit_go_decode(kind: UInt8, max_syms: Int64, check_str_only: Bool, label: Utf8<0, 64>, has_zero: Bool, in_catch: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let p0: Seq<GoPart, 0, 256> = if kind == 1u8 && max_syms > 0i64 then
+        let lim: Int64 = if check_str_only then max_syms / 2i64 else max_syms end
+        let l0: Seq<GoPart, 0, 256> = gt(gi(gt(garg(gt(gr(e, 0i64), "if len("), 4u64), ") > "), lim), " {\n")
+        let err_s0: Seq<GoPart, 0, 256> = gt(gr(l0, 1i64), "return ")
+        let err_s1: Seq<GoPart, 0, 256> = if !in_catch then
+            let a0: Seq<GoPart, 0, 256> = if has_zero then gt(garg(err_s0, 0u64), ", ") else err_s0 end
+            gt(gi(gt(gt(gt(a0, "errors.New(\""), label), " exceeds "), max_syms), " symbols\")\n")
+        else
+            let a0: Seq<GoPart, 0, 256> = gt(gi(gt(gt(gt(garg(gr(l0, 1i64), 1u64), " = \""), label), " exceeds "), max_syms), " symbols\"\n")
+            gt(garg(gt(gr(gt(garg(gr(a0, 1i64), 2u64), " = true\n"), 1i64), "goto "), 3u64), "\n")
+        end
+        let _unused: Seq<GoPart, 0, 256> = err_s0
+        gt(gr(err_s1, 0i64), "}\n")
+    else
+        e
+    end
+    let p1: Seq<GoPart, 0, 256> = if check_str_only then
+        p0
+    else
+        let d0a: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(p0, 0i64), 5u64), ", "), 6u64), " := ")
+        let d0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(d0a, 7u64), "("), 4u64), ")\n")
+        let d1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(d0, 0i64), "if "), 6u64), " != nil {\n")
+        let d2: Seq<GoPart, 0, 256> = if in_catch then
+            let b0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(d1, 1i64), 1u64), " = "), 6u64), ".Error()\n")
+            gt(garg(gt(gr(gt(garg(gr(b0, 1i64), 2u64), " = true\n"), 1i64), "goto "), 3u64), "\n")
+        else
+            let b0: Seq<GoPart, 0, 256> = gt(gr(d1, 1i64), "return ")
+            let b1: Seq<GoPart, 0, 256> = if has_zero then gt(garg(b0, 0u64), ", ") else b0 end
+            gt(garg(b1, 6u64), "\n")
+        end
+        gt(gr(d2, 0i64), "}\n")
+    end
+    p1
+end
+
+export pure fn emit_go_tier2_vars(has_ruling: Bool, ruling_bool: Bool, has_recourse: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let s0: Seq<GoPart, 0, 256> = if has_ruling then
+        if ruling_bool then
+            gt(gr(gt(gr(e, 0i64), "var fariRuling, fariRulingReason string\n"), 0i64), "var fariRulingVal bool\n")
+        else
+            gt(gr(e, 0i64), "var fariRuling, fariRulingVal, fariRulingReason string\n")
+        end
+    else
+        e
+    end
+    let s1: Seq<GoPart, 0, 256> = if has_recourse then
+        gt(gr(s0, 0i64), "var fariRecourse []string\n")
+    else
+        s0
+    end
+    s1
+end
+
+export pure fn emit_go_best_arm(is_lowest: Bool, tiebreak: Utf8<0, 16>, rep: UInt8) -> (UInt8, Seq<GoPart, 0, 256>)
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let cmp_s: Utf8<0, 8> = if is_lowest then " < " else " > " end
+    let p0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(e, 0i64), "if "), 1u64), cmp_s), 3u64), " {\n")
+    let p1: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gr(p0, 1i64), 2u64), ", "), 3u64), " = "), 0u64), ", "), 1u64), "\n")
+    let p2: Seq<GoPart, 0, 256> = if str_eq(tiebreak, "fail") then
+        gt(garg(gr(p1, 1i64), 4u64), " = false\n")
+    else
+        p1
+    end
+    let p3: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(p2, 0i64), "} else if "), 1u64), " == "), 3u64), " {\n")
+    let r: (UInt8, Seq<GoPart, 0, 256>) = if str_eq(tiebreak, "last") then
+        (0u8, gt(garg(gt(garg(gr(p3, 1i64), 2u64), " = "), 0u64), "\n"))
+    else
+        if str_eq(tiebreak, "fail") then
+            (0u8, gt(garg(gr(p3, 1i64), 4u64), " = true\n"))
+        else
+            if str_eq(tiebreak, "lexical") then
+                if rep == 2u8 then
+                    let a0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(p3, 1i64), "if "), 0u64), " < "), 2u64), " {\n")
+                    (0u8, gt(gr(gt(garg(gt(garg(gr(a0, 2i64), 2u64), " = "), 0u64), "\n"), 1i64), "}\n"))
+                else
+                    if rep == 1u8 then
+                        let a0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(gr(p3, 1i64), "if "), 5u64), "("), 0u64), ", "), 2u64), ") < 0 {\n")
+                        (1u8, gt(gr(gt(garg(gt(garg(gr(a0, 2i64), 2u64), " = "), 0u64), "\n"), 1i64), "}\n"))
+                    else
+                        if rep == 3u8 then
+                            let a0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(p3, 1i64), "if !"), 0u64), " && "), 2u64), " {\n")
+                            (0u8, gt(gr(gt(garg(gr(a0, 2i64), 2u64), " = false\n"), 1i64), "}\n"))
+                        else
+                            let a0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(p3, 1i64), "if slices.Compare("), 0u64), ", "), 2u64), ") < 0 {\n")
+                            (2u8, gt(gr(gt(garg(gt(garg(gr(a0, 2i64), 2u64), " = "), 0u64), "\n"), 1i64), "}\n"))
+                        end
+                    end
+                end
+            else
+                (0u8, p3)
+            end
+        end
+    end
+    (r.0, gt(gr(r.1, 0i64), "}\n"))
+end
+
+export pure fn emit_go_prefer(stage: UInt8, rep_slice: Bool, idx: UInt64) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let res: Seq<GoPart, 0, 256> = if stage == 0u8 then
+        let s0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(e, 0i64), "var "), 0u64), " "), 1u64), "\n")
+        let s1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s0, 0i64), "if "), 2u64), " {\n")
+        let s2: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(s1, 1i64), 0u64), " = "), 3u64), "\n")
+        let s3: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(gt(gr(s2, 0i64), "} else {\n"), 1i64), 0u64), " = "), 4u64), "\n")
+        gt(gr(s3, 0i64), "}\n")
+    else
+        if stage == 1u8 then
+            let s0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(e, 0i64), "var "), 0u64), " "), 1u64), "\n")
+            let s1: Seq<GoPart, 0, 256> = gt(garg(gr(s0, 0i64), 2u64), " := false\n")
+            gt(garg(gt(gr(s1, 0i64), "if "), 3u64), " {\n")
+        else
+            if stage == 2u8 then
+                let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 1i64), "if len("), 3u64), ") > 0 {\n")
+                let s1: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(s0, 2i64), 0u64), " = "), 3u64), "\n")
+                let s2: Seq<GoPart, 0, 256> = gt(garg(gr(s1, 2i64), 2u64), " = true\n")
+                let s3: Seq<GoPart, 0, 256> = gt(gr(gt(gr(s2, 1i64), "}\n"), 0i64), "}\n")
+                let s4: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s3, 0i64), "if !"), 2u64), " {\n")
+                let s5: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(s4, 1i64), 0u64), " = "), 4u64), "\n")
+                let s6: Seq<GoPart, 0, 256> = gt(gr(s5, 0i64), "}\n")
+                if rep_slice then
+                    let n0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s6, 0i64), "if "), 0u64), " == nil {\n")
+                    let n1: Seq<GoPart, 0, 256> = gt(garg(gr(n0, 1i64), 0u64), " = []uint16{}\n")
+                    gt(gr(n1, 0i64), "}\n")
+                else
+                    s6
+                end
+            else
+                if stage == 3u8 then
+                    if idx == 0u64 then
+                        gt(garg(gt(garg(gr(e, 0i64), 0u64), " = "), 1u64), "\n")
+                    else
+                        let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if len("), 0u64), ") == 0 {\n")
+                        let s1: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(s0, 1i64), 0u64), " = "), 1u64), "\n")
+                        gt(gr(s1, 0i64), "}\n")
+                    end
+                else
+                    if rep_slice then
+                        let n0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if "), 0u64), " == nil {\n")
+                        let n1: Seq<GoPart, 0, 256> = gt(garg(gr(n0, 1i64), 0u64), " = []uint16{}\n")
+                        gt(gr(n1, 0i64), "}\n")
+                    else
+                        e
+                    end
+                end
+            end
+        end
+    end
+    res
+end
+
+export pure fn emit_go_encore(stage: UInt8, trace: Bool, line: Int64, attempts: Int64, need_last_err: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let res: Seq<GoPart, 0, 256> = if stage == 0u8 then
+        let s0: Seq<GoPart, 0, 256> = if need_last_err then gt(garg(gt(gr(e, 0i64), "var "), 4u64), " string\n") else e end
+        let s1: Seq<GoPart, 0, 256> = gt(garg(gr(s0, 0i64), 5u64), " := false\n")
+        let s2: Seq<GoPart, 0, 256> = gt(garg(gt(gi(gt(garg(gt(garg(gt(gr(s1, 0i64), "for "), 6u64), " := 0; "), 6u64), " < "), attempts), "; "), 6u64), "++ {\n")
+        let s3: Seq<GoPart, 0, 256> = if trace then
+            gt(garg(gt(gi(gt(gr(s2, 1i64), "stage.TraceLoop("), line), ", "), 6u64), "+1)\n")
+        else
+            s2
+        end
+        let s4: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s3, 1i64), "var "), 7u64), " string\n")
+        let s5: Seq<GoPart, 0, 256> = gt(garg(gr(s4, 1i64), 8u64), " := false\n")
+        gt(gr(s5, 1i64), "{\n")
+    else
+        let s0: Seq<GoPart, 0, 256> = gt(gr(e, 1i64), "}\n")
+        let s1: Seq<GoPart, 0, 256> = gt(garg(gr(s0, 0i64), 9u64), ":\n")
+        let s2: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s1, 1i64), "if !"), 8u64), " {\n")
+        let s3: Seq<GoPart, 0, 256> = gt(gr(gt(garg(gr(s2, 2i64), 5u64), " = false\n"), 2i64), "break\n")
+        let s4: Seq<GoPart, 0, 256> = gt(gr(s3, 1i64), "}\n")
+        let s5: Seq<GoPart, 0, 256> = if need_last_err then
+            gt(garg(gt(garg(gr(s4, 1i64), 4u64), " = "), 7u64), "\n")
+        else
+            gt(garg(gt(gr(s4, 1i64), "_ = "), 7u64), "\n")
+        end
+        let s6: Seq<GoPart, 0, 256> = gt(garg(gr(s5, 1i64), 5u64), " = true\n")
+        gt(gr(s6, 0i64), "}\n")
+    end
+    res
+end
+
+export pure fn emit_go1_lib_head(fn_name: Utf8<0, 1024>, has_route: Bool, has_defaults: Bool, max_syms: Int64) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let s0: Seq<GoPart, 0, 256> = if !has_route then
+        gt(gt(gt(e, "type "), fn_name), "Result struct {\n\tLast   []uint16\n\tRoutes map[string]string\n}\n\n")
+    else
+        e
+    end
+    let s1: Seq<GoPart, 0, 256> = gt(gt(gt(gt(gt(s0, "// "), fn_name), " evaluates a Fari program locally. A nil input uses the source default.\nfunc "), fn_name), "(input []uint16) (")
+    let s2: Seq<GoPart, 0, 256> = if has_route then gt(s1, "string") else gt(gt(s1, fn_name), "Result") end
+    let s3: Seq<GoPart, 0, 256> = gt(s2, ", error) {\n")
+    let s4: Seq<GoPart, 0, 256> = if !has_defaults then
+        gt(garg(gt(s3, "\tif input != nil {\n\t\treturn "), 0u64), ", errors.New(\"program does not declare input\")\n\t}\n")
+    else
+        let d0: Seq<GoPart, 0, 256> = gt(garg(gt(s3, "\tif input == nil {\n\t\tinput = "), 1u64), "\n\t}\n")
+        let d1: Seq<GoPart, 0, 256> = gt(gi(gt(d0, "\tif len(input) == 0 || len(input) > "), max_syms), " {\n\t\treturn ")
+        let d2: Seq<GoPart, 0, 256> = gt(gqarg(gt(garg(d1, 0u64), ", errors.New("), 2u64), ")\n\t}\n\tfor _, symbol := range input {\n\t\tif symbol > 15 {\n\t\t\treturn ")
+        gt(garg(d2, 0u64), ", errors.New(\"input symbol outside 00-15\")\n\t\t}\n\t}\n")
+    end
+    s4
+end
+
+export pure fn emit_go1_inline_cmp(want_eq: Bool, is_dyn_lit: Bool, n_toks: UInt64, tok0: UInt16) -> (Bool, Seq<GoPart, 0, 256>)
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    if is_dyn_lit && n_toks == 0u64 then
+        let tail: Utf8<0, 16> = if want_eq then ") == 0" else ") != 0" end
+        (false, gt(garg(gt(e, "len("), 0u64), tail))
+    else
+        if is_dyn_lit && n_toks == 1u64 then
+            let s0: Seq<GoPart, 0, 256> = gt(garg(gt(e, "len("), 0u64), if want_eq then ") == 1 && " else ") != 1 || " end)
+            let s1: Seq<GoPart, 0, 256> = gt(gu(gt(garg(s0, 0u64), if want_eq then "[0] == " else "[0] != " end), tok0 as UInt64), "")
+            (false, s1)
+        else
+            let pre: Utf8<0, 16> = if want_eq then "slices.Equal(" else "!slices.Equal(" end
+            (true, gt(garg(gt(garg(gt(e, pre), 0u64), ", "), 1u64), ")"))
+        end
+    end
+end
+
+pure fn lib1_ret_res(xs: Seq<GoPart, 0, 256>, has_last: Bool, clone_last: Bool, has_routes: Bool) -> Seq<GoPart, 0, 256>
+    let s0: Seq<GoPart, 0, 256> = gt(garg(gt(xs, "\treturn "), 0u64), "{")
+    let s1: Seq<GoPart, 0, 256> = if has_last then
+        gt(gt(s0, "Last: "), if clone_last then "slices.Clone(last)" else "last" end)
+    else
+        s0
+    end
+    let s2: Seq<GoPart, 0, 256> = if has_last && has_routes then gt(s1, ", ") else s1 end
+    let s3: Seq<GoPart, 0, 256> = if has_routes then gt(s2, "Routes: routes") else s2 end
+    gt(s3, "}, nil\n")
+end
+
+export pure fn emit_go1_tail(kind: UInt8, has_last: Bool, clone_last: Bool, has_route_used: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let res: Seq<GoPart, 0, 256> = if kind == 0u8 then
+        gt(garg(gt(e, "\tvar "), 1u64), " string\n")
+    else
+        if kind == 1u8 then
+            lib1_ret_res(e, has_last, clone_last, false)
+        else
+            if kind == 2u8 then
+                let s0a: Seq<GoPart, 0, 256> = gt(gqarg(gt(garg(gt(e, "\tvar routes map[string]string\n\tif "), 1u64), " != \"\" {\n\t\troutes = map[string]string{"), 2u64), ": ")
+                let s0: Seq<GoPart, 0, 256> = gt(garg(s0a, 1u64), "}\n\t}\n")
+                lib1_ret_res(s0, has_last, clone_last, true)
+            else
+                if kind == 3u8 then
+                    let s0: Seq<GoPart, 0, 256> = gt(e, "\tnRoutes := 0\n")
+                    s0
+                else
+                    if kind == 4u8 then
+                        gt(garg(gt(e, "\tif "), 1u64), " != \"\" {\n\t\tnRoutes++\n\t}\n")
+                    else
+                        if kind == 5u8 then
+                            gt(e, "\tvar routes map[string]string\n\tif nRoutes > 0 {\n\t\troutes = make(map[string]string, nRoutes)\n")
+                        else
+                            if kind == 6u8 then
+                                gt(garg(gt(gqarg(gt(garg(gt(e, "\t\tif "), 1u64), " != \"\" {\n\t\t\troutes["), 2u64), "] = "), 1u64), "\n\t\t}\n")
+                            else
+                                if kind == 7u8 then
+                                    lib1_ret_res(gt(e, "\t}\n"), has_last, clone_last, true)
+                                else
+                                    if !has_route_used then
+                                        gt(gqarg(gt(garg(gt(e, "\treturn "), 0u64), ", errors.New("), 2u64), ")\n")
+                                    else
+                                        let d0: Seq<GoPart, 0, 256> = gt(gqarg(gt(garg(gt(garg(gt(e, "\tif "), 1u64), " == \"\" {\n\t\treturn "), 0u64), ", errors.New("), 2u64), ")\n\t}\n")
+                                        gt(garg(gt(d0, "\treturn "), 1u64), ", nil\n")
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    res
+end
+
+pure fn lib1_respond(xs: Seq<GoPart, 0, 256>, d: Int64, direct: Bool, val_idx: UInt64) -> Seq<GoPart, 0, 256>
+    if direct then
+        gt(garg(gt(gr(xs, d), "return "), val_idx), ", nil\n")
+    else
+        gt(garg(gt(garg(gr(xs, d), 1u64), " = "), val_idx), "\n")
+    end
+end
+
+pure fn lib1_fail_arg(xs: Seq<GoPart, 0, 256>, d: Int64, msg_idx: UInt64) -> Seq<GoPart, 0, 256>
+    gt(gqarg(gt(garg(gt(gr(xs, d), "return "), 0u64), ", errors.New("), msg_idx), ")\n")
+end
+
+export pure fn emit_go1_serve(direct: Bool, is_lit: Bool, ascii_ok: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = empty_parts()
+    let s0: Seq<GoPart, 0, 256> = if !direct then
+        let d0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if "), 1u64), " != \"\" {\n")
+        gt(gr(lib1_fail_arg(d0, 1i64, 3u64), 0i64), "}\n")
+    else
+        e
+    end
+    let res: Seq<GoPart, 0, 256> = if is_lit then
+        if ascii_ok then
+            lib1_respond(s0, 0i64, direct, 2u64)
+        else
+            lib1_fail_arg(s0, 0i64, 4u64)
+        end
+    else
+        let b0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(gt(gr(s0, 0i64), "{\n"), 1i64), "word := "), 2u64), "\n")
+        let b1: Seq<GoPart, 0, 256> = gt(gr(lib1_fail_arg(gt(gr(b0, 1i64), "if len(word)%2 != 0 {\n"), 2i64, 4u64), 1i64), "}\n")
+        let b2: Seq<GoPart, 0, 256> = gt(gr(gt(gr(gt(gr(gt(gr(b1, 1i64), "n := len(word) / 2\n"), 1i64), "var stack [256]byte\n"), 1i64), "var text []byte\n"), 1i64), "if n <= len(stack) {\n")
+        let b3: Seq<GoPart, 0, 256> = gt(gr(gt(gr(gt(gr(b2, 2i64), "text = stack[:n]\n"), 1i64), "} else {\n"), 2i64), "text = make([]byte, n)\n")
+        let b4: Seq<GoPart, 0, 256> = gt(gr(gt(gr(gt(gr(gt(gr(b3, 1i64), "}\n"), 1i64), "for j := range text {\n"), 2i64), "ch := word[2*j]<<4 | word[2*j+1]\n"), 2i64), "if ch < 32 || ch > 126 {\n")
+        let b5: Seq<GoPart, 0, 256> = gt(gr(gt(gr(gt(gr(lib1_fail_arg(b4, 3i64, 4u64), 2i64), "}\n"), 2i64), "text[j] = byte(ch)\n"), 1i64), "}\n")
+        gt(gr(lib1_respond(b5, 1i64, direct, 5u64), 0i64), "}\n")
+    end
+    res
+end
+
+export pure fn emit_go_vote_cond(op: Utf8<0, 16>, has_word: Bool) -> Seq<GoPart, 0, 256>
+    # args: 0=out, 1=tv, 2=nv, 3=wv, 4=ev
+    let s0: Seq<GoPart, 0, 256> = garg(gr(empty_parts(), 0i64), 0u64)
+    let p: Seq<GoPart, 0, 256> = if str_eq(op, "quorum") then
+        let c0: Seq<GoPart, 0, 256> = garg(gt(s0, " := "), 1u64)
+        if has_word then
+            gt(garg(gt(garg(gt(c0, ".QuorumWord("), 3u64), ", "), 2u64), ")\n")
+        else
+            gt(garg(gt(c0, ".Quorum("), 2u64), ")\n")
+        end
+    else
+        if str_eq(op, "veto") then
+            gt(garg(gt(garg(gt(s0, " := "), 1u64), ".Veto("), 3u64), ")\n")
+        else
+            let fn_name: Utf8<0, 16> = if str_eq(op, "unanimous") then ".Unanimous(" else ".Majority(" end
+            gt(garg(gt(garg(gt(garg(gt(garg(gt(s0, ", "), 4u64), " := "), 1u64), fn_name), 3u64), ", "), 2u64), ")\n")
+        end
+    end
+    p
+end
+
+export pure fn emit_go_ref_fn(stage: UInt8, depth: Int64) -> Seq<GoPart, 0, 256>
+    let s0: Seq<GoPart, 0, 256> = empty_parts()
+    let p: Seq<GoPart, 0, 256> = if stage == 0u8 then
+        # args: 0=fnName, 1=params, 2=retType
+        gt(garg(gt(garg(gt(garg(gt(s0, "func "), 0u64), "("), 1u64), ") ("), 2u64), ", error) {\n")
+    else
+        if stage == 1u8 then
+            # args: 0=zeroLit, 1=exceedMsg
+            let h: Seq<GoPart, 0, 256> = gt(gi(gt(gr(s0, 0i64), "if depth > "), depth), " {\n")
+            gt(gr(gt(gqarg(gt(garg(gt(gr(h, 1i64), "return "), 0u64), ", errors.New("), 1u64), ")\n"), 0i64), "}\n")
+        else
+            if stage == 2u8 then
+                # args: 0=ok, 1=zeroLit, 2=noRetMsg
+                let h: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s0, 0i64), "if !"), 0u64), " {\n")
+                gt(gr(gt(gqarg(gt(garg(gt(gr(h, 1i64), "return "), 1u64), ", errors.New("), 2u64), ")\n"), 0i64), "}\n")
+            else
+                # args: 0=zeroLit, 1=noRetMsg
+                gt(gqarg(gt(garg(gt(gr(s0, 0i64), "return "), 0u64), ", errors.New("), 1u64), ")\n")
+            end
+        end
+    end
+    p
+end
+
+export pure fn emit_go_exec_op(kind: UInt8, n0: Int64, n1: Int64, flag0: Bool, flag1: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = [; cap 256]
+    if kind == 0u8 then
+        # memory: args 0=name, n0=count, n1=page
+        let h: Seq<GoPart, 0, 256> = gt(gi(gt(gi(gt(gqarg(gt(gr(e, 0i64), "if err := s.Gorilla("), 0u64), ", "), n0), ", "), n1), "); err != nil {\n")
+        gt(gr(gt(gr(h, 1i64), "return err\n"), 0i64), "}\n")
+    else
+        if kind == 1u8 then
+            # recent: n0=count, n1=line, flag0=trace, args 0=tracePkg, 1=lv, 2=rv
+            let s0: Seq<GoPart, 0, 256> = gt(gi(gt(gr(e, 0i64), "for step := range "), n0), " {\n")
+            let s1: Seq<GoPart, 0, 256> = gt(gi(gt(gr(s0, 1i64), "lesson, ok, err := s.Recent("), n0), ", step)\n")
+            let s2: Seq<GoPart, 0, 256> = gt(gr(gt(gr(gt(gr(s1, 1i64), "if err != nil {\n"), 2i64), "return err\n"), 1i64), "}\n")
+            let s3: Seq<GoPart, 0, 256> = gt(gr(gt(gr(gt(gr(s2, 1i64), "if !ok {\n"), 2i64), "break\n"), 1i64), "}\n")
+            let s4: Seq<GoPart, 0, 256> = if flag0 then
+                gt(gi(gt(garg(gr(s3, 1i64), 0u64), ".TraceLoop("), n1), ", step+1)\n")
+            else
+                s3
+            end
+            let s5: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(s4, 1i64), 1u64), ", "), 2u64), " := lesson.Observation.Tokens, lesson.Decision.Tokens\n")
+            gt(garg(gt(garg(gt(gr(s5, 1i64), "_, _ = "), 1u64), ", "), 2u64), "\n")
+        else
+            if kind == 2u8 then
+                # remember: n0=line, args 0=lv, 1=rv, 2=threshold
+                let h: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(gi(gt(gr(e, 0i64), "if err := s.Remember("), n0), ", "), 0u64), ", "), 1u64), ", "), 2u64), "); err != nil {\n")
+                gt(gr(gt(gr(h, 1i64), "return err\n"), 0i64), "}\n")
+            else
+                if kind == 3u8 then
+                    # if recalls: n0=line, args 0=lv, 1=rv, 2=threshold, 3=traceTestOk
+                    let h: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(gi(gt(gr(e, 0i64), "if ok, err := s.Recalls("), n0), ", "), 0u64), ", "), 1u64), ", "), 2u64), "); err != nil {\n")
+                    gt(garg(gt(gr(gt(gr(h, 1i64), "return err\n"), 0i64), "} else if "), 3u64), " {\n")
+                else
+                    if kind == 4u8 then
+                        # serve: n0=line, args 0=route, 1=payload
+                        let h: Seq<GoPart, 0, 256> = gt(garg(gt(gqarg(gt(gi(gt(gr(e, 0i64), "if err := s.Serve("), n0), ", "), 0u64), ", "), 1u64), "); err != nil {\n")
+                        gt(gr(gt(gr(h, 1i64), "return err\n"), 0i64), "}\n")
+                    else
+                        if kind == 5u8 then
+                            # send: n0=line, flag0=used, args 0=name, 1=who, 2=kind, 3=gp, 4=gr
+                            if flag0 then
+                                let h0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "v_"), 0u64), ", err := ")
+                                let h1: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gqarg(gt(gqarg(gt(gqarg(gt(gi(gt(h0, "s.Send("), n0), ", "), 0u64), ", "), 1u64), ", "), 2u64), ", "), 3u64), ", "), 4u64), ")\n")
+                                gt(gr(gt(gr(gt(gr(h1, 0i64), "if err != nil {\n"), 1i64), "return err\n"), 0i64), "}\n")
+                            else
+                                let h0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gqarg(gt(gqarg(gt(gqarg(gt(gi(gt(gr(e, 0i64), "if _, err := s.Send("), n0), ", "), 0u64), ", "), 1u64), ", "), 2u64), ", "), 3u64), ", "), 4u64), "); err != nil {\n")
+                                gt(gr(gt(gr(h0, 1i64), "return err\n"), 0i64), "}\n")
+                            end
+                        else
+                            # session open: flag0=hasNamed, flag1=hasDecision
+                            # args: 0=decisionDigest, 1=digest, 2=decision, 3=joinedInputs, 4=execute, 5=goDefaults, 6=runMain
+                            if flag0 then
+                                let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gqarg(gt(gqarg(gt(garg(gt(gr(e, 0i64), "digest := stage."), 0u64), "("), 1u64), ", "), 2u64), ", "), 3u64), ")\n")
+                                gt(garg(gt(gr(s0, 0i64), "err := stage."), 4u64), "(rest, os.Stdout, os.Stderr, digest, nil, stage.WithSource(fariSource, func(s *stage.Session) error {\n")
+                            else
+                                if flag1 then
+                                    let s0: Seq<GoPart, 0, 256> = gt(gqarg(gt(gqarg(gt(garg(gt(gr(e, 0i64), "digest := stage."), 0u64), "("), 1u64), ", "), 2u64), ")\n")
+                                    gt(garg(gt(garg(gt(gr(s0, 0i64), "err := stage."), 4u64), "(inArgs, os.Stdout, os.Stderr, digest, "), 5u64), ", stage.WithSource(fariSource, func(s *stage.Session) error {\n")
+                                else
+                                    gt(garg(gt(gqarg(gt(garg(gt(gr(e, 0i64), "stage."), 6u64), "("), 1u64), ", "), 5u64), ", stage.WithSource(fariSource, func(s *stage.Session) error {\n")
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_go_lib_input_check(kind: UInt8, max_sym: UInt64, max_glyph: UInt64, flag0: Bool) -> Seq<GoPart, 0, 256>
+    let e: Seq<GoPart, 0, 256> = [; cap 256]
+    if kind == 0u8 then
+        # named glyph input: args 0=vn, 1=field, 2=defExpr, 3=name, 4=sv, 5=retZeroPrefix, 6=lenMsg, 7=symMsg
+        let s0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(e, 0i64), 0u64), " := in."), 1u64), "\n")
+        let s1: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(gt(garg(gt(gr(s0, 0i64), "if "), 0u64), " == nil {\n"), 1i64), 0u64), " = "), 2u64), "\n")
+        let s2: Seq<GoPart, 0, 256> = gt(gu(gt(garg(gt(gr(gt(gr(s1, 0i64), "} else {\n"), 1i64), "if len("), 0u64), ") > "), max_sym), " {\n")
+        let s3: Seq<GoPart, 0, 256> = gt(gr(gt(gqarg(gt(garg(gt(gr(s2, 2i64), "return "), 5u64), "errors.New("), 6u64), ")\n"), 1i64), "}\n")
+        let s4: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(gr(s3, 1i64), "for _, "), 4u64), " := range "), 0u64), " {\n")
+        let s5: Seq<GoPart, 0, 256> = gt(gu(gt(garg(gt(gr(s4, 2i64), "if "), 4u64), " > "), max_glyph), " {\n")
+        let s6: Seq<GoPart, 0, 256> = gt(gr(gt(gr(gt(gr(gt(gqarg(gt(garg(gt(gr(s5, 3i64), "return "), 5u64), "errors.New("), 7u64), ")\n"), 2i64), "}\n"), 1i64), "}\n"), 0i64), "}\n")
+        gt(garg(gt(gr(s6, 0i64), "_ = "), 0u64), "\n")
+    else
+        if kind == 1u8 then
+            # named string input: args 0=ev, 1=validateFn, 2=field, 3=errPrefix, 4=retZeroPrefix
+            let s0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gt(gr(e, 0i64), "if "), 0u64), " := "), 1u64), "(in."), 2u64), "); "), 0u64), " != nil {\n")
+            gt(gr(gt(garg(gt(gqarg(gt(garg(gt(gr(s0, 1i64), "return "), 4u64), "errors.New("), 3u64), " + "), 0u64), ".Error())\n"), 0i64), "}\n")
+        else
+            # unnamed input: flag0=(defaults==nil), args 0=defExpr, 1=retZeroPrefix, 2=lenMsg, 3=symMsg
+            if flag0 then
+                let s0: Seq<GoPart, 0, 256> = gt(gr(e, 0i64), "if input != nil {\n")
+                gt(gr(gt(garg(gt(gr(s0, 1i64), "return "), 1u64), "errors.New(\"program does not declare input\")\n"), 0i64), "}\n")
+            else
+                let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(gt(gr(e, 0i64), "if input == nil {\n"), 1i64), "input = "), 0u64), "\n")
+                let s1: Seq<GoPart, 0, 256> = gt(gu(gt(gr(gt(gr(s0, 0i64), "} else {\n"), 1i64), "if len(input) == 0 || len(input) > "), max_sym), " {\n")
+                let s2: Seq<GoPart, 0, 256> = gt(gr(gt(gqarg(gt(garg(gt(gr(s1, 2i64), "return "), 1u64), "errors.New("), 2u64), ")\n"), 1i64), "}\n")
+                let s3: Seq<GoPart, 0, 256> = gt(gu(gt(gr(gt(gr(s2, 1i64), "for _, symbol := range input {\n"), 2i64), "if symbol > "), max_glyph), " {\n")
+                gt(gr(gt(gr(gt(gr(gt(gqarg(gt(garg(gt(gr(s3, 3i64), "return "), 1u64), "errors.New("), 3u64), ")\n"), 2i64), "}\n"), 1i64), "}\n"), 0i64), "}\n")
+            end
+        end
+    end
+end
+
+pure fn add_fail_arg(xs: Seq<GoPart, 0, 256>, ind: Int64, msg_arg: UInt64, is_expr: Bool, has_zero: Bool, in_catch: Bool) -> Seq<GoPart, 0, 256>
+    if in_catch then
+        let s0: Seq<GoPart, 0, 256> = if is_expr then
+            gt(garg(gt(garg(gr(xs, ind), 1u64), " = "), msg_arg), "\n")
+        else
+            gt(gqarg(gt(garg(gr(xs, ind), 1u64), " = "), msg_arg), "\n")
+        end
+        let s1: Seq<GoPart, 0, 256> = gt(garg(gr(s0, ind), 2u64), " = true\n")
+        gt(garg(gt(gr(s1, ind), "goto "), 3u64), "\n")
+    else
+        let s0: Seq<GoPart, 0, 256> = gt(gr(xs, ind), "return ")
+        let s1: Seq<GoPart, 0, 256> = if has_zero then gt(garg(s0, 0u64), ", ") else s0 end
+        if is_expr then
+            gt(garg(gt(s1, "errors.New("), msg_arg), ")\n")
+        else
+            gt(gqarg(gt(s1, "errors.New("), msg_arg), ")\n")
+        end
+    end
+end
+
+export pure fn emit_go_lib_serve(kind: UInt8, direct: Bool, has_zero: Bool, in_catch: Bool) -> Seq<GoPart, 0, 256>
+    # Common prefix args: 0=zero, 1=cerr, 2=cok, 3=clbl
+    let e: Seq<GoPart, 0, 256> = [; cap 256]
+    if kind == 0u8 then
+        # dup route check: 4=rvar, 5=dupMsg
+        let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if "), 4u64), " != \"\" {\n")
+        gt(gr(add_fail_arg(s0, 1i64, 5u64, false, has_zero, in_catch), 0i64), "}\n")
+    else
+        if kind == 1u8 then
+            # bool decode: 4=bvar, 5=ev, 6=decFn, 7=boxed, 8=errMsg
+            let s0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gr(e, 0i64), 4u64), ", "), 5u64), " := "), 6u64), "("), 7u64), ")\n")
+            let s1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s0, 0i64), "if "), 5u64), " != nil {\n")
+            gt(gr(add_fail_arg(s1, 1i64, 8u64, false, has_zero, in_catch), 0i64), "}\n")
+        else
+            if kind == 2u8 then
+                # bool assign/return: 4=rvar, 5=bv (direct => return bv, nil; !direct => if bv { rvar="true" } else { rvar="false" })
+                if direct then
+                    gt(garg(gt(gr(e, 0i64), "return "), 5u64), ", nil\n")
+                else
+                    let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if "), 5u64), " {\n")
+                    let s1: Seq<GoPart, 0, 256> = gt(garg(gr(s0, 1i64), 4u64), " = \"true\"\n")
+                    let s2: Seq<GoPart, 0, 256> = gt(garg(gr(gt(gr(s1, 0i64), "} else {\n"), 1i64), 4u64), " = \"false\"\n")
+                    gt(gr(s2, 0i64), "}\n")
+                end
+            else
+                if kind == 3u8 then
+                    # string nonempty + assign/return: 4=rvar, 5=wv, 6=emptyMsg
+                    let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if len("), 5u64), ") == 0 {\n")
+                    let s1: Seq<GoPart, 0, 256> = gt(gr(add_fail_arg(s0, 1i64, 6u64, false, has_zero, in_catch), 0i64), "}\n")
+                    if direct then
+                        gt(garg(gt(gr(s1, 0i64), "return "), 5u64), ", nil\n")
+                    else
+                        gt(garg(gt(garg(gr(s1, 0i64), 4u64), " = "), 5u64), "\n")
+                    end
+                else
+                    if kind == 4u8 then
+                        # slice nonempty + decodeText + assign/return: 4=rvar, 5=wSlice, 6=emptyMsg, 7=tv, 8=ev, 9=decFn, 10=asciiMsg
+                        let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if len("), 5u64), ") == 0 {\n")
+                        let s1: Seq<GoPart, 0, 256> = gt(gr(add_fail_arg(s0, 1i64, 6u64, false, has_zero, in_catch), 0i64), "}\n")
+                        let s2: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gr(s1, 0i64), 7u64), ", "), 8u64), " := "), 9u64), "("), 5u64), ")\n")
+                        let s3: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s2, 0i64), "if "), 8u64), " != nil {\n")
+                        let s4: Seq<GoPart, 0, 256> = gt(gr(add_fail_arg(s3, 1i64, 10u64, false, has_zero, in_catch), 0i64), "}\n")
+                        if direct then
+                            gt(garg(gt(gr(s4, 0i64), "return "), 7u64), ", nil\n")
+                        else
+                            gt(garg(gt(garg(gr(s4, 0i64), 4u64), " = "), 7u64), "\n")
+                        end
+                    else
+                        # non-direct route missing + return: direct=isBool, 4=rvar, 5=missingMsg
+                        let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if "), 4u64), " == \"\" {\n")
+                        let s1: Seq<GoPart, 0, 256> = gt(gr(add_fail_arg(s0, 1i64, 5u64, false, has_zero, in_catch), 0i64), "}\n")
+                        if direct then
+                            gt(garg(gt(gr(s1, 0i64), "return "), 4u64), " == \"true\", nil\n")
+                        else
+                            gt(garg(gt(gr(s1, 0i64), "return "), 4u64), ", nil\n")
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_go_stmt_block(kind: UInt8, has_zero: Bool, in_catch: Bool, flag0: Bool) -> Seq<GoPart, 0, 256>
+    # Common prefix args: 0=zero, 1=cerr, 2=cok, 3=clbl
+    let e: Seq<GoPart, 0, 256> = [; cap 256]
+    if kind == 0u8 then
+        # decodeText fail: 4=tv, 5=ev, 6=decFn, 7=boxed, 8=badMsg, 9=okExpr
+        let s0: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gt(garg(gt(garg(gt(garg(gt(gr(e, 0i64), "if "), 4u64), ", "), 5u64), " := "), 6u64), "("), 7u64), "); "), 5u64), " != nil {\n")
+        let s1: Seq<GoPart, 0, 256> = gt(gr(add_fail_arg(s0, 1i64, 8u64, false, has_zero, in_catch), 0i64), "} else {\n")
+        gt(gr(add_fail_arg(s1, 1i64, 9u64, true, has_zero, in_catch), 0i64), "}\n")
+    else
+        if kind == 1u8 then
+            # boolToStr: 4=tv, 5=bv
+            let s0: Seq<GoPart, 0, 256> = gt(garg(gr(e, 0i64), 4u64), " := \"false\"\n")
+            let s1: Seq<GoPart, 0, 256> = gt(garg(gt(gr(s0, 0i64), "if "), 5u64), " {\n")
+            gt(gr(gt(garg(gr(s1, 1i64), 4u64), " = \"true\"\n"), 0i64), "}\n")
+        else
+            if kind == 2u8 then
+                # guard empty/dup fail: flag0=isEqEmpty, 4=var, 5=msg
+                let cmp: Utf8<0, 16> = if flag0 then " == \"\" {\n" else " != \"\" {\n" end
+                let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if "), 4u64), cmp)
+                gt(gr(add_fail_arg(s0, 1i64, 5u64, false, has_zero, in_catch), 0i64), "}\n")
+            else
+                # recourse pre-alloc: 4=recVar, 5=capStr
+                let s0: Seq<GoPart, 0, 256> = gt(garg(gt(gr(e, 0i64), "if "), 4u64), " == nil {\n")
+                let s1: Seq<GoPart, 0, 256> = gt(garg(gt(garg(gr(s0, 1i64), 4u64), " = make([]string, 0, "), 5u64), ")\n")
+                gt(gr(s1, 0i64), "}\n")
+            end
+        end
+    end
+end
+
+export pure fn spec_go_ok(x: Int64) -> Bool
+    let ux: UInt64 = if x < 0i64 then 0u64 else (x as UInt64) end
+    let n_mem: UInt64 = (ux % 20u64) + 1u64
+    let seg: GoRouteSegRes = parse_single_seg_route("/health_z")
+    let sp: GoSetPlanRes = plan_set_test("contains", n_mem, true)
+    let expect_ac: Bool = n_mem >= 4u64
+    let ep: Seq<GoPart, 0, 256> = emit_go_ruling_epilogue(true, true, true)
+    let dops: Seq<GoDeadOp, 0, 4096> = [; cap 4096]
+    let d0: GoDeadOp = GoDeadOp { op: "send", kind: "say" }
+    let r_d0: Result<Seq<GoDeadOp, 0, 4096>, Unit> = dops.append(d0)
+    let dops1: Seq<GoDeadOp, 0, 4096> = match r_d0
+        Ok(v) -> v
+        Err(_) -> dops
+    end
+    let r_d1: Result<Seq<GoDeadOp, 0, 4096>, Unit> = dops1.append(d0)
+    let dops2: Seq<GoDeadOp, 0, 4096> = match r_d1
+        Ok(v) -> v
+        Err(_) -> dops1
+    end
+    let dead: Bool = is_send_last_dead(dops2, 0u64)
+    let imps0: Seq<Utf8<0, 128>, 0, 32> = [; cap 32]
+    let fh: Seq<GoPart, 0, 256> = emit_go_lib_file_head(2i64, "deadbeef", "mypkg", imps0)
+    let sh: GoStreamInstRes = emit_stream_head(1i64, "d", false, false, 0i64, true, true)
+    let si: GoStreamInst = GoStreamInst { ..def_stream_inst(), op: "send", num: 2i64, name: "a", who: "u", kind: "say", used: true }
+    let sr: GoStreamInstRes = emit_stream_inst(false, true, true, 1i64, si)
+    let srel: GoStreamInstRes = emit_stream_release(true, true, 1i64, "a")
+    let st: GoStreamInstRes = emit_stream_tail(true, true)
+    let ss0: Seq<GoPart, 0, 256> = emit_go_lib_struct_section(0u8, 2i64, "Eval", "EvalResult", 1u64)
+    let sf0: Seq<GoPart, 0, 256> = emit_go_lib_struct_field(0u8, 1u64, "X")
+    let eph: Seq<GoPart, 0, 256> = emit_go_lib_epilogue_head("EvalResult", [; cap 16], true)
+    let epr: Seq<GoPart, 0, 256> = emit_go_lib_epilogue_route(GoLibRouteField { path: "/a", var_name: "r0", field: "A", has_field: true, is_bool: false }, 1u64)
+    let ept: Seq<GoPart, 0, 256> = emit_go_lib_epilogue_tail()
+    let dc0: Seq<GoPart, 0, 256> = emit_go_dec_cli_section(0u8, false, "", 0u64)
+    let dc3: Seq<GoPart, 0, 256> = emit_go_dec_cli_section(3u8, false, "d1", 0u64)
+    let ei0: GoExecInput = GoExecInput { name: "x", var_name: "in_x", form: 1u8, vkind_str: "number", is_plain: true, num_def: ux, bool_def: false, units: [; cap 16] }
+    let ci0: Seq<GoPart, 0, 256> = emit_go_set_cli_init(ei0)
+    let cc0: GoSetCliFlags = emit_go_set_cli_case(2i64, 4096u64, "parseGlyphs", "validateText", ei0)
+    let gc: Seq<GoPart, 0, 256> = emit_go_ctrl(3u8, true, false, true, false, 0i64)
+    let ga: Seq<GoPart, 0, 256> = emit_go_arith("percent of", false, true, false)
+    let gd: Seq<GoPart, 0, 256> = emit_go_decode(1u8, 100i64, false, "val", true, false)
+    let gb: (UInt8, Seq<GoPart, 0, 256>) = emit_go_best_arm(false, "lexical", 1u8)
+    let gp_c: Seq<GoPart, 0, 256> = emit_go_prefer(0u8, true, 0u64)
+    let gen0: Seq<GoPart, 0, 256> = emit_go_encore(0u8, true, 7i64, 3i64, true)
+    let gen1: Seq<GoPart, 0, 256> = emit_go_encore(1u8, false, 7i64, 3i64, false)
+    let g1h: Seq<GoPart, 0, 256> = emit_go1_lib_head("Run", false, true, 16384i64)
+    let g1c: (Bool, Seq<GoPart, 0, 256>) = emit_go1_inline_cmp(true, true, 1u64, 3u16)
+    let g1t: Seq<GoPart, 0, 256> = emit_go1_tail(2u8, true, true, true)
+    let g1s: Seq<GoPart, 0, 256> = emit_go1_serve(false, false, false)
+    let gvc: Seq<GoPart, 0, 256> = emit_go_vote_cond("majority", true)
+    let grh: Seq<GoPart, 0, 256> = emit_go_ref_fn(0u8, 4i64)
+    let grd: Seq<GoPart, 0, 256> = emit_go_ref_fn(1u8, 4i64)
+    let ge0: Seq<GoPart, 0, 256> = emit_go_exec_op(0u8, 10i64, 2i64, false, false)
+    let ge1: Seq<GoPart, 0, 256> = emit_go_exec_op(1u8, 5i64, 3i64, true, false)
+    let gi0: Seq<GoPart, 0, 256> = emit_go_lib_input_check(0u8, 4096u64, 15u64, false)
+    let gs4: Seq<GoPart, 0, 256> = emit_go_lib_serve(4u8, false, true, false)
+    let gsb: Seq<GoPart, 0, 256> = emit_go_stmt_block(0u8, true, true, false)
+    x >= 0i64 && seg.ok && seg.start == 1u64 && sp.used_set_ac == expect_ac && ep.len() >= 4u64 && dead && fh.len() >= 3u64 && sh.go_parts.len() >= 3u64 && sr.go_parts.len() >= 5u64 && srel.go_parts.len() >= 3u64 && st.go_parts.len() >= 2u64 && ss0.len() >= 3u64 && sf0.len() >= 4u64 && eph.len() >= 3u64 && epr.len() >= 8u64 && ept.len() == 1u64 && dc0.len() >= 2u64 && dc3.len() >= 4u64 && ci0.len() >= 4u64 && cc0.need_strconv && gc.len() >= 4u64 && ga.len() >= 6u64 && gd.len() >= 6u64 && gb.0 == 1u8 && gb.1.len() >= 6u64 && gp_c.len() >= 5u64 && gen0.len() >= 6u64 && gen1.len() >= 6u64 && g1h.len() >= 5u64 && !g1c.0 && g1c.1.len() >= 4u64 && g1t.len() >= 5u64 && g1s.len() >= 10u64 && gvc.len() >= 6u64 && grh.len() >= 6u64 && grd.len() >= 4u64 && ge0.len() >= 10u64 && ge1.len() >= 20u64 && gi0.len() >= 25u64 && gs4.len() >= 25u64 && gsb.len() >= 20u64
+end

@@ -1,0 +1,325 @@
+fari 5
+
+export application ir_check_policy
+
+profile
+    name "selfhost_ir_check_policy"
+    max_loop_steps 1048576
+    max_alloc_bytes 33554432
+    max_call_depth 32
+end
+
+export choice IrPartKind
+    IrText
+    IrQuote
+    IrUint
+end
+
+export record IrPart
+    kind: IrPartKind
+    text: Utf8<0, 512>
+    num: UInt64
+end
+
+export record ProvEntry
+    module_name: Utf8<0, 64>
+    go_pkg: Utf8<0, 64>
+    source_digest: Utf8<0, 128>
+    interface_digest: Utf8<0, 128>
+    plan_digest: Utf8<0, 128>
+    audit_digest: Utf8<0, 128>
+end
+
+export record StageArtifactPair
+    pass_name: Utf8<0, 64>
+    go_sha2: Utf8<0, 128>
+    go_sha3: Utf8<0, 128>
+    go_eq: Bool
+    iface_sha2: Utf8<0, 128>
+    iface_sha3: Utf8<0, 128>
+    iface_eq: Bool
+end
+
+export record StageLinkReq
+    stage_num: Int64
+    prev_label: Utf8<0, 32>
+    pass_name: Utf8<0, 64>
+    go_pkg: Utf8<0, 64>
+    linked_pkg: Utf8<0, 64>
+    linked_mod: Utf8<0, 64>
+    linked_src: Utf8<0, 128>
+    expected_src: Utf8<0, 128>
+    linked_comp: Utf8<0, 128>
+    linked_iface: Utf8<0, 128>
+    linked_plan: Utf8<0, 128>
+    linked_audit: Utf8<0, 128>
+    prev_audit: Utf8<0, 128>
+    prev_src: Utf8<0, 128>
+    prev_iface: Utf8<0, 128>
+    prev_plan: Utf8<0, 128>
+    strict_prev: Bool
+end
+
+export record BindDecision
+    action: UInt8
+    tracked: Bool
+    critical: Bool
+end
+
+export record AllocSymPlan
+    direct: Bool
+    prefix_max: UInt64
+end
+
+pure fn empty_parts() -> Seq<IrPart, 0, 512>
+    let s: Seq<IrPart, 0, 512> = [; cap 512]
+    s
+end
+
+pure fn ip(xs: Seq<IrPart, 0, 512>, p: IrPart) -> Seq<IrPart, 0, 512>
+    let r: Result<Seq<IrPart, 0, 512>, Unit> = xs.append(p)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn it(xs: Seq<IrPart, 0, 512>, s: Utf8<0, 512>) -> Seq<IrPart, 0, 512>
+    ip(xs, IrPart { kind: IrText, text: s, num: 0u64 })
+end
+
+pure fn iq(xs: Seq<IrPart, 0, 512>, s: Utf8<0, 512>) -> Seq<IrPart, 0, 512>
+    ip(xs, IrPart { kind: IrQuote, text: s, num: 0u64 })
+end
+
+export pure fn format_compiler_provenance_payload(items: Seq<ProvEntry, 0, 16>) -> Seq<IrPart, 0, 512>
+    let def_e: ProvEntry = ProvEntry { module_name: "", go_pkg: "", source_digest: "", interface_digest: "", plan_digest: "", audit_digest: "" }
+    let s0: Seq<IrPart, 0, 512> = it(empty_parts(), "fari/selfhost/compiler-provenance/1\x00")
+    repeat max_iters 17 with i: UInt64 = 0u64, acc: Seq<IrPart, 0, 512> = s0
+        if i >= items.len() then
+            break acc
+        end
+        let e: ProvEntry = items.get(i).unwrap_or(def_e)
+        let s1: Seq<IrPart, 0, 512> = it(it(it(it(it(acc, e.module_name), "|"), e.go_pkg), "|"), e.source_digest)
+        let s2: Seq<IrPart, 0, 512> = it(it(it(it(it(it(it(s1, "|"), e.interface_digest), "|"), e.plan_digest), "|"), e.audit_digest), "\n")
+        let ni: UInt64 = i + 1u64
+        continue(ni, s2)
+    end
+end
+
+export pure fn check_attach_provenance(has_audit_const: Bool, has_comp_const: Bool, audit_digest: Utf8<0, 128>, comp_digest: Utf8<0, 128>) -> UInt8
+    if audit_digest.byte_len() == 0u64 || comp_digest.byte_len() == 0u64 then
+        1u8
+    else
+        if has_audit_const || has_comp_const then
+            2u8
+        else
+            0u8
+        end
+    end
+end
+
+export pure fn format_provenance_consts(audit_digest: Utf8<0, 128>, comp_digest: Utf8<0, 128>) -> Seq<IrPart, 0, 512>
+    let s0: Seq<IrPart, 0, 512> = it(iq(it(empty_parts(), "\nconst (\n\tFariSelfHostAuditDigest    = "), audit_digest), "\n")
+    it(iq(it(s0, "\tFariSelfHostCompilerDigest = "), comp_digest), "\n)\n")
+end
+
+export pure fn check_stage_linkage(req: StageLinkReq) -> UInt8
+    if req.linked_mod.byte_len() == 0u64 || !req.linked_pkg.eq(req.go_pkg) then
+        1u8
+    else
+        if !req.linked_src.eq(req.expected_src) then
+            2u8
+        else
+            if req.linked_comp.byte_len() == 0u64 || req.linked_iface.byte_len() == 0u64 || req.linked_plan.byte_len() == 0u64 || req.linked_audit.byte_len() == 0u64 then
+                3u8
+            else
+                if req.stage_num == 1i64 && !req.strict_prev then
+                    if !req.linked_audit.eq("seed") || !req.linked_comp.eq("seed") then
+                        4u8
+                    else
+                        0u8
+                    end
+                else
+                    if req.linked_audit.eq("seed") || req.linked_comp.eq("seed") then
+                        5u8
+                    else
+                        if req.strict_prev && (!req.linked_audit.eq(req.prev_audit) || !req.linked_src.eq(req.prev_src) || !req.linked_iface.eq(req.prev_iface) || !req.linked_plan.eq(req.prev_plan)) then
+                            6u8
+                        else
+                            0u8
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn compare_stage_2_and_3(comp2: Utf8<0, 128>, comp3: Utf8<0, 128>, items: Seq<StageArtifactPair, 0, 16>) -> Seq<IrPart, 0, 512>
+    let def_p: StageArtifactPair = StageArtifactPair { pass_name: "", go_sha2: "", go_sha3: "", go_eq: true, iface_sha2: "", iface_sha3: "", iface_eq: true }
+    let s0: Seq<IrPart, 0, 512> = if comp2.byte_len() == 0u64 || !comp2.eq(comp3) then
+        it(it(it(it(it(empty_parts(), "compiler provenance mismatch: stage2="), comp2), " stage3="), comp3), "\x00")
+    else
+        empty_parts()
+    end
+    repeat max_iters 17 with i: UInt64 = 0u64, acc: Seq<IrPart, 0, 512> = s0
+        if i >= items.len() then
+            break acc
+        end
+        let p: StageArtifactPair = items.get(i).unwrap_or(def_p)
+        let a1: Seq<IrPart, 0, 512> = if !p.go_sha2.eq(p.go_sha3) || !p.go_eq then
+            it(it(it(it(it(it(it(acc, p.pass_name), " Go code mismatch: stage2="), p.go_sha2), " stage3="), p.go_sha3), "\x00"), "")
+        else
+            acc
+        end
+        let a2: Seq<IrPart, 0, 512> = if !p.iface_sha2.eq(p.iface_sha3) || !p.iface_eq then
+            it(it(it(it(it(it(it(a1, p.pass_name), " interface JSON mismatch: stage2="), p.iface_sha2), " stage3="), p.iface_sha3), "\x00"), "")
+        else
+            a1
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, a2)
+    end
+end
+
+export pure fn clamp_utf8_len(s: Utf8<0, 256>, max_bytes: UInt64) -> UInt64
+    let n: UInt64 = s.byte_len()
+    if n <= max_bytes then
+        n
+    else
+        repeat max_iters 257 with i: UInt64 = max_bytes
+            if i == 0u64 then
+                break 0u64
+            end
+            let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if (b & 192u8) != 128u8 then
+                break i
+            end
+            let ni: UInt64 = i - 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn decimal_digits(n: UInt64) -> UInt64
+    if n < 10u64 then
+        1u64
+    else
+        repeat max_iters 21 with rem: UInt64 = n, d: UInt64 = 0u64
+            if rem == 0u64 then
+                break d
+            end
+            let nd: UInt64 = d + 1u64
+            continue(rem / 10u64, nd)
+        end
+    end
+end
+
+export pure fn plan_alloc_sym_name(clean_len: UInt64, sym_id: UInt64) -> AllocSymPlan
+    let suf_len: UInt64 = 1u64 + decimal_digits(sym_id)
+    if clean_len + suf_len <= 64u64 then
+        AllocSymPlan { direct: true, prefix_max: clean_len }
+    else
+        let pmax: UInt64 = if 64u64 > 16u64 + suf_len + 1u64 then 64u64 - 16u64 - suf_len else 1u64 end
+        AllocSymPlan { direct: false, prefix_max: pmax }
+    end
+end
+
+export pure fn check_branch_frame_decision(branch_depth: Int64, ops_len: UInt64, arms_len: UInt64, has_tracked: Bool) -> UInt8
+    let use_frame: Bool = branch_depth < 4i64 && ops_len + arms_len + 1u64 < 128u64 && (has_tracked || ops_len < 88u64)
+    if !use_frame && has_tracked then
+        2u8
+    else
+        if use_frame then 0u8 else 1u8 end
+    end
+end
+
+export pure fn decide_bind_sym(is_blank: Bool, is_tracked: Bool, unframed_depth: Int64, tag_name: Utf8<0, 32>, bound: UInt64) -> BindDecision
+    if is_blank then
+        BindDecision { action: 0u8, tracked: false, critical: false }
+    else
+        if is_tracked && unframed_depth > 0i64 then
+            BindDecision { action: 1u8, tracked: true, critical: true }
+        else
+            let dyn_cap: Bool = (tag_name.eq("TySeq") || tag_name.eq("TyMap")) && bound == 0u64
+            let crit: Bool = is_tracked || dyn_cap
+            BindDecision { action: 2u8, tracked: is_tracked, critical: crit }
+        end
+    end
+end
+
+export pure fn effect_for_expr_kind(kind: Utf8<0, 32>) -> (Bool, Utf8<0, 16>)
+    if kind.eq("cancel") || kind.eq("reconcile") || kind.eq("select") || kind.eq("race") || kind.eq("join") || kind.eq("quorum") then
+        (true, "await")
+    else
+        if kind.eq("checkpoint") || kind.eq("restore") then
+            (true, "checkpoint")
+        else
+            if kind.eq("spawn") then
+                (true, "spawn")
+            else
+                if kind.eq("send") then
+                    (true, "send")
+                else
+                    if kind.eq("ask") then
+                        (true, "ask")
+                    else
+                        if kind.eq("deadline") then
+                            (true, "clock")
+                        else
+                            if kind.eq("compensate") then
+                                (true, "compensate")
+                            else
+                                (false, "")
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn is_foldable_binary_candidate(expr_kind: Utf8<0, 32>, res_ty: Utf8<0, 32>, l_kind: Utf8<0, 32>, r_kind: Utf8<0, 32>, l_ck: Utf8<0, 32>, r_ck: Utf8<0, 32>, l_ty: Utf8<0, 32>, r_ty: Utf8<0, 32>) -> Bool
+    expr_kind.eq("binary") && res_ty.eq("Int64") && l_kind.eq("const") && r_kind.eq("const") && l_ck.eq("int") && r_ck.eq("int") && (l_ty.byte_len() == 0u64 || l_ty.eq("Int64")) && (r_ty.byte_len() == 0u64 || r_ty.eq("Int64"))
+end
+
+export pure fn spec_ircheck_ok(x: Int64) -> Bool
+    let ux: UInt64 = if x < 0i64 then 0u64 else (x as UInt64) end
+    let lim: UInt64 = (ux % 12u64) + 1u64
+    let sym_len: UInt64 = (ux % 90u64) + 1u64
+    let sym_id: UInt64 = ux % 1000u64
+    let e0: ProvEntry = ProvEntry {
+        module_name: "m", go_pkg: "p", source_digest: "s", interface_digest: "i", plan_digest: "pl", audit_digest: "au"
+    }
+    let ps: Seq<ProvEntry, 0, 16> = [; cap 16]
+    let r_ps: Result<Seq<ProvEntry, 0, 16>, Unit> = ps.append(e0)
+    let ps1: Seq<ProvEntry, 0, 16> = match r_ps
+        Ok(v) -> v
+        Err(_) -> ps
+    end
+    let pay: Seq<IrPart, 0, 512> = format_compiler_provenance_payload(ps1)
+    let st: UInt8 = check_stage_linkage(StageLinkReq {
+        stage_num: 1i64, prev_label: "seed", pass_name: "lexer_tables", go_pkg: "lexertables",
+        linked_pkg: "lexertables", linked_mod: "lexer_tables", linked_src: "aaa", expected_src: "aaa",
+        linked_comp: "seed", linked_iface: "iii", linked_plan: "ppp", linked_audit: "seed",
+        prev_audit: "", prev_src: "", prev_iface: "", prev_plan: "", strict_prev: false
+    })
+    let st_bad_pkg: UInt8 = check_stage_linkage(StageLinkReq {
+        stage_num: 2i64, prev_label: "stage 1", pass_name: "lexer_tables", go_pkg: "lexertables",
+        linked_pkg: "wrongpkg", linked_mod: "lexer_tables", linked_src: "aaa", expected_src: "aaa",
+        linked_comp: "ccc", linked_iface: "iii", linked_plan: "ppp", linked_audit: "aud",
+        prev_audit: "aud", prev_src: "aaa", prev_iface: "iii", prev_plan: "ppp", strict_prev: true
+    })
+    let bd: BindDecision = decide_bind_sym(false, true, 0i64, "TyTicket", 0u64)
+    let sp: AllocSymPlan = plan_alloc_sym_name(sym_len, sym_id)
+    let fc: Bool = is_foldable_binary_candidate("binary", "Int64", "const", "const", "int", "int", "Int64", "")
+    let cu: UInt64 = clamp_utf8_len("hello_world", lim)
+    let cu_utf8: UInt64 = clamp_utf8_len("αβγ", lim)
+    let at_ok: UInt8 = check_attach_provenance(false, false, "aa", "bb")
+    let at_dup: UInt8 = check_attach_provenance(true, false, "aa", "bb")
+    let bf: UInt8 = check_branch_frame_decision(0i64, 10u64, 2u64, true)
+    let expect_cu: UInt64 = if lim > 11u64 then 11u64 else lim end
+    x >= 0i64 && pay.len() >= 10u64 && st == 0u8 && st_bad_pkg == 1u8 && bd.action == 2u8 && bd.critical && sp.direct == (sym_len <= 60u64) && (sp.direct || sp.prefix_max <= 60u64) && fc && cu == expect_cu && (cu_utf8 == 0u64 || cu_utf8 == 2u64 || cu_utf8 == 4u64 || cu_utf8 == 6u64) && cu_utf8 <= lim && at_ok == 0u8 && at_dup == 2u8 && bf == 0u8
+end

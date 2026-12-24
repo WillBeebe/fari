@@ -3,58 +3,45 @@ package compiler
 import (
 	"errors"
 	"fmt"
-	"math/bits"
 	"slices"
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/fari/wire/notation"
+	"github.com/WillBeebe/fari/wire/compiler/internal/foldpolicy"
 )
 
 // Values in the checked IR erase to wire symbols. Equality compares the
 // symbols directly. Only an operation requiring a number or text decodes it.
-func playNumber(n uint64) []uint16 { return encodeUint64(n) }
+func playNumber(n uint64) []uint16 { return foldpolicy.EncodeUint64Tokens(n) }
 
 func playUint(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || len(w) > 1 && w[0] == 0 {
+	res, err := foldpolicy.TryDecodeNibbleUint64(w)
+	if err != nil || !res.Ok {
 		return 0, errors.New("expected canonical unsigned integer")
 	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
+	return res.Val, nil
 }
 
 func playText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
+	s, ok := decodePrintableASCIITokens(w)
+	if !ok {
 		return "", errors.New("expected printable ASCII")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		ch := hi<<4 | lo
-		if hi > 15 || lo > 15 || ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return s, nil
 }
 
 func playASCII(s string) []uint16 {
-	w := make([]uint16, 2*len(s))
-	for i := range len(s) {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			ch = '?'
+	b := []byte(s)
+	out := make([]uint16, 0, 2*len(b))
+	for off := 0; off < len(b); off += 65536 {
+		end := min(off+65536, len(b))
+		chunk, err := foldpolicy.TryEncodeAsciiTokens(b[off:end], true)
+		if err != nil {
+			panic(err)
 		}
-		w[2*i], w[2*i+1] = notation.ByteSymbols(ch)
+		out = append(out, chunk...)
 	}
-	return w
+	return out
 }
 
 func (p *player) numeric(e *expr) (uint64, error) {
@@ -116,21 +103,22 @@ func (p *player) eval(e *expr) ([]uint16, error) {
 		}
 		switch e.kind {
 		case exprCountOf:
-			return playNumber(uint64(len(strings.Fields(s)))), nil
+			cnt, err := runtimeCountOfStr(s)
+			if err != nil {
+				return nil, err
+			}
+			return playNumber(cnt), nil
 		case exprLower:
-			s = strings.ToLower(s)
+			s, err = runtimeLowerStr(s)
 		case exprTrim:
-			s = strings.TrimSpace(s)
-		case exprFirstOf, exprAfter:
-			fields := strings.Fields(s)
-			if len(fields) == 0 {
-				return []uint16{}, nil
-			}
-			if e.kind == exprFirstOf {
-				s = fields[0]
-			} else {
-				s = strings.Join(fields[1:], " ")
-			}
+			s, err = runtimeTrimStr(s)
+		case exprFirstOf:
+			s, err = runtimeFirstOfStr(s)
+		case exprAfter:
+			s, err = runtimeAfterStr(s)
+		}
+		if err != nil {
+			return nil, err
 		}
 		return playASCII(s), nil
 	case exprPrefer:
@@ -167,38 +155,33 @@ func (p *player) eval(e *expr) ([]uint16, error) {
 }
 
 func playArithmetic(op string, a, b uint64) ([]uint16, error) {
+	var fop foldpolicy.BinArithOp
 	switch op {
 	case "plus":
-		sum, carry := bits.Add64(a, b, 0)
-		if carry == 0 {
-			return playNumber(sum), nil
-		}
+		fop = foldpolicy.BinArithOp_ArithPlus()
 	case "minus":
-		if a < b {
-			return nil, errors.New("integer underflow")
-		}
-		return playNumber(a - b), nil
+		fop = foldpolicy.BinArithOp_ArithMinus()
 	case "times":
-		hi, lo := bits.Mul64(a, b)
-		if hi == 0 {
-			return playNumber(lo), nil
-		}
+		fop = foldpolicy.BinArithOp_ArithTimes()
 	case "divided by":
-		if b == 0 {
-			return nil, errors.New("division by zero")
-		}
-		return playNumber(a / b), nil
+		fop = foldpolicy.BinArithOp_ArithDiv()
 	case "percent of":
-		// The quotient can fit even when the product overflows 64 bits.
-		hi, lo := bits.Mul64(a, b)
-		if hi < 100 {
-			q, _ := bits.Div64(hi, lo, 100)
-			return playNumber(q), nil
-		}
+		fop = foldpolicy.BinArithOp_ArithPercent()
 	default:
 		return nil, fmt.Errorf("unknown arithmetic operator %q", op)
 	}
-	return nil, errors.New("integer overflow")
+	res := foldpolicy.EvalBinaryArith(fop, a, b)
+	if res.Ok {
+		return playNumber(res.Val), nil
+	}
+	switch res.ErrKind {
+	case 2:
+		return nil, errors.New("integer underflow")
+	case 3:
+		return nil, errors.New("division by zero")
+	default:
+		return nil, errors.New("integer overflow")
+	}
 }
 
 func (p *player) bestOf(e *expr) ([]uint16, error) {

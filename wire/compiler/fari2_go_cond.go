@@ -3,8 +3,11 @@
 package compiler
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/goemitpolicy"
 )
 
 func (g *tier1Go) emitLegacyCmp(op, lc, rc string) string {
@@ -21,25 +24,23 @@ func (g *tier1Go) emitLegacyCmp(op, lc, rc string) string {
 }
 
 func (g *tier1Go) emitSliceLitCmp(op, sliceCode string, toks []uint16) string {
-	if len(toks) == 0 {
-		if op == "!=" {
-			return "len(" + sliceCode + ") != 0"
-		}
-		return "len(" + sliceCode + ") == 0"
-	}
+	var arr string
+	var tok0 uint16
 	if len(toks) == 1 {
-		s := strconv.FormatUint(uint64(toks[0]), 10)
-		if op == "!=" {
-			return "(len(" + sliceCode + ") != 1 || " + sliceCode + "[0] != " + s + ")"
-		}
-		return "(len(" + sliceCode + ") == 1 && " + sliceCode + "[0] == " + s + ")"
+		tok0 = toks[0]
+	} else if len(toks) >= 2 {
+		arr = g.hoistArray(toks)
 	}
-	g.needSlices = true
-	arr := g.hoistArray(toks)
-	if op == "!=" {
-		return "!slices.Equal(" + sliceCode + ", " + arr + "[:])"
+	sl, err := goemitpolicy.TryEmitSliceLitCmp(op, uint64(len(toks)), tok0)
+	if err != nil {
+		return "false"
 	}
-	return "slices.Equal(" + sliceCode + ", " + arr + "[:])"
+	if sl.F0 {
+		g.needSlices = true
+	}
+	var b bytes.Buffer
+	writeGoParts(&b, sl.F1, "", sliceCode, arr)
+	return b.String()
 }
 
 func (g *tier1Go) emitCmpExprs(op, lhsCode string, lhsExpr *expr, rhsCode string, rhsExpr *expr, lookup func(string) string) string {
@@ -158,18 +159,6 @@ func (g *tier1Go) emitBetweenVal(lhs *goVal, lhsExpr, lo, hi *expr, lookup func(
 	}
 }
 
-func (g *tier1Go) selectSetNeed(op string, needFlags [3]*bool, names [3]string) string {
-	idx := 0
-	switch op {
-	case "all_in":
-		idx = 1
-	case "none_in":
-		idx = 2
-	}
-	*needFlags[idx] = true
-	return names[idx]
-}
-
 func (g *tier1Go) emitSetTestExpr(op string, lv goVal, setName string) string {
 	var sv string
 	if lv.rep == repString {
@@ -178,104 +167,70 @@ func (g *tier1Go) emitSetTestExpr(op string, lv goVal, setName string) string {
 		sv = g.decodeToText(g.boxVal(lv), 0, "")
 	}
 	members := g.uniqueSetMembers(setName)
-	switch op {
-	case "in":
-		if len(members) == 0 {
-			return "false"
-		}
-		if len(members) == 1 {
-			return sv + " == " + strconv.Quote(members[0])
-		}
-		if len(members) > 16 {
-			g.usedSetMap[setName] = true
-		}
-		g.usedSetFn[setName] = true
-		return g.setVar("has_", setName) + "(" + sv + ")"
-	case "any_in", "all_in", "none_in":
-		if len(members) == 0 {
-			if op == "none_in" {
-				return "true"
-			}
-			return "false"
-		}
-		if len(members) == 1 {
-			fn := g.selectSetNeed(op,
-				[3]*bool{&g.needAnyInEq, &g.needAllInEq, &g.needNoneInEq},
-				[3]string{"anyInEq", "allInEq", "noneInEq"})
-			return g.h(fn) + "(" + sv + ", " + strconv.Quote(members[0]) + ")"
-		}
-		if len(members) <= 16 {
-			g.usedSetFn[setName] = true
-			fn := g.selectSetNeed(op,
-				[3]*bool{&g.needAnyInFn, &g.needAllInFn, &g.needNoneInFn},
-				[3]string{"anyInFn", "allInFn", "noneInFn"})
-			return g.h(fn) + "(" + sv + ", " + g.setVar("has_", setName) + ")"
-		}
+	hasAC := op == "contains" && len(members) >= 4 && g.getACDFA(setName, members) != nil
+	plan, err := goemitpolicy.TryPlanSetTest(op, uint64(len(members)), hasAC)
+	if err != nil {
+		return "false"
+	}
+	if plan.UsedSetMap {
 		g.usedSetMap[setName] = true
-		fn := g.selectSetNeed(op,
-			[3]*bool{&g.needAnyInMap, &g.needAllInMap, &g.needNoneInMap},
-			[3]string{"anyInMap", "allInMap", "noneInMap"})
-		return g.h(fn) + "(" + sv + ", " + g.setVar("setm_", setName) + ")"
-	case "starts", "ends", "contains":
-		if len(members) == 0 {
-			return "false"
-		}
-		if op == "contains" && len(members) >= 4 {
-			if g.getACDFA(setName, members) != nil {
-				if g.usedSetAC == nil {
-					g.usedSetAC = map[string]bool{}
-				}
-				g.usedSetAC[setName] = true
-				return g.setVar("hasc_", setName) + "(" + sv + ")"
-			}
-		}
-		g.needStrings = true
-		if len(members) <= 3 {
-			fn := "strings.HasPrefix"
-			switch op {
-			case "ends":
-				fn = "strings.HasSuffix"
-			case "contains":
-				fn = "strings.Contains"
-			}
-			if len(members) > 1 && !isSimpleGoAtom(sv) {
-				tmp := g.fresh("sv")
-				g.ln(tmp, " := ", sv)
-				sv = tmp
-			}
-			var sb strings.Builder
-			if len(members) > 1 {
-				sb.WriteByte('(')
-			}
-			for k, m := range members {
-				if k > 0 {
-					sb.WriteString(" || ")
-				}
-				sb.WriteString(fn)
-				sb.WriteByte('(')
-				sb.WriteString(sv)
-				sb.WriteString(", ")
-				sb.WriteString(strconv.Quote(m))
-				sb.WriteByte(')')
-			}
-			if len(members) > 1 {
-				sb.WriteByte(')')
-			}
-			return sb.String()
-		}
+	}
+	if plan.UsedSetFn {
+		g.usedSetFn[setName] = true
+	}
+	if plan.UsedSetSlice {
 		g.usedSetSlice[setName] = true
-		fn := "hasPrefix"
-		switch op {
-		case "starts":
-			g.needHasPrefix = true
-		case "ends":
-			g.needHasSuffix = true
-			fn = "hasSuffix"
-		case "contains":
-			g.needHasContains = true
-			fn = "hasContains"
+	}
+	if plan.UsedSetAc {
+		if g.usedSetAC == nil {
+			g.usedSetAC = map[string]bool{}
 		}
-		return g.h(fn) + "(" + sv + ", " + g.setVar("sets_", setName) + ")"
+		g.usedSetAC[setName] = true
+	}
+	if plan.NeedStrings {
+		g.needStrings = true
+	}
+	switch plan.Mode {
+	case 0:
+		return strconv.FormatBool(plan.ConstBool)
+	case 1:
+		return sv + " == " + strconv.Quote(members[0])
+	case 2:
+		return g.setVar("has_", setName) + "(" + sv + ")"
+	case 3:
+		*[3]*bool{&g.needAnyInEq, &g.needAllInEq, &g.needNoneInEq}[plan.NeedFlag] = true
+		return g.h(plan.Helper) + "(" + sv + ", " + strconv.Quote(members[0]) + ")"
+	case 4:
+		*[3]*bool{&g.needAnyInFn, &g.needAllInFn, &g.needNoneInFn}[plan.NeedFlag] = true
+		return g.h(plan.Helper) + "(" + sv + ", " + g.setVar("has_", setName) + ")"
+	case 5:
+		*[3]*bool{&g.needAnyInMap, &g.needAllInMap, &g.needNoneInMap}[plan.NeedFlag] = true
+		return g.h(plan.Helper) + "(" + sv + ", " + g.setVar("setm_", setName) + ")"
+	case 6:
+		return g.setVar("hasc_", setName) + "(" + sv + ")"
+	case 7:
+		if len(members) > 1 && !isSimpleGoAtom(sv) {
+			tmp := g.fresh("sv")
+			g.ln(tmp, " := ", sv)
+			sv = tmp
+		}
+		var sb strings.Builder
+		if len(members) > 1 {
+			sb.WriteByte('(')
+		}
+		for k, m := range members {
+			if k > 0 {
+				sb.WriteString(" || ")
+			}
+			sb.WriteString(plan.StdFn + "(" + sv + ", " + strconv.Quote(m) + ")")
+		}
+		if len(members) > 1 {
+			sb.WriteByte(')')
+		}
+		return sb.String()
+	case 8:
+		*[3]*bool{&g.needHasPrefix, &g.needHasSuffix, &g.needHasContains}[plan.NeedFlag] = true
+		return g.h(plan.Helper) + "(" + sv + ", " + g.setVar("sets_", setName) + ")"
 	}
 	return "false"
 }
@@ -304,30 +259,25 @@ func (g *tier1Go) emitCondExpr(cd *cond, lookup func(string) string) string {
 	case condVote:
 		tv := lookup("@tally:" + cd.setName)
 		out := g.fresh("vt")
-		switch cd.op {
-		case "quorum":
-			nv := g.emitExprUint64(cd.right, lookup)
-			if cd.left == nil {
-				g.ln(out, " := ", tv, ".Quorum(", nv, ")")
-			} else {
-				wv := g.emitExpr(cd.left, lookup)
-				g.ln(out, " := ", tv, ".QuorumWord(", wv, ", ", nv, ")")
-			}
-		case "majority", "unanimous":
-			wv := g.emitExpr(cd.left, lookup)
-			nv := g.emitExprUint64(cd.right, lookup)
-			ev := g.fresh("ve")
-			fn := "Majority"
-			if cd.op == "unanimous" {
-				fn = "Unanimous"
-			}
-			g.ln(out, ", ", ev, " := ", tv, ".", fn, "(", wv, ", ", nv, ")")
+		var wv, nv, ev string
+		if cd.left != nil {
+			wv = g.emitExpr(cd.left, lookup)
+		}
+		if cd.right != nil {
+			nv = g.emitExprUint64(cd.right, lookup)
+		}
+		if cd.op == "majority" || cd.op == "unanimous" {
+			ev = g.fresh("ve")
+		}
+		parts, err := goemitpolicy.TryEmitGoVoteCond(cd.op, cd.left != nil)
+		if err != nil {
+			panic(err)
+		}
+		g.writeParts(parts, out, tv, nv, wv, ev)
+		if ev != "" {
 			g.open("if ", ev, " != nil")
 			g.emitRetErr(ev)
 			g.close()
-		case "veto":
-			wv := g.emitExpr(cd.left, lookup)
-			g.ln(out, " := ", tv, ".Veto(", wv, ")")
 		}
 		return out
 	case condCmp:
@@ -339,37 +289,35 @@ func (g *tier1Go) emitCondExpr(cd *cond, lookup func(string) string) string {
 	case condNot:
 		return negateBoolExpr(g.emitCondExpr(cd.a, lookup))
 	case condAnd:
-		if g.condIsSimple(cd.a, lookup) && g.condIsSimple(cd.b, lookup) {
-			la := g.emitCondExpr(cd.a, lookup)
-			rb := g.emitCondExpr(cd.b, lookup)
-			return "(" + la + " && " + rb + ")"
-		}
-		out := g.fresh("and")
-		g.ln(out, " := false")
-		lv := g.emitCondExpr(cd.a, lookup)
-		g.openIf(lv)
-		rv := g.emitCondExpr(cd.b, lookup)
-		g.ln(out, " = ", rv)
-		g.close()
-		return out
+		return g.emitShortCircuitCond(true, cd.a, cd.b, lookup)
 	case condOr:
-		if g.condIsSimple(cd.a, lookup) && g.condIsSimple(cd.b, lookup) {
-			la := g.emitCondExpr(cd.a, lookup)
-			rb := g.emitCondExpr(cd.b, lookup)
-			return "(" + la + " || " + rb + ")"
-		}
-		out := g.fresh("or")
-		g.ln(out, " := false")
-		lv := g.emitCondExpr(cd.a, lookup)
-		g.openIf(lv)
-		g.ln(out, " = true")
-		g.elseOpen()
-		rv := g.emitCondExpr(cd.b, lookup)
-		g.ln(out, " = ", rv)
-		g.close()
-		return out
+		return g.emitShortCircuitCond(false, cd.a, cd.b, lookup)
 	}
 	return "false"
+}
+
+func (g *tier1Go) emitShortCircuitCond(isAnd bool, a, b *cond, lookup func(string) string) string {
+	if g.condIsSimple(a, lookup) && g.condIsSimple(b, lookup) {
+		op := " || "
+		if isAnd {
+			op = " && "
+		}
+		return "(" + g.emitCondExpr(a, lookup) + op + g.emitCondExpr(b, lookup) + ")"
+	}
+	prefix := "or"
+	if isAnd {
+		prefix = "and"
+	}
+	out := g.fresh(prefix)
+	g.ln(out, " := false")
+	g.openIf(g.emitCondExpr(a, lookup))
+	if !isAnd {
+		g.ln(out, " = true")
+		g.elseOpen()
+	}
+	g.ln(out, " = ", g.emitCondExpr(b, lookup))
+	g.close()
+	return out
 }
 
 func (g *tier1Go) emitCond(cd *cond, lookup func(string) string) string {

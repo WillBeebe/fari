@@ -348,90 +348,45 @@ func (g *tier1Go) varRep(code string) goRep {
 	return repSlice
 }
 
-func (g *tier1Go) emitRetZero() {
-	if g.zero != "" {
-		g.WriteString(g.zero)
-		g.WriteString(", ")
-	}
-}
-
 func (g *tier1Go) emitRetFatal(errExpr string) {
-	writeGoIndent(&g.Buffer, g.indent)
-	g.WriteString("return ")
-	g.emitRetZero()
-	g.WriteString(errExpr)
-	g.WriteByte('\n')
+	g.emitCtrl(0, false, false, errExpr)
 }
 
 func (g *tier1Go) emitFailFatal(msg string) {
 	g.needErrors = true
-	writeGoIndent(&g.Buffer, g.indent)
-	g.WriteString("return ")
-	g.emitRetZero()
-	g.WriteString("errors.New(")
-	g.writeQuote(msg)
-	g.WriteString(")\n")
+	g.emitCtrl(1, false, false, msg)
 }
 
 func (g *tier1Go) emitRetErr(errExpr string) {
-	if len(g.catchStack) > 0 {
-		cf := g.catchStack[len(g.catchStack)-1]
-		cf.used = true
-		inner := stripOuterParens(errExpr)
-		_, needParen := inspectGoExpr(inner, " &|+-*/^%!<=>")
-		if needParen {
-			g.ln(cf.errVar, " = (", inner, ").Error()")
-		} else {
-			g.ln(cf.errVar, " = ", inner, ".Error()")
-		}
-		g.ln(cf.caughtVar, " = true")
-		g.ln("goto ", cf.label)
-		return
-	}
-	g.emitRetFatal(errExpr)
+	inner := stripOuterParens(errExpr)
+	_, needParen := inspectGoExpr(inner, " &|+-*/^%!<=>")
+	g.emitCtrl(2, !needParen, false, inner)
 }
 
 func (g *tier1Go) emitFailMsg(msg string) {
-	if len(g.catchStack) > 0 {
-		cf := g.catchStack[len(g.catchStack)-1]
-		cf.used = true
-		writeGoIndent(&g.Buffer, g.indent)
-		g.WriteString(cf.errVar)
-		g.WriteString(" = ")
-		g.writeQuote(msg)
-		g.WriteByte('\n')
-		g.ln(cf.caughtVar, " = true")
-		g.ln("goto ", cf.label)
-		return
+	if len(g.catchStack) == 0 {
+		g.needErrors = true
 	}
-	g.emitFailFatal(msg)
+	g.emitCtrl(3, false, false, msg)
 }
 
 func (g *tier1Go) emitFailStrExpr(strExpr string) {
-	if len(g.catchStack) > 0 {
-		cf := g.catchStack[len(g.catchStack)-1]
-		cf.used = true
-		g.ln(cf.errVar, " = ", strExpr)
-		g.ln(cf.caughtVar, " = true")
-		g.ln("goto ", cf.label)
-		return
+	if len(g.catchStack) == 0 {
+		g.needErrors = true
 	}
-	g.needErrors = true
-	g.emitRetFatal("errors.New(" + strExpr + ")")
+	g.emitCtrl(4, false, false, strExpr)
 }
 
 func (g *tier1Go) emitBreak() {
-	if g.catchBreakVar != "" {
+	hasBV := g.catchBreakVar != ""
+	if hasBV {
 		g.catchBreakUsed = true
-		g.ln(g.catchBreakVar, " = true")
-		g.ln("break")
-		return
 	}
-	g.ln("break")
+	g.emitCtrl(5, false, hasBV, g.catchBreakVar)
 }
 
 func (g *tier1Go) emitReturn(valExpr string) {
-	g.ln("return ", valExpr, ", nil")
+	g.emitCtrl(6, false, false, valExpr)
 }
 
 func (g *tier1Go) h(name string) string {

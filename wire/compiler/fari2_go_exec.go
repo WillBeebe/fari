@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/goemitpolicy"
 	"github.com/WillBeebe/fari/wire/limits"
 )
 
@@ -136,8 +137,10 @@ func emitFari2SingleGo(c *compiler, digest, source string) ([]byte, error) {
 	if err := emitRefrains(g, &helpers, rc.refList); err != nil {
 		return nil, err
 	}
-	g.writeHelpers(&helpers)
-	return formatFari2Exec(g, helpers.Bytes(), source), nil
+	if err := g.writeHelpers(&helpers); err != nil {
+		return nil, err
+	}
+	return formatFari2Exec(g, helpers.Bytes(), source)
 }
 
 func resolveDecisionGoNames(decisions []*decisionDecl, fnOpt string) ([]string, error) {
@@ -233,7 +236,7 @@ func newDecisionEmitter(sharedPrefix string, idx int, shared map[string]wordSet,
 	return dg
 }
 
-func writeDedupLocalSets(out *bytes.Buffer, dgs []*tier1Go, ddecs []*decisionDecl, slots []*localSetSlot) {
+func writeDedupLocalSets(out *bytes.Buffer, dgs []*tier1Go, ddecs []*decisionDecl, slots []*localSetSlot) error {
 	byPrefixName := make(map[string]*localSetSlot, len(slots))
 	for _, sl := range slots {
 		byPrefixName[sl.prefix+"\x00"+sl.name] = sl
@@ -269,8 +272,11 @@ func writeDedupLocalSets(out *bytes.Buffer, dgs []*tier1Go, ddecs []*decisionDec
 		if sl.usedAC {
 			tmp.usedSetAC = map[string]bool{sl.name: true}
 		}
-		tmp.writeSetVars(out, []string{sl.name})
+		if err := tmp.writeSetVars(out, []string{sl.name}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func emitFari2DecisionsGo(c *compiler, decisions []*decisionDecl, digest, source string) ([]byte, error) {
@@ -304,48 +310,36 @@ func emitFari2DecisionsGo(c *compiler, decisions []*decisionDecl, digest, source
 	}
 	sharedG.refMap = rc.refMap
 
-	sharedG.open("func main()")
-	sharedG.ln("var decName string")
-	sharedG.ln("var pass []string")
-	sharedG.ln("rawArgs := os.Args[1:]")
-	sharedG.open("for idx := 0; idx < len(rawArgs); idx++")
-	sharedG.ln("arg := rawArgs[idx]")
-	sharedG.open(`if arg == "-decision" || arg == "--decision"`)
-	sharedG.open("if idx+1 >= len(rawArgs)")
-	sharedG.ln(`os.Exit(stage.ExitCode(os.Stderr, errors.New("missing argument for -decision")))`)
-	sharedG.close()
-	sharedG.ln("idx++")
-	sharedG.ln("decName = rawArgs[idx]")
-	sharedG.elseIfOpen(`strings.HasPrefix(arg, "-decision=")`)
-	sharedG.ln("decName = arg[10:]")
-	sharedG.elseIfOpen(`strings.HasPrefix(arg, "--decision=")`)
-	sharedG.ln("decName = arg[11:]")
-	sharedG.elseOpen()
-	sharedG.ln("pass = append(pass, arg)")
-	sharedG.close()
-	sharedG.close()
-	if len(decisions) == 1 {
-		sharedG.open(`if decName == ""`)
-		sharedG.ln("decName = ", strconv.Quote(decisions[0].name))
-		sharedG.close()
-	} else {
-		sharedG.open(`if decName == ""`)
-		sharedG.ln("os.Exit(stage.ExitCode(os.Stderr, errors.New(", strconv.Quote("select a decision with -decision NAME (available: "+strings.Join(names, ", ")+")"), ")))")
-		sharedG.close()
+	single, firstName := len(names) == 1, ""
+	if single {
+		firstName = names[0]
 	}
-	sharedG.ln("switch decName {")
-	for _, d := range decisions {
-		sharedG.ln("case ", strconv.Quote(d.name), ":")
-		sharedG.indent++
-		sharedG.ln("fari_dec_", d.name, "(pass)")
-		sharedG.indent--
+	var decErr error
+	emitDec := func(stage uint8, nm string, idx int) {
+		if decErr != nil {
+			return
+		}
+		parts, err := goemitpolicy.TryEmitGoDecCliSection(stage, single, nm, uint64(idx))
+		if err != nil {
+			decErr = fmt.Errorf("emit decision cli: %w", err)
+			return
+		}
+		writeGoParts(&sharedG.Buffer, parts, "")
 	}
-	sharedG.ln("default:")
-	sharedG.indent++
-	sharedG.ln(`os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf("unknown decision %q", decName)))`)
-	sharedG.indent--
-	sharedG.ln("}")
-	sharedG.close()
+	emitDec(0, firstName, 0)
+	if !single {
+		for i, nm := range names {
+			emitDec(1, nm, i)
+		}
+	}
+	emitDec(2, "", 0)
+	for i, nm := range names {
+		emitDec(3, nm, i)
+	}
+	emitDec(4, "", 0)
+	if decErr != nil {
+		return nil, decErr
+	}
 
 	dedup := map[string]*localSetSlot{}
 	var slots []*localSetSlot
@@ -370,39 +364,42 @@ func emitFari2DecisionsGo(c *compiler, decisions []*decisionDecl, digest, source
 	}
 
 	var helpers bytes.Buffer
-	writeDedupLocalSets(&helpers, dgs, decisions, slots)
+	if err := writeDedupLocalSets(&helpers, dgs, decisions, slots); err != nil {
+		return nil, err
+	}
 	if err := emitRefrains(sharedG, &helpers, rc.refList); err != nil {
 		return nil, err
 	}
-	sharedG.writeHelpers(&helpers)
-	return formatFari2Exec(sharedG, helpers.Bytes(), source), nil
+	if err := sharedG.writeHelpers(&helpers); err != nil {
+		return nil, err
+	}
+	return formatFari2Exec(sharedG, helpers.Bytes(), source)
 }
 
-func formatFari2Exec(g *tier1Go, helpers []byte, source string) []byte {
+func formatFari2Exec(g *tier1Go, helpers []byte, source string) ([]byte, error) {
 	extra := []string{"github.com/WillBeebe/fari/wire/stage"}
 	if g.version == 3 && g.needParseGlyphs {
 		extra = append(extra, "github.com/WillBeebe/fari/wire/notation")
 	}
 	imps := g.imports(extra...)
 	literal := sourceLiteral(source)
+	parts, err := goemitpolicy.TryEmitGoExecHeader(int64(g.version), imps)
+	if err != nil {
+		return nil, fmt.Errorf("emit go exec header: %w", err)
+	}
 	var out bytes.Buffer
 	out.Grow(g.Len() + len(helpers) + len(literal) + 256)
-	fmt.Fprintf(&out, "// Code generated by faric from Fari source %d. DO NOT EDIT.\npackage main\n\nimport (\n", g.version)
-	for _, imp := range imps {
-		out.WriteByte('\t')
-		quoteBuf(&out, imp)
-		out.WriteByte('\n')
-	}
-	out.WriteString(")\n\nconst fariSource = ")
-	out.WriteString(literal)
-	out.WriteString("\n\n")
+	writeGoParts(&out, parts, literal)
 	out.Write(g.Bytes())
 	out.Write(helpers)
-	return out.Bytes()
+	return out.Bytes(), nil
 }
 
 func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine int, namedInputs []namedInput, ir []*instruction, decision string) error {
-	hasRuling, hasRecourse, _ := scanTier2Features(ir)
+	hasRuling, hasRecourse, _, err := scanTier2Features(ir)
+	if err != nil {
+		return err
+	}
 	runMain, execute, decisionDigest := "MainV1", "ExecuteV1", "DecisionDigest"
 	if g.version == 3 {
 		runMain, execute, decisionDigest = "Main64", "Execute64", "DecisionDigest64"
@@ -427,154 +424,76 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine i
 		g.needStrings = true
 		g.needFmt = true
 		g.needErrors = true
-		for _, ni := range namedInputs {
+		cliIn := make([]goemitpolicy.GoExecInput, len(namedInputs))
+		for i, ni := range namedInputs {
 			vn := g.fresh("in_" + ni.name)
 			varVars[ni.name] = vn
+			ei := goemitpolicy.GoExecInput{
+				Name: ni.name, VarName: vn, Form: uint8(ni.form), VkindStr: ni.vkind.String(),
+				IsPlain: ni.vkind == kindPlain, NumDef: ni.numDefault, BoolDef: ni.boolDefault,
+			}
+			initArg := ""
 			switch ni.form {
 			case inputGlyph:
 				g.varReps[vn] = repSlice
 				if len(ni.tokens) == 0 {
-					g.ln(vn, " := []uint16{}")
+					initArg = "[]uint16{}"
 				} else {
-					g.ln(vn, " := ", g.hoistDefaultSlice(ni.tokens))
+					initArg = g.hoistDefaultSlice(ni.tokens)
 				}
 			case inputNum:
 				g.varReps[vn] = repUint64
-				g.ln(vn, " := uint64(", strconv.FormatUint(ni.numDefault, 10), ")")
+				if ni.vkind != kindPlain {
+					for _, sp := range unitsByKind[ni.vkind] {
+						ei.Units = append(ei.Units, goemitpolicy.GoUnitFactor{Suffix: sp.Suffix(), Factor: sp.Factor()})
+					}
+				}
 			case inputString:
 				g.varReps[vn] = repString
-				g.ln(vn, " := ", strconv.Quote(ni.strDefault))
+				initArg = ni.strDefault
 			case inputBool:
 				g.varReps[vn] = repBool
-				g.ln(vn, " := ", strconv.FormatBool(ni.boolDefault))
 			}
+			cliIn[i] = ei
+			initParts, err := goemitpolicy.TryEmitGoSetCliInit(ei)
+			if err != nil {
+				return fmt.Errorf("emit cli init for %q: %w", ni.name, err)
+			}
+			writeGoParts(&g.Buffer, initParts, "", initArg)
 		}
-		g.ln("var rest []string")
-		if decision != "" {
-			g.ln("args := inArgs")
-		} else {
-			g.ln("args := os.Args[1:]")
+		hpg := ""
+		if g.version != 3 {
+			hpg = g.h("parseGlyphs")
 		}
-		g.open("for idx := 0; idx < len(args); idx++")
-		g.ln("arg := args[idx]")
-		g.ln("var kv string")
-		g.open(`if arg == "-set" || arg == "--set"`)
-		g.open("if idx+1 >= len(args)")
-		g.ln(`os.Exit(stage.ExitCode(os.Stderr, errors.New("missing argument for -set")))`)
-		g.close()
-		g.ln("idx++")
-		g.ln("kv = args[idx]")
-		g.elseIfOpen(`strings.HasPrefix(arg, "-set=")`)
-		g.ln("kv = arg[5:]")
-		g.elseIfOpen(`strings.HasPrefix(arg, "--set=")`)
-		g.ln("kv = arg[6:]")
-		g.elseOpen()
-		g.ln("rest = append(rest, arg)")
-		g.ln("continue")
-		g.close()
-		g.ln(`k, v, ok := strings.Cut(kv, "=")`)
-		g.open("if !ok")
-		g.ln(`os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf("expected -set name=value, got %q", kv)))`)
-		g.close()
-		g.ln("switch k {")
-		for _, ni := range namedInputs {
-			vn := varVars[ni.name]
-			g.ln("case ", strconv.Quote(ni.name), ":")
-			g.indent++
-			switch ni.form {
-			case inputGlyph:
+		swHead, err := goemitpolicy.TryEmitGoSetCliSwitchHead(decision != "")
+		if err != nil {
+			return fmt.Errorf("emit cli switch head: %w", err)
+		}
+		writeGoParts(&g.Buffer, swHead, "")
+		for _, ei := range cliIn {
+			cliRes, err := goemitpolicy.TryEmitGoSetCliCase(int64(g.version), uint64(limits.V1.InputSymbols), hpg, g.h("validateText"), ei)
+			if err != nil {
+				return fmt.Errorf("emit cli case for %q: %w", ei.Name, err)
+			}
+			if cliRes.NeedParseGlyphs {
 				g.needParseGlyphs = true
-				if g.version == 3 {
-					g.ln("toks, err := notation.Parse64(v, ", strconv.Itoa(limits.V1.InputSymbols), ")")
-				} else {
-					g.ln("toks, err := ", g.h("parseGlyphs"), "(v)")
-				}
-				g.open("if err != nil")
-				g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": %w"), ", err)))")
-				g.close()
-				g.ln(vn, " = toks")
-			case inputNum:
-				g.needStrconv = true
-				if ni.vkind == kindPlain {
-					g.open(`if len(v) == 0 || (len(v) > 1 && v[0] == '0')`)
-					g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": invalid unsigned decimal %q"), ", v)))")
-					g.close()
-					g.ln("n, err := strconv.ParseUint(v, 10, 64)")
-					g.open("if err != nil")
-					g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": %w"), ", err)))")
-					g.close()
-					g.ln(vn, " = n")
-				} else {
-					g.ln("raw, mult := v, uint64(1)")
-					g.ln("switch {")
-					needMul := false
-					for _, sp := range unitsByKind[ni.vkind] {
-						suf := sp.Suffix()
-						if sp.Factor() > 1 {
-							needMul = true
-							g.needMathBits = true
-						}
-						g.ln("case strings.HasSuffix(v, ", strconv.Quote(suf), "):")
-						g.indent++
-						g.ln("raw = v[:len(v)-", strconv.Itoa(len(suf)), "]")
-						g.ln("mult = ", strconv.FormatUint(sp.Factor(), 10))
-						g.indent--
-					}
-					g.ln("}")
-					g.open(`if len(raw) == 0 || (len(raw) > 1 && raw[0] == '0')`)
-					g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": invalid "+ni.vkind.String()+" %q"), ", v)))")
-					g.close()
-					g.ln("base, err := strconv.ParseUint(raw, 10, 64)")
-					g.open("if err != nil")
-					g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": %w"), ", err)))")
-					g.close()
-					if needMul {
-						g.ln("var n uint64")
-						g.open("if mult == 1")
-						g.ln("n = base")
-						g.elseOpen()
-						g.ln("hi, lo := bits.Mul64(base, mult)")
-						g.open("if hi != 0")
-						g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": integer overflow %q"), ", v)))")
-						g.close()
-						g.ln("n = lo")
-						g.close()
-						g.ln(vn, " = n")
-					} else {
-						g.ln("_ = mult")
-						g.ln(vn, " = base")
-					}
-				}
-			case inputString:
-				g.needValidateText = true
-				g.open("if err := ", g.h("validateText"), "(v); err != nil")
-				g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": %w"), ", err)))")
-				g.close()
-				g.ln(vn, " = v")
-			case inputBool:
-				g.ln("switch v {")
-				g.ln(`case "true":`)
-				g.indent++
-				g.ln(vn, " = true")
-				g.indent--
-				g.ln(`case "false":`)
-				g.indent++
-				g.ln(vn, " = false")
-				g.indent--
-				g.ln("default:")
-				g.indent++
-				g.ln("os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(", strconv.Quote("input "+ni.name+": expected true or false, got %q"), ", v)))")
-				g.indent--
-				g.ln("}")
 			}
-			g.indent--
+			if cliRes.NeedStrconv {
+				g.needStrconv = true
+			}
+			if cliRes.NeedMathBits {
+				g.needMathBits = true
+			}
+			if cliRes.NeedValidateText {
+				g.needValidateText = true
+			}
+			writeGoParts(&g.Buffer, cliRes.Parts, "")
 		}
-		g.ln("default:")
-		g.indent++
-		g.ln(`os.Exit(stage.ExitCode(os.Stderr, fmt.Errorf("unknown input %q", k)))`)
-		g.indent--
-		g.ln("}")
-		g.close()
+		swTail, err := goemitpolicy.TryEmitGoSetCliTail()
+		if err != nil {
+			return fmt.Errorf("emit cli switch tail: %w", err)
+		}
+		writeGoParts(&g.Buffer, swTail, "")
 		inputWords = make([]string, len(namedInputs))
 		for i, ni := range namedInputs {
 			vn := varVars[ni.name]
@@ -586,15 +505,21 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine i
 				inputWords[i] = bv
 			}
 		}
-		g.ln("digest := stage.", decisionDigest, "(", strconv.Quote(digest), ", ", strconv.Quote(decision), ", ", strings.Join(inputWords, ", "), ")")
-		g.open("err := stage.", execute, "(rest, os.Stdout, os.Stderr, digest, nil, stage.WithSource(fariSource, func(s *stage.Session) error")
 	} else if decision != "" {
 		g.needOS = true
-		g.ln("digest := stage.", decisionDigest, "(", strconv.Quote(digest), ", ", strconv.Quote(decision), ")")
-		g.open("err := stage.", execute, "(inArgs, os.Stdout, os.Stderr, digest, ", goDefaults, ", stage.WithSource(fariSource, func(s *stage.Session) error")
-	} else {
-		g.open("stage.", runMain, "(", strconv.Quote(digest), ", ", goDefaults, ", stage.WithSource(fariSource, func(s *stage.Session) error")
 	}
+	emitOp := func(kind uint8, n0, n1 int64, f0, f1 bool, args ...string) error {
+		parts, err := goemitpolicy.TryEmitGoExecOp(kind, n0, n1, f0, f1)
+		if err != nil {
+			return err
+		}
+		writeGoPartsBuf(&g.Buffer, g.indent, parts, args...)
+		return nil
+	}
+	if err := emitOp(6, 0, 0, len(namedInputs) > 0, decision != "", decisionDigest, digest, decision, strings.Join(inputWords, ", "), execute, goDefaults, runMain); err != nil {
+		return err
+	}
+	g.indent++
 	if decision != "" {
 		g.ln("s.Decision(", strconv.Quote(decision), ")")
 	}
@@ -609,47 +534,25 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine i
 	sc.emitExtra = func(i *instruction, curIR []*instruction, index int) (bool, error) {
 		switch i.op {
 		case "memory":
-			g.open("if err := s.Gorilla(", strconv.Quote(i.name), ", ", strconv.Itoa(i.count), ", ", strconv.Itoa(i.page), "); err != nil")
-			g.emitRetFatal("err")
-			g.close()
-			return true, nil
+			return true, emitOp(0, int64(i.count), int64(i.page), false, false, i.name)
 		case "recent":
 			sc.pushScope(true, ifLive, false)
 			g.catchBreakVar = ""
-			g.open("for step := range ", strconv.Itoa(i.count))
-			g.ln("lesson, ok, err := s.Recent(", strconv.Itoa(i.count), ", step)")
-			g.open("if err != nil")
-			g.emitRetFatal("err")
-			g.close()
-			g.open("if !ok")
-			g.ln("break")
-			g.close()
-			if g.tracePkg != "" {
-				g.ln(g.tracePkg, ".TraceLoop(", strconv.Itoa(i.num), ", step+1)")
-			}
 			lv, rv := g.fresh("l_"+i.left), g.fresh("l_"+i.right)
 			sc.varVars[i.left], sc.varVars[i.right] = lv, rv
 			delete(sc.constVals, i.left)
 			delete(sc.constVals, i.right)
-			g.ln(lv, ", ", rv, " := lesson.Observation.Tokens, lesson.Decision.Tokens")
-			g.ln("_, _ = ", lv, ", ", rv)
-			return true, nil
+			err := emitOp(1, int64(i.count), int64(i.num), g.tracePkg != "", false, g.tracePkg, lv, rv)
+			g.indent++
+			return true, err
 		case "remember":
-			lv := execLookupBoxed(g, sc, i.left)
-			rv := execLookupBoxed(g, sc, i.right)
-			g.open("if err := s.Remember(", strconv.Itoa(i.num), ", ", lv, ", ", rv, ", ", i.threshold, "); err != nil")
-			g.emitRetFatal("err")
-			g.close()
-			return true, nil
+			return true, emitOp(2, int64(i.num), 0, false, false, execLookupBoxed(g, sc, i.left), execLookupBoxed(g, sc, i.right), i.threshold)
 		case "if":
 			if i.threshold != "" {
-				lv := execLookupBoxed(g, sc, i.left)
-				rv := execLookupBoxed(g, sc, i.right)
 				sc.pushScope(false, ifLive, false)
-				g.open("if ok, err := s.Recalls(", strconv.Itoa(i.num), ", ", lv, ", ", rv, ", ", i.threshold, "); err != nil")
-				g.emitRetFatal("err")
-				g.elseIfOpen(g.traceTest(i.num, "ok"))
-				return true, nil
+				err := emitOp(3, int64(i.num), 0, false, false, execLookupBoxed(g, sc, i.left), execLookupBoxed(g, sc, i.right), i.threshold, g.traceTest(i.num, "ok"))
+				g.indent++
+				return true, err
 			}
 			return false, nil
 		case "serve":
@@ -660,8 +563,7 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine i
 						return true, nil
 					}
 				} else {
-					uc := g.traceTest(i.num, g.emitCondExpr(fc, sc.lookup))
-					g.openIf(negateBoolExpr(uc))
+					g.openIf(negateBoolExpr(g.traceTest(i.num, g.emitCondExpr(fc, sc.lookup))))
 					defer g.close()
 				}
 			}
@@ -671,50 +573,31 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine i
 				var bv string
 				if cv := sc.constVals[i.copyName]; cv != nil && cv.kind == exprLit && cv.isBool {
 					bv = strconv.FormatBool(cv.boolVal)
+				} else if cn := sc.lookup(i.copyName); g.varRep(cn) == repBool {
+					bv = cn
 				} else {
-					cn := sc.lookup(i.copyName)
-					if g.varRep(cn) == repBool {
-						bv = cn
-					} else {
-						bv = g.decodeToBool(cn)
-					}
+					bv = g.decodeToBool(cn)
 				}
 				tv := g.fresh("rt")
-				g.ln(tv, ` := "false"`)
-				g.open("if ", bv)
-				g.ln(tv, ` = "true"`)
-				g.close()
+				g.emitStmtBlock(1, false, false, tv, bv)
 				payload = g.h("encodeASCII") + "(" + tv + ")"
 			} else {
 				payload = execLookupBoxed(g, sc, i.copyName)
 			}
-			g.open("if err := s.Serve(", strconv.Itoa(i.num), ", ", strconv.Quote(i.name), ", ", payload, "); err != nil")
-			g.emitRetFatal("err")
-			g.close()
-			return true, nil
+			return true, emitOp(4, int64(i.num), 0, false, false, i.name, payload)
 		case "send":
-			gp := "[]uint16{" + formatNumbers(i.tokens) + "}"
+			gp, gr := "[]uint16{"+formatNumbers(i.tokens)+"}", `""`
 			if i.copyName != "" {
 				gp = execLookupBoxed(g, sc, i.copyName)
 			}
-			gr := `""`
 			if i.reply != "" {
 				gr = "v_" + i.reply + ".ID"
 			}
-			gc := fmt.Sprintf("s.Send(%d, %q, %q, %q, %s, %s)", i.num, i.name, i.who, i.kind, gp, gr)
 			if i.used {
-				g.ln("v_", i.name, ", err := ", gc)
-				g.open("if err != nil")
-				g.emitRetFatal("err")
-				g.close()
 				delete(sc.constVals, i.name)
 				sc.varVars[i.name] = "v_" + i.name + ".Tokens"
-			} else {
-				g.open("if _, err := ", gc, "; err != nil")
-				g.emitRetFatal("err")
-				g.close()
 			}
-			return true, nil
+			return true, emitOp(5, int64(i.num), 0, i.used, false, i.name, i.who, i.kind, gp, gr)
 		}
 		return false, nil
 	}
@@ -736,36 +619,15 @@ func emitFari2ExecBody(g *tier1Go, digest string, defaults []uint16, inputLine i
 	if err := sc.emitSeq(ir); err != nil {
 		return err
 	}
-	if hasRuling {
+	if hasRuling || hasRecourse {
 		g.needFmt = true
-		g.open(`if fariRuling != ""`)
-		g.ln(`fmt.Printf("ruling: %s value=%q reason=%q\n", fariRuling, fariRulingVal, fariRulingReason)`)
-		g.close()
 	}
-	if hasRecourse {
-		g.needFmt = true
-		g.open("if len(fariRecourse) > 0")
-		g.ln(`fmt.Printf("recourse: %q\n", fariRecourse)`)
-		g.close()
+	epParts, err := goemitpolicy.TryEmitGoRulingEpilogue(hasRuling, hasRecourse, len(namedInputs) > 0 || decision != "")
+	if err != nil {
+		return fmt.Errorf("emit go ruling epilogue: %w", err)
 	}
-	if hasRuling {
-		ladder := "nil"
-		if hasRecourse {
-			ladder = "fariRecourse"
-		}
-		g.ln("s.Ruling(fariRuling, fariRulingVal, fariRulingReason, ", ladder, ")")
-	} else if hasRecourse {
-		g.ln(`s.Ruling("", nil, "", fariRecourse)`)
-	}
-	g.ln("return nil")
+	writeGoParts(&g.Buffer, epParts, "")
 	g.indent--
-	g.ln("}))")
-	if len(namedInputs) > 0 || decision != "" {
-		g.open("if code := stage.ExitCode(os.Stderr, err); code != 0")
-		g.ln("os.Exit(code)")
-		g.close()
-	}
-	g.close()
 	return nil
 }
 

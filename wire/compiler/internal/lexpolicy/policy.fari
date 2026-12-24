@@ -1,0 +1,1493 @@
+fari 5
+
+export application lex_policy
+
+profile
+    name "compiler_lex_policy"
+    max_loop_steps 1048576
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export choice LexTokKind
+    TokWord
+    TokNum
+    TokString
+    TokGlyph
+    TokOp
+end
+
+export choice LexErrKind
+    LexErrNone
+    LexErrUnterminatedString
+    LexErrMalformedGlyph
+    LexErrUnexpectedChar
+    LexErrUnclosedParen
+    LexErrUnexpectedCloseParen
+    LexErrMissingArrow
+    LexErrDuplicateWord
+end
+
+export record LexTokSpan
+    kind: LexTokKind
+    off: UInt32
+    start: UInt32
+    stop: UInt32
+end
+
+export record LexLineResult
+    ok: Bool
+    err_kind: LexErrKind
+    err_off: UInt32
+    err_byte: UInt8
+    tokens: Seq<LexTokSpan, 0, 8192>
+end
+
+export record SpanSlice
+    start: UInt32
+    stop: UInt32
+end
+
+export record SplitTopResult
+    ok: Bool
+    err_kind: LexErrKind
+    parts: Seq<SpanSlice, 0, 4096>
+end
+
+export record TokWordResult
+    ok: Bool
+    idx: Int64
+end
+
+export record ArrowSplitResult
+    ok: Bool
+    err_kind: LexErrKind
+    split_pos: UInt32
+end
+
+export record DecParseResult
+    ok: Bool
+    val: UInt64
+    err_kind: UInt8
+end
+
+export record UnitScaleResult
+    ok: Bool
+    scaled: UInt64
+end
+
+export record AsciiCheckResult
+    too_long: Bool
+    bad_char: Bool
+end
+
+export record IdentScanResult
+    ok: Bool
+    start: UInt32
+    stop: UInt32
+end
+
+export record ThresholdScanResult
+    ok: Bool
+    start: UInt32
+    stop: UInt32
+end
+
+export record ParsedMemOpSpan
+    ok: Bool
+    is_recalled: Bool
+    left_start: UInt32
+    left_stop: UInt32
+    right_start: UInt32
+    right_stop: UInt32
+    thresh_start: UInt32
+    thresh_stop: UInt32
+end
+
+export record ParsedServeSpan
+    ok: Bool
+    path_start: UInt32
+    path_stop: UInt32
+    copy_start: UInt32
+    copy_stop: UInt32
+end
+
+export record ParsedCompareSpan
+    ok: Bool
+    is_expect: Bool
+    is_eq: Bool
+    left_start: UInt32
+    left_stop: UInt32
+    right_start: UInt32
+    right_stop: UInt32
+end
+
+export record CommentScanResult
+    found: Bool
+    pos: UInt32
+    in_text: Bool
+end
+
+export record ParsedFrameSpan
+    ok: Bool
+    is_bool_lit: Bool
+    bool_val: Bool
+    is_quoted: Bool
+    name_start: UInt32
+    name_stop: UInt32
+    who_start: UInt32
+    who_stop: UInt32
+    kind_start: UInt32
+    kind_stop: UInt32
+    lit_start: UInt32
+    lit_stop: UInt32
+    glyph_start: UInt32
+    glyph_stop: UInt32
+    copy_start: UInt32
+    copy_stop: UInt32
+    reply_start: UInt32
+    reply_stop: UInt32
+end
+
+export pure fn is_word_start(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || b == 95u8
+end
+
+pure fn is_digit_byte(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_lower_byte(b: UInt8) -> Bool
+    b >= 97u8 && b <= 122u8
+end
+
+export pure fn is_word_cont(b: UInt8) -> Bool
+    is_word_start(b) || is_digit_byte(b)
+end
+
+pure fn is_lower_ident_cont(b: UInt8) -> Bool
+    is_lower_byte(b) || is_digit_byte(b) || b == 95u8
+end
+
+export pure fn is_regex_space(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 12u8 || b == 10u8
+end
+
+export pure fn is_ascii_space(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 || b == 11u8 || b == 12u8
+end
+
+export pure fn is_ident(s: Utf8<0, 128>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 64u64 then
+        false
+    else
+        let c0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+        if !is_lower_byte(c0) then
+            false
+        else
+            repeat max_iters 65 with i: UInt64 = 1u64
+                if i >= n then
+                    break true
+                end
+                let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+                if !is_lower_ident_cont(c) then
+                    break false
+                end
+                let next_i: UInt64 = i + 1u64
+                continue(next_i)
+            end
+        end
+    end
+end
+
+export pure fn check_printable_ascii(s: Utf8<0, 131072>, limit: Int64) -> AsciiCheckResult
+    let n: UInt64 = s.byte_len()
+    if limit >= 0i64 && n > (limit as UInt64) then
+        AsciiCheckResult { too_long: true, bad_char: false }
+    else
+        let bad: Bool = repeat max_iters 131073 with i: UInt64 = 0u64
+            if i >= n then
+                break false
+            end
+            let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if c < 32u8 || c > 126u8 || c == 34u8 then
+                break true
+            end
+            let next_i: UInt64 = i + 1u64
+            continue(next_i)
+        end
+        AsciiCheckResult { too_long: false, bad_char: bad }
+    end
+end
+
+export pure fn is_glyph_group(s: Utf8<0, 131072>, i: UInt64) -> Bool
+    let n: UInt64 = s.byte_len()
+    if i + 3u64 >= n then
+        false
+    else
+        let b0: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let b1: UInt8 = s.byte_at(i + 1u64).unwrap_or(0u8)
+        let b2: UInt8 = s.byte_at(i + 2u64).unwrap_or(0u8)
+        let b3: UInt8 = s.byte_at(i + 3u64).unwrap_or(0u8)
+        b0 == 60u8 && is_digit_byte(b1) && is_digit_byte(b2) && b3 == 62u8
+    end
+end
+
+export pure fn encode_uint64_nibbles(n: UInt64) -> Seq<UInt16, 0, 16>
+    if n < 16u64 then
+        let b0: Seq<UInt16, 0, 16> = [; cap 16]
+        let r0: Result<Seq<UInt16, 0, 16>, Unit> = b0.append(n as UInt16)
+        match r0
+            Ok(v) -> v
+            Err(_) -> [0u16]
+        end
+    else
+        let rev: Seq<UInt16, 0, 16> = repeat max_iters 17 with rem: UInt64 = n, acc: Seq<UInt16, 0, 16> = [; cap 16]
+            if rem == 0u64 then
+                break acc
+            end
+            let nib: UInt16 = (rem & 15u64) as UInt16
+            let next_rem: UInt64 = rem >> 4u64
+            let r_acc: Result<Seq<UInt16, 0, 16>, Unit> = acc.append(nib)
+            let next_acc: Seq<UInt16, 0, 16> = match r_acc
+                Ok(v) -> v
+                Err(_) -> acc
+            end
+            continue(next_rem, next_acc)
+        end
+        let k: UInt64 = rev.len()
+        repeat max_iters 17 with idx: UInt64 = 0u64, acc: Seq<UInt16, 0, 16> = [; cap 16]
+            if idx >= k then
+                break acc
+            end
+            let src_idx: UInt64 = (k - 1u64) - idx
+            let el: UInt16 = rev.get(src_idx).unwrap_or(0u16)
+            let next_idx: UInt64 = idx + 1u64
+            let r_acc: Result<Seq<UInt16, 0, 16>, Unit> = acc.append(el)
+            let next_acc: Seq<UInt16, 0, 16> = match r_acc
+                Ok(v) -> v
+                Err(_) -> acc
+            end
+            continue(next_idx, next_acc)
+        end
+    end
+end
+
+pure fn hex_digit_byte(nib: UInt8) -> UInt8
+    if nib < 10u8 then 48u8 + nib else 87u8 + nib end
+end
+
+export pure fn format_hex64_id_bytes(n: Int64) -> Seq<UInt8, 0, 64>
+    let u: UInt64 = n as UInt64
+    repeat max_iters 65 with idx: UInt64 = 0u64, acc: Seq<UInt8, 0, 64> = [; cap 64]
+        if idx >= 64u64 then
+            break acc
+        end
+        let b: UInt8 = if idx < 48u64 then
+            48u8
+        else
+            let shift: UInt64 = (63u64 - idx) * 4u64
+            let nib: UInt8 = ((u >> shift) & 15u64) as UInt8
+            hex_digit_byte(nib)
+        end
+        let next_idx: UInt64 = idx + 1u64
+        let r_acc: Result<Seq<UInt8, 0, 64>, Unit> = acc.append(b)
+        let next_acc: Seq<UInt8, 0, 64> = match r_acc
+            Ok(v) -> v
+            Err(_) -> acc
+        end
+        continue(next_idx, next_acc)
+    end
+end
+
+export pure fn parse_decimal_uint64(raw: Utf8<0, 64>) -> DecParseResult
+    let n: UInt64 = raw.byte_len()
+    if n == 0u64 then
+        DecParseResult { ok: false, val: 0u64, err_kind: 1u8 }
+    else
+        let c0: UInt8 = raw.byte_at(0u64).unwrap_or(0u8)
+        if n > 1u64 && c0 == 48u8 then
+            DecParseResult { ok: false, val: 0u64, err_kind: 3u8 }
+        else
+            let max_u64: UInt64 = 18446744073709551615u64
+            repeat max_iters 65 with i: UInt64 = 0u64, acc: UInt64 = 0u64
+                if i >= n then
+                    break DecParseResult { ok: true, val: acc, err_kind: 0u8 }
+                end
+                let c: UInt8 = raw.byte_at(i).unwrap_or(0u8)
+                if !is_digit_byte(c) then
+                    break DecParseResult { ok: false, val: 0u64, err_kind: 2u8 }
+                end
+                let d: UInt64 = (c - 48u8) as UInt64
+                if acc > (max_u64 - d) / 10u64 then
+                    break DecParseResult { ok: false, val: 0u64, err_kind: 4u8 }
+                end
+                let next_i: UInt64 = i + 1u64
+                let next_acc: UInt64 = acc * 10u64 + d
+                continue(next_i, next_acc)
+            end
+        end
+    end
+end
+
+export pure fn bound_uint64(raw: Utf8<0, 64>, max_val: UInt64) -> DecParseResult
+    let n: UInt64 = raw.byte_len()
+    if n == 0u64 then
+        DecParseResult { ok: false, val: 0u64, err_kind: 1u8 }
+    else
+        let c0: UInt8 = raw.byte_at(0u64).unwrap_or(0u8)
+        if c0 < 49u8 || c0 > 57u8 then
+            DecParseResult { ok: false, val: 0u64, err_kind: 1u8 }
+        else
+            repeat max_iters 65 with i: UInt64 = 1u64, acc: UInt64 = (c0 - 48u8) as UInt64
+                if i >= n then
+                    if acc > max_val then
+                        break DecParseResult { ok: false, val: 0u64, err_kind: 1u8 }
+                    end
+                    break DecParseResult { ok: true, val: acc, err_kind: 0u8 }
+                end
+                let c: UInt8 = raw.byte_at(i).unwrap_or(0u8)
+                if !is_digit_byte(c) then
+                    break DecParseResult { ok: false, val: 0u64, err_kind: 1u8 }
+                end
+                let d: UInt64 = (c - 48u8) as UInt64
+                if d > max_val || acc > (max_val - d) / 10u64 then
+                    break DecParseResult { ok: false, val: 0u64, err_kind: 1u8 }
+                end
+                let next_i: UInt64 = i + 1u64
+                let next_acc: UInt64 = acc * 10u64 + d
+                continue(next_i, next_acc)
+            end
+        end
+    end
+end
+
+export pure fn scale_uint64_checked(n: UInt64, factor: UInt64) -> UnitScaleResult
+    if n == 0u64 || factor == 0u64 then
+        UnitScaleResult { ok: true, scaled: 0u64 }
+    else
+        let max_u64: UInt64 = 18446744073709551615u64
+        if n > max_u64 / factor then
+            UnitScaleResult { ok: false, scaled: 0u64 }
+        else
+            UnitScaleResult { ok: true, scaled: n * factor }
+        end
+    end
+end
+
+export pure fn split_number_and_unit_pos(raw: Utf8<0, 256>) -> UInt64
+    let n: UInt64 = raw.byte_len()
+    repeat max_iters 257 with i: UInt64 = 0u64
+        if i >= n then
+            break i
+        end
+        let c: UInt8 = raw.byte_at(i).unwrap_or(0u8)
+        if !is_digit_byte(c) then
+            break i
+        end
+        let next_i: UInt64 = i + 1u64
+        continue(next_i)
+    end
+end
+
+export pure fn has_invalid_unit_punct(suffix: Utf8<0, 256>) -> Bool
+    let n: UInt64 = suffix.byte_len()
+    repeat max_iters 257 with i: UInt64 = 0u64
+        if i >= n then
+            break false
+        end
+        let c: UInt8 = suffix.byte_at(i).unwrap_or(0u8)
+        if c == 46u8 || c == 95u8 then
+            break true
+        end
+        let next_i: UInt64 = i + 1u64
+        continue(next_i)
+    end
+end
+
+pure fn append_lex_tok(xs: Seq<LexTokSpan, 0, 8192>, tk: LexTokSpan) -> Seq<LexTokSpan, 0, 8192>
+    let res: Result<Seq<LexTokSpan, 0, 8192>, Unit> = xs.append(tk)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export pure fn lex_line_spans(s: Utf8<0, 131072>) -> LexLineResult
+    let n: UInt64 = s.byte_len()
+    let empty_toks: Seq<LexTokSpan, 0, 8192> = [; cap 8192]
+    repeat max_iters 131073 with i: UInt64 = 0u64, out: Seq<LexTokSpan, 0, 8192> = empty_toks
+        if i >= n then
+            break LexLineResult { ok: true, err_kind: LexErrNone, err_off: 0u32, err_byte: 0u8, tokens: out }
+        end
+        let ch: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if ch == 32u8 || ch == 9u8 || ch == 13u8 then
+            let next_i: UInt64 = i + 1u64
+            continue(next_i, out)
+        end
+        if out.len() >= 8192u64 then
+            break LexLineResult { ok: false, err_kind: LexErrUnexpectedChar, err_off: i as UInt32, err_byte: ch, tokens: out }
+        end
+        if ch == 34u8 then
+            let j: UInt64 = repeat max_iters 131073 with p: UInt64 = i + 1u64
+                if p >= n then
+                    break p
+                end
+                if s.byte_at(p).unwrap_or(0u8) == 34u8 then
+                    break p
+                end
+                let np: UInt64 = p + 1u64
+                continue(np)
+            end
+            if j >= n then
+                break LexLineResult { ok: false, err_kind: LexErrUnterminatedString, err_off: i as UInt32, err_byte: ch, tokens: out }
+            end
+            let tk: LexTokSpan = LexTokSpan { kind: TokString, off: i as UInt32, start: (i + 1u64) as UInt32, stop: j as UInt32 }
+            let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+            let next_i: UInt64 = j + 1u64
+            continue(next_i, next_out)
+        end
+        if ch == 60u8 then
+            let next1: UInt8 = if i + 1u64 < n then s.byte_at(i + 1u64).unwrap_or(0u8) else 0u8 end
+            if i + 1u64 < n && next1 == 61u8 then
+                let tk: LexTokSpan = LexTokSpan { kind: TokOp, off: i as UInt32, start: i as UInt32, stop: (i + 2u64) as UInt32 }
+                let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+                let next_i: UInt64 = i + 2u64
+                continue(next_i, next_out)
+            end
+            if i + 1u64 < n && next1 == 62u8 then
+                let tk: LexTokSpan = LexTokSpan { kind: TokGlyph, off: i as UInt32, start: i as UInt32, stop: (i + 2u64) as UInt32 }
+                let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+                let next_i: UInt64 = i + 2u64
+                continue(next_i, next_out)
+            end
+            if is_glyph_group(s, i) then
+                let j: UInt64 = repeat max_iters 32769 with p: UInt64 = i
+                    if !is_glyph_group(s, p) then
+                        break p
+                    end
+                    let np: UInt64 = p + 4u64
+                    continue(np)
+                end
+                if j < n && s.byte_at(j).unwrap_or(0u8) == 60u8 then
+                    break LexLineResult { ok: false, err_kind: LexErrMalformedGlyph, err_off: j as UInt32, err_byte: 60u8, tokens: out }
+                end
+                let tk: LexTokSpan = LexTokSpan { kind: TokGlyph, off: i as UInt32, start: i as UInt32, stop: j as UInt32 }
+                let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+                continue(j, next_out)
+            end
+            let tk: LexTokSpan = LexTokSpan { kind: TokOp, off: i as UInt32, start: i as UInt32, stop: (i + 1u64) as UInt32 }
+            let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+            let next_i: UInt64 = i + 1u64
+            continue(next_i, next_out)
+        end
+        let has_two: Bool = i + 1u64 < n
+        let b1: UInt8 = if has_two then s.byte_at(i + 1u64).unwrap_or(0u8) else 0u8 end
+        let is_eq_op: Bool = has_two && (ch == 61u8 || ch == 33u8 || ch == 62u8) && b1 == 61u8
+        let is_arrow_op: Bool = has_two && ch == 45u8 && b1 == 62u8
+        let is_two_op: Bool = is_eq_op || is_arrow_op
+        if is_two_op then
+            let tk: LexTokSpan = LexTokSpan { kind: TokOp, off: i as UInt32, start: i as UInt32, stop: (i + 2u64) as UInt32 }
+            let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+            let next_i: UInt64 = i + 2u64
+            continue(next_i, next_out)
+        end
+        if ch == 62u8 || ch == 61u8 || ch == 124u8 || ch == 40u8 || ch == 41u8 || ch == 44u8 || ch == 58u8 || ch == 36u8 || ch == 64u8 || ch == 45u8 || ch == 43u8 then
+            let tk: LexTokSpan = LexTokSpan { kind: TokOp, off: i as UInt32, start: i as UInt32, stop: (i + 1u64) as UInt32 }
+            let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+            let next_i: UInt64 = i + 1u64
+            continue(next_i, next_out)
+        end
+        if is_digit_byte(ch) then
+            let j: UInt64 = repeat max_iters 131073 with p: UInt64 = i + 1u64
+                if p >= n then
+                    break p
+                end
+                let pc: UInt8 = s.byte_at(p).unwrap_or(0u8)
+                if !is_word_cont(pc) && pc != 46u8 && pc != 37u8 then
+                    break p
+                end
+                let np: UInt64 = p + 1u64
+                continue(np)
+            end
+            let tk: LexTokSpan = LexTokSpan { kind: TokNum, off: i as UInt32, start: i as UInt32, stop: j as UInt32 }
+            let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+            continue(j, next_out)
+        end
+        if is_word_start(ch) then
+            let j: UInt64 = repeat max_iters 131073 with p: UInt64 = i + 1u64
+                if p >= n then
+                    break p
+                end
+                let pc: UInt8 = s.byte_at(p).unwrap_or(0u8)
+                if !is_word_cont(pc) then
+                    break p
+                end
+                let np: UInt64 = p + 1u64
+                continue(np)
+            end
+            let tk: LexTokSpan = LexTokSpan { kind: TokWord, off: i as UInt32, start: i as UInt32, stop: j as UInt32 }
+            let next_out: Seq<LexTokSpan, 0, 8192> = append_lex_tok(out, tk)
+            continue(j, next_out)
+        end
+        break LexLineResult { ok: false, err_kind: LexErrUnexpectedChar, err_off: i as UInt32, err_byte: ch, tokens: out }
+    end
+end
+
+pure fn span_eq(s: Utf8<0, 131072>, start: UInt64, stop: UInt64, w: Utf8<0, 32>) -> Bool
+    let wn: UInt64 = w.byte_len()
+    if stop < start || (stop - start) != wn then
+        false
+    else
+        repeat max_iters 33 with k: UInt64 = 0u64
+            if k >= wn then
+                break true
+            end
+            if s.byte_at(start + k).unwrap_or(0u8) != w.byte_at(k).unwrap_or(0u8) then
+                break false
+            end
+            let nk: UInt64 = k + 1u64
+            continue(nk)
+        end
+    end
+end
+
+export pure fn is_word_head(s: Utf8<0, 131072>, w: Utf8<0, 32>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let wn: UInt64 = w.byte_len()
+    if n < wn || !span_eq(s, 0u64, wn, w) then
+        false
+    else
+        if n == wn then
+            true
+        else
+            let next_c: UInt8 = s.byte_at(wn).unwrap_or(0u8)
+            next_c == 32u8 || next_c == 9u8
+        end
+    end
+end
+
+export pure fn has_keyword_space(s: Utf8<0, 131072>, kw: Utf8<0, 32>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let kwn: UInt64 = kw.byte_len()
+    if n <= kwn || !span_eq(s, 0u64, kwn, kw) then
+        false
+    else
+        is_regex_space(s.byte_at(kwn).unwrap_or(0u8))
+    end
+end
+
+export pure fn is_assign_head(s: Utf8<0, 131072>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || !is_lower_byte(s.byte_at(0u64).unwrap_or(0u8)) then
+        false
+    else
+        let p1: UInt64 = repeat max_iters 131073 with i: UInt64 = 1u64
+            if i >= n then
+                break i
+            end
+            if !is_lower_ident_cont(s.byte_at(i).unwrap_or(0u8)) then
+                break i
+            end
+            let next_i: UInt64 = i + 1u64
+            continue(next_i)
+        end
+        let p2: UInt64 = repeat max_iters 131073 with i: UInt64 = p1
+            if i >= n then
+                break i
+            end
+            let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if c != 32u8 && c != 9u8 && c != 13u8 then
+                break i
+            end
+            let next_i: UInt64 = i + 1u64
+            continue(next_i)
+        end
+        p2 < n && s.byte_at(p2).unwrap_or(0u8) == 61u8
+    end
+end
+
+export pure fn find_top_level_word(s: Utf8<0, 131072>, word: Utf8<0, 32>) -> Int64
+    let n: UInt64 = s.byte_len()
+    let wn: UInt64 = word.byte_len()
+    if wn == 0u64 || n < wn then
+        -1i64
+    else
+        repeat max_iters 131073 with i: UInt64 = 0u64, in_str: Bool = false, depth: UInt64 = 0u64
+            if i >= n then
+                break -1i64
+            end
+            let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if c == 34u8 then
+                let next_i: UInt64 = i + 1u64
+                let next_str: Bool = !in_str
+                continue(next_i, next_str, depth)
+            end
+            if in_str then
+                let next_i: UInt64 = i + 1u64
+                continue(next_i, true, depth)
+            end
+            if c == 40u8 then
+                let next_i: UInt64 = i + 1u64
+                let next_d: UInt64 = depth + 1u64
+                continue(next_i, false, next_d)
+            end
+            if c == 41u8 && depth > 0u64 then
+                let next_i: UInt64 = i + 1u64
+                let next_d: UInt64 = depth - 1u64
+                continue(next_i, false, next_d)
+            end
+            let cand_w: Bool = depth == 0u64 && i + wn <= n && span_eq(s, i, i + wn, word)
+            let before_ok: Bool = cand_w && (i == 0u64 || !is_word_cont(s.byte_at(i - 1u64).unwrap_or(0u8)))
+            let after_ok: Bool = cand_w && ((i + wn) == n || !is_word_cont(s.byte_at(i + wn).unwrap_or(0u8)))
+            if cand_w && before_ok && after_ok then
+                break i as Int64
+            end
+            let next_i: UInt64 = i + 1u64
+            continue(next_i, false, depth)
+        end
+    end
+end
+
+export pure fn split_match_arrow_pos(s: Utf8<0, 131072>) -> ArrowSplitResult
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 131073 with i: UInt64 = 0u64, in_str: Bool = false, depth: Int64 = 0i64
+        if i >= n then
+            if in_str then
+                break ArrowSplitResult { ok: false, err_kind: LexErrUnterminatedString, split_pos: 0u32 }
+            end
+            break ArrowSplitResult { ok: false, err_kind: LexErrMissingArrow, split_pos: 0u32 }
+        end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if c == 34u8 then
+            let next_i: UInt64 = i + 1u64
+            let next_str: Bool = !in_str
+            continue(next_i, next_str, depth)
+        end
+        if in_str then
+            let next_i: UInt64 = i + 1u64
+            continue(next_i, true, depth)
+        end
+        if c == 40u8 then
+            let next_i: UInt64 = i + 1u64
+            let next_d: Int64 = depth + 1i64
+            continue(next_i, false, next_d)
+        end
+        if c == 41u8 && depth <= 0i64 then
+            break ArrowSplitResult { ok: false, err_kind: LexErrUnexpectedCloseParen, split_pos: 0u32 }
+        end
+        if c == 41u8 then
+            let next_i: UInt64 = i + 1u64
+            let next_d: Int64 = depth - 1i64
+            continue(next_i, false, next_d)
+        end
+        if depth == 0i64 && c == 45u8 && i + 1u64 < n && s.byte_at(i + 1u64).unwrap_or(0u8) == 62u8 then
+            break ArrowSplitResult { ok: true, err_kind: LexErrNone, split_pos: i as UInt32 }
+        end
+        let next_i: UInt64 = i + 1u64
+        continue(next_i, false, depth)
+    end
+end
+
+pure fn append_slice(xs: Seq<SpanSlice, 0, 4096>, sl: SpanSlice) -> Seq<SpanSlice, 0, 4096>
+    let res: Result<Seq<SpanSlice, 0, 4096>, Unit> = xs.append(sl)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export pure fn split_top_level_spans(toks: Seq<LexTokSpan, 0, 8192>, raw: Utf8<0, 131072>, sep: Utf8<0, 16>) -> SplitTopResult
+    let nt: UInt64 = toks.len()
+    let sep_len: UInt64 = sep.byte_len()
+    let empty_parts: Seq<SpanSlice, 0, 4096> = [; cap 4096]
+    repeat max_iters 8193 with i: UInt64 = 0u64, depth: Int64 = 0i64, start: UInt64 = 0u64, parts: Seq<SpanSlice, 0, 4096> = empty_parts
+        if i >= nt then
+            if depth != 0i64 then
+                break SplitTopResult { ok: false, err_kind: LexErrUnclosedParen, parts: parts }
+            end
+            if parts.len() >= 4096u64 then
+                break SplitTopResult { ok: false, err_kind: LexErrUnclosedParen, parts: parts }
+            end
+            let tail: SpanSlice = SpanSlice { start: start as UInt32, stop: nt as UInt32 }
+            let final_parts: Seq<SpanSlice, 0, 4096> = append_slice(parts, tail)
+            break SplitTopResult { ok: true, err_kind: LexErrNone, parts: final_parts }
+        end
+        let tk: LexTokSpan = toks.get(i).unwrap_or(LexTokSpan { kind: TokWord, off: 0u32, start: 0u32, stop: 0u32 })
+        let is_op: Bool = match tk.kind
+            TokOp -> true
+            _ -> false
+        end
+        if is_op then
+            let ts: UInt64 = tk.start as UInt64
+            let te: UInt64 = tk.stop as UInt64
+            if te - ts == 1u64 then
+                let b: UInt8 = raw.byte_at(ts).unwrap_or(0u8)
+                if b == 40u8 then
+                    let ni: UInt64 = i + 1u64
+                    let nd: Int64 = depth + 1i64
+                    continue(ni, nd, start, parts)
+                end
+                if b == 41u8 then
+                    let nd: Int64 = depth - 1i64
+                    if nd < 0i64 then
+                        break SplitTopResult { ok: false, err_kind: LexErrUnexpectedCloseParen, parts: parts }
+                    end
+                    let ni: UInt64 = i + 1u64
+                    continue(ni, nd, start, parts)
+                end
+            end
+            if depth == 0i64 && sep_len > 0u64 && (te - ts) == sep_len && span_eq(raw, ts, te, sep) then
+                if parts.len() >= 4096u64 then
+                    break SplitTopResult { ok: false, err_kind: LexErrUnclosedParen, parts: parts }
+                end
+                let sl: SpanSlice = SpanSlice { start: start as UInt32, stop: i as UInt32 }
+                let np: Seq<SpanSlice, 0, 4096> = append_slice(parts, sl)
+                let ni: UInt64 = i + 1u64
+                continue(ni, depth, ni, np)
+            end
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, depth, start, parts)
+    end
+end
+
+export pure fn find_top_level_tok_word(toks: Seq<LexTokSpan, 0, 8192>, raw: Utf8<0, 131072>, word: Utf8<0, 32>) -> TokWordResult
+    let nt: UInt64 = toks.len()
+    let wn: UInt64 = word.byte_len()
+    repeat max_iters 8193 with i: UInt64 = 0u64, depth: Int64 = 0i64, found: Int64 = -1i64
+        if i >= nt then
+            break TokWordResult { ok: true, idx: found }
+        end
+        let tk: LexTokSpan = toks.get(i).unwrap_or(LexTokSpan { kind: TokWord, off: 0u32, start: 0u32, stop: 0u32 })
+        let ts: UInt64 = tk.start as UInt64
+        let te: UInt64 = tk.stop as UInt64
+        let is_op: Bool = match tk.kind
+            TokOp -> true
+            _ -> false
+        end
+        let is_word: Bool = match tk.kind
+            TokWord -> true
+            _ -> false
+        end
+        if is_op && (te - ts) == 1u64 then
+            let b: UInt8 = raw.byte_at(ts).unwrap_or(0u8)
+            if b == 40u8 then
+                let ni: UInt64 = i + 1u64
+                let nd: Int64 = depth + 1i64
+                continue(ni, nd, found)
+            end
+            if b == 41u8 then
+                let ni: UInt64 = i + 1u64
+                let nd: Int64 = depth - 1i64
+                continue(ni, nd, found)
+            end
+        end
+        if depth == 0i64 && is_word && (te - ts) == wn && span_eq(raw, ts, te, word) then
+            if found >= 0i64 then
+                break TokWordResult { ok: false, idx: -1i64 }
+            end
+            let ni: UInt64 = i + 1u64
+            let nf: Int64 = i as Int64
+            continue(ni, depth, nf)
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, depth, found)
+    end
+end
+
+export pure fn scan_comment_state(raw: Seq<UInt8, 0, 131072>, init_in_text: Bool) -> CommentScanResult
+    let n: UInt64 = raw.len()
+    repeat max_iters 131073 with i: UInt64 = 0u64, in_text: Bool = init_in_text
+        if i >= n then
+            break CommentScanResult { found: false, pos: n as UInt32, in_text: in_text }
+        end
+        let ch: UInt8 = raw.get(i).unwrap_or(0u8)
+        if ch == 34u8 then
+            let ni: UInt64 = i + 1u64
+            let nt: Bool = !in_text
+            continue(ni, nt)
+        end
+        if ch == 35u8 && !in_text then
+            break CommentScanResult { found: true, pos: i as UInt32, in_text: in_text }
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, in_text)
+    end
+end
+
+export pure fn skip_regex_spaces(s: Utf8<0, 131072>, pos: UInt64) -> UInt64
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 131073 with p: UInt64 = pos
+        if p >= n || !is_regex_space(s.byte_at(p).unwrap_or(0u8)) then
+            break p
+        end
+        let np: UInt64 = p + 1u64
+        continue(np)
+    end
+end
+
+export pure fn scan_lower_ident(s: Utf8<0, 131072>, pos: UInt64) -> IdentScanResult
+    let n: UInt64 = s.byte_len()
+    if pos >= n || !is_lower_byte(s.byte_at(pos).unwrap_or(0u8)) then
+        IdentScanResult { ok: false, start: pos as UInt32, stop: pos as UInt32 }
+    else
+        let stop: UInt64 = repeat max_iters 131073 with p: UInt64 = pos + 1u64
+            if p >= n || !is_lower_ident_cont(s.byte_at(p).unwrap_or(0u8)) then
+                break p
+            end
+            let np: UInt64 = p + 1u64
+            continue(np)
+        end
+        IdentScanResult { ok: true, start: pos as UInt32, stop: stop as UInt32 }
+    end
+end
+
+export pure fn scan_threshold(s: Utf8<0, 131072>, pos: UInt64) -> ThresholdScanResult
+    let n: UInt64 = s.byte_len()
+    if pos >= n then
+        ThresholdScanResult { ok: false, start: pos as UInt32, stop: pos as UInt32 }
+    else
+        let c0: UInt8 = s.byte_at(pos).unwrap_or(0u8)
+        if c0 == 48u8 then
+            let p1: UInt64 = pos + 1u64
+            if p1 < n && s.byte_at(p1).unwrap_or(0u8) == 46u8 then
+                let p2: UInt64 = p1 + 1u64
+                repeat max_iters 20 with p: UInt64 = p2, digits: UInt64 = 0u64
+                    if p >= n || !is_digit_byte(s.byte_at(p).unwrap_or(0u8)) then
+                        if digits == 0u64 then
+                            break ThresholdScanResult { ok: false, start: pos as UInt32, stop: p as UInt32 }
+                        end
+                        break ThresholdScanResult { ok: true, start: pos as UInt32, stop: p as UInt32 }
+                    end
+                    let nd: UInt64 = digits + 1u64
+                    if nd > 17u64 then
+                        let np_err: UInt64 = p + 1u64
+                        break ThresholdScanResult { ok: false, start: pos as UInt32, stop: np_err as UInt32 }
+                    end
+                    let np: UInt64 = p + 1u64
+                    continue(np, nd)
+                end
+            else
+                ThresholdScanResult { ok: true, start: pos as UInt32, stop: p1 as UInt32 }
+            end
+        else
+            if c0 == 49u8 then
+                let p1: UInt64 = pos + 1u64
+                if p1 < n && s.byte_at(p1).unwrap_or(0u8) == 46u8 then
+                    let p2: UInt64 = p1 + 1u64
+                    repeat max_iters 20 with p: UInt64 = p2, digits: UInt64 = 0u64
+                        if p >= n || s.byte_at(p).unwrap_or(0u8) != 48u8 then
+                            if digits == 0u64 then
+                                break ThresholdScanResult { ok: false, start: pos as UInt32, stop: p as UInt32 }
+                            end
+                            break ThresholdScanResult { ok: true, start: pos as UInt32, stop: p as UInt32 }
+                        end
+                        let nd: UInt64 = digits + 1u64
+                        if nd > 17u64 then
+                            let np_err: UInt64 = p + 1u64
+                            break ThresholdScanResult { ok: false, start: pos as UInt32, stop: np_err as UInt32 }
+                        end
+                        let np: UInt64 = p + 1u64
+                        continue(np, nd)
+                    end
+                else
+                    ThresholdScanResult { ok: true, start: pos as UInt32, stop: p1 as UInt32 }
+                end
+            else
+                ThresholdScanResult { ok: false, start: pos as UInt32, stop: pos as UInt32 }
+            end
+        end
+    end
+end
+
+pure fn fail_mem_op() -> ParsedMemOpSpan
+    ParsedMemOpSpan { ok: false, is_recalled: false, left_start: 0u32, left_stop: 0u32, right_start: 0u32, right_stop: 0u32, thresh_start: 0u32, thresh_stop: 0u32 }
+end
+
+export pure fn parse_memory_op_span(s: Utf8<0, 131072>) -> ParsedMemOpSpan
+    let n: UInt64 = s.byte_len()
+    let is_rec: Bool = n >= 11u64 && span_eq(s, 0u64, 11u64, "if recalled")
+    let is_rem: Bool = !is_rec && n >= 8u64 && span_eq(s, 0u64, 8u64, "remember")
+    if !is_rec && !is_rem then
+        fail_mem_op()
+    else
+        let p0: UInt64 = if is_rec then 11u64 else 8u64 end
+        let p1: UInt64 = skip_regex_spaces(s, p0)
+        if p1 <= p0 || p1 >= n || s.byte_at(p1).unwrap_or(0u8) != 36u8 then
+            fail_mem_op()
+        else
+            let lres: IdentScanResult = scan_lower_ident(s, p1 + 1u64)
+            if !lres.ok then
+                fail_mem_op()
+            else
+                let lp: UInt64 = lres.stop as UInt64
+                let p2: UInt64 = skip_regex_spaces(s, lp)
+                if p2 <= lp || p2 >= n || s.byte_at(p2).unwrap_or(0u8) != 36u8 then
+                    fail_mem_op()
+                else
+                    let rres: IdentScanResult = scan_lower_ident(s, p2 + 1u64)
+                    if !rres.ok then
+                        fail_mem_op()
+                    else
+                        let rp: UInt64 = rres.stop as UInt64
+                        let p3: UInt64 = skip_regex_spaces(s, rp)
+                        if p3 <= rp then
+                            fail_mem_op()
+                        else
+                            let tres: ThresholdScanResult = scan_threshold(s, p3)
+                            if !tres.ok || (tres.stop as UInt64) != n then
+                                fail_mem_op()
+                            else
+                                ParsedMemOpSpan {
+                                    ok: true,
+                                    is_recalled: is_rec,
+                                    left_start: lres.start,
+                                    left_stop: lres.stop,
+                                    right_start: rres.start,
+                                    right_stop: rres.stop,
+                                    thresh_start: tres.start,
+                                    thresh_stop: tres.stop
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn fail_serve_span() -> ParsedServeSpan
+    ParsedServeSpan { ok: false, path_start: 0u32, path_stop: 0u32, copy_start: 0u32, copy_stop: 0u32 }
+end
+
+pure fn is_serve_path_byte(b: UInt8) -> Bool
+    is_word_cont(b) || b == 47u8 || b == 45u8
+end
+
+export pure fn parse_serve_span(s: Utf8<0, 131072>) -> ParsedServeSpan
+    let n: UInt64 = s.byte_len()
+    if n < 5u64 || !span_eq(s, 0u64, 5u64, "serve") then
+        fail_serve_span()
+    else
+        let p1: UInt64 = skip_regex_spaces(s, 5u64)
+        if p1 <= 5u64 || p1 >= n || s.byte_at(p1).unwrap_or(0u8) != 47u8 then
+            fail_serve_span()
+        else
+            let pend: UInt64 = repeat max_iters 131073 with p: UInt64 = p1 + 1u64
+                if p >= n || !is_serve_path_byte(s.byte_at(p).unwrap_or(0u8)) then
+                    break p
+                end
+                let np: UInt64 = p + 1u64
+                continue(np)
+            end
+            let p2: UInt64 = skip_regex_spaces(s, pend)
+            if p2 <= pend || p2 >= n || s.byte_at(p2).unwrap_or(0u8) != 36u8 then
+                fail_serve_span()
+            else
+                let cres: IdentScanResult = scan_lower_ident(s, p2 + 1u64)
+                if !cres.ok || (cres.stop as UInt64) != n then
+                    fail_serve_span()
+                else
+                    ParsedServeSpan {
+                        ok: true,
+                        path_start: p1 as UInt32,
+                        path_stop: pend as UInt32,
+                        copy_start: cres.start,
+                        copy_stop: cres.stop
+                    }
+                end
+            end
+        end
+    end
+end
+
+pure fn fail_compare_span() -> ParsedCompareSpan
+    ParsedCompareSpan { ok: false, is_expect: false, is_eq: false, left_start: 0u32, left_stop: 0u32, right_start: 0u32, right_stop: 0u32 }
+end
+
+export pure fn parse_compare_span(s: Utf8<0, 131072>) -> ParsedCompareSpan
+    let n: UInt64 = s.byte_len()
+    let is_exp: Bool = n >= 6u64 && span_eq(s, 0u64, 6u64, "expect")
+    let is_if: Bool = !is_exp && n >= 2u64 && span_eq(s, 0u64, 2u64, "if")
+    if !is_exp && !is_if then
+        fail_compare_span()
+    else
+        let p0: UInt64 = if is_exp then 6u64 else 2u64 end
+        let p1: UInt64 = skip_regex_spaces(s, p0)
+        if p1 <= p0 then
+            fail_compare_span()
+        else
+            let lres: IdentScanResult = scan_lower_ident(s, p1)
+            if !lres.ok then
+                fail_compare_span()
+            else
+                let p2: UInt64 = skip_regex_spaces(s, lres.stop as UInt64)
+                if p2 + 2u64 > n then
+                    fail_compare_span()
+                else
+                    let b0: UInt8 = s.byte_at(p2).unwrap_or(0u8)
+                    let b1: UInt8 = s.byte_at(p2 + 1u64).unwrap_or(0u8)
+                    let is_eq: Bool = b0 == 61u8 && b1 == 61u8
+                    let is_ne: Bool = b0 == 33u8 && b1 == 61u8
+                    if !is_eq && !is_ne then
+                        fail_compare_span()
+                    else
+                        let p3: UInt64 = skip_regex_spaces(s, p2 + 2u64)
+                        let rres: IdentScanResult = scan_lower_ident(s, p3)
+                        if !rres.ok || (rres.stop as UInt64) != n then
+                            fail_compare_span()
+                        else
+                            ParsedCompareSpan {
+                                ok: true,
+                                is_expect: is_exp,
+                                is_eq: is_eq,
+                                left_start: lres.start,
+                                left_stop: lres.stop,
+                                right_start: rres.start,
+                                right_stop: rres.stop
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn fail_frame_span() -> ParsedFrameSpan
+    ParsedFrameSpan {
+        ok: false, is_bool_lit: false, bool_val: false, is_quoted: false,
+        name_start: 0u32, name_stop: 0u32, who_start: 0u32, who_stop: 0u32,
+        kind_start: 0u32, kind_stop: 0u32, lit_start: 0u32, lit_stop: 0u32,
+        glyph_start: 0u32, glyph_stop: 0u32, copy_start: 0u32, copy_stop: 0u32,
+        reply_start: 0u32, reply_stop: 0u32
+    }
+end
+
+pure fn scan_optional_reply(s: Utf8<0, 131072>, pos: UInt64) -> IdentScanResult
+    let n: UInt64 = s.byte_len()
+    if pos == n then
+        IdentScanResult { ok: true, start: 0u32, stop: 0u32 }
+    else
+        if !is_regex_space(s.byte_at(pos).unwrap_or(0u8)) then
+            IdentScanResult { ok: false, start: 0u32, stop: 0u32 }
+        else
+            let at_pos: UInt64 = skip_regex_spaces(s, pos)
+            if at_pos >= n || s.byte_at(at_pos).unwrap_or(0u8) != 64u8 then
+                IdentScanResult { ok: false, start: 0u32, stop: 0u32 }
+            else
+                let rres: IdentScanResult = scan_lower_ident(s, at_pos + 1u64)
+                if rres.ok && (rres.stop as UInt64) == n then
+                    rres
+                else
+                    IdentScanResult { ok: false, start: 0u32, stop: 0u32 }
+                end
+            end
+        end
+    end
+end
+
+export pure fn has_frame_header_prefix(s: Seq<UInt8, 0, 4096>) -> Bool
+    let n: UInt64 = s.len()
+    if n == 0u64 || !is_lower_byte(s.get(0u64).unwrap_or(0u8)) then
+        false
+    else
+        let name_stop: UInt64 = repeat max_iters 4097 with p: UInt64 = 1u64
+            if p >= n || !is_lower_ident_cont(s.get(p).unwrap_or(0u8)) then
+                break p
+            end
+            let np: UInt64 = p + 1u64
+            continue(np)
+        end
+        let p_eq: UInt64 = repeat max_iters 4097 with p: UInt64 = name_stop
+            if p >= n || !is_regex_space(s.get(p).unwrap_or(0u8)) then
+                break p
+            end
+            let np: UInt64 = p + 1u64
+            continue(np)
+        end
+        if p_eq >= n || s.get(p_eq).unwrap_or(0u8) != 61u8 then
+            false
+        else
+            let p_who: UInt64 = repeat max_iters 4097 with p: UInt64 = p_eq + 1u64
+                if p >= n || !is_regex_space(s.get(p).unwrap_or(0u8)) then
+                    break p
+                end
+                let np: UInt64 = p + 1u64
+                continue(np)
+            end
+            let wch: UInt8 = if p_who < n then s.get(p_who).unwrap_or(0u8) else 0u8 end
+            if p_who >= n || (wch != 97u8 && wch != 98u8) then
+                false
+            else
+                let p_lt: UInt64 = repeat max_iters 4097 with p: UInt64 = p_who + 1u64
+                    if p >= n || !is_regex_space(s.get(p).unwrap_or(0u8)) then
+                        break p
+                    end
+                    let np: UInt64 = p + 1u64
+                    continue(np)
+                end
+                if p_lt <= p_who + 1u64 || p_lt >= n || s.get(p_lt).unwrap_or(0u8) != 60u8 then
+                    false
+                else
+                    let k_start: UInt64 = p_lt + 1u64
+                    let k_stop: UInt64 = repeat max_iters 4097 with kp: UInt64 = k_start
+                        if kp >= n || !is_lower_byte(s.get(kp).unwrap_or(0u8)) then
+                            break kp
+                        end
+                        let nkp: UInt64 = kp + 1u64
+                        continue(nkp)
+                    end
+                    k_stop > k_start && k_stop < n && s.get(k_stop).unwrap_or(0u8) == 62u8
+                end
+            end
+        end
+    end
+end
+
+export pure fn parse_frame_span(s: Utf8<0, 131072>, allow_bool: Bool) -> ParsedFrameSpan
+    let n: UInt64 = s.byte_len()
+    let nres: IdentScanResult = scan_lower_ident(s, 0u64)
+    if !nres.ok then
+        fail_frame_span()
+    else
+        let p_eq: UInt64 = skip_regex_spaces(s, nres.stop as UInt64)
+        if p_eq >= n || s.byte_at(p_eq).unwrap_or(0u8) != 61u8 then
+            fail_frame_span()
+        else
+            let p_who: UInt64 = skip_regex_spaces(s, p_eq + 1u64)
+            let wch: UInt8 = if p_who < n then s.byte_at(p_who).unwrap_or(0u8) else 0u8 end
+            if p_who >= n || (wch != 97u8 && wch != 98u8) then
+                fail_frame_span()
+            else
+                let p_lt: UInt64 = skip_regex_spaces(s, p_who + 1u64)
+                if p_lt <= p_who + 1u64 || p_lt >= n || s.byte_at(p_lt).unwrap_or(0u8) != 60u8 then
+                    fail_frame_span()
+                else
+                    let k_start: UInt64 = p_lt + 1u64
+                    let k_stop: UInt64 = repeat max_iters 131073 with kp: UInt64 = k_start
+                        if kp >= n || !is_lower_byte(s.byte_at(kp).unwrap_or(0u8)) then
+                            break kp
+                        end
+                        let nkp: UInt64 = kp + 1u64
+                        continue(nkp)
+                    end
+                    if k_stop == k_start || k_stop >= n || s.byte_at(k_stop).unwrap_or(0u8) != 62u8 then
+                        fail_frame_span()
+                    else
+                        let pos: UInt64 = k_stop + 1u64
+                        let base_hdr: ParsedFrameSpan = ParsedFrameSpan {
+                            ok: true, is_bool_lit: false, bool_val: false, is_quoted: false,
+                            name_start: nres.start, name_stop: nres.stop,
+                            who_start: p_who as UInt32, who_stop: (p_who + 1u64) as UInt32,
+                            kind_start: k_start as UInt32, kind_stop: k_stop as UInt32,
+                            lit_start: 0u32, lit_stop: 0u32, glyph_start: 0u32, glyph_stop: 0u32,
+                            copy_start: 0u32, copy_stop: 0u32, reply_start: 0u32, reply_stop: 0u32
+                        }
+                        if pos == n then
+                            base_hdr
+                        else
+                            let has_sp: Bool = is_regex_space(s.byte_at(pos).unwrap_or(0u8))
+                            let after_sp: UInt64 = if has_sp then skip_regex_spaces(s, pos) else pos end
+                            let q_res: ParsedFrameSpan = if has_sp && after_sp < n && s.byte_at(after_sp).unwrap_or(0u8) == 34u8 then
+                                let qs: UInt64 = after_sp + 1u64
+                                let qe: UInt64 = repeat max_iters 131073 with qp: UInt64 = qs
+                                    if qp >= n || s.byte_at(qp).unwrap_or(0u8) == 34u8 then
+                                        break qp
+                                    end
+                                    let nqp: UInt64 = qp + 1u64
+                                    continue(nqp)
+                                end
+                                if qe < n then
+                                    let rchk: IdentScanResult = scan_optional_reply(s, qe + 1u64)
+                                    if rchk.ok then
+                                        ParsedFrameSpan {
+                                            ..base_hdr,
+                                            is_quoted: true,
+                                            lit_start: qs as UInt32,
+                                            lit_stop: qe as UInt32,
+                                            reply_start: rchk.start,
+                                            reply_stop: rchk.stop
+                                        }
+                                    else
+                                        fail_frame_span()
+                                    end
+                                else
+                                    fail_frame_span()
+                                end
+                            else
+                                fail_frame_span()
+                            end
+                            if q_res.ok then
+                                q_res
+                            else
+                                let is_t: Bool = allow_bool && has_sp && after_sp + 4u64 <= n && span_eq(s, after_sp, after_sp + 4u64, "true")
+                                let is_f: Bool = allow_bool && has_sp && !is_t && after_sp + 5u64 <= n && span_eq(s, after_sp, after_sp + 5u64, "false")
+                                let b_res: ParsedFrameSpan = if is_t || is_f then
+                                    let wlen: UInt64 = if is_t then 4u64 else 5u64 end
+                                    let rchk: IdentScanResult = scan_optional_reply(s, after_sp + wlen)
+                                    if rchk.ok then
+                                        ParsedFrameSpan {
+                                            ..base_hdr,
+                                            is_bool_lit: true,
+                                            bool_val: is_t,
+                                            reply_start: rchk.start,
+                                            reply_stop: rchk.stop
+                                        }
+                                    else
+                                        fail_frame_span()
+                                    end
+                                else
+                                    fail_frame_span()
+                                end
+                                if b_res.ok then
+                                    b_res
+                                else
+                                    let g_start: UInt64 = pos
+                                    let g_stop: UInt64 = repeat max_iters 131073 with gp: UInt64 = g_start
+                                        if gp >= n || is_regex_space(s.byte_at(gp).unwrap_or(0u8)) then
+                                            break gp
+                                        end
+                                        let ngp: UInt64 = gp + 1u64
+                                        continue(ngp)
+                                    end
+                                    if g_stop == n then
+                                        ParsedFrameSpan { ..base_hdr, glyph_start: g_start as UInt32, glyph_stop: g_stop as UInt32 }
+                                    else
+                                        let p_next: UInt64 = skip_regex_spaces(s, g_stop)
+                                        if p_next <= g_stop || p_next >= n then
+                                            fail_frame_span()
+                                        else
+                                            let c_tok: UInt8 = s.byte_at(p_next).unwrap_or(0u8)
+                                            if c_tok == 36u8 then
+                                                let cres: IdentScanResult = scan_lower_ident(s, p_next + 1u64)
+                                                if !cres.ok then
+                                                    fail_frame_span()
+                                                else
+                                                    let p_after_c: UInt64 = cres.stop as UInt64
+                                                    let rchk: IdentScanResult = scan_optional_reply(s, p_after_c)
+                                                    if !rchk.ok then
+                                                        fail_frame_span()
+                                                    else
+                                                        ParsedFrameSpan {
+                                                            ..base_hdr,
+                                                            glyph_start: g_start as UInt32,
+                                                            glyph_stop: g_stop as UInt32,
+                                                            copy_start: cres.start,
+                                                            copy_stop: cres.stop,
+                                                            reply_start: rchk.start,
+                                                            reply_stop: rchk.stop
+                                                        }
+                                                    end
+                                                end
+                                            else
+                                                if c_tok == 64u8 then
+                                                    let rres: IdentScanResult = scan_lower_ident(s, p_next + 1u64)
+                                                    if !rres.ok || (rres.stop as UInt64) != n then
+                                                        fail_frame_span()
+                                                    else
+                                                        ParsedFrameSpan {
+                                                            ..base_hdr,
+                                                            glyph_start: g_start as UInt32,
+                                                            glyph_stop: g_stop as UInt32,
+                                                            reply_start: rres.start,
+                                                            reply_stop: rres.stop
+                                                        }
+                                                    end
+                                                else
+                                                    fail_frame_span()
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn test_ident_valid_prop(len_v: Int64) -> Bool
+    if len_v <= 0i64 || len_v > 64i64 then
+        !is_ident("")
+    else
+        is_ident("abc_123") && !is_ident("BadName")
+    end
+end
+
+export pure fn test_bound_prop(x: Int64) -> Bool
+    let r: DecParseResult = bound_uint64("42", 100u64)
+    let bad: DecParseResult = bound_uint64("0", 100u64)
+    if x > 0i64 && x <= 100i64 then
+        test_ident_valid_prop(x) && r.ok && r.val == 42u64
+    else
+        test_ident_valid_prop(x) && !bad.ok
+    end
+end
+
+export pure fn spec_dec_ok(raw: Utf8<0, 64>) -> Bool
+    parse_decimal_uint64(raw).ok
+end
+
+export pure fn spec_lex_ok(raw: Utf8<0, 128>) -> Bool
+    lex_line_spans(raw).ok
+end
+
+export pure fn spec_arrow_pos_ok(raw: Utf8<0, 128>, want: Int64) -> Bool
+    let r: ArrowSplitResult = split_match_arrow_pos(raw)
+    r.ok && (r.split_pos as Int64) == want
+end
+
+export pure fn spec_frame_quoted_ok(raw: Utf8<0, 128>) -> Bool
+    let r: ParsedFrameSpan = parse_frame_span(raw, true)
+    r.ok && r.is_quoted
+end
+
+export pure fn spec_mem_recalled_ok(raw: Utf8<0, 128>) -> Bool
+    let r: ParsedMemOpSpan = parse_memory_op_span(raw)
+    r.ok && r.is_recalled
+end
+
+export pure fn spec_serve_ok(raw: Utf8<0, 128>) -> Bool
+    parse_serve_span(raw).ok
+end
+
+export pure fn spec_cmp_ok(raw: Utf8<0, 128>) -> Bool
+    parse_compare_span(raw).ok
+end
+
+export pure fn spec_hex64_len_ok(n: Int64) -> Bool
+    let bs: Seq<UInt8, 0, 64> = format_hex64_id_bytes(n)
+    bs.len() == 64u64 && bs.get(63u64).unwrap_or(0u8) == 50u8
+end
+
+pure fn utf8_to_bytes128(s: Utf8<0, 128>) -> Seq<UInt8, 0, 131072>
+    let n: UInt64 = s.byte_len()
+    let empty: Seq<UInt8, 0, 131072> = [; cap 131072]
+    repeat max_iters 129 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 131072> = empty
+        if i >= n then
+            break out
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let res: Result<Seq<UInt8, 0, 131072>, Unit> = out.append(b)
+        let next_out: Seq<UInt8, 0, 131072> = match res
+            Ok(v) -> v
+            Err(_) -> out
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, next_out)
+    end
+end
+
+pure fn utf8_to_bytes4k(s: Utf8<0, 128>) -> Seq<UInt8, 0, 4096>
+    let n: UInt64 = s.byte_len()
+    let empty: Seq<UInt8, 0, 4096> = [; cap 4096]
+    repeat max_iters 129 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 4096> = empty
+        if i >= n then
+            break out
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let res: Result<Seq<UInt8, 0, 4096>, Unit> = out.append(b)
+        let next_out: Seq<UInt8, 0, 4096> = match res
+            Ok(v) -> v
+            Err(_) -> out
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, next_out)
+    end
+end
+
+export pure fn spec_comment_pos_ok(s: Utf8<0, 128>, want: Int64) -> Bool
+    let r: CommentScanResult = scan_comment_state(utf8_to_bytes128(s), false)
+    r.found && (r.pos as Int64) == want
+end
+
+export pure fn split_set_members(raw: Utf8<0, 4096>, is_phrases: Bool) -> SplitTopResult
+    let n: UInt64 = raw.byte_len()
+    let empty_p: Seq<SpanSlice, 0, 4096> = [; cap 4096]
+    if n == 0u64 then
+        SplitTopResult { ok: false, err_kind: LexErrUnexpectedChar, parts: empty_p }
+    else
+        if !is_phrases then
+            let res: (UInt64, Seq<SpanSlice, 0, 4096>) = repeat max_iters 4097 with i: UInt64 = 0u64, acc: Seq<SpanSlice, 0, 4096> = empty_p
+                let i1: UInt64 = repeat max_iters 4097 with k: UInt64 = i
+                    if k >= n || raw.byte_at(k).unwrap_or(0u8) != 32u8 then
+                        break k
+                    end
+                    let nk: UInt64 = k + 1u64
+                    continue(nk)
+                end
+                if i1 >= n then
+                    break (i1, acc)
+                end
+                let j: UInt64 = repeat max_iters 4097 with m: UInt64 = i1 + 1u64
+                    if m >= n || raw.byte_at(m).unwrap_or(0u8) == 32u8 then
+                        break m
+                    end
+                    let nm: UInt64 = m + 1u64
+                    continue(nm)
+                end
+                let sl: SpanSlice = SpanSlice { start: i1 as UInt32, stop: j as UInt32 }
+                let r: Result<Seq<SpanSlice, 0, 4096>, Unit> = acc.append(sl)
+                let nacc: Seq<SpanSlice, 0, 4096> = match r
+                    Ok(v) -> v
+                    Err(_) -> acc
+                end
+                continue(j, nacc)
+            end
+            SplitTopResult { ok: res.1.len() > 0u64, err_kind: LexErrNone, parts: res.1 }
+        else
+            let res: (Bool, Seq<SpanSlice, 0, 4096>) = repeat max_iters 4097 with i: UInt64 = 0u64, acc: Seq<SpanSlice, 0, 4096> = empty_p
+                let comma: UInt64 = repeat max_iters 4097 with m: UInt64 = i
+                    if m >= n || raw.byte_at(m).unwrap_or(0u8) == 44u8 then
+                        break m
+                    end
+                    let nm: UInt64 = m + 1u64
+                    continue(nm)
+                end
+                let s0: UInt64 = repeat max_iters 4097 with a: UInt64 = i
+                    if a >= comma || raw.byte_at(a).unwrap_or(0u8) != 32u8 then
+                        break a
+                    end
+                    let na: UInt64 = a + 1u64
+                    continue(na)
+                end
+                let s1: UInt64 = repeat max_iters 4097 with b: UInt64 = comma
+                    if b <= s0 || raw.byte_at(b - 1u64).unwrap_or(0u8) != 32u8 then
+                        break b
+                    end
+                    let nb: UInt64 = b - 1u64
+                    continue(nb)
+                end
+                if s0 >= s1 then
+                    break (false, acc)
+                end
+                let sl: SpanSlice = SpanSlice { start: s0 as UInt32, stop: s1 as UInt32 }
+                let r: Result<Seq<SpanSlice, 0, 4096>, Unit> = acc.append(sl)
+                let nacc: Seq<SpanSlice, 0, 4096> = match r
+                    Ok(v) -> v
+                    Err(_) -> acc
+                end
+                if comma >= n then
+                    break (true, nacc)
+                end
+                let ni: UInt64 = comma + 1u64
+                continue(ni, nacc)
+            end
+            SplitTopResult { ok: res.0 && res.1.len() > 0u64, err_kind: LexErrNone, parts: res.1 }
+        end
+    end
+end
+
+export pure fn spec_frame_hdr_ok(s: Utf8<0, 128>) -> Bool
+    let s1: SplitTopResult = split_set_members("  alpha  beta alpha ", false)
+    let p1: SplitTopResult = split_set_members(" one two, three ", true)
+    let p_bad: SplitTopResult = split_set_members("one, ,two", true)
+    has_frame_header_prefix(utf8_to_bytes4k(s)) && s1.ok && s1.parts.len() == 3u64 && p1.ok && p1.parts.len() == 2u64 && !p_bad.ok
+end

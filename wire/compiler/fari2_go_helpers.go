@@ -7,504 +7,158 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/codepolicy"
 	"github.com/WillBeebe/fari/wire/limits"
 )
 
-// ---------- Helpers Emission ----------
-
-func (g *tier1Go) writeSetVars(out *bytes.Buffer, names []string) {
-	for _, name := range names {
-		if !g.usedSetMap[name] && !g.usedSetFn[name] && !g.usedSetSlice[name] && !g.usedSetAC[name] {
-			continue
-		}
-		members := g.uniqueSetMembers(name)
-		if g.usedSetMap[name] {
-			out.WriteString("\nvar ")
-			out.WriteString(g.setVar("setm_", name))
-			out.WriteString(" = map[string]struct{}{")
-			for i, m := range members {
-				if i > 0 {
-					out.WriteString(", ")
+func (g *tier1Go) writeEmitParts(out *bytes.Buffer, parts []codepolicy.EmitPart, args ...string) error {
+	for _, p := range parts {
+		switch p.Kind {
+		case codepolicy.EmitPartKind_PartText():
+			out.WriteString(p.Text)
+		case codepolicy.EmitPartKind_PartUint():
+			var buf [24]byte
+			out.Write(strconv.AppendUint(buf[:0], p.Num, 10))
+		case codepolicy.EmitPartKind_PartQuote():
+			quoteBuf(out, p.Text)
+		case codepolicy.EmitPartKind_PartTabs():
+			writeGoIndent(out, int(p.Tabs))
+		case codepolicy.EmitPartKind_PartArg():
+			out.WriteString(args[p.Num])
+		case codepolicy.EmitPartKind_PartQuoteArg():
+			quoteBuf(out, args[p.Num])
+		case codepolicy.EmitPartKind_PartAcSlot():
+			if dfa := g.getACDFA(p.Text, g.uniqueSetMembers(p.Text)); dfa != nil {
+				if err := writeACDFA(out, g.setVar("aca_", p.Text), g.setVar("act_", p.Text), g.setVar("hasc_", p.Text), dfa); err != nil {
+					return err
 				}
-				quoteBuf(out, m)
-				out.WriteString(": {}")
 			}
-			out.WriteString("}\n")
-		}
-		if g.usedSetFn[name] {
-			fnName := g.setVar("has_", name)
-			out.WriteString("\nfunc ")
-			out.WriteString(fnName)
-			out.WriteString("(s string) bool {\n")
-			if len(members) > 16 {
-				out.WriteString("\t_, ok := ")
-				out.WriteString(g.setVar("setm_", name))
-				out.WriteString("[s]\n\treturn ok\n}\n")
-			} else {
-				out.WriteString("\tswitch s {\n\tcase ")
-				for i, m := range members {
-					if i > 0 {
-						out.WriteString(", ")
-					}
-					quoteBuf(out, m)
-				}
-				out.WriteString(":\n\t\treturn true\n\t}\n\treturn false\n}\n")
-			}
-		}
-		if g.usedSetSlice[name] {
-			out.WriteString("\nvar ")
-			out.WriteString(g.setVar("sets_", name))
-			out.WriteString(" = []string{")
-			for i, m := range members {
-				if i > 0 {
-					out.WriteString(", ")
-				}
-				quoteBuf(out, m)
-			}
-			out.WriteString("}\n")
-		}
-		if g.usedSetAC[name] {
-			if dfa := g.getACDFA(name, members); dfa != nil {
-				writeACDFA(out, g.setVar("aca_", name), g.setVar("act_", name), g.setVar("hasc_", name), dfa)
-			}
-		}
-	}
-}
-
-func (g *tier1Go) writeHoistedVars(out *bytes.Buffer) {
-	if g.hoist == nil {
-		return
-	}
-	for _, hs := range g.hoist.list {
-		out.WriteString("\nvar ")
-		out.WriteString(hs.name)
-		out.WriteString(" = ")
-		if hs.isArr {
-			out.WriteByte('[')
-			out.WriteString(strconv.Itoa(len(hs.tokens)))
-			out.WriteString("]uint16{")
-		} else {
-			out.WriteString("[]uint16{")
-		}
-		writeNumbers(out, hs.tokens)
-		out.WriteString("}\n")
-	}
-}
-
-func (g *tier1Go) writeHelpers(out *bytes.Buffer) {
-	g.writeHoistedVars(out)
-	g.writeSetVars(out, g.setOrd)
-	if g.needEncUint {
-		fmt.Fprintf(out, `
-func %s(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-`, g.h("encodeUint64"))
-	}
-	if g.needDecUint {
-		g.needErrors = true
-		fmt.Fprintf(out, `
-func %s(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-`, g.h("decodeUint64"))
-	}
-	if g.needValidateText {
-		g.needErrors = true
-		fmt.Fprintf(out, `
-func %s(s string) error {
-	if len(s) > %d {
-		return errors.New("string input exceeds %d ASCII bytes")
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 32 || s[i] > 126 {
-			return errors.New("expected printable ASCII in string input")
 		}
 	}
 	return nil
 }
-`, g.h("validateText"), limits.V1.InputTextBytes, limits.V1.InputTextBytes)
-	}
-	if g.needEncText {
-		g.needErrors = true
-		fmt.Fprintf(out, `
-func %s(s string) ([]uint16, error) {
-	if len(s) > %d {
-		return nil, errors.New("string input exceeds %d ASCII bytes")
-	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+
+func (g *tier1Go) writeSetVars(out *bytes.Buffer, names []string) error {
+	var emitErr error
+	sec := func(stage uint8, p, c, name string) {
+		if emitErr != nil {
+			return
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
-}
-`, g.h("encodeText"), limits.V1.InputTextBytes, limits.V1.InputTextBytes)
-	}
-	if g.needFirstOf || g.needAfter || g.needLower || g.needTrim {
-		g.needDecText = true
-		g.needStrings = true
-		g.needRawASCII = true
-	}
-	if g.needCountOf {
-		g.needDecText = true
-		g.needStrings = true
-	}
-	if g.needDecText {
-		g.needErrors = true
-		fmt.Fprintf(out, `
-func %s(w []uint16) (string, error) {
-	if len(w)%%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+		parts, err := codepolicy.TryEmitSetVarSection(stage, p, c, name)
+		if err != nil {
+			emitErr = fmt.Errorf("emit set var section %d for %q: %w", stage, name, err)
+			return
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+		emitErr = g.writeEmitParts(out, parts)
 	}
-	return string(b), nil
-}
-`, g.h("decodeText"))
-	}
-	if g.needRawASCII {
-		fmt.Fprintf(out, `
-func %s(s string) []uint16 {
-	if len(s) == 0 {
-		return []uint16{}
-	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			ch = '?'
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out
-}
-`, g.h("encodeASCII"))
-	}
-	if g.needEncBool {
-		fmt.Fprintf(out, `
-func %s(b bool) []uint16 {
-	if b {
-		return []uint16{1}
-	}
-	return []uint16{0}
-}
-`, g.h("encodeBool"))
-	}
-	if g.needNibbleCmp {
-		g.needMathBits = true
-		fmt.Fprintf(out, `
-func %s(a, b uint64) int {
-	if a == b {
-		return 0
-	}
-	if a == 0 {
-		return -1
-	}
-	if b == 0 {
-		return 1
-	}
-	la := bits.LeadingZeros64(a) &^ 3
-	lb := bits.LeadingZeros64(b) &^ 3
-	ta, tb := a<<la, b<<lb
-	if ta < tb {
-		return -1
-	}
-	if ta > tb {
-		return 1
-	}
-	if la > lb {
-		return -1
-	}
-	return 1
-}
-`, g.h("cmpNibbleUint64"))
-	}
-	if g.needFirstOfStr {
-		fmt.Fprintf(out, `
-func %s(s string) string {
-	i, n := 0, len(s)
-	for i < n && s[i] == ' ' {
-		i++
-	}
-	if i == n {
-		return ""
-	}
-	j := i + 1
-	for j < n && s[j] != ' ' {
-		j++
-	}
-	return s[i:j]
-}
-`, g.h("firstOfStr"))
-	}
-	if g.needAfterStr {
-		g.needStrings = true
-		fmt.Fprintf(out, `
-func %s(s string) string {
-	i, n := 0, len(s)
-	for i < n && s[i] == ' ' {
-		i++
-	}
-	for i < n && s[i] != ' ' {
-		i++
-	}
-	for i < n && s[i] == ' ' {
-		i++
-	}
-	if i == n {
-		return ""
-	}
-	rest := s[i:]
-	prevSpace := false
-	clean := true
-	for k := 0; k < len(rest); k++ {
-		if rest[k] == ' ' {
-			if prevSpace || k == len(rest)-1 {
-				clean = false
-				break
+	mem := func(mode uint8, members []string) {
+		for idx, m := range members {
+			if emitErr != nil {
+				return
 			}
-			prevSpace = true
-		} else {
-			prevSpace = false
+			parts, err := codepolicy.TryEmitSetVarMember(mode, uint64(idx))
+			if err != nil {
+				emitErr = fmt.Errorf("emit set member: %w", err)
+				return
+			}
+			emitErr = g.writeEmitParts(out, parts, m)
 		}
 	}
-	if clean {
-		return rest
-	}
-	var b strings.Builder
-	b.Grow(len(rest))
-	for k := 0; k < len(rest); {
-		for k < len(rest) && rest[k] == ' ' {
-			k++
+	for _, name := range names {
+		if !g.usedSetMap[name] && !g.usedSetFn[name] && !g.usedSetSlice[name] && !g.usedSetAC[name] {
+			continue
 		}
-		if k == len(rest) {
-			break
+		p, c := g.setKey(name)
+		members := g.uniqueSetMembers(name)
+		if g.usedSetMap[name] {
+			sec(0, p, c, name)
+			mem(0, members)
+			sec(1, p, c, name)
 		}
-		if b.Len() > 0 {
-			b.WriteByte(' ')
+		if g.usedSetFn[name] {
+			if len(members) > 16 {
+				sec(2, p, c, name)
+			} else {
+				sec(3, p, c, name)
+				mem(1, members)
+				sec(4, p, c, name)
+			}
 		}
-		start := k
-		for k < len(rest) && rest[k] != ' ' {
-			k++
+		if g.usedSetSlice[name] {
+			sec(5, p, c, name)
+			mem(1, members)
+			sec(6, p, c, name)
 		}
-		b.WriteString(rest[start:k])
-	}
-	return b.String()
-}
-`, g.h("afterStr"))
-	}
-	if g.needCountOfStr {
-		fmt.Fprintf(out, `
-func %s(s string) uint64 {
-	var count uint64
-	i, n := 0, len(s)
-	for i < n {
-		for i < n && s[i] == ' ' {
-			i++
-		}
-		if i == n {
-			break
-		}
-		count++
-		for i < n && s[i] != ' ' {
-			i++
+		if g.usedSetAC[name] {
+			sec(7, p, c, name)
 		}
 	}
-	return count
-}
-`, g.h("countOfStr"))
-	}
-	if g.needLowerStr {
-		fmt.Fprintf(out, `
-func %s(s string) string {
-	hasUpper := false
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 'A' && s[i] <= 'Z' {
-			hasUpper = true
-			break
-		}
-	}
-	if !hasUpper {
-		return s
-	}
-	b := []byte(s)
-	for i := 0; i < len(b); i++ {
-		if b[i] >= 'A' && b[i] <= 'Z' {
-			b[i] += 'a' - 'A'
-		}
-	}
-	return string(b)
-}
-`, g.h("lowerStr"))
-	}
-	if g.needTrimStr {
-		fmt.Fprintf(out, `
-func %s(s string) string {
-	i, j := 0, len(s)
-	for i < j && s[i] == ' ' {
-		i++
-	}
-	for j > i && s[j-1] == ' ' {
-		j--
-	}
-	return s[i:j]
-}
-`, g.h("trimStr"))
-	}
-	type spaceScanSpec struct {
-		need  bool
-		name  string
-		sig   string
-		isAll bool
-		check string
-		ret   string
-	}
-	scanSpecs := []spaceScanSpec{
-		{g.needAnyInEq, "anyInEq", "(s, m string)", false, "s[i:j] == m", "true"},
-		{g.needAllInEq, "allInEq", "(s, m string)", true, "s[i:j] != m", "false"},
-		{g.needNoneInEq, "noneInEq", "(s, m string)", false, "s[i:j] == m", "false"},
-		{g.needAnyInFn, "anyInFn", "(s string, fn func(string) bool)", false, "fn(s[i:j])", "true"},
-		{g.needAllInFn, "allInFn", "(s string, fn func(string) bool)", true, "!fn(s[i:j])", "false"},
-		{g.needNoneInFn, "noneInFn", "(s string, fn func(string) bool)", false, "fn(s[i:j])", "false"},
-		{g.needAnyInMap, "anyInMap", "(s string, m map[string]struct{})", false, "_, ok := m[s[i:j]]; ok", "true"},
-		{g.needAllInMap, "allInMap", "(s string, m map[string]struct{})", true, "_, ok := m[s[i:j]]; !ok", "false"},
-		{g.needNoneInMap, "noneInMap", "(s string, m map[string]struct{})", false, "_, ok := m[s[i:j]]; ok", "false"},
-	}
-	for _, sp := range scanSpecs {
-		if sp.need {
-			emitSpaceScanHelper(out, g.h(sp.name), sp.sig, sp.isAll, sp.check, sp.ret)
-		}
-	}
-	strPreds := []struct {
-		need bool
-		name string
-		fn   string
-	}{
-		{g.needHasPrefix, "hasPrefix", "strings.HasPrefix"},
-		{g.needHasSuffix, "hasSuffix", "strings.HasSuffix"},
-		{g.needHasContains, "hasContains", "strings.Contains"},
-	}
-	for _, sp := range strPreds {
-		if sp.need {
-			g.needStrings = true
-			emitStrListPredHelper(out, g.h(sp.name), sp.fn)
-		}
-	}
-	if g.needDecBool {
-		g.needErrors = true
-		fmt.Fprintf(out, `
-func %s(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
-}
-`, g.h("decodeBool"))
-	}
-	if g.needParseGlyphs && g.version != 3 {
-		g.needErrors = true
-		fmt.Fprintf(out, `
-func %s(s string) ([]uint16, error) {
-	if len(s) > %d {
-		return nil, errors.New("input exceeds %d symbols")
-	}
-	out := make([]uint16, 0, len(s)/4)
-	for len(s) >= 4 {
-		_ = s[3]
-		d1, d2 := s[1]-'0', s[2]-'0'
-		if s[0] != '<' || s[3] != '>' || d1 > 1 || d2 > 9 || (d1 == 1 && d2 > 5) {
-			return nil, errors.New("expected <00> through <15> in glyph input")
-		}
-		out = append(out, uint16(10*d1+d2))
-		s = s[4:]
-	}
-	if len(s) > 0 {
-		return nil, errors.New("expected <00> through <15> in glyph input")
-	}
-	return out, nil
-}
-`, g.h("parseGlyphs"), 4*limits.V1.InputSymbols, limits.V1.InputSymbols)
-	}
+	return emitErr
 }
 
-func emitSpaceScanHelper(out *bytes.Buffer, name, sig string, isAll bool, check, hitRet string) {
-	initFound := ""
-	setFound := ""
-	finalRet := "false"
-	if isAll {
-		initFound = "\tfound := false\n"
-		setFound = "\t\tfound = true\n"
-		finalRet = "found"
-	} else if hitRet == "false" {
-		finalRet = "true"
-	}
-	fmt.Fprintf(out, `
-func %s%s bool {
-%s	i, n := 0, len(s)
-	for i < n {
-		for i < n && s[i] == ' ' {
-			i++
-		}
-		if i == n {
-			break
-		}
-%s		j := i + 1
-		for j < n && s[j] != ' ' {
-			j++
-		}
-		if %s {
-			return %s
-		}
-		i = j + 1
-	}
-	return %s
-}
-`, name, sig, initFound, setFound, check, hitRet, finalRet)
-}
-
-func emitStrListPredHelper(out *bytes.Buffer, name, stdlibFn string) {
-	fmt.Fprintf(out, `
-func %s(s string, list []string) bool {
-	for _, m := range list {
-		if %s(s, m) {
-			return true
+func (g *tier1Go) writeHelpers(out *bytes.Buffer) error {
+	if g.hoist != nil {
+		for _, hs := range g.hoist.list {
+			parts, err := codepolicy.TryEmitHoistVar(hs.name, hs.isArr, uint64(len(hs.tokens)))
+			if err != nil {
+				return fmt.Errorf("emit hoist var %q: %w", hs.name, err)
+			}
+			if err := g.writeEmitParts(out, parts, formatNumbers(hs.tokens)); err != nil {
+				return err
+			}
 		}
 	}
-	return false
-}
-`, name, stdlibFn)
+	if err := g.writeSetVars(out, g.setOrd); err != nil {
+		return err
+	}
+	res, err := codepolicy.TryEmitGoRuntimeHelpers(codepolicy.HelperEmitReq{
+		Prefix:            g.prefix,
+		Version:           int32(g.version),
+		MaxInputSymbols:   uint64(limits.V1.InputSymbols),
+		MaxInputTextBytes: uint64(limits.V1.InputTextBytes),
+		NeedErrors:        g.needErrors,
+		NeedSlices:        g.needSlices,
+		NeedStrings:       g.needStrings,
+		NeedMathBits:      g.needMathBits,
+		NeedEncUint:       g.needEncUint,
+		NeedDecUint:       g.needDecUint,
+		NeedEncText:       g.needEncText,
+		NeedDecText:       g.needDecText,
+		NeedParseGlyphs:   g.needParseGlyphs,
+		NeedRawAscii:      g.needRawASCII,
+		NeedEncBool:       g.needEncBool,
+		NeedDecBool:       g.needDecBool,
+		NeedFirstOf:       g.needFirstOf,
+		NeedAfter:         g.needAfter,
+		NeedCountOf:       g.needCountOf,
+		NeedLower:         g.needLower,
+		NeedTrim:          g.needTrim,
+		NeedFirstOfStr:    g.needFirstOfStr,
+		NeedAfterStr:      g.needAfterStr,
+		NeedCountOfStr:    g.needCountOfStr,
+		NeedLowerStr:      g.needLowerStr,
+		NeedTrimStr:       g.needTrimStr,
+		NeedValidateText:  g.needValidateText,
+		NeedNibbleCmp:     g.needNibbleCmp,
+		NeedAnyInFn:       g.needAnyInFn,
+		NeedAllInFn:       g.needAllInFn,
+		NeedNoneInFn:      g.needNoneInFn,
+		NeedAnyInMap:      g.needAnyInMap,
+		NeedAllInMap:      g.needAllInMap,
+		NeedNoneInMap:     g.needNoneInMap,
+		NeedAnyInEq:       g.needAnyInEq,
+		NeedAllInEq:       g.needAllInEq,
+		NeedNoneInEq:      g.needNoneInEq,
+		NeedHasPrefix:     g.needHasPrefix,
+		NeedHasSuffix:     g.needHasSuffix,
+		NeedHasContains:   g.needHasContains,
+	})
+	if err != nil {
+		return fmt.Errorf("emit go runtime helpers: %w", err)
+	}
+	g.needErrors = res.NeedErrors
+	g.needSlices = res.NeedSlices
+	g.needStrings = res.NeedStrings
+	g.needMathBits = res.NeedMathBits
+	return g.writeEmitParts(out, res.Parts)
 }

@@ -1,0 +1,115 @@
+fari 5
+export application verify_policy
+
+profile
+    name "fari_site_verify_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    allow_float64 false
+end
+
+export record ProtoLimits
+    frame: Int32
+    stream: Int32
+    envelope: Int32
+end
+
+export pure fn protocol_limits(proto: Utf8<0, 32>) -> ProtoLimits
+    if proto == "fari/stream/v1" then
+        ProtoLimits { frame: 4096i32, stream: 65536i32, envelope: 32768i32 }
+    else
+        ProtoLimits { frame: 256i32, stream: 4096i32, envelope: 2048i32 }
+    end
+end
+
+export pure fn check_frame_rule(
+    from: Utf8<0, 16>,
+    kind: Utf8<0, 32>,
+    count: Int32,
+    frame_limit: Int32,
+    stream_limit: Int32,
+    has_reply: Bool,
+    reply_valid_hex: Bool,
+    has_ref: Bool,
+    ref_from: Utf8<0, 16>,
+    ref_kind: Utf8<0, 32>,
+    ref_answered: Bool,
+    has_part: Bool,
+    part_matches_tail: Bool,
+    part_size: Int32
+) -> Utf8<0, 64>
+    if (from != "a" && from != "b") || count > frame_limit || count < 0i32 then
+        return "invalid frame"
+    end
+    if has_reply && !reply_valid_hex then
+        return "invalid frame"
+    end
+    if has_reply && !has_ref then
+        return "unknown reference in this circuit"
+    end
+    if kind == "part" || kind == "end" || kind == "cancel" then
+        if !has_part && kind != "part" then
+            return "no pending stream for this sender"
+        end
+        if has_part && !part_matches_tail then
+            return "expected the latest part from this sender"
+        end
+        if (part_size + count) > stream_limit then
+            if stream_limit == 65536i32 then
+                return "stream exceeds 65536 tokens"
+            end
+            return "stream exceeds 4096 tokens"
+        end
+        if kind == "cancel" && count > 0i32 then
+            return "cancel carries no tokens"
+        end
+        if kind == "part" && count == 0i32 then
+            return "empty part"
+        end
+        if has_part then
+            return ""
+        end
+    end
+    if has_ref && (ref_kind == "part" || ref_kind == "cancel") then
+        return "cannot cite unfinished or cancelled speech"
+    end
+    match kind
+        "say"     -> if count == 0i32 then "empty utterance" else "" end
+        "teach"   -> if count == 0i32 then "empty utterance" else "" end
+        "part"    -> if count == 0i32 then "empty utterance" else "" end
+        "refer"   -> if has_ref then "" else "missing reference" end
+        "echo"    -> if has_ref then "" else "missing reference" end
+        "which"   -> if !has_ref || ref_from == from || ref_kind == "which" then "which must cite a peer utterance" else "" end
+        "clarify" -> if !has_ref || ref_kind != "which" || ref_from == from || ref_answered || count == 0i32 then "clarify must answer a pending peer question with tokens" else "" end
+        _         -> "unknown Fari frame kind"
+    end
+end
+
+export pure fn checker_finish_error(open_size: Int32) -> Utf8<0, 64>
+    if open_size > 0i32 then "unfinished stream requires end or cancel" else "" end
+end
+
+export pure fn verify_limits_positive(v1: Int64) -> Bool
+    let l: ProtoLimits = protocol_limits(if v1 > 0i64 then "fari/stream/v1" else "fari/stream/v0" end)
+    let ok_cap: Utf8<0, 64> = check_frame_rule("a", "say", l.frame, l.frame, l.stream, false, false, false, "", "", false, false, false, 0i32)
+    let bad_cap: Utf8<0, 64> = check_frame_rule("a", "say", l.frame + 1i32, l.frame, l.stream, false, false, false, "", "", false, false, false, 0i32)
+    l.frame > 0i32 && l.stream > l.frame && l.envelope > 0i32 && ok_cap == "" && bad_cap == "invalid frame"
+end
+
+export pure fn verify_boundaries_ok() -> Bool
+    let r0: Utf8<0, 64> = check_frame_rule("a", "say", 256i32, 256i32, 4096i32, false, false, false, "", "", false, false, false, 0i32)
+    let r0_over: Utf8<0, 64> = check_frame_rule("a", "say", 257i32, 256i32, 4096i32, false, false, false, "", "", false, false, false, 0i32)
+    let r_v1_cap: Utf8<0, 64> = check_frame_rule("a", "say", 4096i32, 4096i32, 65536i32, false, false, false, "", "", false, false, false, 0i32)
+    let r_v1_over: Utf8<0, 64> = check_frame_rule("a", "say", 4097i32, 4096i32, 65536i32, false, false, false, "", "", false, false, false, 0i32)
+    let r_stream_v0: Utf8<0, 64> = check_frame_rule("a", "part", 1i32, 256i32, 4096i32, true, true, true, "a", "part", false, true, true, 4096i32)
+    let r_stream_v1: Utf8<0, 64> = check_frame_rule("a", "part", 1i32, 4096i32, 65536i32, true, true, true, "a", "part", false, true, true, 65536i32)
+    let r_utf8_from: Utf8<0, 64> = check_frame_rule("café", "say", 1i32, 256i32, 4096i32, false, false, false, "", "", false, false, false, 0i32)
+    let r_utf8_kind: Utf8<0, 64> = check_frame_rule("a", "café", 1i32, 256i32, 4096i32, false, false, false, "", "", false, false, false, 0i32)
+    let r1: Utf8<0, 64> = check_frame_rule("a", "end", 0i32, 256i32, 4096i32, false, false, false, "", "", false, false, false, 0i32)
+    let r3: Utf8<0, 64> = check_frame_rule("b", "which", 1i32, 256i32, 4096i32, true, true, true, "a", "say", false, false, false, 0i32)
+    let r4: Utf8<0, 64> = check_frame_rule("a", "clarify", 2i32, 256i32, 4096i32, true, true, true, "b", "which", false, false, false, 0i32)
+    let b0: Bool = r0 == "" && r0_over == "invalid frame" && r_v1_cap == "" && r_v1_over == "invalid frame"
+    let b1: Bool = r_stream_v0 == "stream exceeds 4096 tokens" && r_stream_v1 == "stream exceeds 65536 tokens"
+    let b2: Bool = r_utf8_from == "invalid frame" && r_utf8_kind == "unknown Fari frame kind"
+    b0 && b1 && b2 && r1 == "no pending stream for this sender" && r3 == "" && r4 == "" && checker_finish_error(1i32) != "" && checker_finish_error(0i32) == ""
+end

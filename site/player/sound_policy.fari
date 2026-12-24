@@ -1,0 +1,81 @@
+fari 5
+export application sound_policy
+
+profile
+    name "fari_site_sound_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+pure fn floor_i32(x: Float64) -> Int32
+    let t: Int32 = x as Int32
+    if (t as Float64) > x then t - 1i32 else t end
+end
+
+pure fn round_i32(x: Float64) -> Int32
+    floor_i32(x + 0.5)
+end
+
+pure fn midi_for_symbol(symbol: Int32) -> Float64
+    match symbol
+        0i32  -> 48.0
+        1i32  -> 50.0
+        2i32  -> 52.0
+        3i32  -> 53.0
+        4i32  -> 55.0
+        5i32  -> 57.0
+        6i32  -> 59.0
+        7i32  -> 60.0
+        8i32  -> 62.0
+        9i32  -> 64.0
+        10i32 -> 65.0
+        11i32 -> 67.0
+        12i32 -> 69.0
+        13i32 -> 71.0
+        14i32 -> 72.0
+        15i32 -> 74.0
+        _     -> 74.0 + ((symbol - 15i32) as Float64) / 2.0
+    end
+end
+
+export pure fn sound_midi(symbol: Int32, is_valid: Bool) -> Float64
+    if !is_valid || symbol < 0i32 || symbol > 63i32 then
+        return 0.0
+    end
+    midi_for_symbol(symbol)
+end
+
+export pure fn byte_duration_ms(is_newline: Bool) -> Int32
+    if is_newline then 180i32 else 60i32 end
+end
+
+export pure fn byte_level(is_newline: Bool, is_space: Bool, pulse: Int32) -> Float64
+    let raw: Int32 = if is_newline then 1i32 else if is_space then 3i32 else pulse end end
+    (raw as Float64) / 16.0
+end
+
+export pure fn pulse_accent(beat: Int32, sin_val: Float64) -> Int32
+    let s: Int32 = round_i32(3.0 * sin_val)
+    let acc: Int32 = if (beat % 4i32) == 0i32 then 3i32 else 0i32 end
+    8i32 + s + acc
+end
+
+export pure fn valid_midi_range(sym: Int64) -> Bool
+    let s: Int32 = sym as Int32
+    let m: Float64 = sound_midi(s, true)
+    let mono: Bool = if s == 0i32 then true else m > sound_midi(s - 1i32, true) end
+    m >= 48.0 && m <= 98.0 && mono && sound_midi(s, false) == 0.0
+end
+
+export pure fn sound_boundaries_ok() -> Bool
+    let b0: Bool = sound_midi(0i32, true) == 48.0 && sound_midi(12i32, true) == 69.0 && sound_midi(63i32, true) == 98.0
+    let b1: Bool = sound_midi(64i32, true) == 0.0 && sound_midi(-1i32, true) == 0.0 && sound_midi(1i32, false) == 0.0
+    let b2: Bool = byte_duration_ms(true) == 180i32 && byte_duration_ms(false) == 60i32
+    let b3: Bool = pulse_accent(0i32, 0.0) == 11i32 && pulse_accent(1i32, 0.0) == 8i32 && pulse_accent(1i32, -1.0) == 5i32 && pulse_accent(0i32, 1.0) == 14i32 && pulse_accent(1i32, -0.5) == 7i32 && pulse_accent(1i32, 0.5) == 10i32
+    let b4: Bool = byte_level(true, false, 10i32) == 0.0625 && byte_level(false, true, 10i32) == 0.1875 && byte_level(false, false, 8i32) == 0.5
+    b0 && b1 && b2 && b3 && b4
+end

@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/refrainpolicy"
 	"github.com/WillBeebe/fari/wire/compiler/internal/syntaxpolicy"
 	"github.com/WillBeebe/fari/wire/grammar"
 )
@@ -120,21 +121,29 @@ func (c *compiler) parseRefrain(l line, toks []tok) error {
 	if err := c.finish(); err != nil {
 		return l.err("finish streams inside refrain %q: %v", name, err)
 	}
-	if term, _ := mustTerminateIR(body); !term {
+	sum, err := analyzeRefrainIR(body, uint64(depth), 0)
+	if err != nil {
+		return l.err("%v", err)
+	}
+	if !sum.Terminates {
 		return l.err("refrain %q may exit without returning a value", name)
 	}
+	var recSum refrainpolicy.RefIrSummary
 	if sc.recRow != nil {
-		if rterm, _ := mustTerminateIR(sc.recRow.body); !rterm {
+		recSum, err = analyzeRefrainIR(sc.recRow.body, uint64(depth), 0)
+		if err != nil {
+			return sc.recRow.line.err("%v", err)
+		}
+		if !recSum.Terminates {
 			return sc.recRow.line.err("refrain %q recourse block may exit without returning a value", name)
 		}
 	}
 
-	k, kOver := maxSelfCallsIR(body)
+	k, kOver := sum.MaxCalls, sum.MaxOverflow
 	if sc.recRow != nil {
-		rk, rkOver := maxSelfCallsIR(sc.recRow.body)
 		var cry uint64
-		k, cry = bits.Add64(k, rk, 0)
-		kOver = kOver || rkOver || cry != 0
+		k, cry = bits.Add64(k, recSum.MaxCalls, 0)
+		kOver = kOver || recSum.MaxOverflow || cry != 0
 	}
 	hasSelf := kOver || k > 0
 	if hasSelf && !hasDepth {
@@ -143,21 +152,18 @@ func (c *compiler) parseRefrain(l line, toks []tok) error {
 	if !hasSelf && hasDepth {
 		return l.err("depth is only valid on a recursive refrain")
 	}
-	if hasSelf {
-		if base, _, _ := hasBaseCaseIR(body); !base {
-			return l.err("recursive refrain %q has no base-case path", name)
-		}
+	if hasSelf && !sum.BaseCase {
+		return l.err("recursive refrain %q has no base-case path", name)
 	}
 	d.recursive = hasSelf
 	d.body = body
 	d.recourse = sc.recRow
 
-	extra, eOver := extraSelfCallsIR(body)
+	extra, eOver := sum.ExtraCalls, sum.ExtraOverflow
 	if sc.recRow != nil {
-		re, reOver := extraSelfCallsIR(sc.recRow.body)
 		var cry uint64
-		extra, cry = bits.Add64(extra, re, 0)
-		eOver = eOver || reOver || cry != 0
+		extra, cry = bits.Add64(extra, recSum.ExtraCalls, 0)
+		eOver = eOver || recSum.ExtraOverflow || cry != 0
 	}
 	bodyWork, bCry := bits.Add64(uint64(c.work), extra, 0)
 	if kOver || eOver || bCry != 0 {
@@ -256,105 +262,6 @@ func checkRefrainPure(ir []*instruction) error {
 	return nil
 }
 
-func checkNoStrayBreak(ir []*instruction) error {
-	for k := 0; k < len(ir); k++ {
-		ins := ir[k]
-		switch ins.op {
-		case "break":
-			return ins.err("break requires a loop")
-		case "repeat", "recent":
-			_, endIdx := findBlockBounds(ir, k)
-			k = endIdx
-		case "match_stmt", "encore":
-			for idx := range ins.matchRows {
-				row := &ins.matchRows[idx]
-				if row.stmt != nil && row.stmt.op == "break" {
-					return row.stmt.err("break requires a loop")
-				}
-				if len(row.body) > 0 {
-					if err := checkNoStrayBreak(row.body); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func stmtTerminates(ins *instruction) (terminates, mayBreak bool) {
-	exit, err := syntaxpolicy.StatementExit(ins.op, ins.cond != nil)
-	if err != nil {
-		return false, false
-	}
-	return exit == syntaxpolicy.ExitStops, exit == syntaxpolicy.ExitBreaks
-}
-
-func mustTerminateIR(ir []*instruction) (terminates, mayBreak bool) {
-	for k := 0; k < len(ir); k++ {
-		ins := ir[k]
-		switch ins.op {
-		case "if":
-			elseIdx, endIdx := findBlockBounds(ir, k)
-			if elseIdx < 0 {
-				_, tb := mustTerminateIR(ir[k+1 : endIdx])
-				mayBreak = mayBreak || tb
-			} else {
-				tt, tb := mustTerminateIR(ir[k+1 : elseIdx])
-				et, eb := mustTerminateIR(ir[elseIdx+1 : endIdx])
-				mayBreak = mayBreak || tb || eb
-				if tt && et {
-					return true, mayBreak
-				}
-			}
-			k = endIdx
-		case "repeat":
-			_, endIdx := findBlockBounds(ir, k)
-			bt, bb := mustTerminateIR(ir[k+1 : endIdx])
-			if bt && !bb {
-				return true, mayBreak
-			}
-			k = endIdx
-		case "match_stmt":
-			rows, rec := splitMatchRecourse(ins.matchRows)
-			allTerm := true
-			for idx := range rows {
-				rt, rb := stmtTerminates(rows[idx].stmt)
-				allTerm = allTerm && rt
-				mayBreak = mayBreak || rb
-			}
-			if rec != nil {
-				rct, rcb := mustTerminateIR(rec.body)
-				mayBreak = mayBreak || rcb
-				if allTerm && rct {
-					return true, mayBreak
-				}
-			} else if allTerm {
-				return true, mayBreak
-			}
-		case "encore":
-			rows, rec := splitMatchRecourse(ins.matchRows)
-			bt, bb := mustTerminateIR(rows[0].body)
-			mayBreak = mayBreak || bb
-			if rec != nil {
-				rct, rcb := mustTerminateIR(rec.body)
-				mayBreak = mayBreak || rcb
-				if bt && rct {
-					return true, mayBreak
-				}
-			} else if bt {
-				return true, mayBreak
-			}
-		default:
-			term, brk := stmtTerminates(ins)
-			if term || brk {
-				return term, mayBreak || brk
-			}
-		}
-	}
-	return false, mayBreak
-}
-
 func exprSelfCalls(e *expr) uint64 {
 	if e == nil {
 		return 0
@@ -370,8 +277,7 @@ func exprSelfCalls(e *expr) uint64 {
 	for _, s := range e.scores {
 		n += exprSelfCalls(s)
 	}
-	n += condSelfCalls(e.preferCond)
-	return n
+	return n + condSelfCalls(e.preferCond)
 }
 
 func condSelfCalls(cd *cond) uint64 {
@@ -391,302 +297,225 @@ func rowCellsSelfCalls(row matchRow) uint64 {
 	return n
 }
 
-func addU64(a, b uint64, ov bool) (uint64, bool) {
-	if ov {
-		return 0, true
-	}
-	s, c := bits.Add64(a, b, 0)
-	return s, c != 0
+type refIrEval struct {
+	insts     []*instruction
+	g         *tier1Go
+	constVals map[string]*expr
+	err       error
 }
 
-func mulU64(a, b uint64, ov bool) (uint64, bool) {
-	if ov {
-		return 0, true
-	}
-	hi, lo := bits.Mul64(a, b)
-	return lo, hi != 0
+func (e *refIrEval) recordInst(ins *instruction) int32 {
+	idx := int32(len(e.insts))
+	e.insts = append(e.insts, ins)
+	return idx
 }
 
-func maxSelfCallsIR(ir []*instruction) (uint64, bool) {
-	var total uint64
-	var ov bool
-	for k := 0; k < len(ir); k++ {
+func (e *refIrEval) check(st refrainpolicy.RefNodeState, err error) refrainpolicy.RefNodeState {
+	if e.err == nil && err != nil {
+		e.err = err
+	}
+	return st
+}
+
+func (e *refIrEval) evalSimple(ins *instruction) refrainpolicy.RefNodeState {
+	if e.err != nil {
+		return refrainpolicy.RefNodeState{}
+	}
+	opCode := uint8(4)
+	switch ins.op {
+	case "return":
+		opCode = 0
+	case "fail":
+		opCode = 1
+	case "break":
+		opCode = 2
+	case "recent":
+		opCode = 3
+	}
+	fk, fv := false, false
+	if ins.op == "fail" && e.g != nil && ins.cond != nil {
+		_, fk, fv = e.g.foldCond(ins.cond, e.constVals, nil)
+	}
+	return e.check(refrainpolicy.TryEvalRefSimple(e.recordInst(ins), refrainpolicy.RefIrNode{
+		OpCode: opCode, HasCond: ins.cond != nil, CondFoldedKnown: fk, CondFoldedVal: fv,
+		IsRuling:         ins.op == "ruling",
+		RulingIsBool:     ins.op == "ruling" && ins.expr != nil && ins.expr.vkind == kindBool,
+		RulingIsNonBool:  ins.op == "ruling" && ins.expr != nil && ins.expr.vkind != kindBool,
+		IsRecourseTier2:  ins.op == "recourse_ladder",
+		IsTier2Ctrl:      ins.op == "ruling" || ins.op == "recourse_ladder" || ins.op == "refrain" || (ins.op == "serve" && ins.cond != nil) || (ins.op == "bind" && ins.reason != nil),
+		HasCompletedSend: ins.op == "send" && ins.kind != "part" && ins.kind != "cancel",
+		CondCalls:        condSelfCalls(ins.cond), ValCalls: exprSelfCalls(ins.expr), ReasonCalls: exprSelfCalls(ins.reason),
+	}))
+}
+
+func (e *refIrEval) evalMatch(ins *instruction, isStmt bool) refrainpolicy.RefNodeState {
+	if e.err != nil {
+		return refrainpolicy.RefNodeState{}
+	}
+	var colsCalls uint64
+	for _, col := range ins.matchCols {
+		colsCalls += exprSelfCalls(col)
+	}
+	rows, rec := splitMatchRecourse(ins.matchRows)
+	acc, err := refrainpolicy.TryNewRefMatchAcc(rec != nil)
+	if err != nil {
+		e.err = err
+		return refrainpolicy.RefNodeState{}
+	}
+	for idx := range rows {
+		r := &rows[idx]
+		var stState refrainpolicy.RefNodeState
+		var ownCalls uint64
+		if r.stmt != nil {
+			stState = e.evalSimple(r.stmt)
+			ownCalls = exprSelfCalls(r.stmt.expr) + exprSelfCalls(r.stmt.reason) + condSelfCalls(r.stmt.cond)
+		}
+		rn := refrainpolicy.RefIrNode{
+			HasStmt: r.stmt != nil, HasFailExpr: r.failExpr != nil, OwnCalls: ownCalls,
+			CellsCalls: rowCellsSelfCalls(*r), ValCalls: exprSelfCalls(r.valExpr), FailCalls: exprSelfCalls(r.failExpr),
+		}
+		rowState := e.check(refrainpolicy.TryEvalRefBranch(5, rn, stState, false, refrainpolicy.RefNodeState{}))
+		if e.err != nil {
+			return refrainpolicy.RefNodeState{}
+		}
+		if acc, err = refrainpolicy.TryStepRefMatch(acc, isStmt, rn, rowState); err != nil {
+			e.err = err
+			return refrainpolicy.RefNodeState{}
+		}
+	}
+	var recNode refrainpolicy.RefIrNode
+	var recState refrainpolicy.RefNodeState
+	if rec != nil {
+		var bodyState refrainpolicy.RefNodeState
+		if len(rec.body) > 0 {
+			bodyState = e.evalSeq(rec.body)
+		}
+		recNode = refrainpolicy.RefIrNode{
+			IsRecourse: true, IsTier2Ctrl: rec.isRecourse, HasBody: len(rec.body) > 0,
+			CellsCalls: rowCellsSelfCalls(*rec), ValCalls: exprSelfCalls(rec.valExpr), FailCalls: exprSelfCalls(rec.failExpr),
+		}
+		recState = e.check(refrainpolicy.TryEvalRefBranch(5, recNode, refrainpolicy.RefNodeState{}, len(rec.body) > 0, bodyState))
+	}
+	if e.err != nil {
+		return refrainpolicy.RefNodeState{}
+	}
+	return e.check(refrainpolicy.TryFinishRefMatch(refrainpolicy.RefIrNode{ColsCalls: colsCalls}, isStmt, acc, rec != nil, recNode, recState))
+}
+
+func (e *refIrEval) evalSeq(ir []*instruction) refrainpolicy.RefNodeState {
+	if e.err != nil {
+		return refrainpolicy.RefNodeState{}
+	}
+	acc, err := refrainpolicy.TryNewRefSeqAcc()
+	if err != nil {
+		e.err = err
+		return refrainpolicy.RefNodeState{}
+	}
+	for k := 0; k < len(ir) && e.err == nil; k++ {
 		ins := ir[k]
+		var st refrainpolicy.RefNodeState
 		switch ins.op {
 		case "if":
-			total, ov = addU64(total, condSelfCalls(ins.cond), ov)
 			elseIdx, endIdx := findBlockBounds(ir, k)
-			var branch uint64
-			if elseIdx < 0 {
-				tb, tov := maxSelfCallsIR(ir[k+1 : endIdx])
-				branch, ov = tb, ov || tov
-			} else {
-				tb, tov := maxSelfCallsIR(ir[k+1 : elseIdx])
-				eb, eov := maxSelfCallsIR(ir[elseIdx+1 : endIdx])
-				ov = ov || tov || eov
-				branch = max(tb, eb)
+			fk, fv := false, false
+			if e.g != nil && ins.threshold == "" && ins.cond != nil {
+				_, fk, fv = e.g.foldCond(ins.cond, e.constVals, nil)
 			}
-			total, ov = addU64(total, branch, ov)
+			var thenSt, elseSt refrainpolicy.RefNodeState
+			if elseIdx < 0 {
+				thenSt = e.evalSeq(ir[k+1 : endIdx])
+			} else {
+				thenSt, elseSt = e.evalSeq(ir[k+1:elseIdx]), e.evalSeq(ir[elseIdx+1:endIdx])
+			}
+			st = e.check(refrainpolicy.TryEvalRefBranch(1, refrainpolicy.RefIrNode{
+				HasThreshold: ins.threshold != "", CondFoldedKnown: fk, CondFoldedVal: fv, CondCalls: condSelfCalls(ins.cond),
+			}, thenSt, elseIdx >= 0, elseSt))
 			k = endIdx
 		case "repeat":
 			_, endIdx := findBlockBounds(ir, k)
-			bc, bov := maxSelfCallsIR(ir[k+1 : endIdx])
-			sc, sov := mulU64(bc, uint64(ins.count), bov)
-			total, ov = addU64(total, sc, ov || sov)
+			st = e.check(refrainpolicy.TryEvalRefBranch(2, refrainpolicy.RefIrNode{Count: uint64(ins.count)}, e.evalSeq(ir[k+1:endIdx]), false, refrainpolicy.RefNodeState{}))
+			k = endIdx
+		case "recent":
+			_, endIdx := findBlockBounds(ir, k)
+			st = e.evalSimple(ins)
 			k = endIdx
 		case "match_stmt", "match_bind":
-			for _, col := range ins.matchCols {
-				total, ov = addU64(total, exprSelfCalls(col), ov)
-			}
-			rows, rec := splitMatchRecourse(ins.matchRows)
-			var prefix, best uint64
-			for _, row := range rows {
-				prefix, ov = addU64(prefix, rowCellsSelfCalls(row), ov)
-				var rc uint64
-				if row.stmt != nil {
-					rc = exprSelfCalls(row.stmt.expr) + exprSelfCalls(row.stmt.reason) + condSelfCalls(row.stmt.cond)
-				} else {
-					rc = exprSelfCalls(row.valExpr) + exprSelfCalls(row.failExpr)
-				}
-				cand, cov := addU64(prefix, rc, ov)
-				ov = ov || cov
-				if cand > best {
-					best = cand
-				}
-			}
-			total, ov = addU64(total, best, ov)
-			if rec != nil {
-				if len(rec.body) > 0 {
-					rc, rov := maxSelfCallsIR(rec.body)
-					total, ov = addU64(total, rc, ov || rov)
-				} else {
-					total, ov = addU64(total, exprSelfCalls(rec.valExpr)+exprSelfCalls(rec.failExpr), ov)
-				}
-			}
+			st = e.evalMatch(ins, ins.op == "match_stmt")
 		case "encore":
 			rows, rec := splitMatchRecourse(ins.matchRows)
-			bc, bov := maxSelfCallsIR(rows[0].body)
-			sc, sov := mulU64(bc, uint64(ins.count+1), bov)
-			total, ov = addU64(total, sc, ov || sov)
+			bSt := e.evalSeq(rows[0].body)
+			var rSt refrainpolicy.RefNodeState
 			if rec != nil {
-				rc, rov := maxSelfCallsIR(rec.body)
-				total, ov = addU64(total, rc, ov || rov)
+				rSt = e.evalSeq(rec.body)
 			}
+			st = e.check(refrainpolicy.TryEvalRefBranch(6, refrainpolicy.RefIrNode{Count: uint64(ins.count + 1)}, bSt, rec != nil, rSt))
+		case "recourse_tail":
+			st = e.check(refrainpolicy.TryEvalRefBranch(7, refrainpolicy.RefIrNode{}, e.evalSeq(ins.matchRows[0].body), true, e.evalSeq(ins.matchRows[1].body)))
 		default:
-			own := exprSelfCalls(ins.expr) + exprSelfCalls(ins.reason) + condSelfCalls(ins.cond)
-			total, ov = addU64(total, own, ov)
+			st = e.evalSimple(ins)
+		}
+		if e.err != nil {
+			return refrainpolicy.RefNodeState{}
+		}
+		if acc, err = refrainpolicy.TryStepRefSeq(acc, st); err != nil {
+			e.err = err
+			return refrainpolicy.RefNodeState{}
 		}
 	}
-	return total, ov
+	return e.check(refrainpolicy.TryFinishRefSeq(acc))
 }
 
-// extraSelfCallsIR adds (count - 1) for statements that perform multiple self-calls
-// on a single line, while leaving single-self-call statements at their baseline cost of 1.
-func extraSelfCallsIR(ir []*instruction) (uint64, bool) {
-	var total uint64
-	var ov bool
-	addExtra := func(n uint64) {
-		if n > 1 {
-			total, ov = addU64(total, n-1, ov)
-		}
+func analyzeRefrainIRWith(ir []*instruction, depth, bodyWork uint64, g *tier1Go, constVals map[string]*expr) (refrainpolicy.RefIrSummary, []*instruction, error) {
+	ev := refIrEval{g: g, constVals: constVals}
+	root := ev.evalSeq(ir)
+	if ev.err != nil {
+		return refrainpolicy.RefIrSummary{}, ev.insts, ev.err
 	}
-	for k := 0; k < len(ir); k++ {
-		ins := ir[k]
-		switch ins.op {
-		case "if":
-			addExtra(condSelfCalls(ins.cond))
-			elseIdx, endIdx := findBlockBounds(ir, k)
-			if elseIdx < 0 {
-				e, eov := extraSelfCallsIR(ir[k+1 : endIdx])
-				total, ov = addU64(total, e, ov || eov)
-			} else {
-				e1, ov1 := extraSelfCallsIR(ir[k+1 : elseIdx])
-				e2, ov2 := extraSelfCallsIR(ir[elseIdx+1 : endIdx])
-				total, ov = addU64(total, e1, ov || ov1 || ov2)
-				total, ov = addU64(total, e2, ov)
-			}
-			k = endIdx
-		case "repeat":
-			_, endIdx := findBlockBounds(ir, k)
-			e, eov := extraSelfCallsIR(ir[k+1 : endIdx])
-			sc, sov := mulU64(e, uint64(ins.count), eov)
-			total, ov = addU64(total, sc, ov || sov)
-			k = endIdx
-		case "encore":
-			rows, rec := splitMatchRecourse(ins.matchRows)
-			e, eov := extraSelfCallsIR(rows[0].body)
-			sc, sov := mulU64(e, uint64(ins.count+1), eov)
-			total, ov = addU64(total, sc, ov || sov)
-			if rec != nil {
-				re, rov := extraSelfCallsIR(rec.body)
-				total, ov = addU64(total, re, ov || rov)
-			}
-		case "match_stmt", "match_bind":
-			var cols uint64
-			for _, col := range ins.matchCols {
-				cols += exprSelfCalls(col)
-			}
-			addExtra(cols)
-			for _, row := range ins.matchRows {
-				if row.isRecourse && len(row.body) > 0 {
-					re, rov := extraSelfCallsIR(row.body)
-					total, ov = addU64(total, re, ov || rov)
-					continue
-				}
-				rc := rowCellsSelfCalls(row)
-				if row.stmt != nil {
-					rc += exprSelfCalls(row.stmt.expr) + exprSelfCalls(row.stmt.reason) + condSelfCalls(row.stmt.cond)
-				} else {
-					rc += exprSelfCalls(row.valExpr) + exprSelfCalls(row.failExpr)
-				}
-				addExtra(rc)
-			}
-		default:
-			addExtra(exprSelfCalls(ins.expr) + exprSelfCalls(ins.reason) + condSelfCalls(ins.cond))
+	sum, err := refrainpolicy.TryFinalizeRefSummary(root, depth, bodyWork)
+	return sum, ev.insts, err
+}
+
+func analyzeRefrainIR(ir []*instruction, depth, bodyWork uint64) (refrainpolicy.RefIrSummary, error) {
+	sum, _, err := analyzeRefrainIRWith(ir, depth, bodyWork, nil, nil)
+	return sum, err
+}
+
+func checkNoStrayBreak(ir []*instruction) error {
+	sum, insts, err := analyzeRefrainIRWith(ir, 1, 0, nil, nil)
+	if err != nil {
+		if len(ir) > 0 {
+			return ir[0].err("block exceeds refrain analyzer limit: %v", err)
 		}
+		return err
 	}
-	return total, ov
+	if sum.StrayBreak && int(sum.StrayBreakIdx) >= 0 && int(sum.StrayBreakIdx) < len(insts) && insts[sum.StrayBreakIdx] != nil {
+		return insts[sum.StrayBreakIdx].err("break requires a loop")
+	}
+	return nil
+}
+
+func mustTerminateIR(ir []*instruction) (terminates, mayBreak bool) {
+	sum, err := analyzeRefrainIR(ir, 1, 0)
+	if err != nil {
+		return false, false
+	}
+	return sum.Terminates, sum.MayBreak
 }
 
 func computeRefrainTotalWork(bodyWork, k, depth uint64) (uint64, bool) {
-	if k == 0 {
-		return bodyWork, true
+	res, err := refrainpolicy.TryComputeRefrainTotalWork(bodyWork, k, depth)
+	if err != nil {
+		return 0, false
 	}
-	if k == 1 {
-		hi, prod := bits.Mul64(depth, bodyWork)
-		return prod, hi == 0
-	}
-	var calls, term uint64 = 1, 1
-	for i := uint64(1); i < depth; i++ {
-		hi, next := bits.Mul64(term, k)
-		if hi != 0 {
-			return 0, false
-		}
-		var cry uint64
-		calls, cry = bits.Add64(calls, next, 0)
-		if cry != 0 {
-			return 0, false
-		}
-		term = next
-	}
-	hi, prod := bits.Mul64(calls, bodyWork)
-	return prod, hi == 0
+	return res.F0, res.F1
 }
 
 func hasBaseCaseIR(ir []*instruction) (baseCase, mayFall, mayBreak bool) {
-	for k := 0; k < len(ir); k++ {
-		ins := ir[k]
-		switch ins.op {
-		case "if":
-			if condSelfCalls(ins.cond) > 0 {
-				return false, false, mayBreak
-			}
-			elseIdx, endIdx := findBlockBounds(ir, k)
-			if elseIdx < 0 {
-				tb, _, tbrk := hasBaseCaseIR(ir[k+1 : endIdx])
-				if tb {
-					return true, false, false
-				}
-				mayBreak = mayBreak || tbrk
-			} else {
-				tb, tf, tbrk := hasBaseCaseIR(ir[k+1 : elseIdx])
-				if tb {
-					return true, false, false
-				}
-				eb, ef, ebrk := hasBaseCaseIR(ir[elseIdx+1 : endIdx])
-				if eb {
-					return true, false, false
-				}
-				mayBreak = mayBreak || tbrk || ebrk
-				if !tf && !ef {
-					return false, false, mayBreak
-				}
-			}
-			k = endIdx
-		case "repeat":
-			_, endIdx := findBlockBounds(ir, k)
-			bb, bf, bbrk := hasBaseCaseIR(ir[k+1 : endIdx])
-			if bb {
-				return true, false, false
-			}
-			if !bf && !bbrk {
-				return false, false, mayBreak
-			}
-			k = endIdx
-		case "match_stmt":
-			for _, col := range ins.matchCols {
-				if exprSelfCalls(col) > 0 {
-					return false, false, mayBreak
-				}
-			}
-			rows, _ := splitMatchRecourse(ins.matchRows)
-			anyFall := false
-			for _, row := range rows {
-				if rowCellsSelfCalls(row) > 0 {
-					break
-				}
-				rb, rf, rbrk := stmtHasBaseCase(row.stmt)
-				if rb {
-					return true, false, false
-				}
-				anyFall = anyFall || rf
-				mayBreak = mayBreak || rbrk
-			}
-			if !anyFall {
-				return false, false, mayBreak
-			}
-		case "match_bind":
-			for _, col := range ins.matchCols {
-				if exprSelfCalls(col) > 0 {
-					return false, false, mayBreak
-				}
-			}
-			rows, _ := splitMatchRecourse(ins.matchRows)
-			anyClean := false
-			for _, row := range rows {
-				if rowCellsSelfCalls(row) > 0 {
-					break
-				}
-				if row.failExpr != nil {
-					if exprSelfCalls(row.failExpr) == 0 {
-						return true, false, false
-					}
-					continue
-				}
-				if exprSelfCalls(row.valExpr) == 0 {
-					anyClean = true
-				}
-			}
-			if !anyClean {
-				return false, false, mayBreak
-			}
-		case "encore":
-			rows, _ := splitMatchRecourse(ins.matchRows)
-			bb, bf, bbrk := hasBaseCaseIR(rows[0].body)
-			if bb {
-				return true, false, false
-			}
-			mayBreak = mayBreak || bbrk
-			if !bf {
-				return false, false, mayBreak
-			}
-		default:
-			base, falls, brk := stmtHasBaseCase(ins)
-			if base || !falls {
-				return base, falls, mayBreak || brk
-			}
-		}
-	}
-	return false, true, mayBreak
-}
-
-func stmtHasBaseCase(ins *instruction) (baseCase, mayFall, mayBreak bool) {
-	paths, err := syntaxpolicy.BasePaths(ins.op, ins.cond != nil, condSelfCalls(ins.cond) != 0,
-		exprSelfCalls(ins.expr) != 0, exprSelfCalls(ins.reason) != 0)
+	sum, err := analyzeRefrainIR(ir, 1, 0)
 	if err != nil {
 		return false, false, false
 	}
-	return paths.Base(), paths.Falls(), paths.ExitsLoop()
+	return sum.BaseCase, sum.MayFall, sum.BaseMayBreak
 }
 
 type refrainCheckState struct {

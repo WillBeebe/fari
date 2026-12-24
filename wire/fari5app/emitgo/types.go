@@ -871,6 +871,110 @@ func (e *emitter) ensureCmpFunc(t *ir.Type) string {
 	return fn
 }
 
+func (e *emitter) validatorTypeKey(t *ir.Type, seen map[string]bool) string {
+	if t == nil {
+		return "Unit"
+	}
+	if t.Kind == ir.TypeNamed {
+		if seen[t.Name] {
+			return "Cycle:" + t.Name
+		}
+		if td := e.prog.LookupType(t.Name); td != nil {
+			if td.Opaque || len(td.Params) > 0 || td.Body == nil {
+				if len(t.Elems) > 0 {
+					args := make([]string, len(t.Elems))
+					for i, el := range t.Elems {
+						args[i] = e.validatorTypeKey(el, seen)
+					}
+					return fmt.Sprintf("Named(%s,op=%v)[%s]", t.Name, td.Opaque, strings.Join(args, ","))
+				}
+				return fmt.Sprintf("Named(%s,op=%v)", t.Name, td.Opaque)
+			}
+			seen[t.Name] = true
+			bodyKey := e.validatorTypeKey(td.Body, seen)
+			delete(seen, t.Name)
+			if td.Body.Kind == ir.TypeRecord || td.Body.Kind == ir.TypeChoice {
+				return fmt.Sprintf("Named(%s)=%s", t.Name, bodyKey)
+			}
+			return bodyKey
+		}
+		return "Named:" + t.Name
+	}
+	switch t.Kind {
+	case ir.TypeUnit, ir.TypeNever, ir.TypeBool, ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64,
+		ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64, ir.TypeMillionID, ir.TypeBandBin, ir.TypeLevelCode:
+		return string(t.Kind)
+	case ir.TypeFixed:
+		return fmt.Sprintf("Fixed(%d,%d,%s)", t.Scale, t.Precision, t.Rounding)
+	case ir.TypeFloat64:
+		fp := ir.DefaultFloat64Policy()
+		if t.Float != nil {
+			fp = *t.Float
+		}
+		return fmt.Sprintf("Float64(%s,%s,%s)", fp.NaN, fp.Inf, fp.Rounding)
+	case ir.TypeTimestamp, ir.TypeDuration:
+		return fmt.Sprintf("%s(%s)", t.Kind, t.Unit)
+	case ir.TypeUtf8, ir.TypeBytes:
+		return fmt.Sprintf("%s(%d,%d)", t.Kind, t.Min, t.Max)
+	case ir.TypeSeq, ir.TypeSet, ir.TypeQueue:
+		return fmt.Sprintf("%s(%d,%d)[%s]", t.Kind, t.Min, t.Max, e.validatorTypeKey(t.Elem, seen))
+	case ir.TypeMap:
+		return fmt.Sprintf("Map(%d,%d)[%s,%s]", t.Min, t.Max, e.validatorTypeKey(t.Key, seen), e.validatorTypeKey(t.Elem, seen))
+	case ir.TypePQueue:
+		return fmt.Sprintf("PQueue(%d,%d)[%s,%s,%s]", t.Min, t.Max, e.validatorTypeKey(t.Elem, seen), e.validatorTypeKey(t.Priority, seen), t.Order)
+	case ir.TypeArena:
+		return fmt.Sprintf("Arena(%s,%d)[%s]", t.Name, t.Max, e.validatorTypeKey(t.Elem, seen))
+	case ir.TypeRef:
+		return fmt.Sprintf("Ref(%s)[%s]", t.Name, e.validatorTypeKey(t.Elem, seen))
+	case ir.TypeOption, ir.TypeJsonPresence, ir.TypeChannel, ir.TypeTicket, ir.TypeContinuation:
+		return fmt.Sprintf("%s[%s]", t.Kind, e.validatorTypeKey(t.Elem, seen))
+	case ir.TypeResult:
+		return fmt.Sprintf("Result[%s,%s]", e.validatorTypeKey(t.Elem, seen), e.validatorTypeKey(t.Err, seen))
+	case ir.TypeJsonValue:
+		return fmt.Sprintf("JsonValue(%d,%d)", t.MaxDepth, t.Max)
+	case ir.TypeTuple:
+		if len(t.Elems) == 0 {
+			return "Unit"
+		}
+		if len(t.Elems) == 1 {
+			return "Tuple1[" + e.validatorTypeKey(t.Elems[0], seen) + "]"
+		}
+		parts := make([]string, len(t.Elems))
+		for i, el := range t.Elems {
+			parts[i] = e.validatorTypeKey(el, seen)
+		}
+		return "Tuple[" + strings.Join(parts, ",") + "]"
+	case ir.TypeRecord:
+		nm := e.namedBodies[t]
+		if nm == "" {
+			nm = t.Name
+		}
+		parts := make([]string, len(t.Fields))
+		for i, f := range t.Fields {
+			parts[i] = fmt.Sprintf("%s:%s", f.Name, e.validatorTypeKey(f.Type, seen))
+		}
+		return "Record[" + nm + "{" + strings.Join(parts, ";") + "}]"
+	case ir.TypeChoice:
+		nm := e.namedBodies[t]
+		if nm == "" {
+			nm = t.Name
+		}
+		parts := make([]string, len(t.Variants))
+		for i, v := range t.Variants {
+			fparts := make([]string, len(v.Fields))
+			for j, f := range v.Fields {
+				fparts[j] = fmt.Sprintf("%s:%s", f.Name, e.validatorTypeKey(f.Type, seen))
+			}
+			parts[i] = fmt.Sprintf("%d:%s(%s)", v.Tag, v.Name, strings.Join(fparts, ","))
+		}
+		return "Choice[" + nm + "{" + strings.Join(parts, "|") + "}]"
+	case ir.TypeMillion8:
+		return "Million8<" + t.Name + ">"
+	default:
+		return string(t.Kind)
+	}
+}
+
 func (e *emitter) ensureValidator(t *ir.Type) string {
 	if t == nil {
 		return ""
@@ -879,8 +983,12 @@ func (e *emitter) ensureValidator(t *ir.Type) string {
 	if rt == nil {
 		return ""
 	}
-	// Encode Min/Max/Float/Precision/Variant bounds in key because bound validation depends on exact bounds.
-	bKey := fmt.Sprintf("%s#%d_%d_%d", e.canonicalTypeKey(t), rt.Min, rt.Max, rt.MaxDepth)
+	if rt.Kind == ir.TypeTuple && len(rt.Elems) == 1 {
+		return e.ensureValidator(rt.Elems[0])
+	}
+	// Key recursively by full type structure AND nested element bounds so lists
+	// with identical outer length but different element bounds never collide.
+	bKey := e.validatorTypeKey(t, map[string]bool{})
 	if fn, ok := e.validFuncs[bKey]; ok {
 		return fn
 	}

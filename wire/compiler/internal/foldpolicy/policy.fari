@@ -1,0 +1,1804 @@
+fari 5
+
+export application fold_policy
+
+profile
+    name "compiler_fold_policy"
+    max_loop_steps 8388608
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export choice GoRepKind
+    RepSlice
+    RepUint64
+    RepString
+    RepBool
+end
+
+export choice BinArithOp
+    ArithPlus
+    ArithMinus
+    ArithTimes
+    ArithDiv
+    ArithPercent
+end
+
+export choice SetTestOp
+    SetIn
+    SetAnyIn
+    SetAllIn
+    SetNoneIn
+    SetStarts
+    SetEnds
+    SetContains
+end
+
+export choice CmpOpKind
+    CmpEq
+    CmpNe
+    CmpLt
+    CmpLe
+    CmpGt
+    CmpGe
+end
+
+export choice TiebreakKind
+    TieFirst
+    TieLast
+    TieLexical
+    TieFail
+end
+
+export choice FoldItemKind
+    ItemLit
+    ItemIdent
+    ItemBin
+    ItemMinMax
+    ItemFirstOf
+    ItemAfter
+    ItemCountOf
+    ItemCountTally
+    ItemLower
+    ItemTrim
+    ItemPrefer
+    ItemBestOf
+    ItemCall
+    ItemCondEmpty
+    ItemCondCmp
+    ItemCondBetween
+    ItemCondSet
+    ItemCondVote
+    ItemCondNot
+    ItemCondAnd
+    ItemCondOr
+end
+
+export record DecodeTextResult
+    ok: Bool
+    data: Seq<UInt8, 0, 65536>
+end
+
+export record DecUIntResult
+    ok: Bool
+    val: UInt64
+end
+
+export record ArithResult
+    ok: Bool
+    val: UInt64
+    err_kind: UInt8
+end
+
+export record SpanSlice2
+    start: UInt32
+    stop: UInt32
+end
+
+export record FlatLit
+    is_lit: Bool
+    is_num: Bool
+    num_val: UInt64
+    is_str: Bool
+    str_bytes: Seq<UInt8, 0, 8192>
+    is_bool: Bool
+    bool_val: Bool
+    vkind: UInt8
+    raw_eq_tag: UInt64
+    raw_empty: Bool
+end
+
+export record CallOverload
+    reps: Seq<GoRepKind, 0, 16>
+    ret_rep: GoRepKind
+end
+
+export record FlatFoldItem
+    kind: FoldItemKind
+    vkind: UInt8
+    arith_op: BinArithOp
+    cmp_op: CmpOpKind
+    is_max: Bool
+    is_lowest: Bool
+    tiebreak: TiebreakKind
+    lit: FlatLit
+    ident_has_const: Bool
+    ident_const: FlatLit
+    ident_var_rep: GoRepKind
+    ident_safe_u64: Bool
+    call_def_rep: GoRepKind
+    call_overloads: Seq<CallOverload, 0, 16>
+    prefer_has_cond: Bool
+    prefer_unless: Bool
+    prefer_cond: Int32
+    left: Int32
+    right: Int32
+    lo: Int32
+    hi: Int32
+    a: Int32
+    b: Int32
+    args: Seq<Int32, 0, 64>
+    scores: Seq<Int32, 0, 64>
+    cmp_raw_eq: Bool
+    set_known: Bool
+    set_val: Bool
+end
+
+export record FlatFoldOut
+    is_lit: Bool
+    lit: FlatLit
+    is_pure: Bool
+    is_safe_u64: Bool
+    rep: GoRepKind
+    replace_with: Int32
+    replace_vkind: UInt8
+    replace_keep_vkind: Bool
+    prefer_drop_cond: Bool
+    kept_args: Seq<Int32, 0, 64>
+    best_winner_idx: Int32
+    cond_known: Bool
+    cond_val: Bool
+    cond_simplify_to: Int32
+end
+
+export record KnownBoolResult
+    known: Bool
+    val: Bool
+end
+
+pure fn append_u16_16(xs: Seq<UInt16, 0, 16>, v: UInt16) -> Seq<UInt16, 0, 16>
+    let res: Result<Seq<UInt16, 0, 16>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn append_u16_large(xs: Seq<UInt16, 0, 131072>, v: UInt16) -> Seq<UInt16, 0, 131072>
+    let res: Result<Seq<UInt16, 0, 131072>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn append_u8_large(xs: Seq<UInt8, 0, 65536>, v: UInt8) -> Seq<UInt8, 0, 65536>
+    let res: Result<Seq<UInt8, 0, 65536>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn append_i32_64(xs: Seq<Int32, 0, 64>, v: Int32) -> Seq<Int32, 0, 64>
+    let res: Result<Seq<Int32, 0, 64>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn empty_u8_8k() -> Seq<UInt8, 0, 8192>
+    let s: Seq<UInt8, 0, 8192> = [; cap 8192]
+    s
+end
+
+pure fn append_u8_8k(xs: Seq<UInt8, 0, 8192>, v: UInt8) -> Seq<UInt8, 0, 8192>
+    let res: Result<Seq<UInt8, 0, 8192>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn append_fold_out(xs: Seq<FlatFoldOut, 0, 512>, v: FlatFoldOut) -> Seq<FlatFoldOut, 0, 512>
+    let res: Result<Seq<FlatFoldOut, 0, 512>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn empty_u16_16() -> Seq<UInt16, 0, 16>
+    let s: Seq<UInt16, 0, 16> = [; cap 16]
+    s
+end
+
+pure fn empty_u16_large() -> Seq<UInt16, 0, 131072>
+    let s: Seq<UInt16, 0, 131072> = [; cap 131072]
+    s
+end
+
+pure fn empty_i32_64() -> Seq<Int32, 0, 64>
+    let s: Seq<Int32, 0, 64> = [; cap 64]
+    s
+end
+
+pure fn empty_call_ov_16() -> Seq<CallOverload, 0, 16>
+    let s: Seq<CallOverload, 0, 16> = [; cap 16]
+    s
+end
+
+pure fn empty_fold_out_512() -> Seq<FlatFoldOut, 0, 512>
+    let s: Seq<FlatFoldOut, 0, 512> = [; cap 512]
+    s
+end
+
+export pure fn encode_uint64_tokens(n: UInt64) -> Seq<UInt16, 0, 16>
+    let e16: Seq<UInt16, 0, 16> = empty_u16_16()
+    if n == 0u64 then
+        append_u16_16(e16, 0u16)
+    else
+        let rev: Seq<UInt16, 0, 16> = repeat max_iters 17 with cur: UInt64 = n, tmp: Seq<UInt16, 0, 16> = e16
+            if cur == 0u64 then
+                break tmp
+            end
+            let nib: UInt16 = (cur & 15u64) as UInt16
+            let next_tmp: Seq<UInt16, 0, 16> = append_u16_16(tmp, nib)
+            let next_cur: UInt64 = cur >> 4u64
+            continue(next_cur, next_tmp)
+        end
+        let k: UInt64 = rev.len()
+        repeat max_iters 17 with i: UInt64 = 0u64, out: Seq<UInt16, 0, 16> = e16
+            if i >= k then
+                break out
+            end
+            let v: UInt16 = rev.get(k - 1u64 - i).unwrap_or(0u16)
+            let next_out: Seq<UInt16, 0, 16> = append_u16_16(out, v)
+            let ni: UInt64 = i + 1u64
+            continue(ni, next_out)
+        end
+    end
+end
+
+export pure fn encode_ascii_tokens(s: Seq<UInt8, 0, 65536>, sanitize: Bool) -> Seq<UInt16, 0, 131072>
+    let n: UInt64 = s.len()
+    let eu16: Seq<UInt16, 0, 131072> = empty_u16_large()
+    repeat max_iters 65537 with i: UInt64 = 0u64, out: Seq<UInt16, 0, 131072> = eu16
+        if i >= n then
+            break out
+        end
+        let raw_b: UInt8 = s.get(i).unwrap_or(0u8)
+        let ch: UInt8 = if sanitize && (raw_b < 32u8 || raw_b > 126u8) then 63u8 else raw_b end
+        let hi: UInt16 = ((ch >> 4u8) & 15u8) as UInt16
+        let lo: UInt16 = (ch & 15u8) as UInt16
+        let o1: Seq<UInt16, 0, 131072> = append_u16_large(out, hi)
+        let o2: Seq<UInt16, 0, 131072> = append_u16_large(o1, lo)
+        let next_i: UInt64 = i + 1u64
+        continue(next_i, o2)
+    end
+end
+
+export pure fn decode_printable_ascii_tokens(toks: Seq<UInt16, 0, 131072>) -> DecodeTextResult
+    let n: UInt64 = toks.len()
+    let empty_u8: Seq<UInt8, 0, 65536> = [; cap 65536]
+    if n % 2u64 != 0u64 then
+        DecodeTextResult { ok: false, data: empty_u8 }
+    else
+        let pairs: UInt64 = n / 2u64
+        repeat max_iters 65537 with i: UInt64 = 0u64, acc: Seq<UInt8, 0, 65536> = empty_u8
+            if i >= pairs then
+                break DecodeTextResult { ok: true, data: acc }
+            end
+            let hi: UInt16 = toks.get(2u64 * i).unwrap_or(255u16)
+            let lo: UInt16 = toks.get(2u64 * i + 1u64).unwrap_or(255u16)
+            if hi > 15u16 || lo > 15u16 then
+                break DecodeTextResult { ok: false, data: empty_u8 }
+            end
+            let ch: UInt16 = (hi << 4u16) | lo
+            if ch < 32u16 || ch > 126u16 then
+                break DecodeTextResult { ok: false, data: empty_u8 }
+            end
+            let next_acc: Seq<UInt8, 0, 65536> = append_u8_large(acc, ch as UInt8)
+            let next_i: UInt64 = i + 1u64
+            continue(next_i, next_acc)
+        end
+    end
+end
+
+export pure fn decode_nibble_uint64(toks: Seq<UInt16, 0, 64>) -> DecUIntResult
+    let n: UInt64 = toks.len()
+    if n == 0u64 || n > 16u64 || (n > 1u64 && toks.get(0u64).unwrap_or(255u16) == 0u16) then
+        DecUIntResult { ok: false, val: 0u64 }
+    else
+        repeat max_iters 17 with i: UInt64 = 0u64, acc: UInt64 = 0u64
+            if i >= n then
+                break DecUIntResult { ok: true, val: acc }
+            end
+            let s: UInt16 = toks.get(i).unwrap_or(255u16)
+            if s > 15u16 then
+                break DecUIntResult { ok: false, val: 0u64 }
+            end
+            let next_acc: UInt64 = (acc << 4u64) | (s as UInt64)
+            let next_i: UInt64 = i + 1u64
+            continue(next_i, next_acc)
+        end
+    end
+end
+
+export pure fn eval_binary_arith(op: BinArithOp, a: UInt64, b: UInt64) -> ArithResult
+    let max_u64: UInt64 = 18446744073709551615u64
+    match op
+        ArithPlus -> if a > max_u64 - b then
+            ArithResult { ok: false, val: 0u64, err_kind: 1u8 }
+        else
+            ArithResult { ok: true, val: a + b, err_kind: 0u8 }
+        end
+        ArithMinus -> if a < b then
+            ArithResult { ok: false, val: 0u64, err_kind: 2u8 }
+        else
+            ArithResult { ok: true, val: a - b, err_kind: 0u8 }
+        end
+        ArithTimes -> if a == 0u64 || b == 0u64 then
+            ArithResult { ok: true, val: 0u64, err_kind: 0u8 }
+        else
+            if a > max_u64 / b then
+                ArithResult { ok: false, val: 0u64, err_kind: 1u8 }
+            else
+                ArithResult { ok: true, val: a * b, err_kind: 0u8 }
+            end
+        end
+        ArithDiv -> if b == 0u64 then
+            ArithResult { ok: false, val: 0u64, err_kind: 3u8 }
+        else
+            ArithResult { ok: true, val: a / b, err_kind: 0u8 }
+        end
+        ArithPercent -> do
+            let mask32: UInt64 = 4294967295u64
+            let a0: UInt64 = a & mask32
+            let a1: UInt64 = a >> 32u64
+            let b0: UInt64 = b & mask32
+            let b1: UInt64 = b >> 32u64
+            let p00: UInt64 = a0 * b0
+            let p01: UInt64 = a0 * b1
+            let p10: UInt64 = a1 * b0
+            let p11: UInt64 = a1 * b1
+            let mid: UInt64 = (p00 >> 32u64) + (p01 & mask32) + (p10 & mask32)
+            let lo: UInt64 = (p00 & mask32) | ((mid & mask32) << 32u64)
+            let hi: UInt64 = p11 + (p01 >> 32u64) + (p10 >> 32u64) + (mid >> 32u64)
+            if hi >= 100u64 then
+                ArithResult { ok: false, val: 0u64, err_kind: 1u8 }
+            else
+                let d1: UInt64 = (hi << 32u64) | (lo >> 32u64)
+                let q1: UInt64 = d1 / 100u64
+                let r1: UInt64 = d1 % 100u64
+                let d0: UInt64 = (r1 << 32u64) | (lo & mask32)
+                let q0: UInt64 = d0 / 100u64
+                ArithResult { ok: true, val: (q1 << 32u64) | q0, err_kind: 0u8 }
+            end
+        end
+    end
+end
+
+pure fn leading_zeros_u64(x: UInt64) -> UInt64
+    if x == 0u64 then
+        64u64
+    else
+        let n1: UInt64 = if (x >> 32u64) == 0u64 then 32u64 else 0u64 end
+        let v1: UInt64 = x << n1
+        let n2: UInt64 = if (v1 >> 48u64) == 0u64 then 16u64 else 0u64 end
+        let v2: UInt64 = v1 << n2
+        let n3: UInt64 = if (v2 >> 56u64) == 0u64 then 8u64 else 0u64 end
+        let v3: UInt64 = v2 << n3
+        let n4: UInt64 = if (v3 >> 60u64) == 0u64 then 4u64 else 0u64 end
+        let v4: UInt64 = v3 << n4
+        let n5: UInt64 = if (v4 >> 62u64) == 0u64 then 2u64 else 0u64 end
+        let v5: UInt64 = v4 << n5
+        let n6: UInt64 = if (v5 >> 63u64) == 0u64 then 1u64 else 0u64 end
+        n1 + n2 + n3 + n4 + n5 + n6
+    end
+end
+
+export pure fn cmp_nibble_uint64(a: UInt64, b: UInt64) -> Int8
+    if a == b then
+        0i8
+    else
+        if a == 0u64 then
+            -1i8
+        else
+            if b == 0u64 then
+                1i8
+            else
+                let la: UInt64 = leading_zeros_u64(a) & 60u64
+                let lb: UInt64 = leading_zeros_u64(b) & 60u64
+                let ta: UInt64 = a << la
+                let tb: UInt64 = b << lb
+                if ta < tb then
+                    -1i8
+                else
+                    if ta > tb then
+                        1i8
+                    else
+                        if la > lb then -1i8 else 1i8 end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn first_of_span(s: Utf8<0, 65536>) -> SpanSlice2
+    let n: UInt64 = s.byte_len()
+    let i: UInt64 = repeat max_iters 65537 with p: UInt64 = 0u64
+        if p >= n || s.byte_at(p).unwrap_or(0u8) != 32u8 then
+            break p
+        end
+        let np: UInt64 = p + 1u64
+        continue(np)
+    end
+    if i >= n then
+        SpanSlice2 { start: 0u32, stop: 0u32 }
+    else
+        let j: UInt64 = repeat max_iters 65537 with p: UInt64 = i + 1u64
+            if p >= n || s.byte_at(p).unwrap_or(0u8) == 32u8 then
+                break p
+            end
+            let np: UInt64 = p + 1u64
+            continue(np)
+        end
+        SpanSlice2 { start: i as UInt32, stop: j as UInt32 }
+    end
+end
+
+export pure fn after_str_bytes(s: Utf8<0, 65536>) -> Seq<UInt8, 0, 65536>
+    let n: UInt64 = s.byte_len()
+    let empty: Seq<UInt8, 0, 65536> = [; cap 65536]
+    repeat max_iters 65537 with i: UInt64 = 0u64, phase: UInt8 = 0u8, out: Seq<UInt8, 0, 65536> = empty
+        if i >= n then
+            break out
+        end
+        let ch: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let is_sp: Bool = ch == 32u8
+        let next_i: UInt64 = i + 1u64
+        if phase == 0u8 then
+            let nph: UInt8 = if is_sp then 0u8 else 1u8 end
+            continue(next_i, nph, out)
+        end
+        if phase == 1u8 then
+            let nph: UInt8 = if is_sp then 2u8 else 1u8 end
+            continue(next_i, nph, out)
+        end
+        if phase == 2u8 then
+            if is_sp then
+                continue(next_i, 2u8, out)
+            end
+            let with_sp: Seq<UInt8, 0, 65536> = if out.len() > 0u64 then append_u8_large(out, 32u8) else out end
+            let next_out: Seq<UInt8, 0, 65536> = append_u8_large(with_sp, ch)
+            continue(next_i, 3u8, next_out)
+        end
+        if is_sp then
+            continue(next_i, 2u8, out)
+        end
+        let next_out: Seq<UInt8, 0, 65536> = append_u8_large(out, ch)
+        continue(next_i, 3u8, next_out)
+    end
+end
+
+export pure fn count_of_str(s: Utf8<0, 65536>) -> UInt64
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 65537 with i: UInt64 = 0u64, in_word: Bool = false, count: UInt64 = 0u64
+        if i >= n then
+            break count
+        end
+        let ch: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let next_i: UInt64 = i + 1u64
+        if ch == 32u8 then
+            continue(next_i, false, count)
+        end
+        let next_count: UInt64 = if !in_word then count + 1u64 else count end
+        continue(next_i, true, next_count)
+    end
+end
+
+export pure fn lower_str_bytes(s: Utf8<0, 65536>) -> Seq<UInt8, 0, 65536>
+    let n: UInt64 = s.byte_len()
+    let empty: Seq<UInt8, 0, 65536> = [; cap 65536]
+    repeat max_iters 65537 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 65536> = empty
+        if i >= n then
+            break out
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let lb: UInt8 = if b >= 65u8 && b <= 90u8 then b + 32u8 else b end
+        let next_out: Seq<UInt8, 0, 65536> = append_u8_large(out, lb)
+        let next_i: UInt64 = i + 1u64
+        continue(next_i, next_out)
+    end
+end
+
+export pure fn trim_span(s: Utf8<0, 65536>) -> SpanSlice2
+    let n: UInt64 = s.byte_len()
+    let start: UInt64 = repeat max_iters 65537 with i: UInt64 = 0u64
+        if i >= n || s.byte_at(i).unwrap_or(0u8) != 32u8 then
+            break i
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+    let stop: UInt64 = repeat max_iters 65537 with j: UInt64 = n
+        if j <= start || s.byte_at(j - 1u64).unwrap_or(0u8) != 32u8 then
+            break j
+        end
+        let nj: UInt64 = j - 1u64
+        continue(nj)
+    end
+    SpanSlice2 { start: start as UInt32, stop: stop as UInt32 }
+end
+
+pure fn bytes_cmp_8k(a: Seq<UInt8, 0, 8192>, b: Seq<UInt8, 0, 8192>) -> Int8
+    let na: UInt64 = a.len()
+    let nb: UInt64 = b.len()
+    let limit: UInt64 = if na < nb then na else nb end
+    repeat max_iters 8193 with i: UInt64 = 0u64
+        if i >= limit then
+            if na < nb then
+                break -1i8
+            end
+            if na > nb then
+                break 1i8
+            end
+            break 0i8
+        end
+        let ca: UInt8 = a.get(i).unwrap_or(0u8)
+        let cb: UInt8 = b.get(i).unwrap_or(0u8)
+        if ca < cb then
+            break -1i8
+        end
+        if ca > cb then
+            break 1i8
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+end
+
+pure fn slice_u8_8k(s: Seq<UInt8, 0, 8192>, start: UInt64, stop: UInt64) -> Seq<UInt8, 0, 8192>
+    repeat max_iters 8193 with i: UInt64 = start, out: Seq<UInt8, 0, 8192> = empty_u8_8k()
+        if i >= stop then
+            break out
+        end
+        let next_out: Seq<UInt8, 0, 8192> = append_u8_8k(out, s.get(i).unwrap_or(0u8))
+        let ni: UInt64 = i + 1u64
+        continue(ni, next_out)
+    end
+end
+
+pure fn first_of_seq8k(s: Seq<UInt8, 0, 8192>) -> Seq<UInt8, 0, 8192>
+    let n: UInt64 = s.len()
+    let i: UInt64 = repeat max_iters 8193 with p: UInt64 = 0u64
+        if p >= n || s.get(p).unwrap_or(0u8) != 32u8 then
+            break p
+        end
+        let np: UInt64 = p + 1u64
+        continue(np)
+    end
+    if i >= n then
+        empty_u8_8k()
+    else
+        let j: UInt64 = repeat max_iters 8193 with p: UInt64 = i + 1u64
+            if p >= n || s.get(p).unwrap_or(0u8) == 32u8 then
+                break p
+            end
+            let np: UInt64 = p + 1u64
+            continue(np)
+        end
+        slice_u8_8k(s, i, j)
+    end
+end
+
+pure fn after_seq8k(s: Seq<UInt8, 0, 8192>) -> Seq<UInt8, 0, 8192>
+    let n: UInt64 = s.len()
+    repeat max_iters 8193 with i: UInt64 = 0u64, phase: UInt8 = 0u8, out: Seq<UInt8, 0, 8192> = empty_u8_8k()
+        if i >= n then
+            break out
+        end
+        let ch: UInt8 = s.get(i).unwrap_or(0u8)
+        let is_sp: Bool = ch == 32u8
+        let next_i: UInt64 = i + 1u64
+        if phase == 0u8 then
+            let nph: UInt8 = if is_sp then 0u8 else 1u8 end
+            continue(next_i, nph, out)
+        end
+        if phase == 1u8 then
+            let nph: UInt8 = if is_sp then 2u8 else 1u8 end
+            continue(next_i, nph, out)
+        end
+        if phase == 2u8 then
+            if is_sp then
+                continue(next_i, 2u8, out)
+            end
+            let with_sp: Seq<UInt8, 0, 8192> = if out.len() > 0u64 then append_u8_8k(out, 32u8) else out end
+            let next_out: Seq<UInt8, 0, 8192> = append_u8_8k(with_sp, ch)
+            continue(next_i, 3u8, next_out)
+        end
+        if is_sp then
+            continue(next_i, 2u8, out)
+        end
+        let next_out: Seq<UInt8, 0, 8192> = append_u8_8k(out, ch)
+        continue(next_i, 3u8, next_out)
+    end
+end
+
+pure fn count_of_seq8k(s: Seq<UInt8, 0, 8192>) -> UInt64
+    let n: UInt64 = s.len()
+    repeat max_iters 8193 with i: UInt64 = 0u64, in_word: Bool = false, count: UInt64 = 0u64
+        if i >= n then
+            break count
+        end
+        let ch: UInt8 = s.get(i).unwrap_or(0u8)
+        let next_i: UInt64 = i + 1u64
+        if ch == 32u8 then
+            continue(next_i, false, count)
+        end
+        let next_count: UInt64 = if !in_word then count + 1u64 else count end
+        continue(next_i, true, next_count)
+    end
+end
+
+pure fn lower_seq8k(s: Seq<UInt8, 0, 8192>) -> Seq<UInt8, 0, 8192>
+    let n: UInt64 = s.len()
+    repeat max_iters 8193 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 8192> = empty_u8_8k()
+        if i >= n then
+            break out
+        end
+        let b: UInt8 = s.get(i).unwrap_or(0u8)
+        let lb: UInt8 = if b >= 65u8 && b <= 90u8 then b + 32u8 else b end
+        let next_out: Seq<UInt8, 0, 8192> = append_u8_8k(out, lb)
+        let ni: UInt64 = i + 1u64
+        continue(ni, next_out)
+    end
+end
+
+pure fn trim_seq8k(s: Seq<UInt8, 0, 8192>) -> Seq<UInt8, 0, 8192>
+    let n: UInt64 = s.len()
+    let start: UInt64 = repeat max_iters 8193 with i: UInt64 = 0u64
+        if i >= n || s.get(i).unwrap_or(0u8) != 32u8 then
+            break i
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+    let stop: UInt64 = repeat max_iters 8193 with j: UInt64 = n
+        if j <= start || s.get(j - 1u64).unwrap_or(0u8) != 32u8 then
+            break j
+        end
+        let nj: UInt64 = j - 1u64
+        continue(nj)
+    end
+    slice_u8_8k(s, start, stop)
+end
+
+pure fn slice_eq_4k_2k(s: Utf8<0, 4096>, start: UInt64, stop: UInt64, pat: Utf8<0, 2048>) -> Bool
+    let pn: UInt64 = pat.byte_len()
+    if stop < start || (stop - start) != pn || stop > s.byte_len() then
+        false
+    else
+        repeat max_iters 2049 with i: UInt64 = 0u64
+            if i >= pn then
+                break true
+            end
+            if s.byte_at(start + i).unwrap_or(0u8) != pat.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn has_substr_at_4k(s: Utf8<0, 4096>, pos: UInt64, pat: Utf8<0, 2048>) -> Bool
+    let pn: UInt64 = pat.byte_len()
+    if pos + pn > s.byte_len() then
+        false
+    else
+        repeat max_iters 2049 with i: UInt64 = 0u64
+            if i >= pn then
+                break true
+            end
+            if s.byte_at(pos + i).unwrap_or(0u8) != pat.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn slice_in_members(s: Utf8<0, 4096>, start: UInt64, stop: UInt64, members: Seq<Utf8<0, 2048>, 0, 512>) -> Bool
+    let m: UInt64 = members.len()
+    repeat max_iters 513 with idx: UInt64 = 0u64
+        if idx >= m then
+            break false
+        end
+        let pat: Utf8<0, 2048> = members.get(idx).unwrap_or("")
+        if slice_eq_4k_2k(s, start, stop, pat) then
+            break true
+        end
+        let next_idx: UInt64 = idx + 1u64
+        continue(next_idx)
+    end
+end
+
+pure fn eval_any_in(s: Utf8<0, 4096>, members: Seq<Utf8<0, 2048>, 0, 512>) -> Bool
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 4097 with p: UInt64 = 0u64
+        if p >= n then
+            break false
+        end
+        let ws: UInt64 = repeat max_iters 4097 with k: UInt64 = p
+            if k >= n || s.byte_at(k).unwrap_or(0u8) != 32u8 then
+                break k
+            end
+            let nk: UInt64 = k + 1u64
+            continue(nk)
+        end
+        if ws >= n then
+            break false
+        end
+        let we: UInt64 = repeat max_iters 4097 with k: UInt64 = ws + 1u64
+            if k >= n || s.byte_at(k).unwrap_or(0u8) == 32u8 then
+                break k
+            end
+            let nk: UInt64 = k + 1u64
+            continue(nk)
+        end
+        if slice_in_members(s, ws, we, members) then
+            break true
+        end
+        let next_p: UInt64 = we + 1u64
+        continue(next_p)
+    end
+end
+
+pure fn eval_all_in(s: Utf8<0, 4096>, members: Seq<Utf8<0, 2048>, 0, 512>) -> Bool
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 4097 with p: UInt64 = 0u64, found: Bool = false
+        if p >= n then
+            break found
+        end
+        let ws: UInt64 = repeat max_iters 4097 with k: UInt64 = p
+            if k >= n || s.byte_at(k).unwrap_or(0u8) != 32u8 then
+                break k
+            end
+            let nk: UInt64 = k + 1u64
+            continue(nk)
+        end
+        if ws >= n then
+            break found
+        end
+        let we: UInt64 = repeat max_iters 4097 with k: UInt64 = ws + 1u64
+            if k >= n || s.byte_at(k).unwrap_or(0u8) == 32u8 then
+                break k
+            end
+            let nk: UInt64 = k + 1u64
+            continue(nk)
+        end
+        if !slice_in_members(s, ws, we, members) then
+            break false
+        end
+        let next_p: UInt64 = we + 1u64
+        continue(next_p, true)
+    end
+end
+
+export pure fn eval_set_str(op: SetTestOp, s: Utf8<0, 4096>, members: Seq<Utf8<0, 2048>, 0, 512>) -> Bool
+    let sn: UInt64 = s.byte_len()
+    let mn: UInt64 = members.len()
+    match op
+        SetIn -> slice_in_members(s, 0u64, sn, members)
+        SetAnyIn -> eval_any_in(s, members)
+        SetAllIn -> eval_all_in(s, members)
+        SetNoneIn -> !eval_any_in(s, members)
+        SetStarts -> repeat max_iters 513 with idx: UInt64 = 0u64
+            if idx >= mn then
+                break false
+            end
+            let pat: Utf8<0, 2048> = members.get(idx).unwrap_or("")
+            if has_substr_at_4k(s, 0u64, pat) then
+                break true
+            end
+            let ni: UInt64 = idx + 1u64
+            continue(ni)
+        end
+        SetEnds -> repeat max_iters 513 with idx: UInt64 = 0u64
+            if idx >= mn then
+                break false
+            end
+            let pat: Utf8<0, 2048> = members.get(idx).unwrap_or("")
+            let pn: UInt64 = pat.byte_len()
+            if pn <= sn && has_substr_at_4k(s, sn - pn, pat) then
+                break true
+            end
+            let ni: UInt64 = idx + 1u64
+            continue(ni)
+        end
+        SetContains -> repeat max_iters 513 with idx: UInt64 = 0u64
+            if idx >= mn then
+                break false
+            end
+            let pat: Utf8<0, 2048> = members.get(idx).unwrap_or("")
+            let pn: UInt64 = pat.byte_len()
+            let hit: Bool = if pn == 0u64 then
+                true
+            else
+                if pn > sn then
+                    false
+                else
+                    repeat max_iters 4097 with pos: UInt64 = 0u64
+                        if pos + pn > sn then
+                            break false
+                        end
+                        if has_substr_at_4k(s, pos, pat) then
+                            break true
+                        end
+                        let np: UInt64 = pos + 1u64
+                        continue(np)
+                    end
+                end
+            end
+            if hit then
+                break true
+            end
+            let ni: UInt64 = idx + 1u64
+            continue(ni)
+        end
+    end
+end
+
+export pure fn eval_lit_cmp(op: CmpOpKind, l: FlatLit, r: FlatLit, raw_eq: Bool) -> KnownBoolResult
+    if !l.is_lit || !r.is_lit then
+        KnownBoolResult { known: false, val: false }
+    else
+        if l.is_num && r.is_num then
+            let v: Bool = match op
+                CmpEq -> l.num_val == r.num_val
+                CmpNe -> l.num_val != r.num_val
+                CmpLt -> l.num_val < r.num_val
+                CmpLe -> l.num_val <= r.num_val
+                CmpGt -> l.num_val > r.num_val
+                CmpGe -> l.num_val >= r.num_val
+            end
+            KnownBoolResult { known: true, val: v }
+        else
+            let is_eq_op: Bool = match op
+                CmpEq -> true
+                CmpNe -> true
+                _ -> false
+            end
+            let want_eq: Bool = match op
+                CmpEq -> true
+                _ -> false
+            end
+            if !is_eq_op then
+                KnownBoolResult { known: false, val: false }
+            else
+                if l.is_bool && r.is_bool then
+                    KnownBoolResult { known: true, val: (l.bool_val == r.bool_val) == want_eq }
+                else
+                    if l.is_str && r.is_str then
+                        let eq: Bool = bytes_cmp_8k(l.str_bytes, r.str_bytes) == 0i8
+                        KnownBoolResult { known: true, val: eq == want_eq }
+                    else
+                        KnownBoolResult { known: true, val: raw_eq == want_eq }
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn empty_lit() -> FlatLit
+    FlatLit {
+        is_lit: false, is_num: false, num_val: 0u64,
+        is_str: false, str_bytes: empty_u8_8k(), is_bool: false, bool_val: false,
+        vkind: 0u8, raw_eq_tag: 0u64, raw_empty: false
+    }
+end
+
+pure fn make_num_lit(vk: UInt8, n: UInt64) -> FlatLit
+    FlatLit {
+        is_lit: true, is_num: true, num_val: n,
+        is_str: false, str_bytes: empty_u8_8k(), is_bool: false, bool_val: false,
+        vkind: vk, raw_eq_tag: 0u64, raw_empty: false
+    }
+end
+
+pure fn make_str_lit(bs: Seq<UInt8, 0, 8192>) -> FlatLit
+    FlatLit {
+        is_lit: true, is_num: false, num_val: 0u64,
+        is_str: true, str_bytes: bs, is_bool: false, bool_val: false,
+        vkind: 6u8, raw_eq_tag: 0u64, raw_empty: false
+    }
+end
+
+pure fn make_empty_untagged_lit(vk: UInt8) -> FlatLit
+    FlatLit {
+        is_lit: true, is_num: false, num_val: 0u64,
+        is_str: false, str_bytes: empty_u8_8k(), is_bool: false, bool_val: false,
+        vkind: vk, raw_eq_tag: 0u64, raw_empty: true
+    }
+end
+
+pure fn is_lit_empty_val(lit: FlatLit) -> KnownBoolResult
+    if !lit.is_lit then
+        KnownBoolResult { known: false, val: false }
+    else
+        if lit.is_num || lit.is_bool then
+            KnownBoolResult { known: true, val: false }
+        else
+            if lit.is_str then
+                KnownBoolResult { known: true, val: lit.str_bytes.len() == 0u64 }
+            else
+                KnownBoolResult { known: true, val: lit.raw_empty }
+            end
+        end
+    end
+end
+
+pure fn lit_rep(lit: FlatLit) -> GoRepKind
+    if lit.is_num then
+        RepUint64
+    else
+        if lit.is_str then
+            RepString
+        else
+            if lit.is_bool then
+                RepBool
+            else
+                RepSlice
+            end
+        end
+    end
+end
+
+pure fn same_rep(a: GoRepKind, b: GoRepKind) -> Bool
+    match a
+        RepSlice -> match b
+            RepSlice -> true
+            _ -> false
+        end
+        RepUint64 -> match b
+            RepUint64 -> true
+            _ -> false
+        end
+        RepString -> match b
+            RepString -> true
+            _ -> false
+        end
+        RepBool -> match b
+            RepBool -> true
+            _ -> false
+        end
+    end
+end
+
+pure fn def_fold_out() -> FlatFoldOut
+    FlatFoldOut {
+        is_lit: false, lit: empty_lit(), is_pure: false, is_safe_u64: false,
+        rep: RepSlice, replace_with: -1i32, replace_vkind: 0u8, replace_keep_vkind: false,
+        prefer_drop_cond: false, kept_args: empty_i32_64(), best_winner_idx: -1i32,
+        cond_known: false, cond_val: false, cond_simplify_to: -1i32
+    }
+end
+
+pure fn get_out(outs: Seq<FlatFoldOut, 0, 512>, idx: Int32) -> FlatFoldOut
+    if idx < 0i32 || (idx as UInt64) >= outs.len() then
+        def_fold_out()
+    else
+        outs.get(idx as UInt64).unwrap_or(def_fold_out())
+    end
+end
+
+pure fn common_arg_rep(outs: Seq<FlatFoldOut, 0, 512>, indices: Seq<Int32, 0, 64>) -> GoRepKind
+    let n: UInt64 = indices.len()
+    if n == 0u64 then
+        RepSlice
+    else
+        let first: GoRepKind = get_out(outs, indices.get(0u64).unwrap_or(-1i32)).rep
+        if same_rep(first, RepSlice) then
+            RepSlice
+        else
+            repeat max_iters 65 with i: UInt64 = 1u64
+                if i >= n then
+                    break first
+                end
+                let r: GoRepKind = get_out(outs, indices.get(i).unwrap_or(-1i32)).rep
+                if !same_rep(r, first) then
+                    break RepSlice
+                end
+                let ni: UInt64 = i + 1u64
+                continue(ni)
+            end
+        end
+    end
+end
+
+pure fn all_args_pure(outs: Seq<FlatFoldOut, 0, 512>, indices: Seq<Int32, 0, 64>) -> Bool
+    let n: UInt64 = indices.len()
+    repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= n then
+            break true
+        end
+        if !get_out(outs, indices.get(i).unwrap_or(-1i32)).is_pure then
+            break false
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+end
+
+pure fn empty_rep_16() -> Seq<GoRepKind, 0, 16>
+    let s: Seq<GoRepKind, 0, 16> = [; cap 16]
+    s
+end
+
+pure fn overload_matches(ov_reps: Seq<GoRepKind, 0, 16>, item_args: Seq<Int32, 0, 64>, outs: Seq<FlatFoldOut, 0, 512>) -> Bool
+    let n: UInt64 = item_args.len()
+    if ov_reps.len() != n then
+        false
+    else
+        repeat max_iters 17 with j: UInt64 = 0u64
+            if j >= n then
+                break true
+            end
+            let want: GoRepKind = ov_reps.get(j).unwrap_or(RepSlice)
+            let got: GoRepKind = get_out(outs, item_args.get(j).unwrap_or(-1i32)).rep
+            if !same_rep(want, got) then
+                break false
+            end
+            let nj: UInt64 = j + 1u64
+            continue(nj)
+        end
+    end
+end
+
+pure fn match_call_ret_rep(item: FlatFoldItem, outs: Seq<FlatFoldOut, 0, 512>) -> GoRepKind
+    let m: UInt64 = item.call_overloads.len()
+    repeat max_iters 17 with i: UInt64 = 0u64
+        if i >= m then
+            break item.call_def_rep
+        end
+        let ov: CallOverload = item.call_overloads.get(i).unwrap_or(CallOverload { reps: empty_rep_16(), ret_rep: RepSlice })
+        if overload_matches(ov.reps, item.args, outs) then
+            break ov.ret_rep
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+end
+
+pure fn out_from_child(outs: Seq<FlatFoldOut, 0, 512>, idx: Int32, vk: UInt8) -> FlatFoldOut
+    let c: FlatFoldOut = get_out(outs, idx)
+    FlatFoldOut {
+        ..def_fold_out(),
+        is_lit: c.is_lit,
+        lit: FlatLit { ..c.lit, vkind: vk },
+        is_pure: c.is_pure,
+        is_safe_u64: c.is_safe_u64,
+        rep: c.rep,
+        replace_with: idx,
+        replace_vkind: vk
+    }
+end
+
+pure fn fold_bin_item(item: FlatFoldItem, outs: Seq<FlatFoldOut, 0, 512>) -> FlatFoldOut
+    let lo: FlatFoldOut = get_out(outs, item.left)
+    let ro: FlatFoldOut = get_out(outs, item.right)
+    if lo.is_lit && lo.lit.is_num && ro.is_lit && ro.lit.is_num then
+        let ar: ArithResult = eval_binary_arith(item.arith_op, lo.lit.num_val, ro.lit.num_val)
+        if ar.ok then
+            let nl: FlatLit = make_num_lit(item.vkind, ar.val)
+            FlatFoldOut { ..def_fold_out(), is_lit: true, lit: nl, is_pure: true, is_safe_u64: true, rep: RepUint64 }
+        else
+            FlatFoldOut { ..def_fold_out(), is_safe_u64: true, rep: RepUint64 }
+        end
+    else
+        let r_zero: Bool = ro.is_lit && ro.lit.is_num && ro.lit.num_val == 0u64
+        let l_zero: Bool = lo.is_lit && lo.lit.is_num && lo.lit.num_val == 0u64
+        let r_one: Bool = ro.is_lit && ro.lit.is_num && ro.lit.num_val == 1u64
+        let l_one: Bool = lo.is_lit && lo.lit.is_num && lo.lit.num_val == 1u64
+        let l_100: Bool = lo.is_lit && lo.lit.is_num && lo.lit.num_val == 100u64
+        let fold_zero: FlatFoldOut = FlatFoldOut { ..def_fold_out(), is_lit: true, lit: make_num_lit(item.vkind, 0u64), is_pure: true, is_safe_u64: true, rep: RepUint64 }
+        let base_out: FlatFoldOut = FlatFoldOut { ..def_fold_out(), is_safe_u64: true, rep: RepUint64 }
+        match item.arith_op
+            ArithPlus -> if r_zero && lo.is_safe_u64 then
+                out_from_child(outs, item.left, item.vkind)
+            else
+                if l_zero && ro.is_safe_u64 then
+                    out_from_child(outs, item.right, item.vkind)
+                else
+                    base_out
+                end
+            end
+            ArithMinus -> if r_zero && lo.is_safe_u64 then
+                out_from_child(outs, item.left, item.vkind)
+            else
+                base_out
+            end
+            ArithTimes -> if lo.is_safe_u64 && r_one then
+                out_from_child(outs, item.left, item.vkind)
+            else
+                if lo.is_safe_u64 && r_zero && lo.is_pure then
+                    fold_zero
+                else
+                    if ro.is_safe_u64 && l_one then
+                        out_from_child(outs, item.right, item.vkind)
+                    else
+                        if ro.is_safe_u64 && l_zero && ro.is_pure then
+                            fold_zero
+                        else
+                            base_out
+                        end
+                    end
+                end
+            end
+            ArithDiv -> if r_one && lo.is_safe_u64 then
+                out_from_child(outs, item.left, item.vkind)
+            else
+                base_out
+            end
+            ArithPercent -> if lo.is_safe_u64 && lo.is_pure && r_zero then
+                fold_zero
+            else
+                if ro.is_safe_u64 && l_100 then
+                    out_from_child(outs, item.right, item.vkind)
+                else
+                    if ro.is_safe_u64 && ro.is_pure && l_zero then
+                        fold_zero
+                    else
+                        base_out
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn fold_minmax_item(item: FlatFoldItem, outs: Seq<FlatFoldOut, 0, 512>) -> FlatFoldOut
+    let n: UInt64 = item.args.len()
+    let all_num: Bool = repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= n then
+            break n > 0u64
+        end
+        let ao: FlatFoldOut = get_out(outs, item.args.get(i).unwrap_or(-1i32))
+        if !ao.is_lit || !ao.lit.is_num then
+            break false
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+    if all_num then
+        let init_v: UInt64 = get_out(outs, item.args.get(0u64).unwrap_or(-1i32)).lit.num_val
+        let best: UInt64 = repeat max_iters 65 with i: UInt64 = 1u64, cur: UInt64 = init_v
+            if i >= n then
+                break cur
+            end
+            let v: UInt64 = get_out(outs, item.args.get(i).unwrap_or(-1i32)).lit.num_val
+            let better: Bool = (item.is_max && v > cur) || (!item.is_max && v < cur)
+            let next_cur: UInt64 = if better then v else cur end
+            let ni: UInt64 = i + 1u64
+            continue(ni, next_cur)
+        end
+        FlatFoldOut { ..def_fold_out(), is_lit: true, lit: make_num_lit(item.vkind, best), is_pure: true, is_safe_u64: true, rep: RepUint64 }
+    else
+        let pure_ok: Bool = repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= n then
+                break true
+            end
+            let ao: FlatFoldOut = get_out(outs, item.args.get(i).unwrap_or(-1i32))
+            if !ao.is_safe_u64 || !ao.is_pure then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+        FlatFoldOut { ..def_fold_out(), is_pure: pure_ok, is_safe_u64: true, rep: RepUint64 }
+    end
+end
+
+pure fn fold_prefer_item(item: FlatFoldItem, outs: Seq<FlatFoldOut, 0, 512>) -> FlatFoldOut
+    if item.prefer_has_cond then
+        let co: FlatFoldOut = get_out(outs, item.prefer_cond)
+        let a0_idx: Int32 = item.args.get(0u64).unwrap_or(-1i32)
+        let a1_idx: Int32 = item.args.get(1u64).unwrap_or(-1i32)
+        let a0: FlatFoldOut = get_out(outs, a0_idx)
+        let a1: FlatFoldOut = get_out(outs, a1_idx)
+        if co.cond_known then
+            let take_first: Bool = co.cond_val != item.prefer_unless
+            if !take_first then
+                let ko: FlatFoldOut = get_out(outs, a1_idx)
+                FlatFoldOut { ..def_fold_out(), is_lit: ko.is_lit, lit: ko.lit, is_pure: ko.is_pure, is_safe_u64: ko.is_safe_u64, rep: ko.rep, replace_with: a1_idx, replace_keep_vkind: true }
+            else
+                let emp: KnownBoolResult = is_lit_empty_val(a0.lit)
+                if emp.known then
+                    let pick: Int32 = if emp.val then a1_idx else a0_idx end
+                    let ko: FlatFoldOut = get_out(outs, pick)
+                    FlatFoldOut { ..def_fold_out(), is_lit: ko.is_lit, lit: ko.lit, is_pure: ko.is_pure, is_safe_u64: ko.is_safe_u64, rep: ko.rep, replace_with: pick, replace_keep_vkind: true }
+                else
+                    let pair_seq: Seq<Int32, 0, 64> = append_i32_64(append_i32_64(empty_i32_64(), a0_idx), a1_idx)
+                    let rep: GoRepKind = common_arg_rep(outs, pair_seq)
+                    FlatFoldOut { ..def_fold_out(), is_pure: a0.is_pure && a1.is_pure, is_safe_u64: same_rep(rep, RepUint64), rep: rep, prefer_drop_cond: true, kept_args: pair_seq }
+                end
+            end
+        else
+            let pair_seq: Seq<Int32, 0, 64> = append_i32_64(append_i32_64(empty_i32_64(), a0_idx), a1_idx)
+            let rep: GoRepKind = common_arg_rep(outs, pair_seq)
+            FlatFoldOut { ..def_fold_out(), is_pure: co.is_pure && a0.is_pure && a1.is_pure, is_safe_u64: same_rep(rep, RepUint64), rep: rep, kept_args: pair_seq }
+        end
+    else
+        let n: UInt64 = item.args.len()
+        let ei32: Seq<Int32, 0, 64> = empty_i32_64()
+        let kept: Seq<Int32, 0, 64> = repeat max_iters 65 with i: UInt64 = 0u64, acc: Seq<Int32, 0, 64> = ei32
+            if i >= n then
+                break acc
+            end
+            let a_idx: Int32 = item.args.get(i).unwrap_or(-1i32)
+            let ao: FlatFoldOut = get_out(outs, a_idx)
+            let emp: KnownBoolResult = is_lit_empty_val(ao.lit)
+            if emp.known && emp.val then
+                let ni: UInt64 = i + 1u64
+                continue(ni, acc)
+            end
+            let nacc: Seq<Int32, 0, 64> = append_i32_64(acc, a_idx)
+            if emp.known && !emp.val then
+                break nacc
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni, nacc)
+        end
+        if kept.len() == 0u64 then
+            let emp_lit: FlatLit = if item.vkind == 6u8 then
+                FlatLit { ..empty_lit(), is_lit: true, is_str: true, vkind: 6u8 }
+            else
+                make_empty_untagged_lit(item.vkind)
+            end
+            let erep: GoRepKind = lit_rep(emp_lit)
+            FlatFoldOut { ..def_fold_out(), is_lit: true, lit: emp_lit, is_pure: true, is_safe_u64: same_rep(erep, RepUint64), rep: erep }
+        else
+            if kept.len() == 1u64 then
+                let pick: Int32 = kept.get(0u64).unwrap_or(-1i32)
+                let ko: FlatFoldOut = get_out(outs, pick)
+                FlatFoldOut { ..def_fold_out(), is_lit: ko.is_lit, lit: ko.lit, is_pure: ko.is_pure, is_safe_u64: ko.is_safe_u64, rep: ko.rep, replace_with: pick, replace_keep_vkind: true }
+            else
+                let rep: GoRepKind = common_arg_rep(outs, kept)
+                let pure_ok: Bool = all_args_pure(outs, kept)
+                FlatFoldOut { ..def_fold_out(), is_pure: pure_ok, is_safe_u64: same_rep(rep, RepUint64), rep: rep, kept_args: kept }
+            end
+        end
+    end
+end
+
+pure fn lex_lit_less(ck: FlatLit, best: FlatLit) -> Bool
+    if ck.is_str && best.is_str then
+        bytes_cmp_8k(ck.str_bytes, best.str_bytes) < 0i8
+    else
+        if ck.is_num && best.is_num then
+            cmp_nibble_uint64(ck.num_val, best.num_val) < 0i8
+        else
+            !ck.bool_val && best.bool_val
+        end
+    end
+end
+
+pure fn lex_kind_compat(ck: FlatLit, best: FlatLit) -> Bool
+    (ck.is_str && best.is_str) || (ck.is_num && best.is_num) || (ck.is_bool && best.is_bool)
+end
+
+pure fn fold_bestof_item(item: FlatFoldItem, outs: Seq<FlatFoldOut, 0, 512>) -> FlatFoldOut
+    let n: UInt64 = item.args.len()
+    let rep: GoRepKind = common_arg_rep(outs, item.args)
+    let all_lits: Bool = n > 0u64 && item.scores.len() == n && repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= n then
+            break true
+        end
+        let co: FlatFoldOut = get_out(outs, item.args.get(i).unwrap_or(-1i32))
+        let so: FlatFoldOut = get_out(outs, item.scores.get(i).unwrap_or(-1i32))
+        if !co.is_lit || !so.is_lit || !so.lit.is_num then
+            break false
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+    let is_lex: Bool = match item.tiebreak
+        TieLexical -> true
+        _ -> false
+    end
+    let is_last: Bool = match item.tiebreak
+        TieLast -> true
+        _ -> false
+    end
+    let is_fail: Bool = match item.tiebreak
+        TieFail -> true
+        _ -> false
+    end
+    if !all_lits then
+        FlatFoldOut { ..def_fold_out(), rep: rep }
+    else
+        let c0: FlatLit = get_out(outs, item.args.get(0u64).unwrap_or(-1i32)).lit
+        let s0: UInt64 = get_out(outs, item.scores.get(0u64).unwrap_or(-1i32)).lit.num_val
+        let init_can_lex: Bool = !is_lex || ((c0.is_str || c0.is_num || c0.is_bool) && c0.vkind != 0u8)
+        let win_idx: Int32 = if !init_can_lex then
+            -1i32
+        else
+            repeat max_iters 65 with k: UInt64 = 1u64, best_i: UInt64 = 0u64, best_c: FlatLit = c0, best_s: UInt64 = s0, tied: Bool = false
+                if k >= n then
+                    break if tied then -1i32 else best_i as Int32 end
+                end
+                let ck: FlatLit = get_out(outs, item.args.get(k).unwrap_or(-1i32)).lit
+                let sk: UInt64 = get_out(outs, item.scores.get(k).unwrap_or(-1i32)).lit.num_val
+                let better: Bool = (item.is_lowest && sk < best_s) || (!item.is_lowest && sk > best_s)
+                let nk: UInt64 = k + 1u64
+                if better then
+                    continue(nk, k, ck, sk, false)
+                end
+                if sk == best_s then
+                    if is_last then
+                        continue(nk, k, ck, best_s, tied)
+                    end
+                    if is_fail then
+                        continue(nk, best_i, best_c, best_s, true)
+                    end
+                    if is_lex then
+                        if !lex_kind_compat(ck, best_c) then
+                            break -1i32
+                        end
+                        if lex_lit_less(ck, best_c) then
+                            continue(nk, k, ck, best_s, tied)
+                        end
+                    end
+                end
+                continue(nk, best_i, best_c, best_s, tied)
+            end
+        end
+        if win_idx >= 0i32 then
+            let pick: Int32 = item.args.get(win_idx as UInt64).unwrap_or(-1i32)
+            let ko: FlatFoldOut = get_out(outs, pick)
+            FlatFoldOut { ..def_fold_out(), is_lit: ko.is_lit, lit: ko.lit, is_pure: ko.is_pure, is_safe_u64: ko.is_safe_u64, rep: ko.rep, replace_with: pick, replace_keep_vkind: true, best_winner_idx: win_idx }
+        else
+            FlatFoldOut { ..def_fold_out(), rep: rep }
+        end
+    end
+end
+
+pure fn fold_cond_cmp_item(item: FlatFoldItem, outs: Seq<FlatFoldOut, 0, 512>) -> FlatFoldOut
+    let lo: FlatFoldOut = get_out(outs, item.left)
+    let ro: FlatFoldOut = get_out(outs, item.right)
+    let eq_or_ne: Bool = match item.cmp_op
+        CmpEq -> true
+        CmpNe -> true
+        _ -> false
+    end
+    let pure_ok: Bool = lo.is_pure && ro.is_pure && (eq_or_ne || (same_rep(lo.rep, RepUint64) && same_rep(ro.rep, RepUint64)))
+    let lres: KnownBoolResult = eval_lit_cmp(item.cmp_op, lo.lit, ro.lit, item.cmp_raw_eq)
+    if lres.known then
+        FlatFoldOut { ..def_fold_out(), is_pure: pure_ok, cond_known: true, cond_val: lres.val }
+    else
+        let max_u64: UInt64 = 18446744073709551615u64
+        if same_rep(lo.rep, RepUint64) && ro.is_lit && ro.lit.is_num && lo.is_pure then
+            let r_ge0: Bool = ro.lit.num_val == 0u64 && match item.cmp_op
+                CmpGe -> true
+                _ -> false
+            end
+            let r_lt0: Bool = ro.lit.num_val == 0u64 && match item.cmp_op
+                CmpLt -> true
+                _ -> false
+            end
+            let r_lem: Bool = ro.lit.num_val == max_u64 && match item.cmp_op
+                CmpLe -> true
+                _ -> false
+            end
+            let r_gtm: Bool = ro.lit.num_val == max_u64 && match item.cmp_op
+                CmpGt -> true
+                _ -> false
+            end
+            if r_ge0 || r_lem then
+                FlatFoldOut { ..def_fold_out(), is_pure: pure_ok, cond_known: true, cond_val: true }
+            else
+                if r_lt0 || r_gtm then
+                    FlatFoldOut { ..def_fold_out(), is_pure: pure_ok, cond_known: true, cond_val: false }
+                else
+                    FlatFoldOut { ..def_fold_out(), is_pure: pure_ok }
+                end
+            end
+        else
+            if same_rep(ro.rep, RepUint64) && lo.is_lit && lo.lit.is_num && ro.is_pure then
+                let l_le0: Bool = lo.lit.num_val == 0u64 && match item.cmp_op
+                    CmpLe -> true
+                    _ -> false
+                end
+                let l_gt0: Bool = lo.lit.num_val == 0u64 && match item.cmp_op
+                    CmpGt -> true
+                    _ -> false
+                end
+                let l_gem: Bool = lo.lit.num_val == max_u64 && match item.cmp_op
+                    CmpGe -> true
+                    _ -> false
+                end
+                let l_ltm: Bool = lo.lit.num_val == max_u64 && match item.cmp_op
+                    CmpLt -> true
+                    _ -> false
+                end
+                if l_le0 || l_gem then
+                    FlatFoldOut { ..def_fold_out(), is_pure: pure_ok, cond_known: true, cond_val: true }
+                else
+                    if l_gt0 || l_ltm then
+                        FlatFoldOut { ..def_fold_out(), is_pure: pure_ok, cond_known: true, cond_val: false }
+                    else
+                        FlatFoldOut { ..def_fold_out(), is_pure: pure_ok }
+                    end
+                end
+            else
+                FlatFoldOut { ..def_fold_out(), is_pure: pure_ok }
+            end
+        end
+    end
+end
+
+pure fn fold_one_item(item: FlatFoldItem, outs: Seq<FlatFoldOut, 0, 512>) -> FlatFoldOut
+    match item.kind
+        ItemLit -> do
+            let r: GoRepKind = lit_rep(item.lit)
+            FlatFoldOut { ..def_fold_out(), is_lit: true, lit: item.lit, is_pure: true, is_safe_u64: same_rep(r, RepUint64), rep: r }
+        end
+        ItemIdent -> if item.ident_has_const then
+            let r: GoRepKind = lit_rep(item.ident_const)
+            FlatFoldOut { ..def_fold_out(), is_lit: true, lit: item.ident_const, is_pure: true, is_safe_u64: same_rep(r, RepUint64), rep: r }
+        else
+            FlatFoldOut { ..def_fold_out(), is_pure: true, is_safe_u64: item.ident_safe_u64, rep: item.ident_var_rep }
+        end
+        ItemBin -> fold_bin_item(item, outs)
+        ItemMinMax -> fold_minmax_item(item, outs)
+        ItemFirstOf -> do
+            let lo: FlatFoldOut = get_out(outs, item.left)
+            if lo.is_lit && lo.lit.is_str then
+                FlatFoldOut { ..def_fold_out(), is_lit: true, lit: make_str_lit(first_of_seq8k(lo.lit.str_bytes)), is_pure: true, rep: RepString }
+            else
+                FlatFoldOut { ..def_fold_out(), is_pure: same_rep(lo.rep, RepString) && lo.is_pure, rep: RepString }
+            end
+        end
+        ItemAfter -> do
+            let lo: FlatFoldOut = get_out(outs, item.left)
+            if lo.is_lit && lo.lit.is_str then
+                FlatFoldOut { ..def_fold_out(), is_lit: true, lit: make_str_lit(after_seq8k(lo.lit.str_bytes)), is_pure: true, rep: RepString }
+            else
+                FlatFoldOut { ..def_fold_out(), is_pure: same_rep(lo.rep, RepString) && lo.is_pure, rep: RepString }
+            end
+        end
+        ItemLower -> do
+            let lo: FlatFoldOut = get_out(outs, item.left)
+            if lo.is_lit && lo.lit.is_str then
+                FlatFoldOut { ..def_fold_out(), is_lit: true, lit: make_str_lit(lower_seq8k(lo.lit.str_bytes)), is_pure: true, rep: RepString }
+            else
+                FlatFoldOut { ..def_fold_out(), is_pure: same_rep(lo.rep, RepString) && lo.is_pure, rep: RepString }
+            end
+        end
+        ItemTrim -> do
+            let lo: FlatFoldOut = get_out(outs, item.left)
+            if lo.is_lit && lo.lit.is_str then
+                FlatFoldOut { ..def_fold_out(), is_lit: true, lit: make_str_lit(trim_seq8k(lo.lit.str_bytes)), is_pure: true, rep: RepString }
+            else
+                FlatFoldOut { ..def_fold_out(), is_pure: same_rep(lo.rep, RepString) && lo.is_pure, rep: RepString }
+            end
+        end
+        ItemCountOf -> do
+            let lo: FlatFoldOut = get_out(outs, item.left)
+            if lo.is_lit && lo.lit.is_str then
+                FlatFoldOut { ..def_fold_out(), is_lit: true, lit: make_num_lit(1u8, count_of_seq8k(lo.lit.str_bytes)), is_pure: true, is_safe_u64: true, rep: RepUint64 }
+            else
+                FlatFoldOut { ..def_fold_out(), is_pure: same_rep(lo.rep, RepString) && lo.is_pure, is_safe_u64: true, rep: RepUint64 }
+            end
+        end
+        ItemCountTally -> FlatFoldOut { ..def_fold_out(), is_safe_u64: true, rep: RepUint64 }
+        ItemPrefer -> fold_prefer_item(item, outs)
+        ItemBestOf -> fold_bestof_item(item, outs)
+        ItemCall -> do
+            let r: GoRepKind = match_call_ret_rep(item, outs)
+            FlatFoldOut { ..def_fold_out(), is_safe_u64: same_rep(r, RepUint64), rep: r }
+        end
+        ItemCondEmpty -> do
+            let lo: FlatFoldOut = get_out(outs, item.left)
+            let emp: KnownBoolResult = is_lit_empty_val(lo.lit)
+            if emp.known then
+                FlatFoldOut { ..def_fold_out(), is_pure: lo.is_pure, cond_known: true, cond_val: emp.val }
+            else
+                if (same_rep(lo.rep, RepUint64) || same_rep(lo.rep, RepBool)) && lo.is_pure then
+                    FlatFoldOut { ..def_fold_out(), is_pure: true, cond_known: true, cond_val: false }
+                else
+                    FlatFoldOut { ..def_fold_out(), is_pure: lo.is_pure }
+                end
+            end
+        end
+        ItemCondCmp -> fold_cond_cmp_item(item, outs)
+        ItemCondBetween -> do
+            let fl: FlatFoldOut = get_out(outs, item.left)
+            let flo: FlatFoldOut = get_out(outs, item.lo)
+            let fhi: FlatFoldOut = get_out(outs, item.hi)
+            if fl.is_lit && fl.lit.is_num && flo.is_lit && flo.lit.is_num && fhi.is_lit && fhi.lit.is_num && flo.lit.num_val <= fhi.lit.num_val then
+                FlatFoldOut { ..def_fold_out(), cond_known: true, cond_val: fl.lit.num_val >= flo.lit.num_val && fl.lit.num_val <= fhi.lit.num_val }
+            else
+                def_fold_out()
+            end
+        end
+        ItemCondSet -> do
+            let fl: FlatFoldOut = get_out(outs, item.left)
+            FlatFoldOut { ..def_fold_out(), is_pure: same_rep(fl.rep, RepString) && fl.is_pure, cond_known: item.set_known, cond_val: item.set_val }
+        end
+        ItemCondVote -> def_fold_out()
+        ItemCondNot -> do
+            let ao: FlatFoldOut = get_out(outs, item.a)
+            if ao.cond_known then
+                FlatFoldOut { ..def_fold_out(), is_pure: ao.is_pure, cond_known: true, cond_val: !ao.cond_val }
+            else
+                FlatFoldOut { ..def_fold_out(), is_pure: ao.is_pure }
+            end
+        end
+        ItemCondAnd -> do
+            let ao: FlatFoldOut = get_out(outs, item.a)
+            let bo: FlatFoldOut = get_out(outs, item.b)
+            let p: Bool = ao.is_pure && bo.is_pure
+            if ao.cond_known then
+                if !ao.cond_val then
+                    FlatFoldOut { ..def_fold_out(), is_pure: p, cond_known: true, cond_val: false }
+                else
+                    FlatFoldOut { ..def_fold_out(), is_pure: p, cond_known: bo.cond_known, cond_val: bo.cond_val, cond_simplify_to: item.b }
+                end
+            else
+                if bo.cond_known then
+                    if bo.cond_val then
+                        FlatFoldOut { ..def_fold_out(), is_pure: p, cond_simplify_to: item.a }
+                    else
+                        if ao.is_pure then
+                            FlatFoldOut { ..def_fold_out(), is_pure: p, cond_known: true, cond_val: false }
+                        else
+                            FlatFoldOut { ..def_fold_out(), is_pure: p }
+                        end
+                    end
+                else
+                    FlatFoldOut { ..def_fold_out(), is_pure: p }
+                end
+            end
+        end
+        ItemCondOr -> do
+            let ao: FlatFoldOut = get_out(outs, item.a)
+            let bo: FlatFoldOut = get_out(outs, item.b)
+            let p: Bool = ao.is_pure && bo.is_pure
+            if ao.cond_known then
+                if ao.cond_val then
+                    FlatFoldOut { ..def_fold_out(), is_pure: p, cond_known: true, cond_val: true }
+                else
+                    FlatFoldOut { ..def_fold_out(), is_pure: p, cond_known: bo.cond_known, cond_val: bo.cond_val, cond_simplify_to: item.b }
+                end
+            else
+                if bo.cond_known then
+                    if !bo.cond_val then
+                        FlatFoldOut { ..def_fold_out(), is_pure: p, cond_simplify_to: item.a }
+                    else
+                        if ao.is_pure then
+                            FlatFoldOut { ..def_fold_out(), is_pure: p, cond_known: true, cond_val: true }
+                        else
+                            FlatFoldOut { ..def_fold_out(), is_pure: p }
+                        end
+                    end
+                else
+                    FlatFoldOut { ..def_fold_out(), is_pure: p }
+                end
+            end
+        end
+    end
+end
+
+export pure fn fold_all(items: Seq<FlatFoldItem, 0, 512>) -> Seq<FlatFoldOut, 0, 512>
+    let n: UInt64 = items.len()
+    let def_item: FlatFoldItem = FlatFoldItem {
+        kind: ItemLit, vkind: 0u8, arith_op: ArithPlus, cmp_op: CmpEq,
+        is_max: false, is_lowest: false, tiebreak: TieFirst, lit: empty_lit(),
+        ident_has_const: false, ident_const: empty_lit(), ident_var_rep: RepSlice,
+        ident_safe_u64: false, call_def_rep: RepSlice, call_overloads: empty_call_ov_16(),
+        prefer_has_cond: false, prefer_unless: false, prefer_cond: -1i32,
+        left: -1i32, right: -1i32, lo: -1i32, hi: -1i32, a: -1i32, b: -1i32,
+        args: empty_i32_64(), scores: empty_i32_64(), cmp_raw_eq: false, set_known: false, set_val: false
+    }
+    let eouts: Seq<FlatFoldOut, 0, 512> = empty_fold_out_512()
+    repeat max_iters 513 with i: UInt64 = 0u64, outs: Seq<FlatFoldOut, 0, 512> = eouts
+        if i >= n then
+            break outs
+        end
+        let item: FlatFoldItem = items.get(i).unwrap_or(def_item)
+        let fo: FlatFoldOut = fold_one_item(item, outs)
+        let nouts: Seq<FlatFoldOut, 0, 512> = append_fold_out(outs, fo)
+        let ni: UInt64 = i + 1u64
+        continue(ni, nouts)
+    end
+end
+
+export pure fn spec_arith_ok(a: Int64, b: Int64) -> Bool
+    let r1: ArithResult = eval_binary_arith(ArithPlus, a as UInt64, b as UInt64)
+    let r2: ArithResult = eval_binary_arith(ArithPercent, 250u64, 50u64)
+    r1.ok && r2.ok && r2.val == 125u64
+end
+
+export pure fn spec_text_ops_ok(x: Int64) -> Bool
+    let fs: SpanSlice2 = first_of_span("  hello   world ")
+    let cs: UInt64 = count_of_str("  hello   world  ! ")
+    let ts: SpanSlice2 = trim_span("  abc  ")
+    let af: Seq<UInt8, 0, 65536> = after_str_bytes("  one   two  three ")
+    let lw: Seq<UInt8, 0, 65536> = lower_str_bytes("AbC")
+    x >= 0i64 && fs.start == 2u32 && fs.stop == 7u32 && cs == 3u64 && ts.start == 2u32 && ts.stop == 5u32 && af.len() == 9u64 && lw.get(0u64).unwrap_or(0u8) == 97u8
+end
+
+export pure fn spec_nibble_ok(v: Int64) -> Bool
+    let toks: Seq<UInt16, 0, 16> = encode_uint64_tokens(v as UInt64)
+    let cmp1: Int8 = cmp_nibble_uint64(256u64, 18u64)
+    let cmp2: Int8 = cmp_nibble_uint64(16u64, 256u64)
+    toks.len() >= 1u64 && cmp1 < 0i8 && cmp2 < 0i8
+end
+
+pure fn append_mem_512(xs: Seq<Utf8<0, 2048>, 0, 512>, v: Utf8<0, 2048>) -> Seq<Utf8<0, 2048>, 0, 512>
+    let res: Result<Seq<Utf8<0, 2048>, 0, 512>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn append_fold_item_512(xs: Seq<FlatFoldItem, 0, 512>, v: FlatFoldItem) -> Seq<FlatFoldItem, 0, 512>
+    let res: Result<Seq<FlatFoldItem, 0, 512>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export pure fn spec_set_eval_ok(n: Int64) -> Bool
+    let m0: Seq<Utf8<0, 2048>, 0, 512> = [; cap 512]
+    let members: Seq<Utf8<0, 2048>, 0, 512> = append_mem_512(append_mem_512(m0, "alpha"), "beta")
+    let r_set: Bool = n >= 0i64 && eval_set_str(SetIn, "alpha", members) && eval_set_str(SetAnyIn, "gamma beta", members) && !eval_set_str(SetAllIn, "alpha gamma", members) && eval_set_str(SetAllIn, "beta alpha", members) && eval_set_str(SetContains, "zzalphazz", members)
+    r_set && spec_fold_all_ok(n)
+end
+
+export pure fn spec_fold_all_ok(n: Int64) -> Bool
+    let nv: UInt64 = if n < 0i64 then 0u64 else if n > 1000000i64 then 1000000u64 else (n as UInt64) end end
+    let base: FlatFoldItem = FlatFoldItem {
+        kind: ItemLit, vkind: 0u8, arith_op: ArithPlus, cmp_op: CmpEq,
+        is_max: false, is_lowest: false, tiebreak: TieFirst, lit: empty_lit(),
+        ident_has_const: false, ident_const: empty_lit(), ident_var_rep: RepSlice,
+        ident_safe_u64: false, call_def_rep: RepSlice, call_overloads: empty_call_ov_16(),
+        prefer_has_cond: false, prefer_unless: false, prefer_cond: -1i32,
+        left: -1i32, right: -1i32, lo: -1i32, hi: -1i32, a: -1i32, b: -1i32,
+        args: empty_i32_64(), scores: empty_i32_64(), cmp_raw_eq: false, set_known: false, set_val: false
+    }
+    let n0: FlatFoldItem = FlatFoldItem { ..base, kind: ItemLit, lit: make_num_lit(0u8, nv) }
+    let n1: FlatFoldItem = FlatFoldItem { ..base, kind: ItemLit, lit: make_num_lit(0u8, 7u64) }
+    let n2: FlatFoldItem = FlatFoldItem { ..base, kind: ItemBin, arith_op: ArithTimes, left: 0i32, right: 1i32 }
+    let n3: FlatFoldItem = FlatFoldItem { ..base, kind: ItemLit, lit: make_num_lit(0u8, nv * 7u64) }
+    let n4: FlatFoldItem = FlatFoldItem { ..base, kind: ItemCondCmp, cmp_op: CmpEq, left: 2i32, right: 3i32 }
+    let i0: Seq<FlatFoldItem, 0, 512> = [; cap 512]
+    let i1: Seq<FlatFoldItem, 0, 512> = append_fold_item_512(i0, n0)
+    let i2: Seq<FlatFoldItem, 0, 512> = append_fold_item_512(i1, n1)
+    let i3: Seq<FlatFoldItem, 0, 512> = append_fold_item_512(i2, n2)
+    let i4: Seq<FlatFoldItem, 0, 512> = append_fold_item_512(i3, n3)
+    let items: Seq<FlatFoldItem, 0, 512> = append_fold_item_512(i4, n4)
+    let outs: Seq<FlatFoldOut, 0, 512> = fold_all(items)
+    let o2: FlatFoldOut = get_out(outs, 2i32)
+    let o4: FlatFoldOut = get_out(outs, 4i32)
+    n >= 0i64 && o2.is_lit && o2.lit.num_val == nv * 7u64 && o4.cond_known && o4.cond_val
+end
+
+export pure fn eval_match_cell(cell_kind: UInt8, cell_neg: Bool, cmp_op: CmpOpKind, col_rep: GoRepKind, col_pure: Bool, col_has_lit: Bool, col_lit_empty: Bool, lit_cmp_known: Bool, lit_cmp_val: Bool, rhs_num_lit: Bool, rhs_num: UInt64, between_known: Bool, between_val: Bool, set_known: Bool, set_val: Bool) -> (Bool, Bool)
+    if cell_kind == 0u8 then
+        (true, false)
+    else
+        if cell_kind == 1u8 then
+            if col_has_lit then
+                let r: Bool = col_lit_empty != cell_neg
+                (r, !r)
+            else
+                if (col_rep == RepUint64 || col_rep == RepBool) && col_pure then
+                    let r: Bool = false != cell_neg
+                    (r, !r)
+                else
+                    (false, false)
+                end
+            end
+        else
+            if cell_kind == 2u8 then
+                if lit_cmp_known then
+                    let r: Bool = lit_cmp_val != cell_neg
+                    (r, !r)
+                else
+                    if col_rep == RepUint64 && rhs_num_lit && col_pure then
+                        if rhs_num == 0u64 then
+                            match cmp_op
+                                CmpGe -> (true != cell_neg, !(true != cell_neg))
+                                CmpLt -> (false != cell_neg, !(false != cell_neg))
+                                _ -> (false, false)
+                            end
+                        else
+                            if rhs_num == 18446744073709551615u64 then
+                                match cmp_op
+                                    CmpLe -> (true != cell_neg, !(true != cell_neg))
+                                    CmpGt -> (false != cell_neg, !(false != cell_neg))
+                                    _ -> (false, false)
+                                end
+                            else
+                                (false, false)
+                            end
+                        end
+                    else
+                        (false, false)
+                    end
+                end
+            else
+                if cell_kind == 3u8 then
+                    if between_known then
+                        let r: Bool = between_val != cell_neg
+                        (r, !r)
+                    else
+                        (false, false)
+                    end
+                else
+                    if cell_kind == 4u8 && set_known then
+                        let r: Bool = set_val != cell_neg
+                        (r, !r)
+                    else
+                        (false, false)
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn match_cell_fallible(cell_kind: UInt8, col_rep: GoRepKind, cmp_op: CmpOpKind, rhs_pure: Bool, lo_num_lit: Bool, lo_num: UInt64, hi_num_lit: Bool, hi_num: UInt64) -> Bool
+    if cell_kind == 0u8 || cell_kind == 1u8 then
+        false
+    else
+        if cell_kind == 2u8 then
+            match cmp_op
+                CmpEq -> !rhs_pure
+                CmpNe -> !rhs_pure
+                _ -> col_rep != RepUint64 || !rhs_pure
+            end
+        else
+            if cell_kind == 3u8 then
+                if col_rep != RepUint64 then
+                    true
+                else
+                    !(lo_num_lit && hi_num_lit && lo_num <= hi_num)
+                end
+            else
+                if cell_kind == 4u8 then
+                    col_rep != RepString
+                else
+                    false
+                end
+            end
+        end
+    end
+end
+
+export pure fn spec_fold_prop(x: Int64) -> Bool
+    let a: Int64 = if x < 0i64 then 0i64 else x end
+    let mc0: (Bool, Bool) = eval_match_cell(2u8, false, CmpGe, RepUint64, true, false, false, false, false, true, 0u64, false, false, false, false)
+    let mf0: Bool = match_cell_fallible(3u8, RepUint64, CmpEq, true, true, 1u64, true, 10u64)
+    spec_arith_ok(a, 10i64) && spec_text_ops_ok(a) && spec_nibble_ok(a) && spec_set_eval_ok(a) && mc0.0 && !mc0.1 && !mf0
+end

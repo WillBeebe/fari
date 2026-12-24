@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/lexpolicy"
 	"github.com/WillBeebe/fari/wire/grammar"
 )
 
@@ -47,131 +48,21 @@ func newServeInstr(l line, path, copyName string, v value, unless *cond) *instru
 	return ins
 }
 
-func scanFrameHeader(s string) (name, who, kind string, pos int, ok bool) {
-	name, pos, ok = scanLowerIdent(s, 0)
-	if !ok {
-		return "", "", "", 0, false
-	}
-	pos, _ = skipRegexSpaces(s, pos)
-	if pos >= len(s) || s[pos] != '=' {
-		return "", "", "", 0, false
-	}
-	pos, _ = skipRegexSpaces(s, pos+1)
-	if pos >= len(s) || (s[pos] != 'a' && s[pos] != 'b') {
-		return "", "", "", 0, false
-	}
-	who = s[pos : pos+1]
-	var hasSpace bool
-	pos, hasSpace = skipRegexSpaces(s, pos+1)
-	if !hasSpace || pos >= len(s) || s[pos] != '<' {
-		return "", "", "", 0, false
-	}
-	pos++
-	kindStart := pos
-	for pos < len(s) && s[pos] >= 'a' && s[pos] <= 'z' {
-		pos++
-	}
-	if pos == kindStart || pos >= len(s) || s[pos] != '>' {
-		return "", "", "", 0, false
-	}
-	return name, who, s[kindStart:pos], pos + 1, true
-}
-
 func hasFramePrefix(s string) bool {
-	_, _, _, _, ok := scanFrameHeader(s)
-	return ok
-}
-
-func scanOptionalAtReply(s string, pos int) (string, bool) {
-	if pos == len(s) {
-		return "", true
+	b := []byte(s)
+	if len(b) > 4096 {
+		b = b[:4096]
 	}
-	if !isRegexSpace(s[pos]) {
-		return "", false
-	}
-	atPos, _ := skipRegexSpaces(s, pos)
-	if atPos >= len(s) || s[atPos] != '@' {
-		return "", false
-	}
-	reply, endPos, ok := scanLowerIdent(s, atPos+1)
-	return reply, ok && endPos == len(s)
+	ok, err := lexpolicy.TryHasFrameHeaderPrefix(b)
+	return err == nil && ok
 }
 
 func parseFari2FrameLine(s string) (pf parsedFrame, isBoolLit, boolVal, ok bool) {
-	var pos int
-	pf.name, pf.who, pf.kind, pos, ok = scanFrameHeader(s)
-	if !ok {
-		return pf, false, false, false
+	sp, err := lexpolicy.TryParseFrameSpan(s, true)
+	if err != nil || !sp.Ok {
+		return parsedFrame{}, false, false, false
 	}
-	if pos == len(s) {
-		return pf, false, false, true
-	}
-	if isRegexSpace(s[pos]) {
-		afterSpace, _ := skipRegexSpaces(s, pos)
-		if afterSpace < len(s) && s[afterSpace] == '"' {
-			qStart := afterSpace + 1
-			if qEndRel := strings.IndexByte(s[qStart:], '"'); qEndRel >= 0 {
-				qEnd := qStart + qEndRel
-				if reply, rok := scanOptionalAtReply(s, qEnd+1); rok {
-					pf.isQuoted = true
-					pf.litText = s[qStart:qEnd]
-					pf.reply = reply
-					return pf, false, false, true
-				}
-			}
-		}
-		wordLen := 0
-		bv := false
-		if strings.HasPrefix(s[afterSpace:], "true") {
-			wordLen, bv = 4, true
-		} else if strings.HasPrefix(s[afterSpace:], "false") {
-			wordLen, bv = 5, false
-		}
-		if wordLen > 0 {
-			if reply, rok := scanOptionalAtReply(s, afterSpace+wordLen); rok {
-				pf.reply = reply
-				return pf, true, bv, true
-			}
-		}
-	}
-
-	gStart := pos
-	for pos < len(s) && !isRegexSpace(s[pos]) {
-		pos++
-	}
-	pf.glyphs = s[gStart:pos]
-	if pos < len(s) {
-		var hasSpace bool
-		pos, hasSpace = skipRegexSpaces(s, pos)
-		if !hasSpace || pos >= len(s) {
-			return pf, false, false, false
-		}
-		if s[pos] == '$' {
-			pf.copyName, pos, ok = scanLowerIdent(s, pos+1)
-			if !ok {
-				return pf, false, false, false
-			}
-			if pos < len(s) {
-				pos, hasSpace = skipRegexSpaces(s, pos)
-				if !hasSpace || pos >= len(s) {
-					return pf, false, false, false
-				}
-			}
-		}
-		if pos < len(s) {
-			if s[pos] != '@' {
-				return pf, false, false, false
-			}
-			pf.reply, pos, ok = scanLowerIdent(s, pos+1)
-			if !ok {
-				return pf, false, false, false
-			}
-		}
-		if pos != len(s) {
-			return pf, false, false, false
-		}
-	}
-	return pf, false, false, true
+	return frameFromSpan(s, sp), sp.IsBoolLit, sp.BoolVal, true
 }
 
 func (c *compiler) parseFari2Frame(l line, badMsg string) (*instruction, error) {

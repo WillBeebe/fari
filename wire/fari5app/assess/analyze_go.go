@@ -1214,7 +1214,7 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 				Detail: "strings." + sel + " requires P1 string transforms",
 			}, true
 		}
-	case "strconv", "bytes", "unicode", "unicode/utf8":
+	case "strconv", "bytes", "unicode":
 		return BlockerSpan{
 			Tag: "f5_0_string_ops", StartLine: start, EndLine: end,
 			Phase: PhaseP1, NativeHost: false,
@@ -1226,10 +1226,7 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 			Phase: PhaseP1, NativeHost: false,
 			Detail: "regexp." + sel + " requires P1 bounded pattern matching",
 		}, true
-	case "math", "math/cmplx", "math/bits":
-		if pkgPath == "math/bits" {
-			return BlockerSpan{}, false
-		}
+	case "math", "math/cmplx":
 		return BlockerSpan{
 			Tag: "f5_0_floats", StartLine: start, EndLine: end,
 			Phase: PhaseP1, NativeHost: false,
@@ -1253,8 +1250,30 @@ func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan,
 			Phase: PhaseP4, NativeHost: false,
 			Detail: pkgPath + "." + sel,
 		}, true
-	case "errors", "cmp":
+	case "errors", "cmp", "math/bits", "unicode/utf8":
 		return BlockerSpan{}, false
+	case "encoding/binary":
+		switch sel {
+		case "Read", "Write", "ReadVarint", "ReadUvarint":
+			return BlockerSpan{
+				Tag: "unknown_io_stream", StartLine: start, EndLine: end,
+				Phase: PhaseUnknown, Unknown: true,
+				Detail: pkgPath + "." + sel + " streaming/interface IO",
+			}, true
+		default:
+			return BlockerSpan{}, false
+		}
+	case "encoding/hex":
+		switch sel {
+		case "NewEncoder", "NewDecoder", "Dumper":
+			return BlockerSpan{
+				Tag: "unknown_io_stream", StartLine: start, EndLine: end,
+				Phase: PhaseUnknown, Unknown: true,
+				Detail: pkgPath + "." + sel + " streaming/interface IO",
+			}, true
+		default:
+			return BlockerSpan{}, false
+		}
 	case "fmt":
 		switch {
 		case strings.HasPrefix(sel, "Print"), strings.HasPrefix(sel, "Fprint"),

@@ -1,0 +1,625 @@
+fari 5
+
+export application refrain_policy
+
+profile
+    name "compiler_refrain_policy"
+    max_loop_steps 1048576
+    max_alloc_bytes 33554432
+    max_call_depth 32
+end
+
+# Flattened refrain/Go-termination IR node metadata (evaluated step-by-step with zero node-count cap).
+# op_code for simple statements: 0=return, 1=fail, 2=break, 3=recent, 4=other
+export record RefIrNode
+    op_code: UInt8
+    has_cond: Bool
+    has_threshold: Bool
+    cond_folded_known: Bool
+    cond_folded_val: Bool
+    is_recourse: Bool
+    has_body: Bool
+    has_stmt: Bool
+    has_fail_expr: Bool
+    is_ruling: Bool
+    ruling_is_bool: Bool
+    ruling_is_non_bool: Bool
+    is_recourse_tier2: Bool
+    is_tier2_ctrl: Bool
+    has_completed_send: Bool
+    count: UInt64
+    cond_calls: UInt64
+    own_calls: UInt64
+    cols_calls: UInt64
+    cells_calls: UInt64
+    val_calls: UInt64
+    reason_calls: UInt64
+    fail_calls: UInt64
+end
+
+export record RefNodeState
+    stray_break: Bool
+    stray_break_idx: Int32
+    terminates: Bool
+    may_break: Bool
+    max_calls: UInt64
+    max_overflow: Bool
+    extra_calls: UInt64
+    extra_overflow: Bool
+    base_case: Bool
+    may_fall: Bool
+    base_may_break: Bool
+    go_term_no_catch: Bool
+    go_term_in_catch: Bool
+    has_ruling: Bool
+    has_recourse: Bool
+    has_tier2_ctrl: Bool
+    has_ruling_bool: Bool
+    has_ruling_non_bool: Bool
+    has_completed_send: Bool
+end
+
+export record RefSeqAcc
+    sb: Bool
+    sb_idx: Int32
+    t_done: Bool
+    t_res: Bool
+    any_brk: Bool
+    m_tot: UInt64
+    m_ov: Bool
+    ex_tot: UInt64
+    ex_ov: Bool
+    b_done: Bool
+    b_base: Bool
+    b_fall: Bool
+    b_brk: Bool
+    last_no: Bool
+    last_in: Bool
+    f_mask: UInt8
+end
+
+export record RefMatchAcc
+    sb: Bool
+    sb_idx: Int32
+    all_term: Bool
+    any_brk: Bool
+    prefix: UInt64
+    best: UInt64
+    m_ov: Bool
+    ex_tot: UInt64
+    ex_ov: Bool
+    b_stop: Bool
+    b_base: Bool
+    b_any_fall: Bool
+    b_brk: Bool
+    gt_no: Bool
+    gt_in: Bool
+    f_mask: UInt8
+end
+
+export record RefIrSummary
+    ok: Bool
+    stray_break: Bool
+    stray_break_idx: Int32
+    terminates: Bool
+    may_break: Bool
+    max_calls: UInt64
+    max_overflow: Bool
+    extra_calls: UInt64
+    extra_overflow: Bool
+    total_work: UInt64
+    work_overflow: Bool
+    base_case: Bool
+    may_fall: Bool
+    base_may_break: Bool
+    go_term_no_catch: Bool
+    go_term_in_catch: Bool
+    has_ruling: Bool
+    has_recourse: Bool
+    has_tier2_ctrl: Bool
+    has_ruling_bool: Bool
+    has_ruling_non_bool: Bool
+    has_completed_send: Bool
+end
+
+pure fn def_state() -> RefNodeState
+    RefNodeState {
+        stray_break: false, stray_break_idx: -1i32,
+        terminates: false, may_break: false,
+        max_calls: 0u64, max_overflow: false,
+        extra_calls: 0u64, extra_overflow: false,
+        base_case: false, may_fall: true, base_may_break: false,
+        go_term_no_catch: false, go_term_in_catch: false,
+        has_ruling: false, has_recourse: false, has_tier2_ctrl: false,
+        has_ruling_bool: false, has_ruling_non_bool: false, has_completed_send: false
+    }
+end
+
+pure fn state_mask(s: RefNodeState) -> UInt8
+    (if s.has_ruling then 1u8 else 0u8 end) | (if s.has_recourse then 2u8 else 0u8 end) | (if s.has_tier2_ctrl then 4u8 else 0u8 end) | (if s.has_ruling_bool then 8u8 else 0u8 end) | (if s.has_ruling_non_bool then 16u8 else 0u8 end) | (if s.has_completed_send then 32u8 else 0u8 end)
+end
+
+pure fn add_u64_ov(a: UInt64, b: UInt64, ov: Bool) -> (UInt64, Bool)
+    if ov then
+        (0u64, true)
+    else
+        let s: UInt64 = a + b
+        if s < a then
+            (0u64, true)
+        else
+            (s, false)
+        end
+    end
+end
+
+pure fn mul_u64_ov(a: UInt64, b: UInt64, ov: Bool) -> (UInt64, Bool)
+    if ov then
+        (0u64, true)
+    else
+        if a == 0u64 || b == 0u64 then
+            (0u64, false)
+        else
+            if a > 18446744073709551615u64 / b then
+                (0u64, true)
+            else
+                (a * b, false)
+            end
+        end
+    end
+end
+
+pure fn add_extra(total: UInt64, ov: Bool, calls: UInt64) -> (UInt64, Bool)
+    if calls > 1u64 then
+        add_u64_ov(total, calls - 1u64, ov)
+    else
+        (total, ov)
+    end
+end
+
+export pure fn compute_refrain_total_work(body_work: UInt64, k: UInt64, depth: UInt64) -> (UInt64, Bool)
+    if k == 0u64 then
+        (body_work, true)
+    else
+        if k == 1u64 then
+            let m: (UInt64, Bool) = mul_u64_ov(depth, body_work, false)
+            (m.0, !m.1)
+        else
+            let res: (Bool, UInt64) = repeat max_iters 1024 with i: UInt64 = 1u64, calls: UInt64 = 1u64, term: UInt64 = 1u64
+                if i >= depth then
+                    break (true, calls)
+                end
+                let nt: (UInt64, Bool) = mul_u64_ov(term, k, false)
+                if nt.1 then
+                    break (false, 0u64)
+                end
+                let nc: (UInt64, Bool) = add_u64_ov(calls, nt.0, false)
+                if nc.1 then
+                    break (false, 0u64)
+                end
+                let ni: UInt64 = i + 1u64
+                let ncalls: UInt64 = nc.0
+                let nterm: UInt64 = nt.0
+                continue(ni, ncalls, nterm)
+            end
+            if !res.0 then
+                (0u64, false)
+            else
+                let p: (UInt64, Bool) = mul_u64_ov(res.1, body_work, false)
+                (p.0, !p.1)
+            end
+        end
+    end
+end
+
+export pure fn eval_ref_simple(idx: Int32, n: RefIrNode) -> RefNodeState
+    let rec_guard: Bool = n.cond_calls > 0u64
+    let rec_val: Bool = n.val_calls > 0u64
+    let rec_reason: Bool = n.reason_calls > 0u64
+    let own: UInt64 = n.val_calls + n.reason_calls + n.cond_calls
+    if n.op_code == 0u8 then
+        RefNodeState {
+            stray_break: false, stray_break_idx: -1i32,
+            terminates: true, may_break: false,
+            max_calls: own, max_overflow: false,
+            extra_calls: if own > 1u64 then own - 1u64 else 0u64 end, extra_overflow: false,
+            base_case: !rec_val, may_fall: false, base_may_break: false,
+            go_term_no_catch: true, go_term_in_catch: true,
+            has_ruling: n.is_ruling, has_recourse: n.is_recourse_tier2, has_tier2_ctrl: n.is_tier2_ctrl,
+            has_ruling_bool: n.ruling_is_bool, has_ruling_non_bool: n.ruling_is_non_bool, has_completed_send: n.has_completed_send
+        }
+    else
+        if n.op_code == 1u8 then
+            let go_t: Bool = !n.has_cond || (n.cond_folded_known && !n.cond_folded_val)
+            let base_c: Bool = !rec_guard && !rec_val
+            let falls_c: Bool = n.has_cond && !rec_guard
+            RefNodeState {
+                stray_break: false, stray_break_idx: -1i32,
+                terminates: !n.has_cond, may_break: false,
+                max_calls: own, max_overflow: false,
+                extra_calls: if own > 1u64 then own - 1u64 else 0u64 end, extra_overflow: false,
+                base_case: base_c, may_fall: falls_c, base_may_break: false,
+                go_term_no_catch: go_t, go_term_in_catch: go_t,
+                has_ruling: n.is_ruling, has_recourse: n.is_recourse_tier2, has_tier2_ctrl: n.is_tier2_ctrl,
+                has_ruling_bool: n.ruling_is_bool, has_ruling_non_bool: n.ruling_is_non_bool, has_completed_send: n.has_completed_send
+            }
+        else
+            if n.op_code == 2u8 then
+                RefNodeState {
+                    stray_break: true, stray_break_idx: idx,
+                    terminates: false, may_break: true,
+                    max_calls: 0u64, max_overflow: false,
+                    extra_calls: 0u64, extra_overflow: false,
+                    base_case: false, may_fall: false, base_may_break: true,
+                    go_term_no_catch: false, go_term_in_catch: true,
+                    has_ruling: n.is_ruling, has_recourse: n.is_recourse_tier2, has_tier2_ctrl: n.is_tier2_ctrl,
+                    has_ruling_bool: n.ruling_is_bool, has_ruling_non_bool: n.ruling_is_non_bool, has_completed_send: n.has_completed_send
+                }
+            else
+                let clean: Bool = !rec_guard && !rec_val && !rec_reason
+                RefNodeState {
+                    stray_break: false, stray_break_idx: -1i32,
+                    terminates: false, may_break: false,
+                    max_calls: own, max_overflow: false,
+                    extra_calls: if own > 1u64 then own - 1u64 else 0u64 end, extra_overflow: false,
+                    base_case: false, may_fall: clean, base_may_break: false,
+                    go_term_no_catch: false, go_term_in_catch: false,
+                    has_ruling: n.is_ruling, has_recourse: n.is_recourse_tier2, has_tier2_ctrl: n.is_tier2_ctrl,
+                    has_ruling_bool: n.ruling_is_bool, has_ruling_non_bool: n.ruling_is_non_bool, has_completed_send: n.has_completed_send
+                }
+            end
+        end
+    end
+end
+
+# branch_kind: 1=if, 2=repeat, 5=match_row, 6=encore, 7=recourse_tail
+export pure fn eval_ref_branch(branch_kind: UInt8, n: RefIrNode, a: RefNodeState, has_b: Bool, b: RefNodeState) -> RefNodeState
+    if branch_kind == 1u8 then
+        let br_calls: UInt64 = if !has_b then a.max_calls else if a.max_calls > b.max_calls then a.max_calls else b.max_calls end end
+        let br_ov: Bool = a.max_overflow || (has_b && b.max_overflow)
+        let mc0: (UInt64, Bool) = add_u64_ov(n.cond_calls, br_calls, br_ov)
+        let ex0: (UInt64, Bool) = add_extra(0u64, false, n.cond_calls)
+        let ex1: (UInt64, Bool) = add_u64_ov(ex0.0, a.extra_calls, ex0.1 || a.extra_overflow)
+        let ex2: (UInt64, Bool) = if has_b then add_u64_ov(ex1.0, b.extra_calls, ex1.1 || b.extra_overflow) else ex1 end
+        let term: Bool = has_b && a.terminates && b.terminates
+        let may_brk: Bool = a.may_break || (has_b && b.may_break)
+        let base_res: (Bool, Bool, Bool) = if n.cond_calls > 0u64 then
+            (false, false, false)
+        else
+            if !has_b then
+                if a.base_case then
+                    (true, false, false)
+                else
+                    (false, true, a.base_may_break)
+                end
+            else
+                if a.base_case || b.base_case then
+                    (true, false, false)
+                else
+                    let brk: Bool = a.base_may_break || b.base_may_break
+                    if !a.may_fall && !b.may_fall then
+                        (false, false, brk)
+                    else
+                        (false, true, brk)
+                    end
+                end
+            end
+        end
+        let gt_no: Bool = if !n.has_threshold && n.cond_folded_known then
+            if n.cond_folded_val then a.go_term_no_catch else has_b && b.go_term_no_catch end
+        else
+            has_b && a.go_term_no_catch && b.go_term_no_catch
+        end
+        let gt_in: Bool = if !n.has_threshold && n.cond_folded_known then
+            if n.cond_folded_val then a.go_term_in_catch else has_b && b.go_term_in_catch end
+        else
+            has_b && a.go_term_in_catch && b.go_term_in_catch
+        end
+        RefNodeState {
+            stray_break: a.stray_break || (has_b && b.stray_break),
+            stray_break_idx: if a.stray_break then a.stray_break_idx else if has_b && b.stray_break then b.stray_break_idx else -1i32 end end,
+            terminates: term, may_break: may_brk,
+            max_calls: mc0.0, max_overflow: mc0.1,
+            extra_calls: ex2.0, extra_overflow: ex2.1,
+            base_case: base_res.0, may_fall: base_res.1, base_may_break: base_res.2,
+            go_term_no_catch: gt_no, go_term_in_catch: gt_in,
+            has_ruling: a.has_ruling || (has_b && b.has_ruling),
+            has_recourse: a.has_recourse || (has_b && b.has_recourse),
+            has_tier2_ctrl: a.has_tier2_ctrl || (has_b && b.has_tier2_ctrl),
+            has_ruling_bool: a.has_ruling_bool || (has_b && b.has_ruling_bool),
+            has_ruling_non_bool: a.has_ruling_non_bool || (has_b && b.has_ruling_non_bool),
+            has_completed_send: a.has_completed_send || (has_b && b.has_completed_send)
+        }
+    else
+        if branch_kind == 2u8 then
+            let mc: (UInt64, Bool) = mul_u64_ov(a.max_calls, n.count, a.max_overflow)
+            let ex: (UInt64, Bool) = mul_u64_ov(a.extra_calls, n.count, a.extra_overflow)
+            let term: Bool = a.terminates && !a.may_break
+            let base_res: (Bool, Bool) = if a.base_case then
+                (true, false)
+            else
+                if !a.may_fall && !a.base_may_break then
+                    (false, false)
+                else
+                    (false, true)
+                end
+            end
+            RefNodeState {
+                stray_break: false, stray_break_idx: -1i32,
+                terminates: term, may_break: false,
+                max_calls: mc.0, max_overflow: mc.1,
+                extra_calls: ex.0, extra_overflow: ex.1,
+                base_case: base_res.0, may_fall: base_res.1, base_may_break: false,
+                go_term_no_catch: false, go_term_in_catch: false,
+                has_ruling: a.has_ruling, has_recourse: a.has_recourse, has_tier2_ctrl: a.has_tier2_ctrl,
+                has_ruling_bool: a.has_ruling_bool, has_ruling_non_bool: a.has_ruling_non_bool, has_completed_send: a.has_completed_send
+            }
+        else
+            if branch_kind == 5u8 then
+                if n.has_stmt then
+                    RefNodeState { ..a, has_tier2_ctrl: a.has_tier2_ctrl || n.is_tier2_ctrl }
+                else
+                    if n.has_body then
+                        RefNodeState { ..b, has_tier2_ctrl: b.has_tier2_ctrl || n.is_tier2_ctrl }
+                    else
+                        RefNodeState { ..def_state(), has_tier2_ctrl: n.is_tier2_ctrl }
+                    end
+                end
+            else
+                if branch_kind == 6u8 then
+                    let sb: Bool = a.stray_break || (has_b && b.stray_break)
+                    let sb_idx: Int32 = if a.stray_break then a.stray_break_idx else if has_b then b.stray_break_idx else -1i32 end end
+                    let m0: (UInt64, Bool) = mul_u64_ov(a.max_calls, n.count, a.max_overflow)
+                    let m1: (UInt64, Bool) = if has_b then add_u64_ov(m0.0, b.max_calls, m0.1 || b.max_overflow) else m0 end
+                    let e0: (UInt64, Bool) = mul_u64_ov(a.extra_calls, n.count, a.extra_overflow)
+                    let e1: (UInt64, Bool) = if has_b then add_u64_ov(e0.0, b.extra_calls, e0.1 || b.extra_overflow) else e0 end
+                    let term: Bool = if has_b then a.terminates && b.terminates else a.terminates end
+                    let may_brk: Bool = a.may_break || (has_b && b.may_break)
+                    RefNodeState {
+                        stray_break: sb, stray_break_idx: sb_idx,
+                        terminates: term, may_break: may_brk,
+                        max_calls: m1.0, max_overflow: m1.1,
+                        extra_calls: e1.0, extra_overflow: e1.1,
+                        base_case: a.base_case, may_fall: !a.base_case && a.may_fall,
+                        base_may_break: if a.base_case then false else a.base_may_break end,
+                        go_term_no_catch: false, go_term_in_catch: false,
+                        has_ruling: a.has_ruling || (has_b && b.has_ruling),
+                        has_recourse: a.has_recourse || (has_b && b.has_recourse),
+                        has_tier2_ctrl: true,
+                        has_ruling_bool: a.has_ruling_bool || (has_b && b.has_ruling_bool),
+                        has_ruling_non_bool: a.has_ruling_non_bool || (has_b && b.has_ruling_non_bool),
+                        has_completed_send: a.has_completed_send || (has_b && b.has_completed_send)
+                    }
+                else
+                    RefNodeState {
+                        stray_break: false, stray_break_idx: -1i32,
+                        terminates: false, may_break: false,
+                        max_calls: 0u64, max_overflow: false,
+                        extra_calls: 0u64, extra_overflow: false,
+                        base_case: false, may_fall: false, base_may_break: false,
+                        go_term_no_catch: a.go_term_in_catch && b.go_term_no_catch,
+                        go_term_in_catch: a.go_term_in_catch && b.go_term_in_catch,
+                        has_ruling: a.has_ruling || b.has_ruling,
+                        has_recourse: a.has_recourse || b.has_recourse,
+                        has_tier2_ctrl: true,
+                        has_ruling_bool: a.has_ruling_bool || b.has_ruling_bool,
+                        has_ruling_non_bool: a.has_ruling_non_bool || b.has_ruling_non_bool,
+                        has_completed_send: a.has_completed_send || b.has_completed_send
+                    }
+                end
+            end
+        end
+    end
+end
+
+export pure fn new_ref_seq_acc() -> RefSeqAcc
+    RefSeqAcc {
+        sb: false, sb_idx: -1i32, t_done: false, t_res: false, any_brk: false,
+        m_tot: 0u64, m_ov: false, ex_tot: 0u64, ex_ov: false,
+        b_done: false, b_base: false, b_fall: true, b_brk: false,
+        last_no: false, last_in: false, f_mask: 0u8
+    }
+end
+
+export pure fn step_ref_seq(acc: RefSeqAcc, cs: RefNodeState) -> RefSeqAcc
+    let n_mask: UInt8 = acc.f_mask | state_mask(cs)
+    let n_sb: Bool = acc.sb || cs.stray_break
+    let n_sb_idx: Int32 = if acc.sb then acc.sb_idx else cs.stray_break_idx end
+    let t_next: (Bool, Bool, Bool) = if acc.t_done then
+        (true, acc.t_res, acc.any_brk)
+    else
+        if cs.terminates || cs.may_break then
+            (true, cs.terminates, acc.any_brk || cs.may_break)
+        else
+            (false, false, acc.any_brk)
+        end
+    end
+    let m_next: (UInt64, Bool) = add_u64_ov(acc.m_tot, cs.max_calls, acc.m_ov || cs.max_overflow)
+    let ex_next: (UInt64, Bool) = add_u64_ov(acc.ex_tot, cs.extra_calls, acc.ex_ov || cs.extra_overflow)
+    let b_next: (Bool, Bool, Bool, Bool) = if acc.b_done then
+        (true, acc.b_base, acc.b_fall, acc.b_brk)
+    else
+        if cs.base_case || !cs.may_fall then
+            (true, cs.base_case, cs.may_fall, if cs.base_case then false else acc.b_brk || cs.base_may_break end)
+        else
+            (false, false, true, acc.b_brk || cs.base_may_break)
+        end
+    end
+    RefSeqAcc {
+        sb: n_sb, sb_idx: n_sb_idx,
+        t_done: t_next.0, t_res: t_next.1, any_brk: t_next.2,
+        m_tot: m_next.0, m_ov: m_next.1,
+        ex_tot: ex_next.0, ex_ov: ex_next.1,
+        b_done: b_next.0, b_base: b_next.1, b_fall: b_next.2, b_brk: b_next.3,
+        last_no: cs.go_term_no_catch, last_in: cs.go_term_in_catch,
+        f_mask: n_mask
+    }
+end
+
+export pure fn finish_ref_seq(acc: RefSeqAcc) -> RefNodeState
+    RefNodeState {
+        stray_break: acc.sb, stray_break_idx: acc.sb_idx,
+        terminates: acc.t_res, may_break: acc.any_brk,
+        max_calls: acc.m_tot, max_overflow: acc.m_ov,
+        extra_calls: acc.ex_tot, extra_overflow: acc.ex_ov,
+        base_case: acc.b_base, may_fall: if acc.b_done then acc.b_fall else true end, base_may_break: acc.b_brk,
+        go_term_no_catch: acc.last_no, go_term_in_catch: acc.last_in,
+        has_ruling: (acc.f_mask & 1u8) != 0u8,
+        has_recourse: (acc.f_mask & 2u8) != 0u8,
+        has_tier2_ctrl: (acc.f_mask & 4u8) != 0u8,
+        has_ruling_bool: (acc.f_mask & 8u8) != 0u8,
+        has_ruling_non_bool: (acc.f_mask & 16u8) != 0u8,
+        has_completed_send: (acc.f_mask & 32u8) != 0u8
+    }
+end
+
+export pure fn new_ref_match_acc(has_rec: Bool) -> RefMatchAcc
+    RefMatchAcc {
+        sb: false, sb_idx: -1i32, all_term: true, any_brk: false,
+        prefix: 0u64, best: 0u64, m_ov: false, ex_tot: 0u64, ex_ov: false,
+        b_stop: false, b_base: false, b_any_fall: false, b_brk: false,
+        gt_no: !has_rec, gt_in: !has_rec, f_mask: 0u8
+    }
+end
+
+export pure fn step_ref_match(acc: RefMatchAcc, is_stmt: Bool, rn: RefIrNode, rs: RefNodeState) -> RefMatchAcc
+    let n_mask: UInt8 = acc.f_mask | state_mask(rs)
+    let n_sb: Bool = acc.sb || rs.stray_break
+    let n_sb_idx: Int32 = if acc.sb then acc.sb_idx else rs.stray_break_idx end
+    let n_all_term: Bool = acc.all_term && (!is_stmt || rs.terminates)
+    let n_any_brk: Bool = acc.any_brk || (is_stmt && rs.may_break)
+    let n_gt_no: Bool = acc.gt_no && is_stmt && rs.go_term_no_catch
+    let n_gt_in: Bool = acc.gt_in && is_stmt && rs.go_term_in_catch
+    let p0: (UInt64, Bool) = add_u64_ov(acc.prefix, rn.cells_calls, acc.m_ov)
+    let rc: UInt64 = if rn.has_stmt then rn.own_calls else rn.val_calls + rn.fail_calls end
+    let cand: (UInt64, Bool) = add_u64_ov(p0.0, rc, p0.1)
+    let n_best: UInt64 = if cand.0 > acc.best then cand.0 else acc.best end
+    let tot_row: UInt64 = rn.cells_calls + rc
+    let ex_next: (UInt64, Bool) = add_extra(acc.ex_tot, acc.ex_ov, tot_row)
+    let b_res: (Bool, Bool, Bool, Bool) = if acc.b_stop || acc.b_base then
+        (acc.b_stop, acc.b_base, acc.b_any_fall, acc.b_brk)
+    else
+        if rn.cells_calls > 0u64 then
+            (true, false, acc.b_any_fall, acc.b_brk)
+        else
+            if is_stmt then
+                if rs.base_case then
+                    (true, true, false, false)
+                else
+                    (false, false, acc.b_any_fall || rs.may_fall, acc.b_brk || rs.base_may_break)
+                end
+            else
+                if rn.has_fail_expr then
+                    if rn.fail_calls == 0u64 then
+                        (true, true, false, false)
+                    else
+                        (false, false, acc.b_any_fall, acc.b_brk)
+                    end
+                else
+                    (false, false, acc.b_any_fall || rn.val_calls == 0u64, acc.b_brk)
+                end
+            end
+        end
+    end
+    RefMatchAcc {
+        sb: n_sb, sb_idx: n_sb_idx,
+        all_term: n_all_term, any_brk: n_any_brk,
+        prefix: p0.0, best: n_best, m_ov: cand.1,
+        ex_tot: ex_next.0, ex_ov: ex_next.1,
+        b_stop: b_res.0, b_base: b_res.1, b_any_fall: b_res.2, b_brk: b_res.3,
+        gt_no: n_gt_no, gt_in: n_gt_in, f_mask: n_mask
+    }
+end
+
+export pure fn finish_ref_match(n: RefIrNode, is_stmt: Bool, acc: RefMatchAcc, has_rec: Bool, rec_node: RefIrNode, rec_st: RefNodeState) -> RefNodeState
+    let rec_mask: UInt8 = if !has_rec then 0u8 else state_mask(rec_st) end
+    let all_mask: UInt8 = acc.f_mask | rec_mask | (if n.is_tier2_ctrl then 4u8 else 0u8 end)
+    let sb1: Bool = acc.sb || (has_rec && rec_st.stray_break)
+    let sb_idx1: Int32 = if acc.sb then acc.sb_idx else if has_rec then rec_st.stray_break_idx else -1i32 end end
+    let m0: (UInt64, Bool) = add_u64_ov(n.cols_calls, acc.best, acc.m_ov)
+    let m1: (UInt64, Bool) = if !has_rec then
+        m0
+    else
+        if rec_node.has_body then
+            add_u64_ov(m0.0, rec_st.max_calls, m0.1 || rec_st.max_overflow)
+        else
+            add_u64_ov(m0.0, rec_node.val_calls + rec_node.fail_calls, m0.1)
+        end
+    end
+    let ex0: (UInt64, Bool) = add_extra(acc.ex_tot, acc.ex_ov, n.cols_calls)
+    let ex1: (UInt64, Bool) = if !has_rec then
+        ex0
+    else
+        if rec_node.has_body then
+            add_u64_ov(ex0.0, rec_st.extra_calls, ex0.1 || rec_st.extra_overflow)
+        else
+            let rrc: UInt64 = rec_node.cells_calls + (if rec_node.has_stmt then rec_node.own_calls else rec_node.val_calls + rec_node.fail_calls end)
+            add_extra(ex0.0, ex0.1, rrc)
+        end
+    end
+    let term: Bool = is_stmt && (if has_rec then acc.all_term && rec_st.terminates else acc.all_term end)
+    let may_brk: Bool = is_stmt && (acc.any_brk || (has_rec && rec_st.may_break))
+    let b_base: Bool = n.cols_calls == 0u64 && acc.b_base
+    let b_fall: Bool = n.cols_calls == 0u64 && !acc.b_base && acc.b_any_fall
+    let b_brk: Bool = if n.cols_calls == 0u64 && !b_base then acc.b_brk else false end
+    RefNodeState {
+        stray_break: sb1, stray_break_idx: sb_idx1,
+        terminates: term, may_break: may_brk,
+        max_calls: m1.0, max_overflow: m1.1,
+        extra_calls: ex1.0, extra_overflow: ex1.1,
+        base_case: b_base, may_fall: b_fall, base_may_break: b_brk,
+        go_term_no_catch: acc.gt_no, go_term_in_catch: acc.gt_in,
+        has_ruling: (all_mask & 1u8) != 0u8,
+        has_recourse: (all_mask & 2u8) != 0u8,
+        has_tier2_ctrl: (all_mask & 4u8) != 0u8,
+        has_ruling_bool: (all_mask & 8u8) != 0u8,
+        has_ruling_non_bool: (all_mask & 16u8) != 0u8,
+        has_completed_send: (all_mask & 32u8) != 0u8
+    }
+end
+
+export pure fn finalize_ref_summary(root: RefNodeState, depth: UInt64, body_work: UInt64) -> RefIrSummary
+    let work_res: (UInt64, Bool) = compute_refrain_total_work(body_work, root.max_calls, depth)
+    RefIrSummary {
+        ok: true,
+        stray_break: root.stray_break, stray_break_idx: root.stray_break_idx,
+        terminates: root.terminates, may_break: root.may_break,
+        max_calls: root.max_calls, max_overflow: root.max_overflow,
+        extra_calls: root.extra_calls, extra_overflow: root.extra_overflow,
+        total_work: work_res.0, work_overflow: !work_res.1,
+        base_case: root.base_case, may_fall: root.may_fall, base_may_break: root.base_may_break,
+        go_term_no_catch: root.go_term_no_catch, go_term_in_catch: root.go_term_in_catch,
+        has_ruling: root.has_ruling, has_recourse: root.has_recourse, has_tier2_ctrl: root.has_tier2_ctrl,
+        has_ruling_bool: root.has_ruling_bool, has_ruling_non_bool: root.has_ruling_non_bool, has_completed_send: root.has_completed_send
+    }
+end
+
+pure fn def_node() -> RefIrNode
+    RefIrNode {
+        op_code: 4u8,
+        has_cond: false, has_threshold: false,
+        cond_folded_known: false, cond_folded_val: false,
+        is_recourse: false, has_body: false, has_stmt: false, has_fail_expr: false,
+        is_ruling: false, ruling_is_bool: false, ruling_is_non_bool: false,
+        is_recourse_tier2: false, is_tier2_ctrl: false, has_completed_send: false,
+        count: 0u64, cond_calls: 0u64, own_calls: 0u64,
+        cols_calls: 0u64, cells_calls: 0u64, val_calls: 0u64, reason_calls: 0u64, fail_calls: 0u64
+    }
+end
+
+export pure fn spec_refrain_ok(x: Int64) -> Bool
+    let d: UInt64 = if x < 0i64 then 1u64 else ((x % 8i64) + 1i64) as UInt64 end
+    let bw: UInt64 = if x < 0i64 then 5u64 else ((x % 16i64) + 1i64) as UInt64 end
+    let n0: RefIrNode = def_node()
+    let ret0: RefNodeState = eval_ref_simple(0i32, RefIrNode { ..n0, op_code: 0u8, val_calls: 0u64 })
+    let ret1: RefNodeState = eval_ref_simple(1i32, RefIrNode { ..n0, op_code: 0u8, val_calls: 1u64 })
+    let seq_t: RefNodeState = finish_ref_seq(step_ref_seq(new_ref_seq_acc(), ret0))
+    let seq_e: RefNodeState = finish_ref_seq(step_ref_seq(new_ref_seq_acc(), ret1))
+    let ifn: RefNodeState = eval_ref_branch(1u8, n0, seq_t, true, seq_e)
+    let rep: RefNodeState = eval_ref_branch(2u8, RefIrNode { ..n0, count: d }, seq_e, false, def_state())
+    let ma0: RefMatchAcc = step_ref_match(new_ref_match_acc(false), true, RefIrNode { ..n0, has_stmt: true, own_calls: 1u64 }, ret0)
+    let mres: RefNodeState = finish_ref_match(n0, true, ma0, false, n0, def_state())
+    let sum: RefIrSummary = finalize_ref_summary(ifn, d, bw)
+    let w1: (UInt64, Bool) = compute_refrain_total_work(bw, 1u64, d)
+    let w2: (UInt64, Bool) = compute_refrain_total_work(bw, 2u64, 3u64)
+    x >= 0i64 && sum.ok && sum.terminates && !sum.stray_break && sum.max_calls == 1u64 && sum.base_case && sum.go_term_no_catch && sum.total_work == d * bw && rep.max_calls == d && mres.terminates && w1.1 && w1.0 == d * bw && w2.1 && w2.0 == 7u64 * bw
+end

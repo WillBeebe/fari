@@ -1,0 +1,1925 @@
+fari 5
+
+export application actor_policy
+
+profile
+    name "compiler_actor_policy"
+    max_loop_steps 2097152
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export record ActScanRes
+    ok: Bool
+    start: UInt64
+    stop: UInt64
+end
+
+export record ActIdentEqRes
+    ok: Bool
+    name_start: UInt64
+    name_stop: UInt64
+    rhs_pos: UInt64
+end
+
+export record ActIntRes
+    ok: Bool
+    val: Int64
+end
+
+export record ActIdxIdentRes
+    ok: Bool
+    base_start: UInt64
+    base_stop: UInt64
+    idx_start: UInt64
+    idx_stop: UInt64
+end
+
+export record ActIdxRefRes
+    ok: Bool
+    is_indexed: Bool
+    base_start: UInt64
+    base_stop: UInt64
+    idx: Int64
+end
+
+export record ActSplitRes
+    ok: Bool
+    tag: Utf8<0, 64>
+    start: UInt64
+    stop: UInt64
+    rest_pos: UInt64
+end
+
+export record ActSendRes
+    ok: Bool
+    ticket_start: UInt64
+    ticket_stop: UInt64
+    from_start: UInt64
+    from_stop: UInt64
+    to_start: UInt64
+    to_stop: UInt64
+    kind: Utf8<0, 16>
+    payload_pos: UInt64
+end
+
+export record ActPairRes
+    ok: Bool
+    first_start: UInt64
+    first_stop: UInt64
+    second_start: UInt64
+    second_stop: UInt64
+end
+
+export record ActSpawnChkRes
+    err_code: UInt8
+    add_total: Int64
+end
+
+export choice ActPartKind
+    ActText
+    ActQuote
+    ActUint
+    ActInt64
+    ActNums
+    ActSourceLiteral
+    ActBodyMarker
+    ActFieldUc
+    ActArg
+    ActQuoteArg
+    ActIndent
+end
+
+export record ActPart
+    kind: ActPartKind
+    text: Utf8<0, 4096>
+    num: UInt64
+    snum: Int64
+    tokens: Seq<UInt16, 0, 4096>
+end
+
+export record ActCheckRes
+    ok: Bool
+    val: Int64
+    err_parts: Seq<ActPart, 0, 16>
+end
+
+export record ActThreadPool
+    line: Int64
+    name: Utf8<0, 64>
+    threads: Int64
+end
+
+export record ActControl
+    line: Int64
+    op: Utf8<0, 32>
+    name: Utf8<0, 64>
+    arg: Utf8<0, 64>
+    limit: Int64
+end
+
+export record ActSpawn
+    line: Int64
+    name: Utf8<0, 64>
+    role: Utf8<0, 64>
+    thread_pool: Utf8<0, 64>
+    supervisor: Utf8<0, 64>
+    threads: Int64
+end
+
+export record ActOp
+    line: Int64
+    op_kind: UInt8
+    control: ActControl
+    ticket: Utf8<0, 64>
+    from: Utf8<0, 128>
+    to: Utf8<0, 128>
+    msg_kind: Utf8<0, 16>
+    payload_kind: UInt8
+    payload_ref: Utf8<0, 64>
+    lit_name: Utf8<0, 32>
+    tokens: Seq<UInt16, 0, 4096>
+    bind: Utf8<0, 64>
+end
+
+export record ActHandler
+    line: Int64
+    role: Utf8<0, 64>
+    kind: Utf8<0, 16>
+    param: Utf8<0, 64>
+    root: Int32
+end
+
+export record ActReaction
+    line: Int64
+    kind: Utf8<0, 16>
+    val_ref: Utf8<0, 64>
+    lit_name: Utf8<0, 32>
+    tokens: Seq<UInt16, 0, 4096>
+    threshold: Utf8<0, 64>
+    left: Utf8<0, 64>
+    right: Utf8<0, 64>
+    op: Utf8<0, 8>
+    yes: Int32
+    no: Int32
+end
+
+export record ActHoist
+    name: Utf8<0, 32>
+    tokens: Seq<UInt16, 0, 4096>
+end
+
+export record ActV1Req
+    want_go: Bool
+    want_rust: Bool
+    trace: Bool
+    digest: Utf8<0, 128>
+    memory: Utf8<0, 64>
+    retain: Int64
+    pools: Seq<ActThreadPool, 0, 128>
+    supervisors: Seq<ActControl, 0, 256>
+    spawns: Seq<ActSpawn, 0, 256>
+    ops: Seq<ActOp, 0, 4096>
+    handlers: Seq<ActHandler, 0, 256>
+    reactions: Seq<ActReaction, 0, 2048>
+    hoisted: Seq<ActHoist, 0, 256>
+end
+
+export record ActV1Result
+    go_parts: Seq<ActPart, 0, 131072>
+    rust_parts: Seq<ActPart, 0, 131072>
+    truncated: Bool
+end
+
+export record ActV2ShellReq
+    version: Int64
+    digest: Utf8<0, 128>
+    memory: Utf8<0, 64>
+    retain: Int64
+    has_host_handlers: Bool
+    imports: Seq<Utf8<0, 128>, 0, 32>
+end
+
+pure fn empty_parts() -> Seq<ActPart, 0, 131072>
+    let s: Seq<ActPart, 0, 131072> = [; cap 131072]
+    s
+end
+
+pure fn ap_p(xs: Seq<ActPart, 0, 131072>, p: ActPart) -> Seq<ActPart, 0, 131072>
+    let r: Result<Seq<ActPart, 0, 131072>, Unit> = xs.append(p)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn apt(xs: Seq<ActPart, 0, 131072>, s: Utf8<0, 4096>) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActText, text: s, num: 0u64, snum: 0i64, tokens: et })
+end
+
+pure fn apq(xs: Seq<ActPart, 0, 131072>, s: Utf8<0, 4096>) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActQuote, text: s, num: 0u64, snum: 0i64, tokens: et })
+end
+
+pure fn api(xs: Seq<ActPart, 0, 131072>, n: Int64) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActInt64, text: "", num: 0u64, snum: n, tokens: et })
+end
+
+pure fn ap_nums(xs: Seq<ActPart, 0, 131072>, toks: Seq<UInt16, 0, 4096>) -> Seq<ActPart, 0, 131072>
+    ap_p(xs, ActPart { kind: ActNums, text: "", num: 0u64, snum: 0i64, tokens: toks })
+end
+
+pure fn ap_src(xs: Seq<ActPart, 0, 131072>) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActSourceLiteral, text: "", num: 0u64, snum: 0i64, tokens: et })
+end
+
+pure fn ap_mark(xs: Seq<ActPart, 0, 131072>, idx: UInt64) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActBodyMarker, text: "", num: idx, snum: 0i64, tokens: et })
+end
+
+pure fn ap_fielduc(xs: Seq<ActPart, 0, 131072>, s: Utf8<0, 64>) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActFieldUc, text: s, num: 0u64, snum: 0i64, tokens: et })
+end
+
+pure fn ap_arg(xs: Seq<ActPart, 0, 131072>, idx: UInt64) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActArg, text: "", num: idx, snum: 0i64, tokens: et })
+end
+
+pure fn ap_qarg(xs: Seq<ActPart, 0, 131072>, idx: UInt64) -> Seq<ActPart, 0, 131072>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ap_p(xs, ActPart { kind: ActQuoteArg, text: "", num: idx, snum: 0i64, tokens: et })
+end
+
+pure fn to_act16(src: Seq<ActPart, 0, 131072>) -> Seq<ActPart, 0, 16>
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    let dp: ActPart = ActPart { kind: ActText, text: "", num: 0u64, snum: 0i64, tokens: et }
+    let empty: Seq<ActPart, 0, 16> = [; cap 16]
+    repeat max_iters 17 with i: UInt64 = 0u64, out: Seq<ActPart, 0, 16> = empty
+        if i >= src.len() || out.len() >= 16u64 then
+            break out
+        end
+        let r: Result<Seq<ActPart, 0, 16>, Unit> = out.append(src.get(i).unwrap_or(dp))
+        let nx: Seq<ActPart, 0, 16> = match r
+            Ok(v) -> v
+            Err(_) -> out
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, nx)
+    end
+end
+
+pure fn act_ok(v: Int64) -> ActCheckRes
+    ActCheckRes { ok: true, val: v, err_parts: [; cap 16] }
+end
+
+pure fn act_err(xs: Seq<ActPart, 0, 131072>) -> ActCheckRes
+    ActCheckRes { ok: false, val: 0i64, err_parts: to_act16(xs) }
+end
+
+pure fn act_err_msg(msg: Utf8<0, 256>) -> ActCheckRes
+    act_err(apt(empty_parts(), msg))
+end
+
+pure fn is_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_lower(b: UInt8) -> Bool
+    b >= 97u8 && b <= 122u8
+end
+
+pure fn is_lower_cont(b: UInt8) -> Bool
+    is_lower(b) || is_digit(b) || b == 95u8
+end
+
+pure fn is_space(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 12u8 || b == 10u8
+end
+
+pure fn skip_spaces(s: Utf8<0, 4096>, pos: UInt64) -> (UInt64, Bool)
+    let n: UInt64 = s.byte_len()
+    let end_p: UInt64 = repeat max_iters 4097 with i: UInt64 = pos
+        if i >= n || !is_space(s.byte_at(i).unwrap_or(0u8)) then
+            break i
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+    (end_p, end_p > pos)
+end
+
+pure fn has_prefix_at(s: Utf8<0, 4096>, pos: UInt64, pat: Utf8<0, 32>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let pn: UInt64 = pat.byte_len()
+    if pos + pn > n then
+        false
+    else
+        repeat max_iters 33 with i: UInt64 = 0u64
+            if i >= pn then
+                break true
+            end
+            if s.byte_at(pos + i).unwrap_or(0u8) != pat.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+export pure fn scan_ident64(s: Utf8<0, 4096>, pos: UInt64) -> ActScanRes
+    let n: UInt64 = s.byte_len()
+    if pos >= n || !is_lower(s.byte_at(pos).unwrap_or(0u8)) then
+        ActScanRes { ok: false, start: pos, stop: pos }
+    else
+        let stop: UInt64 = repeat max_iters 66 with p: UInt64 = pos + 1u64
+            if p >= n || p - pos > 64u64 || !is_lower_cont(s.byte_at(p).unwrap_or(0u8)) then
+                break p
+            end
+            let np: UInt64 = p + 1u64
+            continue(np)
+        end
+        if stop - pos > 64u64 then
+            ActScanRes { ok: false, start: pos, stop: pos }
+        else
+            ActScanRes { ok: true, start: pos, stop: stop }
+        end
+    end
+end
+
+export pure fn scan_ident_eq(s: Utf8<0, 4096>) -> ActIdentEqRes
+    let id: ActScanRes = scan_ident64(s, 0u64)
+    if !id.ok then
+        ActIdentEqRes { ok: false, name_start: 0u64, name_stop: 0u64, rhs_pos: 0u64 }
+    else
+        let sp: (UInt64, Bool) = skip_spaces(s, id.stop)
+        let n: UInt64 = s.byte_len()
+        if sp.0 >= n || s.byte_at(sp.0).unwrap_or(0u8) != 61u8 then
+            ActIdentEqRes { ok: false, name_start: 0u64, name_stop: 0u64, rhs_pos: 0u64 }
+        else
+            let rhs: (UInt64, Bool) = skip_spaces(s, sp.0 + 1u64)
+            ActIdentEqRes { ok: true, name_start: id.start, name_stop: id.stop, rhs_pos: rhs.0 }
+        end
+    end
+end
+
+pure fn parse_non_neg_int_span(raw: Utf8<0, 128>, lo: UInt64, hi: UInt64, max_val: Int64) -> ActIntRes
+    let n: UInt64 = raw.byte_len()
+    let stop: UInt64 = if hi > n then n else hi end
+    if max_val < 0i64 || lo >= stop || (stop - lo > 1u64 && raw.byte_at(lo).unwrap_or(0u8) == 48u8) then
+        ActIntRes { ok: false, val: 0i64 }
+    else
+        let res: (Bool, Int64) = repeat max_iters 129 with i: UInt64 = lo, acc: Int64 = 0i64
+            if i >= stop then
+                break (true, acc)
+            end
+            let c: UInt8 = raw.byte_at(i).unwrap_or(0u8)
+            if !is_digit(c) then
+                break (false, 0i64)
+            end
+            let d: Int64 = (c - 48u8) as Int64
+            if d > max_val || acc > (max_val - d) / 10i64 then
+                break (false, 0i64)
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni, acc * 10i64 + d)
+        end
+        ActIntRes { ok: res.0, val: res.1 }
+    end
+end
+
+export pure fn parse_non_neg_int(raw: Utf8<0, 64>, max_val: Int64) -> ActIntRes
+    parse_non_neg_int_span(raw, 0u64, raw.byte_len(), max_val)
+end
+
+export pure fn scan_indexed_ident(raw: Utf8<0, 128>) -> ActIdxIdentRes
+    let n: UInt64 = raw.byte_len()
+    let id: ActScanRes = scan_ident64(raw, 0u64)
+    if !id.ok || id.stop + 2u64 >= n || raw.byte_at(id.stop).unwrap_or(0u8) != 91u8 || raw.byte_at(n - 1u64).unwrap_or(0u8) != 93u8 then
+        ActIdxIdentRes { ok: false, base_start: 0u64, base_stop: 0u64, idx_start: 0u64, idx_stop: 0u64 }
+    else
+        let ilo: UInt64 = id.stop + 1u64
+        let ihi: UInt64 = n - 1u64
+        let ilen: UInt64 = ihi - ilo
+        if ilen == 0u64 || (ilen > 1u64 && raw.byte_at(ilo).unwrap_or(0u8) == 48u8) then
+            ActIdxIdentRes { ok: false, base_start: 0u64, base_stop: 0u64, idx_start: 0u64, idx_stop: 0u64 }
+        else
+            let ok_d: Bool = repeat max_iters 129 with i: UInt64 = ilo
+                if i >= ihi then
+                    break true
+                end
+                if !is_digit(raw.byte_at(i).unwrap_or(0u8)) then
+                    break false
+                end
+                let ni: UInt64 = i + 1u64
+                continue(ni)
+            end
+            ActIdxIdentRes { ok: ok_d, base_start: id.start, base_stop: id.stop, idx_start: ilo, idx_stop: ihi }
+        end
+    end
+end
+
+export pure fn parse_indexed_ref(raw: Utf8<0, 128>, max_int: Int64) -> ActIdxRefRes
+    let n: UInt64 = raw.byte_len()
+    let id: ActScanRes = scan_ident64(raw, 0u64)
+    if id.ok && id.stop == n then
+        ActIdxRefRes { ok: n <= 64u64, is_indexed: false, base_start: 0u64, base_stop: n, idx: 0i64 }
+    else
+        let has_brk: Bool = repeat max_iters 129 with i: UInt64 = 0u64
+            if i >= n then
+                break false
+            end
+            let c: UInt8 = raw.byte_at(i).unwrap_or(0u8)
+            if c == 91u8 || c == 93u8 then
+                break true
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+        let si: ActIdxIdentRes = scan_indexed_ident(raw)
+        if !si.ok || n > 64u64 then
+            ActIdxRefRes { ok: false, is_indexed: has_brk, base_start: 0u64, base_stop: 0u64, idx: 0i64 }
+        else
+            let pr: ActIntRes = parse_non_neg_int_span(raw, si.idx_start, si.idx_stop, max_int)
+            if !pr.ok then
+                ActIdxRefRes { ok: false, is_indexed: true, base_start: 0u64, base_stop: 0u64, idx: 0i64 }
+            else
+                ActIdxRefRes { ok: true, is_indexed: true, base_start: si.base_start, base_stop: si.base_stop, idx: pr.val }
+            end
+        end
+    end
+end
+
+export pure fn scan_actor_endpoint(s: Utf8<0, 4096>, pos: UInt64, v2: Bool) -> ActScanRes
+    if !v2 then
+        scan_ident64(s, pos)
+    else
+        let n: UInt64 = s.byte_len()
+        let p: UInt64 = repeat max_iters 4097 with i: UInt64 = pos
+            if i >= n || is_space(s.byte_at(i).unwrap_or(0u8)) then
+                break i
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+        if p == pos then
+            ActScanRes { ok: false, start: pos, stop: pos }
+        else
+            ActScanRes { ok: true, start: pos, stop: p }
+        end
+    end
+end
+
+export pure fn parse_actor_reply(s: Utf8<0, 4096>) -> ActSplitRes
+    if !has_prefix_at(s, 0u64, "reply") then
+        ActSplitRes { ok: false, tag: "", start: 0u64, stop: 0u64, rest_pos: 0u64 }
+    else
+        let sp: (UInt64, Bool) = skip_spaces(s, 5u64)
+        let n: UInt64 = s.byte_len()
+        if !sp.1 || sp.0 >= n || s.byte_at(sp.0).unwrap_or(0u8) != 60u8 then
+            ActSplitRes { ok: false, tag: "", start: 0u64, stop: 0u64, rest_pos: 0u64 }
+        else
+            let kp: (Bool, Utf8<0, 64>, UInt64) = if has_prefix_at(s, sp.0, "<echo>") then
+                (true, "echo", sp.0 + 6u64)
+            else
+                if has_prefix_at(s, sp.0, "<which>") then
+                    (true, "which", sp.0 + 7u64)
+                else
+                    if has_prefix_at(s, sp.0, "<refer>") then
+                        (true, "refer", sp.0 + 7u64)
+                    else
+                        (false, "", 0u64)
+                    end
+                end
+            end
+            if !kp.0 then
+                ActSplitRes { ok: false, tag: "", start: 0u64, stop: 0u64, rest_pos: 0u64 }
+            else
+                let r2: (UInt64, Bool) = skip_spaces(s, kp.2)
+                ActSplitRes { ok: true, tag: kp.1, start: 0u64, stop: 0u64, rest_pos: r2.0 }
+            end
+        end
+    end
+end
+
+pure fn scan_thresh(s: Utf8<0, 4096>, pos: UInt64) -> ActScanRes
+    let n: UInt64 = s.byte_len()
+    if pos >= n then
+        ActScanRes { ok: false, start: pos, stop: pos }
+    else
+        let c0: UInt8 = s.byte_at(pos).unwrap_or(0u8)
+        if c0 == 48u8 then
+            let p1: UInt64 = pos + 1u64
+            if p1 < n && s.byte_at(p1).unwrap_or(0u8) == 46u8 then
+                repeat max_iters 20 with p: UInt64 = p1 + 1u64, d: UInt64 = 0u64
+                    if p >= n || !is_digit(s.byte_at(p).unwrap_or(0u8)) then
+                        break ActScanRes { ok: d > 0u64, start: pos, stop: p }
+                    end
+                    let nd: UInt64 = d + 1u64
+                    if nd > 17u64 then
+                        break ActScanRes { ok: false, start: pos, stop: p + 1u64 }
+                    end
+                    let np: UInt64 = p + 1u64
+                    continue(np, nd)
+                end
+            else
+                ActScanRes { ok: true, start: pos, stop: p1 }
+            end
+        else
+            if c0 == 49u8 then
+                let p1: UInt64 = pos + 1u64
+                if p1 < n && s.byte_at(p1).unwrap_or(0u8) == 46u8 then
+                    repeat max_iters 20 with p: UInt64 = p1 + 1u64, d: UInt64 = 0u64
+                        if p >= n || s.byte_at(p).unwrap_or(0u8) != 48u8 then
+                            break ActScanRes { ok: d > 0u64, start: pos, stop: p }
+                        end
+                        let nd: UInt64 = d + 1u64
+                        if nd > 17u64 then
+                            break ActScanRes { ok: false, start: pos, stop: p + 1u64 }
+                        end
+                        let np: UInt64 = p + 1u64
+                        continue(np, nd)
+                    end
+                else
+                    ActScanRes { ok: true, start: pos, stop: p1 }
+                end
+            else
+                ActScanRes { ok: false, start: pos, stop: pos }
+            end
+        end
+    end
+end
+
+export pure fn parse_actor_threshold(s: Utf8<0, 4096>) -> ActScanRes
+    if !has_prefix_at(s, 0u64, "if") then
+        ActScanRes { ok: false, start: 0u64, stop: 0u64 }
+    else
+        let s1: (UInt64, Bool) = skip_spaces(s, 2u64)
+        if !s1.1 || !has_prefix_at(s, s1.0, "confident") then
+            ActScanRes { ok: false, start: 0u64, stop: 0u64 }
+        else
+            let s2: (UInt64, Bool) = skip_spaces(s, s1.0 + 9u64)
+            if !s2.1 then
+                ActScanRes { ok: false, start: 0u64, stop: 0u64 }
+            else
+                let tr: ActScanRes = scan_thresh(s, s2.0)
+                if !tr.ok || tr.stop != s.byte_len() then
+                    ActScanRes { ok: false, start: 0u64, stop: 0u64 }
+                else
+                    tr
+                end
+            end
+        end
+    end
+end
+
+export pure fn parse_actor_send(s: Utf8<0, 4096>, v2: Bool) -> ActSendRes
+    let fail: ActSendRes = ActSendRes { ok: false, ticket_start: 0u64, ticket_stop: 0u64, from_start: 0u64, from_stop: 0u64, to_start: 0u64, to_stop: 0u64, kind: "", payload_pos: 0u64 }
+    let eq: ActIdentEqRes = scan_ident_eq(s)
+    if !eq.ok || !has_prefix_at(s, eq.rhs_pos, "send") then
+        fail
+    else
+        let s1: (UInt64, Bool) = skip_spaces(s, eq.rhs_pos + 4u64)
+        if !s1.1 then
+            fail
+        else
+            let fr: ActScanRes = scan_actor_endpoint(s, s1.0, v2)
+            if !fr.ok then
+                fail
+            else
+                let s2: (UInt64, Bool) = skip_spaces(s, fr.stop)
+                if !s2.1 || !has_prefix_at(s, s2.0, "to") then
+                    fail
+                else
+                    let s3: (UInt64, Bool) = skip_spaces(s, s2.0 + 2u64)
+                    if !s3.1 then
+                        fail
+                    else
+                        let tr: ActScanRes = scan_actor_endpoint(s, s3.0, v2)
+                        if !tr.ok then
+                            fail
+                        else
+                            let s4: (UInt64, Bool) = skip_spaces(s, tr.stop)
+                            if !s4.1 then
+                                fail
+                            else
+                                let kp: (Bool, Utf8<0, 16>, UInt64) = if has_prefix_at(s, s4.0, "<say>") then
+                                    (true, "say", s4.0 + 5u64)
+                                else
+                                    if has_prefix_at(s, s4.0, "<teach>") then
+                                        (true, "teach", s4.0 + 7u64)
+                                    else
+                                        (false, "", 0u64)
+                                    end
+                                end
+                                if !kp.0 then
+                                    fail
+                                else
+                                    let s5: (UInt64, Bool) = skip_spaces(s, kp.2)
+                                    if !v2 && s5.0 >= s.byte_len() then
+                                        fail
+                                    else
+                                        ActSendRes {
+                                            ok: true,
+                                            ticket_start: eq.name_start,
+                                            ticket_stop: eq.name_stop,
+                                            from_start: fr.start,
+                                            from_stop: fr.stop,
+                                            to_start: tr.start,
+                                            to_stop: tr.stop,
+                                            kind: kp.1,
+                                            payload_pos: s5.0
+                                        }
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn has_ident_eq_keyword(s: Utf8<0, 4096>, kw: Utf8<0, 32>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let klen: UInt64 = kw.byte_len()
+    if has_prefix_at(s, 0u64, kw) && (n == klen || is_space(s.byte_at(klen).unwrap_or(0u8))) then
+        true
+    else
+        let eq: ActIdentEqRes = scan_ident_eq(s)
+        if !eq.ok then
+            false
+        else
+            has_prefix_at(s, eq.rhs_pos, kw) && (eq.rhs_pos + klen == n || is_space(s.byte_at(eq.rhs_pos + klen).unwrap_or(0u8)))
+        end
+    end
+end
+
+export pure fn parse_actor_await_v1(s: Utf8<0, 4096>) -> ActPairRes
+    let fail: ActPairRes = ActPairRes { ok: false, first_start: 0u64, first_stop: 0u64, second_start: 0u64, second_stop: 0u64 }
+    let eq: ActIdentEqRes = scan_ident_eq(s)
+    let st: (Bool, UInt64, UInt64, UInt64) = if eq.ok then
+        if !has_prefix_at(s, eq.rhs_pos, "await") then
+            (false, 0u64, 0u64, 0u64)
+        else
+            (true, eq.name_start, eq.name_stop, eq.rhs_pos + 5u64)
+        end
+    else
+        let w: ActScanRes = scan_ident64(s, 0u64)
+        if !w.ok || w.stop - w.start != 5u64 || !has_prefix_at(s, 0u64, "await") then
+            (false, 0u64, 0u64, 0u64)
+        else
+            (true, 0u64, 0u64, w.stop)
+        end
+    end
+    if !st.0 then
+        fail
+    else
+        let sp: (UInt64, Bool) = skip_spaces(s, st.3)
+        if !sp.1 then
+            fail
+        else
+            let tk: ActScanRes = scan_ident64(s, sp.0)
+            if !tk.ok || tk.stop != s.byte_len() then
+                fail
+            else
+                ActPairRes { ok: true, first_start: st.1, first_stop: st.2, second_start: tk.start, second_stop: tk.stop }
+            end
+        end
+    end
+end
+
+export pure fn parse_actor_assign(s: Utf8<0, 4096>) -> ActSplitRes
+    let eq: ActIdentEqRes = scan_ident_eq(s)
+    if !eq.ok || eq.rhs_pos >= s.byte_len() then
+        ActSplitRes { ok: false, tag: "", start: 0u64, stop: 0u64, rest_pos: 0u64 }
+    else
+        ActSplitRes { ok: true, tag: "", start: eq.name_start, stop: eq.name_stop, rest_pos: eq.rhs_pos }
+    end
+end
+
+export pure fn check_spawn_threads(has_pool: Bool, pool_size: Int64, threads: Int64, pool_count: Int64, total_threads: Int64, max_actors: Int64) -> ActSpawnChkRes
+    if has_pool then
+        if pool_size == 0i64 then
+            ActSpawnChkRes { err_code: 1u8, add_total: 0i64 }
+        else
+            if threads > pool_size then
+                ActSpawnChkRes { err_code: 2u8, add_total: 0i64 }
+            else
+                ActSpawnChkRes { err_code: 0u8, add_total: 0i64 }
+            end
+        end
+    else
+        let cnt: Int64 = if pool_count > 0i64 then pool_count else 1i64 end
+        if threads > (max_actors - total_threads) / cnt then
+            ActSpawnChkRes { err_code: 3u8, add_total: 0i64 }
+        else
+            ActSpawnChkRes { err_code: 0u8, add_total: cnt * threads }
+        end
+    end
+end
+
+pure fn str_eq(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    if na != nb then
+        false
+    else
+        repeat max_iters 129 with i: UInt64 = 0u64
+            if i >= na then
+                break true
+            end
+            if a.byte_at(i).unwrap_or(0u8) != b.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn ap_indent(xs: Seq<ActPart, 0, 131072>, depth: Int64) -> Seq<ActPart, 0, 131072>
+    repeat max_iters 65 with i: Int64 = 0i64, acc: Seq<ActPart, 0, 131072> = xs
+        if i >= depth then
+            break acc
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni, apt(acc, "\t"))
+    end
+end
+
+pure fn ap_go_ctrl(xs: Seq<ActPart, 0, 131072>, c: ActControl) -> Seq<ActPart, 0, 131072>
+    apt(api(apt(apq(apt(apq(apt(apq(apt(xs, "\tif err := s.Control("), c.op), ", "), c.name), ", "), c.arg), ", "), c.limit), "); err != nil {\n\t\treturn err\n\t}\n")
+end
+
+pure fn ap_rust_ctrl(xs: Seq<ActPart, 0, 131072>, c: ActControl) -> Seq<ActPart, 0, 131072>
+    apt(api(apt(apq(apt(apq(apt(apq(apt(xs, "s.control("), c.op), ","), c.name), ","), c.arg), ","), c.limit), ")?;\n")
+end
+
+pure fn def_reaction() -> ActReaction
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ActReaction { line: 0i64, kind: "", val_ref: "", lit_name: "", tokens: et, threshold: "", left: "", right: "", op: "", yes: -1i32, no: -1i32 }
+end
+
+record RFrame
+    kind: UInt8
+    idx: Int32
+    depth: Int64
+    prev: Int32
+end
+
+pure fn push_rf(st: (Seq<RFrame, 0, 512>, Int32), kind: UInt8, idx: Int32, depth: Int64) -> (Seq<RFrame, 0, 512>, Int32)
+    let nh: Int32 = st.0.len() as Int32
+    let r: Result<Seq<RFrame, 0, 512>, Unit> = st.0.append(RFrame { kind: kind, idx: idx, depth: depth, prev: st.1 })
+    match r
+        Ok(nx) -> (nx, nh)
+        Err(_) -> st
+    end
+end
+
+pure fn emit_reactions_pair(g0: Seq<ActPart, 0, 131072>, r0: Seq<ActPart, 0, 131072>, param: Utf8<0, 64>, root: Int32, reactions: Seq<ActReaction, 0, 2048>, want_go: Bool, want_rust: Bool, trace: Bool) -> (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>, Bool)
+    let ef: RFrame = RFrame { kind: 0u8, idx: 0i32, depth: 0i64, prev: -1i32 }
+    let s0: (Seq<RFrame, 0, 512>, Int32) = push_rf(([; cap 512], -1i32), 0u8, root, 2i64)
+    repeat max_iters 4096 with st: (Seq<RFrame, 0, 512>, Int32) = s0, g: Seq<ActPart, 0, 131072> = g0, r: Seq<ActPart, 0, 131072> = r0, slices: Bool = false
+        if st.1 < 0i32 then
+            break (g, r, slices)
+        end
+        let f: RFrame = st.0.get(st.1 as UInt64).unwrap_or(ef)
+        let rest: (Seq<RFrame, 0, 512>, Int32) = (st.0, f.prev)
+        if f.kind == 1u8 then
+            let g1: Seq<ActPart, 0, 131072> = if want_go then apt(ap_indent(g, f.depth), "} else {\n") else g end
+            let r1: Seq<ActPart, 0, 131072> = if want_rust then apt(r, "}else{\n") else r end
+            continue(rest, g1, r1, slices)
+        end
+        if f.kind == 2u8 then
+            let g1: Seq<ActPart, 0, 131072> = if want_go then apt(ap_indent(g, f.depth), "}\n") else g end
+            let r1: Seq<ActPart, 0, 131072> = if want_rust then apt(r, "}\n") else r end
+            continue(rest, g1, r1, slices)
+        end
+        if f.idx < 0i32 then
+            continue(rest, g, r, slices)
+        end
+        let b: ActReaction = reactions.get(f.idx as UInt64).unwrap_or(def_reaction())
+        if b.kind.byte_len() > 0u64 then
+            let g1: Seq<ActPart, 0, 131072> = if want_go && trace && b.line > 0i64 then
+                apt(api(apt(ap_indent(g, f.depth), "actor.TraceStep("), b.line), ")\n")
+            else
+                g
+            end
+            let g2: Seq<ActPart, 0, 131072> = if want_go then
+                let fnm: Utf8<0, 64> = if b.val_ref.byte_len() > 0u64 then
+                    if str_eq(b.val_ref, param) then "tokens" else b.val_ref end
+                else
+                    ""
+                end
+                let ga: Seq<ActPart, 0, 131072> = apt(apq(apt(ap_indent(g1, f.depth), "return actor.Reply{Kind: "), b.kind), ", Tokens: ")
+                let gb: Seq<ActPart, 0, 131072> = if fnm.byte_len() > 0u64 then
+                    ap_fielduc(ga, fnm)
+                else
+                    if b.lit_name.byte_len() > 0u64 then
+                        apt(ga, b.lit_name)
+                    else
+                        apt(ga, "[]uint16{}")
+                    end
+                end
+                apt(api(apt(gb, ", Line: "), b.line), "}, nil\n")
+            else
+                g1
+            end
+            let r1: Seq<ActPart, 0, 131072> = if want_rust then
+                let ra: Seq<ActPart, 0, 131072> = apt(apq(apt(r, "return Ok(Reply{kind:"), b.kind), ".to_owned(),tokens:")
+                let rb: Seq<ActPart, 0, 131072> = if b.val_ref.byte_len() > 0u64 then
+                    let fnm: Utf8<0, 64> = if str_eq(b.val_ref, param) then "tokens" else b.val_ref end
+                    apt(apt(ra, "m."), fnm)
+                else
+                    if b.tokens.len() > 0u64 then
+                        apt(ap_nums(apt(ra, "vec!["), b.tokens), "]")
+                    else
+                        apt(ra, "vec![]")
+                    end
+                end
+                apt(api(apt(rb, ",line:"), b.line), "});\n")
+            else
+                r
+            end
+            continue(rest, g2, r1, slices)
+        end
+        let is_thresh: Bool = b.threshold.byte_len() > 0u64
+        let n_slices: Bool = slices || !is_thresh
+        let g1: Seq<ActPart, 0, 131072> = if want_go then
+            let gi: Seq<ActPart, 0, 131072> = ap_indent(g, f.depth)
+            let gi2: Seq<ActPart, 0, 131072> = if trace then
+                apt(api(apt(gi, "if actor.TraceTest("), b.line), ", ")
+            else
+                apt(gi, "if ")
+            end
+            let gi3: Seq<ActPart, 0, 131072> = if is_thresh then
+                apt(apt(gi2, "m.Confidence >= "), b.threshold)
+            else
+                let lf: Utf8<0, 64> = if str_eq(b.left, param) then "tokens" else b.left end
+                let rf: Utf8<0, 64> = if str_eq(b.right, param) then "tokens" else b.right end
+                let neg: Utf8<0, 8> = if str_eq(b.op, "!=") then "!" else "" end
+                apt(ap_fielduc(apt(ap_fielduc(apt(apt(gi2, neg), "slices.Equal("), lf), ", "), rf), ")")
+            end
+            if trace then apt(gi3, ") {\n") else apt(gi3, " {\n") end
+        else
+            g
+        end
+        let r1: Seq<ActPart, 0, 131072> = if want_rust then
+            if is_thresh then
+                apt(apt(apt(r, "if m.confidence >= "), b.threshold), "f64 {\n")
+            else
+                let lf: Utf8<0, 64> = if str_eq(b.left, param) then "tokens" else b.left end
+                let rf: Utf8<0, 64> = if str_eq(b.right, param) then "tokens" else b.right end
+                apt(apt(apt(apt(apt(apt(apt(r, "if m."), lf), " "), b.op), " m."), rf), " {\n")
+            end
+        else
+            r
+        end
+        let s_close: (Seq<RFrame, 0, 512>, Int32) = push_rf(rest, 2u8, 0i32, f.depth)
+        let s_no: (Seq<RFrame, 0, 512>, Int32) = push_rf(s_close, 0u8, b.no, f.depth + 1i64)
+        let s_else: (Seq<RFrame, 0, 512>, Int32) = push_rf(s_no, 1u8, 0i32, f.depth)
+        let s_yes: (Seq<RFrame, 0, 512>, Int32) = push_rf(s_else, 0u8, b.yes, f.depth + 1i64)
+        continue(s_yes, g1, r1, n_slices)
+    end
+end
+
+pure fn def_pool() -> ActThreadPool
+    ActThreadPool { line: 0i64, name: "", threads: 0i64 }
+end
+
+pure fn def_ctrl() -> ActControl
+    ActControl { line: 0i64, op: "", name: "", arg: "", limit: 0i64 }
+end
+
+pure fn def_spawn() -> ActSpawn
+    ActSpawn { line: 0i64, name: "", role: "", thread_pool: "", supervisor: "", threads: 0i64 }
+end
+
+pure fn def_op() -> ActOp
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ActOp { line: 0i64, op_kind: 0u8, control: def_ctrl(), ticket: "", from: "", to: "", msg_kind: "", payload_kind: 0u8, payload_ref: "", lit_name: "", tokens: et, bind: "" }
+end
+
+pure fn def_handler() -> ActHandler
+    ActHandler { line: 0i64, role: "", kind: "", param: "", root: -1i32 }
+end
+
+pure fn def_hoist() -> ActHoist
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    ActHoist { name: "", tokens: et }
+end
+
+export pure fn emit_actor_v1(req: ActV1Req) -> ActV1Result
+    let g_init: Seq<ActPart, 0, 131072> = if req.want_go then
+        let g0: Seq<ActPart, 0, 131072> = apt(api(apt(apq(apt(apq(apt(empty_parts(), "func main() {\n\tif err := actor.Execute(os.Args[1:], os.Stdout, os.Stderr, "), req.digest), ", "), req.memory), ", "), req.retain), ", program, receive); err != nil {\n\t\tfmt.Fprintln(os.Stderr, \"fari:\", err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc program(s *actor.Script) error {\n\tif err := s.SetSource(")
+        let g1: Seq<ActPart, 0, 131072> = apt(ap_src(g0), "); err != nil {\n\t\treturn err\n\t}\n")
+        if req.trace then apt(g1, "\tactor.TraceStep(1)\n") else g1 end
+    else
+        empty_parts()
+    end
+    let r_init: Seq<ActPart, 0, 131072> = if req.want_rust then
+        let r0: Seq<ActPart, 0, 131072> = apt(api(apt(apq(apt(apq(apt(empty_parts(), "\nfn main(){run("), req.digest), ","), req.memory), ","), req.retain), ");}\n#[allow(unused_variables)]\nfn program(s:&Script)->Result<(),()>{\ns.set_source(b")
+        apt(ap_src(r0), ")?;\n")
+    else
+        empty_parts()
+    end
+
+    let s1: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>) = repeat max_iters 129 with i: UInt64 = 0u64, g: Seq<ActPart, 0, 131072> = g_init, r: Seq<ActPart, 0, 131072> = r_init
+        if i >= req.pools.len() then
+            break (g, r)
+        end
+        let tp: ActThreadPool = req.pools.get(i).unwrap_or(def_pool())
+        let c: ActControl = ActControl { line: tp.line, op: "pool", name: tp.name, arg: "", limit: tp.threads }
+        let gt: Seq<ActPart, 0, 131072> = if req.want_go && req.trace && tp.line > 0i64 then apt(api(apt(g, "\tactor.TraceStep("), tp.line), ")\n") else g end
+        let g1: Seq<ActPart, 0, 131072> = if req.want_go then ap_go_ctrl(gt, c) else gt end
+        let r1: Seq<ActPart, 0, 131072> = if req.want_rust then ap_rust_ctrl(r, c) else r end
+        let ni: UInt64 = i + 1u64
+        continue(ni, g1, r1)
+    end
+
+    let s2: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>) = repeat max_iters 257 with i: UInt64 = 0u64, g: Seq<ActPart, 0, 131072> = s1.0, r: Seq<ActPart, 0, 131072> = s1.1
+        if i >= req.supervisors.len() then
+            break (g, r)
+        end
+        let c: ActControl = req.supervisors.get(i).unwrap_or(def_ctrl())
+        let gt: Seq<ActPart, 0, 131072> = if req.want_go && req.trace && c.line > 0i64 then apt(api(apt(g, "\tactor.TraceStep("), c.line), ")\n") else g end
+        let g1: Seq<ActPart, 0, 131072> = if req.want_go then ap_go_ctrl(gt, c) else gt end
+        let r1: Seq<ActPart, 0, 131072> = if req.want_rust then ap_rust_ctrl(r, c) else r end
+        let ni: UInt64 = i + 1u64
+        continue(ni, g1, r1)
+    end
+
+    let s3: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>) = repeat max_iters 257 with i: UInt64 = 0u64, g: Seq<ActPart, 0, 131072> = s2.0, r: Seq<ActPart, 0, 131072> = s2.1
+        if i >= req.spawns.len() then
+            break (g, r)
+        end
+        let a: ActSpawn = req.spawns.get(i).unwrap_or(def_spawn())
+        let gt0: Seq<ActPart, 0, 131072> = if req.want_go && req.trace && a.line > 0i64 then apt(api(apt(g, "\tactor.TraceStep("), a.line), ")\n") else g end
+        let g_pool: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>) = if a.thread_pool.byte_len() > 0u64 then
+            let cp: ActControl = ActControl { line: 0i64, op: "assign", name: a.name, arg: a.thread_pool, limit: 0i64 }
+            (if req.want_go then ap_go_ctrl(gt0, cp) else gt0 end, if req.want_rust then ap_rust_ctrl(r, cp) else r end)
+        else
+            (gt0, r)
+        end
+        let g_thr: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>) = if a.threads > 1i64 then
+            let ct: ActControl = ActControl { line: 0i64, op: "threads", name: a.name, arg: "", limit: a.threads }
+            (if req.want_go then ap_go_ctrl(g_pool.0, ct) else g_pool.0 end, if req.want_rust then ap_rust_ctrl(g_pool.1, ct) else g_pool.1 end)
+        else
+            g_pool
+        end
+        let g_sup: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>) = if a.supervisor.byte_len() > 0u64 then
+            let cs: ActControl = ActControl { line: 0i64, op: "watch", name: a.name, arg: a.supervisor, limit: 0i64 }
+            (if req.want_go then ap_go_ctrl(g_thr.0, cs) else g_thr.0 end, if req.want_rust then ap_rust_ctrl(g_thr.1, cs) else g_thr.1 end)
+        else
+            g_thr
+        end
+        let gf: Seq<ActPart, 0, 131072> = if req.want_go then
+            apt(apq(apt(apq(apt(g_sup.0, "\tif err := s.Spawn("), a.name), ", "), a.role), "); err != nil {\n\t\treturn err\n\t}\n")
+        else
+            g_sup.0
+        end
+        let rf: Seq<ActPart, 0, 131072> = if req.want_rust then
+            apt(apq(apt(apq(apt(g_sup.1, "s.spawn("), a.name), ","), a.role), ")?;\n")
+        else
+            g_sup.1
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, gf, rf)
+    end
+
+    let s4: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>) = repeat max_iters 4097 with i: UInt64 = 0u64, g: Seq<ActPart, 0, 131072> = s3.0, r: Seq<ActPart, 0, 131072> = s3.1
+        if i >= req.ops.len() then
+            break (g, r)
+        end
+        let op: ActOp = req.ops.get(i).unwrap_or(def_op())
+        let gt: Seq<ActPart, 0, 131072> = if req.want_go && req.trace && op.line > 0i64 then apt(api(apt(g, "\tactor.TraceStep("), op.line), ")\n") else g end
+        let ni: UInt64 = i + 1u64
+        if op.op_kind == 0u8 then
+            let g1: Seq<ActPart, 0, 131072> = if req.want_go then ap_go_ctrl(gt, op.control) else gt end
+            let r1: Seq<ActPart, 0, 131072> = if req.want_rust then ap_rust_ctrl(r, op.control) else r end
+            continue(ni, g1, r1)
+        end
+        if op.op_kind == 1u8 then
+            let src_name: Utf8<0, 64> = if op.payload_kind == 0u8 then op.payload_ref else "" end
+            let g1: Seq<ActPart, 0, 131072> = if req.want_go then
+                let ga: Seq<ActPart, 0, 131072> = apt(apq(apt(apq(apt(apq(apt(apq(apt(apq(apt(gt, "\tif err := s.Send("), op.from), ", "), op.to), ", "), op.ticket), ", "), op.msg_kind), ", "), src_name), ", ")
+                let gb: Seq<ActPart, 0, 131072> = if op.payload_kind == 0u8 then
+                    apt(ga, "nil")
+                else
+                    if op.payload_kind == 1u8 then
+                        apt(apt(ga, "v_"), op.payload_ref)
+                    else
+                        if op.lit_name.byte_len() > 0u64 then apt(ga, op.lit_name) else apt(ga, "[]uint16{}") end
+                    end
+                end
+                apt(gb, "); err != nil {\n\t\treturn err\n\t}\n")
+            else
+                gt
+            end
+            let r1: Seq<ActPart, 0, 131072> = if req.want_rust then
+                let ra: Seq<ActPart, 0, 131072> = apt(apq(apt(apq(apt(apq(apt(apq(apt(apq(apt(r, "s.send("), op.from), ","), op.to), ","), op.ticket), ","), op.msg_kind), ","), src_name), ",")
+                let rb: Seq<ActPart, 0, 131072> = if op.payload_kind == 0u8 then
+                    apt(ra, "&[]")
+                else
+                    if op.payload_kind == 1u8 then
+                        apt(apt(ra, "&v_"), op.payload_ref)
+                    else
+                        apt(ap_nums(apt(ra, "&["), op.tokens), "]")
+                    end
+                end
+                apt(rb, ")?;\n")
+            else
+                r
+            end
+            continue(ni, g1, r1)
+        end
+        if op.op_kind == 2u8 then
+            let g1: Seq<ActPart, 0, 131072> = if req.want_go then
+                apt(apt(apt(apq(apt(apt(apt(gt, "\tv_"), op.bind), ", err := s.Await("), op.ticket), ")\n\tif err != nil {\n\t\treturn err\n\t}\n\t_ = v_"), op.bind), "\n")
+            else
+                gt
+            end
+            let r1: Seq<ActPart, 0, 131072> = if req.want_rust then
+                apt(apq(apt(apt(apt(r, "let v_"), op.bind), "=s.wait("), op.ticket), ")?;\n")
+            else
+                r
+            end
+            continue(ni, g1, r1)
+        end
+        let g1: Seq<ActPart, 0, 131072> = if req.want_go then
+            apt(apq(apt(gt, "\tif _, err := s.Await("), op.ticket), "); err != nil {\n\t\treturn err\n\t}\n")
+        else
+            gt
+        end
+        let r1: Seq<ActPart, 0, 131072> = if req.want_rust then
+            apt(apq(apt(r, "s.wait("), op.ticket), ")?;\n")
+        else
+            r
+        end
+        continue(ni, g1, r1)
+    end
+
+    let g_recv0: Seq<ActPart, 0, 131072> = if req.want_go then apt(s4.0, "\treturn nil\n}\n\nfunc receive(m actor.Incoming) (actor.Reply, error) {\n") else s4.0 end
+    let r_recv0: Seq<ActPart, 0, 131072> = if req.want_rust then apt(s4.1, "Ok(())\n}\nfn receive(m:Incoming)->Result<Reply,()>{\n") else s4.1 end
+
+    let s5: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>, Bool) = repeat max_iters 257 with i: UInt64 = 0u64, g: Seq<ActPart, 0, 131072> = g_recv0, r: Seq<ActPart, 0, 131072> = r_recv0, slices: Bool = false
+        if i >= req.handlers.len() then
+            break (g, r, slices)
+        end
+        let h: ActHandler = req.handlers.get(i).unwrap_or(def_handler())
+        let gh0: Seq<ActPart, 0, 131072> = if req.want_go then
+            let ga: Seq<ActPart, 0, 131072> = apt(apq(apt(apq(apt(g, "\tif m.Role == "), h.role), " && m.Kind == "), h.kind), " {\n")
+            if req.trace && h.line > 0i64 then apt(api(apt(ga, "\t\tactor.TraceStep("), h.line), ")\n") else ga end
+        else
+            g
+        end
+        let rh0: Seq<ActPart, 0, 131072> = if req.want_rust then
+            apt(apq(apt(apq(apt(r, "if m.role=="), h.role), " && m.kind=="), h.kind), " {\n")
+        else
+            r
+        end
+        let sub: (Seq<ActPart, 0, 131072>, Seq<ActPart, 0, 131072>, Bool) = emit_reactions_pair(gh0, rh0, h.param, h.root, req.reactions, req.want_go, req.want_rust, req.trace)
+        let gf: Seq<ActPart, 0, 131072> = if req.want_go then apt(sub.0, "\t}\n") else sub.0 end
+        let rf: Seq<ActPart, 0, 131072> = if req.want_rust then apt(sub.1, "}\n") else sub.1 end
+        let ni: UInt64 = i + 1u64
+        continue(ni, gf, rf, slices || sub.2)
+    end
+
+    let g_final: Seq<ActPart, 0, 131072> = if req.want_go then
+        let g_head: Seq<ActPart, 0, 131072> = apt(empty_parts(), "// Code generated by faric. DO NOT EDIT.\npackage main\n\nimport (\n\t\"fmt\"\n\t\"github.com/WillBeebe/fari/wire/actor\"\n\t\"os\"\n")
+        let g_imp: Seq<ActPart, 0, 131072> = if s5.2 then apt(g_head, "\t\"slices\"\n") else g_head end
+        let g_mid: Seq<ActPart, 0, 131072> = apt(g_imp, ")\n\n")
+        let g_body: Seq<ActPart, 0, 131072> = apt(s5.0, "\treturn actor.Reply{}, fmt.Errorf(\"unhandled %s for %s\", m.Kind, m.Role)\n}\n")
+        let g_all: Seq<ActPart, 0, 131072> = repeat max_iters 131073 with j: UInt64 = 0u64, acc: Seq<ActPart, 0, 131072> = g_mid
+            if j >= g_body.len() then
+                break acc
+            end
+            let ni: UInt64 = j + 1u64
+            continue(ni, ap_p(acc, g_body.get(j).unwrap_or(ActPart { kind: ActText, text: "", num: 0u64, snum: 0i64, tokens: [; cap 4096] })))
+        end
+        repeat max_iters 257 with hi: UInt64 = 0u64, acc: Seq<ActPart, 0, 131072> = g_all
+            if hi >= req.hoisted.len() then
+                break acc
+            end
+            let ho: ActHoist = req.hoisted.get(hi).unwrap_or(def_hoist())
+            let ni: UInt64 = hi + 1u64
+            continue(ni, apt(ap_nums(apt(apt(apt(acc, "\nvar "), ho.name), " = []uint16{"), ho.tokens), "}\n"))
+        end
+    else
+        empty_parts()
+    end
+    let r_final: Seq<ActPart, 0, 131072> = if req.want_rust then apt(s5.1, "Err(())\n}\n") else empty_parts() end
+    ActV1Result { go_parts: g_final, rust_parts: r_final, truncated: g_final.len() >= 131072u64 || r_final.len() >= 131072u64 }
+end
+
+export pure fn emit_actor_v2_shell(req: ActV2ShellReq) -> Seq<ActPart, 0, 1024>
+    let empty: Seq<ActPart, 0, 1024> = [; cap 1024]
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    let p_init: Seq<ActPart, 0, 131072> = apt(api(apt(empty_parts(), "// Code generated by faric from Fari source "), req.version), ". DO NOT EDIT.\npackage main\n\nimport (\n")
+    let p_imp: Seq<ActPart, 0, 131072> = repeat max_iters 33 with i: UInt64 = 0u64, acc: Seq<ActPart, 0, 131072> = p_init
+        if i >= req.imports.len() then
+            break acc
+        end
+        let imp: Utf8<0, 128> = req.imports.get(i).unwrap_or("")
+        let ni: UInt64 = i + 1u64
+        continue(ni, apt(apq(apt(acc, "\t"), imp), "\n"))
+    end
+    let p_mid: Seq<ActPart, 0, 131072> = apt(p_imp, ")\n\n")
+    let p_fn: Seq<ActPart, 0, 131072> = if req.has_host_handlers then
+        let h_a: Seq<ActPart, 0, 131072> = apt(api(apt(apq(apt(apq(apt(p_mid, "var hostHandlers actor.HostHandlers\n\nfunc main() {\n\tif err := runWithHosts(hostHandlers); err != nil {\n\t\tfmt.Fprintln(os.Stderr, \"fari:\", err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc runWithHosts(hosts actor.HostHandlers) error {\n\treturn actor.ExecuteV1WithHosts(os.Args[1:], os.Stdout, os.Stderr, "), req.digest), ", "), req.memory), ", "), req.retain), ", program, receive, hosts)\n}\n\nfunc program(s *actor.Script) error {\n\tif err := s.SetSource(")
+        ap_mark(apt(ap_mark(apt(ap_src(h_a), "); err != nil {\n\t\treturn err\n\t}\n"), 1u64), "\treturn nil\n}\n\nfunc receive(m actor.Incoming) (actor.Reply, error) {\n"), 2u64)
+    else
+        let exec_fn: Utf8<0, 32> = if req.version == 3i64 then "Execute64" else "ExecuteV1" end
+        let g_a: Seq<ActPart, 0, 131072> = apt(api(apt(apq(apt(apq(apt(apt(apt(p_mid, "func main() {\n\tif err := actor."), exec_fn), "(os.Args[1:], os.Stdout, os.Stderr, "), req.digest), ", "), req.memory), ", "), req.retain), ", program, receive); err != nil {\n\t\tfmt.Fprintln(os.Stderr, \"fari:\", err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc program(s *actor.Script) error {\n\tif err := s.SetSource(")
+        ap_mark(apt(ap_mark(apt(ap_src(g_a), "); err != nil {\n\t\treturn err\n\t}\n"), 1u64), "\treturn nil\n}\n\nfunc receive(m actor.Incoming) (actor.Reply, error) {\n"), 2u64)
+    end
+    let p_end: Seq<ActPart, 0, 131072> = ap_mark(ap_mark(apt(p_fn, "\treturn actor.Reply{}, fmt.Errorf(\"unhandled %s for %s\", m.Kind, m.Role)\n}\n"), 3u64), 4u64)
+    repeat max_iters 1025 with i: UInt64 = 0u64, out: Seq<ActPart, 0, 1024> = empty
+        if i >= p_end.len() || out.len() >= 1024u64 then
+            break out
+        end
+        let p: ActPart = p_end.get(i).unwrap_or(ActPart { kind: ActText, text: "", num: 0u64, snum: 0i64, tokens: et })
+        let r: Result<Seq<ActPart, 0, 1024>, Unit> = out.append(p)
+        let nout: Seq<ActPart, 0, 1024> = match r
+            Ok(v) -> v
+            Err(_) -> out
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni, nout)
+    end
+end
+
+pure fn app_act_op(xs: Seq<ActOp, 0, 4096>, v: ActOp) -> Seq<ActOp, 0, 4096>
+    let r: Result<Seq<ActOp, 0, 4096>, Unit> = xs.append(v)
+    match r
+        Ok(n) -> n
+        Err(_) -> xs
+    end
+end
+
+pure fn app_act_h(xs: Seq<ActHandler, 0, 256>, v: ActHandler) -> Seq<ActHandler, 0, 256>
+    let r: Result<Seq<ActHandler, 0, 256>, Unit> = xs.append(v)
+    match r
+        Ok(n) -> n
+        Err(_) -> xs
+    end
+end
+
+pure fn app_act_r(xs: Seq<ActReaction, 0, 2048>, v: ActReaction) -> Seq<ActReaction, 0, 2048>
+    let r: Result<Seq<ActReaction, 0, 2048>, Unit> = xs.append(v)
+    match r
+        Ok(n) -> n
+        Err(_) -> xs
+    end
+end
+
+export pure fn check_supervisor_decl(in_branch: Bool, has_spawns: Bool, dup: Bool, pool_conflict: Bool, has_parent: Bool, known_parent: Bool) -> ActCheckRes
+    if in_branch || has_spawns then
+        act_err_msg("declare supervisors before spawning actors")
+    else
+        if dup then
+            act_err(ap_qarg(apt(empty_parts(), "duplicate supervisor "), 0u64))
+        else
+            if pool_conflict then
+                act_err(apt(ap_qarg(apt(empty_parts(), "supervisor "), 0u64), " conflicts with thread pool"))
+            else
+                if has_parent && !known_parent then
+                    act_err(ap_qarg(apt(empty_parts(), "unknown supervisor parent "), 1u64))
+                else
+                    act_ok(0i64)
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_spawn_decl(in_branch: Bool, has_ops: Bool, dup: Bool, sup_conflict: Bool, pool_conflict: Bool, lad_conflict: Bool, has_sup: Bool, known_sup: Bool, threads: Int64, pool_size: Int64, total_actors: Int64, max_actors: Int64) -> ActCheckRes
+    if in_branch || has_ops then
+        act_err_msg("spawn actors before sending or changing actor state")
+    else
+        if dup then
+            act_err(ap_qarg(apt(empty_parts(), "duplicate actor "), 0u64))
+        else
+            if sup_conflict then
+                act_err(apt(ap_qarg(apt(empty_parts(), "actor "), 0u64), " conflicts with supervisor"))
+            else
+                if pool_conflict then
+                    act_err(apt(ap_qarg(apt(empty_parts(), "actor "), 0u64), " conflicts with thread pool"))
+                else
+                    if lad_conflict then
+                        act_err(apt(ap_qarg(apt(empty_parts(), "actor "), 0u64), " conflicts with ladder or hedge"))
+                    else
+                        if has_sup && !known_sup then
+                            act_err(ap_qarg(apt(empty_parts(), "unknown supervisor "), 1u64))
+                        else
+                            if threads > 1i64 && has_sup then
+                                act_err(apt(ap_qarg(apt(empty_parts(), "multithreaded actor "), 0u64), " cannot be supervised"))
+                            else
+                                let add: Int64 = if pool_size > 0i64 then pool_size else 1i64 end
+                                if total_actors + add > max_actors then
+                                    act_err(apt(api(apt(empty_parts(), "at most "), max_actors), " actors"))
+                                else
+                                    act_ok(add)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_when_decl(version: Int64, in_branch: Bool, has_ops: Bool, f_len: UInt64, has_host_tok: Bool, f1_ident: Bool, f2_receives: Bool, f3_kind: Bool, f4_as: Bool, f5_ident: Bool, f5_resv: Bool, f1_resv: Bool, dup_key: Bool) -> ActCheckRes
+    if in_branch || has_ops then
+        act_err_msg("define handlers before sending")
+    else
+        if version == 3i64 && has_host_tok then
+            act_err_msg("host-answered actor roles require fari 2")
+        else
+            let is_host: Bool = version == 2i64 && has_host_tok
+            let bad_syn: Bool = if is_host then !f1_ident || !f2_receives || !f3_kind else f_len != 6u64 || !f1_ident || !f2_receives || !f3_kind || !f4_as || !f5_ident || f5_resv end
+            if bad_syn then
+                act_err_msg("expected when ROLE receives <say> or <teach> as NAME")
+            else
+                if version >= 2i64 && f1_resv then
+                    act_err(ap_qarg(apt(empty_parts(), "reserved role name "), 0u64))
+                else
+                    if dup_key then
+                        act_err(ap_arg(apt(empty_parts(), "duplicate handler for "), 1u64))
+                    else
+                        let hv: Int64 = if is_host then 1i64 else 0i64 end
+                        act_ok(hv)
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_control_decl(stage: UInt8, version: Int64, move: Bool, is_pause: Bool, f_len: UInt64, f2_to: Bool, f3_ident: Bool, f3_resv: Bool, ref_ok: Bool, is_pool: Bool, has_sup: Bool, migrated: Bool, paused: Bool, has_pending: Bool) -> ActCheckRes
+    if (!move && f_len != 2u64) || (move && (f_len != 4u64 || !f2_to || !f3_ident)) then
+        act_err_msg("expected pause NAME, resume NAME or migrate NAME to DESTINATION")
+    else
+        if move && version >= 2i64 && f3_resv then
+            act_err(ap_qarg(apt(empty_parts(), "reserved destination name "), 2u64))
+        else
+            if stage == 0u8 then
+                act_ok(0i64)
+            else
+                if !ref_ok then
+                    if version == 1i64 then
+                        act_err(apt(ap_arg(empty_parts(), 0u64), " requires a spawned, supervised actor"))
+                    else
+                        act_ok(-1i64)
+                    end
+                else
+                    if is_pool then
+                        act_err(apt(ap_qarg(apt(ap_arg(apt(empty_parts(), "cannot "), 0u64), " whole pool "), 1u64), "; address an individual member"))
+                    else
+                        if !has_sup then
+                            act_err(apt(ap_arg(empty_parts(), 0u64), " requires a spawned, supervised actor"))
+                        else
+                            if migrated then
+                                act_err(apt(ap_qarg(apt(empty_parts(), "actor "), 1u64), " already migrated"))
+                            else
+                                if is_pause then
+                                    if paused then
+                                        act_err(apt(ap_qarg(apt(empty_parts(), "actor "), 1u64), " already paused"))
+                                    else
+                                        if has_pending then
+                                            act_err(apt(ap_arg(apt(empty_parts(), "cannot pause "), 1u64), " with outstanding tickets"))
+                                        else
+                                            act_ok(0i64)
+                                        end
+                                    end
+                                else
+                                    if !paused then
+                                        act_err(apt(ap_arg(empty_parts(), 0u64), " requires a paused actor"))
+                                    else
+                                        act_ok(0i64)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_send_decl(stage: UInt8, version: Int64, dup_ticket: Bool, from_ok: Bool, to_ok: Bool, from_pool: Bool, distinct_ok: Bool, from_blocked: Bool, has_paused_mem: Bool, has_mig_mem: Bool, has_handler: Bool, empty_pay: Bool, ref_is_index: Bool, ref_local: Bool, has_mem: Bool, ref_is_tally: Bool, ref_nonempty: Bool, bind_ok: Bool, to_pool: Bool, grp_too_long: Bool, pool_size: Int64, pool_q: Int64, max_pool_q: Int64, single_q: Int64, max_q: Int64, total_tickets: Int64, max_tickets: Int64) -> ActCheckRes
+    if dup_ticket then
+        act_err(ap_qarg(apt(empty_parts(), "duplicate or reserved ticket "), 0u64))
+    else
+        if stage == 0u8 then
+            act_ok(0i64)
+        else
+            if !from_ok || !to_ok then
+                if version == 1i64 then
+                    act_err_msg("send requires distinct spawned actors")
+                else
+                    act_ok(-1i64)
+                end
+            else
+                if from_pool then
+                    act_err(apt(ap_qarg(apt(empty_parts(), "cannot send from pool "), 1u64), "; address an individual member"))
+                else
+                    if !distinct_ok then
+                        act_err_msg("send requires distinct spawned actors")
+                    else
+                        if from_blocked then
+                            act_err(ap_qarg(apt(empty_parts(), "cannot send from paused or migrated actor "), 1u64))
+                        else
+                            if to_pool && has_paused_mem then
+                                act_err(apt(ap_arg(apt(ap_qarg(apt(empty_parts(), "cannot send to pool "), 2u64), " while member "), 3u64), " is paused"))
+                            else
+                                if to_pool && has_mig_mem then
+                                    act_err(apt(ap_arg(apt(ap_qarg(apt(empty_parts(), "cannot send to pool "), 2u64), " while member "), 3u64), " is migrated"))
+                                else
+                                    if !has_handler then
+                                        act_err(ap_arg(apt(ap_arg(apt(empty_parts(), "no "), 4u64), " handler for "), 2u64))
+                                    else
+                                        if stage == 1u8 then
+                                            act_ok(0i64)
+                                        else
+                                            if empty_pay then
+                                                act_err_msg("empty request")
+                                            else
+                                                if ref_is_index && version >= 2i64 then
+                                                    act_err_msg("index is only valid inside a when handler")
+                                                else
+                                                    if ref_local && !has_mem then
+                                                        act_err_msg("declare actor memory before sending a sensory word")
+                                                    else
+                                                        if ref_is_tally then
+                                                            act_err(apt(ap_qarg(apt(empty_parts(), "cannot pass vote tally "), 5u64), " as a wire word"))
+                                                        else
+                                                            if ref_nonempty && !ref_local && !bind_ok then
+                                                                act_err(ap_arg(apt(ap_qarg(apt(empty_parts(), "reply "), 5u64), " must have been awaited by "), 1u64))
+                                                            else
+                                                                if to_pool then
+                                                                    if grp_too_long then
+                                                                        act_err(apt(api(apt(ap_arg(apt(empty_parts(), "group ticket name "), 0u64), "["), pool_size - 1i64), "] exceeds 64 bytes"))
+                                                                    else
+                                                                        if total_tickets + pool_size > max_tickets then
+                                                                            act_err(api(apt(empty_parts(), "total actor tickets exceed "), max_tickets))
+                                                                        else
+                                                                            if pool_q + 1i64 > max_q then
+                                                                                act_err(ap_arg(apt(api(apt(empty_parts(), "await a reply before exceeding "), max_q), " outstanding messages to "), 2u64))
+                                                                            else
+                                                                                if max_pool_q > max_q then
+                                                                                    act_err(ap_arg(apt(api(apt(empty_parts(), "await a reply before exceeding "), max_q), " outstanding messages to "), 3u64))
+                                                                                else
+                                                                                    act_ok(pool_size)
+                                                                                end
+                                                                            end
+                                                                        end
+                                                                    end
+                                                                else
+                                                                    if version >= 2i64 && total_tickets + 1i64 > max_tickets then
+                                                                        act_err(api(apt(empty_parts(), "total actor tickets exceed "), max_tickets))
+                                                                    else
+                                                                        if single_q + 1i64 > max_q then
+                                                                            act_err(ap_arg(apt(api(apt(empty_parts(), "await a reply before exceeding "), max_q), " outstanding messages to "), 2u64))
+                                                                        else
+                                                                            act_ok(1i64)
+                                                                        end
+                                                                    end
+                                                                end
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_resolve_ref(version: Int64, parse_ok: Bool, is_indexed: Bool, exists: Bool, pool_size: Int64, idx: Int64) -> ActCheckRes
+    if !parse_ok then
+        if version < 2i64 then
+            act_err_msg("send requires distinct spawned actors")
+        else
+            act_err(ap_qarg(apt(empty_parts(), "invalid actor reference "), 0u64))
+        end
+    else
+        if is_indexed && version < 2i64 then
+            act_err_msg("indexed pool members require fari 2")
+        else
+            if !exists then
+                if is_indexed then
+                    act_err(ap_qarg(apt(empty_parts(), "unknown pool "), 1u64))
+                else
+                    act_err(ap_qarg(apt(empty_parts(), "unknown actor "), 1u64))
+                end
+            else
+                if is_indexed && pool_size == 0i64 then
+                    act_err(ap_qarg(apt(empty_parts(), "cannot index singleton actor "), 1u64))
+                else
+                    if is_indexed && (idx < 0i64 || idx >= pool_size) then
+                        act_err(apt(api(apt(ap_arg(apt(api(apt(empty_parts(), "pool index "), idx), " out of range for "), 1u64), "["), pool_size), "]"))
+                    else
+                        act_ok(if !is_indexed && pool_size > 0i64 then 1i64 else 0i64 end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_await_tally_decl(is_tally: Bool, stage: UInt8, tok_len: UInt64, has_eq: Bool, tok0_ident: Bool, fresh_ok: Bool, has_kw: Bool, ticket_ident: Bool, pending: Bool, is_group: Bool, has_extra_singleton: Bool, has_mode: Bool, mode_tok_word: Bool, mode: Utf8<0, 128>) -> ActCheckRes
+    if stage == 0u8 then
+        if is_tally then
+            if tok_len < 2u64 || !has_eq then
+                act_err_msg("tally must bind a name: IDENT = tally TICKET [within DURATION]")
+            else
+                if !tok0_ident then
+                    act_err_msg("expected tally name before '='")
+                else
+                    if !fresh_ok then
+                        act_err(ap_qarg(apt(empty_parts(), "duplicate or reserved tally name "), 1u64))
+                    else
+                        if !has_kw then
+                            act_err_msg("expected tally")
+                        else
+                            if !ticket_ident then
+                                act_err_msg("expected ticket name after tally")
+                            else
+                                if !pending then
+                                    act_err(ap_qarg(apt(empty_parts(), "unknown or consumed ticket "), 2u64))
+                                else
+                                    act_ok(0i64)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        else
+            if has_eq && !tok0_ident then
+                act_err_msg("expected reply name before '='")
+            else
+                if !has_kw then
+                    act_err_msg("expected await")
+                else
+                    if !ticket_ident then
+                        act_err_msg("expected ticket name after await")
+                    else
+                        if !pending then
+                            act_err(ap_qarg(apt(empty_parts(), "unknown or consumed ticket "), 2u64))
+                        else
+                            act_ok(0i64)
+                        end
+                    end
+                end
+            end
+        end
+    else
+        if is_tally then
+            if !is_group then
+                act_err(ap_qarg(apt(empty_parts(), "tally requires a group ticket, got singleton "), 2u64))
+            else
+                act_ok(0i64)
+            end
+        else
+            if !is_group then
+                if has_extra_singleton then
+                    act_err(apt(ap_qarg(apt(empty_parts(), "singleton ticket "), 2u64), " does not accept group await mode or within"))
+                else
+                    act_ok(0i64)
+                end
+            else
+                if !has_mode || !mode_tok_word then
+                    act_err(apt(ap_qarg(apt(empty_parts(), "group ticket "), 2u64), " requires await mode: all, any or count"))
+                else
+                    if !str_eq(mode, "all") && !str_eq(mode, "any") && !str_eq(mode, "count") then
+                        act_err(ap_qarg(apt(ap_qarg(apt(empty_parts(), "group ticket "), 2u64), " requires await mode all, any or count, got "), 3u64))
+                    else
+                        act_ok(1i64)
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_within_tokens(pos: UInt64, tok_len: UInt64, is_within: Bool, next_is_num: Bool) -> ActCheckRes
+    if pos >= tok_len then
+        act_ok(0i64)
+    else
+        if !is_within || pos + 1u64 >= tok_len then
+            act_err(ap_arg(apt(empty_parts(), "expected optional 'within DURATION' after "), 0u64))
+        else
+            if !next_is_num then
+                act_err_msg("expected duration after within")
+            else
+                act_ok(1i64)
+            end
+        end
+    end
+end
+
+export pure fn check_vote_cond_decl(stage: UInt8, in_handler: Bool, ident_ok: Bool, is_tally: Bool, kw: Utf8<0, 16>, eof: Bool, has_quorum: Bool, thresh_ok: Bool, is_zero: Bool) -> ActCheckRes
+    if stage == 0u8 then
+        if in_handler then
+            act_err(apt(ap_arg(empty_parts(), 0u64), " is not valid inside a when handler"))
+        else
+            if !ident_ok then
+                act_err(ap_arg(apt(empty_parts(), "expected tally name after "), 0u64))
+            else
+                if !is_tally then
+                    act_err(ap_qarg(apt(ap_arg(empty_parts(), 0u64), " requires a tally binding, got "), 1u64))
+                else
+                    if str_eq(kw, "quorum") && eof then
+                        act_err_msg("quorum requires a threshold")
+                    else
+                        act_ok(0i64)
+                    end
+                end
+            end
+        end
+    else
+        if str_eq(kw, "quorum") then
+            if !thresh_ok then
+                act_err(ap_arg(apt(empty_parts(), "quorum threshold requires plain number, got "), 2u64))
+            else
+                act_ok(0i64)
+            end
+        else
+            if !has_quorum then
+                act_err(apt(ap_arg(empty_parts(), 0u64), " requires a quorum clause"))
+            else
+                if !thresh_ok then
+                    act_err(ap_arg(apt(ap_arg(empty_parts(), 0u64), " quorum threshold requires plain number, got "), 2u64))
+                else
+                    if is_zero then
+                        act_err(apt(ap_arg(empty_parts(), 0u64), " quorum must be at least 1"))
+                    else
+                        act_ok(0i64)
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn parse_duration_ns(raw: Utf8<0, 64>) -> ActCheckRes
+    let n: UInt64 = raw.byte_len()
+    let b1: UInt8 = if n >= 1u64 then raw.byte_at(n - 1u64).unwrap_or(0u8) else 0u8 end
+    let b2: UInt8 = if n >= 2u64 then raw.byte_at(n - 2u64).unwrap_or(0u8) else 0u8 end
+    let match_res: (Bool, UInt64, Int64, Utf8<0, 8>) = if n >= 2u64 && b2 == 109u8 && b1 == 115u8 then
+        (true, n - 2u64, 1000000i64, "ms")
+    else
+        if n >= 1u64 && b1 == 115u8 then
+            (true, n - 1u64, 1000000000i64, "s")
+        else
+            if n >= 1u64 && b1 == 109u8 then
+                (true, n - 1u64, 60000000000i64, "m")
+            else
+                if n >= 1u64 && b1 == 104u8 then
+                    (true, n - 1u64, 3600000000000i64, "h")
+                else
+                    if n >= 1u64 && b1 == 100u8 then
+                        (true, n - 1u64, 86400000000000i64, "d")
+                    else
+                        (false, 0u64, 0i64, "")
+                    end
+                end
+            end
+        end
+    end
+    if !match_res.0 then
+        act_err(ap_qarg(apt(empty_parts(), "expected duration with unit ms, s, m, h or d, got "), 0u64))
+    else
+        if match_res.1 == 0u64 then
+            act_err(apq(apt(empty_parts(), "expected duration value before "), match_res.3))
+        else
+            let max_num: Int64 = 9223372036854775807i64 / match_res.2
+            let pr: ActIntRes = parse_non_neg_int_span(raw, 0u64, match_res.1, 9223372036854775807i64)
+            if !pr.ok then
+                act_err(ap_qarg(apt(empty_parts(), "invalid duration "), 0u64))
+            else
+                if pr.val == 0i64 then
+                    act_err_msg("within duration must be positive")
+                else
+                    if pr.val > max_num then
+                        act_err(apt(ap_qarg(apt(empty_parts(), "within duration "), 0u64), " overflows"))
+                    else
+                        act_ok(pr.val * match_res.2)
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_supervisor_syntax(f_len: UInt64, f1_ident: Bool, f2_under: Bool, f3_ident: Bool, f_last_restarts: Bool, v2: Bool, f1_resv: Bool, restarts_raw: Utf8<0, 64>, max_restarts: Int64) -> ActCheckRes
+    if (f_len != 4u64 && (f_len != 6u64 || !f2_under || !f3_ident)) || !f1_ident || !f_last_restarts then
+        act_err_msg("expected supervisor NAME [under PARENT] restarts LIMIT")
+    else
+        if v2 && f1_resv then
+            act_err(ap_qarg(apt(empty_parts(), "reserved supervisor name "), 0u64))
+        else
+            let nr: ActIntRes = parse_non_neg_int(restarts_raw, max_restarts)
+            if !nr.ok then
+                act_err(api(apt(empty_parts(), "expected a restart limit from 0 to "), max_restarts))
+            else
+                act_ok(nr.val)
+            end
+        end
+    end
+end
+
+export pure fn check_thread_pool_decl(in_branch: Bool, has_spawns: Bool, f_len: UInt64, f1_ident: Bool, f2_threads: Bool, v2: Bool, f1_resv: Bool, n_raw: Utf8<0, 64>, dup_pool: Bool, has_sup: Bool, total_threads: Int64, max_actors: Int64) -> ActCheckRes
+    if in_branch || has_spawns then
+        act_err_msg("declare thread pools before spawning actors")
+    else
+        if f_len != 4u64 || !f1_ident || !f2_threads then
+            act_err_msg("expected pool NAME threads N")
+        else
+            if v2 && f1_resv then
+                act_err(ap_qarg(apt(empty_parts(), "reserved thread pool name "), 0u64))
+            else
+                let nr: ActIntRes = parse_non_neg_int(n_raw, max_actors)
+                if !nr.ok || nr.val < 1i64 then
+                    act_err(api(apt(empty_parts(), "expected a count from 1 to "), max_actors))
+                else
+                    if dup_pool then
+                        act_err(ap_qarg(apt(empty_parts(), "duplicate thread pool "), 0u64))
+                    else
+                        if has_sup then
+                            act_err(apt(ap_qarg(apt(empty_parts(), "thread pool "), 0u64), " conflicts with supervisor"))
+                        else
+                            if nr.val > max_actors - total_threads then
+                                act_err(apt(api(apt(empty_parts(), "at most "), max_actors), " worker threads"))
+                            else
+                                act_ok(nr.val)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn ap64_empty() -> Seq<ActPart, 0, 64>
+    let s: Seq<ActPart, 0, 64> = [; cap 64]
+    s
+end
+
+pure fn ap64_p(xs: Seq<ActPart, 0, 64>, p: ActPart) -> Seq<ActPart, 0, 64>
+    let r: Result<Seq<ActPart, 0, 64>, Unit> = xs.append(p)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn ap64_t(xs: Seq<ActPart, 0, 64>, s: Utf8<0, 4096>) -> Seq<ActPart, 0, 64>
+    ap64_p(xs, ActPart { kind: ActText, text: s, num: 0u64, snum: 0i64, tokens: [; cap 4096] })
+end
+
+pure fn ap64_i(xs: Seq<ActPart, 0, 64>, v: Int64) -> Seq<ActPart, 0, 64>
+    ap64_p(xs, ActPart { kind: ActInt64, text: "", num: 0u64, snum: v, tokens: [; cap 4096] })
+end
+
+pure fn ap64_arg(xs: Seq<ActPart, 0, 64>, idx: UInt64) -> Seq<ActPart, 0, 64>
+    ap64_p(xs, ActPart { kind: ActArg, text: "", num: idx, snum: 0i64, tokens: [; cap 4096] })
+end
+
+pure fn ap64_qarg(xs: Seq<ActPart, 0, 64>, idx: UInt64) -> Seq<ActPart, 0, 64>
+    ap64_p(xs, ActPart { kind: ActQuoteArg, text: "", num: idx, snum: 0i64, tokens: [; cap 4096] })
+end
+
+pure fn ap64_ind(xs: Seq<ActPart, 0, 64>, extra: UInt64) -> Seq<ActPart, 0, 64>
+    ap64_p(xs, ActPart { kind: ActIndent, text: "", num: extra, snum: 0i64, tokens: [; cap 4096] })
+end
+
+pure fn ap64_if_err(xs: Seq<ActPart, 0, 64>, extra: UInt64) -> Seq<ActPart, 0, 64>
+    ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(xs, "; err != nil {\n"), extra + 1u64), "return err\n"), extra), "}\n")
+end
+
+export pure fn emit_erl_section(stage: UInt8, idx: Int64, flag0: Bool) -> Seq<ActPart, 0, 64>
+    let e: Seq<ActPart, 0, 64> = ap64_empty()
+    if stage == 0u8 then
+        let s0: Seq<ActPart, 0, 64> = ap64_t(ap64_arg(ap64_t(e, "-module('"), 0u64), "').\n")
+        ap64_t(s0, "-behaviour(gen_server).\n-export([run/0, init/1, handle_call/3, handle_cast/2]).\n\ninit(Role) -> {ok, {Role, #{}}}.\nhandle_call({send, To, Kind, [_|_] = Word}, Ticket, State) ->\n    gen_server:cast(To, {deliver, self(), Ticket, Kind, Word}),\n    {noreply, State};\nhandle_call(_, _, State) -> {reply, {error, invalid_request}, State}.\n\nhandle_cast({deliver, Sender, Ticket, Kind, Word}, {Role, History}) ->\n    Reply = react(Role, Kind, Word, maps:get(Sender, History, [])),\n    gen_server:cast(Sender, {answered, Ticket, Reply}),\n    {noreply, {Role, History#{Sender => Word}}};\nhandle_cast({answered, Ticket, Reply}, State) ->\n    gen_server:reply(Ticket, {ok, Reply}),\n    {noreply, State};\nhandle_cast(_, State) -> {noreply, State}.\n\nwith_actors([], Actors) -> perform(Actors, erlang:monotonic_time(millisecond) + 30000);\nwith_actors([{Name, Role}|Rest], Actors) ->\n    {ok, Pid} = gen_server:start_link(?MODULE, Role, []),\n    try with_actors(Rest, Actors#{Name => Pid})\n    after gen_server:stop(Pid) end.\n")
+    else
+        if stage == 1u8 then
+            ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(e, "\nreact('"), 0u64), "', '"), 1u64), "', _Word, _Previous) ->\n")
+        else
+            if stage == 2u8 then
+                ap64_t(ap64_arg(ap64_t(e, "react(_, _, _, _) -> error(unknown_handler).\n\nrun() -> with_actors(["), 0u64), "], #{}).\n\nperform(_Actors, _Deadline) ->\n")
+            else
+                if stage == 3u8 then
+                    ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(e, "    Ticket_"), 0u64), " = gen_server:send_request(maps:get('"), 1u64), "', _Actors), {send, maps:get('"), 2u64), "', _Actors), '"), 3u64), "', "), 4u64), "}),\n")
+                else
+                    if stage == 4u8 then
+                        let s0: Seq<ActPart, 0, 64> = ap64_t(ap64_arg(ap64_t(ap64_i(ap64_t(e, "    {reply, {ok, Reply"), idx), "}} = gen_server:wait_response(Ticket_"), 0u64), ", max(0, _Deadline - erlang:monotonic_time(millisecond))),\n")
+                        if flag0 then
+                            ap64_t(ap64_i(ap64_t(ap64_arg(ap64_t(s0, "    {_, _Value_"), 1u64), "} = Reply"), idx), ",\n")
+                        else
+                            s0
+                        end
+                    else
+                        if stage == 5u8 then
+                            ap64_t(ap64_arg(ap64_t(e, "    ["), 0u64), "].\n")
+                        else
+                            if stage == 6u8 then
+                                ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(e, 0u64), "{'"), 1u64), "', "), 2u64), "}")
+                            else
+                                if stage == 7u8 then
+                                    let op_s: Utf8<0, 8> = if flag0 then " =/= " else " =:= " end
+                                    ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(e, 0u64), "case "), 1u64), op_s), 2u64), " of\n"), 0u64), "    true ->\n")
+                                else
+                                    if stage == 8u8 then
+                                        ap64_t(ap64_arg(ap64_t(e, ";\n"), 0u64), "    false ->\n")
+                                    else
+                                        ap64_t(ap64_arg(ap64_t(e, "\n"), 0u64), "end")
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_actor_v2_stmt(kind: UInt8, num: Int64, flag0: Bool, flag1: Bool) -> Seq<ActPart, 0, 64>
+    let e: Seq<ActPart, 0, 64> = ap64_empty()
+    if kind == 0u8 then
+        # Control: args 0=op, 1=name, 2=arg, num=limit
+        ap64_if_err(ap64_t(ap64_i(ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_ind(e, 0u64), "if err := s.Control("), 0u64), ", "), 1u64), ", "), 2u64), ", "), num), ")"), 0u64)
+    else
+        if kind == 1u8 then
+            # Pool supervisor watch loop: args 0=iv, 1=name+"[", 2=supervisor, num=poolSize
+            let h: Seq<ActPart, 0, 64> = ap64_t(ap64_arg(ap64_t(ap64_i(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_ind(e, 0u64), "for "), 0u64), " := 0; "), 0u64), " < "), num), "; "), 0u64), "++ {\n")
+            let b: Seq<ActPart, 0, 64> = ap64_if_err(ap64_t(ap64_qarg(ap64_t(ap64_arg(ap64_t(ap64_qarg(ap64_t(ap64_ind(h, 1u64), "if err := s.Control(\"watch\", "), 1u64), "+strconv.Itoa("), 0u64), ")+\"]\", "), 2u64), ", 0)"), 1u64)
+            ap64_t(ap64_ind(b, 0u64), "}\n")
+        else
+            if kind == 2u8 then
+                # SpawnPool: args 0=name, 1=role, num=poolSize
+                ap64_if_err(ap64_t(ap64_qarg(ap64_t(ap64_i(ap64_t(ap64_qarg(ap64_t(ap64_ind(e, 0u64), "if err := s.SpawnPool("), 0u64), ", "), num), ", "), 1u64), ")"), 0u64)
+            else
+                if kind == 3u8 then
+                    # Spawn: args 0=name, 1=role
+                    ap64_if_err(ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_ind(e, 0u64), "if err := s.Spawn("), 0u64), ", "), 1u64), ")"), 0u64)
+                else
+                    if kind == 4u8 then
+                        # Send / SendGroup: flag0=isGroup, args 0=from,1=to,2=ticket,3=kind,4=source,5=gv
+                        let fnm: Utf8<0, 32> = if flag0 then "if err := s.SendGroup(" else "if err := s.Send(" end
+                        ap64_if_err(ap64_t(ap64_arg(ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_ind(e, 0u64), fnm), 0u64), ", "), 1u64), ", "), 2u64), ", "), 3u64), ", "), 4u64), ", "), 5u64), ")"), 0u64)
+                    else
+                        if kind == 5u8 then
+                            # Await / AwaitGroupAll / AwaitGroupAny: num=0/1/2, flag0=hasBind, args 0=bind,1=ticket,2=dur
+                            let m: Utf8<0, 32> = if num == 0i64 then "Await(" else if num == 1i64 then "AwaitGroupAll(" else "AwaitGroupAny(" end end
+                            if flag0 then
+                                let s0: Seq<ActPart, 0, 64> = ap64_qarg(ap64_t(ap64_t(ap64_arg(ap64_t(ap64_ind(e, 0u64), "v_"), 0u64), ", err := s."), m), 1u64)
+                                let s1: Seq<ActPart, 0, 64> = if num == 0i64 then ap64_t(s0, ")\n") else ap64_t(ap64_arg(ap64_t(s0, ", "), 2u64), ")\n") end
+                                let s2: Seq<ActPart, 0, 64> = ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(ap64_ind(s1, 0u64), "if err != nil {\n"), 1u64), "return err\n"), 0u64), "}\n")
+                                ap64_t(ap64_arg(ap64_t(ap64_ind(s2, 0u64), "_ = v_"), 0u64), "\n")
+                            else
+                                let s0: Seq<ActPart, 0, 64> = ap64_qarg(ap64_t(ap64_t(ap64_ind(e, 0u64), "if _, err := s."), m), 1u64)
+                                let s1: Seq<ActPart, 0, 64> = if num == 0i64 then ap64_t(s0, ")") else ap64_t(ap64_arg(ap64_t(s0, ", "), 2u64), ")") end
+                                ap64_if_err(s1, 0u64)
+                            end
+                        else
+                            if kind == 6u8 then
+                                # AwaitGroupCount: flag0=hasBind, args 0=bind,1=cv,2=ticket,3=target,4=dur,5=encUint
+                                if flag0 then
+                                    let s0: Seq<ActPart, 0, 64> = ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_qarg(ap64_t(ap64_arg(ap64_ind(e, 0u64), 1u64), ", err := s.AwaitGroupCount("), 2u64), ", "), 3u64), ", "), 4u64), ")\n")
+                                    let s1: Seq<ActPart, 0, 64> = ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(ap64_ind(s0, 0u64), "if err != nil {\n"), 1u64), "return err\n"), 0u64), "}\n")
+                                    let s2: Seq<ActPart, 0, 64> = ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_ind(s1, 0u64), "v_"), 0u64), " := "), 5u64), "(uint64("), 1u64), "))\n")
+                                    ap64_t(ap64_arg(ap64_t(ap64_ind(s2, 0u64), "_ = v_"), 0u64), "\n")
+                                else
+                                    ap64_if_err(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_qarg(ap64_t(ap64_ind(e, 0u64), "if _, err := s.AwaitGroupCount("), 2u64), ", "), 3u64), ", "), 4u64), ")"), 0u64)
+                                end
+                            else
+                                if kind == 7u8 then
+                                    # TallyGroup: args 0=bind,1=ticket,2=dur
+                                    let s0: Seq<ActPart, 0, 64> = ap64_t(ap64_arg(ap64_t(ap64_qarg(ap64_t(ap64_arg(ap64_t(ap64_ind(e, 0u64), "t_"), 0u64), ", err := s.TallyGroup("), 1u64), ", "), 2u64), ")\n")
+                                    let s1: Seq<ActPart, 0, 64> = ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(ap64_ind(s0, 0u64), "if err != nil {\n"), 1u64), "return err\n"), 0u64), "}\n")
+                                    ap64_t(ap64_arg(ap64_t(ap64_ind(s1, 0u64), "_ = t_"), 0u64), "\n")
+                                else
+                                    if kind == 8u8 then
+                                        # prepareStats: args 0=nv,1=method,2=ticket,3=wv,4=encUint
+                                        let s0: Seq<ActPart, 0, 64> = ap64_t(ap64_qarg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_ind(e, 0u64), 0u64), ", err := s."), 1u64), "("), 2u64), ")\n")
+                                        let s1: Seq<ActPart, 0, 64> = ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(ap64_ind(s0, 0u64), "if err != nil {\n"), 1u64), "return err\n"), 0u64), "}\n")
+                                        ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_ind(s1, 0u64), 3u64), " := "), 4u64), "(uint64("), 0u64), "))\n")
+                                    else
+                                        if kind == 9u8 then
+                                            # HedgeCall: flag0=hasBind, flag1=usesRuling, num=baseRound, args 0=bind,1=hedgeName,2=argCode
+                                            let tail_r: Utf8<0, 64> = if flag1 then ", &fariRuling, &fariRulingErr)" else ")" end
+                                            if flag0 then
+                                                let s0: Seq<ActPart, 0, 64> = ap64_t(ap64_i(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_ind(e, 0u64), "v_"), 0u64), ", err := fari_hedge_"), 1u64), "(s, "), 2u64), ", "), num), tail_r)
+                                                let s1: Seq<ActPart, 0, 64> = ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(s0, "\n"), 0u64), "if err != nil {\n"), 1u64), "return err\n"), 0u64), "}\n")
+                                                ap64_t(ap64_arg(ap64_t(ap64_ind(s1, 0u64), "_ = v_"), 0u64), "\n")
+                                            else
+                                                ap64_if_err(ap64_t(ap64_i(ap64_t(ap64_arg(ap64_t(ap64_arg(ap64_t(ap64_ind(e, 0u64), "if _, err := fari_hedge_"), 1u64), "(s, "), 2u64), ", "), num), tail_r), 0u64)
+                                            end
+                                        else
+                                            if kind == 10u8 then
+                                                if !flag0 then
+                                                    ap64_t(ap64_ind(ap64_t(ap64_ind(e, 0u64), "var fariRuling, fariRulingErr string\n"), 0u64), "_ = fariRuling\n")
+                                                else
+                                                    ap64_t(ap64_ind(ap64_t(ap64_ind(ap64_t(ap64_ind(e, 0u64), "if fariRulingErr != \"\" {\n"), 1u64), "return errors.New(fariRulingErr)\n"), 0u64), "}\n")
+                                                end
+                                            else
+                                                if kind == 11u8 then
+                                                    # Reaction reply/abstain: flag0=abstain, num=line, args 0=kind,1=gv
+                                                    if flag0 then
+                                                        ap64_t(ap64_i(ap64_t(ap64_ind(e, 0u64), "return actor.Reply{Kind: \"which\", Tokens: nil, Line: "), num), "}, nil\n")
+                                                    else
+                                                        ap64_t(ap64_i(ap64_t(ap64_arg(ap64_t(ap64_qarg(ap64_t(ap64_ind(e, 0u64), "return actor.Reply{Kind: "), 0u64), ", Tokens: "), 1u64), ", Line: "), num), "}, nil\n")
+                                                    end
+                                                else
+                                                    # Handler head: args 0=role, 1=kind
+                                                    ap64_t(ap64_qarg(ap64_t(ap64_qarg(ap64_t(ap64_ind(e, 0u64), "if m.Role == "), 0u64), " && m.Kind == "), 1u64), " {\n")
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn spec_actor_ok(x: Int64) -> Bool
+    let ux: Int64 = if x < 0i64 then 0i64 else x % 16i64 end
+    let id1: ActScanRes = scan_ident64("worker_1 = send a to b <say> \"hi\"", 0u64)
+    let id_long: ActScanRes = scan_ident64("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0u64)
+    let eq1: ActIdentEqRes = scan_ident_eq("t1 = send w to p <say> 5")
+    let ir1: ActIntRes = parse_non_neg_int("42", 1000i64)
+    let ix1: ActIdxRefRes = parse_indexed_ref("pool[3]", 1000i64)
+    let rp1: ActSplitRes = parse_actor_reply("reply <echo> $msg")
+    let th1: ActScanRes = parse_actor_threshold("if confident 0.85")
+    let sn1: ActSendRes = parse_actor_send("t1 = send a to b <say> \"ok\"", true)
+    let aw1: ActPairRes = parse_actor_await_v1("res = await t1")
+    let cs1: ActSpawnChkRes = check_spawn_threads(false, 0i64, ux + 1i64, 2i64, 2i64, 64i64)
+    let v2s: Seq<ActPart, 0, 1024> = emit_actor_v2_shell(ActV2ShellReq {
+        version: 2i64, digest: "d1", memory: "", retain: 0i64, has_host_handlers: false,
+        imports: [; cap 32]
+    })
+    let et: Seq<UInt16, 0, 4096> = [; cap 4096]
+    let op0: ActOp = ActOp { line: 2i64, op_kind: 1u8, control: def_ctrl(), ticket: "t1", from: "a", to: "b", msg_kind: "say", payload_kind: 0u8, payload_ref: "observation", lit_name: "", tokens: et, bind: "" }
+    let r0: ActReaction = ActReaction { line: 5i64, kind: "echo", val_ref: "m", lit_name: "", tokens: et, threshold: "", left: "", right: "", op: "", yes: -1i32, no: -1i32 }
+    let h0: ActHandler = ActHandler { line: 4i64, role: "b", kind: "say", param: "m", root: 0i32 }
+    let ops0: Seq<ActOp, 0, 4096> = [; cap 4096]
+    let hs0: Seq<ActHandler, 0, 256> = [; cap 256]
+    let rs0: Seq<ActReaction, 0, 2048> = [; cap 2048]
+    let v1: ActV1Result = emit_actor_v1(ActV1Req {
+        want_go: true, want_rust: true, trace: true, digest: "d1", memory: "", retain: 0i64,
+        pools: [; cap 128], supervisors: [; cap 256], spawns: [; cap 256],
+        ops: app_act_op(ops0, op0),
+        handlers: app_act_h(hs0, h0),
+        reactions: app_act_r(rs0, r0),
+        hoisted: [; cap 256]
+    })
+    let sc1: ActCheckRes = check_supervisor_decl(false, false, false, false, true, true)
+    let sp1: ActCheckRes = check_spawn_decl(false, false, false, false, false, false, false, true, 1i64, ux + 2i64, 0i64, 64i64)
+    let wh1: ActCheckRes = check_when_decl(2i64, false, false, 6u64, false, true, true, true, true, true, false, false, false)
+    let ct1: ActCheckRes = check_control_decl(1u8, 2i64, false, true, 2u64, false, false, false, true, false, true, false, false, false)
+    let ct_err: ActCheckRes = check_control_decl(1u8, 2i64, false, true, 2u64, false, false, false, true, true, true, false, false, false)
+    let sn_ok: ActCheckRes = check_send_decl(2u8, 2i64, false, true, true, false, true, false, false, false, true, false, false, false, false, false, false, true, false, false, 0i64, 0i64, 0i64, 0i64, 8i64, 0i64, 64i64)
+    let rr1: ActCheckRes = check_resolve_ref(2i64, true, false, true, 4i64, 0i64)
+    let aw2: ActCheckRes = check_await_tally_decl(false, 1u8, 4u64, false, true, true, true, true, true, true, false, true, true, "all")
+    let aw_typo: ActCheckRes = check_await_tally_decl(false, 1u8, 4u64, false, true, true, true, true, true, true, false, true, true, "very_long_typo_mode_name")
+    let wi1: ActCheckRes = check_within_tokens(3u64, 5u64, true, true)
+    let vc1: ActCheckRes = check_vote_cond_decl(1u8, false, true, true, "majority", false, true, true, false)
+    let dur1: ActCheckRes = parse_duration_ns("250ms")
+    let dur_bad: ActCheckRes = parse_duration_ns("0s")
+    let sup_s: ActCheckRes = check_supervisor_syntax(4u64, true, false, false, true, true, false, "3", 10i64)
+    let tp_s: ActCheckRes = check_thread_pool_decl(false, false, 4u64, true, true, true, false, "4", false, false, 2i64, 16i64)
+    let erl0: Seq<ActPart, 0, 64> = emit_erl_section(0u8, 0i64, false)
+    let erl4: Seq<ActPart, 0, 64> = emit_erl_section(4u8, ux, true)
+    let v2_0: Seq<ActPart, 0, 64> = emit_actor_v2_stmt(0u8, ux, false, false)
+    let v2_9: Seq<ActPart, 0, 64> = emit_actor_v2_stmt(9u8, ux, true, true)
+    x >= 0i64 && id1.ok && !id_long.ok && eq1.ok && ir1.ok && ir1.val == 42i64 && ix1.ok && ix1.is_indexed && ix1.idx == 3i64 && rp1.ok && th1.ok && sn1.ok && aw1.ok && cs1.err_code == 0u8 && cs1.add_total == (ux + 1i64) * 2i64 && v2s.len() >= 5u64 && v1.go_parts.len() >= 10u64 && !v1.truncated && sc1.ok && sp1.ok && sp1.val == ux + 2i64 && wh1.ok && ct1.ok && !ct_err.ok && sn_ok.ok && rr1.ok && rr1.val == 1i64 && aw2.ok && !aw_typo.ok && wi1.val == 1i64 && vc1.ok && dur1.ok && dur1.val == 250000000i64 && !dur_bad.ok && sup_s.ok && sup_s.val == 3i64 && tp_s.ok && tp_s.val == 4i64 && erl0.len() == 4u64 && erl4.len() >= 8u64 && v2_0.len() >= 10u64 && v2_9.len() >= 12u64
+end

@@ -514,6 +514,10 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 	case ir.ExprContinue:
 		lf := scope.lookupLoop(e.Label)
 		if len(e.Args) > 0 {
+			nArgs := len(e.Args)
+			if len(lf.inits) < nArgs {
+				nArgs = len(lf.inits)
+			}
 			nexts := make([]string, len(e.Args))
 			for i, a := range e.Args {
 				v, term := c.emitExpr(scope, a)
@@ -522,13 +526,16 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 				}
 				nexts[i] = v
 			}
-			// Guard against bare-var aliasing when an earlier init target is read by a later arg.
-			for k := 1; k < len(nexts); k++ {
-				aliased := false
-				for m := 0; m < k && m < len(lf.inits); m++ {
-					if nexts[k] == lf.inits[m].goVar {
-						aliased = true
-						break
+			// Guard against bare-var / copy / alias read-after-write when an earlier init target
+			// is read by a later arg in sequential Go reassignment.
+			for k := 1; k < nArgs; k++ {
+				aliased := e.Args[k] != nil && (e.Args[k].Kind == ir.ExprVar || e.Args[k].Kind == ir.ExprMove || e.Args[k].Kind == ir.ExprCopy)
+				if !aliased {
+					for m := 0; m < k; m++ {
+						if containsGoIdent(nexts[k], lf.inits[m].goVar) {
+							aliased = true
+							break
+						}
 					}
 				}
 				if aliased {
@@ -541,8 +548,8 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 					nexts[k] = tmp
 				}
 			}
-			for i, nv := range nexts {
-				fmt.Fprintf(c.out, "%s = %s\n", lf.inits[i].goVar, nv)
+			for i := 0; i < nArgs; i++ {
+				fmt.Fprintf(c.out, "%s = %s\n", lf.inits[i].goVar, nexts[i])
 			}
 		}
 		lf.labelUsed = true
@@ -1001,8 +1008,7 @@ func (c *exprCompiler) emitCastTo(scope *lexScope, target string, e *ir.Expr, ta
 	}
 	rf := c.em.resolveAlias(fromT)
 	rt := c.em.resolveAlias(targetType)
-	if c.em.canonicalTypeKey(rf) == c.em.canonicalTypeKey(rt) &&
-		rf.Min == rt.Min && rf.Max == rt.Max {
+	if c.em.validatorTypeKey(rf, map[string]bool{}) == c.em.validatorTypeKey(rt, map[string]bool{}) {
 		fmt.Fprintf(c.out, "%s = %s\n", target, fv)
 		return false
 	}
@@ -1267,6 +1273,31 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 	c.out.WriteString("}\n")
 	if target != "" {
 		fmt.Fprintf(c.out, "%s = %s\n", target, accVar)
+	}
+	return false
+}
+
+func isGoIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func containsGoIdent(expr, ident string) bool {
+	if ident == "" || expr == "" {
+		return false
+	}
+	for start := 0; start <= len(expr)-len(ident); {
+		idx := strings.Index(expr[start:], ident)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		leftOK := pos == 0 || !isGoIdentChar(expr[pos-1])
+		rightPos := pos + len(ident)
+		rightOK := rightPos == len(expr) || !isGoIdentChar(expr[rightPos])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
 	}
 	return false
 }

@@ -3,36 +3,24 @@
 package compiler
 
 import (
-	"math/bits"
-	"strings"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/lexpolicy"
 	"github.com/WillBeebe/fari/wire/internal/kindpolicy"
 )
 
 // encodeUint64 returns the canonical big-endian base-16 nibble encoding of n:
 // 0 -> [0], and n > 0 -> shortest 1..16-symbol slice with leading nibble 1..15.
 func encodeUint64(n uint64) []uint16 {
-	if n < 16 {
-		return nibbleTokens[n : n+1 : n+1]
-	}
-	var buf [16]uint16
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	out := make([]uint16, len(buf)-i)
-	copy(out, buf[i:])
-	return out
+	return lexpolicy.EncodeUint64Nibbles(n)
 }
 
 func parseNumberOrUnit(l line, raw string) (valKind, uint64, []uint16, error) {
-	i := 0
-	for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
-		i++
+	pos, err := lexpolicy.TrySplitNumberAndUnitPos(raw)
+	if err != nil {
+		return kindUntagged, 0, nil, l.err("invalid decimal integer %q", raw)
 	}
-	digits, suffix := raw[:i], raw[i:]
+	digits, suffix := raw[:pos], raw[pos:]
 	if suffix == "" {
 		n, err := parseDecimalUint64(l, digits)
 		if err != nil {
@@ -40,10 +28,9 @@ func parseNumberOrUnit(l line, raw string) (valKind, uint64, []uint16, error) {
 		}
 		return kindPlain, n, encodeUint64(n), nil
 	}
-	for j := 0; j < len(suffix); j++ {
-		if suffix[j] == '.' || suffix[j] == '_' {
-			return kindUntagged, 0, nil, l.err("invalid decimal integer %q", raw)
-		}
+	badPunct, err := lexpolicy.TryHasInvalidUnitPunct(suffix)
+	if err != nil || badPunct {
+		return kindUntagged, 0, nil, l.err("invalid decimal integer %q", raw)
 	}
 	n, err := parseDecimalUint64(l, digits)
 	if err != nil {
@@ -53,35 +40,37 @@ func parseNumberOrUnit(l line, raw string) (valKind, uint64, []uint16, error) {
 	if !ok {
 		return kindUntagged, 0, nil, l.err("unknown unit suffix %q in %q", suffix, raw)
 	}
-	hi, scaled := bits.Mul64(n, us.Factor())
-	if hi != 0 {
+	sc, err := lexpolicy.TryScaleUint64Checked(n, us.Factor())
+	if err != nil || !sc.Ok {
 		return kindUntagged, 0, nil, l.err("unit literal %q exceeds uint64 range", raw)
 	}
-	return valKind(us.Kind()), scaled, encodeUint64(scaled), nil
+	return valKind(us.Kind()), sc.Scaled, encodeUint64(sc.Scaled), nil
 }
 
 func parseDecimalUint64(l line, raw string) (uint64, error) {
-	if raw == "" {
+	if !utf8.ValidString(raw) {
+		return 0, l.err("invalid decimal integer %q", raw)
+	}
+	if len(raw) > 64 {
+		return 0, l.err("decimal integer %q exceeds uint64 range", raw)
+	}
+	res, err := lexpolicy.TryParseDecimalUint64(raw)
+	if err != nil {
+		return 0, l.err("invalid decimal integer %q", raw)
+	}
+	if res.Ok {
+		return res.Val, nil
+	}
+	switch res.ErrKind {
+	case 1:
 		return 0, l.err("expected unsigned decimal integer")
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
-			return 0, l.err("invalid decimal integer %q", raw)
-		}
-	}
-	if len(raw) > 1 && raw[0] == '0' {
+	case 3:
 		return 0, l.err("leading zeros are not allowed in decimal integer %q", raw)
+	case 4:
+		return 0, l.err("decimal integer %q exceeds uint64 range", raw)
+	default:
+		return 0, l.err("invalid decimal integer %q", raw)
 	}
-	const maxUint64 = ^uint64(0)
-	var n uint64
-	for i := 0; i < len(raw); i++ {
-		d := uint64(raw[i] - '0')
-		if n > (maxUint64-d)/10 {
-			return 0, l.err("decimal integer %q exceeds uint64 range", raw)
-		}
-		n = n*10 + d
-	}
-	return n, nil
 }
 
 func parseDecimal(l line, raw string) (uint64, []uint16, error) {
@@ -109,154 +98,114 @@ type tok struct {
 	text string
 }
 
-func isWordStart(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
-}
-
-func isWordCont(b byte) bool {
-	return isWordStart(b) || (b >= '0' && b <= '9')
-}
-
+func isWordStart(b byte) bool { return lexpolicy.IsWordStart(b) }
+func isWordCont(b byte) bool  { return lexpolicy.IsWordCont(b) }
 func isGlyphGroup(s string, i int) bool {
-	return i+3 < len(s) && s[i] == '<' && s[i+1] >= '0' && s[i+1] <= '9' && s[i+2] >= '0' && s[i+2] <= '9' && s[i+3] == '>'
+	if i < 0 {
+		return false
+	}
+	ok, err := lexpolicy.TryIsGlyphGroup(s, uint64(i))
+	return err == nil && ok
 }
 
 func lexLine(l line, s string) ([]tok, error) {
-	out := make([]tok, 0, min(32, len(s)/3+2))
-	i := 0
-	for i < len(s) {
-		ch := s[i]
-		if ch == ' ' || ch == '\t' || ch == '\r' {
-			i++
-			continue
+	res, err := lexpolicy.TryLexLineSpans(s)
+	if err != nil {
+		return nil, l.err("line exceeds lexer UTF-8 or size bounds: %v", err)
+	}
+	if !res.Ok {
+		switch res.ErrKind.Tag {
+		case lexpolicy.LexErrKind_LexErrUnterminatedString().Tag:
+			return nil, l.err("unterminated string literal")
+		case lexpolicy.LexErrKind_LexErrMalformedGlyph().Tag:
+			return nil, l.err("malformed glyph literal near %q", s[res.ErrOff:])
+		default:
+			return nil, l.err("unexpected character %q", res.ErrByte)
 		}
-		if ch == '"' {
-			j := i + 1
-			for j < len(s) && s[j] != '"' {
-				j++
-			}
-			if j >= len(s) {
-				return nil, l.err("unterminated string literal")
-			}
-			out = append(out, tok{kind: tokString, off: uint32(i), text: s[i+1 : j]})
-			i = j + 1
-			continue
+	}
+	out := make([]tok, len(res.Tokens))
+	for i, sp := range res.Tokens {
+		var k tokKind
+		switch sp.Kind.Tag {
+		case lexpolicy.LexTokKind_TokWord().Tag:
+			k = tokWord
+		case lexpolicy.LexTokKind_TokNum().Tag:
+			k = tokNum
+		case lexpolicy.LexTokKind_TokString().Tag:
+			k = tokString
+		case lexpolicy.LexTokKind_TokGlyph().Tag:
+			k = tokGlyph
+		default:
+			k = tokOp
 		}
-		if ch == '<' {
-			if i+1 < len(s) && s[i+1] == '=' {
-				out = append(out, tok{kind: tokOp, off: uint32(i), text: "<="})
-				i += 2
-				continue
-			}
-			if i+1 < len(s) && s[i+1] == '>' {
-				out = append(out, tok{kind: tokGlyph, off: uint32(i), text: "<>"})
-				i += 2
-				continue
-			}
-			if isGlyphGroup(s, i) {
-				j := i
-				for isGlyphGroup(s, j) {
-					j += 4
-				}
-				if j < len(s) && s[j] == '<' {
-					return nil, l.err("malformed glyph literal near %q", s[j:])
-				}
-				out = append(out, tok{kind: tokGlyph, off: uint32(i), text: s[i:j]})
-				i = j
-				continue
-			}
-			out = append(out, tok{kind: tokOp, off: uint32(i), text: "<"})
-			i++
-			continue
-		}
-		if i+1 < len(s) {
-			two := s[i : i+2]
-			if two == "==" || two == "!=" || two == ">=" || two == "->" {
-				out = append(out, tok{kind: tokOp, off: uint32(i), text: two})
-				i += 2
-				continue
-			}
-		}
-		if ch == '>' || ch == '=' || ch == '|' || ch == '(' || ch == ')' || ch == ',' || ch == ':' || ch == '$' || ch == '@' || ch == '-' || ch == '+' {
-			out = append(out, tok{kind: tokOp, off: uint32(i), text: s[i : i+1]})
-			i++
-			continue
-		}
-		if ch >= '0' && ch <= '9' {
-			j := i + 1
-			for j < len(s) && (isWordCont(s[j]) || s[j] == '.' || s[j] == '%') {
-				j++
-			}
-			out = append(out, tok{kind: tokNum, off: uint32(i), text: s[i:j]})
-			i = j
-			continue
-		}
-		if isWordStart(ch) {
-			j := i + 1
-			for j < len(s) && isWordCont(s[j]) {
-				j++
-			}
-			out = append(out, tok{kind: tokWord, off: uint32(i), text: s[i:j]})
-			i = j
-			continue
-		}
-		return nil, l.err("unexpected character %q", ch)
+		out[i] = tok{kind: k, off: sp.Off, text: s[sp.Start:sp.Stop]}
 	}
 	return out, nil
 }
 
-func splitTopLevel(l line, toks []tok, sep string) ([][]tok, error) {
-	var parts [][]tok
-	depth, start := 0, 0
-	for i, t := range toks {
-		if t.kind == tokOp {
-			switch t.text {
-			case "(":
-				depth++
-			case ")":
-				depth--
-				if depth < 0 {
-					return nil, l.err("unexpected ')'")
-				}
-			case sep:
-				if depth == 0 {
-					parts = append(parts, toks[start:i])
-					start = i + 1
-				}
-			}
-		}
+func toksToSpans(toks []tok) (string, []lexpolicy.LexTokSpan) {
+	spans := make([]lexpolicy.LexTokSpan, len(toks))
+	total := 0
+	for _, t := range toks {
+		total += len(t.text)
 	}
-	if depth != 0 {
+	buf := make([]byte, 0, total)
+	for i, t := range toks {
+		start := uint32(len(buf))
+		buf = append(buf, t.text...)
+		stop := uint32(len(buf))
+		var lk lexpolicy.LexTokKind
+		switch t.kind {
+		case tokWord:
+			lk = lexpolicy.LexTokKind_TokWord()
+		case tokNum:
+			lk = lexpolicy.LexTokKind_TokNum()
+		case tokString:
+			lk = lexpolicy.LexTokKind_TokString()
+		case tokGlyph:
+			lk = lexpolicy.LexTokKind_TokGlyph()
+		default:
+			lk = lexpolicy.LexTokKind_TokOp()
+		}
+		spans[i] = lexpolicy.LexTokSpan{Kind: lk, Off: t.off, Start: start, Stop: stop}
+	}
+	return string(buf), spans
+}
+
+func splitTopLevel(l line, toks []tok, sep string) ([][]tok, error) {
+	raw, spans := toksToSpans(toks)
+	res, err := lexpolicy.TrySplitTopLevelSpans(spans, raw, sep)
+	if err != nil {
+		return nil, l.err("token sequence exceeds lexer bounds: %v", err)
+	}
+	if !res.Ok {
+		if res.ErrKind.Tag == lexpolicy.LexErrKind_LexErrUnexpectedCloseParen().Tag {
+			return nil, l.err("unexpected ')'")
+		}
 		return nil, l.err("unclosed '('")
 	}
-	parts = append(parts, toks[start:])
+	parts := make([][]tok, len(res.Parts))
+	for i, sl := range res.Parts {
+		parts[i] = toks[sl.Start:sl.Stop]
+	}
 	return parts, nil
 }
 
 func isWordHead(s, w string) bool {
-	if len(s) < len(w) || s[:len(w)] != w {
-		return false
-	}
-	return len(s) == len(w) || s[len(w)] == ' ' || s[len(w)] == '\t'
+	ok, err := lexpolicy.TryIsWordHead(s, w)
+	return err == nil && ok
 }
 
 func findTopLevelTokWord(l line, toks []tok, word string) (int, error) {
-	depth, idx := 0, -1
-	for i, t := range toks {
-		if t.kind == tokOp {
-			if t.text == "(" {
-				depth++
-			} else if t.text == ")" {
-				depth--
-			}
-		} else if depth == 0 && t.kind == tokWord && t.text == word {
-			if idx >= 0 {
-				return -1, l.err("duplicate %q", word)
-			}
-			idx = i
-		}
+	raw, spans := toksToSpans(toks)
+	res, err := lexpolicy.TryFindTopLevelTokWord(spans, raw, word)
+	if err != nil {
+		return -1, l.err("token sequence exceeds lexer bounds: %v", err)
 	}
-	return idx, nil
+	if !res.Ok {
+		return -1, l.err("duplicate %q", word)
+	}
+	return int(res.Idx), nil
 }
 
 func findTopLevelBecause(s string) int {
@@ -264,75 +213,42 @@ func findTopLevelBecause(s string) int {
 }
 
 func findTopLevelWord(s, word string) int {
-	if len(word) == 0 || !strings.Contains(s, word) {
+	if len(word) == 0 {
 		return -1
 	}
-	inStr := false
-	depth := 0
-	w0 := word[0]
-	for i := 0; i < len(s); i++ {
-		if s[i] == '"' {
-			inStr = !inStr
-			continue
-		}
-		if inStr {
-			continue
-		}
-		if s[i] == '(' {
-			depth++
-		} else if s[i] == ')' && depth > 0 {
-			depth--
-		} else if depth == 0 && s[i] == w0 && strings.HasPrefix(s[i:], word) {
-			beforeOK := i == 0 || !isWordCont(s[i-1])
-			afterOK := i+len(word) == len(s) || !isWordCont(s[i+len(word)])
-			if beforeOK && afterOK {
-				return i
-			}
-		}
+	idx, err := lexpolicy.TryFindTopLevelWord(s, word)
+	if err != nil {
+		return -1
 	}
-	return -1
+	return int(idx)
 }
 
 func isAssignHead(s string) bool {
-	i := 0
-	if i >= len(s) || s[i] < 'a' || s[i] > 'z' {
-		return false
-	}
-	i++
-	for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
-		i++
-	}
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
-		i++
-	}
-	return i < len(s) && s[i] == '='
+	ok, err := lexpolicy.TryIsAssignHead(s)
+	return err == nil && ok
 }
 
 func splitMatchArrow(l line) (string, string, error) {
 	s := l.text
-	inStr := false
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '"' {
-			inStr = !inStr
-			continue
-		}
-		if inStr {
-			continue
-		}
-		if s[i] == '(' {
-			depth++
-		} else if s[i] == ')' {
-			depth--
-			if depth < 0 {
-				return "", "", l.err("unexpected ')'")
-			}
-		} else if depth == 0 && i+1 < len(s) && s[i] == '-' && s[i+1] == '>' {
-			return s[:i], strings.TrimSpace(s[i+2:]), nil
+	res, err := lexpolicy.TrySplitMatchArrowPos(s)
+	if err != nil {
+		return "", "", l.err("line exceeds lexer UTF-8 or size bounds: %v", err)
+	}
+	if !res.Ok {
+		switch res.ErrKind.Tag {
+		case lexpolicy.LexErrKind_LexErrUnexpectedCloseParen().Tag:
+			return "", "", l.err("unexpected ')'")
+		case lexpolicy.LexErrKind_LexErrUnterminatedString().Tag:
+			return "", "", l.err("unterminated string literal")
+		default:
+			return "", "", l.err("expected '->' in match row")
 		}
 	}
-	if inStr {
-		return "", "", l.err("unterminated string literal")
-	}
-	return "", "", l.err("expected '->' in match row")
+	pos := int(res.SplitPos)
+	return s[:pos], trimASCIIOrSpace(s[pos+2:]), nil
+}
+
+func trimASCIIOrSpace(s string) string {
+	b := trimSpaceBytes([]byte(s))
+	return string(b)
 }

@@ -3,31 +3,22 @@ package compiler
 import (
 	"maps"
 	"regexp"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/lexpolicy"
 )
 
 // Retained until Stage 1B migrates fari2.go, actors.go, and thread_pool.go to isIdent.
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 func bound(l line, raw string, max int) (int, error) {
-	if len(raw) == 0 || raw[0] < '1' || raw[0] > '9' {
+	if max < 1 {
 		return 0, l.err("expected an integer from 1 to %d", max)
 	}
-	n := int(raw[0] - '0')
-	for i := 1; i < len(raw); i++ {
-		c := raw[i]
-		if c < '0' || c > '9' {
-			return 0, l.err("expected an integer from 1 to %d", max)
-		}
-		d := int(c - '0')
-		if n > (max-d)/10 {
-			return 0, l.err("expected an integer from 1 to %d", max)
-		}
-		n = n*10 + d
-	}
-	if n > max {
+	res, err := lexpolicy.TryBoundUint64(raw, uint64(max))
+	if err != nil || !res.Ok {
 		return 0, l.err("expected an integer from 1 to %d", max)
 	}
-	return n, nil
+	return int(res.Val), nil
 }
 
 // One named persistent memory per program. Both backends configure the

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/goemitpolicy"
 	"github.com/WillBeebe/fari/wire/limits"
 )
 
@@ -26,36 +27,28 @@ func (g *tier1Go) emitRuling(i *instruction, lookup func(string) string, constVa
 			defer g.close()
 		}
 	}
-	g.open("if ", g.rulingVar, ` != ""`)
-	g.emitFailMsg("duplicate ruling")
-	g.close()
+	g.emitStmtBlock(2, false, true, g.rulingVar, "duplicate ruling")
 	var vv string
 	if i.expr != nil && i.expr.vkind == kindBool {
 		fe := g.foldExpr(i.expr, constVals)
 		if fe.kind == exprLit && fe.isBool {
-			if g.rulingBool {
-				vv = strconv.FormatBool(fe.boolVal)
-			} else {
-				vv = strconv.Quote(strconv.FormatBool(fe.boolVal))
+			vv = strconv.FormatBool(fe.boolVal)
+			if !g.rulingBool {
+				vv = strconv.Quote(vv)
 			}
 		} else {
 			bv := g.emitExprBool(fe, lookup)
 			if g.rulingBool {
 				vv = bv
 			} else {
-				tv := g.fresh("rt")
-				g.ln(tv, ` := "false"`)
-				g.open("if ", bv)
-				g.ln(tv, ` = "true"`)
-				g.close()
-				vv = tv
+				vv = g.fresh("rt")
+				g.emitStmtBlock(1, false, false, vv, bv)
 			}
 		}
 	} else if i.expr == nil && g.rulingBool {
 		vv = "false"
 	} else {
-		fe := g.foldExpr(i.expr, constVals)
-		vv = g.emitDecodeTextExpr(fe, limits.V1.StreamSymbols, "ruling value", lookup)
+		vv = g.emitDecodeTextExpr(g.foldExpr(i.expr, constVals), limits.V1.StreamSymbols, "ruling value", lookup)
 	}
 	rv := g.emitDecodeTextExpr(g.foldExpr(i.reason, constVals), 0, "ruling reason", lookup)
 	g.ln(g.rulingVar, ", ", g.rulingValVar, ", ", g.rulingReasonVar, " = ", strconv.Quote(i.kind), ", ", vv, ", ", rv)
@@ -69,8 +62,7 @@ func (g *tier1Go) emitRecourseLadder(i *instruction, lookup func(string) string,
 				return
 			}
 		} else {
-			uc := g.traceTest(i.num, g.emitCondExpr(fc, lookup))
-			g.openIf(negateBoolExpr(uc))
+			g.openIf(negateBoolExpr(g.traceTest(i.num, g.emitCondExpr(fc, lookup))))
 			defer g.close()
 		}
 	}
@@ -86,15 +78,11 @@ func (g *tier1Go) emitRecourseLadder(i *instruction, lookup func(string) string,
 			continue
 		}
 		tv := g.emitDecodeTextExpr(fi, 0, "recourse item", lookup)
-		g.open("if ", tv, ` == ""`)
-		g.emitFailMsg("empty item in recourse ladder")
-		g.close()
+		g.emitStmtBlock(2, true, true, tv, "empty item in recourse ladder")
 		vals[k] = tv
 	}
 	if preCap > len(vals) {
-		g.open("if ", g.recourseVar, " == nil")
-		g.ln(g.recourseVar, " = make([]string, 0, ", strconv.Itoa(preCap), ")")
-		g.close()
+		g.emitStmtBlock(3, false, false, g.recourseVar, strconv.Itoa(preCap))
 	}
 	g.ln(g.recourseVar, " = append(", g.recourseVar, ", ", strings.Join(vals, ", "), ")")
 }
@@ -180,12 +168,8 @@ func (g *tier1Go) emitFail(msg *expr, lookup func(string) string) {
 		return
 	}
 	g.needDecText = true
-	tv, ev := g.fresh("fm"), g.fresh("fe")
-	g.open("if ", tv, ", ", ev, " := ", g.h("decodeText"), "(", g.boxVal(v), "); ", ev, " != nil")
-	g.emitFailMsg("invalid failure message")
-	g.elseOpen()
-	g.emitFailStrExpr(tv)
-	g.close()
+	tv := g.fresh("fm")
+	g.emitStmtBlock(0, false, true, tv, g.fresh("fe"), g.h("decodeText"), g.boxVal(v), "invalid failure message", tv)
 }
 
 // emitExpect emits an expect check with optional "because" reason expression.
@@ -245,12 +229,8 @@ func (g *tier1Go) emitExpectConst(l line, cd *cond, legacyLeft, legacyOp, legacy
 			return
 		}
 		g.needDecText = true
-		tv, ev := g.fresh("rm"), g.fresh("re")
-		g.open("if ", tv, ", ", ev, " := ", g.h("decodeText"), "(", g.boxVal(v), "); ", ev, " != nil")
-		g.emitFailMsg(base + ": invalid failure message")
-		g.elseOpen()
-		g.emitFailStrExpr(strconv.Quote(base+": ") + " + " + tv)
-		g.close()
+		tv := g.fresh("rm")
+		g.emitStmtBlock(0, false, true, tv, g.fresh("re"), g.h("decodeText"), g.boxVal(v), base+": invalid failure message", strconv.Quote(base+": ")+" + "+tv)
 	}
 	condExpr = g.traceTest(l.num, condExpr)
 	if condExpr == "false" {
@@ -265,17 +245,11 @@ func (g *tier1Go) emitExpectConst(l line, cd *cond, legacyLeft, legacyOp, legacy
 func (g *tier1Go) emitTier2ResultVars(hasRuling, hasRecourse bool) {
 	if hasRuling {
 		g.rulingVar, g.rulingValVar, g.rulingReasonVar = "fariRuling", "fariRulingVal", "fariRulingReason"
-		if g.rulingBool {
-			g.ln("var fariRuling, fariRulingReason string")
-			g.ln("var fariRulingVal bool")
-		} else {
-			g.ln("var fariRuling, fariRulingVal, fariRulingReason string")
-		}
 	}
 	if hasRecourse {
 		g.recourseVar = "fariRecourse"
-		g.ln("var fariRecourse []string")
 	}
+	g.writeParts(goemitpolicy.EmitGoTier2Vars(hasRuling, g.rulingBool, hasRecourse))
 }
 
 func (g *tier1Go) emitFailStmt(i *instruction, lookup func(string) string, constVals map[string]*expr) {
@@ -439,38 +413,14 @@ func (g *tier1Go) emitEncore(i *instruction, varVars *map[string]string, constVa
 	failed := g.fresh("ef")
 	attempt := g.fresh("ea")
 	needLastErr := rec == nil || rec.errVar != ""
-	if needLastErr {
-		g.ln("var ", lastErr, " string")
-	}
-	g.ln(failed, " := false")
-	g.open("for ", attempt, " := 0; ", attempt, " < ", strconv.Itoa(i.count+1), "; ", attempt, "++")
-	if g.tracePkg != "" {
-		g.ln(g.tracePkg, ".TraceLoop(", strconv.Itoa(i.num), ", ", attempt, "+1)")
-	}
-	g.ln("var ", cf.errVar, " string")
-	g.ln(cf.caughtVar, " := false")
-	g.open()
+	g.writeParts(goemitpolicy.EmitGoEncore(0, g.tracePkg != "", int64(i.num), int64(i.count+1), needLastErr), "", "", "", "", lastErr, failed, attempt, cf.errVar, cf.caughtVar)
+	g.indent += 2
 	g.writeShifted(body, 1)
-	g.close()
-	writeGoIndent(&g.Buffer, max(0, g.indent-1))
-	g.WriteString(cf.label)
-	g.WriteString(":\n")
-	g.open("if !", cf.caughtVar)
-	g.ln(failed, " = false")
-	g.ln("break")
-	g.close()
-	if needLastErr {
-		g.ln(lastErr, " = ", cf.errVar)
-	} else {
-		g.ln("_ = ", cf.errVar)
-	}
-	g.ln(failed, " = true")
+	g.indent -= 2
+	g.writeParts(goemitpolicy.EmitGoEncore(1, false, int64(i.num), int64(i.count+1), needLastErr), "", "", "", "", lastErr, failed, attempt, cf.errVar, cf.caughtVar, cf.label)
 	if bodyTerm {
-		// bodyTerm ensures normal fallthrough inside the attempt block cannot reach past catch;
-		// the catch_N label above keeps the post-label retry assignment reachable for go vet.
 		_ = bodyTerm
 	}
-	g.close()
 	if brokeUsed {
 		g.open("if ", encoreBroke)
 		g.emitBreak()
@@ -796,43 +746,12 @@ func (sc *stmtCtx) emitExtraReturn(i *instruction) error {
 	return i.err("return outside refrain")
 }
 
-func scanTier2Features(ir []*instruction) (hasRuling, hasRecourse, hasTier2Ctrl bool) {
-	for _, i := range ir {
-		switch i.op {
-		case "ruling":
-			hasRuling, hasTier2Ctrl = true, true
-		case "recourse_ladder":
-			hasRecourse, hasTier2Ctrl = true, true
-		case "recourse_tail", "encore", "refrain":
-			hasTier2Ctrl = true
-		case "serve":
-			if i.cond != nil {
-				hasTier2Ctrl = true
-			}
-		case "bind":
-			if i.reason != nil {
-				hasTier2Ctrl = true
-			}
-		}
-		for _, row := range i.matchRows {
-			if row.isRecourse {
-				hasTier2Ctrl = true
-			}
-			if row.stmt != nil {
-				r, rc, tc := scanTier2Features([]*instruction{row.stmt})
-				hasRuling = hasRuling || r
-				hasRecourse = hasRecourse || rc
-				hasTier2Ctrl = hasTier2Ctrl || tc
-			}
-			if len(row.body) > 0 {
-				r, rc, tc := scanTier2Features(row.body)
-				hasRuling = hasRuling || r
-				hasRecourse = hasRecourse || rc
-				hasTier2Ctrl = hasTier2Ctrl || tc
-			}
-		}
+func scanTier2Features(ir []*instruction) (hasRuling, hasRecourse, hasTier2Ctrl bool, err error) {
+	sum, err := analyzeRefrainIR(ir, 1, 0)
+	if err != nil {
+		return false, false, false, err
 	}
-	return
+	return sum.HasRuling, sum.HasRecourse, sum.HasTier2Ctrl, nil
 }
 
 func hasActiveLoop(loopStack []bool) bool {
@@ -844,35 +763,13 @@ func hasActiveLoop(loopStack []bool) bool {
 	return false
 }
 
-func scanRulingBool(ir []*instruction) (hasBool, hasNonBool bool) {
-	for _, i := range ir {
-		if i.op == "ruling" && i.expr != nil {
-			if i.expr.vkind == kindBool {
-				hasBool = true
-			} else {
-				hasNonBool = true
-			}
-		}
-		for _, row := range i.matchRows {
-			if row.stmt != nil {
-				hb, hn := scanRulingBool([]*instruction{row.stmt})
-				hasBool = hasBool || hb
-				hasNonBool = hasNonBool || hn
-			}
-			if len(row.body) > 0 {
-				hb, hn := scanRulingBool(row.body)
-				hasBool = hasBool || hb
-				hasNonBool = hasNonBool || hn
-			}
-		}
-	}
-	return
-}
-
 func checkRulingBool(ir []*instruction) (bool, error) {
-	hb, hn := scanRulingBool(ir)
-	if hb && hn {
+	sum, err := analyzeRefrainIR(ir, 1, 0)
+	if err != nil {
+		return false, err
+	}
+	if sum.HasRulingBool && sum.HasRulingNonBool {
 		return false, fmt.Errorf("ruling mixes boolean and non-boolean values")
 	}
-	return hb, nil
+	return sum.HasRulingBool, nil
 }

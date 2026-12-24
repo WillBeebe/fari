@@ -6,8 +6,8 @@ import (
 	"maps"
 	"math/bits"
 	"slices"
-	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/lexpolicy"
 	"github.com/WillBeebe/fari/wire/grammar"
 )
 
@@ -185,36 +185,21 @@ func (c *compiler) parseSets() error {
 				members = append(members, w)
 			}
 		}
-		if isSet {
-			i := 0
-			for i < len(raw) {
-				for i < len(raw) && raw[i] == ' ' {
-					i++
+		sp, err := lexpolicy.TrySplitSetMembers(raw, isPhrases)
+		if err != nil {
+			return l.err("a text frame holds at most %d ASCII bytes", c.lim.LiteralBytes)
+		}
+		if !sp.Ok {
+			if isPhrases {
+				if raw == "" {
+					return l.err("phrases %q must contain at least one phrase", name)
 				}
-				if i >= len(raw) {
-					break
-				}
-				j := i + 1
-				for j < len(raw) && raw[j] != ' ' {
-					j++
-				}
-				addMember(raw[i:j])
-				i = j
+				return l.err("phrases %q contains an empty entry", name)
 			}
-			if len(members) == 0 {
-				return l.err("set %q must contain at least one word", name)
-			}
-		} else {
-			if raw == "" {
-				return l.err("phrases %q must contain at least one phrase", name)
-			}
-			for item := range strings.SplitSeq(raw, ",") {
-				trimmed := strings.Trim(item, " ")
-				if trimmed == "" {
-					return l.err("phrases %q contains an empty entry", name)
-				}
-				addMember(trimmed)
-			}
+			return l.err("set %q must contain at least one word", name)
+		}
+		for _, sl := range sp.Parts {
+			addMember(raw[sl.Start:sl.Stop])
 		}
 		if c.sets == nil {
 			c.sets = map[string]wordSet{}

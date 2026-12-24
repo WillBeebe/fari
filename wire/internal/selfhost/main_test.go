@@ -7,6 +7,9 @@ import (
 
 	"github.com/WillBeebe/fari/wire/compiler"
 	"github.com/WillBeebe/fari/wire/fari4"
+	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitgo"
+	"github.com/WillBeebe/fari/wire/fari5app/frontend"
 )
 
 // The compiler linked into this test must reproduce its checked-in inputs.
@@ -27,6 +30,16 @@ func TestCompilerReproducesPolicies(t *testing.T) {
 			var want []byte
 			if p.async() {
 				want, err = fari4.CompileAsyncGo(src, p.pkg)
+			} else if frontend.IsApplication(src) {
+				res, diags := frontend.Compile(p.source, src)
+				if diags.HasErrors() || res == nil || res.Program == nil {
+					t.Fatal(diags.Error())
+				}
+				out, emitErr := emitgo.Emit(res.Program, emitgo.Options{Package: p.pkg, Target: caps.TargetGoLib})
+				if emitErr != nil {
+					t.Fatal(emitErr)
+				}
+				want = out.Code
 			} else {
 				want, err = compiler.CompileGoLibrary(src, compiler.GoLibraryOptions{Package: p.pkg})
 			}

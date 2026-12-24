@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
 	"github.com/WillBeebe/fari/wire/fari5app/emitgo"
 	"github.com/WillBeebe/fari/wire/fari5app/frontend"
+	"github.com/WillBeebe/fari/wire/fari5app/selfhost/gen/ircheckpolicy"
 )
 
 // StagePassArtifact holds the generated Go code, canonical fari.application/1
@@ -394,26 +395,59 @@ func verifyStageLinkage(stage int, prevLabel string, prev, cur StageOutput, veri
 	if wantCompiler == "" {
 		return fmt.Errorf("stage %d linkage check failed: missing %s compiler_digest", stage, prevLabel)
 	}
+	wantPkg := make(map[string]string, len(DefaultPasses()))
+	for _, p := range DefaultPasses() {
+		wantPkg[p.Name] = p.GoPackage
+	}
+	prevProvSrc := make(map[string]string, len(prev.Provenance.Passes))
+	for _, pp := range prev.Provenance.Passes {
+		prevProvSrc[pp.Module] = pp.SourceDigest
+	}
 	for _, lp := range cur.Provenance.Passes {
 		if lp.CompilerDigest != wantCompiler {
 			return fmt.Errorf("stage %d binary linked pass %s with compiler_digest=%q, want %s compiler_digest=%q; overlay linkage broken",
 				stage, lp.Module, lp.CompilerDigest, prevLabel, wantCompiler)
 		}
-		if !verifyPerPassAudit {
-			continue
-		}
-		art, ok := prev.Passes[lp.Module]
-		if !ok || len(art.InterfaceJSON) == 0 {
-			return fmt.Errorf("stage %d linkage check missing %s interface artifact for pass %s", stage, prevLabel, lp.Module)
-		}
 		var prevIface InterfaceArtifact
-		if err := json.Unmarshal(art.InterfaceJSON, &prevIface); err != nil {
-			return fmt.Errorf("stage %d linkage check decode %s interface for pass %s: %w", stage, prevLabel, lp.Module, err)
+		expectedSrc := prevProvSrc[lp.Module]
+		if verifyPerPassAudit {
+			art, ok := prev.Passes[lp.Module]
+			if !ok || len(art.InterfaceJSON) == 0 {
+				return fmt.Errorf("stage %d linkage check missing %s interface artifact for pass %s", stage, prevLabel, lp.Module)
+			}
+			if err := json.Unmarshal(art.InterfaceJSON, &prevIface); err != nil {
+				return fmt.Errorf("stage %d linkage check decode %s interface for pass %s: %w", stage, prevLabel, lp.Module, err)
+			}
+			expectedSrc = prevIface.SourceDigest
+		} else if expectedSrc == "" {
+			if art, ok := cur.Passes[lp.Module]; ok && len(art.InterfaceJSON) > 0 {
+				var curIface InterfaceArtifact
+				if json.Unmarshal(art.InterfaceJSON, &curIface) == nil {
+					expectedSrc = curIface.SourceDigest
+				}
+			}
 		}
-		if lp.AuditDigest != prevIface.SelfHostAuditDigest ||
-			lp.SourceDigest != prevIface.SourceDigest ||
-			lp.InterfaceDigest != prevIface.InterfaceDigest ||
-			lp.PlanDigest != prevIface.PlanDigest {
+		code, err := ircheckpolicy.TryCheckStageLinkage(ircheckpolicy.StageLinkReq{
+			StageNum: int64(stage), PrevLabel: prevLabel, PassName: lp.Module, GoPkg: wantPkg[lp.Module],
+			LinkedPkg: lp.GoPackage, LinkedMod: lp.Module, LinkedSrc: lp.SourceDigest, ExpectedSrc: expectedSrc,
+			LinkedComp: lp.CompilerDigest, LinkedIface: lp.InterfaceDigest, LinkedPlan: lp.PlanDigest, LinkedAudit: lp.AuditDigest,
+			PrevAudit: prevIface.SelfHostAuditDigest, PrevSrc: prevIface.SourceDigest, PrevIface: prevIface.InterfaceDigest, PrevPlan: prevIface.PlanDigest,
+			StrictPrev: verifyPerPassAudit,
+		})
+		if err != nil {
+			return fmt.Errorf("stage %d linkage policy check failed for pass %s: %w", stage, lp.Module, err)
+		}
+		switch code {
+		case 0:
+		case 1:
+			return fmt.Errorf("stage %d linkage check failed for pass %s: linked package %q does not match expected %q", stage, lp.Module, lp.GoPackage, wantPkg[lp.Module])
+		case 2:
+			return fmt.Errorf("stage %d linkage check failed for pass %s: linked source_digest %q does not match expected %q", stage, lp.Module, lp.SourceDigest, expectedSrc)
+		case 3:
+			return fmt.Errorf("stage %d linkage check failed for pass %s: missing digest field", stage, lp.Module)
+		case 5:
+			return fmt.Errorf("stage %d binary linked seed pass %s (audit_digest=%q compiler_digest=%q), want %s", stage, lp.Module, lp.AuditDigest, lp.CompilerDigest, prevLabel)
+		default:
 			return fmt.Errorf("stage %d binary linked pass %s with mismatched digests (audit=%q src=%q iface=%q plan=%q), want %s (audit=%q src=%q iface=%q plan=%q)",
 				stage, lp.Module,
 				lp.AuditDigest, lp.SourceDigest, lp.InterfaceDigest, lp.PlanDigest,
@@ -425,22 +459,24 @@ func verifyStageLinkage(stage int, prevLabel string, prev, cur StageOutput, veri
 }
 
 func compareStage2And3(passes []PassSpec, s2Out, s3Out StageOutput) []string {
-	var mismatches []string
-	if s2Out.Provenance.CompilerDigest == "" || s2Out.Provenance.CompilerDigest != s3Out.Provenance.CompilerDigest {
-		mismatches = append(mismatches, fmt.Sprintf("compiler provenance mismatch: stage2=%s stage3=%s",
-			s2Out.Provenance.CompilerDigest, s3Out.Provenance.CompilerDigest))
-	}
-	for _, p := range passes {
-		a2 := s2Out.Passes[p.Name]
-		a3 := s3Out.Passes[p.Name]
-		if a2.GoSHA256 != a3.GoSHA256 || !bytes.Equal(a2.GoCode, a3.GoCode) {
-			mismatches = append(mismatches, fmt.Sprintf("%s Go code mismatch: stage2=%s stage3=%s", p.Name, a2.GoSHA256, a3.GoSHA256))
-		}
-		if a2.InterfaceSHA256 != a3.InterfaceSHA256 || !bytes.Equal(a2.InterfaceJSON, a3.InterfaceJSON) {
-			mismatches = append(mismatches, fmt.Sprintf("%s interface JSON mismatch: stage2=%s stage3=%s", p.Name, a2.InterfaceSHA256, a3.InterfaceSHA256))
+	pairs := make([]ircheckpolicy.StageArtifactPair, len(passes))
+	for i, p := range passes {
+		a2, a3 := s2Out.Passes[p.Name], s3Out.Passes[p.Name]
+		pairs[i] = ircheckpolicy.StageArtifactPair{
+			PassName: p.Name, GoSha2: a2.GoSHA256, GoSha3: a3.GoSHA256, GoEq: bytes.Equal(a2.GoCode, a3.GoCode),
+			IfaceSha2: a2.InterfaceSHA256, IfaceSha3: a3.InterfaceSHA256, IfaceEq: bytes.Equal(a2.InterfaceJSON, a3.InterfaceJSON),
 		}
 	}
-	return mismatches
+	parts, err := ircheckpolicy.TryCompareStage2And3(s2Out.Provenance.CompilerDigest, s3Out.Provenance.CompilerDigest, pairs)
+	if err != nil {
+		return []string{"compare stage 2 and 3 policy error: " + err.Error()}
+	}
+	msg := renderIrParts(parts)
+	if msg == "" {
+		return nil
+	}
+	raw := strings.Split(strings.TrimSuffix(msg, "\x00"), "\x00")
+	return raw
 }
 
 // QueryBinaryProvenance runs `selfhostc -provenance` and decodes its linked pass digests.

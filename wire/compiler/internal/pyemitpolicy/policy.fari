@@ -1,0 +1,1181 @@
+fari 5
+
+export application py_emit_policy
+
+profile
+    name "compiler_py_emit_policy"
+    max_loop_steps 2097152
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export choice PyPartKind
+    PyText
+    PyUint
+    PyQuote
+    PyIdent
+    PyIndent
+    PyArg
+    PyQuoteArg
+    PyLineErr
+    PyLineErrArg1
+    PyMissingRouteArg
+end
+
+export record PyPart
+    kind: PyPartKind
+    text: Utf8<0, 4096>
+    num: UInt64
+end
+
+export record PyNodeResult
+    ok: Bool
+    err: Utf8<0, 128>
+    parts: Seq<PyPart, 0, 64>
+end
+
+pure fn py_empty() -> Seq<PyPart, 0, 64>
+    let s: Seq<PyPart, 0, 64> = [; cap 64]
+    s
+end
+
+pure fn pyp(xs: Seq<PyPart, 0, 64>, p: PyPart) -> Seq<PyPart, 0, 64>
+    let res: Result<Seq<PyPart, 0, 64>, Unit> = xs.append(p)
+    match res
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn pyt(xs: Seq<PyPart, 0, 64>, s: Utf8<0, 4096>) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyText, text: s, num: 0u64 })
+end
+
+pure fn pyu(xs: Seq<PyPart, 0, 64>, u: UInt64) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyUint, text: "", num: u })
+end
+
+pure fn pyq(xs: Seq<PyPart, 0, 64>, s: Utf8<0, 4096>) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyQuote, text: s, num: 0u64 })
+end
+
+pure fn pyid(xs: Seq<PyPart, 0, 64>, s: Utf8<0, 512>) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyIdent, text: s, num: 0u64 })
+end
+
+pure fn pyind(xs: Seq<PyPart, 0, 64>, extra: UInt64) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyIndent, text: "", num: extra })
+end
+
+pure fn pyarg(xs: Seq<PyPart, 0, 64>, idx: UInt64) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyArg, text: "", num: idx })
+end
+
+pure fn pyqarg(xs: Seq<PyPart, 0, 64>, idx: UInt64) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyQuoteArg, text: "", num: idx })
+end
+
+pure fn pymissarg(xs: Seq<PyPart, 0, 64>, idx: UInt64) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyMissingRouteArg, text: "", num: idx })
+end
+
+pure fn pylerr(xs: Seq<PyPart, 0, 64>, line: UInt64, msg: Utf8<0, 256>) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyLineErr, text: msg, num: line })
+end
+
+pure fn pylerr1(xs: Seq<PyPart, 0, 64>, line: UInt64, msg: Utf8<0, 256>) -> Seq<PyPart, 0, 64>
+    pyp(xs, PyPart { kind: PyLineErrArg1, text: msg, num: line })
+end
+
+pure fn str_eq_short(a: Utf8<0, 64>, b: Utf8<0, 32>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    if na != nb then
+        false
+    else
+        repeat max_iters 33 with i: UInt64 = 0u64
+            if i >= na then
+                break true
+            end
+            if a.byte_at(i).unwrap_or(0u8) != b.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn bytes16_eq(a: Seq<UInt8, 0, 16>, b: Utf8<0, 16>) -> Bool
+    let na: UInt64 = a.len()
+    let nb: UInt64 = b.byte_len()
+    if na != nb then
+        false
+    else
+        repeat max_iters 17 with i: UInt64 = 0u64
+            if i >= na then
+                break true
+            end
+            if a.get(i).unwrap_or(0u8) != b.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn is_py_kw16(b: Seq<UInt8, 0, 16>) -> Bool
+    let n: UInt64 = b.len()
+    if n < 2u64 || n > 8u64 then
+        false
+    else
+        let a: Bool = bytes16_eq(b, "False") || bytes16_eq(b, "None") || bytes16_eq(b, "True") || bytes16_eq(b, "and") || bytes16_eq(b, "as") || bytes16_eq(b, "assert") || bytes16_eq(b, "async") || bytes16_eq(b, "await") || bytes16_eq(b, "break") || bytes16_eq(b, "class") || bytes16_eq(b, "continue") || bytes16_eq(b, "def")
+        let c: Bool = bytes16_eq(b, "del") || bytes16_eq(b, "elif") || bytes16_eq(b, "else") || bytes16_eq(b, "except") || bytes16_eq(b, "finally") || bytes16_eq(b, "for") || bytes16_eq(b, "from") || bytes16_eq(b, "global") || bytes16_eq(b, "if") || bytes16_eq(b, "import") || bytes16_eq(b, "in") || bytes16_eq(b, "is")
+        let d: Bool = bytes16_eq(b, "lambda") || bytes16_eq(b, "nonlocal") || bytes16_eq(b, "not") || bytes16_eq(b, "or") || bytes16_eq(b, "pass") || bytes16_eq(b, "raise") || bytes16_eq(b, "return") || bytes16_eq(b, "try") || bytes16_eq(b, "while") || bytes16_eq(b, "with") || bytes16_eq(b, "yield")
+        a || c || d
+    end
+end
+
+pure fn push_u8_16(xs: Seq<UInt8, 0, 16>, v: UInt8) -> Seq<UInt8, 0, 16>
+    let res: Result<Seq<UInt8, 0, 16>, Unit> = xs.append(v)
+    match res
+        Ok(n) -> n
+        Err(_) -> xs
+    end
+end
+
+pure fn push_u8_4k(xs: Seq<UInt8, 0, 4098>, v: UInt8) -> Seq<UInt8, 0, 4098>
+    let res: Result<Seq<UInt8, 0, 4098>, Unit> = xs.append(v)
+    match res
+        Ok(n) -> n
+        Err(_) -> xs
+    end
+end
+
+pure fn head16_4k(xs: Seq<UInt8, 0, 4098>) -> Seq<UInt8, 0, 16>
+    let n: UInt64 = xs.len()
+    let empty16: Seq<UInt8, 0, 16> = [; cap 16]
+    if n > 8u64 then
+        empty16
+    else
+        repeat max_iters 9 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 16> = empty16
+            if i >= n then
+                break out
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni, push_u8_16(out, xs.get(i).unwrap_or(0u8)))
+        end
+    end
+end
+
+pure fn is_ident_start_byte(b: UInt8) -> Bool
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+end
+
+pure fn is_digit_b(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_ident_cont_byte(b: UInt8) -> Bool
+    is_ident_start_byte(b) || is_digit_b(b)
+end
+
+export pure fn is_py_keyword(s: Utf8<0, 2048>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n < 2u64 || n > 8u64 then
+        false
+    else
+        let empty16: Seq<UInt8, 0, 16> = [; cap 16]
+        let bs: Seq<UInt8, 0, 16> = repeat max_iters 9 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 16> = empty16
+            if i >= n then
+                break out
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni, push_u8_16(out, s.byte_at(i).unwrap_or(0u8)))
+        end
+        is_py_kw16(bs)
+    end
+end
+
+export pure fn py_valid_pkg(pkg: Utf8<0, 2048>) -> Bool
+    let n: UInt64 = pkg.byte_len()
+    if n == 0u64 then
+        true
+    else
+        let empty16: Seq<UInt8, 0, 16> = [; cap 16]
+        let ok_end: (Bool, UInt64, Seq<UInt8, 0, 16>) = repeat max_iters 2049 with i: UInt64 = 0u64, slen: UInt64 = 0u64, seg: Seq<UInt8, 0, 16> = empty16
+            if i >= n then
+                break (true, slen, seg)
+            end
+            let b: UInt8 = pkg.byte_at(i).unwrap_or(0u8)
+            let ni: UInt64 = i + 1u64
+            if b == 46u8 then
+                if slen == 0u64 || (slen <= 8u64 && is_py_kw16(seg)) then
+                    break (false, slen, seg)
+                end
+                continue(ni, 0u64, empty16)
+            end
+            let ch_ok: Bool = if slen == 0u64 then is_ident_start_byte(b) else is_ident_cont_byte(b) end
+            if !ch_ok then
+                break (false, slen, seg)
+            end
+            let nseg: Seq<UInt8, 0, 16> = if slen < 9u64 then push_u8_16(seg, b) else seg end
+            let nlen: UInt64 = slen + 1u64
+            continue(ni, nlen, nseg)
+        end
+        ok_end.0 && ok_end.1 > 0u64 && !(ok_end.1 <= 8u64 && is_py_kw16(ok_end.2))
+    end
+end
+
+export pure fn py_ident_bytes(s: Utf8<0, 2048>) -> Seq<UInt8, 0, 4098>
+    let n: UInt64 = s.byte_len()
+    let empty4k: Seq<UInt8, 0, 4098> = [; cap 4098]
+    if n == 0u64 then
+        push_u8_4k(empty4k, 118u8)
+    else
+        let raw: Seq<UInt8, 0, 4098> = repeat max_iters 2049 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 4098> = empty4k
+            if i >= n then
+                break out
+            end
+            let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            let ni: UInt64 = i + 1u64
+            if is_ident_start_byte(b) || (i > 0u64 && is_digit_b(b)) then
+                continue(ni, push_u8_4k(out, b))
+            else
+                if i == 0u64 && is_digit_b(b) then
+                    continue(ni, push_u8_4k(push_u8_4k(out, 95u8), b))
+                else
+                    continue(ni, push_u8_4k(out, 95u8))
+                end
+            end
+        end
+        let out0: Seq<UInt8, 0, 4098> = if raw.len() == 0u64 then push_u8_4k(empty4k, 118u8) else raw end
+        if out0.len() <= 8u64 && is_py_kw16(head16_4k(out0)) then push_u8_4k(out0, 95u8) else out0 end
+    end
+end
+
+export pure fn py_snake_ascii(s: Utf8<0, 2048>) -> Seq<UInt8, 0, 4098>
+    let n: UInt64 = s.byte_len()
+    let empty4k: Seq<UInt8, 0, 4098> = [; cap 4098]
+    let run_bytes: Seq<UInt8, 0, 4098> = push_u8_4k(push_u8_4k(push_u8_4k(empty4k, 114u8), 117u8), 110u8)
+    if n == 0u64 then
+        run_bytes
+    else
+        let raw: Seq<UInt8, 0, 4098> = repeat max_iters 2049 with i: UInt64 = 0u64, out: Seq<UInt8, 0, 4098> = empty4k, prev_lc_or_dig: Bool = false
+            if i >= n then
+                break out
+            end
+            let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            let is_up: Bool = b >= 65u8 && b <= 90u8
+            let is_lo: Bool = b >= 97u8 && b <= 122u8
+            let is_dig: Bool = is_digit_b(b)
+            let ni: UInt64 = i + 1u64
+            if is_up then
+                let o1: Seq<UInt8, 0, 4098> = if prev_lc_or_dig then push_u8_4k(out, 95u8) else out end
+                continue(ni, push_u8_4k(o1, b + 32u8), false)
+            else
+                if is_lo || is_dig || b == 95u8 then
+                    continue(ni, push_u8_4k(out, b), is_lo || is_dig)
+                else
+                    continue(ni, push_u8_4k(out, 95u8), false)
+                end
+            end
+        end
+        let rn: UInt64 = raw.len()
+        let first_nz: UInt64 = repeat max_iters 4099 with i: UInt64 = 0u64
+            if i >= rn || raw.get(i).unwrap_or(0u8) != 95u8 then
+                break i
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+        let last_nz: UInt64 = repeat max_iters 4099 with j: UInt64 = rn
+            if j <= first_nz || raw.get(j - 1u64).unwrap_or(0u8) != 95u8 then
+                break j
+            end
+            let nj: UInt64 = j - 1u64
+            continue(nj)
+        end
+        let collapsed: Seq<UInt8, 0, 4098> = repeat max_iters 4099 with i: UInt64 = first_nz, out: Seq<UInt8, 0, 4098> = empty4k, prev_us: Bool = false
+            if i >= last_nz then
+                break out
+            end
+            let b: UInt8 = raw.get(i).unwrap_or(0u8)
+            let is_us: Bool = b == 95u8
+            let ni: UInt64 = i + 1u64
+            if is_us && prev_us then
+                continue(ni, out, true)
+            end
+            continue(ni, push_u8_4k(out, b), is_us)
+        end
+        if collapsed.len() == 0u64 then
+            run_bytes
+        else
+            let c0: UInt8 = collapsed.get(0u64).unwrap_or(0u8)
+            let pref: Seq<UInt8, 0, 4098> = if is_digit_b(c0) then
+                repeat max_iters 4099 with i: UInt64 = 0u64, acc: Seq<UInt8, 0, 4098> = push_u8_4k(empty4k, 95u8)
+                    if i >= collapsed.len() then
+                        break acc
+                    end
+                    let ni: UInt64 = i + 1u64
+                    continue(ni, push_u8_4k(acc, collapsed.get(i).unwrap_or(0u8)))
+                end
+            else
+                collapsed
+            end
+            if pref.len() <= 8u64 && is_py_kw16(head16_4k(pref)) then push_u8_4k(pref, 95u8) else pref end
+        end
+    end
+end
+
+export pure fn py_pascal_ascii(s: Utf8<0, 2048>) -> Seq<UInt8, 0, 4098>
+    let sn: Seq<UInt8, 0, 4098> = py_snake_ascii(s)
+    let n: UInt64 = sn.len()
+    let empty4k: Seq<UInt8, 0, 4098> = [; cap 4098]
+    let pas: Seq<UInt8, 0, 4098> = repeat max_iters 4099 with i: UInt64 = 0u64, start_word: Bool = true, out: Seq<UInt8, 0, 4098> = empty4k
+        if i >= n then
+            break out
+        end
+        let b: UInt8 = sn.get(i).unwrap_or(0u8)
+        let ni: UInt64 = i + 1u64
+        if b == 95u8 then
+            continue(ni, true, out)
+        end
+        let nb: UInt8 = if start_word && b >= 97u8 && b <= 122u8 then b - 32u8 else b end
+        continue(ni, false, push_u8_4k(out, nb))
+    end
+    let out0: Seq<UInt8, 0, 4098> = if pas.len() == 0u64 then
+        push_u8_4k(push_u8_4k(push_u8_4k(empty4k, 82u8), 117u8), 110u8)
+    else
+        pas
+    end
+    if out0.len() <= 8u64 && is_py_kw16(head16_4k(out0)) then push_u8_4k(out0, 95u8) else out0 end
+end
+
+export pure fn emit_py_prelude(version: Int32, has_pkg: Bool, route_adapter: Utf8<0, 16>, max_sym: UInt64, max_frame: UInt64, max_str: UInt64) -> Seq<PyPart, 0, 64>
+    let h0: Seq<PyPart, 0, 64> = pyt(pyu(pyt(py_empty(), "# Code generated by faric from Fari source "), version as UInt64), ". DO NOT EDIT.\n")
+    let h1: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(h0, "# Source SHA256: "), 0u64), "\n\nfrom __future__ import annotations\n\n")
+    let is_http: Bool = str_eq_short(route_adapter, "http")
+    let is_wsgi: Bool = str_eq_short(route_adapter, "wsgi")
+    let is_asgi: Bool = str_eq_short(route_adapter, "asgi")
+    let h2: Seq<PyPart, 0, 64> = if is_http then
+        pyt(h1, "import json\nfrom http.server import BaseHTTPRequestHandler\nfrom urllib.parse import parse_qs, urlsplit\n")
+    else
+        if is_wsgi || is_asgi then
+            pyt(h1, "import json\nfrom urllib.parse import parse_qs\n")
+        else
+            h1
+        end
+    end
+    let h3: Seq<PyPart, 0, 64> = pyt(pyu(pyt(h2, "from dataclasses import dataclass, field\nfrom typing import Any, Callable, Final, Literal, Mapping, Sequence\n\nFARI_TARGET: Final[Literal[\"python\"]] = \"python\"\nFARI_VERSION: Final[int] = "), version as UInt64), "\n")
+    let h4: Seq<PyPart, 0, 64> = if has_pkg then
+        pyt(pyqarg(pyt(h3, "FARI_PACKAGE: Final[str] = "), 1u64), "\n")
+    else
+        h3
+    end
+    let h5: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(h4, "SOURCE_SHA256: Final[str] = "), 0u64), "\n\n")
+    let h6: Seq<PyPart, 0, 64> = pyt(h5, "class FariError(Exception):\n    \"\"\"Base error for Fari 1/2/3 Python libraries.\"\"\"\n\n\nclass FariValidationError(FariError):\n    \"\"\"Raised when an input value violates a Fari symbol, integer, or ASCII constraint.\"\"\"\n\n\nclass FariRuntimeError(FariError):\n    \"\"\"Raised on Fari expect/fail, overflow, underflow, division by zero, or route errors.\"\"\"\n\n\n_F2_U64_MAX: Final[int] = 18446744073709551615\n")
+    let h7: Seq<PyPart, 0, 64> = pyt(pyu(pyt(pyu(pyt(pyu(pyt(h6, "_F2_MAX_SYM: Final[int] = "), max_sym), "\n_F2_MAX_FRAME: Final[int] = "), max_frame), "\n_F2_MAX_TEXT: Final[int] = "), max_str), "\n\n")
+    let h8: Seq<PyPart, 0, 64> = pyt(h7, "def _f2_check_word(w: Sequence[int], field_name: str = \"input\") -> tuple[int, ...]:\n    if isinstance(w, (str, bytes)):\n        raise FariValidationError(f\"{field_name}: expected sequence of glyph ints, got {type(w).__name__}\")\n    out: list[int] = []\n    for sym in w:\n        if isinstance(sym, bool) or not isinstance(sym, int) or sym < 0 or sym > _F2_MAX_SYM:\n            raise FariValidationError(f\"{field_name}: symbol {sym!r} outside [0, {_F2_MAX_SYM}]\")\n        out.append(sym)\n    if len(out) > _F2_MAX_FRAME:\n        raise FariValidationError(f\"{field_name}: length {len(out)} exceeds {_F2_MAX_FRAME}\")\n    return tuple(out)\n\n\ndef _f2_check_u64(v: int, field_name: str = \"input\") -> int:\n    if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > _F2_U64_MAX:\n        raise FariValidationError(f\"{field_name}: expected uint64, got {v!r}\")\n    return v\n\n\ndef _f2_check_bool(v: bool, field_name: str = \"input\") -> bool:\n    if not isinstance(v, bool):\n        raise FariValidationError(f\"{field_name}: expected bool, got {type(v).__name__}\")\n    return v\n\n\ndef _f2_validate_text(s: str, field_name: str = \"input\") -> str:\n    if not isinstance(s, str):\n        raise FariValidationError(f\"{field_name}: expected str, got {type(s).__name__}\")\n    if len(s) > _F2_MAX_TEXT:\n        raise FariValidationError(f\"{field_name}: string input exceeds {_F2_MAX_TEXT} ASCII bytes\")\n    for ch in s:\n        code = ord(ch)\n        if code < 32 or code > 126:\n            raise FariValidationError(f\"{field_name}: expected printable ASCII in string input\")\n    return s\n\n\ndef _f2_encode_u64(n: int) -> tuple[int, ...]:\n    n = _f2_check_u64(n, \"uint64\")\n    if n == 0:\n        return (0,)\n    nibbles: list[int] = []\n    while n > 0:\n        nibbles.append(n & 15)\n        n >>= 4\n    nibbles.reverse()\n    return tuple(nibbles)\n\n\ndef _f2_decode_u64(w: tuple[int, ...]) -> int:\n    if len(w) == 0 or len(w) > 16 or (len(w) > 1 and w[0] == 0):\n        raise FariRuntimeError(\"expected canonical unsigned integer\")\n    n = 0\n    for s in w:\n        if s < 0 or s > 15:\n            raise FariRuntimeError(\"expected canonical unsigned integer\")\n        n = (n << 4) | s\n    return n\n\n\ndef _f2_encode_text(s: str) -> tuple[int, ...]:\n    _f2_validate_text(s)\n    out: list[int] = []\n    for ch in s:\n        c = ord(ch)\n        out.append(c >> 4)\n        out.append(c & 15)\n    return tuple(out)\n\n\n")
+    let h9: Seq<PyPart, 0, 64> = pyt(h8, "def _f2_encode_ascii_raw(s: str) -> tuple[int, ...]:\n    out: list[int] = []\n    for ch in s:\n        c = ord(ch)\n        if c < 32 or c > 126:\n            c = ord(\"?\")\n        out.append(c >> 4)\n        out.append(c & 15)\n    return tuple(out)\n\n\ndef _f2_decode_text(w: tuple[int, ...]) -> str:\n    if len(w) % 2 != 0:\n        raise FariRuntimeError(\"expected printable ASCII\")\n    chars: list[str] = []\n    for i in range(0, len(w), 2):\n        hi, lo = w[i], w[i + 1]\n        if hi < 0 or hi > 15 or lo < 0 or lo > 15:\n            raise FariRuntimeError(\"expected printable ASCII\")\n        c = (hi << 4) | lo\n        if c < 32 or c > 126:\n            raise FariRuntimeError(\"expected printable ASCII\")\n        chars.append(chr(c))\n    return \"\".join(chars)\n\n\ndef _f2_encode_bool(b: bool) -> tuple[int, ...]:\n    return (1,) if b else (0,)\n\n\ndef _f2_decode_bool(w: tuple[int, ...]) -> bool:\n    if w == (1,):\n        return True\n    if w == (0,):\n        return False\n    raise FariRuntimeError(\"expected boolean\")\n\n\ndef _f2_add(a: int, b: int) -> int:\n    r = a + b\n    if r > _F2_U64_MAX:\n        raise FariRuntimeError(\"integer overflow in plus\")\n    return r\n\n\ndef _f2_sub(a: int, b: int) -> int:\n    if a < b:\n        raise FariRuntimeError(\"integer underflow in minus\")\n    return a - b\n\n\ndef _f2_mul(a: int, b: int) -> int:\n    r = a * b\n    if r > _F2_U64_MAX:\n        raise FariRuntimeError(\"integer overflow in times\")\n    return r\n\n\ndef _f2_div(a: int, b: int) -> int:\n    if b == 0:\n        raise FariRuntimeError(\"division by zero\")\n    return a // b\n\n\ndef _f2_pct(p: int, total: int) -> int:\n    return (p * total) // 100\n\n\n")
+    pyt(h9, "def _f2_first_of(s: str) -> str:\n    parts = s.split(\" \")\n    for p in parts:\n        if p:\n            return p\n    return \"\"\n\n\ndef _f2_after(s: str) -> str:\n    parts = [p for p in s.split(\" \") if p]\n    if len(parts) <= 1:\n        return \"\"\n    return \" \".join(parts[1:])\n\n\ndef _f2_count_of(s: str) -> int:\n    return sum(1 for p in s.split(\" \") if p)\n\n\ndef _f2_set_match(op: str, s: str, members: tuple[str, ...], member_set: frozenset[str]) -> bool:\n    if op == \"in\":\n        return s in member_set\n    if op == \"any_in\":\n        return any(tok in member_set for tok in s.split(\" \") if tok)\n    if op == \"all_in\":\n        toks = [tok for tok in s.split(\" \") if tok]\n        return len(toks) > 0 and all(tok in member_set for tok in toks)\n    if op == \"none_in\":\n        return all(tok not in member_set for tok in s.split(\" \") if tok)\n    if op == \"starts\":\n        return any(s.startswith(m) for m in members)\n    if op == \"ends\":\n        return any(s.endswith(m) for m in members)\n    if op == \"contains\":\n        return any(m in s for m in members)\n    raise FariRuntimeError(f\"unsupported set operator {op!r}\")\n\n\ndef _f2_best_of(\n    candidates: list[tuple[tuple[int, ...], int]],\n    highest: bool,\n    tiebreak: str,\n) -> tuple[int, ...]:\n    best_word, best_score = candidates[0]\n    tied = False\n    for w, sc in candidates[1:]:\n        better = sc > best_score if highest else sc < best_score\n        if better:\n            best_word, best_score = w, sc\n            tied = False\n        elif sc == best_score:\n            if tiebreak == \"last\":\n                best_word = w\n            elif tiebreak == \"lexical\":\n                if w < best_word:\n                    best_word = w\n            elif tiebreak == \"fail\":\n                tied = True\n    if tied and tiebreak == \"fail\":\n        raise FariRuntimeError(\"tie in best of\")\n    return best_word\n\n\n")
+end
+
+export pure fn emit_py_word_set(stage: UInt8, idx: UInt64, count: UInt64) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        let s0: Seq<PyPart, 0, 64> = pyt(pyarg(e, 0u64), ": Final[tuple[str, ...]] = ")
+        if count == 0u64 then pyt(s0, "()\n") else pyt(s0, "(") end
+    else
+        if stage == 1u8 then
+            let s0: Seq<PyPart, 0, 64> = if idx > 0u64 then pyt(e, ", ") else e end
+            let s1: Seq<PyPart, 0, 64> = pyqarg(s0, 0u64)
+            if count == 1u64 then
+                pyt(s1, ",)\n")
+            else
+                if idx + 1u64 == count then pyt(s1, ")\n") else s1 end
+            end
+        else
+            if stage == 2u8 then
+                pyt(pyarg(pyt(pyarg(e, 1u64), ": Final[frozenset[str]] = frozenset("), 0u64), ")\n")
+            else
+                pyt(e, "\n")
+            end
+        end
+    end
+end
+
+pure fn emit_py_sig_params(xs: Seq<PyPart, 0, 64>, has_named: Bool, has_direct: Bool, direct_bool: Bool, is_stub: Bool) -> Seq<PyPart, 0, 64>
+    let s0: Seq<PyPart, 0, 64> = if has_named then
+        let d: Utf8<0, 32> = if is_stub then "Input | None = ...) -> " else "Input | None = None) -> " end
+        pyt(pyarg(pyt(xs, "(inp: "), 1u64), d)
+    else
+        let d: Utf8<0, 64> = if is_stub then "(input_tokens: Sequence[int] | None = ...) -> " else "(input_tokens: Sequence[int] | None = None) -> " end
+        pyt(xs, d)
+    end
+    let tail: Utf8<0, 16> = if is_stub then ": ...\n" else ":\n" end
+    if !has_direct then
+        pyt(pyt(pyarg(s0, 1u64), "Result"), tail)
+    else
+        pyt(pyt(s0, if direct_bool then "bool" else "str" end), tail)
+    end
+end
+
+export pure fn emit_py_unit_section(stage: UInt8, form: UInt8, num_default: UInt64, flag0: Bool, flag1: Bool, flag2: Bool, flag3: Bool) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        pyt(pyarg(pyt(e, "@dataclass(frozen=True, slots=True)\nclass "), 0u64), "Input:\n")
+    else
+        if stage == 1u8 then
+            let pre: Seq<PyPart, 0, 64> = pyarg(pyt(e, "    "), 0u64)
+            if flag1 then
+                let fty: Utf8<0, 32> = if form == 0u8 then ": tuple[int, ...] = ...\n" else if form == 1u8 then ": int = ...\n" else if form == 2u8 then ": str = ...\n" else ": bool = ...\n" end end end
+                pyt(pre, fty)
+            else
+                if form == 0u8 then
+                    pyt(pyarg(pyt(pre, ": tuple[int, ...] = "), 2u64), "\n")
+                else
+                    if form == 1u8 then
+                        pyt(pyu(pyt(pre, ": int = "), num_default), "\n")
+                    else
+                        if form == 2u8 then
+                            pyt(pyqarg(pyt(pre, ": str = "), 1u64), "\n")
+                        else
+                            pyt(pyt(pyt(pre, ": bool = "), if flag0 then "True" else "False" end), "\n")
+                        end
+                    end
+                end
+            end
+        else
+            if stage == 2u8 then
+                if flag0 then
+                    pyt(pyarg(pyt(pyarg(pyt(e, "\ndef default_"), 0u64), "_input() -> "), 1u64), "Input: ...\n\n")
+                else
+                    pyt(pyarg(pyt(pyarg(pyt(pyarg(pyt(e, "\n\ndef default_"), 0u64), "_input() -> "), 1u64), "Input:\n    return "), 1u64), "Input()\n\n\n")
+                end
+            else
+                if stage == 3u8 then
+                    let init_r: Utf8<0, 128> = if flag3 then "Result:\n    last: tuple[int, ...] = ...\n    routes: dict[str, str] = ...\n" else "Result:\n    last: tuple[int, ...] = ()\n    routes: dict[str, str] = field(default_factory=dict)\n" end
+                    let r0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(e, "@dataclass(frozen=True, slots=True)\nclass "), 0u64), init_r)
+                    let r1: Seq<PyPart, 0, 64> = if flag0 then
+                        let rv: Utf8<0, 32> = if flag3 then "    ruling: str = ...\n" else "    ruling: str = \"\"\n" end
+                        let vt: Utf8<0, 32> = if flag3 then
+                            if flag1 then "    value: bool = ...\n" else "    value: str = ...\n" end
+                        else
+                            if flag1 then "    value: bool = False\n" else "    value: str = \"\"\n" end
+                        end
+                        let rs: Utf8<0, 32> = if flag3 then "    reason: str = ...\n" else "    reason: str = \"\"\n" end
+                        pyt(pyt(pyt(r0, rv), vt), rs)
+                    else
+                        r0
+                    end
+                    if flag2 then
+                        pyt(r1, if flag3 then "    recourse: tuple[str, ...] = ...\n" else "    recourse: tuple[str, ...] = ()\n" end)
+                    else
+                        r1
+                    end
+                else
+                    if stage == 4u8 then
+                        let dec: Utf8<0, 32> = if flag1 then
+                            if flag0 then ": bool = ...\n" else ": str = ...\n" end
+                        else
+                            if flag0 then ": bool = False\n" else ": str = \"\"\n" end
+                        end
+                        pyt(pyarg(pyt(e, "    "), 0u64), dec)
+                    else
+                        if stage == 5u8 then
+                            if flag0 then
+                                pyt(e, "    @property\n    def source_sha256(self) -> str: ...\n\n")
+                            else
+                                pyt(e, "\n    @property\n    def source_sha256(self) -> str:\n        return SOURCE_SHA256\n\n\n")
+                            end
+                        else
+                            if stage == 6u8 then
+                                let s0: Seq<PyPart, 0, 64> = emit_py_sig_params(pyarg(pyt(e, "def "), 0u64), flag0, flag1, flag2, flag3)
+                                if flag3 then
+                                    if form == 1u8 then
+                                        emit_py_sig_params(pyarg(pyt(s0, "async def async_"), 0u64), flag0, flag1, flag2, true)
+                                    else
+                                        s0
+                                    end
+                                else
+                                    if flag0 then
+                                        pyt(pyarg(pyt(s0, "    if inp is None:\n        inp = default_"), 0u64), "_input()\n")
+                                    else
+                                        pyt(pyarg(pyt(s0, "    v_input: tuple[int, ...] = "), 2u64), " if input_tokens is None else _f2_check_word(input_tokens, \"input\")\n")
+                                    end
+                                end
+                            else
+                                if stage == 7u8 then
+                                    let pre: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(e, "    v_"), 0u64), ": tuple[int, ...] = ")
+                                    if form == 0u8 then
+                                        pyt(pyqarg(pyt(pyarg(pyt(pre, "_f2_check_word(inp."), 1u64), ", "), 2u64), ")\n")
+                                    else
+                                        if form == 1u8 then
+                                            pyt(pyqarg(pyt(pyarg(pyt(pre, "_f2_encode_u64(_f2_check_u64(inp."), 1u64), ", "), 2u64), "))\n")
+                                        else
+                                            if form == 2u8 then
+                                                pyt(pyqarg(pyt(pyarg(pyt(pre, "_f2_encode_text(_f2_validate_text(inp."), 1u64), ", "), 2u64), "))\n")
+                                            else
+                                                pyt(pyqarg(pyt(pyarg(pyt(pre, "_f2_encode_bool(_f2_check_bool(inp."), 1u64), ", "), 2u64), "))\n")
+                                            end
+                                        end
+                                    end
+                                else
+                                    if stage == 8u8 then
+                                        let f0: Seq<PyPart, 0, 64> = pyt(e, "    _last: tuple[int, ...] = ()\n    _streams: dict[str, list[int]] = {}\n")
+                                        let f1: Seq<PyPart, 0, 64> = if flag0 then pyt(f0, "    _routes: dict[str, str] = {}\n") else f0 end
+                                        let f2: Seq<PyPart, 0, 64> = if flag1 then
+                                            let vt: Utf8<0, 32> = if flag2 then "    _ruling_val: bool = False\n" else "    _ruling_val: str = \"\"\n" end
+                                            pyt(pyt(pyt(f1, "    _ruling: str = \"\"\n"), vt), "    _ruling_reason: str = \"\"\n")
+                                        else
+                                            f1
+                                        end
+                                        if flag3 then pyt(f2, "    _recourse: list[str] = []\n") else f2 end
+                                    else
+                                        if stage == 9u8 then
+                                            if !flag0 then
+                                                let a0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(e, "    return "), 0u64), "Result(last=_last")
+                                                let a1: Seq<PyPart, 0, 64> = if flag2 then pyt(a0, ", routes=_routes") else a0 end
+                                                let a2: Seq<PyPart, 0, 64> = if flag3 then pyt(a1, ", ruling=_ruling, value=_ruling_val, reason=_ruling_reason") else a1 end
+                                                if form == 1u8 then pyt(a2, ", recourse=tuple(_recourse)") else a2 end
+                                            else
+                                                let r0: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(e, "    if "), 1u64), " not in _routes:\n        raise FariRuntimeError(")
+                                                let r1: Seq<PyPart, 0, 64> = pyt(pymissarg(r0, 1u64), ")\n    return _routes[")
+                                                let r2: Seq<PyPart, 0, 64> = pyt(pyqarg(r1, 1u64), "]")
+                                                if flag1 then pyt(r2, " == \"true\"\n\n\n") else pyt(r2, "\n\n\n") end
+                                            end
+                                        else
+                                            if stage == 10u8 then
+                                                if flag0 then
+                                                    pyt(pyqarg(pyt(pyarg(pyt(e, ", "), 0u64), "=(_routes.get("), 1u64), ") == \"true\")")
+                                                else
+                                                    pyt(pyqarg(pyt(pyarg(pyt(e, ", "), 0u64), "=_routes.get("), 1u64), ", \"\")")
+                                                end
+                                            else
+                                                let o0: Seq<PyPart, 0, 64> = if !flag0 then pyt(e, ")\n\n\n") else e end
+                                                if !flag3 then
+                                                    o0
+                                                else
+                                                    let ps: Utf8<0, 32> = if flag1 then "inp" else "input_tokens" end
+                                                    let a0: Seq<PyPart, 0, 64> = emit_py_sig_params(pyarg(pyt(o0, "async def async_"), 0u64), flag1, flag0, flag2, false)
+                                                    pyt(pyt(pyt(pyarg(pyt(a0, "    return "), 0u64), "("), ps), ")\n\n\n")
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_py_query_section(stage: UInt8, form: UInt8) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        pyt(e, "def _f2_input_from_query(qs: Mapping[str, list[str]]) -> tuple[int, ...] | None:\n    vals = qs.get(\"input\")\n    if not vals or not vals[0]:\n        return None\n    raw = vals[0].strip()\n    if raw.startswith(\"[\"):\n        try:\n            parsed = json.loads(raw)\n        except (ValueError, TypeError) as exc:\n            raise FariValidationError(f\"input: invalid JSON glyph array {raw!r}\") from exc\n        if not isinstance(parsed, list):\n            raise FariValidationError(f\"input: expected JSON array of ints, got {type(parsed).__name__}\")\n        return _f2_check_word(parsed, \"input\")\n    try:\n        items = [int(x) for x in raw.split(\",\") if x.strip()]\n    except ValueError as exc:\n        raise FariValidationError(f\"input: invalid glyph list {raw!r}\") from exc\n    return _f2_check_word(items, \"input\")\n\n\n")
+    else
+        if stage == 1u8 then
+            pyt(pyarg(pyt(pyarg(pyt(e, "def _f2_input_from_query(qs: Mapping[str, list[str]]) -> "), 0u64), "Input:\n    base = default_"), 1u64), "_input()\n    kwargs: dict[str, Any] = {\n")
+        else
+            if stage == 2u8 then
+                pyt(pyarg(pyt(pyqarg(pyt(e, "        "), 0u64), ": base."), 0u64), ",\n")
+            else
+                if stage == 3u8 then
+                    pyt(e, "    }\n")
+                else
+                    if stage == 4u8 then
+                        let c0: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(pyqarg(pyt(pyqarg(pyt(e, "    if "), 0u64), " in qs and qs["), 0u64), "]:\n        _raw = qs["), 0u64), "][0]\n")
+                        if form == 1u8 then
+                            pyt(pyarg(pyt(pyqarg(pyt(c0, "        try:\n            kwargs["), 1u64), "] = int(_raw)\n        except ValueError as exc:\n            raise FariValidationError(f\""), 0u64), ": invalid int {_raw!r}\") from exc\n")
+                        else
+                            if form == 2u8 then
+                                pyt(pyqarg(pyt(c0, "        kwargs["), 1u64), "] = _raw\n")
+                            else
+                                if form == 3u8 then
+                                    pyt(pyarg(pyt(pyqarg(pyt(pyqarg(pyt(c0, "        if _raw.lower() in (\"1\", \"true\", \"yes\"):\n            kwargs["), 1u64), "] = True\n        elif _raw.lower() in (\"0\", \"false\", \"no\"):\n            kwargs["), 1u64), "] = False\n        else:\n            raise FariValidationError(f\""), 0u64), ": invalid bool {_raw!r}\")\n")
+                                else
+                                    let g0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyarg(pyt(c0, "        _trimmed = _raw.strip()\n        if _trimmed.startswith(\"[\"):\n            try:\n                _parsed = json.loads(_trimmed)\n            except (ValueError, TypeError) as exc:\n                raise FariValidationError(f\""), 0u64), ": invalid JSON glyph array {_raw!r}\") from exc\n            if not isinstance(_parsed, list):\n                raise FariValidationError(f\""), 0u64), ": expected JSON array of ints\")\n")
+                                    let g1: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(pyqarg(pyt(g0, "            kwargs["), 1u64), "] = _f2_check_word(_parsed, "), 0u64), ")\n        else:\n            try:\n")
+                                    let g2: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(pyqarg(pyt(g1, "                kwargs["), 1u64), "] = _f2_check_word([int(x) for x in _trimmed.split(\",\") if x.strip()], "), 0u64), ")\n")
+                                    pyt(pyarg(pyt(g2, "            except ValueError as exc:\n                raise FariValidationError(f\""), 0u64), ": invalid glyph list {_raw!r}\") from exc\n")
+                                end
+                            end
+                        end
+                    else
+                        pyt(pyarg(pyt(e, "    return "), 0u64), "Input(**kwargs)\n\n\n")
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_py_route_adapter_body(adapter: Utf8<0, 16>) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if str_eq_short(adapter, "wsgi") then
+        let w0: Seq<PyPart, 0, 64> = pyt(e, "def make_wsgi_app(\n    input_builder: Callable[[Mapping[str, Any]], Any] | None = None,\n) -> Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]:\n    def _app(environ: Mapping[str, Any], start_response: Callable[..., Any]) -> list[bytes]:\n        path = str(environ.get(\"PATH_INFO\", \"/\") or \"/\")\n        qs = parse_qs(str(environ.get(\"QUERY_STRING\", \"\")), keep_blank_values=True)\n        try:\n            inp = input_builder(environ) if input_builder is not None else _f2_input_from_query(qs)\n            res = ")
+        pyt(pyarg(w0, 0u64), "(inp)\n        except FariError as exc:\n            body = str(exc).encode(\"utf-8\")\n            start_response(\n                \"400 Bad Request\",\n                [\n                    (\"Content-Type\", \"text/plain; charset=utf-8\"),\n                    (\"Content-Length\", str(len(body))),\n                    (\"X-Fari-Source-SHA256\", SOURCE_SHA256),\n                ],\n            )\n            return [body]\n        if path in res.routes:\n            body = res.routes[path].encode(\"utf-8\")\n            start_response(\n                \"200 OK\",\n                [\n                    (\"Content-Type\", \"text/plain; charset=utf-8\"),\n                    (\"Content-Length\", str(len(body))),\n                    (\"X-Fari-Source-SHA256\", SOURCE_SHA256),\n                ],\n            )\n            return [body]\n        body = b\"not found\"\n        start_response(\n            \"404 Not Found\",\n            [\n                (\"Content-Type\", \"text/plain; charset=utf-8\"),\n                (\"Content-Length\", str(len(body))),\n                (\"X-Fari-Source-SHA256\", SOURCE_SHA256),\n            ],\n        )\n        return [body]\n\n    return _app\n\n\nwsgi_app = make_wsgi_app()\n\n\n")
+    else
+        if str_eq_short(adapter, "asgi") then
+            let s0: Seq<PyPart, 0, 64> = pyt(e, "def make_asgi_app(\n    input_builder: Callable[[Mapping[str, Any]], Any] | None = None,\n) -> Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]:\n    async def _app(scope: Mapping[str, Any], receive: Callable[..., Any], send: Callable[..., Any]) -> None:\n        if scope.get(\"type\") != \"http\":\n            raise FariRuntimeError(f\"unsupported ASGI scope type {scope.get('type')!r}\")\n        path = str(scope.get(\"path\", \"/\") or \"/\")\n        raw_qs = scope.get(\"query_string\", b\"\")\n        try:\n            if isinstance(raw_qs, bytes):\n                try:\n                    qs_str = raw_qs.decode(\"utf-8\", errors=\"strict\")\n                except UnicodeDecodeError as exc:\n                    raise FariValidationError(\"invalid UTF-8 query string\") from exc\n            else:\n                qs_str = str(raw_qs)\n            qs = parse_qs(qs_str, keep_blank_values=True)\n            inp = input_builder(scope) if input_builder is not None else _f2_input_from_query(qs)\n            res = ")
+            pyt(pyarg(s0, 0u64), "(inp)\n        except FariError as exc:\n            body = str(exc).encode(\"utf-8\")\n            await send({\n                \"type\": \"http.response.start\",\n                \"status\": 400,\n                \"headers\": [\n                    (b\"content-type\", b\"text/plain; charset=utf-8\"),\n                    (b\"content-length\", str(len(body)).encode(\"ascii\")),\n                    (b\"x-fari-source-sha256\", SOURCE_SHA256.encode(\"ascii\")),\n                ],\n            })\n            await send({\"type\": \"http.response.body\", \"body\": body, \"more_body\": False})\n            return\n        if path in res.routes:\n            body = res.routes[path].encode(\"utf-8\")\n            status = 200\n        else:\n            body = b\"not found\"\n            status = 404\n        await send({\n            \"type\": \"http.response.start\",\n            \"status\": status,\n            \"headers\": [\n                (b\"content-type\", b\"text/plain; charset=utf-8\"),\n                (b\"content-length\", str(len(body)).encode(\"ascii\")),\n                (b\"x-fari-source-sha256\", SOURCE_SHA256.encode(\"ascii\")),\n            ],\n        })\n        await send({\"type\": \"http.response.body\", \"body\": body, \"more_body\": False})\n\n    return _app\n\n\nasgi_app = make_asgi_app()\n\n\n")
+        else
+            if str_eq_short(adapter, "http") then
+                let h0: Seq<PyPart, 0, 64> = pyt(e, "def make_http_handler(\n    input_builder: Callable[[BaseHTTPRequestHandler], Any] | None = None,\n) -> type[BaseHTTPRequestHandler]:\n    class _Handler(BaseHTTPRequestHandler):\n        def _dispatch(self) -> None:\n            parsed = urlsplit(self.path)\n            path = parsed.path or \"/\"\n            qs = parse_qs(parsed.query, keep_blank_values=True)\n            try:\n                inp = input_builder(self) if input_builder is not None else _f2_input_from_query(qs)\n                res = ")
+                pyt(pyarg(h0, 0u64), "(inp)\n            except FariError as exc:\n                self._write_response(400, str(exc).encode(\"utf-8\"))\n                return\n            if path in res.routes:\n                self._write_response(200, res.routes[path].encode(\"utf-8\"))\n            else:\n                self._write_response(404, b\"not found\")\n\n        def _write_response(self, status: int, body: bytes) -> None:\n            self.send_response(status)\n            self.send_header(\"Content-Type\", \"text/plain; charset=utf-8\")\n            self.send_header(\"Content-Length\", str(len(body)))\n            self.send_header(\"X-Fari-Source-SHA256\", SOURCE_SHA256)\n            self.end_headers()\n            self.wfile.write(body)\n\n        def do_GET(self) -> None:\n            self._dispatch()\n\n        def do_POST(self) -> None:\n            self._dispatch()\n\n        def log_message(self, format: str, *args: Any) -> None:\n            return None\n\n    return _Handler\n\n\nFariHTTPRequestHandler = make_http_handler()\n\n\n")
+            else
+                e
+            end
+        end
+    end
+end
+
+export pure fn emit_py_export_section(stage: UInt8) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        pyt(e, "__all__: Final[tuple[str, ...]] = (\n")
+    else
+        if stage == 1u8 then
+            pyt(pyqarg(pyt(e, "    "), 0u64), ",\n")
+        else
+            pyt(e, ")\n")
+        end
+    end
+end
+
+export pure fn emit_py_stubs_frame(stage: UInt8, version: Int32, has_pkg: Bool, route_adapter: Utf8<0, 16>) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        let s0: Seq<PyPart, 0, 64> = pyt(pyu(pyt(e, "# Type stubs generated by faric from Fari source "), version as UInt64), ". DO NOT EDIT.\n")
+        let s1: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(s0, "# Source SHA256: "), 0u64), "\n\nfrom __future__ import annotations\n\n")
+        let s2: Seq<PyPart, 0, 64> = if str_eq_short(route_adapter, "http") then
+            pyt(s1, "from http.server import BaseHTTPRequestHandler\n")
+        else
+            s1
+        end
+        let s3: Seq<PyPart, 0, 64> = pyt(s2, "from dataclasses import dataclass\nfrom typing import Any, Callable, Final, Literal, Mapping, Sequence\n\nFARI_TARGET: Final[Literal[\"python\"]]\nFARI_VERSION: Final[int]\n")
+        let s4: Seq<PyPart, 0, 64> = if has_pkg then pyt(s3, "FARI_PACKAGE: Final[str]\n") else s3 end
+        pyt(s4, "SOURCE_SHA256: Final[str]\n\nclass FariError(Exception): ...\nclass FariValidationError(FariError): ...\nclass FariRuntimeError(FariError): ...\n\n")
+    else
+        let s0: Seq<PyPart, 0, 64> = if str_eq_short(route_adapter, "wsgi") then
+            pyt(e, "\ndef make_wsgi_app(input_builder: Callable[[Mapping[str, Any]], Any] | None = ...) -> Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]: ...\nwsgi_app: Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]\n")
+        else
+            if str_eq_short(route_adapter, "asgi") then
+                pyt(e, "\ndef make_asgi_app(input_builder: Callable[[Mapping[str, Any]], Any] | None = ...) -> Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]: ...\nasgi_app: Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]\n")
+            else
+                if str_eq_short(route_adapter, "http") then
+                    pyt(e, "\ndef make_http_handler(input_builder: Callable[[BaseHTTPRequestHandler], Any] | None = ...) -> type[BaseHTTPRequestHandler]: ...\nFariHTTPRequestHandler: type[BaseHTTPRequestHandler]\n")
+                else
+                    e
+                end
+            end
+        end
+        pyt(s0, "\n__all__: Final[tuple[str, ...]]\n")
+    end
+end
+
+pure fn is_eq_ne_op(op: Utf8<0, 64>) -> Bool
+    str_eq_short(op, "==") || str_eq_short(op, "!=")
+end
+
+pure fn bin_fn_prefix(op: Utf8<0, 64>) -> Utf8<0, 64>
+    if str_eq_short(op, "plus") then
+        "_f2_add("
+    else
+        if str_eq_short(op, "minus") then
+            "_f2_sub("
+        else
+            if str_eq_short(op, "times") then
+                "_f2_mul("
+            else
+                if str_eq_short(op, "divided by") then
+                    "_f2_div("
+                else
+                    if str_eq_short(op, "percent of") then
+                        "_f2_pct("
+                    else
+                        ""
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn wrap_want_from_word(want: UInt8, pre: Seq<PyPart, 0, 64>) -> Seq<PyPart, 0, 64>
+    if want == 0u8 then
+        pre
+    else
+        let open_fn: Utf8<0, 32> = if want == 1u8 then "_f2_decode_u64(" else if want == 2u8 then "_f2_decode_text(" else "_f2_decode_bool(" end end
+        let out0: Seq<PyPart, 0, 64> = pyt(py_empty(), open_fn)
+        let n: UInt64 = pre.len()
+        let def_p: PyPart = PyPart { kind: PyText, text: "", num: 0u64 }
+        let out1: Seq<PyPart, 0, 64> = repeat max_iters 65 with i: UInt64 = 0u64, acc: Seq<PyPart, 0, 64> = out0
+            if i >= n then
+                break acc
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni, pyp(acc, pre.get(i).unwrap_or(def_p)))
+        end
+        pyt(out1, ")")
+    end
+end
+
+pure fn wrap_want_from_num(want: UInt8, num_parts: Seq<PyPart, 0, 64>) -> Seq<PyPart, 0, 64>
+    if want == 1u8 then
+        num_parts
+    else
+        let out0: Seq<PyPart, 0, 64> = pyt(py_empty(), "_f2_encode_u64(")
+        let n: UInt64 = num_parts.len()
+        let def_p: PyPart = PyPart { kind: PyText, text: "", num: 0u64 }
+        let w: Seq<PyPart, 0, 64> = pyt(repeat max_iters 65 with i: UInt64 = 0u64, acc: Seq<PyPart, 0, 64> = out0
+            if i >= n then
+                break acc
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni, pyp(acc, num_parts.get(i).unwrap_or(def_p)))
+        end, ")")
+        wrap_want_from_word(want, w)
+    end
+end
+
+pure fn wrap_want_from_text(want: UInt8, txt_parts: Seq<PyPart, 0, 64>) -> Seq<PyPart, 0, 64>
+    if want == 2u8 then
+        txt_parts
+    else
+        let out0: Seq<PyPart, 0, 64> = pyt(py_empty(), "_f2_encode_ascii_raw(")
+        let n: UInt64 = txt_parts.len()
+        let def_p: PyPart = PyPart { kind: PyText, text: "", num: 0u64 }
+        let w: Seq<PyPart, 0, 64> = pyt(repeat max_iters 65 with i: UInt64 = 0u64, acc: Seq<PyPart, 0, 64> = out0
+            if i >= n then
+                break acc
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni, pyp(acc, txt_parts.get(i).unwrap_or(def_p)))
+        end, ")")
+        wrap_want_from_word(want, w)
+    end
+end
+
+export pure fn emit_py_expr_node(want: UInt8, kind: UInt8, op: Utf8<0, 64>, tiebreak: Utf8<0, 32>, num_val: UInt64, flag0: Bool, flag1: Bool, flag2: Bool) -> PyNodeResult
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if kind == 254u8 then
+        let dlit: Utf8<0, 16> = if want == 0u8 then "()" else if want == 1u8 then "0" else if want == 2u8 then "\"\"" else "False" end end end
+        PyNodeResult { ok: true, err: "", parts: pyt(e, dlit) }
+    else
+        if kind == 0u8 then
+            if want == 0u8 then
+                PyNodeResult { ok: true, err: "", parts: pyarg(e, 0u64) }
+            else
+                if want == 1u8 && flag0 then
+                    PyNodeResult { ok: true, err: "", parts: pyu(e, num_val) }
+                else
+                    if want == 2u8 && flag1 then
+                        PyNodeResult { ok: true, err: "", parts: pyqarg(e, 0u64) }
+                    else
+                        if want == 3u8 && flag2 then
+                            PyNodeResult { ok: true, err: "", parts: pyt(e, if num_val != 0u64 then "True" else "False" end) }
+                        else
+                            PyNodeResult { ok: true, err: "", parts: wrap_want_from_word(want, pyarg(e, 0u64)) }
+                        end
+                    end
+                end
+            end
+        else
+            if kind == 1u8 then
+                PyNodeResult { ok: true, err: "", parts: wrap_want_from_word(want, pyarg(pyt(e, "v_"), 0u64)) }
+            else
+                if kind == 2u8 then
+                    let bpre: Utf8<0, 64> = bin_fn_prefix(op)
+                    if bpre.byte_len() == 0u64 then
+                        PyNodeResult { ok: false, err: "unsupported binary operator in Python library target", parts: e }
+                    else
+                        let core: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyarg(pyt(e, bpre), 0u64), ", "), 1u64), ")")
+                        PyNodeResult { ok: true, err: "", parts: wrap_want_from_num(want, core) }
+                    end
+                else
+                    if kind == 3u8 then
+                        let core: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyt(e, op), "("), 0u64), ")")
+                        PyNodeResult { ok: true, err: "", parts: wrap_want_from_num(want, core) }
+                    else
+                        if kind == 4u8 then
+                            PyNodeResult { ok: true, err: "", parts: wrap_want_from_text(want, pyt(pyarg(pyt(e, "_f2_first_of("), 0u64), ")")) }
+                        else
+                            if kind == 5u8 then
+                                PyNodeResult { ok: true, err: "", parts: wrap_want_from_text(want, pyt(pyarg(pyt(e, "_f2_after("), 0u64), ")")) }
+                            else
+                                if kind == 6u8 then
+                                    PyNodeResult { ok: true, err: "", parts: wrap_want_from_num(want, pyt(pyarg(pyt(e, "_f2_count_of("), 0u64), ")")) }
+                                else
+                                    if kind == 7u8 then
+                                        PyNodeResult { ok: true, err: "", parts: wrap_want_from_text(want, pyt(pyarg(pyt(e, "("), 0u64), ").lower()")) }
+                                    else
+                                        if kind == 8u8 then
+                                            PyNodeResult { ok: true, err: "", parts: wrap_want_from_text(want, pyt(pyarg(pyt(e, "("), 0u64), ").strip(\" \")")) }
+                                        else
+                                            if kind == 9u8 then
+                                                let core: Seq<PyPart, 0, 64> = if flag0 then
+                                                    let kw: Utf8<0, 32> = if flag1 then " if not (" else " if (" end
+                                                    pyt(pyarg(pyt(pyarg(pyt(pyarg(pyt(e, "("), 0u64), kw), 1u64), ") else "), 2u64), ")")
+                                                else
+                                                    pyt(pyarg(pyt(pyarg(pyt(e, "("), 0u64), " or "), 1u64), ")")
+                                                end
+                                                PyNodeResult { ok: true, err: "", parts: wrap_want_from_word(want, core) }
+                                            else
+                                                if kind == 10u8 then
+                                                    let hi_s: Utf8<0, 32> = if str_eq_short(op, "lowest") then "], False, " else "], True, " end
+                                                    let tb: Utf8<0, 32> = if tiebreak.byte_len() == 0u64 then "first" else tiebreak end
+                                                    let core: Seq<PyPart, 0, 64> = pyt(pyq(pyt(pyarg(pyt(e, "_f2_best_of(["), 0u64), hi_s), tb), ")")
+                                                    PyNodeResult { ok: true, err: "", parts: wrap_want_from_word(want, core) }
+                                                else
+                                                    if kind == 11u8 then
+                                                        let c0: Seq<PyPart, 0, 64> = pyarg(pyt(pyarg(pyt(e, "_f2_ref_"), 0u64), "("), 1u64)
+                                                        let c1: Seq<PyPart, 0, 64> = if flag0 then
+                                                            pyt(c0, if flag1 then ", _depth + 1)" else "_depth + 1)" end)
+                                                        else
+                                                            pyt(c0, ")")
+                                                        end
+                                                        PyNodeResult { ok: true, err: "", parts: wrap_want_from_word(want, c1) }
+                                                    else
+                                                        PyNodeResult { ok: false, err: "unsupported expression kind in Python library target", parts: e }
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_py_cond_node(kind: UInt8, op: Utf8<0, 64>) -> PyNodeResult
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if kind == 0u8 then
+        PyNodeResult { ok: true, err: "", parts: pyt(pyarg(pyt(pyt(pyt(pyarg(pyt(e, "("), 0u64), " "), op), " "), 1u64), ")") }
+    else
+        if kind == 1u8 then
+            PyNodeResult { ok: true, err: "", parts: pyt(pyarg(pyt(pyarg(pyt(pyarg(pyt(e, "("), 0u64), " <= "), 1u64), " <= "), 2u64), ")") }
+        else
+            if kind == 2u8 then
+                PyNodeResult { ok: true, err: "", parts: pyt(pyarg(pyt(pyarg(pyt(pyarg(pyt(pyq(pyt(e, "_f2_set_match("), op), ", "), 0u64), ", "), 1u64), ", "), 2u64), ")") }
+            else
+                if kind == 3u8 then
+                    PyNodeResult { ok: true, err: "", parts: pyt(pyarg(pyt(e, "(len("), 0u64), ") == 0)") }
+                else
+                    if kind == 4u8 then
+                        PyNodeResult { ok: true, err: "", parts: pyt(pyarg(pyt(e, "(not ("), 0u64), "))") }
+                    else
+                        if kind == 5u8 then
+                            PyNodeResult { ok: true, err: "", parts: pyt(pyarg(pyt(pyarg(pyt(e, "(("), 0u64), ") and ("), 1u64), "))") }
+                        else
+                            if kind == 6u8 then
+                                PyNodeResult { ok: true, err: "", parts: pyt(pyarg(pyt(pyarg(pyt(e, "(("), 0u64), ") or ("), 1u64), "))") }
+                            else
+                                PyNodeResult { ok: false, err: "unsupported condition kind in Python library target", parts: e }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_py_match_cell(kind: UInt8, op: Utf8<0, 64>, neg: Bool) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = if neg then pyt(py_empty(), "(not ") else py_empty() end
+    let body: Seq<PyPart, 0, 64> = if kind == 1u8 then
+        pyt(pyarg(pyt(e, "(len("), 0u64), ") == 0)")
+    else
+        if kind == 2u8 then
+            if is_eq_ne_op(op) then
+                pyt(pyarg(pyt(pyt(pyt(pyarg(pyt(e, "("), 0u64), " "), op), " "), 1u64), ")")
+            else
+                pyt(pyarg(pyt(pyt(pyt(pyt(pyarg(pyt(e, "(_f2_decode_u64("), 0u64), ")"), " "), op), " "), 1u64), ")")
+            end
+        else
+            if kind == 3u8 then
+                pyt(pyarg(pyt(pyarg(pyt(pyarg(pyt(e, "("), 1u64), " <= _f2_decode_u64("), 0u64), ") <= "), 2u64), ")")
+            else
+                pyt(pyarg(pyt(pyarg(pyt(pyarg(pyt(pyq(pyt(e, "_f2_set_match("), op), ", _f2_decode_text("), 0u64), "), "), 1u64), ", "), 2u64), ")")
+            end
+        end
+    end
+    if neg then pyt(body, ")") else body end
+end
+
+pure fn py_bind_var(xs: Seq<PyPart, 0, 64>, extra: UInt64, name: Utf8<0, 512>, arg_idx: UInt64) -> Seq<PyPart, 0, 64>
+    pyt(pyarg(pyt(pyid(pyt(pyind(xs, extra), "v_"), name), " = "), arg_idx), "\n")
+end
+
+export pure fn emit_py_stmt(op_kind: UInt8, name: Utf8<0, 512>, str_kind: Utf8<0, 64>, line: UInt64, count: UInt64, flag0: Bool, flag1: Bool) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if op_kind == 0u8 then
+        if flag0 then
+            let s0: Seq<PyPart, 0, 64> = py_bind_var(pyt(pyind(e, 0u64), "try:\n"), 1u64, name, 0u64)
+            py_bind_var(pyt(pyind(s0, 0u64), "except FariRuntimeError:\n"), 1u64, name, 1u64)
+        else
+            py_bind_var(e, 0u64, name, 0u64)
+        end
+    else
+        if op_kind == 1u8 then
+            pyt(pyarg(pyt(pyind(e, 0u64), "if "), 0u64), ":\n")
+        else
+            if op_kind == 2u8 then
+                pyt(pyind(e, 0u64), "else:\n")
+            else
+                if op_kind == 3u8 then
+                    pyt(pyu(pyt(pyt(pyt(pyind(e, 0u64), "for "), name), " in range("), count), "):\n")
+                else
+                    if op_kind == 4u8 then
+                        pyt(pyind(e, 0u64), "break\n")
+                    else
+                        if op_kind == 5u8 then
+                            pyt(pyind(e, 0u64), "pass\n")
+                        else
+                            if op_kind == 6u8 then
+                                pyt(pyarg(pyt(pyind(e, 0u64), "return "), 0u64), "\n")
+                            else
+                                if op_kind == 7u8 then
+                                    let s0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyind(e, 0u64), "if not ("), 0u64), "):\n")
+                                    let s1: Seq<PyPart, 0, 64> = pyt(pyind(s0, 1u64), "raise FariRuntimeError(")
+                                    let s2: Seq<PyPart, 0, 64> = if flag0 then pyarg(s1, 1u64) else if flag1 then pyqarg(s1, 1u64) else pylerr(s1, line, "expect failed") end end
+                                    pyt(s2, ")\n")
+                                else
+                                    if op_kind == 8u8 then
+                                        let sub: UInt64 = if flag0 then 1u64 else 0u64 end
+                                        let s0: Seq<PyPart, 0, 64> = if flag0 then pyt(pyarg(pyt(pyind(e, 0u64), "if not ("), 0u64), "):\n") else e end
+                                        let s1: Seq<PyPart, 0, 64> = pyt(pyind(s0, sub), "raise FariRuntimeError(")
+                                        let s2: Seq<PyPart, 0, 64> = if flag1 then pyarg(s1, 1u64) else pylerr(s1, line, "fail") end
+                                        pyt(s2, ")\n")
+                                    else
+                                        if op_kind == 9u8 then
+                                            if str_eq_short(str_kind, "part") then
+                                                let s0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyind(e, 0u64), "_p = "), 0u64), "\n")
+                                                let s1: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(pyind(s0, 0u64), "_streams.setdefault("), 1u64), ", []).extend(_p)\n")
+                                                pyt(pyid(pyt(pyind(s1, 0u64), "v_"), name), " = _p\n")
+                                            else
+                                                if str_eq_short(str_kind, "end") then
+                                                    let s0: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(pyind(e, 0u64), "_acc = _streams.pop("), 1u64), ", [])\n")
+                                                    let s1: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyind(s0, 0u64), "_acc.extend("), 0u64), ")\n")
+                                                    let s2: Seq<PyPart, 0, 64> = pyt(pyid(pyt(pyind(s1, 0u64), "v_"), name), " = tuple(_acc)\n")
+                                                    pyt(pyid(pyt(pyind(s2, 0u64), "_last = v_"), name), "\n")
+                                                else
+                                                    if str_eq_short(str_kind, "cancel") then
+                                                        let s0: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(pyind(e, 0u64), "_streams.pop("), 1u64), ", None)\n")
+                                                        pyt(pyid(pyt(pyind(s0, 0u64), "v_"), name), " = ()\n")
+                                                    else
+                                                        let s0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyid(pyt(pyind(e, 0u64), "v_"), name), " = "), 0u64), "\n")
+                                                        pyt(pyid(pyt(pyind(s0, 0u64), "_last = v_"), name), "\n")
+                                                    end
+                                                end
+                                            end
+                                        else
+                                            if op_kind == 10u8 then
+                                                pyt(pyind(e, 0u64), "try:\n")
+                                            else
+                                                if op_kind == 11u8 then
+                                                    let s0: Seq<PyPart, 0, 64> = pyt(pyt(pyt(pyind(e, 0u64), "except FariRuntimeError as "), str_kind), ":\n")
+                                                    let s1: Seq<PyPart, 0, 64> = if name.byte_len() > 0u64 then
+                                                        pyt(pyt(pyt(pyid(pyt(pyind(s0, 1u64), "v_"), name), " = _f2_encode_ascii_raw(str("), str_kind), "))\n")
+                                                    else
+                                                        s0
+                                                    end
+                                                    if flag0 then pyt(pyind(s1, 1u64), "pass\n") else s1 end
+                                                else
+                                                    if op_kind == 12u8 then
+                                                        let sub: UInt64 = if flag0 then 1u64 else 0u64 end
+                                                        let s0: Seq<PyPart, 0, 64> = if flag0 then pyt(pyarg(pyt(pyind(e, 0u64), "if not ("), 0u64), "):\n") else e end
+                                                        let s1: Seq<PyPart, 0, 64> = pyt(pyqarg(pyt(pyind(s0, sub), "if "), 1u64), " in _routes:\n")
+                                                        let s2: Seq<PyPart, 0, 64> = pyt(pylerr1(pyt(pyind(s1, sub + 1u64), "raise FariRuntimeError("), line, "duplicate route "), ")\n")
+                                                        if flag1 then
+                                                            pyt(pyid(pyt(pyqarg(pyt(pyind(s2, sub), "_routes["), 1u64), "] = \"true\" if _f2_decode_bool(v_"), name), ") else \"false\"\n")
+                                                        else
+                                                            let s3: Seq<PyPart, 0, 64> = pyt(pyid(pyt(pyind(s2, sub), "if len(v_"), name), ") == 0:\n")
+                                                            let s4: Seq<PyPart, 0, 64> = pyt(pylerr1(pyt(pyind(s3, sub + 1u64), "raise FariRuntimeError("), line, "serve requires nonempty payload at "), ")\n")
+                                                            let s5: Seq<PyPart, 0, 64> = pyt(pyid(pyt(pyt(pyind(s4, sub), str_kind), " = _f2_decode_text(v_"), name), ")\n")
+                                                            pyt(pyt(pyt(pyqarg(pyt(pyind(s5, sub), "_routes["), 1u64), "] = "), str_kind), "\n")
+                                                        end
+                                                    else
+                                                        e
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_py_ruling(kind: Utf8<0, 128>, has_cond: Bool, has_expr: Bool, expr_is_bool: Bool, cur_rul_bool: Bool, has_reason: Bool) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    let sub: UInt64 = if has_cond then 1u64 else 0u64 end
+    let s0: Seq<PyPart, 0, 64> = if has_cond then pyt(pyarg(pyt(pyind(e, 0u64), "if not ("), 0u64), "):\n") else e end
+    let s1: Seq<PyPart, 0, 64> = pyt(pyind(pyt(pyind(s0, sub), "if _ruling != \"\":\n"), sub + 1u64), "raise FariRuntimeError(\"duplicate ruling\")\n")
+    let s2: Seq<PyPart, 0, 64> = pyt(pyq(pyt(pyind(s1, sub), "_ruling = "), kind), "\n")
+    let s3: Seq<PyPart, 0, 64> = pyt(pyind(s2, sub), "_ruling_val = ")
+    let s4: Seq<PyPart, 0, 64> = if has_expr then
+        if expr_is_bool && !cur_rul_bool then
+            pyt(pyarg(pyt(s3, "(\"true\" if ("), 1u64), ") else \"false\")\n")
+        else
+            pyt(pyarg(s3, 1u64), "\n")
+        end
+    else
+        if cur_rul_bool then pyt(s3, "False\n") else pyt(s3, "\"\"\n") end
+    end
+    let s5: Seq<PyPart, 0, 64> = pyt(pyind(s4, sub), "_ruling_reason = ")
+    if has_reason then pyt(pyarg(s5, 2u64), "\n") else pyt(s5, "\"\"\n") end
+end
+
+export pure fn emit_py_encore(stage: UInt8, iv: Utf8<0, 64>, ev: Utf8<0, 64>, attempts: UInt64, err_var: Utf8<0, 512>, has_rec: Bool, empty_rec_body: Bool) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        pyt(pyind(pyt(pyu(pyt(pyt(pyt(pyind(e, 0u64), "for "), iv), " in range("), attempts), "):\n"), 1u64), "try:\n")
+    else
+        let s0: Seq<PyPart, 0, 64> = pyt(pyt(pyt(pyind(pyt(pyind(e, 2u64), "break\n"), 1u64), "except FariRuntimeError as "), ev), ":\n")
+        let s1: Seq<PyPart, 0, 64> = pyt(pyu(pyt(pyt(pyt(pyind(s0, 2u64), "if "), iv), " + 1 >= "), attempts), ":\n")
+        if has_rec then
+            let s2: Seq<PyPart, 0, 64> = if err_var.byte_len() > 0u64 then
+                pyt(pyt(pyt(pyid(pyt(pyind(s1, 3u64), "v_"), err_var), " = _f2_encode_ascii_raw(str("), ev), "))\n")
+            else
+                s1
+            end
+            if empty_rec_body then pyt(pyind(s2, 3u64), "pass\n") else s2 end
+        else
+            pyt(pyind(s1, 3u64), "raise\n")
+        end
+    end
+end
+
+export pure fn emit_py_recourse_ladder(stage: UInt8, tmp: Utf8<0, 64>) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        pyt(pyarg(pyt(pyind(e, 0u64), "if not ("), 0u64), "):\n")
+    else
+        let s0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyt(pyind(e, 0u64), tmp), " = "), 0u64), "\n")
+        let s1: Seq<PyPart, 0, 64> = pyt(pyind(pyt(pyt(pyt(pyind(s0, 0u64), "if "), tmp), " == \"\":\n"), 1u64), "raise FariRuntimeError(\"empty item in recourse ladder\")\n")
+        pyt(pyt(pyt(pyind(s1, 0u64), "_recourse.append("), tmp), ")\n")
+    end
+end
+
+export pure fn emit_py_match(stage: UInt8, line: UInt64, matched: Utf8<0, 64>, vn: Utf8<0, 512>, ev: Utf8<0, 64>, err_var: Utf8<0, 512>, flag0: Bool) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        pyt(pyarg(pyt(pyt(pyind(e, 0u64), matched), " = "), 0u64), "\n")
+    else
+        if stage == 1u8 then
+            if flag0 then
+                pyt(pyt(pyind(pyt(pyind(e, 0u64), "try:\n"), 1u64), matched), " = False\n")
+            else
+                pyt(pyt(pyind(e, 0u64), matched), " = False\n")
+            end
+        else
+            if stage == 2u8 then
+                let s0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyt(pyt(pyind(e, 0u64), "if not "), matched), " and ("), 0u64), "):\n")
+                if flag0 then
+                    pyt(pyarg(pyt(pyind(s0, 1u64), "raise FariRuntimeError("), 1u64), ")\n")
+                else
+                    pyt(pyt(pyind(py_bind_var(s0, 1u64, vn, 1u64), 1u64), matched), " = True\n")
+                end
+            else
+                if stage == 3u8 then
+                    let s0: Seq<PyPart, 0, 64> = pyt(pyarg(pyt(pyt(pyt(pyind(e, 0u64), "if not "), matched), " and ("), 0u64), "):\n")
+                    pyt(pyt(pyind(s0, 1u64), matched), " = True\n")
+                else
+                    if stage == 4u8 then
+                        let s0: Seq<PyPart, 0, 64> = pyt(pyt(pyind(e, 0u64), "if not "), matched)
+                        pyt(pylerr(pyt(pyind(pyt(s0, ":\n"), 1u64), "raise FariRuntimeError("), line, "no match row succeeded"), ")\n")
+                    else
+                        let s0: Seq<PyPart, 0, 64> = pyt(pyt(pyt(pyind(e, 0u64), "except FariRuntimeError as "), ev), ":\n")
+                        let s1: Seq<PyPart, 0, 64> = if err_var.byte_len() > 0u64 then
+                            pyt(pyt(pyt(pyid(pyt(pyind(s0, 1u64), "v_"), err_var), " = _f2_encode_ascii_raw(str("), ev), "))\n")
+                        else
+                            s0
+                        end
+                        if stage == 5u8 then
+                            if flag0 then
+                                pyt(pyt(pyt(pyarg(pyt(pyind(s1, 1u64), "raise FariRuntimeError("), 0u64), ") from "), ev), "\n")
+                            else
+                                py_bind_var(s1, 1u64, vn, 0u64)
+                            end
+                        else
+                            if flag0 then pyt(pyind(s1, 1u64), "pass\n") else s1 end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn emit_py_refrain_section(stage: UInt8, recursive: Bool, has_params: Bool, max_depth: Int64) -> Seq<PyPart, 0, 64>
+    let e: Seq<PyPart, 0, 64> = py_empty()
+    if stage == 0u8 then
+        pyt(pyarg(pyt(e, "def _f2_ref_"), 0u64), "(")
+    else
+        if stage == 1u8 then
+            let a0: Seq<PyPart, 0, 64> = if has_params then pyt(e, ", ") else e end
+            pyt(pyarg(pyt(a0, "v_"), 0u64), ": tuple[int, ...]")
+        else
+            let s0: Seq<PyPart, 0, 64> = if recursive then
+                let a0: Seq<PyPart, 0, 64> = if has_params then pyt(e, ", ") else e end
+                pyt(a0, "_depth: int = 0")
+            else
+                e
+            end
+            let s1: Seq<PyPart, 0, 64> = pyt(s0, ") -> tuple[int, ...]:\n")
+            let md: UInt64 = if max_depth <= 0i64 then 16u64 else max_depth as UInt64 end
+            let s2: Seq<PyPart, 0, 64> = if recursive then
+                pyt(pyu(pyt(s1, "    if _depth > "), md), ":\n        raise FariRuntimeError(\"refrain depth exceeded\")\n")
+            else
+                s1
+            end
+            pyt(s2, "    _last: tuple[int, ...] = ()\n    _streams: dict[str, list[int]] = {}\n")
+        end
+    end
+end
+
+export pure fn spec_py_ok(x: Int64) -> Bool
+    let xv: UInt64 = if x >= 0i64 then (x as UInt64) % 4096u64 else 0u64 end
+    let p0: Seq<PyPart, 0, 64> = emit_py_prelude(2i32, true, "", 15u64, 1024u64 + xv, 65536u64)
+    let ws0: Seq<PyPart, 0, 64> = emit_py_word_set(1u8, 0u64, 1u64)
+    let sn: Seq<UInt8, 0, 4098> = py_snake_ascii("HelloWorld")
+    let pa: Seq<UInt8, 0, 4098> = py_pascal_ascii("hello_world")
+    let idb: Seq<UInt8, 0, 4098> = py_ident_bytes("class")
+    let uh: Seq<PyPart, 0, 64> = emit_py_unit_section(6u8, 0u8, 0u64, true, false, false, false)
+    let ut: Seq<PyPart, 0, 64> = emit_py_unit_section(11u8, 0u8, 0u64, false, true, false, true)
+    let q4: Seq<PyPart, 0, 64> = emit_py_query_section(4u8, 1u8)
+    let ra: Seq<PyPart, 0, 64> = emit_py_route_adapter_body("wsgi")
+    let ep: Seq<PyPart, 0, 64> = emit_py_export_section(1u8)
+    let sf: Seq<PyPart, 0, 64> = emit_py_stubs_frame(0u8, 2i32, true, "http")
+    let en_lit: PyNodeResult = emit_py_expr_node(1u8, 0u8, "", "", xv, true, false, false)
+    let en_bin: PyNodeResult = emit_py_expr_node(0u8, 2u8, "plus", "", 0u64, false, false, false)
+    let en_bad: PyNodeResult = emit_py_expr_node(1u8, 2u8, "bogus", "", 0u64, false, false, false)
+    let cn0: PyNodeResult = emit_py_cond_node(0u8, ">")
+    let mc0: Seq<PyPart, 0, 64> = emit_py_match_cell(2u8, ">", true)
+    let st0: Seq<PyPart, 0, 64> = emit_py_stmt(0u8, "x", "", 1u64, 0u64, true, false)
+    let st12: Seq<PyPart, 0, 64> = emit_py_stmt(12u8, "v", "rt0", 3u64, 0u64, true, false)
+    let ru0: Seq<PyPart, 0, 64> = emit_py_ruling("allow", true, true, true, false, true)
+    let enc0: Seq<PyPart, 0, 64> = emit_py_encore(1u8, "enc0", "err0", 2u64, "ev", true, true)
+    let rl0: Seq<PyPart, 0, 64> = emit_py_recourse_ladder(1u8, "rc0")
+    let mt0: Seq<PyPart, 0, 64> = emit_py_match(2u8, 5u64, "mm0", "out", "err0", "ev", false)
+    let rf2: Seq<PyPart, 0, 64> = emit_py_refrain_section(2u8, true, true, 8i64)
+    let lit_ok: Bool = en_lit.ok && en_lit.parts.len() == 1u64 && en_lit.parts.get(0u64).unwrap_or(PyPart { kind: PyText, text: "", num: 0u64 }).num == xv
+    x >= 0i64 && is_py_keyword("class") && !is_py_keyword("hello") && py_valid_pkg("foo.bar") && !py_valid_pkg("foo.class") && sn.len() == 11u64 && pa.len() == 10u64 && idb.len() == 6u64 && p0.len() >= 10u64 && ws0.len() == 2u64 && uh.len() >= 4u64 && ut.len() >= 5u64 && q4.len() >= 5u64 && ra.len() == 3u64 && ep.len() == 3u64 && sf.len() >= 5u64 && lit_ok && en_bin.ok && !en_bad.ok && cn0.ok && mc0.len() >= 5u64 && st0.len() >= 5u64 && st12.len() >= 5u64 && ru0.len() >= 5u64 && enc0.len() >= 5u64 && rl0.len() >= 4u64 && mt0.len() >= 4u64 && rf2.len() >= 4u64
+end

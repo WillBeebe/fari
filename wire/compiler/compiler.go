@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/lexpolicy"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 	"github.com/WillBeebe/fari/wire/fari5"
 	"github.com/WillBeebe/fari/wire/grammar"
@@ -639,20 +640,21 @@ func textSymbolsLimit(l line, text string, limit int) ([]uint16, error) {
 }
 
 func stripCommentBytes(raw []byte) []byte {
-	hash := bytes.IndexByte(raw, '#')
-	if hash < 0 {
-		return raw
-	}
-	if bytes.IndexByte(raw[:hash], '"') < 0 {
-		return raw[:hash]
-	}
 	inText := false
-	for i, ch := range raw {
-		if ch == '"' {
-			inText = !inText
-		} else if ch == '#' && !inText {
-			return raw[:i]
+	for off := 0; off < len(raw); {
+		end := off + 131072
+		if end > len(raw) {
+			end = len(raw)
 		}
+		res, err := lexpolicy.TryScanCommentState(raw[off:end], inText)
+		if err != nil {
+			return raw
+		}
+		if res.Found {
+			return raw[:off+int(res.Pos)]
+		}
+		inText = res.InText
+		off = end
 	}
 	return raw
 }
@@ -661,7 +663,7 @@ func trimSpaceBytes(b []byte) []byte {
 	start := 0
 	for start < len(b) {
 		c := b[start]
-		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f' {
+		if lexpolicy.IsAsciiSpace(c) {
 			start++
 			continue
 		}
@@ -673,7 +675,7 @@ func trimSpaceBytes(b []byte) []byte {
 	end := len(b)
 	for end > start {
 		c := b[end-1]
-		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f' {
+		if lexpolicy.IsAsciiSpace(c) {
 			end--
 			continue
 		}
@@ -686,189 +688,83 @@ func trimSpaceBytes(b []byte) []byte {
 }
 
 func isRegexSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\f' || b == '\n'
+	return lexpolicy.IsRegexSpace(b)
 }
 
 func hasKeywordSpace(s, kw string) bool {
-	return len(s) > len(kw) && strings.HasPrefix(s, kw) && isRegexSpace(s[len(kw)])
+	ok, err := lexpolicy.TryHasKeywordSpace(s, kw)
+	return err == nil && ok
 }
 
 func skipRegexSpaces(s string, pos int) (int, bool) {
-	start := pos
-	for pos < len(s) && isRegexSpace(s[pos]) {
-		pos++
+	if pos < 0 || pos > len(s) {
+		return pos, false
 	}
-	return pos, pos > start
+	np, err := lexpolicy.TrySkipRegexSpaces(s, uint64(pos))
+	if err != nil {
+		return pos, false
+	}
+	return int(np), int(np) > pos
 }
 
 func scanLowerIdent(s string, pos int) (string, int, bool) {
-	if pos >= len(s) || s[pos] < 'a' || s[pos] > 'z' {
+	if pos < 0 || pos > len(s) {
 		return "", pos, false
 	}
-	start := pos
-	pos++
-	for pos < len(s) {
-		b := s[pos]
-		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' {
-			pos++
-			continue
-		}
-		break
+	res, err := lexpolicy.TryScanLowerIdent(s, uint64(pos))
+	if err != nil || !res.Ok {
+		return "", pos, false
 	}
-	return s[start:pos], pos, true
+	return s[res.Start:res.Stop], int(res.Stop), true
 }
 
 func scanThreshold(s string, pos int) (string, int, bool) {
-	if pos >= len(s) {
+	if pos < 0 || pos > len(s) {
 		return "", pos, false
 	}
-	start := pos
-	switch s[pos] {
-	case '0':
-		pos++
-		if pos < len(s) && s[pos] == '.' {
-			pos++
-			digits := 0
-			for pos < len(s) && s[pos] >= '0' && s[pos] <= '9' {
-				pos++
-				digits++
-				if digits > 17 {
-					return "", pos, false
-				}
-			}
-			if digits == 0 {
-				return "", pos, false
-			}
-		}
-		return s[start:pos], pos, true
-	case '1':
-		pos++
-		if pos < len(s) && s[pos] == '.' {
-			pos++
-			digits := 0
-			for pos < len(s) && s[pos] == '0' {
-				pos++
-				digits++
-				if digits > 17 {
-					return "", pos, false
-				}
-			}
-			if digits == 0 {
-				return "", pos, false
-			}
-		}
-		return s[start:pos], pos, true
-	default:
+	res, err := lexpolicy.TryScanThreshold(s, uint64(pos))
+	if err != nil {
 		return "", pos, false
 	}
+	return s[res.Start:res.Stop], int(res.Stop), res.Ok
 }
 
 func parseMemoryOp(s string) (op, left, right, threshold string, ok bool) {
-	var pos int
-	switch {
-	case strings.HasPrefix(s, "remember"):
-		op = "remember"
-		pos = len("remember")
-	case strings.HasPrefix(s, "if recalled"):
+	res, err := lexpolicy.TryParseMemoryOpSpan(s)
+	if err != nil || !res.Ok {
+		return "", "", "", "", false
+	}
+	if res.IsRecalled {
 		op = "if recalled"
-		pos = len("if recalled")
-	default:
-		return "", "", "", "", false
+	} else {
+		op = "remember"
 	}
-	var hasSpace bool
-	pos, hasSpace = skipRegexSpaces(s, pos)
-	if !hasSpace || pos >= len(s) || s[pos] != '$' {
-		return "", "", "", "", false
-	}
-	left, pos, ok = scanLowerIdent(s, pos+1)
-	if !ok {
-		return "", "", "", "", false
-	}
-	pos, hasSpace = skipRegexSpaces(s, pos)
-	if !hasSpace || pos >= len(s) || s[pos] != '$' {
-		return "", "", "", "", false
-	}
-	right, pos, ok = scanLowerIdent(s, pos+1)
-	if !ok {
-		return "", "", "", "", false
-	}
-	pos, hasSpace = skipRegexSpaces(s, pos)
-	if !hasSpace {
-		return "", "", "", "", false
-	}
-	threshold, pos, ok = scanThreshold(s, pos)
-	if !ok || pos != len(s) {
-		return "", "", "", "", false
-	}
-	return op, left, right, threshold, true
+	return op, s[res.LeftStart:res.LeftStop], s[res.RightStart:res.RightStop], s[res.ThreshStart:res.ThreshStop], true
 }
 
 func parseServe(s string) (path, copyName string, ok bool) {
-	if !strings.HasPrefix(s, "serve") {
+	res, err := lexpolicy.TryParseServeSpan(s)
+	if err != nil || !res.Ok {
 		return "", "", false
 	}
-	pos, hasSpace := skipRegexSpaces(s, len("serve"))
-	if !hasSpace || pos >= len(s) || s[pos] != '/' {
-		return "", "", false
-	}
-	pathStart := pos
-	pos++
-	for pos < len(s) {
-		b := s[pos]
-		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '_' || b == '-' {
-			pos++
-			continue
-		}
-		break
-	}
-	path = s[pathStart:pos]
-	pos, hasSpace = skipRegexSpaces(s, pos)
-	if !hasSpace || pos >= len(s) || s[pos] != '$' {
-		return "", "", false
-	}
-	copyName, pos, ok = scanLowerIdent(s, pos+1)
-	if !ok || pos != len(s) {
-		return "", "", false
-	}
-	return path, copyName, true
+	return s[res.PathStart:res.PathStop], s[res.CopyStart:res.CopyStop], true
 }
 
 func parseCompare(s string) (op, left, test, right string, ok bool) {
-	var pos int
-	switch {
-	case strings.HasPrefix(s, "if"):
-		op = "if"
-		pos = len("if")
-	case strings.HasPrefix(s, "expect"):
+	res, err := lexpolicy.TryParseCompareSpan(s)
+	if err != nil || !res.Ok {
+		return "", "", "", "", false
+	}
+	if res.IsExpect {
 		op = "expect"
-		pos = len("expect")
-	default:
-		return "", "", "", "", false
+	} else {
+		op = "if"
 	}
-	var hasSpace bool
-	pos, hasSpace = skipRegexSpaces(s, pos)
-	if !hasSpace {
-		return "", "", "", "", false
+	test = "!="
+	if res.IsEq {
+		test = "=="
 	}
-	left, pos, ok = scanLowerIdent(s, pos)
-	if !ok {
-		return "", "", "", "", false
-	}
-	pos, _ = skipRegexSpaces(s, pos)
-	if pos+2 > len(s) {
-		return "", "", "", "", false
-	}
-	two := s[pos : pos+2]
-	if two != "==" && two != "!=" {
-		return "", "", "", "", false
-	}
-	test = two
-	pos, _ = skipRegexSpaces(s, pos+2)
-	right, pos, ok = scanLowerIdent(s, pos)
-	if !ok || pos != len(s) {
-		return "", "", "", "", false
-	}
-	return op, left, test, right, true
+	return op, s[res.LeftStart:res.LeftStop], test, s[res.RightStart:res.RightStop], true
 }
 
 type parsedFrame struct {
@@ -882,103 +778,23 @@ type parsedFrame struct {
 	reply    string
 }
 
+func frameFromSpan(s string, sp lexpolicy.ParsedFrameSpan) parsedFrame {
+	return parsedFrame{
+		name:     s[sp.NameStart:sp.NameStop],
+		who:      s[sp.WhoStart:sp.WhoStop],
+		kind:     s[sp.KindStart:sp.KindStop],
+		isQuoted: sp.IsQuoted,
+		litText:  s[sp.LitStart:sp.LitStop],
+		glyphs:   s[sp.GlyphStart:sp.GlyphStop],
+		copyName: s[sp.CopyStart:sp.CopyStop],
+		reply:    s[sp.ReplyStart:sp.ReplyStop],
+	}
+}
+
 func parseFrame(s string) (parsedFrame, bool) {
-	var pf parsedFrame
-	var ok bool
-	pos := 0
-	pf.name, pos, ok = scanLowerIdent(s, pos)
-	if !ok {
-		return pf, false
+	sp, err := lexpolicy.TryParseFrameSpan(s, false)
+	if err != nil || !sp.Ok {
+		return parsedFrame{}, false
 	}
-	pos, _ = skipRegexSpaces(s, pos)
-	if pos >= len(s) || s[pos] != '=' {
-		return pf, false
-	}
-	pos, _ = skipRegexSpaces(s, pos+1)
-	if pos >= len(s) || (s[pos] != 'a' && s[pos] != 'b') {
-		return pf, false
-	}
-	pf.who = s[pos : pos+1]
-	var hasSpace bool
-	pos, hasSpace = skipRegexSpaces(s, pos+1)
-	if !hasSpace || pos >= len(s) || s[pos] != '<' {
-		return pf, false
-	}
-	pos++
-	kindStart := pos
-	for pos < len(s) && s[pos] >= 'a' && s[pos] <= 'z' {
-		pos++
-	}
-	if pos == kindStart || pos >= len(s) || s[pos] != '>' {
-		return pf, false
-	}
-	pf.kind = s[kindStart:pos]
-	pos++
-	if pos == len(s) {
-		return pf, true
-	}
-
-	if isRegexSpace(s[pos]) {
-		afterSpace, _ := skipRegexSpaces(s, pos)
-		if afterSpace < len(s) && s[afterSpace] == '"' {
-			qStart := afterSpace + 1
-			if qEndRel := strings.IndexByte(s[qStart:], '"'); qEndRel >= 0 {
-				qEnd := qStart + qEndRel
-				afterQuote := qEnd + 1
-				if afterQuote == len(s) {
-					pf.isQuoted = true
-					pf.litText = s[qStart:qEnd]
-					return pf, true
-				}
-				if isRegexSpace(s[afterQuote]) {
-					atPos, _ := skipRegexSpaces(s, afterQuote)
-					if atPos < len(s) && s[atPos] == '@' {
-						if reply, endPos, ok := scanLowerIdent(s, atPos+1); ok && endPos == len(s) {
-							pf.isQuoted = true
-							pf.litText = s[qStart:qEnd]
-							pf.reply = reply
-							return pf, true
-						}
-					}
-				}
-			}
-		}
-	}
-
-	gStart := pos
-	for pos < len(s) && !isRegexSpace(s[pos]) {
-		pos++
-	}
-	pf.glyphs = s[gStart:pos]
-	if pos < len(s) {
-		pos, hasSpace = skipRegexSpaces(s, pos)
-		if !hasSpace || pos >= len(s) {
-			return pf, false
-		}
-		if s[pos] == '$' {
-			pf.copyName, pos, ok = scanLowerIdent(s, pos+1)
-			if !ok {
-				return pf, false
-			}
-			if pos < len(s) {
-				pos, hasSpace = skipRegexSpaces(s, pos)
-				if !hasSpace || pos >= len(s) {
-					return pf, false
-				}
-			}
-		}
-		if pos < len(s) {
-			if s[pos] != '@' {
-				return pf, false
-			}
-			pf.reply, pos, ok = scanLowerIdent(s, pos+1)
-			if !ok {
-				return pf, false
-			}
-		}
-		if pos != len(s) {
-			return pf, false
-		}
-	}
-	return pf, true
+	return frameFromSpan(s, sp), true
 }

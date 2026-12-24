@@ -448,22 +448,55 @@ func finalizeSymbol(sym *SymbolAssessment, cat Category, _ bool) {
 	sym.EvidenceLevel = EvidenceCandidate
 }
 
+func authoredCategoryForPath(relPath string) Category {
+	if isDocsPath(relPath) || isTestCodePath(relPath) {
+		return CatHandwrittenCodeTest
+	}
+	return CatHandwrittenCodeProd
+}
+
+func mixedRegionSplit(fa *FileAssessment) (authoredLines, genLines int, ok bool) {
+	if !fa.HasMixedRegions || len(fa.MixedRegions) == 0 || fa.Lines <= 0 {
+		return 0, 0, false
+	}
+	for _, reg := range fa.MixedRegions {
+		if reg.Kind == "authored" {
+			authoredLines += reg.Lines
+		}
+	}
+	if authoredLines <= 0 || authoredLines >= fa.Lines {
+		return 0, 0, false
+	}
+	return authoredLines, fa.Lines - authoredLines, true
+}
+
 func applyMixedRegionsToSymbols(fa *FileAssessment, rf *scannedRawFile) {
 	if !rf.hasMixed || len(rf.mixedRegs) == 0 {
 		return
 	}
+	authoredCat := authoredCategoryForPath(rf.relPath)
 	recomputed := false
 	for i := range fa.Symbols {
 		sym := &fa.Symbols[i]
 		inAuthored := false
+		inGenerated := false
 		for _, reg := range rf.mixedRegs {
-			if reg.Kind == "authored" && sym.StartLine >= reg.StartLine && sym.EndLine <= reg.EndLine {
-				inAuthored = true
-				break
+			if sym.StartLine >= reg.StartLine && sym.EndLine <= reg.EndLine {
+				if reg.Kind == "authored" {
+					inAuthored = true
+					break
+				}
+				if reg.Kind == "generated" {
+					inGenerated = true
+					break
+				}
 			}
 		}
 		if inAuthored && sym.AppProfileStatus == StatusGenerated {
-			finalizeSymbol(sym, CatHandwrittenCodeProd, true)
+			finalizeSymbol(sym, authoredCat, true)
+			recomputed = true
+		} else if inGenerated && sym.AppProfileStatus != StatusGenerated {
+			finalizeSymbol(sym, CatFariGenerated, true)
 			recomputed = true
 		}
 	}
@@ -480,7 +513,24 @@ func finalizeFileFromSymbols(fa *FileAssessment) {
 	rawF50 := 0
 	respSet := make(map[string]bool)
 
-	if fa.Category == CatHandwrittenCodeProd && len(fa.Symbols) == 0 {
+	if authLines, _, split := mixedRegionSplit(fa); split {
+		if len(fa.Symbols) == 0 {
+			fa.Fari50EligibleLines = 0
+			fa.AppProfileEligibleLines = 0
+			fa.AppProfileBlockedLines = 0
+			fa.NativeHostLines = 0
+			fa.NonSymbolLines = 0
+			fa.RawBlockerLines = 0
+			fa.DedupBlockedLinesFari50 = 0
+			fa.DedupBlockedLinesApp = 0
+			if authoredCategoryForPath(fa.Path) == CatHandwrittenCodeProd {
+				fa.UnknownLines = authLines
+			} else {
+				fa.UnknownLines = 0
+			}
+			return
+		}
+	} else if fa.Category == CatHandwrittenCodeProd && len(fa.Symbols) == 0 {
 		fa.Fari50EligibleLines = 0
 		fa.AppProfileEligibleLines = 0
 		fa.AppProfileBlockedLines = 0
@@ -554,7 +604,17 @@ func finalizeFileFromSymbols(fa *FileAssessment) {
 	fa.AppProfileBlockedLines = blockedLines
 	fa.NativeHostLines = nativeLines
 	fa.UnknownLines = unknownLines
-	if fa.Category == CatHandwrittenCodeProd {
+	if authLines, _, split := mixedRegionSplit(fa); split {
+		if authoredCategoryForPath(fa.Path) == CatHandwrittenCodeProd {
+			if authLines > covered {
+				fa.NonSymbolLines = authLines - covered
+			} else {
+				fa.NonSymbolLines = 0
+			}
+		} else {
+			fa.NonSymbolLines = 0
+		}
+	} else if fa.Category == CatHandwrittenCodeProd {
 		fa.NonSymbolLines = fa.Lines - covered
 	} else {
 		fa.NonSymbolLines = 0
@@ -672,6 +732,145 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 	tagMap := make(map[string]*tagAgg)
 	var mixedFiles []string
 
+	accumulateHWProd := func(fa *FileAssessment, ls *LanguageSummary, prodLines, symCount int, skipGenerated bool) {
+		hwProdLines += prodLines
+		dedup.HWProdRawFiles++
+		dedup.HWProdRawLines += prodLines
+		isUniqHW := !seenHWProd[fa.SHA256]
+		if isUniqHW {
+			seenHWProd[fa.SHA256] = true
+			dedup.HWProdUniqFiles++
+			dedup.HWProdUniqLines += prodLines
+		}
+		nativeRetiredTotal += fa.AttestedNativeLinesRetired
+		if fa.AttestedNativeLinesRetired > 0 && !seenRetiredSHA[fa.SHA256] {
+			seenRetiredSHA[fa.SHA256] = true
+			nativeRetiredUnique += fa.AttestedNativeLinesRetired
+		}
+
+		ls.ProdLines += prodLines
+		ls.Symbols += symCount
+		ls.Fari50EligibleLines += fa.Fari50EligibleLines
+		ls.AppEligibleLines += fa.AppProfileEligibleLines
+		ls.AppBlockedLines += fa.AppProfileBlockedLines
+		ls.DedupBlockedLinesFari50 += fa.DedupBlockedLinesFari50
+		ls.DedupBlockedLinesApp += fa.DedupBlockedLinesApp
+		ls.NativeHostLines += fa.NativeHostLines
+		ls.UnknownLines += fa.UnknownLines
+		ls.NonSymbolLines += fa.NonSymbolLines
+
+		if fa.Fari50EligibleLines > 0 {
+			f50Elig.EligibleFiles++
+			f50Elig.EligibleLines += fa.Fari50EligibleLines
+			if isUniqHW {
+				f50Elig.EligibleUniqueLines += fa.Fari50EligibleLines
+			}
+		}
+		if fa.AppProfileEligibleLines > 0 {
+			appElig.EligibleFiles++
+			appElig.EligibleLines += fa.AppProfileEligibleLines
+			if isUniqHW {
+				appElig.EligibleUniqueLines += fa.AppProfileEligibleLines
+			}
+		}
+		f50BlockedLines := (fa.AppProfileEligibleLines - fa.Fari50EligibleLines) + fa.AppProfileBlockedLines
+		if f50BlockedLines < 0 {
+			f50BlockedLines = 0
+		}
+		f50Elig.BlockedLines += f50BlockedLines
+		f50Elig.NativeHostLines += fa.NativeHostLines
+		f50Elig.UnknownLines += fa.UnknownLines
+		f50Elig.NonSymbolOverheadLines += fa.NonSymbolLines
+
+		appElig.BlockedLines += fa.AppProfileBlockedLines
+		appElig.NativeHostLines += fa.NativeHostLines
+		appElig.UnknownLines += fa.UnknownLines
+		appElig.NonSymbolOverheadLines += fa.NonSymbolLines
+
+		f50Elig.RawBlockerLines += fa.RawBlockerLines
+		f50Elig.DedupBlockedLines += fa.DedupBlockedLinesFari50
+		appElig.DedupBlockedLines += fa.DedupBlockedLinesApp
+
+		if st, ok := stages[fa.EvidenceLevel]; ok && fa.AppProfileEligibleLines > 0 {
+			st.files++
+		}
+
+		fileKey := fa.Repo + "/" + fa.Path
+		perFileTagSpans := make(map[string][]LineSpan)
+
+		for _, sym := range fa.Symbols {
+			if skipGenerated && sym.AppProfileStatus == StatusGenerated {
+				continue
+			}
+			switch sym.Fari50Status {
+			case StatusEligible:
+				f50Elig.EligibleSymbols++
+				ls.Fari50EligibleSymbols++
+			case StatusBlocked:
+				f50Elig.BlockedSymbols++
+			case StatusNativeHost:
+				f50Elig.NativeHostSymbols++
+			case StatusUnknown:
+				f50Elig.UnknownSymbols++
+			}
+
+			switch sym.AppProfileStatus {
+			case StatusEligible:
+				appElig.EligibleSymbols++
+				ls.AppEligibleSymbols++
+				if sym.Fari50Status == StatusBlocked && sym.ResolvedInPhase != "" {
+					appElig.UnlockedByPhase[string(sym.ResolvedInPhase)] += sym.Lines
+				}
+				if st, ok := stages[sym.EvidenceLevel]; ok {
+					st.symbols++
+					st.lines += sym.Lines
+				}
+				if EvidenceRank(sym.EvidenceLevel) >= EvidenceRank(EvidenceCompiles) {
+					attestedCoverageLines += sym.Lines
+				}
+			case StatusBlocked:
+				appElig.BlockedSymbols++
+				ls.AppBlockedSymbols++
+			case StatusNativeHost:
+				appElig.NativeHostSymbols++
+				ls.NativeHostSymbols++
+			case StatusUnknown:
+				appElig.UnknownSymbols++
+				ls.UnknownSymbols++
+			}
+
+			appElig.RawBlockerLines += sym.DedupBlockedLinesApp + sym.OverlapDedupedLinesApp
+
+			seenSymTags := make(map[string]bool)
+			for _, b := range sym.BlockerSpans {
+				agg, ok := tagMap[b.Tag]
+				if !ok {
+					agg = &tagAgg{
+						phase:        b.Phase,
+						nativeHost:   b.NativeHost || b.Phase == PhaseNativeHost,
+						blockedInApp: b.BlockedInApp || b.Phase == PhaseUnsupported,
+						unknown:      b.Unknown || b.Phase == PhaseUnknown,
+						files:        make(map[string]bool),
+					}
+					tagMap[b.Tag] = agg
+				}
+				agg.files[fileKey] = true
+				agg.rawHits++
+				if !seenSymTags[b.Tag] {
+					seenSymTags[b.Tag] = true
+					agg.symbols++
+				}
+				perFileTagSpans[b.Tag] = append(perFileTagSpans[b.Tag], LineSpan{
+					StartLine: b.StartLine,
+					EndLine:   b.EndLine,
+				})
+			}
+		}
+		for tag, spans := range perFileTagSpans {
+			tagMap[tag].dedupLines += CountSpanLines(spans)
+		}
+	}
+
 	for _, fa := range files {
 		if includeRepo != nil && !includeRepo[fa.Repo] {
 			continue
@@ -681,13 +880,6 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 		totals.Lines += fa.Lines
 		totals.Nonblank += fa.Nonblank
 		totals.Bytes += fa.Bytes
-
-		cs := byCat[fa.Category]
-		cs.Files++
-		cs.Lines += fa.Lines
-		cs.Nonblank += fa.Nonblank
-		cs.Bytes += fa.Bytes
-		byCat[fa.Category] = cs
 
 		dedup.RawFiles++
 		dedup.RawLines += fa.Lines
@@ -709,6 +901,67 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 		ls := ensureLang(fa.Language)
 		ls.Files++
 		ls.Lines += fa.Lines
+
+		if authLines, genLines, split := mixedRegionSplit(&fa); split {
+			authoredCat := authoredCategoryForPath(fa.Path)
+			authNonblank := (fa.Nonblank * authLines) / fa.Lines
+			genNonblank := fa.Nonblank - authNonblank
+			authBytes := (fa.Bytes * int64(authLines)) / int64(fa.Lines)
+			genBytes := fa.Bytes - authBytes
+
+			// Count the mixed file once under its primary category while splitting
+			// lines, nonblank, and bytes accurately between Fari-generated and authored.
+			cs := byCat[fa.Category]
+			cs.Files++
+			byCat[fa.Category] = cs
+
+			gCat := byCat[CatFariGenerated]
+			gCat.Lines += genLines
+			gCat.Nonblank += genNonblank
+			gCat.Bytes += genBytes
+			byCat[CatFariGenerated] = gCat
+
+			aCat := byCat[authoredCat]
+			aCat.Lines += authLines
+			aCat.Nonblank += authNonblank
+			aCat.Bytes += authBytes
+			byCat[authoredCat] = aCat
+
+			if fa.Category == CatFariGenerated {
+				ls.FariGeneratedFiles++
+			} else if authoredCat == CatHandwrittenCodeTest {
+				ls.TestFiles++
+			} else {
+				ls.ProdFiles++
+			}
+
+			fariGenLines += genLines
+			ls.FariGeneratedLines += genLines
+
+			authoredSymCount := 0
+			for _, sym := range fa.Symbols {
+				if sym.AppProfileStatus != StatusGenerated {
+					authoredSymCount++
+				}
+			}
+
+			if authoredCat == CatHandwrittenCodeTest {
+				hwTestLines += authLines
+				ls.TestLines += authLines
+				ls.Symbols += authoredSymCount
+				continue
+			}
+
+			accumulateHWProd(&fa, ls, authLines, authoredSymCount, true)
+			continue
+		}
+
+		cs := byCat[fa.Category]
+		cs.Files++
+		cs.Lines += fa.Lines
+		cs.Nonblank += fa.Nonblank
+		cs.Bytes += fa.Bytes
+		byCat[fa.Category] = cs
 
 		switch fa.Category {
 		case CatFariSource:
@@ -778,140 +1031,8 @@ func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) Scop
 			ls.TestLines += fa.Lines
 			ls.Symbols += len(fa.Symbols)
 		case CatHandwrittenCodeProd:
-			hwProdLines += fa.Lines
-			dedup.HWProdRawFiles++
-			dedup.HWProdRawLines += fa.Lines
-			isUniqHW := !seenHWProd[fa.SHA256]
-			if isUniqHW {
-				seenHWProd[fa.SHA256] = true
-				dedup.HWProdUniqFiles++
-				dedup.HWProdUniqLines += fa.Lines
-			}
-			nativeRetiredTotal += fa.AttestedNativeLinesRetired
-			if fa.AttestedNativeLinesRetired > 0 && !seenRetiredSHA[fa.SHA256] {
-				seenRetiredSHA[fa.SHA256] = true
-				nativeRetiredUnique += fa.AttestedNativeLinesRetired
-			}
-
 			ls.ProdFiles++
-			ls.ProdLines += fa.Lines
-			ls.Symbols += len(fa.Symbols)
-			ls.Fari50EligibleLines += fa.Fari50EligibleLines
-			ls.AppEligibleLines += fa.AppProfileEligibleLines
-			ls.AppBlockedLines += fa.AppProfileBlockedLines
-			ls.DedupBlockedLinesFari50 += fa.DedupBlockedLinesFari50
-			ls.DedupBlockedLinesApp += fa.DedupBlockedLinesApp
-			ls.NativeHostLines += fa.NativeHostLines
-			ls.UnknownLines += fa.UnknownLines
-			ls.NonSymbolLines += fa.NonSymbolLines
-
-			if fa.Fari50EligibleLines > 0 {
-				f50Elig.EligibleFiles++
-				f50Elig.EligibleLines += fa.Fari50EligibleLines
-				if isUniqHW {
-					f50Elig.EligibleUniqueLines += fa.Fari50EligibleLines
-				}
-			}
-			if fa.AppProfileEligibleLines > 0 {
-				appElig.EligibleFiles++
-				appElig.EligibleLines += fa.AppProfileEligibleLines
-				if isUniqHW {
-					appElig.EligibleUniqueLines += fa.AppProfileEligibleLines
-				}
-			}
-			f50BlockedLines := (fa.AppProfileEligibleLines - fa.Fari50EligibleLines) + fa.AppProfileBlockedLines
-			if f50BlockedLines < 0 {
-				f50BlockedLines = 0
-			}
-			f50Elig.BlockedLines += f50BlockedLines
-			f50Elig.NativeHostLines += fa.NativeHostLines
-			f50Elig.UnknownLines += fa.UnknownLines
-			f50Elig.NonSymbolOverheadLines += fa.NonSymbolLines
-
-			appElig.BlockedLines += fa.AppProfileBlockedLines
-			appElig.NativeHostLines += fa.NativeHostLines
-			appElig.UnknownLines += fa.UnknownLines
-			appElig.NonSymbolOverheadLines += fa.NonSymbolLines
-
-			f50Elig.RawBlockerLines += fa.RawBlockerLines
-			f50Elig.DedupBlockedLines += fa.DedupBlockedLinesFari50
-			appElig.DedupBlockedLines += fa.DedupBlockedLinesApp
-
-			if st, ok := stages[fa.EvidenceLevel]; ok && fa.AppProfileEligibleLines > 0 {
-				st.files++
-			}
-
-			fileKey := fa.Repo + "/" + fa.Path
-			perFileTagSpans := make(map[string][]LineSpan)
-
-			for _, sym := range fa.Symbols {
-				switch sym.Fari50Status {
-				case StatusEligible:
-					f50Elig.EligibleSymbols++
-					ls.Fari50EligibleSymbols++
-				case StatusBlocked:
-					f50Elig.BlockedSymbols++
-				case StatusNativeHost:
-					f50Elig.NativeHostSymbols++
-				case StatusUnknown:
-					f50Elig.UnknownSymbols++
-				}
-
-				switch sym.AppProfileStatus {
-				case StatusEligible:
-					appElig.EligibleSymbols++
-					ls.AppEligibleSymbols++
-					if sym.Fari50Status == StatusBlocked && sym.ResolvedInPhase != "" {
-						appElig.UnlockedByPhase[string(sym.ResolvedInPhase)] += sym.Lines
-					}
-					if st, ok := stages[sym.EvidenceLevel]; ok {
-						st.symbols++
-						st.lines += sym.Lines
-					}
-					if EvidenceRank(sym.EvidenceLevel) >= EvidenceRank(EvidenceCompiles) {
-						attestedCoverageLines += sym.Lines
-					}
-				case StatusBlocked:
-					appElig.BlockedSymbols++
-					ls.AppBlockedSymbols++
-				case StatusNativeHost:
-					appElig.NativeHostSymbols++
-					ls.NativeHostSymbols++
-				case StatusUnknown:
-					appElig.UnknownSymbols++
-					ls.UnknownSymbols++
-				}
-
-				appElig.RawBlockerLines += sym.DedupBlockedLinesApp + sym.OverlapDedupedLinesApp
-
-				seenSymTags := make(map[string]bool)
-				for _, b := range sym.BlockerSpans {
-					agg, ok := tagMap[b.Tag]
-					if !ok {
-						agg = &tagAgg{
-							phase:        b.Phase,
-							nativeHost:   b.NativeHost || b.Phase == PhaseNativeHost,
-							blockedInApp: b.BlockedInApp || b.Phase == PhaseUnsupported,
-							unknown:      b.Unknown || b.Phase == PhaseUnknown,
-							files:        make(map[string]bool),
-						}
-						tagMap[b.Tag] = agg
-					}
-					agg.files[fileKey] = true
-					agg.rawHits++
-					if !seenSymTags[b.Tag] {
-						seenSymTags[b.Tag] = true
-						agg.symbols++
-					}
-					perFileTagSpans[b.Tag] = append(perFileTagSpans[b.Tag], LineSpan{
-						StartLine: b.StartLine,
-						EndLine:   b.EndLine,
-					})
-				}
-			}
-			for tag, spans := range perFileTagSpans {
-				tagMap[tag].dedupLines += CountSpanLines(spans)
-			}
+			accumulateHWProd(&fa, ls, fa.Lines, len(fa.Symbols), false)
 		}
 	}
 

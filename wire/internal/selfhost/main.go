@@ -79,7 +79,27 @@ func build(dir, stage, overlay string) (string, error) {
 
 func (p policy) async() bool { return filepath.Base(p.source) == "actor.fari" }
 
+func (p policy) app() bool {
+	data, err := os.ReadFile(p.source)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "fari ") {
+			continue
+		}
+		return strings.HasPrefix(trimmed, "export application ")
+	}
+	return false
+}
+
 func (p policy) emit(faric string) ([]byte, error) {
+	if p.app() {
+		cmd := exec.Command(faric, "app", "-experimental-app", "-profile", "go", "-target", "go_lib", "-package", p.pkg, p.source)
+		cmd.Stderr = os.Stderr
+		return cmd.Output()
+	}
 	args := []string{"go", "-package", p.pkg}
 	if p.async() {
 		args = append(args, "-async")

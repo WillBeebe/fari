@@ -2,9 +2,10 @@ package compiler
 
 import (
 	"fmt"
-	"math/bits"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/hedgepolicy"
 )
 
 type actorLadder struct {
@@ -419,28 +420,26 @@ func (st *actorState) parseHedge(inBranch bool, l line, rest string) error {
 		return cl.err("expected 'recourse' or 'end' to close hedge %q", name)
 	}
 
-	// Overflow-checked static declaration bounds.
-	hiProd, prod := bits.Mul64(keep, depth-1)
-	beamRounds, cryRounds := bits.Add64(1, prod, 0)
-	if hiProd != 0 || cryRounds != 0 {
-		return l.err("hedge %q round count overflows", name)
+	// Overflow-checked static declaration bounds via hedgepolicy.
+	bRes, err := hedgepolicy.TryCheckHedgeDeclBounds(keep, depth, lad.maxArms, uint64(st.lim.Tickets), ticket, bodyWork, recourseWork, uint64(st.lim.MailboxDepth), lad.pools[0], uint64(st.lim.ExpandedWork))
+	if err != nil {
+		return l.err("%v", err)
 	}
-	perRoundTickets, cryPer := bits.Add64(lad.maxArms, 1, 0)
-	hiTkt, callTickets := bits.Mul64(beamRounds, perRoundTickets)
-	if cryPer != 0 || hiTkt != 0 || callTickets > uint64(st.lim.Tickets) {
-		return l.err("total actor tickets exceed %d", st.lim.Tickets)
+	if !bRes.Ok {
+		switch bRes.ErrKind {
+		case 1:
+			return l.err("hedge %q round count overflows", name)
+		case 2:
+			return l.err("total actor tickets exceed %d", st.lim.Tickets)
+		case 3, 4:
+			return checkHedgeTicketNames(sl, ticket, keep*(depth-1), lad.maxArms)
+		case 5:
+			return l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, bRes.BadTarget)
+		default:
+			return l.err("expanded work exceeds %d instructions", st.lim.ExpandedWork)
+		}
 	}
-	if err := checkHedgeTicketNames(sl, ticket, beamRounds-1, lad.maxArms); err != nil {
-		return err
-	}
-	if keep > uint64(st.lim.MailboxDepth) {
-		return l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, lad.pools[0])
-	}
-	hiWork, callWork := bits.Mul64(beamRounds, bodyWork)
-	totalWork, cryWork := bits.Add64(callWork, recourseWork, 0)
-	if hiWork != 0 || cryWork != 0 || totalWork > uint64(st.lim.ExpandedWork) {
-		return l.err("expanded work exceeds %d instructions", st.lim.ExpandedWork)
-	}
+	beamRounds := bRes.BeamRounds
 
 	h := &actorHedge{
 		line:         l,
@@ -612,22 +611,20 @@ func parseHedgeRulingRHS(l line, rhsText, marksBind string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(toks) == 1 && toks[0].kind == tokWord {
-		switch toks[0].text {
-		case "escalate":
-			return "escalate", nil
-		case "deny":
-			return "deny", nil
+	if len(toks) <= 16 && len(marksBind) <= 128 {
+		tstrs := make([]string, len(toks))
+		okAll := true
+		for i, t := range toks {
+			if t.kind != tokWord || len(t.text) > 128 {
+				okAll = false
+				break
+			}
+			tstrs[i] = t.text
 		}
-	}
-	if len(toks) == 3 && toks[0].kind == tokWord && toks[1].kind == tokWord && toks[2].kind == tokWord && toks[2].text == marksBind {
-		switch {
-		case toks[0].text == "grant" && toks[1].text == "top":
-			return "grant_top", nil
-		case toks[0].text == "defer" && toks[1].text == "top":
-			return "defer_top", nil
-		case toks[0].text == "defer" && toks[1].text == "leaders":
-			return "defer_leaders", nil
+		if okAll {
+			if res, err := hedgepolicy.TryCheckHedgeRulingRhs(tstrs, marksBind); err == nil && res.Ok {
+				return res.Ruling, nil
+			}
 		}
 	}
 	return "", l.err("expected grant top %s, defer top %s, defer leaders %s, escalate, or deny", marksBind, marksBind, marksBind)
@@ -797,69 +794,90 @@ func (st *actorState) tryParseHedgeCall(l line, bind, raw string) (bool, error) 
 }
 
 func (st *actorState) chargeHedgeCall(l line, h *actorHedge, mult uint64) (int, error) {
-	hiR, totalRounds := bits.Mul64(h.beamRounds, mult)
-	if hiR != 0 {
-		return 0, l.err("hedge round count overflows")
-	}
-	perRoundTickets, cryP := bits.Add64(h.ladder.maxArms, 1, 0)
-	hiT, callTickets := bits.Mul64(totalRounds, perRoundTickets)
-	nextTickets, cryT := bits.Add64(uint64(st.totalTickets), callTickets, 0)
-	if cryP != 0 || hiT != 0 || cryT != 0 || nextTickets > uint64(st.lim.Tickets) {
-		return 0, l.err("total actor tickets exceed %d", st.lim.Tickets)
-	}
-
 	baseRound := st.hedgeTicketOffset[h.ticket]
-	maxRound, cryM := bits.Add64(uint64(baseRound), totalRounds-1, 0)
-	if cryM != 0 {
-		return 0, l.err("hedge round count overflows")
-	}
-	if err := checkHedgeTicketNames(l, h.ticket, maxRound, h.ladder.maxArms); err != nil {
-		return 0, err
-	}
-
-	for _, pool := range h.ladder.pools {
-		nextPool, cryQ := bits.Add64(uint64(st.poolQueued[pool]), h.keep, 0)
-		if cryQ != 0 || nextPool > uint64(st.lim.MailboxDepth) {
-			return 0, l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, pool)
+	var mbFailed bool
+	var mbBadTarget string
+	for _, p := range h.ladder.pools {
+		pq := uint64(st.poolQueued[p])
+		ok, err := hedgepolicy.TryCheckHedgeMailboxAdd(pq, 0, h.keep, uint64(st.lim.MailboxDepth))
+		if err != nil {
+			return 0, l.err("%v", err)
+		}
+		if !ok {
+			mbFailed, mbBadTarget = true, p
+			break
 		}
 		for mem, q := range st.queued {
-			if q > 0 && memberPool(mem) == pool {
-				tot, cryMQ := bits.Add64(nextPool, uint64(q), 0)
-				if cryMQ != 0 || tot > uint64(st.lim.MailboxDepth) {
-					return 0, l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, mem)
+			if q > 0 && memberPool(mem) == p {
+				ok, err := hedgepolicy.TryCheckHedgeMailboxAdd(pq, uint64(q), h.keep, uint64(st.lim.MailboxDepth))
+				if err != nil {
+					return 0, l.err("%v", err)
+				}
+				if !ok {
+					mbFailed, mbBadTarget = true, mem
+					break
 				}
 			}
 		}
+		if mbFailed {
+			break
+		}
 	}
-	jQueued, cryJQ := bits.Add64(uint64(st.queued[h.judgeActor]), h.keep, 0)
-	if cryJQ != 0 || jQueued > uint64(st.lim.MailboxDepth) {
-		return 0, l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, h.judgeActor)
+	res, err := hedgepolicy.TryChargeHedgeCallBounds(hedgepolicy.HedgeChargeReq{
+		BeamRounds:       h.beamRounds,
+		Mult:             mult,
+		MaxArms:          h.ladder.maxArms,
+		Keep:             h.keep,
+		TotalTickets:     uint64(st.totalTickets),
+		LimTickets:       uint64(st.lim.Tickets),
+		BaseRound:        uint64(baseRound),
+		Ticket:           h.ticket,
+		LimMailbox:       uint64(st.lim.MailboxDepth),
+		BodyWork:         h.bodyWork,
+		RecourseWork:     h.recourseWork,
+		TotalWork:        st.totalWork,
+		LimWork:          uint64(st.lim.ExpandedWork),
+		JudgeActor:       h.judgeActor,
+		JudgeQueued:      uint64(st.queued[h.judgeActor]),
+		MailboxFailed:    mbFailed,
+		MailboxBadTarget: mbBadTarget,
+	})
+	if err != nil {
+		return 0, l.err("%v", err)
 	}
-
-	hiW, callWork := bits.Mul64(totalRounds, h.bodyWork)
-	withRec, cryW1 := bits.Add64(callWork, h.recourseWork, 0)
-	nextWork, cryW2 := bits.Add64(st.totalWork, withRec, 0)
-	if hiW != 0 || cryW1 != 0 || cryW2 != 0 || nextWork > uint64(st.lim.ExpandedWork) {
-		return 0, l.err("expanded work exceeds %d instructions", st.lim.ExpandedWork)
+	if !res.Ok {
+		switch res.ErrKind {
+		case 1:
+			return 0, l.err("hedge round count overflows")
+		case 2:
+			return 0, l.err("total actor tickets exceed %d", st.lim.Tickets)
+		case 3, 4:
+			return 0, checkHedgeTicketNames(l, h.ticket, uint64(baseRound)+h.beamRounds*mult-1, h.ladder.maxArms)
+		case 5:
+			return 0, l.err("await a reply before exceeding %d outstanding messages to %s", st.lim.MailboxDepth, res.BadTarget)
+		default:
+			return 0, l.err("expanded work exceeds %d instructions", st.lim.ExpandedWork)
+		}
 	}
-
-	st.totalTickets = int(nextTickets)
-	st.totalWork = nextWork
+	st.totalTickets = int(res.NextTickets)
+	st.totalWork = res.NextWork
 	if st.hedgeTicketOffset == nil {
 		st.hedgeTicketOffset = make(map[string]int)
 	}
-	st.hedgeTicketOffset[h.ticket] = baseRound + int(totalRounds)
+	st.hedgeTicketOffset[h.ticket] = baseRound + int(res.BeamRounds)
 	return baseRound, nil
 }
 
 func checkHedgeTicketNames(l line, ticket string, maxRound, maxArms uint64) error {
-	voiceTicket := fmt.Sprintf("%s__h%d[%d]", ticket, maxRound, maxArms-1)
-	if len(voiceTicket) > 64 {
-		return l.err("hedge ticket name %s exceeds 64 bytes", voiceTicket)
+	code, err := hedgepolicy.TryCheckHedgeTicketLen(ticket, maxRound, maxArms)
+	if err != nil {
+		return l.err("%v", err)
 	}
-	judgeTicket := fmt.Sprintf("%s__hj%d", ticket, maxRound)
-	if len(judgeTicket) > 64 {
-		return l.err("hedge judge ticket name %s exceeds 64 bytes", judgeTicket)
+	switch code {
+	case 1:
+		return l.err("hedge ticket name %s exceeds 64 bytes", fmt.Sprintf("%s__h%d[%d]", ticket, maxRound, maxArms-1))
+	case 2:
+		return l.err("hedge judge ticket name %s exceeds 64 bytes", fmt.Sprintf("%s__hj%d", ticket, maxRound))
 	}
 	return nil
 }

@@ -1,12 +1,12 @@
 package compiler
 
 import (
-	"fmt"
 	"strconv"
-	"strings"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/hedgepolicy"
 )
 
-func emitHedgeFunctions(g *tier1Go, hedges []*actorHedge, needTime *bool) {
+func emitHedgeFunctions(g *tier1Go, hedges []*actorHedge, needTime *bool) error {
 	savedZero := g.zero
 	savedIndent := g.indent
 	defer func() {
@@ -17,178 +17,99 @@ func emitHedgeFunctions(g *tier1Go, hedges []*actorHedge, needTime *bool) {
 		if !h.called {
 			continue
 		}
-		emitOneHedge(g, h, needTime)
+		if err := emitOneHedge(g, h, needTime); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeHedgeParts(g *tier1Go, h *actorHedge, parts []hedgepolicy.HedgeEmitPart) {
+	for _, p := range parts {
+		switch p.Kind {
+		case hedgepolicy.HPartKind_HPText():
+			g.WriteString(p.Text)
+		case hedgepolicy.HPartKind_HPUint():
+			var buf [24]byte
+			g.Write(strconv.AppendUint(buf[:0], p.Num, 10))
+		case hedgepolicy.HPartKind_HPQuote():
+			quoteBuf(&g.Buffer, p.Text)
+		case hedgepolicy.HPartKind_HPRecourseSlot():
+			emitHedgeRecourseOps(g, h)
+		}
 	}
 }
 
-func emitOneHedge(g *tier1Go, h *actorHedge, needTime *bool) {
+func emitOneHedge(g *tier1Go, h *actorHedge, needTime *bool) error {
 	g.needSlices = true
 	g.needStrconv = true
-	if !h.hasRecourse || h.usesRuling {
+	req := hedgepolicy.HedgeEmitReq{
+		Name:             h.name,
+		Param:            h.param,
+		Keep:             h.keep,
+		Depth:            h.depth,
+		WithinNs:         uint64(h.within),
+		Conductor:        h.conductor,
+		Ticket:           h.ticket,
+		JudgeActor:       h.judgeActor,
+		Floor:            h.floor,
+		HasRecourse:      h.hasRecourse,
+		UsesRuling:       h.usesRuling,
+		RecourseErr:      h.recourseErr,
+		RecourseEndsFail: len(h.recourseOps) > 0 && h.recourseOps[len(h.recourseOps)-1].opKind == actorOpFail,
+	}
+	s0, err := hedgepolicy.TryEmitHedgeSection(0, req)
+	if err != nil {
+		return h.line.err("emit hedge %q: %v", h.name, err)
+	}
+	if s0.NeedTime {
+		*needTime = true
+	}
+	if s0.NeedErrors {
 		g.needErrors = true
 	}
-	dur := "0"
-	if h.within > 0 {
-		*needTime = true
-		dur = fmt.Sprintf("time.Duration(%d)", int64(h.within))
-	}
-
 	g.zero = "nil"
-	g.indent = 0
-	g.WriteByte('\n')
-	if h.usesRuling {
-		g.open("func fari_hedge_", h.name, "(s *actor.Script, initArg []uint16, baseRound int, ruling *string, rulingErr *string) ([]uint16, error)")
-	} else {
-		g.open("func fari_hedge_", h.name, "(s *actor.Script, initArg []uint16, baseRound int) ([]uint16, error)")
+	writeHedgeParts(g, h, s0.Parts)
+	for i, pool := range h.ladder.pools {
+		pp, err := hedgepolicy.TryEmitHedgePool(uint64(i), pool)
+		if err != nil {
+			return h.line.err("emit hedge %q pool: %v", h.name, err)
+		}
+		writeHedgeParts(g, h, pp)
 	}
-
-	quotedPools := make([]string, len(h.ladder.pools))
-	for i, p := range h.ladder.pools {
-		quotedPools[i] = strconv.Quote(p)
+	s1, err := hedgepolicy.TryEmitHedgeSection(1, req)
+	if err != nil {
+		return h.line.err("emit hedge %q: %v", h.name, err)
 	}
-	g.linef("ladder := [...]string{%s}", strings.Join(quotedPools, ", "))
-	g.ln("frontier := []actor.HedgeNode{{Tier: 0, Payload: slices.Clone(initArg)}}")
-	g.ln("nextRound := baseRound")
-	g.ln(`lastReason := ""`)
-
-	g.open("for d := 1; d <= ", strconv.FormatUint(h.depth, 10), " && len(frontier) > 0; d++")
-	g.ln("rc := len(frontier)")
-	g.ln("rids := make([]int, rc)")
-	if h.within > 0 {
-		g.linef("levelDeadline := time.Now().Add(%s)", dur)
+	writeHedgeParts(g, h, s1.Parts)
+	cols := h.cols[:]
+	for i, row := range h.rows {
+		cells := make([]hedgepolicy.HedgeMatchCellSpec, len(row.cells))
+		for cIdx, cell := range row.cells {
+			cells[cIdx] = hedgepolicy.HedgeMatchCellSpec{Wild: cell.wild, Op: cell.op, Val: cell.val}
+		}
+		rp, err := hedgepolicy.TryEmitHedgeMatchRow(cols, hedgepolicy.HedgeMatchRowSpec{Cells: cells, Ruling: row.ruling}, uint64(i), uint64(len(h.rows)))
+		if err != nil {
+			return h.line.err("emit hedge %q row %d: %v", h.name, i, err)
+		}
+		writeHedgeParts(g, h, rp)
 	}
-	g.open("for i, node := range frontier")
-	g.ln("rid := nextRound")
-	g.ln("nextRound++")
-	g.ln("rids[i] = rid")
-	g.linef("tkt := %q + strconv.Itoa(rid)", h.ticket+"__h")
-	g.open("if err := s.SendGroupWithParent(", strconv.Quote(h.conductor), `, ladder[node.Tier], tkt, "say", "", node.Payload, node.Parent); err != nil`)
-	g.ln("return nil, err")
-	g.close()
-	g.close()
-
-	g.ln("takesList := make([][]actor.Result, rc)")
-	g.open("for i := range rc")
-	g.linef("tkt := %q + strconv.Itoa(rids[i])", h.ticket+"__h")
-	if h.within > 0 {
-		g.ln("rem := time.Until(levelDeadline)")
-		g.open("if rem <= 0")
-		g.ln("rem = time.Millisecond")
-		g.close()
-		g.ln("tl, err := s.TallyGroup(tkt, rem)")
-	} else {
-		g.ln("tl, err := s.TallyGroup(tkt, 0)")
+	s2, err := hedgepolicy.TryEmitHedgeSection(2, req)
+	if err != nil {
+		return h.line.err("emit hedge %q: %v", h.name, err)
 	}
-	g.open("if err != nil")
-	g.ln("return nil, err")
-	g.close()
-	g.ln("takesList[i] = tl.Takes()")
-	g.close()
+	writeHedgeParts(g, h, s2.Parts)
+	return nil
+}
 
-	g.ln("judgeCalled := make([]bool, rc)")
-	g.ln("judgeErrs := make([]string, rc)")
-	g.open("for i := range rc")
-	g.open("if len(takesList[i]) == 0")
-	g.ln("continue")
-	g.close()
-	g.linef("jIn := actor.BuildHedgeJudgeInput(takesList[i], %d)", h.floor)
-	g.ln("jToks, err := actor.EncodeHedgeJudgeRequest(jIn)")
-	g.open("if err != nil")
-	g.ln("judgeErrs[i] = err.Error()")
-	g.ln("continue")
-	g.close()
-	g.ln("jParent := actor.HedgeJudgeParentDigest(frontier[i].Parent, rids[i], takesList[i])")
-	g.linef("jTkt := %q + strconv.Itoa(rids[i])", h.ticket+"__hj")
-	g.open("if err := s.SendWithParent(", strconv.Quote(h.conductor), ", ", strconv.Quote(h.judgeActor), `, jTkt, "say", "", jToks, jParent); err != nil`)
-	g.ln("return nil, err")
-	g.close()
-	g.ln("judgeCalled[i] = true")
-	g.close()
-
-	g.ln("outcomes := make([]actor.HedgeOutcome, rc)")
-	g.open("for i := range rc")
-	g.ln("var marks actor.HedgeMarks")
-	g.ln("var jRecID, jRecRoot, roundRuling, reason string")
-	g.open("if len(takesList[i]) == 0")
-	g.ln("marks = actor.ZeroHedgeMarks()")
-	g.elseIfOpen(`judgeErrs[i] != ""`)
-	g.ln(`roundRuling = "escalate_caller"`)
-	g.ln("reason = judgeErrs[i]")
-	g.elseIfOpen("judgeCalled[i]")
-	g.linef("jTkt := %q + strconv.Itoa(rids[i])", h.ticket+"__hj")
-	g.ln("jRes, err := s.AwaitResult(jTkt)")
-	g.open("if err != nil")
-	g.open("if s.Context().Err() != nil || !actor.IsHandlerError(err)")
-	g.ln("return nil, err")
-	g.close()
-	g.ln(`roundRuling = "escalate_caller"`)
-	g.ln("reason = err.Error()")
-	g.elseOpen()
-	g.ln("jRecID = jRes.Response.ID")
-	g.ln("jRecRoot = jRes.Response.Root")
-	g.linef("m, merr := actor.EvalHedgeMarks(takesList[i], %d, jRes.Response.Tokens)", h.floor)
-	g.open("if merr != nil")
-	g.ln(`roundRuling = "escalate_caller"`)
-	g.ln("reason = merr.Error()")
-	g.elseOpen()
-	g.ln("marks = m")
-	g.close()
-	g.close()
-	g.close()
-
-	g.open(`if roundRuling == ""`)
-	emitHedgeMatch(g, h.cols, h.rows)
-	g.close()
-
-	g.openNoSpace("outcomes[i] = actor.HedgeOutcome")
-	g.ln("Ruling:           roundRuling,")
-	g.ln("Marks:            marks,")
-	g.ln("RoundID:          rids[i],")
-	g.ln("Tier:             frontier[i].Tier,")
-	g.ln("JudgeReceiptID:   jRecID,")
-	g.ln("JudgeReceiptRoot: jRecRoot,")
-	g.ln("Parent:           frontier[i].Parent,")
-	g.ln("Payload:          frontier[i].Payload,")
-	g.ln("Reason:           reason,")
-	g.close()
-	g.close()
-
-	g.linef("win, next, fallback, reason := actor.ResolveHedgeLevel(outcomes, %d, d, %d, len(ladder))", h.keep, h.depth)
-	g.open("if win != nil")
-	g.ln("return slices.Clone(win.Tokens), nil")
-	g.close()
-	g.open("if fallback != nil")
-	g.ln("return slices.Clone(fallback.Tokens), nil")
-	g.close()
-	g.ln("lastReason = reason")
-	g.ln("frontier = next")
-	g.close()
-
-	if !h.hasRecourse {
-		g.ln("return nil, errors.New(lastReason)")
-		g.close()
-		return
-	}
-
-	g.linef("v_%s := initArg", h.param)
-	g.linef("_ = v_%s", h.param)
+func emitHedgeRecourseOps(g *tier1Go, h *actorHedge) {
+	g.indent = 1
 	prevReps := map[string]goRep{}
 	prevHad := map[string]bool{}
-	setRep := func(name string, rep goRep) {
-		prevReps[name], prevHad[name] = g.varReps[name]
-		g.varReps[name] = rep
-	}
 	if h.recourseErr != "" {
 		ev := "v_" + h.recourseErr
-		g.linef("%s := lastReason", ev)
-		g.linef("_ = %s", ev)
-		setRep(ev, repString)
-	} else {
-		g.ln("_ = lastReason")
-	}
-	if h.usesRuling {
-		g.ln("var recVal []uint16")
-		g.ln("recHasVal := false")
+		prevReps[ev], prevHad[ev] = g.varReps[ev]
+		g.varReps[ev] = repString
 	}
 	lookup := func(name string) string { return "v_" + name }
 	for _, op := range h.recourseOps {
@@ -219,58 +140,7 @@ func emitOneHedge(g *tier1Go, h *actorHedge, needTime *bool) {
 			delete(g.varReps, k)
 		}
 	}
-	if h.usesRuling {
-		g.open(`if *rulingErr != ""`)
-		g.ln("return nil, errors.New(*rulingErr)")
-		g.close()
-		g.open("if recHasVal")
-		g.ln("return recVal, nil")
-		g.close()
-	}
-	if len(h.recourseOps) == 0 || h.recourseOps[len(h.recourseOps)-1].opKind != actorOpFail {
-		g.ln("return []uint16{}, nil")
-	}
-	g.close()
-}
-
-func emitHedgeMatch(g *tier1Go, cols [4]string, rows []hedgeMatchRow) {
-	if len(rows) == 1 {
-		g.linef("roundRuling = %q", rows[0].ruling)
-		return
-	}
-	metricCall := func(m string) string {
-		switch m {
-		case "survivors":
-			return "marks.Survivors()"
-		case "nobody":
-			return "marks.Nobody()"
-		case "done":
-			return "marks.Done()"
-		default:
-			return "marks.Lead()"
-		}
-	}
-	for i, row := range rows {
-		if i == len(rows)-1 {
-			g.elseOpen()
-		} else {
-			var conds []string
-			for cIdx, cell := range row.cells {
-				if cell.wild {
-					continue
-				}
-				conds = append(conds, fmt.Sprintf("%s %s %d", metricCall(cols[cIdx]), cell.op, cell.val))
-			}
-			expr := strings.Join(conds, " && ")
-			if i == 0 {
-				g.open("if ", expr)
-			} else {
-				g.elseIfOpen(expr)
-			}
-		}
-		g.linef("roundRuling = %q", row.ruling)
-	}
-	g.close()
+	g.indent = 0
 }
 
 func emitActorRuling(g *tier1Go, lineNum int, r *actorRuling, rulingVar, rulingErrVar string, inRecourse bool, lookup func(string) string) {

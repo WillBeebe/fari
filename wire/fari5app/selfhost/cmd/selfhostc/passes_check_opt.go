@@ -8,6 +8,7 @@ import (
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 	"github.com/WillBeebe/fari/wire/fari5app/selfhost"
+	"github.com/WillBeebe/fari/wire/fari5app/selfhost/gen/ircheckpolicy"
 	"github.com/WillBeebe/fari/wire/fari5app/selfhost/gen/loweropt"
 	"github.com/WillBeebe/fari/wire/fari5app/selfhost/gen/typeeffectcheck"
 )
@@ -59,48 +60,26 @@ func runPass3TypeEffect(prog *ir.Program, sum *selfhost.PassAuditSummary) (bool,
 }
 
 func checkProgramCheckpointSerializability(prog *ir.Program) (bool, error) {
-	checkType := func(t *ir.Type) (bool, error) {
-		return isTypeTreeSerializable(prog, t, map[string]bool{})
-	}
+	seen := map[string]bool{}
+	var roots []*ir.Type
 	if prog.StateMachine != nil {
 		sm := prog.StateMachine
-		for _, t := range []*ir.Type{sm.StateType, sm.Checkpoint.StateType, sm.Checkpoint.EventType} {
-			if t == nil {
-				continue
-			}
-			ok, err := checkType(t)
-			if err != nil || !ok {
-				return false, err
-			}
-		}
+		roots = append(roots, sm.StateType, sm.Checkpoint.StateType, sm.Checkpoint.EventType)
 	}
 	for _, a := range prog.Actors {
-		if a.StateType == nil {
-			continue
-		}
-		ok, err := checkType(a.StateType)
-		if err != nil || !ok {
-			return false, err
-		}
+		roots = append(roots, a.StateType)
 	}
 	for _, wf := range prog.Workflows {
-		if wf.Checkpoint.StateType == nil {
-			continue
-		}
-		ok, err := checkType(wf.Checkpoint.StateType)
-		if err != nil || !ok {
-			return false, err
-		}
+		roots = append(roots, wf.Checkpoint.StateType)
 	}
 	for _, st := range prog.Stores {
 		for _, ent := range st.Entities {
-			if ent.ValueType == nil {
-				continue
-			}
-			ok, err := checkType(ent.ValueType)
-			if err != nil || !ok {
-				return false, err
-			}
+			roots = append(roots, ent.ValueType)
+		}
+	}
+	for _, t := range roots {
+		if ok, err := isTypeTreeSerializable(prog, t, seen); err != nil || !ok {
+			return false, err
 		}
 	}
 	return true, nil
@@ -131,30 +110,28 @@ func isTypeTreeSerializable(prog *ir.Program, t *ir.Type, seen map[string]bool) 
 	if !ok {
 		return false, nil
 	}
-	for _, sub := range []*ir.Type{t.Elem, t.Key, t.Err, t.Priority} {
-		if sub != nil {
-			subOK, err := isTypeTreeSerializable(prog, sub, seen)
-			if err != nil || !subOK {
+	checkAll := func(ts []*ir.Type) (bool, error) {
+		for _, sub := range ts {
+			if subOK, err := isTypeTreeSerializable(prog, sub, seen); err != nil || !subOK {
 				return false, err
 			}
 		}
+		return true, nil
 	}
-	for _, el := range t.Elems {
-		subOK, err := isTypeTreeSerializable(prog, el, seen)
-		if err != nil || !subOK {
-			return false, err
-		}
+	if ok, err := checkAll([]*ir.Type{t.Elem, t.Key, t.Err, t.Priority}); err != nil || !ok {
+		return false, err
+	}
+	if ok, err := checkAll(t.Elems); err != nil || !ok {
+		return false, err
 	}
 	for _, f := range t.Fields {
-		subOK, err := isTypeTreeSerializable(prog, f.Type, seen)
-		if err != nil || !subOK {
+		if subOK, err := isTypeTreeSerializable(prog, f.Type, seen); err != nil || !subOK {
 			return false, err
 		}
 	}
 	for _, v := range t.Variants {
 		for _, f := range v.Fields {
-			subOK, err := isTypeTreeSerializable(prog, f.Type, seen)
-			if err != nil || !subOK {
+			if subOK, err := isTypeTreeSerializable(prog, f.Type, seen); err != nil || !subOK {
 				return false, err
 			}
 		}
@@ -278,34 +255,41 @@ func foldExprTreeWithLowerOpt(e *ir.Expr) (uint64, error) {
 		folded += n
 	}
 
-	if e.Kind == ir.ExprBinary && e.Type != nil && e.Type.Kind == ir.TypeInt64 &&
-		e.Left != nil && e.Right != nil &&
-		e.Left.Kind == ir.ExprConst && e.Right.Kind == ir.ExprConst &&
-		e.Left.ConstKind == ir.ConstInt && e.Right.ConstKind == ir.ConstInt &&
-		(e.Left.Type == nil || e.Left.Type.Kind == ir.TypeInt64) &&
-		(e.Right.Type == nil || e.Right.Type.Kind == ir.TypeInt64) {
-		op := loweropt.MapOptBinOp(string(e.BinOp))
-		if loweropt.IsFoldableBinOp(op) {
-			res, err := loweropt.TryFoldConstInst(loweropt.IrInst{
-				Id:   1,
-				Op:   op,
-				Lhs:  e.Left.IntVal,
-				Rhs:  e.Right.IntVal,
-				Live: true,
-				Cost: 3,
-			})
-			if err != nil {
-				return 0, fmt.Errorf("selfhost lower_opt FoldConstInst trapped: %w", err)
-			}
-			if res.Op.Tag == loweropt.IrOpKind_IrConst().Tag {
-				e.Kind = ir.ExprConst
-				e.ConstKind = ir.ConstInt
-				e.IntVal = res.Lhs
-				e.BinOp = ""
-				e.Left = nil
-				e.Right = nil
-				e.Overflow = ""
-				folded++
+	typeKindName := func(t *ir.Type) string {
+		if t == nil {
+			return ""
+		}
+		return string(t.Kind)
+	}
+	if e.Left != nil && e.Right != nil {
+		cand, err := ircheckpolicy.TryIsFoldableBinaryCandidate(string(e.Kind), typeKindName(e.Type), string(e.Left.Kind), string(e.Right.Kind), string(e.Left.ConstKind), string(e.Right.ConstKind), typeKindName(e.Left.Type), typeKindName(e.Right.Type))
+		if err != nil {
+			return 0, err
+		}
+		if cand {
+			op := loweropt.MapOptBinOp(string(e.BinOp))
+			if loweropt.IsFoldableBinOp(op) {
+				res, err := loweropt.TryFoldConstInst(loweropt.IrInst{
+					Id:   1,
+					Op:   op,
+					Lhs:  e.Left.IntVal,
+					Rhs:  e.Right.IntVal,
+					Live: true,
+					Cost: 3,
+				})
+				if err != nil {
+					return 0, fmt.Errorf("selfhost lower_opt FoldConstInst trapped: %w", err)
+				}
+				if res.Op.Tag == loweropt.IrOpKind_IrConst().Tag {
+					e.Kind = ir.ExprConst
+					e.ConstKind = ir.ConstInt
+					e.IntVal = res.Lhs
+					e.BinOp = ""
+					e.Left = nil
+					e.Right = nil
+					e.Overflow = ""
+					folded++
+				}
 			}
 		}
 	}
@@ -402,28 +386,35 @@ func (w *scopeEmitter) setErr(err error) {
 
 func selfhostClampUTF8(s string, maxBytes int) string {
 	s = strings.ToValidUTF8(s, "!")
-	if len(s) <= maxBytes {
+	in := s
+	if len(in) > 256 {
+		in = in[:256]
+	}
+	if n, err := ircheckpolicy.TryClampUtf8Len(in, uint64(maxBytes)); err == nil && int(n) <= len(s) {
+		return s[:n]
+	}
+	if maxBytes >= len(s) {
 		return s
 	}
-	i := maxBytes
-	for i > 0 && !utf8.RuneStart(s[i]) {
-		i--
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
 	}
-	return s[:i]
+	return s[:maxBytes]
 }
 
 func (w *scopeEmitter) allocSymName(name string) string {
 	w.nextSymID++
 	suffix := fmt.Sprintf("#%d", w.nextSymID)
 	clean := strings.ToValidUTF8(name, "!")
-	if len(clean)+len(suffix) <= 64 {
+	sp, err := ircheckpolicy.TryPlanAllocSymName(uint64(len(clean)), w.nextSymID)
+	if err != nil {
+		w.setErr(err)
+		return "s" + suffix
+	}
+	if sp.Direct {
 		return clean + suffix
 	}
-	prefixLen := 64 - 16 - len(suffix)
-	if prefixLen < 1 {
-		prefixLen = 1
-	}
-	prefix := selfhostClampUTF8(clean, prefixLen)
+	prefix := selfhostClampUTF8(clean, int(sp.PrefixMax))
 	if prefix == "" {
 		prefix = "s"
 	}
@@ -467,23 +458,25 @@ func (w *scopeEmitter) recordReqEffect(ef typeeffectcheck.EffKind) {
 }
 
 func (w *scopeEmitter) bind(name string, tag typeeffectcheck.TypeTag, bound uint64) {
-	if name == "" || name == "_" {
+	bd, err := ircheckpolicy.TryDecideBindSym(name == "" || name == "_", isTrackedTag(tag), int64(w.unframedDepth), tag.Tag, bound)
+	if err != nil {
+		w.setErr(err)
 		return
 	}
-	tracked := isTrackedTag(tag)
-	if tracked {
-		if w.unframedDepth > 0 {
-			w.setErr(fmt.Errorf("selfhost type_effect_check cannot bind tracked variable %q inside unframed branch", name))
-			return
-		}
+	switch bd.Action {
+	case 0:
+		return
+	case 1:
+		w.setErr(fmt.Errorf("selfhost type_effect_check cannot bind tracked variable %q inside unframed branch", name))
+		return
+	}
+	if bd.Tracked {
 		w.hasTracked = true
 	}
 	norm := w.allocSymName(name)
-	critical := tracked || ((tag.Tag == "TySeq" || tag.Tag == "TyMap") && bound == 0)
-	if w.emit(typeeffectcheck.BindingOp_BindSym(norm, tag, bound), critical) {
-		w.syms[name] = symMeta{symName: norm, tag: tag, bound: bound, tracked: tracked}
-	} else if !critical {
-		// Shadow any outer binding with a capacity-skipped sentinel so later uses cannot alias outer tracked vars.
+	if w.emit(typeeffectcheck.BindingOp_BindSym(norm, tag, bound), bd.Critical) {
+		w.syms[name] = symMeta{symName: norm, tag: tag, bound: bound, tracked: bd.Tracked}
+	} else if !bd.Critical {
 		w.syms[name] = symMeta{tag: tag, bound: bound, skipped: true}
 	}
 }
@@ -530,11 +523,16 @@ func (w *scopeEmitter) emitBranches(runArms []func()) {
 	if len(runArms) == 0 || w.err != nil {
 		return
 	}
-	useFrame := w.branchDepth < 4 && len(w.ops)+len(runArms)+1 < maxScopeOps && (w.hasTracked || len(w.ops) < 88)
-	if !useFrame && w.hasTracked {
+	dec, err := ircheckpolicy.TryCheckBranchFrameDecision(int64(w.branchDepth), uint64(len(w.ops)), uint64(len(runArms)), w.hasTracked)
+	if err != nil {
+		w.setErr(err)
+		return
+	}
+	if dec == 2 {
 		w.setErr(fmt.Errorf("selfhost type_effect_check cannot unframe branch with tracked linear/affine bindings (depth=%d ops=%d)", w.branchDepth, len(w.ops)))
 		return
 	}
+	useFrame := dec == 0
 	saved := maps.Clone(w.syms)
 	if useFrame {
 		w.branchDepth++
@@ -625,31 +623,32 @@ func (w *scopeEmitter) emitNodeEffects(e *ir.Expr) {
 		w.recordReqEffect(ef)
 		w.emit(typeeffectcheck.BindingOp_PerformEff(ef), true)
 	}
-	switch e.Kind {
-	case ir.ExprPerform:
+	if e.Kind == ir.ExprPerform {
 		perform(mapProgEffect(w.prog, e.Effect))
-	case ir.ExprCancel, ir.ExprReconcile, ir.ExprSelect, ir.ExprRace, ir.ExprJoin, ir.ExprQuorum:
-		perform(typeeffectcheck.EffKind_EffAwait())
-	case ir.ExprCheckpoint, ir.ExprRestore:
-		perform(typeeffectcheck.EffKind_EffCheckpoint())
-	case ir.ExprSpawn:
-		perform(typeeffectcheck.EffKind_EffSpawn())
-	case ir.ExprSend:
-		perform(typeeffectcheck.EffKind_EffSend())
-	case ir.ExprAsk:
-		perform(typeeffectcheck.EffKind_EffSend())
-		perform(typeeffectcheck.EffKind_EffAwait())
-	case ir.ExprDeadline:
-		perform(typeeffectcheck.EffKind_EffClock())
-	case ir.ExprCompensate:
-		perform(typeeffectcheck.EffKind_EffCompensate())
-	case ir.ExprCall:
+		return
+	}
+	if e.Kind == ir.ExprCall {
 		if callee := w.prog.LookupFunc(e.Name); callee != nil {
 			for _, ef := range callee.Effects {
 				perform(mapProgEffect(w.prog, ef))
 			}
 		}
+		return
 	}
+	eff, err := ircheckpolicy.TryEffectForExprKind(string(e.Kind))
+	if err != nil {
+		w.setErr(err)
+		return
+	}
+	if !eff.F0 {
+		return
+	}
+	if eff.F1 == "ask" {
+		perform(typeeffectcheck.EffKind_EffSend())
+		perform(typeeffectcheck.EffKind_EffAwait())
+		return
+	}
+	perform(mapEffKind(ir.EffectKind(eff.F1)))
 }
 
 func (w *scopeEmitter) checkBinaryExpr(e *ir.Expr) {

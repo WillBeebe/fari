@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/goemitpolicy"
 )
 
 func extractRefrains(ir []*instruction) []*refrainDecl {
@@ -572,13 +573,12 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, specs []*refSpec) error {
 			varVars[pn] = gv
 		}
 		out.WriteByte('\n')
-		rg.open("func ", sp.fnName, "(", strings.Join(params, ", "), ") (", goTypeStr(sp.retRep), ", error)")
+		rg.writeParts(goemitpolicy.EmitGoRefFn(0, 0), sp.fnName, strings.Join(params, ", "), goTypeStr(sp.retRep))
+		rg.indent++
 		rg.traceStep(d.line.num)
 		if d.recursive {
 			rg.needErrors = true
-			rg.open("if depth > ", strconv.Itoa(d.depth))
-			rg.ln("return ", zeroLiteral(sp.retRep), ", errors.New(", strconv.Quote(fmt.Sprintf("refrain %s exceeded depth %d", d.name, d.depth)), ")")
-			rg.close()
+			rg.writeParts(goemitpolicy.EmitGoRefFn(1, int64(d.depth)), zeroLiteral(sp.retRep), fmt.Sprintf("refrain %s exceeded depth %d", d.name, d.depth))
 		}
 		sc := &stmtCtx{
 			g:         rg,
@@ -610,9 +610,7 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, specs []*refSpec) error {
 			}
 			if used {
 				rg.needErrors = true
-				rg.open("if !", ok)
-				rg.ln("return ", zeroLiteral(sp.retRep), ", errors.New(", strconv.Quote(noRetErr), ")")
-				rg.close()
+				rg.writeParts(goemitpolicy.EmitGoRefFn(2, 0), ok, zeroLiteral(sp.retRep), noRetErr)
 				sc.varVars = maps.Clone(entryVars)
 				clear(sc.constVals)
 				maps.Copy(sc.constVals, entryConst)
@@ -625,11 +623,11 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, specs []*refSpec) error {
 				}
 				if !goTerminatesConst(d.recourse.body, false, rg, sc.constVals) {
 					rg.needErrors = true
-					rg.ln("return ", zeroLiteral(sp.retRep), ", errors.New(", strconv.Quote(noRetErr), ")")
+					rg.writeParts(goemitpolicy.EmitGoRefFn(3, 0), zeroLiteral(sp.retRep), noRetErr)
 				}
 			} else if !goTerminatesConst(d.body, false, rg, sc.constVals) {
 				rg.needErrors = true
-				rg.ln("return ", zeroLiteral(sp.retRep), ", errors.New(", strconv.Quote(noRetErr), ")")
+				rg.writeParts(goemitpolicy.EmitGoRefFn(3, 0), zeroLiteral(sp.retRep), noRetErr)
 			}
 		} else {
 			if err := sc.emitSeq(d.body); err != nil {
@@ -637,7 +635,7 @@ func emitRefrains(sharedG *tier1Go, out *bytes.Buffer, specs []*refSpec) error {
 			}
 			if !goTerminatesConst(d.body, false, rg, sc.constVals) {
 				rg.needErrors = true
-				rg.ln("return ", zeroLiteral(sp.retRep), ", errors.New(", strconv.Quote(noRetErr), ")")
+				rg.writeParts(goemitpolicy.EmitGoRefFn(3, 0), zeroLiteral(sp.retRep), noRetErr)
 			}
 		}
 		rg.close()

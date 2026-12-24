@@ -5,105 +5,79 @@ package compiler
 import (
 	"maps"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/foldpolicy"
 )
+
+func matchCellKindCode(k cellKind) uint8 {
+	switch k {
+	case cellEmpty:
+		return 1
+	case cellCmp:
+		return 2
+	case cellBetween:
+		return 3
+	case cellSet:
+		return 4
+	default:
+		return 0
+	}
+}
 
 func (g *tier1Go) foldCell(col *expr, colRep goRep, cell matchCell, lookup func(string) string, constVals map[string]*expr) (folded matchCell, alwaysTrue, alwaysFalse bool) {
 	folded = cell
-	switch cell.kind {
-	case cellWild:
+	if cell.kind == cellWild {
 		return cell, true, false
-	case cellEmpty:
-		if col != nil {
-			if k, emp := isLitEmpty(col); k {
-				res := emp != cell.neg
-				return cell, res, !res
-			}
-		}
-		if (colRep == repUint64 || colRep == repBool) && (col == nil || g.isPureExpr(col, lookup, constVals)) {
-			res := false != cell.neg
-			return cell, res, !res
-		}
-		return cell, false, false
-	case cellCmp:
+	}
+	colHasLit, colLitEmpty := false, false
+	if cell.kind == cellEmpty && col != nil {
+		colHasLit, colLitEmpty = isLitEmpty(col)
+	}
+	litCmpKnown, litCmpVal, rhsNumLit, rhsNum := false, false, false, uint64(0)
+	if cell.kind == cellCmp {
 		fr := g.foldExpr(cell.right, constVals)
 		if fr != cell.right {
 			folded.right = fr
 		}
 		if col != nil {
-			if k, v := evalLitCmp(cell.op, col, fr); k {
-				res := v != cell.neg
-				return folded, res, !res
-			}
+			litCmpKnown, litCmpVal = evalLitCmp(cell.op, col, fr)
 		}
-		if colRep == repUint64 && fr.kind == exprLit && fr.isNum && (col == nil || g.isPureExpr(col, lookup, constVals)) {
-			if fr.numVal == 0 {
-				if cell.op == ">=" {
-					res := true != cell.neg
-					return folded, res, !res
-				}
-				if cell.op == "<" {
-					res := false != cell.neg
-					return folded, res, !res
-				}
-			}
-			if fr.numVal == ^uint64(0) {
-				if cell.op == "<=" {
-					res := true != cell.neg
-					return folded, res, !res
-				}
-				if cell.op == ">" {
-					res := false != cell.neg
-					return folded, res, !res
-				}
-			}
-		}
-		return folded, false, false
-	case cellBetween:
-		flo := g.foldExpr(cell.lo, constVals)
-		fhi := g.foldExpr(cell.hi, constVals)
+		rhsNumLit = fr.kind == exprLit && fr.isNum
+		rhsNum = fr.numVal
+	}
+	betKnown, betVal := false, false
+	if cell.kind == cellBetween {
+		flo, fhi := g.foldExpr(cell.lo, constVals), g.foldExpr(cell.hi, constVals)
 		if flo != cell.lo || fhi != cell.hi {
 			folded.lo, folded.hi = flo, fhi
 		}
 		if col != nil && col.kind == exprLit && col.isNum && flo.kind == exprLit && flo.isNum && fhi.kind == exprLit && fhi.isNum && flo.numVal <= fhi.numVal {
-			v := col.numVal >= flo.numVal && col.numVal <= fhi.numVal
-			res := v != cell.neg
-			return folded, res, !res
+			betKnown, betVal = true, col.numVal >= flo.numVal && col.numVal <= fhi.numVal
 		}
-		return folded, false, false
-	case cellSet:
-		if col != nil && col.kind == exprLit && col.isStr {
-			v := evalSetStr(cell.op, col.strVal, g.sets[cell.setName].members)
-			res := v != cell.neg
-			return folded, res, !res
-		}
-		return folded, false, false
 	}
-	return folded, false, false
+	setKnown, setVal := false, false
+	if cell.kind == cellSet && col != nil && col.kind == exprLit && col.isStr {
+		if sv, err := evalSetStr(cell.op, col.strVal, g.sets[cell.setName].members); err == nil {
+			setKnown, setVal = true, sv
+		}
+	}
+	colPure := col == nil || g.isPureExpr(col, lookup, constVals)
+	res := foldpolicy.EvalMatchCell(matchCellKindCode(cell.kind), cell.neg, cmpOpPolicy(cell.op), repToPolicy(colRep), colPure, colHasLit, colLitEmpty, litCmpKnown, litCmpVal, rhsNumLit, rhsNum, betKnown, betVal, setKnown, setVal)
+	return folded, res.F0, res.F1
 }
 
 func (g *tier1Go) cellIsFallible(colRep goRep, cell matchCell, lookup func(string) string, constVals map[string]*expr) bool {
-	switch cell.kind {
-	case cellWild, cellEmpty:
-		return false
-	case cellCmp:
-		if cell.op == "==" || cell.op == "!=" {
-			return cell.right != nil && !g.isPureExpr(cell.right, lookup, constVals)
-		}
-		return colRep != repUint64 || (cell.right != nil && !g.isPureExpr(cell.right, lookup, constVals))
-	case cellBetween:
-		if colRep != repUint64 {
-			return true
-		}
-		loLit := cell.lo != nil && cell.lo.kind == exprLit && cell.lo.isNum
-		hiLit := cell.hi != nil && cell.hi.kind == exprLit && cell.hi.isNum
-		if loLit && hiLit && cell.lo.numVal <= cell.hi.numVal {
-			return false
-		}
-		return true
-	case cellSet:
-		return colRep != repString
+	rhsPure := cell.right == nil || g.isPureExpr(cell.right, lookup, constVals)
+	loLit := cell.lo != nil && cell.lo.kind == exprLit && cell.lo.isNum
+	hiLit := cell.hi != nil && cell.hi.kind == exprLit && cell.hi.isNum
+	var loNum, hiNum uint64
+	if loLit {
+		loNum = cell.lo.numVal
 	}
-	return false
+	if hiLit {
+		hiNum = cell.hi.numVal
+	}
+	return foldpolicy.MatchCellFallible(matchCellKindCode(cell.kind), repToPolicy(colRep), cmpOpPolicy(cell.op), rhsPure, loLit, loNum, hiLit, hiNum)
 }
 
 func (g *tier1Go) prepareMatch(cols []*expr, rows []matchRow, lookup func(string) string, constVals map[string]*expr) ([]goVal, []matchRow, bool) {
@@ -295,6 +269,75 @@ func (g *tier1Go) matchBindRep(rows []matchRow, rec *matchRow, constVals map[str
 	return rep
 }
 
+func (g *tier1Go) emitMatchBindRowBody(row matchRow, res string, resRep goRep, constVals map[string]*expr, lookup func(string) string) {
+	if row.failExpr != nil {
+		g.emitFail(g.foldExpr(row.failExpr, constVals), lookup)
+		return
+	}
+	fv := g.foldExpr(row.valExpr, constVals)
+	g.ln(res, " = ", g.emitValAs(fv, resRep, lookup))
+}
+
+func (g *tier1Go) emitMatchRows(cols []*expr, rows []matchRow, constVals map[string]*expr, lookup func(string) string, skipRestWild bool, traceWild bool, bodyFn func(matchRow) error) error {
+	colVals, liveRows, needsDone := g.prepareMatch(cols, rows, lookup, constVals)
+	if !needsDone {
+		opened := false
+		for idx, row := range liveRows {
+			guard, allWild := g.emitRowGuardInline(colVals, row.cells, lookup)
+			if skipRestWild && allWild && row.stmt != nil && row.stmt.op == "rest" {
+				if opened {
+					g.close()
+				}
+				break
+			}
+			if allWild {
+				if opened {
+					g.elseOpen()
+				}
+				if traceWild {
+					g.traceStep(row.line.num)
+				}
+			} else if !opened {
+				g.openIf(g.traceTest(row.line.num, guard))
+				opened = true
+			} else {
+				g.elseIfOpen(g.traceTest(row.line.num, guard))
+			}
+			if err := bodyFn(row); err != nil {
+				return err
+			}
+			if allWild || idx == len(liveRows)-1 {
+				if opened {
+					g.close()
+				}
+				break
+			}
+		}
+		return nil
+	}
+	done := g.fresh("md")
+	g.ln(done, " := false")
+	for _, row := range liveRows {
+		g.open("if !", done)
+		okVar, allWild := g.emitRowGuardDone(colVals, row.cells, lookup)
+		if !allWild {
+			g.open("if ", g.traceTest(row.line.num, okVar))
+		} else if traceWild {
+			g.traceStep(row.line.num)
+		}
+		g.ln(done, " = true")
+		if err := bodyFn(row); err != nil {
+			return err
+		}
+		if !allWild {
+			g.close()
+		}
+		g.close()
+	}
+	g.ln("_ = ", done)
+	return nil
+}
+
 func (g *tier1Go) emitMatchBind(i *instruction, varVars *map[string]string, constVals map[string]*expr, lookup func(string) string) {
 	rows, rec := splitMatchRecourse(i.matchRows)
 	resRep := g.matchBindRep(rows, rec, constVals, lookup)
@@ -303,88 +346,28 @@ func (g *tier1Go) emitMatchBind(i *instruction, varVars *map[string]string, cons
 	g.varReps[res] = resRep
 	g.ln("var ", res, " ", goTypeStr(resRep))
 
-	emitBody := func() {
-		colVals, liveRows, needsDone := g.prepareMatch(i.matchCols, rows, lookup, constVals)
-		if !needsDone {
-			opened := false
-			for idx, row := range liveRows {
-				guard, allWild := g.emitRowGuardInline(colVals, row.cells, lookup)
-				if allWild {
-					if opened {
-						g.elseOpen()
-					}
-					g.traceStep(row.line.num)
-				} else if !opened {
-					g.openIf(g.traceTest(row.line.num, guard))
-					opened = true
-				} else {
-					g.elseIfOpen(g.traceTest(row.line.num, guard))
-				}
-				if row.failExpr != nil {
-					g.emitFail(g.foldExpr(row.failExpr, constVals), lookup)
-				} else {
-					fv := g.foldExpr(row.valExpr, constVals)
-					g.ln(res, " = ", g.emitValAs(fv, resRep, lookup))
-				}
-				if allWild || idx == len(liveRows)-1 {
-					if opened {
-						g.close()
-					}
-					break
-				}
-			}
-			return
-		}
-		done := g.fresh("md")
-		g.ln(done, " := false")
-		for _, row := range liveRows {
-			g.open("if !", done)
-			okVar, allWild := g.emitRowGuardDone(colVals, row.cells, lookup)
-			if !allWild {
-				g.open("if ", g.traceTest(row.line.num, okVar))
-			} else {
-				g.traceStep(row.line.num)
-			}
-			g.ln(done, " = true")
-			if row.failExpr != nil {
-				g.emitFail(g.foldExpr(row.failExpr, constVals), lookup)
-			} else {
-				fv := g.foldExpr(row.valExpr, constVals)
-				g.ln(res, " = ", g.emitValAs(fv, resRep, lookup))
-			}
-			if !allWild {
-				g.close()
-			}
-			g.close()
-		}
-		g.ln("_ = ", done)
+	emitBody := func() error {
+		return g.emitMatchRows(i.matchCols, rows, constVals, lookup, false, true, func(row matchRow) error {
+			g.emitMatchBindRowBody(row, res, resRep, constVals, lookup)
+			return nil
+		})
 	}
-
 	if rec == nil {
-		emitBody()
+		_ = emitBody()
 		g.ln("_ = ", res)
 		(*varVars)[i.name] = res
 		return
 	}
-	cm, ok, _, used, _ := g.emitCatchGoto(func() error {
-		emitBody()
-		return nil
-	})
+	cm, ok, _, used, _ := g.emitCatchGoto(emitBody)
 	if used {
 		g.open("if ", ok)
-		saved := maps.Clone(*varVars)
-		savedConst := maps.Clone(constVals)
+		saved, savedConst := maps.Clone(*varVars), maps.Clone(constVals)
 		g.traceStep(rec.line.num)
 		g.emitBindErrVar(rec.errVar, cm, *varVars)
 		if rec.errVar != "" {
 			delete(constVals, rec.errVar)
 		}
-		if rec.failExpr != nil {
-			g.emitFail(g.foldExpr(rec.failExpr, constVals), lookup)
-		} else {
-			fv := g.foldExpr(rec.valExpr, constVals)
-			g.ln(res, " = ", g.emitValAs(fv, resRep, lookup))
-		}
+		g.emitMatchBindRowBody(*rec, res, resRep, constVals, lookup)
 		*varVars = saved
 		clear(constVals)
 		maps.Copy(constVals, savedConst)
@@ -397,68 +380,14 @@ func (g *tier1Go) emitMatchBind(i *instruction, varVars *map[string]string, cons
 func (g *tier1Go) emitMatchStmt(i *instruction, varVars *map[string]string, constVals map[string]*expr, lookup func(string) string, emitOne func(*instruction) error, emitSeq func([]*instruction) error) error {
 	rows, rec := splitMatchRecourse(i.matchRows)
 	emitBody := func() error {
-		colVals, liveRows, needsDone := g.prepareMatch(i.matchCols, rows, lookup, constVals)
-		if !needsDone {
-			opened := false
-			for idx, row := range liveRows {
-				guard, allWild := g.emitRowGuardInline(colVals, row.cells, lookup)
-				if allWild && row.stmt != nil && row.stmt.op == "rest" {
-					if opened {
-						g.close()
-					}
-					break
-				}
-				if allWild {
-					if opened {
-						g.elseOpen()
-					}
-				} else if !opened {
-					g.openIf(g.traceTest(row.line.num, guard))
-					opened = true
-				} else {
-					g.elseIfOpen(g.traceTest(row.line.num, guard))
-				}
-				saved := maps.Clone(*varVars)
-				savedConst := maps.Clone(constVals)
-				if err := emitOne(row.stmt); err != nil {
-					return err
-				}
-				*varVars = saved
-				clear(constVals)
-				maps.Copy(constVals, savedConst)
-				if allWild || idx == len(liveRows)-1 {
-					if opened {
-						g.close()
-					}
-					break
-				}
-			}
-			return nil
-		}
-		done := g.fresh("md")
-		g.ln(done, " := false")
-		for _, row := range liveRows {
-			g.open("if !", done)
-			okVar, allWild := g.emitRowGuardDone(colVals, row.cells, lookup)
-			if !allWild {
-				g.open("if ", g.traceTest(row.line.num, okVar))
-			}
-			g.ln(done, " = true")
-			saved := maps.Clone(*varVars)
-			savedConst := maps.Clone(constVals)
-			if err := emitOne(row.stmt); err != nil {
-				return err
-			}
+		return g.emitMatchRows(i.matchCols, rows, constVals, lookup, true, false, func(row matchRow) error {
+			saved, savedConst := maps.Clone(*varVars), maps.Clone(constVals)
+			err := emitOne(row.stmt)
 			*varVars = saved
 			clear(constVals)
 			maps.Copy(constVals, savedConst)
-			if !allWild {
-				g.close()
-			}
-			g.close()
-		}
-		g.ln("_ = ", done)
-		return nil
+			return err
+		})
 	}
 	if rec == nil {
 		return emitBody()
@@ -469,8 +398,7 @@ func (g *tier1Go) emitMatchStmt(i *instruction, varVars *map[string]string, cons
 	}
 	if used {
 		g.open("if ", ok)
-		saved := maps.Clone(*varVars)
-		savedConst := maps.Clone(constVals)
+		saved, savedConst := maps.Clone(*varVars), maps.Clone(constVals)
 		g.emitBindErrVar(rec.errVar, cm, *varVars)
 		if rec.errVar != "" {
 			delete(constVals, rec.errVar)

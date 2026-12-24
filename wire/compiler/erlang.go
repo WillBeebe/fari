@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/actorpolicy"
 	"github.com/WillBeebe/fari/wire/fari5"
 )
 
@@ -38,31 +39,19 @@ func CompileErlang(src []byte, module string) ([]byte, error) {
 		return nil, fmt.Errorf("erlang supports local actors with source-defined handlers only")
 	}
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "-module('%s').\n", module)
-	out.WriteString(`-behaviour(gen_server).
--export([run/0, init/1, handle_call/3, handle_cast/2]).
-
-init(Role) -> {ok, {Role, #{}}}.
-handle_call({send, To, Kind, [_|_] = Word}, Ticket, State) ->
-    gen_server:cast(To, {deliver, self(), Ticket, Kind, Word}),
-    {noreply, State};
-handle_call(_, _, State) -> {reply, {error, invalid_request}, State}.
-
-handle_cast({deliver, Sender, Ticket, Kind, Word}, {Role, History}) ->
-    Reply = react(Role, Kind, Word, maps:get(Sender, History, [])),
-    gen_server:cast(Sender, {answered, Ticket, Reply}),
-    {noreply, {Role, History#{Sender => Word}}};
-handle_cast({answered, Ticket, Reply}, State) ->
-    gen_server:reply(Ticket, {ok, Reply}),
-    {noreply, State};
-handle_cast(_, State) -> {noreply, State}.
-
-with_actors([], Actors) -> perform(Actors, erlang:monotonic_time(millisecond) + 30000);
-with_actors([{Name, Role}|Rest], Actors) ->
-    {ok, Pid} = gen_server:start_link(?MODULE, Role, []),
-    try with_actors(Rest, Actors#{Name => Pid})
-    after gen_server:stop(Pid) end.
-`)
+	var emitErr error
+	emit := func(stage uint8, idx int64, f bool, args ...string) {
+		if emitErr != nil {
+			return
+		}
+		parts, err := actorpolicy.TryEmitErlSection(stage, idx, f)
+		if err != nil {
+			emitErr = err
+			return
+		}
+		writeActPartsArgs(&out, 0, parts, "", nil, args...)
+	}
+	emit(0, 0, false, module)
 	var actors []string
 	for _, a := range p.spawns {
 		if a.threads != 1 || a.poolSize != 0 {
@@ -70,32 +59,38 @@ with_actors([{Name, Role}|Rest], Actors) ->
 		}
 		actors = append(actors, fmt.Sprintf("{'%s', '%s'}", a.name, a.role))
 	}
+	var emitReact func(*reaction, string, string)
+	emitReact = func(r *reaction, param, indent string) {
+		if r.kind != "" {
+			emit(6, 0, false, indent, r.kind, erlangValue(r.value, param))
+			return
+		}
+		emit(7, 0, r.op == "!=", indent, erlangValue(actorValue{ref: r.left}, param), erlangValue(actorValue{ref: r.right}, param))
+		emitReact(r.yes, param, indent+"        ")
+		emit(8, 0, false, indent)
+		emitReact(r.no, param, indent+"        ")
+		emit(9, 0, false, indent)
+	}
 	for _, h := range p.handlers {
-		fmt.Fprintf(&out, "\nreact('%s', '%s', _Word, _Previous) ->\n", h.role, h.kind)
-		emitErlangReaction(&out, h.body, h.param, "    ")
+		emit(1, 0, false, h.role, h.kind)
+		emitReact(h.body, h.param, "    ")
 		out.WriteString(";\n")
 	}
-	out.WriteString("react(_, _, _, _) -> error(unknown_handler).\n")
-	fmt.Fprintf(&out, "\nrun() -> with_actors([%s], #{}).\n\nperform(_Actors, _Deadline) ->\n", strings.Join(actors, ", "))
+	emit(2, 0, false, strings.Join(actors, ", "))
 	var results []string
 	for i, op := range p.ops {
 		if op.opKind != actorOpLegacy || op.control.op != "" {
 			return nil, op.err("erlang supports send and await only")
 		}
 		if op.from != "" {
-			value := erlangValue(op.payload, "")
-			fmt.Fprintf(&out, "    Ticket_%s = gen_server:send_request(maps:get('%s', _Actors), {send, maps:get('%s', _Actors), '%s', %s}),\n", op.ticket, op.from, op.to, op.kind, value)
+			emit(3, 0, false, op.ticket, op.from, op.to, op.kind, erlangValue(op.payload, ""))
 		} else {
-			result := fmt.Sprintf("Reply%d", i)
-			fmt.Fprintf(&out, "    {reply, {ok, %s}} = gen_server:wait_response(Ticket_%s, max(0, _Deadline - erlang:monotonic_time(millisecond))),\n", result, op.ticket)
-			if op.bind != "" {
-				fmt.Fprintf(&out, "    {_, _Value_%s} = %s,\n", op.bind, result)
-			}
-			results = append(results, fmt.Sprintf("{'%s', %s}", op.ticket, result))
+			emit(4, int64(i), op.bind != "", op.ticket, op.bind)
+			results = append(results, fmt.Sprintf("{'%s', Reply%d}", op.ticket, i))
 		}
 	}
-	fmt.Fprintf(&out, "    [%s].\n", strings.Join(results, ", "))
-	return out.Bytes(), nil
+	emit(5, 0, false, strings.Join(results, ", "))
+	return out.Bytes(), emitErr
 }
 
 func erlangValue(v actorValue, param string) string {
@@ -113,19 +108,4 @@ func erlangValue(v actorValue, param string) string {
 		return "_Word"
 	}
 	return "_Previous"
-}
-func emitErlangReaction(out *bytes.Buffer, r *reaction, param, indent string) {
-	if r.kind != "" {
-		fmt.Fprintf(out, "%s{'%s', %s}", indent, r.kind, erlangValue(r.value, param))
-		return
-	}
-	op := "=:="
-	if r.op == "!=" {
-		op = "=/="
-	}
-	fmt.Fprintf(out, "%scase %s %s %s of\n%s    true ->\n", indent, erlangValue(actorValue{ref: r.left}, param), op, erlangValue(actorValue{ref: r.right}, param), indent)
-	emitErlangReaction(out, r.yes, param, indent+"        ")
-	fmt.Fprintf(out, ";\n%s    false ->\n", indent)
-	emitErlangReaction(out, r.no, param, indent+"        ")
-	fmt.Fprintf(out, "\n%send", indent)
 }

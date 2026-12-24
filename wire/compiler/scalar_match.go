@@ -1,9 +1,9 @@
 package compiler
 
 import (
-	"fmt"
-	"strconv"
-	"strings"
+	"bytes"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/codepolicy"
 )
 
 // emitScalarBoolMatch lowers a direct boolean route with one match -> say ->
@@ -26,74 +26,74 @@ func (g *tier1Go) emitScalarBoolMatch(inputs []namedInput, ir []*instruction) bo
 		}
 		fields[in.name] = "in." + in.field
 	}
-	// Match evaluates even wildcard columns. Never elide a computed expression
-	// that could fail or trigger recourse.
 	for _, col := range match.matchCols {
 		if col.kind != exprIdent || fields[col.name] == "" {
 			return false
 		}
 	}
-	indent := strings.Repeat("\t", g.indent)
-	var body strings.Builder
-	body.WriteString(indent + "switch {\n")
-	for _, row := range match.matchRows {
+	if len(match.matchRows) > 1024 || len(match.matchCols) > 64 {
+		return false
+	}
+	rows := make([]codepolicy.ScalarRow, len(match.matchRows))
+	for rIdx, row := range match.matchRows {
 		if row.isRecourse || row.valExpr == nil || row.valExpr.kind != exprLit || !row.valExpr.isBool {
 			return false
 		}
-		var tests []string
-		for i, cell := range row.cells {
-			if cell.kind == cellWild {
-				continue
+		cells := make([]codepolicy.ScalarCell, len(row.cells))
+		for cIdx, cell := range row.cells {
+			sc := codepolicy.ScalarCell{
+				Kind:      codepolicy.ScalarCellKind_SCellWild(),
+				Op:        cell.op,
+				Neg:       cell.neg,
+				LeftField: fields[match.matchCols[cIdx].name],
 			}
-			test := scalarComparison(match.matchCols[i], cell, fields)
-			if test == "" {
-				return false
+			if cell.kind != cellWild {
+				if cell.kind != cellCmp || cell.right.vkind != match.matchCols[cIdx].vkind {
+					return false
+				}
+				rhs := cell.right
+				switch {
+				case rhs.kind == exprIdent && fields[rhs.name] != "":
+					sc.Kind = codepolicy.ScalarCellKind_SCellIdent()
+					sc.RightField = fields[rhs.name]
+				case rhs.kind == exprLit && rhs.isNum:
+					sc.Kind = codepolicy.ScalarCellKind_SCellNumLit()
+					sc.RightNum = rhs.numVal
+				case rhs.kind == exprLit && rhs.isBool:
+					sc.Kind = codepolicy.ScalarCellKind_SCellBoolLit()
+					sc.RightBool = rhs.boolVal
+				default:
+					return false
+				}
 			}
-			tests = append(tests, test)
+			cells[cIdx] = sc
 		}
-		if len(tests) == 0 { // the frontend requires a final wildcard row
-			body.WriteString(indent + "default:\n")
-		} else {
-			fmt.Fprintf(&body, "%scase %s:\n", indent, strings.Join(tests, " && "))
-		}
-		fmt.Fprintf(&body, "%s\treturn %t, nil\n", indent, row.valExpr.boolVal)
+		rows[rIdx] = codepolicy.ScalarRow{Cells: cells, RetBool: row.valExpr.boolVal}
 	}
-	body.WriteString(indent + "}\n")
-	g.WriteString(body.String())
+	var tmp bytes.Buffer
+	openParts, err := codepolicy.TryEmitScalarBoolMatchFrame(uint32(g.indent), false)
+	if err != nil {
+		return false
+	}
+	if err := g.writeEmitParts(&tmp, openParts); err != nil {
+		return false
+	}
+	for _, row := range rows {
+		rParts, err := codepolicy.TryEmitScalarBoolMatchRow(uint32(g.indent), row)
+		if err != nil {
+			return false
+		}
+		if err := g.writeEmitParts(&tmp, rParts); err != nil {
+			return false
+		}
+	}
+	closeParts, err := codepolicy.TryEmitScalarBoolMatchFrame(uint32(g.indent), true)
+	if err != nil {
+		return false
+	}
+	if err := g.writeEmitParts(&tmp, closeParts); err != nil {
+		return false
+	}
+	g.Write(tmp.Bytes())
 	return true
-}
-
-// scalarComparison returns an empty string for any cell that still needs
-// symbol semantics, runtime checks or a computed operand.
-func scalarComparison(col *expr, cell matchCell, fields map[string]string) string {
-	if cell.kind != cellCmp || cell.right.vkind != col.vkind {
-		return ""
-	}
-	left, rhs := fields[col.name], cell.right
-	var right string
-	switch {
-	case rhs.kind == exprIdent:
-		right = fields[rhs.name]
-		if right == "" {
-			return ""
-		}
-	case rhs.kind == exprLit && rhs.isNum:
-		right = strconv.FormatUint(rhs.numVal, 10)
-	case rhs.kind == exprLit && rhs.isBool:
-		want := rhs.boolVal
-		if (cell.op == "!=") != cell.neg {
-			want = !want
-		}
-		if !want {
-			return "!" + left
-		}
-		return left
-	default:
-		return ""
-	}
-	test := left + " " + cell.op + " " + right
-	if cell.neg {
-		return "!(" + test + ")"
-	}
-	return test
 }

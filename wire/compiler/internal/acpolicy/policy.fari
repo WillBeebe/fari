@@ -1,0 +1,526 @@
+fari 5
+
+export application ac_policy
+
+profile
+    name "compiler_ac_policy"
+    max_loop_steps 2097152
+    max_alloc_bytes 134217728
+    max_call_depth 32
+end
+
+export choice AcPartKind
+    AcText
+    AcUint
+    AcArg
+end
+
+export record AcPart
+    kind: AcPartKind
+    text: Utf8<0, 512>
+    num: UInt64
+end
+
+export record AcDfaResult
+    ok: Bool
+    alpha: Seq<UInt8, 0, 95>
+    alpha_size: UInt32
+    num_states: UInt32
+    min_len: UInt32
+    trans: Seq<UInt16, 0, 65536>
+end
+
+record QueueItem
+    lo: UInt32
+    hi: UInt32
+    depth: UInt32
+    fail_sid: UInt32
+end
+
+record TransEdge
+    sym: UInt8
+    target: UInt16
+end
+
+pure fn empty_str_seq() -> Seq<Utf8<0, 4096>, 0, 8192>
+    let s: Seq<Utf8<0, 4096>, 0, 8192> = [; cap 8192]
+    s
+end
+
+pure fn append_str_8k(xs: Seq<Utf8<0, 4096>, 0, 8192>, v: Utf8<0, 4096>) -> Seq<Utf8<0, 4096>, 0, 8192>
+    let res: Result<Seq<Utf8<0, 4096>, 0, 8192>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn empty_u8_95() -> Seq<UInt8, 0, 95>
+    let s: Seq<UInt8, 0, 95> = [; cap 95]
+    s
+end
+
+pure fn append_u8_95(xs: Seq<UInt8, 0, 95>, v: UInt8) -> Seq<UInt8, 0, 95>
+    let res: Result<Seq<UInt8, 0, 95>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn empty_u16_65k() -> Seq<UInt16, 0, 65536>
+    let s: Seq<UInt16, 0, 65536> = [; cap 65536]
+    s
+end
+
+pure fn append_u16_65k(xs: Seq<UInt16, 0, 65536>, v: UInt16) -> Seq<UInt16, 0, 65536>
+    let res: Result<Seq<UInt16, 0, 65536>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn empty_edges_96() -> Seq<TransEdge, 0, 96>
+    let s: Seq<TransEdge, 0, 96> = [; cap 96]
+    s
+end
+
+pure fn append_edge_96(xs: Seq<TransEdge, 0, 96>, v: TransEdge) -> Seq<TransEdge, 0, 96>
+    let res: Result<Seq<TransEdge, 0, 96>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn empty_queue_65k() -> Seq<QueueItem, 0, 65536>
+    let s: Seq<QueueItem, 0, 65536> = [; cap 65536]
+    s
+end
+
+pure fn append_queue_65k(xs: Seq<QueueItem, 0, 65536>, v: QueueItem) -> Seq<QueueItem, 0, 65536>
+    let res: Result<Seq<QueueItem, 0, 65536>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn fail_ac() -> AcDfaResult
+    AcDfaResult { ok: false, alpha: empty_u8_95(), alpha_size: 0u32, num_states: 0u32, min_len: 0u32, trans: empty_u16_65k() }
+end
+
+pure fn utf8_cmp_4k(a: Utf8<0, 4096>, b: Utf8<0, 4096>) -> Int8
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na < nb then na else nb end
+    repeat max_iters 4097 with i: UInt64 = 0u64
+        if i >= lim then
+            if na < nb then
+                break -1i8
+            end
+            if na > nb then
+                break 1i8
+            end
+            break 0i8
+        end
+        let ca: UInt8 = a.byte_at(i).unwrap_or(0u8)
+        let cb: UInt8 = b.byte_at(i).unwrap_or(0u8)
+        if ca < cb then
+            break -1i8
+        end
+        if ca > cb then
+            break 1i8
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+end
+
+pure fn utf8_has_prefix_4k(s: Utf8<0, 4096>, p: Utf8<0, 4096>) -> Bool
+    let ns: UInt64 = s.byte_len()
+    let np: UInt64 = p.byte_len()
+    if np > ns then
+        false
+    else
+        repeat max_iters 4097 with i: UInt64 = 0u64
+            if i >= np then
+                break true
+            end
+            if s.byte_at(i).unwrap_or(0u8) != p.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn merge_runs(src: Seq<Utf8<0, 4096>, 0, 8192>, left: UInt64, mid: UInt64, right: UInt64, dst_in: Seq<Utf8<0, 4096>, 0, 8192>) -> Seq<Utf8<0, 4096>, 0, 8192>
+    let total: UInt64 = right - left
+    repeat max_iters 8193 with step: UInt64 = 0u64, li: UInt64 = left, ri: UInt64 = mid, dst: Seq<Utf8<0, 4096>, 0, 8192> = dst_in
+        if step >= total then
+            break dst
+        end
+        let take_left: Bool = if li < mid && ri < right then
+            utf8_cmp_4k(src.get(li).unwrap_or(""), src.get(ri).unwrap_or("")) <= 0i8
+        else
+            li < mid
+        end
+        let ns: UInt64 = step + 1u64
+        if take_left then
+            let ndst: Seq<Utf8<0, 4096>, 0, 8192> = append_str_8k(dst, src.get(li).unwrap_or(""))
+            let nli: UInt64 = li + 1u64
+            continue(ns, nli, ri, ndst)
+        else
+            let ndst: Seq<Utf8<0, 4096>, 0, 8192> = append_str_8k(dst, src.get(ri).unwrap_or(""))
+            let nri: UInt64 = ri + 1u64
+            continue(ns, li, nri, ndst)
+        end
+    end
+end
+
+pure fn merge_pass(src: Seq<Utf8<0, 4096>, 0, 8192>, width: UInt64) -> Seq<Utf8<0, 4096>, 0, 8192>
+    let n: UInt64 = src.len()
+    let stride: UInt64 = width * 2u64
+    repeat max_iters 8193 with start: UInt64 = 0u64, out: Seq<Utf8<0, 4096>, 0, 8192> = empty_str_seq()
+        if start >= n then
+            break out
+        end
+        let mid: UInt64 = if start + width < n then start + width else n end
+        let right: UInt64 = if start + stride < n then start + stride else n end
+        let next_out: Seq<Utf8<0, 4096>, 0, 8192> = merge_runs(src, start, mid, right, out)
+        let nstart: UInt64 = start + stride
+        continue(nstart, next_out)
+    end
+end
+
+pure fn sort_members(src: Seq<Utf8<0, 4096>, 0, 8192>) -> Seq<Utf8<0, 4096>, 0, 8192>
+    let n: UInt64 = src.len()
+    repeat max_iters 16 with w: UInt64 = 1u64, cur: Seq<Utf8<0, 4096>, 0, 8192> = src
+        if w >= n then
+            break cur
+        end
+        let next_cur: Seq<Utf8<0, 4096>, 0, 8192> = merge_pass(cur, w)
+        let nw: UInt64 = w * 2u64
+        continue(nw, next_cur)
+    end
+end
+
+pure fn check_members_valid(members: Seq<Utf8<0, 4096>, 0, 8192>) -> UInt64
+    let n: UInt64 = members.len()
+    if n < 4u64 then
+        0u64
+    else
+        let first_len: UInt64 = members.get(0u64).unwrap_or("").byte_len()
+        repeat max_iters 8193 with idx: UInt64 = 0u64, min_l: UInt64 = first_len
+            if idx >= n then
+                break min_l
+            end
+            let m: Utf8<0, 4096> = members.get(idx).unwrap_or("")
+            let ml: UInt64 = m.byte_len()
+            if ml == 0u64 then
+                break 0u64
+            end
+            let ok_bytes: Bool = repeat max_iters 4097 with bi: UInt64 = 0u64
+                if bi >= ml then
+                    break true
+                end
+                let b: UInt8 = m.byte_at(bi).unwrap_or(0u8)
+                if b < 32u8 || b > 126u8 then
+                    break false
+                end
+                let nbi: UInt64 = bi + 1u64
+                continue(nbi)
+            end
+            if !ok_bytes then
+                break 0u64
+            end
+            let next_min: UInt64 = if ml < min_l then ml else min_l end
+            let nidx: UInt64 = idx + 1u64
+            continue(nidx, next_min)
+        end
+    end
+end
+
+pure fn dedup_prefix_members(sorted: Seq<Utf8<0, 4096>, 0, 8192>) -> Seq<Utf8<0, 4096>, 0, 8192>
+    let n: UInt64 = sorted.len()
+    repeat max_iters 8193 with i: UInt64 = 0u64, kept: Seq<Utf8<0, 4096>, 0, 8192> = empty_str_seq()
+        if i >= n then
+            break kept
+        end
+        let m: Utf8<0, 4096> = sorted.get(i).unwrap_or("")
+        let kl: UInt64 = kept.len()
+        let covered: Bool = kl > 0u64 && utf8_has_prefix_4k(m, kept.get(kl - 1u64).unwrap_or(""))
+        let nkept: Seq<Utf8<0, 4096>, 0, 8192> = if covered then kept else append_str_8k(kept, m) end
+        let ni: UInt64 = i + 1u64
+        continue(ni, nkept)
+    end
+end
+
+pure fn byte_present_in_kept(kept: Seq<Utf8<0, 4096>, 0, 8192>, target: UInt8) -> Bool
+    let kn: UInt64 = kept.len()
+    repeat max_iters 8193 with mi: UInt64 = 0u64
+        if mi >= kn then
+            break false
+        end
+        let m: Utf8<0, 4096> = kept.get(mi).unwrap_or("")
+        let ml: UInt64 = m.byte_len()
+        let hit: Bool = repeat max_iters 4097 with bi: UInt64 = 0u64
+            if bi >= ml then
+                break false
+            end
+            if m.byte_at(bi).unwrap_or(0u8) == target then
+                break true
+            end
+            let nbi: UInt64 = bi + 1u64
+            continue(nbi)
+        end
+        if hit then
+            break true
+        end
+        let nmi: UInt64 = mi + 1u64
+        continue(nmi)
+    end
+end
+
+pure fn compute_alpha(kept: Seq<Utf8<0, 4096>, 0, 8192>) -> (UInt64, Seq<UInt8, 0, 95>)
+    repeat max_iters 96 with i: UInt64 = 0u64, asz: UInt64 = 0u64, a: Seq<UInt8, 0, 95> = empty_u8_95()
+        if i >= 95u64 then
+            break (asz, a)
+        end
+        let ni: UInt64 = i + 1u64
+        let ch: UInt8 = (i + 32u64) as UInt8
+        if byte_present_in_kept(kept, ch) then
+            let nasz: UInt64 = asz + 1u64
+            continue(ni, nasz, append_u8_95(a, nasz as UInt8))
+        else
+            continue(ni, asz, append_u8_95(a, 0u8))
+        end
+    end
+end
+
+pure fn run_upper_bound(kept: Seq<Utf8<0, 4096>, 0, 8192>, start: UInt64, hi: UInt64, depth: UInt64, ch: UInt8) -> UInt64
+    repeat max_iters 8193 with pos: UInt64 = start + 1u64
+        if pos >= hi || kept.get(pos).unwrap_or("").byte_at(depth).unwrap_or(0u8) != ch then
+            break pos
+        end
+        let npos: UInt64 = pos + 1u64
+        continue(npos)
+    end
+end
+
+pure fn append_dfa_row(sid: UInt64, fail_sid: UInt64, width: UInt64, edges: Seq<TransEdge, 0, 96>, trans_in: Seq<UInt16, 0, 65536>) -> Seq<UInt16, 0, 65536>
+    let ne: UInt64 = edges.len()
+    let f_off: UInt64 = fail_sid * width
+    repeat max_iters 97 with c: UInt64 = 0u64, ei: UInt64 = 0u64, out: Seq<UInt16, 0, 65536> = trans_in
+        if c >= width then
+            break out
+        end
+        let base_val: UInt16 = if sid == 0u64 then 0u16 else out.get(f_off + c).unwrap_or(0u16) end
+        let has_edge: Bool = ei < ne && (edges.get(ei).unwrap_or(TransEdge { sym: 255u8, target: 0u16 }).sym as UInt64) == c
+        let nc: UInt64 = c + 1u64
+        if has_edge then
+            let tv: UInt16 = edges.get(ei).unwrap_or(TransEdge { sym: 0u8, target: 0u16 }).target
+            let nei: UInt64 = ei + 1u64
+            continue(nc, nei, append_u16_65k(out, tv))
+        else
+            continue(nc, ei, append_u16_65k(out, base_val))
+        end
+    end
+end
+
+pure fn process_state_children(kept: Seq<Utf8<0, 4096>, 0, 8192>, alpha: Seq<UInt8, 0, 95>, sid: UInt64, item: QueueItem, width: UInt64, max_states: UInt64, trans_in: Seq<UInt16, 0, 65536>, q_in: Seq<QueueItem, 0, 65536>) -> (Bool, Seq<TransEdge, 0, 96>, Seq<QueueItem, 0, 65536>)
+    let lo: UInt64 = item.lo as UInt64
+    let hi: UInt64 = item.hi as UInt64
+    let depth: UInt64 = item.depth as UInt64
+    let fail_off: UInt64 = (item.fail_sid as UInt64) * width
+    repeat max_iters 98 with cur: UInt64 = lo, edges: Seq<TransEdge, 0, 96> = empty_edges_96(), q: Seq<QueueItem, 0, 65536> = q_in
+        if cur >= hi then
+            break (true, edges, q)
+        end
+        let first_str: Utf8<0, 4096> = kept.get(cur).unwrap_or("")
+        let ch: UInt8 = first_str.byte_at(depth).unwrap_or(32u8)
+        let stop: UInt64 = run_upper_bound(kept, cur, hi, depth, ch)
+        let sym: UInt8 = alpha.get((ch - 32u8) as UInt64).unwrap_or(0u8)
+        let fail_target: UInt16 = if sid == 0u64 then 0u16 else trans_in.get(fail_off + (sym as UInt64)).unwrap_or(0u16) end
+        let is_accept: Bool = first_str.byte_len() == (depth + 1u64) || fail_target == 65535u16
+        if is_accept then
+            let nedges: Seq<TransEdge, 0, 96> = append_edge_96(edges, TransEdge { sym: sym, target: 65535u16 })
+            continue(stop, nedges, q)
+        else
+            let next_sid: UInt64 = q.len()
+            if next_sid >= max_states then
+                break (false, edges, q)
+            end
+            let child: QueueItem = QueueItem {
+                lo: cur as UInt32,
+                hi: stop as UInt32,
+                depth: (depth + 1u64) as UInt32,
+                fail_sid: fail_target as UInt32
+            }
+            let nq: Seq<QueueItem, 0, 65536> = append_queue_65k(q, child)
+            let nedges: Seq<TransEdge, 0, 96> = append_edge_96(edges, TransEdge { sym: sym, target: next_sid as UInt16 })
+            continue(stop, nedges, nq)
+        end
+    end
+end
+
+pure fn finalize_sentinels(trans: Seq<UInt16, 0, 65536>, num_states: UInt64) -> Seq<UInt16, 0, 65536>
+    if num_states > 254u64 then
+        trans
+    else
+        let n: UInt64 = trans.len()
+        repeat max_iters 65537 with i: UInt64 = 0u64, out: Seq<UInt16, 0, 65536> = empty_u16_65k()
+            if i >= n then
+                break out
+            end
+            let v: UInt16 = trans.get(i).unwrap_or(0u16)
+            let nv: UInt16 = if v == 65535u16 then 255u16 else v end
+            let ni: UInt64 = i + 1u64
+            continue(ni, append_u16_65k(out, nv))
+        end
+    end
+end
+
+export pure fn build_dfa(members: Seq<Utf8<0, 4096>, 0, 8192>) -> AcDfaResult
+    let min_l: UInt64 = check_members_valid(members)
+    if min_l == 0u64 then
+        fail_ac()
+    else
+        let sorted: Seq<Utf8<0, 4096>, 0, 8192> = sort_members(members)
+        let kept: Seq<Utf8<0, 4096>, 0, 8192> = dedup_prefix_members(sorted)
+        let ares: (UInt64, Seq<UInt8, 0, 95>) = compute_alpha(kept)
+        let alpha_size: UInt64 = ares.0
+        let alpha: Seq<UInt8, 0, 95> = ares.1
+        let width: UInt64 = alpha_size + 1u64
+        let max_states: UInt64 = 65536u64 / width
+        if max_states < 1u64 then
+            fail_ac()
+        else
+            let kn: UInt64 = kept.len()
+            let q0: Seq<QueueItem, 0, 65536> = append_queue_65k(empty_queue_65k(), QueueItem { lo: 0u32, hi: kn as UInt32, depth: 0u32, fail_sid: 0u32 })
+            let bfs_res: (Bool, UInt64, Seq<UInt16, 0, 65536>) = repeat max_iters 65537 with sid: UInt64 = 0u64, q: Seq<QueueItem, 0, 65536> = q0, trans: Seq<UInt16, 0, 65536> = empty_u16_65k()
+                if sid >= q.len() then
+                    break (true, q.len(), trans)
+                end
+                let item: QueueItem = q.get(sid).unwrap_or(QueueItem { lo: 0u32, hi: 0u32, depth: 0u32, fail_sid: 0u32 })
+                let step: (Bool, Seq<TransEdge, 0, 96>, Seq<QueueItem, 0, 65536>) = process_state_children(kept, alpha, sid, item, width, max_states, trans, q)
+                if !step.0 then
+                    break (false, 0u64, trans)
+                end
+                let ntrans: Seq<UInt16, 0, 65536> = append_dfa_row(sid, item.fail_sid as UInt64, width, step.1, trans)
+                let nsid: UInt64 = sid + 1u64
+                continue(nsid, step.2, ntrans)
+            end
+            if !bfs_res.0 then
+                fail_ac()
+            else
+                let num_states: UInt64 = bfs_res.1
+                AcDfaResult {
+                    ok: true,
+                    alpha: alpha,
+                    alpha_size: alpha_size as UInt32,
+                    num_states: num_states as UInt32,
+                    min_len: min_l as UInt32,
+                    trans: finalize_sentinels(bfs_res.2, num_states)
+                }
+            end
+        end
+    end
+end
+
+pure fn acp_empty() -> Seq<AcPart, 0, 256>
+    let s: Seq<AcPart, 0, 256> = [; cap 256]
+    s
+end
+
+pure fn acp(xs: Seq<AcPart, 0, 256>, p: AcPart) -> Seq<AcPart, 0, 256>
+    let r: Result<Seq<AcPart, 0, 256>, Unit> = xs.append(p)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn act(xs: Seq<AcPart, 0, 256>, s: Utf8<0, 512>) -> Seq<AcPart, 0, 256>
+    acp(xs, AcPart { kind: AcText, text: s, num: 0u64 })
+end
+
+pure fn acu(xs: Seq<AcPart, 0, 256>, u: UInt64) -> Seq<AcPart, 0, 256>
+    acp(xs, AcPart { kind: AcUint, text: "", num: u })
+end
+
+pure fn aca(xs: Seq<AcPart, 0, 256>, idx: UInt64) -> Seq<AcPart, 0, 256>
+    acp(xs, AcPart { kind: AcArg, text: "", num: idx })
+end
+
+# args: 0=alpha_name, 1=trans_name
+export pure fn emit_dfa_head(alpha: Seq<UInt8, 0, 95>, num_states: UInt32, alpha_size: UInt32) -> Seq<AcPart, 0, 256>
+    let width: UInt64 = (alpha_size as UInt64) + 1u64
+    let elem_type: Utf8<0, 16> = if num_states > 254u32 then "uint16" else "uint8" end
+    let o1: Seq<AcPart, 0, 256> = act(aca(act(acp_empty(), "\nvar "), 0u64), " = [95]uint8{")
+    let o2: Seq<AcPart, 0, 256> = repeat max_iters 96 with i: UInt64 = 0u64, acc: Seq<AcPart, 0, 256> = o1
+        if i >= 95u64 then
+            break acc
+        end
+        let sep: Seq<AcPart, 0, 256> = if i > 0u64 then act(acc, ", ") else acc end
+        let nacc: Seq<AcPart, 0, 256> = acu(sep, alpha.get(i).unwrap_or(0u8) as UInt64)
+        let ni: UInt64 = i + 1u64
+        continue(ni, nacc)
+    end
+    let o3: Seq<AcPart, 0, 256> = act(acu(act(acu(act(aca(act(o2, "}\n\nvar "), 1u64), " = ["), num_states as UInt64), "]["), width), "]")
+    act(act(o3, elem_type), "{\n")
+end
+
+export pure fn emit_dfa_row(row_vals: Seq<UInt16, 0, 96>, use_u16: Bool) -> Seq<AcPart, 0, 256>
+    let width: UInt64 = row_vals.len()
+    let sentinel: UInt16 = if use_u16 then 65535u16 else 255u16 end
+    let sentinel_lit: Utf8<0, 16> = if use_u16 then "0xFFFF" else "0xFF" end
+    let r1: Seq<AcPart, 0, 256> = repeat max_iters 97 with c: UInt64 = 0u64, r_acc: Seq<AcPart, 0, 256> = act(acp_empty(), "\t{")
+        if c >= width then
+            break r_acc
+        end
+        let sep: Seq<AcPart, 0, 256> = if c > 0u64 then act(r_acc, ", ") else r_acc end
+        let v: UInt16 = row_vals.get(c).unwrap_or(0u16)
+        let nr: Seq<AcPart, 0, 256> = if v == sentinel then act(sep, sentinel_lit) else acu(sep, v as UInt64) end
+        let nc: UInt64 = c + 1u64
+        continue(nc, nr)
+    end
+    act(r1, "},\n")
+end
+
+# args: 0=alpha_name, 1=trans_name, 2=fn_name
+export pure fn emit_dfa_tail(num_states: UInt32, min_len: UInt32) -> Seq<AcPart, 0, 256>
+    let use_u16: Bool = num_states > 254u32
+    let elem_type: Utf8<0, 16> = if use_u16 then "uint16" else "uint8" end
+    let sentinel_lit: Utf8<0, 16> = if use_u16 then "0xFFFF" else "0xFF" end
+    let o6: Seq<AcPart, 0, 256> = act(acu(act(aca(act(acp_empty(), "}\n\nfunc "), 2u64), "(s string) bool {\n\tif len(s) < "), min_len as UInt64), " {\n\t\treturn false\n\t}\n\tvar st ")
+    let o7: Seq<AcPart, 0, 256> = act(act(o6, elem_type), "\n\tfor i := 0; i < len(s); i++ {\n\t\tb := s[i]\n\t\tif b < 32 || b > 126 {\n\t\t\tst = 0\n\t\t\tcontinue\n\t\t}\n\t\tst = ")
+    let o8: Seq<AcPart, 0, 256> = act(aca(act(aca(o7, 1u64), "[st]["), 0u64), "[b-32]]\n\t\tif st == ")
+    act(act(o8, sentinel_lit), " {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n")
+end
+
+export pure fn spec_build_ok(x: Int64) -> Bool
+    let ux: UInt64 = if x < 0i64 then 0u64 else (x as UInt64) end
+    let extra_short: Bool = (ux % 2u64) == 0u64
+    let m0: Seq<Utf8<0, 4096>, 0, 8192> = empty_str_seq()
+    let m1: Seq<Utf8<0, 4096>, 0, 8192> = append_str_8k(m0, "alpha")
+    let m2: Seq<Utf8<0, 4096>, 0, 8192> = append_str_8k(m1, "alpine")
+    let m3: Seq<Utf8<0, 4096>, 0, 8192> = append_str_8k(m2, "beta")
+    let m4: Seq<Utf8<0, 4096>, 0, 8192> = append_str_8k(m3, if extra_short then "cat" else "gamma" end)
+    let d: AcDfaResult = build_dfa(m4)
+    let small: AcDfaResult = build_dfa(m3)
+    let hd: Seq<AcPart, 0, 256> = emit_dfa_head(d.alpha, d.num_states, d.alpha_size)
+    let tl: Seq<AcPart, 0, 256> = emit_dfa_tail(d.num_states, d.min_len)
+    let r0: Seq<UInt16, 0, 96> = [; cap 96]
+    let r1_res: Result<Seq<UInt16, 0, 96>, Unit> = r0.append(1u16)
+    let r1: Seq<UInt16, 0, 96> = match r1_res
+        Ok(v) -> v
+        Err(_) -> r0
+    end
+    let rw: Seq<AcPart, 0, 256> = emit_dfa_row(r1, false)
+    let want_min: UInt32 = if extra_short then 3u32 else 4u32 end
+    x >= 0i64 && d.ok && d.num_states > 1u32 && d.min_len == want_min && !small.ok && hd.len() > 100u64 && rw.len() >= 3u64 && tl.len() >= 8u64
+end

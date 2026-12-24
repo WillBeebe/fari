@@ -1,0 +1,509 @@
+fari 5
+
+export application hedge_policy
+
+profile
+    name "compiler_hedge_policy"
+    max_loop_steps 1048576
+    max_alloc_bytes 33554432
+    max_call_depth 32
+end
+
+export choice HPartKind
+    HPText
+    HPUint
+    HPQuote
+    HPRecourseSlot
+end
+
+export record HedgeEmitPart
+    kind: HPartKind
+    text: Utf8<0, 4096>
+    num: UInt64
+end
+
+export record HedgeMatchCellSpec
+    wild: Bool
+    op: Utf8<0, 8>
+    val: UInt64
+end
+
+export record HedgeMatchRowSpec
+    cells: Seq<HedgeMatchCellSpec, 0, 4>
+    ruling: Utf8<0, 32>
+end
+
+export record HedgeEmitReq
+    name: Utf8<0, 128>
+    param: Utf8<0, 128>
+    keep: UInt64
+    depth: UInt64
+    within_ns: UInt64
+    conductor: Utf8<0, 128>
+    ticket: Utf8<0, 128>
+    judge_actor: Utf8<0, 128>
+    floor: UInt64
+    has_recourse: Bool
+    uses_ruling: Bool
+    recourse_err: Utf8<0, 128>
+    recourse_ends_fail: Bool
+end
+
+export record HedgeEmitResult
+    need_time: Bool
+    need_errors: Bool
+    parts: Seq<HedgeEmitPart, 0, 128>
+end
+
+export record BoundsCheckResult
+    ok: Bool
+    err_kind: UInt8
+    beam_rounds: UInt64
+    next_tickets: UInt64
+    next_work: UInt64
+    bad_target: Utf8<0, 128>
+end
+
+export record HedgeChargeReq
+    beam_rounds: UInt64
+    mult: UInt64
+    max_arms: UInt64
+    keep: UInt64
+    total_tickets: UInt64
+    lim_tickets: UInt64
+    base_round: UInt64
+    ticket: Utf8<0, 128>
+    lim_mailbox: UInt64
+    body_work: UInt64
+    recourse_work: UInt64
+    total_work: UInt64
+    lim_work: UInt64
+    judge_actor: Utf8<0, 128>
+    judge_queued: UInt64
+    mailbox_failed: Bool
+    mailbox_bad_target: Utf8<0, 128>
+end
+
+export record HedgeRhsResult
+    ok: Bool
+    ruling: Utf8<0, 32>
+end
+
+pure fn hp_empty() -> Seq<HedgeEmitPart, 0, 128>
+    let s: Seq<HedgeEmitPart, 0, 128> = [; cap 128]
+    s
+end
+
+pure fn hp_push(xs: Seq<HedgeEmitPart, 0, 128>, p: HedgeEmitPart) -> Seq<HedgeEmitPart, 0, 128>
+    let res: Result<Seq<HedgeEmitPart, 0, 128>, Unit> = xs.append(p)
+    match res
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn hpt(xs: Seq<HedgeEmitPart, 0, 128>, s: Utf8<0, 4096>) -> Seq<HedgeEmitPart, 0, 128>
+    hp_push(xs, HedgeEmitPart { kind: HPText, text: s, num: 0u64 })
+end
+
+pure fn hpu(xs: Seq<HedgeEmitPart, 0, 128>, u: UInt64) -> Seq<HedgeEmitPart, 0, 128>
+    hp_push(xs, HedgeEmitPart { kind: HPUint, text: "", num: u })
+end
+
+pure fn hpq(xs: Seq<HedgeEmitPart, 0, 128>, s: Utf8<0, 128>) -> Seq<HedgeEmitPart, 0, 128>
+    hp_push(xs, HedgeEmitPart { kind: HPQuote, text: s, num: 0u64 })
+end
+
+pure fn hp_slot(xs: Seq<HedgeEmitPart, 0, 128>) -> Seq<HedgeEmitPart, 0, 128>
+    hp_push(xs, HedgeEmitPart { kind: HPRecourseSlot, text: "", num: 0u64 })
+end
+
+pure fn u64_dec_len(n: UInt64) -> UInt64
+    if n == 0u64 then
+        1u64
+    else
+        repeat max_iters 24 with cur: UInt64 = n, d: UInt64 = 0u64
+            if cur == 0u64 then
+                break d
+            end
+            let nc: UInt64 = cur / 10u64
+            let nd: UInt64 = d + 1u64
+            continue(nc, nd)
+        end
+    end
+end
+
+pure fn mul64_ok(a: UInt64, b: UInt64) -> Bool
+    a == 0u64 || b == 0u64 || a <= (18446744073709551615u64 / b)
+end
+
+pure fn add64_ok(a: UInt64, b: UInt64) -> Bool
+    a <= (18446744073709551615u64 - b)
+end
+
+pure fn str_eq(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    if na != nb then
+        false
+    else
+        repeat max_iters 129 with i: UInt64 = 0u64
+            if i >= na then
+                break true
+            end
+            if a.byte_at(i).unwrap_or(0u8) != b.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            let ni: UInt64 = i + 1u64
+            continue(ni)
+        end
+    end
+end
+
+pure fn err_bounds(kind: UInt8, target: Utf8<0, 128>) -> BoundsCheckResult
+    BoundsCheckResult { ok: false, err_kind: kind, beam_rounds: 0u64, next_tickets: 0u64, next_work: 0u64, bad_target: target }
+end
+
+export pure fn check_hedge_ticket_len(ticket: Utf8<0, 128>, max_round: UInt64, max_arms: UInt64) -> UInt8
+    let tl: UInt64 = ticket.byte_len()
+    let rlen: UInt64 = u64_dec_len(max_round)
+    let alen: UInt64 = u64_dec_len(max_arms - 1u64)
+    if tl + 3u64 + rlen + 2u64 + alen > 64u64 then
+        1u8
+    else
+        if tl + 4u64 + rlen > 64u64 then
+            2u8
+        else
+            0u8
+        end
+    end
+end
+
+export pure fn check_hedge_mailbox_add(pool_queued: UInt64, mem_queued: UInt64, keep: UInt64, lim_mailbox: UInt64) -> Bool
+    if !add64_ok(pool_queued, keep) then
+        false
+    else
+        let next_p: UInt64 = pool_queued + keep
+        if next_p > lim_mailbox then
+            false
+        else
+            add64_ok(next_p, mem_queued) && (next_p + mem_queued) <= lim_mailbox
+        end
+    end
+end
+
+export pure fn check_hedge_decl_bounds(keep: UInt64, depth: UInt64, max_arms: UInt64, lim_tickets: UInt64, ticket: Utf8<0, 128>, body_work: UInt64, rec_work: UInt64, lim_mailbox: UInt64, first_pool: Utf8<0, 128>, lim_work: UInt64) -> BoundsCheckResult
+    let d1: UInt64 = depth - 1u64
+    if !mul64_ok(keep, d1) then
+        err_bounds(1u8, "")
+    else
+        let prod: UInt64 = keep * d1
+        if !add64_ok(1u64, prod) then
+            err_bounds(1u8, "")
+        else
+            let beam_rounds: UInt64 = 1u64 + prod
+            if !add64_ok(max_arms, 1u64) then
+                err_bounds(2u8, "")
+            else
+                let per_round: UInt64 = max_arms + 1u64
+                if !mul64_ok(beam_rounds, per_round) || beam_rounds * per_round > lim_tickets then
+                    err_bounds(2u8, "")
+                else
+                    let tl_err: UInt8 = check_hedge_ticket_len(ticket, beam_rounds - 1u64, max_arms)
+                    if tl_err == 1u8 then
+                        err_bounds(3u8, "")
+                    else
+                        if tl_err == 2u8 then
+                            err_bounds(4u8, "")
+                        else
+                            if keep > lim_mailbox then
+                                err_bounds(5u8, first_pool)
+                            else
+                                if !mul64_ok(beam_rounds, body_work) then
+                                    err_bounds(6u8, "")
+                                else
+                                    let cw: UInt64 = beam_rounds * body_work
+                                    if !add64_ok(cw, rec_work) || (cw + rec_work) > lim_work then
+                                        err_bounds(6u8, "")
+                                    else
+                                        BoundsCheckResult { ok: true, err_kind: 0u8, beam_rounds: beam_rounds, next_tickets: beam_rounds * per_round, next_work: cw + rec_work, bad_target: "" }
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn charge_hedge_call_bounds(req: HedgeChargeReq) -> BoundsCheckResult
+    if !mul64_ok(req.beam_rounds, req.mult) then
+        err_bounds(1u8, "")
+    else
+        let tot_rounds: UInt64 = req.beam_rounds * req.mult
+        if !add64_ok(req.max_arms, 1u64) then
+            err_bounds(2u8, "")
+        else
+            let per_round: UInt64 = req.max_arms + 1u64
+            if !mul64_ok(tot_rounds, per_round) then
+                err_bounds(2u8, "")
+            else
+                let call_tkts: UInt64 = tot_rounds * per_round
+                if !add64_ok(req.total_tickets, call_tkts) || (req.total_tickets + call_tkts) > req.lim_tickets then
+                    err_bounds(2u8, "")
+                else
+                    if !add64_ok(req.base_round, tot_rounds - 1u64) then
+                        err_bounds(1u8, "")
+                    else
+                        let max_round: UInt64 = req.base_round + tot_rounds - 1u64
+                        let tl_err: UInt8 = check_hedge_ticket_len(req.ticket, max_round, req.max_arms)
+                        if tl_err == 1u8 then
+                            err_bounds(3u8, "")
+                        else
+                            if tl_err == 2u8 then
+                                err_bounds(4u8, "")
+                            else
+                                if req.mailbox_failed then
+                                    err_bounds(5u8, req.mailbox_bad_target)
+                                else
+                                    if !add64_ok(req.judge_queued, req.keep) || (req.judge_queued + req.keep) > req.lim_mailbox then
+                                        err_bounds(5u8, req.judge_actor)
+                                    else
+                                        if !mul64_ok(tot_rounds, req.body_work) then
+                                            err_bounds(6u8, "")
+                                        else
+                                            let cw: UInt64 = tot_rounds * req.body_work
+                                            if !add64_ok(cw, req.recourse_work) then
+                                                err_bounds(6u8, "")
+                                            else
+                                                let w1: UInt64 = cw + req.recourse_work
+                                                if !add64_ok(req.total_work, w1) || (req.total_work + w1) > req.lim_work then
+                                                    err_bounds(6u8, "")
+                                                else
+                                                    BoundsCheckResult { ok: true, err_kind: 0u8, beam_rounds: tot_rounds, next_tickets: req.total_tickets + call_tkts, next_work: req.total_work + w1, bad_target: "" }
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn check_hedge_ruling_rhs(toks: Seq<Utf8<0, 128>, 0, 16>, marks_bind: Utf8<0, 128>) -> HedgeRhsResult
+    let n: UInt64 = toks.len()
+    if n == 1u64 then
+        let w: Utf8<0, 128> = toks.get(0u64).unwrap_or("")
+        if str_eq(w, "escalate") then
+            HedgeRhsResult { ok: true, ruling: "escalate" }
+        else
+            if str_eq(w, "deny") then
+                HedgeRhsResult { ok: true, ruling: "deny" }
+            else
+                HedgeRhsResult { ok: false, ruling: "" }
+            end
+        end
+    else
+        if n == 3u64 && str_eq(toks.get(2u64).unwrap_or(""), marks_bind) then
+            let t0: Utf8<0, 128> = toks.get(0u64).unwrap_or("")
+            let t1: Utf8<0, 128> = toks.get(1u64).unwrap_or("")
+            if str_eq(t0, "grant") && str_eq(t1, "top") then
+                HedgeRhsResult { ok: true, ruling: "grant_top" }
+            else
+                if str_eq(t0, "defer") && str_eq(t1, "top") then
+                    HedgeRhsResult { ok: true, ruling: "defer_top" }
+                else
+                    if str_eq(t0, "defer") && str_eq(t1, "leaders") then
+                        HedgeRhsResult { ok: true, ruling: "defer_leaders" }
+                    else
+                        HedgeRhsResult { ok: false, ruling: "" }
+                    end
+                end
+            end
+        else
+            HedgeRhsResult { ok: false, ruling: "" }
+        end
+    end
+end
+
+pure fn metric_call_name(m: Utf8<0, 32>) -> Utf8<0, 32>
+    let b0: UInt8 = if m.byte_len() > 0u64 then m.byte_at(0u64).unwrap_or(0u8) else 0u8 end
+    if b0 == 115u8 then
+        "marks.Survivors()"
+    else
+        if b0 == 110u8 then
+            "marks.Nobody()"
+        else
+            if b0 == 100u8 then
+                "marks.Done()"
+            else
+                "marks.Lead()"
+            end
+        end
+    end
+end
+
+export pure fn emit_hedge_pool(idx: UInt64, pool: Utf8<0, 128>) -> Seq<HedgeEmitPart, 0, 128>
+    let s0: Seq<HedgeEmitPart, 0, 128> = if idx > 0u64 then hpt(hp_empty(), ", ") else hp_empty() end
+    hpq(s0, pool)
+end
+
+export pure fn emit_hedge_match_row(cols: Seq<Utf8<0, 32>, 0, 4>, row: HedgeMatchRowSpec, idx: UInt64, total_rows: UInt64) -> Seq<HedgeEmitPart, 0, 128>
+    let tabs: Utf8<0, 16> = "\t\t\t\t"
+    let def_cell: HedgeMatchCellSpec = HedgeMatchCellSpec { wild: true, op: "", val: 0u64 }
+    if total_rows == 0u64 then
+        hp_empty()
+    else
+        if total_rows == 1u64 then
+            hpt(hpq(hpt(hpt(hp_empty(), tabs), "roundRuling = "), row.ruling), "\n")
+        else
+            let hdr: Seq<HedgeEmitPart, 0, 128> = if idx + 1u64 == total_rows then
+                hpt(hpt(hp_empty(), tabs), "} else {\n")
+            else
+                let prefix: Utf8<0, 16> = if idx == 0u64 then "if " else "} else if " end
+                let p0: Seq<HedgeEmitPart, 0, 128> = hpt(hpt(hp_empty(), tabs), prefix)
+                let cn: UInt64 = row.cells.len()
+                let conds: Seq<HedgeEmitPart, 0, 128> = repeat max_iters 5 with c: UInt64 = 0u64, cnt: UInt64 = 0u64, acc: Seq<HedgeEmitPart, 0, 128> = p0
+                    if c >= cn then
+                        break acc
+                    end
+                    let cell: HedgeMatchCellSpec = row.cells.get(c).unwrap_or(def_cell)
+                    let nc: UInt64 = c + 1u64
+                    if cell.wild then
+                        continue(nc, cnt, acc)
+                    end
+                    let sep: Seq<HedgeEmitPart, 0, 128> = if cnt > 0u64 then hpt(acc, " && ") else acc end
+                    let mc: Utf8<0, 32> = metric_call_name(cols.get(c).unwrap_or("lead"))
+                    let e1: Seq<HedgeEmitPart, 0, 128> = hpu(hpt(hpt(hpt(hpt(sep, mc), " "), cell.op), " "), cell.val)
+                    let ncnt: UInt64 = cnt + 1u64
+                    continue(nc, ncnt, e1)
+                end
+                hpt(conds, " {\n")
+            end
+            let stmt: Seq<HedgeEmitPart, 0, 128> = hpt(hpq(hpt(hpt(hpt(hdr, tabs), "\t"), "roundRuling = "), row.ruling), "\n")
+            if idx + 1u64 == total_rows then
+                hpt(hpt(stmt, tabs), "}\n")
+            else
+                stmt
+            end
+        end
+    end
+end
+
+# stage: 0 = head through ladder open, 1 = ladder close through match open, 2 = match close through function end
+export pure fn emit_hedge_section(stage: UInt8, req: HedgeEmitReq) -> HedgeEmitResult
+    let need_time: Bool = req.within_ns > 0u64
+    let need_errors: Bool = !req.has_recourse || req.uses_ruling
+    let parts: Seq<HedgeEmitPart, 0, 128> = if stage == 0u8 then
+        let p0: Seq<HedgeEmitPart, 0, 128> = hpt(hp_empty(), "\nfunc fari_hedge_")
+        let p1: Seq<HedgeEmitPart, 0, 128> = hpt(hpt(p0, req.name), "(s *actor.Script, initArg []uint16, baseRound int")
+        let p2: Seq<HedgeEmitPart, 0, 128> = if req.uses_ruling then
+            hpt(p1, ", ruling *string, rulingErr *string) ([]uint16, error) {\n")
+        else
+            hpt(p1, ") ([]uint16, error) {\n")
+        end
+        hpt(p2, "\tladder := [...]string{")
+    else
+        if stage == 1u8 then
+            let l2: Seq<HedgeEmitPart, 0, 128> = hpt(hp_empty(), "}\n\tfrontier := []actor.HedgeNode{{Tier: 0, Payload: slices.Clone(initArg)}}\n\tnextRound := baseRound\n\tlastReason := \"\"\n")
+            let l3: Seq<HedgeEmitPart, 0, 128> = hpt(hpu(hpt(l2, "\tfor d := 1; d <= "), req.depth), " && len(frontier) > 0; d++ {\n\t\trc := len(frontier)\n\t\trids := make([]int, rc)\n")
+            let l4: Seq<HedgeEmitPart, 0, 128> = if need_time then
+                hpt(hpu(hpt(l3, "\t\tlevelDeadline := time.Now().Add(time.Duration("), req.within_ns), "))\n")
+            else
+                l3
+            end
+            let l5: Seq<HedgeEmitPart, 0, 128> = hpt(l4, "\t\tfor i, node := range frontier {\n\t\t\trid := nextRound\n\t\t\tnextRound++\n\t\t\trids[i] = rid\n\t\t\ttkt := \"")
+            let b1: Seq<HedgeEmitPart, 0, 128> = hpt(hpt(l5, req.ticket), "__h\" + strconv.Itoa(rid)\n\t\t\tif err := s.SendGroupWithParent(")
+            let b2: Seq<HedgeEmitPart, 0, 128> = hpt(hpq(b1, req.conductor), ", ladder[node.Tier], tkt, \"say\", \"\", node.Payload, node.Parent); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n\t\t}\n\t\ttakesList := make([][]actor.Result, rc)\n\t\tfor i := range rc {\n\t\t\ttkt := \"")
+            let b3: Seq<HedgeEmitPart, 0, 128> = hpt(hpt(b2, req.ticket), "__h\" + strconv.Itoa(rids[i])\n")
+            let b4: Seq<HedgeEmitPart, 0, 128> = if need_time then
+                hpt(b3, "\t\t\trem := time.Until(levelDeadline)\n\t\t\tif rem <= 0 {\n\t\t\t\trem = time.Millisecond\n\t\t\t}\n\t\t\ttl, err := s.TallyGroup(tkt, rem)\n")
+            else
+                hpt(b3, "\t\t\ttl, err := s.TallyGroup(tkt, 0)\n")
+            end
+            let b5: Seq<HedgeEmitPart, 0, 128> = hpt(b4, "\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n\t\t\ttakesList[i] = tl.Takes()\n\t\t}\n\t\tjudgeCalled := make([]bool, rc)\n\t\tjudgeErrs := make([]string, rc)\n\t\tfor i := range rc {\n\t\t\tif len(takesList[i]) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tjIn := actor.BuildHedgeJudgeInput(takesList[i], ")
+            let b6: Seq<HedgeEmitPart, 0, 128> = hpt(hpu(b5, req.floor), ")\n\t\t\tjToks, err := actor.EncodeHedgeJudgeRequest(jIn)\n\t\t\tif err != nil {\n\t\t\t\tjudgeErrs[i] = err.Error()\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tjParent := actor.HedgeJudgeParentDigest(frontier[i].Parent, rids[i], takesList[i])\n\t\t\tjTkt := \"")
+            let b7: Seq<HedgeEmitPart, 0, 128> = hpt(hpq(hpt(hpq(hpt(hpt(b6, req.ticket), "__hj\" + strconv.Itoa(rids[i])\n\t\t\tif err := s.SendWithParent("), req.conductor), ", "), req.judge_actor), ", jTkt, \"say\", \"\", jToks, jParent); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n\t\t\tjudgeCalled[i] = true\n\t\t}\n\t\toutcomes := make([]actor.HedgeOutcome, rc)\n\t\tfor i := range rc {\n\t\t\tvar marks actor.HedgeMarks\n\t\t\tvar jRecID, jRecRoot, roundRuling, reason string\n\t\t\tif len(takesList[i]) == 0 {\n\t\t\t\tmarks = actor.ZeroHedgeMarks()\n\t\t\t} else if judgeErrs[i] != \"\" {\n\t\t\t\troundRuling = \"escalate_caller\"\n\t\t\t\treason = judgeErrs[i]\n\t\t\t} else if judgeCalled[i] {\n\t\t\t\tjTkt := \"")
+            hpt(hpu(hpt(hpt(b7, req.ticket), "__hj\" + strconv.Itoa(rids[i])\n\t\t\t\tjRes, err := s.AwaitResult(jTkt)\n\t\t\t\tif err != nil {\n\t\t\t\t\tif s.Context().Err() != nil || !actor.IsHandlerError(err) {\n\t\t\t\t\t\treturn nil, err\n\t\t\t\t\t}\n\t\t\t\t\troundRuling = \"escalate_caller\"\n\t\t\t\t\treason = err.Error()\n\t\t\t\t} else {\n\t\t\t\t\tjRecID = jRes.Response.ID\n\t\t\t\t\tjRecRoot = jRes.Response.Root\n\t\t\t\t\tm, merr := actor.EvalHedgeMarks(takesList[i], "), req.floor), ", jRes.Response.Tokens)\n\t\t\t\t\tif merr != nil {\n\t\t\t\t\t\troundRuling = \"escalate_caller\"\n\t\t\t\t\t\treason = merr.Error()\n\t\t\t\t\t} else {\n\t\t\t\t\t\tmarks = m\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\tif roundRuling == \"\" {\n")
+        else
+            let b10: Seq<HedgeEmitPart, 0, 128> = hpt(hpu(hpt(hpu(hpt(hp_empty(), "\t\t\t}\n\t\t\toutcomes[i] = actor.HedgeOutcome{\n\t\t\t\tRuling:           roundRuling,\n\t\t\t\tMarks:            marks,\n\t\t\t\tRoundID:          rids[i],\n\t\t\t\tTier:             frontier[i].Tier,\n\t\t\t\tJudgeReceiptID:   jRecID,\n\t\t\t\tJudgeReceiptRoot: jRecRoot,\n\t\t\t\tParent:           frontier[i].Parent,\n\t\t\t\tPayload:          frontier[i].Payload,\n\t\t\t\tReason:           reason,\n\t\t\t}\n\t\t}\n\t\twin, next, fallback, reason := actor.ResolveHedgeLevel(outcomes, "), req.keep), ", d, "), req.depth), ", len(ladder))\n\t\tif win != nil {\n\t\t\treturn slices.Clone(win.Tokens), nil\n\t\t}\n\t\tif fallback != nil {\n\t\t\treturn slices.Clone(fallback.Tokens), nil\n\t\t}\n\t\tlastReason = reason\n\t\tfrontier = next\n\t}\n")
+            if !req.has_recourse then
+                hpt(b10, "\treturn nil, errors.New(lastReason)\n}\n")
+            else
+                let r0: Seq<HedgeEmitPart, 0, 128> = hpt(hpt(hpt(hpt(hpt(b10, "\tv_"), req.param), " := initArg\n\t_ = v_"), req.param), "\n")
+                let r1: Seq<HedgeEmitPart, 0, 128> = if req.recourse_err.byte_len() > 0u64 then
+                    hpt(hpt(hpt(hpt(hpt(r0, "\tv_"), req.recourse_err), " := lastReason\n\t_ = v_"), req.recourse_err), "\n")
+                else
+                    hpt(r0, "\t_ = lastReason\n")
+                end
+                let r2: Seq<HedgeEmitPart, 0, 128> = if req.uses_ruling then
+                    hpt(r1, "\tvar recVal []uint16\n\trecHasVal := false\n")
+                else
+                    r1
+                end
+                let r3: Seq<HedgeEmitPart, 0, 128> = hp_slot(r2)
+                let r4: Seq<HedgeEmitPart, 0, 128> = if req.uses_ruling then
+                    hpt(r3, "\tif *rulingErr != \"\" {\n\t\treturn nil, errors.New(*rulingErr)\n\t}\n\tif recHasVal {\n\t\treturn recVal, nil\n\t}\n")
+                else
+                    r3
+                end
+                let r5: Seq<HedgeEmitPart, 0, 128> = if !req.recourse_ends_fail then
+                    hpt(r4, "\treturn []uint16{}, nil\n")
+                else
+                    r4
+                end
+                hpt(r5, "}\n")
+            end
+        end
+    end
+    HedgeEmitResult { need_time: need_time, need_errors: need_errors, parts: parts }
+end
+
+pure fn app_t16(xs: Seq<Utf8<0, 128>, 0, 16>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 16>
+    let r: Result<Seq<Utf8<0, 128>, 0, 16>, Unit> = xs.append(v)
+    match r
+        Ok(n) -> n
+        Err(_) -> xs
+    end
+end
+
+export pure fn spec_hedge_ok(x: Int64) -> Bool
+    let ux: UInt64 = if x < 0i64 then 0u64 else (x as UInt64) end
+    let keep: UInt64 = (ux % 4u64) + 1u64
+    let depth: UInt64 = ((ux / 4u64) % 4u64) + 1u64
+    let d1: BoundsCheckResult = check_hedge_decl_bounds(keep, depth, 4u64, 500u64, "tkt", 10u64, 2u64, 10u64, "pool_a", 5000u64)
+    let expect_rounds: UInt64 = 1u64 + keep * (depth - 1u64)
+    let mb_ok: Bool = check_hedge_mailbox_add(2u64, 3u64, keep, 20u64)
+    let mb_fail: Bool = check_hedge_mailbox_add(18u64, 3u64, keep, 20u64)
+    let e16: Seq<Utf8<0, 128>, 0, 16> = [; cap 16]
+    let tks: Seq<Utf8<0, 128>, 0, 16> = app_t16(app_t16(app_t16(e16, "grant"), "top"), "m")
+    let rhs: HedgeRhsResult = check_hedge_ruling_rhs(tks, "m")
+    let c0: Seq<HedgeMatchCellSpec, 0, 4> = [; cap 4]
+    let row: HedgeMatchRowSpec = HedgeMatchRowSpec { cells: c0, ruling: "escalate" }
+    let cols0: Seq<Utf8<0, 32>, 0, 4> = [; cap 4]
+    let req: HedgeEmitReq = HedgeEmitReq {
+        name: "h1", param: "q", keep: keep, depth: depth, within_ns: 0u64,
+        conductor: "lead", ticket: "tkt", judge_actor: "judge", floor: 50u64,
+        has_recourse: false, uses_ruling: false, recourse_err: "", recourse_ends_fail: false
+    }
+    let h0: HedgeEmitResult = emit_hedge_section(0u8, req)
+    let hp: Seq<HedgeEmitPart, 0, 128> = emit_hedge_pool(0u64, "pool_a")
+    let h1: HedgeEmitResult = emit_hedge_section(1u8, req)
+    let hr: Seq<HedgeEmitPart, 0, 128> = emit_hedge_match_row(cols0, row, 0u64, 1u64)
+    let h2: HedgeEmitResult = emit_hedge_section(2u8, req)
+    let ch: BoundsCheckResult = charge_hedge_call_bounds(HedgeChargeReq {
+        beam_rounds: expect_rounds, mult: 1u64, max_arms: 4u64, keep: keep,
+        total_tickets: 0u64, lim_tickets: 500u64, base_round: 0u64, ticket: "tkt",
+        lim_mailbox: 20u64, body_work: 10u64, recourse_work: 2u64, total_work: 0u64,
+        lim_work: 5000u64, judge_actor: "judge", judge_queued: 0u64,
+        mailbox_failed: false, mailbox_bad_target: ""
+    })
+    x >= 0i64 && d1.ok && d1.beam_rounds == expect_rounds && ch.ok && ch.next_tickets == expect_rounds * 5u64 && mb_ok && !mb_fail && rhs.ok && h0.parts.len() > 2u64 && hp.len() == 1u64 && h1.parts.len() > 5u64 && hr.len() >= 3u64 && h2.parts.len() > 2u64
+end

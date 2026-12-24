@@ -36,76 +36,107 @@ func analyzeJSOrTSFile(f *scannedRawFile) FileAssessment {
 	codeLines, importedPkgs, importedBindings, inlineReqs := stripJSCommentsStringsAndCollectImports(lines)
 
 	type jsBlock struct {
-		name      string
-		kind      string
-		startLine int
-		endLine   int
-		isAsync   bool
+		name        string
+		kind        string
+		startLine   int
+		endLine     int
+		isAsync     bool
+		isGenerated bool
 	}
-	var blocks []jsBlock
-	depth := 0
-	for i := 0; i < len(lines); i++ {
-		code := codeLines[i]
-		trim := strings.TrimSpace(code)
-		if depth == 0 && trim != "" {
-			ln := i + 1
-			if m := jsFuncDeclRe.FindStringSubmatch(trim); m != nil {
-				endLn := findJSFuncBlockEnd(codeLines, i)
-				blocks = append(blocks, jsBlock{
-					name: m[2], kind: "func", startLine: ln, endLine: endLn, isAsync: m[1] == "async",
-				})
-				i = endLn - 1
-				continue
+	extractBlocks := func(startLine, endLine int, fallbackName, fallbackKind string, isGen bool) []jsBlock {
+		var out []jsBlock
+		if startLine < 1 {
+			startLine = 1
+		}
+		if endLine > len(lines) {
+			endLine = len(lines)
+		}
+		if startLine > endLine {
+			return nil
+		}
+		clampEnd := func(ln int) int {
+			if ln > endLine {
+				return endLine
 			}
-			if m := jsClassDeclRe.FindStringSubmatch(trim); m != nil {
-				endLn := findJSBraceBlockEnd(codeLines, i)
-				blocks = append(blocks, jsBlock{
-					name: m[1], kind: "class", startLine: ln, endLine: endLn,
-				})
-				i = endLn - 1
-				continue
-			}
-			if name, isAsync, arrowPos, ok := matchJSConstArrow(code); ok {
-				endLn := findJSArrowBlockEnd(codeLines, i, arrowPos)
-				blocks = append(blocks, jsBlock{
-					name: name, kind: "func", startLine: ln, endLine: endLn, isAsync: isAsync,
-				})
-				i = endLn - 1
-				continue
-			}
-			if m := jsConstFnRe.FindStringSubmatch(trim); m != nil {
-				endLn := findJSFuncBlockEnd(codeLines, i)
-				blocks = append(blocks, jsBlock{
-					name: m[1], kind: "func", startLine: ln, endLine: endLn, isAsync: m[2] == "async",
-				})
-				i = endLn - 1
-				continue
-			}
-			if m := jsTSInterfaceRe.FindStringSubmatch(trim); m != nil {
-				endLn := ln
-				if strings.Contains(trim, "{") {
-					endLn = findJSBraceBlockEnd(codeLines, i)
+			return ln
+		}
+		depth := 0
+		for i := startLine - 1; i < endLine; i++ {
+			code := codeLines[i]
+			trim := strings.TrimSpace(code)
+			if depth == 0 && trim != "" {
+				ln := i + 1
+				if m := jsFuncDeclRe.FindStringSubmatch(trim); m != nil {
+					endLn := clampEnd(findJSFuncBlockEnd(codeLines, i))
+					out = append(out, jsBlock{
+						name: m[2], kind: "func", startLine: ln, endLine: endLn, isAsync: m[1] == "async", isGenerated: isGen,
+					})
+					i = endLn - 1
+					continue
 				}
-				blocks = append(blocks, jsBlock{
-					name: m[1], kind: "type", startLine: ln, endLine: endLn,
-				})
-				i = endLn - 1
-				continue
+				if m := jsClassDeclRe.FindStringSubmatch(trim); m != nil {
+					endLn := clampEnd(findJSBraceBlockEnd(codeLines, i))
+					out = append(out, jsBlock{
+						name: m[1], kind: "class", startLine: ln, endLine: endLn, isGenerated: isGen,
+					})
+					i = endLn - 1
+					continue
+				}
+				if name, isAsync, arrowPos, ok := matchJSConstArrow(code); ok {
+					endLn := clampEnd(findJSArrowBlockEnd(codeLines, i, arrowPos))
+					out = append(out, jsBlock{
+						name: name, kind: "func", startLine: ln, endLine: endLn, isAsync: isAsync, isGenerated: isGen,
+					})
+					i = endLn - 1
+					continue
+				}
+				if m := jsConstFnRe.FindStringSubmatch(trim); m != nil {
+					endLn := clampEnd(findJSFuncBlockEnd(codeLines, i))
+					out = append(out, jsBlock{
+						name: m[1], kind: "func", startLine: ln, endLine: endLn, isAsync: m[2] == "async", isGenerated: isGen,
+					})
+					i = endLn - 1
+					continue
+				}
+				if m := jsTSInterfaceRe.FindStringSubmatch(trim); m != nil {
+					endLn := ln
+					if strings.Contains(trim, "{") {
+						endLn = clampEnd(findJSBraceBlockEnd(codeLines, i))
+					}
+					out = append(out, jsBlock{
+						name: m[1], kind: "type", startLine: ln, endLine: endLn, isGenerated: isGen,
+					})
+					i = endLn - 1
+					continue
+				}
+			}
+			for j := 0; j < len(code); j++ {
+				if code[j] == '{' {
+					depth++
+				} else if code[j] == '}' && depth > 0 {
+					depth--
+				}
 			}
 		}
-		for j := 0; j < len(code); j++ {
-			if code[j] == '{' {
-				depth++
-			} else if code[j] == '}' && depth > 0 {
-				depth--
-			}
+		if len(out) == 0 {
+			out = append(out, jsBlock{
+				name: fallbackName, kind: fallbackKind, startLine: startLine, endLine: endLine, isGenerated: isGen,
+			})
 		}
+		return out
 	}
 
-	if len(blocks) == 0 {
-		blocks = append(blocks, jsBlock{
-			name: "<module>", kind: "module", startLine: 1, endLine: len(lines),
-		})
+	var blocks []jsBlock
+	if f.hasMixed && len(f.mixedRegs) > 0 {
+		for _, reg := range f.mixedRegs {
+			if reg.Kind == "generated" {
+				blocks = append(blocks, extractBlocks(reg.StartLine, reg.EndLine, "<generated>", "module", true)...)
+			} else {
+				blocks = append(blocks, extractBlocks(reg.StartLine, reg.EndLine, "<module>", "module", false)...)
+			}
+		}
+	} else {
+		blocks = extractBlocks(1, len(lines), "<module>", "module", false)
 	}
 
 	isJSX := f.ext == ".jsx" || f.ext == ".tsx" || importedPkgs["react"] || importedPkgs["preact"] || importedPkgs["lit"]
@@ -117,7 +148,7 @@ func analyzeJSOrTSFile(f *scannedRawFile) FileAssessment {
 			StartLine: b.startLine, EndLine: b.endLine,
 			Lines: b.endLine - b.startLine + 1,
 		}
-		if !skipJSBlockers {
+		if !skipJSBlockers && !b.isGenerated {
 			scanJSLineRange(lines, codeLines, b.startLine, b.endLine, b.isAsync, isJSX, importedPkgs, importedBindings, inlineReqs, &sym.BlockerSpans)
 		}
 		finalizeSymbol(&sym, f.category, f.hasMixed)

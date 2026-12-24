@@ -18,6 +18,7 @@ import (
 	"sort"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/selfhost/gen/ircheckpolicy"
 )
 
 // ProvenanceSeed marks generated pass libraries produced directly by the pure Go
@@ -87,6 +88,21 @@ type CompilerProvenance struct {
 	Passes         []LinkedPassProvenance `json:"passes"`
 }
 
+func renderIrParts(parts []ircheckpolicy.IrPart) string {
+	var b bytes.Buffer
+	for _, p := range parts {
+		switch p.Kind {
+		case ircheckpolicy.IrPartKind_IrText():
+			b.WriteString(p.Text)
+		case ircheckpolicy.IrPartKind_IrQuote():
+			fmt.Fprintf(&b, "%q", p.Text)
+		case ircheckpolicy.IrPartKind_IrUint():
+			fmt.Fprintf(&b, "%d", p.Num)
+		}
+	}
+	return b.String()
+}
+
 // ComputeCompilerDigest computes the deterministic SHA-256 identity of a
 // selfhostc binary's 5 linked pass libraries.
 //
@@ -103,13 +119,22 @@ func ComputeCompilerDigest(passes []LinkedPassProvenance) string {
 		}
 		return sorted[i].GoPackage < sorted[j].GoPackage
 	})
-	var buf bytes.Buffer
-	buf.WriteString("fari/selfhost/compiler-provenance/1\x00")
-	for _, p := range sorted {
-		fmt.Fprintf(&buf, "%s|%s|%s|%s|%s|%s\n",
-			p.Module, p.GoPackage, p.SourceDigest, p.InterfaceDigest, p.PlanDigest, p.AuditDigest)
+	items := make([]ircheckpolicy.ProvEntry, len(sorted))
+	for i, p := range sorted {
+		items[i] = ircheckpolicy.ProvEntry{
+			ModuleName: p.Module, GoPkg: p.GoPackage, SourceDigest: p.SourceDigest,
+			InterfaceDigest: p.InterfaceDigest, PlanDigest: p.PlanDigest, AuditDigest: p.AuditDigest,
+		}
 	}
-	return SHA256Hex(buf.Bytes())
+	if parts, err := ircheckpolicy.TryFormatCompilerProvenancePayload(items); err == nil {
+		return SHA256Hex([]byte(renderIrParts(parts)))
+	}
+	var b bytes.Buffer
+	b.WriteString("fari/selfhost/compiler-provenance/1\x00")
+	for _, p := range sorted {
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s\n", p.Module, p.GoPackage, p.SourceDigest, p.InterfaceDigest, p.PlanDigest, p.AuditDigest)
+	}
+	return SHA256Hex(b.Bytes())
 }
 
 // PassAuditSummary captures the deterministic telemetry emitted by all 5 self-hosted
@@ -149,10 +174,14 @@ func ComputeAuditDigest(audit PassAuditSummary) (string, error) {
 // AttachProvenance appends deterministic self-hosted pass provenance constants
 // to generated Go code and returns gofmt-formatted source.
 func AttachProvenance(goCode []byte, auditDigest, compilerDigest string) ([]byte, error) {
-	if auditDigest == "" || compilerDigest == "" {
-		return nil, fmt.Errorf("selfhost provenance digests must be non-empty (audit=%q compiler=%q)", auditDigest, compilerDigest)
+	code, err := ircheckpolicy.TryCheckAttachProvenance(bytes.Contains(goCode, []byte("FariSelfHostAuditDigest")), bytes.Contains(goCode, []byte("FariSelfHostCompilerDigest")), auditDigest, compilerDigest)
+	if err != nil {
+		return nil, fmt.Errorf("check selfhost provenance: %w", err)
 	}
-	if bytes.Contains(goCode, []byte("FariSelfHostAuditDigest")) || bytes.Contains(goCode, []byte("FariSelfHostCompilerDigest")) {
+	switch code {
+	case 1:
+		return nil, fmt.Errorf("selfhost provenance digests must be non-empty (audit=%q compiler=%q)", auditDigest, compilerDigest)
+	case 2:
 		return nil, fmt.Errorf("generated Go already contains selfhost provenance constants")
 	}
 	var buf bytes.Buffer
@@ -160,8 +189,11 @@ func AttachProvenance(goCode []byte, auditDigest, compilerDigest string) ([]byte
 	if len(goCode) > 0 && goCode[len(goCode)-1] != '\n' {
 		buf.WriteByte('\n')
 	}
-	fmt.Fprintf(&buf, "\nconst (\n\tFariSelfHostAuditDigest    = %q\n\tFariSelfHostCompilerDigest = %q\n)\n",
-		auditDigest, compilerDigest)
+	parts, err := ircheckpolicy.TryFormatProvenanceConsts(auditDigest, compilerDigest)
+	if err != nil {
+		return nil, fmt.Errorf("format selfhost provenance consts: %w", err)
+	}
+	buf.WriteString(renderIrParts(parts))
 	formatted, err := format.Source(buf.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("gofmt generated Go with provenance: %w", err)

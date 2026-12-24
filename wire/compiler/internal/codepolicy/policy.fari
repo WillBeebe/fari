@@ -1,0 +1,451 @@
+fari 5
+
+export application code_policy
+
+profile
+    name "compiler_code_policy"
+    max_loop_steps 1048576
+    max_alloc_bytes 33554432
+    max_call_depth 32
+end
+
+export choice EmitPartKind
+    PartText
+    PartUint
+    PartQuote
+    PartTabs
+    PartAcSlot
+    PartArg
+    PartQuoteArg
+end
+
+export record EmitPart
+    kind: EmitPartKind
+    text: Utf8<0, 4096>
+    num: UInt64
+    tabs: UInt32
+end
+
+export record HelperEmitReq
+    prefix: Utf8<0, 256>
+    version: Int32
+    max_input_symbols: UInt64
+    max_input_text_bytes: UInt64
+    need_errors: Bool
+    need_slices: Bool
+    need_strings: Bool
+    need_math_bits: Bool
+    need_enc_uint: Bool
+    need_dec_uint: Bool
+    need_enc_text: Bool
+    need_dec_text: Bool
+    need_parse_glyphs: Bool
+    need_raw_ascii: Bool
+    need_enc_bool: Bool
+    need_dec_bool: Bool
+    need_first_of: Bool
+    need_after: Bool
+    need_count_of: Bool
+    need_lower: Bool
+    need_trim: Bool
+    need_first_of_str: Bool
+    need_after_str: Bool
+    need_count_of_str: Bool
+    need_lower_str: Bool
+    need_trim_str: Bool
+    need_validate_text: Bool
+    need_nibble_cmp: Bool
+    need_any_in_fn: Bool
+    need_all_in_fn: Bool
+    need_none_in_fn: Bool
+    need_any_in_map: Bool
+    need_all_in_map: Bool
+    need_none_in_map: Bool
+    need_any_in_eq: Bool
+    need_all_in_eq: Bool
+    need_none_in_eq: Bool
+    need_has_prefix: Bool
+    need_has_suffix: Bool
+    need_has_contains: Bool
+end
+
+export record HelperEmitResult
+    parts: Seq<EmitPart, 0, 512>
+    need_errors: Bool
+    need_slices: Bool
+    need_strings: Bool
+    need_math_bits: Bool
+end
+
+export choice ScalarCellKind
+    SCellWild
+    SCellIdent
+    SCellNumLit
+    SCellBoolLit
+end
+
+export record ScalarCell
+    kind: ScalarCellKind
+    left_field: Utf8<0, 128>
+    op: Utf8<0, 8>
+    neg: Bool
+    right_field: Utf8<0, 128>
+    right_num: UInt64
+    right_bool: Bool
+end
+
+export record ScalarRow
+    cells: Seq<ScalarCell, 0, 64>
+    ret_bool: Bool
+end
+
+pure fn empty_parts() -> Seq<EmitPart, 0, 512>
+    let s: Seq<EmitPart, 0, 512> = [; cap 512]
+    s
+end
+
+pure fn push_part(xs: Seq<EmitPart, 0, 512>, p: EmitPart) -> Seq<EmitPart, 0, 512>
+    let res: Result<Seq<EmitPart, 0, 512>, Unit> = xs.append(p)
+    match res
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn push_s(xs: Seq<EmitPart, 0, 512>, s: Utf8<0, 4096>) -> Seq<EmitPart, 0, 512>
+    push_part(xs, EmitPart { kind: PartText, text: s, num: 0u64, tabs: 0u32 })
+end
+
+pure fn push_u(xs: Seq<EmitPart, 0, 512>, u: UInt64) -> Seq<EmitPart, 0, 512>
+    push_part(xs, EmitPart { kind: PartUint, text: "", num: u, tabs: 0u32 })
+end
+
+pure fn push_arg(xs: Seq<EmitPart, 0, 512>, idx: UInt64) -> Seq<EmitPart, 0, 512>
+    push_part(xs, EmitPart { kind: PartArg, text: "", num: idx, tabs: 0u32 })
+end
+
+pure fn push_qarg(xs: Seq<EmitPart, 0, 512>, idx: UInt64) -> Seq<EmitPart, 0, 512>
+    push_part(xs, EmitPart { kind: PartQuoteArg, text: "", num: idx, tabs: 0u32 })
+end
+
+pure fn push_t(xs: Seq<EmitPart, 0, 512>, tabs: UInt32) -> Seq<EmitPart, 0, 512>
+    if tabs == 0u32 then xs else push_part(xs, EmitPart { kind: PartTabs, text: "", num: 0u64, tabs: tabs }) end
+end
+
+# arg 0 = comma-separated token numbers
+export pure fn emit_hoist_var(name: Utf8<0, 256>, is_arr: Bool, num_tokens: UInt64) -> Seq<EmitPart, 0, 512>
+    let o1: Seq<EmitPart, 0, 512> = push_s(push_s(push_s(empty_parts(), "\nvar "), name), " = ")
+    let o2: Seq<EmitPart, 0, 512> = if is_arr then
+        push_s(push_u(push_s(o1, "["), num_tokens), "]uint16{")
+    else
+        push_s(o1, "[]uint16{")
+    end
+    push_s(push_arg(o2, 0u64), "}\n")
+end
+
+# stage: 0=map head, 1=map tail, 2=fn map wrapper, 3=fn switch head, 4=fn switch tail, 5=slice head, 6=slice tail, 7=ac slot
+export pure fn emit_set_var_section(stage: UInt8, prefix: Utf8<0, 256>, canonical: Utf8<0, 256>, name: Utf8<0, 256>) -> Seq<EmitPart, 0, 512>
+    if stage == 0u8 then
+        push_s(push_s(push_s(push_s(push_s(empty_parts(), "\nvar "), prefix), "setm_"), canonical), " = map[string]struct{}{")
+    else
+        if stage == 1u8 then
+            push_s(empty_parts(), "}\n")
+        else
+            if stage == 2u8 then
+                let f0: Seq<EmitPart, 0, 512> = push_s(push_s(push_s(push_s(push_s(empty_parts(), "\nfunc "), prefix), "has_"), canonical), "(s string) bool {\n")
+                push_s(push_s(push_s(push_s(push_s(f0, "\t_, ok := "), prefix), "setm_"), canonical), "[s]\n\treturn ok\n}\n")
+            else
+                if stage == 3u8 then
+                    push_s(push_s(push_s(push_s(push_s(empty_parts(), "\nfunc "), prefix), "has_"), canonical), "(s string) bool {\n\tswitch s {\n\tcase ")
+                else
+                    if stage == 4u8 then
+                        push_s(empty_parts(), ":\n\t\treturn true\n\t}\n\treturn false\n}\n")
+                    else
+                        if stage == 5u8 then
+                            push_s(push_s(push_s(push_s(push_s(empty_parts(), "\nvar "), prefix), "sets_"), canonical), " = []string{")
+                        else
+                            if stage == 6u8 then
+                                push_s(empty_parts(), "}\n")
+                            else
+                                push_part(empty_parts(), EmitPart { kind: PartAcSlot, text: name, num: 0u64, tabs: 0u32 })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+# mode: 0=map entry ("m": {}), 1=quoted entry ("m") for switch/slice; arg 0 = member string
+export pure fn emit_set_var_member(mode: UInt8, idx: UInt64) -> Seq<EmitPart, 0, 512>
+    let s0: Seq<EmitPart, 0, 512> = if idx > 0u64 then push_s(empty_parts(), ", ") else empty_parts() end
+    let s1: Seq<EmitPart, 0, 512> = push_qarg(s0, 0u64)
+    if mode == 0u8 then push_s(s1, ": {}") else s1 end
+end
+
+pure fn push_space_scan(xs: Seq<EmitPart, 0, 512>, prefix: Utf8<0, 256>, name: Utf8<0, 32>, sig: Utf8<0, 64>, is_all: Bool, check: Utf8<0, 64>, hit_ret: Utf8<0, 16>) -> Seq<EmitPart, 0, 512>
+    let is_false_hit: Bool = hit_ret.byte_len() == 5u64
+    let final_ret: Utf8<0, 16> = if is_all then "found" else if is_false_hit then "true" else "false" end end
+    let o1: Seq<EmitPart, 0, 512> = push_s(push_s(push_s(push_s(push_s(xs, "\nfunc "), prefix), name), sig), " bool {\n")
+    let o2: Seq<EmitPart, 0, 512> = if is_all then push_s(o1, "\tfound := false\n") else o1 end
+    let o3: Seq<EmitPart, 0, 512> = push_s(o2, "\ti, n := 0, len(s)\n\tfor i < n {\n\t\tfor i < n && s[i] == ' ' {\n\t\t\ti++\n\t\t}\n\t\tif i == n {\n\t\t\tbreak\n\t\t}\n")
+    let o4: Seq<EmitPart, 0, 512> = if is_all then push_s(o3, "\t\tfound = true\n") else o3 end
+    let o5: Seq<EmitPart, 0, 512> = push_s(push_s(push_s(o4, "\t\tj := i + 1\n\t\tfor j < n && s[j] != ' ' {\n\t\t\tj++\n\t\t}\n\t\tif "), check), " {\n\t\t\treturn ")
+    push_s(push_s(push_s(push_s(o5, hit_ret), "\n\t\t}\n\t\ti = j + 1\n\t}\n\treturn "), final_ret), "\n}\n")
+end
+
+pure fn push_str_list_pred(xs: Seq<EmitPart, 0, 512>, prefix: Utf8<0, 256>, name: Utf8<0, 32>, stdlib_fn: Utf8<0, 64>) -> Seq<EmitPart, 0, 512>
+    let o1: Seq<EmitPart, 0, 512> = push_s(push_s(push_s(xs, "\nfunc "), prefix), name)
+    let o2: Seq<EmitPart, 0, 512> = push_s(push_s(o1, "(s string, list []string) bool {\n\tfor _, m := range list {\n\t\tif "), stdlib_fn)
+    push_s(o2, "(s, m) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n")
+end
+
+export pure fn emit_go_runtime_helpers(req: HelperEmitReq) -> HelperEmitResult
+    let dec_text: Bool = req.need_dec_text || req.need_first_of || req.need_after || req.need_lower || req.need_trim || req.need_count_of
+    let need_strings: Bool = req.need_strings || req.need_first_of || req.need_after || req.need_lower || req.need_trim || req.need_count_of || req.need_after_str || req.need_has_prefix || req.need_has_suffix || req.need_has_contains
+    let raw_ascii: Bool = req.need_raw_ascii || req.need_first_of || req.need_after || req.need_lower || req.need_trim
+    let need_errors: Bool = req.need_errors || req.need_dec_uint || req.need_validate_text || req.need_enc_text || dec_text || req.need_dec_bool || (req.need_parse_glyphs && req.version != 3i32)
+    let need_math_bits: Bool = req.need_math_bits || req.need_nibble_cmp
+    let p: Utf8<0, 256> = req.prefix
+    let o0: Seq<EmitPart, 0, 512> = empty_parts()
+    let o1: Seq<EmitPart, 0, 512> = if req.need_enc_uint then
+        push_s(push_s(push_s(o0, "\nfunc "), p), "encodeUint64(n uint64) []uint16 {\n\tif n == 0 {\n\t\treturn []uint16{0}\n\t}\n\tvar buf [16]uint16\n\ti := 16\n\tfor n > 0 {\n\t\ti--\n\t\tbuf[i] = uint16(n & 15)\n\t\tn >>= 4\n\t}\n\treturn append([]uint16(nil), buf[i:]...)\n}\n")
+    else
+        o0
+    end
+    let o2: Seq<EmitPart, 0, 512> = if req.need_dec_uint then
+        push_s(push_s(push_s(o1, "\nfunc "), p), "decodeUint64(w []uint16) (uint64, error) {\n\tif len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {\n\t\treturn 0, errors.New(\"expected canonical unsigned integer\")\n\t}\n\tvar n uint64\n\tfor _, s := range w {\n\t\tif s > 15 {\n\t\t\treturn 0, errors.New(\"expected canonical unsigned integer\")\n\t\t}\n\t\tn = n<<4 | uint64(s)\n\t}\n\treturn n, nil\n}\n")
+    else
+        o1
+    end
+    let o3: Seq<EmitPart, 0, 512> = if req.need_validate_text then
+        let s0: Seq<EmitPart, 0, 512> = push_s(push_s(o2, "\nfunc "), p)
+        let s1: Seq<EmitPart, 0, 512> = push_u(push_s(s0, "validateText(s string) error {\n\tif len(s) > "), req.max_input_text_bytes)
+        let s2: Seq<EmitPart, 0, 512> = push_u(push_s(s1, " {\n\t\treturn errors.New(\"string input exceeds "), req.max_input_text_bytes)
+        push_s(s2, " ASCII bytes\")\n\t}\n\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] < 32 || s[i] > 126 {\n\t\t\treturn errors.New(\"expected printable ASCII in string input\")\n\t\t}\n\t}\n\treturn nil\n}\n")
+    else
+        o2
+    end
+    let o4: Seq<EmitPart, 0, 512> = if req.need_enc_text then
+        let s0: Seq<EmitPart, 0, 512> = push_s(push_s(o3, "\nfunc "), p)
+        let s1: Seq<EmitPart, 0, 512> = push_u(push_s(s0, "encodeText(s string) ([]uint16, error) {\n\tif len(s) > "), req.max_input_text_bytes)
+        let s2: Seq<EmitPart, 0, 512> = push_u(push_s(s1, " {\n\t\treturn nil, errors.New(\"string input exceeds "), req.max_input_text_bytes)
+        push_s(s2, " ASCII bytes\")\n\t}\n\tout := make([]uint16, 0, 2*len(s))\n\tfor i := 0; i < len(s); i++ {\n\t\tch := s[i]\n\t\tif ch < 32 || ch > 126 {\n\t\t\treturn nil, errors.New(\"expected printable ASCII in string input\")\n\t\t}\n\t\tout = append(out, uint16(ch>>4), uint16(ch&15))\n\t}\n\treturn out, nil\n}\n")
+    else
+        o3
+    end
+    let o5: Seq<EmitPart, 0, 512> = if dec_text then
+        push_s(push_s(push_s(o4, "\nfunc "), p), "decodeText(w []uint16) (string, error) {\n\tif len(w)%2 != 0 {\n\t\treturn \"\", errors.New(\"expected printable ASCII\")\n\t}\n\tb := make([]byte, len(w)/2)\n\tfor i := range b {\n\t\thi, lo := w[2*i], w[2*i+1]\n\t\tif hi > 15 || lo > 15 {\n\t\t\treturn \"\", errors.New(\"expected printable ASCII\")\n\t\t}\n\t\tch := hi<<4 | lo\n\t\tif ch < 32 || ch > 126 {\n\t\t\treturn \"\", errors.New(\"expected printable ASCII\")\n\t\t}\n\t\tb[i] = byte(ch)\n\t}\n\treturn string(b), nil\n}\n")
+    else
+        o4
+    end
+    let o6: Seq<EmitPart, 0, 512> = if raw_ascii then
+        push_s(push_s(push_s(o5, "\nfunc "), p), "encodeASCII(s string) []uint16 {\n\tif len(s) == 0 {\n\t\treturn []uint16{}\n\t}\n\tout := make([]uint16, 0, 2*len(s))\n\tfor i := 0; i < len(s); i++ {\n\t\tch := s[i]\n\t\tif ch < 32 || ch > 126 {\n\t\t\tch = '?'\n\t\t}\n\t\tout = append(out, uint16(ch>>4), uint16(ch&15))\n\t}\n\treturn out\n}\n")
+    else
+        o5
+    end
+    let o7: Seq<EmitPart, 0, 512> = if req.need_enc_bool then
+        push_s(push_s(push_s(o6, "\nfunc "), p), "encodeBool(b bool) []uint16 {\n\tif b {\n\t\treturn []uint16{1}\n\t}\n\treturn []uint16{0}\n}\n")
+    else
+        o6
+    end
+    let o8: Seq<EmitPart, 0, 512> = if req.need_nibble_cmp then
+        push_s(push_s(push_s(o7, "\nfunc "), p), "cmpNibbleUint64(a, b uint64) int {\n\tif a == b {\n\t\treturn 0\n\t}\n\tif a == 0 {\n\t\treturn -1\n\t}\n\tif b == 0 {\n\t\treturn 1\n\t}\n\tla := bits.LeadingZeros64(a) &^ 3\n\tlb := bits.LeadingZeros64(b) &^ 3\n\tta, tb := a<<la, b<<lb\n\tif ta < tb {\n\t\treturn -1\n\t}\n\tif ta > tb {\n\t\treturn 1\n\t}\n\tif la > lb {\n\t\treturn -1\n\t}\n\treturn 1\n}\n")
+    else
+        o7
+    end
+    let o9: Seq<EmitPart, 0, 512> = if req.need_first_of_str then
+        push_s(push_s(push_s(o8, "\nfunc "), p), "firstOfStr(s string) string {\n\ti, n := 0, len(s)\n\tfor i < n && s[i] == ' ' {\n\t\ti++\n\t}\n\tif i == n {\n\t\treturn \"\"\n\t}\n\tj := i + 1\n\tfor j < n && s[j] != ' ' {\n\t\tj++\n\t}\n\treturn s[i:j]\n}\n")
+    else
+        o8
+    end
+    let o10: Seq<EmitPart, 0, 512> = if req.need_after_str then
+        push_s(push_s(push_s(o9, "\nfunc "), p), "afterStr(s string) string {\n\ti, n := 0, len(s)\n\tfor i < n && s[i] == ' ' {\n\t\ti++\n\t}\n\tfor i < n && s[i] != ' ' {\n\t\ti++\n\t}\n\tfor i < n && s[i] == ' ' {\n\t\ti++\n\t}\n\tif i == n {\n\t\treturn \"\"\n\t}\n\trest := s[i:]\n\tprevSpace := false\n\tclean := true\n\tfor k := 0; k < len(rest); k++ {\n\t\tif rest[k] == ' ' {\n\t\t\tif prevSpace || k == len(rest)-1 {\n\t\t\t\tclean = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t\tprevSpace = true\n\t\t} else {\n\t\t\tprevSpace = false\n\t\t}\n\t}\n\tif clean {\n\t\treturn rest\n\t}\n\tvar b strings.Builder\n\tb.Grow(len(rest))\n\tfor k := 0; k < len(rest); {\n\t\tfor k < len(rest) && rest[k] == ' ' {\n\t\t\tk++\n\t\t}\n\t\tif k == len(rest) {\n\t\t\tbreak\n\t\t}\n\t\tif b.Len() > 0 {\n\t\t\tb.WriteByte(' ')\n\t\t}\n\t\tstart := k\n\t\tfor k < len(rest) && rest[k] != ' ' {\n\t\t\tk++\n\t\t}\n\t\tb.WriteString(rest[start:k])\n\t}\n\treturn b.String()\n}\n")
+    else
+        o9
+    end
+    let o11: Seq<EmitPart, 0, 512> = if req.need_count_of_str then
+        push_s(push_s(push_s(o10, "\nfunc "), p), "countOfStr(s string) uint64 {\n\tvar count uint64\n\ti, n := 0, len(s)\n\tfor i < n {\n\t\tfor i < n && s[i] == ' ' {\n\t\t\ti++\n\t\t}\n\t\tif i == n {\n\t\t\tbreak\n\t\t}\n\t\tcount++\n\t\tfor i < n && s[i] != ' ' {\n\t\t\ti++\n\t\t}\n\t}\n\treturn count\n}\n")
+    else
+        o10
+    end
+    let o12: Seq<EmitPart, 0, 512> = if req.need_lower_str then
+        push_s(push_s(push_s(o11, "\nfunc "), p), "lowerStr(s string) string {\n\thasUpper := false\n\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] >= 'A' && s[i] <= 'Z' {\n\t\t\thasUpper = true\n\t\t\tbreak\n\t\t}\n\t}\n\tif !hasUpper {\n\t\treturn s\n\t}\n\tb := []byte(s)\n\tfor i := 0; i < len(b); i++ {\n\t\tif b[i] >= 'A' && b[i] <= 'Z' {\n\t\t\tb[i] += 'a' - 'A'\n\t\t}\n\t}\n\treturn string(b)\n}\n")
+    else
+        o11
+    end
+    let o13: Seq<EmitPart, 0, 512> = if req.need_trim_str then
+        push_s(push_s(push_s(o12, "\nfunc "), p), "trimStr(s string) string {\n\ti, j := 0, len(s)\n\tfor i < j && s[i] == ' ' {\n\t\ti++\n\t}\n\tfor j > i && s[j-1] == ' ' {\n\t\tj--\n\t}\n\treturn s[i:j]\n}\n")
+    else
+        o12
+    end
+    let s1: Seq<EmitPart, 0, 512> = if req.need_any_in_eq then push_space_scan(o13, p, "anyInEq", "(s, m string)", false, "s[i:j] == m", "true") else o13 end
+    let s2: Seq<EmitPart, 0, 512> = if req.need_all_in_eq then push_space_scan(s1, p, "allInEq", "(s, m string)", true, "s[i:j] != m", "false") else s1 end
+    let s3: Seq<EmitPart, 0, 512> = if req.need_none_in_eq then push_space_scan(s2, p, "noneInEq", "(s, m string)", false, "s[i:j] == m", "false") else s2 end
+    let s4: Seq<EmitPart, 0, 512> = if req.need_any_in_fn then push_space_scan(s3, p, "anyInFn", "(s string, fn func(string) bool)", false, "fn(s[i:j])", "true") else s3 end
+    let s5: Seq<EmitPart, 0, 512> = if req.need_all_in_fn then push_space_scan(s4, p, "allInFn", "(s string, fn func(string) bool)", true, "!fn(s[i:j])", "false") else s4 end
+    let s6: Seq<EmitPart, 0, 512> = if req.need_none_in_fn then push_space_scan(s5, p, "noneInFn", "(s string, fn func(string) bool)", false, "fn(s[i:j])", "false") else s5 end
+    let s7: Seq<EmitPart, 0, 512> = if req.need_any_in_map then push_space_scan(s6, p, "anyInMap", "(s string, m map[string]struct{})", false, "_, ok := m[s[i:j]]; ok", "true") else s6 end
+    let s8: Seq<EmitPart, 0, 512> = if req.need_all_in_map then push_space_scan(s7, p, "allInMap", "(s string, m map[string]struct{})", true, "_, ok := m[s[i:j]]; !ok", "false") else s7 end
+    let s9: Seq<EmitPart, 0, 512> = if req.need_none_in_map then push_space_scan(s8, p, "noneInMap", "(s string, m map[string]struct{})", false, "_, ok := m[s[i:j]]; ok", "false") else s8 end
+    let p1: Seq<EmitPart, 0, 512> = if req.need_has_prefix then push_str_list_pred(s9, p, "hasPrefix", "strings.HasPrefix") else s9 end
+    let p2: Seq<EmitPart, 0, 512> = if req.need_has_suffix then push_str_list_pred(p1, p, "hasSuffix", "strings.HasSuffix") else p1 end
+    let p3: Seq<EmitPart, 0, 512> = if req.need_has_contains then push_str_list_pred(p2, p, "hasContains", "strings.Contains") else p2 end
+    let db: Seq<EmitPart, 0, 512> = if req.need_dec_bool then
+        push_s(push_s(push_s(p3, "\nfunc "), p), "decodeBool(w []uint16) (bool, error) {\n\tif len(w) != 1 || w[0] > 1 {\n\t\treturn false, errors.New(\"expected boolean\")\n\t}\n\treturn w[0] == 1, nil\n}\n")
+    else
+        p3
+    end
+    let fin: Seq<EmitPart, 0, 512> = if req.need_parse_glyphs && req.version != 3i32 then
+        let g0: Seq<EmitPart, 0, 512> = push_s(push_s(db, "\nfunc "), p)
+        let g1: Seq<EmitPart, 0, 512> = push_u(push_s(g0, "parseGlyphs(s string) ([]uint16, error) {\n\tif len(s) > "), 4u64 * req.max_input_symbols)
+        let g2: Seq<EmitPart, 0, 512> = push_u(push_s(g1, " {\n\t\treturn nil, errors.New(\"input exceeds "), req.max_input_symbols)
+        push_s(g2, " symbols\")\n\t}\n\tout := make([]uint16, 0, len(s)/4)\n\tfor len(s) >= 4 {\n\t\t_ = s[3]\n\t\td1, d2 := s[1]-'0', s[2]-'0'\n\t\tif s[0] != '<' || s[3] != '>' || d1 > 1 || d2 > 9 || (d1 == 1 && d2 > 5) {\n\t\t\treturn nil, errors.New(\"expected <00> through <15> in glyph input\")\n\t\t}\n\t\tout = append(out, uint16(10*d1+d2))\n\t\ts = s[4:]\n\t}\n\tif len(s) > 0 {\n\t\treturn nil, errors.New(\"expected <00> through <15> in glyph input\")\n\t}\n\treturn out, nil\n}\n")
+    else
+        db
+    end
+    HelperEmitResult { parts: fin, need_errors: need_errors, need_slices: req.need_slices, need_strings: need_strings, need_math_bits: need_math_bits }
+end
+
+export pure fn emit_scalar_bool_match_frame(indent_tabs: UInt32, is_close: Bool) -> Seq<EmitPart, 0, 512>
+    if is_close then
+        push_s(push_t(empty_parts(), indent_tabs), "}\n")
+    else
+        push_s(push_t(empty_parts(), indent_tabs), "switch {\n")
+    end
+end
+
+export pure fn emit_scalar_bool_match_row(indent_tabs: UInt32, row: ScalarRow) -> Seq<EmitPart, 0, 512>
+    let cn: UInt64 = row.cells.len()
+    let def_cell: ScalarCell = ScalarCell { kind: SCellWild, left_field: "", op: "", neg: false, right_field: "", right_num: 0u64, right_bool: false }
+    let has_cond: Bool = repeat max_iters 65 with c: UInt64 = 0u64
+        if c >= cn then
+            break false
+        end
+        let cell: ScalarCell = row.cells.get(c).unwrap_or(def_cell)
+        let is_wild: Bool = match cell.kind
+            SCellWild -> true
+            _ -> false
+        end
+        if !is_wild then
+            break true
+        end
+        let nc: UInt64 = c + 1u64
+        continue(nc)
+    end
+    let line0: Seq<EmitPart, 0, 512> = push_t(empty_parts(), indent_tabs)
+    let rline1: Seq<EmitPart, 0, 512> = if !has_cond then
+        push_s(line0, "default:\n")
+    else
+        let c0: Seq<EmitPart, 0, 512> = push_s(line0, "case ")
+        let c1: Seq<EmitPart, 0, 512> = repeat max_iters 65 with c: UInt64 = 0u64, tcnt: UInt64 = 0u64, tbuf: Seq<EmitPart, 0, 512> = c0
+            if c >= cn then
+                break tbuf
+            end
+            let cell: ScalarCell = row.cells.get(c).unwrap_or(def_cell)
+            let is_wild: Bool = match cell.kind
+                SCellWild -> true
+                _ -> false
+            end
+            let nc: UInt64 = c + 1u64
+            if is_wild then
+                continue(nc, tcnt, tbuf)
+            end
+            let sep: Seq<EmitPart, 0, 512> = if tcnt > 0u64 then push_s(tbuf, " && ") else tbuf end
+            let next_tbuf: Seq<EmitPart, 0, 512> = match cell.kind
+                SCellWild -> sep
+                SCellBoolLit -> do
+                    let is_ne: Bool = cell.op.byte_len() == 2u64 && cell.op.byte_at(0u64).unwrap_or(0u8) == 33u8
+                    let want: Bool = if is_ne != cell.neg then !cell.right_bool else cell.right_bool end
+                    if !want then push_s(push_s(sep, "!"), cell.left_field) else push_s(sep, cell.left_field) end
+                end
+                SCellNumLit -> do
+                    let s0: Seq<EmitPart, 0, 512> = if cell.neg then push_s(sep, "!(") else sep end
+                    let s1: Seq<EmitPart, 0, 512> = push_u(push_s(push_s(push_s(push_s(s0, cell.left_field), " "), cell.op), " "), cell.right_num)
+                    if cell.neg then push_s(s1, ")") else s1 end
+                end
+                SCellIdent -> do
+                    let s0: Seq<EmitPart, 0, 512> = if cell.neg then push_s(sep, "!(") else sep end
+                    let s1: Seq<EmitPart, 0, 512> = push_s(push_s(push_s(push_s(push_s(s0, cell.left_field), " "), cell.op), " "), cell.right_field)
+                    if cell.neg then push_s(s1, ")") else s1 end
+                end
+            end
+            let ntcnt: UInt64 = tcnt + 1u64
+            continue(nc, ntcnt, next_tbuf)
+        end
+        push_s(c1, ":\n")
+    end
+    let ret_s: Utf8<0, 8> = if row.ret_bool then "true" else "false" end
+    push_s(push_s(push_s(push_t(rline1, indent_tabs), "\treturn "), ret_s), ", nil\n")
+end
+
+export pure fn emit_score_section(stage: UInt8, a: UInt64, b: UInt64, c: UInt64, d: UInt64, e: UInt64, f: UInt64) -> Seq<EmitPart, 0, 512>
+    let z: Seq<EmitPart, 0, 512> = empty_parts()
+    if stage == 0u8 then
+        # a=w, b=h, c=sourceX
+        let s0: Seq<EmitPart, 0, 512> = push_s(push_u(push_s(push_u(push_s(push_u(push_s(push_u(push_s(z, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""), a), "\" height=\""), b), "\" viewBox=\"0 0 "), a), " "), b), "\" aria-labelledby=\"title desc\">\n")
+        let s1: Seq<EmitPart, 0, 512> = push_s(s0, "<title id=\"title\">Fari conversation score</title>\n<desc id=\"desc\">Turns run from top to bottom. Lines connect replies to earlier turns. Activate a turn to hear its tokens and inspect its source.</desc>\n<style>svg{background:#faf8f3;color:#232922;font:14px system-ui,sans-serif}text{fill:currentColor}.lane{stroke:#c6ccc5}.link{stroke:#597d77;fill:none;stroke-width:1.5}.turn{cursor:pointer}.turn rect{fill:#edf2ed;stroke:#7a9285}.turn:focus rect,.turn[aria-pressed=\"true\"] rect{fill:#f9dc9d;stroke:#43391d;stroke-width:2}.source{font:12px monospace;fill:#506258}.turn[aria-pressed=\"true\"] .source,.turn:focus .source{font-weight:bold;fill:#212c22}</style>\n<text x=\"24\" y=\"28\" font-size=\"20\" font-weight=\"600\">Conversation score</text>\n<text id=\"detail\" x=\"24\" y=\"51\">Select a turn to hear its tokens. Curves connect replies to earlier turns.</text>\n")
+        push_s(push_u(push_s(s1, "<text x=\""), c), "\" y=\"80\">Executed source</text>")
+    else
+        if stage == 1u8 then
+            # a=lx, b=h-12, arg0=escapedSpeaker
+            push_s(push_u(push_s(push_u(push_s(push_arg(push_s(push_u(push_s(z, "<text x=\""), a), "\" y=\"80\">"), 0u64), "</text><path class=\"lane\" d=\"M"), a), " 88 V"), b), "\"/>\n")
+        else
+            if stage == 2u8 then
+                # a=parent, b=idx+1, c=px, d=py, e=tx, f=ty
+                let px22: UInt64 = if c >= 22u64 then c - 22u64 else 0u64 end
+                let tx22: UInt64 = if e >= 22u64 then e - 22u64 else 0u64 end
+                let s0: Seq<EmitPart, 0, 512> = push_u(push_s(push_u(push_s(z, "<path class=\"link\" data-from=\""), a), "\" data-to=\""), b)
+                let s1: Seq<EmitPart, 0, 512> = push_u(push_s(push_u(push_s(push_u(push_s(push_u(push_s(s0, "\" d=\"M"), c), " "), d), " C"), px22), " "), d)
+                push_s(push_u(push_s(push_u(push_s(push_u(push_s(push_u(push_s(s1, " "), tx22), " "), f), " "), e), " "), f), "\"/>\n")
+            else
+                if stage == 3u8 then
+                    # a=x, b=y, c=idx+1, d=sourceX; arg0=escaped, arg1=b64, arg2=escapedKind, arg3=escapedShort
+                    let ym15: UInt64 = if b >= 15u64 then b - 15u64 else 0u64 end
+                    let s0: Seq<EmitPart, 0, 512> = push_s(push_arg(push_s(push_arg(push_s(push_arg(push_s(z, "<g class=\"turn\" tabindex=\"0\" role=\"button\" aria-pressed=\"false\" aria-label=\""), 0u64), "\" data-wav=\""), 1u64), "\"><title>"), 0u64), "</title><rect x=\"")
+                    let s1: Seq<EmitPart, 0, 512> = push_s(push_u(push_s(push_u(push_s(push_u(push_s(push_u(s0, a), "\" y=\""), ym15), "\" width=\"140\" height=\"30\" rx=\"5\"/><text x=\""), a + 9u64), "\" y=\""), b + 5u64), "\">")
+                    let s2: Seq<EmitPart, 0, 512> = push_s(push_arg(push_s(push_u(s1, c), " · "), 2u64), "</text><text class=\"source\" x=\"")
+                    push_s(push_arg(push_s(push_u(push_s(push_u(s2, d), "\" y=\""), b + 5u64), "\">"), 3u64), "</text></g>\n")
+                else
+                    push_s(z, "<script><![CDATA[\nlet selected, sound;\nfunction activate(turn) {\n  if (selected) selected.setAttribute('aria-pressed','false');\n  if (sound) sound.pause();\n  selected = turn;\n  turn.setAttribute('aria-pressed','true');\n  document.getElementById('detail').textContent = turn.getAttribute('aria-label');\n  sound = new Audio('data:audio/wav;base64,' + turn.dataset.wav);\n  sound.play().catch(() => {});\n}\ndocument.addEventListener('click', e => { const t=e.target.closest('.turn'); if(t) activate(t); });\ndocument.addEventListener('keydown', e => { if(e.target.matches('.turn') && (e.key==='Enter'||e.key===' ')){ e.preventDefault(); activate(e.target); } });\n]]></script></svg>\n")
+                end
+            end
+        end
+    end
+end
+
+export pure fn spec_code_ok(x: Int64) -> Bool
+    let ux: UInt64 = if x < 0i64 then 0u64 else (x as UInt64) end
+    let req: HelperEmitReq = HelperEmitReq {
+        prefix: "fari_", version: 2i32, max_input_symbols: 1024u64, max_input_text_bytes: 1024u64,
+        need_errors: false, need_slices: false, need_strings: false, need_math_bits: false,
+        need_enc_uint: true, need_dec_uint: true, need_enc_text: false, need_dec_text: false,
+        need_parse_glyphs: false, need_raw_ascii: false, need_enc_bool: false, need_dec_bool: false,
+        need_first_of: true, need_after: false, need_count_of: false, need_lower: false, need_trim: false,
+        need_first_of_str: false, need_after_str: false, need_count_of_str: false, need_lower_str: false, need_trim_str: false,
+        need_validate_text: false, need_nibble_cmp: true,
+        need_any_in_fn: false, need_all_in_fn: false, need_none_in_fn: false,
+        need_any_in_map: false, need_all_in_map: false, need_none_in_map: false,
+        need_any_in_eq: false, need_all_in_eq: false, need_none_in_eq: false,
+        need_has_prefix: false, need_has_suffix: false, need_has_contains: false
+    }
+    let res: HelperEmitResult = emit_go_runtime_helpers(req)
+    let hv: Seq<EmitPart, 0, 512> = emit_hoist_var("fari_h0", true, (ux % 16u64) + 1u64)
+    let sv0: Seq<EmitPart, 0, 512> = emit_set_var_section(0u8, "fari_", "s1", "s1")
+    let svm: Seq<EmitPart, 0, 512> = emit_set_var_member(0u8, ux % 2u64)
+    let ec: Seq<ScalarCell, 0, 64> = [; cap 64]
+    let c0: ScalarCell = ScalarCell { kind: SCellNumLit, left_field: "in.X", op: "==", neg: false, right_field: "", right_num: ux, right_bool: false }
+    let r0_cells_res: Result<Seq<ScalarCell, 0, 64>, Unit> = ec.append(c0)
+    let r0_cells: Seq<ScalarCell, 0, 64> = match r0_cells_res
+        Ok(v) -> v
+        Err(_) -> ec
+    end
+    let row0: ScalarRow = ScalarRow { cells: r0_cells, ret_bool: (ux % 2u64) == 0u64 }
+    let fr: Seq<EmitPart, 0, 512> = emit_scalar_bool_match_frame(1u32, false)
+    let sout: Seq<EmitPart, 0, 512> = emit_scalar_bool_match_row(1u32, row0)
+    let sc0: Seq<EmitPart, 0, 512> = emit_score_section(0u8, 800u64 + (ux % 100u64), 300u64, 200u64, 0u64, 0u64, 0u64)
+    let sc3: Seq<EmitPart, 0, 512> = emit_score_section(3u8, 24u64, 108u64, 1u64, 200u64, 0u64, 0u64)
+    let expect_svm_len: UInt64 = if (ux % 2u64) == 0u64 then 2u64 else 3u64 end
+    x >= 0i64 && res.need_errors && res.need_strings && res.need_math_bits && res.parts.len() > 5u64 && hv.len() >= 6u64 && sv0.len() >= 4u64 && svm.len() == expect_svm_len && fr.len() == 2u64 && sout.len() >= 8u64 && sc0.len() >= 10u64 && sc3.len() >= 15u64
+end

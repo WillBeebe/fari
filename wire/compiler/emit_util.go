@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/lexpolicy"
 )
 
 var smallNumStrs = [16]string{
@@ -69,20 +71,8 @@ func formatNumbers(tokens []uint16) string {
 }
 
 func isIdent(s string) bool {
-	if len(s) == 0 || len(s) > 64 {
-		return false
-	}
-	c0 := s[0]
-	if c0 < 'a' || c0 > 'z' {
-		return false
-	}
-	for i := 1; i < len(s); i++ {
-		c := s[i]
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
-			return false
-		}
-	}
-	return true
+	ok, err := lexpolicy.TryIsIdent(s)
+	return err == nil && ok
 }
 
 func writeGoIndent(b *bytes.Buffer, depth int) {
@@ -140,31 +130,22 @@ func formatHex64ID(n int) string {
 	if n < 0 {
 		return fmt.Sprintf("%064x", n)
 	}
-	var buf [64]byte
-	copy(buf[:], zeroHex64)
-	u := uint64(n)
-	for i := 63; u > 0; i-- {
-		buf[i] = hexDigits[u&15]
-		u >>= 4
-	}
-	return string(buf[:])
+	return string(lexpolicy.FormatHex64IdBytes(int64(n)))
 }
 
 func isPrintableASCII(s string, limit int) (tooLong, badChar bool) {
 	if limit >= 0 && len(s) > limit {
 		return true, false
 	}
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 || ch == '"' {
-			return false, true
-		}
+	res, err := lexpolicy.TryCheckPrintableAscii(s, int64(limit))
+	if err != nil {
+		return false, true
 	}
-	return false, false
+	return res.TooLong, res.BadChar
 }
 
 func isASCIISpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\v' || b == '\f'
+	return lexpolicy.IsAsciiSpace(b)
 }
 
 func skipSpacePrefix(s string) int {

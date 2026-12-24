@@ -99,7 +99,7 @@ func applyEvidencePins(files []FileAssessment, pins []EvidencePin) []RejectedEvi
 				rejected = append(rejected, RejectedEvidencePin{Pin: pin, Reason: "target_non_prod_fari_scope"})
 				continue
 			}
-		} else if fa.Category == CatHandwrittenCodeProd {
+		} else if fa.Category == CatHandwrittenCodeProd || (fa.HasMixedRegions && authoredCategoryForPath(fa.Path) == CatHandwrittenCodeProd) {
 			if pin.Level == EvidenceLiveReplacement {
 				rejected = append(rejected, RejectedEvidencePin{Pin: pin, Reason: "live_replacement_requires_prod_fari_source"})
 				continue
@@ -251,7 +251,7 @@ func initDefaultEvidence(fa *FileAssessment) {
 		}
 		return
 	}
-	if fa.Category != CatHandwrittenCodeProd {
+	if fa.Category != CatHandwrittenCodeProd && !(fa.HasMixedRegions && authoredCategoryForPath(fa.Path) == CatHandwrittenCodeProd) {
 		fa.EvidenceLevel = EvidenceNone
 		return
 	}

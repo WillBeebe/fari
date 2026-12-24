@@ -7,6 +7,7 @@ import (
 	"html"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/compiler/internal/codepolicy"
 	"github.com/WillBeebe/fari/wire/score"
 )
 
@@ -52,30 +53,32 @@ func ConversationScore(src []byte, decision string) ([]byte, error) {
 	}
 	lines := strings.Split(string(src), "\n")
 	const laneWidth = 168
-	x := func(f conversationFrame) int { return 24 + lanes[f.speaker]*laneWidth }
-	y := func(idx int) int { return 108 + idx*48 }
-	sourceX := len(lanes)*laneWidth + 32
+	x := func(f conversationFrame) uint64 { return uint64(24 + lanes[f.speaker]*laneWidth) }
+	y := func(idx int) uint64 { return uint64(108 + idx*48) }
+	sourceX := uint64(len(lanes)*laneWidth + 32)
 	w, h := sourceX+640, y(len(t.frames))+12
 	var out bytes.Buffer
-	fmt.Fprintf(&out, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" aria-labelledby="title desc">
-<title id="title">Fari conversation score</title>
-<desc id="desc">Turns run from top to bottom. Lines connect replies to earlier turns. Activate a turn to hear its tokens and inspect its source.</desc>
-<style>svg{background:#faf8f3;color:#232922;font:14px system-ui,sans-serif}text{fill:currentColor}.lane{stroke:#c6ccc5}.link{stroke:#597d77;fill:none;stroke-width:1.5}.turn{cursor:pointer}.turn rect{fill:#edf2ed;stroke:#7a9285}.turn:focus rect,.turn[aria-pressed="true"] rect{fill:#f9dc9d;stroke:#43391d;stroke-width:2}.source{font:12px monospace;fill:#506258}.turn[aria-pressed="true"] .source,.turn:focus .source{font-weight:bold;fill:#212c22}</style>
-<text x="24" y="28" font-size="20" font-weight="600">Conversation score</text>
-<text id="detail" x="24" y="51">Select a turn to hear its tokens. Curves connect replies to earlier turns.</text>
-`, w, h, w, h)
-	fmt.Fprintf(&out, `<text x="%d" y="80">Executed source</text>`, sourceX)
+	var g tier1Go
+	var emitErr error
+	emit := func(stage uint8, a, b, c, d, e, f uint64, args ...string) {
+		if emitErr != nil {
+			return
+		}
+		parts, err := codepolicy.TryEmitScoreSection(stage, a, b, c, d, e, f)
+		if err != nil {
+			emitErr = err
+			return
+		}
+		emitErr = g.writeEmitParts(&out, parts, args...)
+	}
+	emit(0, w, h, sourceX, 0, 0, 0)
 	for i, s := range speakers {
-		lx := 24 + i*laneWidth
-		fmt.Fprintf(&out, `<text x="%d" y="80">%s</text><path class="lane" d="M%d 88 V%d"/>`+"\n", lx, html.EscapeString(s), lx, h-12)
+		emit(1, uint64(24+i*laneWidth), h-12, 0, 0, 0, 0, html.EscapeString(s))
 	}
 	for i, f := range t.frames {
-		if f.parent == 0 {
-			continue
+		if f.parent != 0 {
+			emit(2, uint64(f.parent), uint64(i+1), x(t.frames[f.parent-1]), y(f.parent-1), x(f), y(i))
 		}
-		px, py := x(t.frames[f.parent-1]), y(f.parent-1)
-		tx, ty := x(f), y(i)
-		fmt.Fprintf(&out, `<path class="link" data-from="%d" data-to="%d" d="M%d %d C%d %d %d %d %d %d"/>`+"\n", f.parent, i+1, px, py, px-22, py, tx-22, ty, tx, ty)
 	}
 	for i, f := range t.frames {
 		if f.line < 1 || f.line > len(lines) {
@@ -85,37 +88,20 @@ func ConversationScore(src []byte, decision string) ([]byte, error) {
 		if len(snippet) > 240 {
 			snippet = snippet[:240] + "…"
 		}
-		detail := fmt.Sprintf("L%d · %s", f.line, strings.TrimSpace(snippet))
-		// XML 1.0 cannot contain literal ASCII control characters from comments.
-		detail = strings.Map(func(r rune) rune {
+		detail := strings.Map(func(r rune) rune {
 			if r < 32 || r == 0xfffe || r == 0xffff {
 				return ' '
 			}
 			return r
-		}, detail)
-		escaped := html.EscapeString(detail)
+		}, fmt.Sprintf("L%d · %s", f.line, strings.TrimSpace(snippet)))
 		var wav bytes.Buffer
 		if err := score.WriteTokens(&wav, f.word); err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(&out, `<g class="turn" tabindex="0" role="button" aria-pressed="false" aria-label="%s" data-wav="%s"><title>%s</title><rect x="%d" y="%d" width="140" height="30" rx="5"/><text x="%d" y="%d">%d · %s</text><text class="source" x="%d" y="%d">%s</text></g>`+"\n", escaped, base64.StdEncoding.EncodeToString(wav.Bytes()), escaped, x(f), y(i)-15, x(f)+9, y(i)+5, i+1, html.EscapeString(f.kind), sourceX, y(i)+5, html.EscapeString(fmt.Sprintf("%.78s", detail)))
+		emit(3, x(f), y(i), uint64(i+1), sourceX, 0, 0, html.EscapeString(detail), base64.StdEncoding.EncodeToString(wav.Bytes()), html.EscapeString(f.kind), html.EscapeString(fmt.Sprintf("%.78s", detail)))
 	}
-	out.WriteString(`<script><![CDATA[
-let selected, sound;
-function activate(turn) {
-  if (selected) selected.setAttribute('aria-pressed','false');
-  if (sound) sound.pause();
-  selected = turn;
-  turn.setAttribute('aria-pressed','true');
-  document.getElementById('detail').textContent = turn.getAttribute('aria-label');
-  sound = new Audio('data:audio/wav;base64,' + turn.dataset.wav);
-  sound.play().catch(() => {});
-}
-document.addEventListener('click', e => { const t=e.target.closest('.turn'); if(t) activate(t); });
-document.addEventListener('keydown', e => { if(e.target.matches('.turn') && (e.key==='Enter'||e.key===' ')){ e.preventDefault(); activate(e.target); } });
-]]></script></svg>
-`)
-	return out.Bytes(), nil
+	emit(4, 0, 0, 0, 0, 0, 0)
+	return out.Bytes(), emitErr
 }
 
 // ConversationMIDI includes one editable track per executed speaker, beside

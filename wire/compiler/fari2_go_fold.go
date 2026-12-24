@@ -3,36 +3,31 @@
 package compiler
 
 import (
-	"math/bits"
+	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/compiler/internal/foldpolicy"
 )
 
 func encodeUint64Tokens(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	out := make([]uint16, 16-i)
-	copy(out, buf[i:])
-	return out
+	return foldpolicy.EncodeUint64Tokens(n)
 }
 
 func encodeASCIITokens(s string) []uint16 {
 	if len(s) == 0 {
 		return nil
 	}
-	out := make([]uint16, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := uint16(s[i])
-		out[2*i] = ch >> 4
-		out[2*i+1] = ch & 15
+	b := []byte(s)
+	out := make([]uint16, 0, 2*len(b))
+	for off := 0; off < len(b); off += 65536 {
+		end := min(off+65536, len(b))
+		chunk, err := foldpolicy.TryEncodeAsciiTokens(b[off:end], false)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, chunk...)
 	}
 	return out
 }
@@ -41,19 +36,19 @@ func decodePrintableASCIITokens(tokens []uint16) (string, bool) {
 	if len(tokens)%2 != 0 {
 		return "", false
 	}
-	b := make([]byte, len(tokens)/2)
-	for i := range b {
-		hi, lo := tokens[2*i], tokens[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", false
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", false
-		}
-		b[i] = byte(ch)
+	if len(tokens) == 0 {
+		return "", true
 	}
-	return string(b), true
+	out := make([]byte, 0, len(tokens)/2)
+	for off := 0; off < len(tokens); off += 131072 {
+		end := min(off+131072, len(tokens))
+		res, err := foldpolicy.TryDecodePrintableAsciiTokens(tokens[off:end])
+		if err != nil || !res.Ok {
+			return "", false
+		}
+		out = append(out, res.Data...)
+	}
+	return string(out), true
 }
 
 func litExprTokens(e *expr) []uint16 {
@@ -78,317 +73,17 @@ func litExprTokens(e *expr) []uint16 {
 func litNumExpr(vkind valKind, n uint64) *expr {
 	return &expr{kind: exprLit, vkind: vkind, isNum: true, numVal: n}
 }
-
-func litStrExpr(s string) *expr {
-	return &expr{kind: exprLit, vkind: kindText, isStr: true, strVal: s}
-}
-
+func litStrExpr(s string) *expr { return &expr{kind: exprLit, vkind: kindText, isStr: true, strVal: s} }
 func litBoolExpr(b bool) *expr {
 	return &expr{kind: exprLit, vkind: kindBool, isBool: true, boolVal: b}
 }
 
-func runtimeFirstOfStr(s string) string {
-	i, n := 0, len(s)
-	for i < n && s[i] == ' ' {
-		i++
+func litCondExpr(val bool) *cond {
+	rhs := uint64(0)
+	if val {
+		rhs = 1
 	}
-	if i == n {
-		return ""
-	}
-	j := i + 1
-	for j < n && s[j] != ' ' {
-		j++
-	}
-	return s[i:j]
-}
-
-func runtimeAfterStr(s string) string {
-	i, n := 0, len(s)
-	for i < n && s[i] == ' ' {
-		i++
-	}
-	for i < n && s[i] != ' ' {
-		i++
-	}
-	for i < n && s[i] == ' ' {
-		i++
-	}
-	if i == n {
-		return ""
-	}
-	rest := s[i:]
-	prevSpace := false
-	clean := true
-	for k := 0; k < len(rest); k++ {
-		if rest[k] == ' ' {
-			if prevSpace || k == len(rest)-1 {
-				clean = false
-				break
-			}
-			prevSpace = true
-		} else {
-			prevSpace = false
-		}
-	}
-	if clean {
-		return rest
-	}
-	var b strings.Builder
-	b.Grow(len(rest))
-	for k := 0; k < len(rest); {
-		for k < len(rest) && rest[k] == ' ' {
-			k++
-		}
-		if k == len(rest) {
-			break
-		}
-		if b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		start := k
-		for k < len(rest) && rest[k] != ' ' {
-			k++
-		}
-		b.WriteString(rest[start:k])
-	}
-	return b.String()
-}
-
-func runtimeCountOfStr(s string) uint64 {
-	var count uint64
-	i, n := 0, len(s)
-	for i < n {
-		for i < n && s[i] == ' ' {
-			i++
-		}
-		if i == n {
-			break
-		}
-		count++
-		for i < n && s[i] != ' ' {
-			i++
-		}
-	}
-	return count
-}
-
-func runtimeLowerStr(s string) string {
-	hasUpper := false
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 'A' && s[i] <= 'Z' {
-			hasUpper = true
-			break
-		}
-	}
-	if !hasUpper {
-		return s
-	}
-	b := []byte(s)
-	for i := 0; i < len(b); i++ {
-		if b[i] >= 'A' && b[i] <= 'Z' {
-			b[i] += 'a' - 'A'
-		}
-	}
-	return string(b)
-}
-
-func runtimeTrimStr(s string) string {
-	i, j := 0, len(s)
-	for i < j && s[i] == ' ' {
-		i++
-	}
-	for j > i && s[j-1] == ' ' {
-		j--
-	}
-	return s[i:j]
-}
-
-func cmpNibbleUint64Val(a, b uint64) int {
-	if a == b {
-		return 0
-	}
-	if a == 0 {
-		return -1
-	}
-	if b == 0 {
-		return 1
-	}
-	la := bits.LeadingZeros64(a) &^ 3
-	lb := bits.LeadingZeros64(b) &^ 3
-	ta, tb := a<<la, b<<lb
-	if ta < tb {
-		return -1
-	}
-	if ta > tb {
-		return 1
-	}
-	if la > lb {
-		return -1
-	}
-	return 1
-}
-
-func evalSetStr(op, s string, members []string) bool {
-	switch op {
-	case "in":
-		return slices.Contains(members, s)
-	case "any_in":
-		i, n := 0, len(s)
-		for i < n {
-			for i < n && s[i] == ' ' {
-				i++
-			}
-			if i == n {
-				break
-			}
-			j := i + 1
-			for j < n && s[j] != ' ' {
-				j++
-			}
-			if slices.Contains(members, s[i:j]) {
-				return true
-			}
-			i = j + 1
-		}
-		return false
-	case "all_in":
-		found := false
-		i, n := 0, len(s)
-		for i < n {
-			for i < n && s[i] == ' ' {
-				i++
-			}
-			if i == n {
-				break
-			}
-			found = true
-			j := i + 1
-			for j < n && s[j] != ' ' {
-				j++
-			}
-			if !slices.Contains(members, s[i:j]) {
-				return false
-			}
-			i = j + 1
-		}
-		return found
-	case "none_in":
-		return !evalSetStr("any_in", s, members)
-	case "starts":
-		for _, m := range members {
-			if strings.HasPrefix(s, m) {
-				return true
-			}
-		}
-		return false
-	case "ends":
-		for _, m := range members {
-			if strings.HasSuffix(s, m) {
-				return true
-			}
-		}
-		return false
-	case "contains":
-		for _, m := range members {
-			if strings.Contains(s, m) {
-				return true
-			}
-		}
-		return false
-	}
-	return false
-}
-
-func isLitEmpty(e *expr) (known bool, empty bool) {
-	if e == nil || e.kind != exprLit {
-		return false, false
-	}
-	if e.isNum || e.isBool {
-		return true, false
-	}
-	if e.isStr {
-		return true, e.strVal == ""
-	}
-	return true, len(e.tokens) == 0
-}
-
-func (g *tier1Go) isPureExpr(e *expr, lookup func(string) string, constVals map[string]*expr) bool {
-	if e == nil {
-		return true
-	}
-	switch e.kind {
-	case exprLit:
-		return true
-	case exprIdent:
-		return true
-	case exprMinMax:
-		for _, a := range e.args {
-			if !g.isSafeUint64Expr(a, lookup, constVals) || !g.isPureExpr(a, lookup, constVals) {
-				return false
-			}
-		}
-		return true
-	case exprFirstOf, exprAfter, exprCountOf, exprLower, exprTrim:
-		return g.inferExprRep(e.left, lookup, constVals) == repString && g.isPureExpr(e.left, lookup, constVals)
-	case exprPrefer:
-		if e.preferCond != nil && !g.isPureCond(e.preferCond, lookup, constVals) {
-			return false
-		}
-		for _, a := range e.args {
-			if !g.isPureExpr(a, lookup, constVals) {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
-
-func (g *tier1Go) isPureCond(cd *cond, lookup func(string) string, constVals map[string]*expr) bool {
-	if cd == nil {
-		return true
-	}
-	switch cd.kind {
-	case condEmpty:
-		return g.isPureExpr(cd.left, lookup, constVals)
-	case condCmp:
-		if !g.isPureExpr(cd.left, lookup, constVals) || !g.isPureExpr(cd.right, lookup, constVals) {
-			return false
-		}
-		if cd.op == "==" || cd.op == "!=" {
-			return true
-		}
-		return g.inferExprRep(cd.left, lookup, constVals) == repUint64 && g.inferExprRep(cd.right, lookup, constVals) == repUint64
-	case condSet:
-		return g.inferExprRep(cd.left, lookup, constVals) == repString && g.isPureExpr(cd.left, lookup, constVals)
-	case condNot:
-		return g.isPureCond(cd.a, lookup, constVals)
-	case condAnd, condOr:
-		return g.isPureCond(cd.a, lookup, constVals) && g.isPureCond(cd.b, lookup, constVals)
-	}
-	return false
-}
-
-func (g *tier1Go) isSafeUint64Expr(e *expr, lookup func(string) string, constVals map[string]*expr) bool {
-	if e == nil {
-		return false
-	}
-	if lookup != nil || e.kind != exprIdent {
-		return g.inferExprRep(e, lookup, constVals) == repUint64
-	}
-	if !e.vkind.isNumeric() {
-		return false
-	}
-	if rep, ok := g.varReps["p_"+e.name]; ok && rep == repSlice {
-		return false
-	}
-	prefix := "l_" + e.name + "_"
-	for k, rep := range g.varReps {
-		if strings.HasPrefix(k, prefix) && rep == repSlice {
-			return false
-		}
-	}
-	return true
+	return &cond{kind: condCmp, op: "==", left: litNumExpr(kindPlain, 1), right: litNumExpr(kindPlain, rhs)}
 }
 
 func withExprKind(e *expr, vk valKind) *expr {
@@ -400,339 +95,604 @@ func withExprKind(e *expr, vk valKind) *expr {
 	return &ne
 }
 
+func runtimeFirstOfStr(s string) (string, error) {
+	sp, err := foldpolicy.TryFirstOfSpan(s)
+	return s[sp.Start:sp.Stop], err
+}
+
+func runtimeAfterStr(s string) (string, error) {
+	b, err := foldpolicy.TryAfterStrBytes(s)
+	return string(b), err
+}
+
+func runtimeCountOfStr(s string) (uint64, error) { return foldpolicy.TryCountOfStr(s) }
+
+func runtimeLowerStr(s string) (string, error) {
+	b, err := foldpolicy.TryLowerStrBytes(s)
+	return string(b), err
+}
+
+func runtimeTrimStr(s string) (string, error) {
+	sp, err := foldpolicy.TryTrimSpan(s)
+	return s[sp.Start:sp.Stop], err
+}
+
+func cmpNibbleUint64Val(a, b uint64) int { return int(foldpolicy.CmpNibbleUint64(a, b)) }
+
+func evalSetStr(op, s string, members []string) (bool, error) {
+	sop, ok := map[string]foldpolicy.SetTestOp{
+		"in": foldpolicy.SetTestOp_SetIn(), "any_in": foldpolicy.SetTestOp_SetAnyIn(),
+		"all_in": foldpolicy.SetTestOp_SetAllIn(), "none_in": foldpolicy.SetTestOp_SetNoneIn(),
+		"starts": foldpolicy.SetTestOp_SetStarts(), "ends": foldpolicy.SetTestOp_SetEnds(),
+		"contains": foldpolicy.SetTestOp_SetContains(),
+	}[op]
+	if !ok {
+		return false, fmt.Errorf("unknown set op %q", op)
+	}
+	if len(members) <= 512 {
+		return foldpolicy.TryEvalSetStr(sop, s, members)
+	}
+	anyChunk := func(qop foldpolicy.SetTestOp, target string) (bool, error) {
+		for off := 0; off < len(members); off += 512 {
+			hit, err := foldpolicy.TryEvalSetStr(qop, target, members[off:min(off+512, len(members))])
+			if err != nil || hit {
+				return hit, err
+			}
+		}
+		return false, nil
+	}
+	switch op {
+	case "all_in":
+		if !utf8.ValidString(s) {
+			return false, fmt.Errorf("invalid utf8 in set test")
+		}
+		found := false
+		for tok := range strings.SplitSeq(s, " ") {
+			if tok == "" {
+				continue
+			}
+			found = true
+			if hit, err := anyChunk(foldpolicy.SetTestOp_SetIn(), tok); err != nil || !hit {
+				return false, err
+			}
+		}
+		return found, nil
+	case "none_in":
+		hit, err := anyChunk(foldpolicy.SetTestOp_SetAnyIn(), s)
+		return !hit, err
+	default:
+		return anyChunk(sop, s)
+	}
+}
+
+func cmpOpPolicy(op string) foldpolicy.CmpOpKind {
+	if v, ok := map[string]foldpolicy.CmpOpKind{
+		"==": foldpolicy.CmpOpKind_CmpEq(), "!=": foldpolicy.CmpOpKind_CmpNe(),
+		"<": foldpolicy.CmpOpKind_CmpLt(), "<=": foldpolicy.CmpOpKind_CmpLe(),
+		">": foldpolicy.CmpOpKind_CmpGt(), ">=": foldpolicy.CmpOpKind_CmpGe(),
+	}[op]; ok {
+		return v
+	}
+	return foldpolicy.CmpOpKind_CmpEq()
+}
+
+func binArithPolicy(op string) foldpolicy.BinArithOp {
+	if v, ok := map[string]foldpolicy.BinArithOp{
+		"plus": foldpolicy.BinArithOp_ArithPlus(), "minus": foldpolicy.BinArithOp_ArithMinus(),
+		"times": foldpolicy.BinArithOp_ArithTimes(), "divided by": foldpolicy.BinArithOp_ArithDiv(),
+		"percent of": foldpolicy.BinArithOp_ArithPercent(),
+	}[op]; ok {
+		return v
+	}
+	return foldpolicy.BinArithOp_ArithPlus()
+}
+
+func repToPolicy(r goRep) foldpolicy.GoRepKind {
+	switch r {
+	case repUint64:
+		return foldpolicy.GoRepKind_RepUint64()
+	case repString:
+		return foldpolicy.GoRepKind_RepString()
+	case repBool:
+		return foldpolicy.GoRepKind_RepBool()
+	default:
+		return foldpolicy.GoRepKind_RepSlice()
+	}
+}
+
+func toFlatLit(e *expr) foldpolicy.FlatLit {
+	if e == nil || e.kind != exprLit {
+		return foldpolicy.FlatLit{}
+	}
+	var sb []byte
+	isStr := e.isStr && len(e.strVal) <= 8192
+	if isStr {
+		sb = []byte(e.strVal)
+	}
+	return foldpolicy.FlatLit{
+		IsLit: true, IsNum: e.isNum, NumVal: e.numVal, IsStr: isStr, StrBytes: sb,
+		IsBool: e.isBool, BoolVal: e.boolVal, Vkind: uint8(e.vkind),
+		RawEmpty: !e.isNum && !e.isBool && !e.isStr && len(e.tokens) == 0,
+	}
+}
+
+func fromFlatLit(fl foldpolicy.FlatLit) *expr {
+	if fl.IsNum {
+		return litNumExpr(valKind(fl.Vkind), fl.NumVal)
+	}
+	if fl.IsStr {
+		return litStrExpr(string(fl.StrBytes))
+	}
+	if fl.IsBool {
+		return litBoolExpr(fl.BoolVal)
+	}
+	return &expr{kind: exprLit, vkind: valKind(fl.Vkind)}
+}
+
+func defaultFoldItem() foldpolicy.FlatFoldItem {
+	return foldpolicy.FlatFoldItem{
+		Kind: foldpolicy.FoldItemKind_ItemLit(), ArithOp: foldpolicy.BinArithOp_ArithPlus(),
+		CmpOp: foldpolicy.CmpOpKind_CmpEq(), Tiebreak: foldpolicy.TiebreakKind_TieFirst(),
+		IdentVarRep: foldpolicy.GoRepKind_RepSlice(), CallDefRep: foldpolicy.GoRepKind_RepSlice(),
+		PreferCond: -1, Left: -1, Right: -1, Lo: -1, Hi: -1, A: -1, B: -1,
+	}
+}
+
+func isLitEmpty(e *expr) (bool, bool) {
+	if e == nil || e.kind != exprLit {
+		return false, false
+	}
+	n0 := defaultFoldItem()
+	n0.Lit = toFlatLit(e)
+	n1 := defaultFoldItem()
+	n1.Kind = foldpolicy.FoldItemKind_ItemCondEmpty()
+	n1.Left = 0
+	outs, err := foldpolicy.TryFoldAll([]foldpolicy.FlatFoldItem{n0, n1})
+	if err != nil || len(outs) < 2 {
+		return false, false
+	}
+	return true, outs[1].CondVal
+}
+
+func evalLitCmp(op string, l, r *expr) (known bool, val bool) {
+	if l == nil || r == nil || l.kind != exprLit || r.kind != exprLit {
+		return false, false
+	}
+	if op != "==" && op != "!=" && !(l.isNum && r.isNum) {
+		return false, false
+	}
+	rawEq := false
+	if (op == "==" || op == "!=") && !(l.isNum && r.isNum) && !(l.isBool && r.isBool) && !(l.isStr && r.isStr) {
+		rawEq = slices.Equal(litExprTokens(l), litExprTokens(r))
+	} else if l.isStr && r.isStr && (len(l.strVal) > 8192 || len(r.strVal) > 8192) {
+		return true, (l.strVal == r.strVal) == (op == "==")
+	}
+	res, err := foldpolicy.TryEvalLitCmp(cmpOpPolicy(op), toFlatLit(l), toFlatLit(r), rawEq)
+	if err != nil {
+		return false, false
+	}
+	return res.Known, res.Val
+}
+
+type flatFoldEntry struct {
+	origExpr *expr
+	origCond *cond
+	item     foldpolicy.FlatFoldItem
+}
+
+type flatFoldBuilder struct {
+	g         *tier1Go
+	constVals map[string]*expr
+	lookup    func(string) string
+	entries   []flatFoldEntry
+}
+
+func (b *flatFoldBuilder) addEntry(ent flatFoldEntry) int32 {
+	idx := int32(len(b.entries))
+	b.entries = append(b.entries, ent)
+	return idx
+}
+
+func (b *flatFoldBuilder) identSafeUint64(e *expr) bool {
+	if b.lookup != nil {
+		return b.g.varRep(b.lookup(e.name)) == repUint64
+	}
+	if !e.vkind.isNumeric() {
+		return false
+	}
+	if rep, ok := b.g.varReps["p_"+e.name]; ok && rep == repSlice {
+		return false
+	}
+	prefix := "l_" + e.name + "_"
+	for k, rep := range b.g.varReps {
+		if strings.HasPrefix(k, prefix) && rep == repSlice {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *flatFoldBuilder) addExpr(e *expr) int32 {
+	if e == nil {
+		return -1
+	}
+	item := defaultFoldItem()
+	item.Vkind = uint8(e.vkind)
+	switch e.kind {
+	case exprLit:
+		item.Kind = foldpolicy.FoldItemKind_ItemLit()
+		item.Lit = toFlatLit(e)
+	case exprIdent:
+		item.Kind = foldpolicy.FoldItemKind_ItemIdent()
+		if b.constVals != nil {
+			if cv := b.constVals[e.name]; cv != nil {
+				if cv.kind == exprLit {
+					item.IdentHasConst = true
+					item.IdentConst = toFlatLit(cv)
+				} else {
+					r := b.g.inferExprRep(cv, b.lookup, nil)
+					item.IdentVarRep = repToPolicy(r)
+					item.IdentSafeU64 = r == repUint64
+				}
+				return b.addEntry(flatFoldEntry{origExpr: e, item: item})
+			}
+		}
+		if b.lookup != nil {
+			item.IdentVarRep = repToPolicy(b.g.varRep(b.lookup(e.name)))
+		}
+		item.IdentSafeU64 = b.identSafeUint64(e)
+	case exprBin:
+		item.Kind, item.ArithOp, item.Left, item.Right = foldpolicy.FoldItemKind_ItemBin(), binArithPolicy(e.op), b.addExpr(e.left), b.addExpr(e.right)
+	case exprMinMax:
+		item.Kind, item.IsMax, item.Args = foldpolicy.FoldItemKind_ItemMinMax(), e.op == "max", b.addExprSlice(e.args)
+	case exprFirstOf, exprAfter, exprCountOf, exprLower, exprTrim:
+		item.Kind = map[exprKind]foldpolicy.FoldItemKind{
+			exprFirstOf: foldpolicy.FoldItemKind_ItemFirstOf(), exprAfter: foldpolicy.FoldItemKind_ItemAfter(),
+			exprCountOf: foldpolicy.FoldItemKind_ItemCountOf(), exprLower: foldpolicy.FoldItemKind_ItemLower(),
+			exprTrim: foldpolicy.FoldItemKind_ItemTrim(),
+		}[e.kind]
+		item.Left = b.addExpr(e.left)
+	case exprCountTally:
+		item.Kind = foldpolicy.FoldItemKind_ItemCountTally()
+	case exprPrefer:
+		item.Kind, item.PreferUnless, item.Args = foldpolicy.FoldItemKind_ItemPrefer(), e.preferUnless, b.addExprSlice(e.args)
+		if e.preferCond != nil {
+			item.PreferHasCond, item.PreferCond = true, b.addCond(e.preferCond)
+		}
+	case exprBestOf:
+		item.Kind, item.IsLowest, item.Args, item.Scores = foldpolicy.FoldItemKind_ItemBestOf(), e.op == "lowest", b.addExprSlice(e.args), b.addExprSlice(e.scores)
+		if tb, ok := map[string]foldpolicy.TiebreakKind{
+			"last": foldpolicy.TiebreakKind_TieLast(), "lexical": foldpolicy.TiebreakKind_TieLexical(), "fail": foldpolicy.TiebreakKind_TieFail(),
+		}[e.tiebreak]; ok {
+			item.Tiebreak = tb
+		}
+	case exprCall:
+		item.Kind = foldpolicy.FoldItemKind_ItemCall()
+		item.Args = b.addExprSlice(e.args)
+		var matched []*refSpec
+		for _, sp := range b.g.refMap {
+			if sp.decl != nil && sp.decl.name == e.name && len(sp.argReps) == len(e.args) {
+				matched = append(matched, sp)
+			}
+		}
+		slices.SortFunc(matched, func(a, c *refSpec) int { return strings.Compare(a.fnName, c.fnName) })
+		argReps := make([]goRep, len(e.args))
+		for k, a := range e.args {
+			argReps[k] = b.g.inferExprRep(a, b.lookup, b.constVals)
+		}
+		exact := b.g.refMap[refSpecKeyName(e.name, argReps)]
+		pushOv := func(sp *refSpec) {
+			reps := make([]foldpolicy.GoRepKind, len(sp.argReps))
+			for k, r := range sp.argReps {
+				reps[k] = repToPolicy(r)
+			}
+			item.CallOverloads = append(item.CallOverloads, foldpolicy.CallOverload{Reps: reps, RetRep: repToPolicy(sp.retRep)})
+		}
+		if exact != nil {
+			pushOv(exact)
+		}
+		for _, sp := range matched {
+			if sp == exact || len(item.CallOverloads) == 16 {
+				continue
+			}
+			pushOv(sp)
+		}
+	}
+	return b.addEntry(flatFoldEntry{origExpr: e, item: item})
+}
+
+func (b *flatFoldBuilder) addExprSlice(xs []*expr) []int32 {
+	out := make([]int32, len(xs))
+	for i, x := range xs {
+		out[i] = b.addExpr(x)
+	}
+	return out
+}
+
+func (b *flatFoldBuilder) addCond(cd *cond) int32 {
+	if cd == nil {
+		return -1
+	}
+	item := defaultFoldItem()
+	switch cd.kind {
+	case condEmpty:
+		item.Kind, item.Left = foldpolicy.FoldItemKind_ItemCondEmpty(), b.addExpr(cd.left)
+	case condCmp:
+		item.Kind, item.CmpOp, item.Left, item.Right = foldpolicy.FoldItemKind_ItemCondCmp(), cmpOpPolicy(cd.op), b.addExpr(cd.left), b.addExpr(cd.right)
+	case condBetween:
+		item.Kind, item.Left, item.Lo, item.Hi = foldpolicy.FoldItemKind_ItemCondBetween(), b.addExpr(cd.left), b.addExpr(cd.lo), b.addExpr(cd.hi)
+	case condSet:
+		item.Kind, item.Left = foldpolicy.FoldItemKind_ItemCondSet(), b.addExpr(cd.left)
+	case condVote:
+		item.Kind = foldpolicy.FoldItemKind_ItemCondVote()
+	case condNot:
+		item.Kind, item.A = foldpolicy.FoldItemKind_ItemCondNot(), b.addCond(cd.a)
+	case condAnd:
+		item.Kind, item.A, item.B = foldpolicy.FoldItemKind_ItemCondAnd(), b.addCond(cd.a), b.addCond(cd.b)
+	case condOr:
+		item.Kind, item.A, item.B = foldpolicy.FoldItemKind_ItemCondOr(), b.addCond(cd.a), b.addCond(cd.b)
+	}
+	return b.addEntry(flatFoldEntry{origCond: cd, item: item})
+}
+
+func (b *flatFoldBuilder) run() ([]foldpolicy.FlatFoldOut, bool) {
+	if len(b.entries) > 512 {
+		return nil, false
+	}
+	items := make([]foldpolicy.FlatFoldItem, len(b.entries))
+	for i := range b.entries {
+		items[i] = b.entries[i].item
+	}
+	outs, err := foldpolicy.TryFoldAll(items)
+	if err != nil {
+		return nil, false
+	}
+	rerun := false
+	for i := range b.entries {
+		switch items[i].Kind {
+		case foldpolicy.FoldItemKind_ItemCondSet():
+			lo := outs[items[i].Left]
+			if !items[i].SetKnown && lo.IsLit && lo.Lit.IsStr {
+				cd := b.entries[i].origCond
+				if sv, err := evalSetStr(cd.op, string(lo.Lit.StrBytes), b.g.sets[cd.setName].members); err == nil {
+					items[i].SetKnown = true
+					items[i].SetVal = sv
+					rerun = true
+				}
+			}
+		case foldpolicy.FoldItemKind_ItemCondCmp():
+			lo, ro := outs[items[i].Left], outs[items[i].Right]
+			if lo.IsLit && ro.IsLit && !(lo.Lit.IsNum && ro.Lit.IsNum) && !(lo.Lit.IsStr && ro.Lit.IsStr) && !(lo.Lit.IsBool && ro.Lit.IsBool) {
+				le, _ := b.reconstructExpr(items[i].Left, outs)
+				re, _ := b.reconstructExpr(items[i].Right, outs)
+				rawEq := slices.Equal(litExprTokens(le), litExprTokens(re))
+				if rawEq != items[i].CmpRawEq {
+					items[i].CmpRawEq = rawEq
+					rerun = true
+				}
+			}
+		}
+	}
+	if rerun {
+		outs, err = foldpolicy.TryFoldAll(items)
+		if err != nil {
+			return nil, false
+		}
+	}
+	return outs, true
+}
+
+func (b *flatFoldBuilder) reconstructExpr(idx int32, outs []foldpolicy.FlatFoldOut) (*expr, bool) {
+	if idx < 0 {
+		return nil, false
+	}
+	e := b.entries[idx].origExpr
+	out := outs[idx]
+	if out.ReplaceWith >= 0 {
+		child, _ := b.reconstructExpr(out.ReplaceWith, outs)
+		if out.ReplaceKeepVkind {
+			return child, true
+		}
+		return withExprKind(child, valKind(out.ReplaceVkind)), true
+	}
+	if e.kind == exprIdent && b.constVals != nil {
+		if cv := b.constVals[e.name]; cv != nil {
+			return cv, cv != e
+		}
+	}
+	if out.IsLit && e.kind != exprLit {
+		return fromFlatLit(out.Lit), true
+	}
+	if out.PreferDropCond {
+		a0, _ := b.reconstructExpr(out.KeptArgs[0], outs)
+		a1, _ := b.reconstructExpr(out.KeptArgs[1], outs)
+		return &expr{kind: exprPrefer, vkind: e.vkind, args: []*expr{a0, a1}}, true
+	}
+	item := b.entries[idx].item
+	switch e.kind {
+	case exprBin:
+		if l, lc := b.reconstructExpr(item.Left, outs); lc {
+			r, _ := b.reconstructExpr(item.Right, outs)
+			ne := *e
+			ne.left, ne.right = l, r
+			return &ne, true
+		} else if r, rc := b.reconstructExpr(item.Right, outs); rc {
+			ne := *e
+			ne.left, ne.right = l, r
+			return &ne, true
+		}
+	case exprMinMax, exprCall:
+		if args, changed := b.reconstructExprSlice(item.Args, e.args, outs); changed {
+			ne := *e
+			ne.args = args
+			return &ne, true
+		}
+	case exprFirstOf, exprAfter, exprCountOf, exprLower, exprTrim:
+		if l, lc := b.reconstructExpr(item.Left, outs); lc {
+			ne := *e
+			ne.left = l
+			return &ne, true
+		}
+	case exprPrefer:
+		if e.preferCond != nil {
+			fc, _, _ := b.reconstructCond(item.PreferCond, outs, true)
+			a0, _ := b.reconstructExpr(item.Args[0], outs)
+			a1, _ := b.reconstructExpr(item.Args[1], outs)
+			if fc != e.preferCond || a0 != e.args[0] || a1 != e.args[1] {
+				ne := *e
+				ne.preferCond, ne.args = fc, []*expr{a0, a1}
+				return &ne, true
+			}
+			return e, false
+		}
+		if args, changed := b.reconstructExprSlice(out.KeptArgs, e.args, outs); changed {
+			ne := *e
+			ne.args = args
+			return &ne, true
+		}
+	case exprBestOf:
+		args, ac := b.reconstructExprSlice(item.Args, e.args, outs)
+		scores, sc := b.reconstructExprSlice(item.Scores, e.scores, outs)
+		if ac || sc {
+			ne := *e
+			ne.args, ne.scores = args, scores
+			return &ne, true
+		}
+	}
+	return e, false
+}
+
+func (b *flatFoldBuilder) reconstructExprSlice(indices []int32, orig []*expr, outs []foldpolicy.FlatFoldOut) ([]*expr, bool) {
+	res := make([]*expr, len(indices))
+	changed := len(indices) != len(orig)
+	for i, ci := range indices {
+		fe, c := b.reconstructExpr(ci, outs)
+		res[i] = fe
+		if c || (!changed && fe != orig[i]) {
+			changed = true
+		}
+	}
+	if !changed {
+		return orig, false
+	}
+	return res, true
+}
+
+func (b *flatFoldBuilder) reconstructCond(idx int32, outs []foldpolicy.FlatFoldOut, allowKnown bool) (*cond, bool, bool) {
+	if idx < 0 {
+		return nil, false, false
+	}
+	cd := b.entries[idx].origCond
+	out := outs[idx]
+	item := b.entries[idx].item
+	if out.CondKnown {
+		if allowKnown {
+			return cd, true, out.CondVal
+		}
+		return litCondExpr(out.CondVal), false, false
+	}
+	if out.CondSimplifyTo >= 0 {
+		if out.CondSimplifyTo == item.B {
+			return b.reconstructCond(item.B, outs, allowKnown)
+		}
+		return b.reconstructCond(out.CondSimplifyTo, outs, true)
+	}
+	switch cd.kind {
+	case condEmpty, condSet:
+		fl, c := b.reconstructExpr(item.Left, outs)
+		if c {
+			nc := *cd
+			nc.left = fl
+			return &nc, false, false
+		}
+	case condCmp:
+		fl, lc := b.reconstructExpr(item.Left, outs)
+		fr, rc := b.reconstructExpr(item.Right, outs)
+		if lc || rc {
+			nc := *cd
+			nc.left, nc.right = fl, fr
+			return &nc, false, false
+		}
+	case condBetween:
+		fl, lc := b.reconstructExpr(item.Left, outs)
+		flo, loc := b.reconstructExpr(item.Lo, outs)
+		fhi, hic := b.reconstructExpr(item.Hi, outs)
+		if lc || loc || hic {
+			nc := *cd
+			nc.left, nc.lo, nc.hi = fl, flo, fhi
+			return &nc, false, false
+		}
+	case condNot:
+		fa, _, _ := b.reconstructCond(item.A, outs, true)
+		if fa != cd.a {
+			nc := *cd
+			nc.a = fa
+			return &nc, false, false
+		}
+	case condAnd, condOr:
+		fa, _, _ := b.reconstructCond(item.A, outs, true)
+		fb, _, _ := b.reconstructCond(item.B, outs, true)
+		if fa != cd.a || fb != cd.b {
+			nc := *cd
+			nc.a, nc.b = fa, fb
+			return &nc, false, false
+		}
+	}
+	return cd, false, false
+}
+
+func (g *tier1Go) runExprFold(e *expr, lookup func(string) string, constVals map[string]*expr) (foldpolicy.FlatFoldOut, bool) {
+	b := flatFoldBuilder{g: g, constVals: constVals, lookup: lookup}
+	idx := b.addExpr(e)
+	outs, ok := b.run()
+	if !ok {
+		return foldpolicy.FlatFoldOut{}, false
+	}
+	return outs[idx], true
+}
+
+func (g *tier1Go) isPureExpr(e *expr, lookup func(string) string, constVals map[string]*expr) bool {
+	if e == nil {
+		return true
+	}
+	out, ok := g.runExprFold(e, lookup, constVals)
+	return ok && out.IsPure
+}
+
+func (g *tier1Go) isPureCond(cd *cond, lookup func(string) string, constVals map[string]*expr) bool {
+	if cd == nil {
+		return true
+	}
+	b := flatFoldBuilder{g: g, constVals: constVals, lookup: lookup}
+	idx := b.addCond(cd)
+	outs, ok := b.run()
+	return ok && outs[idx].IsPure
+}
+
+func (g *tier1Go) isSafeUint64Expr(e *expr, lookup func(string) string, constVals map[string]*expr) bool {
+	if e == nil {
+		return false
+	}
+	out, ok := g.runExprFold(e, lookup, constVals)
+	return ok && out.IsSafeU64
+}
+
 func (g *tier1Go) foldExpr(e *expr, constVals map[string]*expr) *expr {
 	return g.foldExprWithLookup(e, constVals, nil)
 }
 
 func (g *tier1Go) foldExprWithLookup(e *expr, constVals map[string]*expr, lookup func(string) string) *expr {
 	if e == nil {
+		return nil
+	}
+	b := flatFoldBuilder{g: g, constVals: constVals, lookup: lookup}
+	idx := b.addExpr(e)
+	outs, ok := b.run()
+	if !ok {
 		return e
 	}
-	switch e.kind {
-	case exprLit:
-		return e
-	case exprIdent:
-		if cv := constVals[e.name]; cv != nil {
-			return cv
-		}
-		return e
-	case exprBin:
-		l := g.foldExprWithLookup(e.left, constVals, lookup)
-		r := g.foldExprWithLookup(e.right, constVals, lookup)
-		if l.kind == exprLit && l.isNum && r.kind == exprLit && r.isNum {
-			a, b := l.numVal, r.numVal
-			switch e.op {
-			case "plus":
-				if res, cry := bits.Add64(a, b, 0); cry == 0 {
-					return litNumExpr(e.vkind, res)
-				}
-			case "minus":
-				if res, brw := bits.Sub64(a, b, 0); brw == 0 {
-					return litNumExpr(e.vkind, res)
-				}
-			case "times":
-				if hi, res := bits.Mul64(a, b); hi == 0 {
-					return litNumExpr(e.vkind, res)
-				}
-			case "divided by":
-				if b != 0 {
-					return litNumExpr(e.vkind, a/b)
-				}
-			case "percent of":
-				hi, lo := bits.Mul64(a, b)
-				if hi < 100 {
-					res, _ := bits.Div64(hi, lo, 100)
-					return litNumExpr(e.vkind, res)
-				}
-			}
-		}
-		switch e.op {
-		case "plus":
-			if r.kind == exprLit && r.isNum && r.numVal == 0 && g.isSafeUint64Expr(l, lookup, constVals) {
-				return withExprKind(l, e.vkind)
-			}
-			if l.kind == exprLit && l.isNum && l.numVal == 0 && g.isSafeUint64Expr(r, lookup, constVals) {
-				return withExprKind(r, e.vkind)
-			}
-		case "minus":
-			if r.kind == exprLit && r.isNum && r.numVal == 0 && g.isSafeUint64Expr(l, lookup, constVals) {
-				return withExprKind(l, e.vkind)
-			}
-		case "times":
-			if r.kind == exprLit && r.isNum && g.isSafeUint64Expr(l, lookup, constVals) {
-				if r.numVal == 1 {
-					return withExprKind(l, e.vkind)
-				}
-				if r.numVal == 0 && g.isPureExpr(l, lookup, constVals) {
-					return litNumExpr(e.vkind, 0)
-				}
-			}
-			if l.kind == exprLit && l.isNum && g.isSafeUint64Expr(r, lookup, constVals) {
-				if l.numVal == 1 {
-					return withExprKind(r, e.vkind)
-				}
-				if l.numVal == 0 && g.isPureExpr(r, lookup, constVals) {
-					return litNumExpr(e.vkind, 0)
-				}
-			}
-		case "divided by":
-			if r.kind == exprLit && r.isNum && r.numVal == 1 && g.isSafeUint64Expr(l, lookup, constVals) {
-				return withExprKind(l, e.vkind)
-			}
-		case "percent of":
-			if r.kind == exprLit && r.isNum && g.isSafeUint64Expr(l, lookup, constVals) && g.isPureExpr(l, lookup, constVals) && r.numVal == 0 {
-				return litNumExpr(e.vkind, 0)
-			}
-			if l.kind == exprLit && l.isNum && g.isSafeUint64Expr(r, lookup, constVals) {
-				if l.numVal == 100 {
-					return withExprKind(r, e.vkind)
-				}
-				if l.numVal == 0 && g.isPureExpr(r, lookup, constVals) {
-					return litNumExpr(e.vkind, 0)
-				}
-			}
-		}
-		if l != e.left || r != e.right {
-			ne := *e
-			ne.left, ne.right = l, r
-			return &ne
-		}
-		return e
-	case exprMinMax:
-		args := make([]*expr, len(e.args))
-		allNum := true
-		changed := false
-		for i, a := range e.args {
-			fa := g.foldExprWithLookup(a, constVals, lookup)
-			args[i] = fa
-			if fa != a {
-				changed = true
-			}
-			if fa.kind != exprLit || !fa.isNum {
-				allNum = false
-			}
-		}
-		if allNum && len(args) > 0 {
-			best := args[0].numVal
-			for _, a := range args[1:] {
-				if (e.op == "min" && a.numVal < best) || (e.op == "max" && a.numVal > best) {
-					best = a.numVal
-				}
-			}
-			return litNumExpr(e.vkind, best)
-		}
-		if changed {
-			ne := *e
-			ne.args = args
-			return &ne
-		}
-		return e
-	case exprFirstOf, exprAfter, exprCountOf, exprLower, exprTrim:
-		l := g.foldExprWithLookup(e.left, constVals, lookup)
-		if l.kind == exprLit && l.isStr {
-			switch e.kind {
-			case exprFirstOf:
-				return litStrExpr(runtimeFirstOfStr(l.strVal))
-			case exprAfter:
-				return litStrExpr(runtimeAfterStr(l.strVal))
-			case exprCountOf:
-				return litNumExpr(kindPlain, runtimeCountOfStr(l.strVal))
-			case exprLower:
-				return litStrExpr(runtimeLowerStr(l.strVal))
-			case exprTrim:
-				return litStrExpr(runtimeTrimStr(l.strVal))
-			}
-		}
-		if l != e.left {
-			ne := *e
-			ne.left = l
-			return &ne
-		}
-		return e
-	case exprPrefer:
-		if e.preferCond != nil {
-			fc, known, val := g.foldCondInternal(e.preferCond, constVals, lookup, true)
-			a0 := g.foldExprWithLookup(e.args[0], constVals, lookup)
-			a1 := g.foldExprWithLookup(e.args[1], constVals, lookup)
-			if known {
-				takeFirst := val != e.preferUnless
-				if !takeFirst {
-					return a1
-				}
-				if k, empty := isLitEmpty(a0); k {
-					if empty {
-						return a1
-					}
-					return a0
-				}
-				return &expr{kind: exprPrefer, vkind: e.vkind, args: []*expr{a0, a1}}
-			}
-			if fc != e.preferCond || a0 != e.args[0] || a1 != e.args[1] {
-				ne := *e
-				ne.preferCond = fc
-				ne.args = []*expr{a0, a1}
-				return &ne
-			}
-			return e
-		}
-		kept := make([]*expr, 0, len(e.args))
-		changed := false
-		for _, a := range e.args {
-			fa := g.foldExprWithLookup(a, constVals, lookup)
-			if fa != a {
-				changed = true
-			}
-			if k, empty := isLitEmpty(fa); k {
-				if empty {
-					changed = true
-					continue
-				}
-				kept = append(kept, fa)
-				if len(kept) < len(e.args) {
-					changed = true
-				}
-				break
-			}
-			kept = append(kept, fa)
-		}
-		if len(kept) == 0 {
-			if e.vkind == kindText {
-				return litStrExpr("")
-			}
-			return &expr{kind: exprLit, vkind: e.vkind}
-		}
-		if len(kept) == 1 {
-			return kept[0]
-		}
-		if changed || len(kept) != len(e.args) {
-			ne := *e
-			ne.args = kept
-			return &ne
-		}
-		return e
-	case exprBestOf:
-		args := make([]*expr, len(e.args))
-		scores := make([]*expr, len(e.scores))
-		allLitCand, allLitScore := true, true
-		changed := false
-		for i := range e.args {
-			args[i] = g.foldExprWithLookup(e.args[i], constVals, lookup)
-			scores[i] = g.foldExprWithLookup(e.scores[i], constVals, lookup)
-			if args[i] != e.args[i] || scores[i] != e.scores[i] {
-				changed = true
-			}
-			if args[i].kind != exprLit {
-				allLitCand = false
-			}
-			if scores[i].kind != exprLit || !scores[i].isNum {
-				allLitScore = false
-			}
-		}
-		if allLitCand && allLitScore && len(args) > 0 {
-			bestC, bestS := args[0], scores[0].numVal
-			tied := false
-			canLexFold := e.tiebreak != "lexical" || ((bestC.isStr || bestC.isNum || bestC.isBool) && bestC.vkind != kindUntagged)
-			for k := 1; k < len(args) && canLexFold; k++ {
-				sk := scores[k].numVal
-				ck := args[k]
-				better := (e.op == "lowest" && sk < bestS) || (e.op != "lowest" && sk > bestS)
-				if better {
-					bestC, bestS = ck, sk
-					tied = false
-				} else if sk == bestS {
-					switch e.tiebreak {
-					case "last":
-						bestC = ck
-					case "fail":
-						tied = true
-					case "lexical":
-						if ck.isStr && bestC.isStr {
-							if ck.strVal < bestC.strVal {
-								bestC = ck
-							}
-						} else if ck.isNum && bestC.isNum {
-							if cmpNibbleUint64Val(ck.numVal, bestC.numVal) < 0 {
-								bestC = ck
-							}
-						} else if ck.isBool && bestC.isBool {
-							if !ck.boolVal && bestC.boolVal {
-								bestC = ck
-							}
-						} else {
-							canLexFold = false
-						}
-					}
-				}
-			}
-			if canLexFold && !tied {
-				return bestC
-			}
-		}
-		if changed {
-			ne := *e
-			ne.args = args
-			ne.scores = scores
-			return &ne
-		}
-		return e
-	case exprCall:
-		args := make([]*expr, len(e.args))
-		changed := false
-		for i, a := range e.args {
-			args[i] = g.foldExprWithLookup(a, constVals, lookup)
-			if args[i] != a {
-				changed = true
-			}
-		}
-		if changed {
-			ne := *e
-			ne.args = args
-			return &ne
-		}
-		return e
-	}
-	return e
-}
-
-func evalLitCmp(op string, l, r *expr) (known bool, val bool) {
-	if l.kind != exprLit || r.kind != exprLit {
-		return false, false
-	}
-	if l.isNum && r.isNum {
-		switch op {
-		case "==":
-			return true, l.numVal == r.numVal
-		case "!=":
-			return true, l.numVal != r.numVal
-		case "<":
-			return true, l.numVal < r.numVal
-		case "<=":
-			return true, l.numVal <= r.numVal
-		case ">":
-			return true, l.numVal > r.numVal
-		case ">=":
-			return true, l.numVal >= r.numVal
-		}
-		return false, false
-	}
-	if op == "==" || op == "!=" {
-		if l.isBool && r.isBool {
-			return true, (l.boolVal == r.boolVal) == (op == "==")
-		}
-		if l.isStr && r.isStr {
-			return true, (l.strVal == r.strVal) == (op == "==")
-		}
-		lt, rt := litExprTokens(l), litExprTokens(r)
-		return true, slices.Equal(lt, rt) == (op == "==")
-	}
-	return false, false
-}
-
-func litCondExpr(val bool) *cond {
-	if val {
-		return &cond{kind: condCmp, op: "==", left: litNumExpr(kindPlain, 1), right: litNumExpr(kindPlain, 1)}
-	}
-	return &cond{kind: condCmp, op: "==", left: litNumExpr(kindPlain, 1), right: litNumExpr(kindPlain, 0)}
+	fe, _ := b.reconstructExpr(idx, outs)
+	return fe
 }
 
 func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(string) string) (*cond, bool, bool) {
@@ -741,163 +701,15 @@ func (g *tier1Go) foldCond(cd *cond, constVals map[string]*expr, lookup func(str
 
 func (g *tier1Go) foldCondInternal(cd *cond, constVals map[string]*expr, lookup func(string) string, allowKnown bool) (*cond, bool, bool) {
 	if cd == nil {
+		return nil, false, false
+	}
+	b := flatFoldBuilder{g: g, constVals: constVals, lookup: lookup}
+	idx := b.addCond(cd)
+	outs, ok := b.run()
+	if !ok {
 		return cd, false, false
 	}
-	retConst := func(orig *cond, val bool) (*cond, bool, bool) {
-		if allowKnown {
-			return orig, true, val
-		}
-		return litCondExpr(val), false, false
-	}
-	switch cd.kind {
-	case condEmpty:
-		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
-		if k, emp := isLitEmpty(fl); k {
-			return retConst(cd, emp)
-		}
-		rep := g.inferExprRep(fl, lookup, constVals)
-		if (rep == repUint64 || rep == repBool) && g.isPureExpr(fl, lookup, constVals) {
-			return retConst(cd, false)
-		}
-		if fl != cd.left {
-			nc := *cd
-			nc.left = fl
-			return &nc, false, false
-		}
-		return cd, false, false
-	case condCmp:
-		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
-		fr := g.foldExprWithLookup(cd.right, constVals, lookup)
-		if k, v := evalLitCmp(cd.op, fl, fr); k {
-			return retConst(cd, v)
-		}
-		lRep := g.inferExprRep(fl, lookup, constVals)
-		rRep := g.inferExprRep(fr, lookup, constVals)
-		if lRep == repUint64 && fr.kind == exprLit && fr.isNum && g.isPureExpr(fl, lookup, constVals) {
-			if fr.numVal == 0 {
-				if cd.op == ">=" {
-					return retConst(cd, true)
-				}
-				if cd.op == "<" {
-					return retConst(cd, false)
-				}
-			}
-			if fr.numVal == ^uint64(0) {
-				if cd.op == "<=" {
-					return retConst(cd, true)
-				}
-				if cd.op == ">" {
-					return retConst(cd, false)
-				}
-			}
-		}
-		if rRep == repUint64 && fl.kind == exprLit && fl.isNum && g.isPureExpr(fr, lookup, constVals) {
-			if fl.numVal == 0 {
-				if cd.op == "<=" {
-					return retConst(cd, true)
-				}
-				if cd.op == ">" {
-					return retConst(cd, false)
-				}
-			}
-			if fl.numVal == ^uint64(0) {
-				if cd.op == ">=" {
-					return retConst(cd, true)
-				}
-				if cd.op == "<" {
-					return retConst(cd, false)
-				}
-			}
-		}
-		if fl != cd.left || fr != cd.right {
-			nc := *cd
-			nc.left, nc.right = fl, fr
-			return &nc, false, false
-		}
-		return cd, false, false
-	case condBetween:
-		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
-		flo := g.foldExprWithLookup(cd.lo, constVals, lookup)
-		fhi := g.foldExprWithLookup(cd.hi, constVals, lookup)
-		if fl.kind == exprLit && fl.isNum && flo.kind == exprLit && flo.isNum && fhi.kind == exprLit && fhi.isNum && flo.numVal <= fhi.numVal {
-			return retConst(cd, fl.numVal >= flo.numVal && fl.numVal <= fhi.numVal)
-		}
-		if fl != cd.left || flo != cd.lo || fhi != cd.hi {
-			nc := *cd
-			nc.left, nc.lo, nc.hi = fl, flo, fhi
-			return &nc, false, false
-		}
-		return cd, false, false
-	case condSet:
-		fl := g.foldExprWithLookup(cd.left, constVals, lookup)
-		if fl.kind == exprLit && fl.isStr {
-			return retConst(cd, evalSetStr(cd.op, fl.strVal, g.sets[cd.setName].members))
-		}
-		if fl != cd.left {
-			nc := *cd
-			nc.left = fl
-			return &nc, false, false
-		}
-		return cd, false, false
-	case condNot:
-		fa, k, v := g.foldCondInternal(cd.a, constVals, lookup, true)
-		if k {
-			return retConst(cd, !v)
-		}
-		if fa != cd.a {
-			nc := *cd
-			nc.a = fa
-			return &nc, false, false
-		}
-		return cd, false, false
-	case condAnd:
-		fa, ka, va := g.foldCondInternal(cd.a, constVals, lookup, true)
-		if ka {
-			if !va {
-				return retConst(cd, false)
-			}
-			return g.foldCondInternal(cd.b, constVals, lookup, allowKnown)
-		}
-		fb, kb, vb := g.foldCondInternal(cd.b, constVals, lookup, true)
-		if kb {
-			if vb {
-				return fa, false, false
-			}
-			if g.isPureCond(fa, lookup, constVals) {
-				return retConst(cd, false)
-			}
-		}
-		if fa != cd.a || fb != cd.b {
-			nc := *cd
-			nc.a, nc.b = fa, fb
-			return &nc, false, false
-		}
-		return cd, false, false
-	case condOr:
-		fa, ka, va := g.foldCondInternal(cd.a, constVals, lookup, true)
-		if ka {
-			if va {
-				return retConst(cd, true)
-			}
-			return g.foldCondInternal(cd.b, constVals, lookup, allowKnown)
-		}
-		fb, kb, vb := g.foldCondInternal(cd.b, constVals, lookup, true)
-		if kb {
-			if !vb {
-				return fa, false, false
-			}
-			if g.isPureCond(fa, lookup, constVals) {
-				return retConst(cd, true)
-			}
-		}
-		if fa != cd.a || fb != cd.b {
-			nc := *cd
-			nc.a, nc.b = fa, fb
-			return &nc, false, false
-		}
-		return cd, false, false
-	}
-	return cd, false, false
+	return b.reconstructCond(idx, outs, allowKnown)
 }
 
 func (g *tier1Go) inferExprRep(e *expr, lookup func(string) string, constVals map[string]*expr) goRep {
@@ -905,6 +717,10 @@ func (g *tier1Go) inferExprRep(e *expr, lookup func(string) string, constVals ma
 		return repSlice
 	}
 	switch e.kind {
+	case exprBin, exprMinMax, exprCountOf, exprCountTally:
+		return repUint64
+	case exprFirstOf, exprAfter, exprLower, exprTrim:
+		return repString
 	case exprLit:
 		if e.isNum {
 			return repUint64
@@ -926,34 +742,13 @@ func (g *tier1Go) inferExprRep(e *expr, lookup func(string) string, constVals ma
 			return g.varRep(lookup(e.name))
 		}
 		return repSlice
-	case exprBin, exprMinMax, exprCountOf, exprCountTally:
-		return repUint64
-	case exprFirstOf, exprAfter, exprLower, exprTrim:
-		return repString
-	case exprPrefer:
+	case exprPrefer, exprBestOf:
 		if len(e.args) == 0 {
 			return repSlice
 		}
 		first := g.inferExprRep(e.args[0], lookup, constVals)
-		if first == repSlice {
-			return repSlice
-		}
 		for _, a := range e.args[1:] {
-			if g.inferExprRep(a, lookup, constVals) != first {
-				return repSlice
-			}
-		}
-		return first
-	case exprBestOf:
-		if len(e.args) == 0 {
-			return repSlice
-		}
-		first := g.inferExprRep(e.args[0], lookup, constVals)
-		if first == repSlice {
-			return repSlice
-		}
-		for _, a := range e.args[1:] {
-			if g.inferExprRep(a, lookup, constVals) != first {
+			if first == repSlice || g.inferExprRep(a, lookup, constVals) != first {
 				return repSlice
 			}
 		}
@@ -964,8 +759,7 @@ func (g *tier1Go) inferExprRep(e *expr, lookup func(string) string, constVals ma
 			for i, a := range e.args {
 				argReps[i] = g.inferExprRep(a, lookup, constVals)
 			}
-			key := refSpecKeyName(e.name, argReps)
-			if sp := g.refMap[key]; sp != nil {
+			if sp := g.refMap[refSpecKeyName(e.name, argReps)]; sp != nil {
 				return sp.retRep
 			}
 		}
@@ -979,67 +773,12 @@ func goTerminates(ir []*instruction, inCatch bool) bool {
 }
 
 func goTerminatesConst(ir []*instruction, inCatch bool, g *tier1Go, constVals map[string]*expr) bool {
-	lastStart := -1
-	for k := 0; k < len(ir); k++ {
-		lastStart = k
-		if ir[k].op == "if" || ir[k].op == "repeat" || ir[k].op == "recent" {
-			_, k = findBlockBounds(ir, k)
-		}
-	}
-	if lastStart < 0 {
+	sum, _, err := analyzeRefrainIRWith(ir, 1, 0, g, constVals)
+	if err != nil {
 		return false
 	}
-	ins := ir[lastStart]
-	switch ins.op {
-	case "return":
-		return true
-	case "fail":
-		if ins.cond == nil {
-			return true
-		}
-		if g != nil {
-			if _, k, v := g.foldCond(ins.cond, constVals, nil); k && !v {
-				return true
-			}
-		}
-		return false
-	case "break":
-		return inCatch
-	case "match_stmt":
-		rows, rec := splitMatchRecourse(ins.matchRows)
-		if rec != nil {
-			return false
-		}
-		for _, row := range rows {
-			if row.stmt == nil || !goTerminatesConst([]*instruction{row.stmt}, inCatch, g, constVals) {
-				return false
-			}
-		}
-		return true
-	case "recourse_tail":
-		return goTerminatesConst(ins.matchRows[0].body, true, g, constVals) &&
-			goTerminatesConst(ins.matchRows[1].body, inCatch, g, constVals)
-	case "if":
-		elseIdx, endIdx := findBlockBounds(ir, lastStart)
-		if g != nil && ins.threshold == "" && ins.cond != nil {
-			if _, k, v := g.foldCond(ins.cond, constVals, nil); k {
-				if v {
-					if elseIdx < 0 {
-						return goTerminatesConst(ir[lastStart+1:endIdx], inCatch, g, constVals)
-					}
-					return goTerminatesConst(ir[lastStart+1:elseIdx], inCatch, g, constVals)
-				}
-				if elseIdx < 0 {
-					return false
-				}
-				return goTerminatesConst(ir[elseIdx+1:endIdx], inCatch, g, constVals)
-			}
-		}
-		if elseIdx < 0 {
-			return false
-		}
-		return goTerminatesConst(ir[lastStart+1:elseIdx], inCatch, g, constVals) &&
-			goTerminatesConst(ir[elseIdx+1:endIdx], inCatch, g, constVals)
+	if inCatch {
+		return sum.GoTermInCatch
 	}
-	return false
+	return sum.GoTermNoCatch
 }

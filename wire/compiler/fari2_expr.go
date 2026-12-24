@@ -2,11 +2,25 @@
 
 package compiler
 
+type actorExprCtx struct {
+	st           *actorState
+	handlerParam string
+}
+
 type exprParser struct {
-	c    *compiler
-	line line
-	toks []tok
-	pos  int
+	c     *compiler
+	line  line
+	toks  []tok
+	pos   int
+	actor *actorExprCtx
+}
+
+func (p *exprParser) frameBounds() (int, int) {
+	if p.actor != nil {
+		lim := p.c.actorLimits()
+		return lim.FrameSymbols, lim.LiteralBytes
+	}
+	return p.c.lim.FrameSymbols, p.c.lim.LiteralBytes
 }
 
 func (p *exprParser) peek() tok {
@@ -26,17 +40,18 @@ func (p *exprParser) next() tok {
 
 func (p *exprParser) parseLiteral() (*expr, error) {
 	t := p.peek()
+	frameSyms, litBytes := p.frameBounds()
 	switch t.kind {
 	case tokGlyph:
 		p.pos++
-		tokens, err := p.c.parseGlyphs(t.text, p.c.lim.FrameSymbols)
+		tokens, err := p.c.parseGlyphs(t.text, frameSyms)
 		if err != nil {
 			return nil, p.line.err("%v", err)
 		}
 		return &expr{kind: exprLit, vkind: kindUntagged, count: len(tokens), tokens: tokens}, nil
 	case tokString:
 		p.pos++
-		tokens, err := textSymbolsLimit(p.line, t.text, p.c.lim.LiteralBytes)
+		tokens, err := textSymbolsLimit(p.line, t.text, litBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -69,7 +84,7 @@ func (p *exprParser) parseLiteral() (*expr, error) {
 }
 
 func (p *exprParser) parseValueExpr() (*expr, error) {
-	if p.peek().kind == tokWord && p.peek().text == "prefer" {
+	if p.actor == nil && p.peek().kind == tokWord && p.peek().text == "prefer" {
 		return p.parsePreferExpr()
 	}
 	return p.parseAddExpr()
@@ -194,7 +209,7 @@ func (p *exprParser) parseAddExpr() (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	for p.peek().kind == tokWord && (p.peek().text == "plus" || p.peek().text == "minus") {
+	for (p.actor == nil || p.c.version >= 2) && p.peek().kind == tokWord && (p.peek().text == "plus" || p.peek().text == "minus") {
 		op := p.next().text
 		right, err := p.parseMulExpr()
 		if err != nil {
@@ -214,7 +229,7 @@ func (p *exprParser) parseMulExpr() (*expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	for p.peek().kind == tokWord {
+	for (p.actor == nil || p.c.version >= 2) && p.peek().kind == tokWord {
 		op := ""
 		switch p.peek().text {
 		case "times":
@@ -263,6 +278,9 @@ func (p *exprParser) parsePrimaryExpr() (*expr, error) {
 		}
 		p.pos++
 		return inner, nil
+	}
+	if p.actor != nil {
+		return p.parseActorPrimaryExpr()
 	}
 	if t.kind == tokWord && t.text == "best" {
 		return p.parseBestOfExpr()
@@ -451,20 +469,32 @@ func (p *exprParser) parsePrimaryCond() (*cond, error) {
 	if t.kind == tokOp && t.text == "(" {
 		saved := p.pos
 		savedWork := p.c.work
-		if lhs, err := p.parseValueExpr(); err == nil && isBinaryPredOp(p.peek()) {
-			return p.parseBinaryPredRHS(lhs)
+		if p.actor != nil {
+			p.pos++
+			if inner, err := p.parseCond(); err == nil && p.peek().kind == tokOp && p.peek().text == ")" {
+				p.pos++
+				if !isBinaryPredOp(p.peek()) {
+					return inner, nil
+				}
+			}
+			p.pos = saved
+			p.c.work = savedWork
+		} else {
+			if lhs, err := p.parseValueExpr(); err == nil && isBinaryPredOp(p.peek()) {
+				return p.parseBinaryPredRHS(lhs)
+			}
+			p.pos = saved + 1
+			p.c.work = savedWork
+			sub, err := p.parseCond()
+			if err != nil {
+				return nil, err
+			}
+			if p.peek().kind != tokOp || p.peek().text != ")" {
+				return nil, p.line.err("missing closing ')' in condition")
+			}
+			p.pos++
+			return sub, nil
 		}
-		p.pos = saved + 1
-		p.c.work = savedWork
-		sub, err := p.parseCond()
-		if err != nil {
-			return nil, err
-		}
-		if p.peek().kind != tokOp || p.peek().text != ")" {
-			return nil, p.line.err("missing closing ')' in condition")
-		}
-		p.pos++
-		return sub, nil
 	}
 	if t.kind == tokWord && t.text == "empty" {
 		p.pos++
@@ -474,7 +504,11 @@ func (p *exprParser) parsePrimaryCond() (*cond, error) {
 		}
 		return &cond{kind: condEmpty, left: val}, nil
 	}
-	if t.kind == tokWord && (t.text == "any" || t.text == "all" || t.text == "none") {
+	if p.actor != nil && p.c.version >= 2 && t.kind == tokWord && (t.text == "quorum" || t.text == "majority" || t.text == "unanimous" || t.text == "veto") {
+		p.pos++
+		return p.parseVoteCond(t.text)
+	}
+	if p.actor == nil && t.kind == tokWord && (t.text == "any" || t.text == "all" || t.text == "none") {
 		q := p.next().text
 		val, err := p.parseValueExpr()
 		if err != nil {
@@ -501,6 +535,21 @@ func (p *exprParser) parsePrimaryCond() (*cond, error) {
 }
 
 func (p *exprParser) parseBinaryPredRHS(lhs *expr) (*cond, error) {
+	if p.actor != nil {
+		op := p.peek()
+		if !isBinaryPredOp(op) {
+			return nil, p.line.err("expected comparison operator")
+		}
+		p.pos++
+		rhs, err := p.parseValueExpr()
+		if err != nil {
+			return nil, err
+		}
+		if err := checkActorCmpKinds(p.line, op.text, lhs.vkind, rhs.vkind); err != nil {
+			return nil, err
+		}
+		return &cond{kind: condCmp, op: op.text, left: lhs, right: rhs}, nil
+	}
 	op := p.next()
 	if op.kind == tokOp && (op.text == "==" || op.text == "!=" || op.text == "<" || op.text == "<=" || op.text == ">" || op.text == ">=") {
 		rhs, err := p.parseValueExpr()
