@@ -9,8 +9,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/stylesheet/internal/stylew5"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 )
 
@@ -705,46 +707,31 @@ func parseColor(s string) (swiftColor, bool) {
 }
 
 func parseHexColor(h string) (swiftColor, bool) {
-	switch len(h) {
-	case 3, 4:
-		var vals [4]float64
-		vals[3] = 1
-		for i := 0; i < len(h); i++ {
-			d, ok := hexNibble(h[i])
-			if !ok {
-				return swiftColor{}, false
-			}
-			vals[i] = float64(d) / 15.0
-		}
-		return swiftColor{r: vals[0], g: vals[1], b: vals[2], a: vals[3]}, true
-	case 6, 8:
-		var vals [4]float64
-		vals[3] = 1
-		for i := 0; i < len(h)/2; i++ {
-			hi, ok1 := hexNibble(h[2*i])
-			lo, ok2 := hexNibble(h[2*i+1])
-			if !ok1 || !ok2 {
-				return swiftColor{}, false
-			}
-			vals[i] = float64((hi<<4)|lo) / 255.0
-		}
-		return swiftColor{r: vals[0], g: vals[1], b: vals[2], a: vals[3]}, true
-	default:
+	// Quote swift.go:708-734 (5f8549f): only 3, 4, 6, or 8 ASCII hex digits are accepted.
+	if len(h) > 8 || !utf8.ValidString(h) {
 		return swiftColor{}, false
 	}
-}
-
-func hexNibble(c byte) (byte, bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0', true
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10, true
-	default:
-		return 0, false
+	packed, err := stylew5.TryParseHexColor(h)
+	if err != nil {
+		panic(fmt.Sprintf("stylew5.TryParseHexColor internal error: %v", err))
 	}
+	if packed < 0 {
+		return swiftColor{}, false
+	}
+	if (packed>>32)&1 == 1 {
+		return swiftColor{
+			r: float64((packed>>24)&0xff) / 255.0,
+			g: float64((packed>>16)&0xff) / 255.0,
+			b: float64((packed>>8)&0xff) / 255.0,
+			a: float64(packed&0xff) / 255.0,
+		}, true
+	}
+	return swiftColor{
+		r: float64((packed>>12)&0xf) / 15.0,
+		g: float64((packed>>8)&0xf) / 15.0,
+		b: float64((packed>>4)&0xf) / 15.0,
+		a: float64(packed&0xf) / 15.0,
+	}, true
 }
 
 func parseRGBFunc(inner string) (swiftColor, bool) {
@@ -935,4 +922,3 @@ func quoteSwiftString(s string) string {
 	b.WriteByte('"')
 	return b.String()
 }
-

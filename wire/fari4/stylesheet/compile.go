@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/stylesheet/internal/stylew5"
 	"github.com/WillBeebe/fari/wire/fari4/syntax"
 )
 
@@ -577,6 +578,16 @@ func literal(t spec.Token) (string, bool) {
 }
 
 func parseHexEscape(s string) (rune, bool) {
+	if len(s) <= 8 && utf8.ValidString(s) {
+		code, err := stylew5.TryParseHexEscape(s)
+		if err != nil {
+			panic(fmt.Sprintf("stylew5.TryParseHexEscape internal error: %v", err))
+		}
+		if code < 0 {
+			return 0, false
+		}
+		return rune(code), true
+	}
 	var code uint32
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -668,11 +679,7 @@ func validKeyframeName(s string) bool {
 	if !cssIdent.MatchString(s) {
 		return false
 	}
-	switch strings.ToLower(s) {
-	case "none", "initial", "inherit", "unset", "revert", "revert-layer":
-		return false
-	}
-	return true
+	return !isCSSWideKeyword(s)
 }
 
 func validKeyframeSelector(s string) bool {
@@ -981,11 +988,18 @@ func selectorList(s string, depth int, relative bool) bool {
 }
 
 func isCSSWideKeyword(s string) bool {
-	switch strings.ToLower(s) {
-	case "none", "initial", "inherit", "unset", "revert", "revert-layer":
-		return true
+	if len(s) > 32 || !utf8.ValidString(s) {
+		return false
 	}
-	return false
+	lower := strings.ToLower(s)
+	if len(lower) > 32 || !utf8.ValidString(lower) {
+		return false
+	}
+	ok, err := stylew5.TryIsCssWideKeyword(lower)
+	if err != nil {
+		panic(fmt.Sprintf("stylew5.TryIsCssWideKeyword internal error: %v", err))
+	}
+	return ok
 }
 
 func validLayerName(s string) bool {
