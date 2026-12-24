@@ -3,8 +3,8 @@ module github.com/WillBeebe/fari/wire
 go 1.26.0
 
 require (
-	github.com/WillBeebe/comlink v1.6.0
-	github.com/WillBeebe/nexum/v3 v3.7.0
+	github.com/WillBeebe/comlink v1.7.0
+	github.com/WillBeebe/nexum/v3 v3.10.0
 	github.com/rivo/uniseg v0.4.7
 	golang.org/x/text v0.44.0
 )
