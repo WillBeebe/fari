@@ -529,7 +529,7 @@ func validateVNodeSecurity(n *ir.VNodeSpec) error {
 		return ir.NewDiag(ir.ErrAuth, n.Span, "disallowed HTML/SVG tag %q", n.Tag)
 	}
 	for _, cls := range n.Classes {
-		if !classIdentRe.MatchString(cls) {
+		if !isValidClassIdent(cls) {
 			return ir.NewDiag(ir.ErrSyntax, n.Span, "invalid CSS class name %q", cls)
 		}
 	}

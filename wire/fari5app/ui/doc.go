@@ -24,8 +24,10 @@ package ui
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/uiw5"
 )
 
 const (
@@ -52,11 +54,29 @@ const (
 	MaxEvalSteps        = 65536
 )
 
-var (
-	scopeIdentRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`)
-	domIdentRe   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_:-]{0,127}$`)
-	classIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
-)
+func isValidScopeIdent(s string) bool {
+	if len(s) == 0 || len(s) > 64 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := uiw5.TryIsValidScopeIdent(s)
+	return err == nil && ok
+}
+
+func isValidDOMIdent(s string) bool {
+	if len(s) == 0 || len(s) > 128 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := uiw5.TryIsValidDomIdent(s)
+	return err == nil && ok
+}
+
+func isValidClassIdent(s string) bool {
+	if len(s) == 0 || len(s) > 64 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := uiw5.TryIsValidClassIdent(s)
+	return err == nil && ok
+}
 
 // sha256Hex returns the lowercase hexadecimal SHA-256 digest of b.
 func sha256Hex(b []byte) string {
@@ -66,29 +86,22 @@ func sha256Hex(b []byte) string {
 
 // isUnsafeJSKey reports whether k could pollute Object prototypes in JS runtimes.
 func isUnsafeJSKey(k string) bool {
-	return k == "__proto__" || k == "constructor" || k == "prototype"
+	if len(k) == 0 || len(k) > 32 || !utf8.ValidString(k) {
+		return false
+	}
+	ok, err := uiw5.TryIsUnsafeJsKey(k)
+	return err == nil && ok
 }
 
 // isSafeLocalPath reports whether p is a single-slash local path without traversal or scheme.
 func isSafeLocalPath(p string) bool {
-	if len(p) == 0 || len(p) > 256 || p[0] != '/' {
-		return false
-	}
-	if strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\r\n\t \"'<>\\") {
+	if len(p) == 0 || len(p) > 256 {
 		return false
 	}
 	lower := strings.ToLower(p)
-	if strings.Contains(lower, "javascript:") || strings.Contains(lower, "data:") || strings.Contains(lower, "http:") || strings.Contains(lower, "https:") {
+	if len(lower) > 768 {
 		return false
 	}
-	pathPart := p
-	if idx := strings.IndexByte(pathPart, '?'); idx >= 0 {
-		pathPart = pathPart[:idx]
-	}
-	for _, seg := range strings.Split(pathPart[1:], "/") {
-		if seg == "." || seg == ".." {
-			return false
-		}
-	}
-	return true
+	ok, err := uiw5.TryIsSafeLocalPath([]byte(p), []byte(lower))
+	return err == nil && ok
 }

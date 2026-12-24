@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/uiw5"
 )
 
 // PatchOpKind enumerates incremental keyed DOM mutation operations.
@@ -55,6 +56,25 @@ func ComputeLIS(seq []int) []int {
 	if n == 0 {
 		return nil
 	}
+	if n <= 512 {
+		in64 := make([]int64, n)
+		for i, v := range seq {
+			in64[i] = int64(v)
+		}
+		res, err := uiw5.TryComputeLis(in64)
+		if err == nil && res.Ok {
+			out := make([]int, len(res.Indices))
+			for i, idx := range res.Indices {
+				out[i] = int(idx)
+			}
+			return out
+		}
+	}
+	return computeLISFallback(seq)
+}
+
+func computeLISFallback(seq []int) []int {
+	n := len(seq)
 	tails := make([]int, 0, n)
 	tailIndices := make([]int, 0, n)
 	prev := make([]int, n)
