@@ -676,3 +676,62 @@ func stringsContainsNull(s string) bool {
 	_ = math.NaN
 	runGeneratedModuleOffline(t, "p1data", out.Code, driver)
 }
+
+func TestEmitGoContinueSkipsSelfAssignment(t *testing.T) {
+	sp := testSpan("selfassign.fari", 1, 1)
+	prog := ir.NewProgram("selfassign")
+	prog.Functions = []ir.FuncDecl{{
+		Name:   "bump_second",
+		Export: true,
+		Params: []ir.ParamDecl{{Name: "n", Type: ir.TInt64(), Span: sp}},
+		Return: ir.TInt64(),
+		Body: &ir.Expr{
+			Kind:     ir.ExprRepeat,
+			Label:    "lp",
+			MaxIters: 4,
+			Inits: []ir.LetBinding{
+				{Name: "i", Type: ir.TInt64(), Value: ir.EInt(0, ir.TInt64(), sp), Span: sp},
+				{Name: "done", Type: ir.TBool(), Value: ir.EBool(false, sp), Span: sp},
+			},
+			Body: &ir.Expr{
+				Kind: ir.ExprBlock,
+				Stmts: []*ir.Stmt{{
+					Kind: ir.StmtIf,
+					Cond: ir.EVar("done", ir.TBool(), sp),
+					Then: []*ir.Stmt{{Kind: ir.StmtExpr, Expr: &ir.Expr{Kind: ir.ExprBreak, Label: "lp", Value: ir.EVar("i", ir.TInt64(), sp), Span: sp}, Span: sp}},
+					Span: sp,
+				}},
+				Body: &ir.Expr{Kind: ir.ExprContinue, Label: "lp", Args: []*ir.Expr{
+					ir.EVar("i", ir.TInt64(), sp),
+					ir.EBool(true, sp),
+				}, Span: sp},
+				Span: sp,
+			},
+			Type: ir.TInt64(),
+			Span: sp,
+		},
+		Span: sp,
+	}}
+	out, err := emitgo.Emit(prog, emitgo.Options{Package: "selfassign", Target: caps.TargetGoLib})
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	assertStdlibOnlyAndGofmt(t, out)
+	for _, line := range strings.Split(string(out.Code), "\n") {
+		lhs, rhs, ok := strings.Cut(strings.TrimSpace(line), " = ")
+		if ok && strings.HasPrefix(lhs, "v_i_") && lhs == rhs {
+			t.Fatalf("unexpected self-assignment emitted: %q", line)
+		}
+	}
+	driver := `package selfassign
+
+import "testing"
+
+func TestBumpSecond(t *testing.T) {
+	if got := BumpSecond(1); got != 0 {
+		t.Fatalf("got %d, want 0", got)
+	}
+}
+`
+	runGeneratedModuleOffline(t, "selfassign", out.Code, driver)
+}

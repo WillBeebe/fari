@@ -551,6 +551,9 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 				}
 			}
 			for i := 0; i < nArgs; i++ {
+				if lf.inits[i].goVar == nexts[i] {
+					continue
+				}
 				fmt.Fprintf(c.out, "%s = %s\n", lf.inits[i].goVar, nexts[i])
 			}
 		}
