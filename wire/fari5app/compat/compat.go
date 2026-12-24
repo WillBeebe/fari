@@ -23,6 +23,7 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari5"
 	"github.com/WillBeebe/fari/wire/fari5/plan"
+	"github.com/WillBeebe/fari/wire/fari5app/frontend"
 	rt "github.com/WillBeebe/fari/wire/fari5/runtime"
 )
 
@@ -560,6 +561,7 @@ type SelfhostPolicy struct {
 	Output  string
 	Package string
 	Async   bool
+	App     bool
 }
 
 // DiscoverSelfhostPolicies discovers all self-hosted policies under wireRoot
@@ -596,11 +598,16 @@ func DiscoverSelfhostPolicies(wireRoot string) ([]SelfhostPolicy, error) {
 			} else if !os.IsNotExist(err) {
 				return err
 			}
+			isApp := false
+			if srcBytes, rerr := os.ReadFile(filepath.Join(wireRoot, filepath.FromSlash(source))); rerr == nil {
+				isApp = frontend.IsApplication(srcBytes)
+			}
 			list = append(list, SelfhostPolicy{
 				Source:  source,
 				Output:  filepath.ToSlash(filepath.Join(rel, "policy_gen.go")),
 				Package: d.Name(),
 				Async:   async,
+				App:     isApp,
 			})
 			return filepath.SkipDir
 		}

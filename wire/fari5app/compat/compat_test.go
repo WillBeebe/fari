@@ -26,6 +26,9 @@ import (
 	"github.com/WillBeebe/fari/wire/fari5"
 	"github.com/WillBeebe/fari/wire/fari5/plan"
 	rt "github.com/WillBeebe/fari/wire/fari5/runtime"
+	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitgo"
+	"github.com/WillBeebe/fari/wire/fari5app/frontend"
 )
 
 const (
@@ -806,21 +809,31 @@ func TestBaselineSelfhostTwoStagePass(t *testing.T) {
 		srcSHA string
 		genSHA string
 		async  bool
+		app    bool
 	}{
-		"grammar":       {"ea6f48fa68952872296b186722a6a6ded1627f372eb0055f67f21077e5adacdd", "6a786dc45073836f84adaf557e791883f0139d4aed3d562db95c0193e028cba8", false},
-		"hedge":         {"8f7d26480a22cfc03fd3de5b77d2c0c810364845c1cd5ffeb510668ff27eec77", "f2f5a617a554761c37ec6cb237022df108a067bbe403143eaeee29573e522f36", false},
-		"evalpolicy":    {"2094bde92c8536ca1e3bbdb08e33a99d8cc09b6f7877ca1ac9ef95c44f4f1b25", "ad79ec9b044dd949d094cce1af979d26f427bcd8e99e1510d41d1cbd7afd2533", false},
-		"syntaxpolicy":  {"ed0b8335cbf6009e0b62910eff0b6c566c29d97201648a0465fe43c4e50ec26c", "723061e6a70fe083a9b5c6a41a19bd484114ef0713db8b848e901b9e5118402a", false},
-		"coordpolicy":   {"ce6157c97f1818a2c3bab66229611673392b8c4b78cf9e0df431788b941cef48", "74f3f9c636dd900adf8e3d3ee1bc476dc1081f6b0262737188c0fbe59ae1d493", true},
-		"corepolicy":    {"692baf3d3277902eba4f23e4cf97b1f553fa1e5c4d1eb1671409138c72e312fe", "fde45abf2a61f97b45a588461fd86e5a66f4038eca93ffd43d0f5ac3cd332c1f", false},
-		"targetpolicy":  {"b8c8fe2c39416a10dd31d4f784fbd8fd80d6b1184ab1c2445cdf578f17cee5ba", "c8efc0f832a57ec9fcd6a1172a35adfeafaf6718c00b0aed4e5adf7c4929c3e6", false},
-		"windowpolicy":  {"e3552b1223824f6086a89302d26b66debc7c228f5b12f53f7ae1815035609f17", "bb16499d25442a0db6faa7221502b11b2bf50a2dc4762eaf25d15df72748f105", false},
-		"sessionpolicy": {"16b19496c4265bfa8fe1af286537a74b2d6005253f88c228b6c8ebbc83461bc0", "d3db754e571542ca0b5cb96c1f25a7f950f63488cbc7c004d3507c3a1f0e7519", false},
-		"costpolicy":    {"67901a757c242fe4cac919097de971de8fb829a7ad866a69db320faf3aeb7a04", "fdb92c679a76ccd860b487f0a393415532ec7674fa5960ab1170692013a4bf50", false},
-		"parsepolicy":   {"aac54c7419ebcf8d30a6e4be9aeaad74fe0fcf4ccdfaf97aee8c8181de1322b3", "4ef6a1b02a851fb212f621bfc27d5281458daac48d0adecf48f3332398cf7c68", false},
-		"kindpolicy":    {"fff94809eca228697045c7f0f488005d54246642294bdc7963da7b6f471b129b", "bcaae270d09d1e29911009b80b986c708a1c62dbf272a8b2625ad676a78f7c2b", false},
-		"mediapolicy":   {"686655955b12c48da1abc6ce6e32fad49d909099376ed2022dd79f6b5c74a30e", "acd9ad9bd3943f862b7d9dc60ae16fba492dd2e89c6269fd4048b43961514218", true},
-		"roundpolicy":   {"f9be1b1db05fa9c95f3c2e8a2f8f57bfd04c1a49ee9f7f992769179db5bc07b7", "f1297ea3912196b4e1e38bbb7814a5a9e5b523eb7d21e3244ca5717ab9ca0bb4", false},
+		"acpolicy":      {"efe9f999c7046bbd0a837e4b25d81e28a4b1a29c888631f4d2e21e0a5faccea1", "6bca6ceb963679f53f11caadc86b0e26f4443e9a99c75565a0f12e2ab187f105", false, true},
+		"actorpolicy":   {"45031cfe690eaa2682a681f45e45bf374ea691eadf1d609c63b1bbe2d0961a32", "2331346ed50ccdc0b7957abe4a71c65431e6e3af3507e73dbe396a3baf77956e", false, true},
+		"codepolicy":    {"e139c0d5762009907163224c806a01756c5569db326fcb4f0c9a8e3ed93599d2", "b43c9d59a597c304c3fec6e87b691d842e33802f6e81862703e4e60c86c5aefa", false, true},
+		"coordpolicy":   {"ce6157c97f1818a2c3bab66229611673392b8c4b78cf9e0df431788b941cef48", "74f3f9c636dd900adf8e3d3ee1bc476dc1081f6b0262737188c0fbe59ae1d493", true, false},
+		"corepolicy":    {"692baf3d3277902eba4f23e4cf97b1f553fa1e5c4d1eb1671409138c72e312fe", "fde45abf2a61f97b45a588461fd86e5a66f4038eca93ffd43d0f5ac3cd332c1f", false, false},
+		"costpolicy":    {"67901a757c242fe4cac919097de971de8fb829a7ad866a69db320faf3aeb7a04", "fdb92c679a76ccd860b487f0a393415532ec7674fa5960ab1170692013a4bf50", false, false},
+		"evalpolicy":    {"2094bde92c8536ca1e3bbdb08e33a99d8cc09b6f7877ca1ac9ef95c44f4f1b25", "ad79ec9b044dd949d094cce1af979d26f427bcd8e99e1510d41d1cbd7afd2533", false, false},
+		"foldpolicy":    {"75e2d2f330530768532491e17997aba865bb2fea2aab88745a683c38dbf1f017", "fb6b5fa7f546c70e23c864d406445fc968cb21c66f411e7d13a68749c4bba05f", false, true},
+		"goemitpolicy":  {"07f607f15c52d38f3d6a63b258e9bc3282013c4ffb27dcd15da812fb29f4b057", "fbeca6b7947eeb1ffc1d94903f25a7bf1a58b6e26ca0d6ead8b8ddf943f32544", false, true},
+		"grammar":       {"ea6f48fa68952872296b186722a6a6ded1627f372eb0055f67f21077e5adacdd", "6a786dc45073836f84adaf557e791883f0139d4aed3d562db95c0193e028cba8", false, false},
+		"hedge":         {"8f7d26480a22cfc03fd3de5b77d2c0c810364845c1cd5ffeb510668ff27eec77", "f2f5a617a554761c37ec6cb237022df108a067bbe403143eaeee29573e522f36", false, false},
+		"hedgepolicy":   {"a3156794f5fb7829565f44fda6b0b382dd1597d69f3b1730635c3ab721ff88ef", "1caa8103bddfa41834ead35461a20362cdfb5f2c4cd9e60729895c860761d54f", false, true},
+		"kindpolicy":    {"fff94809eca228697045c7f0f488005d54246642294bdc7963da7b6f471b129b", "bcaae270d09d1e29911009b80b986c708a1c62dbf272a8b2625ad676a78f7c2b", false, false},
+		"lexpolicy":     {"64eccf16967ebb4f0b727d9dd63c626bbde28441e210c341c5b61aa4dd5a122b", "6f17c6bde26cf6f60fa00da74731854762f186c44c582c42d1e692f3fe4d19be", false, true},
+		"mediapolicy":   {"686655955b12c48da1abc6ce6e32fad49d909099376ed2022dd79f6b5c74a30e", "acd9ad9bd3943f862b7d9dc60ae16fba492dd2e89c6269fd4048b43961514218", true, false},
+		"parsepolicy":   {"aac54c7419ebcf8d30a6e4be9aeaad74fe0fcf4ccdfaf97aee8c8181de1322b3", "4ef6a1b02a851fb212f621bfc27d5281458daac48d0adecf48f3332398cf7c68", false, false},
+		"pyemitpolicy":  {"3e3e7cffc5dfcab8df0acee050adc05a9a1cdbd62ae73c46347a80e1263eafd8", "3fc73d3ed2559530292cbbcfe2edef00bd3ccca097ca9ff543616d7de9eb861e", false, true},
+		"refrainpolicy": {"896dc19bd1e5c9e9d2e3514f83a2513008f1b35225f856abe78af7c4557b8510", "1fc93d2da3f35de6bfc6b570c7ab3e0ff34d461a424db209025cd04ef8086155", false, true},
+		"roundpolicy":   {"f9be1b1db05fa9c95f3c2e8a2f8f57bfd04c1a49ee9f7f992769179db5bc07b7", "f1297ea3912196b4e1e38bbb7814a5a9e5b523eb7d21e3244ca5717ab9ca0bb4", false, false},
+		"sessionpolicy": {"16b19496c4265bfa8fe1af286537a74b2d6005253f88c228b6c8ebbc83461bc0", "d3db754e571542ca0b5cb96c1f25a7f950f63488cbc7c004d3507c3a1f0e7519", false, false},
+		"syntaxpolicy":  {"ed0b8335cbf6009e0b62910eff0b6c566c29d97201648a0465fe43c4e50ec26c", "723061e6a70fe083a9b5c6a41a19bd484114ef0713db8b848e901b9e5118402a", false, false},
+		"targetpolicy":  {"b8c8fe2c39416a10dd31d4f784fbd8fd80d6b1184ab1c2445cdf578f17cee5ba", "c8efc0f832a57ec9fcd6a1172a35adfeafaf6718c00b0aed4e5adf7c4929c3e6", false, false},
+		"windowpolicy":  {"e3552b1223824f6086a89302d26b66debc7c228f5b12f53f7ae1815035609f17", "bb16499d25442a0db6faa7221502b11b2bf50a2dc4762eaf25d15df72748f105", false, false},
 	}
 	if len(list) != len(wantPolicies) {
 		t.Fatalf("selfhost policy count = %d, want %d", len(list), len(wantPolicies))
@@ -834,13 +847,23 @@ func TestBaselineSelfhostTwoStagePass(t *testing.T) {
 		if pol.Async != want.async {
 			t.Fatalf("%s async = %v, want %v", pol.Package, pol.Async, want.async)
 		}
+		if pol.App != want.app {
+			t.Fatalf("%s app = %v, want %v", pol.Package, pol.App, want.app)
+		}
 		src := readWireFile(t, pol.Source)
 		if got := SHA256Hex(src); got != want.srcSHA {
 			t.Fatalf("%s source SHA256 drifted: got %s, want %s", pol.Source, got, want.srcSHA)
 		}
 		var compiled []byte
 		var err error
-		if pol.Async {
+		if pol.App {
+			compRes, diags := frontend.Compile(pol.Source, src)
+			if diags.HasErrors() || compRes == nil || compRes.Program == nil {
+				t.Fatalf("%s frontend compile: %s", pol.Package, diags.Error())
+			}
+			emitted, emitErr := emitgo.Emit(compRes.Program, emitgo.Options{Package: pol.Package, Target: caps.TargetGoLib})
+			compiled, err = emitted.Code, emitErr
+		} else if pol.Async {
 			compiled, err = fari4.CompileAsyncGo(src, pol.Package)
 		} else {
 			compiled, err = compiler.CompileGoLibrary(src, compiler.GoLibraryOptions{Package: pol.Package})
@@ -867,7 +890,7 @@ func TestBaselineSelfhostTwoStagePass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("internal/selfhost 2-stage pass failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "14 Fari policies reproduced byte-for-byte, 0 updated") {
+	if !strings.Contains(string(out), "23 Fari policies reproduced byte-for-byte, 0 updated") {
 		t.Fatalf("unexpected selfhost output: %q", string(out))
 	}
 }

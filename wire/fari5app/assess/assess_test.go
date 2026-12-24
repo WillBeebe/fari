@@ -1644,3 +1644,30 @@ func gitOutput(t *testing.T, dir string, args ...string) string {
 	}
 	return string(out)
 }
+
+func TestAssessSkipsUnstagedDeletedTrackedFile(t *testing.T) {
+	dir := t.TempDir()
+	runCmd(t, dir, "git", "init", "-q")
+	runCmd(t, dir, "git", "config", "user.email", "test@example.com")
+	runCmd(t, dir, "git", "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(dir, "keep.go"), []byte("package p\n\nfunc Keep() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gone.go"), []byte("package p\n\nfunc Gone() int { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, dir, "git", "add", "keep.go", "gone.go")
+	runCmd(t, dir, "git", "commit", "-q", "-m", "init")
+	if err := os.Remove(filepath.Join(dir, "gone.go")); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Assess(Options{RootPath: dir})
+	if err != nil {
+		t.Fatalf("Assess failed with unstaged deleted tracked file: %v", err)
+	}
+	for _, f := range m.Files {
+		if f.Path == "gone.go" {
+			t.Fatalf("deleted file gone.go unexpectedly included in manifest")
+		}
+	}
+}

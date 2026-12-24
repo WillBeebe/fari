@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -86,6 +87,9 @@ func Assess(opts Options) (*Manifest, error) {
 			ext, lang := detectExtAndLang(rel)
 			res, err := readFileChecked(fullPath, maxBytes, binaryExts[ext])
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
 				return nil, fmt.Errorf("assess: read %s: %w", fullPath, err)
 			}
 			var lines []string
