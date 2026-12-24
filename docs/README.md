@@ -1,0 +1,5 @@
+# Fari Documentation
+
+Active language specifications, conformance catalogs, test fixtures (`fari2.md`, `fari4/`, `readouts.md`), and guides linked from the root README and `fari.fyi` remain here.
+
+Historical phase plans/runs (`phase5`–`phase11`), `plan.md`, and archived study notes (`dialects.md`, `evidence.md`, `replication.md`, `reproduce.md`, `results.md`, `transfer.md`) moved to **[WillBeebe/catena-docs](https://github.com/WillBeebe/catena-docs/tree/main/fari)**.
