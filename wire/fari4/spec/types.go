@@ -379,7 +379,7 @@ func (t *TNominal) String() string {
 }
 func (t *TNominal) Discipline() UseDiscipline {
 	if t.ID.Module == CustodyIssuerModule {
-		if cs, ok := custodyTypeTable[t.ID.Name]; ok {
+		if cs, ok := LookupCustodyType(t.ID.Name); ok {
 			return cs.Use
 		}
 		return UseLinear // fail closed on unknown custody issuer nominal

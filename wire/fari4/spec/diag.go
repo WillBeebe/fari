@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari4/spec/internal/specw5"
 )
 
 // DiagCode identifies a normative Fari 4 diagnostic family (Chapter 09).
@@ -69,65 +72,26 @@ func AllDiagCodes() []DiagCode {
 	}
 }
 
+func diagRank(code DiagCode) int {
+	raw := string(code)
+	if len(raw) > 32 || !utf8.ValidString(raw) {
+		return -1
+	}
+	rank, err := specw5.TryDiagRank(raw)
+	if err != nil {
+		panic(fmt.Sprintf("specw5.TryDiagRank internal error: %v", err))
+	}
+	return int(rank)
+}
+
 // DiagPrecedence returns the normative Chapter 09 causal precedence rank
 // (0 = earliest parse failure, 1..25 = Chapter 09 diagnostic table order).
 func DiagPrecedence(code DiagCode) int {
-	switch code {
-	case ErrSyntax:
-		return 0
-	case ErrKind:
-		return 1
-	case ErrType:
-		return 2
-	case ErrInfer:
-		return 3
-	case ErrRow:
-		return 4
-	case ErrBound:
-		return 5
-	case ErrUnit:
-		return 6
-	case ErrSize:
-		return 7
-	case ErrCover:
-		return 8
-	case ErrShadow:
-		return 9
-	case ErrRecur:
-		return 10
-	case ErrUse:
-		return 11
-	case ErrEscape:
-		return 12
-	case ErrScope:
-		return 13
-	case ErrEffect:
-		return 14
-	case ErrAuth:
-		return 15
-	case ErrFlow:
-		return 16
-	case ErrRetry:
-		return 17
-	case ErrProtocol:
-		return 18
-	case ErrRole:
-		return 19
-	case ErrCodec:
-		return 20
-	case ErrCause:
-		return 21
-	case ErrBudget:
-		return 22
-	case ErrLimit:
-		return 23
-	case ErrProof:
-		return 24
-	case ErrTarget:
-		return 25
-	default:
+	rank := diagRank(code)
+	if rank < 0 {
 		return 999
 	}
+	return rank % 100
 }
 
 // DiagTier returns the Chapter 09 causal tier (table row) for code:
@@ -135,28 +99,11 @@ func DiagPrecedence(code DiagCode) int {
 // 4 = use/escape/scope, 5 = effect/auth/flow/retry, 6 = protocol/role/codec,
 // 7 = cause/budget/limit, 8 = proof/target.
 func DiagTier(code DiagCode) int {
-	switch code {
-	case ErrSyntax:
-		return 0
-	case ErrKind, ErrType, ErrInfer, ErrRow:
-		return 1
-	case ErrBound, ErrUnit, ErrSize:
-		return 2
-	case ErrCover, ErrShadow, ErrRecur:
-		return 3
-	case ErrUse, ErrEscape, ErrScope:
-		return 4
-	case ErrEffect, ErrAuth, ErrFlow, ErrRetry:
-		return 5
-	case ErrProtocol, ErrRole, ErrCodec:
-		return 6
-	case ErrCause, ErrBudget, ErrLimit:
-		return 7
-	case ErrProof, ErrTarget:
-		return 8
-	default:
+	rank := diagRank(code)
+	if rank < 0 {
 		return 999
 	}
+	return rank / 100
 }
 
 // RelatedSpan attaches a secondary source location and explanation to a Diag.

@@ -1,0 +1,109 @@
+fari 5
+
+export application specw5
+
+profile
+    name "spec_w5"
+    max_loop_steps 65536
+    max_alloc_bytes 1048576
+    max_call_depth 32
+end
+
+export record CustodyTypeMeta
+    found: Bool
+    lineage: UInt64
+    scoped: Bool
+    use_disc: UInt8
+    secret: Bool
+    public_proj: Bool
+end
+
+export record UvarintDecRes
+    status: UInt8
+    val: UInt64
+    consumed: UInt64
+end
+
+export pure fn diag_rank(code: Utf8<0, 32>) -> Int64
+    let codes: Seq<Utf8<0, 16>, 26, 26> = [
+        "F4-SYNTAX", "F4-KIND", "F4-TYPE", "F4-INFER", "F4-ROW",
+        "F4-BOUND", "F4-UNIT", "F4-SIZE", "F4-COVER", "F4-SHADOW",
+        "F4-RECUR", "F4-USE", "F4-ESCAPE", "F4-SCOPE", "F4-EFFECT",
+        "F4-AUTH", "F4-FLOW", "F4-RETRY", "F4-PROTOCOL", "F4-ROLE",
+        "F4-CODEC", "F4-CAUSE", "F4-BUDGET", "F4-LIMIT", "F4-PROOF",
+        "F4-TARGET"
+    ]
+    let prec: Int64 = repeat max_iters 27 with i: UInt64 = 0u64
+        if i >= 26u64 then
+            break -1i64
+        end
+        let c: Utf8<0, 16> = codes.get(i).unwrap_or("")
+        if code.eq(c) then
+            break (i as Int64)
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+    if prec < 0i64 then
+        -1i64
+    else
+        let tier: Int64 = if prec == 0i64 then 0i64 else if prec <= 4i64 then 1i64 else if prec <= 7i64 then 2i64 else if prec <= 10i64 then 3i64 else if prec <= 13i64 then 4i64 else if prec <= 17i64 then 5i64 else if prec <= 20i64 then 6i64 else if prec <= 23i64 then 7i64 else 8i64 end end end end end end end end
+        tier * 100i64 + prec
+    end
+end
+
+export pure fn lookup_custody_type(name: Utf8<0, 32>) -> CustodyTypeMeta
+    let names: Seq<Utf8<0, 24>, 14, 14> = [
+        "DealerSecret", "ShareLease", "NextLeaseOrClosed", "TallyKeyLease",
+        "Ciphertext", "CustodySnapshot", "ShareProof", "PlaintextTally",
+        "VerifiedTally", "PublicBundle", "PublishedTally", "CleanReceipt",
+        "CleanFailure", "CustodyParams"
+    ]
+    let lin: UInt64 = repeat max_iters 15 with i: UInt64 = 0u64
+        if i >= 14u64 then
+            break 0u64
+        end
+        let n: Utf8<0, 24> = names.get(i).unwrap_or("")
+        if name.eq(n) then
+            break i + 1u64
+        end
+        let ni: UInt64 = i + 1u64
+        continue(ni)
+    end
+    if lin == 0u64 then
+        CustodyTypeMeta { found: false, lineage: 0u64, scoped: false, use_disc: 0u8, secret: false, public_proj: false }
+    else
+        let scoped: Bool = lin <= 11u64
+        let use_d: UInt8 = if lin <= 4u64 then 2u8 else if lin == 8u64 || lin == 9u64 then 1u8 else 0u8 end end
+        let sec: Bool = lin <= 4u64 || lin == 8u64 || lin == 9u64
+        let pub: Bool = lin >= 10u64
+        CustodyTypeMeta { found: true, lineage: lin, scoped: scoped, use_disc: use_d, secret: sec, public_proj: pub }
+    end
+end
+
+export pure fn decode_minimal_uvarint(src: Seq<UInt8, 0, 11>) -> UvarintDecRes
+    let n: UInt64 = src.len()
+    repeat max_iters 13 with i: UInt64 = 0u64, val: UInt64 = 0u64, shift: UInt64 = 0u64
+        if i >= n then
+            break UvarintDecRes { status: 3u8, val: 0u64, consumed: 0u64 }
+        end
+        if i == 10u64 then
+            break UvarintDecRes { status: 1u8, val: 0u64, consumed: 0u64 }
+        end
+        let b: UInt8 = src.get(i).unwrap_or(0u8)
+        if i == 9u64 && b > 1u8 then
+            break UvarintDecRes { status: 1u8, val: 0u64, consumed: 0u64 }
+        end
+        if b < 128u8 then
+            if i > 0u64 && b == 0u8 then
+                break UvarintDecRes { status: 2u8, val: 0u64, consumed: 0u64 }
+            end
+            let fin: UInt64 = val | ((b as UInt64) << shift)
+            break UvarintDecRes { status: 0u8, val: fin, consumed: i + 1u64 }
+        end
+        let nv: UInt64 = val | (((b & 127u8) as UInt64) << shift)
+        let ni: UInt64 = i + 1u64
+        let ns: UInt64 = shift + 7u64
+        continue(ni, nv, ns)
+    end
+end

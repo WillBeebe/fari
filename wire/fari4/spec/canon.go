@@ -8,6 +8,8 @@ import (
 	"math/big"
 	"sort"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari4/spec/internal/specw5"
 )
 
 // Domain separators for Fari 4 identity hashes (Chapter 09).
@@ -129,27 +131,26 @@ func AppendMinimalBigUint(dst []byte, v *big.Int) []byte {
 // DecodeMinimalUvarint decodes a minimal unsigned LEB128 uint64, rejecting non-minimal
 // encodings (such as 0x81 0x00), truncation, and overflow past 64 bits.
 func DecodeMinimalUvarint(src []byte) (uint64, int, error) {
-	var val uint64
-	var shift uint
-	for i := 0; i < len(src); i++ {
-		if i == 10 {
-			return 0, 0, errors.New("uvarint overflow")
-		}
-		b := src[i]
-		if i == 9 && b > 1 {
-			return 0, 0, errors.New("uvarint overflow")
-		}
-		if b < 0x80 {
-			if i > 0 && b == 0 {
-				return 0, 0, errors.New("non-minimal uvarint encoding")
-			}
-			val |= uint64(b) << shift
-			return val, i + 1, nil
-		}
-		val |= uint64(b&0x7f) << shift
-		shift += 7
+	// Quote canon.go:135-137 (5f8549f): index 10 always overflows a uint64 uvarint,
+	// so passing at most 11 bytes preserves exact 5f8549f overflow/minimal/truncation semantics.
+	bound := src
+	if len(bound) > 11 {
+		bound = bound[:11]
 	}
-	return 0, 0, errors.New("truncated uvarint")
+	res, err := specw5.TryDecodeMinimalUvarint(bound)
+	if err != nil {
+		return 0, 0, err
+	}
+	switch res.Status {
+	case 0:
+		return res.Val, int(res.Consumed), nil
+	case 1:
+		return 0, 0, errors.New("uvarint overflow")
+	case 2:
+		return 0, 0, errors.New("non-minimal uvarint encoding")
+	default:
+		return 0, 0, errors.New("truncated uvarint")
+	}
 }
 
 // Encode serializes n as minimal-varint-length followed by [form byte | body].
