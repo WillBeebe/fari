@@ -285,43 +285,36 @@ func evalCallOutcome(prog *ir.Program, vr *ir.VerifyResult, fn *ir.FuncDecl, arg
 func compareOutcomes(want, got TargetOutcome) string {
 	wantSt := effectiveOutcomeStatus(want)
 	gotSt := effectiveOutcomeStatus(got)
-
-	if gotSt == OutcomeUnsupported {
+	wantCode := canonicalTrapCode(want.TrapCode, want.Error)
+	gotCode := canonicalTrapCode(got.TrapCode, got.Error)
+	verdict := w5CompareOutcomesVerdict(
+		wantSt, gotSt,
+		wantCode == "", gotCode == "", wantCode == gotCode,
+		want.CanonicalDigest == got.CanonicalDigest,
+	)
+	switch verdict {
+	case "got_unsupported":
 		return fmt.Sprintf("%s unsupported: %s", got.Target, got.Error)
-	}
-	if gotSt == OutcomeInfraError {
+	case "got_infra":
 		return fmt.Sprintf("%s infrastructure/compile error: %s", got.Target, got.Error)
-	}
-	if wantSt == OutcomeInfraError {
+	case "want_infra":
 		return fmt.Sprintf("eval infrastructure error: %s", want.Error)
-	}
-	if wantSt != gotSt {
+	case "status_mismatch":
 		return fmt.Sprintf("%s trap/status mismatch: eval=%s (%s) target=%s (%s)",
 			got.Target, wantSt, want.Error, gotSt, got.Error)
-	}
-	if wantSt == OutcomeTrap {
-		wantCode := canonicalTrapCode(want.TrapCode, want.Error)
-		gotCode := canonicalTrapCode(got.TrapCode, got.Error)
-		if wantCode == "" || gotCode == "" || wantCode != gotCode {
-			return fmt.Sprintf("%s trap code mismatch: eval=%s (%s) target=%s (%s)",
-				got.Target, wantCode, want.Error, gotCode, got.Error)
-		}
-	}
-	if wantSt == OutcomeOK && want.CanonicalDigest != got.CanonicalDigest {
+	case "trap_mismatch":
+		return fmt.Sprintf("%s trap code mismatch: eval=%s (%s) target=%s (%s)",
+			got.Target, wantCode, want.Error, gotCode, got.Error)
+	case "value_mismatch":
 		return fmt.Sprintf("%s value mismatch: want %s got %s",
 			got.Target, want.ValueJSON, got.ValueJSON)
+	default:
+		return ""
 	}
-	return ""
 }
 
 func effectiveOutcomeStatus(o TargetOutcome) OutcomeStatus {
-	if o.Status != "" {
-		return o.Status
-	}
-	if o.Passed {
-		return OutcomeOK
-	}
-	return OutcomeInfraError
+	return w5EffectiveOutcomeStatus(o)
 }
 
 func formatOutcomeSummary(o TargetOutcome) string {
@@ -343,9 +336,7 @@ func unsupportedTargetOutcome(tg TargetKind, msg string) TargetOutcome {
 }
 
 func infraErrorOutcome(tg TargetKind, exitCode int, msg string) TargetOutcome {
-	if exitCode == 0 {
-		exitCode = 1
-	}
+	exitCode = w5InfraExitCode(exitCode)
 	return TargetOutcome{
 		Target:   tg,
 		Status:   OutcomeInfraError,
@@ -896,10 +887,10 @@ func erlExecArgs(dir, mod, fn string) []string {
 }
 
 func capsTargetForProgram(prog *ir.Program) caps.TargetKind {
-	if prog != nil && (prog.StateMachine != nil || len(prog.Effects) > 0 || len(prog.Actors) > 0) {
-		return caps.TargetGoApp
+	if prog == nil {
+		return caps.TargetGoLib
 	}
-	return caps.TargetGoLib
+	return w5CapsTargetKind(prog.StateMachine != nil, len(prog.Effects) > 0, len(prog.Actors) > 0)
 }
 
 func (o *RunOptions) Timeout() time.Duration {
@@ -947,13 +938,11 @@ func withClockMS(o *RunOptions, clockMS int64) *RunOptions {
 }
 
 func optShrinkMax(o *RunOptions, fallback int) int {
-	if o != nil && o.ShrinkMaxSteps > 0 {
-		return o.ShrinkMaxSteps
+	optMax := 0
+	if o != nil {
+		optMax = o.ShrinkMaxSteps
 	}
-	if fallback > 0 {
-		return fallback
-	}
-	return 50
+	return w5OptShrinkMax(optMax, fallback)
 }
 
 func optPyBin(o *RunOptions) string {

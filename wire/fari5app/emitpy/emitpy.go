@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitpy/internal/emitpyw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -115,81 +117,135 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 	return out, nil
 }
 
-var pyKeywords = map[string]bool{
-	"False": true, "None": true, "True": true, "and": true, "as": true, "assert": true,
-	"async": true, "await": true, "break": true, "class": true, "continue": true, "def": true,
-	"del": true, "elif": true, "else": true, "except": true, "finally": true, "for": true,
-	"from": true, "global": true, "if": true, "import": true, "in": true, "is": true,
-	"lambda": true, "nonlocal": true, "not": true, "or": true, "pass": true, "raise": true,
-	"return": true, "try": true, "while": true, "with": true, "yield": true,
-	"bool": true, "int": true, "float": true, "str": true, "bytes": true, "list": true,
-	"tuple": true, "dict": true, "set": true, "object": true, "Exception": true,
-	"FariRuntimeError": true,
-}
-
-var pyModuleReserved = map[string]bool{
-	"json": true, "math": true, "re": true, "copy": true,
-	"len": true, "range": true, "abs": true, "min": true, "max": true,
-	"isinstance": true, "getattr": true, "sorted": true, "enumerate": true, "zip": true,
-	"bytearray": true, "ValueError": true, "TypeError": true, "Fraction": true,
-	"FariSome": true, "FariNone": true, "FariOk": true, "FariErr": true,
-	"FariFixed": true, "FariTimestamp": true, "FariDuration": true,
-	"FariMap": true, "FariSet": true, "FariQueue": true, "FariPQueue": true,
-	"FariArena": true, "FariRef": true, "FariJsonValue": true, "FariJsonPresence": true,
-	"FariClosure": true, "Option": true, "Result": true, "Any": true,
-}
-
-func isValidPyTopIdent(name string) bool {
-	return isValidPyIdent(name) && !pyModuleReserved[name]
-}
-func isValidPyIdent(name string) bool {
-	if name == "" || pyKeywords[name] || strings.HasPrefix(name, "_fari") || strings.HasPrefix(name, "__fari") {
-		return false
-	}
+func checkPyUnicodeRunes(name string) bool {
 	for i, r := range name {
 		if i == 0 {
 			if r != '_' && !unicode.IsLetter(r) {
 				return false
 			}
-		} else {
-			if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-				return false
-			}
+		} else if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
 		}
 	}
 	return true
 }
 
+func isPyModuleReserved(name string) bool {
+	if len(name) == 0 || len(name) > 256 || !utf8.ValidString(name) {
+		return false
+	}
+	res, err := emitpyw5.TryIsPyModuleReserved(name)
+	return err == nil && res
+}
+
+func resolvePyOverflow(pol ir.OverflowPolicy) ir.OverflowPolicy {
+	if s, err := emitpyw5.TryResolveOverflow(string(pol)); err == nil {
+		return ir.OverflowPolicy(s)
+	}
+	if pol == "" {
+		return ir.OverflowChecked
+	}
+	return pol
+}
+
+func resolvePyRounding(exprRnd, typeRnd ir.RoundingMode) ir.RoundingMode {
+	if s, err := emitpyw5.TryResolveRounding(string(exprRnd), string(typeRnd)); err == nil {
+		return ir.RoundingMode(s)
+	}
+	if exprRnd != "" {
+		return exprRnd
+	}
+	if typeRnd != "" {
+		return typeRnd
+	}
+	return ir.RoundHalfEven
+}
+
+func resolvePyTimeUnit(u, fallback ir.TimeUnit) ir.TimeUnit {
+	if s, err := emitpyw5.TryResolveTimeUnit(string(u), string(fallback)); err == nil {
+		return ir.TimeUnit(s)
+	}
+	if u != "" {
+		return u
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return ir.TimeMS
+}
+
+func isValidPyTopIdent(name string) bool {
+	if name == "" || !utf8.ValidString(name) {
+		return false
+	}
+	if len(name) <= 256 {
+		if st, err := emitpyw5.TryClassifyPyTopIdent(name); err == nil {
+			switch st.Tag {
+			case "IdentValid":
+				return true
+			case "IdentInvalid":
+				return false
+			case "IdentNeedsUnicode":
+				return checkPyUnicodeRunes(name)
+			}
+		}
+	}
+	// Checked fallback for valid UTF-8 identifiers > 256 bytes (no Python keyword/reserved exceeds 16 bytes).
+	if strings.HasPrefix(name, "_fari") || strings.HasPrefix(name, "__fari") {
+		return false
+	}
+	return checkPyUnicodeRunes(name)
+}
+
+func isValidPyIdent(name string) bool {
+	if name == "" || !utf8.ValidString(name) {
+		return false
+	}
+	if len(name) <= 256 {
+		if st, err := emitpyw5.TryClassifyPyIdent(name); err == nil {
+			switch st.Tag {
+			case "IdentValid":
+				return true
+			case "IdentInvalid":
+				return false
+			case "IdentNeedsUnicode":
+				return checkPyUnicodeRunes(name)
+			}
+		}
+	}
+	if strings.HasPrefix(name, "_fari") || strings.HasPrefix(name, "__fari") {
+		return false
+	}
+	return checkPyUnicodeRunes(name)
+}
+
 func pyQuote(s string) string {
+	if len(s) <= 256 && utf8.ValidString(s) {
+		if res, err := emitpyw5.TryQuotePyStr(s); err == nil && res.Ok {
+			return res.Val
+		}
+	}
 	var b strings.Builder
 	b.Grow(len(s) + 2)
 	b.WriteByte('"')
 	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(&b, `\x%02x`, r)
-			} else if r > 0xffff {
-				fmt.Fprintf(&b, `\U%08x`, r)
-			} else if r > 0x7f {
-				fmt.Fprintf(&b, `\u%04x`, r)
+		esc, err := emitpyw5.TryEscapePyRune(uint32(r))
+		if err == nil {
+			if esc.Kind.Tag == "EscLiteral" {
+				b.WriteString(esc.Text)
 			} else {
 				b.WriteRune(r)
 			}
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			fmt.Fprintf(&b, `\x%02x`, r)
+		} else if r > 0xffff {
+			fmt.Fprintf(&b, `\U%08x`, r)
+		} else if r > 0x7f {
+			fmt.Fprintf(&b, `\u%04x`, r)
+		} else {
+			b.WriteRune(r)
 		}
 	}
 	b.WriteByte('"')
@@ -308,25 +364,19 @@ func (em *emitter) typeSchemaJSONNamed(t *ir.Type, declName string, seen map[str
 		seen[t.Name] = true
 		defer delete(seen, t.Name)
 	}
-	switch r.Kind {
-	case ir.TypeUnit, ir.TypeNever, ir.TypeBool, ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64,
-		ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
+	if isPrim, err := emitpyw5.TryPyIsPrimitiveSchemaKind(string(r.Kind)); err == nil && isPrim {
 		return fmt.Sprintf(`{"kind":%s}`, pyQuote(string(r.Kind)))
+	}
+	switch r.Kind {
 	case ir.TypeFixed:
-		rounding := r.Rounding
-		if rounding == "" {
-			rounding = ir.RoundHalfEven
-		}
+		rounding := resolvePyRounding(r.Rounding, "")
 		return fmt.Sprintf(`{"kind":"Fixed","scale":%d,"precision":%d,"rounding":%s}`, r.Scale, r.Precision, pyQuote(string(rounding)))
 	case ir.TypeFloat64:
 		pol := em.effectiveFloatPolicy(r)
 		return fmt.Sprintf(`{"kind":"Float64","nan":%s,"inf":%s,"rounding":%s}`,
 			pyQuote(string(pol.NaN)), pyQuote(string(pol.Inf)), pyQuote(string(pol.Rounding)))
 	case ir.TypeTimestamp, ir.TypeDuration:
-		unit := r.Unit
-		if unit == "" {
-			unit = ir.TimeMS
-		}
+		unit := resolvePyTimeUnit(r.Unit, "")
 		return fmt.Sprintf(`{"kind":%s,"unit":%s}`, pyQuote(string(r.Kind)), pyQuote(string(unit)))
 	case ir.TypeUtf8, ir.TypeBytes:
 		return fmt.Sprintf(`{"kind":%s,"min":%d,"max":%d}`, pyQuote(string(r.Kind)), r.Min, r.Max)
@@ -415,6 +465,11 @@ func (em *emitter) typeSchemaJSONNamed(t *ir.Type, declName string, seen map[str
 }
 
 func cleanIdent(s string) string {
+	if len(s) <= 256 && utf8.ValidString(s) {
+		if res, err := emitpyw5.TryCleanPyIdent(s); err == nil && res.Ok {
+			return res.Val
+		}
+	}
 	if s == "" {
 		return "v"
 	}
@@ -715,15 +770,19 @@ func exprAlwaysTransfersControl(e *ir.Expr) bool {
 	if e == nil {
 		return false
 	}
-	switch e.Kind {
-	case ir.ExprReturn, ir.ExprBreak, ir.ExprContinue, ir.ExprFoldBreak, ir.ExprFoldContinue:
+	cls, err := emitpyw5.TryPyCtrlExprKind(string(e.Kind))
+	if err != nil {
+		return false
+	}
+	switch cls {
+	case 1:
 		return true
-	case ir.ExprLet:
+	case 2:
 		if exprAlwaysTransfersControl(e.Value) {
 			return true
 		}
 		return e.Body != nil && exprAlwaysTransfersControl(e.Body)
-	case ir.ExprBlock:
+	case 3:
 		if stmtsAlwaysTransferControl(e.Stmts) {
 			return true
 		}
@@ -734,9 +793,9 @@ func exprAlwaysTransfersControl(e *ir.Expr) bool {
 			return exprAlwaysTransfersControl(e.Value)
 		}
 		return false
-	case ir.ExprIf:
+	case 4:
 		return e.Else != nil && exprAlwaysTransfersControl(e.Then) && exprAlwaysTransfersControl(e.Else)
-	case ir.ExprMatch:
+	case 5:
 		if len(e.Arms) == 0 {
 			return false
 		}
@@ -754,26 +813,24 @@ func stmtAlwaysTransfersControl(st *ir.Stmt) bool {
 	if st == nil {
 		return false
 	}
-	switch st.Kind {
-	case ir.StmtReturn, ir.StmtBreak, ir.StmtContinue:
+	cls, err := emitpyw5.TryPyCtrlStmtKind(string(st.Kind))
+	if err != nil {
+		return false
+	}
+	switch cls {
+	case 1:
 		return true
-	case ir.StmtExpr:
+	case 2:
 		e := st.Expr
 		if e == nil {
 			e = st.Value
 		}
 		return exprAlwaysTransfersControl(e)
-	case ir.StmtLet:
+	case 3:
 		return exprAlwaysTransfersControl(st.Value)
-	case ir.StmtAssign:
-		e := st.Expr
-		if e == nil {
-			e = st.Value
-		}
-		return exprAlwaysTransfersControl(e)
-	case ir.StmtIf:
+	case 4:
 		return len(st.Else) > 0 && stmtsAlwaysTransferControl(st.Then) && stmtsAlwaysTransferControl(st.Else)
-	case ir.StmtMatch:
+	case 5:
 		if len(st.Arms) == 0 {
 			return false
 		}

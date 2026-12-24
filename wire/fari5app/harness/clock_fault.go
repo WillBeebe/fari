@@ -90,28 +90,22 @@ func CompareGoldenTraces(want, got *GoldenTrace) *eval.ReplayMismatch {
 	for i := 0; i < lim; i++ {
 		w := want.Steps[i]
 		g := got.Steps[i]
-		if w.EventSeq != g.EventSeq {
+		switch w5CompareGoldenSteps(w, g) {
+		case "event_seq":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "event_seq", Want: fmt.Sprint(w.EventSeq), Got: fmt.Sprint(g.EventSeq)}
-		}
-		if w.Accepted != g.Accepted {
+		case "accepted":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "accepted", Want: fmt.Sprint(w.Accepted), Got: fmt.Sprint(g.Accepted)}
-		}
-		if w.Epoch != g.Epoch {
+		case "epoch":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "epoch", Want: fmt.Sprint(w.Epoch), Got: fmt.Sprint(g.Epoch)}
-		}
-		if w.ClockMS != g.ClockMS {
+		case "clock_ms":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "clock_ms", Want: fmt.Sprint(w.ClockMS), Got: fmt.Sprint(g.ClockMS)}
-		}
-		if w.StateDigest != g.StateDigest {
+		case "state_digest":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "state_digest", Want: w.StateDigest, Got: g.StateDigest}
-		}
-		if w.ReplySummary != g.ReplySummary {
+		case "reply":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "reply", Want: w.ReplySummary, Got: g.ReplySummary}
-		}
-		if w.PendingCount != g.PendingCount {
+		case "pending_count":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "pending_count", Want: fmt.Sprint(w.PendingCount), Got: fmt.Sprint(g.PendingCount)}
-		}
-		if w.CheckpointHash != g.CheckpointHash {
+		case "checkpoint_hash":
 			return &eval.ReplayMismatch{StepIndex: i, EventSeq: g.EventSeq, Field: "checkpoint_hash", Want: w.CheckpointHash, Got: g.CheckpointHash}
 		}
 	}
@@ -182,21 +176,21 @@ func BuildFaultedSchedule(
 				VirtualMS: cur.Event.TimestampMS,
 				Span:      f.Span,
 			}
-			switch f.Kind {
-			case ir.FaultDrop:
+			plan := w5PlanFaultStep(string(f.Kind), int64(f.DelayMS), f.TargetTicket != "" || cur.Event.TicketID != "")
+			if plan.DropEvent {
 				dropped = true
 				rec.EffectDesc = fmt.Sprintf("dropped event seq=%d kind=%s", cur.Event.Seq, cur.Event.Kind)
-			case ir.FaultDuplicate:
+			}
+			if plan.DuplicateEvent {
 				duplicate = true
 				rec.EffectDesc = fmt.Sprintf("duplicated event seq=%d kind=%s", cur.Event.Seq, cur.Event.Kind)
-			case ir.FaultReorder:
+			}
+			if plan.ReorderEvent {
 				reorderNext = true
 				rec.EffectDesc = fmt.Sprintf("reordered step %d with next event", i)
-			case ir.FaultDelay:
-				d := int64(f.DelayMS)
-				if d <= 0 {
-					d = 100
-				}
+			}
+			if plan.DelayEvent {
+				d := plan.DelayMs
 				delayAccum += d
 				cur.Event.TimestampMS += d
 				if clk != nil {
@@ -204,29 +198,30 @@ func BuildFaultedSchedule(
 					rec.VirtualMS = clk.NowMS()
 				}
 				rec.EffectDesc = fmt.Sprintf("delayed event by +%dms to %dms", d, cur.Event.TimestampMS)
-			case ir.FaultTimeout:
-				d := int64(f.DelayMS)
-				if d <= 0 {
-					d = 60000
-				}
+			}
+			if plan.TimeoutEvent {
+				d := plan.DelayMs
 				delayAccum += d
 				cur.Event.TimestampMS += d
 				if clk != nil {
 					clk.AdvanceTo(cur.Event.TimestampMS)
 					rec.VirtualMS = clk.NowMS()
 				}
-				if f.TargetTicket != "" || cur.Event.TicketID != "" {
+				if plan.CancelTicket {
 					cur.Event.Kind = eval.EventCancelTicket
 					cur.Event.Reason = "timeout"
 				}
 				rec.EffectDesc = fmt.Sprintf("injected timeout cancel after +%dms", d)
-			case ir.FaultCrashRestart:
+			}
+			if plan.CrashAfter {
 				cur.CrashAfter = true
 				rec.EffectDesc = fmt.Sprintf("injected checkpoint/restore crash-restart epoch bump after step %d", i)
-			case ir.FaultCorruptPayload:
+			}
+			if plan.CorruptPayload {
 				cur.Corrupt = true
 				rec.EffectDesc = fmt.Sprintf("corrupted payload/checkpoint digest at step %d", i)
-			case ir.FaultExhaustBudget:
+			}
+			if plan.ExhaustBudget {
 				cur.BudgetTight = true
 				rec.EffectDesc = fmt.Sprintf("tightened execution budget to MaxSteps=1 at step %d", i)
 			}
@@ -256,9 +251,10 @@ func BuildFaultedSchedule(
 	for i := range out {
 		seqCounter++
 		out[i].Event.Seq = seqCounter
-		if i == 0 || out[i].Event.TimestampMS > lastTS {
+		if i == 0 {
 			lastTS = out[i].Event.TimestampMS
 		} else {
+			lastTS = w5ClampMonotonicClockMS(lastTS, out[i].Event.TimestampMS)
 			out[i].Event.TimestampMS = lastTS
 		}
 	}

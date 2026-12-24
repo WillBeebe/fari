@@ -1,0 +1,1086 @@
+fari 5
+
+export application cssw5
+
+profile
+    name "css_wave5_policy"
+    max_loop_steps 1048576
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export record SpanSlice
+    start: UInt64
+    stop: UInt64
+end
+
+export record SelectorSplitResult
+    ok: Bool
+    spans: Seq<SpanSlice, 0, 128>
+end
+
+export record CommentScanResult
+    found: Bool
+    pos: UInt64
+end
+
+export record HexEscapeResult
+    ok: Bool
+    code: UInt32
+end
+
+export record NormPropResult
+    ok: Bool
+    value: Utf8<0, 130>
+end
+
+export record CssValueCheck
+    ok: Bool
+    has_non_ascii: Bool
+end
+
+export choice ScopePrefixKind
+    PrefixRoot
+    PrefixHTML
+    PrefixBody
+    PrefixOther
+end
+
+# --- ASCII & UTF-8 helpers ---
+
+pure fn is_alpha(b: UInt8) -> Bool (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) end
+pure fn is_lower(b: UInt8) -> Bool b >= 97u8 && b <= 122u8 end
+pure fn is_digit(b: UInt8) -> Bool b >= 48u8 && b <= 57u8 end
+pure fn to_lower(b: UInt8) -> UInt8 if b >= 65u8 && b <= 90u8 then b + 32u8 else b end end
+pure fn is_ident_cont(b: UInt8) -> Bool is_alpha(b) || is_digit(b) || b == 95u8 || b == 45u8 end
+pure fn is_scope_boundary(b: UInt8) -> Bool
+    b == 32u8 || b == 46u8 || b == 35u8 || b == 91u8 || b == 58u8 || b == 62u8 || b == 43u8 || b == 126u8
+end
+
+pure fn eq_ci_slice(s: Utf8<0, 4096>, start: UInt64, slen: UInt64, lit: Utf8<0, 32>) -> Bool
+    let m: UInt64 = lit.byte_len()
+    if slen != m then
+        false
+    else
+        repeat max_iters 33 with i: UInt64 = 0u64
+            if i >= m then break true end
+            let a: UInt8 = to_lower(s.byte_at(start + i).unwrap_or(0u8))
+            let b: UInt8 = lit.byte_at(i).unwrap_or(0u8)
+            if a != b then break false end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn eq_ci_32(s: Utf8<0, 128>, lit: Utf8<0, 32>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let m: UInt64 = lit.byte_len()
+    if n != m then
+        false
+    else
+        repeat max_iters 33 with i: UInt64 = 0u64
+            if i >= m then break true end
+            if to_lower(s.byte_at(i).unwrap_or(0u8)) != lit.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+# Matches css.go:576-583 control/surrogate/bidi/LS/PS checks; host pairs with unicode.IsPrint.
+export pure fn is_safe_utf8_scalar_policy(r: UInt32) -> Bool
+    if r < 32u32 || r == 127u32 || (r >= 55296u32 && r <= 57343u32) || r > 1114111u32 then
+        false
+    else if (r >= 8234u32 && r <= 8238u32) || (r >= 8294u32 && r <= 8297u32) || r == 8232u32 || r == 8233u32 then
+        false
+    else
+        true
+    end end
+end
+
+# --- Identifiers, keywords, layers, keyframes, property syntax ---
+
+# Matches css.go:34 cssIdentRe (`^[a-zA-Z_][a-zA-Z0-9_-]{0,127}$`).
+export pure fn is_css_ident(s: Utf8<0, 128>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let c0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    if n == 0u64 || n > 128u64 || !(is_alpha(c0) || c0 == 95u8) then
+        false
+    else
+        repeat max_iters 129 with i: UInt64 = 1u64
+            if i >= n then break true end
+            if !is_ident_cont(s.byte_at(i).unwrap_or(0u8)) then break false end
+            continue(i + 1u64)
+        end
+    end
+end
+
+# Matches css.go:35 fariIdentRe (`^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$`).
+export pure fn is_fari_ident(s: Utf8<0, 128>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || !is_lower(s.byte_at(0u64).unwrap_or(0u8)) then
+        false
+    else
+        repeat max_iters 129 with i: UInt64 = 1u64, prev_us: Bool = false
+            if i >= n then break !prev_us end
+            let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            let ok: Bool = (c == 95u8 && !prev_us) || is_lower(c) || is_digit(c)
+            if !ok then break false end
+            continue(i + 1u64, c == 95u8)
+        end
+    end
+end
+
+# Matches css.go:36 cssCustomPropRe (`^--[a-zA-Z_][a-zA-Z0-9_-]{0,127}$`).
+export pure fn is_css_custom_prop(s: Utf8<0, 130>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n < 3u64 || n > 130u64 then
+        false
+    else if s.byte_at(0u64).unwrap_or(0u8) != 45u8 || s.byte_at(1u64).unwrap_or(0u8) != 45u8 then
+        false
+    else
+        let c2: UInt8 = s.byte_at(2u64).unwrap_or(0u8)
+        if !(is_alpha(c2) || c2 == 95u8) then
+            false
+        else
+            repeat max_iters 129 with i: UInt64 = 3u64
+                if i >= n then break true end
+                if !is_ident_cont(s.byte_at(i).unwrap_or(0u8)) then break false end
+                continue(i + 1u64)
+            end
+        end
+    end end
+end
+
+# Matches css_dsl.go:701-707 isCSSWideKw.
+export pure fn is_css_wide_kw(s: Utf8<0, 128>) -> Bool
+    eq_ci_32(s, "none") || eq_ci_32(s, "initial") || eq_ci_32(s, "inherit") || eq_ci_32(s, "unset") || eq_ci_32(s, "revert") || eq_ci_32(s, "revert-layer")
+end
+
+# Matches css_dsl.go:709-711 validCSSKeyframeName.
+export pure fn valid_css_keyframe_name(s: Utf8<0, 128>) -> Bool
+    is_css_ident(s) && !is_css_wide_kw(s)
+end
+
+export pure fn valid_css_layer_name(s: Utf8<0, 128>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 128u64 || !s.trim().eq(s) then
+        false
+    else
+        let parts_res: Result<Seq<Utf8<0, 128>, 0, 4>, Unit> = s.split(".")
+        match parts_res
+            Err(_) -> false
+            Ok(parts) -> do
+                let pn: UInt64 = parts.len()
+                if pn == 0u64 || pn > 4u64 then
+                    false
+                else
+                    repeat max_iters 5 with i: UInt64 = 0u64
+                        if i >= pn then break true end
+                        let p: Utf8<0, 128> = parts.get(i).unwrap_or("")
+                        if !is_css_ident(p) || is_css_wide_kw(p) then break false end
+                        continue(i + 1u64)
+                    end
+                end
+            end
+        end
+    end
+end
+pure fn is_css_property_syntax_type(s: Utf8<0, 256>) -> Bool
+    s.eq("<length>") || s.eq("<number>") || s.eq("<percentage>") || s.eq("<length-percentage>") || s.eq("<color>") || s.eq("<image>") || s.eq("<url>") || s.eq("<integer>") || s.eq("<angle>") || s.eq("<time>") || s.eq("<resolution>") || s.eq("<transform-function>") || s.eq("<transform-list>") || s.eq("<custom-ident>")
+end
+export pure fn valid_css_property_syntax(s: Utf8<0, 256>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 256u64 || !s.trim().eq(s) then
+        false
+    else if s.eq("*") then
+        true
+    else
+        let parts_res: Result<Seq<Utf8<0, 256>, 0, 16>, Unit> = s.split("|")
+        match parts_res
+            Err(_) -> false
+            Ok(parts) -> do
+                let pn: UInt64 = parts.len()
+                if pn == 0u64 || pn > 16u64 then
+                    false
+                else
+                    repeat max_iters 17 with i: UInt64 = 0u64
+                        if i >= pn then break true end
+                        let part: Utf8<0, 256> = parts.get(i).unwrap_or("").trim()
+                        let plen: UInt64 = part.byte_len()
+                        if plen == 0u64 then break false end
+                        let last: UInt8 = part.byte_at(plen - 1u64).unwrap_or(0u8)
+                        let base: Utf8<0, 256> = if last == 43u8 || last == 35u8 then part.byte_slice(0u64, plen - 1u64) else part end
+                        if !is_css_property_syntax_type(base) then break false end
+                        continue(i + 1u64)
+                    end
+                end
+            end
+        end
+    end end
+end
+
+# Matches css.go:40 and css.go:432-442 validCSSLocalAssetPath (cap 256 at css.go:433).
+export pure fn valid_css_local_asset_path(p: Utf8<0, 256>) -> Bool
+    let n: UInt64 = p.byte_len()
+    if n < 2u64 || n > 256u64 || p.byte_at(0u64).unwrap_or(0u8) != 47u8 then
+        false
+    else
+        repeat max_iters 257 with i: UInt64 = 1u64, seg_len: UInt64 = 0u64, all_dots: Bool = true
+            if i >= n then break seg_len > 0u64 && !((seg_len == 1u64 || seg_len == 2u64) && all_dots) end
+            let c: UInt8 = p.byte_at(i).unwrap_or(0u8)
+            let is_slash: Bool = c == 47u8
+            let ok: Bool = if is_slash then seg_len > 0u64 && !((seg_len == 1u64 || seg_len == 2u64) && all_dots) else is_alpha(c) || is_digit(c) || c == 95u8 || c == 46u8 || c == 45u8 end
+            if !ok then break false end
+            continue(i + 1u64, if is_slash then 0u64 else seg_len + 1u64 end, if is_slash then true else all_dots && c == 46u8 end)
+        end
+    end
+end
+
+record KfAcc
+    ok: Bool
+    in_frac: Bool
+    int_digs: UInt64
+    frac_digs: UInt64
+    int_val: UInt64
+    frac_nonzero: Bool
+end
+
+# Matches css.go:39 cssKeyframePctRe and css_dsl.go:713-735 validCSSKeyframeSelector without float.
+pure fn valid_keyframe_pct_part(part: Utf8<0, 1024>) -> Bool
+    let n: UInt64 = part.byte_len()
+    if n < 2u64 || n > 8u64 || part.byte_at(n - 1u64).unwrap_or(0u8) != 37u8 then
+        false
+    else
+        let end_num: UInt64 = n - 1u64
+        let a0: KfAcc = KfAcc { ok: true, in_frac: false, int_digs: 0u64, frac_digs: 0u64, int_val: 0u64, frac_nonzero: false }
+        repeat max_iters 9 with i: UInt64 = 0u64, a: KfAcc = a0
+            if i >= end_num then
+                let ok_digs: Bool = a.int_digs >= 1u64 && a.int_digs <= 3u64 && (!a.in_frac || (a.frac_digs >= 1u64 && a.frac_digs <= 3u64))
+                break ok_digs && (a.int_val < 100u64 || (a.int_val == 100u64 && !a.frac_nonzero))
+            end
+            let c: UInt8 = part.byte_at(i).unwrap_or(0u8)
+            let next: KfAcc = if c == 46u8 then
+                if a.in_frac || a.int_digs == 0u64 then KfAcc { ..a, ok: false } else KfAcc { ..a, in_frac: true } end
+            else if is_digit(c) then
+                let d: UInt64 = (c - 48u8) as UInt64
+                if !a.in_frac then
+                    if a.int_digs >= 3u64 then KfAcc { ..a, ok: false } else KfAcc { ..a, int_digs: a.int_digs + 1u64, int_val: a.int_val * 10u64 + d } end
+                else if a.frac_digs >= 3u64 then
+                    KfAcc { ..a, ok: false }
+                else
+                    KfAcc { ..a, frac_digs: a.frac_digs + 1u64, frac_nonzero: a.frac_nonzero || d != 0u64 }
+                end end
+            else
+                KfAcc { ..a, ok: false }
+            end end
+            if !next.ok then break false end
+            continue(i + 1u64, next)
+        end
+    end
+end
+
+export pure fn valid_css_keyframe_selector(s: Utf8<0, 1024>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || !s.trim().eq(s) then
+        false
+    else
+        let parts_res: Result<Seq<Utf8<0, 1024>, 0, 32>, Unit> = s.split(",")
+        match parts_res
+            Err(_) -> false
+            Ok(parts) -> do
+                let pn: UInt64 = parts.len()
+                if pn == 0u64 || pn > 32u64 then
+                    false
+                else
+                    repeat max_iters 33 with i: UInt64 = 0u64
+                        if i >= pn then break true end
+                        let part: Utf8<0, 1024> = parts.get(i).unwrap_or("").trim()
+                        if !part.eq("from") && !part.eq("to") && !valid_keyframe_pct_part(part) then
+                            break false
+                        end
+                        continue(i + 1u64)
+                    end
+                end
+            end
+        end
+    end
+end
+
+# --- Media & Container queries (css.go:37-38, 587-638) ---
+
+pure fn is_digits_1_to_5_px_close(s: Utf8<0, 2048>, start: UInt64) -> Bool
+    let n: UInt64 = s.byte_len()
+    if start + 4u64 > n || n - start > 8u64 then
+        false
+    else
+        let end_dig: UInt64 = n - 3u64
+        let digs: UInt64 = end_dig - start
+        if digs < 1u64 || digs > 5u64 then
+            false
+        else if s.byte_at(end_dig).unwrap_or(0u8) != 112u8 || s.byte_at(end_dig + 1u64).unwrap_or(0u8) != 120u8 || s.byte_at(end_dig + 2u64).unwrap_or(0u8) != 41u8 then
+            false
+        else
+            repeat max_iters 6 with i: UInt64 = start
+                if i >= end_dig then break true end
+                if !is_digit(s.byte_at(i).unwrap_or(0u8)) then break false end
+                continue(i + 1u64)
+            end
+        end end
+    end
+end
+
+pure fn is_css_size_feature(c: Utf8<0, 2048>) -> Bool
+    if c.starts_with("(min-width: ") then
+        is_digits_1_to_5_px_close(c, 12u64)
+    else if c.starts_with("(max-width: ") then
+        is_digits_1_to_5_px_close(c, 12u64)
+    else if c.starts_with("(min-height: ") then
+        is_digits_1_to_5_px_close(c, 13u64)
+    else if c.starts_with("(max-height: ") then
+        is_digits_1_to_5_px_close(c, 13u64)
+    else if c.starts_with("(width <= ") || c.starts_with("(width >= ") then
+        is_digits_1_to_5_px_close(c, 10u64)
+    else if c.starts_with("(width < ") || c.starts_with("(width > ") then
+        is_digits_1_to_5_px_close(c, 9u64)
+    else if c.starts_with("(height <= ") || c.starts_with("(height >= ") then
+        is_digits_1_to_5_px_close(c, 11u64)
+    else if c.starts_with("(height < ") || c.starts_with("(height > ") then
+        is_digits_1_to_5_px_close(c, 10u64)
+    else
+        false
+    end end end end end end end end
+end
+
+pure fn is_css_media_feat(c: Utf8<0, 2048>) -> Bool
+    c.eq("(prefers-reduced-motion: reduce)") || c.eq("(prefers-reduced-motion: no-preference)") || c.eq("(prefers-color-scheme: light)") || c.eq("(prefers-color-scheme: dark)") || c.eq("(prefers-contrast: more)") || c.eq("(prefers-contrast: less)") || c.eq("(prefers-contrast: no-preference)") || c.eq("(hover: none)") || c.eq("(hover: hover)") || c.eq("(pointer: coarse)") || c.eq("(pointer: fine)") || c.eq("(pointer: none)")
+end
+
+# Matches css.go:587-614 validCSSMedia.
+export pure fn valid_css_media(s: Utf8<0, 2048>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || !s.trim().eq(s) then
+        false
+    else
+        let parts_res: Result<Seq<Utf8<0, 2048>, 0, 8>, Unit> = s.split(",")
+        match parts_res
+            Err(_) -> false
+            Ok(parts) -> do
+                let pn: UInt64 = parts.len()
+                if pn == 0u64 || pn > 8u64 then
+                    false
+                else
+                    repeat max_iters 9 with i: UInt64 = 0u64
+                        if i >= pn then break true end
+                        let raw: Utf8<0, 2048> = parts.get(i).unwrap_or("")
+                        if i > 0u64 && !raw.starts_with(" ") then break false end
+                        let part: Utf8<0, 2048> = raw.trim()
+                        if part.byte_len() == 0u64 then break false end
+                        let spacing_ok: Bool = if i > 0u64 then
+                            let tail: Utf8<0, 2048> = raw.byte_slice(1u64, raw.byte_len())
+                            raw.byte_len() == part.byte_len() + 1u64 && tail.eq(part)
+                        else
+                            raw.eq(part)
+                        end
+                        if !spacing_ok then break false end
+                        let clauses_res: Result<Seq<Utf8<0, 2048>, 0, 4>, Unit> = part.split(" and ")
+                        let clauses_ok: Bool = match clauses_res
+                            Err(_) -> false
+                            Ok(clauses) -> do
+                                let cn: UInt64 = clauses.len()
+                                if cn == 0u64 || cn > 4u64 then
+                                    false
+                                else
+                                    repeat max_iters 5 with j: UInt64 = 0u64
+                                        if j >= cn then break true end
+                                        let c: Utf8<0, 2048> = clauses.get(j).unwrap_or("")
+                                        if !is_css_size_feature(c) && !is_css_media_feat(c) then break false end
+                                        continue(j + 1u64)
+                                    end
+                                end
+                            end
+                        end
+                        if !clauses_ok then break false end
+                        continue(i + 1u64)
+                    end
+                end
+            end
+        end
+    end
+end
+
+# Matches css.go:616-638 validCSSContainer.
+export pure fn valid_css_container(s: Utf8<0, 512>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || !s.trim().eq(s) then
+        false
+    else
+        let rest_info: (Bool, Utf8<0, 512>) = if s.starts_with("(") then
+            (true, s)
+        else
+            let sp_idx: Option<UInt64> = repeat max_iters 66 with i: UInt64 = 0u64
+                if i >= n || i > 64u64 then break None end
+                if s.byte_at(i).unwrap_or(0u8) == 32u8 then break Some(i) end
+                continue(i + 1u64)
+            end
+            match sp_idx
+                None -> (false, "")
+                Some(idx) -> do
+                    let nm_res: Result<Utf8<0, 128>, Unit> = s.byte_slice(0u64, idx)
+                    match nm_res
+                        Err(_) -> (false, "")
+                        Ok(nm) -> if !is_css_ident(nm) || idx > 64u64 then (false, "") else (true, s.byte_slice(idx + 1u64, n)) end
+                    end
+                end
+            end
+        end
+        if !rest_info.0 then
+            false
+        else
+            let clauses_res: Result<Seq<Utf8<0, 512>, 0, 4>, Unit> = rest_info.1.split(" and ")
+            match clauses_res
+                Err(_) -> false
+                Ok(clauses) -> do
+                    let cn: UInt64 = clauses.len()
+                    if cn == 0u64 || cn > 4u64 then
+                        false
+                    else
+                        repeat max_iters 5 with j: UInt64 = 0u64
+                            if j >= cn then break true end
+                            let c: Utf8<0, 512> = clauses.get(j).unwrap_or("")
+                            let c2k: Utf8<0, 2048> = c
+                            if !is_css_size_feature(c2k) then break false end
+                            continue(j + 1u64)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+# --- CSS property allowlist & normalization (css.go:45-100, 395-430) ---
+
+pure fn replace_us_with_dash_130(s: Utf8<0, 130>) -> Result<Utf8<0, 130>, Unit>
+    let n: UInt64 = s.byte_len()
+    let step: (Bool, Utf8<0, 130>) = repeat max_iters 131 with i: UInt64 = 0u64, out: Utf8<0, 130> = ""
+        if i >= n then break (true, out) end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let piece: Utf8<0, 130> = if c == 95u8 then "-" else s.byte_slice(i, i + 1u64) end
+        let cat: Result<Utf8<0, 130>, Unit> = out.concat(piece)
+        let st: (Bool, Utf8<0, 130>) = match cat
+            Ok(v) -> (true, v)
+            Err(_) -> (false, "")
+        end
+        if !st.0 then break st end
+        continue(i + 1u64, st.1)
+    end
+    if step.0 then Ok(step.1) else Err(()) end
+end
+
+pure fn lookup_vendor_prop(s: Utf8<0, 130>) -> Option<Utf8<0, 130>>
+    if s.eq("webkit-appearance") then
+        Some("-webkit-appearance")
+    else if s.eq("webkit-backdrop-filter") then
+        Some("-webkit-backdrop-filter")
+    else if s.eq("webkit-box-orient") then
+        Some("-webkit-box-orient")
+    else if s.eq("webkit-font-smoothing") then
+        Some("-webkit-font-smoothing")
+    else if s.eq("webkit-line-clamp") then
+        Some("-webkit-line-clamp")
+    else
+        None
+    end end end end end
+end
+
+export pure fn is_allowed_css_property(p: Utf8<0, 130>) -> Bool
+    let n: UInt64 = p.byte_len()
+    if n == 0u64 || n > 28u64 then
+        false
+    else
+        match p.byte_at(0u64).unwrap_or(0u8)
+            97u8 -> p.eq("accent-color") || p.eq("align-content") || p.eq("align-items") || p.eq("align-self") || p.eq("animation") || p.eq("animation-delay") || p.eq("animation-direction") || p.eq("animation-duration") || p.eq("animation-fill-mode") || p.eq("animation-iteration-count") || p.eq("animation-name") || p.eq("animation-play-state") || p.eq("animation-timing-function") || p.eq("appearance") || p.eq("aspect-ratio")
+            98u8 -> p.eq("backdrop-filter") || p.eq("background") || p.eq("background-color") || p.eq("background-image") || p.eq("background-position") || p.eq("background-repeat") || p.eq("background-size") || p.eq("border") || p.eq("border-bottom") || p.eq("border-bottom-color") || p.eq("border-bottom-left-radius") || p.eq("border-bottom-right-radius") || p.eq("border-bottom-style") || p.eq("border-bottom-width") || p.eq("border-collapse") || p.eq("border-color") || p.eq("border-inline") || p.eq("border-inline-end") || p.eq("border-inline-start") || p.eq("border-left") || p.eq("border-left-color") || p.eq("border-left-style") || p.eq("border-left-width") || p.eq("border-radius") || p.eq("border-right") || p.eq("border-right-color") || p.eq("border-right-style") || p.eq("border-right-width") || p.eq("border-spacing") || p.eq("border-style") || p.eq("border-top") || p.eq("border-top-color") || p.eq("border-top-left-radius") || p.eq("border-top-right-radius") || p.eq("border-top-style") || p.eq("border-top-width") || p.eq("border-width") || p.eq("bottom") || p.eq("box-shadow") || p.eq("box-sizing")
+            99u8 -> p.eq("caption-side") || p.eq("caret-color") || p.eq("clear") || p.eq("clip") || p.eq("clip-path") || p.eq("color") || p.eq("color-scheme") || p.eq("column-count") || p.eq("column-fill") || p.eq("column-gap") || p.eq("column-rule") || p.eq("column-rule-color") || p.eq("column-rule-style") || p.eq("column-rule-width") || p.eq("column-span") || p.eq("column-width") || p.eq("columns") || p.eq("contain") || p.eq("contain-intrinsic-size") || p.eq("container") || p.eq("container-name") || p.eq("container-type") || p.eq("content") || p.eq("content-visibility") || p.eq("cursor")
+            100u8 -> p.eq("display")
+            101u8 -> p.eq("empty-cells")
+            102u8 -> p.eq("field-sizing") || p.eq("fill") || p.eq("fill-opacity") || p.eq("filter") || p.eq("flex") || p.eq("flex-basis") || p.eq("flex-direction") || p.eq("flex-flow") || p.eq("flex-grow") || p.eq("flex-shrink") || p.eq("flex-wrap") || p.eq("float") || p.eq("font") || p.eq("font-family") || p.eq("font-size") || p.eq("font-style") || p.eq("font-synthesis") || p.eq("font-variant-ligatures") || p.eq("font-variant-numeric") || p.eq("font-weight")
+            103u8 -> p.eq("gap") || p.eq("grid") || p.eq("grid-area") || p.eq("grid-auto-columns") || p.eq("grid-auto-flow") || p.eq("grid-auto-rows") || p.eq("grid-column") || p.eq("grid-column-end") || p.eq("grid-column-start") || p.eq("grid-row") || p.eq("grid-row-end") || p.eq("grid-row-start") || p.eq("grid-template") || p.eq("grid-template-areas") || p.eq("grid-template-columns") || p.eq("grid-template-rows")
+            104u8 -> p.eq("height")
+            105u8 -> p.eq("image-rendering") || p.eq("inset") || p.eq("inset-block") || p.eq("inset-block-end") || p.eq("inset-block-start") || p.eq("inset-inline") || p.eq("inset-inline-end") || p.eq("inset-inline-start") || p.eq("isolation")
+            106u8 -> p.eq("justify-content") || p.eq("justify-items") || p.eq("justify-self")
+            108u8 -> p.eq("left") || p.eq("letter-spacing") || p.eq("line-height") || p.eq("list-style")
+            109u8 -> p.eq("margin") || p.eq("margin-block") || p.eq("margin-block-end") || p.eq("margin-block-start") || p.eq("margin-bottom") || p.eq("margin-inline") || p.eq("margin-inline-end") || p.eq("margin-inline-start") || p.eq("margin-left") || p.eq("margin-right") || p.eq("margin-top") || p.eq("max-height") || p.eq("max-width") || p.eq("min-height") || p.eq("min-width")
+            111u8 -> p.eq("object-fit") || p.eq("opacity") || p.eq("order") || p.eq("outline") || p.eq("outline-color") || p.eq("outline-offset") || p.eq("outline-style") || p.eq("outline-width") || p.eq("overflow") || p.eq("overflow-anchor") || p.eq("overflow-wrap") || p.eq("overflow-x") || p.eq("overflow-y") || p.eq("overscroll-behavior") || p.eq("overscroll-behavior-x") || p.eq("overscroll-behavior-y")
+            112u8 -> p.eq("padding") || p.eq("padding-block") || p.eq("padding-block-end") || p.eq("padding-block-start") || p.eq("padding-bottom") || p.eq("padding-inline") || p.eq("padding-inline-end") || p.eq("padding-inline-start") || p.eq("padding-left") || p.eq("padding-right") || p.eq("padding-top") || p.eq("place-content") || p.eq("place-items") || p.eq("place-self") || p.eq("pointer-events") || p.eq("position")
+            114u8 -> p.eq("resize") || p.eq("right") || p.eq("rotate") || p.eq("row-gap") || p.eq("rx") || p.eq("ry")
+            115u8 -> p.eq("scale") || p.eq("scroll-behavior") || p.eq("scroll-margin") || p.eq("scroll-margin-block") || p.eq("scroll-margin-bottom") || p.eq("scroll-margin-inline") || p.eq("scroll-margin-left") || p.eq("scroll-margin-right") || p.eq("scroll-margin-top") || p.eq("scroll-padding") || p.eq("scroll-padding-block") || p.eq("scroll-padding-bottom") || p.eq("scroll-padding-inline") || p.eq("scroll-padding-left") || p.eq("scroll-padding-right") || p.eq("scroll-padding-top") || p.eq("scroll-snap-align") || p.eq("scroll-snap-stop") || p.eq("scroll-snap-type") || p.eq("scrollbar-color") || p.eq("scrollbar-gutter") || p.eq("scrollbar-width") || p.eq("shape-rendering") || p.eq("stop-color") || p.eq("stop-opacity") || p.eq("stroke") || p.eq("stroke-dasharray") || p.eq("stroke-dashoffset") || p.eq("stroke-linecap") || p.eq("stroke-linejoin") || p.eq("stroke-opacity") || p.eq("stroke-width")
+            116u8 -> p.eq("tab-size") || p.eq("table-layout") || p.eq("text-align") || p.eq("text-decoration") || p.eq("text-overflow") || p.eq("text-shadow") || p.eq("text-transform") || p.eq("text-underline-offset") || p.eq("text-wrap") || p.eq("top") || p.eq("touch-action") || p.eq("transform") || p.eq("transform-box") || p.eq("transform-origin") || p.eq("transition") || p.eq("transition-delay") || p.eq("transition-duration") || p.eq("transition-property") || p.eq("transition-timing-function")
+            117u8 -> p.eq("user-select")
+            118u8 -> p.eq("vector-effect") || p.eq("vertical-align") || p.eq("visibility")
+            119u8 -> p.eq("white-space") || p.eq("width") || p.eq("will-change") || p.eq("word-break") || p.eq("word-spacing") || p.eq("writing-mode")
+            122u8 -> p.eq("z-index")
+            _ -> false
+        end
+    end
+end
+
+pure fn is_all_ascii_130(s: Utf8<0, 130>) -> Bool
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 131 with i: UInt64 = 0u64
+        if i >= n then break true end
+        if s.byte_at(i).unwrap_or(128u8) >= 128u8 then break false end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn normalize_token_name(name: Utf8<0, 130>) -> NormPropResult
+    let bad: NormPropResult = NormPropResult { ok: false, value: "" }
+    if name.starts_with("--") then
+        if is_css_custom_prop(name) then NormPropResult { ok: true, value: name } else bad end
+    else
+        let n: UInt64 = name.byte_len()
+        if n == 0u64 || n > 128u64 || !is_all_ascii_130(name) then
+            bad
+        else
+            match replace_us_with_dash_130(name)
+                Err(_) -> bad
+                Ok(dashed) -> do
+                    let full_res: Result<Utf8<0, 130>, Unit> = "--".concat(dashed)
+                    match full_res
+                        Err(_) -> bad
+                        Ok(full) -> if is_css_custom_prop(full) then NormPropResult { ok: true, value: full } else bad end
+                    end
+                end
+            end
+        end
+    end
+end
+export pure fn normalize_css_property(name: Utf8<0, 130>) -> NormPropResult
+    let bad: NormPropResult = NormPropResult { ok: false, value: "" }
+    if is_css_custom_prop(name) then
+        NormPropResult { ok: true, value: name }
+    else
+        let n: UInt64 = name.byte_len()
+        if n == 0u64 || n > 32u64 || !is_all_ascii_130(name) then
+            bad
+        else
+            match replace_us_with_dash_130(name)
+                Err(_) -> bad
+                Ok(norm) -> match lookup_vendor_prop(norm)
+                    Some(v) -> NormPropResult { ok: true, value: v }
+                    None -> if norm.starts_with("-webkit-") then
+                        let short: Utf8<0, 130> = norm.byte_slice(1u64, norm.byte_len())
+                        match lookup_vendor_prop(short)
+                            Some(v2) -> NormPropResult { ok: true, value: v2 }
+                            None -> if is_allowed_css_property(norm) then NormPropResult { ok: true, value: norm } else bad end
+                        end
+                    else
+                        if is_allowed_css_property(norm) then NormPropResult { ok: true, value: norm } else bad end
+                    end
+                end
+            end
+        end
+    end
+end
+export pure fn parse_css_hex_escape(s: Utf8<0, 8>) -> HexEscapeResult
+    let n: UInt64 = s.byte_len()
+    let bad: HexEscapeResult = HexEscapeResult { ok: false, code: 0u32 }
+    if n == 0u64 || n > 8u64 then
+        bad
+    else
+        let parsed: HexEscapeResult = repeat max_iters 9 with i: UInt64 = 0u64, code: UInt32 = 0u32
+            if i >= n then break HexEscapeResult { ok: true, code: code } end
+            let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            let d_opt: Option<UInt32> = if c >= 48u8 && c <= 57u8 then Some((c - 48u8) as UInt32) else if c >= 97u8 && c <= 102u8 then Some(((c - 97u8) as UInt32) + 10u32) else if c >= 65u8 && c <= 70u8 then Some(((c - 65u8) as UInt32) + 10u32) else None end end end
+            if !d_opt.is_some() then break bad end
+            continue(i + 1u64, (code << 4u32) | d_opt.unwrap_or(0u32))
+        end
+        if !parsed.ok || !is_safe_utf8_scalar_policy(parsed.code) then bad else parsed end
+    end
+end
+
+# Matches css_dsl.go:667-683 stripLineComment (returns comment byte index; never round-trips text).
+export pure fn find_css_line_comment(s: Utf8<0, 4096>) -> CommentScanResult
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 4097 with i: UInt64 = 0u64, in_str: Bool = false
+        if i >= n then break CommentScanResult { found: false, pos: n } end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if !in_str && c == 35u8 then break CommentScanResult { found: true, pos: i } end
+        let ni: UInt64 = if c == 92u8 && in_str then i + 2u64 else i + 1u64 end
+        let nin: Bool = if c == 92u8 && in_str then true else if c == 34u8 then !in_str else in_str end end
+        continue(ni, nin)
+    end
+end
+
+# Matches css.go:374-390 and css_dsl.go:516-518 :root/html/body selector prefix boundary check.
+export pure fn classify_scope_sel_prefix(item: Utf8<0, 4096>) -> ScopePrefixKind
+    let n: UInt64 = item.byte_len()
+    if n >= 5u64 && eq_ci_slice(item, 0u64, 5u64, ":root") && (n == 5u64 || is_scope_boundary(item.byte_at(5u64).unwrap_or(0u8))) then
+        PrefixRoot
+    else if n >= 4u64 && eq_ci_slice(item, 0u64, 4u64, "html") && (n == 4u64 || is_scope_boundary(item.byte_at(4u64).unwrap_or(0u8))) then
+        PrefixHTML
+    else if n >= 4u64 && eq_ci_slice(item, 0u64, 4u64, "body") && (n == 4u64 || is_scope_boundary(item.byte_at(4u64).unwrap_or(0u8))) then
+        PrefixBody
+    else
+        PrefixOther
+    end end end
+end
+
+pure fn append_span_128(xs: Seq<SpanSlice, 0, 128>, sp: SpanSlice) -> Result<Seq<SpanSlice, 0, 128>, Unit>
+    xs.append(sp)
+end
+
+record SplitAcc
+    ok: Bool
+    start: UInt64
+    paren: UInt32
+    bracket: UInt32
+    quote: UInt8
+    parts: Seq<SpanSlice, 0, 128>
+end
+
+# Matches css.go:805-843 splitCSSSelectorList using byte spans so free-form text is never round-tripped.
+export pure fn split_css_selector_spans(s: Utf8<0, 4096>) -> SelectorSplitResult
+    let n: UInt64 = s.byte_len()
+    let empty: Seq<SpanSlice, 0, 128> = [; cap 128]
+    repeat max_iters 4097 with i: UInt64 = 0u64, acc: SplitAcc = SplitAcc { ok: true, start: 0u64, paren: 0u32, bracket: 0u32, quote: 0u8, parts: empty }
+        if i >= n then
+            match append_span_128(acc.parts, SpanSlice { start: acc.start, stop: n })
+                Err(_) -> break SelectorSplitResult { ok: false, spans: empty }
+                Ok(final_parts) -> break SelectorSplitResult { ok: true, spans: final_parts }
+            end
+        end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let next: SplitAcc = if acc.quote != 0u8 then
+            SplitAcc { ..acc, quote: if c == acc.quote then 0u8 else acc.quote end }
+        else if c == 34u8 || c == 39u8 then
+            SplitAcc { ..acc, quote: c }
+        else if c == 40u8 then
+            SplitAcc { ..acc, paren: acc.paren + 1u32 }
+        else if c == 41u8 then
+            SplitAcc { ..acc, paren: if acc.paren > 0u32 then acc.paren - 1u32 else 0u32 end }
+        else if c == 91u8 then
+            SplitAcc { ..acc, bracket: acc.bracket + 1u32 }
+        else if c == 93u8 then
+            SplitAcc { ..acc, bracket: if acc.bracket > 0u32 then acc.bracket - 1u32 else 0u32 end }
+        else if c == 44u8 && acc.paren == 0u32 && acc.bracket == 0u32 then
+            match append_span_128(acc.parts, SpanSlice { start: acc.start, stop: i })
+                Err(_) -> SplitAcc { ..acc, ok: false, parts: empty }
+                Ok(np2) -> SplitAcc { ..acc, start: i + 1u64, parts: np2 }
+            end
+        else
+            acc
+        end end end end end end end
+        if !next.ok then break SelectorSplitResult { ok: false, spans: empty } end
+        continue(i + 1u64, next)
+    end
+end
+
+# --- CSS Value safety scanner (css.go:448-574) ---
+
+record QuotedScanRes
+    ok: Bool
+    next_i: UInt64
+    has_non_ascii: Bool
+end
+
+pure fn scan_css_quoted_string(s: Utf8<0, 4096>, start_after_quote: UInt64, quote: UInt8) -> QuotedScanRes
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 4097 with i: UInt64 = start_after_quote, has_non_ascii: Bool = false
+        if i >= n then break QuotedScanRes { ok: false, next_i: i, has_non_ascii: has_non_ascii } end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if c == quote then break QuotedScanRes { ok: true, next_i: i + 1u64, has_non_ascii: has_non_ascii } end
+        if c == 92u8 || c == 10u8 || c == 13u8 || (c < 128u8 && (c < 32u8 || c == 127u8)) then
+            break QuotedScanRes { ok: false, next_i: i, has_non_ascii: has_non_ascii }
+        end
+        let step: (Bool, UInt64, Bool) = if c < 128u8 then
+            (true, i + 1u64, has_non_ascii)
+        else
+            let b0: UInt32 = c as UInt32
+            let dec: (Bool, UInt32, UInt64) = if c >= 194u8 && c <= 223u8 && i + 1u64 < n then
+                let b1: UInt32 = s.byte_at(i + 1u64).unwrap_or(0u8) as UInt32
+                (true, ((b0 & 31u32) << 6u32) | (b1 & 63u32), 2u64)
+            else if c >= 224u8 && c <= 239u8 && i + 2u64 < n then
+                let b1: UInt32 = s.byte_at(i + 1u64).unwrap_or(0u8) as UInt32
+                let b2: UInt32 = s.byte_at(i + 2u64).unwrap_or(0u8) as UInt32
+                (true, ((b0 & 15u32) << 12u32) | ((b1 & 63u32) << 6u32) | (b2 & 63u32), 3u64)
+            else if c >= 240u8 && c <= 244u8 && i + 3u64 < n then
+                let b1: UInt32 = s.byte_at(i + 1u64).unwrap_or(0u8) as UInt32
+                let b2: UInt32 = s.byte_at(i + 2u64).unwrap_or(0u8) as UInt32
+                let b3: UInt32 = s.byte_at(i + 3u64).unwrap_or(0u8) as UInt32
+                (true, ((b0 & 7u32) << 18u32) | ((b1 & 63u32) << 12u32) | ((b2 & 63u32) << 6u32) | (b3 & 63u32), 4u64)
+            else
+                (false, 0u32, 1u64)
+            end end end
+            (dec.0 && is_safe_utf8_scalar_policy(dec.1), i + dec.2, true)
+        end
+        if !step.0 then break QuotedScanRes { ok: false, next_i: i, has_non_ascii: step.2 } end
+        continue(step.1, step.2)
+    end
+end
+
+record CssValAcc
+    ok: Bool
+    i: UInt64
+    depth: UInt32
+    id_start: UInt64
+    id_len: UInt64
+    saw_space: Bool
+    has_non_ascii: Bool
+end
+
+# Matches css.go:448-574 validCSSValue (for valid UTF-8 inputs <= 4096 bytes; host verifies unicode.IsPrint if has_non_ascii).
+export pure fn valid_css_value(s: Utf8<0, 4096>, lower: Utf8<0, 4096>) -> CssValueCheck
+    let fail: CssValueCheck = CssValueCheck { ok: false, has_non_ascii: false }
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || !s.trim().eq(s) || s.contains("/*") || s.contains("*/") then
+        fail
+    else if lower.contains("@import") || lower.contains("javascript:") || lower.contains("vbscript:") || lower.contains("data:") || lower.contains("http:") || lower.contains("https:") || lower.contains("file:") || lower.contains("blob:") || lower.contains("expression(") || lower.contains("behavior:") || lower.contains("-moz-binding") then
+        fail
+    else
+        let st0: CssValAcc = CssValAcc { ok: true, i: 0u64, depth: 0u32, id_start: 0u64, id_len: 0u64, saw_space: false, has_non_ascii: false }
+        repeat max_iters 4097 with st: CssValAcc = st0
+            if st.i >= n then
+                break CssValueCheck { ok: st.depth == 0u32, has_non_ascii: st.has_non_ascii }
+            end
+            let c: UInt8 = s.byte_at(st.i).unwrap_or(0u8)
+            let next: CssValAcc = if c == 34u8 || c == 39u8 then
+                let qres: QuotedScanRes = scan_css_quoted_string(s, st.i + 1u64, c)
+                CssValAcc { ..st, ok: qres.ok, i: qres.next_i, id_start: 0u64, id_len: 0u64, saw_space: false, has_non_ascii: st.has_non_ascii || qres.has_non_ascii }
+            else if c == 40u8 then
+                if eq_ci_slice(s, st.id_start, st.id_len, "expression") || eq_ci_slice(s, st.id_start, st.id_len, "image-set") || eq_ci_slice(s, st.id_start, st.id_len, "-webkit-image-set") then
+                    CssValAcc { ..st, ok: false }
+                else if eq_ci_slice(s, st.id_start, st.id_len, "url") then
+                    let q: UInt8 = s.byte_at(st.i + 1u64).unwrap_or(0u8)
+                    if st.saw_space || st.i + 1u64 >= n || (q != 39u8 && q != 34u8) then
+                        CssValAcc { ..st, ok: false }
+                    else
+                        let end_q: Option<UInt64> = repeat max_iters 260 with j: UInt64 = st.i + 2u64
+                            if j >= n || j - (st.i + 2u64) > 256u64 then break None end
+                            if s.byte_at(j).unwrap_or(0u8) == q then break Some(j) end
+                            continue(j + 1u64)
+                        end
+                        match end_q
+                            None -> CssValAcc { ..st, ok: false }
+                            Some(eq_idx) -> do
+                                let close_idx: UInt64 = eq_idx + 1u64
+                                let url_len: UInt64 = eq_idx - (st.i + 2u64)
+                                if close_idx >= n || s.byte_at(close_idx).unwrap_or(0u8) != 41u8 || url_len == 0u64 || url_len > 256u64 then
+                                    CssValAcc { ..st, ok: false }
+                                else
+                                    let url_res: Result<Utf8<0, 256>, Unit> = s.byte_slice(st.i + 2u64, eq_idx)
+                                    match url_res
+                                        Err(_) -> CssValAcc { ..st, ok: false }
+                                        Ok(url_str) -> if valid_css_local_asset_path(url_str) then CssValAcc { ..st, i: close_idx + 1u64, id_start: 0u64, id_len: 0u64, saw_space: false } else CssValAcc { ..st, ok: false } end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                else if st.depth >= 32u32 then
+                    CssValAcc { ..st, ok: false }
+                else
+                    CssValAcc { ..st, i: st.i + 1u64, depth: st.depth + 1u32, id_start: 0u64, id_len: 0u64, saw_space: false }
+                end end end
+            else if c == 41u8 then
+                if st.depth == 0u32 then CssValAcc { ..st, ok: false } else CssValAcc { ..st, i: st.i + 1u64, depth: st.depth - 1u32, id_start: 0u64, id_len: 0u64, saw_space: false } end
+            else if is_ident_cont(c) then
+                CssValAcc { ..st, i: st.i + 1u64, id_start: if st.id_len == 0u64 || st.saw_space then st.i else st.id_start end, id_len: if st.id_len == 0u64 || st.saw_space then 1u64 else st.id_len + 1u64 end, saw_space: false }
+            else if c == 32u8 then
+                CssValAcc { ..st, i: st.i + 1u64, saw_space: if st.id_len > 0u64 then true else st.saw_space end }
+            else if c == 35u8 || c == 46u8 || c == 44u8 || c == 37u8 || c == 43u8 || c == 42u8 || c == 47u8 then
+                if c == 47u8 && st.i + 1u64 < n && s.byte_at(st.i + 1u64).unwrap_or(0u8) == 47u8 then
+                    CssValAcc { ..st, ok: false }
+                else
+                    CssValAcc { ..st, i: st.i + 1u64, id_start: 0u64, id_len: 0u64, saw_space: false }
+                end
+            else
+                CssValAcc { ..st, ok: false }
+            end end end end end end
+            if !next.ok then break fail end
+            continue(next)
+        end
+    end end
+end
+
+# --- CSS Selector parser (css.go:41-42, 640-803) ---
+
+# Matches css.go:41 cssNthRe (`^(?:odd|even|[+-]?[0-9]+|[+-]?[0-9]*n(?: *[+-] *[0-9]+)?)$`).
+pure fn is_css_nth(s: Utf8<0, 4096>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 then
+        false
+    else if s.eq("odd") || s.eq("even") then
+        true
+    else
+        let c0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+        let i0: UInt64 = if c0 == 43u8 || c0 == 45u8 then 1u64 else 0u64 end
+        let d_end: UInt64 = repeat max_iters 4097 with i: UInt64 = i0
+            if i >= n || !is_digit(s.byte_at(i).unwrap_or(0u8)) then break i end
+            continue(i + 1u64)
+        end
+        if d_end == n then
+            d_end > i0
+        else if s.byte_at(d_end).unwrap_or(0u8) == 110u8 then
+            let after_n: UInt64 = d_end + 1u64
+            if after_n == n then
+                true
+            else
+                let sp1: UInt64 = repeat max_iters 4097 with i: UInt64 = after_n
+                    if i >= n || s.byte_at(i).unwrap_or(0u8) != 32u8 then break i end
+                    continue(i + 1u64)
+                end
+                let op: UInt8 = s.byte_at(sp1).unwrap_or(0u8)
+                if sp1 >= n || (op != 43u8 && op != 45u8) then
+                    false
+                else
+                    let sp2: UInt64 = repeat max_iters 4097 with i: UInt64 = sp1 + 1u64
+                        if i >= n || s.byte_at(i).unwrap_or(0u8) != 32u8 then break i end
+                        continue(i + 1u64)
+                    end
+                    let d2_end: UInt64 = repeat max_iters 4097 with i: UInt64 = sp2
+                        if i >= n || !is_digit(s.byte_at(i).unwrap_or(0u8)) then break i end
+                        continue(i + 1u64)
+                    end
+                    d2_end == n && d2_end > sp2
+                end
+            end
+        else
+            false
+        end end
+    end end
+end
+
+pure fn is_attr_quoted_char(b: UInt8) -> Bool
+    is_ident_cont(b) || b == 46u8 || b == 58u8 || b == 47u8 || b == 40u8 || b == 41u8 || b == 32u8
+end
+
+# Matches css.go:42 cssAttrRe.
+pure fn is_css_attr(s: Utf8<0, 4096>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let c0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    if n == 0u64 || !(is_alpha(c0) || c0 == 95u8) then
+        false
+    else
+        let name_end: UInt64 = repeat max_iters 4097 with i: UInt64 = 1u64
+            if i >= n || !is_ident_cont(s.byte_at(i).unwrap_or(0u8)) then break i end
+            continue(i + 1u64)
+        end
+        if name_end == n then
+            true
+        else
+            let ch: UInt8 = s.byte_at(name_end).unwrap_or(0u8)
+            let eq_idx: Option<UInt64> = if ch == 61u8 then
+                Some(name_end)
+            else if (ch == 126u8 || ch == 124u8 || ch == 94u8 || ch == 36u8 || ch == 42u8) && name_end + 1u64 < n && s.byte_at(name_end + 1u64).unwrap_or(0u8) == 61u8 then
+                Some(name_end + 1u64)
+            else
+                None
+            end end
+            match eq_idx
+                None -> false
+                Some(ei) -> do
+                    let vstart: UInt64 = ei + 1u64
+                    if vstart >= n then
+                        false
+                    else
+                        let v0: UInt8 = s.byte_at(vstart).unwrap_or(0u8)
+                        if v0 == 34u8 || v0 == 39u8 then
+                            if n < vstart + 2u64 || s.byte_at(n - 1u64).unwrap_or(0u8) != v0 then
+                                false
+                            else
+                                repeat max_iters 4097 with i: UInt64 = vstart + 1u64
+                                    if i >= n - 1u64 then break true end
+                                    if !is_attr_quoted_char(s.byte_at(i).unwrap_or(0u8)) then break false end
+                                    continue(i + 1u64)
+                                end
+                            end
+                        else
+                            repeat max_iters 4097 with i: UInt64 = vstart
+                                if i >= n then break true end
+                                if !is_ident_cont(s.byte_at(i).unwrap_or(0u8)) then break false end
+                                continue(i + 1u64)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn scan_sel_name(s: Utf8<0, 4096>, start: UInt64) -> Option<UInt64>
+    let n: UInt64 = s.byte_len()
+    if start >= n then
+        None
+    else
+        let c0: UInt8 = s.byte_at(start).unwrap_or(0u8)
+        if !is_ident_cont(c0) || is_digit(c0) then
+            None
+        else
+            let stop: UInt64 = repeat max_iters 4097 with i: UInt64 = start + 1u64
+                if i >= n || !is_ident_cont(s.byte_at(i).unwrap_or(0u8)) then break i end
+                continue(i + 1u64)
+            end
+            Some(stop)
+        end
+    end
+end
+
+pure fn skip_spaces(s: Utf8<0, 4096>, start: UInt64) -> UInt64
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 4097 with i: UInt64 = start
+        if i >= n || s.byte_at(i).unwrap_or(0u8) != 32u8 then break i end
+        continue(i + 1u64)
+    end
+end
+
+record ParenAcc
+    lvl: UInt32
+    q: UInt8
+end
+
+pure fn scan_matching_paren(s: Utf8<0, 4096>, arg_start: UInt64) -> Option<UInt64>
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 4097 with j: UInt64 = arg_start, st: ParenAcc = ParenAcc { lvl: 1u32, q: 0u8 }
+        if j >= n then break None end
+        let jc: UInt8 = s.byte_at(j).unwrap_or(0u8)
+        if st.q == 0u8 && jc == 41u8 && st.lvl == 1u32 then break Some(j) end
+        let next: ParenAcc = if st.q != 0u8 then
+            ParenAcc { ..st, q: if jc == st.q then 0u8 else st.q end }
+        else if jc == 34u8 || jc == 39u8 then
+            ParenAcc { ..st, q: jc }
+        else if jc == 40u8 then
+            ParenAcc { ..st, lvl: st.lvl + 1u32 }
+        else if jc == 41u8 then
+            ParenAcc { ..st, lvl: st.lvl - 1u32 }
+        else
+            st
+        end end end end
+        continue(j + 1u64, next)
+    end
+end
+
+record CompStep
+    done: Bool
+    ok: Bool
+    ci: UInt64
+end
+
+record SelLoopStep
+    done: Bool
+    ok: Bool
+    i: UInt64
+    need_compound: Bool
+    have: Bool
+end
+
+# Matches css.go:647-803 checkSelectorList (depth <= 8).
+pure fn check_selector_list(s: Utf8<0, 4096>, depth: UInt8, relative: Bool) -> Bool max_work 2048
+    let n: UInt64 = s.byte_len()
+    if depth > 8u8 then
+        false
+    else
+        repeat max_iters 4097 with i: UInt64 = 0u64, need_compound: Bool = true, have: Bool = false
+            if i >= n then break have && !need_compound end
+            let step: SelLoopStep = if need_compound then
+                let c0: UInt8 = s.byte_at(i).unwrap_or(0u8)
+                let i1: UInt64 = if relative && !have && (c0 == 62u8 || c0 == 43u8 || c0 == 126u8) then skip_spaces(s, i + 1u64) else i end
+                if i1 >= n then
+                    SelLoopStep { done: true, ok: false, i: i1, need_compound: false, have: false }
+                else
+                    let c1: UInt8 = s.byte_at(i1).unwrap_or(0u8)
+                    let base_res: Option<UInt64> = if c1 == 42u8 then Some(i1 + 1u64) else if c1 == 46u8 || c1 == 35u8 || c1 == 91u8 || c1 == 58u8 then Some(i1) else scan_sel_name(s, i1) end end
+                    match base_res
+                        None -> SelLoopStep { done: true, ok: false, i: i1, need_compound: false, have: false }
+                        Some(start_ci) -> do
+                            let comp: (Bool, UInt64) = repeat max_iters 4097 with ci: UInt64 = start_ci
+                                if ci >= n then break (true, ci) end
+                                let ch: UInt8 = s.byte_at(ci).unwrap_or(0u8)
+                                let cs: CompStep = if ch == 46u8 || ch == 35u8 then
+                                    match scan_sel_name(s, ci + 1u64)
+                                        None -> CompStep { done: true, ok: false, ci: ci }
+                                        Some(nxt) -> CompStep { done: false, ok: true, ci: nxt }
+                                    end
+                                else if ch == 91u8 then
+                                    let astart: UInt64 = ci + 1u64
+                                    let aend: UInt64 = repeat max_iters 4097 with j: UInt64 = astart
+                                        if j >= n || s.byte_at(j).unwrap_or(0u8) == 93u8 then break j end
+                                        continue(j + 1u64)
+                                    end
+                                    if aend >= n || !is_css_attr(s.byte_slice(astart, aend)) then CompStep { done: true, ok: false, ci: ci } else CompStep { done: false, ok: true, ci: aend + 1u64 } end
+                                else if ch == 58u8 then
+                                    let p1: UInt64 = if ci + 1u64 < n && s.byte_at(ci + 1u64).unwrap_or(0u8) == 58u8 then ci + 2u64 else ci + 1u64 end
+                                    match scan_sel_name(s, p1)
+                                        None -> CompStep { done: true, ok: false, ci: ci }
+                                        Some(pend) -> do
+                                            let pseudo: Utf8<0, 4096> = s.byte_slice(p1, pend)
+                                            if pend < n && s.byte_at(pend).unwrap_or(0u8) == 40u8 then
+                                                match scan_matching_paren(s, pend + 1u64)
+                                                    None -> CompStep { done: true, ok: false, ci: ci }
+                                                    Some(close_j) -> do
+                                                        let raw_arg: Utf8<0, 4096> = s.byte_slice(pend + 1u64, close_j)
+                                                        let arg: Utf8<0, 4096> = raw_arg.trim()
+                                                        let arg_ok: Bool = if pseudo.eq("not") || pseudo.eq("is") || pseudo.eq("where") || pseudo.eq("has") then
+                                                            check_selector_list(arg, depth + 1u8, pseudo.eq("has"))
+                                                        else if pseudo.eq("nth-child") || pseudo.eq("nth-last-child") || pseudo.eq("nth-of-type") || pseudo.eq("nth-last-of-type") then
+                                                            is_css_nth(arg)
+                                                        else
+                                                            false
+                                                        end end
+                                                        if !arg_ok then CompStep { done: true, ok: false, ci: ci } else CompStep { done: false, ok: true, ci: close_j + 1u64 } end
+                                                    end
+                                                end
+                                            else
+                                                CompStep { done: false, ok: true, ci: pend }
+                                            end
+                                        end
+                                    end
+                                else
+                                    CompStep { done: true, ok: true, ci: ci }
+                                end end end
+                                if cs.done then break (cs.ok, cs.ci) end
+                                continue(cs.ci)
+                            end
+                            if !comp.0 then SelLoopStep { done: true, ok: false, i: comp.1, need_compound: false, have: false } else SelLoopStep { done: false, ok: true, i: comp.1, need_compound: false, have: true } end
+                        end
+                    end
+                end
+            else
+                let i_sp: UInt64 = skip_spaces(s, i)
+                let had_spaces: Bool = i_sp > i
+                if i_sp >= n then
+                    SelLoopStep { done: true, ok: have, i: i_sp, need_compound: false, have: have }
+                else
+                    let sep: UInt8 = s.byte_at(i_sp).unwrap_or(0u8)
+                    if sep == 44u8 then
+                        let nxt: UInt64 = skip_spaces(s, i_sp + 1u64)
+                        if nxt >= n then SelLoopStep { done: true, ok: false, i: nxt, need_compound: false, have: false } else SelLoopStep { done: false, ok: true, i: nxt, need_compound: true, have: false } end
+                    else if sep == 62u8 || sep == 43u8 || sep == 126u8 then
+                        let nxt: UInt64 = skip_spaces(s, i_sp + 1u64)
+                        if nxt >= n then SelLoopStep { done: true, ok: false, i: nxt, need_compound: false, have: false } else SelLoopStep { done: false, ok: true, i: nxt, need_compound: true, have: have } end
+                    else if had_spaces then
+                        SelLoopStep { done: false, ok: true, i: i_sp, need_compound: true, have: have }
+                    else
+                        SelLoopStep { done: true, ok: false, i: i_sp, need_compound: false, have: false }
+                    end end end
+                end
+            end
+            if step.done then break step.ok end
+            continue(step.i, step.need_compound, step.have)
+        end
+    end
+end
+
+# Matches css.go:640-645 validCSSSelector (cap 4096 at css.go:641).
+export pure fn valid_css_selector(s: Utf8<0, 4096>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 4096u64 || !s.trim().eq(s) then
+        false
+    else
+        check_selector_list(s, 0u8, false)
+    end
+end

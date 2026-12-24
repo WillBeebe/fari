@@ -22,12 +22,8 @@ func EMillion8(ids [8]uint32, span Span) *Expr {
 
 // IsMillion8TypeKind reports whether k is one of the native Million8 types.
 func IsMillion8TypeKind(k TypeKind) bool {
-	switch k {
-	case TypeMillionID, TypeMillion8, TypeBandBin, TypeLevelCode:
-		return true
-	default:
-		return false
-	}
+	info, ok := w5ClassifyTypeKind(k)
+	return ok && info.IsMillion8
 }
 
 // ContainsMillion8Type reports whether t (or any transitively nested type,

@@ -11,7 +11,11 @@ package assess
 
 import (
 	"context"
+	"fmt"
 	"sort"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/assess/internal/assessw5"
 )
 
 // SchemaVersion identifies the locked JSON manifest schema emitted by assess.
@@ -56,18 +60,15 @@ const (
 
 // EvidenceRank orders evidence levels along the progression ladder.
 func EvidenceRank(e EvidenceLevel) int {
-	switch e {
-	case EvidenceCandidate:
-		return 1
-	case EvidenceCompiles:
-		return 2
-	case EvidenceReplayEquivalent:
-		return 3
-	case EvidenceLiveReplacement:
-		return 4
-	default:
+	s := string(e)
+	if len(s) > 64 || !utf8.ValidString(s) {
 		return 0
 	}
+	r, err := assessw5.TryEvidenceRank(s)
+	if err != nil {
+		panic(fmt.Sprintf("assessw5.TryEvidenceRank: %v", err))
+	}
+	return int(r)
 }
 
 // SymbolStatus classifies an individual symbol under a given compiler profile.
@@ -433,6 +434,44 @@ type Manifest struct {
 	Files               []FileAssessment      `json:"files"`
 }
 
+func toW5Spans(spans []LineSpan) []assessw5.LineSpan {
+	if len(spans) == 0 {
+		return nil
+	}
+	out := make([]assessw5.LineSpan, len(spans))
+	for i, s := range spans {
+		out[i] = assessw5.LineSpan{StartLine: int64(s.StartLine), EndLine: int64(s.EndLine), Lines: int64(s.Lines)}
+	}
+	return out
+}
+
+func fromW5Spans(spans []assessw5.LineSpan) []LineSpan {
+	if len(spans) == 0 {
+		return nil
+	}
+	out := make([]LineSpan, len(spans))
+	for i, s := range spans {
+		out[i] = LineSpan{StartLine: int(s.StartLine), EndLine: int(s.EndLine), Lines: int(s.Lines)}
+	}
+	return out
+}
+
+func toW5Blockers(blockers []BlockerSpan) ([]assessw5.BlockerInput, bool) {
+	out := make([]assessw5.BlockerInput, len(blockers))
+	for i, b := range blockers {
+		p, t := string(b.Phase), b.Tag
+		if len(p) > 64 || !utf8.ValidString(p) || len(t) > 64 || !utf8.ValidString(t) {
+			return nil, false
+		}
+		out[i] = assessw5.BlockerInput{
+			StartLine: int64(b.StartLine), EndLine: int64(b.EndLine),
+			NativeHost: b.NativeHost, BlockedInApp: b.BlockedInApp, Unknown: b.Unknown,
+			Phase: p, Tag: t,
+		}
+	}
+	return out, true
+}
+
 // MergeSpans deduplicates overlapping source line intervals into a sorted
 // slice of disjoint inclusive intervals [StartLine, EndLine].
 // Adjacent spans (e.g. [1,2] and [3,4]) remain distinct intervals unless
@@ -441,15 +480,22 @@ func MergeSpans(spans []LineSpan) []LineSpan {
 	if len(spans) == 0 {
 		return nil
 	}
+	if len(spans) <= 4096 {
+		res, err := assessw5.TryMergeSpans(toW5Spans(spans))
+		if err == nil && res.Ok {
+			return fromW5Spans(res.Val)
+		}
+	}
+	return mergeSpansFallback(spans)
+}
+
+func mergeSpansFallback(spans []LineSpan) []LineSpan {
 	norm := make([]LineSpan, 0, len(spans))
 	for _, s := range spans {
 		if s.StartLine <= 0 && s.EndLine <= 0 {
 			continue
 		}
-		start, end := s.StartLine, s.EndLine
-		if start <= 0 {
-			start = 1
-		}
+		start, end := max(s.StartLine, 1), s.EndLine
 		if end < start {
 			end = start
 		}
@@ -482,9 +528,17 @@ func MergeSpans(spans []LineSpan) []LineSpan {
 // CountSpanLines returns the total number of unique lines covered by spans
 // after merging overlapping intervals.
 func CountSpanLines(spans []LineSpan) int {
-	merged := MergeSpans(spans)
+	if len(spans) == 0 {
+		return 0
+	}
+	if len(spans) <= 4096 {
+		res, err := assessw5.TryCountSpanLines(toW5Spans(spans))
+		if err == nil && res.Ok {
+			return int(res.Val)
+		}
+	}
 	total := 0
-	for _, s := range merged {
+	for _, s := range MergeSpans(spans) {
 		total += s.Lines
 	}
 	return total
@@ -496,30 +550,52 @@ func DeduplicateBlockers(blockers []BlockerSpan, minLine, maxLine int) (fari50 [
 	if len(blockers) == 0 {
 		return nil, nil, 0
 	}
-	var allF50 []LineSpan
-	var allApp []LineSpan
+	var allF50, allApp []LineSpan
+	for off := 0; off < len(blockers); off += 4096 {
+		chunk := blockers[off:min(off+4096, len(blockers))]
+		in := make([]assessw5.BlockerInput, len(chunk))
+		for i, b := range chunk {
+			p := string(b.Phase)
+			if len(p) > 64 || !utf8.ValidString(p) {
+				p = "__other__"
+			}
+			in[i] = assessw5.BlockerInput{
+				StartLine: int64(b.StartLine), EndLine: int64(b.EndLine),
+				NativeHost: b.NativeHost, BlockedInApp: b.BlockedInApp, Unknown: b.Unknown, Phase: p,
+			}
+		}
+		res, err := assessw5.TryDeduplicateBlockers(in, int64(minLine), int64(maxLine))
+		if err != nil || !res.Ok {
+			return deduplicateBlockersOverflowFallback(blockers, minLine, maxLine)
+		}
+		rawLines += int(res.Val.RawLines)
+		allF50 = append(allF50, fromW5Spans(res.Val.Fari50)...)
+		allApp = append(allApp, fromW5Spans(res.Val.AppProfile)...)
+	}
+	if len(blockers) <= 4096 {
+		return allF50, allApp, rawLines
+	}
+	return MergeSpans(allF50), MergeSpans(allApp), rawLines
+}
+
+func deduplicateBlockersOverflowFallback(blockers []BlockerSpan, minLine, maxLine int) ([]LineSpan, []LineSpan, int) {
+	var allF50, allApp []LineSpan
+	rawLines := 0
 	for _, b := range blockers {
-		start, end := b.StartLine, b.EndLine
-		if minLine > 0 && start < minLine {
-			start = minLine
+		st, en := b.StartLine, b.EndLine
+		if minLine > 0 && st < minLine {
+			st = minLine
 		}
-		if maxLine > 0 && end > maxLine {
-			end = maxLine
+		if maxLine > 0 && en > maxLine {
+			en = maxLine
 		}
-		if start <= 0 {
-			start = 1
-		}
-		if end < start {
-			end = start
-		}
-		span := LineSpan{StartLine: start, EndLine: end, Lines: end - start + 1}
-		rawLines += span.Lines
-		allF50 = append(allF50, span)
-		// Under P1-P7 Application Profile, native host responsibilities,
-		// explicitly unsupported app constructs, and unknown/unassessed deps
-		// remain blocked/non-eligible.
+		st = max(st, 1)
+		en = max(en, st)
+		sp := LineSpan{StartLine: st, EndLine: en, Lines: en - st + 1}
+		rawLines += sp.Lines
+		allF50 = append(allF50, sp)
 		if b.NativeHost || b.Phase == PhaseNativeHost || b.BlockedInApp || b.Unknown || b.Phase == PhaseUnsupported || b.Phase == PhaseUnknown {
-			allApp = append(allApp, span)
+			allApp = append(allApp, sp)
 		}
 	}
 	return MergeSpans(allF50), MergeSpans(allApp), rawLines

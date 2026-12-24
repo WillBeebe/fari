@@ -3,11 +3,12 @@ package ui
 import (
 	"bytes"
 	"fmt"
-	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/cssw5"
 )
 
 type cssThemeRule struct {
@@ -29,7 +30,7 @@ func CompileExtendedStylesheet(src []byte, opts StylesheetOptions) (*CompiledSty
 		return nil, ir.NewDiag(ir.ErrSyntax, ir.Span{}, "stylesheet source is not valid UTF-8")
 	}
 	scope := strings.TrimSpace(opts.Scope)
-	if scope != "" && !scopeIdentRe.MatchString(scope) {
+	if scope != "" && !isValidScopeIdent(scope) {
 		return nil, ir.NewDiag(ir.ErrSyntax, ir.Span{}, "invalid stylesheet scope %q", opts.Scope)
 	}
 
@@ -134,7 +135,7 @@ func CompileExtendedStylesheet(src []byte, opts StylesheetOptions) (*CompiledSty
 		switch state {
 		case "header":
 			fields := strings.Fields(line)
-			if len(fields) != 3 || fields[0] != "export" || fields[1] != "stylesheet" || !fariIdentRe.MatchString(fields[2]) {
+			if len(fields) != 3 || fields[0] != "export" || fields[1] != "stylesheet" || !isFariIdent(fields[2]) {
 				return fail(ln.no, "expected 'export stylesheet <lower_snake_name>'")
 			}
 			res.Name = fields[2]
@@ -513,23 +514,21 @@ func scopeThemeSel(selector, theme, opp string, isMedia bool) string {
 	items := splitCSSSelectorList(selector)
 	out := make([]string, len(items))
 	for i, item := range items {
-		lower := strings.ToLower(item)
-		isRoot := lower == ":root" || (strings.HasPrefix(lower, ":root") && len(item) > 5 && strings.ContainsRune(" .#[:>+~", rune(item[5])))
-		isHTML := lower == "html" || (strings.HasPrefix(lower, "html") && len(item) > 4 && strings.ContainsRune(" .#[:>+~", rune(item[4])))
+		pref := classifyScopeSelPrefix(item)
 		if isMedia {
-			switch {
-			case isRoot:
+			switch pref {
+			case "PrefixRoot":
 				out[i] = fmt.Sprintf(`:root:not([data-theme="%s"])%s`, opp, item[5:])
-			case isHTML:
+			case "PrefixHTML":
 				out[i] = fmt.Sprintf(`html:not([data-theme="%s"])%s`, opp, item[4:])
 			default:
 				out[i] = fmt.Sprintf(`:root:not([data-theme="%s"]) %s`, opp, item)
 			}
 		} else {
-			switch {
-			case isRoot:
+			switch pref {
+			case "PrefixRoot":
 				out[i] = fmt.Sprintf(`:root[data-theme="%s"]%s`, theme, item[5:])
-			case isHTML:
+			case "PrefixHTML":
 				out[i] = fmt.Sprintf(`html[data-theme="%s"]%s`, theme, item[4:])
 			default:
 				out[i] = fmt.Sprintf(`[data-theme="%s"] %s`, theme, item)
@@ -553,7 +552,7 @@ func parseFariCSSDecl(line string, lineNo int, file string) (string, string, err
 	}
 	lhs = strings.TrimSpace(lhs)
 	rhs = strings.TrimSpace(rhs)
-	if !fariIdentRe.MatchString(lhs) {
+	if !isFariIdent(lhs) {
 		return "", "", ir.NewDiag(ir.ErrSyntax, sp, "invalid CSS declaration identifier %q", lhs)
 	}
 	important := false
@@ -641,30 +640,30 @@ func decodeFariCSSString(raw string) (string, bool) {
 }
 
 func parseCSSHexEscape(s string) (rune, bool) {
-	var code uint32
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		var d uint32
-		switch {
-		case c >= '0' && c <= '9':
-			d = uint32(c - '0')
-		case c >= 'a' && c <= 'f':
-			d = uint32(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			d = uint32(c-'A') + 10
-		default:
-			return 0, false
-		}
-		code = (code << 4) | d
+	if len(s) == 0 || len(s) > 8 || !utf8.ValidString(s) {
+		return 0, false
 	}
-	r := rune(code)
-	if !isSafePrintableUTF8(r) {
+	res, err := cssw5.TryParseCssHexEscape(s)
+	if err != nil || !res.Ok {
+		return 0, false
+	}
+	r := rune(res.Code)
+	if !unicode.IsPrint(r) {
 		return 0, false
 	}
 	return r, true
 }
 
 func stripLineComment(s string) string {
+	if len(s) <= 4096 && utf8.ValidString(s) {
+		res, err := cssw5.TryFindCssLineComment(s)
+		if err == nil {
+			if res.Found {
+				return strings.TrimSpace(s[:res.Pos])
+			}
+			return s
+		}
+	}
 	inStr := false
 	for i := 0; i < len(s); i++ {
 		if s[i] == '\\' && inStr {
@@ -683,36 +682,36 @@ func stripLineComment(s string) string {
 }
 
 func validCSSLayerName(s string) bool {
-	if s == "" || len(s) > 128 || strings.TrimSpace(s) != s {
+	if len(s) == 0 || len(s) > 128 || !utf8.ValidString(s) {
 		return false
 	}
-	parts := strings.Split(s, ".")
-	if len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if !cssIdentRe.MatchString(part) || isCSSWideKw(part) {
-			return false
-		}
-	}
-	return true
+	ok, err := cssw5.TryValidCssLayerName(s)
+	return err == nil && ok
 }
 
 func isCSSWideKw(s string) bool {
-	switch strings.ToLower(s) {
-	case "none", "initial", "inherit", "unset", "revert", "revert-layer":
-		return true
+	if len(s) == 0 || len(s) > 128 || !utf8.ValidString(s) {
+		return false
 	}
-	return false
+	ok, err := cssw5.TryIsCssWideKw(s)
+	return err == nil && ok
 }
 
 func validCSSKeyframeName(s string) bool {
-	return cssIdentRe.MatchString(s) && !isCSSWideKw(s)
+	if len(s) == 0 || len(s) > 128 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := cssw5.TryValidCssKeyframeName(s)
+	return err == nil && ok
 }
 
 func validCSSKeyframeSelector(s string) bool {
-	if s == "" || strings.TrimSpace(s) != s {
+	if len(s) == 0 || !utf8.ValidString(s) || strings.TrimSpace(s) != s {
 		return false
+	}
+	if len(s) <= 1024 {
+		ok, err := cssw5.TryValidCssKeyframeSelector(s)
+		return err == nil && ok
 	}
 	parts := strings.Split(s, ",")
 	if len(parts) > 32 {
@@ -720,14 +719,11 @@ func validCSSKeyframeSelector(s string) bool {
 	}
 	for _, raw := range parts {
 		part := strings.TrimSpace(raw)
-		if part == "from" || part == "to" {
-			continue
-		}
-		if !cssKeyframePctRe.MatchString(part) {
+		if len(part) == 0 || len(part) > 1024 {
 			return false
 		}
-		v, err := strconv.ParseFloat(part[:len(part)-1], 64)
-		if err != nil || v < 0 || v > 100 {
+		ok, err := cssw5.TryValidCssKeyframeSelector(part)
+		if err != nil || !ok {
 			return false
 		}
 	}
@@ -735,29 +731,11 @@ func validCSSKeyframeSelector(s string) bool {
 }
 
 func validCSSPropertySyntax(s string) bool {
-	if s == "" || len(s) > 256 || strings.TrimSpace(s) != s {
+	if len(s) == 0 || len(s) > 256 || !utf8.ValidString(s) {
 		return false
 	}
-	if s == "*" {
-		return true
-	}
-	parts := strings.Split(s, "|")
-	if len(parts) > 16 {
-		return false
-	}
-	for _, raw := range parts {
-		part := strings.TrimSpace(raw)
-		if part == "" {
-			return false
-		}
-		if strings.HasSuffix(part, "+") || strings.HasSuffix(part, "#") {
-			part = part[:len(part)-1]
-		}
-		if !cssPropertySyntaxTypes[part] {
-			return false
-		}
-	}
-	return true
+	ok, err := cssw5.TryValidCssPropertySyntax(s)
+	return err == nil && ok
 }
 
 func parseExtendedPropertyHeader(rest string) (name, syn string, hasSyn, ok bool) {
@@ -781,7 +759,7 @@ func parseExtendedPropertyHeader(rest string) (name, syn string, hasSyn, ok bool
 		name = n
 		tail = strings.TrimSpace(t)
 	}
-	if !cssCustomPropRe.MatchString(name) {
+	if !isCSSCustomProp(name) {
 		return "", "", false, false
 	}
 	if tail == "" {

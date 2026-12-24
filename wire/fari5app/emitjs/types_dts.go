@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitjs/internal/emitjsw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -220,57 +221,30 @@ func tsType(prog *ir.Program, t *ir.Type, seen map[string]bool) string {
 	if t == nil {
 		return "Unit"
 	}
-	switch t.Kind {
-	case ir.TypeUnit:
-		return "Unit"
-	case ir.TypeNever:
-		return "Never"
-	case ir.TypeBool:
-		return "boolean"
-	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32:
-		return string(t.Kind)
-	case ir.TypeInt64:
-		return "Int64"
-	case ir.TypeUInt64:
-		return "UInt64"
-	case ir.TypeFixed:
-		return "FariFixed"
-	case ir.TypeFloat64:
-		return "number"
-	case ir.TypeTimestamp:
-		return "FariTimestamp"
-	case ir.TypeDuration:
-		return "FariDuration"
-	case ir.TypeUtf8:
-		return "string"
-	case ir.TypeBytes:
-		return "Uint8Array"
-	case ir.TypeSeq:
-		return fmt.Sprintf("readonly (%s)[]", tsType(prog, t.Elem, seen))
-	case ir.TypeMap:
-		return fmt.Sprintf("FariMap<%s, %s>", tsType(prog, t.Key, seen), tsType(prog, t.Elem, seen))
-	case ir.TypeSet:
-		return fmt.Sprintf("FariSet<%s>", tsType(prog, t.Elem, seen))
-	case ir.TypeQueue:
-		return fmt.Sprintf("FariQueue<%s>", tsType(prog, t.Elem, seen))
-	case ir.TypePQueue:
-		prio := "Unit"
-		if t.Priority != nil {
-			prio = tsType(prog, t.Priority, seen)
+	if prim, err := emitjsw5.TryTsPrimitiveType(string(t.Kind)); err == nil && prim.Some {
+		return prim.Val
+	}
+	if cp, err := emitjsw5.TryPlanTsContainer(string(t.Kind)); err == nil {
+		switch cp.Mode.Tag {
+		case "TsContSingle":
+			return cp.Prefix + tsType(prog, t.Elem, seen) + cp.Suffix
+		case "TsContPair":
+			first := t.Key
+			second := t.Elem
+			if t.Kind == ir.TypeResult {
+				first = t.Elem
+				second = t.Err
+			}
+			return cp.Prefix + tsType(prog, first, seen) + cp.Sep + tsType(prog, second, seen) + cp.Suffix
+		case "TsContPQueue":
+			prio := cp.DefaultSecond
+			if t.Priority != nil {
+				prio = tsType(prog, t.Priority, seen)
+			}
+			return cp.Prefix + tsType(prog, t.Elem, seen) + cp.Sep + prio + cp.Suffix
 		}
-		return fmt.Sprintf("FariPQueue<%s, %s>", tsType(prog, t.Elem, seen), prio)
-	case ir.TypeArena:
-		return fmt.Sprintf("FariArena<%s>", tsType(prog, t.Elem, seen))
-	case ir.TypeRef:
-		return fmt.Sprintf("FariRef<%s>", tsType(prog, t.Elem, seen))
-	case ir.TypeOption:
-		return fmt.Sprintf("Option<%s>", tsType(prog, t.Elem, seen))
-	case ir.TypeResult:
-		return fmt.Sprintf("Result<%s, %s>", tsType(prog, t.Elem, seen), tsType(prog, t.Err, seen))
-	case ir.TypeJsonValue:
-		return "JsonValue"
-	case ir.TypeJsonPresence:
-		return fmt.Sprintf("JsonPresence<%s>", tsType(prog, t.Elem, seen))
+	}
+	switch t.Kind {
 	case ir.TypeTuple:
 		if len(t.Elems) == 0 {
 			return "readonly []"

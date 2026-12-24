@@ -1,54 +1,27 @@
 package ir
 
-import "math"
-
 func addUint64Checked(a, b uint64) (uint64, bool) {
-	if a > math.MaxUint64-b {
-		return 0, false
-	}
-	return a + b, true
+	return w5AddUint64Checked(a, b)
 }
 
 func mulUint64Checked(a, b uint64) (uint64, bool) {
-	if a == 0 || b == 0 {
-		return 0, true
-	}
-	if a > math.MaxUint64/b {
-		return 0, false
-	}
-	return a * b, true
+	return w5MulUint64Checked(a, b)
 }
 
 func clampUint64(limit, v uint64) uint64 {
-	if v < limit {
-		return v
-	}
-	return limit
+	return w5ClampUint64(limit, v)
 }
 
 // provenSliceBounds returns the tightest statically proven (min, max) output length bounds
 // for a half-open slice [start:end] on an input whose length lies in [inputMin, inputMax].
 // Returns (0, 0, false) when constant start > end.
 func (vs *verifyState) provenSliceBounds(inputMin, inputMax uint64, startExpr, endExpr *Expr, sp Span, opLabel string) (uint64, uint64, bool) {
-	hasStart := startExpr != nil && startExpr.Kind == ExprConst && startExpr.ConstKind == ConstUInt
-	hasEnd := endExpr != nil && endExpr.Kind == ExprConst && endExpr.ConstKind == ConstUInt
-	if hasStart && hasEnd {
-		if startExpr.UintVal > endExpr.UintVal {
-			vs.addDiag(NewDiag(ErrBound, sp, "%s constant slice range [%d:%d] is inverted", opLabel, startExpr.UintVal, endExpr.UintVal))
-			return 0, 0, false
-		}
-		minOut := clampUint64(inputMin, endExpr.UintVal) - clampUint64(inputMin, startExpr.UintVal)
-		maxOut := clampUint64(inputMax, endExpr.UintVal) - clampUint64(inputMax, startExpr.UintVal)
-		return minOut, maxOut, true
+	minOut, maxOut, ok := w5ProvenSliceBounds(inputMin, inputMax, startExpr, endExpr)
+	if !ok {
+		vs.addDiag(NewDiag(ErrBound, sp, "%s constant slice range [%d:%d] is inverted", opLabel, startExpr.UintVal, endExpr.UintVal))
+		return 0, 0, false
 	}
-	worst := inputMax
-	if hasStart {
-		worst = inputMax - clampUint64(inputMax, startExpr.UintVal)
-	}
-	if hasEnd && endExpr.UintVal < worst {
-		worst = endExpr.UintVal
-	}
-	return 0, worst, true
+	return minOut, maxOut, true
 }
 
 // checkBoundedOutput enforces overflow-checked worst-case bounds for plain outputs

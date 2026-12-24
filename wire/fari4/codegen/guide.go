@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -52,38 +52,26 @@ const (
 func (r GuideRole) IsValid() bool { return r >= GuideRoleImplement && r <= GuideRoleReview }
 
 func (r GuideRole) String() string {
-	switch r {
-	case GuideRoleImplement:
-		return "implement"
-	case GuideRoleDesign:
-		return "design"
-	case GuideRolePlan:
-		return "plan"
-	case GuideRoleResearch:
-		return "research"
-	case GuideRoleReview:
-		return "review"
-	default:
+	s, err := codegenw5.TryGuideRoleString(uint8(r))
+	if err != nil {
 		return ""
 	}
+	return s
 }
 
 // ParseGuideRole validates a legacy role string before invoking the decision (T08-06).
 func ParseGuideRole(s string) (GuideRole, error) {
-	switch s {
-	case "implement":
-		return GuideRoleImplement, nil
-	case "design":
-		return GuideRoleDesign, nil
-	case "plan":
-		return GuideRolePlan, nil
-	case "research":
-		return GuideRoleResearch, nil
-	case "review":
-		return GuideRoleReview, nil
-	default:
+	if !w5ValidUTF8Cap(s, 64) {
 		return 0, fmt.Errorf("unknown guide role %q", s)
 	}
+	r, err := codegenw5.TryParseGuideRole(s)
+	if err != nil {
+		return 0, err
+	}
+	if r == 0 {
+		return 0, fmt.Errorf("unknown guide role %q", s)
+	}
+	return GuideRole(r), nil
 }
 
 // GuideTier is a 1-based closed choice for Nectere guide tiers; zero is invalid.
@@ -100,39 +88,27 @@ const (
 func (t GuideTier) IsValid() bool { return t >= GuideTierUnspecified && t <= GuideTierCritical }
 
 func (t GuideTier) LegacyKey() string {
-	switch t {
-	case GuideTierUnspecified:
-		return ""
-	case GuideTierTrivial:
-		return "trivial"
-	case GuideTierStandard:
-		return "standard"
-	case GuideTierComplex:
-		return "complex"
-	case GuideTierCritical:
-		return "critical"
-	default:
+	s, err := codegenw5.TryGuideTierLegacyKey(uint8(t))
+	if err != nil {
 		return ""
 	}
+	return s
 }
 
 // ParseGuideTier maps empty tier "" to GuideTierUnspecified and rejects unknown
 // tiers before invoking the decision (T08-06).
 func ParseGuideTier(s string) (GuideTier, error) {
-	switch s {
-	case "":
-		return GuideTierUnspecified, nil
-	case "trivial":
-		return GuideTierTrivial, nil
-	case "standard":
-		return GuideTierStandard, nil
-	case "complex":
-		return GuideTierComplex, nil
-	case "critical":
-		return GuideTierCritical, nil
-	default:
+	if !w5ValidUTF8Cap(s, 64) {
 		return 0, fmt.Errorf("unknown guide tier %q", s)
 	}
+	t, err := codegenw5.TryParseGuideTier(s)
+	if err != nil {
+		return 0, err
+	}
+	if t == 0 {
+		return 0, fmt.Errorf("unknown guide tier %q", s)
+	}
+	return GuideTier(t), nil
 }
 
 // GuideAdviceTag is a 1-based tag keeping Recommend(0, brief) distinct from
@@ -152,29 +128,34 @@ type GuideAdvice struct {
 }
 
 func (a GuideAdvice) IsValid() bool {
-	if a.Tag != GuideAdviceRecommend && a.Tag != GuideAdviceDecline {
+	if !w5ValidUTF8Cap(a.Reason, 1024) {
 		return false
 	}
-	if a.Tag == GuideAdviceRecommend && a.Score > 100 {
+	ok, err := codegenw5.TryGuideAdviceValid(uint8(a.Tag), a.Score, a.Reason)
+	if err != nil {
 		return false
 	}
-	return validateGuideLine(a.Reason) == nil
+	return ok
 }
 
 // LegacyBoundary converts typed GuideAdvice to legacy (tag, score, reason) ONLY
 // at the legacy boundary: Recommend -> ("grant", score, brief) and Decline ->
 // ("deny", 0, reason).
 func (a GuideAdvice) LegacyBoundary() (tag string, score int, reason string, err error) {
-	if !a.IsValid() {
+	if !w5ValidUTF8Cap(a.Reason, 1024) {
 		return "", 0, "", errors.New("invalid GuideAdvice")
 	}
-	switch a.Tag {
-	case GuideAdviceRecommend:
+	legacyTag, lerr := codegenw5.TryGuideAdviceLegacyTag(uint8(a.Tag), a.Score, a.Reason)
+	if lerr != nil {
+		return "", 0, "", lerr
+	}
+	switch legacyTag {
+	case "grant":
 		return "grant", int(a.Score), a.Reason, nil
-	case GuideAdviceDecline:
+	case "deny":
 		return "deny", 0, a.Reason, nil
 	default:
-		return "", 0, "", errors.New("invalid GuideAdvice tag")
+		return "", 0, "", errors.New("invalid GuideAdvice")
 	}
 }
 
@@ -185,10 +166,20 @@ func validateGuideLine(s string) error {
 	if !utf8.ValidString(s) {
 		return errors.New("invalid Line: not valid UTF-8")
 	}
-	if strings.ContainsAny(s, "\x00\r\n") {
-		return errors.New("invalid Line: contains forbidden NUL, CR, or LF")
+	code, err := codegenw5.TryValidateGuideLine(s)
+	if err != nil {
+		return err
 	}
-	return nil
+	switch code {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("invalid Line: length %d outside [1,1024]", len(s))
+	case 2:
+		return errors.New("invalid Line: contains forbidden NUL, CR, or LF")
+	default:
+		return fmt.Errorf("invalid Line: status %d", code)
+	}
 }
 
 // EvalGuideAdapter validates legacy (role, readOnly, tier) inputs at the
@@ -223,6 +214,33 @@ func EvalGuideAdapter(entry GuideEntry, role string, readOnly bool, tier string)
 func ruleToAdvice(r GuideRule) (GuideAdvice, error) {
 	hasDeny := r.Deny != ""
 	hasBrief := r.Brief != ""
+	if hasDeny != hasBrief && r.Score >= 0 && r.Score <= 100 {
+		text := r.Brief
+		if hasDeny {
+			text = r.Deny
+		}
+		if w5ValidUTF8Cap(text, 1024) {
+			status, err := codegenw5.TryEvalGuideRule(hasDeny, hasBrief, int64(r.Score), text)
+			if err != nil {
+				return GuideAdvice{}, err
+			}
+			switch status {
+			case 0:
+				if hasDeny {
+					return GuideAdvice{Tag: GuideAdviceDecline, Reason: r.Deny}, nil
+				}
+				return GuideAdvice{Tag: GuideAdviceRecommend, Score: uint64(r.Score), Reason: r.Brief}, nil
+			case 1:
+				return GuideAdvice{}, errors.New("malformed guide rule: must set exactly one of deny or brief")
+			case 2:
+				return GuideAdvice{}, fmt.Errorf("malformed guide rule: score %d outside [0,100]", r.Score)
+			case 3:
+				return GuideAdvice{}, fmt.Errorf("malformed guide rule: deny must have score 0, got %d", r.Score)
+			case 4:
+				return GuideAdvice{}, validateGuideLine(text)
+			}
+		}
+	}
 	if hasDeny == hasBrief {
 		return GuideAdvice{}, errors.New("malformed guide rule: must set exactly one of deny or brief")
 	}
@@ -236,19 +254,12 @@ func ruleToAdvice(r GuideRule) (GuideAdvice, error) {
 		if err := validateGuideLine(r.Deny); err != nil {
 			return GuideAdvice{}, err
 		}
-		return GuideAdvice{
-			Tag:    GuideAdviceDecline,
-			Reason: r.Deny,
-		}, nil
+		return GuideAdvice{Tag: GuideAdviceDecline, Reason: r.Deny}, nil
 	}
 	if err := validateGuideLine(r.Brief); err != nil {
 		return GuideAdvice{}, err
 	}
-	return GuideAdvice{
-		Tag:    GuideAdviceRecommend,
-		Score:  uint64(r.Score),
-		Reason: r.Brief,
-	}, nil
+	return GuideAdvice{Tag: GuideAdviceRecommend, Score: uint64(r.Score), Reason: r.Brief}, nil
 }
 
 // TranslateLegacyGuide lowers a legacy Nectere GuideEntry into a typed Fari 4

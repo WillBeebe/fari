@@ -287,12 +287,7 @@ type fnScope struct {
 }
 
 func newFnScope(em *emitter, buf *bytes.Buffer, retType *ir.Type) *fnScope {
-	used := map[string]int{
-		"Boolean": 1, "BigInt": 1, "Number": 1, "String": 1, "Array": 1,
-		"Object": 1, "Uint8Array": 1, "RegExp": 1, "Math": 1, "JSON": 1,
-		"Map": 1, "Set": 1, "Error": 1, "DataView": 1, "ArrayBuffer": 1,
-		"FariRuntimeError": 1, "Infinity": 1, "NaN": 1, "undefined": 1,
-	}
+	used := make(map[string]int, 16)
 	if em != nil && em.prog != nil {
 		for _, fn := range em.prog.Functions {
 			used[fn.Name] = 1
@@ -332,9 +327,12 @@ func (sc *fnScope) bindVar(fariName string, typ *ir.Type) string {
 	if !isValidJSIdent(base) {
 		base = "_v_" + cleanIdent(fariName)
 	}
+	if _, exists := sc.usedJS[base]; !exists && isJSScopeBuiltin(base) {
+		sc.usedJS[base] = 1
+	}
 	jsName := base
 	for {
-		if _, taken := sc.usedJS[jsName]; !taken && isValidJSIdent(jsName) {
+		if _, taken := sc.usedJS[jsName]; !taken && isValidJSIdent(jsName) && !isJSScopeBuiltin(jsName) {
 			break
 		}
 		sc.usedJS[base]++

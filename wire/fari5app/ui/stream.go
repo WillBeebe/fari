@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"math"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/uiw5"
 )
 
 // StreamEvent represents one typed message delivered by a host-supplied SSE or
@@ -76,10 +79,21 @@ type StreamController struct {
 
 // NewStreamController constructs a bounded host-supplied stream controller.
 func NewStreamController(spec ir.UIStreamSpec) (*StreamController, error) {
-	if spec.QueueLimit == 0 {
-		return nil, ir.NewDiag(ir.ErrBound, spec.Span, "UI stream %q requires positive QueueLimit", spec.Name)
+	transport := string(spec.Transport)
+	if len(transport) > 16 || !utf8.ValidString(transport) {
+		if spec.QueueLimit == 0 {
+			return nil, ir.NewDiag(ir.ErrBound, spec.Span, "UI stream %q requires positive QueueLimit", spec.Name)
+		}
+		return nil, ir.NewDiag(ir.ErrProtocol, spec.Span, "UI stream %q invalid transport %q", spec.Name, spec.Transport)
 	}
-	if spec.Transport != ir.StreamSSE && spec.Transport != ir.StreamWS {
+	chk, err := uiw5.TryValidateStreamSpec(spec.QueueLimit, transport)
+	if err != nil {
+		return nil, ir.NewDiag(ir.ErrProtocol, spec.Span, "UI stream %q validation failed: %v", spec.Name, err)
+	}
+	switch chk.Tag {
+	case "StreamSpecZeroLimit":
+		return nil, ir.NewDiag(ir.ErrBound, spec.Span, "UI stream %q requires positive QueueLimit", spec.Name)
+	case "StreamSpecBadTransport":
 		return nil, ir.NewDiag(ir.ErrProtocol, spec.Span, "UI stream %q invalid transport %q", spec.Name, spec.Transport)
 	}
 	return &StreamController{
@@ -94,30 +108,33 @@ func NewStreamController(spec ir.UIStreamSpec) (*StreamController, error) {
 // Enqueue pushes an event from the host channel into the bounded ingress queue.
 // Returns (true, "") on acceptance or (false, reason) on deterministic rejection.
 func (sc *StreamController) Enqueue(ev StreamEvent) (bool, string) {
-	if sc.cancelled {
+	v, err := uiw5.TryDecideStreamEnqueue(sc.cancelled, sc.connected, sc.spec.SequenceOrdered, sc.epoch, sc.spec.QueueLimit, uint64(len(sc.ingress)), ev.Seq, ev.Epoch)
+	if err != nil {
+		sc.recordRejection(ev.Seq, ev.Epoch, "policy_error")
+		return false, "policy_error"
+	}
+	switch v.Tag {
+	case "EnqueueRejectCancelled":
 		sc.recordRejection(ev.Seq, ev.Epoch, "cancelled")
 		return false, "cancelled"
-	}
-	if !sc.connected {
+	case "EnqueueRejectDisconnected":
 		sc.recordRejection(ev.Seq, ev.Epoch, "disconnected")
 		return false, "disconnected"
-	}
-	if sc.spec.SequenceOrdered && ev.Seq == 0 {
+	case "EnqueueRejectInvalidSeq":
 		sc.recordRejection(ev.Seq, ev.Epoch, "invalid_seq")
 		return false, "invalid_seq"
-	}
-	if ev.Epoch > 0 && ev.Epoch < sc.epoch {
+	case "EnqueueRejectStaleEpoch":
 		sc.staleEpochIgnored++
 		sc.recordRejection(ev.Seq, ev.Epoch, "stale_epoch")
 		return false, "stale_epoch"
-	}
-	if uint64(len(sc.ingress)) >= sc.spec.QueueLimit {
+	case "EnqueueRejectQueueFull":
 		sc.droppedCount++
 		sc.recordRejection(ev.Seq, ev.Epoch, "queue_full")
 		return false, "queue_full"
+	default:
+		sc.ingress = append(sc.ingress, ev)
+		return true, ""
 	}
-	sc.ingress = append(sc.ingress, ev)
-	return true, ""
 }
 
 // Drain processes all currently queued ingress events up to QueueLimit, committing
@@ -135,12 +152,22 @@ func (sc *StreamController) Drain(commitFn func(StreamEvent) error) ([]StreamEve
 
 	flushReady := func() error {
 		for !sc.cancelled {
+			if sc.lastCommittedSeq == math.MaxUint64 {
+				break
+			}
 			nextSeq := sc.lastCommittedSeq + 1
 			buffered, ok := sc.reorder[nextSeq]
 			if !ok {
 				break
 			}
-			if buffered.Epoch > 0 && buffered.Epoch < sc.epoch {
+			rv, err := uiw5.TryDecideStreamReorderHead(sc.cancelled, sc.epoch, buffered.Epoch)
+			if err != nil {
+				return err
+			}
+			switch rv.Tag {
+			case "ReorderStopCancelled":
+				return nil
+			case "ReorderRejectStaleEpoch":
 				delete(sc.reorder, nextSeq)
 				sc.staleEpochIgnored++
 				sc.recordRejection(buffered.Seq, buffered.Epoch, "stale_epoch")
@@ -165,63 +192,48 @@ func (sc *StreamController) Drain(commitFn func(StreamEvent) error) ([]StreamEve
 	}
 
 	for _, ev := range queue {
-		if sc.cancelled {
-			break
+		_, hasDup := sc.reorder[ev.Seq]
+		dec, err := uiw5.TryDecideStreamDrainEvent(sc.cancelled, sc.spec.SequenceOrdered, sc.epoch, sc.lastCommittedSeq, sc.spec.QueueLimit, uint64(len(sc.reorder)), hasDup, ev.Seq, ev.Epoch)
+		if err != nil {
+			return committed, err
 		}
-		if ev.Epoch > 0 && ev.Epoch < sc.epoch {
+		switch dec.Verdict.Tag {
+		case "DrainStopCancelled":
+			return committed, nil
+		case "DrainRejectStaleEpoch":
 			sc.staleEpochIgnored++
 			sc.recordRejection(ev.Seq, ev.Epoch, "stale_epoch")
-			continue
-		}
-		if !sc.spec.SequenceOrdered {
+		case "DrainCommitUnordered":
 			if commitFn != nil {
 				if err := commitFn(ev); err != nil {
 					return committed, err
 				}
 			}
-			sc.lastCommittedSeq = max(sc.lastCommittedSeq, ev.Seq)
+			sc.lastCommittedSeq = dec.NextCommittedSeq
 			sc.committedCount++
 			committed = append(committed, ev)
-			continue
-		}
-
-		// Sequence-ordered channel.
-		if ev.Seq <= sc.lastCommittedSeq {
+		case "DrainRejectDuplicate", "DrainRejectReorderDup":
 			sc.duplicatesIgnored++
 			sc.recordRejection(ev.Seq, ev.Epoch, "duplicate")
-			continue
-		}
-		expected := sc.lastCommittedSeq + 1
-		if ev.Seq == expected {
+		case "DrainCommitExpected":
 			if commitFn != nil {
 				if err := commitFn(ev); err != nil {
 					return committed, err
 				}
 			}
 			delete(sc.reorder, ev.Seq)
-			sc.lastCommittedSeq = ev.Seq
+			sc.lastCommittedSeq = dec.NextCommittedSeq
 			sc.committedCount++
 			committed = append(committed, ev)
-
-			// Flush contiguous buffered future sequences.
 			if err := flushReady(); err != nil {
 				return committed, err
 			}
-			continue
-		}
-
-		// Future out-of-order event: hold in bounded reorder buffer.
-		if _, exists := sc.reorder[ev.Seq]; exists {
-			sc.duplicatesIgnored++
-			sc.recordRejection(ev.Seq, ev.Epoch, "duplicate")
-			continue
-		}
-		if uint64(len(sc.reorder)) >= sc.spec.QueueLimit {
+		case "DrainRejectReorderFull":
 			sc.droppedCount++
 			sc.recordRejection(ev.Seq, ev.Epoch, "reorder_full")
-			continue
+		case "DrainBufferFuture":
+			sc.reorder[ev.Seq] = ev
 		}
-		sc.reorder[ev.Seq] = ev
 	}
 	return committed, nil
 }
@@ -238,18 +250,19 @@ func (sc *StreamController) Disconnect() {
 // Reconnect re-establishes the host stream channel on a strictly higher epoch
 // and returns the exact resume cursor (LastCommittedSeq + 1).
 func (sc *StreamController) Reconnect(newEpoch uint64) uint64 {
-	if sc.cancelled {
+	dec, err := uiw5.TryDecideStreamReconnect(sc.cancelled, sc.epoch, sc.lastCommittedSeq, newEpoch)
+	if err != nil {
 		return sc.lastCommittedSeq + 1
 	}
-	if newEpoch <= sc.epoch {
-		newEpoch = sc.epoch + 1
+	if !dec.Applied {
+		return dec.ResumeSeq
 	}
-	sc.epoch = newEpoch
+	sc.epoch = dec.NextEpoch
 	sc.connected = true
 	sc.reconnectCount++
 	sc.ingress = sc.ingress[:0]
 	clear(sc.reorder)
-	return sc.lastCommittedSeq + 1
+	return dec.ResumeSeq
 }
 
 // Cancel permanently stops the stream channel and clears all buffered state so

@@ -1,0 +1,1038 @@
+fari 5
+
+export application uiw5
+
+profile
+    name "ui_wave5_policy"
+    max_loop_steps 1048576
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export choice AttrNameVerdict
+    AttrOk
+    AttrInvalidSyntax
+    AttrForbiddenUnsafe
+end
+
+export record SanitizeDomIdResult
+    ok: Bool
+    value: Utf8<0, 512>
+end
+
+export record VirtualWindowResult
+    ok: Bool
+    total_items: Int64
+    start_index: Int64
+    end_index: Int64
+    visible_count: Int64
+    item_height_px: Int64
+    viewport_items: Int64
+    overscan: Int64
+    scroll_top_px: Int64
+    top_spacer_px: Int64
+    bottom_spacer_px: Int64
+    total_height_px: Int64
+    max_items: Int64
+end
+
+export record LisSlot
+    tail_val: Int64
+    tail_idx: Int64
+    prev_idx: Int64
+end
+
+export arena LisSlotArena<LisSlot, 512>
+
+export record LisResult
+    ok: Bool
+    indices: Seq<Int64, 0, 512>
+end
+
+export record GraphLayoutOpts
+    node_width: Int64
+    node_height: Int64
+    col_gap: Int64
+    row_gap: Int64
+    padding: Int64
+    max_elements: Int64
+    max_ops: Int64
+end
+
+export record StatusColors
+    fill: Utf8<0, 16>
+    stroke: Utf8<0, 16>
+end
+
+export record GraphEdgeIdx
+    from_idx: UInt32
+    to_idx: UInt32
+end
+
+export record GraphNodeState
+    in_deg: UInt32
+    layer: UInt32
+    row: UInt32
+    edge_start: UInt32
+    edge_end: UInt32
+end
+
+export arena GraphNodeArena<GraphNodeState, 512>
+export arena LayerCountArena<UInt32, 513>
+
+export record PlacedNodeGeom
+    node_idx: UInt32
+    layer: Int64
+    row: Int64
+    x: Int64
+    y: Int64
+    width: Int64
+    height: Int64
+end
+
+export record PlacedEdgeGeom
+    x1: Int64
+    y1: Int64
+    cx1: Int64
+    cy1: Int64
+    cx2: Int64
+    cy2: Int64
+    x2: Int64
+    y2: Int64
+end
+
+export record GraphLayoutCoreResult
+    ok: Bool
+    width: Int64
+    height: Int64
+    cycle_found: Bool
+    nodes: Seq<PlacedNodeGeom, 0, 512>
+    edges: Seq<PlacedEdgeGeom, 0, 2048>
+end
+
+export choice StreamSpecCheck
+    StreamSpecOk
+    StreamSpecZeroLimit
+    StreamSpecBadTransport
+end
+
+export choice StreamEnqueueVerdict
+    EnqueueAccept
+    EnqueueRejectCancelled
+    EnqueueRejectDisconnected
+    EnqueueRejectInvalidSeq
+    EnqueueRejectStaleEpoch
+    EnqueueRejectQueueFull
+end
+
+export choice StreamReorderVerdict
+    ReorderStopCancelled
+    ReorderRejectStaleEpoch
+    ReorderCommitReady
+end
+
+export choice StreamDrainVerdict
+    DrainStopCancelled
+    DrainRejectStaleEpoch
+    DrainCommitUnordered
+    DrainRejectDuplicate
+    DrainCommitExpected
+    DrainRejectReorderDup
+    DrainRejectReorderFull
+    DrainBufferFuture
+end
+
+export record StreamDrainDecision
+    verdict: StreamDrainVerdict
+    next_committed_seq: UInt64
+end
+
+export record StreamReconnectDecision
+    applied: Bool
+    next_epoch: UInt64
+    resume_seq: UInt64
+    overflow: Bool
+end
+
+# --- ASCII helpers ---
+
+pure fn is_ascii_alpha(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8)
+end
+
+pure fn is_ascii_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn to_ascii_lower(b: UInt8) -> UInt8
+    if b >= 65u8 && b <= 90u8 then b + 32u8 else b end
+end
+
+pure fn is_scope_cont(b: UInt8) -> Bool
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == 95u8 || b == 45u8
+end
+
+pure fn is_dom_cont(b: UInt8) -> Bool
+    is_scope_cont(b) || b == 58u8
+end
+
+pure fn ascii_eq_ci_128(s: Utf8<0, 128>, lit: Utf8<0, 32>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let m: UInt64 = lit.byte_len()
+    if n != m then
+        false
+    else
+        repeat max_iters 33 with i: UInt64 = 0u64
+            if i >= m then
+                break true
+            end
+            let a: UInt8 = to_ascii_lower(s.byte_at(i).unwrap_or(0u8))
+            let b: UInt8 = lit.byte_at(i).unwrap_or(0u8)
+            if a != b then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn bytes_contains_ascii(hay: Bytes<0, 768>, needle: Utf8<0, 16>) -> Bool
+    let n: UInt64 = hay.len()
+    let m: UInt64 = needle.byte_len()
+    if m == 0u64 || n < m then
+        false
+    else
+        let limit: UInt64 = n - m
+        repeat max_iters 769 with i: UInt64 = 0u64
+            if i > limit then
+                break false
+            end
+            let matched: Bool = repeat max_iters 17 with j: UInt64 = 0u64
+                if j >= m then
+                    break true
+                end
+                if hay.at(i + j).unwrap_or(0u8) != needle.byte_at(j).unwrap_or(0u8) then
+                    break false
+                end
+                continue(j + 1u64)
+            end
+            if matched then
+                break true
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+# --- doc.go and dom_util.go validators ---
+
+# Matches doc.go:56 scopeIdentRe.
+export pure fn is_valid_scope_ident(s: Utf8<0, 64>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 64u64 || !is_ascii_alpha(s.byte_at(0u64).unwrap_or(0u8)) then
+        false
+    else
+        repeat max_iters 65 with i: UInt64 = 1u64
+            if i >= n then
+                break true
+            end
+            if !is_scope_cont(s.byte_at(i).unwrap_or(0u8)) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+# Matches doc.go:57 domIdentRe.
+export pure fn is_valid_dom_ident(s: Utf8<0, 128>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let c0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    if n == 0u64 || n > 128u64 || !(is_ascii_alpha(c0) || c0 == 95u8) then
+        false
+    else
+        repeat max_iters 129 with i: UInt64 = 1u64
+            if i >= n then
+                break true
+            end
+            if !is_dom_cont(s.byte_at(i).unwrap_or(0u8)) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+# Matches doc.go:58 classIdentRe.
+export pure fn is_valid_class_ident(s: Utf8<0, 64>) -> Bool
+    let n: UInt64 = s.byte_len()
+    let c0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    if n == 0u64 || n > 64u64 || !(is_ascii_alpha(c0) || c0 == 95u8) then
+        false
+    else
+        repeat max_iters 65 with i: UInt64 = 1u64
+            if i >= n then
+                break true
+            end
+            if !is_scope_cont(s.byte_at(i).unwrap_or(0u8)) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+# Matches doc.go:68-70 isUnsafeJSKey.
+export pure fn is_unsafe_js_key(k: Utf8<0, 32>) -> Bool
+    k.eq("__proto__") || k.eq("constructor") || k.eq("prototype")
+end
+
+# Matches doc.go:73-94 isSafeLocalPath (cap 256 from doc.go:74).
+export pure fn is_safe_local_path(raw: Bytes<0, 256>, lower: Bytes<0, 768>) -> Bool
+    let n: UInt64 = raw.len()
+    if n == 0u64 || n > 256u64 || raw.at(0u64).unwrap_or(0u8) != 47u8 || (n >= 2u64 && raw.at(1u64).unwrap_or(0u8) == 47u8) then
+        false
+    else
+        let bad_char: Bool = repeat max_iters 257 with i: UInt64 = 0u64
+            if i >= n then
+                break false
+            end
+            let c: UInt8 = raw.at(i).unwrap_or(0u8)
+            if c == 13u8 || c == 10u8 || c == 9u8 || c == 32u8 || c == 34u8 || c == 39u8 || c == 60u8 || c == 62u8 || c == 92u8 then
+                break true
+            end
+            continue(i + 1u64)
+        end
+        if bad_char || bytes_contains_ascii(lower, "javascript:") || bytes_contains_ascii(lower, "data:") || bytes_contains_ascii(lower, "http:") || bytes_contains_ascii(lower, "https:") then
+            false
+        else
+            # Scan segments of pathPart[1:] up to first '?' rejecting dot segments.
+            repeat max_iters 257 with i: UInt64 = 1u64, seg_len: UInt64 = 0u64, all_dots: Bool = true
+                if i >= n then
+                    break !((seg_len == 1u64 || seg_len == 2u64) && all_dots)
+                end
+                let c: UInt8 = raw.at(i).unwrap_or(0u8)
+                if c == 63u8 then
+                    break !((seg_len == 1u64 || seg_len == 2u64) && all_dots)
+                end
+                if c == 47u8 then
+                    if (seg_len == 1u64 || seg_len == 2u64) && all_dots then
+                        break false
+                    end
+                    continue(i + 1u64, 0u64, true)
+                end
+                continue(i + 1u64, seg_len + 1u64, all_dots && c == 46u8)
+            end
+        end
+    end
+end
+
+# Matches dom_util.go:9-27 allowedTags (53 HTML5 + 17 SVG = 70 tags).
+export pure fn is_allowed_html_or_svg_tag(tag: Utf8<0, 32>) -> Bool
+    let n: UInt64 = tag.byte_len()
+    if n == 0u64 || n > 14u64 then
+        false
+    else
+        match tag.byte_at(0u64).unwrap_or(0u8)
+            97u8 -> tag.eq("a") || tag.eq("article") || tag.eq("aside")
+            98u8 -> tag.eq("button")
+            99u8 -> tag.eq("canvas") || tag.eq("caption") || tag.eq("circle") || tag.eq("code")
+            100u8 -> tag.eq("dd") || tag.eq("defs") || tag.eq("desc") || tag.eq("details") || tag.eq("dialog") || tag.eq("div") || tag.eq("dl") || tag.eq("dt")
+            101u8 -> tag.eq("ellipse") || tag.eq("em")
+            102u8 -> tag.eq("fieldset") || tag.eq("footer") || tag.eq("form")
+            103u8 -> tag.eq("g")
+            104u8 -> tag.eq("h1") || tag.eq("h2") || tag.eq("h3") || tag.eq("h4") || tag.eq("h5") || tag.eq("h6") || tag.eq("header")
+            105u8 -> tag.eq("input")
+            108u8 -> tag.eq("label") || tag.eq("legend") || tag.eq("li") || tag.eq("line") || tag.eq("linearGradient")
+            109u8 -> tag.eq("main") || tag.eq("marker") || tag.eq("meter")
+            110u8 -> tag.eq("nav")
+            111u8 -> tag.eq("ol") || tag.eq("option") || tag.eq("output")
+            112u8 -> tag.eq("p") || tag.eq("path") || tag.eq("polygon") || tag.eq("polyline") || tag.eq("pre") || tag.eq("progress")
+            114u8 -> tag.eq("rect")
+            115u8 -> tag.eq("section") || tag.eq("select") || tag.eq("small") || tag.eq("span") || tag.eq("stop") || tag.eq("strong") || tag.eq("summary") || tag.eq("svg")
+            116u8 -> tag.eq("table") || tag.eq("tbody") || tag.eq("td") || tag.eq("text") || tag.eq("textarea") || tag.eq("tfoot") || tag.eq("th") || tag.eq("thead") || tag.eq("time") || tag.eq("title") || tag.eq("tr") || tag.eq("tspan")
+            117u8 -> tag.eq("ul")
+            _ -> false
+        end
+    end
+end
+
+# Matches dom_util.go:33-42 validateAttrName.
+export pure fn classify_attr_name(name: Utf8<0, 128>) -> AttrNameVerdict
+    if !is_valid_dom_ident(name) then
+        AttrInvalidSyntax
+    else
+        let n: UInt64 = name.byte_len()
+        let is_on: Bool = n >= 2u64 && to_ascii_lower(name.byte_at(0u64).unwrap_or(0u8)) == 111u8 && to_ascii_lower(name.byte_at(1u64).unwrap_or(0u8)) == 110u8
+        if is_on || ascii_eq_ci_128(name, "srcdoc") || ascii_eq_ci_128(name, "style") || ascii_eq_ci_128(name, "__proto__") || ascii_eq_ci_128(name, "constructor") || ascii_eq_ci_128(name, "prototype") then
+            AttrForbiddenUnsafe
+        else
+            AttrOk
+        end
+    end
+end
+
+# Matches dom_util.go:45-46 URL attribute check (expects lowercased input).
+export pure fn is_url_attr_name(lower_name: Utf8<0, 32>) -> Bool
+    lower_name.eq("href") || lower_name.eq("src") || lower_name.eq("action") || lower_name.eq("xlink:href")
+end
+
+# Matches dom_util.go:54-68 sanitizeDOMID for valid UTF-8 inputs up to 512 bytes.
+export pure fn sanitize_dom_id(s: Utf8<0, 512>) -> SanitizeDomIdResult
+    let slen: UInt64 = s.scalar_len()
+    if slen == 0u64 then
+        SanitizeDomIdResult { ok: true, value: "id" }
+    else
+        repeat max_iters 513 with i: UInt64 = 0u64, out: Utf8<0, 512> = ""
+            if i >= slen then
+                break SanitizeDomIdResult { ok: true, value: out }
+            end
+            let r: UInt32 = s.scalar_at(i).unwrap_or(0u32)
+            let safe: Bool = (r >= 97u32 && r <= 122u32) || (r >= 65u32 && r <= 90u32) || (r >= 48u32 && r <= 57u32) || r == 95u32 || r == 45u32
+            let piece: Utf8<0, 512> = if safe then s.scalar_slice(i, i + 1u64) else "_" end
+            let next_res: Result<Utf8<0, 512>, Unit> = out.concat(piece)
+            let step: SanitizeDomIdResult = match next_res
+                Ok(next_out) -> SanitizeDomIdResult { ok: true, value: next_out }
+                Err(_) -> SanitizeDomIdResult { ok: false, value: "" }
+            end
+            if !step.ok then
+                break step
+            end
+            continue(i + 1u64, step.value)
+        end
+    end
+end
+
+# --- model.go ComputeVirtualWindow (lines 248-305) ---
+
+pure fn safe_mul_nonneg_i64(a: Int64, b: Int64) -> Option<Int64>
+    if a == 0 || b == 0 then Some(0) else if a > 9223372036854775807 / b then None else Some(a * b) end end
+end
+
+pure fn safe_add_nonneg_i64(a: Int64, b: Int64) -> Option<Int64>
+    if a > 9223372036854775807 - b then None else Some(a + b) end
+end
+
+export pure fn compute_virtual_window(total_raw: Int64, max_items_in: Int64, scroll_top_in: Int64, item_height_in: Int64, viewport_in: Int64, overscan_in: Int64) -> VirtualWindowResult
+    let ih: Int64 = if item_height_in <= 0 then 32 else item_height_in end
+    let vp: Int64 = if viewport_in <= 0 then 10 else viewport_in end
+    let ov: Int64 = if overscan_in < 0 then 0 else overscan_in end
+    let mi: Int64 = if max_items_in <= 0 then 1024 else max_items_in end
+    let total0: Int64 = if total_raw > mi then mi else total_raw end
+    let total: Int64 = if total0 < 0 then 0 else total0 end
+    let scroll0: Int64 = if scroll_top_in < 0 then 0 else scroll_top_in end
+    let fail: VirtualWindowResult = VirtualWindowResult {
+        ok: false, total_items: 0, start_index: 0, end_index: 0, visible_count: 0,
+        item_height_px: 0, viewport_items: 0, overscan: 0, scroll_top_px: 0,
+        top_spacer_px: 0, bottom_spacer_px: 0, total_height_px: 0, max_items: 0
+    }
+    match safe_mul_nonneg_i64(total, ih)
+        None -> fail
+        Some(total_height) -> match safe_mul_nonneg_i64(vp, ih)
+            None -> fail
+            Some(vp_height) -> do
+                let raw_max_scroll: Int64 = total_height - vp_height
+                let max_scroll: Int64 = if raw_max_scroll < 0 then 0 else raw_max_scroll end
+                let scroll: Int64 = if scroll0 > max_scroll then max_scroll else scroll0 end
+                let first_vis: Int64 = scroll / ih
+                let raw_start: Int64 = first_vis - ov
+                let start_idx: Int64 = if raw_start < 0 then 0 else raw_start end
+                match safe_add_nonneg_i64(first_vis, vp)
+                    None -> fail
+                    Some(end0) -> match safe_add_nonneg_i64(end0, ov)
+                        None -> fail
+                        Some(end1) -> do
+                            let end2: Int64 = if end1 > total then total else end1 end
+                            let end_idx: Int64 = if end2 < start_idx then start_idx else end2 end
+                            VirtualWindowResult {
+                                ok: true, total_items: total, start_index: start_idx, end_index: end_idx,
+                                visible_count: end_idx - start_idx, item_height_px: ih, viewport_items: vp,
+                                overscan: ov, scroll_top_px: scroll, top_spacer_px: start_idx * ih,
+                                bottom_spacer_px: (total - end_idx) * ih, total_height_px: total_height, max_items: mi
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+# --- patch.go ComputeLIS (lines 53-98) ---
+
+record LisBuildAcc
+    ok: Bool
+    ar: Arena<LisSlotArena, LisSlot, 512>
+    refs: Seq<Ref<LisSlotArena, LisSlot>, 0, 512>
+end
+
+record LisStepAcc
+    ok: Bool
+    ar: Arena<LisSlotArena, LisSlot, 512>
+    tails_len: UInt64
+end
+
+pure fn lis_get_slot(ar: Arena<LisSlotArena, LisSlot, 512>, refs: Seq<Ref<LisSlotArena, LisSlot>, 0, 512>, idx: UInt64) -> Option<LisSlot>
+    match refs.get(idx)
+        None -> None
+        Some(rf) -> ar.get(rf)
+    end
+end
+
+pure fn lis_set_slot(ar: Arena<LisSlotArena, LisSlot, 512>, refs: Seq<Ref<LisSlotArena, LisSlot>, 0, 512>, idx: UInt64, slot: LisSlot) -> Result<Arena<LisSlotArena, LisSlot, 512>, Unit>
+    match refs.get(idx)
+        None -> Err(())
+        Some(rf) -> ar.set(rf, slot)
+    end
+end
+
+pure fn lis_append_ref(refs: Seq<Ref<LisSlotArena, LisSlot>, 0, 512>, rf: Ref<LisSlotArena, LisSlot>) -> Result<Seq<Ref<LisSlotArena, LisSlot>, 0, 512>, Unit>
+    refs.append(rf)
+end
+
+pure fn append_i64_512(xs: Seq<Int64, 0, 512>, v: Int64) -> Result<Seq<Int64, 0, 512>, Unit>
+    xs.append(v)
+end
+
+export decision compute_lis(seq: Seq<Int64, 0, 512>) -> LisResult
+    let n: UInt64 = seq.len()
+    let empty_idx: Seq<Int64, 0, 512> = [; cap 512]
+    if n == 0u64 then
+        LisResult { ok: true, indices: empty_idx }
+    else
+        let ar0: Arena<LisSlotArena, LisSlot, 512> = arena_new<LisSlotArena, LisSlot, 512>()
+        let refs0: Seq<Ref<LisSlotArena, LisSlot>, 0, 512> = [; cap 512]
+        let init_slot: LisSlot = LisSlot { tail_val: 0, tail_idx: 0, prev_idx: -1 }
+        let built: LisBuildAcc = repeat max_iters 513 with i: UInt64 = 0u64, ar: Arena<LisSlotArena, LisSlot, 512> = ar0, refs: Seq<Ref<LisSlotArena, LisSlot>, 0, 512> = refs0
+            if i >= n then break LisBuildAcc { ok: true, ar: ar, refs: refs } end
+            let step: LisBuildAcc = match ar.alloc(init_slot)
+                Err(_) -> LisBuildAcc { ok: false, ar: ar, refs: refs }
+                Ok(rf) -> match lis_append_ref(refs, rf)
+                    Err(_) -> LisBuildAcc { ok: false, ar: ar, refs: refs }
+                    Ok(nr) -> LisBuildAcc { ok: true, ar: ar, refs: nr }
+                end
+            end
+            if !step.ok then break step end
+            continue(i + 1u64, step.ar, step.refs)
+        end
+        if !built.ok then
+            LisResult { ok: false, indices: empty_idx }
+        else
+            let refs: Seq<Ref<LisSlotArena, LisSlot>, 0, 512> = built.refs
+            let stepped: LisStepAcc = repeat max_iters 513 with i: UInt64 = 0u64, ar: Arena<LisSlotArena, LisSlot, 512> = built.ar, tails_len: UInt64 = 0u64
+                if i >= n then break LisStepAcc { ok: true, ar: ar, tails_len: tails_len } end
+                let v: Int64 = seq.get(i).unwrap_or(-1)
+                let step: LisStepAcc = if v < 0 then
+                    LisStepAcc { ok: true, ar: ar, tails_len: tails_len }
+                else
+                    let lo: UInt64 = repeat max_iters 12 with l: UInt64 = 0u64, h: UInt64 = tails_len
+                        if l >= h then break l end
+                        let mid: UInt64 = (l + h) / 2u64
+                        let mv: Int64 = lis_get_slot(ar, refs, mid).unwrap_or(init_slot).tail_val
+                        let nl: UInt64 = if mv < v then mid + 1u64 else l end
+                        let nh: UInt64 = if mv < v then h else mid end
+                        continue(nl, nh)
+                    end
+                    let ar1_res: Result<Arena<LisSlotArena, LisSlot, 512>, Unit> = if lo > 0u64 then
+                        let p_idx: Int64 = lis_get_slot(ar, refs, lo - 1u64).unwrap_or(init_slot).tail_idx
+                        match lis_get_slot(ar, refs, i)
+                            None -> Err(())
+                            Some(ci) -> lis_set_slot(ar, refs, i, LisSlot { ..ci, prev_idx: p_idx })
+                        end
+                    else
+                        Ok(ar)
+                    end
+                    match ar1_res
+                        Err(_) -> LisStepAcc { ok: false, ar: ar, tails_len: tails_len }
+                        Ok(ar1) -> match lis_get_slot(ar1, refs, lo)
+                            None -> LisStepAcc { ok: false, ar: ar1, tails_len: tails_len }
+                            Some(clo) -> match lis_set_slot(ar1, refs, lo, LisSlot { ..clo, tail_val: v, tail_idx: i as Int64 })
+                                Err(_) -> LisStepAcc { ok: false, ar: ar1, tails_len: tails_len }
+                                Ok(ar2) -> LisStepAcc { ok: true, ar: ar2, tails_len: if lo == tails_len then tails_len + 1u64 else tails_len end }
+                            end
+                        end
+                    end
+                end
+                if !step.ok then break step end
+                continue(i + 1u64, step.ar, step.tails_len)
+            end
+            if !stepped.ok then
+                LisResult { ok: false, indices: empty_idx }
+            else if stepped.tails_len == 0u64 then
+                LisResult { ok: true, indices: empty_idx }
+            else
+                let start_k: Int64 = lis_get_slot(stepped.ar, refs, stepped.tails_len - 1u64).unwrap_or(init_slot).tail_idx
+                let rev: LisResult = repeat max_iters 513 with rem: UInt64 = stepped.tails_len, k: Int64 = start_k, acc: Seq<Int64, 0, 512> = empty_idx
+                    if rem == 0u64 then break LisResult { ok: true, indices: acc } end
+                    if k < 0 then break LisResult { ok: false, indices: empty_idx } end
+                    let step: LisResult = match append_i64_512(acc, k)
+                        Err(_) -> LisResult { ok: false, indices: empty_idx }
+                        Ok(nacc) -> LisResult { ok: true, indices: nacc }
+                    end
+                    if !step.ok then break step end
+                    let next_k: Int64 = lis_get_slot(stepped.ar, refs, k as UInt64).unwrap_or(init_slot).prev_idx
+                    continue(rem - 1u64, next_k, step.indices)
+                end
+                if !rev.ok then LisResult { ok: false, indices: empty_idx } else LisResult { ok: true, indices: rev.indices.reverse() } end
+            end end
+        end
+    end
+end
+
+# --- graph.go DefaultGraphLayoutOptions, graphStatusColors, LayoutGraph core ---
+
+export pure fn default_graph_layout_opts() -> GraphLayoutOpts
+    GraphLayoutOpts { node_width: 168, node_height: 52, col_gap: 64, row_gap: 24, padding: 24, max_elements: 2048, max_ops: 4096 }
+end
+
+export pure fn normalize_graph_layout_opts(opts: GraphLayoutOpts) -> GraphLayoutOpts
+    GraphLayoutOpts {
+        node_width: if opts.node_width <= 0 then 168 else opts.node_width end,
+        node_height: if opts.node_height <= 0 then 52 else opts.node_height end,
+        col_gap: if opts.col_gap <= 0 then 64 else opts.col_gap end,
+        row_gap: if opts.row_gap <= 0 then 24 else opts.row_gap end,
+        padding: if opts.padding <= 0 then 24 else opts.padding end,
+        max_elements: if opts.max_elements <= 0 then 2048 else opts.max_elements end,
+        max_ops: if opts.max_ops <= 0 then 4096 else opts.max_ops end
+    }
+end
+
+# Matches graph.go:366-382 graphStatusColors.
+export pure fn graph_status_colors(status: Utf8<0, 32>, provisional: Bool) -> StatusColors
+    if provisional then
+        StatusColors { fill: "#3b2f10", stroke: "#f59e0b" }
+    else
+        if status.eq("completed") then
+            StatusColors { fill: "#0f2e24", stroke: "#10b981" }
+        else if status.eq("running") then
+            StatusColors { fill: "#172554", stroke: "#3b82f6" }
+        else if status.eq("failed") then
+            StatusColors { fill: "#3b1116", stroke: "#ef4444" }
+        else if status.eq("cancelled") then
+            StatusColors { fill: "#1e293b", stroke: "#94a3b8" }
+        else
+            StatusColors { fill: "#1e293b", stroke: "#475569" }
+        end end end end
+    end
+end
+
+record GraphNodesInit
+    ok: Bool
+    ar: Arena<GraphNodeArena, GraphNodeState, 512>
+    refs: Seq<Ref<GraphNodeArena, GraphNodeState>, 0, 512>
+end
+
+record GraphEdgesIndexRes
+    ok: Bool
+    ar: Arena<GraphNodeArena, GraphNodeState, 512>
+end
+
+record GraphReadyInit
+    ok: Bool
+    pq: PQueue<UInt32, UInt32, asc, 512>
+end
+
+record GraphKahnInner
+    ok: Bool
+    ar: Arena<GraphNodeArena, GraphNodeState, 512>
+    pq: PQueue<UInt32, UInt32, asc, 512>
+end
+
+record GraphKahnOuter
+    ok: Bool
+    ar: Arena<GraphNodeArena, GraphNodeState, 512>
+    processed: UInt32
+end
+
+record LayerInitAcc
+    ok: Bool
+    ar: Arena<LayerCountArena, UInt32, 513>
+    refs: Seq<Ref<LayerCountArena, UInt32>, 0, 513>
+end
+
+record RowAssignAcc
+    ok: Bool
+    nar: Arena<GraphNodeArena, GraphNodeState, 512>
+    lar: Arena<LayerCountArena, UInt32, 513>
+    max_layer: UInt32
+    max_rows: UInt32
+end
+
+pure fn graph_get_node(ar: Arena<GraphNodeArena, GraphNodeState, 512>, refs: Seq<Ref<GraphNodeArena, GraphNodeState>, 0, 512>, idx: UInt64) -> Option<GraphNodeState>
+    match refs.get(idx)
+        None -> None
+        Some(rf) -> ar.get(rf)
+    end
+end
+
+pure fn graph_set_node(ar: Arena<GraphNodeArena, GraphNodeState, 512>, refs: Seq<Ref<GraphNodeArena, GraphNodeState>, 0, 512>, idx: UInt64, st: GraphNodeState) -> Result<Arena<GraphNodeArena, GraphNodeState, 512>, Unit>
+    match refs.get(idx)
+        None -> Err(())
+        Some(rf) -> ar.set(rf, st)
+    end
+end
+
+pure fn graph_append_nref(refs: Seq<Ref<GraphNodeArena, GraphNodeState>, 0, 512>, rf: Ref<GraphNodeArena, GraphNodeState>) -> Result<Seq<Ref<GraphNodeArena, GraphNodeState>, 0, 512>, Unit>
+    refs.append(rf)
+end
+
+pure fn graph_append_lref(refs: Seq<Ref<LayerCountArena, UInt32>, 0, 513>, rf: Ref<LayerCountArena, UInt32>) -> Result<Seq<Ref<LayerCountArena, UInt32>, 0, 513>, Unit>
+    refs.append(rf)
+end
+
+pure fn graph_push_pq(pq: PQueue<UInt32, UInt32, asc, 512>, u: UInt32) -> Result<PQueue<UInt32, UInt32, asc, 512>, Unit>
+    pq.push(u, u)
+end
+
+pure fn graph_append_pnode(xs: Seq<PlacedNodeGeom, 0, 512>, v: PlacedNodeGeom) -> Result<Seq<PlacedNodeGeom, 0, 512>, Unit>
+    xs.append(v)
+end
+
+pure fn graph_append_pedge(xs: Seq<PlacedEdgeGeom, 0, 2048>, v: PlacedEdgeGeom) -> Result<Seq<PlacedEdgeGeom, 0, 2048>, Unit>
+    xs.append(v)
+end
+
+pure fn placed_node_sort_key(n: PlacedNodeGeom) -> Int64
+    n.layer * 1024 + n.row
+end
+
+# Matches graph.go:114-307 deterministic Kahn layering + integer grid and Bezier layout.
+# Caps: MaxGraphNodes=512, MaxGraphEdges=2048 (doc.go:49-50).
+export decision layout_graph_core(node_count: UInt32, edges: Seq<GraphEdgeIdx, 0, 2048>, raw_opts: GraphLayoutOpts) -> GraphLayoutCoreResult
+    let empty_nodes: Seq<PlacedNodeGeom, 0, 512> = [; cap 512]
+    let empty_edges: Seq<PlacedEdgeGeom, 0, 2048> = [; cap 2048]
+    let fail: GraphLayoutCoreResult = GraphLayoutCoreResult { ok: false, width: 0, height: 0, cycle_found: false, nodes: empty_nodes, edges: empty_edges }
+    let opts: GraphLayoutOpts = normalize_graph_layout_opts(raw_opts)
+    let opts_safe: Bool = opts.node_width <= 1000000000 && opts.node_height <= 1000000000 && opts.col_gap <= 1000000000 && opts.row_gap <= 1000000000 && opts.padding <= 1000000000
+    if node_count > 512u32 || !opts_safe then
+        fail
+    else if node_count == 0u32 then
+        GraphLayoutCoreResult { ok: true, width: opts.padding * 2 + opts.node_width, height: opts.padding * 2 + opts.node_height, cycle_found: false, nodes: empty_nodes, edges: empty_edges }
+    else
+        let n64: UInt64 = node_count as UInt64
+        let m64: UInt64 = edges.len()
+        let zero_node: GraphNodeState = GraphNodeState { in_deg: 0u32, layer: 0u32, row: 0u32, edge_start: 0u32, edge_end: 0u32 }
+        let ninit: GraphNodesInit = repeat max_iters 513 with i: UInt64 = 0u64, ar: Arena<GraphNodeArena, GraphNodeState, 512> = arena_new<GraphNodeArena, GraphNodeState, 512>(), refs: Seq<Ref<GraphNodeArena, GraphNodeState>, 0, 512> = [; cap 512]
+            if i >= n64 then break GraphNodesInit { ok: true, ar: ar, refs: refs } end
+            let step: GraphNodesInit = match ar.alloc(zero_node)
+                Err(_) -> GraphNodesInit { ok: false, ar: ar, refs: refs }
+                Ok(rf) -> match graph_append_nref(refs, rf)
+                    Err(_) -> GraphNodesInit { ok: false, ar: ar, refs: refs }
+                    Ok(nr) -> GraphNodesInit { ok: true, ar: ar, refs: nr }
+                end
+            end
+            if !step.ok then break step end
+            continue(i + 1u64, step.ar, step.refs)
+        end
+        if !ninit.ok then
+            fail
+        else
+            let nrefs: Seq<Ref<GraphNodeArena, GraphNodeState>, 0, 512> = ninit.refs
+            let indexed: GraphEdgesIndexRes = repeat max_iters 2049 with ei: UInt64 = 0u64, ar: Arena<GraphNodeArena, GraphNodeState, 512> = ninit.ar, prev_from: UInt32 = 0u32, has_prev: Bool = false
+                if ei >= m64 then break GraphEdgesIndexRes { ok: true, ar: ar } end
+                let ed_opt: Option<GraphEdgeIdx> = edges.get(ei)
+                if !ed_opt.is_some() then break GraphEdgesIndexRes { ok: false, ar: ar } end
+                let ed: GraphEdgeIdx = ed_opt.unwrap_or(GraphEdgeIdx { from_idx: 0u32, to_idx: 0u32 })
+                if ed.from_idx >= node_count || ed.to_idx >= node_count || (has_prev && ed.from_idx < prev_from) then
+                    break GraphEdgesIndexRes { ok: false, ar: ar }
+                end
+                let u32_e: UInt32 = ei as UInt32
+                let step: GraphEdgesIndexRes = match graph_get_node(ar, nrefs, ed.from_idx as UInt64)
+                    None -> GraphEdgesIndexRes { ok: false, ar: ar }
+                    Some(ust) -> do
+                        let ns: UInt32 = if ust.edge_end == 0u32 then u32_e else ust.edge_start end
+                        match graph_set_node(ar, nrefs, ed.from_idx as UInt64, GraphNodeState { ..ust, edge_start: ns, edge_end: u32_e + 1u32 })
+                            Err(_) -> GraphEdgesIndexRes { ok: false, ar: ar }
+                            Ok(ar1) -> match graph_get_node(ar1, nrefs, ed.to_idx as UInt64)
+                                None -> GraphEdgesIndexRes { ok: false, ar: ar1 }
+                                Some(vst) -> match graph_set_node(ar1, nrefs, ed.to_idx as UInt64, GraphNodeState { ..vst, in_deg: vst.in_deg + 1u32 })
+                                    Err(_) -> GraphEdgesIndexRes { ok: false, ar: ar1 }
+                                    Ok(ar2) -> GraphEdgesIndexRes { ok: true, ar: ar2 }
+                                end
+                            end
+                        end
+                    end
+                end
+                if !step.ok then break step end
+                continue(ei + 1u64, step.ar, ed.from_idx, true)
+            end
+            if !indexed.ok then
+                fail
+            else
+                let rinit: GraphReadyInit = repeat max_iters 513 with i: UInt64 = 0u64, pq: PQueue<UInt32, UInt32, asc, 512> = pqueue_new<UInt32, UInt32, asc, 512>()
+                    if i >= n64 then break GraphReadyInit { ok: true, pq: pq } end
+                    let deg: UInt32 = graph_get_node(indexed.ar, nrefs, i).unwrap_or(zero_node).in_deg
+                    let step: GraphReadyInit = if deg == 0u32 then
+                        match graph_push_pq(pq, i as UInt32)
+                            Err(_) -> GraphReadyInit { ok: false, pq: pq }
+                            Ok(npq) -> GraphReadyInit { ok: true, pq: npq }
+                        end
+                    else
+                        GraphReadyInit { ok: true, pq: pq }
+                    end
+                    if !step.ok then break step end
+                    continue(i + 1u64, step.pq)
+                end
+                if !rinit.ok then
+                    fail
+                else
+                    let kahn: GraphKahnOuter = repeat max_iters 513 with ar: Arena<GraphNodeArena, GraphNodeState, 512> = indexed.ar, pq: PQueue<UInt32, UInt32, asc, 512> = rinit.pq, proc: UInt32 = 0u32
+                        let popped: (Option<UInt32>, PQueue<UInt32, UInt32, asc, 512>) = pq.pop()
+                        if !popped.0.is_some() then break GraphKahnOuter { ok: true, ar: ar, processed: proc } end
+                        let u: UInt32 = popped.0.unwrap_or(0u32)
+                        let ust: GraphNodeState = graph_get_node(ar, nrefs, u as UInt64).unwrap_or(zero_node)
+                        let inner: GraphKahnInner = repeat max_iters 2049 with ei: UInt32 = ust.edge_start, iar: Arena<GraphNodeArena, GraphNodeState, 512> = ar, ipq: PQueue<UInt32, UInt32, asc, 512> = popped.1
+                            if ei >= ust.edge_end then break GraphKahnInner { ok: true, ar: iar, pq: ipq } end
+                            let istep: GraphKahnInner = match edges.get(ei as UInt64)
+                                None -> GraphKahnInner { ok: false, ar: iar, pq: ipq }
+                                Some(ed) -> match graph_get_node(iar, nrefs, ed.to_idx as UInt64)
+                                    None -> GraphKahnInner { ok: false, ar: iar, pq: ipq }
+                                    Some(vst) -> do
+                                        let cand: UInt32 = ust.layer + 1u32
+                                        let nl: UInt32 = if cand > vst.layer then cand else vst.layer end
+                                        let nd: UInt32 = if vst.in_deg > 0u32 then vst.in_deg - 1u32 else 0u32 end
+                                        let ready_now: Bool = vst.in_deg > 0u32 && nd == 0u32
+                                        match graph_set_node(iar, nrefs, ed.to_idx as UInt64, GraphNodeState { ..vst, layer: nl, in_deg: nd })
+                                            Err(_) -> GraphKahnInner { ok: false, ar: iar, pq: ipq }
+                                            Ok(nar) -> if ready_now then
+                                                match graph_push_pq(ipq, ed.to_idx)
+                                                    Err(_) -> GraphKahnInner { ok: false, ar: nar, pq: ipq }
+                                                    Ok(npq) -> GraphKahnInner { ok: true, ar: nar, pq: npq }
+                                                end
+                                            else
+                                                GraphKahnInner { ok: true, ar: nar, pq: ipq }
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if !istep.ok then break istep end
+                            continue(ei + 1u32, istep.ar, istep.pq)
+                        end
+                        if !inner.ok then break GraphKahnOuter { ok: false, ar: inner.ar, processed: proc } end
+                        continue(inner.ar, inner.pq, proc + 1u32)
+                    end
+                    if !kahn.ok then
+                        fail
+                    else
+                        let cycle_found: Bool = kahn.processed < node_count
+                        let ar_cyc: GraphEdgesIndexRes = if cycle_found then
+                            let max_l: UInt32 = repeat max_iters 513 with i: UInt64 = 0u64, ml: UInt32 = 0u32
+                                if i >= n64 then break ml end
+                                let l: UInt32 = graph_get_node(kahn.ar, nrefs, i).unwrap_or(zero_node).layer
+                                continue(i + 1u64, if l > ml then l else ml end)
+                            end
+                            repeat max_iters 513 with i: UInt64 = 0u64, ar: Arena<GraphNodeArena, GraphNodeState, 512> = kahn.ar
+                                if i >= n64 then break GraphEdgesIndexRes { ok: true, ar: ar } end
+                                let step: GraphEdgesIndexRes = match graph_get_node(ar, nrefs, i)
+                                    None -> GraphEdgesIndexRes { ok: false, ar: ar }
+                                    Some(st) -> if st.in_deg > 0u32 then
+                                        match graph_set_node(ar, nrefs, i, GraphNodeState { ..st, layer: max_l + 1u32 })
+                                            Err(_) -> GraphEdgesIndexRes { ok: false, ar: ar }
+                                            Ok(nar) -> GraphEdgesIndexRes { ok: true, ar: nar }
+                                        end
+                                    else
+                                        GraphEdgesIndexRes { ok: true, ar: ar }
+                                    end
+                                end
+                                if !step.ok then break step end
+                                continue(i + 1u64, step.ar)
+                            end
+                        else
+                            GraphEdgesIndexRes { ok: true, ar: kahn.ar }
+                        end
+                        if !ar_cyc.ok then
+                            fail
+                        else
+                            let linit: LayerInitAcc = repeat max_iters 514 with i: UInt64 = 0u64, ar: Arena<LayerCountArena, UInt32, 513> = arena_new<LayerCountArena, UInt32, 513>(), refs: Seq<Ref<LayerCountArena, UInt32>, 0, 513> = [; cap 513]
+                                if i > n64 then break LayerInitAcc { ok: true, ar: ar, refs: refs } end
+                                let step: LayerInitAcc = match ar.alloc(0u32)
+                                    Err(_) -> LayerInitAcc { ok: false, ar: ar, refs: refs }
+                                    Ok(rf) -> match graph_append_lref(refs, rf)
+                                        Err(_) -> LayerInitAcc { ok: false, ar: ar, refs: refs }
+                                        Ok(nr) -> LayerInitAcc { ok: true, ar: ar, refs: nr }
+                                    end
+                                end
+                                if !step.ok then break step end
+                                continue(i + 1u64, step.ar, step.refs)
+                            end
+                            if !linit.ok then
+                                fail
+                            else
+                                let lrefs: Seq<Ref<LayerCountArena, UInt32>, 0, 513> = linit.refs
+                                let assigned: RowAssignAcc = repeat max_iters 513 with i: UInt64 = 0u64, nar: Arena<GraphNodeArena, GraphNodeState, 512> = ar_cyc.ar, lar: Arena<LayerCountArena, UInt32, 513> = linit.ar, ml: UInt32 = 0u32, mr: UInt32 = 0u32
+                                    if i >= n64 then break RowAssignAcc { ok: true, nar: nar, lar: lar, max_layer: ml, max_rows: mr } end
+                                    let step: RowAssignAcc = match graph_get_node(nar, nrefs, i)
+                                        None -> RowAssignAcc { ok: false, nar: nar, lar: lar, max_layer: ml, max_rows: mr }
+                                        Some(st) -> match lrefs.get(st.layer as UInt64)
+                                            None -> RowAssignAcc { ok: false, nar: nar, lar: lar, max_layer: ml, max_rows: mr }
+                                            Some(lrf) -> do
+                                                let row: UInt32 = lar.get(lrf).unwrap_or(0u32)
+                                                match lar.set(lrf, row + 1u32)
+                                                    Err(_) -> RowAssignAcc { ok: false, nar: nar, lar: lar, max_layer: ml, max_rows: mr }
+                                                    Ok(nlar) -> match graph_set_node(nar, nrefs, i, GraphNodeState { ..st, row: row })
+                                                        Err(_) -> RowAssignAcc { ok: false, nar: nar, lar: nlar, max_layer: ml, max_rows: mr }
+                                                        Ok(nnar) -> RowAssignAcc { ok: true, nar: nnar, lar: nlar, max_layer: if st.layer > ml then st.layer else ml end, max_rows: if row + 1u32 > mr then row + 1u32 else mr end }
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                    if !step.ok then break step end
+                                    continue(i + 1u64, step.nar, step.lar, step.max_layer, step.max_rows)
+                                end
+                                if !assigned.ok then
+                                    fail
+                                else
+                                    let num_cols: Int64 = (assigned.max_layer as Int64) + 1
+                                    let max_rows: Int64 = if assigned.max_rows == 0u32 then 1 else assigned.max_rows as Int64 end
+                                    let width: Int64 = opts.padding * 2 + num_cols * opts.node_width + (num_cols - 1) * opts.col_gap
+                                    let height: Int64 = opts.padding * 2 + max_rows * opts.node_height + (max_rows - 1) * opts.row_gap
+                                    let placed_nodes_res: (Bool, Seq<PlacedNodeGeom, 0, 512>) = repeat max_iters 513 with i: UInt64 = 0u64, acc: Seq<PlacedNodeGeom, 0, 512> = empty_nodes
+                                        if i >= n64 then break (true, acc) end
+                                        let step: (Bool, Seq<PlacedNodeGeom, 0, 512>) = match graph_get_node(assigned.nar, nrefs, i)
+                                            None -> (false, acc)
+                                            Some(st) -> do
+                                                let l64: Int64 = st.layer as Int64
+                                                let r64: Int64 = st.row as Int64
+                                                let pn: PlacedNodeGeom = PlacedNodeGeom {
+                                                    node_idx: i as UInt32, layer: l64, row: r64,
+                                                    x: opts.padding + l64 * (opts.node_width + opts.col_gap),
+                                                    y: opts.padding + r64 * (opts.node_height + opts.row_gap),
+                                                    width: opts.node_width, height: opts.node_height
+                                                }
+                                                match graph_append_pnode(acc, pn)
+                                                    Err(_) -> (false, acc)
+                                                    Ok(nacc) -> (true, nacc)
+                                                end
+                                            end
+                                        end
+                                        if !step.0 then break step end
+                                        continue(i + 1u64, step.1)
+                                    end
+                                    if !placed_nodes_res.0 then
+                                        fail
+                                    else
+                                        let placed_edges_res: (Bool, Seq<PlacedEdgeGeom, 0, 2048>) = repeat max_iters 2049 with ei: UInt64 = 0u64, acc: Seq<PlacedEdgeGeom, 0, 2048> = empty_edges
+                                            if ei >= m64 then break (true, acc) end
+                                            let step: (Bool, Seq<PlacedEdgeGeom, 0, 2048>) = match edges.get(ei)
+                                                None -> (false, acc)
+                                                Some(ed) -> match placed_nodes_res.1.get(ed.from_idx as UInt64)
+                                                    None -> (false, acc)
+                                                    Some(src) -> match placed_nodes_res.1.get(ed.to_idx as UInt64)
+                                                        None -> (false, acc)
+                                                        Some(dst) -> do
+                                                            let x1: Int64 = src.x + src.width
+                                                            let y1: Int64 = src.y + src.height / 2
+                                                            let x2: Int64 = dst.x
+                                                            let y2: Int64 = dst.y + dst.height / 2
+                                                            let mid_x: Int64 = (x1 + x2) / 2
+                                                            match graph_append_pedge(acc, PlacedEdgeGeom { x1: x1, y1: y1, cx1: mid_x, cy1: y1, cx2: mid_x, cy2: y2, x2: x2, y2: y2 })
+                                                                Err(_) -> (false, acc)
+                                                                Ok(nacc) -> (true, nacc)
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                            if !step.0 then break step end
+                                            continue(ei + 1u64, step.1)
+                                        end
+                                        if !placed_edges_res.0 then
+                                            fail
+                                        else
+                                            let sorted_nodes: Seq<PlacedNodeGeom, 0, 512> = placed_nodes_res.1.sort(placed_node_sort_key)
+                                            GraphLayoutCoreResult { ok: true, width: width, height: height, cycle_found: cycle_found, nodes: sorted_nodes, edges: placed_edges_res.1 }
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end end
+end
+
+# --- stream.go deterministic state machine decisions ---
+
+# Matches stream.go:78-85 NewStreamController validation (ir.StreamSSE="sse", ir.StreamWS="websocket").
+export pure fn validate_stream_spec(queue_limit: UInt64, transport: Utf8<0, 16>) -> StreamSpecCheck
+    if queue_limit == 0u64 then
+        StreamSpecZeroLimit
+    else if transport.eq("sse") || transport.eq("websocket") then
+        StreamSpecOk
+    else
+        StreamSpecBadTransport
+    end end
+end
+
+# Matches stream.go:96-121 Enqueue admission rules.
+export pure fn decide_stream_enqueue(cancelled: Bool, connected: Bool, seq_ordered: Bool, cur_epoch: UInt64, queue_limit: UInt64, ingress_len: UInt64, ev_seq: UInt64, ev_epoch: UInt64) -> StreamEnqueueVerdict
+    if cancelled then
+        EnqueueRejectCancelled
+    else if !connected then
+        EnqueueRejectDisconnected
+    else if seq_ordered && ev_seq == 0u64 then
+        EnqueueRejectInvalidSeq
+    else if ev_epoch > 0u64 && ev_epoch < cur_epoch then
+        EnqueueRejectStaleEpoch
+    else if ingress_len >= queue_limit then
+        EnqueueRejectQueueFull
+    else
+        EnqueueAccept
+    end end end end end
+end
+
+# Matches stream.go:136-160 flushReady check before state visibility advances.
+export pure fn decide_stream_reorder_head(cancelled: Bool, cur_epoch: UInt64, ev_epoch: UInt64) -> StreamReorderVerdict
+    if cancelled then
+        ReorderStopCancelled
+    else if ev_epoch > 0u64 && ev_epoch < cur_epoch then
+        ReorderRejectStaleEpoch
+    else
+        ReorderCommitReady
+    end end
+end
+
+# Matches stream.go:167-225 Drain per-event ordering and visibility decision.
+export pure fn decide_stream_drain_event(cancelled: Bool, seq_ordered: Bool, cur_epoch: UInt64, last_committed_seq: UInt64, queue_limit: UInt64, reorder_len: UInt64, has_dup_reorder: Bool, ev_seq: UInt64, ev_epoch: UInt64) -> StreamDrainDecision
+    if cancelled then
+        StreamDrainDecision { verdict: DrainStopCancelled, next_committed_seq: last_committed_seq }
+    else if ev_epoch > 0u64 && ev_epoch < cur_epoch then
+        StreamDrainDecision { verdict: DrainRejectStaleEpoch, next_committed_seq: last_committed_seq }
+    else if !seq_ordered then
+        let next_seq: UInt64 = if ev_seq > last_committed_seq then ev_seq else last_committed_seq end
+        StreamDrainDecision { verdict: DrainCommitUnordered, next_committed_seq: next_seq }
+    else if ev_seq <= last_committed_seq then
+        StreamDrainDecision { verdict: DrainRejectDuplicate, next_committed_seq: last_committed_seq }
+    else
+        let expected: UInt64 = last_committed_seq + 1u64
+        if ev_seq == expected then
+            StreamDrainDecision { verdict: DrainCommitExpected, next_committed_seq: ev_seq }
+        else if has_dup_reorder then
+            StreamDrainDecision { verdict: DrainRejectReorderDup, next_committed_seq: last_committed_seq }
+        else if reorder_len >= queue_limit then
+            StreamDrainDecision { verdict: DrainRejectReorderFull, next_committed_seq: last_committed_seq }
+        else
+            StreamDrainDecision { verdict: DrainBufferFuture, next_committed_seq: last_committed_seq }
+        end end end
+    end end end end
+end
+
+# Matches stream.go:240-253 Reconnect epoch advancement and resume cursor.
+export pure fn decide_stream_reconnect(cancelled: Bool, cur_epoch: UInt64, last_committed_seq: UInt64, new_epoch: UInt64) -> StreamReconnectDecision
+    let max_u64: UInt64 = 18446744073709551615u64
+    let resume_ovf: Bool = last_committed_seq == max_u64
+    let resume_seq: UInt64 = if resume_ovf then 0u64 else last_committed_seq + 1u64 end
+    if cancelled then
+        StreamReconnectDecision { applied: false, next_epoch: cur_epoch, resume_seq: resume_seq, overflow: resume_ovf }
+    else if new_epoch <= cur_epoch then
+        let epoch_ovf: Bool = cur_epoch == max_u64
+        let next_ep: UInt64 = if epoch_ovf then 0u64 else cur_epoch + 1u64 end
+        StreamReconnectDecision { applied: true, next_epoch: next_ep, resume_seq: resume_seq, overflow: resume_ovf || epoch_ovf }
+    else
+        StreamReconnectDecision { applied: true, next_epoch: new_epoch, resume_seq: resume_seq, overflow: resume_ovf }
+    end end
+end

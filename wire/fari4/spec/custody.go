@@ -1,9 +1,13 @@
 package spec
 
 import (
+	"fmt"
 	"maps"
+	"slices"
 	"sort"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/fari/wire/fari4/spec/internal/specw5"
 	"github.com/WillBeebe/fari/wire/limits"
 )
 
@@ -41,110 +45,21 @@ type CustodyOpSpec struct {
 	Cost          PrimitiveCost
 }
 
-var custodyTypeTable = map[string]CustodyTypeSpec{
-	"DealerSecret": {
-		Name:    "DealerSecret",
-		Lineage: 1,
-		Scoped:  true,
-		Use:     UseLinear,
-		Secret:  true,
-	},
-	"ShareLease": {
-		Name:    "ShareLease",
-		Lineage: 2,
-		Scoped:  true,
-		Use:     UseLinear,
-		Secret:  true,
-	},
-	"NextLeaseOrClosed": {
-		Name:    "NextLeaseOrClosed",
-		Lineage: 3,
-		Scoped:  true,
-		Use:     UseLinear,
-		Secret:  true,
-	},
-	"TallyKeyLease": {
-		Name:    "TallyKeyLease",
-		Lineage: 4,
-		Scoped:  true,
-		Use:     UseLinear,
-		Secret:  true,
-	},
-	"Ciphertext": {
-		Name:    "Ciphertext",
-		Lineage: 5,
-		Scoped:  true,
-		Use:     UseReusable,
-		Secret:  false,
-	},
-	"CustodySnapshot": {
-		Name:    "CustodySnapshot",
-		Lineage: 6,
-		Scoped:  true,
-		Use:     UseReusable,
-		Secret:  false,
-	},
-	"ShareProof": {
-		Name:    "ShareProof",
-		Lineage: 7,
-		Scoped:  true,
-		Use:     UseReusable,
-		Secret:  false,
-	},
-	"PlaintextTally": {
-		Name:    "PlaintextTally",
-		Lineage: 8,
-		Scoped:  true,
-		Use:     UseAffine,
-		Secret:  true,
-	},
-	"VerifiedTally": {
-		Name:    "VerifiedTally",
-		Lineage: 9,
-		Scoped:  true,
-		Use:     UseAffine,
-		Secret:  true,
-	},
-	"PublicBundle": {
-		Name:       "PublicBundle",
-		Lineage:    10,
-		Scoped:     true,
-		Use:        UseReusable,
-		Secret:     false,
-		PublicProj: true,
-	},
-	"PublishedTally": {
-		Name:       "PublishedTally",
-		Lineage:    11,
-		Scoped:     true,
-		Use:        UseReusable,
-		Secret:     false,
-		PublicProj: true,
-	},
-	"CleanReceipt": {
-		Name:       "CleanReceipt",
-		Lineage:    12,
-		Scoped:     false,
-		Use:        UseReusable,
-		Secret:     false,
-		PublicProj: true,
-	},
-	"CleanFailure": {
-		Name:       "CleanFailure",
-		Lineage:    13,
-		Scoped:     false,
-		Use:        UseReusable,
-		Secret:     false,
-		PublicProj: true,
-	},
-	"CustodyParams": {
-		Name:       "CustodyParams",
-		Lineage:    14,
-		Scoped:     false,
-		Use:        UseReusable,
-		Secret:     false,
-		PublicProj: true,
-	},
+var custodyTypeNames = []string{
+	"Ciphertext",
+	"CleanFailure",
+	"CleanReceipt",
+	"CustodyParams",
+	"CustodySnapshot",
+	"DealerSecret",
+	"NextLeaseOrClosed",
+	"PlaintextTally",
+	"PublicBundle",
+	"PublishedTally",
+	"ShareLease",
+	"ShareProof",
+	"TallyKeyLease",
+	"VerifiedTally",
 }
 
 var custodyOpTable = map[string]CustodyOpSpec{
@@ -292,12 +207,7 @@ var custodyOpTable = map[string]CustodyOpSpec{
 
 // CustodyTypeNames returns all issuer-owned custody nominal names in deterministic order.
 func CustodyTypeNames() []string {
-	out := make([]string, 0, len(custodyTypeTable))
-	for k := range custodyTypeTable {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Clone(custodyTypeNames)
 }
 
 // CustodyOpNames returns all reserved custody operation names in deterministic order.
@@ -312,8 +222,24 @@ func CustodyOpNames() []string {
 
 // LookupCustodyType returns the trusted issuer specification for name.
 func LookupCustodyType(name string) (CustodyTypeSpec, bool) {
-	cs, ok := custodyTypeTable[name]
-	return cs, ok
+	if len(name) > 32 || !utf8.ValidString(name) {
+		return CustodyTypeSpec{}, false
+	}
+	meta, err := specw5.TryLookupCustodyType(name)
+	if err != nil {
+		panic(fmt.Sprintf("specw5.TryLookupCustodyType internal error: %v", err))
+	}
+	if !meta.Found {
+		return CustodyTypeSpec{}, false
+	}
+	return CustodyTypeSpec{
+		Name:       name,
+		Lineage:    meta.Lineage,
+		Scoped:     meta.Scoped,
+		Use:        UseDiscipline(meta.UseDisc),
+		Secret:     meta.Secret,
+		PublicProj: meta.PublicProj,
+	}, true
 }
 
 // LookupCustodyOp returns the trusted specification for a custody primitive.
@@ -328,7 +254,7 @@ func IsReservedCustodyType(name string) bool {
 	if name == "ModulusBits" || name == "Authorities" {
 		return true
 	}
-	_, ok := custodyTypeTable[name]
+	_, ok := LookupCustodyType(name)
 	return ok
 }
 
@@ -340,7 +266,7 @@ func IsReservedCustodyOp(name string) bool {
 
 // CustodyNominalType constructs the canonical issuer-owned *TNominal for name.
 func CustodyNominalType(name string, scope ScopeID) (*TNominal, bool) {
-	cs, ok := custodyTypeTable[name]
+	cs, ok := LookupCustodyType(name)
 	if !ok {
 		return nil, false
 	}
@@ -375,7 +301,7 @@ func ValidateCustodyNominal(nom *TNominal) (CustodyTypeSpec, ScopeID, string) {
 	if nom == nil || nom.ID.Module != CustodyIssuerModule {
 		return CustodyTypeSpec{}, "", "not a custody issuer nominal"
 	}
-	cs, ok := custodyTypeTable[nom.ID.Name]
+	cs, ok := LookupCustodyType(nom.ID.Name)
 	if !ok {
 		return CustodyTypeSpec{}, "", "unknown issuer custody type " + nom.ID.Name
 	}
@@ -438,7 +364,7 @@ func IsCustodySecretType(t Type) bool {
 	if !ok || nom.ID.Module != CustodyIssuerModule {
 		return false
 	}
-	cs, ok := custodyTypeTable[nom.ID.Name]
+	cs, ok := LookupCustodyType(nom.ID.Name)
 	if !ok {
 		return true // fail closed on unknown custody issuer nominal
 	}

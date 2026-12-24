@@ -3,13 +3,13 @@ package ui
 import (
 	"bytes"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/cssw5"
 )
 
 // StylesheetOptions controls scoped extended stylesheet compilation.
@@ -30,80 +30,72 @@ type CompiledStylesheet struct {
 	Themes       []string `json:"themes,omitempty"`
 }
 
-var (
-	cssIdentRe       = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,127}$`)
-	fariIdentRe      = regexp.MustCompile(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$`)
-	cssCustomPropRe  = regexp.MustCompile(`^--[a-zA-Z_][a-zA-Z0-9_-]{0,127}$`)
-	cssSizeFeatureRe = regexp.MustCompile(`^\((?:(?:min|max)-(?:width|height): [0-9]{1,5}px|(?:width|height) (?:<=|>=|<|>) [0-9]{1,5}px)\)$`)
-	cssMediaFeatRe   = regexp.MustCompile(`^\((?:prefers-reduced-motion: (?:reduce|no-preference)|prefers-color-scheme: (?:light|dark)|prefers-contrast: (?:more|less|no-preference)|hover: (?:none|hover)|pointer: (?:coarse|fine|none))\)$`)
-	cssKeyframePctRe = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{1,3})?%$`)
-	cssLocalAssetRe  = regexp.MustCompile(`^/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*$`)
-	cssNthRe         = regexp.MustCompile(`^(?:odd|even|[+-]?[0-9]+|[+-]?[0-9]*n(?: *[+-] *[0-9]+)?)$`)
-	cssAttrRe        = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_-]*(?:[~|^$*]?=(?:[a-zA-Z0-9_-]+|\"[a-zA-Z0-9_.:/() -]*\"|'[a-zA-Z0-9_.:/() -]*'))?$")
-)
-
-var cssVendorProps = map[string]string{
-	"webkit-appearance":      "-webkit-appearance",
-	"webkit-backdrop-filter": "-webkit-backdrop-filter",
-	"webkit-box-orient":      "-webkit-box-orient",
-	"webkit-font-smoothing":  "-webkit-font-smoothing",
-	"webkit-line-clamp":      "-webkit-line-clamp",
+func isCSSIdent(s string) bool {
+	if len(s) == 0 || len(s) > 128 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := cssw5.TryIsCssIdent(s)
+	return err == nil && ok
 }
 
-// cssAllowedProperties is a strict superset of fari4/stylesheet properties
-// adding P5 layout, logical, columns, writing-mode, place-content/place-self,
-// and scroll-snap-* properties.
-var cssAllowedProperties = func() map[string]bool {
-	m := map[string]bool{}
-	for _, s := range strings.Fields(`
-		accent-color align-content align-items align-self animation animation-delay animation-direction animation-duration
-		animation-fill-mode animation-iteration-count animation-name animation-play-state
-		animation-timing-function appearance aspect-ratio backdrop-filter background background-color
-		background-image background-position background-repeat background-size border border-bottom
-		border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style
-		border-bottom-width border-collapse border-color border-inline border-inline-end border-inline-start
-		border-left border-left-color border-left-style border-left-width border-radius border-right
-		border-right-color border-right-style border-right-width border-spacing border-style border-top
-		border-top-color border-top-left-radius border-top-right-radius border-top-style
-		border-top-width border-width bottom box-shadow box-sizing caption-side caret-color clear clip clip-path color
-		color-scheme column-count column-fill column-gap column-rule column-rule-color column-rule-style
-		column-rule-width column-span column-width columns contain contain-intrinsic-size container
-		container-name container-type content content-visibility cursor display empty-cells field-sizing fill
-		fill-opacity filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font
-		font-family font-size font-style font-synthesis font-variant-ligatures font-variant-numeric font-weight
-		gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end
-		grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas
-		grid-template-columns grid-template-rows height image-rendering inset inset-block inset-block-end
-		inset-block-start inset-inline inset-inline-end inset-inline-start isolation justify-content
-		justify-items justify-self left letter-spacing line-height list-style margin margin-block
-		margin-block-end margin-block-start margin-bottom margin-inline margin-inline-end margin-inline-start
-		margin-left margin-right margin-top max-height max-width min-height min-width object-fit opacity order
-		outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-wrap
-		overflow-x overflow-y overscroll-behavior overscroll-behavior-x overscroll-behavior-y padding
-		padding-block padding-block-end padding-block-start padding-bottom padding-inline padding-inline-end
-		padding-inline-start padding-left padding-right padding-top place-content place-items place-self
-		pointer-events position resize right rotate row-gap rx ry scale scroll-behavior scroll-margin
-		scroll-margin-block scroll-margin-bottom scroll-margin-inline scroll-margin-left scroll-margin-right
-		scroll-margin-top scroll-padding scroll-padding-block scroll-padding-bottom scroll-padding-inline
-		scroll-padding-left scroll-padding-right scroll-padding-top scroll-snap-align scroll-snap-stop
-		scroll-snap-type scrollbar-color scrollbar-gutter scrollbar-width shape-rendering stop-color
-		stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-opacity
-		stroke-width tab-size table-layout text-align text-decoration text-overflow text-shadow text-transform
-		text-underline-offset text-wrap top touch-action transform transform-box transform-origin transition
-		transition-delay transition-duration transition-property transition-timing-function user-select
-		vector-effect vertical-align visibility white-space width will-change word-break word-spacing
-		writing-mode z-index
-	`) {
-		m[s] = true
+func isFariIdent(s string) bool {
+	if len(s) == 0 || !utf8.ValidString(s) {
+		return false
 	}
-	return m
-}()
+	if len(s) <= 128 {
+		ok, err := cssw5.TryIsFariIdent(s)
+		return err == nil && ok
+	}
+	if s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	prevUS := false
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '_' {
+			if prevUS {
+				return false
+			}
+			prevUS = true
+		} else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			prevUS = false
+		} else {
+			return false
+		}
+	}
+	return !prevUS
+}
 
-var cssPropertySyntaxTypes = map[string]bool{
-	"<length>": true, "<number>": true, "<percentage>": true, "<length-percentage>": true,
-	"<color>": true, "<image>": true, "<url>": true, "<integer>": true,
-	"<angle>": true, "<time>": true, "<resolution>": true,
-	"<transform-function>": true, "<transform-list>": true, "<custom-ident>": true,
+func isCSSCustomProp(s string) bool {
+	if len(s) < 3 || len(s) > 130 || !utf8.ValidString(s) {
+		return false
+	}
+	ok, err := cssw5.TryIsCssCustomProp(s)
+	return err == nil && ok
+}
+
+func classifyScopeSelPrefix(item string) string {
+	sample := item
+	if len(sample) > 4096 || !utf8.ValidString(sample) {
+		// Prefix classification inspects at most the first 6 bytes (":root" + 1 boundary byte).
+		var b strings.Builder
+		for i, r := range item {
+			if i >= 6 {
+				break
+			}
+			if r == utf8.RuneError {
+				b.WriteByte('!')
+				break
+			}
+			b.WriteRune(r)
+		}
+		sample = b.String()
+	}
+	kind, err := cssw5.TryClassifyScopeSelPrefix(sample)
+	if err != nil {
+		return "PrefixOther"
+	}
+	return kind.Tag
 }
 
 // CompileStyleSheet compiles one ir.StyleSheetSpec into scoped, safe, deterministic CSS.
@@ -115,7 +107,7 @@ var cssPropertySyntaxTypes = map[string]bool{
 //     or more than one '&' per selector item), is rejected fail-closed.
 func CompileStyleSheet(spec ir.StyleSheetSpec) (*CompiledStylesheet, error) {
 	scope := strings.TrimSpace(spec.Scope)
-	if scope != "" && !scopeIdentRe.MatchString(scope) {
+	if scope != "" && !isValidScopeIdent(scope) {
 		return nil, ir.NewDiag(ir.ErrSyntax, spec.Span, "invalid stylesheet scope %q", spec.Scope)
 	}
 	var out bytes.Buffer
@@ -371,19 +363,10 @@ func scopeCSSSelector(sel, scope string) string {
 	out := make([]string, len(items))
 	for i, item := range items {
 		item = strings.TrimSpace(item)
-		lower := strings.ToLower(item)
-		switch {
-		case lower == ":root":
-			out[i] = prefix
-		case strings.HasPrefix(lower, ":root") && len(item) > 5 && strings.ContainsRune(" .#[:>+~", rune(item[5])):
+		switch classifyScopeSelPrefix(item) {
+		case "PrefixRoot":
 			out[i] = prefix + item[5:]
-		case lower == "html":
-			out[i] = prefix
-		case strings.HasPrefix(lower, "html") && len(item) > 4 && strings.ContainsRune(" .#[:>+~", rune(item[4])):
-			out[i] = prefix + item[4:]
-		case lower == "body":
-			out[i] = prefix
-		case strings.HasPrefix(lower, "body") && len(item) > 4 && strings.ContainsRune(" .#[:>+~", rune(item[4])):
+		case "PrefixHTML", "PrefixBody":
 			out[i] = prefix + item[4:]
 		default:
 			out[i] = prefix + " " + item
@@ -394,51 +377,34 @@ func scopeCSSSelector(sel, scope string) string {
 
 func normalizeTokenName(raw string) (string, bool) {
 	name := strings.TrimSpace(raw)
-	if strings.HasPrefix(name, "--") {
-		if cssCustomPropRe.MatchString(name) {
-			return name, true
-		}
+	if len(name) == 0 || len(name) > 130 || !utf8.ValidString(name) {
 		return "", false
 	}
-	name = strings.ReplaceAll(name, "_", "-")
-	full := "--" + name
-	if cssCustomPropRe.MatchString(full) {
-		return full, true
+	res, err := cssw5.TryNormalizeTokenName(name)
+	if err != nil || !res.Ok {
+		return "", false
 	}
-	return "", false
+	return res.Value, true
 }
 
 func normalizeCSSProperty(raw string) (string, bool) {
 	name := strings.TrimSpace(raw)
-	if cssCustomPropRe.MatchString(name) {
-		return name, true
+	if len(name) == 0 || len(name) > 130 || !utf8.ValidString(name) {
+		return "", false
 	}
-	norm := strings.ReplaceAll(name, "_", "-")
-	if vendor, ok := cssVendorProps[norm]; ok {
-		return vendor, true
+	res, err := cssw5.TryNormalizeCssProperty(name)
+	if err != nil || !res.Ok {
+		return "", false
 	}
-	if strings.HasPrefix(norm, "-webkit-") {
-		short := strings.TrimPrefix(norm, "-")
-		if vendor, ok := cssVendorProps[short]; ok {
-			return vendor, true
-		}
-	}
-	if cssAllowedProperties[norm] {
-		return norm, true
-	}
-	return "", false
+	return res.Value, true
 }
 
 func validCSSLocalAssetPath(p string) bool {
-	if len(p) == 0 || len(p) > 256 || !cssLocalAssetRe.MatchString(p) {
+	if len(p) == 0 || len(p) > 256 || !utf8.ValidString(p) {
 		return false
 	}
-	for _, seg := range strings.Split(p[1:], "/") {
-		if seg == "." || seg == ".." {
-			return false
-		}
-	}
-	return true
+	ok, err := cssw5.TryValidCssLocalAssetPath(p)
+	return err == nil && ok
 }
 
 // validCSSValue enforces strict CSS value safety:
@@ -446,19 +412,36 @@ func validCSSLocalAssetPath(p string) bool {
 //   - Blocks data:, http:, https:, javascript:, vbscript:, file:, blob:, //, @import, expression(), image-set() external URLs, comments, semicolons, braces.
 //   - Allows quoted local-only url('/...') asset paths matching validCSSLocalAssetPath.
 func validCSSValue(s string) bool {
-	if s == "" || strings.TrimSpace(s) != s || !utf8.ValidString(s) {
-		return false
-	}
-	if strings.Contains(s, "/*") || strings.Contains(s, "*/") {
+	if s == "" || !utf8.ValidString(s) {
 		return false
 	}
 	lowerFull := strings.ToLower(s)
+	if len(s) <= 4096 && len(lowerFull) <= 4096 {
+		chk, err := cssw5.TryValidCssValue(s, lowerFull)
+		if err != nil || !chk.Ok {
+			return false
+		}
+		if chk.HasNonAscii {
+			for _, r := range s {
+				if r >= 0x80 && !isSafePrintableUTF8(r) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return validCSSValueLongFallback(s, lowerFull)
+}
+
+func validCSSValueLongFallback(s, lowerFull string) bool {
+	if strings.TrimSpace(s) != s || strings.Contains(s, "/*") || strings.Contains(s, "*/") {
+		return false
+	}
 	for _, forbidden := range []string{"@import", "javascript:", "vbscript:", "data:", "http:", "https:", "file:", "blob:", "expression(", "behavior:", "-moz-binding"} {
 		if strings.Contains(lowerFull, forbidden) {
 			return false
 		}
 	}
-
 	depth := 0
 	var identBuf strings.Builder
 	sawSpace := false
@@ -512,10 +495,7 @@ func validCSSValue(s string) bool {
 					return false
 				}
 				closeIdx := i + 2 + end + 1
-				if closeIdx >= len(s) || s[closeIdx] != ')' {
-					return false
-				}
-				if !validCSSLocalAssetPath(s[i+2 : i+2+end]) {
+				if closeIdx >= len(s) || s[closeIdx] != ')' || !validCSSLocalAssetPath(s[i+2:i+2+end]) {
 					return false
 				}
 				i = closeIdx + 1
@@ -559,7 +539,6 @@ func validCSSValue(s string) bool {
 			continue
 		}
 		if strings.ContainsRune("#.,%+*/", rune(c)) {
-			// Reject protocol-relative // outside strings.
 			if c == '/' && i+1 < len(s) && s[i+1] == '/' {
 				return false
 			}
@@ -574,239 +553,50 @@ func validCSSValue(s string) bool {
 }
 
 func isSafePrintableUTF8(r rune) bool {
-	if r < 0x20 || r == 0x7f || (r >= 0xd800 && r <= 0xdfff) || r > 0x10ffff {
+	if r < 0 {
 		return false
 	}
-	// Reject Bidi override/isolate format characters and line/paragraph separators.
-	if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x2028 || r == 0x2029 {
-		return false
-	}
-	return unicode.IsPrint(r)
+	ok, err := cssw5.TryIsSafeUtf8ScalarPolicy(uint32(r))
+	return err == nil && ok && unicode.IsPrint(r)
 }
 
 func validCSSMedia(s string) bool {
-	if s == "" || strings.TrimSpace(s) != s {
+	if len(s) == 0 || len(s) > 2048 || !utf8.ValidString(s) {
 		return false
 	}
-	parts := strings.Split(s, ",")
-	if len(parts) > 8 {
-		return false
-	}
-	for i, raw := range parts {
-		if i > 0 && !strings.HasPrefix(raw, " ") {
-			return false
-		}
-		part := strings.TrimSpace(raw)
-		if part == "" || (i > 0 && raw != " "+part) || (i == 0 && raw != part) {
-			return false
-		}
-		clauses := strings.Split(part, " and ")
-		if len(clauses) > 4 {
-			return false
-		}
-		for _, c := range clauses {
-			if !cssSizeFeatureRe.MatchString(c) && !cssMediaFeatRe.MatchString(c) {
-				return false
-			}
-		}
-	}
-	return true
+	ok, err := cssw5.TryValidCssMedia(s)
+	return err == nil && ok
 }
 
 func validCSSContainer(s string) bool {
-	if s == "" || strings.TrimSpace(s) != s {
+	if len(s) == 0 || len(s) > 512 || !utf8.ValidString(s) {
 		return false
 	}
-	rest := s
-	if !strings.HasPrefix(rest, "(") {
-		name, after, ok := strings.Cut(rest, " ")
-		if !ok || !cssIdentRe.MatchString(name) || len(name) > 64 {
-			return false
-		}
-		rest = after
-	}
-	clauses := strings.Split(rest, " and ")
-	if len(clauses) == 0 || len(clauses) > 4 {
-		return false
-	}
-	for _, c := range clauses {
-		if !cssSizeFeatureRe.MatchString(c) {
-			return false
-		}
-	}
-	return true
+	ok, err := cssw5.TryValidCssContainer(s)
+	return err == nil && ok
 }
 
 func validCSSSelector(s string) bool {
-	if s == "" || strings.TrimSpace(s) != s || len(s) > 4096 {
+	if len(s) == 0 || len(s) > 4096 || !utf8.ValidString(s) {
 		return false
 	}
-	return checkSelectorList(s, 0, false)
-}
-
-func checkSelectorList(s string, depth int, relative bool) bool {
-	if depth > 8 {
-		return false
-	}
-	i := 0
-	needCompound := true
-	have := false
-	name := func() bool {
-		start := i
-		for i < len(s) {
-			c := s[i]
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-				break
-			}
-			i++
-		}
-		return i > start && !(s[start] >= '0' && s[start] <= '9')
-	}
-	for i < len(s) {
-		if needCompound {
-			if relative && !have && (s[i] == '>' || s[i] == '+' || s[i] == '~') {
-				i++
-				for i < len(s) && s[i] == ' ' {
-					i++
-				}
-				if i == len(s) {
-					return false
-				}
-			}
-			if s[i] == '*' {
-				i++
-			} else if s[i] == '.' || s[i] == '#' || s[i] == '[' || s[i] == ':' {
-			} else if !name() {
-				return false
-			}
-			for i < len(s) {
-				switch s[i] {
-				case '.', '#':
-					i++
-					if !name() {
-						return false
-					}
-				case '[':
-					i++
-					start := i
-					for i < len(s) && s[i] != ']' {
-						i++
-					}
-					if i == len(s) || !cssAttrRe.MatchString(s[start:i]) {
-						return false
-					}
-					i++
-				case ':':
-					i++
-					if i < len(s) && s[i] == ':' {
-						i++
-					}
-					start := i
-					if !name() {
-						return false
-					}
-					pseudo := s[start:i]
-					if i < len(s) && s[i] == '(' {
-						i++
-						start = i
-						level := 1
-						var quote byte
-						for i < len(s) && level > 0 {
-							if quote != 0 {
-								if s[i] == quote {
-									quote = 0
-								}
-								i++
-								continue
-							}
-							if s[i] == '"' || s[i] == '\'' {
-								quote = s[i]
-								i++
-								continue
-							}
-							if s[i] == '(' {
-								level++
-							}
-							if s[i] == ')' {
-								level--
-								if level == 0 {
-									break
-								}
-							}
-							i++
-						}
-						if i == len(s) {
-							return false
-						}
-						arg := strings.TrimSpace(s[start:i])
-						switch pseudo {
-						case "not", "is", "where", "has":
-							if !checkSelectorList(arg, depth+1, pseudo == "has") {
-								return false
-							}
-						case "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type":
-							if !cssNthRe.MatchString(arg) {
-								return false
-							}
-						default:
-							return false
-						}
-						i++
-					}
-				default:
-					goto compoundDone
-				}
-			}
-		compoundDone:
-			needCompound = false
-			have = true
-			continue
-		}
-		spaces := false
-		for i < len(s) && s[i] == ' ' {
-			spaces = true
-			i++
-		}
-		if i == len(s) {
-			return have
-		}
-		if s[i] == ',' {
-			i++
-			for i < len(s) && s[i] == ' ' {
-				i++
-			}
-			if i == len(s) {
-				return false
-			}
-			needCompound = true
-			have = false
-			continue
-		}
-		if s[i] == '>' || s[i] == '+' || s[i] == '~' {
-			i++
-			for i < len(s) && s[i] == ' ' {
-				i++
-			}
-			if i == len(s) {
-				return false
-			}
-			needCompound = true
-			continue
-		}
-		if spaces {
-			needCompound = true
-			continue
-		}
-		return false
-	}
-	return have && !needCompound
+	ok, err := cssw5.TryValidCssSelector(s)
+	return err == nil && ok
 }
 
 func splitCSSSelectorList(s string) []string {
+	if len(s) <= 4096 && utf8.ValidString(s) {
+		res, err := cssw5.TrySplitCssSelectorSpans(s)
+		if err == nil && res.Ok {
+			parts := make([]string, len(res.Spans))
+			for i, sp := range res.Spans {
+				parts[i] = strings.TrimSpace(s[sp.Start:sp.Stop])
+			}
+			return parts
+		}
+	}
 	var parts []string
-	start := 0
-	paren := 0
-	bracket := 0
+	start, paren, bracket := 0, 0, 0
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari4/bounds"
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -265,6 +266,11 @@ func (e *otpEmitter) lookup(name string, span spec.Span) string {
 func otpAtom(name string) string { return "'" + name + "'" }
 
 func otpBinary(s string) string {
+	if len(s) <= 512 {
+		if res, err := codegenw5.TryOtpBinaryBytes([]byte(s)); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	if strings.IndexFunc(s, func(r rune) bool { return r < 32 || r > 126 }) == -1 {
 		return "<<" + strconv.Quote(s) + ">>"
 	}

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/fari/wire/fari4/web/internal/webw5"
 )
 
 type slotDepTracker struct {
@@ -454,6 +456,11 @@ func buildContractJSON(a *app) []byte {
 // jsSafeQuote encodes s as a JSON string with HTML-sensitive characters escaped
 // so embedded JS can never break out of inline <script> blocks.
 func jsSafeQuote(s string) string {
+	if w5ValidUTF8Cap(s, 2048) {
+		if res, err := webw5.TryJsSafeQuoteUtf8(s); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	var b strings.Builder
 	b.Grow(len(s) + 2)
 	b.WriteByte('"')
@@ -492,6 +499,11 @@ func jsSafeQuote(s string) string {
 }
 
 func eachRowNeedsWrapper(nd *node) bool {
+	if len(nd.children) == 1 && w5ValidUTF8Cap(nd.children[0].kind, 64) {
+		if need, err := webw5.TryEachRowWrapperNeeded(1, nd.children[0].kind); err == nil {
+			return need
+		}
+	}
 	if len(nd.children) != 1 {
 		return true
 	}
@@ -690,7 +702,7 @@ func emitWebClientJS(a *app, tr *slotDepTracker, opt CompileWebOptions, contract
 		for wi := 0; wi < wordCount; wi++ {
 			var word uint32
 			for _, sl := range tr.slots {
-				if (sl.bit >> 5) == wi && slices.Contains(sl.deps, k) {
+				if (sl.bit>>5) == wi && slices.Contains(sl.deps, k) {
 					word |= uint32(1) << (sl.bit & 31)
 				}
 			}
@@ -2132,6 +2144,12 @@ func emitJSNodeTree(b *strings.Builder, nodes []*node, pg *pageDecl, loopVar, pa
 }
 
 func encodeVLQ(v int) string {
+	if v >= -(1<<62)+1 && v <= (1<<62)-1 {
+		res, err := webw5.TryVlqEncode(int64(v))
+		if err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 	var u uint32
 	if v < 0 {
@@ -2156,19 +2174,28 @@ func encodeVLQ(v int) string {
 
 func buildWebSourceMapV3(sourceFile string, jsCode []byte) []byte {
 	lineCount := bytes.Count(jsCode, []byte{'\n'}) + 1
-	var mappings strings.Builder
-	prevSrcLine := 0
-	for i := 0; i < lineCount; i++ {
-		if i > 0 {
-			mappings.WriteByte(';')
+	var mappingsStr string
+	if lineCount <= 2048 {
+		if res, err := webw5.TryBuildWebSourcemapMappings(uint64(lineCount)); err == nil && res.Ok {
+			mappingsStr = string(res.Out)
 		}
-		// Map every generated line's col 0 -> source 0, col 0, advancing source line periodically.
-		srcLine := i / 8
-		deltaLine := srcLine - prevSrcLine
-		prevSrcLine = srcLine
-		mappings.WriteString("AA")
-		mappings.WriteString(encodeVLQ(deltaLine))
-		mappings.WriteByte('A')
+	}
+	if mappingsStr == "" && lineCount > 0 {
+		var mappings strings.Builder
+		prevSrcLine := 0
+		for i := 0; i < lineCount; i++ {
+			if i > 0 {
+				mappings.WriteByte(';')
+			}
+			// Map every generated line's col 0 -> source 0, col 0, advancing source line periodically.
+			srcLine := i / 8
+			deltaLine := srcLine - prevSrcLine
+			prevSrcLine = srcLine
+			mappings.WriteString("AA")
+			mappings.WriteString(encodeVLQ(deltaLine))
+			mappings.WriteByte('A')
+		}
+		mappingsStr = mappings.String()
 	}
 	payload := struct {
 		Version  int      `json:"version"`
@@ -2179,7 +2206,7 @@ func buildWebSourceMapV3(sourceFile string, jsCode []byte) []byte {
 		Version:  3,
 		Sources:  []string{sourceFile},
 		Names:    []string{},
-		Mappings: mappings.String(),
+		Mappings: mappingsStr,
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -2191,53 +2218,11 @@ func buildWebSourceMapV3(sourceFile string, jsCode []byte) []byte {
 // buildWebWasmModule builds a minimal, valid, deterministic WebAssembly binary
 // module exporting contract_tag() -> i32 and next_revision(i32) -> i32.
 func buildWebWasmModule(contractSHA string) []byte {
-	tag := uint32(0)
-	if len(contractSHA) >= 8 {
-		if v, err := strconv.ParseUint(contractSHA[:8], 16, 32); err == nil {
-			tag = uint32(v) & 0x7fffffff
-		}
+	n := min(8, len(contractSHA))
+	if res, err := webw5.TryBuildWebWasmModule([]byte(contractSHA[:n])); err == nil && res.Ok {
+		return res.Out
 	}
-	var lebTag []byte
-	v := tag
-	for {
-		b := byte(v & 0x7f)
-		v >>= 7
-		if v == 0 && (b&0x40) == 0 {
-			lebTag = append(lebTag, b)
-			break
-		}
-		lebTag = append(lebTag, b|0x80)
-	}
-
-	var mod bytes.Buffer
-	// Magic + version 1
-	mod.Write([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})
-	// Type section (id=1): 2 types: ()->i32, (i32)->i32
-	mod.Write([]byte{0x01, 0x0a, 0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f})
-	// Function section (id=3): func 0 -> type 0, func 1 -> type 1
-	mod.Write([]byte{0x03, 0x03, 0x02, 0x00, 0x01})
-	// Export section (id=7): "contract_tag" -> func 0, "next_revision" -> func 1
-	exp := []byte{
-		0x02,
-		0x0c, 'c', 'o', 'n', 't', 'r', 'a', 'c', 't', '_', 't', 'a', 'g', 0x00, 0x00,
-		0x0d, 'n', 'e', 'x', 't', '_', 'r', 'e', 'v', 'i', 's', 'i', 'o', 'n', 0x00, 0x01,
-	}
-	mod.WriteByte(0x07)
-	mod.WriteByte(byte(len(exp)))
-	mod.Write(exp)
-	// Code section (id=10):
-	body0 := append([]byte{0x00, 0x41}, lebTag...)
-	body0 = append(body0, 0x0b)
-	body1 := []byte{0x00, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x0b}
-	codeLen := 1 + 1 + len(body0) + 1 + len(body1)
-	mod.WriteByte(0x0a)
-	mod.WriteByte(byte(codeLen))
-	mod.WriteByte(0x02)
-	mod.WriteByte(byte(len(body0)))
-	mod.Write(body0)
-	mod.WriteByte(byte(len(body1)))
-	mod.Write(body1)
-	return mod.Bytes()
+	return nil
 }
 
 // scopeCSS prefixes CSS selectors under [data-fari-scope="<scope>"] for embed mode.
@@ -2284,14 +2269,28 @@ func scopeCSS(css []byte, scope string) []byte {
 			}
 			hdr := strings.TrimSpace(src[i : i+brace])
 			i += brace + 1
-			if strings.HasPrefix(hdr, "@media") || strings.HasPrefix(hdr, "@supports") {
+			hdrKind := uint8(0)
+			if w5ValidUTF8Cap(hdr, 2048) {
+				if k, err := webw5.TryClassifyCssHdr(hdr); err == nil {
+					hdrKind = k
+				} else if strings.HasPrefix(hdr, "@media") || strings.HasPrefix(hdr, "@supports") {
+					hdrKind = 1
+				} else if strings.HasPrefix(hdr, "@") {
+					hdrKind = 2
+				}
+			} else if strings.HasPrefix(hdr, "@media") || strings.HasPrefix(hdr, "@supports") {
+				hdrKind = 1
+			} else if strings.HasPrefix(hdr, "@") {
+				hdrKind = 2
+			}
+			if hdrKind == 1 {
 				out.WriteString(hdr)
 				out.WriteString(" {\n")
 				scopeBlock(true)
 				out.WriteByte('\n')
 				continue
 			}
-			if strings.HasPrefix(hdr, "@") {
+			if hdrKind == 2 {
 				out.WriteString(hdr)
 				out.WriteByte('{')
 				depth := 1
@@ -2308,22 +2307,31 @@ func scopeCSS(css []byte, scope string) []byte {
 				continue
 			}
 			// Scope comma-separated selectors.
-			sels := strings.Split(hdr, ",")
-			scoped := make([]string, 0, len(sels))
-			for _, sel := range sels {
-				s := strings.TrimSpace(sel)
-				if s == "" {
-					continue
-				}
-				if s == ":root" || s == "body" || s == "html" {
-					scoped = append(scoped, attrSel)
-				} else if strings.HasPrefix(s, "body ") {
-					scoped = append(scoped, attrSel+" "+strings.TrimPrefix(s, "body "))
-				} else {
-					scoped = append(scoped, attrSel+" "+s)
+			wroteScoped := false
+			if w5ValidUTF8Cap(hdr, 2048) && w5ValidUTF8Cap(attrSel, 256) {
+				if res, err := webw5.TryScopeCssSelectorList(hdr, attrSel); err == nil && res.Ok {
+					out.Write(res.Out)
+					wroteScoped = true
 				}
 			}
-			out.WriteString(strings.Join(scoped, ", "))
+			if !wroteScoped {
+				sels := strings.Split(hdr, ",")
+				scoped := make([]string, 0, len(sels))
+				for _, sel := range sels {
+					s := strings.TrimSpace(sel)
+					if s == "" {
+						continue
+					}
+					if s == ":root" || s == "body" || s == "html" {
+						scoped = append(scoped, attrSel)
+					} else if strings.HasPrefix(s, "body ") {
+						scoped = append(scoped, attrSel+" "+strings.TrimPrefix(s, "body "))
+					} else {
+						scoped = append(scoped, attrSel+" "+s)
+					}
+				}
+				out.WriteString(strings.Join(scoped, ", "))
+			}
 			out.WriteString(" {")
 			depth := 1
 			for i < n && depth > 0 {

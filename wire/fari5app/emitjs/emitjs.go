@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitjs/internal/emitjsw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -117,70 +119,110 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 	return out, nil
 }
 
-var jsStrictKeywords = map[string]bool{
-	"arguments": true, "await": true, "break": true, "case": true, "catch": true,
-	"class": true, "const": true, "continue": true, "debugger": true, "default": true,
-	"delete": true, "do": true, "else": true, "enum": true, "eval": true,
-	"export": true, "extends": true, "false": true, "finally": true, "for": true,
-	"function": true, "if": true, "implements": true, "import": true, "in": true,
-	"instanceof": true, "interface": true, "let": true, "new": true, "null": true,
-	"package": true, "private": true, "protected": true, "public": true, "return": true,
-	"static": true, "super": true, "switch": true, "this": true, "throw": true,
-	"true": true, "try": true, "typeof": true, "var": true, "void": true,
-	"while": true, "with": true, "yield": true, "undefined": true, "NaN": true,
-	"Infinity": true, "globalThis": true, "Object": true, "Array": true, "Math": true,
-	"BigInt": true, "Number": true, "String": true, "Boolean": true, "Uint8Array": true,
-	"Error": true, "RegExp": true, "JSON": true, "FariRuntimeError": true,
-}
-
-func isValidJSIdent(name string) bool {
-	if name == "" || jsStrictKeywords[name] || strings.HasPrefix(name, "_fari") || strings.HasPrefix(name, "__fari") {
-		return false
-	}
+func checkJSUnicodeRunes(name string) bool {
 	for i, r := range name {
 		if i == 0 {
 			if r != '_' && r != '$' && !unicode.IsLetter(r) {
 				return false
 			}
-		} else {
-			if r != '_' && r != '$' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-				return false
-			}
+		} else if r != '_' && r != '$' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
 		}
 	}
 	return true
 }
 
+func isJSScopeBuiltin(name string) bool {
+	if len(name) == 0 || len(name) > 256 || !utf8.ValidString(name) {
+		return false
+	}
+	res, err := emitjsw5.TryIsJsScopeBuiltin(name)
+	return err == nil && res
+}
+
+func resolveJSOverflow(pol ir.OverflowPolicy) ir.OverflowPolicy {
+	if s, err := emitjsw5.TryResolveOverflow(string(pol)); err == nil {
+		return ir.OverflowPolicy(s)
+	}
+	if pol == "" {
+		return ir.OverflowChecked
+	}
+	return pol
+}
+
+func resolveJSRounding(exprRnd, typeRnd ir.RoundingMode) ir.RoundingMode {
+	if s, err := emitjsw5.TryResolveRounding(string(exprRnd), string(typeRnd)); err == nil {
+		return ir.RoundingMode(s)
+	}
+	if exprRnd != "" {
+		return exprRnd
+	}
+	if typeRnd != "" {
+		return typeRnd
+	}
+	return ir.RoundHalfEven
+}
+
+func resolveJSTimeUnit(u, fallback ir.TimeUnit) ir.TimeUnit {
+	if s, err := emitjsw5.TryResolveTimeUnit(string(u), string(fallback)); err == nil {
+		return ir.TimeUnit(s)
+	}
+	if u != "" {
+		return u
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return ir.TimeMS
+}
+
+func isValidJSIdent(name string) bool {
+	if name == "" || !utf8.ValidString(name) {
+		return false
+	}
+	if len(name) <= 256 {
+		st, err := emitjsw5.TryClassifyJsIdent(name)
+		if err == nil {
+			switch st.Tag {
+			case "IdentValid":
+				return true
+			case "IdentInvalid":
+				return false
+			case "IdentNeedsUnicode":
+				return checkJSUnicodeRunes(name)
+			}
+		}
+	}
+	// Checked fallback for valid UTF-8 identifiers > 256 bytes (no JS keyword exceeds 16 bytes).
+	if strings.HasPrefix(name, "_fari") || strings.HasPrefix(name, "__fari") {
+		return false
+	}
+	return checkJSUnicodeRunes(name)
+}
+
 func jsQuote(s string) string {
+	if len(s) <= 256 && utf8.ValidString(s) {
+		if res, err := emitjsw5.TryQuoteJsStr(s); err == nil && res.Ok {
+			return res.Val
+		}
+	}
 	var b strings.Builder
 	b.Grow(len(s) + 2)
 	b.WriteByte('"')
 	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
-		case '\u2028':
-			b.WriteString(`\u2028`)
-		case '\u2029':
-			b.WriteString(`\u2029`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(&b, `\u%04x`, r)
+		esc, err := emitjsw5.TryEscapeJsRune(uint32(r))
+		if err == nil {
+			if esc.Kind.Tag == "EscLiteral" {
+				b.WriteString(esc.Text)
 			} else {
 				b.WriteRune(r)
 			}
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			fmt.Fprintf(&b, `\u%04x`, r)
+		} else {
+			b.WriteRune(r)
 		}
 	}
 	b.WriteByte('"')
@@ -279,25 +321,19 @@ func (em *emitter) typeSchemaJSONNamed(t *ir.Type, declName string, seen map[str
 		seen[t.Name] = true
 		defer delete(seen, t.Name)
 	}
-	switch r.Kind {
-	case ir.TypeUnit, ir.TypeNever, ir.TypeBool, ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64,
-		ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
+	if isPrim, err := emitjsw5.TryJsIsPrimitiveSchemaKind(string(r.Kind)); err == nil && isPrim {
 		return fmt.Sprintf(`{"kind":%s}`, jsQuote(string(r.Kind)))
+	}
+	switch r.Kind {
 	case ir.TypeFixed:
-		rounding := r.Rounding
-		if rounding == "" {
-			rounding = ir.RoundHalfEven
-		}
+		rounding := resolveJSRounding(r.Rounding, "")
 		return fmt.Sprintf(`{"kind":"Fixed","scale":%d,"precision":%d,"rounding":%s}`, r.Scale, r.Precision, jsQuote(string(rounding)))
 	case ir.TypeFloat64:
 		pol := em.effectiveFloatPolicy(r)
 		return fmt.Sprintf(`{"kind":"Float64","nan":%s,"inf":%s,"rounding":%s}`,
 			jsQuote(string(pol.NaN)), jsQuote(string(pol.Inf)), jsQuote(string(pol.Rounding)))
 	case ir.TypeTimestamp, ir.TypeDuration:
-		unit := r.Unit
-		if unit == "" {
-			unit = ir.TimeMS
-		}
+		unit := resolveJSTimeUnit(r.Unit, "")
 		return fmt.Sprintf(`{"kind":%s,"unit":%s}`, jsQuote(string(r.Kind)), jsQuote(string(unit)))
 	case ir.TypeUtf8, ir.TypeBytes:
 		return fmt.Sprintf(`{"kind":%s,"min":%d,"max":%d}`, jsQuote(string(r.Kind)), r.Min, r.Max)
@@ -394,6 +430,11 @@ func (em *emitter) typeSchemaJSONNamed(t *ir.Type, declName string, seen map[str
 }
 
 func cleanIdent(s string) string {
+	if len(s) <= 256 && utf8.ValidString(s) {
+		if res, err := emitjsw5.TryCleanJsIdent(s); err == nil && res.Ok {
+			return res.Val
+		}
+	}
 	if s == "" {
 		return "v"
 	}
@@ -694,15 +735,19 @@ func exprAlwaysTransfersControl(e *ir.Expr) bool {
 	if e == nil {
 		return false
 	}
-	switch e.Kind {
-	case ir.ExprReturn, ir.ExprBreak, ir.ExprContinue, ir.ExprFoldBreak, ir.ExprFoldContinue:
+	cls, err := emitjsw5.TryJsCtrlExprKind(string(e.Kind))
+	if err != nil {
+		return false
+	}
+	switch cls {
+	case 1:
 		return true
-	case ir.ExprLet:
+	case 2:
 		if exprAlwaysTransfersControl(e.Value) {
 			return true
 		}
 		return e.Body != nil && exprAlwaysTransfersControl(e.Body)
-	case ir.ExprBlock:
+	case 3:
 		if stmtsAlwaysTransferControl(e.Stmts) {
 			return true
 		}
@@ -713,9 +758,9 @@ func exprAlwaysTransfersControl(e *ir.Expr) bool {
 			return exprAlwaysTransfersControl(e.Value)
 		}
 		return false
-	case ir.ExprIf:
+	case 4:
 		return e.Else != nil && exprAlwaysTransfersControl(e.Then) && exprAlwaysTransfersControl(e.Else)
-	case ir.ExprMatch:
+	case 5:
 		if len(e.Arms) == 0 {
 			return false
 		}
@@ -733,26 +778,24 @@ func stmtAlwaysTransfersControl(st *ir.Stmt) bool {
 	if st == nil {
 		return false
 	}
-	switch st.Kind {
-	case ir.StmtReturn, ir.StmtBreak, ir.StmtContinue:
+	cls, err := emitjsw5.TryJsCtrlStmtKind(string(st.Kind))
+	if err != nil {
+		return false
+	}
+	switch cls {
+	case 1:
 		return true
-	case ir.StmtExpr:
+	case 2:
 		e := st.Expr
 		if e == nil {
 			e = st.Value
 		}
 		return exprAlwaysTransfersControl(e)
-	case ir.StmtLet:
+	case 3:
 		return exprAlwaysTransfersControl(st.Value)
-	case ir.StmtAssign:
-		e := st.Expr
-		if e == nil {
-			e = st.Value
-		}
-		return exprAlwaysTransfersControl(e)
-	case ir.StmtIf:
+	case 4:
 		return len(st.Else) > 0 && stmtsAlwaysTransferControl(st.Then) && stmtsAlwaysTransferControl(st.Else)
-	case ir.StmtMatch:
+	case 5:
 		if len(st.Arms) == 0 {
 			return false
 		}

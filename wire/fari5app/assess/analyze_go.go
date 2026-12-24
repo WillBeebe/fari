@@ -1,12 +1,16 @@
 package assess
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/scanner"
 	"go/token"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/assess/internal/assessw5"
 )
 
 func analyzeGoFile(f *scannedRawFile) FileAssessment {
@@ -1092,260 +1096,63 @@ func collectContextCancelVars(root ast.Node, imports map[string]string) map[stri
 	return vars
 }
 
-func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan, bool) {
-	switch pkgPath {
-	case "os":
-		switch sel {
-		case "Getenv", "LookupEnv", "Setenv", "Unsetenv", "Environ", "Exit",
-			"Args", "Getpid", "Getppid", "Hostname", "Executable", "Stdin", "Stdout", "Stderr":
-			return BlockerSpan{
-				Tag: "host_process_exec", StartLine: start, EndLine: end,
-				Phase: PhaseNativeHost, NativeHost: true,
-				Detail: "os." + sel + " process/env responsibility",
-			}, true
-		default:
-			return BlockerSpan{
-				Tag: "host_fs_io", StartLine: start, EndLine: end,
-				Phase: PhaseNativeHost, NativeHost: true,
-				Detail: "os." + sel + " filesystem responsibility",
-			}, true
-		}
-	case "io/fs", "io/ioutil":
-		return BlockerSpan{
-			Tag: "host_fs_io", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "path/filepath":
-		switch sel {
-		case "Walk", "WalkDir", "Glob", "Abs", "EvalSymlinks":
-			return BlockerSpan{
-				Tag: "host_fs_io", StartLine: start, EndLine: end,
-				Phase: PhaseNativeHost, NativeHost: true,
-				Detail: "filepath." + sel,
-			}, true
-		default:
-			return BlockerSpan{}, false
-		}
-	case "path":
-		return BlockerSpan{}, false
-	case "os/exec", "syscall", "os/signal":
-		return BlockerSpan{
-			Tag: "host_process_exec", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "net", "net/rpc", "net/smtp", "net/http/httputil":
-		return BlockerSpan{
-			Tag: "host_net_http", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "net/http":
-		switch sel {
-		case "ListenAndServe", "ListenAndServeTLS", "Serve", "ServeTLS",
-			"Get", "Post", "PostForm", "Head", "NewRequest", "NewRequestWithContext",
-			"DefaultClient", "Client", "Server", "Transport", "SetCookie":
-			return BlockerSpan{
-				Tag: "host_net_http", StartLine: start, EndLine: end,
-				Phase: PhaseNativeHost, NativeHost: true,
-				Detail: "http." + sel + " listener/client responsibility",
-			}, true
-		default:
-			return BlockerSpan{
-				Tag: "p4_service_route", StartLine: start, EndLine: end,
-				Phase: PhaseP4, NativeHost: false,
-				Detail: "http." + sel + " route/handler modeling requires P4",
-			}, true
-		}
-	case "database/sql":
-		return BlockerSpan{
-			Tag: "host_db_sql", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: "database/sql." + sel,
-		}, true
-	case "time":
-		switch sel {
-		case "Now", "Since", "Until", "Sleep", "After", "AfterFunc", "Tick", "NewTimer", "NewTicker":
-			return BlockerSpan{
-				Tag: "host_clock_rng", StartLine: start, EndLine: end,
-				Phase: PhaseNativeHost, NativeHost: true,
-				Detail: "time." + sel + " live wall-clock/timer",
-			}, true
-		default:
-			return BlockerSpan{
-				Tag: "p1_time_units", StartLine: start, EndLine: end,
-				Phase: PhaseP1, NativeHost: false,
-				Detail: "time." + sel + " timestamp/duration units",
-			}, true
-		}
-	case "math/rand", "math/rand/v2":
-		return BlockerSpan{
-			Tag: "host_clock_rng", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "sync", "sync/atomic":
-		return BlockerSpan{
-			Tag: "host_mutex_unsafe", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "unsafe", "reflect", "C", "plugin", "runtime":
-		return BlockerSpan{
-			Tag: "host_mutex_unsafe", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "testing":
-		return BlockerSpan{
-			Tag: "host_test_harness", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: "testing." + sel,
-		}, true
-	case "strings":
-		switch sel {
-		case "Contains", "HasPrefix", "HasSuffix", "Fields":
-			return BlockerSpan{}, false
-		default:
-			return BlockerSpan{
-				Tag: "f5_0_string_ops", StartLine: start, EndLine: end,
-				Phase: PhaseP1, NativeHost: false,
-				Detail: "strings." + sel + " requires P1 string transforms",
-			}, true
-		}
-	case "strconv", "bytes", "unicode":
-		return BlockerSpan{
-			Tag: "f5_0_string_ops", StartLine: start, EndLine: end,
-			Phase: PhaseP1, NativeHost: false,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "regexp":
-		return BlockerSpan{
-			Tag: "f5_0_regex", StartLine: start, EndLine: end,
-			Phase: PhaseP1, NativeHost: false,
-			Detail: "regexp." + sel + " requires P1 bounded pattern matching",
-		}, true
-	case "math", "math/cmplx":
-		return BlockerSpan{
-			Tag: "f5_0_floats", StartLine: start, EndLine: end,
-			Phase: PhaseP1, NativeHost: false,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "sort", "slices", "maps", "container/heap", "container/list":
-		return BlockerSpan{
-			Tag: "f5_0_runtime_collections", StartLine: start, EndLine: end,
-			Phase: PhaseP1, NativeHost: false,
-			Detail: pkgPath + "." + sel + " requires P1 collection primitives",
-		}, true
-	case "encoding/json":
-		return BlockerSpan{
-			Tag: "p1_json_codec", StartLine: start, EndLine: end,
-			Phase: PhaseP1, NativeHost: false,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "flag":
-		return BlockerSpan{
-			Tag: "p4_codec_cli", StartLine: start, EndLine: end,
-			Phase: PhaseP4, NativeHost: false,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "errors", "cmp", "math/bits", "unicode/utf8":
-		return BlockerSpan{}, false
-	case "encoding/binary":
-		switch sel {
-		case "Read", "Write", "ReadVarint", "ReadUvarint":
-			return BlockerSpan{
-				Tag: "unknown_io_stream", StartLine: start, EndLine: end,
-				Phase: PhaseUnknown, Unknown: true,
-				Detail: pkgPath + "." + sel + " streaming/interface IO",
-			}, true
-		default:
-			return BlockerSpan{}, false
-		}
-	case "encoding/hex":
-		switch sel {
-		case "NewEncoder", "NewDecoder", "Dumper":
-			return BlockerSpan{
-				Tag: "unknown_io_stream", StartLine: start, EndLine: end,
-				Phase: PhaseUnknown, Unknown: true,
-				Detail: pkgPath + "." + sel + " streaming/interface IO",
-			}, true
-		default:
-			return BlockerSpan{}, false
-		}
-	case "fmt":
-		switch {
-		case strings.HasPrefix(sel, "Print"), strings.HasPrefix(sel, "Fprint"),
-			strings.HasPrefix(sel, "Scan"), strings.HasPrefix(sel, "Fscan"):
-			return BlockerSpan{
-				Tag: "host_fs_io", StartLine: start, EndLine: end,
-				Phase: PhaseNativeHost, NativeHost: true,
-				Detail: "fmt." + sel + " stdio/writer IO",
-			}, true
-		case sel == "Sprintf" || sel == "Errorf" || sel == "Sprint" || sel == "Sprintln":
-			return BlockerSpan{
-				Tag: "app_unsupported_variadic", StartLine: start, EndLine: end,
-				Phase: PhaseUnsupported, BlockedInApp: true,
-				Detail: "fmt." + sel + " variadic any formatting",
-			}, true
-		default:
-			return BlockerSpan{
-				Tag: "unknown_external_dep", StartLine: start, EndLine: end,
-				Phase: PhaseUnknown, Unknown: true,
-				Detail: "fmt." + sel + " unmodeled formatting/IO",
-			}, true
-		}
-	case "log", "log/slog":
-		return BlockerSpan{
-			Tag: "host_logging", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
-	case "io", "bufio":
-		return BlockerSpan{
-			Tag: "unknown_io_stream", StartLine: start, EndLine: end,
-			Phase: PhaseUnknown, Unknown: true,
-			Detail: pkgPath + "." + sel + " streaming/interface IO",
-		}, true
-	case "context":
-		switch sel {
-		case "WithTimeout", "WithDeadline", "WithCancel", "WithCancelCause":
-			return BlockerSpan{
-				Tag: "f5_0_effects_async", StartLine: start, EndLine: end,
-				Phase: PhaseP2, NativeHost: false,
-				Detail: "context." + sel + " cancellation/deadline requires P2/P3",
-			}, true
-		case "Context", "Background", "TODO":
-			return BlockerSpan{}, false
-		default:
-			return BlockerSpan{
-				Tag: "unknown_external_dep", StartLine: start, EndLine: end,
-				Phase: PhaseUnknown, Unknown: true,
-				Detail: "context." + sel + " dynamic context value/baggage",
-			}, true
-		}
-	}
+var goImportDetailTmpl = map[string][2]string{
+	"os_proc":      {"os.", " process/env responsibility"},
+	"os_fs":        {"os.", " filesystem responsibility"},
+	"filepath_sel": {"filepath.", ""},
+	"http_host":    {"http.", " listener/client responsibility"},
+	"http_p4":      {"http.", " route/handler modeling requires P4"},
+	"db_sql":       {"database/sql.", ""},
+	"time_host":    {"time.", " live wall-clock/timer"},
+	"time_p1":      {"time.", " timestamp/duration units"},
+	"testing_sel":  {"testing.", ""},
+	"strings_p1":   {"strings.", " requires P1 string transforms"},
+	"regexp_p1":    {"regexp.", " requires P1 bounded pattern matching"},
+	"fmt_io":       {"fmt.", " stdio/writer IO"},
+	"fmt_variadic": {"fmt.", " variadic any formatting"},
+	"fmt_unknown":  {"fmt.", " unmodeled formatting/IO"},
+	"ctx_p2":       {"context.", " cancellation/deadline requires P2/P3"},
+	"ctx_unknown":  {"context.", " dynamic context value/baggage"},
+}
 
-	if strings.HasPrefix(pkgPath, "crypto/") || pkgPath == "crypto" {
-		return BlockerSpan{
-			Tag: "host_crypto", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
+var goImportPkgSuffix = map[string]string{
+	"coll_p1":    " requires P1 collection primitives",
+	"io_stream":  " streaming/interface IO",
+	"unassessed": " unassessed external/stdlib dependency",
+}
+
+func classifyGoImportSelector(pkgPath, sel string, start, end int) (BlockerSpan, bool) {
+	if len(pkgPath) > 512 || !utf8.ValidString(pkgPath) {
+		if strings.HasPrefix(pkgPath, "crypto/") || pkgPath == "crypto" {
+			return BlockerSpan{Tag: "host_crypto", StartLine: start, EndLine: end, Phase: PhaseNativeHost, NativeHost: true, Detail: pkgPath + "." + sel}, true
+		}
+		if strings.Contains(pkgPath, "sqlite") || strings.Contains(pkgPath, "postgres") || strings.Contains(pkgPath, "pgx") || strings.Contains(pkgPath, "mysql") {
+			return BlockerSpan{Tag: "host_db_sql", StartLine: start, EndLine: end, Phase: PhaseNativeHost, NativeHost: true, Detail: pkgPath + "." + sel}, true
+		}
+		return BlockerSpan{Tag: "unknown_external_dep", StartLine: start, EndLine: end, Phase: PhaseUnknown, Unknown: true, Detail: pkgPath + "." + sel + " unassessed external/stdlib dependency"}, true
 	}
-	if strings.Contains(pkgPath, "sqlite") || strings.Contains(pkgPath, "postgres") ||
-		strings.Contains(pkgPath, "pgx") || strings.Contains(pkgPath, "mysql") {
-		return BlockerSpan{
-			Tag: "host_db_sql", StartLine: start, EndLine: end,
-			Phase: PhaseNativeHost, NativeHost: true,
-			Detail: pkgPath + "." + sel,
-		}, true
+	selArg := sel
+	if len(sel) > 256 || !utf8.ValidString(sel) {
+		if pkgPath == "fmt" && (strings.HasPrefix(sel, "Print") || strings.HasPrefix(sel, "Fprint") || strings.HasPrefix(sel, "Scan") || strings.HasPrefix(sel, "Fscan")) {
+			selArg = "Print"
+		} else {
+			selArg = "__oversized__"
+		}
+	}
+	out, err := assessw5.TryClassifyGoImportSelector(pkgPath, selArg)
+	if err != nil {
+		panic(fmt.Sprintf("assessw5.TryClassifyGoImportSelector: %v", err))
+	}
+	if !out.Matched {
+		return BlockerSpan{}, false
+	}
+	detail := pkgPath + "." + sel + goImportPkgSuffix[out.DetailKind]
+	if tmpl, ok := goImportDetailTmpl[out.DetailKind]; ok {
+		detail = tmpl[0] + sel + tmpl[1]
 	}
 	return BlockerSpan{
-		Tag: "unknown_external_dep", StartLine: start, EndLine: end,
-		Phase: PhaseUnknown, Unknown: true,
-		Detail: pkgPath + "." + sel + " unassessed external/stdlib dependency",
+		Tag: out.Tag, StartLine: start, EndLine: end, Phase: Phase(out.Phase),
+		NativeHost: out.NativeHost, BlockedInApp: out.BlockedInApp, Unknown: out.Unknown, Detail: detail,
 	}, true
 }
 

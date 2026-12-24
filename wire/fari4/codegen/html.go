@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/surface"
 )
@@ -428,21 +429,10 @@ func (e *htmlEmitter) intentFieldValue(ft spec.Type, raw any) string {
 }
 
 func htmlTagForIR(irTag string) string {
-	switch irTag {
-	case "checkbox":
-		return "input"
-	case "svg_rect":
-		return "rect"
-	case "svg_circle":
-		return "circle"
-	case "svg_line":
-		return "line"
-	case "svg_path":
-		return "path"
-	case "svg_text":
-		return "text"
-	case "svg_g":
-		return "g"
+	if w5ValidUTF8Cap(irTag, 128) {
+		if out, err := codegenw5.TryHtmlTagForIr(irTag); err == nil {
+			return out
+		}
 	}
 	return irTag
 }

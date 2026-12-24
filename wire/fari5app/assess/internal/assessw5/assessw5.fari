@@ -1,0 +1,888 @@
+fari 5
+
+export application assessw5
+
+profile
+    name "assessw5"
+    max_loop_steps 2000000
+    max_alloc_bytes 33554432
+    max_call_depth 64
+end
+
+export record LineSpan
+    start_line: Int64
+    end_line: Int64
+    lines: Int64
+end
+
+export record BlockerInput
+    start_line: Int64
+    end_line: Int64
+    native_host: Bool
+    blocked_in_app: Bool
+    unknown: Bool
+    phase: Utf8<0, 64>
+    tag: Utf8<0, 64>
+end
+
+export record DedupBlockersOut
+    fari50: Seq<LineSpan, 0, 4096>
+    app_profile: Seq<LineSpan, 0, 4096>
+    raw_lines: Int64
+end
+
+export record SymbolFinalizeOut
+    start_line: Int64
+    end_line: Int64
+    lines: Int64
+    raw_blocker_lines: Int64
+    dedup_blocked_fari50: Int64
+    dedup_blocked_app: Int64
+    overlap_deduped_fari50: Int64
+    overlap_deduped_app: Int64
+    fari50_status: Utf8<0, 32>
+    app_profile_status: Utf8<0, 32>
+    resolved_in_phase: Utf8<0, 64>
+    evidence_level: Utf8<0, 32>
+    fari50_spans: Seq<LineSpan, 0, 4096>
+    app_spans: Seq<LineSpan, 0, 4096>
+end
+
+export record FileLinePartitionIn
+    file_lines: Int64
+    is_prod_cat: Bool
+    has_mixed_split: Bool
+    authored_lines: Int64
+    authored_is_prod: Bool
+    f50_elig: Seq<LineSpan, 0, 4096>
+    app_elig: Seq<LineSpan, 0, 4096>
+    app_blocked: Seq<LineSpan, 0, 4096>
+    native_spans: Seq<LineSpan, 0, 4096>
+    unknown_spans: Seq<LineSpan, 0, 4096>
+end
+
+export record FileLinePartitionOut
+    fari50_eligible_lines: Int64
+    app_profile_eligible_lines: Int64
+    app_profile_blocked_lines: Int64
+    native_host_lines: Int64
+    unknown_lines: Int64
+    non_symbol_lines: Int64
+end
+
+export record DigestCheckOut
+    ok: Bool
+    normalized: Utf8<0, 64>
+end
+
+export record EvidenceRefreshOut
+    file_level: Utf8<0, 32>
+    sym_levels: Seq<Utf8<0, 32>, 0, 4096>
+end
+
+export record ImportClassOut
+    matched: Bool
+    tag: Utf8<0, 64>
+    phase: Utf8<0, 64>
+    native_host: Bool
+    blocked_in_app: Bool
+    unknown: Bool
+    detail_kind: Utf8<0, 32>
+end
+
+record BlockerScanAcc
+    raw_app: Int64
+    max_phase: Utf8<0, 64>
+    has_host: Bool
+    has_unk: Bool
+    has_blk: Bool
+end
+
+record StatusQuad
+    f50_st: Utf8<0, 32>
+    app_st: Utf8<0, 32>
+    res_phase: Utf8<0, 64>
+    ev_lvl: Utf8<0, 32>
+end
+
+record MinEvPair
+    min_r: Int64
+    min_l: Utf8<0, 32>
+end
+
+export pure fn evidence_rank(level: Utf8<0, 64>) -> Int64
+    match level
+        "candidate" -> 1i64
+        "compiles" -> 2i64
+        "replay-equivalent" -> 3i64
+        "live-replacement" -> 4i64
+        _ -> 0i64
+    end
+end
+
+export pure fn is_valid_evidence_level(level: Utf8<0, 64>) -> Bool
+    evidence_rank(level) > 0i64
+end
+
+export pure fn phase_rank(phase: Utf8<0, 64>) -> Int64
+    match phase
+        "baseline" -> 0i64
+        "P1" -> 1i64
+        "P2" -> 2i64
+        "P3" -> 3i64
+        "P4" -> 4i64
+        "P5" -> 5i64
+        "P6" -> 6i64
+        "P7" -> 7i64
+        "unsupported" -> 8i64
+        "unknown" -> 9i64
+        _ -> 10i64
+    end
+end
+
+pure fn has_sha256_prefix_fold(s: Utf8<0, 256>) -> Bool
+    if s.byte_len() < 7u64 then
+        false
+    else
+        let b0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+        let b1: UInt8 = s.byte_at(1u64).unwrap_or(0u8)
+        let b2: UInt8 = s.byte_at(2u64).unwrap_or(0u8)
+        let b3: UInt8 = s.byte_at(3u64).unwrap_or(0u8)
+        let b4: UInt8 = s.byte_at(4u64).unwrap_or(0u8)
+        let b5: UInt8 = s.byte_at(5u64).unwrap_or(0u8)
+        let b6: UInt8 = s.byte_at(6u64).unwrap_or(0u8)
+        let ok0: Bool = b0 == 115u8 || b0 == 83u8
+        let ok1: Bool = b1 == 104u8 || b1 == 72u8
+        let ok2: Bool = b2 == 97u8 || b2 == 65u8
+        ok0 && ok1 && ok2 && b3 == 50u8 && b4 == 53u8 && b5 == 54u8 && b6 == 58u8
+    end
+end
+
+pure fn check_digest_body(s: Utf8<0, 256>) -> DigestCheckOut
+    if s.byte_len() != 64u64 then
+        DigestCheckOut { ok: false, normalized: "" }
+    else
+        let dec: Result<Bytes<0, 32>, Unit> = hex_decode(s)
+        match dec
+            Err(_) -> DigestCheckOut { ok: false, normalized: "" }
+            Ok(bs) -> check_digest_bytes(bs)
+        end
+    end
+end
+
+pure fn check_digest_bytes(bs: Bytes<0, 32>) -> DigestCheckOut
+    if bs.len() != 32u64 then
+        DigestCheckOut { ok: false, normalized: "" }
+    else
+        let nonzero: Bool = repeat max_iters 33 with i: UInt64 = 0u64, nz: Bool = false
+            if i >= 32u64 then
+                break nz
+            end
+            let b: UInt8 = bs.at(i).unwrap_or(0u8)
+            continue(i + 1u64, nz || b != 0u8)
+        end
+        if !nonzero then
+            DigestCheckOut { ok: false, normalized: "" }
+        else
+            let norm: Utf8<0, 64> = bs.hex_encode()
+            DigestCheckOut { ok: true, normalized: norm }
+        end
+    end
+end
+
+export pure fn normalize_sha256_digest(raw: Utf8<0, 256>) -> DigestCheckOut
+    let s0: Utf8<0, 256> = raw.trim()
+    if has_sha256_prefix_fold(s0) then
+        let sl: Result<Utf8<0, 256>, Unit> = str_byte_slice(s0, 7u64, s0.byte_len())
+        match sl
+            Ok(v) -> check_digest_body(v.trim())
+            Err(_) -> DigestCheckOut { ok: false, normalized: "" }
+        end
+    else
+        check_digest_body(s0)
+    end
+end
+
+pure fn merge_sorted_spans(sorted: Seq<LineSpan, 0, 4096>) -> Result<Seq<LineSpan, 0, 4096>, Unit>
+    let m: UInt64 = sorted.len()
+    if m == 0u64 then
+        Ok(sorted)
+    else
+        let first: LineSpan = sorted.get(0u64).unwrap_or(LineSpan { start_line: 1i64, end_line: 1i64, lines: 1i64 })
+        repeat max_iters 4097 with i: UInt64 = 1u64, cur_s: Int64 = first.start_line, cur_e: Int64 = first.end_line, out: Seq<LineSpan, 0, 4096> = [; cap 4096]
+            if i >= m then
+                let fin: LineSpan = LineSpan { start_line: cur_s, end_line: cur_e, lines: cur_e - cur_s + 1i64 }
+                let pushed_fin: Result<Seq<LineSpan, 0, 4096>, Unit> = out.append(fin)
+                break pushed_fin
+            end
+            let nxt: LineSpan = sorted.get(i).unwrap_or(LineSpan { start_line: cur_s, end_line: cur_e, lines: 0i64 })
+            if nxt.start_line <= cur_e then
+                let new_e: Int64 = if nxt.end_line > cur_e then nxt.end_line else cur_e end
+                continue(i + 1u64, cur_s, new_e, out)
+            end
+            let done_item: LineSpan = LineSpan { start_line: cur_s, end_line: cur_e, lines: cur_e - cur_s + 1i64 }
+            let pushed: Result<Seq<LineSpan, 0, 4096>, Unit> = out.append(done_item)
+            let push_ok: Bool = match pushed
+                Ok(_) -> true
+                Err(_) -> false
+            end
+            if !push_ok then
+                break Err(())
+            end
+            let next_out: Seq<LineSpan, 0, 4096> = match pushed
+                Ok(v) -> v
+                Err(_) -> out
+            end
+            continue(i + 1u64, nxt.start_line, nxt.end_line, next_out)
+        end
+    end
+end
+
+export pure fn merge_spans(spans: Seq<LineSpan, 0, 4096>) -> Result<Seq<LineSpan, 0, 4096>, Unit>
+    let n: UInt64 = spans.len()
+    let norm_res: Result<Seq<LineSpan, 0, 4096>, Unit> = repeat max_iters 4097 with i: UInt64 = 0u64, acc: Seq<LineSpan, 0, 4096> = [; cap 4096]
+        if i >= n then
+            break Ok(acc)
+        end
+        let s: LineSpan = spans.get(i).unwrap_or(LineSpan { start_line: 0i64, end_line: 0i64, lines: 0i64 })
+        if s.start_line <= 0i64 && s.end_line <= 0i64 then
+            continue(i + 1u64, acc)
+        end
+        let st: Int64 = if s.start_line <= 0i64 then 1i64 else s.start_line end
+        let en: Int64 = if s.end_line < st then st else s.end_line end
+        let item: LineSpan = LineSpan { start_line: st, end_line: en, lines: en - st + 1i64 }
+        let pushed: Result<Seq<LineSpan, 0, 4096>, Unit> = acc.append(item)
+        let push_ok: Bool = match pushed
+            Ok(_) -> true
+            Err(_) -> false
+        end
+        if !push_ok then
+            break Err(())
+        end
+        let next: Seq<LineSpan, 0, 4096> = match pushed
+            Ok(v) -> v
+            Err(_) -> acc
+        end
+        continue(i + 1u64, next)
+    end
+    match norm_res
+        Err(_) -> Err(())
+        Ok(norm) -> merge_sorted_spans(seq_sort(norm))
+    end
+end
+
+pure fn sum_merged_spans(merged: Seq<LineSpan, 0, 4096>) -> Int64
+    let n: UInt64 = merged.len()
+    repeat max_iters 4097 with i: UInt64 = 0u64, total: Int64 = 0i64
+        if i >= n then
+            break total
+        end
+        let s: LineSpan = merged.get(i).unwrap_or(LineSpan { start_line: 0i64, end_line: 0i64, lines: 0i64 })
+        continue(i + 1u64, total + s.lines)
+    end
+end
+
+export pure fn count_span_lines(spans: Seq<LineSpan, 0, 4096>) -> Result<Int64, Unit>
+    match merge_spans(spans)
+        Err(_) -> Err(())
+        Ok(merged) -> Ok(sum_merged_spans(merged))
+    end
+end
+
+pure fn append_spans(dst: Seq<LineSpan, 0, 4096>, src: Seq<LineSpan, 0, 4096>) -> Result<Seq<LineSpan, 0, 4096>, Unit>
+    let n: UInt64 = src.len()
+    repeat max_iters 4097 with i: UInt64 = 0u64, acc: Seq<LineSpan, 0, 4096> = dst
+        if i >= n then
+            break Ok(acc)
+        end
+        let item: LineSpan = src.get(i).unwrap_or(LineSpan { start_line: 0i64, end_line: 0i64, lines: 0i64 })
+        let pushed: Result<Seq<LineSpan, 0, 4096>, Unit> = acc.append(item)
+        let push_ok: Bool = match pushed
+            Ok(_) -> true
+            Err(_) -> false
+        end
+        if !push_ok then
+            break Err(())
+        end
+        let next: Seq<LineSpan, 0, 4096> = match pushed
+            Ok(v) -> v
+            Err(_) -> acc
+        end
+        continue(i + 1u64, next)
+    end
+end
+
+pure fn merge_dedup_pair(col: DedupBlockersOut) -> Result<DedupBlockersOut, Unit>
+    let m_f50_res: Result<Seq<LineSpan, 0, 4096>, Unit> = merge_spans(col.fari50)
+    match m_f50_res
+        Err(_) -> Err(())
+        Ok(m_f50) -> merge_dedup_second(m_f50, col.app_profile, col.raw_lines)
+    end
+end
+
+pure fn merge_dedup_second(m_f50: Seq<LineSpan, 0, 4096>, raw_app: Seq<LineSpan, 0, 4096>, raw_lines: Int64) -> Result<DedupBlockersOut, Unit>
+    match merge_spans(raw_app)
+        Err(_) -> Err(())
+        Ok(m_app) -> Ok(DedupBlockersOut { fari50: m_f50, app_profile: m_app, raw_lines: raw_lines })
+    end
+end
+
+export pure fn deduplicate_blockers(blockers: Seq<BlockerInput, 0, 4096>, min_line: Int64, max_line: Int64) -> Result<DedupBlockersOut, Unit>
+    let n: UInt64 = blockers.len()
+    if n == 0u64 then
+        Ok(DedupBlockersOut { fari50: [; cap 4096], app_profile: [; cap 4096], raw_lines: 0i64 })
+    else
+        let collected: Result<DedupBlockersOut, Unit> = repeat max_iters 4097 with i: UInt64 = 0u64, f50: Seq<LineSpan, 0, 4096> = [; cap 4096], app: Seq<LineSpan, 0, 4096> = [; cap 4096], raw_lines: Int64 = 0i64
+            if i >= n then
+                break Ok(DedupBlockersOut { fari50: f50, app_profile: app, raw_lines: raw_lines })
+            end
+            let b: BlockerInput = blockers.get(i).unwrap_or(BlockerInput { start_line: 0i64, end_line: 0i64, native_host: false, blocked_in_app: false, unknown: false, phase: "", tag: "" })
+            let st0: Int64 = if min_line > 0i64 && b.start_line < min_line then min_line else b.start_line end
+            let en0: Int64 = if max_line > 0i64 && b.end_line > max_line then max_line else b.end_line end
+            let st: Int64 = if st0 <= 0i64 then 1i64 else st0 end
+            let en: Int64 = if en0 < st then st else en0 end
+            let sp: LineSpan = LineSpan { start_line: st, end_line: en, lines: en - st + 1i64 }
+            let is_app_blocked: Bool = b.native_host || b.phase.eq("native_host") || b.blocked_in_app || b.unknown || b.phase.eq("unsupported") || b.phase.eq("unknown")
+            let next_f50_res: Result<Seq<LineSpan, 0, 4096>, Unit> = f50.append(sp)
+            let next_app_res: Result<Seq<LineSpan, 0, 4096>, Unit> = if is_app_blocked then app.append(sp) else Ok(app) end
+            let ok_f50: Bool = match next_f50_res
+                Ok(_) -> true
+                Err(_) -> false
+            end
+            let ok_app: Bool = match next_app_res
+                Ok(_) -> true
+                Err(_) -> false
+            end
+            if !ok_f50 || !ok_app then
+                break Err(())
+            end
+            let next_f50: Seq<LineSpan, 0, 4096> = match next_f50_res
+                Ok(v) -> v
+                Err(_) -> f50
+            end
+            let next_app: Seq<LineSpan, 0, 4096> = match next_app_res
+                Ok(v) -> v
+                Err(_) -> app
+            end
+            continue(i + 1u64, next_f50, next_app, raw_lines + sp.lines)
+        end
+        match collected
+            Err(_) -> Err(())
+            Ok(col) -> merge_dedup_pair(col)
+        end
+    end
+end
+
+pure fn finalize_symbol_with_dedup(st: Int64, en: Int64, category: Utf8<0, 64>, blockers: Seq<BlockerInput, 0, 4096>, dedup: DedupBlockersOut) -> SymbolFinalizeOut
+    let sym_lines: Int64 = en - st + 1i64
+    let n: UInt64 = blockers.len()
+    let scan: BlockerScanAcc = repeat max_iters 4097 with i: UInt64 = 0u64, raw_app: Int64 = 0i64, max_phase: Utf8<0, 64> = "baseline", has_host: Bool = false, has_unk: Bool = false, has_blk: Bool = false
+        if i >= n then
+            break BlockerScanAcc { raw_app: raw_app, max_phase: max_phase, has_host: has_host, has_unk: has_unk, has_blk: has_blk }
+        end
+        let b: BlockerInput = blockers.get(i).unwrap_or(BlockerInput { start_line: 0i64, end_line: 0i64, native_host: false, blocked_in_app: false, unknown: false, phase: "", tag: "" })
+        let is_host: Bool = b.native_host || b.phase.eq("native_host")
+        let is_unk: Bool = b.unknown || b.phase.eq("unknown")
+        let is_blk: Bool = b.blocked_in_app || b.phase.eq("unsupported")
+        let nh: Bool = has_host || is_host
+        let nu: Bool = has_unk || (!is_host && is_unk)
+        let nb: Bool = has_blk || (!is_host && !is_unk && is_blk)
+        let next_phase: Utf8<0, 64> = if !is_host && !is_unk && !is_blk && phase_rank(b.phase) > phase_rank(max_phase) then b.phase else max_phase end
+        let add_app: Int64 = if is_host || is_unk || is_blk then
+            let bs: Int64 = if b.start_line < st then st else b.start_line end
+            let be: Int64 = if b.end_line > en then en else b.end_line end
+            if be >= bs then be - bs + 1i64 else 0i64 end
+        else
+            0i64
+        end
+        continue(i + 1u64, raw_app + add_app, next_phase, nh, nu, nb)
+    end
+    let dedup_f50: Int64 = sum_merged_spans(dedup.fari50)
+    let dedup_app: Int64 = sum_merged_spans(dedup.app_profile)
+    let ov_f50: Int64 = dedup.raw_lines - dedup_f50
+    let ov_app: Int64 = if scan.raw_app >= dedup_app then scan.raw_app - dedup_app else 0i64 end
+    let is_gen: Bool = category.eq("fari_generated") || category.eq("other_generated_or_vendor")
+    let is_test: Bool = category.eq("handwritten_code_test")
+    let sq: StatusQuad = if is_gen then
+        StatusQuad { f50_st: "generated", app_st: "generated", res_phase: "", ev_lvl: "" }
+    else
+        if is_test then
+            StatusQuad { f50_st: "test", app_st: "test", res_phase: "", ev_lvl: "" }
+        else
+            if scan.has_host then
+                StatusQuad { f50_st: "native_host", app_st: "native_host", res_phase: "native_host", ev_lvl: "" }
+            else
+                if scan.has_unk then
+                    StatusQuad { f50_st: "unknown", app_st: "unknown", res_phase: "unknown", ev_lvl: "" }
+                else
+                    if scan.has_blk then
+                        StatusQuad { f50_st: "blocked", app_st: "blocked", res_phase: "unsupported", ev_lvl: "" }
+                    else
+                        if n == 0u64 then
+                            StatusQuad { f50_st: "eligible", app_st: "eligible", res_phase: "baseline", ev_lvl: "candidate" }
+                        else
+                            StatusQuad { f50_st: "blocked", app_st: "eligible", res_phase: scan.max_phase, ev_lvl: "candidate" }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    SymbolFinalizeOut {
+        start_line: st,
+        end_line: en,
+        lines: sym_lines,
+        raw_blocker_lines: dedup.raw_lines,
+        dedup_blocked_fari50: dedup_f50,
+        dedup_blocked_app: dedup_app,
+        overlap_deduped_fari50: ov_f50,
+        overlap_deduped_app: ov_app,
+        fari50_status: sq.f50_st,
+        app_profile_status: sq.app_st,
+        resolved_in_phase: sq.res_phase,
+        evidence_level: sq.ev_lvl,
+        fari50_spans: dedup.fari50,
+        app_spans: dedup.app_profile,
+    }
+end
+
+export pure fn finalize_symbol(start_line: Int64, end_line: Int64, category: Utf8<0, 64>, blockers: Seq<BlockerInput, 0, 4096>) -> Result<SymbolFinalizeOut, Unit>
+    let st: Int64 = if start_line <= 0i64 then 1i64 else start_line end
+    let en: Int64 = if end_line < st then st else end_line end
+    match deduplicate_blockers(blockers, st, en)
+        Err(_) -> Err(())
+        Ok(dedup) -> Ok(finalize_symbol_with_dedup(st, en, category, blockers, dedup))
+    end
+end
+
+pure fn clamp_nonneg(v: Int64, max_v: Int64) -> Int64
+    if v < 0i64 then
+        0i64
+    else
+        if v > max_v then max_v else v end
+    end
+end
+
+pure fn union_merged(a: Seq<LineSpan, 0, 4096>, b: Seq<LineSpan, 0, 4096>) -> Result<Seq<LineSpan, 0, 4096>, Unit>
+    match append_spans(a, b)
+        Err(_) -> Err(())
+        Ok(comb) -> merge_spans(comb)
+    end
+end
+
+pure fn finish_partition(in: FileLinePartitionIn, nat_raw: Int64, unk_raw: Int64, blk_raw: Int64, app_raw: Int64, f50_raw: Int64) -> FileLinePartitionOut
+    let fl: Int64 = in.file_lines
+    let elig_f50: Int64 = clamp_nonneg(f50_raw, fl)
+    let elig_app: Int64 = clamp_nonneg(app_raw, fl)
+    let blk_lines: Int64 = clamp_nonneg(blk_raw, fl)
+    let nat_lines: Int64 = clamp_nonneg(nat_raw, fl)
+    let unk_lines: Int64 = clamp_nonneg(unk_raw, fl)
+    let covered0: Int64 = elig_app + blk_lines + nat_lines + unk_lines
+    let covered: Int64 = if covered0 > fl then fl else covered0 end
+    let non_sym: Int64 = if in.has_mixed_split then
+        if in.authored_is_prod && in.authored_lines > covered then in.authored_lines - covered else 0i64 end
+    else
+        if in.is_prod_cat then fl - covered else 0i64 end
+    end
+    FileLinePartitionOut {
+        fari50_eligible_lines: elig_f50,
+        app_profile_eligible_lines: elig_app,
+        app_profile_blocked_lines: blk_lines,
+        native_host_lines: nat_lines,
+        unknown_lines: unk_lines,
+        non_symbol_lines: non_sym,
+    }
+end
+
+pure fn partition_step4(in: FileLinePartitionIn, m_blk_all: Seq<LineSpan, 0, 4096>, nat_raw: Int64, unk_raw: Int64, blk_raw: Int64, blk_all_lines: Int64, app_raw: Int64) -> Result<FileLinePartitionOut, Unit>
+    match union_merged(m_blk_all, in.f50_elig)
+        Err(_) -> Err(())
+        Ok(m_f50_all) -> Ok(finish_partition(in, nat_raw, unk_raw, blk_raw, app_raw, sum_merged_spans(m_f50_all) - blk_all_lines))
+    end
+end
+
+pure fn partition_step3(in: FileLinePartitionIn, m_blk_all: Seq<LineSpan, 0, 4096>, nat_raw: Int64, unk_raw: Int64, blk_raw: Int64, blk_all_lines: Int64) -> Result<FileLinePartitionOut, Unit>
+    match union_merged(m_blk_all, in.app_elig)
+        Err(_) -> Err(())
+        Ok(m_app_all) -> partition_step4(in, m_blk_all, nat_raw, unk_raw, blk_raw, blk_all_lines, sum_merged_spans(m_app_all) - nat_raw - unk_raw - blk_raw)
+    end
+end
+
+pure fn partition_step2(in: FileLinePartitionIn, m_nat_unk: Seq<LineSpan, 0, 4096>, nat_raw: Int64, unk_raw: Int64) -> Result<FileLinePartitionOut, Unit>
+    match union_merged(m_nat_unk, in.app_blocked)
+        Err(_) -> Err(())
+        Ok(m_blk_all) -> partition_step3(in, m_blk_all, nat_raw, unk_raw, sum_merged_spans(m_blk_all) - nat_raw - unk_raw, sum_merged_spans(m_blk_all))
+    end
+end
+
+pure fn partition_step1(in: FileLinePartitionIn, m_nat: Seq<LineSpan, 0, 4096>, nat_raw: Int64) -> Result<FileLinePartitionOut, Unit>
+    match union_merged(m_nat, in.unknown_spans)
+        Err(_) -> Err(())
+        Ok(m_nat_unk) -> partition_step2(in, m_nat_unk, nat_raw, sum_merged_spans(m_nat_unk) - nat_raw)
+    end
+end
+
+export pure fn partition_file_lines(in: FileLinePartitionIn) -> Result<FileLinePartitionOut, Unit>
+    match merge_spans(in.native_spans)
+        Err(_) -> Err(())
+        Ok(m_nat) -> partition_step1(in, m_nat, sum_merged_spans(m_nat))
+    end
+end
+
+export pure fn refresh_prod_evidence(sym_statuses: Seq<Utf8<0, 32>, 0, 4096>, sym_levels: Seq<Utf8<0, 32>, 0, 4096>) -> Result<EvidenceRefreshOut, Unit>
+    let n: UInt64 = sym_statuses.len()
+    repeat max_iters 4097 with i: UInt64 = 0u64, best_rank: Int64 = 0i64, best_lvl: Utf8<0, 32> = "", out: Seq<Utf8<0, 32>, 0, 4096> = [; cap 4096]
+        if i >= n then
+            break Ok(EvidenceRefreshOut { file_level: best_lvl, sym_levels: out })
+        end
+        let st: Utf8<0, 32> = sym_statuses.get(i).unwrap_or("")
+        let lv: Utf8<0, 32> = sym_levels.get(i).unwrap_or("")
+        let next_lv: Utf8<0, 32> = if st.eq("eligible") then
+            if lv.eq("") then "candidate" else lv end
+        else
+            ""
+        end
+        let r: Int64 = if st.eq("eligible") then evidence_rank(next_lv) else 0i64 end
+        let next_best_rank: Int64 = if r > best_rank then r else best_rank end
+        let next_best_lvl: Utf8<0, 32> = if r > best_rank then next_lv else best_lvl end
+        let pushed: Result<Seq<Utf8<0, 32>, 0, 4096>, Unit> = out.append(next_lv)
+        let push_ok: Bool = match pushed
+            Ok(_) -> true
+            Err(_) -> false
+        end
+        if !push_ok then
+            break Err(())
+        end
+        let next_out: Seq<Utf8<0, 32>, 0, 4096> = match pushed
+            Ok(v) -> v
+            Err(_) -> out
+        end
+        continue(i + 1u64, next_best_rank, next_best_lvl, next_out)
+    end
+end
+
+export pure fn refresh_fari_evidence(current_file_level: Utf8<0, 32>, sym_levels: Seq<Utf8<0, 32>, 0, 4096>) -> Utf8<0, 32>
+    let n: UInt64 = sym_levels.len()
+    if n == 0u64 then
+        current_file_level
+    else
+        let mp: MinEvPair = repeat max_iters 4097 with i: UInt64 = 0u64, min_r: Int64 = 4i64, min_l: Utf8<0, 32> = "live-replacement"
+            if i >= n then
+                break MinEvPair { min_r: min_r, min_l: min_l }
+            end
+            let lv: Utf8<0, 32> = sym_levels.get(i).unwrap_or("")
+            let r: Int64 = evidence_rank(lv)
+            let next_r: Int64 = if r < min_r then r else min_r end
+            let next_l: Utf8<0, 32> = if r < min_r then lv else min_l end
+            continue(i + 1u64, next_r, next_l)
+        end
+        if mp.min_r > evidence_rank(current_file_level) then mp.min_l else current_file_level end
+    end
+end
+
+pure fn no_match() -> ImportClassOut
+    ImportClassOut { matched: false, tag: "", phase: "", native_host: false, blocked_in_app: false, unknown: false, detail_kind: "" }
+end
+
+pure fn host_match(tag: Utf8<0, 64>, dk: Utf8<0, 32>) -> ImportClassOut
+    ImportClassOut { matched: true, tag: tag, phase: "native_host", native_host: true, blocked_in_app: false, unknown: false, detail_kind: dk }
+end
+
+pure fn phase_match(tag: Utf8<0, 64>, phase: Utf8<0, 64>, dk: Utf8<0, 32>) -> ImportClassOut
+    ImportClassOut { matched: true, tag: tag, phase: phase, native_host: false, blocked_in_app: false, unknown: false, detail_kind: dk }
+end
+
+pure fn unk_match(tag: Utf8<0, 64>, dk: Utf8<0, 32>) -> ImportClassOut
+    ImportClassOut { matched: true, tag: tag, phase: "unknown", native_host: false, blocked_in_app: false, unknown: true, detail_kind: dk }
+end
+
+pure fn app_blk_match(tag: Utf8<0, 64>, dk: Utf8<0, 32>) -> ImportClassOut
+    ImportClassOut { matched: true, tag: tag, phase: "unsupported", native_host: false, blocked_in_app: true, unknown: false, detail_kind: dk }
+end
+
+pure fn classify_go_os(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "Getenv" -> host_match("host_process_exec", "os_proc")
+        "LookupEnv" -> host_match("host_process_exec", "os_proc")
+        "Setenv" -> host_match("host_process_exec", "os_proc")
+        "Unsetenv" -> host_match("host_process_exec", "os_proc")
+        "Environ" -> host_match("host_process_exec", "os_proc")
+        "Exit" -> host_match("host_process_exec", "os_proc")
+        "Args" -> host_match("host_process_exec", "os_proc")
+        "Getpid" -> host_match("host_process_exec", "os_proc")
+        "Getppid" -> host_match("host_process_exec", "os_proc")
+        "Hostname" -> host_match("host_process_exec", "os_proc")
+        "Executable" -> host_match("host_process_exec", "os_proc")
+        "Stdin" -> host_match("host_process_exec", "os_proc")
+        "Stdout" -> host_match("host_process_exec", "os_proc")
+        "Stderr" -> host_match("host_process_exec", "os_proc")
+        _ -> host_match("host_fs_io", "os_fs")
+    end
+end
+
+pure fn classify_go_filepath(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "Walk" -> host_match("host_fs_io", "filepath_sel")
+        "WalkDir" -> host_match("host_fs_io", "filepath_sel")
+        "Glob" -> host_match("host_fs_io", "filepath_sel")
+        "Abs" -> host_match("host_fs_io", "filepath_sel")
+        "EvalSymlinks" -> host_match("host_fs_io", "filepath_sel")
+        _ -> no_match()
+    end
+end
+
+pure fn classify_go_http(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "ListenAndServe" -> host_match("host_net_http", "http_host")
+        "ListenAndServeTLS" -> host_match("host_net_http", "http_host")
+        "Serve" -> host_match("host_net_http", "http_host")
+        "ServeTLS" -> host_match("host_net_http", "http_host")
+        "Get" -> host_match("host_net_http", "http_host")
+        "Post" -> host_match("host_net_http", "http_host")
+        "PostForm" -> host_match("host_net_http", "http_host")
+        "Head" -> host_match("host_net_http", "http_host")
+        "NewRequest" -> host_match("host_net_http", "http_host")
+        "NewRequestWithContext" -> host_match("host_net_http", "http_host")
+        "DefaultClient" -> host_match("host_net_http", "http_host")
+        "Client" -> host_match("host_net_http", "http_host")
+        "Server" -> host_match("host_net_http", "http_host")
+        "Transport" -> host_match("host_net_http", "http_host")
+        "SetCookie" -> host_match("host_net_http", "http_host")
+        _ -> phase_match("p4_service_route", "P4", "http_p4")
+    end
+end
+
+pure fn classify_go_time(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "Now" -> host_match("host_clock_rng", "time_host")
+        "Since" -> host_match("host_clock_rng", "time_host")
+        "Until" -> host_match("host_clock_rng", "time_host")
+        "Sleep" -> host_match("host_clock_rng", "time_host")
+        "After" -> host_match("host_clock_rng", "time_host")
+        "AfterFunc" -> host_match("host_clock_rng", "time_host")
+        "Tick" -> host_match("host_clock_rng", "time_host")
+        "NewTimer" -> host_match("host_clock_rng", "time_host")
+        "NewTicker" -> host_match("host_clock_rng", "time_host")
+        _ -> phase_match("p1_time_units", "P1", "time_p1")
+    end
+end
+
+pure fn classify_go_strings(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "Contains" -> no_match()
+        "HasPrefix" -> no_match()
+        "HasSuffix" -> no_match()
+        "Fields" -> no_match()
+        _ -> phase_match("f5_0_string_ops", "P1", "strings_p1")
+    end
+end
+
+pure fn classify_go_binary(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "Read" -> unk_match("unknown_io_stream", "io_stream")
+        "Write" -> unk_match("unknown_io_stream", "io_stream")
+        "ReadVarint" -> unk_match("unknown_io_stream", "io_stream")
+        "ReadUvarint" -> unk_match("unknown_io_stream", "io_stream")
+        _ -> no_match()
+    end
+end
+
+pure fn classify_go_hex(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "NewEncoder" -> unk_match("unknown_io_stream", "io_stream")
+        "NewDecoder" -> unk_match("unknown_io_stream", "io_stream")
+        "Dumper" -> unk_match("unknown_io_stream", "io_stream")
+        _ -> no_match()
+    end
+end
+
+pure fn classify_go_fmt(sel: Utf8<0, 256>) -> ImportClassOut
+    if sel.starts_with("Print") || sel.starts_with("Fprint") || sel.starts_with("Scan") || sel.starts_with("Fscan") then
+        host_match("host_fs_io", "fmt_io")
+    else
+        match sel
+            "Sprintf" -> app_blk_match("app_unsupported_variadic", "fmt_variadic")
+            "Errorf" -> app_blk_match("app_unsupported_variadic", "fmt_variadic")
+            "Sprint" -> app_blk_match("app_unsupported_variadic", "fmt_variadic")
+            "Sprintln" -> app_blk_match("app_unsupported_variadic", "fmt_variadic")
+            _ -> unk_match("unknown_external_dep", "fmt_unknown")
+        end
+    end
+end
+
+pure fn classify_go_context(sel: Utf8<0, 256>) -> ImportClassOut
+    match sel
+        "WithTimeout" -> phase_match("f5_0_effects_async", "P2", "ctx_p2")
+        "WithDeadline" -> phase_match("f5_0_effects_async", "P2", "ctx_p2")
+        "WithCancel" -> phase_match("f5_0_effects_async", "P2", "ctx_p2")
+        "WithCancelCause" -> phase_match("f5_0_effects_async", "P2", "ctx_p2")
+        "Context" -> no_match()
+        "Background" -> no_match()
+        "TODO" -> no_match()
+        _ -> unk_match("unknown_external_dep", "ctx_unknown")
+    end
+end
+
+pure fn classify_go_fallback_pkg(pkg_path: Utf8<0, 512>) -> ImportClassOut
+    if pkg_path.starts_with("crypto/") || pkg_path.eq("crypto") then
+        host_match("host_crypto", "pkg_dot_sel")
+    else
+        if pkg_path.contains("sqlite") || pkg_path.contains("postgres") || pkg_path.contains("pgx") || pkg_path.contains("mysql") then
+            host_match("host_db_sql", "pkg_dot_sel")
+        else
+            unk_match("unknown_external_dep", "unassessed")
+        end
+    end
+end
+
+export pure fn classify_go_import_selector(pkg_path: Utf8<0, 512>, sel: Utf8<0, 256>) -> ImportClassOut
+    match pkg_path
+        "os" -> classify_go_os(sel)
+        "io/fs" -> host_match("host_fs_io", "pkg_dot_sel")
+        "io/ioutil" -> host_match("host_fs_io", "pkg_dot_sel")
+        "path/filepath" -> classify_go_filepath(sel)
+        "path" -> no_match()
+        "os/exec" -> host_match("host_process_exec", "pkg_dot_sel")
+        "syscall" -> host_match("host_process_exec", "pkg_dot_sel")
+        "os/signal" -> host_match("host_process_exec", "pkg_dot_sel")
+        "net" -> host_match("host_net_http", "pkg_dot_sel")
+        "net/rpc" -> host_match("host_net_http", "pkg_dot_sel")
+        "net/smtp" -> host_match("host_net_http", "pkg_dot_sel")
+        "net/http/httputil" -> host_match("host_net_http", "pkg_dot_sel")
+        "net/http" -> classify_go_http(sel)
+        "database/sql" -> host_match("host_db_sql", "db_sql")
+        "time" -> classify_go_time(sel)
+        "math/rand" -> host_match("host_clock_rng", "pkg_dot_sel")
+        "math/rand/v2" -> host_match("host_clock_rng", "pkg_dot_sel")
+        "sync" -> host_match("host_mutex_unsafe", "pkg_dot_sel")
+        "sync/atomic" -> host_match("host_mutex_unsafe", "pkg_dot_sel")
+        "unsafe" -> host_match("host_mutex_unsafe", "pkg_dot_sel")
+        "reflect" -> host_match("host_mutex_unsafe", "pkg_dot_sel")
+        "C" -> host_match("host_mutex_unsafe", "pkg_dot_sel")
+        "plugin" -> host_match("host_mutex_unsafe", "pkg_dot_sel")
+        "runtime" -> host_match("host_mutex_unsafe", "pkg_dot_sel")
+        "testing" -> host_match("host_test_harness", "testing_sel")
+        "strings" -> classify_go_strings(sel)
+        "strconv" -> phase_match("f5_0_string_ops", "P1", "pkg_dot_sel")
+        "bytes" -> phase_match("f5_0_string_ops", "P1", "pkg_dot_sel")
+        "unicode" -> phase_match("f5_0_string_ops", "P1", "pkg_dot_sel")
+        "regexp" -> phase_match("f5_0_regex", "P1", "regexp_p1")
+        "math" -> phase_match("f5_0_floats", "P1", "pkg_dot_sel")
+        "math/cmplx" -> phase_match("f5_0_floats", "P1", "pkg_dot_sel")
+        "sort" -> phase_match("f5_0_runtime_collections", "P1", "coll_p1")
+        "slices" -> phase_match("f5_0_runtime_collections", "P1", "coll_p1")
+        "maps" -> phase_match("f5_0_runtime_collections", "P1", "coll_p1")
+        "container/heap" -> phase_match("f5_0_runtime_collections", "P1", "coll_p1")
+        "container/list" -> phase_match("f5_0_runtime_collections", "P1", "coll_p1")
+        "encoding/json" -> phase_match("p1_json_codec", "P1", "pkg_dot_sel")
+        "flag" -> phase_match("p4_codec_cli", "P4", "pkg_dot_sel")
+        "errors" -> no_match()
+        "cmp" -> no_match()
+        "math/bits" -> no_match()
+        "unicode/utf8" -> no_match()
+        "encoding/binary" -> classify_go_binary(sel)
+        "encoding/hex" -> classify_go_hex(sel)
+        "fmt" -> classify_go_fmt(sel)
+        "log" -> host_match("host_logging", "pkg_dot_sel")
+        "log/slog" -> host_match("host_logging", "pkg_dot_sel")
+        "io" -> unk_match("unknown_io_stream", "io_stream")
+        "bufio" -> unk_match("unknown_io_stream", "io_stream")
+        "context" -> classify_go_context(sel)
+        _ -> classify_go_fallback_pkg(pkg_path)
+    end
+end
+
+pure fn classify_js_root(root: Utf8<0, 512>, is_node: Bool) -> ImportClassOut
+    match root
+        "assert" -> app_blk_match("app_unsupported_exceptions", "js_assert")
+        "crypto" -> host_match("host_crypto", "js_crypto")
+        "fs" -> host_match("host_fs_io", "js_fs")
+        "net" -> host_match("host_net_http", "js_net")
+        "dgram" -> host_match("host_net_http", "js_net")
+        "tls" -> host_match("host_net_http", "js_net")
+        "http" -> host_match("host_net_http", "js_net")
+        "https" -> host_match("host_net_http", "js_net")
+        "http2" -> host_match("host_net_http", "js_net")
+        "dns" -> host_match("host_net_http", "js_net")
+        "os" -> host_match("host_process_exec", "js_proc")
+        "child_process" -> host_match("host_process_exec", "js_proc")
+        "cluster" -> host_match("host_process_exec", "js_proc")
+        "worker_threads" -> host_match("host_process_exec", "js_proc")
+        "process" -> host_match("host_process_exec", "js_proc")
+        "test" -> if is_node then host_match("host_test_harness", "js_test") else unk_match("unknown_external_dep", "js_pkg_unknown") end
+        _ -> if is_node then unk_match("unknown_external_dep", "js_node_unknown") else unk_match("unknown_external_dep", "js_pkg_unknown") end
+    end
+end
+
+pure fn classify_js_core(core: Utf8<0, 512>, is_node: Bool) -> Result<ImportClassOut, Unit>
+    let clen: UInt64 = core.byte_len()
+    let slash_pos: UInt64 = repeat max_iters 513 with i: UInt64 = 0u64
+        if i >= clen then
+            break clen
+        end
+        if core.byte_at(i).unwrap_or(0u8) == 47u8 then
+            break i
+        end
+        continue(i + 1u64)
+    end
+    let root_res: Result<Utf8<0, 512>, Unit> = str_byte_slice(core, 0u64, slash_pos)
+    match root_res
+        Err(_) -> Err(())
+        Ok(root) -> Ok(classify_js_root(root, is_node))
+    end
+end
+
+export pure fn classify_js_imported_package(pkg: Utf8<0, 512>) -> Result<ImportClassOut, Unit>
+    if pkg.byte_len() == 0u64 || pkg.starts_with("./") || pkg.starts_with("../") || pkg.eq("react") || pkg.eq("preact") || pkg.eq("lit") then
+        Ok(no_match())
+    else
+        let is_node: Bool = pkg.starts_with("node:")
+        if is_node then
+            let core_res: Result<Utf8<0, 512>, Unit> = str_byte_slice(pkg, 5u64, pkg.byte_len())
+            match core_res
+                Err(_) -> Err(())
+                Ok(core) -> classify_js_core(core, true)
+            end
+        else
+            classify_js_core(pkg, false)
+        end
+    end
+end
+
+export pure fn is_ident_char(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 36u8
+end
+
+export pure fn has_ident_suffix(line: Utf8<0, 4096>, ident: Utf8<0, 256>, suffix: UInt8) -> Bool
+    let id_len: UInt64 = ident.byte_len()
+    let ln_len: UInt64 = line.byte_len()
+    if id_len == 0u64 || ln_len <= id_len then
+        false
+    else
+        let max_pos: UInt64 = ln_len - id_len
+        let first_b: UInt8 = ident.byte_at(0u64).unwrap_or(0u8)
+        repeat max_iters 4097 with pos: UInt64 = 0u64
+            if pos >= max_pos then
+                break false
+            end
+            let left_ok: Bool = pos == 0u64 || !is_ident_char(line.byte_at(pos - 1u64).unwrap_or(0u8))
+            let matched: Bool = if left_ok && line.byte_at(pos).unwrap_or(0u8) == first_b && line.byte_at(pos + id_len).unwrap_or(0u8) == suffix then
+                repeat max_iters 257 with j: UInt64 = 1u64
+                    if j >= id_len then
+                        break true
+                    end
+                    if line.byte_at(pos + j).unwrap_or(0u8) != ident.byte_at(j).unwrap_or(0u8) then
+                        break false
+                    end
+                    continue(j + 1u64)
+                end
+            else
+                false
+            end
+            if matched then
+                break true
+            end
+            continue(pos + 1u64)
+        end
+    end
+end

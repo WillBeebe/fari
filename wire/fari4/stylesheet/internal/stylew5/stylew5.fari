@@ -1,0 +1,65 @@
+fari 5
+
+export application stylew5
+
+profile
+    name "stylew5"
+    max_loop_steps 65536
+    max_alloc_bytes 1048576
+    max_call_depth 32
+end
+
+pure fn hex_nibble(b: UInt8) -> Int64
+    if b >= 48u8 && b <= 57u8 then (b - 48u8) as Int64 else if b >= 97u8 && b <= 102u8 then ((b - 97u8) as Int64) + 10i64 else if b >= 65u8 && b <= 70u8 then ((b - 65u8) as Int64) + 10i64 else -1i64 end end end
+end
+
+pure fn parse_hex_u32(s: Utf8<0, 8>) -> Int64
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 10 with i: UInt64 = 0u64, acc: Int64 = 0i64
+        if i >= n then
+            break acc
+        end
+        let d: Int64 = hex_nibble(s.byte_at(i).unwrap_or(0u8))
+        if d < 0i64 then
+            break -1i64
+        end
+        let ni: UInt64 = i + 1u64
+        let nacc: Int64 = (acc * 16i64) + d
+        continue(ni, nacc)
+    end
+end
+
+export pure fn parse_hex_escape(s: Utf8<0, 8>) -> Int64
+    let code: Int64 = parse_hex_u32(s)
+    if code < 32i64 || code == 127i64 || (code >= 55296i64 && code <= 57343i64) || code > 1114111i64 then
+        -1i64
+    else
+        code
+    end
+end
+
+export pure fn parse_hex_color(h: Utf8<0, 8>) -> Int64
+    let n: UInt64 = h.byte_len()
+    if n != 3u64 && n != 4u64 && n != 6u64 && n != 8u64 then
+        -1i64
+    else
+        let v: Int64 = parse_hex_u32(h)
+        if v < 0i64 then
+            -1i64
+        else
+            if n == 6u64 then
+                (1i64 << 32i64) | (v << 8i64) | 255i64
+            else if n == 8u64 then
+                (1i64 << 32i64) | v
+            else if n == 3u64 then
+                (v << 4i64) | 15i64
+            else
+                v
+            end end end
+        end
+    end
+end
+
+export pure fn is_css_wide_keyword(lower: Utf8<0, 32>) -> Bool
+    lower.eq("none") || lower.eq("initial") || lower.eq("inherit") || lower.eq("unset") || lower.eq("revert") || lower.eq("revert-layer")
+end

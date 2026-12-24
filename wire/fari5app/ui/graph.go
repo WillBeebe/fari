@@ -3,8 +3,10 @@ package ui
 import (
 	"fmt"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/uiw5"
 )
 
 // GraphNodeInput describes one logical node for deterministic DAG/graph layout.
@@ -36,14 +38,18 @@ type GraphLayoutOptions struct {
 
 // DefaultGraphLayoutOptions returns deterministic default graph geometry.
 func DefaultGraphLayoutOptions() GraphLayoutOptions {
+	d, err := uiw5.TryDefaultGraphLayoutOpts()
+	if err != nil {
+		return GraphLayoutOptions{NodeWidth: 168, NodeHeight: 52, ColGap: 64, RowGap: 24, Padding: 24, MaxElements: 2048, MaxOps: 4096}
+	}
 	return GraphLayoutOptions{
-		NodeWidth:   168,
-		NodeHeight:  52,
-		ColGap:      64,
-		RowGap:      24,
-		Padding:     24,
-		MaxElements: 2048,
-		MaxOps:      4096,
+		NodeWidth:   int(d.NodeWidth),
+		NodeHeight:  int(d.NodeHeight),
+		ColGap:      int(d.ColGap),
+		RowGap:      int(d.RowGap),
+		Padding:     int(d.Padding),
+		MaxElements: int(d.MaxElements),
+		MaxOps:      int(d.MaxOps),
 	}
 }
 
@@ -112,26 +118,26 @@ type GraphLayout struct {
 // LayoutGraph computes a deterministic layered DAG layout using pure integer
 // arithmetic so Go SSR and JavaScript produce identical coordinates and draw ops.
 func LayoutGraph(nodes []GraphNodeInput, edges []GraphEdgeInput, opts GraphLayoutOptions) (*GraphLayout, error) {
-	if opts.NodeWidth <= 0 {
-		opts.NodeWidth = 168
+	normOpts, err := uiw5.TryNormalizeGraphLayoutOpts(uiw5.GraphLayoutOpts{
+		NodeWidth:   int64(opts.NodeWidth),
+		NodeHeight:  int64(opts.NodeHeight),
+		ColGap:      int64(opts.ColGap),
+		RowGap:      int64(opts.RowGap),
+		Padding:     int64(opts.Padding),
+		MaxElements: int64(opts.MaxElements),
+		MaxOps:      int64(opts.MaxOps),
+	})
+	if err != nil {
+		return nil, ir.NewDiag(ir.ErrBound, ir.Span{}, "graph layout options invalid: %v", err)
 	}
-	if opts.NodeHeight <= 0 {
-		opts.NodeHeight = 52
-	}
-	if opts.ColGap <= 0 {
-		opts.ColGap = 64
-	}
-	if opts.RowGap <= 0 {
-		opts.RowGap = 24
-	}
-	if opts.Padding <= 0 {
-		opts.Padding = 24
-	}
-	if opts.MaxElements <= 0 {
-		opts.MaxElements = 2048
-	}
-	if opts.MaxOps <= 0 {
-		opts.MaxOps = 4096
+	opts = GraphLayoutOptions{
+		NodeWidth:   int(normOpts.NodeWidth),
+		NodeHeight:  int(normOpts.NodeHeight),
+		ColGap:      int(normOpts.ColGap),
+		RowGap:      int(normOpts.RowGap),
+		Padding:     int(normOpts.Padding),
+		MaxElements: int(normOpts.MaxElements),
+		MaxOps:      int(normOpts.MaxOps),
 	}
 	if len(nodes) > MaxGraphNodes {
 		return nil, ir.NewDiag(ir.ErrBound, ir.Span{}, "graph node count %d exceeds limit %d", len(nodes), MaxGraphNodes)
@@ -155,12 +161,12 @@ func LayoutGraph(nodes []GraphNodeInput, edges []GraphEdgeInput, opts GraphLayou
 	}
 	sort.Strings(ids)
 
-	// Filter edges to known nodes and sort deterministically by (From, To, Label).
-	adj := make(map[string][]string, len(ids))
-	inDeg := make(map[string]int, len(ids))
-	for _, id := range ids {
-		inDeg[id] = 0
+	idxByID := make(map[string]uint32, len(ids))
+	for i, id := range ids {
+		idxByID[id] = uint32(i)
 	}
+
+	// Filter edges to known nodes and sort deterministically by (From, To, Label).
 	cleanEdges := make([]GraphEdgeInput, 0, len(edges))
 	for _, e := range edges {
 		if _, ok1 := nodeMap[e.From]; !ok1 {
@@ -180,130 +186,58 @@ func LayoutGraph(nodes []GraphNodeInput, edges []GraphEdgeInput, opts GraphLayou
 		}
 		return cleanEdges[i].Label < cleanEdges[j].Label
 	})
-	for _, e := range cleanEdges {
-		adj[e.From] = append(adj[e.From], e.To)
-		inDeg[e.To]++
+
+	edgePairs := make([]uiw5.GraphEdgeIdx, len(cleanEdges))
+	for i, e := range cleanEdges {
+		edgePairs[i] = uiw5.GraphEdgeIdx{FromIdx: idxByID[e.From], ToIdx: idxByID[e.To]}
 	}
 
-	// Kahn's topological sort with deterministic lexicographical ready queue + longest-path layering.
-	layer := make(map[string]int, len(ids))
-	ready := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if inDeg[id] == 0 {
-			ready = append(ready, id)
-		}
-	}
-	processed := 0
-	for len(ready) > 0 {
-		// Ready is kept sorted lexicographically for determinism.
-		curr := ready[0]
-		ready = ready[1:]
-		processed++
-		for _, nxt := range adj[curr] {
-			if layer[curr]+1 > layer[nxt] {
-				layer[nxt] = layer[curr] + 1
-			}
-			inDeg[nxt]--
-			if inDeg[nxt] == 0 {
-				ready = insertSorted(ready, nxt)
-			}
-		}
+	core, err := uiw5.TryLayoutGraphCore(uint32(len(ids)), edgePairs, normOpts)
+	if err != nil || !core.Ok {
+		return nil, ir.NewDiag(ir.ErrBound, ir.Span{}, "graph layout core failed (err=%v)", err)
 	}
 
-	cycleFound := processed < len(ids)
-	if cycleFound {
-		// Assign deterministic fallback layers to cycle members without infinite loops.
-		maxL := 0
-		for _, l := range layer {
-			if l > maxL {
-				maxL = l
-			}
-		}
-		for _, id := range ids {
-			if inDeg[id] > 0 {
-				layer[id] = maxL + 1
-			}
+	width := int(core.Width)
+	height := int(core.Height)
+	placedNodes := make([]PlacedNode, len(core.Nodes))
+	for i, pn := range core.Nodes {
+		in := nodeMap[ids[pn.NodeIdx]]
+		placedNodes[i] = PlacedNode{
+			ID:          in.ID,
+			Label:       in.Label,
+			Status:      in.Status,
+			Provisional: in.Provisional,
+			Progress:    in.Progress,
+			Layer:       int(pn.Layer),
+			Row:         int(pn.Row),
+			X:           int(pn.X),
+			Y:           int(pn.Y),
+			Width:       int(pn.Width),
+			Height:      int(pn.Height),
 		}
 	}
 
-	// Group nodes by layer (already sorted by ID).
-	maxLayer := 0
-	byLayer := make(map[int][]string)
-	for _, id := range ids {
-		l := layer[id]
-		if l > maxLayer {
-			maxLayer = l
-		}
-		byLayer[l] = append(byLayer[l], id)
-	}
-
-	maxRows := 0
-	for l := 0; l <= maxLayer; l++ {
-		if len(byLayer[l]) > maxRows {
-			maxRows = len(byLayer[l])
-		}
-	}
-	if maxRows == 0 {
-		maxRows = 1
-	}
-
-	numCols := maxLayer + 1
-	if len(ids) == 0 {
-		numCols = 1
-	}
-	width := opts.Padding*2 + numCols*opts.NodeWidth + (numCols-1)*opts.ColGap
-	height := opts.Padding*2 + maxRows*opts.NodeHeight + (maxRows-1)*opts.RowGap
-
-	placedByID := make(map[string]PlacedNode, len(ids))
-	placedNodes := make([]PlacedNode, 0, len(ids))
-	for l := 0; l <= maxLayer; l++ {
-		col := byLayer[l]
-		for rowIdx, id := range col {
-			in := nodeMap[id]
-			x := opts.Padding + l*(opts.NodeWidth+opts.ColGap)
-			y := opts.Padding + rowIdx*(opts.NodeHeight+opts.RowGap)
-			pn := PlacedNode{
-				ID:          in.ID,
-				Label:       in.Label,
-				Status:      in.Status,
-				Provisional: in.Provisional,
-				Progress:    in.Progress,
-				Layer:       l,
-				Row:         rowIdx,
-				X:           x,
-				Y:           y,
-				Width:       opts.NodeWidth,
-				Height:      opts.NodeHeight,
-			}
-			placedByID[id] = pn
-			placedNodes = append(placedNodes, pn)
-		}
-	}
-
-	placedEdges := make([]PlacedEdge, 0, len(cleanEdges))
-	for _, e := range cleanEdges {
-		src := placedByID[e.From]
-		dst := placedByID[e.To]
-		x1 := src.X + src.Width
-		y1 := src.Y + src.Height/2
-		x2 := dst.X
-		y2 := dst.Y + dst.Height/2
-		midX := (x1 + x2) / 2
-		pe := PlacedEdge{
+	placedEdges := make([]PlacedEdge, len(core.Edges))
+	for i, pe := range core.Edges {
+		e := cleanEdges[i]
+		x1, y1 := int(pe.X1), int(pe.Y1)
+		cx1, cy1 := int(pe.Cx1), int(pe.Cy1)
+		cx2, cy2 := int(pe.Cx2), int(pe.Cy2)
+		x2, y2 := int(pe.X2), int(pe.Y2)
+		placedEdges[i] = PlacedEdge{
 			From:  e.From,
 			To:    e.To,
 			Label: e.Label,
 			X1:    x1,
 			Y1:    y1,
-			CX1:   midX,
-			CY1:   y1,
-			CX2:   midX,
-			CY2:   y2,
+			CX1:   cx1,
+			CY1:   cy1,
+			CX2:   cx2,
+			CY2:   cy2,
 			X2:    x2,
 			Y2:    y2,
-			PathD: fmt.Sprintf("M %d %d C %d %d %d %d %d %d", x1, y1, midX, y1, midX, y2, x2, y2),
+			PathD: fmt.Sprintf("M %d %d C %d %d %d %d %d %d", x1, y1, cx1, cy1, cx2, cy2, x2, y2),
 		}
-		placedEdges = append(placedEdges, pe)
 	}
 
 	// Build bounded Canvas2D draw op plan matching SVG geometry.
@@ -359,32 +293,19 @@ func LayoutGraph(nodes []GraphNodeInput, edges []GraphEdgeInput, opts GraphLayou
 		Nodes:      placedNodes,
 		Edges:      placedEdges,
 		CanvasOps:  ops,
-		CycleFound: cycleFound,
+		CycleFound: core.CycleFound,
 	}, nil
 }
 
 func graphStatusColors(status string, provisional bool) (fill, stroke string) {
+	if len(status) <= 32 && utf8.ValidString(status) {
+		c, err := uiw5.TryGraphStatusColors(status, provisional)
+		if err == nil {
+			return c.Fill, c.Stroke
+		}
+	}
 	if provisional {
 		return "#3b2f10", "#f59e0b"
 	}
-	switch status {
-	case "completed":
-		return "#0f2e24", "#10b981"
-	case "running":
-		return "#172554", "#3b82f6"
-	case "failed":
-		return "#3b1116", "#ef4444"
-	case "cancelled":
-		return "#1e293b", "#94a3b8"
-	default:
-		return "#1e293b", "#475569"
-	}
-}
-
-func insertSorted(list []string, item string) []string {
-	idx := sort.SearchStrings(list, item)
-	list = append(list, "")
-	copy(list[idx+1:], list[idx:])
-	list[idx] = item
-	return list
+	return "#1e293b", "#475569"
 }

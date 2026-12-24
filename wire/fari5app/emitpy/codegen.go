@@ -278,10 +278,7 @@ type fnScope struct {
 }
 
 func newFnScope(em *emitter, buf *bytes.Buffer, retType *ir.Type) *fnScope {
-	used := make(map[string]int, len(pyModuleReserved)+16)
-	for k := range pyModuleReserved {
-		used[k] = 1
-	}
+	used := make(map[string]int, 16)
 	if em != nil && em.prog != nil {
 		for _, fn := range em.prog.Functions {
 			used[fn.Name] = 1
@@ -329,9 +326,12 @@ func (sc *fnScope) bindVar(fariName string, typ *ir.Type) string {
 	if !isValidPyIdent(base) {
 		base = "_v_" + cleanIdent(fariName)
 	}
+	if _, exists := sc.usedPy[base]; !exists && isPyModuleReserved(base) {
+		sc.usedPy[base] = 1
+	}
 	pyName := base
 	for {
-		if _, taken := sc.usedPy[pyName]; !taken && isValidPyIdent(pyName) {
+		if _, taken := sc.usedPy[pyName]; !taken && isValidPyTopIdent(pyName) {
 			break
 		}
 		sc.usedPy[base]++

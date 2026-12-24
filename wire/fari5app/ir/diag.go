@@ -37,56 +37,7 @@ const (
 
 // DiagPrecedence returns deterministic causal ordering for diagnostics.
 func DiagPrecedence(code DiagCode) int {
-	switch code {
-	case ErrSyntax:
-		return 0
-	case ErrKind:
-		return 1
-	case ErrType:
-		return 2
-	case ErrInfer:
-		return 3
-	case ErrBound:
-		return 4
-	case ErrUnit:
-		return 5
-	case ErrSize:
-		return 6
-	case ErrFloat:
-		return 7
-	case ErrCover:
-		return 8
-	case ErrShadow:
-		return 9
-	case ErrRecur:
-		return 10
-	case ErrUse:
-		return 11
-	case ErrEscape:
-		return 12
-	case ErrScope:
-		return 13
-	case ErrSerializable:
-		return 14
-	case ErrEffect:
-		return 15
-	case ErrAuth:
-		return 16
-	case ErrRetry:
-		return 17
-	case ErrProtocol:
-		return 18
-	case ErrBudget:
-		return 19
-	case ErrLimit:
-		return 20
-	case ErrProof:
-		return 21
-	case ErrTarget:
-		return 22
-	default:
-		return 999
-	}
+	return w5DiagPrecedence(code)
 }
 
 // RelatedSpan attaches a secondary source location and note to a Diag.
@@ -216,26 +167,7 @@ func (dl DiagList) HasCode(code DiagCode) bool {
 }
 
 func diagLess(a, b *Diag) bool {
-	if a == nil || b == nil {
-		return a != nil && b == nil
-	}
-	pa, pb := DiagPrecedence(a.Code), DiagPrecedence(b.Code)
-	if pa != pb {
-		return pa < pb
-	}
-	if a.Span.File != b.Span.File {
-		return a.Span.File < b.Span.File
-	}
-	if a.Span.Start.Offset != b.Span.Start.Offset {
-		return a.Span.Start.Offset < b.Span.Start.Offset
-	}
-	if a.Span.End.Offset != b.Span.End.Offset {
-		return a.Span.End.Offset < b.Span.End.Offset
-	}
-	if a.Target != b.Target {
-		return a.Target < b.Target
-	}
-	return a.Message < b.Message
+	return w5DiagLess(a, b)
 }
 
 // Sort orders and deduplicates diagnostics deterministically.

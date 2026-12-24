@@ -7,24 +7,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
-const vlqAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-var vlqDecodeTable = func() [128]int8 {
-	var t [128]int8
-	for i := range t {
-		t[i] = -1
-	}
-	for i := 0; i < len(vlqAlphabet); i++ {
-		t[vlqAlphabet[i]] = int8(i)
-	}
-	return t
-}()
-
-// SourceMapping describes one decoded or recorded mapping segment between
-// generated 0-based (GenLine, GenCol) coordinates and a Fari source spec.Span.
 type SourceMapping struct {
 	GenLine int
 	GenCol  int
@@ -294,6 +280,14 @@ func (b *SourceMapBuilder) BuildJSON(lineOffset int) []byte {
 
 // encodeVLQ encodes a signed integer as Base64 VLQ per the Source Map v3 specification.
 func encodeVLQ(b *strings.Builder, v int) {
+	if v >= -(1<<62)+1 && v <= (1<<62)-1 {
+		res, err := codegenw5.TryVlqEncode(int64(v))
+		if err == nil && res.Ok {
+			b.Write(res.Out)
+			return
+		}
+	}
+	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 	var vlq uint64
 	if v < 0 {
 		vlq = uint64((-v)<<1) | 1
@@ -306,7 +300,7 @@ func encodeVLQ(b *strings.Builder, v int) {
 		if vlq > 0 {
 			digit |= 32
 		}
-		b.WriteByte(vlqAlphabet[digit])
+		b.WriteByte(b64[digit])
 		if vlq == 0 {
 			break
 		}
@@ -315,35 +309,32 @@ func encodeVLQ(b *strings.Builder, v int) {
 
 // decodeVLQ decodes one Base64 VLQ integer from s starting at pos.
 func decodeVLQ(s string, pos int) (int, int, error) {
-	var result uint64
-	var shift uint
-	for {
-		if pos >= len(s) {
-			return 0, pos, fmt.Errorf("truncated VLQ sequence at offset %d", pos)
-		}
-		ch := s[pos]
-		pos++
-		if ch >= 128 || vlqDecodeTable[ch] < 0 {
-			return 0, pos, fmt.Errorf("invalid base64 VLQ character %q at offset %d", ch, pos-1)
-		}
-		digit := uint64(vlqDecodeTable[ch])
-		cont := (digit & 32) != 0
-		digit &= 31
-		if shift >= 64 {
-			return 0, pos, fmt.Errorf("VLQ integer overflow at offset %d", pos-1)
-		}
-		result |= digit << shift
-		shift += 5
-		if !cont {
-			break
+	if pos >= len(s) {
+		return 0, pos, fmt.Errorf("truncated VLQ sequence at offset %d", pos)
+	}
+	end := pos + 32
+	if end > len(s) {
+		end = len(s)
+	}
+	res, err := codegenw5.TryVlqDecodeOne([]byte(s[pos:end]), 0)
+	if err != nil {
+		return 0, pos, err
+	}
+	if !res.Ok {
+		errPos := pos + int(res.ErrPos)
+		nextPos := pos + int(res.NextPos)
+		switch res.ErrKind {
+		case 1:
+			return 0, errPos, fmt.Errorf("truncated VLQ sequence at offset %d", errPos)
+		case 2:
+			return 0, nextPos, fmt.Errorf("invalid base64 VLQ character %q at offset %d", res.ErrByte, errPos)
+		case 3:
+			return 0, nextPos, fmt.Errorf("VLQ integer overflow at offset %d", errPos)
+		default:
+			return 0, nextPos, fmt.Errorf("VLQ decode error %d at offset %d", res.ErrKind, errPos)
 		}
 	}
-	neg := (result & 1) == 1
-	mag := int(result >> 1)
-	if neg {
-		return -mag, pos, nil
-	}
-	return mag, pos, nil
+	return int(res.Val), pos + int(res.NextPos), nil
 }
 
 // DecodeMappings parses the Base64 VLQ mappings string back into 0-based generated

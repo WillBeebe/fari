@@ -6,8 +6,10 @@ import (
 	"regexp/syntax"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitjs/internal/emitjsw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -90,20 +92,19 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 			outMin, outMax = okRT.Min, okRT.Max
 		}
 	}
-	switch e.StringOp {
-	case ir.StrByteLen:
-		return sc.fitLen(fmt.Sprintf("_fariStrByteLen(%s)", tgt), targetType)
-	case ir.StrScalarLen:
-		return sc.fitLen(fmt.Sprintf("_fariStrScalarLen(%s)", tgt), targetType)
-	case ir.StrByteAt:
-		return fmt.Sprintf("_fariStrByteAt(%s, %s, %s, %s)", tgt, argAt(1), jsQuote(outMode), errVal)
-	case ir.StrScalarAt:
-		return fmt.Sprintf("_fariStrScalarAt(%s, %s, %s, %s)", tgt, argAt(1), jsQuote(outMode), errVal)
-	case ir.StrByteSlice:
-		return fmt.Sprintf("_fariStrByteSlice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, jsQuote(outMode), errVal)
-	case ir.StrScalarSlice:
-		return fmt.Sprintf("_fariStrScalarSlice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, jsQuote(outMode), errVal)
-	case ir.StrSplit:
+	plan, err := emitjsw5.TryPlanJsStringOp(string(e.StringOp))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "string op %q is not supported by JS ESM", e.StringOp).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	}
+	switch plan.Action.Tag {
+	case "StrOpFitLen":
+		return sc.fitLen(fmt.Sprintf("%s(%s)", plan.Helper, tgt), targetType)
+	case "StrOpAt":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, tgt, argAt(1), jsQuote(outMode), errVal)
+	case "StrOpSlice":
+		return fmt.Sprintf("%s(%s, %s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), argAt(2), outMin, outMax, jsQuote(outMode), errVal)
+	case "StrOpSplit":
 		var elMax uint64
 		if okRT != nil && okRT.Kind == ir.TypeSeq && okRT.Elem != nil {
 			if el := sc.em.resolveType(okRT.Elem); el != nil {
@@ -113,24 +114,18 @@ func (sc *fnScope) emitStringOp(e *ir.Expr, targetType *ir.Type) string {
 		if e.Capacity > 0 && (outMax == 0 || e.Capacity < outMax) {
 			outMax = e.Capacity
 		}
-		return fmt.Sprintf("_fariStrSplit(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMax, elMax, jsQuote(outMode), errVal)
-	case ir.StrJoin:
-		return fmt.Sprintf("_fariStrJoin(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, jsQuote(outMode), errVal)
-	case ir.StrContains:
-		return fmt.Sprintf("%s.includes(%s)", tgt, argAt(1))
-	case ir.StrStartsWith:
-		return fmt.Sprintf("%s.startsWith(%s)", tgt, argAt(1))
-	case ir.StrEndsWith:
-		return fmt.Sprintf("%s.endsWith(%s)", tgt, argAt(1))
-	case ir.StrTrim:
-		return fmt.Sprintf("_fariStrTrim(%s, %d, %s, %s)", tgt, outMax, jsQuote(outMode), errVal)
-	case ir.StrToBytes:
-		return fmt.Sprintf("_fariUtf8Encode(%s)", tgt)
-	case ir.StrFromBytes:
-		return fmt.Sprintf("_fariStrFromBytes(%s, %d, %d, %s)", tgt, outMin, outMax, errVal)
-	case ir.StrConcat:
-		return fmt.Sprintf("_fariStrConcat(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, jsQuote(outMode), errVal)
-	case ir.StrEq:
+		return fmt.Sprintf("%s(%s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), outMax, elMax, jsQuote(outMode), errVal)
+	case "StrOpJoin", "StrOpConcat":
+		return fmt.Sprintf("%s(%s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), outMin, outMax, jsQuote(outMode), errVal)
+	case "StrOpMethod1":
+		return fmt.Sprintf("%s.%s(%s)", tgt, plan.Helper, argAt(1))
+	case "StrOpTrim":
+		return fmt.Sprintf("%s(%s, %d, %s, %s)", plan.Helper, tgt, outMax, jsQuote(outMode), errVal)
+	case "StrOpToBytes":
+		return fmt.Sprintf("%s(%s)", plan.Helper, tgt)
+	case "StrOpFromBytes":
+		return fmt.Sprintf("%s(%s, %d, %d, %s)", plan.Helper, tgt, outMin, outMax, errVal)
+	case "StrOpEq":
 		return fmt.Sprintf("(%s === %s)", tgt, argAt(1))
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "string op %q is not supported by JS ESM", e.StringOp).WithTarget(string(caps.TargetJSESM)))
@@ -174,21 +169,26 @@ func (sc *fnScope) emitBytesOp(e *ir.Expr, targetType *ir.Type) string {
 			outMin, outMax = targetType.Min, targetType.Max
 		}
 	}
-	switch e.BytesOp {
-	case ir.BytesLen:
+	plan, err := emitjsw5.TryPlanJsBytesOp(string(e.BytesOp))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bytes op %q is not supported by JS ESM", e.BytesOp).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	}
+	switch plan.Action.Tag {
+	case "BytesOpLen":
 		return sc.fitLen(fmt.Sprintf("BigInt(%s.length)", tgt), targetType)
-	case ir.BytesAt:
-		return fmt.Sprintf("_fariBytesAt(%s, %s, %s, %s)", tgt, argAt(1), jsQuote(outMode), errVal)
-	case ir.BytesSlice:
-		return fmt.Sprintf("_fariBytesSlice(%s, %s, %s, %d, %d, %s, %s)", tgt, argAt(1), argAt(2), outMin, outMax, jsQuote(outMode), errVal)
-	case ir.BytesConcat:
-		return fmt.Sprintf("_fariBytesConcat(%s, %s, %d, %d, %s, %s)", tgt, argAt(1), outMin, outMax, jsQuote(outMode), errVal)
-	case ir.BytesEq:
-		return fmt.Sprintf("_fariEq(%s, %s)", tgt, argAt(1))
-	case ir.BytesHexEncode:
-		return fmt.Sprintf("_fariBytesHexEncode(%s, %d, %d, %s, %s)", tgt, outMin, outMax, jsQuote(outMode), errVal)
-	case ir.BytesHexDecode:
-		return fmt.Sprintf("_fariBytesHexDecode(%s, %d, %d, %s)", tgt, outMin, outMax, errVal)
+	case "BytesOpAt":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, tgt, argAt(1), jsQuote(outMode), errVal)
+	case "BytesOpSlice":
+		return fmt.Sprintf("%s(%s, %s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), argAt(2), outMin, outMax, jsQuote(outMode), errVal)
+	case "BytesOpConcat":
+		return fmt.Sprintf("%s(%s, %s, %d, %d, %s, %s)", plan.Helper, tgt, argAt(1), outMin, outMax, jsQuote(outMode), errVal)
+	case "BytesOpEq":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, tgt, argAt(1))
+	case "BytesOpHexEncode":
+		return fmt.Sprintf("%s(%s, %d, %d, %s, %s)", plan.Helper, tgt, outMin, outMax, jsQuote(outMode), errVal)
+	case "BytesOpHexDecode":
+		return fmt.Sprintf("%s(%s, %d, %d, %s)", plan.Helper, tgt, outMin, outMax, errVal)
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bytes op %q is not supported by JS ESM", e.BytesOp).WithTarget(string(caps.TargetJSESM)))
 	return "undefined"
@@ -283,58 +283,33 @@ func (sc *fnScope) emitTimeOp(e *ir.Expr, targetType *ir.Type) string {
 			args[i] = sc.emitExpr(a, nil)
 		}
 	}
-	switch e.TimeOp {
-	case ir.TimeAdd:
-		return fmt.Sprintf("_fariTimeAdd(%s, %s)", args[0], args[1])
-	case ir.TimeSub:
-		return fmt.Sprintf("_fariTimeSub(%s, %s)", args[0], args[1])
-	case ir.TimeDiff:
-		u := e.TimeUnit
-		if u == "" && targetType != nil {
-			u = targetType.Unit
+	tKind, tUnit := "", ""
+	if targetType != nil {
+		tKind = string(targetType.Kind)
+		tUnit = string(targetType.Unit)
+	}
+	plan, err := emitjsw5.TryPlanJsTimeOp(string(e.TimeOp), string(e.TimeUnit), tKind, tUnit)
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "time op %q is not supported by JS ESM", e.TimeOp).WithTarget(string(caps.TargetJSESM)))
+		return "undefined"
+	}
+	switch plan.Action.Tag {
+	case "TimeOpBin2":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, args[0], args[1])
+	case "TimeOpDiff":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, args[0], args[1], jsQuote(plan.Unit))
+	case "TimeOpUnary1":
+		return fmt.Sprintf("%s(%s)", plan.Helper, args[0])
+	case "TimeOpFromUnixMS":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, args[0], jsQuote(plan.Unit))
+	case "TimeOpDurToUnit":
+		unitJS := fmt.Sprintf("(%s || %s.unit)", jsQuote(plan.Unit), args[0])
+		if plan.WantDuration {
+			return fmt.Sprintf("_fariTimeMake(\"duration\", %s(%s.value, %s.unit, %s), %s)", plan.Helper, args[0], args[0], unitJS, unitJS)
 		}
-		return fmt.Sprintf("_fariTimeDiff(%s, %s, %s)", args[0], args[1], jsQuote(string(u)))
-	case ir.TimeCompare:
-		return fmt.Sprintf("_fariTimeCompare(%s, %s)", args[0], args[1])
-	case ir.TimeUnixMillis:
-		return fmt.Sprintf("_fariTimeUnixMillis(%s)", args[0])
-	case ir.TimeFromUnixMS:
-		u := ir.TimeMS
-		if targetType != nil && targetType.Unit != "" {
-			u = targetType.Unit
-		}
-		return fmt.Sprintf("_fariTimeFromUnixMillis(%s, %s)", args[0], jsQuote(string(u)))
-	case ir.DurationAdd:
-		return fmt.Sprintf("_fariDurationAdd(%s, %s)", args[0], args[1])
-	case ir.DurationSub:
-		return fmt.Sprintf("_fariDurationSub(%s, %s)", args[0], args[1])
-	case ir.DurationMul:
-		return fmt.Sprintf("_fariDurationMul(%s, %s)", args[0], args[1])
-	case ir.DurationDiv:
-		return fmt.Sprintf("_fariDurationDiv(%s, %s)", args[0], args[1])
-	case ir.DurationToUnit:
-		u := e.TimeUnit
-		if u == "" && targetType != nil && targetType.Kind == ir.TypeDuration {
-			u = targetType.Unit
-		}
-		unitJS := fmt.Sprintf("(%s || %s.unit)", jsQuote(string(u)), args[0])
-		if targetType != nil && targetType.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fariTimeMake(\"duration\", _fariScaleUnit(%s.value, %s.unit, %s), %s)", args[0], args[0], unitJS, unitJS)
-		}
-		return fmt.Sprintf("_fariScaleUnit(%s.value, %s.unit, %s)", args[0], args[0], unitJS)
-	case ir.DurationFromUnit:
-		u := e.TimeUnit
-		if u == "" && targetType != nil && targetType.Unit != "" {
-			u = targetType.Unit
-		}
-		if u == "" {
-			u = ir.TimeMS
-		}
-		outU := u
-		if targetType != nil && targetType.Unit != "" {
-			outU = targetType.Unit
-		}
-		return fmt.Sprintf("_fariTimeMake(\"duration\", _fariScaleUnit(_fariAsBigInt(\"Int64\", %s), %s, %s), %s)", args[0], jsQuote(string(u)), jsQuote(string(outU)), jsQuote(string(outU)))
+		return fmt.Sprintf("%s(%s.value, %s.unit, %s)", plan.Helper, args[0], args[0], unitJS)
+	case "TimeOpDurFromUnit":
+		return fmt.Sprintf("_fariTimeMake(\"duration\", %s(_fariAsBigInt(\"Int64\", %s), %s, %s), %s)", plan.Helper, args[0], jsQuote(plan.Unit), jsQuote(plan.OutUnit), jsQuote(plan.OutUnit))
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "time op %q is not supported by JS ESM", e.TimeOp).WithTarget(string(caps.TargetJSESM)))
 	return "undefined"
@@ -604,78 +579,98 @@ func translateRE2ToJS(pat string) (string, error) {
 	return b.String(), nil
 }
 
+var jsRe2OpMap = map[syntax.Op]emitjsw5.Re2Op{
+	syntax.OpNoMatch: emitjsw5.Re2Op_Re2NoMatch(), syntax.OpEmptyMatch: emitjsw5.Re2Op_Re2EmptyMatch(),
+	syntax.OpLiteral: emitjsw5.Re2Op_Re2Literal(), syntax.OpCharClass: emitjsw5.Re2Op_Re2CharClass(),
+	syntax.OpAnyCharNotNL: emitjsw5.Re2Op_Re2AnyCharNotNL(), syntax.OpAnyChar: emitjsw5.Re2Op_Re2AnyChar(),
+	syntax.OpBeginLine: emitjsw5.Re2Op_Re2BeginLine(), syntax.OpEndLine: emitjsw5.Re2Op_Re2EndLine(),
+	syntax.OpBeginText: emitjsw5.Re2Op_Re2BeginText(), syntax.OpEndText: emitjsw5.Re2Op_Re2EndText(),
+	syntax.OpWordBoundary: emitjsw5.Re2Op_Re2WordBoundary(), syntax.OpNoWordBoundary: emitjsw5.Re2Op_Re2NoWordBoundary(),
+	syntax.OpCapture: emitjsw5.Re2Op_Re2Capture(), syntax.OpStar: emitjsw5.Re2Op_Re2Star(),
+	syntax.OpPlus: emitjsw5.Re2Op_Re2Plus(), syntax.OpQuest: emitjsw5.Re2Op_Re2Quest(),
+	syntax.OpRepeat: emitjsw5.Re2Op_Re2Repeat(), syntax.OpConcat: emitjsw5.Re2Op_Re2Concat(),
+	syntax.OpAlternate: emitjsw5.Re2Op_Re2Alternate(),
+}
+
+func toF5Re2Op(op syntax.Op) emitjsw5.Re2Op {
+	if v, ok := jsRe2OpMap[op]; ok {
+		return v
+	}
+	return emitjsw5.Re2Op_Re2Other()
+}
+
 func isValidJSGroupName(name string) bool {
-	if name == "" {
+	if name == "" || !utf8.ValidString(name) {
 		return false
 	}
-	for i, r := range name {
-		if i == 0 {
-			if r != '_' && r != '$' && !unicode.IsLetter(r) {
+	if len(name) <= 256 {
+		st, err := emitjsw5.TryClassifyJsGroupName(name)
+		if err == nil {
+			switch st.Tag {
+			case "IdentValid":
+				return true
+			case "IdentInvalid":
 				return false
+			case "IdentNeedsUnicode":
+				return checkJSUnicodeRunes(name)
 			}
-		} else if r != '_' && r != '$' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			return false
 		}
 	}
-	return true
+	return checkJSUnicodeRunes(name)
 }
 
 func escapeJSRegexRune(b *strings.Builder, r rune, inClass bool) {
-	if r < 0x20 || r >= 0x7f {
-		fmt.Fprintf(b, `\u{%x}`, r)
-		return
-	}
-	if inClass {
-		switch r {
-		case '\\', '-', ']', '[', '^':
+	if res, err := emitjsw5.TryEscapeJsRegexRune(uint32(r), inClass); err == nil && res.Ok {
+		switch res.Val.Kind.Tag {
+		case "EscLiteral":
+			b.WriteString(res.Val.Text)
+		case "EscBackslashRune":
 			b.WriteByte('\\')
+			b.WriteRune(r)
+		default:
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
 		return
 	}
-	switch r {
-	case '\\', '^', '$', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/':
-		b.WriteByte('\\')
-	}
-	b.WriteRune(r)
+	fmt.Fprintf(b, `\u{%x}`, r)
 }
 
 func writeJSCharRange(b *strings.Builder, lo, hi rune) {
-	if lo > hi {
+	if lo < 0 || hi < 0 || lo > hi {
 		return
 	}
-	if lo <= 0xdfff && hi >= 0xd800 {
-		if lo < 0xd800 {
-			writeJSCharRange(b, lo, 0xd7ff)
-		}
-		if hi > 0xdfff {
-			writeJSCharRange(b, 0xe000, hi)
-		}
+	plan, err := emitjsw5.TrySplitJsCharRange(uint32(lo), uint32(hi))
+	if err != nil {
 		return
 	}
-	escapeJSRegexRune(b, lo, true)
-	if hi > lo {
-		b.WriteByte('-')
-		escapeJSRegexRune(b, hi, true)
+	emitSeg := func(s, e rune) {
+		escapeJSRegexRune(b, s, true)
+		if e > s {
+			b.WriteByte('-')
+			escapeJSRegexRune(b, e, true)
+		}
+	}
+	if plan.Count >= 1 {
+		emitSeg(rune(plan.Lo1), rune(plan.Hi1))
+	}
+	if plan.Count >= 2 {
+		emitSeg(rune(plan.Lo2), rune(plan.Hi2))
 	}
 }
 
 func needsQuantWrap(sub *syntax.Regexp) bool {
-	switch sub.Op {
-	case syntax.OpConcat, syntax.OpAlternate, syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:
-		return true
-	case syntax.OpLiteral:
-		return len(sub.Rune) != 1
+	if wrap, err := emitjsw5.TryNeedsJsQuantWrap(toF5Re2Op(sub.Op), uint64(len(sub.Rune))); err == nil {
+		return wrap
 	}
 	return false
 }
 
 func writeRE2AsJS(b *strings.Builder, re *syntax.Regexp, seenNames map[string]bool) error {
+	if tok, err := emitjsw5.TryRe2SimpleJsToken(toF5Re2Op(re.Op)); err == nil && tok.Some {
+		b.WriteString(tok.Val)
+		return nil
+	}
 	switch re.Op {
-	case syntax.OpNoMatch:
-		b.WriteString(`[^\s\S]`)
-	case syntax.OpEmptyMatch:
-		b.WriteString(`(?:)`)
 	case syntax.OpLiteral:
 		if len(re.Rune) == 0 {
 			b.WriteString(`(?:)`)
@@ -709,22 +704,6 @@ func writeRE2AsJS(b *strings.Builder, re *syntax.Regexp, seenNames map[string]bo
 			writeJSCharRange(b, re.Rune[i], re.Rune[i+1])
 		}
 		b.WriteByte(']')
-	case syntax.OpAnyCharNotNL:
-		b.WriteString(`[^\n]`)
-	case syntax.OpAnyChar:
-		b.WriteString(`[\s\S]`)
-	case syntax.OpBeginLine:
-		b.WriteString(`(?:^|(?<=\n))`)
-	case syntax.OpEndLine:
-		b.WriteString(`(?:$|(?=\n))`)
-	case syntax.OpBeginText:
-		b.WriteByte('^')
-	case syntax.OpEndText:
-		b.WriteByte('$')
-	case syntax.OpWordBoundary:
-		b.WriteString(`\b`)
-	case syntax.OpNoWordBoundary:
-		b.WriteString(`\B`)
 	case syntax.OpCapture:
 		if re.Name != "" {
 			if !isValidJSGroupName(re.Name) {

@@ -15,6 +15,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari5app/assess/internal/assessw5"
 )
 
 var fariDeclRe = regexp.MustCompile(`^(?:export\s+)?(fn|decision|actor|rule|token|type|record|choice|conversation|application|workflow|service|store|route|stylesheet|surface|view|component|scenario)\s+([A-Za-z_][A-Za-z0-9_.-]*)`)
@@ -339,59 +342,12 @@ func analyzeFariFile(f *scannedRawFile) FileAssessment {
 }
 
 func finalizeSymbol(sym *SymbolAssessment, cat Category, _ bool) {
-	if sym.StartLine <= 0 {
-		sym.StartLine = 1
-	}
-	if sym.EndLine < sym.StartLine {
-		sym.EndLine = sym.StartLine
-	}
-	sym.Lines = sym.EndLine - sym.StartLine + 1
-
-	f50, app, rawAll := DeduplicateBlockers(sym.BlockerSpans, sym.StartLine, sym.EndLine)
-	rawApp := 0
 	respSet := make(map[string]bool)
-	maxPhase := PhaseBaseline
-	hasNativeHost := false
-	hasUnknown := false
-	hasAppBlocked := false
 	for _, b := range sym.BlockerSpans {
-		isHost := b.NativeHost || b.Phase == PhaseNativeHost
-		isUnknown := b.Unknown || b.Phase == PhaseUnknown
-		isAppBlocked := b.BlockedInApp || b.Phase == PhaseUnsupported
-		if isHost {
-			hasNativeHost = true
+		if b.NativeHost || b.Phase == PhaseNativeHost {
 			respSet[b.Tag] = true
-		} else if isUnknown {
-			hasUnknown = true
-		} else if isAppBlocked {
-			hasAppBlocked = true
-		} else if phaseRank(b.Phase) > phaseRank(maxPhase) {
-			maxPhase = b.Phase
-		}
-		if isHost || isUnknown || isAppBlocked {
-			s, e := b.StartLine, b.EndLine
-			if s < sym.StartLine {
-				s = sym.StartLine
-			}
-			if e > sym.EndLine {
-				e = sym.EndLine
-			}
-			if e >= s {
-				rawApp += e - s + 1
-			}
 		}
 	}
-
-	sym.DedupBlockerSpansFari50 = f50
-	sym.DedupBlockerSpansApp = app
-	sym.RawBlockerLines = rawAll
-	sym.DedupBlockedLinesFari50 = CountSpanLines(f50)
-	sym.DedupBlockedLinesApp = CountSpanLines(app)
-	sym.OverlapDedupedLinesFari50 = rawAll - sym.DedupBlockedLinesFari50
-	if rawApp >= sym.DedupBlockedLinesApp {
-		sym.OverlapDedupedLinesApp = rawApp - sym.DedupBlockedLinesApp
-	}
-
 	if len(respSet) > 0 {
 		resps := make([]string, 0, len(respSet))
 		for k := range respSet {
@@ -401,55 +357,92 @@ func finalizeSymbol(sym *SymbolAssessment, cat Category, _ bool) {
 		sym.NativeResponsibilities = resps
 	}
 
-	switch cat {
-	case CatFariGenerated, CatOtherGenOrVendor:
-		sym.Fari50Status = StatusGenerated
-		sym.AppProfileStatus = StatusGenerated
-		sym.EvidenceLevel = EvidenceNone
-		return
-	case CatHandwrittenCodeTest:
-		sym.Fari50Status = StatusTest
-		sym.AppProfileStatus = StatusTest
-		sym.EvidenceLevel = EvidenceNone
-		return
+	catStr := string(cat)
+	if len(sym.BlockerSpans) <= 4096 && len(catStr) <= 64 && utf8.ValidString(catStr) {
+		if bIn, ok := toW5Blockers(sym.BlockerSpans); ok {
+			res, err := assessw5.TryFinalizeSymbol(int64(sym.StartLine), int64(sym.EndLine), catStr, bIn)
+			if err != nil {
+				panic(fmt.Sprintf("assessw5.TryFinalizeSymbol: %v", err))
+			}
+			if res.Ok {
+				out := res.Val
+				sym.StartLine = int(out.StartLine)
+				sym.EndLine = int(out.EndLine)
+				sym.Lines = int(out.Lines)
+				sym.DedupBlockerSpansFari50 = fromW5Spans(out.Fari50Spans)
+				sym.DedupBlockerSpansApp = fromW5Spans(out.AppSpans)
+				sym.RawBlockerLines = int(out.RawBlockerLines)
+				sym.DedupBlockedLinesFari50 = int(out.DedupBlockedFari50)
+				sym.DedupBlockedLinesApp = int(out.DedupBlockedApp)
+				sym.OverlapDedupedLinesFari50 = int(out.OverlapDedupedFari50)
+				sym.OverlapDedupedLinesApp = int(out.OverlapDedupedApp)
+				sym.Fari50Status = SymbolStatus(out.Fari50Status)
+				sym.AppProfileStatus = SymbolStatus(out.AppProfileStatus)
+				if out.ResolvedInPhase != "" {
+					sym.ResolvedInPhase = Phase(out.ResolvedInPhase)
+				}
+				sym.EvidenceLevel = EvidenceLevel(out.EvidenceLevel)
+				return
+			}
+		}
 	}
+	finalizeSymbolFallback(sym, cat)
+}
 
-	if hasNativeHost {
-		sym.Fari50Status = StatusNativeHost
-		sym.AppProfileStatus = StatusNativeHost
-		sym.ResolvedInPhase = PhaseNativeHost
-		sym.EvidenceLevel = EvidenceNone
-		return
+func finalizeSymbolFallback(sym *SymbolAssessment, cat Category) {
+	if sym.StartLine <= 0 {
+		sym.StartLine = 1
 	}
-
-	if hasUnknown {
-		sym.Fari50Status = StatusUnknown
-		sym.AppProfileStatus = StatusUnknown
-		sym.ResolvedInPhase = PhaseUnknown
-		sym.EvidenceLevel = EvidenceNone
-		return
+	if sym.EndLine < sym.StartLine {
+		sym.EndLine = sym.StartLine
 	}
-
-	if hasAppBlocked {
-		sym.Fari50Status = StatusBlocked
-		sym.AppProfileStatus = StatusBlocked
-		sym.ResolvedInPhase = PhaseUnsupported
-		sym.EvidenceLevel = EvidenceNone
-		return
+	sym.Lines = sym.EndLine - sym.StartLine + 1
+	f50, app, rawAll := DeduplicateBlockers(sym.BlockerSpans, sym.StartLine, sym.EndLine)
+	rawApp, maxPhase := 0, PhaseBaseline
+	var hasNativeHost, hasUnknown, hasAppBlocked bool
+	for _, b := range sym.BlockerSpans {
+		isHost := b.NativeHost || b.Phase == PhaseNativeHost
+		isUnknown := b.Unknown || b.Phase == PhaseUnknown
+		isAppBlocked := b.BlockedInApp || b.Phase == PhaseUnsupported
+		switch {
+		case isHost:
+			hasNativeHost = true
+		case isUnknown:
+			hasUnknown = true
+		case isAppBlocked:
+			hasAppBlocked = true
+		case phaseRank(b.Phase) > phaseRank(maxPhase):
+			maxPhase = b.Phase
+		}
+		if isHost || isUnknown || isAppBlocked {
+			s, e := max(b.StartLine, sym.StartLine), min(b.EndLine, sym.EndLine)
+			if e >= s {
+				rawApp += e - s + 1
+			}
+		}
 	}
-
-	if len(sym.BlockerSpans) == 0 {
-		sym.Fari50Status = StatusEligible
-		sym.AppProfileStatus = StatusEligible
-		sym.ResolvedInPhase = PhaseBaseline
-		sym.EvidenceLevel = EvidenceCandidate
-		return
+	sym.DedupBlockerSpansFari50, sym.DedupBlockerSpansApp, sym.RawBlockerLines = f50, app, rawAll
+	sym.DedupBlockedLinesFari50, sym.DedupBlockedLinesApp = CountSpanLines(f50), CountSpanLines(app)
+	sym.OverlapDedupedLinesFari50 = rawAll - sym.DedupBlockedLinesFari50
+	if rawApp >= sym.DedupBlockedLinesApp {
+		sym.OverlapDedupedLinesApp = rawApp - sym.DedupBlockedLinesApp
 	}
-
-	sym.Fari50Status = StatusBlocked
-	sym.AppProfileStatus = StatusEligible
-	sym.ResolvedInPhase = maxPhase
-	sym.EvidenceLevel = EvidenceCandidate
+	switch {
+	case cat == CatFariGenerated || cat == CatOtherGenOrVendor:
+		sym.Fari50Status, sym.AppProfileStatus, sym.EvidenceLevel = StatusGenerated, StatusGenerated, EvidenceNone
+	case cat == CatHandwrittenCodeTest:
+		sym.Fari50Status, sym.AppProfileStatus, sym.EvidenceLevel = StatusTest, StatusTest, EvidenceNone
+	case hasNativeHost:
+		sym.Fari50Status, sym.AppProfileStatus, sym.ResolvedInPhase, sym.EvidenceLevel = StatusNativeHost, StatusNativeHost, PhaseNativeHost, EvidenceNone
+	case hasUnknown:
+		sym.Fari50Status, sym.AppProfileStatus, sym.ResolvedInPhase, sym.EvidenceLevel = StatusUnknown, StatusUnknown, PhaseUnknown, EvidenceNone
+	case hasAppBlocked:
+		sym.Fari50Status, sym.AppProfileStatus, sym.ResolvedInPhase, sym.EvidenceLevel = StatusBlocked, StatusBlocked, PhaseUnsupported, EvidenceNone
+	case len(sym.BlockerSpans) == 0:
+		sym.Fari50Status, sym.AppProfileStatus, sym.ResolvedInPhase, sym.EvidenceLevel = StatusEligible, StatusEligible, PhaseBaseline, EvidenceCandidate
+	default:
+		sym.Fari50Status, sym.AppProfileStatus, sym.ResolvedInPhase, sym.EvidenceLevel = StatusBlocked, StatusEligible, maxPhase, EvidenceCandidate
+	}
 }
 
 func authoredCategoryForPath(relPath string) Category {
@@ -572,56 +565,61 @@ func finalizeFileFromSymbols(fa *FileAssessment) {
 	}
 
 	// Partition symbol lines disjointly with priority: native_host > unknown > blocked > eligible.
-	nativeLines := CountSpanLines(nativeSpans)
-	unknownLines := CountSpanLines(append(append([]LineSpan(nil), nativeSpans...), unknownSpans...)) - nativeLines
-	blockedBase := append(append([]LineSpan(nil), nativeSpans...), unknownSpans...)
-	blockedLines := CountSpanLines(append(blockedBase, appBlockedSpans...)) - nativeLines - unknownLines
-	appAll := append(append([]LineSpan(nil), blockedBase...), appBlockedSpans...)
-	eligApp := CountSpanLines(append(appAll, appEligSpans...)) - nativeLines - unknownLines - blockedLines
-
-	f50BlockedAndHost := append(append([]LineSpan(nil), nativeSpans...), unknownSpans...)
-	f50BlockedAndHost = append(f50BlockedAndHost, appBlockedSpans...)
-	eligF50 := CountSpanLines(append(f50BlockedAndHost, f50EligSpans...)) - CountSpanLines(f50BlockedAndHost)
-
-	clamp := func(v int) int {
-		if v < 0 {
-			return 0
+	authLines, _, split := mixedRegionSplit(fa)
+	authoredProd := split && authoredCategoryForPath(fa.Path) == CatHandwrittenCodeProd
+	usedFariPart := false
+	totalBucketSpans := len(nativeSpans) + len(unknownSpans) + len(appBlockedSpans) + max(len(appEligSpans), len(f50EligSpans))
+	if totalBucketSpans <= 4096 {
+		res, err := assessw5.TryPartitionFileLines(assessw5.FileLinePartitionIn{
+			FileLines:      int64(fa.Lines),
+			IsProdCat:      fa.Category == CatHandwrittenCodeProd,
+			HasMixedSplit:  split,
+			AuthoredLines:  int64(authLines),
+			AuthoredIsProd: authoredProd,
+			F50Elig:        toW5Spans(f50EligSpans),
+			AppElig:        toW5Spans(appEligSpans),
+			AppBlocked:     toW5Spans(appBlockedSpans),
+			NativeSpans:    toW5Spans(nativeSpans),
+			UnknownSpans:   toW5Spans(unknownSpans),
+		})
+		if err != nil {
+			panic(fmt.Sprintf("assessw5.TryPartitionFileLines: %v", err))
 		}
-		if v > fa.Lines {
-			return fa.Lines
+		if res.Ok {
+			out := res.Val
+			fa.Fari50EligibleLines = int(out.Fari50EligibleLines)
+			fa.AppProfileEligibleLines = int(out.AppProfileEligibleLines)
+			fa.AppProfileBlockedLines = int(out.AppProfileBlockedLines)
+			fa.NativeHostLines = int(out.NativeHostLines)
+			fa.UnknownLines = int(out.UnknownLines)
+			fa.NonSymbolLines = int(out.NonSymbolLines)
+			usedFariPart = true
 		}
-		return v
 	}
-	eligF50 = clamp(eligF50)
-	eligApp = clamp(eligApp)
-	blockedLines = clamp(blockedLines)
-	nativeLines = clamp(nativeLines)
-	unknownLines = clamp(unknownLines)
-
-	covered := eligApp + blockedLines + nativeLines + unknownLines
-	if covered > fa.Lines {
-		covered = fa.Lines
-	}
-
-	fa.Fari50EligibleLines = eligF50
-	fa.AppProfileEligibleLines = eligApp
-	fa.AppProfileBlockedLines = blockedLines
-	fa.NativeHostLines = nativeLines
-	fa.UnknownLines = unknownLines
-	if authLines, _, split := mixedRegionSplit(fa); split {
-		if authoredCategoryForPath(fa.Path) == CatHandwrittenCodeProd {
-			if authLines > covered {
+	if !usedFariPart {
+		nativeLines := CountSpanLines(nativeSpans)
+		natUnk := append(append([]LineSpan(nil), nativeSpans...), unknownSpans...)
+		unknownLines := CountSpanLines(natUnk) - nativeLines
+		blkBase := append(append([]LineSpan(nil), natUnk...), appBlockedSpans...)
+		blkAll := CountSpanLines(blkBase)
+		blockedLines := blkAll - nativeLines - unknownLines
+		eligApp := CountSpanLines(append(append([]LineSpan(nil), blkBase...), appEligSpans...)) - blkAll
+		eligF50 := CountSpanLines(append(append([]LineSpan(nil), blkBase...), f50EligSpans...)) - blkAll
+		clamp := func(v int) int { return min(max(v, 0), fa.Lines) }
+		fa.Fari50EligibleLines, fa.AppProfileEligibleLines = clamp(eligF50), clamp(eligApp)
+		fa.AppProfileBlockedLines, fa.NativeHostLines, fa.UnknownLines = clamp(blockedLines), clamp(nativeLines), clamp(unknownLines)
+		covered := min(fa.AppProfileEligibleLines+fa.AppProfileBlockedLines+fa.NativeHostLines+fa.UnknownLines, fa.Lines)
+		if split {
+			if authoredProd && authLines > covered {
 				fa.NonSymbolLines = authLines - covered
 			} else {
 				fa.NonSymbolLines = 0
 			}
+		} else if fa.Category == CatHandwrittenCodeProd {
+			fa.NonSymbolLines = fa.Lines - covered
 		} else {
 			fa.NonSymbolLines = 0
 		}
-	} else if fa.Category == CatHandwrittenCodeProd {
-		fa.NonSymbolLines = fa.Lines - covered
-	} else {
-		fa.NonSymbolLines = 0
 	}
 	fa.RawBlockerLines = rawF50
 	fa.DedupBlockedLinesFari50 = CountSpanLines(allF50)
@@ -637,30 +635,15 @@ func finalizeFileFromSymbols(fa *FileAssessment) {
 }
 
 func phaseRank(p Phase) int {
-	switch p {
-	case PhaseBaseline:
-		return 0
-	case PhaseP1:
-		return 1
-	case PhaseP2:
-		return 2
-	case PhaseP3:
-		return 3
-	case PhaseP4:
-		return 4
-	case PhaseP5:
-		return 5
-	case PhaseP6:
-		return 6
-	case PhaseP7:
-		return 7
-	case PhaseUnsupported:
-		return 8
-	case PhaseUnknown:
-		return 9
-	default:
+	s := string(p)
+	if len(s) > 64 || !utf8.ValidString(s) {
 		return 10
 	}
+	r, err := assessw5.TryPhaseRank(s)
+	if err != nil {
+		panic(fmt.Sprintf("assessw5.TryPhaseRank: %v", err))
+	}
+	return int(r)
 }
 
 func buildScopeSummary(files []FileAssessment, includeRepo map[string]bool) ScopeSummary {

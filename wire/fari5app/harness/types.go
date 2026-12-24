@@ -30,12 +30,7 @@ const (
 
 // IsKnownTarget reports whether t is a recognized P7 harness target.
 func IsKnownTarget(t TargetKind) bool {
-	switch t {
-	case TargetEval, TargetGo, TargetPython, TargetJS, TargetOTP:
-		return true
-	default:
-		return false
-	}
+	return w5IsKnownTarget(t)
 }
 
 // AllSupportedTargets returns all built-in P7 harness targets in canonical order.
@@ -111,8 +106,9 @@ func (c *VirtualClock) AdvanceTo(tsMS int64) int64 {
 	if c == nil {
 		return tsMS
 	}
-	if tsMS > c.CurrentMS {
-		c.CurrentMS = tsMS
+	nextMS, ticked := w5AdvanceClockTo(c.CurrentMS, tsMS)
+	if ticked {
+		c.CurrentMS = nextMS
 		c.Ticks = append(c.Ticks, c.CurrentMS)
 	}
 	return c.CurrentMS
@@ -123,8 +119,9 @@ func (c *VirtualClock) AdvanceBy(deltaMS int64) int64 {
 	if c == nil {
 		return 0
 	}
-	if deltaMS > 0 {
-		c.CurrentMS += deltaMS
+	nextMS, ticked := w5AdvanceClockBy(c.CurrentMS, deltaMS)
+	if ticked {
+		c.CurrentMS = nextMS
 		c.Ticks = append(c.Ticks, c.CurrentMS)
 	}
 	return c.CurrentMS

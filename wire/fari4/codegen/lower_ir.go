@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"github.com/WillBeebe/fari/wire/fari4/bounds"
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 	"github.com/WillBeebe/fari/wire/fari4/spelling"
 )
@@ -1505,13 +1506,11 @@ func isLowerHexSHA256(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	for i := 0; i < 64; i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
+	ok, err := codegenw5.TryIsLowerHexSha256([]byte(s))
+	if err != nil {
+		return false
 	}
-	return true
+	return ok
 }
 
 func marshalCanonicalPlan(contract PlanContract) ([]byte, error) {

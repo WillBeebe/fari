@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari4/spec"
+	"github.com/WillBeebe/fari/wire/fari4/web/internal/webw5"
 )
 
 const (
@@ -99,31 +100,79 @@ type Program struct {
 }
 
 var (
-	identRe     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	classRe     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
-	routeSegRe  = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-	hrefRe      = regexp.MustCompile(`^/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?(?:\?[a-zA-Z0-9_]+=[a-zA-Z0-9_-]+(?:&[a-zA-Z0-9_]+=[a-zA-Z0-9_-]+)*)?$`)
-	relStyleRe  = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*\.fari$`)
-	svgPathRe   = regexp.MustCompile(`^[MmLlHhVvCcSsQqTtAaZz0-9., +-]+$`)
-	numLitRe    = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
-	intLitRe    = regexp.MustCompile(`^-?[0-9]{1,9}$`)
-	rangeRe     = regexp.MustCompile(`^([0-9]{1,4})\.\.([0-9]{1,4})$`)
-	typedRngRe  = regexp.MustCompile(`^Range<(-?[0-9]{1,9}),(-?[0-9]{1,9})>$`)
-	typedTxtRe  = regexp.MustCompile(`^text<([0-9]{1,4}),([0-9]{1,4})>$`)
-	typedChRe   = regexp.MustCompile(`^choice<([a-zA-Z0-9_-]+(?:,[a-zA-Z0-9_-]+)*)>$`)
-	choiceValRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	interpRe    = regexp.MustCompile(`\{([^{}]+)\}`)
+	classRe    = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
+	hrefRe     = regexp.MustCompile(`^/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?(?:\?[a-zA-Z0-9_]+=[a-zA-Z0-9_-]+(?:&[a-zA-Z0-9_]+=[a-zA-Z0-9_-]+)*)?$`)
+	svgPathRe  = regexp.MustCompile(`^[MmLlHhVvCcSsQqTtAaZz0-9., +-]+$`)
+	numLitRe   = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
+	intLitRe   = regexp.MustCompile(`^-?[0-9]{1,9}$`)
+	rangeRe    = regexp.MustCompile(`^([0-9]{1,4})\.\.([0-9]{1,4})$`)
+	typedRngRe = regexp.MustCompile(`^Range<(-?[0-9]{1,9}),(-?[0-9]{1,9})>$`)
+	typedTxtRe = regexp.MustCompile(`^text<([0-9]{1,4}),([0-9]{1,4})>$`)
+	typedChRe  = regexp.MustCompile(`^choice<([a-zA-Z0-9_-]+(?:,[a-zA-Z0-9_-]+)*)>$`)
+	interpRe   = regexp.MustCompile(`\{([^{}]+)\}`)
 )
 
-var containerTags = map[string]bool{
-	"main": true, "header": true, "footer": true, "nav": true,
-	"section": true, "article": true, "aside": true, "div": true,
-	"ul": true, "ol": true, "li": true,
+func w5IsASCIIBytes(bs []byte) bool {
+	for _, b := range bs {
+		if b >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
-var textLeafTags = map[string]bool{
-	"h1": true, "h2": true, "h3": true, "p": true, "span": true,
-	"small": true, "strong": true, "code": true, "label": true,
+func w5ValidUTF8Cap(s string, maxBytes int) bool {
+	return len(s) <= maxBytes && utf8.ValidString(s)
+}
+
+func isWebIdent(s string) bool {
+	if !w5ValidUTF8Cap(s, 256) {
+		return false
+	}
+	ok, err := webw5.TryIsWebIdent(s)
+	return err == nil && ok
+}
+
+func isRouteSeg(s string) bool {
+	if w5ValidUTF8Cap(s, 512) {
+		if ok, err := webw5.TryIsRouteSeg(s); err == nil {
+			return ok
+		}
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isChoiceVal(s string) bool {
+	if !w5ValidUTF8Cap(s, 256) {
+		return false
+	}
+	ok, err := webw5.TryIsChoiceVal(s)
+	return err == nil && ok
+}
+
+func isContainerTag(tag string) bool {
+	if len(tag) > 16 || !w5ValidUTF8Cap(tag, 64) {
+		return false
+	}
+	ok, err := webw5.TryIsContainerTag(tag)
+	return err == nil && ok
+}
+
+func isTextLeafTag(tag string) bool {
+	if len(tag) > 16 || !w5ValidUTF8Cap(tag, 64) {
+		return false
+	}
+	ok, err := webw5.TryIsTextLeafTag(tag)
+	return err == nil && ok
 }
 
 // IsWeb reports whether src declares an export web module on its first declaration line.
@@ -134,6 +183,19 @@ func IsWeb(src []byte) bool {
 	for len(src) > 0 {
 		var line []byte
 		line, src, _ = bytes.Cut(src, []byte{'\n'})
+		if len(line) <= 4096 && w5IsASCIIBytes(line) {
+			st, err := webw5.TryIsWebHeaderLine(line)
+			if err == nil {
+				switch st {
+				case 0:
+					continue
+				case 1:
+					return true
+				default:
+					return false
+				}
+			}
+		}
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] == '#' || string(line) == "fari 4" {
 			continue
@@ -766,7 +828,7 @@ func parse(src []byte) (*app, error) {
 		return nil, spec.NewDiag(spec.ErrSyntax, sf.SpanOf(0, min(len(src), 6)), "expected first line fari 4")
 	}
 	hdr := lines[1]
-	if len(hdr.toks) != 3 || hdr.toks[0].text != "export" || hdr.toks[1].text != "web" || hdr.toks[2].quoted || !identRe.MatchString(hdr.toks[2].text) {
+	if len(hdr.toks) != 3 || hdr.toks[0].text != "export" || hdr.toks[1].text != "web" || hdr.toks[2].quoted || !isWebIdent(hdr.toks[2].text) {
 		return nil, spec.NewDiag(spec.ErrSyntax, hdr.span, "expected export web lower_snake_name")
 	}
 	a := &app{
@@ -847,15 +909,11 @@ done:
 }
 
 func validRelStyle(s string) bool {
-	if len(s) > 256 || !relStyleRe.MatchString(s) {
+	if len(s) > 256 || !w5ValidUTF8Cap(s, 512) {
 		return false
 	}
-	for _, seg := range strings.Split(s, "/") {
-		if seg == "." || seg == ".." {
-			return false
-		}
-	}
-	return true
+	ok, err := webw5.TryValidRelStyle(s)
+	return err == nil && ok
 }
 
 func parseRoutePattern(raw string) (segments []string, params []*routeParam, paramMap map[string]*routeParam, isDyn bool, err error) {
@@ -879,7 +937,7 @@ func parseRoutePattern(raw string) (segments []string, params []*routeParam, par
 			rest := seg[1:]
 			name, specStr, ok := strings.Cut(rest, ":")
 			if !ok {
-				if !identRe.MatchString(rest) {
+				if !isWebIdent(rest) {
 					return nil, nil, nil, false, fmt.Errorf("invalid route param %q", seg)
 				}
 				rp := &routeParam{name: rest, kind: "text", ty: tyText, minVal: 1, maxVal: 128, index: idx}
@@ -890,7 +948,7 @@ func parseRoutePattern(raw string) (segments []string, params []*routeParam, par
 				paramMap[rp.name] = rp
 				continue
 			}
-			if !identRe.MatchString(name) || paramMap[name] != nil {
+			if !isWebIdent(name) || paramMap[name] != nil {
 				return nil, nil, nil, false, fmt.Errorf("invalid or duplicate route param %q", name)
 			}
 			rp := &routeParam{name: name, index: idx}
@@ -923,7 +981,7 @@ func parseRoutePattern(raw string) (segments []string, params []*routeParam, par
 			params = append(params, rp)
 			paramMap[name] = rp
 		} else {
-			if !routeSegRe.MatchString(seg) {
+			if !isRouteSeg(seg) {
 				return nil, nil, nil, false, fmt.Errorf("invalid route segment %q", seg)
 			}
 		}
@@ -932,7 +990,7 @@ func parseRoutePattern(raw string) (segments []string, params []*routeParam, par
 }
 
 func (p *parser) parseState(ln lineRec) error {
-	if len(ln.toks) != 4 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].quoted || ln.toks[2].text != "=" {
+	if len(ln.toks) != 4 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || ln.toks[2].quoted || ln.toks[2].text != "=" {
 		return p.errAt(ln.span, "expected state name = literal")
 	}
 	name := ln.toks[1].text
@@ -960,7 +1018,7 @@ func (p *parser) parseState(ln lineRec) error {
 }
 
 func (p *parser) parseStore(ln lineRec) error {
-	if len(ln.toks) != 4 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].text != "limit" || ln.toks[3].quoted {
+	if len(ln.toks) != 4 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || ln.toks[2].text != "limit" || ln.toks[3].quoted {
 		return p.errAt(ln.span, "expected store name limit N")
 	}
 	lim, err := strconv.Atoi(ln.toks[3].text)
@@ -986,7 +1044,7 @@ func (p *parser) parseStore(ln lineRec) error {
 			p.app.storeMap[name] = st
 			return nil
 		}
-		if fl.toks[0].quoted || fl.toks[0].text != "field" || len(fl.toks) < 3 || fl.toks[1].quoted || !identRe.MatchString(fl.toks[1].text) {
+		if fl.toks[0].quoted || fl.toks[0].text != "field" || len(fl.toks) < 3 || fl.toks[1].quoted || !isWebIdent(fl.toks[1].text) {
 			return p.errAt(fl.span, "expected field name type spec")
 		}
 		fn := fl.toks[1].text
@@ -1216,7 +1274,7 @@ func (p *parser) parseAction(ln lineRec) error {
 }
 
 func (p *parser) parseParam(ac *actionDecl, ln lineRec) error {
-	if len(ln.toks) < 3 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].quoted {
+	if len(ln.toks) < 3 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || ln.toks[2].quoted {
 		return p.errAt(ln.span, "expected param name type ...")
 	}
 	name := ln.toks[1].text
@@ -1307,7 +1365,7 @@ func (p *parser) parseParam(ac *actionDecl, ln lineRec) error {
 				pd.hasDef = true
 				break
 			}
-			if !choiceValRe.MatchString(rest[i].text) {
+			if !isChoiceVal(rest[i].text) {
 				return p.errAt(ln.span, "invalid choice option %q", rest[i].text)
 			}
 			pd.choices = append(pd.choices, rest[i].text)
@@ -1568,7 +1626,7 @@ func (p *parser) parsePage(ln lineRec) error {
 }
 
 func (p *parser) parseQuery(pg *pageDecl, ln lineRec) error {
-	if len(ln.toks) < 5 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].quoted {
+	if len(ln.toks) < 5 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || ln.toks[2].quoted {
 		return p.errAt(ln.span, "expected query name choice|int|bool ... default val")
 	}
 	name := ln.toks[1].text
@@ -1596,7 +1654,7 @@ func (p *parser) parseQuery(pg *pageDecl, ln lineRec) error {
 				foundDef = true
 				break
 			}
-			if !choiceValRe.MatchString(rest[i].text) {
+			if !isChoiceVal(rest[i].text) {
 				return p.errAt(ln.span, "invalid query option %q", rest[i].text)
 			}
 			qd.choices = append(qd.choices, rest[i].text)
@@ -1787,7 +1845,7 @@ func (p *parser) parseNodes(pg *pageDecl, ls *loopScope, allowElse bool, depth i
 			continue
 		}
 		switch {
-		case containerTags[op]:
+		case isContainerTag(op):
 			cls, err := parseClasses(ln.toks[1:])
 			if err != nil {
 				return nil, "", p.errAt(ln.span, "%s", err)
@@ -1808,7 +1866,7 @@ func (p *parser) parseNodes(pg *pageDecl, ls *loopScope, allowElse bool, depth i
 			})
 		case op == "label" && len(ln.toks) >= 4 && !ln.toks[1].quoted && ln.toks[1].text == "for":
 			p.app.isV2 = true
-			if ln.toks[2].quoted || !identRe.MatchString(ln.toks[2].text) || !ln.toks[len(ln.toks)-1].quoted {
+			if ln.toks[2].quoted || !isWebIdent(ln.toks[2].text) || !ln.toks[len(ln.toks)-1].quoted {
 				return nil, "", p.errAt(ln.span, "expected label for field_name [class...] \"text\"")
 			}
 			cls, err := parseClasses(ln.toks[3 : len(ln.toks)-1])
@@ -1820,7 +1878,7 @@ func (p *parser) parseNodes(pg *pageDecl, ls *loopScope, allowElse bool, depth i
 				return nil, "", err
 			}
 			nodes = append(nodes, &node{kind: "leaf", tag: "label", labelFor: ln.toks[2].text, classes: cls, tmpl: tmpl, span: ln.span})
-		case textLeafTags[op]:
+		case isTextLeafTag(op):
 			if len(ln.toks) < 2 || !ln.toks[len(ln.toks)-1].quoted {
 				return nil, "", p.errAt(ln.span, "expected %s [class...] \"text\"", op)
 			}
@@ -1920,7 +1978,7 @@ func (p *parser) parseNodes(pg *pageDecl, ls *loopScope, allowElse bool, depth i
 			}
 			nodes = append(nodes, nd)
 		case op == "hidden":
-			if len(ln.toks) != 3 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || !ln.toks[2].quoted {
+			if len(ln.toks) != 3 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || !ln.toks[2].quoted {
 				return nil, "", p.errAt(ln.span, "expected hidden name \"value\"")
 			}
 			if err := p.checkTemplate(pg, ls, ln.toks[2].text, ln.span); err != nil {
@@ -2021,7 +2079,7 @@ func (p *parser) parseNodes(pg *pageDecl, ls *loopScope, allowElse bool, depth i
 }
 
 func (p *parser) parseInput(pg *pageDecl, ls *loopScope, ln lineRec) (*node, error) {
-	if len(ln.toks) < 3 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || !ln.toks[2].quoted {
+	if len(ln.toks) < 3 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || !ln.toks[2].quoted {
 		return nil, p.errAt(ln.span, "expected input name \"placeholder\" [type ...] [label \"...\"] [required] [max N] [class...]")
 	}
 	nd := &node{kind: "input", inputName: ln.toks[1].text, inputType: "text", placeholder: ln.toks[2].text, span: ln.span}
@@ -2133,7 +2191,7 @@ func (p *parser) parseInput(pg *pageDecl, ls *loopScope, ln lineRec) (*node, err
 
 func (p *parser) parseTextarea(ln lineRec) (*node, error) {
 	p.app.isV2 = true
-	if len(ln.toks) < 3 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || !ln.toks[2].quoted {
+	if len(ln.toks) < 3 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || !ln.toks[2].quoted {
 		return nil, p.errAt(ln.span, "expected textarea name \"placeholder\" [label \"...\"] [rows N] [max N] [required] [class...]")
 	}
 	nd := &node{kind: "textarea", inputName: ln.toks[1].text, placeholder: ln.toks[2].text, rows: 3, span: ln.span}
@@ -2183,7 +2241,7 @@ func (p *parser) parseTextarea(ln lineRec) (*node, error) {
 
 func (p *parser) parseSelect(pg *pageDecl, ls *loopScope, ln lineRec) (*node, error) {
 	p.app.isV2 = true
-	if len(ln.toks) < 2 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) {
+	if len(ln.toks) < 2 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) {
 		return nil, p.errAt(ln.span, "expected select name [label \"...\"] [required] [class...]")
 	}
 	nd := &node{kind: "select", inputName: ln.toks[1].text, span: ln.span}
@@ -2287,7 +2345,7 @@ func (p *parser) parseSVGChild(ln lineRec) (*node, error) {
 }
 
 func (p *parser) parseEach(pg *pageDecl, ls *loopScope, ln lineRec, depth int) (*node, error) {
-	if len(ln.toks) < 4 || ln.toks[1].quoted || !identRe.MatchString(ln.toks[1].text) || ln.toks[2].text != "in" || ln.toks[3].quoted {
+	if len(ln.toks) < 4 || ln.toks[1].quoted || !isWebIdent(ln.toks[1].text) || ln.toks[2].text != "in" || ln.toks[3].quoted {
 		return nil, p.errAt(ln.span, "expected each var in store [where field == true|false] [reverse]")
 	}
 	vname := ln.toks[1].text
@@ -2529,6 +2587,11 @@ func validateCrossRefs(a *app) error {
 }
 
 func goIdent(s string) string {
+	if len(s) <= 2048 {
+		if res, err := webw5.TryGoIdentBytes([]byte(s)); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	parts := strings.Split(s, "_")
 	var b strings.Builder
 	for _, p := range parts {
@@ -2541,15 +2604,14 @@ func goIdent(s string) string {
 }
 
 func goType(t valType) string {
-	switch t {
-	case tyText:
-		return "string"
-	case tyInt:
-		return "int"
-	case tyBool:
-		return "bool"
+	if !w5ValidUTF8Cap(string(t), 32) {
+		return ""
 	}
-	return ""
+	w, err := webw5.TryGoTypeWord(string(t))
+	if err != nil {
+		return ""
+	}
+	return w
 }
 
 func emitGoSharedRuntime(b *strings.Builder, a *app, prog *Program, embedScope string) {
@@ -3419,6 +3481,11 @@ func quoteJoin(xs []string) string {
 }
 
 func htmlEscapeStatic(s string) string {
+	if len(s) <= 4096 {
+		if res, err := webw5.TryHtmlEscapeBytes([]byte(s)); err == nil && res.Ok {
+			return string(res.Out)
+		}
+	}
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&#39;")
 	return r.Replace(s)
 }
@@ -3449,6 +3516,18 @@ func emitRedirectExpr(rt *redirectTarget) string {
 }
 
 func actionExprGo(ty valType, kind, val string) string {
+	if w5ValidUTF8Cap(string(ty), 16) && w5ValidUTF8Cap(kind, 32) {
+		if mode, err := webw5.TryActionExprMode(string(ty), kind); err == nil {
+			switch mode {
+			case 0:
+				return "p_" + val
+			case 1:
+				return strconv.Quote(val)
+			default:
+				return val
+			}
+		}
+	}
 	if kind == "param" {
 		return "p_" + val
 	}

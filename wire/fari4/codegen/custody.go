@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -163,17 +164,14 @@ func isPermitName(name string) bool {
 }
 
 func isCustodyCodegenBannedOp(op string) bool {
-	switch op {
-	case "play", "play_cue", "publish", "release", "submit", "await", "all", "any",
-		"open_writer", "append_writer", "finish_writer", "encode", "decode",
-		"decode_preserved", "reemit", "derive_packed1", "inspect", "checksum",
-		"same_receipt", "same_tokens", "neq_tokens", "compose_patch", "propose", "commit",
-		"payload_pcm", "source_pcm", "windowed_search", "verify_receipt", "record", "present",
-		"supervise", "clock", "now", "sleep":
-		return true
-	default:
+	if !w5ValidUTF8Cap(op, 64) {
 		return false
 	}
+	ok, err := codegenw5.TryIsCustodyBannedOp(op)
+	if err != nil {
+		return false
+	}
+	return ok
 }
 
 type custodyEmitter struct {

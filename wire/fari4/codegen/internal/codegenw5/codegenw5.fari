@@ -1,0 +1,875 @@
+fari 5
+
+export application codegenw5
+
+profile
+    name "fari4_codegen_w5"
+    max_loop_steps 4194304
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export record BytesRes
+    ok: Bool
+    out: Seq<UInt8, 0, 2048>
+end
+
+export record SanitizeBytesRes
+    ok: Bool
+    changed: Bool
+    out: Seq<UInt8, 0, 2048>
+end
+
+export record MulBoundedRes
+    ok: Bool
+    val: Int64
+end
+
+export record VLQEncodeRes
+    ok: Bool
+    out: Seq<UInt8, 0, 16>
+end
+
+export record VLQDecodeRes
+    ok: Bool
+    err_kind: UInt8
+    err_pos: UInt64
+    err_byte: UInt8
+    val: Int64
+    next_pos: UInt64
+end
+
+export record AttentionEvalRes
+    ok: Bool
+    err_kind: UInt8
+    err_idx: UInt64
+    actionable: Bool
+end
+
+pure fn empty_b() -> BytesRes
+    let xs: Seq<UInt8, 0, 2048> = [; cap 2048]
+    BytesRes { ok: true, out: xs }
+end
+
+pure fn push_b(r: BytesRes, b: UInt8) -> BytesRes
+    if !r.ok then
+        r
+    else
+        let res: Result<Seq<UInt8, 0, 2048>, Unit> = r.out.append(b)
+        match res
+            Ok(v) -> BytesRes { ok: true, out: v }
+            Err(_) -> BytesRes { ok: false, out: r.out }
+        end
+    end
+end
+
+pure fn prepend_ascii(prefix: Utf8<0, 32>, body: Seq<UInt8, 0, 2048>) -> BytesRes
+    let pn: UInt64 = prefix.byte_len()
+    let p_acc: BytesRes = repeat max_iters 33 with i: UInt64 = 0u64, acc: BytesRes = empty_b()
+        if i >= pn || !acc.ok then
+            break acc
+        end
+        continue(i + 1u64, push_b(acc, prefix.byte_at(i).unwrap_or(0u8)))
+    end
+    let bn: UInt64 = body.len()
+    repeat max_iters 2049 with j: UInt64 = 0u64, acc: BytesRes = p_acc
+        if j >= bn || !acc.ok then
+            break acc
+        end
+        continue(j + 1u64, push_b(acc, body.get(j).unwrap_or(0u8)))
+    end
+end
+
+pure fn push_u8_dec(r: BytesRes, b: UInt8) -> BytesRes
+    if b >= 100u8 then
+        let d0: UInt8 = 48u8 + (b / 100u8)
+        let d1: UInt8 = 48u8 + ((b / 10u8) % 10u8)
+        let d2: UInt8 = 48u8 + (b % 10u8)
+        push_b(push_b(push_b(r, d0), d1), d2)
+    else
+        if b >= 10u8 then
+            let d0: UInt8 = 48u8 + (b / 10u8)
+            let d1: UInt8 = 48u8 + (b % 10u8)
+            push_b(push_b(r, d0), d1)
+        else
+            push_b(r, 48u8 + b)
+        end
+    end
+end
+
+pure fn seq2k_eq(xs: Seq<UInt8, 0, 2048>, lit: Utf8<0, 64>) -> Bool
+    let n: UInt64 = xs.len()
+    if n != lit.byte_len() then
+        false
+    else
+        repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= n then
+                break true
+            end
+            if xs.get(i).unwrap_or(0u8) != lit.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn seq2k_has_prefix(xs: Seq<UInt8, 0, 2048>, lit: Utf8<0, 32>) -> Bool
+    let pn: UInt64 = lit.byte_len()
+    if xs.len() < pn then
+        false
+    else
+        repeat max_iters 33 with i: UInt64 = 0u64
+            if i >= pn then
+                break true
+            end
+            if xs.get(i).unwrap_or(0u8) != lit.byte_at(i).unwrap_or(0u8) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn ascii_lower(b: UInt8) -> UInt8
+    if b >= 65u8 && b <= 90u8 then b + 32u8 else b end
+end
+
+pure fn is_ascii_alpha_or_us(b: UInt8) -> Bool
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+end
+
+pure fn is_ascii_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_ascii_alnum_or_us(b: UInt8) -> Bool
+    is_ascii_alpha_or_us(b) || is_ascii_digit(b)
+end
+
+pure fn is_hex_byte(b: UInt8) -> Bool
+    is_ascii_digit(b) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+end
+
+pure fn is_lower_hex_byte(b: UInt8) -> Bool
+    is_ascii_digit(b) || (b >= 97u8 && b <= 102u8)
+end
+
+# ---- Attention policy (attention.go) ----
+
+export pure fn parse_attention_kind(whole: Utf8<0, 4096>) -> UInt8
+    let t: Utf8<0, 4096> = whole.trim()
+    let n: UInt64 = t.byte_len()
+    if n != 17u64 && n != 16u64 && n != 18u64 then
+        3u8
+    else
+        let r: BytesRes = repeat max_iters 20 with i: UInt64 = 0u64, acc: BytesRes = empty_b()
+            if i >= n then
+                break acc
+            end
+            let lb: UInt8 = ascii_lower(t.byte_at(i).unwrap_or(0u8))
+            continue(i + 1u64, push_b(acc, lb))
+        end
+        if !r.ok then
+            3u8
+        else
+            if seq2k_eq(r.out, "question_answered") || seq2k_eq(r.out, "questionanswered") then
+                1u8
+            else
+                if seq2k_eq(r.out, "pending_permission") || seq2k_eq(r.out, "pendingpermission") then
+                    2u8
+                else
+                    3u8
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_attention_window_dims(window_bytes: Int64, overlap_bytes: Int64, stride_bytes: Int64, max_phrase_bytes: Int64) -> UInt8
+    if stride_bytes <= 0i64 then
+        1u8
+    else
+        if max_phrase_bytes < 0i64 then
+            2u8
+        else
+            if window_bytes < max_phrase_bytes || window_bytes <= 0i64 then
+                3u8
+            else
+                if overlap_bytes < 0i64 then
+                    4u8
+                else
+                    if max_phrase_bytes > 0i64 && overlap_bytes < (max_phrase_bytes - 1i64) then
+                        5u8
+                    else
+                        if overlap_bytes >= window_bytes then
+                            6u8
+                        else
+                            if stride_bytes > (window_bytes - overlap_bytes) then
+                                7u8
+                            else
+                                0u8
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn ascii_window_contains_lower(body: Utf8<0, 4096>, win_start: UInt64, win_end: UInt64, phrase: Utf8<0, 256>) -> Bool
+    let pn: UInt64 = phrase.byte_len()
+    if pn == 0u64 then
+        false
+    else
+        if win_end < win_start || (win_end - win_start) < pn then
+            false
+        else
+            let max_pos: UInt64 = win_end - pn
+            repeat max_iters 4097 with pos: UInt64 = win_start
+                if pos > max_pos then
+                    break false
+                end
+                let matched: Bool = repeat max_iters 257 with j: UInt64 = 0u64
+                    if j >= pn then
+                        break true
+                    end
+                    let bc: UInt8 = ascii_lower(body.byte_at(pos + j).unwrap_or(0u8))
+                    let pc: UInt8 = ascii_lower(phrase.byte_at(j).unwrap_or(0u8))
+                    if bc != pc then
+                        break false
+                    end
+                    continue(j + 1u64)
+                end
+                if matched then
+                    break true
+                end
+                continue(pos + 1u64)
+            end
+        end
+    end
+end
+
+export pure fn eval_attention_ascii(kind: UInt8, body: Utf8<0, 4096>, window_bytes: Int64, overlap_bytes: Int64, stride_bytes: Int64, max_phrase_bytes: Int64, phrases: Seq<Utf8<0, 256>, 0, 64>) -> AttentionEvalRes
+    let dim_err: UInt8 = validate_attention_window_dims(window_bytes, overlap_bytes, stride_bytes, max_phrase_bytes)
+    if dim_err != 0u8 then
+        AttentionEvalRes { ok: false, err_kind: dim_err, err_idx: 0u64, actionable: false }
+    else
+        let pcount: UInt64 = phrases.len()
+        let bad_phrase: (Bool, UInt64) = repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= pcount then
+                break (false, 0u64)
+            end
+            let plen: UInt64 = phrases.get(i).unwrap_or("").byte_len()
+            if plen > (max_phrase_bytes as UInt64) then
+                break (true, i)
+            end
+            continue(i + 1u64)
+        end
+        if bad_phrase.0 then
+            AttentionEvalRes { ok: false, err_kind: 8u8, err_idx: bad_phrase.1, actionable: false }
+        else
+            if kind == 1u8 then
+                AttentionEvalRes { ok: true, err_kind: 0u8, err_idx: 0u64, actionable: false }
+            else
+                if kind == 2u8 then
+                    AttentionEvalRes { ok: true, err_kind: 0u8, err_idx: 0u64, actionable: true }
+                else
+                    if kind != 3u8 then
+                        AttentionEvalRes { ok: false, err_kind: 9u8, err_idx: 0u64, actionable: false }
+                    else
+                        let blen: UInt64 = body.byte_len()
+                        if pcount == 0u64 || blen == 0u64 then
+                            AttentionEvalRes { ok: true, err_kind: 0u8, err_idx: 0u64, actionable: false }
+                        else
+                            let win_u: UInt64 = window_bytes as UInt64
+                            let step_u: UInt64 = stride_bytes as UInt64
+                            let hit: Bool = repeat max_iters 4097 with start: UInt64 = 0u64
+                                if start >= blen then
+                                    break false
+                                end
+                                let raw_end: UInt64 = start + win_u
+                                let win_end: UInt64 = if raw_end > blen then blen else raw_end end
+                                let win_hit: Bool = repeat max_iters 65 with k: UInt64 = 0u64
+                                    if k >= pcount then
+                                        break false
+                                    end
+                                    let ph: Utf8<0, 256> = phrases.get(k).unwrap_or("")
+                                    if ascii_window_contains_lower(body, start, win_end, ph) then
+                                        break true
+                                    end
+                                    continue(k + 1u64)
+                                end
+                                if win_hit then
+                                    break true
+                                end
+                                if win_end == blen then
+                                    break false
+                                end
+                                continue(start + step_u)
+                            end
+                            AttentionEvalRes { ok: true, err_kind: 0u8, err_idx: 0u64, actionable: hit }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+# ---- Guide model policy (guide.go) ----
+
+export pure fn parse_guide_role(s: Utf8<0, 64>) -> UInt8
+    if s == "implement" then 1u8 else if s == "design" then 2u8 else if s == "plan" then 3u8 else if s == "research" then 4u8 else if s == "review" then 5u8 else 0u8 end end end end end
+end
+
+export pure fn guide_role_string(r: UInt8) -> Utf8<0, 16>
+    if r == 1u8 then "implement" else if r == 2u8 then "design" else if r == 3u8 then "plan" else if r == 4u8 then "research" else if r == 5u8 then "review" else "" end end end end end
+end
+
+export pure fn parse_guide_tier(s: Utf8<0, 64>) -> UInt8
+    if s == "" then 1u8 else if s == "trivial" then 2u8 else if s == "standard" then 3u8 else if s == "complex" then 4u8 else if s == "critical" then 5u8 else 0u8 end end end end end
+end
+
+export pure fn guide_tier_legacy_key(t: UInt8) -> Utf8<0, 16>
+    if t == 2u8 then "trivial" else if t == 3u8 then "standard" else if t == 4u8 then "complex" else if t == 5u8 then "critical" else "" end end end end
+end
+
+export pure fn validate_guide_line(s: Utf8<0, 1024>) -> UInt8
+    let n: UInt64 = s.byte_len()
+    if n < 1u64 || n > 1024u64 then
+        1u8
+    else
+        repeat max_iters 1025 with i: UInt64 = 0u64
+            if i >= n then
+                break 0u8
+            end
+            let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if b == 0u8 || b == 10u8 || b == 13u8 then
+                break 2u8
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+export pure fn guide_advice_valid(tag: UInt8, score: UInt64, reason: Utf8<0, 1024>) -> Bool
+    if tag != 1u8 && tag != 2u8 then
+        false
+    else
+        if tag == 1u8 && score > 100u64 then
+            false
+        else
+            validate_guide_line(reason) == 0u8
+        end
+    end
+end
+
+export pure fn guide_advice_legacy_tag(tag: UInt8, score: UInt64, reason: Utf8<0, 1024>) -> Utf8<0, 8>
+    if !guide_advice_valid(tag, score, reason) then
+        ""
+    else
+        if tag == 1u8 then "grant" else "deny" end
+    end
+end
+
+export pure fn eval_guide_rule(has_deny: Bool, has_brief: Bool, score: Int64, text: Utf8<0, 1024>) -> UInt8
+    if has_deny == has_brief then
+        1u8
+    else
+        if score < 0i64 || score > 100i64 then
+            2u8
+        else
+            if has_deny && score != 0i64 then
+                3u8
+            else
+                if validate_guide_line(text) != 0u8 then
+                    4u8
+                else
+                    0u8
+                end
+            end
+        end
+    end
+end
+
+# ---- Source map Base64 VLQ codec (sourcemap.go) ----
+
+pure fn vlq_b64_char(digit: UInt64) -> UInt8
+    if digit < 26u64 then (65u64 + digit) as UInt8 else if digit < 52u64 then (97u64 + (digit - 26u64)) as UInt8 else if digit < 62u64 then (48u64 + (digit - 52u64)) as UInt8 else if digit == 62u64 then 43u8 else 47u8 end end end end
+end
+
+pure fn vlq_b64_val(ch: UInt8) -> Int8
+    if ch >= 65u8 && ch <= 90u8 then (ch - 65u8) as Int8 else if ch >= 97u8 && ch <= 122u8 then (26u8 + (ch - 97u8)) as Int8 else if ch >= 48u8 && ch <= 57u8 then (52u8 + (ch - 48u8)) as Int8 else if ch == 43u8 then 62i8 else if ch == 47u8 then 63i8 else -1i8 end end end end end
+end
+
+export pure fn vlq_encode(v: Int64) -> VLQEncodeRes
+    let empty16: Seq<UInt8, 0, 16> = [; cap 16]
+    if v < -4611686018427387903i64 || v > 4611686018427387903i64 then
+        VLQEncodeRes { ok: false, out: empty16 }
+    else
+        let u0: UInt64 = if v < 0i64 then
+            let mag: UInt64 = (0i64 - v) as UInt64
+            (mag << 1u64) | 1u64
+        else
+            (v as UInt64) << 1u64
+        end
+        let res: (Bool, Seq<UInt8, 0, 16>) = repeat max_iters 16 with rem: UInt64 = u0, acc: Seq<UInt8, 0, 16> = empty16
+            let d0: UInt64 = rem & 31u64
+            let nrem: UInt64 = rem >> 5u64
+            let d: UInt64 = if nrem > 0u64 then d0 | 32u64 else d0 end
+            let ar: Result<Seq<UInt8, 0, 16>, Unit> = acc.append(vlq_b64_char(d))
+            let step: (Bool, Seq<UInt8, 0, 16>) = match ar
+                Ok(v) -> (true, v)
+                Err(_) -> (false, acc)
+            end
+            if !step.0 then
+                break (false, step.1)
+            end
+            if nrem == 0u64 then
+                break (true, step.1)
+            end
+            continue(nrem, step.1)
+        end
+        VLQEncodeRes { ok: res.0, out: res.1 }
+    end
+end
+
+export pure fn vlq_decode_one(bs: Bytes<0, 65536>, start: UInt64) -> VLQDecodeRes
+    let n: UInt64 = bytes_len(bs)
+    repeat max_iters 16 with pos: UInt64 = start, res: UInt64 = 0u64, shift: UInt64 = 0u64
+        if pos >= n then
+            break VLQDecodeRes { ok: false, err_kind: 1u8, err_pos: pos, err_byte: 0u8, val: 0i64, next_pos: pos }
+        end
+        let ch: UInt8 = bytes_at(bs, pos).unwrap_or(0u8)
+        let npos: UInt64 = pos + 1u64
+        let dv: Int8 = vlq_b64_val(ch)
+        if ch >= 128u8 || dv < 0i8 then
+            break VLQDecodeRes { ok: false, err_kind: 2u8, err_pos: pos, err_byte: ch, val: 0i64, next_pos: npos }
+        end
+        if shift >= 64u64 then
+            break VLQDecodeRes { ok: false, err_kind: 3u8, err_pos: pos, err_byte: ch, val: 0i64, next_pos: npos }
+        end
+        let d_u: UInt64 = dv as UInt64
+        let cont: Bool = (d_u & 32u64) != 0u64
+        let nres: UInt64 = res | ((d_u & 31u64) << shift)
+        let nshift: UInt64 = shift + 5u64
+        if !cont then
+            let mag: Int64 = (nres >> 1u64) as Int64
+            let sval: Int64 = if (nres & 1u64) == 1u64 then 0i64 - mag else mag end
+            break VLQDecodeRes { ok: true, err_kind: 0u8, err_pos: 0u64, err_byte: 0u8, val: sval, next_pos: npos }
+        end
+        continue(npos, nres, nshift)
+    end
+end
+
+# ---- Hex, HTML, Custody, Expression & Positional helpers ----
+
+export pure fn is_hex64(bs: Bytes<0, 128>) -> Bool
+    if bytes_len(bs) != 64u64 then
+        false
+    else
+        repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= 64u64 then
+                break true
+            end
+            if !is_hex_byte(bytes_at(bs, i).unwrap_or(0u8)) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+export pure fn is_lower_hex_sha256(bs: Bytes<0, 128>) -> Bool
+    if bytes_len(bs) != 64u64 then
+        false
+    else
+        repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= 64u64 then
+                break true
+            end
+            if !is_lower_hex_byte(bytes_at(bs, i).unwrap_or(0u8)) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+export pure fn html_tag_for_ir(tag: Utf8<0, 128>) -> Utf8<0, 128>
+    if tag == "checkbox" then "input" else if tag == "svg_rect" then "rect" else if tag == "svg_circle" then "circle" else if tag == "svg_line" then "line" else if tag == "svg_path" then "path" else if tag == "svg_text" then "text" else if tag == "svg_g" then "g" else tag end end end end end end end
+end
+
+export pure fn is_custody_banned_op(op: Utf8<0, 64>) -> Bool
+    let a: Bool = op == "play" || op == "play_cue" || op == "publish" || op == "release" || op == "submit" || op == "await" || op == "all" || op == "any" || op == "open_writer" || op == "append_writer"
+    let b: Bool = op == "finish_writer" || op == "encode" || op == "decode" || op == "decode_preserved" || op == "reemit" || op == "derive_packed1" || op == "inspect" || op == "checksum" || op == "same_receipt"
+    let c: Bool = op == "same_tokens" || op == "neq_tokens" || op == "compose_patch" || op == "propose" || op == "commit" || op == "payload_pcm" || op == "source_pcm" || op == "windowed_search" || op == "verify_receipt"
+    let d: Bool = op == "record" || op == "present" || op == "supervise" || op == "clock" || op == "now" || op == "sleep"
+    a || b || c || d
+end
+
+export pure fn is_reserved_go_value_ident(id: Utf8<0, 128>) -> Bool
+    if id.starts_with("f4v") || id.starts_with("f4_") || id.starts_with("fariTable_") then
+        true
+    else
+        let a: Bool = id == "err" || id == "init" || id == "boolIdx" || id == "f4ValidateAny" || id == "f4Validatable" || id == "bits" || id == "bytes" || id == "context" || id == "errors" || id == "fmt" || id == "strings" || id == "utf8"
+        let b: Bool = id == "true" || id == "false" || id == "iota" || id == "nil" || id == "any" || id == "bool" || id == "byte" || id == "comparable" || id == "complex64" || id == "complex128" || id == "error" || id == "float32" || id == "float64"
+        let c: Bool = id == "int" || id == "int8" || id == "int16" || id == "int32" || id == "int64" || id == "rune" || id == "string" || id == "uint" || id == "uint8" || id == "uint16" || id == "uint32" || id == "uint64" || id == "uintptr"
+        let d: Bool = id == "append" || id == "cap" || id == "clear" || id == "close" || id == "complex" || id == "copy" || id == "delete" || id == "imag" || id == "len" || id == "make" || id == "max" || id == "min" || id == "new" || id == "panic" || id == "print" || id == "println" || id == "real" || id == "recover"
+        a || b || c || d
+    end
+end
+
+export pure fn mul_bounded_i64(total: Int64, factor: Int64, max_v: Int64) -> MulBoundedRes
+    if total <= 0i64 || factor <= 0i64 || max_v <= 0i64 || total > (max_v / factor) then
+        MulBoundedRes { ok: false, val: 0i64 }
+    else
+        MulBoundedRes { ok: true, val: total * factor }
+    end
+end
+
+export pure fn is_positional_field_name(bs: Bytes<0, 1024>) -> Bool
+    let n: UInt64 = bytes_len(bs)
+    if n < 2u64 || bytes_at(bs, 0u64).unwrap_or(0u8) != 95u8 then
+        false
+    else
+        repeat max_iters 1025 with i: UInt64 = 1u64
+            if i >= n then
+                break true
+            end
+            if !is_ascii_digit(bytes_at(bs, i).unwrap_or(0u8)) then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+# ---- Target Keyword Tables & Identifier Sanitizers (Python / Swift / JS / OTP) ----
+
+export pure fn is_py_keyword(s: Utf8<0, 1024>) -> Bool
+    if s.byte_len() > 8u64 then
+        false
+    else
+        let a: Bool = s == "False" || s == "None" || s == "True" || s == "and" || s == "as" || s == "assert" || s == "async" || s == "await" || s == "break" || s == "class" || s == "continue" || s == "def"
+        let b: Bool = s == "del" || s == "elif" || s == "else" || s == "except" || s == "finally" || s == "for" || s == "from" || s == "global" || s == "if" || s == "import" || s == "in" || s == "is"
+        let c: Bool = s == "lambda" || s == "nonlocal" || s == "not" || s == "or" || s == "pass" || s == "raise" || s == "return" || s == "try" || s == "while" || s == "with" || s == "yield"
+        a || b || c
+    end
+end
+
+export pure fn is_py_reserved_top(s: Utf8<0, 64>) -> Bool
+    let a: Bool = s == "Any" || s == "ArithError" || s == "Awaitable" || s == "Callable" || s == "ClassVar" || s == "Deny" || s == "Defer" || s == "Err" || s == "Escalate" || s == "FariBoundaryError" || s == "FariBudgetError" || s == "FariError"
+    let b: Bool = s == "FariRuntimeError" || s == "FariUnit" || s == "FariValidationError" || s == "Final" || s == "Generic" || s == "Grant" || s == "IntEnum" || s == "Line" || s == "Literal" || s == "Mapping" || s == "NONE" || s == "Never"
+    let c: Bool = s == "NoReturn" || s == "None_" || s == "Ok" || s == "Option" || s == "OptionNone" || s == "Protocol" || s == "RangeError" || s == "Result" || s == "Ruling" || s == "Sequence" || s == "Some" || s == "StrEnum" || s == "TypeAlias"
+    let d: Bool = s == "TypeVar" || s == "UNIT" || s == "Verdict" || s == "assert_never" || s == "bool" || s == "bytes" || s == "canonical_json" || s == "dataclass" || s == "dict" || s == "float" || s == "frozenset" || s == "hashlib"
+    let e: Bool = s == "int" || s == "json" || s == "list" || s == "object" || s == "set" || s == "sha256_hex" || s == "str" || s == "tuple" || s == "type"
+    a || b || c || d || e
+end
+
+export pure fn py_is_builtin_nominal(s: Utf8<0, 64>) -> Bool
+    s == "Option" || s == "Result" || s == "Verdict" || s == "Ruling" || s == "Line" || s == "RangeError" || s == "ArithError"
+end
+
+export pure fn py_valid_package(pkg: Utf8<0, 1024>) -> Bool
+    let n: UInt64 = pkg.byte_len()
+    if n == 0u64 then
+        true
+    else
+        let segs: Seq<Utf8<0, 1024>, 0, 1025> = pkg.split(".")
+        let m: UInt64 = segs.len()
+        repeat max_iters 1026 with i: UInt64 = 0u64
+            if i >= m then
+                break true
+            end
+            let seg: Utf8<0, 1024> = segs.get(i).unwrap_or("")
+            let sn: UInt64 = seg.byte_len()
+            if sn == 0u64 then
+                break false
+            end
+            if sn <= 16u64 && is_py_keyword(seg) then
+                break false
+            end
+            let seg_ok: Bool = repeat max_iters 1025 with j: UInt64 = 0u64
+                if j >= sn then
+                    break true
+                end
+                let b: UInt8 = seg.byte_at(j).unwrap_or(0u8)
+                let ok_b: Bool = if j == 0u64 then is_ascii_alpha_or_us(b) else is_ascii_alnum_or_us(b) end
+                if !ok_b then
+                    break false
+                end
+                continue(j + 1u64)
+            end
+            if !seg_ok then
+                break false
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn seq2k_is_py_kw(xs: Seq<UInt8, 0, 2048>) -> Bool
+    let n: UInt64 = xs.len()
+    if n < 2u64 || n > 8u64 then
+        false
+    else
+        let a: Bool = seq2k_eq(xs, "False") || seq2k_eq(xs, "None") || seq2k_eq(xs, "True") || seq2k_eq(xs, "and") || seq2k_eq(xs, "as") || seq2k_eq(xs, "assert") || seq2k_eq(xs, "async") || seq2k_eq(xs, "await") || seq2k_eq(xs, "break") || seq2k_eq(xs, "class") || seq2k_eq(xs, "continue") || seq2k_eq(xs, "def")
+        let b: Bool = seq2k_eq(xs, "del") || seq2k_eq(xs, "elif") || seq2k_eq(xs, "else") || seq2k_eq(xs, "except") || seq2k_eq(xs, "finally") || seq2k_eq(xs, "for") || seq2k_eq(xs, "from") || seq2k_eq(xs, "global") || seq2k_eq(xs, "if") || seq2k_eq(xs, "import") || seq2k_eq(xs, "in") || seq2k_eq(xs, "is")
+        let c: Bool = seq2k_eq(xs, "lambda") || seq2k_eq(xs, "nonlocal") || seq2k_eq(xs, "not") || seq2k_eq(xs, "or") || seq2k_eq(xs, "pass") || seq2k_eq(xs, "raise") || seq2k_eq(xs, "return") || seq2k_eq(xs, "try") || seq2k_eq(xs, "while") || seq2k_eq(xs, "with") || seq2k_eq(xs, "yield")
+        a || b || c
+    end
+end
+
+pure fn seq2k_is_py_reserved_top(xs: Seq<UInt8, 0, 2048>) -> Bool
+    let n: UInt64 = xs.len()
+    if n < 2u64 || n > 20u64 then
+        false
+    else
+        let a: Bool = seq2k_eq(xs, "Any") || seq2k_eq(xs, "ArithError") || seq2k_eq(xs, "Awaitable") || seq2k_eq(xs, "Callable") || seq2k_eq(xs, "ClassVar") || seq2k_eq(xs, "Deny") || seq2k_eq(xs, "Defer") || seq2k_eq(xs, "Err") || seq2k_eq(xs, "Escalate") || seq2k_eq(xs, "FariBoundaryError") || seq2k_eq(xs, "FariBudgetError") || seq2k_eq(xs, "FariError")
+        let b: Bool = seq2k_eq(xs, "FariRuntimeError") || seq2k_eq(xs, "FariUnit") || seq2k_eq(xs, "FariValidationError") || seq2k_eq(xs, "Final") || seq2k_eq(xs, "Generic") || seq2k_eq(xs, "Grant") || seq2k_eq(xs, "IntEnum") || seq2k_eq(xs, "Line") || seq2k_eq(xs, "Literal") || seq2k_eq(xs, "Mapping") || seq2k_eq(xs, "NONE") || seq2k_eq(xs, "Never")
+        let c: Bool = seq2k_eq(xs, "NoReturn") || seq2k_eq(xs, "None_") || seq2k_eq(xs, "Ok") || seq2k_eq(xs, "Option") || seq2k_eq(xs, "OptionNone") || seq2k_eq(xs, "Protocol") || seq2k_eq(xs, "RangeError") || seq2k_eq(xs, "Result") || seq2k_eq(xs, "Ruling") || seq2k_eq(xs, "Sequence") || seq2k_eq(xs, "Some") || seq2k_eq(xs, "StrEnum") || seq2k_eq(xs, "TypeAlias")
+        let d: Bool = seq2k_eq(xs, "TypeVar") || seq2k_eq(xs, "UNIT") || seq2k_eq(xs, "Verdict") || seq2k_eq(xs, "assert_never") || seq2k_eq(xs, "bool") || seq2k_eq(xs, "bytes") || seq2k_eq(xs, "canonical_json") || seq2k_eq(xs, "dataclass") || seq2k_eq(xs, "dict") || seq2k_eq(xs, "float") || seq2k_eq(xs, "frozenset") || seq2k_eq(xs, "hashlib")
+        let e: Bool = seq2k_eq(xs, "int") || seq2k_eq(xs, "json") || seq2k_eq(xs, "list") || seq2k_eq(xs, "object") || seq2k_eq(xs, "set") || seq2k_eq(xs, "sha256_hex") || seq2k_eq(xs, "str") || seq2k_eq(xs, "tuple") || seq2k_eq(xs, "type")
+        a || b || c || d || e
+    end
+end
+
+export pure fn py_sanitize_ident(s: Utf8<0, 1024>) -> BytesRes
+    let n: UInt64 = s.scalar_len()
+    if n == 0u64 then
+        push_b(empty_b(), 118u8)
+    else
+        let raw: BytesRes = repeat max_iters 1025 with i: UInt64 = 0u64, acc: BytesRes = empty_b()
+            if i >= n || !acc.ok then
+                break acc
+            end
+            let cp: UInt32 = s.scalar_at(i).unwrap_or(0u32)
+            let is_dig: Bool = cp >= 48u32 && cp <= 57u32
+            let is_alp: Bool = (cp >= 65u32 && cp <= 90u32) || (cp >= 97u32 && cp <= 122u32) || cp == 95u32
+            if is_alp || (i > 0u64 && is_dig) then
+                continue(i + 1u64, push_b(acc, cp as UInt8))
+            else
+                if i == 0u64 && is_dig then
+                    continue(i + 1u64, push_b(push_b(acc, 95u8), cp as UInt8))
+                else
+                    continue(i + 1u64, push_b(acc, 95u8))
+                end
+            end
+        end
+        if !raw.ok then
+            raw
+        else
+            let out0: BytesRes = if raw.out.len() == 0u64 then push_b(empty_b(), 118u8) else raw end
+            if seq2k_is_py_kw(out0.out) then push_b(out0, 95u8) else out0 end
+        end
+    end
+end
+
+# kind: 0=field, 1=var, 2=type, 3=func
+export pure fn py_wrap_ident(kind: UInt8, s: Utf8<0, 1024>) -> BytesRes
+    if kind == 0u8 && is_positional_field_name(s.to_bytes()) then
+        let nb: UInt64 = s.byte_len()
+        repeat max_iters 1025 with i: UInt64 = 1u64, acc: BytesRes = push_b(empty_b(), 102u8)
+            if i >= nb || !acc.ok then
+                break acc
+            end
+            continue(i + 1u64, push_b(acc, s.byte_at(i).unwrap_or(0u8)))
+        end
+    else
+        if kind == 1u8 && (s == "" || s == "_") then
+            prepend_ascii("_unused", empty_b().out)
+        else
+            let base: BytesRes = py_sanitize_ident(s)
+            if !base.ok then
+                base
+            else
+                if kind == 0u8 then
+                    if seq2k_eq(base.out, "fari_tag") || seq2k_eq(base.out, "tag") || seq2k_eq(base.out, "validate") || seq2k_eq(base.out, "to_json_obj") || seq2k_eq(base.out, "from_json_obj") then
+                        push_b(base, 95u8)
+                    else
+                        base
+                    end
+                else
+                    if kind == 1u8 then
+                        if seq2k_has_prefix(base.out, "_f4_") then prepend_ascii("v_", base.out) else base end
+                    else
+                        if kind == 2u8 then
+                            if seq2k_is_py_reserved_top(base.out) then prepend_ascii("F4_", base.out) else base end
+                        else
+                            if kind == 3u8 then
+                                if seq2k_is_py_reserved_top(base.out) then prepend_ascii("f4_", base.out) else base end
+                            else
+                                BytesRes { ok: false, out: base.out }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn is_swift_keyword(s: Utf8<0, 1024>) -> Bool
+    if s.byte_len() > 16u64 then
+        false
+    else
+        let a: Bool = s == "Any" || s == "Protocol" || s == "Self" || s == "Type" || s == "actor" || s == "any" || s == "as" || s == "associatedtype" || s == "async" || s == "await" || s == "borrowing" || s == "break"
+        let b: Bool = s == "case" || s == "catch" || s == "class" || s == "consuming" || s == "continue" || s == "default" || s == "defer" || s == "deinit" || s == "do" || s == "else" || s == "enum" || s == "extension"
+        let c: Bool = s == "fallthrough" || s == "false" || s == "fileprivate" || s == "for" || s == "func" || s == "guard" || s == "if" || s == "import" || s == "in" || s == "init" || s == "inout" || s == "internal"
+        let d: Bool = s == "is" || s == "isolated" || s == "let" || s == "nil" || s == "nonisolated" || s == "open" || s == "operator" || s == "package" || s == "precedencegroup" || s == "private" || s == "protocol" || s == "public"
+        let e: Bool = s == "repeat" || s == "rethrows" || s == "return" || s == "self" || s == "sending" || s == "some" || s == "static" || s == "struct" || s == "subscript" || s == "super" || s == "switch" || s == "throw"
+        let f: Bool = s == "throws" || s == "true" || s == "try" || s == "typealias" || s == "var" || s == "where" || s == "while"
+        a || b || c || d || e || f
+    end
+end
+
+export pure fn is_swift_unbacktickable(s: Utf8<0, 1024>) -> Bool
+    s == "Protocol" || s == "Self" || s == "Type" || s == "_" || s == "deinit" || s == "init" || s == "self" || s == "subscript" || s == "super"
+end
+
+export pure fn is_swift_forbidden_ns(s: Utf8<0, 1024>) -> Bool
+    if s.byte_len() > 16u64 then
+        false
+    else
+        let a: Bool = s == "Any" || s == "Array" || s == "Bool" || s == "Codable" || s == "Data" || s == "Dictionary" || s == "Double" || s == "Equatable" || s == "Error" || s == "FariError" || s == "Foundation" || s == "Hashable"
+        let b: Bool = s == "Int" || s == "Protocol" || s == "Self" || s == "Sendable" || s == "String" || s == "Swift" || s == "Type" || s == "UInt16" || s == "UInt64" || s == "UInt8" || s == "Void" || s == "_"
+        a || b
+    end
+end
+
+export pure fn swift_valid_namespace(ns: Utf8<0, 1024>) -> Bool
+    let n: UInt64 = ns.byte_len()
+    if n == 0u64 then
+        true
+    else
+        if is_swift_keyword(ns) || is_swift_forbidden_ns(ns) then
+            false
+        else
+            repeat max_iters 1025 with i: UInt64 = 0u64
+                if i >= n then
+                    break true
+                end
+                let b: UInt8 = ns.byte_at(i).unwrap_or(0u8)
+                let ok_b: Bool = if i == 0u64 then is_ascii_alpha_or_us(b) else is_ascii_alnum_or_us(b) end
+                if !ok_b then
+                    break false
+                end
+                continue(i + 1u64)
+            end
+        end
+    end
+end
+
+export pure fn swift_sanitize_runes(s: Utf8<0, 1024>) -> SanitizeBytesRes
+    let n: UInt64 = s.scalar_len()
+    let r: (Bool, BytesRes) = repeat max_iters 1025 with i: UInt64 = 0u64, changed: Bool = false, acc: BytesRes = empty_b()
+        if i >= n || !acc.ok then
+            break (changed, acc)
+        end
+        let cp: UInt32 = s.scalar_at(i).unwrap_or(0u32)
+        let ok_cp: Bool = (cp >= 65u32 && cp <= 90u32) || (cp >= 97u32 && cp <= 122u32) || (cp >= 48u32 && cp <= 57u32) || cp == 95u32
+        if ok_cp then
+            continue(i + 1u64, changed, push_b(acc, cp as UInt8))
+        else
+            continue(i + 1u64, true, push_b(acc, 95u8))
+        end
+    end
+    SanitizeBytesRes { ok: r.1.ok, changed: r.0, out: r.1.out }
+end
+
+export pure fn swift_coding_key_ident(json_key: Utf8<0, 1024>) -> BytesRes
+    let clean: SanitizeBytesRes = swift_sanitize_runes(json_key)
+    if !clean.ok then
+        BytesRes { ok: false, out: clean.out }
+    else
+        if clean.out.len() == 0u64 then
+            prepend_ascii("f4_key", empty_b().out)
+        else
+            prepend_ascii("f4k_", clean.out)
+        end
+    end
+end
+
+export pure fn swift_escape_ident(raw: Utf8<0, 1024>) -> Result<Utf8<0, 1032>, Unit>
+    if raw == "" then
+        Ok("f4Value")
+    else
+        if is_swift_unbacktickable(raw) then
+            "f4_".concat(raw)
+        else
+            if is_swift_keyword(raw) then
+                let r1: Result<Utf8<0, 1032>, Unit> = "`".concat(raw)
+                match r1
+                    Ok(v1) -> v1.concat("`")
+                    Err(e) -> Err(e)
+                end
+            else
+                Ok(raw)
+            end
+        end
+    end
+end
+
+export pure fn is_js_keyword(s: Utf8<0, 1024>) -> Bool
+    if s.byte_len() > 12u64 then
+        false
+    else
+        let a: Bool = s == "__proto__" || s == "constructor" || s == "prototype" || s == "arguments" || s == "await" || s == "break" || s == "case" || s == "catch" || s == "class" || s == "const" || s == "continue"
+        let b: Bool = s == "debugger" || s == "default" || s == "delete" || s == "do" || s == "else" || s == "enum" || s == "eval" || s == "export" || s == "extends" || s == "false" || s == "finally"
+        let c: Bool = s == "for" || s == "function" || s == "if" || s == "implements" || s == "import" || s == "in" || s == "instanceof" || s == "interface" || s == "let" || s == "new" || s == "null"
+        let d: Bool = s == "package" || s == "private" || s == "protected" || s == "public" || s == "return" || s == "static" || s == "super" || s == "switch" || s == "this" || s == "throw" || s == "true"
+        let e: Bool = s == "try" || s == "typeof" || s == "undefined" || s == "var" || s == "void" || s == "while" || s == "with" || s == "yield"
+        a || b || c || d || e
+    end
+end
+
+export pure fn js_safe_ident(name: Utf8<0, 1024>) -> Result<Utf8<0, 1032>, Unit>
+    if name == "" || name == "_" then
+        Ok("_v")
+    else
+        if is_js_keyword(name) then
+            "_".concat(name)
+        else
+            Ok(name)
+        end
+    end
+end
+
+export pure fn otp_binary_bytes(bs: Bytes<0, 512>) -> BytesRes
+    let n: UInt64 = bytes_len(bs)
+    let printable: Bool = repeat max_iters 513 with i: UInt64 = 0u64
+        if i >= n then
+            break true
+        end
+        let b: UInt8 = bytes_at(bs, i).unwrap_or(0u8)
+        if b < 32u8 || b > 126u8 then
+            break false
+        end
+        continue(i + 1u64)
+    end
+    let start: BytesRes = prepend_ascii("<<", empty_b().out)
+    let body: BytesRes = if printable then
+        let q0: BytesRes = push_b(start, 34u8)
+        let q1: BytesRes = repeat max_iters 513 with i: UInt64 = 0u64, acc: BytesRes = q0
+            if i >= n || !acc.ok then
+                break acc
+            end
+            let b: UInt8 = bytes_at(bs, i).unwrap_or(0u8)
+            let nacc: BytesRes = if b == 34u8 || b == 92u8 then push_b(push_b(acc, 92u8), b) else push_b(acc, b) end
+            continue(i + 1u64, nacc)
+        end
+        push_b(q1, 34u8)
+    else
+        repeat max_iters 513 with i: UInt64 = 0u64, acc: BytesRes = start
+            if i >= n || !acc.ok then
+                break acc
+            end
+            let a0: BytesRes = if i > 0u64 then push_b(acc, 44u8) else acc end
+            continue(i + 1u64, push_u8_dec(a0, bytes_at(bs, i).unwrap_or(0u8)))
+        end
+    end
+    push_b(push_b(body, 62u8), 62u8)
+end

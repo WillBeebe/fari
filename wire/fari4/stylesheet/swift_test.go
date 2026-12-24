@@ -523,4 +523,3 @@ print("OK")
 		t.Fatalf("unexpected binary output: %q", runOut)
 	}
 }
-

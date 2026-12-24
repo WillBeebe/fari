@@ -608,10 +608,10 @@ func parseBatchCanonOutput(tg TargetKind, raw string, expectedCount int) []Targe
 }
 
 func outcomeFromEnvelope(tg TargetKind, env runnerCaseEnvelope) TargetOutcome {
-	if !env.OK {
-		if env.Trap && !env.Infra {
-			return trapOutcome(tg, canonicalTrapCode(env.Code, env.Err), env.Err)
-		}
+	switch w5ClassifyRunnerEnvelope(env.OK, env.Trap, env.Infra) {
+	case OutcomeTrap:
+		return trapOutcome(tg, canonicalTrapCode(env.Code, env.Err), env.Err)
+	case OutcomeInfraError:
 		return infraErrorOutcome(tg, 1, env.Err)
 	}
 	norm := normalizeCanonFloatObj(env.Canon)

@@ -4,7 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 )
+
+func w5IsASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func w5ValidUTF8Cap(s string, maxBytes int) bool {
+	return len(s) <= maxBytes && utf8.ValidString(s)
+}
 
 // AttentionKind is a 1-based closed choice for whole-field attention kind
 // assignment (docs/fari4/08-programs.md). Zero value is invalid.
@@ -24,6 +40,12 @@ func (k AttentionKind) IsValid() bool {
 // ParseAttentionKind assigns the closed AttentionKind from the **whole** kind
 // field (never from a body fragment).
 func ParseAttentionKind(whole string) AttentionKind {
+	if len(whole) <= 4096 && w5IsASCII(whole) {
+		k, err := codegenw5.TryParseAttentionKind(whole)
+		if err == nil {
+			return AttentionKind(k)
+		}
+	}
 	switch strings.TrimSpace(strings.ToLower(whole)) {
 	case "question_answered", "questionanswered":
 		return AttentionQuestionAnswered
@@ -48,26 +70,17 @@ type AttentionWindowConfig struct {
 // 0 < stride <= window - overlap, and that every phrase (both raw and
 // lowercased) fits within MaxPhraseBytes.
 func (c AttentionWindowConfig) Validate() error {
-	if c.StrideBytes <= 0 {
-		return fmt.Errorf("invalid attention window config: stride %d must be > 0", c.StrideBytes)
+	dimErr, err := codegenw5.TryValidateAttentionWindowDims(
+		int64(c.WindowBytes),
+		int64(c.OverlapBytes),
+		int64(c.StrideBytes),
+		int64(c.MaxPhraseBytes),
+	)
+	if err != nil {
+		return err
 	}
-	if c.MaxPhraseBytes < 0 {
-		return fmt.Errorf("invalid attention window config: max phrase bytes %d must be >= 0", c.MaxPhraseBytes)
-	}
-	if c.WindowBytes < c.MaxPhraseBytes || c.WindowBytes <= 0 {
-		return fmt.Errorf("invalid attention window config: window %d must be >= max phrase bytes %d and > 0", c.WindowBytes, c.MaxPhraseBytes)
-	}
-	if c.OverlapBytes < 0 {
-		return fmt.Errorf("invalid attention window config: overlap %d must be >= 0", c.OverlapBytes)
-	}
-	if c.MaxPhraseBytes > 0 && c.OverlapBytes < c.MaxPhraseBytes-1 {
-		return fmt.Errorf("invalid attention window config: overlap %d must be >= max_phrase_bytes-1 (%d)", c.OverlapBytes, c.MaxPhraseBytes-1)
-	}
-	if c.OverlapBytes >= c.WindowBytes {
-		return fmt.Errorf("invalid attention window config: overlap %d must be < window %d", c.OverlapBytes, c.WindowBytes)
-	}
-	if c.StrideBytes > c.WindowBytes-c.OverlapBytes {
-		return fmt.Errorf("invalid attention window config: stride %d exceeds window-overlap (%d)", c.StrideBytes, c.WindowBytes-c.OverlapBytes)
+	if err := attentionDimError(dimErr, c); err != nil {
+		return err
 	}
 	for i, p := range c.Phrases {
 		if len(p) > c.MaxPhraseBytes {
@@ -78,6 +91,29 @@ func (c AttentionWindowConfig) Validate() error {
 		}
 	}
 	return nil
+}
+
+func attentionDimError(dimErr uint8, c AttentionWindowConfig) error {
+	switch dimErr {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("invalid attention window config: stride %d must be > 0", c.StrideBytes)
+	case 2:
+		return fmt.Errorf("invalid attention window config: max phrase bytes %d must be >= 0", c.MaxPhraseBytes)
+	case 3:
+		return fmt.Errorf("invalid attention window config: window %d must be >= max phrase bytes %d and > 0", c.WindowBytes, c.MaxPhraseBytes)
+	case 4:
+		return fmt.Errorf("invalid attention window config: overlap %d must be >= 0", c.OverlapBytes)
+	case 5:
+		return fmt.Errorf("invalid attention window config: overlap %d must be >= max_phrase_bytes-1 (%d)", c.OverlapBytes, c.MaxPhraseBytes-1)
+	case 6:
+		return fmt.Errorf("invalid attention window config: overlap %d must be < window %d", c.OverlapBytes, c.WindowBytes)
+	case 7:
+		return fmt.Errorf("invalid attention window config: stride %d exceeds window-overlap (%d)", c.StrideBytes, c.WindowBytes-c.OverlapBytes)
+	default:
+		return fmt.Errorf("invalid attention window config: unexpected dim status %d", dimErr)
+	}
 }
 
 // EvalAttentionWindowed evaluates whether a task summary is actionable:
@@ -103,6 +139,40 @@ func EvalAttentionKindWindowed(kind AttentionKind, body string, cfg AttentionWin
 	}
 	if err := cfg.Validate(); err != nil {
 		return false, err
+	}
+	if len(body) <= 4096 && len(cfg.Phrases) <= 64 && w5IsASCII(body) {
+		allASCII := true
+		for _, p := range cfg.Phrases {
+			if len(p) > 256 || !w5IsASCII(p) {
+				allASCII = false
+				break
+			}
+		}
+		if allASCII {
+			res, err := codegenw5.TryEvalAttentionAscii(
+				uint8(kind),
+				body,
+				int64(cfg.WindowBytes),
+				int64(cfg.OverlapBytes),
+				int64(cfg.StrideBytes),
+				int64(cfg.MaxPhraseBytes),
+				cfg.Phrases,
+			)
+			if err != nil {
+				return false, err
+			}
+			if !res.Ok {
+				if res.ErrKind == 8 {
+					idx := int(res.ErrIdx)
+					return false, fmt.Errorf("invalid attention window config: phrase[%d] length %d exceeds max_phrase_bytes %d", idx, len(cfg.Phrases[idx]), cfg.MaxPhraseBytes)
+				}
+				if res.ErrKind == 9 {
+					return false, errors.New("invalid AttentionKind")
+				}
+				return false, attentionDimError(res.ErrKind, cfg)
+			}
+			return res.Actionable, nil
+		}
 	}
 	switch kind {
 	case AttentionQuestionAnswered:

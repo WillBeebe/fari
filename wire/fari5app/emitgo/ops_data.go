@@ -5,33 +5,42 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
 func (c *exprCompiler) wrapBoundedAssign(target string, outT *ir.Type, maxBound uint64, valExpr string, lenExpr string, errMsg string) {
 	rt := c.em.resolveAlias(outT)
-	if rt != nil && rt.Kind == ir.TypeResult {
+	isRes := rt != nil && rt.Kind == ir.TypeResult
+	var okMin, okMax uint64
+	if isRes {
 		okT := c.em.resolveAlias(rt.Elem)
-		lim := okT.Max
-		if maxBound > 0 && (lim == 0 || maxBound < lim) {
-			lim = maxBound
-		}
-		c.em.useHelper("result")
-		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) {\n", belowMin(okT.Min, lenExpr), lenExpr, lim)
+		okMin, okMax = okT.Min, okT.Max
+	} else if rt != nil {
+		okMin, okMax = rt.Min, rt.Max
+	}
+	plan, err := emitgow5.TryPlanBoundedAssign(isRes, okMin, okMax, maxBound, lenExpr != "")
+	if err != nil {
+		panic(fmt.Sprintf("emitgow5.TryPlanBoundedAssign: %v", err))
+	}
+	if plan.Helper != "" {
+		c.em.useHelper(plan.Helper)
+	}
+	minPrefix := ""
+	if plan.CheckMin {
+		minPrefix = belowMin(plan.MinVal, lenExpr)
+	}
+	switch plan.Mode {
+	case "result":
+		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) {\n", minPrefix, lenExpr, plan.Limit)
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: false, Err: %s}\n", target, c.em.goType(rt.Elem), c.em.goType(rt.Err), c.em.defaultErrExpr(rt.Err, errMsg))
 		c.out.WriteString("} else {\n")
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: true, Val: %s}\n", target, c.em.goType(rt.Elem), c.em.goType(rt.Err), valExpr)
 		c.out.WriteString("}\n")
 		return
-	}
-	if rt != nil && rt.Max > 0 && lenExpr != "" {
-		c.em.useHelper("trap")
-		lim := rt.Max
-		if maxBound > 0 && maxBound < lim {
-			lim = maxBound
-		}
+	case "trap":
 		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) { panic(F5TrapError{Code: %q, Message: %q}) }\n",
-			belowMin(rt.Min, lenExpr), lenExpr, lim, string(ir.ErrBound), errMsg)
+			minPrefix, lenExpr, plan.Limit, string(ir.ErrBound), errMsg)
 	}
 	fmt.Fprintf(c.out, "%s = %s\n", target, valExpr)
 }

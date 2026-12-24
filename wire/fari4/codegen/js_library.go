@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/WillBeebe/fari/wire/fari4/codegen/internal/codegenw5"
 	"github.com/WillBeebe/fari/wire/fari4/spec"
 )
 
@@ -58,18 +59,12 @@ type JSOutput struct {
 
 var jsIdentRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 
-var jsKeywords = map[string]bool{
-	"__proto__": true, "constructor": true, "prototype": true,
-	"arguments": true, "await": true, "break": true, "case": true, "catch": true,
-	"class": true, "const": true, "continue": true, "debugger": true, "default": true,
-	"delete": true, "do": true, "else": true, "enum": true, "eval": true, "export": true,
-	"extends": true, "false": true, "finally": true, "for": true, "function": true,
-	"if": true, "implements": true, "import": true, "in": true, "instanceof": true,
-	"interface": true, "let": true, "new": true, "null": true, "package": true,
-	"private": true, "protected": true, "public": true, "return": true, "static": true,
-	"super": true, "switch": true, "this": true, "throw": true, "true": true, "try": true,
-	"typeof": true, "undefined": true, "var": true, "void": true, "while": true,
-	"with": true, "yield": true,
+func jsIsKeyword(s string) bool {
+	if len(s) > 12 || !w5ValidUTF8Cap(s, 1024) {
+		return false
+	}
+	ok, err := codegenw5.TryIsJsKeyword(s)
+	return err == nil && ok
 }
 
 func normalizeJSOptions(opt JSOptions, defaultGlobal string) (JSOptions, *spec.Diag) {
@@ -88,7 +83,7 @@ func normalizeJSOptions(opt JSOptions, defaultGlobal string) (JSOptions, *spec.D
 	if out.Global == "" {
 		out.Global = "FariModule"
 	}
-	if out.Format == JSFormatIIFE && (!jsIdentRe.MatchString(out.Global) || jsKeywords[out.Global]) {
+	if out.Format == JSFormatIIFE && (!jsIdentRe.MatchString(out.Global) || jsIsKeyword(out.Global)) {
 		return out, spec.NewDiag(spec.ErrTarget, spec.Span{}, "invalid JS IIFE global identifier %q", opt.Global)
 	}
 	return out, nil
@@ -428,17 +423,22 @@ func jsCamelIdent(s string) string {
 	if res == "" {
 		return "_v"
 	}
-	if jsKeywords[res] {
+	if jsIsKeyword(res) {
 		return "_" + res
 	}
 	return res
 }
 
 func jsSafeIdent(name string) string {
+	if w5ValidUTF8Cap(name, 1024) {
+		if res, err := codegenw5.TryJsSafeIdent(name); err == nil && res.Ok {
+			return res.Val
+		}
+	}
 	if name == "" || name == "_" {
 		return "_v"
 	}
-	if jsKeywords[name] {
+	if jsIsKeyword(name) {
 		return "_" + name
 	}
 	return name

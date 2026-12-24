@@ -2,56 +2,60 @@ package ui
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/uiw5"
 )
 
-var allowedTags = map[string]bool{
-	// Semantic HTML5 containers & text
-	"main": true, "header": true, "footer": true, "nav": true, "section": true,
-	"article": true, "aside": true, "div": true, "span": true, "p": true,
-	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
-	"ul": true, "ol": true, "li": true, "dl": true, "dt": true, "dd": true,
-	"a": true, "button": true, "label": true, "small": true, "strong": true,
-	"em": true, "code": true, "pre": true, "time": true, "output": true,
-	"progress": true, "meter": true, "details": true, "summary": true,
-	"table": true, "caption": true, "thead": true, "tbody": true, "tfoot": true,
-	"tr": true, "th": true, "td": true, "dialog": true, "form": true,
-	"fieldset": true, "legend": true, "input": true, "textarea": true,
-	"select": true, "option": true, "canvas": true,
-	// Safe SVG elements (explicitly excluding script, foreignObject, animate, use)
-	"svg": true, "g": true, "rect": true, "circle": true, "ellipse": true,
-	"line": true, "polyline": true, "polygon": true, "path": true,
-	"text": true, "tspan": true, "title": true, "desc": true,
-	"defs": true, "marker": true, "linearGradient": true, "stop": true,
-}
-
 func isAllowedHTMLOrSVGTag(tag string) bool {
-	return allowedTags[tag]
+	if len(tag) == 0 || len(tag) > 32 || !utf8.ValidString(tag) {
+		return false
+	}
+	ok, err := uiw5.TryIsAllowedHtmlOrSvgTag(tag)
+	return err == nil && ok
 }
 
 func validateAttrName(name string, span ir.Span) error {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	if lower == "" || !domIdentRe.MatchString(name) {
+	if len(name) == 0 || len(name) > 128 || !utf8.ValidString(name) {
 		return ir.NewDiag(ir.ErrSyntax, span, "invalid HTML/SVG attribute name %q", name)
 	}
-	if strings.HasPrefix(lower, "on") || lower == "srcdoc" || lower == "style" || isUnsafeJSKey(lower) {
-		return ir.NewDiag(ir.ErrAuth, span, "forbidden unsafe attribute %q", name)
+	verdict, err := uiw5.TryClassifyAttrName(name)
+	if err != nil {
+		return ir.NewDiag(ir.ErrSyntax, span, "invalid HTML/SVG attribute name %q", name)
 	}
-	return nil
+	switch verdict.Tag {
+	case "AttrOk":
+		return nil
+	case "AttrForbiddenUnsafe":
+		return ir.NewDiag(ir.ErrAuth, span, "forbidden unsafe attribute %q", name)
+	default:
+		return ir.NewDiag(ir.ErrSyntax, span, "invalid HTML/SVG attribute name %q", name)
+	}
 }
 
 func validateAttrValue(name, value string, span ir.Span) error {
 	lowerName := strings.ToLower(name)
-	if lowerName == "href" || lowerName == "src" || lowerName == "action" || lowerName == "xlink:href" {
-		if !isSafeLocalPath(value) {
-			return ir.NewDiag(ir.ErrAuth, span, "unsafe URL %q in attribute %q (only local single-slash paths allowed)", value, name)
-		}
+	if len(lowerName) > 32 || !utf8.ValidString(lowerName) {
+		return nil
+	}
+	isURL, err := uiw5.TryIsUrlAttrName(lowerName)
+	if err != nil {
+		return ir.NewDiag(ir.ErrAuth, span, "unsafe URL %q in attribute %q (only local single-slash paths allowed)", value, name)
+	}
+	if isURL && !isSafeLocalPath(value) {
+		return ir.NewDiag(ir.ErrAuth, span, "unsafe URL %q in attribute %q (only local single-slash paths allowed)", value, name)
 	}
 	return nil
 }
 
 func sanitizeDOMID(s string) string {
+	if len(s) <= 512 && utf8.ValidString(s) {
+		res, err := uiw5.TrySanitizeDomId(s)
+		if err == nil && res.Ok {
+			return res.Value
+		}
+	}
 	var b strings.Builder
 	for _, r := range s {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {

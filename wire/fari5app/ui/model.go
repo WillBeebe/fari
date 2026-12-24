@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
+	"github.com/WillBeebe/fari/wire/fari5app/ui/internal/uiw5"
 )
 
 // FocusState captures keyboard navigation, roving focus, and modal dialog
@@ -246,6 +247,27 @@ type ViewModel struct {
 
 // ComputeVirtualWindow computes the exact integer bounded window for a virtualized list.
 func ComputeVirtualWindow(totalRaw, maxItems, scrollTopPX, itemHeightPX, viewportItems, overscan int) VirtualWindow {
+	res, err := uiw5.TryComputeVirtualWindow(int64(totalRaw), int64(maxItems), int64(scrollTopPX), int64(itemHeightPX), int64(viewportItems), int64(overscan))
+	if err == nil && res.Ok {
+		return VirtualWindow{
+			TotalItems:     int(res.TotalItems),
+			StartIndex:     int(res.StartIndex),
+			EndIndex:       int(res.EndIndex),
+			VisibleCount:   int(res.VisibleCount),
+			ItemHeightPX:   int(res.ItemHeightPx),
+			ViewportItems:  int(res.ViewportItems),
+			Overscan:       int(res.Overscan),
+			ScrollTopPX:    int(res.ScrollTopPx),
+			TopSpacerPX:    int(res.TopSpacerPx),
+			BottomSpacerPX: int(res.BottomSpacerPx),
+			TotalHeightPX:  int(res.TotalHeightPx),
+			MaxItems:       int(res.MaxItems),
+		}
+	}
+	return computeVirtualWindowFallback(totalRaw, maxItems, scrollTopPX, itemHeightPX, viewportItems, overscan)
+}
+
+func computeVirtualWindowFallback(totalRaw, maxItems, scrollTopPX, itemHeightPX, viewportItems, overscan int) VirtualWindow {
 	if itemHeightPX <= 0 {
 		itemHeightPX = 32
 	}
@@ -258,49 +280,19 @@ func ComputeVirtualWindow(totalRaw, maxItems, scrollTopPX, itemHeightPX, viewpor
 	if maxItems <= 0 {
 		maxItems = 1024
 	}
-	total := totalRaw
-	if total > maxItems {
-		total = maxItems
-	}
-	if total < 0 {
-		total = 0
-	}
-	if scrollTopPX < 0 {
-		scrollTopPX = 0
-	}
+	total := min(max(totalRaw, 0), maxItems)
+	scrollTopPX = max(scrollTopPX, 0)
 	totalHeight := total * itemHeightPX
-	maxScroll := totalHeight - viewportItems*itemHeightPX
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if scrollTopPX > maxScroll {
-		scrollTopPX = maxScroll
-	}
+	maxScroll := max(totalHeight-viewportItems*itemHeightPX, 0)
+	scrollTopPX = min(scrollTopPX, maxScroll)
 	firstVisible := scrollTopPX / itemHeightPX
-	startIdx := firstVisible - overscan
-	if startIdx < 0 {
-		startIdx = 0
-	}
-	endIdx := firstVisible + viewportItems + overscan
-	if endIdx > total {
-		endIdx = total
-	}
-	if endIdx < startIdx {
-		endIdx = startIdx
-	}
+	startIdx := max(firstVisible-overscan, 0)
+	endIdx := max(min(firstVisible+viewportItems+overscan, total), startIdx)
 	return VirtualWindow{
-		TotalItems:     total,
-		StartIndex:     startIdx,
-		EndIndex:       endIdx,
-		VisibleCount:   endIdx - startIdx,
-		ItemHeightPX:   itemHeightPX,
-		ViewportItems:  viewportItems,
-		Overscan:       overscan,
-		ScrollTopPX:    scrollTopPX,
-		TopSpacerPX:    startIdx * itemHeightPX,
-		BottomSpacerPX: (total - endIdx) * itemHeightPX,
-		TotalHeightPX:  totalHeight,
-		MaxItems:       maxItems,
+		TotalItems: total, StartIndex: startIdx, EndIndex: endIdx, VisibleCount: endIdx - startIdx,
+		ItemHeightPX: itemHeightPX, ViewportItems: viewportItems, Overscan: overscan, ScrollTopPX: scrollTopPX,
+		TopSpacerPX: startIdx * itemHeightPX, BottomSpacerPX: (total - endIdx) * itemHeightPX,
+		TotalHeightPX: totalHeight, MaxItems: maxItems,
 	}
 }
 

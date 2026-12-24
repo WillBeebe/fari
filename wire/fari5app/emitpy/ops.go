@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitpy/internal/emitpyw5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -45,24 +46,17 @@ func (sc *fnScope) emitConst(e *ir.Expr, targetType *ir.Type) string {
 			lit = fmt.Sprintf("float(%#v)", e.FloatVal)
 		}
 		return fmt.Sprintf("_fari_float_guard(%s, %s, %s)", lit, pyQuote(string(pol.NaN)), pyQuote(string(pol.Inf)))
-	case ir.ConstTimestamp:
-		u := e.TimeUnit
-		if u == "" && targetType != nil {
-			u = targetType.Unit
+	case ir.ConstTimestamp, ir.ConstDuration:
+		var fallback ir.TimeUnit
+		if targetType != nil {
+			fallback = targetType.Unit
 		}
-		if u == "" {
-			u = ir.TimeMS
+		u := resolvePyTimeUnit(e.TimeUnit, fallback)
+		tag := "timestamp"
+		if e.ConstKind == ir.ConstDuration {
+			tag = "duration"
 		}
-		return fmt.Sprintf("_fari_time_make(\"timestamp\", %d, %s)", e.IntVal, pyQuote(string(u)))
-	case ir.ConstDuration:
-		u := e.TimeUnit
-		if u == "" && targetType != nil {
-			u = targetType.Unit
-		}
-		if u == "" {
-			u = ir.TimeMS
-		}
-		return fmt.Sprintf("_fari_time_make(\"duration\", %d, %s)", e.IntVal, pyQuote(string(u)))
+		return fmt.Sprintf("_fari_time_make(%q, %d, %s)", tag, e.IntVal, pyQuote(string(u)))
 	case ir.ConstString:
 		return pyQuote(e.StrVal)
 	case ir.ConstBytes:
@@ -78,8 +72,29 @@ func (sc *fnScope) emitConst(e *ir.Expr, targetType *ir.Type) string {
 }
 
 func (em *emitter) effectiveFloatPolicy(vt *ir.Type) ir.Float64Policy {
+	allowF64 := em.prog != nil && em.prog.Profile.AllowFloat64
+	var pNan, pInf, pRnd string
+	if allowF64 {
+		pNan = string(em.prog.Profile.Float64.NaN)
+		pInf = string(em.prog.Profile.Float64.Inf)
+		pRnd = string(em.prog.Profile.Float64.Rounding)
+	}
+	hasType := vt != nil && vt.Kind == ir.TypeFloat64 && vt.Float != nil
+	var tNan, tInf, tRnd string
+	if hasType {
+		tNan = string(vt.Float.NaN)
+		tInf = string(vt.Float.Inf)
+		tRnd = string(vt.Float.Rounding)
+	}
+	if out, err := emitpyw5.TryResolveFloatPolicy(allowF64, pNan, pInf, pRnd, hasType, tNan, tInf, tRnd); err == nil {
+		return ir.Float64Policy{
+			NaN:      ir.NaNPolicy(out.Nan),
+			Inf:      ir.InfPolicy(out.Inf),
+			Rounding: ir.RoundingMode(out.Rounding),
+		}
+	}
 	pol := ir.DefaultFloat64Policy()
-	if em.prog != nil && em.prog.Profile.AllowFloat64 {
+	if allowF64 {
 		if em.prog.Profile.Float64.NaN != "" {
 			pol.NaN = em.prog.Profile.Float64.NaN
 		}
@@ -90,7 +105,7 @@ func (em *emitter) effectiveFloatPolicy(vt *ir.Type) ir.Float64Policy {
 			pol.Rounding = em.prog.Profile.Float64.Rounding
 		}
 	}
-	if vt != nil && vt.Kind == ir.TypeFloat64 && vt.Float != nil {
+	if hasType {
 		pol = *vt.Float
 	}
 	return pol
@@ -121,51 +136,35 @@ func (sc *fnScope) emitUnary(e *ir.Expr, targetType *ir.Type) string {
 	if vt == nil {
 		vt = sc.em.resolveType(targetType)
 	}
-	pol := e.Overflow
-	if pol == "" {
-		pol = ir.OverflowChecked
+	vtKind := ""
+	if vt != nil {
+		vtKind = string(vt.Kind)
 	}
-	switch e.UnaryOp {
-	case ir.OpNot:
+	plan, err := emitpyw5.TryPlanPyUnary(string(e.UnaryOp), vtKind, string(e.Overflow))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "unary op %q is not supported by Python", e.UnaryOp).WithTarget(string(caps.TargetPython)))
+		return "None"
+	}
+	switch plan.Action.Tag {
+	case "UnaryNot":
 		return fmt.Sprintf("(not (%s))", v)
-	case ir.OpBitNot:
-		if vt != nil && ir.IsInt(vt) {
-			return fmt.Sprintf("_fari_bit_not(%s, %s)", pyQuote(string(vt.Kind)), v)
-		}
+	case "UnaryBitNot":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, pyQuote(vtKind), v)
+	case "UnaryFloatIsNaN", "UnaryFloatIsInf":
+		return fmt.Sprintf("%s(%s)", plan.Helper, v)
+	case "UnaryFixedHelper", "UnaryDurationHelper":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, v, pyQuote(plan.Overflow))
+	case "UnaryFloatGuard":
+		return fmt.Sprintf("_fari_float_guard(%s(%s), %s)", plan.Helper, v, sc.floatPolicyExpr(vt))
+	case "UnaryIntHelper":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, pyQuote(vtKind), v, pyQuote(plan.Overflow))
+	case "UnaryErrBitNot":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "bit_not requires integer type on Python").WithTarget(string(caps.TargetPython)))
 		return "None"
-	case ir.OpFloatIsNaN:
-		return fmt.Sprintf("math.isnan(%s)", v)
-	case ir.OpFloatIsInf:
-		return fmt.Sprintf("math.isinf(%s)", v)
-	case ir.OpNeg:
-		if vt != nil && vt.Kind == ir.TypeFixed {
-			return fmt.Sprintf("_fari_fixed_neg(%s, %s)", v, pyQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fari_duration_neg(%s, %s)", v, pyQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeFloat64 {
-			return fmt.Sprintf("_fari_float_guard(-(%s), %s)", v, sc.floatPolicyExpr(vt))
-		}
-		if vt != nil && ir.IsSignedInt(vt) {
-			return fmt.Sprintf("_fari_int_neg(%s, %s, %s)", pyQuote(string(vt.Kind)), v, pyQuote(string(pol)))
-		}
+	case "UnaryErrNeg":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "negation unsupported on type %v for Python", vt).WithTarget(string(caps.TargetPython)))
 		return "None"
-	case ir.OpAbs:
-		if vt != nil && vt.Kind == ir.TypeFixed {
-			return fmt.Sprintf("_fari_fixed_abs(%s, %s)", v, pyQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeDuration {
-			return fmt.Sprintf("_fari_duration_abs(%s, %s)", v, pyQuote(string(pol)))
-		}
-		if vt != nil && vt.Kind == ir.TypeFloat64 {
-			return fmt.Sprintf("_fari_float_guard(abs(%s), %s)", v, sc.floatPolicyExpr(vt))
-		}
-		if vt != nil && ir.IsSignedInt(vt) {
-			return fmt.Sprintf("_fari_int_abs(%s, %s, %s)", pyQuote(string(vt.Kind)), v, pyQuote(string(pol)))
-		}
+	case "UnaryErrAbs":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "abs unsupported on type %v for Python", vt).WithTarget(string(caps.TargetPython)))
 		return "None"
 	}
@@ -213,123 +212,62 @@ func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 	if cmpT == nil {
 		cmpT = rt
 	}
-	if cmpT != nil && cmpT.Kind == ir.TypeFloat64 {
-		polL := sc.em.effectiveFloatPolicy(lt)
-		polR := sc.em.effectiveFloatPolicy(rt)
-		nanPol := polL.NaN
-		if polL.NaN == ir.NaNAllow || polR.NaN == ir.NaNAllow {
-			nanPol = ir.NaNAllow
-		} else if polL.NaN == ir.NaNReject || polR.NaN == ir.NaNReject {
-			nanPol = ir.NaNReject
-		}
-		switch e.BinOp {
-		case ir.OpEq:
-			return fmt.Sprintf("_fari_float_rel(\"==\", %s, %s, %s)", lv, rv, pyQuote(string(nanPol)))
-		case ir.OpNe:
-			return fmt.Sprintf("_fari_float_rel(\"!=\", %s, %s, %s)", lv, rv, pyQuote(string(nanPol)))
-		case ir.OpLt:
-			return fmt.Sprintf("_fari_float_rel(\"<\", %s, %s, %s)", lv, rv, pyQuote(string(nanPol)))
-		case ir.OpLe:
-			return fmt.Sprintf("_fari_float_rel(\"<=\", %s, %s, %s)", lv, rv, pyQuote(string(nanPol)))
-		case ir.OpGt:
-			return fmt.Sprintf("_fari_float_rel(\">\", %s, %s, %s)", lv, rv, pyQuote(string(nanPol)))
-		case ir.OpGe:
-			return fmt.Sprintf("_fari_float_rel(\">=\", %s, %s, %s)", lv, rv, pyQuote(string(nanPol)))
-		}
+	cmpKind := ""
+	if cmpT != nil {
+		cmpKind = string(cmpT.Kind)
 	}
-
-	switch e.BinOp {
-	case ir.OpEq:
-		return fmt.Sprintf("_fari_eq(%s, %s)", lv, rv)
-	case ir.OpNe:
-		return fmt.Sprintf("(not _fari_eq(%s, %s))", lv, rv)
-	case ir.OpLt:
-		return fmt.Sprintf("(_fari_cmp(%s, %s) < 0)", lv, rv)
-	case ir.OpLe:
-		return fmt.Sprintf("(_fari_cmp(%s, %s) <= 0)", lv, rv)
-	case ir.OpGt:
-		return fmt.Sprintf("(_fari_cmp(%s, %s) > 0)", lv, rv)
-	case ir.OpGe:
-		return fmt.Sprintf("(_fari_cmp(%s, %s) >= 0)", lv, rv)
+	numKind, typeRnd := "", ""
+	if numT != nil {
+		numKind = string(numT.Kind)
+		typeRnd = string(numT.Rounding)
 	}
-
-	pol := e.Overflow
-	if pol == "" {
-		pol = ir.OverflowChecked
-	}
-
-	if numT != nil && numT.Kind == ir.TypeFixed {
-		rnd := e.Rounding
-		if rnd == "" {
-			rnd = numT.Rounding
-		}
-		if rnd == "" {
-			rnd = ir.RoundHalfEven
-		}
-		switch e.BinOp {
-		case ir.OpAdd:
-			return fmt.Sprintf("_fari_fixed_add(%s, %s, %s, %s)", lv, rv, pyQuote(string(rnd)), pyQuote(string(pol)))
-		case ir.OpSub:
-			return fmt.Sprintf("_fari_fixed_sub(%s, %s, %s, %s)", lv, rv, pyQuote(string(rnd)), pyQuote(string(pol)))
-		case ir.OpMul:
-			return fmt.Sprintf("_fari_fixed_mul(%s, %s, %s, %s)", lv, rv, pyQuote(string(rnd)), pyQuote(string(pol)))
-		case ir.OpDiv:
-			return fmt.Sprintf("_fari_fixed_div(%s, %s, %s, %s)", lv, rv, pyQuote(string(rnd)), pyQuote(string(pol)))
-		case ir.OpMod:
-			return fmt.Sprintf("_fari_fixed_mod(%s, %s, %s)", lv, rv, pyQuote(string(pol)))
-		default:
-			sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Fixed for Python", e.BinOp).WithTarget(string(caps.TargetPython)))
-			return "None"
-		}
-	}
-
-	if numT != nil && numT.Kind == ir.TypeFloat64 {
-		ft := sc.floatPolicyExpr(numT)
-		switch e.BinOp {
-		case ir.OpAdd:
-			return fmt.Sprintf("_fari_float_guard((%s) + (%s), %s)", lv, rv, ft)
-		case ir.OpSub:
-			return fmt.Sprintf("_fari_float_guard((%s) - (%s), %s)", lv, rv, ft)
-		case ir.OpMul:
-			return fmt.Sprintf("_fari_float_guard((%s) * (%s), %s)", lv, rv, ft)
-		case ir.OpDiv:
-			return fmt.Sprintf("_fari_float_div(%s, %s, %s)", lv, rv, ft)
-		default:
-			sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Float64 for Python", e.BinOp).WithTarget(string(caps.TargetPython)))
-			return "None"
-		}
-	}
-
-	if numT != nil && !ir.IsInt(numT) {
-		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on type %s for Python", e.BinOp, numT.Kind).WithTarget(string(caps.TargetPython)))
+	plan, err := emitpyw5.TryPlanPyBinary(string(e.BinOp), cmpKind, numKind, numT != nil, string(e.Overflow), string(e.Rounding), typeRnd)
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q is not supported by Python", e.BinOp).WithTarget(string(caps.TargetPython)))
 		return "None"
 	}
-	if numT == nil {
-		numT = ir.TInt64()
-	}
-	ks := pyQuote(string(numT.Kind))
-	ps := pyQuote(string(pol))
-	switch e.BinOp {
-	case ir.OpAdd:
-		return fmt.Sprintf("_fari_int_add(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpSub:
-		return fmt.Sprintf("_fari_int_sub(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpMul:
-		return fmt.Sprintf("_fari_int_mul(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpDiv:
-		return fmt.Sprintf("_fari_int_div(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpMod:
-		return fmt.Sprintf("_fari_int_mod(%s, %s, %s, %s)", ks, lv, rv, ps)
-	case ir.OpBitAnd:
-		return fmt.Sprintf("_fari_bit_and(%s, %s, %s)", ks, lv, rv)
-	case ir.OpBitOr:
-		return fmt.Sprintf("_fari_bit_or(%s, %s, %s)", ks, lv, rv)
-	case ir.OpBitXor:
-		return fmt.Sprintf("_fari_bit_xor(%s, %s, %s)", ks, lv, rv)
-	case ir.OpShl:
-		return fmt.Sprintf("_fari_bit_shl(%s, %s, %s)", ks, lv, rv)
-	case ir.OpShr:
-		return fmt.Sprintf("_fari_bit_shr(%s, %s, %s)", ks, lv, rv)
+	switch plan.Action.Tag {
+	case "BinFloatRel":
+		polL := sc.em.effectiveFloatPolicy(lt)
+		polR := sc.em.effectiveFloatPolicy(rt)
+		nanPol, mErr := emitpyw5.TryMergeFloatNanPolicy(string(polL.NaN), string(polR.NaN))
+		if mErr != nil {
+			if polL.NaN == ir.NaNAllow || polR.NaN == ir.NaNAllow {
+				nanPol = string(ir.NaNAllow)
+			} else if polL.NaN == ir.NaNReject || polR.NaN == ir.NaNReject {
+				nanPol = string(ir.NaNReject)
+			} else {
+				nanPol = string(polL.NaN)
+			}
+		}
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, pyQuote(plan.OpSym), lv, rv, pyQuote(nanPol))
+	case "BinEq":
+		return fmt.Sprintf("%s(%s, %s)", plan.Helper, lv, rv)
+	case "BinNe":
+		return fmt.Sprintf("(not %s(%s, %s))", plan.Helper, lv, rv)
+	case "BinCmp":
+		return fmt.Sprintf("(%s(%s, %s) %s 0)", plan.Helper, lv, rv, plan.OpSym)
+	case "BinFixedArith":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, lv, rv, pyQuote(plan.Rounding), pyQuote(plan.Overflow))
+	case "BinFixedMod":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, lv, rv, pyQuote(plan.Overflow))
+	case "BinFloatGuard":
+		return fmt.Sprintf("%s((%s) %s (%s), %s)", plan.Helper, lv, plan.OpSym, rv, sc.floatPolicyExpr(numT))
+	case "BinFloatDiv":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, lv, rv, sc.floatPolicyExpr(numT))
+	case "BinIntArith":
+		return fmt.Sprintf("%s(%s, %s, %s, %s)", plan.Helper, pyQuote(plan.NumKind), lv, rv, pyQuote(plan.Overflow))
+	case "BinIntBit":
+		return fmt.Sprintf("%s(%s, %s, %s)", plan.Helper, pyQuote(plan.NumKind), lv, rv)
+	case "BinErrFixed":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Fixed for Python", e.BinOp).WithTarget(string(caps.TargetPython)))
+		return "None"
+	case "BinErrFloat":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on Float64 for Python", e.BinOp).WithTarget(string(caps.TargetPython)))
+		return "None"
+	case "BinErrNonInt":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q unsupported on type %s for Python", e.BinOp, numT.Kind).WithTarget(string(caps.TargetPython)))
+		return "None"
 	}
 	sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, e.Span, "binary op %q is not supported by Python", e.BinOp).WithTarget(string(caps.TargetPython)))
 	return "None"
@@ -344,17 +282,12 @@ func (sc *fnScope) emitCast(e *ir.Expr, targetType *ir.Type) string {
 	if dstT == nil {
 		return sc.emitExpr(e.Value, srcT)
 	}
-	pol := e.Overflow
-	if pol == "" {
-		pol = ir.OverflowChecked
+	pol := resolvePyOverflow(e.Overflow)
+	var dstRnd ir.RoundingMode
+	if dstT.Kind == ir.TypeFixed {
+		dstRnd = dstT.Rounding
 	}
-	rm := e.Rounding
-	if rm == "" && dstT.Kind == ir.TypeFixed && dstT.Rounding != "" {
-		rm = dstT.Rounding
-	}
-	if rm == "" {
-		rm = ir.RoundHalfEven
-	}
+	rm := resolvePyRounding(e.Rounding, dstRnd)
 	if dstT.Kind == ir.TypeResult {
 		val := sc.emitOperand(e.Value, srcT)
 		inner := sc.em.resolveType(dstT.Elem)
@@ -383,18 +316,19 @@ func (sc *fnScope) convertValue(sp ir.Span, val string, srcT, dstT *ir.Type, pol
 	if dstT == nil {
 		return val
 	}
-	if ir.EqualType(srcT, dstT) {
-		return val
+	srcKind := ""
+	if srcT != nil {
+		srcKind = string(srcT.Kind)
 	}
-	if ir.IsNumeric(dstT) {
-		srcKind := ""
-		if srcT != nil {
-			srcKind = string(srcT.Kind)
-			if !ir.IsNumeric(srcT) {
-				sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cannot cast %s to %s on Python", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetPython)))
-				return "None"
-			}
-		}
+	plan, err := emitpyw5.TryPlanPyCast(ir.EqualType(srcT, dstT), srcKind, srcT != nil, string(dstT.Kind), string(pol), string(rm), string(dstT.Rounding))
+	if err != nil {
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cast from %s to %s is not supported by Python", srcKind, dstT.Kind).WithTarget(string(caps.TargetPython)))
+		return "None"
+	}
+	switch plan.Action.Tag {
+	case "CastIdentity":
+		return val
+	case "CastNumeric":
 		nanPol, infPol := "reject", "reject"
 		if dstT.Kind == ir.TypeFloat64 {
 			polF := sc.em.effectiveFloatPolicy(dstT)
@@ -402,67 +336,52 @@ func (sc *fnScope) convertValue(sp ir.Span, val string, srcT, dstT *ir.Type, pol
 		}
 		return fmt.Sprintf("_fari_cast_numeric(%s, %s, %s, %d, %d, %s, %s, %s, %s)",
 			val, pyQuote(srcKind), pyQuote(string(dstT.Kind)),
-			dstT.Scale, dstT.Precision, pyQuote(string(rm)), pyQuote(string(pol)),
+			dstT.Scale, dstT.Precision, pyQuote(plan.Rounding), pyQuote(plan.Overflow),
 			pyQuote(nanPol), pyQuote(infPol))
-	}
-	if dstT.Kind == ir.TypeTimestamp && srcT != nil && srcT.Kind == ir.TypeTimestamp {
+	case "CastErrNonNumeric":
+		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cannot cast %s to %s on Python", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetPython)))
+		return "None"
+	case "CastTimestamp":
 		return fmt.Sprintf("_fari_time_make(\"timestamp\", _fari_scale_unit(%s.value, %s.unit, %s), %s)", val, val, pyQuote(string(dstT.Unit)), pyQuote(string(dstT.Unit)))
-	}
-	if dstT.Kind == ir.TypeDuration && srcT != nil && srcT.Kind == ir.TypeDuration {
+	case "CastDuration":
 		return fmt.Sprintf("_fari_time_make(\"duration\", _fari_scale_unit(%s.value, %s.unit, %s), %s)", val, val, pyQuote(string(dstT.Unit)), pyQuote(string(dstT.Unit)))
-	}
-	sch := fmt.Sprintf("json.loads(%s)", pyQuote(sc.em.typeSchemaJSON(dstT, map[string]bool{})))
-	if dstT.Kind == ir.TypeSeq {
+	case "CastSeq":
+		sch := fmt.Sprintf("json.loads(%s)", pyQuote(sc.em.typeSchemaJSON(dstT, map[string]bool{})))
 		tmp := sc.em.nextTemp("seqc")
 		sc.line("%s = _fari_validate(%s, list(%s), \"cast\")", tmp, sch, val)
 		return tmp
-	}
-	if dstT.Kind == ir.TypeUtf8 || dstT.Kind == ir.TypeBytes {
-		return fmt.Sprintf("_fari_validate(%s, %s, \"cast\")", sch, val)
-	}
-	if srcT != nil && srcT.Kind != dstT.Kind {
+	case "CastErrMismatch":
 		sc.em.diags.Add(ir.NewDiag(ir.ErrTarget, sp, "cast from %s to %s is not supported by Python", srcT.Kind, dstT.Kind).WithTarget(string(caps.TargetPython)))
 		return "None"
+	default:
+		sch := fmt.Sprintf("json.loads(%s)", pyQuote(sc.em.typeSchemaJSON(dstT, map[string]bool{})))
+		return fmt.Sprintf("_fari_validate(%s, %s, \"cast\")", sch, val)
 	}
-	return fmt.Sprintf("_fari_validate(%s, %s, \"cast\")", sch, val)
 }
 
 func (sc *fnScope) defaultErrExpr(errT *ir.Type) string {
 	et := sc.em.resolveType(errT)
-	if et == nil || et.Kind == ir.TypeUnit {
-		return "None"
+	kind := ""
+	if et != nil {
+		kind = string(et.Kind)
 	}
-	switch et.Kind {
-	case ir.TypeBool:
-		return "False"
-	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64,
-		ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
-		return "1"
-	case ir.TypeFixed:
-		return fmt.Sprintf("_fari_fixed_make(0, %d, %d, \"checked\")", et.Scale, et.Precision)
-	case ir.TypeFloat64:
-		return "0.0"
-	case ir.TypeTimestamp:
-		u := et.Unit
-		if u == "" {
-			u = ir.TimeMS
-		}
-		return fmt.Sprintf("_fari_time_make(\"timestamp\", 0, %s)", pyQuote(string(u)))
-	case ir.TypeDuration:
-		u := et.Unit
-		if u == "" {
-			u = ir.TimeMS
-		}
-		return fmt.Sprintf("_fari_time_make(\"duration\", 0, %s)", pyQuote(string(u)))
-	case ir.TypeUtf8:
+	plan, err := emitpyw5.TryPlanPyDefaultErr(kind)
+	if err != nil {
 		return `"error"`
-	case ir.TypeBytes:
-		return `b"err"`
-	case ir.TypeSeq:
-		return "[]"
-	case ir.TypeOption:
-		return "_fari_none()"
-	case ir.TypeTuple:
+	}
+	switch plan.Action.Tag {
+	case "DefErrLiteral":
+		return plan.Literal
+	case "DefErrFixed":
+		return fmt.Sprintf("_fari_fixed_make(0, %d, %d, \"checked\")", et.Scale, et.Precision)
+	case "DefErrTimestamp", "DefErrDuration":
+		u := resolvePyTimeUnit(et.Unit, "")
+		tag := "timestamp"
+		if plan.Action.Tag == "DefErrDuration" {
+			tag = "duration"
+		}
+		return fmt.Sprintf("_fari_time_make(%q, 0, %s)", tag, pyQuote(string(u)))
+	case "DefErrTuple":
 		parts := make([]string, len(et.Elems))
 		for i, el := range et.Elems {
 			parts[i] = sc.defaultErrExpr(el)
@@ -471,11 +390,7 @@ func (sc *fnScope) defaultErrExpr(errT *ir.Type) string {
 			return "(" + parts[0] + ",)"
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
-	case ir.TypeJsonValue:
-		return "_fari_json_lit(\"null\")"
-	case ir.TypeJsonPresence:
-		return "_fari_json_presence_of(_fari_json_lit(\"null\"), \"\", False, None)"
-	case ir.TypeChoice:
+	case "DefErrChoice":
 		if len(et.Variants) > 0 {
 			v := et.Variants[0]
 			cname := choiceVariantClass(et.Name, v.Name)
@@ -485,7 +400,7 @@ func (sc *fnScope) defaultErrExpr(errT *ir.Type) string {
 			}
 			return fmt.Sprintf("%s(%s)", cname, strings.Join(parts, ", "))
 		}
-	case ir.TypeRecord:
+	case "DefErrRecord":
 		if et.Name != "" && sc.em.prog.LookupType(et.Name) != nil {
 			parts := make([]string, len(et.Fields))
 			for i, f := range et.Fields {
@@ -1262,18 +1177,19 @@ func (em *emitter) pqPopWithPrio(tgtT, outT *ir.Type) bool {
 
 func (sc *fnScope) detectPopShape(t *ir.Type) string {
 	t = sc.em.resolveType(t)
-	if t == nil {
-		return "pair"
-	}
-	if t.Kind == ir.TypeOption {
+	isOpt := t != nil && t.Kind == ir.TypeOption
+	innerIsPair := false
+	secondIsQ := false
+	if isOpt {
 		inner := sc.em.resolveType(t.Elem)
 		if inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
+			innerIsPair = true
 			second := sc.em.resolveType(inner.Elems[1])
-			if second != nil && (second.Kind == ir.TypeQueue || second.Kind == ir.TypePQueue) {
-				return "option_pair"
-			}
+			secondIsQ = second != nil && (second.Kind == ir.TypeQueue || second.Kind == ir.TypePQueue)
 		}
-		return "option"
+	}
+	if shape, err := emitpyw5.TryPlanPyPopShape(isOpt, innerIsPair, secondIsQ); err == nil {
+		return shape
 	}
 	return "pair"
 }
