@@ -130,10 +130,19 @@ func CheckAsyncModule(mod *spec.ModuleIR) *spec.Diag {
 // Projecting a reply before delivery lets the host choose its result type
 // without a second goroutine or another queue that could obscure backpressure.
 func EmitAsyncGo(mod *spec.ModuleIR, pkg string) ([]byte, *spec.Diag) {
+	return emitAsyncGo(mod, pkg, false)
+}
+
+// EmitAsyncGoUnformatted emits the async Go package without running go/format.Source.
+func EmitAsyncGoUnformatted(mod *spec.ModuleIR, pkg string) ([]byte, *spec.Diag) {
+	return emitAsyncGo(mod, pkg, true)
+}
+
+func emitAsyncGo(mod *spec.ModuleIR, pkg string, skipFormat bool) ([]byte, *spec.Diag) {
 	if d := CheckAsyncModule(mod); d != nil {
 		return nil, d
 	}
-	return emitGoLibrary(mod, LibraryOptions{Package: pkg}, true)
+	return emitGoLibrary(mod, LibraryOptions{Package: pkg, SkipFormat: skipFormat}, true)
 }
 
 const goActorRuntime = `

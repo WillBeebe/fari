@@ -106,9 +106,17 @@ func scopedModuleCacheKey(module, tag string, roots []string, includeCGO bool) (
 		h.Write(lenBuf[:])
 		h.Write([]byte(val))
 	}
+	goos := os.Getenv("GOOS")
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	goarch := os.Getenv("GOARCH")
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
 	writeField("target", tag)
-	writeField("goos", runtime.GOOS)
-	writeField("goarch", runtime.GOARCH)
+	writeField("goos", goos)
+	writeField("goarch", goarch)
 	writeField("goversion", runtime.Version())
 
 	if includeCGO {

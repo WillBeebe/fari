@@ -19,6 +19,7 @@ import (
 // Options configures Python 3.11+ and .pyi stub code generation.
 type Options struct {
 	Registry        *caps.Registry
+	Verified        *ir.VerifyResult
 	SourceComments  bool
 	IncludeMetadata bool
 	SkipStubs       bool
@@ -54,8 +55,19 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 	if reg == nil {
 		reg = caps.Default()
 	}
-	report, diags := reg.Admit(prog, caps.TargetPython)
+	var (
+		report *caps.AdmissionReport
+		vr     *ir.VerifyResult
+		diags  ir.DiagList
+	)
+	if opts.Verified != nil {
+		vr = opts.Verified
+		report, diags = reg.AdmitPreverified(prog, caps.TargetPython, vr)
+	} else {
+		report, vr, diags = reg.AdmitWithVerify(prog, caps.TargetPython)
+	}
 	out.Report = report
+	out.Verify = vr
 	out.Diagnostics = diags
 	if report == nil || !report.Admitted || diags.HasErrors() {
 		return out, diags.Err()
@@ -65,11 +77,12 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 		out.Diagnostics = append(out.Diagnostics, d)
 		return out, out.Diagnostics.Err()
 	}
-
-	vr, vdiags := ir.Verify(prog)
-	out.Verify = vr
-	if vdiags.HasErrors() {
-		out.Diagnostics = append(out.Diagnostics, vdiags...)
+	if vr == nil || !vr.Valid || vr.Diagnostics.HasErrors() {
+		if vr != nil && vr.Diagnostics.HasErrors() {
+			out.Diagnostics = append(out.Diagnostics, vr.Diagnostics...)
+		} else {
+			out.Diagnostics = append(out.Diagnostics, ir.NewDiag(ir.ErrTarget, ir.Span{}, "target %s requires valid verified IR", caps.TargetPython).WithTarget(string(caps.TargetPython)))
+		}
 		return out, out.Diagnostics.Err()
 	}
 

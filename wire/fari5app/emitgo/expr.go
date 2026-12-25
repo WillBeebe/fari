@@ -5,9 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -80,13 +78,15 @@ func (s *lexScope) lookupLoop(label string) *loopFrame {
 }
 
 type exprCompiler struct {
-	em            *emitter
-	fn            *ir.FuncDecl
-	retType       *ir.Type
-	hasRT         bool
-	compVar       string
-	compFailedVar string
-	out           *strings.Builder
+	em              *emitter
+	fn              *ir.FuncDecl
+	retType         *ir.Type
+	hasRT           bool
+	compVar         string
+	compFailedVar   string
+	out             *strings.Builder
+	uniqueSeqVars   map[string]bool
+	uniqueBindNames map[string]bool
 }
 
 func (c *exprCompiler) newTemp(typ *ir.Type, prefix string) string {
@@ -186,6 +186,7 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 		}
 		if e.Body == nil {
 			b := scope.declare(c.em, e.Name, bindT, e.Mutable)
+			c.markIfUniqueBind(b)
 			fmt.Fprintf(c.out, "var %s %s = %s\n_ = %s\n", b.goVar, c.em.goType(bindT), val, b.goVar)
 			c.em.useHelper("unit")
 			assign("F5Unit{}")
@@ -194,6 +195,7 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 		c.out.WriteString("{\n")
 		sub := newLexScope(scope)
 		b := sub.declare(c.em, e.Name, bindT, e.Mutable)
+		c.markIfUniqueBind(b)
 		fmt.Fprintf(c.out, "var %s %s = %s\n_ = %s\n", b.goVar, c.em.goType(bindT), val, b.goVar)
 		bodyTerm := c.emitExprTo(sub, target, e.Body, targetType)
 		c.out.WriteString("}\n")
@@ -629,6 +631,7 @@ func (c *exprCompiler) emitStmtWithDiscard(scope *lexScope, st *ir.Stmt, discard
 			return "", true
 		}
 		b := scope.declare(c.em, st.Name, t, st.Mutable)
+		c.markIfUniqueBind(b)
 		fmt.Fprintf(c.out, "var %s %s = %s\n_ = %s\n", b.goVar, c.em.goType(t), v, b.goVar)
 		return "", false
 
@@ -830,7 +833,8 @@ func (c *exprCompiler) emitUnaryTo(scope *lexScope, target string, e *ir.Expr, t
 	if term {
 		return true
 	}
-	rt := c.em.resolveAlias(c.exprType(scope, arg))
+	argT := c.exprType(scope, arg)
+	rt := c.em.resolveAlias(argT)
 	switch e.UnaryOp {
 	case ir.OpNot:
 		fmt.Fprintf(c.out, "%s = !%s\n", target, av)
@@ -845,37 +849,39 @@ func (c *exprCompiler) emitUnaryTo(scope *lexScope, target string, e *ir.Expr, t
 	case ir.OpNeg:
 		switch {
 		case rt.Kind == ir.TypeFloat64:
-			fmt.Fprintf(c.out, "%s = %s(-%s)\n", target, c.emitCheckFloat64Call(rt), av)
+			fmt.Fprintf(c.out, "%s = %s\n", target, c.emitCheckFloat64Expr(rt, "-"+av))
 		case rt.Kind == ir.TypeFixed:
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = F5Fixed(f5SignedNeg(int64(%s), %q))\n", target, av, string(ir.OverflowChecked))
+			c.em.useHelper("trap")
+			c.em.useHelper("math_neg_i64")
+			fmt.Fprintf(c.out, "%s = F5Fixed(f5NegI64(int64(%s)))\n", target, av)
 		case rt.Kind == ir.TypeDuration:
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = F5Duration(f5SignedNeg(int64(%s), %q))\n", target, av, string(ir.OverflowChecked))
+			c.em.useHelper("trap")
+			c.em.useHelper("math_neg_i64")
+			fmt.Fprintf(c.out, "%s = F5Duration(f5NegI64(int64(%s)))\n", target, av)
 		default:
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = f5SignedNeg(%s, %q)\n", target, av, string(ir.OverflowChecked))
+			c.emitSignedUnaryTo(target, argT, rt, ir.OpNeg, av)
 		}
 	case ir.OpAbs:
 		switch {
 		case rt.Kind == ir.TypeFloat64:
 			f5math := c.em.useImport("f5math", "math")
-			fmt.Fprintf(c.out, "%s = %s(%s.Abs(%s))\n", target, c.emitCheckFloat64Call(rt), f5math, av)
+			fmt.Fprintf(c.out, "%s = %s\n", target, c.emitCheckFloat64Expr(rt, fmt.Sprintf("%s.Abs(%s)", f5math, av)))
 		case rt.Kind == ir.TypeFixed:
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = F5Fixed(f5SignedAbs(int64(%s), %q))\n", target, av, string(ir.OverflowChecked))
+			c.em.useHelper("trap")
+			c.em.useHelper("math_abs_i64")
+			fmt.Fprintf(c.out, "%s = F5Fixed(f5AbsI64(int64(%s)))\n", target, av)
 		case rt.Kind == ir.TypeDuration:
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = F5Duration(f5SignedAbs(int64(%s), %q))\n", target, av, string(ir.OverflowChecked))
+			c.em.useHelper("trap")
+			c.em.useHelper("math_abs_i64")
+			fmt.Fprintf(c.out, "%s = F5Duration(f5AbsI64(int64(%s)))\n", target, av)
 		default:
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = f5SignedAbs(%s, %q)\n", target, av, string(ir.OverflowChecked))
+			c.emitSignedUnaryTo(target, argT, rt, ir.OpAbs, av)
 		}
 	}
 	return false
 }
 
-func (c *exprCompiler) emitCheckFloat64Call(t *ir.Type) string {
+func (c *exprCompiler) emitCheckFloat64Expr(t *ir.Type, valExpr string) string {
 	c.em.useHelper("math")
 	nanP := string(c.em.prog.Profile.Float64.NaN)
 	infP := string(c.em.prog.Profile.Float64.Inf)
@@ -889,7 +895,7 @@ func (c *exprCompiler) emitCheckFloat64Call(t *ir.Type) string {
 	if infP == "" {
 		infP = string(ir.InfReject)
 	}
-	return fmt.Sprintf("func(v float64) float64 { return f5CheckFloat64(v, %q, %q) }", nanP, infP)
+	return fmt.Sprintf("f5CheckFloat64(%s, %q, %q)", valExpr, nanP, infP)
 }
 
 func (c *exprCompiler) emitBinaryTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
@@ -934,28 +940,59 @@ func (c *exprCompiler) emitBinaryTo(scope *lexScope, target string, e *ir.Expr, 
 	}
 
 	switch e.BinOp {
-	case ir.OpEq:
-		fmt.Fprintf(c.out, "%s = %s(%s, %s)\n", target, c.em.ensureEqFunc(lt), lv, rv)
-	case ir.OpNe:
-		fmt.Fprintf(c.out, "%s = !%s(%s, %s)\n", target, c.em.ensureEqFunc(lt), lv, rv)
-	case ir.OpLt:
-		fmt.Fprintf(c.out, "%s = %s(%s, %s) < 0\n", target, c.em.ensureCmpFunc(lt), lv, rv)
-	case ir.OpLe:
-		fmt.Fprintf(c.out, "%s = %s(%s, %s) <= 0\n", target, c.em.ensureCmpFunc(lt), lv, rv)
-	case ir.OpGt:
-		fmt.Fprintf(c.out, "%s = %s(%s, %s) > 0\n", target, c.em.ensureCmpFunc(lt), lv, rv)
-	case ir.OpGe:
-		fmt.Fprintf(c.out, "%s = %s(%s, %s) >= 0\n", target, c.em.ensureCmpFunc(lt), lv, rv)
+	case ir.OpEq, ir.OpNe:
+		neg := ""
+		goOp := "=="
+		if e.BinOp == ir.OpNe {
+			neg = "!"
+			goOp = "!="
+		}
+		switch {
+		case isScalarEqDirect(rlt):
+			fmt.Fprintf(c.out, "%s = (%s %s %s)\n", target, lv, goOp, rv)
+		case rlt != nil && rlt.Kind == ir.TypeBytes:
+			f5bytes := c.em.useImport("f5bytes", "bytes")
+			fmt.Fprintf(c.out, "%s = %s%s.Equal(%s, %s)\n", target, neg, f5bytes, lv, rv)
+		default:
+			fmt.Fprintf(c.out, "%s = %s%s(%s, %s)\n", target, neg, c.em.ensureEqFunc(lt), lv, rv)
+		}
+	case ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe:
+		var goOp string
+		switch e.BinOp {
+		case ir.OpLt:
+			goOp = "<"
+		case ir.OpLe:
+			goOp = "<="
+		case ir.OpGt:
+			goOp = ">"
+		case ir.OpGe:
+			goOp = ">="
+		}
+		switch {
+		case isScalarOrdDirect(rlt):
+			fmt.Fprintf(c.out, "%s = (%s %s %s)\n", target, lv, goOp, rv)
+		case rlt != nil && rlt.Kind == ir.TypeBytes:
+			f5bytes := c.em.useImport("f5bytes", "bytes")
+			fmt.Fprintf(c.out, "%s = %s.Compare(%s, %s) %s 0\n", target, f5bytes, lv, rv, goOp)
+		default:
+			fmt.Fprintf(c.out, "%s = %s(%s, %s) %s 0\n", target, c.em.ensureCmpFunc(lt), lv, rv, goOp)
+		}
 	case ir.OpBitAnd:
 		fmt.Fprintf(c.out, "%s = %s & %s\n", target, lv, rv)
 	case ir.OpBitOr:
 		fmt.Fprintf(c.out, "%s = %s | %s\n", target, lv, rv)
 	case ir.OpBitXor:
 		fmt.Fprintf(c.out, "%s = %s ^ %s\n", target, lv, rv)
-	case ir.OpShl, ir.OpShr:
-		c.em.useHelper("math")
+	case ir.OpShl:
+		c.em.useHelper("trap")
+		c.em.useHelper("math_shl")
 		bw := bitWidthForKind(rlt.Kind)
-		fmt.Fprintf(c.out, "%s = f5ShiftOp(%s, int64(%s), %d, %q)\n", target, lv, rv, bw, string(e.BinOp))
+		fmt.Fprintf(c.out, "%s = f5Shl(%s, int64(%s), %d)\n", target, lv, rv, bw)
+	case ir.OpShr:
+		c.em.useHelper("trap")
+		c.em.useHelper("math_shr")
+		bw := bitWidthForKind(rlt.Kind)
+		fmt.Fprintf(c.out, "%s = f5Shr(%s, int64(%s), %d)\n", target, lv, rv, bw)
 	case ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpDiv, ir.OpMod:
 		switch {
 		case rlt.Kind == ir.TypeFloat64:
@@ -972,7 +1009,7 @@ func (c *exprCompiler) emitBinaryTo(scope *lexScope, target string, e *ir.Expr, 
 				fmt.Fprintf(c.out, "if %s == 0 { panic(F5TrapError{Code: %q, Message: \"division by zero\"}) }\n", rv, string(ir.ErrBound))
 				opExpr = fmt.Sprintf("(%s / %s)", lv, rv)
 			}
-			fmt.Fprintf(c.out, "%s = %s(%s)\n", target, c.emitCheckFloat64Call(rlt), opExpr)
+			fmt.Fprintf(c.out, "%s = %s\n", target, c.emitCheckFloat64Expr(rlt, opExpr))
 		case rlt.Kind == ir.TypeFixed:
 			c.em.useHelper("fixed")
 			rnd := string(rlt.Rounding)
@@ -982,26 +1019,12 @@ func (c *exprCompiler) emitBinaryTo(scope *lexScope, target string, e *ir.Expr, 
 			fmt.Fprintf(c.out, "%s = F5Fixed(f5FixedBinOp(%q, int64(%s), int64(%s), %d, %d, %q, %q))\n",
 				target, string(e.BinOp), lv, rv, rlt.Scale, rlt.Precision, rnd, string(pol))
 		case ir.IsSignedInt(rlt):
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = f5SignedBinOp(%q, %s, %s, %q)\n", target, string(e.BinOp), lv, rv, string(pol))
+			c.emitSignedBinOpTo(target, lt, rlt, e.BinOp, lv, rv, pol)
 		case ir.IsUInt(rlt):
-			c.em.useHelper("math")
-			fmt.Fprintf(c.out, "%s = f5UIntBinOp(%q, %s, %s, %q)\n", target, string(e.BinOp), lv, rv, string(pol))
+			c.emitUIntBinOpTo(target, lt, rlt, e.BinOp, lv, rv, pol)
 		}
 	}
 	return false
-}
-
-func bitWidthForKind(k ir.TypeKind) int {
-	ks := string(k)
-	if len(ks) > 32 || !utf8.ValidString(ks) {
-		return 64
-	}
-	w, err := emitgow5.TryBitWidthForKind(ks)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryBitWidthForKind: %v", err))
-	}
-	return int(w)
 }
 
 func (c *exprCompiler) emitCastTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
@@ -1095,92 +1118,6 @@ func (c *exprCompiler) emitCastTo(scope *lexScope, target string, e *ir.Expr, ta
 	return false
 }
 
-func (c *exprCompiler) buildNumericCastExpr(from, to *ir.Type, val string) (string, string) {
-	fk, tk := string(from.Kind), string(to.Kind)
-	fr, tr := string(from.Rounding), string(to.Rounding)
-	ffr := ""
-	if from.Float != nil {
-		ffr = string(from.Float.Rounding)
-	}
-	if len(fk) > 32 || len(tk) > 32 || len(fr) > 32 || len(tr) > 32 || len(ffr) > 32 ||
-		!utf8.ValidString(fk) || !utf8.ValidString(tk) || !utf8.ValidString(fr) || !utf8.ValidString(tr) || !utf8.ValidString(ffr) {
-		return fmt.Sprintf("%s(%s)", c.em.goType(to), val), ""
-	}
-	plan, err := emitgow5.TryClassifyNumericCast(emitgow5.NumericCastIn{
-		FromKind: fk, ToKind: tk, FromRounding: fr, ToRounding: tr, FromFloatRounding: ffr,
-	})
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryClassifyNumericCast: %v", err))
-	}
-	if plan.NeedFixedHelper {
-		c.em.useHelper("fixed")
-	}
-	switch plan.Mode {
-	case "fixed_to_fixed":
-		return fmt.Sprintf("f5FixedToFixed(int64(%s), %d, %d, %d, %q)", val, from.Scale, to.Scale, to.Precision, plan.Rounding), plan.RetKind
-	case "fixed_to_signed":
-		goTo := c.em.goType(to)
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FixedToInt64(int64(%s), %d, %d, %d, %q); return %s(x), err }()",
-			goTo, val, from.Scale, plan.MinI64, plan.MaxI64, plan.Rounding, goTo), plan.RetKind
-	case "fixed_to_uint":
-		goTo := c.em.goType(to)
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FixedToUInt64(int64(%s), %d, %d, %q); return %s(x), err }()",
-			goTo, val, from.Scale, plan.MaxU64, plan.Rounding, goTo), plan.RetKind
-	case "signed_to_fixed":
-		return fmt.Sprintf("f5Int64ToFixed(int64(%s), %d, %d)", val, to.Scale, to.Precision), plan.RetKind
-	case "uint_to_fixed":
-		return fmt.Sprintf("f5UInt64ToFixed(uint64(%s), %d, %d)", val, to.Scale, to.Precision), plan.RetKind
-	case "float_to_fixed":
-		return fmt.Sprintf("f5Float64ToFixed(%s, %d, %d, %q)", val, to.Scale, to.Precision, plan.Rounding), plan.RetKind
-	case "fixed_to_float":
-		return fmt.Sprintf("%s(f5FixedToFloat64(int64(%s), %d)), error(nil)", c.emitCheckFloat64Call(to), val, from.Scale), plan.RetKind
-	case "float_to_signed":
-		goTo := c.em.goType(to)
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FloatToInt64(%s, %d, %d, %q); return %s(x), err }()",
-			goTo, val, plan.MinI64, plan.MaxI64, plan.Rounding, goTo), plan.RetKind
-	case "float_to_uint":
-		goTo := c.em.goType(to)
-		return fmt.Sprintf("func() (%s, error) { x, err := f5FloatToUInt64(%s, %d, %q); return %s(x), err }()",
-			goTo, val, plan.MaxU64, plan.Rounding, goTo), plan.RetKind
-	case "any_to_float":
-		return fmt.Sprintf("%s(float64(%s)), error(nil)", c.emitCheckFloat64Call(to), val), plan.RetKind
-	case "signed_to_signed":
-		return fmt.Sprintf("f5CastSigned[%s, %s](%s, %d, %d)", c.em.goType(from), c.em.goType(to), val, plan.MinI64, plan.MaxI64), plan.RetKind
-	case "signed_to_uint":
-		return fmt.Sprintf("f5CastSignedToUInt[%s, %s](%s, %d)", c.em.goType(from), c.em.goType(to), val, plan.MaxU64), plan.RetKind
-	case "uint_to_signed":
-		return fmt.Sprintf("f5CastUIntToSigned[%s, %s](%s, %d, %d)", c.em.goType(from), c.em.goType(to), val, plan.MinI64, plan.MaxI64), plan.RetKind
-	case "uint_to_uint":
-		return fmt.Sprintf("f5CastUInt[%s, %s](%s, %d)", c.em.goType(from), c.em.goType(to), val, plan.MaxU64), plan.RetKind
-	default:
-		return fmt.Sprintf("%s(%s)", c.em.goType(to), val), plan.RetKind
-	}
-}
-
-func signedRange(k ir.TypeKind) (int64, int64) {
-	ks := string(k)
-	if len(ks) > 32 || !utf8.ValidString(ks) {
-		return math.MinInt64, math.MaxInt64
-	}
-	sr, err := emitgow5.TrySignedRangeForKind(ks)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TrySignedRangeForKind: %v", err))
-	}
-	return sr.MinVal, sr.MaxVal
-}
-
-func uintMax(k ir.TypeKind) uint64 {
-	ks := string(k)
-	if len(ks) > 32 || !utf8.ValidString(ks) {
-		return math.MaxUint64
-	}
-	mx, err := emitgow5.TryUintMaxForKind(ks)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryUintMaxForKind: %v", err))
-	}
-	return mx
-}
-
 func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
 	collExpr := e.Target
 	if collExpr == nil && len(e.Args) > 0 {
@@ -1224,6 +1161,16 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 	itemsVar := fmt.Sprintf("_fItems_%d", c.em.allocID())
 	fmt.Fprintf(c.out, "%s := %s\n", itemsVar, itemsSliceExpr)
 	accVar := fmt.Sprintf("_fAcc_%d", c.em.allocID())
+	var foldUniqueBinds map[string]bool
+	if rAccT := c.em.resolveAlias(accT); rAccT != nil && rAccT.Kind == ir.TypeSeq && e.AccVar != "" {
+		if lb, ok := analyzeLinearSeqUse(c.em, e.Step, e.AccVar, -1); ok {
+			foldUniqueBinds = lb
+			if !isFreshSeqExpr(c.em, e.Init) {
+				f5slices := c.em.useImport("f5slices", "slices")
+				initV = fmt.Sprintf("%s.Clone(%s)", f5slices, initV)
+			}
+		}
+	}
 	fmt.Fprintf(c.out, "var %s %s = %s\n", accVar, c.em.goType(accT), initV)
 
 	goLabel := fmt.Sprintf("f5Fold_%d", c.em.allocID())
@@ -1238,6 +1185,14 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 	idxVar := fmt.Sprintf("_fIdx_%d", c.em.allocID())
 	var bodyBuf strings.Builder
 	savedOut := c.out
+	savedUniqueBinds := c.uniqueBindNames
+	if foldUniqueBinds != nil {
+		merged := cloneBoolMap(c.uniqueBindNames)
+		for k, v := range foldUniqueBinds {
+			merged[k] = v
+		}
+		c.uniqueBindNames = merged
+	}
 	c.out = &bodyBuf
 	if e.ElemVar != "" {
 		eb := stepScope.declare(c.em, e.ElemVar, elemT, false)
@@ -1245,6 +1200,7 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 	}
 	if e.AccVar != "" {
 		ab := stepScope.declare(c.em, e.AccVar, accT, false)
+		c.markIfUniqueBind(ab)
 		fmt.Fprintf(c.out, "var %s %s = %s\n_ = %s\n", ab.goVar, c.em.goType(accT), accVar, ab.goVar)
 	}
 	if e.IndexVar != "" {
@@ -1253,6 +1209,7 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 	}
 	stepTerm := c.emitExprTo(stepScope, accVar, e.Step, accT)
 	_ = stepTerm
+	c.uniqueBindNames = savedUniqueBinds
 	c.out = savedOut
 	if stepScope.loop.labelUsed {
 		fmt.Fprintf(c.out, "%s:\n", goLabel)
@@ -1268,23 +1225,12 @@ func (c *exprCompiler) emitFoldTo(scope *lexScope, target string, e *ir.Expr, ta
 }
 
 func isGoIdentChar(b byte) bool {
-	ok, err := emitgow5.TryIsGoIdentChar(b)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryIsGoIdentChar: %v", err))
-	}
-	return ok
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 func containsGoIdent(expr, ident string) bool {
 	if ident == "" || expr == "" {
 		return false
-	}
-	if len(expr) <= 4096 && len(ident) <= 256 && utf8.ValidString(expr) && utf8.ValidString(ident) {
-		ok, err := emitgow5.TryContainsGoIdent(expr, ident)
-		if err != nil {
-			panic(fmt.Sprintf("emitgow5.TryContainsGoIdent: %v", err))
-		}
-		return ok
 	}
 	for start := 0; start <= len(expr)-len(ident); {
 		idx := strings.Index(expr[start:], ident)
@@ -1307,7 +1253,9 @@ func (c *exprCompiler) emitRepeatTo(scope *lexScope, target string, e *ir.Expr, 
 	c.out.WriteString("{\n")
 	rScope := newLexScope(scope)
 	var initBindings []lexBinding
-	for _, in := range e.Inits {
+	savedUniqueBinds := c.uniqueBindNames
+	var repeatUniqueBinds map[string]bool
+	for idx, in := range e.Inits {
 		t := in.Type
 		if t == nil {
 			t = c.exprType(rScope, in.Value)
@@ -1317,9 +1265,34 @@ func (c *exprCompiler) emitRepeatTo(scope *lexScope, target string, e *ir.Expr, 
 			c.out.WriteString("}\n")
 			return true
 		}
+		isUniqueInit := false
+		if rt := c.em.resolveAlias(t); rt != nil && rt.Kind == ir.TypeSeq {
+			if lb, ok := analyzeLinearSeqUse(c.em, e.Body, in.Name, idx); ok {
+				isUniqueInit = true
+				if repeatUniqueBinds == nil {
+					repeatUniqueBinds = cloneBoolMap(c.uniqueBindNames)
+				}
+				for k, bv := range lb {
+					repeatUniqueBinds[k] = bv
+				}
+				if !isFreshSeqExpr(c.em, in.Value) {
+					f5slices := c.em.useImport("f5slices", "slices")
+					v = fmt.Sprintf("%s.Clone(%s)", f5slices, v)
+				}
+			}
+		}
 		b := rScope.declare(c.em, in.Name, t, true)
+		if isUniqueInit {
+			if c.uniqueSeqVars == nil {
+				c.uniqueSeqVars = make(map[string]bool)
+			}
+			c.uniqueSeqVars[b.goVar] = true
+		}
 		fmt.Fprintf(c.out, "var %s %s = %s\n_ = %s\n", b.goVar, c.em.goType(t), v, b.goVar)
 		initBindings = append(initBindings, *b)
+	}
+	if repeatUniqueBinds != nil {
+		c.uniqueBindNames = repeatUniqueBinds
 	}
 
 	goLabel := fmt.Sprintf("f5Loop_%d", c.em.allocID())
@@ -1349,6 +1322,7 @@ func (c *exprCompiler) emitRepeatTo(scope *lexScope, target string, e *ir.Expr, 
 	} else {
 		_, _ = c.emitExpr(rScope, e.Body)
 	}
+	c.uniqueBindNames = savedUniqueBinds
 	c.out = savedOut
 	if lf.labelUsed {
 		fmt.Fprintf(c.out, "%s:\n", goLabel)
@@ -1384,12 +1358,27 @@ func (c *exprCompiler) emitCallTo(scope *lexScope, target string, e *ir.Expr) bo
 		}
 	}
 	args = append(args, "f5Depth")
+	argOffset := len(args)
 	for _, a := range e.Args {
 		av, term := c.emitExpr(scope, a)
 		if term {
 			return true
 		}
 		args = append(args, av)
+	}
+	if callee != nil && callee.Effects.IsPure() && len(c.uniqueSeqVars) > 0 {
+		if pIdx, ok := c.em.isLinearAppendFunc(callee); ok && pIdx >= 0 && pIdx < len(e.Args) {
+			argNode := e.Args[pIdx]
+			if argNode != nil && (argNode.Kind == ir.ExprVar || argNode.Kind == ir.ExprMove) {
+				if c.uniqueSeqVars[args[argOffset+pIdx]] {
+					if c.em.neededUniqueImpls == nil {
+						c.em.neededUniqueImpls = make(map[string]bool)
+					}
+					c.em.neededUniqueImpls[callee.Name] = true
+					calleeGo = c.em.uniqueImplFuncName(callee.Name)
+				}
+			}
+		}
 	}
 	callExpr := fmt.Sprintf("%s(%s)", calleeGo, strings.Join(args, ", "))
 	if target != "" {

@@ -37,13 +37,14 @@ const usage = `usage: faric version
        faric fmt [-experimental-app] [-o formatted.fari] file.fari
        faric go -module path [-modules dir] -package name [-o file.go] file.fari
        faric erlang [-async [-elixir client.ex]] [-o module.erl] file.fari
-       faric wasm [-o file.wasm] file.fari
+       faric c [-prefix fari_] [-h file.h] [-o file.c] [-force] file.fari
+       faric wasm [-wit [file.wit]] [-o file.wasm] [-force] file.fari
        faric cabi [-o library.go] file.fari
        faric score [-decision name] [-o score.svg] file.fari
        faric midi [-voices] [-decision name] [-o score.mid] file.fari
        faric check -o source.fari score.mid
        faric explain [-json] file.fari
-       faric css [-o file.css] file.fari
+       faric css [-o file.css] [-force] file.fari
        faric swift [-namespace Name] [-o file.swift] file.fari
        faric js [-format esm|cjs|iife] [-global Name] [-dts [file.d.ts]] [-jsdoc] [-table] [-sourcemap] [-o file.mjs] file.fari
        faric python|py [-package name] [-stubs] [-async] [-route-adapter wsgi|asgi|http] [-optimize-table] [-o file.py] file.fari
@@ -53,7 +54,7 @@ const usage = `usage: faric version
        faric audio-worklet [-processor name] [-o fari-audio-worklet.mjs]
        faric canvas [-o file.js] file.fari
        faric animation [-o file.js] file.fari
-       faric go [-trace] [-o file.go] file.fari
+       faric go [-trace] [-o file.go] [-force] file.fari
        faric go -package name [-func Run] [-route /path] [-wav source.wav] [-o file.go] file.fari
        faric go -async -package name [-o file.go] file.fari
        faric go -html -package name [-o file.go] file.fari
@@ -61,7 +62,7 @@ const usage = `usage: faric version
        faric rust [-o file.rs] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
-       faric app -experimental-app [-caps-json | -profile go|js|python|otp|service|workflow|store|protocol|cli|client|bundle|ui|swift] [-o file | -outdir dir] [-modules dir] [-importer path] file.fari
+       faric app -experimental-app [-caps-json | -profile go|js|python|otp|c|wasm|service|workflow|store|protocol|cli|client|bundle|ui|swift] [-wit] [-prefix name] [-force] [-o file | -outdir dir] [-modules dir] [-importer path] file.fari
        faric test -experimental-app [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-shrink-max N] [-modules dir] [-importer path] [-runners-dir dir] [-json] [-o report.json] file.fari
        faric assess [-root dir] [-workspace] [-target all|fari50|app] [-json] [-o report] [dir]
 
@@ -171,9 +172,20 @@ func command(args []string) (err error) {
 	if op == "midi" {
 		fs.BoolVar(&voices, "voices", false, "include a track per executed speaker")
 	}
-	var output, wav, namespace, elixir string
+	var output, wav, namespace, elixir, cPrefix, headerOut string
+	var witFlag optionalPathFlag
 	var moduleID, moduleRoot string
-	var interfacesOnly, experimentalApp bool
+	var interfacesOnly, experimentalApp, force bool
+	if op == "c" || op == "wasm" || op == "go" || op == "css" {
+		fs.BoolVar(&force, "force", false, "overwrite existing output files atomically only when contents change")
+	}
+	if op == "c" {
+		fs.StringVar(&cPrefix, "prefix", "fari_", "identifier prefix for emitted C99 declarations")
+		fs.StringVar(&headerOut, "h", "", "also emit C99 header declarations to a .h file")
+	}
+	if op == "wasm" {
+		fs.Var(&witFlag, "wit", "also emit WebAssembly Interface Types (.wit sibling of -o, or explicit -wit=file.wit)")
+	}
 	if op == "interface" || op == "check" || op == "explain" || op == "go" {
 		fs.StringVar(&moduleID, "module", "", "logical Go import path for the Fari module")
 		fs.StringVar(&moduleRoot, "modules", "", "directory containing pinned dependency interfaces and sources")
@@ -220,7 +232,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "interface", "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "table", "canvas", "animation":
+	case "interface", "c", "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "table", "canvas", "animation":
 		fs.StringVar(&output, "o", "", "output path")
 		if op == "build" {
 			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
@@ -247,10 +259,14 @@ func command(args []string) (err error) {
 	default:
 		return errors.New(usage)
 	}
-	if err := fs.Parse(args[1:]); err != nil {
+	parseArgs := args[1:]
+	if op == "wasm" {
+		parseArgs = normalizeOptionalPathArgs(parseArgs, "wit")
+	}
+	if err := fs.Parse(parseArgs); err != nil {
 		return err
 	}
-	var libraryMode, override, namespaceSet, elixirSet, moduleSet, modulesSet, experimentalAppSet bool
+	var libraryMode, override, namespaceSet, elixirSet, prefixSet, headerSet, moduleSet, modulesSet, experimentalAppSet bool
 	moduleMode := op == "interface"
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -262,6 +278,10 @@ func command(args []string) (err error) {
 			namespaceSet = true
 		case "elixir":
 			elixirSet = true
+		case "prefix":
+			prefixSet = true
+		case "h":
+			headerSet = true
 		case "module":
 			moduleSet = true
 			moduleMode = true
@@ -285,6 +305,12 @@ func command(args []string) (err error) {
 	}
 	if namespaceSet && strings.TrimSpace(namespace) == "" {
 		return errors.New("swift -namespace requires a nonempty Swift identifier")
+	}
+	if prefixSet && strings.TrimSpace(cPrefix) == "" {
+		return errors.New("c -prefix requires a nonempty C99 identifier prefix")
+	}
+	if headerSet && strings.TrimSpace(headerOut) == "" {
+		return errors.New("c -h requires a .h output file")
 	}
 	if elixirSet && (!async || filepath.Ext(elixir) != ".ex") {
 		return errors.New("erlang -elixir requires -async and a .ex output file")
@@ -512,7 +538,11 @@ func command(args []string) (err error) {
 			return err
 		}
 		return writeCodeOutput(output, ".json", append(data, '\n'), 0600)
-	case "erlang", "wasm", "cabi", "score":
+	case "c":
+		return emitCCommand(file, src, cPrefix, headerOut, output, force)
+	case "wasm":
+		return emitWasmCommand(file, src, witFlag, output, force)
+	case "erlang", "cabi", "score":
 		var generated []byte
 		var ext string
 		switch op {
@@ -541,9 +571,6 @@ func command(args []string) (err error) {
 				generated, err = compiler.CompileErlang(src, module)
 			}
 			ext = ".erl"
-		case "wasm":
-			generated, err = fari4.CompileWasm(src)
-			ext = ".wasm"
 		case "cabi":
 			generated, err = fari4.CompileCABI(src)
 			ext = ".go"
@@ -672,7 +699,7 @@ func command(args []string) (err error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
-		return writeCodeOutput(output, ".css", generated, 0600)
+		return writeCodeOutputMode(output, ".css", generated, 0600, force)
 	case "swift":
 		generated, err := compiler.CompileSwift(src, namespace)
 		if err != nil {
@@ -725,7 +752,7 @@ func command(args []string) (err error) {
 		if libraryMode {
 			mode = 0644
 		}
-		return writeCodeOutput(output, ".go", generated, mode)
+		return writeCodeOutputMode(output, ".go", generated, mode, force)
 	case "rust":
 		files, err := compiler.GenerateWithOptions(src, compiler.EmitOptions{Rust: true})
 		if err != nil {
@@ -753,9 +780,10 @@ func command(args []string) (err error) {
 		files = &compiler.Sources{Go: generated, SourceVersion: 4}
 	} else {
 		files, err = compiler.GenerateWithOptions(src, compiler.EmitOptions{
-			Go:    target != "rust",
-			Rust:  target != "go",
-			Trace: trace,
+			Go:     target != "rust",
+			Rust:   target != "go",
+			Format: false,
+			Trace:  trace,
 		})
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
@@ -800,7 +828,7 @@ func command(args []string) (err error) {
 		return err
 	}
 	if isWeb {
-		if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module fariweb\n\ngo 1.25\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module fariweb\n\ngo 1.26.0\n"), 0600); err != nil {
 			return err
 		}
 		module = tmp
@@ -849,14 +877,7 @@ func resolveWebCSS(appFile string, src []byte, extra []string) ([]byte, error) {
 }
 
 func writeCodeOutput(output, ext string, generated []byte, mode os.FileMode) error {
-	if output == "" || output == "-" {
-		_, err := os.Stdout.Write(generated)
-		return err
-	}
-	if filepath.Ext(output) != ext {
-		return fmt.Errorf("expected a %s output file", ext)
-	}
-	return writeNew(output, generated, mode)
+	return writeCodeOutputMode(output, ext, generated, mode, false)
 }
 
 func writeSourceAudio(path string, src []byte) (os.FileInfo, error) {

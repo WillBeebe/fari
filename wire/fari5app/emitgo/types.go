@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -145,30 +143,117 @@ func (e *emitter) canonicalTypeKey(t *ir.Type) string {
 	}
 }
 
+func classifyGoTypeShape(kind ir.TypeKind, tupleArity int) (kindClass, goName, helper string) {
+	switch kind {
+	case ir.TypeUnit, ir.TypeNever:
+		return "direct", "F5Unit", "unit"
+	case ir.TypeBool:
+		return "direct", "bool", ""
+	case ir.TypeInt8:
+		return "direct", "int8", ""
+	case ir.TypeInt16:
+		return "direct", "int16", ""
+	case ir.TypeInt32:
+		return "direct", "int32", ""
+	case ir.TypeInt64:
+		return "direct", "int64", ""
+	case ir.TypeUInt8:
+		return "direct", "uint8", ""
+	case ir.TypeUInt16:
+		return "direct", "uint16", ""
+	case ir.TypeUInt32:
+		return "direct", "uint32", ""
+	case ir.TypeUInt64:
+		return "direct", "uint64", ""
+	case ir.TypeFixed:
+		return "direct", "F5Fixed", "fixed"
+	case ir.TypeFloat64:
+		return "direct", "float64", ""
+	case ir.TypeTimestamp:
+		return "direct", "F5Timestamp", "time"
+	case ir.TypeDuration:
+		return "direct", "F5Duration", "time"
+	case ir.TypeUtf8:
+		return "direct", "string", ""
+	case ir.TypeBytes:
+		return "direct", "[]byte", ""
+	case ir.TypeSeq:
+		return "seq", "", ""
+	case ir.TypeMap:
+		return "wrap2", "F5Map", "map"
+	case ir.TypeSet:
+		return "wrap1", "F5Set", "set"
+	case ir.TypeQueue:
+		return "wrap1", "F5Queue", "queue"
+	case ir.TypePQueue:
+		return "pqueue", "", "pqueue"
+	case ir.TypeArena:
+		return "wrap1", "F5Arena", "arena"
+	case ir.TypeRef:
+		return "wrap1", "F5Ref", "arena"
+	case ir.TypeOption:
+		return "wrap1", "F5Option", "option"
+	case ir.TypeResult:
+		return "result", "", "result"
+	case ir.TypeJsonValue:
+		return "direct", "F5JsonValue", "json"
+	case ir.TypeJsonPresence:
+		return "wrap1", "F5JsonPresence", "json"
+	case ir.TypeTuple:
+		if tupleArity == 0 {
+			return "direct", "F5Unit", "unit"
+		}
+		if tupleArity == 1 {
+			return "tuple1", "", ""
+		}
+		return "tupleN", "", ""
+	case ir.TypeNamed:
+		return "named", "", ""
+	case ir.TypeVar:
+		return "var", "", ""
+	case ir.TypeRecord:
+		return "record", "", ""
+	case ir.TypeChoice:
+		return "choice", "", ""
+	case ir.TypeClosure:
+		return "closure", "", ""
+	case ir.TypeTicket:
+		return "wrap1", "F5Ticket", "p2p3types"
+	case ir.TypeActorRef:
+		return "actor_ref", "", "p2p3types"
+	case ir.TypeContinuation:
+		return "wrap1", "F5Continuation", "p2p3types"
+	case ir.TypeChannel:
+		return "wrap1", "F5Channel", "p2p3types"
+	case ir.TypeMillionID:
+		return "direct", "F5MillionID", "million8"
+	case ir.TypeMillion8:
+		return "direct", "F5Million8", "million8"
+	case ir.TypeBandBin:
+		return "direct", "F5BandBin", "million8"
+	case ir.TypeLevelCode:
+		return "direct", "F5LevelCode", "million8"
+	default:
+		return "direct", "F5Unit", "unit"
+	}
+}
+
 func (e *emitter) goType(t *ir.Type) string {
 	if t == nil {
 		e.useHelper("unit")
 		return "F5Unit"
 	}
-	kind := string(t.Kind)
-	if len(kind) > 32 || !utf8.ValidString(kind) {
-		e.useHelper("unit")
-		return "F5Unit"
+	kindClass, goName, helper := classifyGoTypeShape(t.Kind, len(t.Elems))
+	if helper != "" {
+		e.useHelper(helper)
 	}
-	shape, err := emitgow5.TryClassifyGoTypeShape(kind, int64(len(t.Elems)))
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryClassifyGoTypeShape: %v", err))
-	}
-	if shape.Helper != "" {
-		e.useHelper(shape.Helper)
-	}
-	switch shape.KindClass {
+	switch kindClass {
 	case "direct":
-		return shape.GoName
+		return goName
 	case "wrap1":
-		return fmt.Sprintf("%s[%s]", shape.GoName, e.goType(t.Elem))
+		return fmt.Sprintf("%s[%s]", goName, e.goType(t.Elem))
 	case "wrap2":
-		return fmt.Sprintf("%s[%s, %s]", shape.GoName, e.goType(t.Key), e.goType(t.Elem))
+		return fmt.Sprintf("%s[%s, %s]", goName, e.goType(t.Key), e.goType(t.Elem))
 	case "seq":
 		return "[]" + e.goType(t.Elem)
 	case "pqueue":
@@ -673,6 +758,14 @@ func (e *emitter) ensureEqFunc(t *ir.Type) string {
 	if fn, ok := e.eqFuncs[key]; ok {
 		return fn
 	}
+	if rt := e.resolveAlias(t); rt != nil && rt.Kind == ir.TypeBytes {
+		fn := e.allocTopName(fmt.Sprintf("f5Eq_%d", e.allocID()), false)
+		e.eqFuncs[key] = fn
+		goT := e.goType(t)
+		f5bytes := e.useImport("f5bytes", "bytes")
+		fmt.Fprintf(&e.typesBuf, "func %s(a, b %s) bool { return %s.Equal(a, b) }\n\n", fn, goT, f5bytes)
+		return fn
+	}
 	cmp := e.ensureCmpFunc(t)
 	if cmp != "" {
 		fn := e.allocTopName(fmt.Sprintf("f5Eq_%d", e.allocID()), false)
@@ -1165,21 +1258,11 @@ func (e *emitter) defaultErrExpr(errT *ir.Type, reason string) string {
 		e.useHelper("unit")
 		return "F5Unit{}"
 	}
-	kind := string(rt.Kind)
-	if len(kind) > 32 || !utf8.ValidString(kind) {
-		return e.zeroExpr(errT)
-	}
-	plan, err := emitgow5.TryClassifyDefaultErrKind(kind)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryClassifyDefaultErrKind: %v", err))
-	}
-	if plan.NeedUnitHelper {
+	switch rt.Kind {
+	case ir.TypeUnit, ir.TypeNever:
 		e.useHelper("unit")
-	}
-	switch plan.Mode {
-	case "unit":
 		return "F5Unit{}"
-	case "utf8":
+	case ir.TypeUtf8:
 		msg := reason
 		if rt.Max > 0 && uint64(len(msg)) > rt.Max {
 			msg = msg[:rt.Max]
@@ -1188,19 +1271,19 @@ func (e *emitter) defaultErrExpr(errT *ir.Type, reason string) string {
 			msg = msg + strings.Repeat(" ", int(rt.Min)-len(msg))
 		}
 		return fmt.Sprintf("%q", msg)
-	case "bytes":
+	case ir.TypeBytes:
 		msg := reason
 		if rt.Max > 0 && uint64(len(msg)) > rt.Max {
 			msg = msg[:rt.Max]
 		}
 		return fmt.Sprintf("[]byte(%q)", msg)
-	case "bool":
+	case ir.TypeBool:
 		return "false"
-	case "signed":
+	case ir.TypeInt8, ir.TypeInt16, ir.TypeInt32, ir.TypeInt64:
 		return fmt.Sprintf("%s(-1)", e.goType(errT))
-	case "uint":
+	case ir.TypeUInt8, ir.TypeUInt16, ir.TypeUInt32, ir.TypeUInt64:
 		return fmt.Sprintf("%s(1)", e.goType(errT))
-	case "choice":
+	case ir.TypeChoice:
 		_ = e.choiceMetaMap(errT)
 		for _, v := range rt.Variants {
 			if len(v.Fields) == 0 {
@@ -1208,7 +1291,7 @@ func (e *emitter) defaultErrExpr(errT *ir.Type, reason string) string {
 			}
 		}
 		return fmt.Sprintf("%s{}", e.goType(errT))
-	case "record":
+	case ir.TypeRecord:
 		fMap := e.recordFieldMap(errT)
 		var inits []string
 		for _, f := range rt.Fields {
@@ -1235,34 +1318,18 @@ func (e *emitter) zeroExpr(t *ir.Type) string {
 	if rt == nil {
 		return fmt.Sprintf("(*new(%s))", goT)
 	}
-	firstFieldless := ""
-	if rt.Kind == ir.TypeChoice {
+	switch rt.Kind {
+	case ir.TypeSeq:
+		return fmt.Sprintf("make(%s, 0)", goT)
+	case ir.TypeJsonValue:
+		e.useHelper("json")
+		return "F5JsonValue{Kind: F5JsonKindNull}"
+	case ir.TypeChoice:
 		for _, v := range rt.Variants {
 			if len(v.Fields) == 0 {
-				firstFieldless = v.Name
-				break
+				return fmt.Sprintf("%s{Tag: %q}", goT, v.Name)
 			}
 		}
 	}
-	kind := string(rt.Kind)
-	if len(kind) > 32 || !utf8.ValidString(kind) {
-		return fmt.Sprintf("(*new(%s))", goT)
-	}
-	plan, err := emitgow5.TryClassifyZeroExpr(kind, firstFieldless != "")
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryClassifyZeroExpr: %v", err))
-	}
-	if plan.NeedJsonHelper {
-		e.useHelper("json")
-	}
-	switch plan.Mode {
-	case "make_seq":
-		return fmt.Sprintf("make(%s, 0)", goT)
-	case "json_null":
-		return "F5JsonValue{Kind: F5JsonKindNull}"
-	case "choice_tag":
-		return fmt.Sprintf("%s{Tag: %q}", goT, firstFieldless)
-	default:
-		return fmt.Sprintf("(*new(%s))", goT)
-	}
+	return fmt.Sprintf("(*new(%s))", goT)
 }

@@ -30,48 +30,55 @@ func NewAnalyzer() *Analyzer {
 // Alloc returns a CostSummary representing an allocation of n units on dim:
 // C = n, Delta = +n, P = n, D = 1.
 func Alloc(dim string, n int64) spec.CostSummary {
-	cs := spec.ZeroCost()
 	if n <= 0 {
-		return cs
+		return spec.CostSummary{}
 	}
-	v := big.NewInt(n)
-	cs.Cumulative[dim] = new(big.Int).Set(v)
-	cs.DeltaLow[dim] = new(big.Int).Set(v)
-	cs.DeltaHigh[dim] = new(big.Int).Set(v)
-	cs.Peak[dim] = new(big.Int).Set(v)
-	cs.Depth = 1
-	return cs
+	return spec.CostSummary{
+		Cumulative: map[string]*big.Int{dim: big.NewInt(n)},
+		DeltaLow:   map[string]*big.Int{dim: big.NewInt(n)},
+		DeltaHigh:  map[string]*big.Int{dim: big.NewInt(n)},
+		Peak:       map[string]*big.Int{dim: big.NewInt(n)},
+		Depth:      1,
+	}
 }
 
 // Free returns a CostSummary representing a release of n units on dim:
 // C = 0, Delta = -n, P = 0, D = 1.
 func Free(dim string, n int64) spec.CostSummary {
-	cs := spec.ZeroCost()
 	if n <= 0 {
-		return cs
+		return spec.CostSummary{}
 	}
-	neg := big.NewInt(-n)
-	cs.Cumulative[dim] = big.NewInt(0)
-	cs.DeltaLow[dim] = new(big.Int).Set(neg)
-	cs.DeltaHigh[dim] = new(big.Int).Set(neg)
-	cs.Peak[dim] = big.NewInt(0)
-	cs.Depth = 1
-	return cs
+	return spec.CostSummary{
+		Cumulative: map[string]*big.Int{dim: big.NewInt(0)},
+		DeltaLow:   map[string]*big.Int{dim: big.NewInt(-n)},
+		DeltaHigh:  map[string]*big.Int{dim: big.NewInt(-n)},
+		Peak:       map[string]*big.Int{dim: big.NewInt(0)},
+		Depth:      1,
+	}
 }
 
 // Step returns a CostSummary representing a cumulative-only cost of n units on dim:
 // C = n, Delta = 0, P = 0, D = 1.
 func Step(dim string, n int64) spec.CostSummary {
-	cs := spec.ZeroCost()
 	if n <= 0 {
-		return cs
+		return spec.CostSummary{}
 	}
-	cs.Cumulative[dim] = big.NewInt(n)
-	cs.DeltaLow[dim] = big.NewInt(0)
-	cs.DeltaHigh[dim] = big.NewInt(0)
-	cs.Peak[dim] = big.NewInt(0)
-	cs.Depth = 1
-	return cs
+	return spec.CostSummary{
+		Cumulative: map[string]*big.Int{dim: big.NewInt(n)},
+		DeltaLow:   map[string]*big.Int{dim: big.NewInt(0)},
+		DeltaHigh:  map[string]*big.Int{dim: big.NewInt(0)},
+		Peak:       map[string]*big.Int{dim: big.NewInt(0)},
+		Depth:      1,
+	}
+}
+
+var bigZero = big.NewInt(0)
+
+func bigVal(m map[string]*big.Int, k string) *big.Int {
+	if v := m[k]; v != nil {
+		return v
+	}
+	return bigZero
 }
 
 func bigOrZero(m map[string]*big.Int, k string) *big.Int {
@@ -146,29 +153,73 @@ func satMulUint64(a, b uint64) uint64 {
 	return a * b
 }
 
+func costHasDims(s spec.CostSummary) bool {
+	return len(s.Cumulative) > 0 || len(s.DeltaLow) > 0 || len(s.DeltaHigh) > 0 || len(s.Peak) > 0
+}
+
+func appendMapDims(dims []string, m map[string]*big.Int) []string {
+	for k := range m {
+		found := false
+		for _, d := range dims {
+			if d == k {
+				found = true
+				break
+			}
+		}
+		if !found {
+			dims = append(dims, k)
+		}
+	}
+	return dims
+}
+
+func appendSummaryDims(dims []string, s spec.CostSummary) []string {
+	dims = appendMapDims(dims, s.Cumulative)
+	dims = appendMapDims(dims, s.DeltaLow)
+	dims = appendMapDims(dims, s.DeltaHigh)
+	return appendMapDims(dims, s.Peak)
+}
+
+func newSizedCost(n int, depth uint64) spec.CostSummary {
+	return spec.CostSummary{
+		Cumulative: make(map[string]*big.Int, n),
+		DeltaLow:   make(map[string]*big.Int, n),
+		DeltaHigh:  make(map[string]*big.Int, n),
+		Peak:       make(map[string]*big.Int, n),
+		Depth:      depth,
+	}
+}
+
+func bigNonNegInPlace(v *big.Int) *big.Int {
+	if v.Sign() < 0 {
+		v.SetInt64(0)
+	}
+	return v
+}
+
 // Seq composes two sequential blocks a then b componentwise per dimension:
 // C = Ca + Cb, Delta = Delta_a + Delta_b, P = max(Pa, DeltaHigh_a + Pb), D = Da + Db.
 func (an *Analyzer) Seq(a, b spec.CostSummary) spec.CostSummary {
-	out := spec.ZeroCost()
-	for _, dim := range collectDims(a, b) {
-		ca := bigOrZero(a.Cumulative, dim)
-		cb := bigOrZero(b.Cumulative, dim)
-		out.Cumulative[dim] = new(big.Int).Add(ca, cb)
-
-		dla := bigOrZero(a.DeltaLow, dim)
-		dlb := bigOrZero(b.DeltaLow, dim)
-		out.DeltaLow[dim] = new(big.Int).Add(dla, dlb)
-
-		dha := bigOrZero(a.DeltaHigh, dim)
-		dhb := bigOrZero(b.DeltaHigh, dim)
-		out.DeltaHigh[dim] = new(big.Int).Add(dha, dhb)
-
-		pa := bigOrZero(a.Peak, dim)
-		pb := bigOrZero(b.Peak, dim)
-		peakB := new(big.Int).Add(dha, pb)
-		out.Peak[dim] = bigNonNeg(bigMax(pa, peakB))
+	depth := satAddUint64(a.Depth, b.Depth)
+	if !costHasDims(a) && !costHasDims(b) {
+		return spec.CostSummary{Depth: depth}
 	}
-	out.Depth = satAddUint64(a.Depth, b.Depth)
+	var dimBuf [8]string
+	dims := appendSummaryDims(appendSummaryDims(dimBuf[:0], a), b)
+	out := newSizedCost(len(dims), depth)
+	for _, dim := range dims {
+		out.Cumulative[dim] = new(big.Int).Add(bigVal(a.Cumulative, dim), bigVal(b.Cumulative, dim))
+		out.DeltaLow[dim] = new(big.Int).Add(bigVal(a.DeltaLow, dim), bigVal(b.DeltaLow, dim))
+		dha := bigVal(a.DeltaHigh, dim)
+		out.DeltaHigh[dim] = new(big.Int).Add(dha, bigVal(b.DeltaHigh, dim))
+
+		pa := bigVal(a.Peak, dim)
+		peakB := new(big.Int).Add(dha, bigVal(b.Peak, dim))
+		if pa.Cmp(peakB) >= 0 {
+			peakB.Set(pa)
+		}
+		out.Peak[dim] = bigNonNegInPlace(peakB)
+	}
 	return out
 }
 
@@ -176,17 +227,21 @@ func (an *Analyzer) Seq(a, b spec.CostSummary) spec.CostSummary {
 // C = max(Ca, Cb), P = max(Pa, Pb), D = max(Da, Db),
 // DeltaLow = min(DeltaLow_a, DeltaLow_b), DeltaHigh = max(DeltaHigh_a, DeltaHigh_b).
 func (an *Analyzer) Branch(a, b spec.CostSummary) spec.CostSummary {
-	out := spec.ZeroCost()
-	for _, dim := range collectDims(a, b) {
-		out.Cumulative[dim] = bigMax(bigOrZero(a.Cumulative, dim), bigOrZero(b.Cumulative, dim))
-		out.DeltaLow[dim] = bigMin(bigOrZero(a.DeltaLow, dim), bigOrZero(b.DeltaLow, dim))
-		out.DeltaHigh[dim] = bigMax(bigOrZero(a.DeltaHigh, dim), bigOrZero(b.DeltaHigh, dim))
-		out.Peak[dim] = bigNonNeg(bigMax(bigOrZero(a.Peak, dim), bigOrZero(b.Peak, dim)))
+	depth := a.Depth
+	if b.Depth > depth {
+		depth = b.Depth
 	}
-	if a.Depth >= b.Depth {
-		out.Depth = a.Depth
-	} else {
-		out.Depth = b.Depth
+	if !costHasDims(a) && !costHasDims(b) {
+		return spec.CostSummary{Depth: depth}
+	}
+	var dimBuf [8]string
+	dims := appendSummaryDims(appendSummaryDims(dimBuf[:0], a), b)
+	out := newSizedCost(len(dims), depth)
+	for _, dim := range dims {
+		out.Cumulative[dim] = bigMax(bigVal(a.Cumulative, dim), bigVal(b.Cumulative, dim))
+		out.DeltaLow[dim] = bigMin(bigVal(a.DeltaLow, dim), bigVal(b.DeltaLow, dim))
+		out.DeltaHigh[dim] = bigMax(bigVal(a.DeltaHigh, dim), bigVal(b.DeltaHigh, dim))
+		out.Peak[dim] = bigNonNegInPlace(bigMax(bigVal(a.Peak, dim), bigVal(b.Peak, dim)))
 	}
 	return out
 }
@@ -194,18 +249,23 @@ func (an *Analyzer) Branch(a, b spec.CostSummary) spec.CostSummary {
 // Parallel composes two independent parallel children componentwise:
 // C = Ca + Cb, P = Pa + Pb, Delta = Delta_a + Delta_b, D = max(Da, Db) + spawnJoinDepth.
 func (an *Analyzer) Parallel(a, b spec.CostSummary, spawnJoinDepth uint64) spec.CostSummary {
-	out := spec.ZeroCost()
-	for _, dim := range collectDims(a, b) {
-		out.Cumulative[dim] = new(big.Int).Add(bigOrZero(a.Cumulative, dim), bigOrZero(b.Cumulative, dim))
-		out.DeltaLow[dim] = new(big.Int).Add(bigOrZero(a.DeltaLow, dim), bigOrZero(b.DeltaLow, dim))
-		out.DeltaHigh[dim] = new(big.Int).Add(bigOrZero(a.DeltaHigh, dim), bigOrZero(b.DeltaHigh, dim))
-		out.Peak[dim] = bigNonNeg(new(big.Int).Add(bigOrZero(a.Peak, dim), bigOrZero(b.Peak, dim)))
-	}
 	maxD := a.Depth
 	if b.Depth > maxD {
 		maxD = b.Depth
 	}
-	out.Depth = satAddUint64(maxD, spawnJoinDepth)
+	depth := satAddUint64(maxD, spawnJoinDepth)
+	if !costHasDims(a) && !costHasDims(b) {
+		return spec.CostSummary{Depth: depth}
+	}
+	var dimBuf [8]string
+	dims := appendSummaryDims(appendSummaryDims(dimBuf[:0], a), b)
+	out := newSizedCost(len(dims), depth)
+	for _, dim := range dims {
+		out.Cumulative[dim] = new(big.Int).Add(bigVal(a.Cumulative, dim), bigVal(b.Cumulative, dim))
+		out.DeltaLow[dim] = new(big.Int).Add(bigVal(a.DeltaLow, dim), bigVal(b.DeltaLow, dim))
+		out.DeltaHigh[dim] = new(big.Int).Add(bigVal(a.DeltaHigh, dim), bigVal(b.DeltaHigh, dim))
+		out.Peak[dim] = bigNonNegInPlace(new(big.Int).Add(bigVal(a.Peak, dim), bigVal(b.Peak, dim)))
+	}
 	return out
 }
 
@@ -215,25 +275,32 @@ func (an *Analyzer) Parallel(a, b spec.CostSummary, spawnJoinDepth uint64) spec.
 // P = P_body + max(0, (n-1)*DeltaHigh_body), D = n*D_body.
 func (an *Analyzer) Loop(body spec.CostSummary, count uint64) spec.CostSummary {
 	if count == 0 {
-		return spec.ZeroCost()
+		return spec.CostSummary{}
 	}
-	out := spec.ZeroCost()
+	depth := satMulUint64(count, body.Depth)
+	if !costHasDims(body) {
+		return spec.CostSummary{Depth: depth}
+	}
+	var dimBuf [8]string
+	dims := appendSummaryDims(dimBuf[:0], body)
+	out := newSizedCost(len(dims), depth)
 	n := new(big.Int).SetUint64(count)
-	nMinus1 := new(big.Int).SetUint64(count - 1)
-	for _, dim := range collectDims(body) {
-		out.Cumulative[dim] = new(big.Int).Mul(n, bigOrZero(body.Cumulative, dim))
-		out.DeltaLow[dim] = new(big.Int).Mul(n, bigOrZero(body.DeltaLow, dim))
-		dh := bigOrZero(body.DeltaHigh, dim)
+	var nMinus1 *big.Int
+	if count > 1 {
+		nMinus1 = new(big.Int).SetUint64(count - 1)
+	}
+	for _, dim := range dims {
+		out.Cumulative[dim] = new(big.Int).Mul(n, bigVal(body.Cumulative, dim))
+		out.DeltaLow[dim] = new(big.Int).Mul(n, bigVal(body.DeltaLow, dim))
+		dh := bigVal(body.DeltaHigh, dim)
 		out.DeltaHigh[dim] = new(big.Int).Mul(n, dh)
 
-		extra := new(big.Int).Mul(nMinus1, dh)
-		if extra.Sign() < 0 {
-			extra.SetInt64(0)
+		p := new(big.Int).Set(bigVal(body.Peak, dim))
+		if nMinus1 != nil && dh.Sign() > 0 {
+			p.Add(p, new(big.Int).Mul(nMinus1, dh))
 		}
-		p := bigOrZero(body.Peak, dim)
-		out.Peak[dim] = bigNonNeg(new(big.Int).Add(p, extra))
+		out.Peak[dim] = bigNonNegInPlace(p)
 	}
-	out.Depth = satMulUint64(count, body.Depth)
 	return out
 }
 

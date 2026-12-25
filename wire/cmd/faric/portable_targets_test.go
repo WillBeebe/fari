@@ -91,12 +91,31 @@ func TestIntegerABIs(t *testing.T) {
 			// Six valid inputs in declaration order, followed by both bounds failures.
 			want := "0,1,1,2,2,2,-1,-1"
 			if target == "wasm" {
-				js := `const moduleBytes = require('fs').readFileSync('signal.wasm');
+				var got string
+				if node, err := exec.LookPath("node"); err == nil {
+					js := `const moduleBytes = require('fs').readFileSync('signal.wasm');
 const m = new WebAssembly.Module(moduleBytes);
 if (WebAssembly.Module.imports(m).length) process.exit(1);
 const f = new WebAssembly.Instance(m).exports.fari_advance;
 console.log([f(0,0), f(0,1), f(1,0), f(1,1), f(2,0), f(2,1), f(-1,0), f(0,2)].join(','));`
-				if got := strings.TrimSpace(string(checkedProcess(t, dir, requireTool(t, "node"), "-e", js))); got != want {
+					got = strings.TrimSpace(string(checkedProcess(t, dir, node, "-e", js)))
+				} else if gjs, err := exec.LookPath("gjs"); err == nil {
+					drvPath := filepath.Join(dir, "driver.mjs")
+					js := `const GLib = imports.gi.GLib;
+const [ok, moduleBytes] = GLib.file_get_contents('signal.wasm');
+if (!ok) throw new Error('failed to read signal.wasm');
+const m = new WebAssembly.Module(moduleBytes);
+if (WebAssembly.Module.imports(m).length) throw new Error('unexpected imports');
+const f = new WebAssembly.Instance(m).exports.fari_advance;
+print([f(0,0), f(0,1), f(1,0), f(1,1), f(2,0), f(2,1), f(-1,0), f(0,2)].join(','));`
+					if err := os.WriteFile(drvPath, []byte(js), 0600); err != nil {
+						t.Fatal(err)
+					}
+					got = strings.TrimSpace(string(checkedProcess(t, dir, gjs, "-m", drvPath)))
+				} else {
+					t.Skip("requires node or gjs")
+				}
+				if got != want {
 					t.Fatal(got)
 				}
 				return

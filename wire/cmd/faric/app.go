@@ -15,10 +15,12 @@ import (
 	"github.com/WillBeebe/fari/wire/fari4/modules"
 	"github.com/WillBeebe/fari/wire/fari5app/assess"
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
+	"github.com/WillBeebe/fari/wire/fari5app/emitc"
 	"github.com/WillBeebe/fari/wire/fari5app/emitgo"
 	"github.com/WillBeebe/fari/wire/fari5app/emitjs"
 	"github.com/WillBeebe/fari/wire/fari5app/emitotp"
 	"github.com/WillBeebe/fari/wire/fari5app/emitpy"
+	"github.com/WillBeebe/fari/wire/fari5app/emitwasm"
 	"github.com/WillBeebe/fari/wire/fari5app/frontend"
 	"github.com/WillBeebe/fari/wire/fari5app/harness"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
@@ -28,8 +30,8 @@ import (
 	"github.com/WillBeebe/fari/wire/score"
 )
 
-const appUsage = `usage: faric app -experimental-app -caps-json [-o matrix.json]
-       faric app -experimental-app -profile go|js|python|otp|service|workflow|store|protocol|cli|client|bundle|ui|swift [-o file | -outdir dir] [-modules dir] [-importer path] [-package pkg] [-module name] [-elixir client.ex] [-dts] [-stubs] [-interactive] [-namespace Name] [-target go_app|go_lib] file.fari
+const appUsage = `usage: faric app -experimental-app -caps-json [-o matrix.json] [-force]
+       faric app -experimental-app -profile go|js|python|otp|c|wasm|service|workflow|store|protocol|cli|client|bundle|ui|swift [-o file | -outdir dir] [-modules dir] [-importer path] [-package pkg] [-module name] [-elixir client.ex] [-dts] [-stubs] [-wit] [-prefix name] [-interactive] [-namespace Name] [-target go_app|go_lib] [-force] file.fari
 (Also enabled with FARI_EXPERIMENTAL_APP=1)`
 
 const testUsage = `usage: faric test -experimental-app [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-shrink-max N] [-modules dir] [-importer path] [-runners-dir dir] [-json] [-o report.json] file.fari
@@ -234,6 +236,9 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 		elixirOut    string
 		emitDTS      bool
 		emitStubs    bool
+		emitWIT      bool
+		cPrefix      string
+		force        bool
 		interactive  bool
 		namespace    string
 		goTargetStr  string
@@ -241,7 +246,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 	)
 	fs.BoolVar(&experimental, "experimental-app", presetVal, "opt in to Fari 5 application profile (or set FARI_EXPERIMENTAL_APP=1)")
 	fs.BoolVar(&capsJSON, "caps-json", false, "emit machine-readable Target Capability Registry JSON matrix and exit")
-	fs.StringVar(&profile, "profile", "go", "target or P4 profile: go|js|python|otp|service|workflow|store|protocol|cli|client|bundle|ui|swift")
+	fs.StringVar(&profile, "profile", "go", "target or P4 profile: go|js|python|otp|c|wasm|service|workflow|store|protocol|cli|client|bundle|ui|swift")
 	fs.StringVar(&output, "o", "", "primary output file path (or '-' for stdout)")
 	fs.StringVar(&outdir, "outdir", "", "output directory for multi-file bundles")
 	fs.StringVar(&modulesDir, "modules", "", "directory containing pinned dependency interfaces and sources")
@@ -251,6 +256,9 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 	fs.StringVar(&elixirOut, "elixir", "", "also write Elixir client wrapper (.ex) for -profile otp")
 	fs.BoolVar(&emitDTS, "dts", false, "also write sibling .d.ts declarations for -profile js")
 	fs.BoolVar(&emitStubs, "stubs", false, "also write sibling .pyi stubs for -profile python")
+	fs.BoolVar(&emitWIT, "wit", false, "also write sibling .wit interface for -profile wasm")
+	fs.StringVar(&cPrefix, "prefix", "", "optional identifier prefix for -profile c (defaults to fari)")
+	fs.BoolVar(&force, "force", false, "overwrite existing output files atomically only when contents change")
 	fs.BoolVar(&interactive, "interactive", false, "enable interactive mode for -profile ui")
 	fs.StringVar(&namespace, "namespace", "", "optional Swift enum namespace for -profile swift")
 	fs.StringVar(&goTargetStr, "target", "", "Go target override: go_app or go_lib")
@@ -267,7 +275,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 		return errors.New("F5-TARGET: faric app requires -experimental-app or FARI_EXPERIMENTAL_APP=1")
 	}
 
-	for _, name := range []string{"profile", "o", "outdir", "modules", "importer", "package", "module", "elixir", "namespace", "target", "ui"} {
+	for _, name := range []string{"profile", "o", "outdir", "modules", "importer", "package", "module", "elixir", "prefix", "namespace", "target", "ui"} {
 		if !setFlags[name] {
 			continue
 		}
@@ -289,6 +297,8 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 			val = modName
 		case "elixir":
 			val = elixirOut
+		case "prefix":
+			val = cPrefix
 		case "namespace":
 			val = namespace
 		case "target":
@@ -304,7 +314,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 	if capsJSON {
 		var extras []string
 		for k := range setFlags {
-			if k != "experimental-app" && k != "caps-json" && k != "o" {
+			if k != "experimental-app" && k != "caps-json" && k != "o" && k != "force" {
 				extras = append(extras, "-"+k)
 			}
 		}
@@ -322,7 +332,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 			raw = append(raw, '\n')
 		}
-		return writeCodeOutput(output, ".json", raw, 0o600)
+		return writeCodeOutputMode(output, ".json", raw, 0o600, force)
 	}
 
 	if fs.NArg() != 1 {
@@ -336,19 +346,21 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 	}
 
 	allowedByProfile := map[string]map[string]bool{
-		"go":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"js":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "dts": true},
-		"python":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "stubs": true},
-		"otp":      {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "module": true, "elixir": true},
-		"service":  {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"workflow": {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"store":    {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"protocol": {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"cli":      {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"client":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"bundle":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true},
-		"ui":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "interactive": true, "ui": true},
-		"swift":    {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "namespace": true, "ui": true},
+		"go":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"js":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "dts": true, "force": true},
+		"python":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "stubs": true, "force": true},
+		"otp":      {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "module": true, "elixir": true, "force": true},
+		"c":        {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "prefix": true, "force": true},
+		"wasm":     {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "wit": true, "force": true},
+		"service":  {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"workflow": {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"store":    {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"protocol": {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"cli":      {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"client":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"bundle":   {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "package": true, "target": true, "force": true},
+		"ui":       {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "interactive": true, "ui": true, "force": true},
+		"swift":    {"experimental-app": true, "profile": true, "modules": true, "importer": true, "o": true, "outdir": true, "namespace": true, "ui": true, "force": true},
 	}
 	allowed, okProfile := allowedByProfile[profile]
 	if !okProfile {
@@ -422,17 +434,17 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 		if pkg == "" {
 			pkg = sanitizePkgOrMod(prog.Module, "app")
 		}
-		out, emitErr := emitgo.Emit(prog, emitgo.Options{Package: pkg, Target: target})
+		out, emitErr := emitgo.Emit(prog, emitgo.Options{Package: pkg, Target: target, Verified: compRes.Verify})
 		if emitErr != nil {
 			return fmt.Errorf("%s: %w", file, emitErr)
 		}
 		if outdir != "" {
-			return writeBundleDir(outdir, map[string][]byte{pkg + ".go": out.Code})
+			return writeBundleDirMode(outdir, map[string][]byte{pkg + ".go": out.Code}, force)
 		}
-		return writeCodeOutput(output, ".go", out.Code, 0o600)
+		return writeCodeOutputMode(output, ".go", out.Code, 0o600, force)
 
 	case "js":
-		out, emitErr := emitjs.Emit(prog, emitjs.Options{})
+		out, emitErr := emitjs.Emit(prog, emitjs.Options{Verified: compRes.Verify})
 		if emitErr != nil {
 			return fmt.Errorf("%s: %w", file, emitErr)
 		}
@@ -442,7 +454,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 			if len(out.DTS) > 0 {
 				files[base+".d.ts"] = out.DTS
 			}
-			return writeBundleDir(outdir, files)
+			return writeBundleDirMode(outdir, files, force)
 		}
 		if emitDTS {
 			if output == "" || output == "-" {
@@ -452,15 +464,15 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 				return errors.New("expected a .mjs output file with -dts")
 			}
 			dtsPath := strings.TrimSuffix(output, ".mjs") + ".d.ts"
-			return writeSiblingFiles([]siblingFile{
+			return writeSiblingFilesMode([]siblingFile{
 				{path: output, data: out.JS},
 				{path: dtsPath, data: out.DTS},
-			}, 0o600)
+			}, 0o600, force)
 		}
-		return writeCodeOutput(output, ".mjs", out.JS, 0o600)
+		return writeCodeOutputMode(output, ".mjs", out.JS, 0o600, force)
 
 	case "python":
-		out, emitErr := emitpy.Emit(prog, emitpy.Options{})
+		out, emitErr := emitpy.Emit(prog, emitpy.Options{Verified: compRes.Verify})
 		if emitErr != nil {
 			return fmt.Errorf("%s: %w", file, emitErr)
 		}
@@ -470,7 +482,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 			if len(out.Pyi) > 0 {
 				files[base+".pyi"] = out.Pyi
 			}
-			return writeBundleDir(outdir, files)
+			return writeBundleDirMode(outdir, files, force)
 		}
 		if emitStubs {
 			if output == "" || output == "-" {
@@ -480,12 +492,66 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 				return errors.New("expected a .py output file with -stubs")
 			}
 			pyiPath := strings.TrimSuffix(output, ".py") + ".pyi"
-			return writeSiblingFiles([]siblingFile{
+			return writeSiblingFilesMode([]siblingFile{
 				{path: output, data: out.Py},
 				{path: pyiPath, data: out.Pyi},
-			}, 0o600)
+			}, 0o600, force)
 		}
-		return writeCodeOutput(output, ".py", out.Py, 0o600)
+		return writeCodeOutputMode(output, ".py", out.Py, 0o600, force)
+
+	case "c":
+		out, emitErr := emitc.Emit(prog, emitc.Options{Prefix: cPrefix, Verified: compRes.Verify})
+		if emitErr != nil {
+			return fmt.Errorf("%s: %w", file, emitErr)
+		}
+		base := sanitizePkgOrMod(prog.Module, "app")
+		if outdir != "" {
+			files := map[string][]byte{
+				base + ".c": out.Source,
+				base + ".h": out.Header,
+			}
+			return writeBundleDirMode(outdir, files, force)
+		}
+		if output == "" || output == "-" {
+			_, err := os.Stdout.Write(out.Source)
+			return err
+		}
+		if filepath.Ext(output) != ".c" {
+			return errors.New("expected a .c output file")
+		}
+		hdrPath := strings.TrimSuffix(output, ".c") + ".h"
+		return writeSiblingFilesMode([]siblingFile{
+			{path: output, data: out.Source},
+			{path: hdrPath, data: out.Header},
+		}, 0o600, force)
+
+	case "wasm":
+		out, emitErr := emitwasm.Emit(prog, emitwasm.Options{Verified: compRes.Verify})
+		if emitErr != nil {
+			return fmt.Errorf("%s: %w", file, emitErr)
+		}
+		base := sanitizePkgOrMod(prog.Module, "app")
+		if outdir != "" {
+			files := map[string][]byte{base + ".wasm": out.Wasm}
+			if len(out.WIT) > 0 {
+				files[base+".wit"] = out.WIT
+			}
+			return writeBundleDirMode(outdir, files, force)
+		}
+		if emitWIT {
+			if output == "" || output == "-" {
+				return errors.New("faric app -profile wasm -wit requires -o file.wasm or -outdir dir")
+			}
+			if filepath.Ext(output) != ".wasm" {
+				return errors.New("expected a .wasm output file with -wit")
+			}
+			witPath := strings.TrimSuffix(output, ".wasm") + ".wit"
+			return writeSiblingFilesMode([]siblingFile{
+				{path: output, data: out.Wasm},
+				{path: witPath, data: out.WIT},
+			}, 0o600, force)
+		}
+		return writeCodeOutputMode(output, ".wasm", out.Wasm, 0o600, force)
 
 	case "otp":
 		erlMod := modName
@@ -495,7 +561,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 		if erlMod == "" {
 			erlMod = sanitizePkgOrMod(prog.Module, "fari_app")
 		}
-		out, emitErr := emitotp.Emit(prog, emitotp.Options{Module: erlMod})
+		out, emitErr := emitotp.Emit(prog, emitotp.Options{Module: erlMod, Verified: compRes.Verify})
 		if emitErr != nil {
 			return fmt.Errorf("%s: %w", file, emitErr)
 		}
@@ -513,7 +579,7 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 			if len(out.Elixir) > 0 {
 				files[out.Module+"_client.ex"] = out.Elixir
 			}
-			return writeBundleDir(outdir, files)
+			return writeBundleDirMode(outdir, files, force)
 		}
 		if hasSupervisors {
 			if output == "" || output == "-" {
@@ -530,34 +596,15 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 			if elixirOut != "" {
 				siblings = append(siblings, siblingFile{path: elixirOut, data: out.Elixir})
 			}
-			return writeSiblingFiles(siblings, 0o600)
+			return writeSiblingFilesMode(siblings, 0o600, force)
 		}
 		if elixirOut != "" {
-			if output != "" && output != "-" {
-				if filepath.Ext(output) != ".erl" {
-					return errors.New("expected a .erl output file")
-				}
-				return writeSiblingFiles([]siblingFile{
-					{path: output, data: out.Erlang},
-					{path: elixirOut, data: out.Elixir},
-				}, 0o600)
-			}
 			if strings.TrimSpace(elixirOut) == "" || elixirOut == "-" || strings.ContainsRune(elixirOut, 0) {
 				return fmt.Errorf("invalid -elixir output path %q", elixirOut)
 			}
-			info, wErr := artifacts.Create(elixirOut, 0o600, func(w io.Writer) error {
-				_, e := w.Write(out.Elixir)
-				return e
-			})
-			if wErr != nil {
-				return wErr
-			}
-			var erlErr error
-			defer artifacts.RemoveOnError(elixirOut, info, &erlErr)
-			erlErr = writeCodeOutput(output, ".erl", out.Erlang, 0o600)
-			return erlErr
+			return writePrimaryAndCompanion(output, ".erl", out.Erlang, elixirOut, out.Elixir, 0o600, force)
 		}
-		return writeCodeOutput(output, ".erl", out.Erlang, 0o600)
+		return writeCodeOutputMode(output, ".erl", out.Erlang, 0o600, force)
 
 	case "service", "workflow", "store", "protocol", "cli", "client", "bundle":
 		target := caps.TargetGoApp
@@ -587,14 +634,21 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 			return fmt.Errorf("%s: %s", file, pDiags.Error())
 		}
 		if outdir != "" {
-			return bundle.WriteToDir(outdir)
+			if !force {
+				return bundle.WriteToDir(outdir)
+			}
+			files := make(map[string][]byte, len(bundle.Files))
+			for _, gf := range bundle.Files {
+				files[gf.Path] = gf.Content
+			}
+			return writeBundleDirMode(outdir, files, true)
 		}
 		if filepath.Ext(output) == ".json" {
 			manifestBytes, mErr := json.MarshalIndent(bundle.Manifest, "", "  ")
 			if mErr != nil {
 				return mErr
 			}
-			return writeCodeOutput(output, ".json", append(manifestBytes, '\n'), 0o600)
+			return writeCodeOutputMode(output, ".json", append(manifestBytes, '\n'), 0o600, force)
 		}
 		return fmt.Errorf("faric app -profile %s emits multiple files and requires -outdir dir or -o manifest.json", profile)
 
@@ -614,12 +668,12 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 			if len(files) == 0 {
 				files["index.html"] = out.HTML
 			}
-			return writeBundleDir(outdir, files)
+			return writeBundleDirMode(outdir, files, force)
 		}
 		if len(out.Files) > 1 {
 			return errors.New("faric app -profile ui with CSS/JS assets requires -outdir dir")
 		}
-		return writeCodeOutput(output, ".html", out.HTML, 0o600)
+		return writeCodeOutputMode(output, ".html", out.HTML, 0o600, force)
 
 	case "swift":
 		out, swErr := ui.CompileSwiftUI(prog, ui.SwiftUIOptions{
@@ -631,9 +685,9 @@ func runAppCommand(args []string, presetSet, presetVal bool, stderr io.Writer) e
 		}
 		if outdir != "" {
 			base := sanitizePkgOrMod(out.UIName, "AppUI")
-			return writeBundleDir(outdir, map[string][]byte{base + ".swift": out.Swift})
+			return writeBundleDirMode(outdir, map[string][]byte{base + ".swift": out.Swift}, force)
 		}
-		return writeCodeOutput(output, ".swift", out.Swift, 0o644)
+		return writeCodeOutputMode(output, ".swift", out.Swift, 0o644, force)
 
 	default:
 		return fmt.Errorf("unknown faric app -profile %q\n%s", profile, appUsage)

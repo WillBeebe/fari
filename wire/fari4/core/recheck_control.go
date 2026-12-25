@@ -49,7 +49,10 @@ func (r *rechecker) recheckOpen(e *spec.IROpen, env *recheckEnv) spec.Type {
 	}
 	bodyEnv := env.clone()
 	bodyEnv.pc = env.pc.Meet(tLbl)
-	bodyEnv.exits = spec.ExitMap{}
+	bodyEnv.exits = nil
+	if bodyEnv.skolems == nil {
+		bodyEnv.skolems = make(map[string]spec.Kind, 1)
+	}
 	bodyEnv.skolems[e.Skolem] = ex.Binder.Kind
 	sub := newSubstMap()
 	sub.bind(ex.Binder.Name, makeRigidStaticVal(e.Skolem, ex.Binder.Kind))
@@ -82,6 +85,9 @@ func (r *rechecker) recheckOpen(e *spec.IROpen, env *recheckEnv) spec.Type {
 		es := bodyEnv.exits[ek]
 		_, diags := r.checkDischarged(es.Live, allowedOuter, e.Span)
 		r.addDiags(diags)
+		if env.exits == nil {
+			env.exits = make(spec.ExitMap, len(bodyEnv.exits))
+		}
 		env.exits[ek] = es
 	}
 	for o := range env.delta {
@@ -109,7 +115,10 @@ func (r *rechecker) recheckScope(e *spec.IRScope, env *recheckEnv) spec.Type {
 		allowedOuter[o] = true
 	}
 	bodyEnv := env.clone()
-	bodyEnv.exits = spec.ExitMap{}
+	bodyEnv.exits = nil
+	if bodyEnv.scopes == nil {
+		bodyEnv.scopes = make(map[spec.ScopeID]bool, 1)
+	}
 	bodyEnv.scopes[e.Scope] = true
 	resTy := r.recheckExpr(e.Body, bodyEnv)
 	r.checkBlockResult("IRScope", resTy, e.Type, bodyEnv, e.Span, false)
@@ -138,6 +147,9 @@ func (r *rechecker) recheckScope(e *spec.IRScope, env *recheckEnv) spec.Type {
 			if entry.Scope == e.Scope {
 				r.addDiag(spec.NewDiag(spec.ErrScope, e.Span, "Recheck: scoped resource %q escapes scope %s on exit", entry.Binding, e.Scope))
 			}
+		}
+		if env.exits == nil {
+			env.exits = make(spec.ExitMap, len(bodyEnv.exits))
 		}
 		env.exits[ek] = es
 	}
@@ -430,11 +442,17 @@ func (r *rechecker) installGADTArmEqs(pat spec.Pattern, scrutTy spec.Type, aEnv 
 			switch ra.Kind.Tag {
 			case spec.KindType, spec.KindData:
 				if tv, okT := spec.Deref(sa.Type).(*spec.TVar); okT {
+					if aEnv.typeEqs == nil {
+						aEnv.typeEqs = make(map[string]spec.Type, 1)
+					}
 					aEnv.typeEqs[tv.Name] = ra.Type
 				}
 			case spec.KindNat:
 				if len(sa.Nat.Terms) == 1 && sa.Nat.Terms[0].Coeff.Cmp(big.NewInt(1)) == 0 &&
 					(sa.Nat.Const == nil || sa.Nat.Const.Sign() == 0) {
+					if aEnv.natEqs == nil {
+						aEnv.natEqs = make(map[string]spec.NatExpr, 1)
+					}
 					aEnv.natEqs[sa.Nat.Terms[0].Var] = ra.Nat
 				}
 				aEnv.addFact(spec.CEq(sa.Nat, ra.Nat))
@@ -673,6 +691,9 @@ func (r *rechecker) recheckRepeat(e *spec.IRRepeat, env *recheckEnv) spec.Type {
 			r.addDiag(d)
 			env.exits[ek] = j
 		} else {
+			if env.exits == nil {
+				env.exits = make(spec.ExitMap, len(bEnv.exits))
+			}
 			env.exits[ek] = es
 		}
 	}
@@ -745,6 +766,9 @@ func (r *rechecker) recheckUsing(e *spec.IRUsing, env *recheckEnv) spec.Type {
 		}
 		_, diags := r.checkDischarged(es.Live, allowedOuter, e.Span)
 		r.addDiags(diags)
+		if env.exits == nil {
+			env.exits = make(spec.ExitMap, len(bEnv.exits))
+		}
 		env.exits[ek] = es
 	}
 	for o := range env.delta {
@@ -894,6 +918,9 @@ func (r *rechecker) recheckFrameSend(e *spec.IRFrameSend, env *recheckEnv) spec.
 			if refInfo != nil {
 				ansPeer = refInfo.Sender
 			}
+			if env.delta == nil {
+				env.delta = make(map[spec.OriginID]spec.ResourceEntry, 1)
+			}
 			env.delta[e.NewAns] = spec.ResourceEntry{
 				Origin:     e.NewAns,
 				Binding:    "answer@" + e.FrameID,
@@ -903,6 +930,9 @@ func (r *rechecker) recheckFrameSend(e *spec.IRFrameSend, env *recheckEnv) spec.
 				Span:       e.Span,
 			}
 			if e.FrameID != "" {
+				if env.questionAns == nil {
+					env.questionAns = make(map[string]spec.OriginID, 1)
+				}
 				env.questionAns[e.FrameID] = e.NewAns
 			}
 			newAnsHandled = true
@@ -970,6 +1000,9 @@ func (r *rechecker) recheckFrameSend(e *spec.IRFrameSend, env *recheckEnv) spec.
 		if e.NewTil == "" {
 			r.addDiag(spec.NewDiag(spec.ErrUse, e.Span, "Recheck: <part> must bind a linear Tail origin"))
 		} else {
+			if env.delta == nil {
+				env.delta = make(map[spec.OriginID]spec.ResourceEntry, 1)
+			}
 			env.delta[e.NewTil] = spec.ResourceEntry{
 				Origin:     e.NewTil,
 				Binding:    e.Target,
@@ -977,6 +1010,9 @@ func (r *rechecker) recheckFrameSend(e *spec.IRFrameSend, env *recheckEnv) spec.
 				Discipline: spec.UseLinear,
 				Scope:      e.Circuit,
 				Span:       e.Span,
+			}
+			if env.senderTail == nil {
+				env.senderTail = make(map[string]spec.OriginID, 1)
 			}
 			env.senderTail[e.Sender] = e.NewTil
 			newTilHandled = true
@@ -1058,6 +1094,9 @@ func (r *rechecker) recheckFrameSend(e *spec.IRFrameSend, env *recheckEnv) spec.
 		}
 	}
 	if e.NewAns != "" && !newAnsHandled {
+		if env.delta == nil {
+			env.delta = make(map[spec.OriginID]spec.ResourceEntry, 1)
+		}
 		env.delta[e.NewAns] = spec.ResourceEntry{
 			Origin:     e.NewAns,
 			Binding:    "answer@" + e.FrameID,
@@ -1068,6 +1107,9 @@ func (r *rechecker) recheckFrameSend(e *spec.IRFrameSend, env *recheckEnv) spec.
 		}
 	}
 	if e.NewTil != "" && !newTilHandled {
+		if env.delta == nil {
+			env.delta = make(map[spec.OriginID]spec.ResourceEntry, 1)
+		}
 		env.delta[e.NewTil] = spec.ResourceEntry{
 			Origin:     e.NewTil,
 			Binding:    e.Target,
@@ -1098,7 +1140,13 @@ func (r *rechecker) recheckFrameSend(e *spec.IRFrameSend, env *recheckEnv) spec.
 	// Bind target receipt in Γ and frameRefs so subsequent $target and @target resolve in Recheck.
 	if e.Target != "" {
 		if e.Type != nil {
+			if env.gamma == nil {
+				env.gamma = make(map[string]spec.Type, 1)
+			}
 			env.gamma[e.Target] = e.Type
+		}
+		if env.frameRefs == nil {
+			env.frameRefs = make(map[string]recheckFrameInfo, 1)
 		}
 		env.frameRefs[e.Target] = recheckFrameInfo{
 			Circuit:    e.Circuit,

@@ -196,15 +196,15 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 			ansPeer := refBind.RefTyp.Sender
 			ansOrig := c.freshOrigin("ans_" + frameID)
 			ansTy := &spec.TAnswer{Circuit: ctx.circuit, FrameID: frameID, Peer: ansPeer}
-			ctx.delta[ansOrig] = spec.ResourceEntry{
+			putMap(&ctx.delta, ansOrig, spec.ResourceEntry{
 				Origin:     ansOrig,
 				Binding:    "answer@" + frameID,
 				Type:       ansTy,
 				Discipline: spec.UseAffine,
 				Scope:      ctx.circuit,
 				Span:       s.Span,
-			}
-			ctx.questionAns[frameID] = ansOrig
+			})
+			putMap(&ctx.questionAns, frameID, ansOrig)
 			newAns = ansOrig
 			c.recordOwnership(s.Span, "bind", ansOrig, "answer@"+frameID, "affine Answer right")
 		}
@@ -251,7 +251,7 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 						entry.Consumed = true
 						entry.ConsumedAt = s.Span
 						entry.ConsumedMsg = "clarified"
-						ctx.consumed[ansOrig] = entry
+						putMap(&ctx.consumed, ansOrig, entry)
 						delete(ctx.delta, ansOrig)
 						spentAns = ansOrig
 						c.recordOwnership(s.Span, "spend", ansOrig, s.Ref, "Answer right spent")
@@ -296,7 +296,7 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 					entry.Consumed = true
 					entry.ConsumedAt = s.Span
 					entry.ConsumedMsg = "advanced by part"
-					ctx.consumed[curTailOrig] = entry
+					putMap(&ctx.consumed, curTailOrig, entry)
 					delete(ctx.delta, curTailOrig)
 					spentTail = curTailOrig
 					c.recordOwnership(s.Span, "spend", curTailOrig, s.Ref, "Tail advanced")
@@ -326,15 +326,15 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 			FrameID: frameID,
 			AccLen:  spec.NatConst(accMax),
 		}
-		ctx.delta[tailOrig] = spec.ResourceEntry{
+		putMap(&ctx.delta, tailOrig, spec.ResourceEntry{
 			Origin:     tailOrig,
 			Binding:    s.Target,
 			Type:       tailTy,
 			Discipline: spec.UseLinear,
 			Scope:      ctx.circuit,
 			Span:       s.Span,
-		}
-		ctx.senderTail[s.Sender] = tailOrig
+		})
+		putMap(&ctx.senderTail, s.Sender, tailOrig)
 		newTail = tailOrig
 		resLow = prevAcc + minLen
 		resHigh = accMax
@@ -366,7 +366,7 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 				entry.Consumed = true
 				entry.ConsumedAt = s.Span
 				entry.ConsumedMsg = "ended"
-				ctx.consumed[curTailOrig] = entry
+				putMap(&ctx.consumed, curTailOrig, entry)
 				delete(ctx.delta, curTailOrig)
 				delete(ctx.senderTail, s.Sender)
 				spentTail = curTailOrig
@@ -414,7 +414,7 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 				entry.Consumed = true
 				entry.ConsumedAt = s.Span
 				entry.ConsumedMsg = "cancelled"
-				ctx.consumed[curTailOrig] = entry
+				putMap(&ctx.consumed, curTailOrig, entry)
 				delete(ctx.delta, curTailOrig)
 				delete(ctx.senderTail, s.Sender)
 				spentTail = curTailOrig
@@ -449,8 +449,8 @@ func (c *checker) checkFrameStmt(s *spec.FrameStmt, ctx *checkCtx) spec.ExprIR {
 			TailOrig: newTail,
 			Span:     s.Span,
 		}
-		ctx.gamma[s.Target] = b
-		ctx.frameRefs[frameID] = b
+		putMap(&ctx.gamma, s.Target, b)
+		putMap(&ctx.frameRefs, frameID, b)
 	}
 
 	return &spec.IRFrameSend{
@@ -579,7 +579,7 @@ func (c *checker) checkActorDecls() {
 		c.inActorMode = mode
 		for _, h := range ad.Handlers {
 			k := newStaticEnv(c.protocolDefs)
-			k.scopes[meshScope] = true
+			putMap(&k.scopes, meshScope, true)
 			ctx := newCheckCtx(k, &spec.TPrim{Kind: spec.PrimUnit}, spec.PureEffects(), meshScope)
 			ctx.control.InActorHandler = true
 			if h.Arg != "" {

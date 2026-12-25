@@ -2311,4 +2311,36 @@ func TestPhase1a2RecheckTrustBoundary(t *testing.T) {
 			t.Fatalf("expected Fin<0> not to trigger F4-COVER (empty finite domain), got: %s", rd.Error())
 		}
 	})
+
+	t.Run("recheck_reuses_prebuilt_interface_unless_missing_or_profile_changed", func(t *testing.T) {
+		f := &spec.File{
+			Module: "reuse_iface",
+			Source: spec.NewSourceFile("reuse.fari", []byte("fari 4\n")),
+			Decls: []spec.Decl{&spec.RefrainDecl{
+				Export: true,
+				Name:   "id_bool",
+				Ret:    namedT("Bool"),
+				Body:   []spec.Stmt{&spec.ReturnStmt{Value: &spec.BoolLitExpr{Value: true, Span: sp(2)}, Span: sp(2)}},
+				Span:   sp(1),
+			}},
+		}
+		mod := assertAdmit(t, f, prof)
+		origDigest := mod.Interface.InterfaceDigest
+		if origDigest == "" {
+			t.Fatal("expected populated InterfaceDigest after Check+Recheck")
+		}
+		if rd := Recheck(mod, deps, prof); rd.HasErrors() {
+			t.Fatalf("Recheck with matching profile failed: %s", rd.Error())
+		}
+		if mod.Interface.InterfaceDigest != origDigest {
+			t.Fatalf("InterfaceDigest changed across matching Recheck: %q vs %q", mod.Interface.InterfaceDigest, origDigest)
+		}
+		otherProf := spec.CompactProfile()
+		if rd := Recheck(mod, deps, otherProf); rd.HasErrors() {
+			t.Fatalf("Recheck with different profile failed: %s", rd.Error())
+		}
+		if mod.Interface.ProfileName != otherProf.Name {
+			t.Fatalf("expected ProfileName=%q after profile change, got %q", otherProf.Name, mod.Interface.ProfileName)
+		}
+	})
 }

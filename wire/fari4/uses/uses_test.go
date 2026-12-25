@@ -25,6 +25,7 @@ func TestJoinExitsAndExitMaps(t *testing.T) {
 	bob := spec.SetLabel("Bob", "Carol")
 
 	a := spec.NewExitState(alice)
+	a.Cost = spec.ZeroCost()
 	a.ResultLabel = alice
 	a.Facts = []spec.Constraint{spec.CLeq(spec.NatVar("n"), spec.NatConst(10)), spec.CEq(spec.NatVar("x"), spec.NatConst(1))}
 	a.Cost.Cumulative["steps"] = big.NewInt(5)
@@ -37,6 +38,7 @@ func TestJoinExitsAndExitMaps(t *testing.T) {
 	a.Live["aff_only_a"] = spec.ResourceEntry{Origin: "aff_only_a", Discipline: spec.UseAffine, State: "ready", Span: testSpan(3)}
 
 	b := spec.NewExitState(bob)
+	b.Cost = spec.ZeroCost()
 	b.ResultLabel = bob
 	b.Facts = []spec.Constraint{spec.CLeq(spec.NatVar("n"), spec.NatConst(10)), spec.CEq(spec.NatVar("y"), spec.NatConst(2))}
 	b.Cost.Cumulative["steps"] = big.NewInt(9)

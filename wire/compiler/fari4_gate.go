@@ -101,7 +101,13 @@ func generateFari4WithOptions(src []byte, opt EmitOptions) (*Sources, error) {
 		return nil, err
 	}
 
-	goSrc, err := fari4.CompileGoExec(src, spec.DefaultProfile())
+	var goSrc []byte
+	var err error
+	if opt.Format {
+		goSrc, err = fari4.CompileGoExec(src, spec.DefaultProfile())
+	} else {
+		goSrc, err = fari4.CompileGoExecUnformatted(src, spec.DefaultProfile())
+	}
 	if err != nil {
 		return nil, err
 	}

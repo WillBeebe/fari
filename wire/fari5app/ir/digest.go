@@ -25,21 +25,48 @@ const (
 )
 
 type canonNode struct {
-	form     uint8
-	text     string
-	u        uint64
-	children []canonNode
+	form       uint8
+	payloadLen int
+	text       string
+	u          uint64
+	children   []canonNode
 }
 
-func cText(s string) canonNode { return canonNode{form: canonText, text: s} }
-func cUint(u uint64) canonNode { return canonNode{form: canonUint, u: u} }
+func uvarintLen(v uint64) int {
+	n := 1
+	for v >= 0x80 {
+		v >>= 7
+		n++
+	}
+	return n
+}
+
+func (n canonNode) pLen() int {
+	if n.payloadLen > 0 {
+		return n.payloadLen
+	}
+	// Zero-value canonNode{} is empty canonText (1-byte tag).
+	return 1
+}
+
+func cText(s string) canonNode { return canonNode{form: canonText, payloadLen: 1 + len(s), text: s} }
+func cUint(u uint64) canonNode {
+	return canonNode{form: canonUint, payloadLen: 1 + uvarintLen(u), u: u}
+}
 func cBool(b bool) canonNode {
 	if b {
 		return cUint(1)
 	}
 	return cUint(0)
 }
-func cList(ch ...canonNode) canonNode { return canonNode{form: canonList, children: ch} }
+func cList(ch ...canonNode) canonNode {
+	n := 1
+	for i := range ch {
+		pl := ch[i].pLen()
+		n += uvarintLen(uint64(pl)) + pl
+	}
+	return canonNode{form: canonList, payloadLen: n, children: ch}
+}
 func cInt(v int64) canonNode {
 	if v < 0 {
 		mag := uint64(-(v + 1)) + 1
@@ -57,28 +84,26 @@ func appendUvarint(dst []byte, v uint64) []byte {
 }
 
 func encodeCanonNode(dst []byte, n canonNode) []byte {
-	var payload []byte
+	dst = appendUvarint(dst, uint64(n.pLen()))
 	switch n.form {
 	case canonText:
-		payload = make([]byte, 1+len(n.text))
-		payload[0] = canonText
-		copy(payload[1:], n.text)
+		dst = append(dst, canonText)
+		dst = append(dst, n.text...)
 	case canonUint:
-		payload = make([]byte, 1, 11)
-		payload[0] = canonUint
-		payload = appendUvarint(payload, n.u)
+		dst = append(dst, canonUint)
+		dst = appendUvarint(dst, n.u)
 	case canonList:
-		payload = []byte{canonList}
-		for _, ch := range n.children {
-			payload = encodeCanonNode(payload, ch)
+		dst = append(dst, canonList)
+		for i := range n.children {
+			dst = encodeCanonNode(dst, n.children[i])
 		}
 	}
-	dst = appendUvarint(dst, uint64(len(payload)))
-	return append(dst, payload...)
+	return dst
 }
 
 func hashCanon(domain string, root canonNode) string {
-	var buf []byte
+	pl := root.pLen()
+	buf := make([]byte, 0, len(domain)+1+uvarintLen(uint64(pl))+pl)
 	buf = append(buf, domain...)
 	buf = append(buf, 0)
 	buf = encodeCanonNode(buf, root)
@@ -294,6 +319,13 @@ func ComputePlanDigest(prog *Program) string {
 	if prog == nil {
 		return hashCanon(DomainPlan, cText("nil"))
 	}
+	return computePlanDigestWithInterface(prog, ComputeInterfaceDigest(prog))
+}
+
+func computePlanDigestWithInterface(prog *Program, ifaceDigest string) string {
+	if prog == nil {
+		return hashCanon(DomainPlan, cText("nil"))
+	}
 	types := make([]TypeDecl, len(prog.Types))
 	copy(types, prog.Types)
 	sort.Slice(types, func(i, j int) bool { return types[i].Name < types[j].Name })
@@ -366,7 +398,7 @@ func ComputePlanDigest(prog *Program) string {
 	}
 
 	root := cList(
-		cText(ComputeInterfaceDigest(prog)),
+		cText(ifaceDigest),
 		cList(typeNodes...),
 		cList(funcNodes...),
 		cList(contNodes...),

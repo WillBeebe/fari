@@ -24,30 +24,70 @@ func Admit(prog *ir.Program, target TargetKind) (*AdmissionReport, ir.DiagList) 
 	return Default().Admit(prog, target)
 }
 
+// AdmitWithVerify verifies prog independently, checks prog against Default()'s
+// authoritative TargetSpec for target, and returns the reusable *ir.VerifyResult.
+func AdmitWithVerify(prog *ir.Program, target TargetKind) (*AdmissionReport, *ir.VerifyResult, ir.DiagList) {
+	return Default().AdmitWithVerify(prog, target)
+}
+
+// AdmitPreverified checks prog against Default()'s authoritative TargetSpec for target,
+// reusing vr when non-nil instead of re-running ir.Verify(prog).
+func AdmitPreverified(prog *ir.Program, target TargetKind, vr *ir.VerifyResult) (*AdmissionReport, ir.DiagList) {
+	return Default().AdmitPreverified(prog, target, vr)
+}
+
 // Admit checks prog against r's authoritative TargetSpec for target.
 func (r *Registry) Admit(prog *ir.Program, target TargetKind) (*AdmissionReport, ir.DiagList) {
+	rep, _, diags := r.AdmitWithVerify(prog, target)
+	return rep, diags
+}
+
+// AdmitWithVerify verifies prog once, checks prog against r's authoritative TargetSpec
+// for target, and returns the reusable *ir.VerifyResult.
+func (r *Registry) AdmitWithVerify(prog *ir.Program, target TargetKind) (*AdmissionReport, *ir.VerifyResult, ir.DiagList) {
+	return r.admitWithVerifyResult(prog, target, nil)
+}
+
+// AdmitPreverified checks prog against r's authoritative TargetSpec for target,
+// reusing vr when non-nil instead of re-running ir.Verify(prog). If vr is nil,
+// it falls back to ir.Verify(prog); if vr is invalid, admission fails closed.
+func (r *Registry) AdmitPreverified(prog *ir.Program, target TargetKind, vr *ir.VerifyResult) (*AdmissionReport, ir.DiagList) {
+	rep, _, diags := r.admitWithVerifyResult(prog, target, vr)
+	return rep, diags
+}
+
+func (r *Registry) admitWithVerifyResult(prog *ir.Program, target TargetKind, preverified *ir.VerifyResult) (*AdmissionReport, *ir.VerifyResult, ir.DiagList) {
 	rep := &AdmissionReport{Target: target}
 	if r == nil {
 		d := ir.NewDiag(ir.ErrTarget, ir.Span{}, "capability registry is nil").WithTarget(string(target))
 		rep.Diagnostics = ir.DiagList{d}
-		return rep, rep.Diagnostics
+		return rep, nil, rep.Diagnostics
 	}
 	spec, ok := r.Lookup(target)
 	if !ok || !spec.Supported {
 		d := ir.NewDiag(ir.ErrTarget, ir.Span{}, "unsupported compilation target %q", target).WithTarget(string(target))
 		rep.Diagnostics = ir.DiagList{d}
-		return rep, rep.Diagnostics
+		return rep, nil, rep.Diagnostics
 	}
 	if prog == nil {
 		d := ir.NewDiag(ir.ErrTarget, ir.Span{}, "target %q requires a non-nil Program", target).WithTarget(string(target))
 		rep.Diagnostics = ir.DiagList{d}
-		return rep, rep.Diagnostics
+		return rep, nil, rep.Diagnostics
 	}
 
 	var diags ir.DiagList
-	// First verify IR independently; invalid IR never bypasses target admission.
-	if _, irDiags := ir.Verify(prog); irDiags.HasErrors() {
-		diags.Add(irDiags...)
+	vr := preverified
+	if vr == nil {
+		// First verify IR independently; invalid IR never bypasses target admission.
+		var irDiags ir.DiagList
+		vr, irDiags = ir.Verify(prog)
+		if irDiags.HasErrors() {
+			diags.Add(irDiags...)
+		}
+	} else if vr.Diagnostics.HasErrors() {
+		diags.Add(vr.Diagnostics...)
+	} else if !vr.Valid {
+		diags.Add(ir.NewDiag(ir.ErrTarget, ir.Span{}, "preverified IR is invalid for target %q", target).WithTarget(string(target)))
 	}
 
 	ctx := &admitCtx{
@@ -67,7 +107,7 @@ func (r *Registry) Admit(prog *ir.Program, target TargetKind) (*AdmissionReport,
 	rep.FeaturesUsed = feats
 	rep.Diagnostics = diags.Sort()
 	rep.Admitted = !rep.Diagnostics.HasErrors()
-	return rep, rep.Diagnostics
+	return rep, vr, rep.Diagnostics
 }
 
 type admitCtx struct {

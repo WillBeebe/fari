@@ -53,37 +53,26 @@ type recheckEnv struct {
 	questionAns map[string]spec.OriginID
 	senderTail  map[string]spec.OriginID
 	facts       []spec.Constraint
-	factSet     map[string]bool
-	boundHere   map[string]bool         // names bound inside this branch clone (must not leak out as outer facts)
-	typeEqs     map[string]spec.Type    // local GADT arm type equalities (forgotten post-arm)
-	natEqs      map[string]spec.NatExpr // local GADT arm nat equalities
-	skolems     map[string]spec.Kind
-	scopes      map[spec.ScopeID]bool
-	pc          spec.Label
-	control     spec.ControlSummary
-	allowedEff  spec.EffectRow
-	observedEff spec.EffectRow
-	retType     spec.Type
-	exits       spec.ExitMap
-	unreachable bool
-	usingSlots  []spec.OriginID
+	factSet        map[string]bool
+	boundHere      map[string]bool // names bound inside this branch clone (must not leak out as outer facts)
+	trackBoundHere bool
+	typeEqs        map[string]spec.Type    // local GADT arm type equalities (forgotten post-arm)
+	natEqs         map[string]spec.NatExpr // local GADT arm nat equalities
+	skolems        map[string]spec.Kind
+	scopes         map[spec.ScopeID]bool
+	pc             spec.Label
+	control        spec.ControlSummary
+	allowedEff     spec.EffectRow
+	observedEff    spec.EffectRow
+	retType        spec.Type
+	exits          spec.ExitMap
+	unreachable    bool
+	usingSlots     []spec.OriginID
 }
 
 func newRecheckEnv(allowedEff spec.EffectRow, retType spec.Type) *recheckEnv {
 	return &recheckEnv{
-		gamma:       map[string]spec.Type{},
-		origins:     map[string]spec.OriginID{},
-		originAlias: map[spec.OriginID]spec.OriginID{},
-		delta:       map[spec.OriginID]spec.ResourceEntry{},
-		frameRefs:   map[string]recheckFrameInfo{},
-		questionAns: map[string]spec.OriginID{},
-		senderTail:  map[string]spec.OriginID{},
-		factSet:     map[string]bool{},
-		typeEqs:     map[string]spec.Type{},
-		natEqs:      map[string]spec.NatExpr{},
-		skolems:     map[string]spec.Kind{},
-		scopes:      map[spec.ScopeID]bool{},
-		pc:          spec.PublicLabel(),
+		pc: spec.PublicLabel(),
 		control: spec.ControlSummary{
 			CaptureLabel: spec.PublicLabel(),
 			RequiredSink: spec.NoReadersLabel(),
@@ -91,77 +80,53 @@ func newRecheckEnv(allowedEff spec.EffectRow, retType spec.Type) *recheckEnv {
 		allowedEff:  allowedEff,
 		observedEff: spec.PureEffects(),
 		retType:     retType,
-		exits:       spec.ExitMap{},
 	}
 }
 
+func cloneMap[K comparable, V any](src map[K]V) map[K]V {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[K]V, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
 func (e *recheckEnv) clone() *recheckEnv {
-	out := &recheckEnv{
-		gamma:       make(map[string]spec.Type, len(e.gamma)),
-		origins:     make(map[string]spec.OriginID, len(e.origins)),
-		originAlias: make(map[spec.OriginID]spec.OriginID, len(e.originAlias)),
-		delta:       make(map[spec.OriginID]spec.ResourceEntry, len(e.delta)),
-		frameRefs:   make(map[string]recheckFrameInfo, len(e.frameRefs)),
-		questionAns: make(map[string]spec.OriginID, len(e.questionAns)),
-		senderTail:  make(map[string]spec.OriginID, len(e.senderTail)),
-		facts:       append([]spec.Constraint(nil), e.facts...),
-		factSet:     make(map[string]bool, len(e.factSet)),
-		boundHere:   map[string]bool{},
-		typeEqs:     make(map[string]spec.Type, len(e.typeEqs)),
-		natEqs:      make(map[string]spec.NatExpr, len(e.natEqs)),
-		skolems:     make(map[string]spec.Kind, len(e.skolems)),
-		scopes:      make(map[spec.ScopeID]bool, len(e.scopes)),
-		pc:          e.pc,
-		control:     e.control,
-		allowedEff:  e.allowedEff,
-		observedEff: e.observedEff,
-		retType:     e.retType,
-		exits:       e.exits.Clone(),
-		unreachable: e.unreachable,
-		usingSlots:  append([]spec.OriginID(nil), e.usingSlots...),
+	return &recheckEnv{
+		gamma:          cloneMap(e.gamma),
+		origins:        cloneMap(e.origins),
+		originAlias:    cloneMap(e.originAlias),
+		delta:          cloneMap(e.delta),
+		frameRefs:      cloneMap(e.frameRefs),
+		questionAns:    cloneMap(e.questionAns),
+		senderTail:     cloneMap(e.senderTail),
+		facts:          append([]spec.Constraint(nil), e.facts...),
+		factSet:        cloneMap(e.factSet),
+		trackBoundHere: true,
+		typeEqs:        cloneMap(e.typeEqs),
+		natEqs:         cloneMap(e.natEqs),
+		skolems:        cloneMap(e.skolems),
+		scopes:         cloneMap(e.scopes),
+		pc:             e.pc,
+		control:        e.control,
+		allowedEff:     e.allowedEff,
+		observedEff:    e.observedEff,
+		retType:        e.retType,
+		exits:          e.exits.Clone(),
+		unreachable:    e.unreachable,
+		usingSlots:     append([]spec.OriginID(nil), e.usingSlots...),
 	}
-	for k, v := range e.gamma {
-		out.gamma[k] = v
-	}
-	for k, v := range e.origins {
-		out.origins[k] = v
-	}
-	for k, v := range e.originAlias {
-		out.originAlias[k] = v
-	}
-	for k, v := range e.delta {
-		out.delta[k] = v
-	}
-	for k, v := range e.frameRefs {
-		out.frameRefs[k] = v
-	}
-	for k, v := range e.questionAns {
-		out.questionAns[k] = v
-	}
-	for k, v := range e.senderTail {
-		out.senderTail[k] = v
-	}
-	for k, v := range e.factSet {
-		out.factSet[k] = v
-	}
-	for k, v := range e.typeEqs {
-		out.typeEqs[k] = v
-	}
-	for k, v := range e.natEqs {
-		out.natEqs[k] = v
-	}
-	for k, v := range e.skolems {
-		out.skolems[k] = v
-	}
-	for k, v := range e.scopes {
-		out.scopes[k] = v
-	}
-	return out
 }
 
 func (e *recheckEnv) addFact(con spec.Constraint) {
 	s := con.String()
 	if !e.factSet[s] {
+		if e.factSet == nil {
+			e.factSet = make(map[string]bool, 4)
+		}
 		e.factSet[s] = true
 		e.facts = append(e.facts, con)
 	}
@@ -228,7 +193,7 @@ func (e *recheckEnv) snapshotExitState() spec.ExitState {
 		ResultLabel: spec.PublicLabel(),
 		PC:          e.pc,
 		Facts:       append([]spec.Constraint(nil), e.facts...),
-		Cost:        spec.ZeroCost(),
+		Cost:        spec.CostSummary{},
 	}
 }
 
@@ -416,8 +381,16 @@ func (r *rechecker) recheckModule() {
 	}
 	r.verifyCodecDescs()
 
-	// 5. Populate Interface, ExplainReport, and AdmissionReport.
-	buildInterfaceAndExplain(r.mod, r.deps, r.prof, nil, nil, nil, nil, nil)
+	// 5. Populate Interface, ExplainReport, and AdmissionReport if not already built for this profile/source.
+	wantSrc := ""
+	if r.mod.Source != nil {
+		wantSrc = r.mod.Source.SHA256
+	}
+	if r.mod.Interface.InterfaceDigest == "" || r.mod.Interface.ProfileName != r.prof.Name ||
+		r.mod.Interface.SourceDigest != wantSrc || r.mod.Explain.InterfaceDigest != r.mod.Interface.InterfaceDigest ||
+		r.mod.Explain.ProofCount != len(r.mod.Proofs) {
+		buildInterfaceAndExplain(r.mod, r.deps, r.prof, nil, nil, nil, nil, nil)
+	}
 	r.mod.Admission.ProfileName = r.prof.Name
 	r.mod.Admission.Target = r.prof.Target
 	r.mod.Admission.ProofsCount = len(r.mod.Proofs)
@@ -662,6 +635,9 @@ func (r *rechecker) bindRecheckVar(env *recheckEnv, name string, ty spec.Type, o
 			orig = spec.OriginID(fmt.Sprintf("recheck#%s#%d", name, len(env.delta)+1))
 		}
 		sc, _ := typeScopeID(ty)
+		if env.delta == nil {
+			env.delta = make(map[spec.OriginID]spec.ResourceEntry, 4)
+		}
 		env.delta[orig] = spec.ResourceEntry{
 			Origin:     orig,
 			Binding:    name,
@@ -671,13 +647,22 @@ func (r *rechecker) bindRecheckVar(env *recheckEnv, name string, ty spec.Type, o
 			Span:       span,
 		}
 		if name != "" && name != "_" {
+			if env.origins == nil {
+				env.origins = make(map[string]spec.OriginID, 4)
+			}
 			env.origins[name] = orig
 		}
 	}
 	if name != "" && name != "_" {
 		env.purgeFactsFor(name)
+		if env.gamma == nil {
+			env.gamma = make(map[string]spec.Type, 4)
+		}
 		env.gamma[name] = ty
-		if env.boundHere != nil {
+		if env.trackBoundHere {
+			if env.boundHere == nil {
+				env.boundHere = make(map[string]bool, 4)
+			}
 			env.boundHere[name] = true
 		}
 		// Record sequence/bytes length and quantity/fin value facts for proof-premise verification (T09-02).
@@ -1211,6 +1196,9 @@ func (r *rechecker) mergeRecheckBranches(dst, a, b *recheckEnv, span spec.Span) 
 		dst.exits = joinedExits
 	} else {
 		dst.exits = a.exits.Clone()
+		if dst.exits == nil && len(b.exits) > 0 {
+			dst.exits = make(spec.ExitMap, len(b.exits))
+		}
 		for k, bs := range b.exits {
 			if as, ok := dst.exits[k]; ok {
 				j, d := fallbackJoinExits(as, bs, span)
@@ -1251,27 +1239,39 @@ func (r *rechecker) mergeRecheckBranches(dst, a, b *recheckEnv, span spec.Span) 
 		r.addDiag(diag)
 		dst.delta = joined.Live
 		// Intersect frameRefs, questionAns, and senderTail across reachable branches.
-		joinedRefs := make(map[string]recheckFrameInfo)
-		for k, va := range a.frameRefs {
-			if vb, ok := b.frameRefs[k]; ok && va.FrameID == vb.FrameID && va.Circuit == vb.Circuit {
-				joinedRefs[k] = va
+		if len(a.frameRefs) > 0 && len(b.frameRefs) > 0 {
+			joinedRefs := make(map[string]recheckFrameInfo, len(a.frameRefs))
+			for k, va := range a.frameRefs {
+				if vb, ok := b.frameRefs[k]; ok && va.FrameID == vb.FrameID && va.Circuit == vb.Circuit {
+					joinedRefs[k] = va
+				}
 			}
+			dst.frameRefs = joinedRefs
+		} else {
+			dst.frameRefs = nil
 		}
-		dst.frameRefs = joinedRefs
-		joinedAns := make(map[string]spec.OriginID)
-		for k, va := range a.questionAns {
-			if vb, ok := b.questionAns[k]; ok && va == vb {
-				joinedAns[k] = va
+		if len(a.questionAns) > 0 && len(b.questionAns) > 0 {
+			joinedAns := make(map[string]spec.OriginID, len(a.questionAns))
+			for k, va := range a.questionAns {
+				if vb, ok := b.questionAns[k]; ok && va == vb {
+					joinedAns[k] = va
+				}
 			}
+			dst.questionAns = joinedAns
+		} else {
+			dst.questionAns = nil
 		}
-		dst.questionAns = joinedAns
-		joinedTail := make(map[string]spec.OriginID)
-		for k, va := range a.senderTail {
-			if vb, ok := b.senderTail[k]; ok && va == vb {
-				joinedTail[k] = va
+		if len(a.senderTail) > 0 && len(b.senderTail) > 0 {
+			joinedTail := make(map[string]spec.OriginID, len(a.senderTail))
+			for k, va := range a.senderTail {
+				if vb, ok := b.senderTail[k]; ok && va == vb {
+					joinedTail[k] = va
+				}
 			}
+			dst.senderTail = joinedTail
+		} else {
+			dst.senderTail = nil
 		}
-		dst.senderTail = joinedTail
 		for _, f := range joined.Facts {
 			if !factMentionsBound(f, a.boundHere) && !factMentionsBound(f, b.boundHere) {
 				dst.addFact(f)

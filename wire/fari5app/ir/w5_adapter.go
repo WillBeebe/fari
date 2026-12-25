@@ -8,72 +8,60 @@ import (
 	"github.com/WillBeebe/fari/wire/fari5app/ir/internal/irw5"
 )
 
+// Direct non-Try irw5 bindings are provably trap-free once w5FitsUtf8 holds:
+// each generated f5Impl_* starts at depth 0 (f5MaxCallDepth=64, max depth <=2),
+// performs only f5Valid_45 (<=16 UTF-8 bytes) / f5Valid_2 (<=32 UTF-8 bytes) /
+// f5Valid_227 and pure bool/int/string comparisons, and calls no checked math.
 var (
-	irw5TryIsValidTimeUnit            = irw5.TryIsValidTimeUnit
-	irw5TryIsValidRoundingMode        = irw5.TryIsValidRoundingMode
-	irw5TryIsValidNanPolicy           = irw5.TryIsValidNanPolicy
-	irw5TryIsValidInfPolicy           = irw5.TryIsValidInfPolicy
-	irw5TryIsValidSortOrder           = irw5.TryIsValidSortOrder
-	irw5TryIsValidOverflowPolicy      = irw5.TryIsValidOverflowPolicy
-	irw5TryIsValidEffectKind          = irw5.TryIsValidEffectKind
-	irw5TryIsValidDeliverySemantics   = irw5.TryIsValidDeliverySemantics
-	irw5TryIsValidBackoffKind         = irw5.TryIsValidBackoffKind
-	irw5TryIsValidBackpressurePolicy  = irw5.TryIsValidBackpressurePolicy
-	irw5TryIsValidSupervisionStrategy = irw5.TryIsValidSupervisionStrategy
-	irw5TryIsValidRestartPolicy       = irw5.TryIsValidRestartPolicy
-	irw5TryIsValidStoreKind           = irw5.TryIsValidStoreKind
-	irw5TryIsValidVnodeKind           = irw5.TryIsValidVnodeKind
+	irw5IsValidTimeUnit            = irw5.IsValidTimeUnit
+	irw5IsValidRoundingMode        = irw5.IsValidRoundingMode
+	irw5IsValidNanPolicy           = irw5.IsValidNanPolicy
+	irw5IsValidInfPolicy           = irw5.IsValidInfPolicy
+	irw5IsValidSortOrder           = irw5.IsValidSortOrder
+	irw5IsValidOverflowPolicy      = irw5.IsValidOverflowPolicy
+	irw5IsValidEffectKind          = irw5.IsValidEffectKind
+	irw5IsValidDeliverySemantics   = irw5.IsValidDeliverySemantics
+	irw5IsValidBackoffKind         = irw5.IsValidBackoffKind
+	irw5IsValidBackpressurePolicy  = irw5.IsValidBackpressurePolicy
+	irw5IsValidSupervisionStrategy = irw5.IsValidSupervisionStrategy
+	irw5IsValidRestartPolicy       = irw5.IsValidRestartPolicy
+	irw5IsValidStoreKind           = irw5.IsValidStoreKind
+	irw5IsValidVnodeKind           = irw5.IsValidVnodeKind
 )
 
 func w5FitsUtf8(s string, maxBytes int) bool {
 	return len(s) <= maxBytes && utf8.ValidString(s)
 }
 
-func w5ValidBounded32(s string, fn func(string) (bool, error)) bool {
+func w5ValidBounded32(s string, fn func(string) bool) bool {
 	if !w5FitsUtf8(s, 32) {
 		return false
 	}
-	ok, err := fn(s)
-	if err != nil {
-		panic(fmt.Sprintf("irw5 bounded32 validator failed unexpectedly: %v", err))
-	}
-	return ok
+	return fn(s)
 }
 
-func w5ValidBounded16(s string, fn func(string) (bool, error)) bool {
+func w5ValidBounded16(s string, fn func(string) bool) bool {
 	if !w5FitsUtf8(s, 16) {
 		return false
 	}
-	ok, err := fn(s)
-	if err != nil {
-		panic(fmt.Sprintf("irw5 bounded16 validator failed unexpectedly: %v", err))
-	}
-	return ok
+	return fn(s)
 }
 
 func w5DiagPrecedence(code DiagCode) int {
 	if !w5FitsUtf8(string(code), 32) {
 		return 999
 	}
-	p, err := irw5.TryDiagPrecedence(string(code))
-	if err != nil {
-		panic(fmt.Sprintf("irw5 TryDiagPrecedence failed unexpectedly: %v", err))
-	}
-	return int(p)
+	return int(irw5.DiagPrecedence(string(code)))
 }
 
 func w5DiagLess(a, b *Diag) bool {
 	if a == nil || b == nil {
-		ok, err := irw5.TryDiagLessOrder(irw5.DiagLessInput{
+		return irw5.DiagLessOrder(irw5.DiagLessInput{
 			ANil: a == nil,
 			BNil: b == nil,
 		})
-		if err != nil {
-			panic(fmt.Sprintf("irw5 TryDiagLessOrder failed unexpectedly: %v", err))
-		}
-		return ok
 	}
-	ok, err := irw5.TryDiagLessOrder(irw5.DiagLessInput{
+	return irw5.DiagLessOrder(irw5.DiagLessInput{
 		ANil:      false,
 		BNil:      false,
 		Pa:        uint16(w5DiagPrecedence(a.Code)),
@@ -86,19 +74,11 @@ func w5DiagLess(a, b *Diag) bool {
 		TargetCmp: int8(strings.Compare(a.Target, b.Target)),
 		MsgCmp:    int8(strings.Compare(a.Message, b.Message)),
 	})
-	if err != nil {
-		panic(fmt.Sprintf("irw5 TryDiagLessOrder failed unexpectedly: %v", err))
-	}
-	return ok
 }
 
 func w5CombineUse(a, b UseDiscipline) UseDiscipline {
 	if w5FitsUtf8(string(a), 16) && w5FitsUtf8(string(b), 16) {
-		u, err := irw5.TryCombineUse(string(a), string(b))
-		if err != nil {
-			panic(fmt.Sprintf("irw5 TryCombineUse failed unexpectedly: %v", err))
-		}
-		return UseDiscipline(u)
+		return UseDiscipline(irw5.CombineUse(string(a), string(b)))
 	}
 	if a == UseLinear || b == UseLinear {
 		return UseLinear
@@ -113,11 +93,7 @@ func w5ClassifyTypeKind(kind TypeKind) (irw5.TypeKindInfo, bool) {
 	if !w5FitsUtf8(string(kind), 32) {
 		return irw5.TypeKindInfo{}, false
 	}
-	info, err := irw5.TryClassifyTypeKind(string(kind))
-	if err != nil {
-		panic(fmt.Sprintf("irw5 TryClassifyTypeKind failed unexpectedly: %v", err))
-	}
-	return info, true
+	return irw5.ClassifyTypeKind(string(kind)), true
 }
 
 func w5AddUint64Checked(a, b uint64) (uint64, bool) {
@@ -137,11 +113,7 @@ func w5MulUint64Checked(a, b uint64) (uint64, bool) {
 }
 
 func w5ClampUint64(limit, v uint64) uint64 {
-	out, err := irw5.TryClampUint64(limit, v)
-	if err != nil {
-		panic(fmt.Sprintf("irw5 TryClampUint64 failed unexpectedly: %v", err))
-	}
-	return out
+	return irw5.ClampUint64(limit, v)
 }
 
 func w5ProvenSliceBounds(inputMin, inputMax uint64, startExpr, endExpr *Expr) (uint64, uint64, bool) {
@@ -163,7 +135,7 @@ func w5ProvenSliceBounds(inputMin, inputMax uint64, startExpr, endExpr *Expr) (u
 
 func w5CheckEffectDeclRules(ef EffectDecl) irw5.EffectDeclCheck {
 	if w5FitsUtf8(string(ef.Kind), 32) && w5FitsUtf8(string(ef.Delivery), 32) && w5FitsUtf8(string(ef.Retry.Backoff), 32) {
-		chk, err := irw5.TryCheckEffectDeclRules(irw5.EffectDeclInput{
+		return irw5.CheckEffectDeclRules(irw5.EffectDeclInput{
 			Kind:           string(ef.Kind),
 			HasReqCap:      ef.RequiredCapability != "",
 			MaxCalls:       ef.MaxCalls,
@@ -178,10 +150,6 @@ func w5CheckEffectDeclRules(ef EffectDecl) irw5.EffectDeclCheck {
 			Idempotent:     ef.Idempotent,
 			IdempotentOnly: ef.Retry.IdempotentOnly,
 		})
-		if err != nil {
-			panic(fmt.Sprintf("irw5 TryCheckEffectDeclRules failed unexpectedly: %v", err))
-		}
-		return chk
 	}
 	return irw5.EffectDeclCheck{
 		InvalidKind:     ef.Kind != "" && !isValidEffectKind(ef.Kind),
@@ -199,11 +167,7 @@ func w5CheckMillion8OpFields(e *Expr) irw5.Million8FieldCheck {
 	hasSchema := e.Million8Schema != ""
 	hasField := e.Field != ""
 	if w5FitsUtf8(string(e.Million8Op), 32) {
-		chk, err := irw5.TryCheckMillion8OpFields(string(e.Million8Op), hasTile, hasSchema, hasField, int64(e.Index))
-		if err != nil {
-			panic(fmt.Sprintf("irw5 TryCheckMillion8OpFields failed unexpectedly: %v", err))
-		}
-		return chk
+		return irw5.CheckMillion8OpFields(string(e.Million8Op), hasTile, hasSchema, hasField, int64(e.Index))
 	}
 	return irw5.Million8FieldCheck{
 		BadTile:   hasTile,

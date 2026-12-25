@@ -159,7 +159,10 @@ func (c *Checker) JoinExits(a, b spec.ExitState, span spec.Span) (spec.ExitState
 
 // JoinExitMaps merges two ExitMaps by ExitKind in deterministic order.
 func (c *Checker) JoinExitMaps(a, b spec.ExitMap, span spec.Span) (spec.ExitMap, []*spec.Diag) {
-	out := make(spec.ExitMap)
+	if len(a) == 0 && len(b) == 0 {
+		return nil, nil
+	}
+	out := make(spec.ExitMap, len(a)+len(b))
 	var diags []*spec.Diag
 
 	seen := make(map[spec.ExitKind]struct{}, len(a)+len(b))
@@ -364,17 +367,22 @@ func intersectConstraints(a, b []spec.Constraint) []spec.Constraint {
 	return out
 }
 
+var bigZero = big.NewInt(0)
+
 func joinCost(a, b spec.CostSummary) spec.CostSummary {
-	out := spec.ZeroCost()
-	out.Depth = a.Depth
+	out := spec.CostSummary{Depth: a.Depth}
 	if b.Depth > out.Depth {
 		out.Depth = b.Depth
 	}
-	joinMaxMap(out.Cumulative, a.Cumulative, b.Cumulative)
-	joinMaxMap(out.Peak, a.Peak, b.Peak)
+	out.Cumulative = joinMaxMap(a.Cumulative, b.Cumulative)
+	out.Peak = joinMaxMap(a.Peak, b.Peak)
 
 	// Interval hull for signed live deltas: min(DeltaLow), max(DeltaHigh).
-	keys := make(map[string]struct{})
+	nDelta := len(a.DeltaLow) + len(b.DeltaLow) + len(a.DeltaHigh) + len(b.DeltaHigh)
+	if nDelta == 0 {
+		return out
+	}
+	keys := make(map[string]struct{}, nDelta)
 	for k := range a.DeltaLow {
 		keys[k] = struct{}{}
 	}
@@ -387,6 +395,8 @@ func joinCost(a, b spec.CostSummary) spec.CostSummary {
 	for k := range b.DeltaHigh {
 		keys[k] = struct{}{}
 	}
+	out.DeltaLow = make(map[string]*big.Int, len(keys))
+	out.DeltaHigh = make(map[string]*big.Int, len(keys))
 	for k := range keys {
 		al := bigOrZero(a.DeltaLow[k])
 		bl := bigOrZero(b.DeltaLow[k])
@@ -406,28 +416,36 @@ func joinCost(a, b spec.CostSummary) spec.CostSummary {
 	return out
 }
 
-func joinMaxMap(dst, a, b map[string]*big.Int) {
-	keys := make(map[string]struct{}, len(a)+len(b))
-	for k := range a {
-		keys[k] = struct{}{}
+func joinMaxMap(a, b map[string]*big.Int) map[string]*big.Int {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
 	}
-	for k := range b {
-		keys[k] = struct{}{}
-	}
-	for k := range keys {
-		av := bigOrZero(a[k])
-		bv := bigOrZero(b[k])
-		if av.Cmp(bv) >= 0 {
-			dst[k] = new(big.Int).Set(av)
-		} else {
-			dst[k] = new(big.Int).Set(bv)
+	dst := make(map[string]*big.Int, len(a)+len(b))
+	for k, v := range a {
+		if v != nil {
+			dst[k] = new(big.Int).Set(v)
 		}
 	}
+	for k, bv := range b {
+		if bv == nil {
+			continue
+		}
+		av := dst[k]
+		if av == nil {
+			av = bigZero
+		}
+		if bv.Cmp(av) > 0 {
+			dst[k] = new(big.Int).Set(bv)
+		} else if dst[k] == nil {
+			dst[k] = big.NewInt(0)
+		}
+	}
+	return dst
 }
 
 func bigOrZero(v *big.Int) *big.Int {
 	if v == nil {
-		return new(big.Int)
+		return bigZero
 	}
 	return v
 }

@@ -1,9 +1,12 @@
 package spec
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -425,15 +428,42 @@ func (n NatExpr) CheckCoeffBits(maxBits int) bool {
 	return true
 }
 
-func (n NatExpr) String() string {
-	if len(n.Terms) == 0 {
-		return n.constVal().String()
+func writeBigAbs(b *strings.Builder, v *big.Int) {
+	if v == nil {
+		b.WriteByte('0')
+		return
 	}
-	var b strings.Builder
+	if v.IsInt64() {
+		x := v.Int64()
+		if x != math.MinInt64 {
+			if x < 0 {
+				x = -x
+			}
+			var buf [24]byte
+			b.Write(strconv.AppendInt(buf[:0], x, 10))
+			return
+		}
+	}
+	b.WriteString(new(big.Int).Abs(v).String())
+}
+
+func (n NatExpr) writeTo(b *strings.Builder) {
+	if len(n.Terms) == 0 {
+		if n.Const == nil {
+			b.WriteByte('0')
+			return
+		}
+		if n.Const.IsInt64() {
+			var buf [24]byte
+			b.Write(strconv.AppendInt(buf[:0], n.Const.Int64(), 10))
+			return
+		}
+		b.WriteString(n.Const.String())
+		return
+	}
 	first := true
 	for _, t := range n.Terms {
 		sgn := t.Coeff.Sign()
-		abs := new(big.Int).Abs(t.Coeff)
 		if !first {
 			if sgn < 0 {
 				b.WriteString(" - ")
@@ -443,19 +473,45 @@ func (n NatExpr) String() string {
 		} else if sgn < 0 {
 			b.WriteByte('-')
 		}
-		if abs.Cmp(big.NewInt(1)) == 0 {
-			b.WriteString(t.Var)
+		if t.Coeff.IsInt64() {
+			c := t.Coeff.Int64()
+			if c == 1 || c == -1 {
+				b.WriteString(t.Var)
+			} else {
+				writeBigAbs(b, t.Coeff)
+				b.WriteByte('*')
+				b.WriteString(t.Var)
+			}
 		} else {
-			fmt.Fprintf(&b, "%s*%s", abs.String(), t.Var)
+			writeBigAbs(b, t.Coeff)
+			b.WriteByte('*')
+			b.WriteString(t.Var)
 		}
 		first = false
 	}
-	cv := n.constVal()
-	if cv.Sign() > 0 {
-		fmt.Fprintf(&b, " + %s", cv.String())
-	} else if cv.Sign() < 0 {
-		fmt.Fprintf(&b, " - %s", new(big.Int).Abs(cv).String())
+	if n.Const != nil {
+		if sgn := n.Const.Sign(); sgn > 0 {
+			b.WriteString(" + ")
+			writeBigAbs(b, n.Const)
+		} else if sgn < 0 {
+			b.WriteString(" - ")
+			writeBigAbs(b, n.Const)
+		}
 	}
+}
+
+func (n NatExpr) String() string {
+	if len(n.Terms) == 0 {
+		if n.Const == nil {
+			return "0"
+		}
+		if n.Const.IsInt64() {
+			return strconv.FormatInt(n.Const.Int64(), 10)
+		}
+		return n.Const.String()
+	}
+	var b strings.Builder
+	n.writeTo(&b)
 	return b.String()
 }
 
@@ -818,40 +874,80 @@ func CAnd(cs ...Constraint) Constraint      { return Constraint{Tag: ConAnd, Chi
 func COr(cs ...Constraint) Constraint       { return Constraint{Tag: ConOr, Children: cs} }
 func CNot(c Constraint) Constraint          { return Constraint{Tag: ConNot, Children: []Constraint{c}} }
 
+func (c Constraint) writeTo(b *strings.Builder) {
+	switch c.Tag {
+	case ConTrue:
+		b.WriteString("true")
+	case ConFalse:
+		b.WriteString("false")
+	case ConLeq:
+		c.Left.writeTo(b)
+		b.WriteString(" <= ")
+		c.Right.writeTo(b)
+	case ConEq:
+		c.Left.writeTo(b)
+		b.WriteString(" == ")
+		c.Right.writeTo(b)
+	case ConNeq:
+		c.Left.writeTo(b)
+		b.WriteString(" != ")
+		c.Right.writeTo(b)
+	case ConMod:
+		c.Left.writeTo(b)
+		b.WriteString(" mod ")
+		var buf [24]byte
+		b.Write(strconv.AppendInt(buf[:0], c.Mod, 10))
+		b.WriteString(" == ")
+		b.Write(strconv.AppendInt(buf[:0], c.Rem, 10))
+	case ConAnd:
+		b.WriteByte('(')
+		for i, ch := range c.Children {
+			if i > 0 {
+				b.WriteString(" and ")
+			}
+			ch.writeTo(b)
+		}
+		b.WriteByte(')')
+	case ConOr:
+		b.WriteByte('(')
+		for i, ch := range c.Children {
+			if i > 0 {
+				b.WriteString(" or ")
+			}
+			ch.writeTo(b)
+		}
+		b.WriteByte(')')
+	case ConNot:
+		if len(c.Children) == 1 {
+			b.WriteString("not(")
+			c.Children[0].writeTo(b)
+			b.WriteByte(')')
+		} else {
+			b.WriteString("not()")
+		}
+	default:
+		b.WriteString("constraint?")
+	}
+}
+
 func (c Constraint) String() string {
 	switch c.Tag {
 	case ConTrue:
 		return "true"
 	case ConFalse:
 		return "false"
-	case ConLeq:
-		return fmt.Sprintf("%s <= %s", c.Left, c.Right)
-	case ConEq:
-		return fmt.Sprintf("%s == %s", c.Left, c.Right)
-	case ConNeq:
-		return fmt.Sprintf("%s != %s", c.Left, c.Right)
-	case ConMod:
-		return fmt.Sprintf("%s mod %d == %d", c.Left, c.Mod, c.Rem)
-	case ConAnd:
-		return "(" + joinConstraints(c.Children, " and ") + ")"
-	case ConOr:
-		return "(" + joinConstraints(c.Children, " or ") + ")"
 	case ConNot:
-		if len(c.Children) == 1 {
-			return "not(" + c.Children[0].String() + ")"
+		if len(c.Children) != 1 {
+			return "not()"
 		}
-		return "not()"
 	default:
-		return "constraint?"
+		if c.Tag > ConNot {
+			return "constraint?"
+		}
 	}
-}
-
-func joinConstraints(cs []Constraint, sep string) string {
-	ps := make([]string, len(cs))
-	for i, c := range cs {
-		ps[i] = c.String()
-	}
-	return strings.Join(ps, sep)
+	var b strings.Builder
+	c.writeTo(&b)
+	return b.String()
 }
 
 // Canon converts a constraint into a canonical tree node.
@@ -948,7 +1044,9 @@ type CostSummary struct {
 	Depth      uint64
 }
 
-// ZeroCost returns an initialized zero CostSummary.
+// ZeroCost returns an initialized zero CostSummary for backward compatibility
+// with callers writing maps directly; internal hot paths use CostSummary{} for
+// lazy allocation.
 func ZeroCost() CostSummary {
 	return CostSummary{
 		Cumulative: map[string]*big.Int{},
@@ -958,23 +1056,75 @@ func ZeroCost() CostSummary {
 	}
 }
 
-// Clone deep-copies a CostSummary.
-func (cs CostSummary) Clone() CostSummary {
-	out := ZeroCost()
-	out.Depth = cs.Depth
-	copyBigMap(out.Cumulative, cs.Cumulative)
-	copyBigMap(out.DeltaLow, cs.DeltaLow)
-	copyBigMap(out.DeltaHigh, cs.DeltaHigh)
-	copyBigMap(out.Peak, cs.Peak)
-	return out
+// IsZero reports whether cs has zero Depth and no cost map entries.
+func (cs CostSummary) IsZero() bool {
+	return cs.Depth == 0 && len(cs.Cumulative) == 0 && len(cs.DeltaLow) == 0 && len(cs.DeltaHigh) == 0 && len(cs.Peak) == 0
 }
 
-func copyBigMap(dst, src map[string]*big.Int) {
+// Clone deep-copies a CostSummary, allocating maps lazily only when non-empty.
+func (cs CostSummary) Clone() CostSummary {
+	return CostSummary{
+		Cumulative: cloneBigMap(cs.Cumulative),
+		DeltaLow:   cloneBigMap(cs.DeltaLow),
+		DeltaHigh:  cloneBigMap(cs.DeltaHigh),
+		Peak:       cloneBigMap(cs.Peak),
+		Depth:      cs.Depth,
+	}
+}
+
+// emptyCostMap is a shared read-only empty map used by CostSummary.MarshalJSON
+// to encode nil maps as {} without allocating. Never mutate or expose it.
+var emptyCostMap = map[string]*big.Int{}
+
+// Materialize returns a CostSummary with all four resource maps non-nil,
+// allocating only the maps that are currently nil.
+func (cs CostSummary) Materialize() CostSummary {
+	if cs.Cumulative == nil {
+		cs.Cumulative = map[string]*big.Int{}
+	}
+	if cs.DeltaLow == nil {
+		cs.DeltaLow = map[string]*big.Int{}
+	}
+	if cs.DeltaHigh == nil {
+		cs.DeltaHigh = map[string]*big.Int{}
+	}
+	if cs.Peak == nil {
+		cs.Peak = map[string]*big.Int{}
+	}
+	return cs
+}
+
+// MarshalJSON encodes nil resource maps as {} instead of null so lazy
+// CostSummary values serialize byte-identically to ZeroCost().
+func (cs CostSummary) MarshalJSON() ([]byte, error) {
+	type alias CostSummary
+	a := alias(cs)
+	if a.Cumulative == nil {
+		a.Cumulative = emptyCostMap
+	}
+	if a.DeltaLow == nil {
+		a.DeltaLow = emptyCostMap
+	}
+	if a.DeltaHigh == nil {
+		a.DeltaHigh = emptyCostMap
+	}
+	if a.Peak == nil {
+		a.Peak = emptyCostMap
+	}
+	return json.Marshal(a)
+}
+
+func cloneBigMap(src map[string]*big.Int) map[string]*big.Int {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]*big.Int, len(src))
 	for k, v := range src {
 		if v != nil {
 			dst[k] = new(big.Int).Set(v)
 		}
 	}
+	return dst
 }
 
 // CostExprTag classifies a symbolic cost expression (nonnegative polynomials, max, sum).
@@ -1076,24 +1226,26 @@ func NewExitState(pc Label) ExitState {
 		Live:        map[OriginID]ResourceEntry{},
 		ResultLabel: PublicLabel(),
 		PC:          pc,
-		Cost:        ZeroCost(),
 	}
 }
 
 // Clone deep-copies an ExitState.
 func (es ExitState) Clone() ExitState {
-	out := ExitState{
-		Live:        make(map[OriginID]ResourceEntry, len(es.Live)),
+	var live map[OriginID]ResourceEntry
+	if len(es.Live) > 0 {
+		live = make(map[OriginID]ResourceEntry, len(es.Live))
+		for k, v := range es.Live {
+			live[k] = v
+		}
+	}
+	return ExitState{
+		Live:        live,
 		ResultLabel: es.ResultLabel,
 		PC:          es.PC,
 		Facts:       append([]Constraint(nil), es.Facts...),
 		Cost:        es.Cost.Clone(),
 		Dropped:     append([]OriginID(nil), es.Dropped...),
 	}
-	for k, v := range es.Live {
-		out.Live[k] = v
-	}
-	return out
 }
 
 // ExitMap maps each reachable ExitKind to its ExitState. Absent keys are unreachable.
@@ -1101,6 +1253,9 @@ type ExitMap map[ExitKind]ExitState
 
 // Clone deep-copies an ExitMap.
 func (xm ExitMap) Clone() ExitMap {
+	if len(xm) == 0 {
+		return nil
+	}
 	out := make(ExitMap, len(xm))
 	for k, v := range xm {
 		out[k] = v.Clone()

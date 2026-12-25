@@ -315,6 +315,16 @@ func CompileGoHTML(src []byte, pkg string) ([]byte, error) {
 // CompileGoExec checks src under prof for TargetGoExec and lowers it to a
 // standalone Go main program embedding the exact source bytes and SHA-256 digest.
 func CompileGoExec(src []byte, prof spec.Profile) ([]byte, error) {
+	return compileGoExec(src, prof, false)
+}
+
+// CompileGoExecUnformatted checks src under prof for TargetGoExec and lowers it to
+// a standalone Go main program without running go/format.Source.
+func CompileGoExecUnformatted(src []byte, prof spec.Profile) ([]byte, error) {
+	return compileGoExec(src, prof, true)
+}
+
+func compileGoExec(src []byte, prof spec.Profile, skipFormat bool) ([]byte, error) {
 	p := normalizeProfile(prof, spec.TargetGoExec)
 	p.Target = spec.TargetGoExec
 
@@ -324,7 +334,13 @@ func CompileGoExec(src []byte, prof spec.Profile) ([]byte, error) {
 	}
 	digest := moduleSourceDigest(mod, src)
 	execMod := normalizeModuleForRuntime(mod, false)
-	out, diag := codegen.EmitGoExec(execMod, src, digest)
+	var out []byte
+	var diag *spec.Diag
+	if skipFormat {
+		out, diag = codegen.EmitGoExecUnformatted(execMod, src, digest)
+	} else {
+		out, diag = codegen.EmitGoExec(execMod, src, digest)
+	}
 	if diag != nil {
 		return nil, diag
 	}

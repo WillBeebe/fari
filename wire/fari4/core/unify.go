@@ -1265,7 +1265,7 @@ func (c *checker) unify(a, b spec.Type, k *staticEnv, facts []spec.Constraint, s
 		if k != nil {
 			kSk = k.clone()
 		}
-		kSk.skolems[sk] = x.Binder.Kind
+		putMap(&kSk.skolems, sk, x.Binder.Kind)
 		kSk.addBinder(spec.Binder{Name: sk, Kind: x.Binder.Kind, Span: span})
 		subX := newSubstMap()
 		subY := newSubstMap()

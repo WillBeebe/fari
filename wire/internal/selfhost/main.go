@@ -14,7 +14,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 type policy struct {
@@ -109,6 +112,37 @@ func (p policy) emit(faric string) ([]byte, error) {
 	return cmd.Output()
 }
 
+func emitPolicies(list []policy, compiler string) ([][]byte, error) {
+	outputs := make([][]byte, len(list))
+	if len(list) == 0 {
+		return outputs, nil
+	}
+	errs := make([]error, len(list))
+	workers := min(len(list), max(runtime.GOMAXPROCS(0), 1))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(list) {
+					return
+				}
+				outputs[idx], errs[idx] = list[idx].emit(compiler)
+			}
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", list[i].source, err)
+		}
+	}
+	return outputs, nil
+}
+
 func run(seed string, write bool) error {
 	list, err := policies()
 	if err != nil {
@@ -128,16 +162,14 @@ func run(seed string, write bool) error {
 
 	// Stage all outputs outside the checkout. An overlay lets Go compile
 	// the new compiler even when the working tree still has old policies.
+	generated, err := emitPolicies(list, seed)
+	if err != nil {
+		return err
+	}
 	replace := map[string]string{}
-	generated := make(map[policy][]byte)
 	for i, p := range list {
-		data, err := p.emit(seed)
-		if err != nil {
-			return fmt.Errorf("%s: %w", p.source, err)
-		}
-		generated[p] = data
 		name := filepath.Join(dir, fmt.Sprintf("%d.go", i))
-		if err := os.WriteFile(name, data, 0600); err != nil {
+		if err := os.WriteFile(name, generated[i], 0600); err != nil {
 			return err
 		}
 		replace[p.output] = name
@@ -154,13 +186,15 @@ func run(seed string, write bool) error {
 	if err != nil {
 		return err
 	}
+	reproduced, err := emitPolicies(list, rebuilt)
+	if err != nil {
+		return fmt.Errorf("rebuilt compiler: %w", err)
+	}
 	var changed []policy
-	for _, p := range list {
-		data, err := p.emit(rebuilt)
-		if err != nil {
-			return fmt.Errorf("rebuilt compiler: %s: %w", p.source, err)
-		}
-		if !bytes.Equal(data, generated[p]) {
+	var changedData [][]byte
+	for i, p := range list {
+		data := reproduced[i]
+		if !bytes.Equal(data, generated[i]) {
 			return fmt.Errorf("%s changed between compiler generations", p.output)
 		}
 		current, err := os.ReadFile(p.output)
@@ -169,13 +203,14 @@ func run(seed string, write bool) error {
 		}
 		if !bytes.Equal(current, data) {
 			changed = append(changed, p)
+			changedData = append(changedData, data)
 		}
 	}
 	if !write && len(changed) != 0 {
 		return fmt.Errorf("%d stale policies including %s, run go generate ./internal/selfhost", len(changed), changed[0].output)
 	}
-	for _, p := range changed {
-		if err := publish(p.output, generated[p]); err != nil {
+	for i, p := range changed {
+		if err := publish(p.output, changedData[i]); err != nil {
 			return err
 		}
 	}

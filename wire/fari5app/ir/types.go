@@ -28,7 +28,7 @@ const (
 
 // Valid reports whether u is a supported time unit.
 func (u TimeUnit) Valid() bool {
-	return w5ValidBounded16(string(u), irw5TryIsValidTimeUnit)
+	return w5ValidBounded16(string(u), irw5IsValidTimeUnit)
 }
 
 // RoundingMode specifies deterministic rounding behavior for Fixed and Float64.
@@ -44,7 +44,7 @@ const (
 
 // Valid reports whether r is a supported rounding mode.
 func (r RoundingMode) Valid() bool {
-	return w5ValidBounded16(string(r), irw5TryIsValidRoundingMode)
+	return w5ValidBounded16(string(r), irw5IsValidRoundingMode)
 }
 
 // NaNPolicy defines handling of IEEE-754 NaN values under the opt-in Float64 profile.

@@ -579,8 +579,8 @@ func TestIndependentWrongOutputMutationCaughtAllTargetsAndRunners(t *testing.T) 
 	}
 
 	// Mutate each emitted module in-place (keeping the exact same interface/plan digests so ONLY wrong output triggers failure!).
-	mutGoSrc := strings.Replace(string(bundle.GoFiles["arith_app/arith_app.go"]), `f5SignedBinOp("add",`, `f5SignedBinOp("sub",`, 1)
-	if mutGoSrc == string(bundle.GoFiles["arith_app/arith_app.go"]) {
+	mutGoSrc, ok := mutateGoAddOp(string(bundle.GoFiles["arith_app/arith_app.go"]))
+	if !ok {
 		t.Fatal("failed to locate Go add op for wrong-output mutation test")
 	}
 	if err := os.WriteFile(filepath.Join(runDir, "arith_app/arith_app.go"), []byte(mutGoSrc), 0o600); err != nil {
@@ -700,8 +700,8 @@ func TestStateMachineScenarioLiveGoOTPAndUnsupportedFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("emitgo(sm): %v", err)
 	}
-	mutGoSM := strings.Replace(string(goOut.Code), `f5SignedBinOp("add",`, `f5SignedBinOp("sub",`, 1)
-	if mutGoSM == string(goOut.Code) {
+	mutGoSM, ok := mutateGoAddOp(string(goOut.Code))
+	if !ok {
 		t.Fatal("failed to mutate Go state machine add op")
 	}
 	recorded := make([]eval.AdmittedEvent, len(liveRes.ReplayTrace.Entries))
@@ -894,4 +894,18 @@ func TestSeedReproducibilityDomainShrinkingFaultRemapAndCaseOrdering(t *testing.
 			t.Fatalf("non-deterministic case order at index %d: %+v vs %+v", i, bA.OTPVectors[i], bB.OTPVectors[i])
 		}
 	}
+}
+
+func mutateGoAddOp(src string) (string, bool) {
+	if mut := strings.Replace(src, `f5SignedBinOp("add",`, `f5SignedBinOp("sub",`, 1); mut != src {
+		return mut, true
+	}
+	if mut := strings.Replace(src, "= f5AddI64(", "= func(a, b int64) int64 { return a - b }(", 1); mut != src {
+		return mut, true
+	}
+	const addHelper = "func f5AddI64(a, b int64) int64 {\n\ts := a + b\n\tif ((s ^ a) & (s ^ b)) < 0 {\n\t\tpanic(F5TrapError{Code: \"F5-BOUND\", Message: \"signed integer add overflow\"})\n\t}\n\treturn s\n}"
+	if mut := strings.Replace(src, addHelper, "func f5AddI64(a, b int64) int64 { return a - b }", 1); mut != src {
+		return mut, true
+	}
+	return src, false
 }

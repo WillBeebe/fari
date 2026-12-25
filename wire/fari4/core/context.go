@@ -79,20 +79,12 @@ type checkCtx struct {
 func newCheckCtx(k *staticEnv, ret spec.Type, allowedEff spec.EffectRow, circuit spec.ScopeID) *checkCtx {
 	return &checkCtx{
 		k:           k,
-		gamma:       map[string]*varBinding{},
-		delta:       map[spec.OriginID]spec.ResourceEntry{},
-		consumed:    map[spec.OriginID]spec.ResourceEntry{},
 		pc:          spec.PublicLabel(),
 		allowedEff:  allowedEff,
 		observedEff: spec.PureEffects(),
-		cost:        spec.ZeroCost(),
-		exits:       spec.ExitMap{},
+		cost:        spec.CostSummary{},
 		retType:     ret,
 		circuit:     circuit,
-		senderTail:  map[string]spec.OriginID{},
-		questionAns: map[string]spec.OriginID{},
-		frameRefs:   map[string]*varBinding{},
-		boundHere:   map[string]bool{},
 		control: spec.ControlSummary{
 			CaptureLabel: spec.PublicLabel(),
 			RequiredSink: spec.NoReadersLabel(),
@@ -100,13 +92,25 @@ func newCheckCtx(k *staticEnv, ret spec.Type, allowedEff spec.EffectRow, circuit
 	}
 }
 
+func cloneBindingMap(src map[string]*varBinding) map[string]*varBinding {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]*varBinding, len(src))
+	for k, b := range src {
+		cp := *b
+		dst[k] = &cp
+	}
+	return dst
+}
+
 func (ctx *checkCtx) clone() *checkCtx {
-	out := &checkCtx{
+	return &checkCtx{
 		k:            ctx.k.clone(),
 		facts:        append([]spec.Constraint(nil), ctx.facts...),
-		gamma:        make(map[string]*varBinding, len(ctx.gamma)),
-		delta:        make(map[spec.OriginID]spec.ResourceEntry, len(ctx.delta)),
-		consumed:     make(map[spec.OriginID]spec.ResourceEntry, len(ctx.consumed)),
+		gamma:        cloneBindingMap(ctx.gamma),
+		delta:        cloneMap(ctx.delta),
+		consumed:     cloneMap(ctx.consumed),
 		pc:           ctx.pc,
 		allowedEff:   ctx.allowedEff,
 		observedEff:  ctx.observedEff,
@@ -114,47 +118,22 @@ func (ctx *checkCtx) clone() *checkCtx {
 		exits:        ctx.exits.Clone(),
 		retType:      ctx.retType,
 		circuit:      ctx.circuit,
-		senderTail:   make(map[string]spec.OriginID, len(ctx.senderTail)),
-		questionAns:  make(map[string]spec.OriginID, len(ctx.questionAns)),
-		frameRefs:    make(map[string]*varBinding, len(ctx.frameRefs)),
+		senderTail:   cloneMap(ctx.senderTail),
+		questionAns:  cloneMap(ctx.questionAns),
+		frameRefs:    cloneBindingMap(ctx.frameRefs),
 		usingSlots:   append([]usingSlot(nil), ctx.usingSlots...),
 		control:      ctx.control,
 		loopLabel:    ctx.loopLabel,
 		inGuard:      ctx.inGuard,
 		unreachable:  ctx.unreachable,
-		boundHere:    map[string]bool{},
 		isClosure:    ctx.isClosure,
 		closureOnce:  ctx.closureOnce,
 		parentCtx:    ctx.parentCtx,
 		capturedList: append([]spec.IRCapture(nil), ctx.capturedList...),
 		capturedRes:  append([]spec.ResourceEntry(nil), ctx.capturedRes...),
-		capturedSeen: make(map[string]bool, len(ctx.capturedSeen)),
+		capturedSeen: cloneMap(ctx.capturedSeen),
 		isDecision:   ctx.isDecision,
 	}
-	for n, b := range ctx.gamma {
-		cp := *b
-		out.gamma[n] = &cp
-	}
-	for o, e := range ctx.delta {
-		out.delta[o] = e
-	}
-	for o, e := range ctx.consumed {
-		out.consumed[o] = e
-	}
-	for s, o := range ctx.senderTail {
-		out.senderTail[s] = o
-	}
-	for q, o := range ctx.questionAns {
-		out.questionAns[q] = o
-	}
-	for f, b := range ctx.frameRefs {
-		cp := *b
-		out.frameRefs[f] = &cp
-	}
-	for name, seen := range ctx.capturedSeen {
-		out.capturedSeen[name] = seen
-	}
-	return out
 }
 
 func (ctx *checkCtx) addFact(con spec.Constraint) {
@@ -211,6 +190,9 @@ func (ctx *checkCtx) snapshotExitState(resLbl spec.Label) spec.ExitState {
 }
 
 func (c *checker) addExit(ctx *checkCtx, kind spec.ExitKind, state spec.ExitState, span spec.Span) {
+	if ctx.exits == nil {
+		ctx.exits = make(spec.ExitMap, 1)
+	}
 	if existing, ok := ctx.exits[kind]; ok {
 		joined, diag := c.joinExitStates(existing, state, span)
 		c.addDiag(diag)
@@ -232,6 +214,9 @@ func (c *checker) joinExitMaps(a, b spec.ExitMap, span spec.Span) (spec.ExitMap,
 		return c.deps.Uses.JoinExitMaps(a, b, span)
 	}
 	out := a.Clone()
+	if out == nil && len(b) > 0 {
+		out = make(spec.ExitMap, len(b))
+	}
 	var diags []*spec.Diag
 	for k, bs := range b {
 		if as, ok := out[k]; ok {
@@ -407,16 +392,17 @@ func (c *checker) chargePrimCost(ctx *checkCtx, op string, elemBound uint64, spa
 		return
 	}
 	steps := pc.Steps + pc.PerElement*elemBound
-	delta := spec.ZeroCost()
-	delta.Cumulative["steps"] = new(big.Int).SetUint64(steps)
+	delta := spec.CostSummary{
+		Cumulative: map[string]*big.Int{"steps": new(big.Int).SetUint64(steps)},
+		Depth:      1,
+	}
 	if pc.AllocBytes > 0 {
 		b := new(big.Int).SetUint64(pc.AllocBytes)
 		delta.Cumulative["alloc_bytes"] = new(big.Int).Set(b)
-		delta.DeltaLow["alloc_bytes"] = new(big.Int).Set(b)
-		delta.DeltaHigh["alloc_bytes"] = new(big.Int).Set(b)
-		delta.Peak["alloc_bytes"] = new(big.Int).Set(b)
+		delta.DeltaLow = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+		delta.DeltaHigh = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+		delta.Peak = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
 	}
-	delta.Depth = 1
 	ctx.cost = c.costSeq(ctx.cost, delta)
 }
 
@@ -424,37 +410,65 @@ func (c *checker) costSeq(a, b spec.CostSummary) spec.CostSummary {
 	if c.deps.Cost != nil {
 		return c.deps.Cost.Seq(a, b)
 	}
+	if a.IsZero() {
+		return b.Clone()
+	}
+	if b.IsZero() {
+		return a.Clone()
+	}
 	out := a.Clone()
-	for k, v := range b.Cumulative {
-		if out.Cumulative[k] == nil {
-			out.Cumulative[k] = new(big.Int).Set(v)
-		} else {
-			out.Cumulative[k] = new(big.Int).Add(out.Cumulative[k], v)
+	if len(b.Cumulative) > 0 {
+		if out.Cumulative == nil {
+			out.Cumulative = make(map[string]*big.Int, len(b.Cumulative))
+		}
+		for k, v := range b.Cumulative {
+			if out.Cumulative[k] == nil {
+				out.Cumulative[k] = new(big.Int).Set(v)
+			} else {
+				out.Cumulative[k] = new(big.Int).Add(out.Cumulative[k], v)
+			}
 		}
 	}
-	for k, v := range b.DeltaLow {
-		if out.DeltaLow[k] == nil {
-			out.DeltaLow[k] = new(big.Int).Set(v)
-		} else {
-			out.DeltaLow[k] = new(big.Int).Add(out.DeltaLow[k], v)
+	if len(b.DeltaLow) > 0 {
+		if out.DeltaLow == nil {
+			out.DeltaLow = make(map[string]*big.Int, len(b.DeltaLow))
+		}
+		for k, v := range b.DeltaLow {
+			if out.DeltaLow[k] == nil {
+				out.DeltaLow[k] = new(big.Int).Set(v)
+			} else {
+				out.DeltaLow[k] = new(big.Int).Add(out.DeltaLow[k], v)
+			}
 		}
 	}
-	for k, v := range b.DeltaHigh {
-		if out.DeltaHigh[k] == nil {
-			out.DeltaHigh[k] = new(big.Int).Set(v)
-		} else {
-			out.DeltaHigh[k] = new(big.Int).Add(out.DeltaHigh[k], v)
+	if len(b.DeltaHigh) > 0 {
+		if out.DeltaHigh == nil {
+			out.DeltaHigh = make(map[string]*big.Int, len(b.DeltaHigh))
+		}
+		for k, v := range b.DeltaHigh {
+			if out.DeltaHigh[k] == nil {
+				out.DeltaHigh[k] = new(big.Int).Set(v)
+			} else {
+				out.DeltaHigh[k] = new(big.Int).Add(out.DeltaHigh[k], v)
+			}
 		}
 	}
-	for k, pb := range b.Peak {
-		da := a.DeltaHigh[k]
-		if da == nil {
-			da = big.NewInt(0)
+	if len(b.Peak) > 0 {
+		if out.Peak == nil {
+			out.Peak = make(map[string]*big.Int, len(b.Peak))
 		}
-		cand := new(big.Int).Add(da, pb)
-		pa := out.Peak[k]
-		if pa == nil || cand.Cmp(pa) > 0 {
-			out.Peak[k] = cand
+		for k, pb := range b.Peak {
+			da := a.DeltaHigh[k]
+			var cand *big.Int
+			if da == nil {
+				cand = new(big.Int).Set(pb)
+			} else {
+				cand = new(big.Int).Add(da, pb)
+			}
+			pa := out.Peak[k]
+			if pa == nil || cand.Cmp(pa) > 0 {
+				out.Peak[k] = cand
+			}
 		}
 	}
 	out.Depth = a.Depth + b.Depth
@@ -465,15 +479,31 @@ func (c *checker) costBranch(a, b spec.CostSummary) spec.CostSummary {
 	if c.deps.Cost != nil {
 		return c.deps.Cost.Branch(a, b)
 	}
+	if a.IsZero() {
+		return b.Clone()
+	}
+	if b.IsZero() {
+		return a.Clone()
+	}
 	out := a.Clone()
-	for k, v := range b.Cumulative {
-		if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
-			out.Cumulative[k] = new(big.Int).Set(v)
+	if len(b.Cumulative) > 0 {
+		if out.Cumulative == nil {
+			out.Cumulative = make(map[string]*big.Int, len(b.Cumulative))
+		}
+		for k, v := range b.Cumulative {
+			if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
+				out.Cumulative[k] = new(big.Int).Set(v)
+			}
 		}
 	}
-	for k, v := range b.Peak {
-		if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
-			out.Peak[k] = new(big.Int).Set(v)
+	if len(b.Peak) > 0 {
+		if out.Peak == nil {
+			out.Peak = make(map[string]*big.Int, len(b.Peak))
+		}
+		for k, v := range b.Peak {
+			if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
+				out.Peak[k] = new(big.Int).Set(v)
+			}
 		}
 	}
 	if b.Depth > out.Depth {
@@ -486,26 +516,38 @@ func (c *checker) costLoop(body spec.CostSummary, count uint64) spec.CostSummary
 	if c.deps.Cost != nil {
 		return c.deps.Cost.Loop(body, count)
 	}
-	if count == 0 {
-		return spec.ZeroCost()
+	if count == 0 || body.IsZero() {
+		return spec.CostSummary{}
 	}
-	out := spec.ZeroCost()
+	var out spec.CostSummary
 	cnt := new(big.Int).SetUint64(count)
-	for k, v := range body.Cumulative {
-		out.Cumulative[k] = new(big.Int).Mul(v, cnt)
-	}
-	for k, v := range body.DeltaLow {
-		out.DeltaLow[k] = new(big.Int).Mul(v, cnt)
-	}
-	for k, v := range body.DeltaHigh {
-		out.DeltaHigh[k] = new(big.Int).Mul(v, cnt)
-	}
-	for k, p := range body.Peak {
-		pk := new(big.Int).Set(p)
-		if dh := body.DeltaHigh[k]; dh != nil && dh.Sign() > 0 && count > 1 {
-			pk.Add(pk, new(big.Int).Mul(dh, new(big.Int).SetUint64(count-1)))
+	if len(body.Cumulative) > 0 {
+		out.Cumulative = make(map[string]*big.Int, len(body.Cumulative))
+		for k, v := range body.Cumulative {
+			out.Cumulative[k] = new(big.Int).Mul(v, cnt)
 		}
-		out.Peak[k] = pk
+	}
+	if len(body.DeltaLow) > 0 {
+		out.DeltaLow = make(map[string]*big.Int, len(body.DeltaLow))
+		for k, v := range body.DeltaLow {
+			out.DeltaLow[k] = new(big.Int).Mul(v, cnt)
+		}
+	}
+	if len(body.DeltaHigh) > 0 {
+		out.DeltaHigh = make(map[string]*big.Int, len(body.DeltaHigh))
+		for k, v := range body.DeltaHigh {
+			out.DeltaHigh[k] = new(big.Int).Mul(v, cnt)
+		}
+	}
+	if len(body.Peak) > 0 {
+		out.Peak = make(map[string]*big.Int, len(body.Peak))
+		for k, p := range body.Peak {
+			pk := new(big.Int).Set(p)
+			if dh := body.DeltaHigh[k]; dh != nil && dh.Sign() > 0 && count > 1 {
+				pk.Add(pk, new(big.Int).Mul(dh, new(big.Int).SetUint64(count-1)))
+			}
+			out.Peak[k] = pk
+		}
 	}
 	out.Depth = body.Depth * count
 	return out
@@ -528,7 +570,7 @@ func (c *checker) bindVar(ctx *checkCtx, name string, ty spec.Type, reuseOrig sp
 		if ep, ok := unwrapNoLabel(ty).(*spec.TEndpoint); ok {
 			state = ep.State
 		}
-		ctx.delta[orig] = spec.ResourceEntry{
+		putMap(&ctx.delta, orig, spec.ResourceEntry{
 			Origin:     orig,
 			Binding:    name,
 			Type:       ty,
@@ -536,7 +578,7 @@ func (c *checker) bindVar(ctx *checkCtx, name string, ty spec.Type, reuseOrig sp
 			Scope:      sc,
 			State:      state,
 			Span:       span,
-		}
+		})
 		c.recordOwnership(span, "bind", orig, name, disc.String())
 	}
 
@@ -590,12 +632,12 @@ func (c *checker) bindVar(ctx *checkCtx, name string, ty spec.Type, reuseOrig sp
 		b.RefID = x.FrameID
 		b.RefTyp = x
 		if x.FrameID != "" {
-			ctx.frameRefs[x.FrameID] = b
+			putMap(&ctx.frameRefs, x.FrameID, b)
 		}
 	}
 
 	if name != "_" && name != "" {
-		ctx.gamma[name] = b
+		putMap(&ctx.gamma, name, b)
 	}
 	return b
 }
@@ -858,6 +900,9 @@ func (c *checker) lookupVar(ctx *checkCtx, name string, span spec.Span) (*varBin
 		if pb, ok := c.lookupVar(ctx.parentCtx, name, span); ok {
 			// Record closure capture once per free outer name.
 			if !ctx.capturedSeen[name] {
+				if ctx.capturedSeen == nil {
+					ctx.capturedSeen = make(map[string]bool, 4)
+				}
 				ctx.capturedSeen[name] = true
 				_, lbl := spec.UnwrapLabel(pb.Type)
 				ctx.control.CaptureLabel = ctx.control.CaptureLabel.Meet(lbl)
@@ -877,9 +922,9 @@ func (c *checker) lookupVar(ctx *checkCtx, name string, span spec.Span) (*varBin
 						e.Consumed = true
 						e.ConsumedAt = span
 						e.ConsumedMsg = "captured by closure"
-						ctx.parentCtx.consumed[pb.Origin] = e
+						putMap(&ctx.parentCtx.consumed, pb.Origin, e)
 						delete(ctx.parentCtx.delta, pb.Origin)
-						ctx.delta[pb.Origin] = spec.ResourceEntry{
+						putMap(&ctx.delta, pb.Origin, spec.ResourceEntry{
 							Origin:     pb.Origin,
 							Binding:    name,
 							Type:       pb.Type,
@@ -887,7 +932,7 @@ func (c *checker) lookupVar(ctx *checkCtx, name string, span spec.Span) (*varBin
 							Scope:      e.Scope,
 							State:      e.State,
 							Span:       span,
-						}
+						})
 					} else {
 						c.addDiag(spec.NewDiag(
 							spec.ErrUse,
@@ -918,7 +963,7 @@ func (c *checker) lookupVar(ctx *checkCtx, name string, span spec.Span) (*varBin
 			}
 			cp := *pb
 			cp.IsOuter = true
-			ctx.gamma[name] = &cp
+			putMap(&ctx.gamma, name, &cp)
 			return &cp, true
 		}
 	}
@@ -997,7 +1042,7 @@ func (c *checker) useVar(ctx *checkCtx, name string, span spec.Span) (spec.ExprI
 	entry.Consumed = true
 	entry.ConsumedAt = span
 	entry.ConsumedMsg = "moved"
-	ctx.consumed[b.Origin] = entry
+	putMap(&ctx.consumed, b.Origin, entry)
 	delete(ctx.delta, b.Origin)
 	c.recordOwnership(span, "move", b.Origin, name, entry.Discipline.String())
 	return &spec.IRMove{Name: name, Origin: b.Origin, Type: ty, Span: span}, ty
@@ -1126,6 +1171,9 @@ func (c *checker) propagateRefrainCosts() {
 		if iv.High != nil && iv.High.Sign() > 0 {
 			curSteps := costBigOrZero(rf.Cost.Cumulative, "steps")
 			if iv.High.Cmp(curSteps) > 0 {
+				if rf.Cost.Cumulative == nil {
+					rf.Cost.Cumulative = make(map[string]*big.Int, 1)
+				}
 				rf.Cost.Cumulative["steps"] = new(big.Int).Set(iv.High)
 			}
 		}
@@ -1144,6 +1192,9 @@ func (c *checker) propagateRefrainCosts() {
 				steps = 1
 			}
 			c.explainCosts[rf.Name] = fmt.Sprintf("steps<=%d, depth<=%d", steps, rf.Cost.Depth)
+		}
+		if rf.Export {
+			rf.Cost = rf.Cost.Materialize()
 		}
 	}
 }
@@ -1339,36 +1390,56 @@ func buildIRCostExpr(r *rechecker, ir spec.ExprIR, currentFn string, visiting ma
 
 func mergeCostUpper(a, b spec.CostSummary) spec.CostSummary {
 	out := a.Clone()
-	for k, v := range b.Cumulative {
-		if v == nil {
-			continue
+	if len(b.Cumulative) > 0 {
+		if out.Cumulative == nil {
+			out.Cumulative = make(map[string]*big.Int, len(b.Cumulative))
 		}
-		if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
-			out.Cumulative[k] = new(big.Int).Set(v)
-		}
-	}
-	for k, v := range b.Peak {
-		if v == nil {
-			continue
-		}
-		if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
-			out.Peak[k] = new(big.Int).Set(v)
+		for k, v := range b.Cumulative {
+			if v == nil {
+				continue
+			}
+			if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
+				out.Cumulative[k] = new(big.Int).Set(v)
+			}
 		}
 	}
-	for k, v := range b.DeltaLow {
-		if v == nil {
-			continue
+	if len(b.Peak) > 0 {
+		if out.Peak == nil {
+			out.Peak = make(map[string]*big.Int, len(b.Peak))
 		}
-		if out.DeltaLow[k] == nil || v.Cmp(out.DeltaLow[k]) < 0 {
-			out.DeltaLow[k] = new(big.Int).Set(v)
+		for k, v := range b.Peak {
+			if v == nil {
+				continue
+			}
+			if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
+				out.Peak[k] = new(big.Int).Set(v)
+			}
 		}
 	}
-	for k, v := range b.DeltaHigh {
-		if v == nil {
-			continue
+	if len(b.DeltaLow) > 0 {
+		if out.DeltaLow == nil {
+			out.DeltaLow = make(map[string]*big.Int, len(b.DeltaLow))
 		}
-		if out.DeltaHigh[k] == nil || v.Cmp(out.DeltaHigh[k]) > 0 {
-			out.DeltaHigh[k] = new(big.Int).Set(v)
+		for k, v := range b.DeltaLow {
+			if v == nil {
+				continue
+			}
+			if out.DeltaLow[k] == nil || v.Cmp(out.DeltaLow[k]) < 0 {
+				out.DeltaLow[k] = new(big.Int).Set(v)
+			}
+		}
+	}
+	if len(b.DeltaHigh) > 0 {
+		if out.DeltaHigh == nil {
+			out.DeltaHigh = make(map[string]*big.Int, len(b.DeltaHigh))
+		}
+		for k, v := range b.DeltaHigh {
+			if v == nil {
+				continue
+			}
+			if out.DeltaHigh[k] == nil || v.Cmp(out.DeltaHigh[k]) > 0 {
+				out.DeltaHigh[k] = new(big.Int).Set(v)
+			}
 		}
 	}
 	if b.Depth > out.Depth {

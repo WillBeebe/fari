@@ -3,30 +3,42 @@ package emitgo
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 	"github.com/WillBeebe/fari/wire/million8cat"
 )
 
 func (c *exprCompiler) inferMillion8OpType(_ *lexScope, e *ir.Expr) *ir.Type {
-	op := string(e.Million8Op)
 	sc := e.Million8Schema
-	if len(op) > 32 || !utf8.ValidString(op) || len(sc) > 64 || !utf8.ValidString(sc) {
-		if e.Million8Op == ir.M8AsSchema {
-			if sc == "" {
-				sc = million8cat.SchemaRaw
-			}
-			return ir.TMillion8(sc)
-		}
+	if sc == "" {
+		sc = million8cat.SchemaRaw
+	}
+	switch e.Million8Op {
+	case ir.M8MillionID:
+		return ir.TResult(ir.TMillionID(), ir.TUnit())
+	case ir.M8IDValue, ir.M8BinValue, ir.M8LevelValue:
+		return ir.TUInt32()
+	case ir.M8Word8, ir.M8AsRaw:
+		return ir.TMillion8(million8cat.SchemaRaw)
+	case ir.M8AsSchema:
+		return ir.TMillion8(sc)
+	case ir.M8Lane:
+		return ir.TMillionID()
+	case ir.M8LaneAt:
+		return ir.TOption(ir.TMillionID())
+	case ir.M8Pack8:
+		return ir.TBytes(uint64(million8cat.WordBytes), uint64(million8cat.WordBytes))
+	case ir.M8Unpack8, ir.M8Parse8:
+		return ir.TResult(ir.TMillion8(million8cat.SchemaRaw), ir.TUnit())
+	case ir.M8Spell8:
+		return ir.TUtf8(uint64(million8cat.LiteralBytes), uint64(million8cat.LiteralBytes))
+	case ir.M8BandBin:
+		return ir.TBandBin()
+	case ir.M8Feature, ir.M8Tile:
+		return ir.TLevelCode()
+	default:
 		return ir.TUnit()
 	}
-	plan, err := emitgow5.TryInferMillion8OpPlan(op, sc, uint64(million8cat.WordBytes), uint64(million8cat.LiteralBytes), million8cat.SchemaRaw)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryInferMillion8OpPlan: %v", err))
-	}
-	return opTypePlanToIR(plan)
 }
 
 func (c *exprCompiler) million8TargetExpr(e *ir.Expr) *ir.Expr {

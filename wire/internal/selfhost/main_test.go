@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/WillBeebe/fari/wire/compiler"
@@ -54,5 +57,52 @@ func TestCompilerReproducesPolicies(t *testing.T) {
 				t.Errorf("%s differs from the output for %s, run go -C wire generate ./internal/selfhost", p.output, p.source)
 			}
 		})
+	}
+}
+
+func TestMain(m *testing.M) {
+	if os.Getenv("FARI_SELFHOST_TEST_HELPER") == "1" {
+		args := os.Args[1:]
+		if slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "fail") }) {
+			os.Exit(1)
+		}
+		fmt.Print("ok:" + strings.Join(args, "|"))
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestEmitPoliciesParallelOrderAndError(t *testing.T) {
+	t.Setenv("FARI_SELFHOST_TEST_HELPER", "1")
+	list := make([]policy, 12)
+	for i := range list {
+		list[i] = policy{
+			source: fmt.Sprintf("missing_%d.fari", i),
+			output: fmt.Sprintf("out_%d.go", i),
+			pkg:    fmt.Sprintf("pkg%d", i),
+		}
+	}
+	got, err := emitPolicies(list, os.Args[0])
+	if err != nil {
+		t.Fatalf("emitPolicies failed: %v", err)
+	}
+	if len(got) != len(list) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(list))
+	}
+	for i, p := range list {
+		want := fmt.Sprintf("ok:go|-package|%s|%s", p.pkg, p.source)
+		if string(got[i]) != want {
+			t.Fatalf("got[%d] = %q, want %q", i, got[i], want)
+		}
+	}
+
+	failList := []policy{
+		{source: "ok0.fari", output: "out0.go", pkg: "ok0"},
+		{source: "fail_first.fari", output: "out1.go", pkg: "fail1"},
+		{source: "fail_second.fari", output: "out2.go", pkg: "fail2"},
+	}
+	_, err = emitPolicies(failList, os.Args[0])
+	if err == nil || !strings.Contains(err.Error(), "fail_first.fari") {
+		t.Fatalf("expected deterministic first failing policy error for fail_first.fari, got %v", err)
 	}
 }

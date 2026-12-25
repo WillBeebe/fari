@@ -1300,17 +1300,17 @@ func (c *checker) checkBuiltinCall(name string, e *spec.CallExpr, ctx *checkCtx,
 		if checkArity(1) {
 			if n, ok := constQtyValue(argTys[0]); ok {
 				b := new(big.Int).SetUint64(n)
-				delta := spec.ZeroCost()
+				var delta spec.CostSummary
 				if name == "alloc" {
-					delta.Cumulative["alloc_bytes"] = new(big.Int).Set(b)
-					delta.DeltaLow["alloc_bytes"] = new(big.Int).Set(b)
-					delta.DeltaHigh["alloc_bytes"] = new(big.Int).Set(b)
-					delta.Peak["alloc_bytes"] = new(big.Int).Set(b)
+					delta.Cumulative = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+					delta.DeltaLow = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+					delta.DeltaHigh = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+					delta.Peak = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
 				} else {
 					neg := new(big.Int).Neg(b)
-					delta.DeltaLow["alloc_bytes"] = new(big.Int).Set(neg)
-					delta.DeltaHigh["alloc_bytes"] = new(big.Int).Set(neg)
-					delta.Peak["alloc_bytes"] = big.NewInt(0)
+					delta.DeltaLow = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(neg)}
+					delta.DeltaHigh = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(neg)}
+					delta.Peak = map[string]*big.Int{"alloc_bytes": big.NewInt(0)}
 				}
 				ctx.cost = c.costSeq(ctx.cost, delta)
 			}
@@ -1503,14 +1503,14 @@ func (c *checker) evalCallArgs(args []spec.Expr, ctx *checkCtx) ([]spec.ExprIR, 
 				orig = c.freshOrigin(fmt.Sprintf("arg%d", i))
 			}
 			sc, _ := typeScopeID(ty)
-			ctx.delta[orig] = spec.ResourceEntry{
+			putMap(&ctx.delta, orig, spec.ResourceEntry{
 				Origin:     orig,
 				Binding:    fmt.Sprintf("arg#%d", i),
 				Type:       ty,
 				Discipline: disc,
 				Scope:      sc,
 				Span:       a.ExprSpan(),
-			}
+			})
 			tempOrigins = append(tempOrigins, orig)
 		}
 	}

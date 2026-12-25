@@ -121,8 +121,8 @@ func Verify(prog *Program) (*VerifyResult, DiagList) {
 	res.SourceDigest = ComputeSourceDigest(prog)
 	res.CanonicalSourceDigest = ComputeCanonicalSourceDigest(prog)
 	res.InterfaceDigest = ComputeInterfaceDigest(prog)
-	res.PlanDigest = ComputePlanDigest(prog)
-	res.Explain = buildExplainReport(prog, vs)
+	res.PlanDigest = computePlanDigestWithInterface(prog, res.InterfaceDigest)
+	res.Explain = buildExplainReport(prog, vs, res)
 	return res, res.Diagnostics
 }
 
@@ -931,51 +931,51 @@ func (vs *verifyState) isValidCast(from, to *Type) bool {
 }
 
 func isValidNaNPolicy(p NaNPolicy) bool {
-	return w5ValidBounded16(string(p), irw5TryIsValidNanPolicy)
+	return w5ValidBounded16(string(p), irw5IsValidNanPolicy)
 }
 
 func isValidInfPolicy(p InfPolicy) bool {
-	return w5ValidBounded16(string(p), irw5TryIsValidInfPolicy)
+	return w5ValidBounded16(string(p), irw5IsValidInfPolicy)
 }
 
 func isValidSortOrder(o SortOrder) bool {
-	return w5ValidBounded16(string(o), irw5TryIsValidSortOrder)
+	return w5ValidBounded16(string(o), irw5IsValidSortOrder)
 }
 
 func isValidOverflow(o OverflowPolicy) bool {
-	return w5ValidBounded16(string(o), irw5TryIsValidOverflowPolicy)
+	return w5ValidBounded16(string(o), irw5IsValidOverflowPolicy)
 }
 
 func isValidEffectKind(k EffectKind) bool {
-	return w5ValidBounded32(string(k), irw5TryIsValidEffectKind)
+	return w5ValidBounded32(string(k), irw5IsValidEffectKind)
 }
 
 func isValidDelivery(d DeliverySemantics) bool {
-	return w5ValidBounded32(string(d), irw5TryIsValidDeliverySemantics)
+	return w5ValidBounded32(string(d), irw5IsValidDeliverySemantics)
 }
 
 func isValidBackoff(b BackoffKind) bool {
-	return w5ValidBounded32(string(b), irw5TryIsValidBackoffKind)
+	return w5ValidBounded32(string(b), irw5IsValidBackoffKind)
 }
 
 func isValidBackpressure(b BackpressurePolicy) bool {
-	return w5ValidBounded32(string(b), irw5TryIsValidBackpressurePolicy)
+	return w5ValidBounded32(string(b), irw5IsValidBackpressurePolicy)
 }
 
 func isValidSupervisionStrategy(s SupervisionStrategy) bool {
-	return w5ValidBounded32(string(s), irw5TryIsValidSupervisionStrategy)
+	return w5ValidBounded32(string(s), irw5IsValidSupervisionStrategy)
 }
 
 func isValidRestartPolicy(r RestartPolicy) bool {
-	return w5ValidBounded32(string(r), irw5TryIsValidRestartPolicy)
+	return w5ValidBounded32(string(r), irw5IsValidRestartPolicy)
 }
 
 func isValidStoreKind(k StoreKind) bool {
-	return w5ValidBounded32(string(k), irw5TryIsValidStoreKind)
+	return w5ValidBounded32(string(k), irw5IsValidStoreKind)
 }
 
 func isValidVNodeKind(k VNodeKind) bool {
-	return w5ValidBounded32(string(k), irw5TryIsValidVnodeKind)
+	return w5ValidBounded32(string(k), irw5IsValidVnodeKind)
 }
 
 // exprFitsType verifies whether expr of inferred type actual is assignable to expected,

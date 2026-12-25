@@ -144,7 +144,7 @@ func publish(mod *spec.ModuleIR, pins []Pin) (Interface, error) {
 		if err != nil {
 			return Interface{}, err
 		}
-		fn := Function{Name: rf.Name, Decision: rf.IsDecision, Args: make([]Value, len(rf.Args)), Return: ret, Effects: rf.Effects, Cost: rf.Cost}
+		fn := Function{Name: rf.Name, Decision: rf.IsDecision, Args: make([]Value, len(rf.Args)), Return: ret, Effects: rf.Effects, Cost: rf.Cost.Materialize()}
 		for i, arg := range rf.Args {
 			fn.Args[i], err = publicType(arg.Type, arg.Span)
 			if err != nil {

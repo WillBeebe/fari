@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fari/wire/fari5app/caps"
-	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -25,6 +24,13 @@ type Options struct {
 	// Target selects the Go capability target ("go_app" or "go_lib").
 	// Defaults to caps.TargetGoApp.
 	Target caps.TargetKind
+
+	// SkipFormat skips go/format.Source on the generated Go output when true.
+	SkipFormat bool
+
+	// Verified optionally supplies pre-verified program digests so newEmitter avoids
+	// recomputing SourceDigest, InterfaceDigest, and PlanDigest.
+	Verified *ir.VerifyResult
 }
 
 // Output holds the emitted standalone Go source code and pinned digests.
@@ -69,7 +75,14 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 		return nil, &EmitError{Target: target, Diagnostics: ir.DiagList{d}}
 	}
 
-	rep, diags := caps.Admit(prog, target)
+	vr := opts.Verified
+	var rep *caps.AdmissionReport
+	var diags ir.DiagList
+	if vr != nil {
+		rep, diags = caps.AdmitPreverified(prog, target, vr)
+	} else {
+		rep, vr, diags = caps.AdmitWithVerify(prog, target)
+	}
 	if !rep.Admitted || diags.HasErrors() {
 		return nil, &EmitError{Target: target, Diagnostics: diags}
 	}
@@ -84,22 +97,28 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 		return nil, &EmitError{Target: target, Diagnostics: ir.DiagList{pkgDiag}}
 	}
 
-	em := newEmitter(prog, target, pkgName, rep)
+	em := newEmitter(prog, target, pkgName, rep, vr)
 	src, emitErr := em.generate()
 	if emitErr != nil {
 		return nil, emitErr
 	}
 
-	formatted, err := format.Source([]byte(src))
-	if err != nil {
-		d := ir.NewDiag(ir.ErrTarget, ir.Span{}, "generated Go failed gofmt: %v\n%s", err, src)
-		return nil, &EmitError{Target: target, Diagnostics: ir.DiagList{d}}
+	var code []byte
+	if opts.SkipFormat {
+		code = []byte(src)
+	} else {
+		formatted, err := format.Source([]byte(src))
+		if err != nil {
+			d := ir.NewDiag(ir.ErrTarget, ir.Span{}, "generated Go failed gofmt: %v\n%s", err, src)
+			return nil, &EmitError{Target: target, Diagnostics: ir.DiagList{d}}
+		}
+		code = formatted
 	}
 
 	return &Output{
 		Package:         pkgName,
 		Target:          target,
-		Code:            formatted,
+		Code:            code,
 		SourceDigest:    em.sourceDigest,
 		InterfaceDigest: em.interfaceDigest,
 		PlanDigest:      em.planDigest,
@@ -113,25 +132,39 @@ func EmitGo(prog *ir.Program, opts Options) (*Output, error) {
 }
 
 func isGoKeyword(s string) bool {
-	if len(s) > 64 || !utf8.ValidString(s) {
+	switch s {
+	case "break", "case", "chan", "const", "continue",
+		"default", "defer", "else", "fallthrough", "for",
+		"func", "go", "goto", "if", "import",
+		"interface", "map", "package", "range", "return",
+		"select", "struct", "switch", "type", "var":
+		return true
+	default:
 		return false
 	}
-	ok, err := emitgow5.TryIsGoKeyword(s)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryIsGoKeyword: %v", err))
-	}
-	return ok
 }
 
 func isReservedRuntimeTopName(s string) bool {
-	if len(s) > 64 || !utf8.ValidString(s) {
+	switch s {
+	case "FariABI", "FariEdition", "FariModule", "FariTarget",
+		"FariSourceDigest", "FariInterfaceDigest", "FariPlanDigest",
+		"F5TrapError", "F5Unit", "F5Fixed", "F5Timestamp", "F5Duration",
+		"F5Option", "F5Result", "F5Map", "F5MapEntry", "F5Set",
+		"F5Queue", "F5PQueue", "F5PQueueItem", "F5Arena", "F5Ref",
+		"F5JsonKind", "F5JsonValue", "F5JsonKV", "F5JsonPresence",
+		"F5Ticket", "F5ActorRef", "F5Continuation", "F5Channel",
+		"F5Limits", "F5Budget", "F5VersionPins", "F5CurrentPins",
+		"F5PendingTicket", "F5ContinuationFrame", "F5Checkpoint",
+		"F5EffectRequest", "F5EffectResponse", "F5EffectHost",
+		"F5PreDispatchRefusalError", "F5EffectHandlers",
+		"F5RecordedEvent", "F5StepOutcome", "F5ReplayResult",
+		"F5StateMachine", "F5ActorSystem", "F5Float64Policy",
+		"F5RoundingMode", "F5MillionID", "F5Million8",
+		"F5BandBin", "F5LevelCode":
+		return true
+	default:
 		return false
 	}
-	ok, err := emitgow5.TryIsReservedRuntimeTopName(s)
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryIsReservedRuntimeTopName: %v", err))
-	}
-	return ok
 }
 
 func resolvePackageName(explicit, module string) (string, *ir.Diag) {
@@ -161,24 +194,8 @@ func resolvePackageName(explicit, module string) (string, *ir.Diag) {
 }
 
 func isValidGoIdent(s string) bool {
-	if s == "" {
+	if s == "" || !utf8.ValidString(s) {
 		return false
-	}
-	if len(s) <= 256 {
-		asciiOnly := true
-		for i := 0; i < len(s); i++ {
-			if s[i] >= utf8.RuneSelf {
-				asciiOnly = false
-				break
-			}
-		}
-		if asciiOnly {
-			ok, err := emitgow5.TryIsValidAsciiGoIdent(s)
-			if err != nil {
-				panic(fmt.Sprintf("emitgow5.TryIsValidAsciiGoIdent: %v", err))
-			}
-			return ok
-		}
 	}
 	for i, r := range s {
 		if i == 0 {
@@ -310,19 +327,38 @@ type emitter struct {
 	closureVariants []closureVariantEmit
 	usedClosureIDs  map[string]bool
 
+	linearAppendFuncs map[string]int
+	uniqueImplNames   map[string]string
+	neededUniqueImpls map[string]bool
+
 	needsP2P3Runtime bool
 	diags            ir.DiagList
 }
 
-func newEmitter(prog *ir.Program, target caps.TargetKind, pkgName string, rep *caps.AdmissionReport) *emitter {
+func newEmitter(prog *ir.Program, target caps.TargetKind, pkgName string, rep *caps.AdmissionReport, verified *ir.VerifyResult) *emitter {
+	var sourceDigest, interfaceDigest, planDigest string
+	if verified != nil {
+		sourceDigest = verified.SourceDigest
+		interfaceDigest = verified.InterfaceDigest
+		planDigest = verified.PlanDigest
+	}
+	if sourceDigest == "" {
+		sourceDigest = ir.ComputeSourceDigest(prog)
+	}
+	if interfaceDigest == "" {
+		interfaceDigest = ir.ComputeInterfaceDigest(prog)
+	}
+	if planDigest == "" {
+		planDigest = ir.ComputePlanDigest(prog)
+	}
 	return &emitter{
 		prog:            prog,
 		target:          target,
 		pkgName:         pkgName,
 		admission:       rep,
-		sourceDigest:    ir.ComputeSourceDigest(prog),
-		interfaceDigest: ir.ComputeInterfaceDigest(prog),
-		planDigest:      ir.ComputePlanDigest(prog),
+		sourceDigest:    sourceDigest,
+		interfaceDigest: interfaceDigest,
+		planDigest:      planDigest,
 		imports:         make(map[string]string),
 		helpers:         make(map[string]bool),
 		usedTopNames:    make(map[string]bool),
@@ -434,6 +470,27 @@ func (e *emitter) generate() (string, error) {
 	for i := range e.prog.Functions {
 		if err := e.emitFuncDecl(&e.prog.Functions[i]); err != nil {
 			return "", err
+		}
+	}
+
+	// Emit on-demand unique-accumulator variants of pure linear-append helpers.
+	if len(e.neededUniqueImpls) > 0 {
+		emittedUnique := make(map[string]bool)
+		for {
+			progressed := false
+			for i := range e.prog.Functions {
+				fn := &e.prog.Functions[i]
+				if e.neededUniqueImpls[fn.Name] && !emittedUnique[fn.Name] {
+					emittedUnique[fn.Name] = true
+					progressed = true
+					if err := e.emitUniqueFuncImpl(fn); err != nil {
+						return "", err
+					}
+				}
+			}
+			if !progressed {
+				break
+			}
 		}
 	}
 
@@ -640,6 +697,67 @@ func (e *emitter) emitFuncDecl(fn *ir.FuncDecl) error {
 		b.WriteString("}\n\n")
 	}
 
+	e.funcsBuf.WriteString(b.String())
+	return nil
+}
+
+func (e *emitter) emitUniqueFuncImpl(fn *ir.FuncDecl) error {
+	pIdx, ok := e.isLinearAppendFunc(fn)
+	if !ok || pIdx < 0 || pIdx >= len(fn.Params) {
+		return nil
+	}
+	retT := fn.Return
+	if retT == nil {
+		retT = ir.TUnit()
+	}
+	retGo := e.goType(retT)
+
+	scope := newLexScope(nil)
+	var params []string
+	var paramOrder []*lexBinding
+	for _, p := range fn.Params {
+		b := scope.declare(e, p.Name, p.Type, false)
+		params = append(params, fmt.Sprintf("%s %s", b.goVar, e.goType(p.Type)))
+		paramOrder = append(paramOrder, b)
+	}
+
+	implName := e.uniqueImplFuncName(fn.Name)
+	var b strings.Builder
+	implParams := append([]string{"f5Depth int"}, params...)
+	fmt.Fprintf(&b, "func %s(%s) %s {\n", implName, strings.Join(implParams, ", "), retGo)
+	b.WriteString("\tf5Depth = f5AssertDepth(f5Depth)\n")
+	b.WriteString("\t_ = f5Depth\n")
+	e.useHelper("depth")
+	e.useHelper("trap")
+
+	for i, p := range fn.Params {
+		vb := paramOrder[i]
+		fmt.Fprintf(&b, "\t_ = %s\n", vb.goVar)
+		vFn := e.ensureValidator(p.Type)
+		if vFn != "" {
+			fmt.Fprintf(&b, "\tif err := %s(%s); err != nil {\n", vFn, vb.goVar)
+			fmt.Fprintf(&b, "\t\tpanic(F5TrapError{Code: %q, Message: err.Error()})\n", string(ir.ErrBound))
+			b.WriteString("\t}\n")
+		}
+	}
+
+	uniqueBinds, _ := analyzeLinearSeqUse(e, fn.Body, fn.Params[pIdx].Name, -1)
+	ec := &exprCompiler{
+		em:              e,
+		fn:              fn,
+		retType:         retT,
+		out:             &b,
+		uniqueBindNames: uniqueBinds,
+		uniqueSeqVars:   map[string]bool{paramOrder[pIdx].goVar: true},
+	}
+
+	resVar := fmt.Sprintf("_f5Ret_%d", e.allocID())
+	fmt.Fprintf(&b, "\tvar %s %s\n", resVar, retGo)
+	terminated := ec.emitExprTo(scope, resVar, fn.Body, retT)
+	if !terminated {
+		fmt.Fprintf(&b, "\treturn %s\n", resVar)
+	}
+	b.WriteString("}\n\n")
 	e.funcsBuf.WriteString(b.String())
 	return nil
 }

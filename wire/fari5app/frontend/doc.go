@@ -69,17 +69,20 @@ func Compile(name string, src []byte) (*CompileResult, ir.DiagList) {
 		res.Diagnostics = diags.Sort()
 		return res, res.Diagnostics
 	}
-	prog, ldiags := Lower(f)
+	prog, vres, ldiags := lowerWithVerify(f)
 	res.Program = prog
+	res.Verify = vres
 	if ldiags.HasErrors() || prog == nil {
 		res.Diagnostics = ldiags.Sort()
 		return res, res.Diagnostics
 	}
-	vres, vdiags := ir.Verify(prog)
-	res.Verify = vres
-	if vdiags.HasErrors() {
-		res.Diagnostics = vdiags.Sort()
-		return res, res.Diagnostics
+	if vres == nil {
+		vres, vdiags := ir.Verify(prog)
+		res.Verify = vres
+		if vdiags.HasErrors() {
+			res.Diagnostics = vdiags.Sort()
+			return res, res.Diagnostics
+		}
 	}
 	return res, nil
 }

@@ -16,7 +16,11 @@ func generateFari5(src []byte, opt EmitOptions) (*Sources, error) {
 	}
 	out := &Sources{SourceVersion: 5, Source: string(src), SourceSHA256: p.Explain().SourceDigest, RustUnsupported: "Fari 5 conversations (F5-TARGET)"}
 	if opt.Go {
-		out.Go, err = p.GoExecutable()
+		if opt.Format {
+			out.Go, err = p.GoExecutable()
+		} else {
+			out.Go, err = p.GoExecutableUnformatted()
+		}
 		if err != nil {
 			return nil, err
 		}

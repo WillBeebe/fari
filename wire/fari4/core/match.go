@@ -526,7 +526,7 @@ func (c *checker) bindPattern(pat spec.Pattern, scrutTy spec.Type, ctx *checkCtx
 		for _, ex := range variant.Exist {
 			sk := c.freshSkolem(ex.Name)
 			sks = append(sks, sk)
-			ctx.k.skolems[sk] = ex.Kind
+			putMap(&ctx.k.skolems, sk, ex.Kind)
 			ctx.k.addBinder(spec.Binder{Name: sk, Kind: ex.Kind, Span: p.Span})
 			sub.bind(ex.Name, makeRigidStaticVal(sk, ex.Kind))
 		}
@@ -544,12 +544,12 @@ func (c *checker) bindPattern(pat spec.Pattern, scrutTy spec.Type, ctx *checkCtx
 				switch ra.Kind.Tag {
 				case spec.KindType, spec.KindData:
 					if sv, okV := c.resolveType(sa.Type, ctx.k).(*spec.TVar); okV {
-						ctx.k.typeEqs[sv.Name] = ra.Type
+						putMap(&ctx.k.typeEqs, sv.Name, ra.Type)
 					}
 				case spec.KindNat:
 					if len(sa.Nat.Terms) == 1 && sa.Nat.Terms[0].Coeff.Cmp(big.NewInt(1)) == 0 &&
 						(sa.Nat.Const == nil || sa.Nat.Const.Sign() == 0) {
-						ctx.k.natEqs[sa.Nat.Terms[0].Var] = ra.Nat
+						putMap(&ctx.k.natEqs, sa.Nat.Terms[0].Var, ra.Nat)
 					}
 					ctx.facts = append(ctx.facts, spec.CEq(sa.Nat, ra.Nat))
 				}

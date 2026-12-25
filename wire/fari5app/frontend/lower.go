@@ -13,8 +13,13 @@ import (
 // closure defunctionalization, P2 await continuation extraction, lowering into *ir.Program,
 // and independent verification via ir.Verify.
 func Lower(f *File) (*ir.Program, ir.DiagList) {
+	prog, _, diags := lowerWithVerify(f)
+	return prog, diags
+}
+
+func lowerWithVerify(f *File) (*ir.Program, *ir.VerifyResult, ir.DiagList) {
 	if f == nil {
-		return nil, ir.DiagList{ir.NewDiag(ir.ErrSyntax, ir.Span{}, "cannot lower nil File")}
+		return nil, nil, ir.DiagList{ir.NewDiag(ir.ErrSyntax, ir.Span{}, "cannot lower nil File")}
 	}
 	l := &lowerer{
 		file:         f,
@@ -44,13 +49,14 @@ func Lower(f *File) (*ir.Program, ir.DiagList) {
 	l.prog.ABI = l.prog.EffectiveABI()
 
 	if l.diags.HasErrors() {
-		return l.prog, l.diags.Sort()
+		return l.prog, nil, l.diags.Sort()
 	}
-	if _, vdiags := ir.Verify(l.prog); vdiags.HasErrors() {
+	vr, vdiags := ir.Verify(l.prog)
+	if vdiags.HasErrors() {
 		l.diags.Add(vdiags...)
-		return l.prog, l.diags.Sort()
+		return l.prog, vr, l.diags.Sort()
 	}
-	return l.prog, nil
+	return l.prog, vr, nil
 }
 
 const maxLowerDepth = 512

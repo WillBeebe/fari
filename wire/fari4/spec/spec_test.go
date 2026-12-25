@@ -2,6 +2,8 @@ package spec
 
 import (
 	"bytes"
+	"encoding/json"
+	"math"
 	"math/big"
 	"testing"
 )
@@ -161,5 +163,146 @@ func TestDiagCausalPrecedenceAndSecondaryGrouping(t *testing.T) {
 	}
 	if code, ok := DiagCodeOf(err); !ok || code != ErrType {
 		t.Fatalf("DiagCodeOf = (%q, %v), want (F4-TYPE, true)", code, ok)
+	}
+}
+
+func TestNatExprAndConstraintStringFormatting(t *testing.T) {
+	if got := (NatExpr{}).String(); got != "0" {
+		t.Fatalf("empty NatExpr.String() = %q, want 0", got)
+	}
+	if got := NatInt(math.MinInt64).String(); got != "-9223372036854775808" {
+		t.Fatalf("MinInt64 NatExpr.String() = %q", got)
+	}
+	expr := NatVar("n").Scale(big.NewInt(-1)).Add(NatVar("m").Scale(big.NewInt(3))).Sub(NatInt(5))
+	if got := expr.String(); got != "3*m - n - 5" {
+		t.Fatalf("NatExpr.String() = %q, want %q", got, "3*m - n - 5")
+	}
+	bigTerm := NatExpr{Const: big.NewInt(math.MinInt64), Terms: []NatTerm{{Var: "k", Coeff: big.NewInt(math.MinInt64)}}}
+	if got := bigTerm.String(); got != "-9223372036854775808*k - 9223372036854775808" {
+		t.Fatalf("MinInt64 coeff NatExpr.String() = %q", got)
+	}
+
+	c := CAnd(
+		CTrue(),
+		CFalse(),
+		CLeq(NatVar("x"), NatConst(10)),
+		CEq(NatVar("y"), NatInt(-2)),
+		CNeq(NatVar("z"), NatConst(0)),
+		CMod(NatVar("x"), 4, 1),
+		COr(CNot(CTrue()), CNot(CFalse())),
+	)
+	want := "(true and false and x <= 10 and y == -2 and z != 0 and x mod 4 == 1 and (not(true) or not(false)))"
+	if got := c.String(); got != want {
+		t.Fatalf("Constraint.String() = %q, want %q", got, want)
+	}
+}
+
+func TestLazyCostAndExitMapClone(t *testing.T) {
+	var z CostSummary
+	if !z.IsZero() {
+		t.Fatalf("zero CostSummary.IsZero() = false")
+	}
+	zc := z.Clone()
+	if !zc.IsZero() || zc.Cumulative != nil || zc.DeltaLow != nil || zc.DeltaHigh != nil || zc.Peak != nil {
+		t.Fatalf("expected lazy nil maps on empty CostSummary.Clone(), got %+v", zc)
+	}
+	es := NewExitState(PublicLabel())
+	if !es.Cost.IsZero() || es.Cost.Cumulative != nil {
+		t.Fatalf("expected lazy nil CostSummary in NewExitState, got %+v", es.Cost)
+	}
+	xm := ExitMap{}
+	if xm.Clone() != nil {
+		t.Fatalf("expected nil ExitMap.Clone() on empty map")
+	}
+}
+
+func TestCostSummaryMarshalJSONAndMaterialize(t *testing.T) {
+	wantZero, err := json.Marshal(ZeroCost())
+	if err != nil {
+		t.Fatalf("marshal ZeroCost: %v", err)
+	}
+	if bytes.Contains(wantZero, []byte("null")) {
+		t.Fatalf("ZeroCost marshaled with null: %s", wantZero)
+	}
+
+	var lazy CostSummary
+	for _, tc := range []struct {
+		name string
+		val  any
+	}{
+		{"value", lazy},
+		{"pointer", &lazy},
+		{"cloned", lazy.Clone()},
+	} {
+		got, err := json.Marshal(tc.val)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tc.name, err)
+		}
+		if !bytes.Equal(got, wantZero) {
+			t.Fatalf("marshal %s = %s, want %s", tc.name, got, wantZero)
+		}
+	}
+
+	var roundTrip CostSummary
+	if err := json.Unmarshal(wantZero, &roundTrip); err != nil {
+		t.Fatalf("unmarshal zero CostSummary: %v", err)
+	}
+	if roundTrip.Cumulative == nil || roundTrip.DeltaLow == nil || roundTrip.DeltaHigh == nil || roundTrip.Peak == nil {
+		t.Fatalf("expected non-nil maps after JSON round-trip, got %+v", roundTrip)
+	}
+
+	existingCum := map[string]*big.Int{"steps": big.NewInt(3)}
+	partial := CostSummary{Cumulative: existingCum, Depth: 2}
+	partialJSON, err := json.Marshal(partial)
+	if err != nil {
+		t.Fatalf("marshal partial: %v", err)
+	}
+	wantPartial, err := json.Marshal(CostSummary{
+		Cumulative: map[string]*big.Int{"steps": big.NewInt(3)},
+		DeltaLow:   map[string]*big.Int{},
+		DeltaHigh:  map[string]*big.Int{},
+		Peak:       map[string]*big.Int{},
+		Depth:      2,
+	})
+	if err != nil {
+		t.Fatalf("marshal wantPartial: %v", err)
+	}
+	if !bytes.Equal(partialJSON, wantPartial) {
+		t.Fatalf("partial JSON = %s, want %s", partialJSON, wantPartial)
+	}
+
+	mat := partial.Materialize()
+	if mat.Cumulative == nil || mat.DeltaLow == nil || mat.DeltaHigh == nil || mat.Peak == nil {
+		t.Fatalf("Materialize left nil map: %+v", mat)
+	}
+	if mat.Depth != 2 {
+		t.Fatalf("Materialize Depth = %d, want 2", mat.Depth)
+	}
+	// Existing non-nil map is reused; previously nil maps are freshly allocated.
+	mat.Cumulative["extra"] = big.NewInt(7)
+	if existingCum["extra"] == nil || existingCum["extra"].Int64() != 7 {
+		t.Fatalf("Materialize unexpectedly reallocated existing non-nil Cumulative map")
+	}
+	mat.DeltaLow["bytes"] = big.NewInt(-1)
+	if partial.DeltaLow != nil {
+		t.Fatalf("Materialize mutated receiver DeltaLow")
+	}
+	if len(emptyCostMap) != 0 {
+		t.Fatalf("emptyCostMap was mutated: %v", emptyCostMap)
+	}
+	if cl := ZeroCost().Clone(); cl.Cumulative != nil || cl.DeltaLow != nil || cl.DeltaHigh != nil || cl.Peak != nil {
+		t.Fatalf("Clone of empty materialized CostSummary must stay lazy, got %+v", cl)
+	}
+}
+
+func BenchmarkConstraintString(b *testing.B) {
+	c := CAnd(
+		CLeq(NatConst(0), NatVar("len#xs")),
+		CLeq(NatVar("len#xs"), NatConst(64)),
+		CMod(NatVar("len#xs"), 8, 0),
+	)
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = c.String()
 	}
 }

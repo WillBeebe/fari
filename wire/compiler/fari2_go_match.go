@@ -4,80 +4,106 @@ package compiler
 
 import (
 	"maps"
+	"math"
 	"strings"
-
-	"github.com/WillBeebe/fari/wire/compiler/internal/foldpolicy"
 )
-
-func matchCellKindCode(k cellKind) uint8 {
-	switch k {
-	case cellEmpty:
-		return 1
-	case cellCmp:
-		return 2
-	case cellBetween:
-		return 3
-	case cellSet:
-		return 4
-	default:
-		return 0
-	}
-}
 
 func (g *tier1Go) foldCell(col *expr, colRep goRep, cell matchCell, lookup func(string) string, constVals map[string]*expr) (folded matchCell, alwaysTrue, alwaysFalse bool) {
 	folded = cell
-	if cell.kind == cellWild {
+	switch cell.kind {
+	case cellWild:
 		return cell, true, false
-	}
-	colHasLit, colLitEmpty := false, false
-	if cell.kind == cellEmpty && col != nil {
-		colHasLit, colLitEmpty = isLitEmpty(col)
-	}
-	litCmpKnown, litCmpVal, rhsNumLit, rhsNum := false, false, false, uint64(0)
-	if cell.kind == cellCmp {
+	case cellEmpty:
+		if col != nil {
+			if ok, empty := isLitEmpty(col); ok {
+				r := empty != cell.neg
+				return cell, r, !r
+			}
+		}
+		if (colRep == repUint64 || colRep == repBool) && (col == nil || g.isPureExpr(col, lookup, constVals)) {
+			r := cell.neg
+			return cell, r, !r
+		}
+		return cell, false, false
+	case cellCmp:
 		fr := g.foldExpr(cell.right, constVals)
 		if fr != cell.right {
 			folded.right = fr
 		}
 		if col != nil {
-			litCmpKnown, litCmpVal = evalLitCmp(cell.op, col, fr)
+			if known, val := evalLitCmp(cell.op, col, fr); known {
+				r := val != cell.neg
+				return folded, r, !r
+			}
 		}
-		rhsNumLit = fr.kind == exprLit && fr.isNum
-		rhsNum = fr.numVal
-	}
-	betKnown, betVal := false, false
-	if cell.kind == cellBetween {
+		if colRep == repUint64 && fr.kind == exprLit && fr.isNum && (col == nil || g.isPureExpr(col, lookup, constVals)) {
+			switch fr.numVal {
+			case 0:
+				if cell.op == ">=" {
+					r := !cell.neg
+					return folded, r, !r
+				}
+				if cell.op == "<" {
+					r := cell.neg
+					return folded, r, !r
+				}
+			case math.MaxUint64:
+				if cell.op == "<=" {
+					r := !cell.neg
+					return folded, r, !r
+				}
+				if cell.op == ">" {
+					r := cell.neg
+					return folded, r, !r
+				}
+			}
+		}
+		return folded, false, false
+	case cellBetween:
 		flo, fhi := g.foldExpr(cell.lo, constVals), g.foldExpr(cell.hi, constVals)
 		if flo != cell.lo || fhi != cell.hi {
 			folded.lo, folded.hi = flo, fhi
 		}
 		if col != nil && col.kind == exprLit && col.isNum && flo.kind == exprLit && flo.isNum && fhi.kind == exprLit && fhi.isNum && flo.numVal <= fhi.numVal {
-			betKnown, betVal = true, col.numVal >= flo.numVal && col.numVal <= fhi.numVal
+			r := (col.numVal >= flo.numVal && col.numVal <= fhi.numVal) != cell.neg
+			return folded, r, !r
 		}
-	}
-	setKnown, setVal := false, false
-	if cell.kind == cellSet && col != nil && col.kind == exprLit && col.isStr {
-		if sv, err := evalSetStr(cell.op, col.strVal, g.sets[cell.setName].members); err == nil {
-			setKnown, setVal = true, sv
+		return folded, false, false
+	case cellSet:
+		if col != nil && col.kind == exprLit && col.isStr {
+			if sv, err := evalSetStr(cell.op, col.strVal, g.sets[cell.setName].members); err == nil {
+				r := sv != cell.neg
+				return cell, r, !r
+			}
 		}
+		return cell, false, false
+	default:
+		return cell, false, false
 	}
-	colPure := col == nil || g.isPureExpr(col, lookup, constVals)
-	res := foldpolicy.EvalMatchCell(matchCellKindCode(cell.kind), cell.neg, cmpOpPolicy(cell.op), repToPolicy(colRep), colPure, colHasLit, colLitEmpty, litCmpKnown, litCmpVal, rhsNumLit, rhsNum, betKnown, betVal, setKnown, setVal)
-	return folded, res.F0, res.F1
 }
 
 func (g *tier1Go) cellIsFallible(colRep goRep, cell matchCell, lookup func(string) string, constVals map[string]*expr) bool {
-	rhsPure := cell.right == nil || g.isPureExpr(cell.right, lookup, constVals)
-	loLit := cell.lo != nil && cell.lo.kind == exprLit && cell.lo.isNum
-	hiLit := cell.hi != nil && cell.hi.kind == exprLit && cell.hi.isNum
-	var loNum, hiNum uint64
-	if loLit {
-		loNum = cell.lo.numVal
+	switch cell.kind {
+	case cellWild, cellEmpty:
+		return false
+	case cellCmp:
+		rhsPure := cell.right == nil || g.isPureExpr(cell.right, lookup, constVals)
+		if cell.op == "==" || cell.op == "!=" {
+			return !rhsPure
+		}
+		return colRep != repUint64 || !rhsPure
+	case cellBetween:
+		if colRep != repUint64 {
+			return true
+		}
+		loLit := cell.lo != nil && cell.lo.kind == exprLit && cell.lo.isNum
+		hiLit := cell.hi != nil && cell.hi.kind == exprLit && cell.hi.isNum
+		return !(loLit && hiLit && cell.lo.numVal <= cell.hi.numVal)
+	case cellSet:
+		return colRep != repString
+	default:
+		return false
 	}
-	if hiLit {
-		hiNum = cell.hi.numVal
-	}
-	return foldpolicy.MatchCellFallible(matchCellKindCode(cell.kind), repToPolicy(colRep), cmpOpPolicy(cell.op), rhsPure, loLit, loNum, hiLit, hiNum)
 }
 
 func (g *tier1Go) prepareMatch(cols []*expr, rows []matchRow, lookup func(string) string, constVals map[string]*expr) ([]goVal, []matchRow, bool) {

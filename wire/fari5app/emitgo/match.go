@@ -2,9 +2,7 @@ package emitgo
 
 import (
 	"fmt"
-	"unicode/utf8"
 
-	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
 
@@ -78,18 +76,27 @@ func (c *exprCompiler) emitPatternConds(scope *lexScope, valExpr string, valT *i
 		return 0
 	case ir.PatVar:
 		b := scope.declare(c.em, p.Name, valT, false)
+		c.markIfUniqueBind(b)
 		fmt.Fprintf(c.out, "var %s %s = %s\n_ = %s\n", b.goVar, c.em.goType(valT), valExpr, b.goVar)
 		return 0
 	case ir.PatConst:
 		cv, _ := c.emitExpr(scope, p.Const)
-		eqFn := c.em.ensureEqFunc(valT)
-		fmt.Fprintf(c.out, "if %s(%s, %s) {\n", eqFn, valExpr, cv)
+		if isScalarEqDirect(rt) {
+			fmt.Fprintf(c.out, "if %s == (%s) {\n", valExpr, cv)
+		} else {
+			eqFn := c.em.ensureEqFunc(valT)
+			fmt.Fprintf(c.out, "if %s(%s, %s) {\n", eqFn, valExpr, cv)
+		}
 		return 1
 	case ir.PatRange:
 		lv, _ := c.emitExpr(scope, p.Low)
 		hv, _ := c.emitExpr(scope, p.High)
-		cmpFn := c.em.ensureCmpFunc(valT)
-		fmt.Fprintf(c.out, "if %s(%s, %s) >= 0 && %s(%s, %s) <= 0 {\n", cmpFn, valExpr, lv, cmpFn, valExpr, hv)
+		if isScalarOrdDirect(rt) {
+			fmt.Fprintf(c.out, "if %s >= (%s) && %s <= (%s) {\n", valExpr, lv, valExpr, hv)
+		} else {
+			cmpFn := c.em.ensureCmpFunc(valT)
+			fmt.Fprintf(c.out, "if %s(%s, %s) >= 0 && %s(%s, %s) <= 0 {\n", cmpFn, valExpr, lv, cmpFn, valExpr, hv)
+		}
 		return 1
 	case ir.PatSome:
 		fmt.Fprintf(c.out, "if %s.Some {\n", valExpr)
@@ -194,22 +201,26 @@ func (c *exprCompiler) emitPatternConds(scope *lexScope, valExpr string, valT *i
 			elR = c.em.resolveAlias(rt.Elem)
 		}
 		elemIsJV := elR != nil && elR.Kind == ir.TypeJsonValue
-		jsState, pName := string(p.JsonState), p.Name
-		if len(jsState) > 32 || !utf8.ValidString(jsState) {
-			jsState = "__other__"
+		var stateConst string
+		var checkKind bool
+		var closes int
+		switch p.JsonState {
+		case ir.JsonMissing:
+			stateConst, checkKind, closes = "F5JsonPresentMissing", false, 1
+		case ir.JsonNull:
+			stateConst, checkKind, closes = "F5JsonPresentNull", false, 1
+		default:
+			stateConst = "F5JsonPresentValue"
+			if p.Name != "value" && elemIsJV {
+				checkKind, closes = true, 2
+			} else {
+				checkKind, closes = false, 1
+			}
 		}
-		if len(pName) > 64 || !utf8.ValidString(pName) {
-			pName = "__other__"
-		}
-		plan, err := emitgow5.TryPlanJsonPresenceMatch(jsState, pName, elemIsJV)
-		if err != nil {
-			panic(fmt.Sprintf("emitgow5.TryPlanJsonPresenceMatch: %v", err))
-		}
-		fmt.Fprintf(c.out, "if %s.State == %s {\n", valExpr, plan.StateConst)
-		if plan.CheckKind {
+		fmt.Fprintf(c.out, "if %s.State == %s {\n", valExpr, stateConst)
+		if checkKind {
 			fmt.Fprintf(c.out, "if %s.Val.Kind == F5JsonKind(%q) {\n", valExpr, string(p.JsonState))
 		}
-		closes := int(plan.Closes)
 		if len(p.Sub) == 1 && rt != nil && rt.Kind == ir.TypeJsonPresence {
 			subV := fmt.Sprintf("_jpv_%d", c.em.allocID())
 			fmt.Fprintf(c.out, "%s := %s.Val\n_ = %s\n", subV, valExpr, subV)

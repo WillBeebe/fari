@@ -19,6 +19,16 @@ import (
 // or protocols are present, and rejects unsupported actor/effect targets
 // cleanly with F4-TARGET.
 func EmitGoExec(mod *spec.ModuleIR, src []byte, digest string) ([]byte, *spec.Diag) {
+	return emitGoExec(mod, src, digest, false)
+}
+
+// EmitGoExecUnformatted generates a standalone executable Go program without
+// running go/format.Source.
+func EmitGoExecUnformatted(mod *spec.ModuleIR, src []byte, digest string) ([]byte, *spec.Diag) {
+	return emitGoExec(mod, src, digest, true)
+}
+
+func emitGoExec(mod *spec.ModuleIR, src []byte, digest string, skipFormat bool) ([]byte, *spec.Diag) {
 	if d := checkModuleEffects(mod, spec.TargetGoExec, "go_exec"); d != nil {
 		return nil, d
 	}
@@ -153,6 +163,9 @@ func EmitGoExec(mod *spec.ModuleIR, src []byte, digest string) ([]byte, *spec.Di
 	out.Write(e.body.Bytes())
 	out.Write(mainBuf.Bytes())
 
+	if skipFormat {
+		return out.Bytes(), nil
+	}
 	formatted, err := format.Source(out.Bytes())
 	if err != nil {
 		return nil, spec.NewDiag(spec.ErrTarget, spec.Span{}, "internal exec codegen format error: %v", err)

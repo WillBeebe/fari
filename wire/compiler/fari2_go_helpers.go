@@ -39,31 +39,6 @@ func (g *tier1Go) writeEmitParts(out *bytes.Buffer, parts []codepolicy.EmitPart,
 }
 
 func (g *tier1Go) writeSetVars(out *bytes.Buffer, names []string) error {
-	var emitErr error
-	sec := func(stage uint8, p, c, name string) {
-		if emitErr != nil {
-			return
-		}
-		parts, err := codepolicy.TryEmitSetVarSection(stage, p, c, name)
-		if err != nil {
-			emitErr = fmt.Errorf("emit set var section %d for %q: %w", stage, name, err)
-			return
-		}
-		emitErr = g.writeEmitParts(out, parts)
-	}
-	mem := func(mode uint8, members []string) {
-		for idx, m := range members {
-			if emitErr != nil {
-				return
-			}
-			parts, err := codepolicy.TryEmitSetVarMember(mode, uint64(idx))
-			if err != nil {
-				emitErr = fmt.Errorf("emit set member: %w", err)
-				return
-			}
-			emitErr = g.writeEmitParts(out, parts, m)
-		}
-	}
 	for _, name := range names {
 		if !g.usedSetMap[name] && !g.usedSetFn[name] && !g.usedSetSlice[name] && !g.usedSetAC[name] {
 			continue
@@ -71,41 +46,87 @@ func (g *tier1Go) writeSetVars(out *bytes.Buffer, names []string) error {
 		p, c := g.setKey(name)
 		members := g.uniqueSetMembers(name)
 		if g.usedSetMap[name] {
-			sec(0, p, c, name)
-			mem(0, members)
-			sec(1, p, c, name)
+			out.WriteString("\nvar ")
+			out.WriteString(p)
+			out.WriteString("setm_")
+			out.WriteString(c)
+			out.WriteString(" = map[string]struct{}{")
+			for idx, m := range members {
+				if idx > 0 {
+					out.WriteString(", ")
+				}
+				quoteBuf(out, m)
+				out.WriteString(": {}")
+			}
+			out.WriteString("}\n")
 		}
 		if g.usedSetFn[name] {
 			if len(members) > 16 {
-				sec(2, p, c, name)
+				out.WriteString("\nfunc ")
+				out.WriteString(p)
+				out.WriteString("has_")
+				out.WriteString(c)
+				out.WriteString("(s string) bool {\n\t_, ok := ")
+				out.WriteString(p)
+				out.WriteString("setm_")
+				out.WriteString(c)
+				out.WriteString("[s]\n\treturn ok\n}\n")
 			} else {
-				sec(3, p, c, name)
-				mem(1, members)
-				sec(4, p, c, name)
+				out.WriteString("\nfunc ")
+				out.WriteString(p)
+				out.WriteString("has_")
+				out.WriteString(c)
+				out.WriteString("(s string) bool {\n\tswitch s {\n\tcase ")
+				for idx, m := range members {
+					if idx > 0 {
+						out.WriteString(", ")
+					}
+					quoteBuf(out, m)
+				}
+				out.WriteString(":\n\t\treturn true\n\t}\n\treturn false\n}\n")
 			}
 		}
 		if g.usedSetSlice[name] {
-			sec(5, p, c, name)
-			mem(1, members)
-			sec(6, p, c, name)
+			out.WriteString("\nvar ")
+			out.WriteString(p)
+			out.WriteString("sets_")
+			out.WriteString(c)
+			out.WriteString(" = []string{")
+			for idx, m := range members {
+				if idx > 0 {
+					out.WriteString(", ")
+				}
+				quoteBuf(out, m)
+			}
+			out.WriteString("}\n")
 		}
 		if g.usedSetAC[name] {
-			sec(7, p, c, name)
+			if dfa := g.getACDFA(name, members); dfa != nil {
+				if err := writeACDFA(out, g.setVar("aca_", name), g.setVar("act_", name), g.setVar("hasc_", name), dfa); err != nil {
+					return err
+				}
+			}
 		}
 	}
-	return emitErr
+	return nil
 }
 
 func (g *tier1Go) writeHelpers(out *bytes.Buffer) error {
 	if g.hoist != nil {
+		var scratch [24]byte
 		for _, hs := range g.hoist.list {
-			parts, err := codepolicy.TryEmitHoistVar(hs.name, hs.isArr, uint64(len(hs.tokens)))
-			if err != nil {
-				return fmt.Errorf("emit hoist var %q: %w", hs.name, err)
+			out.WriteString("\nvar ")
+			out.WriteString(hs.name)
+			out.WriteString(" = ")
+			if hs.isArr {
+				out.WriteByte('[')
+				out.Write(strconv.AppendUint(scratch[:0], uint64(len(hs.tokens)), 10))
+				out.WriteString("]uint16{")
+			} else {
+				out.WriteString("[]uint16{")
 			}
-			if err := g.writeEmitParts(out, parts, formatNumbers(hs.tokens)); err != nil {
-				return err
-			}
+			out.WriteString(formatNumbers(hs.tokens))
+			out.WriteString("}\n")
 		}
 	}
 	if err := g.writeSetVars(out, g.setOrd); err != nil {

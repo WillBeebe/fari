@@ -1611,14 +1611,14 @@ func (c *checker) stageCompositeTemp(ctx *checkCtx, ir spec.ExprIR, ty spec.Type
 	// moved linear binding stays consumed for remaining sibling arguments (e.g. (r, r)).
 	orig := c.freshOrigin(fmt.Sprintf("%s%d", prefix, idx))
 	sc, _ := typeScopeID(ty)
-	ctx.delta[orig] = spec.ResourceEntry{
+	putMap(&ctx.delta, orig, spec.ResourceEntry{
 		Origin:     orig,
 		Binding:    fmt.Sprintf("%s#%d", prefix, idx),
 		Type:       ty,
 		Discipline: disc,
 		Scope:      sc,
 		Span:       span,
-	}
+	})
 	*temps = append(*temps, orig)
 }
 
@@ -1645,16 +1645,16 @@ func (c *checker) elabOpenExpr(x *spec.OpenExpr, ctx *checkCtx, expected spec.Ty
 	c.skolemDepth++
 	defer func() { c.skolemDepth-- }()
 	c.registerSkolem(skName, c.skolemDepth)
-	bodyCtx.k.skolems[skName] = ex.Binder.Kind
+	putMap(&bodyCtx.k.skolems, skName, ex.Binder.Kind)
 	bodyCtx.k.addBinder(spec.Binder{Name: skName, Kind: ex.Binder.Kind, Span: x.Span})
 	if x.Static != "" && x.Static != skName {
-		bodyCtx.k.skAliases[x.Static] = skName
+		putMap(&bodyCtx.k.skAliases, x.Static, skName)
 		bodyCtx.k.addBinder(spec.Binder{Name: x.Static, Kind: ex.Binder.Kind, Span: x.Span})
 		switch ex.Binder.Kind.Tag {
 		case spec.KindType, spec.KindData:
-			bodyCtx.k.typeEqs[x.Static] = &spec.TVar{Name: skName, Kind: ex.Binder.Kind, Skolem: true}
+			putMap(&bodyCtx.k.typeEqs, x.Static, spec.Type(&spec.TVar{Name: skName, Kind: ex.Binder.Kind, Skolem: true}))
 		case spec.KindNat:
-			bodyCtx.k.natEqs[x.Static] = spec.NatVar(skName)
+			putMap(&bodyCtx.k.natEqs, x.Static, spec.NatVar(skName))
 		}
 	}
 
@@ -1730,7 +1730,7 @@ func (c *checker) elabOpenExpr(x *spec.OpenExpr, ctx *checkCtx, expected spec.Ty
 		}
 	}
 	for o, ce := range bodyCtx.consumed {
-		ctx.consumed[o] = ce
+		putMap(&ctx.consumed, o, ce)
 	}
 	if uEff, ok := ctx.observedEff.Union(bodyCtx.observedEff); ok {
 		ctx.observedEff = uEff

@@ -20,6 +20,9 @@ func (r *rechecker) recordRecheckExit(env *recheckEnv, ek spec.ExitKind, st spec
 		r.addDiag(d)
 		env.exits[ek] = j
 	} else {
+		if env.exits == nil {
+			env.exits = make(spec.ExitMap, 1)
+		}
 		env.exits[ek] = st
 	}
 }

@@ -382,6 +382,9 @@ func (f *fakeUses) JoinExits(a, b spec.ExitState, span spec.Span) (spec.ExitStat
 
 func (f *fakeUses) JoinExitMaps(a, b spec.ExitMap, span spec.Span) (spec.ExitMap, []*spec.Diag) {
 	out := a.Clone()
+	if out == nil && len(b) > 0 {
+		out = make(spec.ExitMap, len(b))
+	}
 	var diags []*spec.Diag
 	for k, bs := range b {
 		if as, ok := out[k]; ok {
@@ -573,35 +576,55 @@ type fakeCost struct{}
 
 func (f *fakeCost) Seq(a, b spec.CostSummary) spec.CostSummary {
 	out := a.Clone()
-	for k, v := range b.Cumulative {
-		if out.Cumulative[k] == nil {
-			out.Cumulative[k] = new(big.Int).Set(v)
-		} else {
-			out.Cumulative[k] = new(big.Int).Add(out.Cumulative[k], v)
+	if len(b.Cumulative) > 0 {
+		if out.Cumulative == nil {
+			out.Cumulative = make(map[string]*big.Int, len(b.Cumulative))
+		}
+		for k, v := range b.Cumulative {
+			if out.Cumulative[k] == nil {
+				out.Cumulative[k] = new(big.Int).Set(v)
+			} else {
+				out.Cumulative[k] = new(big.Int).Add(out.Cumulative[k], v)
+			}
 		}
 	}
-	for k, v := range b.DeltaLow {
-		if out.DeltaLow[k] == nil {
-			out.DeltaLow[k] = new(big.Int).Set(v)
-		} else {
-			out.DeltaLow[k] = new(big.Int).Add(out.DeltaLow[k], v)
+	if len(b.DeltaLow) > 0 {
+		if out.DeltaLow == nil {
+			out.DeltaLow = make(map[string]*big.Int, len(b.DeltaLow))
+		}
+		for k, v := range b.DeltaLow {
+			if out.DeltaLow[k] == nil {
+				out.DeltaLow[k] = new(big.Int).Set(v)
+			} else {
+				out.DeltaLow[k] = new(big.Int).Add(out.DeltaLow[k], v)
+			}
 		}
 	}
-	for k, v := range b.DeltaHigh {
-		if out.DeltaHigh[k] == nil {
-			out.DeltaHigh[k] = new(big.Int).Set(v)
-		} else {
-			out.DeltaHigh[k] = new(big.Int).Add(out.DeltaHigh[k], v)
+	if len(b.DeltaHigh) > 0 {
+		if out.DeltaHigh == nil {
+			out.DeltaHigh = make(map[string]*big.Int, len(b.DeltaHigh))
+		}
+		for k, v := range b.DeltaHigh {
+			if out.DeltaHigh[k] == nil {
+				out.DeltaHigh[k] = new(big.Int).Set(v)
+			} else {
+				out.DeltaHigh[k] = new(big.Int).Add(out.DeltaHigh[k], v)
+			}
 		}
 	}
-	for k, pb := range b.Peak {
-		da := a.DeltaHigh[k]
-		if da == nil {
-			da = big.NewInt(0)
+	if len(b.Peak) > 0 {
+		if out.Peak == nil {
+			out.Peak = make(map[string]*big.Int, len(b.Peak))
 		}
-		cand := new(big.Int).Add(da, pb)
-		if out.Peak[k] == nil || cand.Cmp(out.Peak[k]) > 0 {
-			out.Peak[k] = cand
+		for k, pb := range b.Peak {
+			da := a.DeltaHigh[k]
+			if da == nil {
+				da = big.NewInt(0)
+			}
+			cand := new(big.Int).Add(da, pb)
+			if out.Peak[k] == nil || cand.Cmp(out.Peak[k]) > 0 {
+				out.Peak[k] = cand
+			}
 		}
 	}
 	out.Depth = a.Depth + b.Depth
@@ -610,14 +633,24 @@ func (f *fakeCost) Seq(a, b spec.CostSummary) spec.CostSummary {
 
 func (f *fakeCost) Branch(a, b spec.CostSummary) spec.CostSummary {
 	out := a.Clone()
-	for k, v := range b.Cumulative {
-		if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
-			out.Cumulative[k] = new(big.Int).Set(v)
+	if len(b.Cumulative) > 0 {
+		if out.Cumulative == nil {
+			out.Cumulative = make(map[string]*big.Int, len(b.Cumulative))
+		}
+		for k, v := range b.Cumulative {
+			if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
+				out.Cumulative[k] = new(big.Int).Set(v)
+			}
 		}
 	}
-	for k, v := range b.Peak {
-		if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
-			out.Peak[k] = new(big.Int).Set(v)
+	if len(b.Peak) > 0 {
+		if out.Peak == nil {
+			out.Peak = make(map[string]*big.Int, len(b.Peak))
+		}
+		for k, v := range b.Peak {
+			if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
+				out.Peak[k] = new(big.Int).Set(v)
+			}
 		}
 	}
 	if b.Depth > out.Depth {
@@ -628,16 +661,22 @@ func (f *fakeCost) Branch(a, b spec.CostSummary) spec.CostSummary {
 
 func (f *fakeCost) Parallel(a, b spec.CostSummary, d uint64) spec.CostSummary { return f.Seq(a, b) }
 func (f *fakeCost) Loop(body spec.CostSummary, count uint64) spec.CostSummary {
-	if count == 0 {
-		return spec.ZeroCost()
+	if count == 0 || body.IsZero() {
+		return spec.CostSummary{}
 	}
-	out := spec.ZeroCost()
+	var out spec.CostSummary
 	cnt := new(big.Int).SetUint64(count)
-	for k, v := range body.Cumulative {
-		out.Cumulative[k] = new(big.Int).Mul(v, cnt)
+	if len(body.Cumulative) > 0 {
+		out.Cumulative = make(map[string]*big.Int, len(body.Cumulative))
+		for k, v := range body.Cumulative {
+			out.Cumulative[k] = new(big.Int).Mul(v, cnt)
+		}
 	}
-	for k, p := range body.Peak {
-		out.Peak[k] = new(big.Int).Set(p)
+	if len(body.Peak) > 0 {
+		out.Peak = make(map[string]*big.Int, len(body.Peak))
+		for k, p := range body.Peak {
+			out.Peak[k] = new(big.Int).Set(p)
+		}
 	}
 	out.Depth = body.Depth * count
 	return out
@@ -3745,5 +3784,39 @@ func TestPartitionCallbackAndLengthSum(t *testing.T) {
 			}
 			assertReject(t, f, prof, spec.ErrType)
 		})
+	}
+}
+
+func TestStaticEnvAndCheckCtxLazyClone(t *testing.T) {
+	k := newStaticEnv(nil).clone()
+	if k.binders != nil || k.skolems != nil || k.preds != nil || k.lacks != nil ||
+		k.typeEqs != nil || k.natEqs != nil || k.skAliases != nil || k.scopes != nil {
+		t.Fatalf("expected all empty staticEnv maps to remain nil after clone: %+v", k)
+	}
+	k.addBinder(spec.Binder{Name: "S", Kind: spec.Kind{Tag: spec.KindScope}})
+	k.addBinder(spec.Binder{Name: "T", Kind: spec.Kind{Tag: spec.KindData}})
+	k.addLacks("R", "f")
+	kc := k.clone()
+	kc.addLacks("R", "g")
+	if k.lacks["R"]["g"] {
+		t.Fatalf("mutating cloned staticEnv.lacks leaked into original")
+	}
+
+	ctx := newCheckCtx(k, nil, spec.PureEffects(), "").clone()
+	if ctx.gamma != nil || ctx.delta != nil || ctx.consumed != nil ||
+		ctx.senderTail != nil || ctx.questionAns != nil || ctx.frameRefs != nil ||
+		ctx.boundHere != nil || ctx.capturedSeen != nil || ctx.exits != nil {
+		t.Fatalf("expected all empty checkCtx maps to remain nil after clone: %+v", ctx)
+	}
+	putMap(&ctx.gamma, "x", &varBinding{Name: "x"})
+	putMap(&ctx.delta, "o1", spec.ResourceEntry{Origin: "o1"})
+	putMap(&ctx.consumed, "o2", spec.ResourceEntry{Origin: "o2"})
+	putMap(&ctx.senderTail, "s", "t1")
+	putMap(&ctx.questionAns, "q", "a1")
+	putMap(&ctx.frameRefs, "f1", &varBinding{Name: "r"})
+	cc := ctx.clone()
+	cc.gamma["x"].UseCount = 42
+	if ctx.gamma["x"].UseCount != 0 {
+		t.Fatalf("mutating cloned checkCtx.gamma entry leaked into original")
 	}
 }

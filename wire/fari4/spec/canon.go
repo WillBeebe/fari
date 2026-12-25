@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"math/big"
+	"math/bits"
 	"sort"
 	"unicode/utf8"
 
@@ -105,6 +107,20 @@ func AppendMinimalUvarint(dst []byte, v uint64) []byte {
 	return append(dst, byte(v))
 }
 
+func uvarintLen(v uint64) int {
+	if v == 0 {
+		return 1
+	}
+	return (bits.Len64(v) + 6) / 7
+}
+
+func bigUintLen(v *big.Int) int {
+	if v == nil || v.Sign() == 0 {
+		return 1
+	}
+	return (v.BitLen() + 6) / 7
+}
+
 // AppendMinimalBigUint appends a minimal unsigned LEB128 representation of a nonnegative big.Int.
 func AppendMinimalBigUint(dst []byte, v *big.Int) []byte {
 	if v == nil || v.Sign() == 0 {
@@ -113,14 +129,17 @@ func AppendMinimalBigUint(dst []byte, v *big.Int) []byte {
 	if v.IsUint64() {
 		return AppendMinimalUvarint(dst, v.Uint64())
 	}
-	rem := new(big.Int).Set(v)
-	mask := big.NewInt(0x7f)
-	chunk := new(big.Int)
-	for rem.Sign() > 0 {
-		chunk.And(rem, mask)
-		b := byte(chunk.Uint64())
-		rem.Rsh(rem, 7)
-		if rem.Sign() > 0 {
+	words := v.Bits()
+	totalBits := v.BitLen()
+	for bit := 0; bit < totalBits; bit += 7 {
+		wi := bit / bits.UintSize
+		bo := uint(bit % bits.UintSize)
+		chunk := uint64(words[wi] >> bo)
+		if bo > bits.UintSize-7 && wi+1 < len(words) {
+			chunk |= uint64(words[wi+1]) << (bits.UintSize - bo)
+		}
+		b := byte(chunk & 0x7f)
+		if bit+7 < totalBits {
 			b |= 0x80
 		}
 		dst = append(dst, b)
@@ -153,68 +172,236 @@ func DecodeMinimalUvarint(src []byte) (uint64, int, error) {
 	}
 }
 
-// Encode serializes n as minimal-varint-length followed by [form byte | body].
-func (n CanonNode) Encode() ([]byte, error) {
-	var payload []byte
+func (n CanonNode) encodedLen(listSizes []int) (int, []int, error) {
+	var pLen int
 	switch n.Form {
 	case CanonText:
 		if !utf8.ValidString(n.Text) {
-			return nil, errors.New("invalid UTF-8 in canonical text node")
+			return 0, listSizes, errors.New("invalid UTF-8 in canonical text node")
 		}
-		payload = make([]byte, 1+len(n.Text))
-		payload[0] = CanonText
-		copy(payload[1:], n.Text)
+		pLen = 1 + len(n.Text)
 	case CanonUint:
-		payload = append(payload, CanonUint)
 		if n.BigUint != nil {
 			if n.BigUint.Sign() < 0 {
-				return nil, errors.New("negative BigUint in canonical uint node")
+				return 0, listSizes, errors.New("negative BigUint in canonical uint node")
 			}
-			payload = AppendMinimalBigUint(payload, n.BigUint)
+			pLen = 1 + bigUintLen(n.BigUint)
 		} else {
-			payload = AppendMinimalUvarint(payload, n.Uint)
+			pLen = 1 + uvarintLen(n.Uint)
 		}
 	case CanonList:
-		payload = append(payload, CanonList)
+		idx := len(listSizes)
+		listSizes = append(listSizes, 0)
+		pLen = 1
 		for _, ch := range n.Children {
-			enc, err := ch.Encode()
+			var cl int
+			var err error
+			cl, listSizes, err = ch.encodedLen(listSizes)
 			if err != nil {
-				return nil, err
+				return 0, listSizes, err
 			}
-			payload = append(payload, enc...)
+			pLen += cl
 		}
+		listSizes[idx] = pLen
 	default:
-		return nil, fmt.Errorf("unknown canonical node form %d", n.Form)
+		return 0, listSizes, fmt.Errorf("unknown canonical node form %d", n.Form)
 	}
-	out := AppendMinimalUvarint(nil, uint64(len(payload)))
-	out = append(out, payload...)
+	return uvarintLen(uint64(pLen)) + pLen, listSizes, nil
+}
+
+func (n CanonNode) appendEncoded(dst []byte, listSizes []int, idx int) ([]byte, int) {
+	switch n.Form {
+	case CanonText:
+		dst = AppendMinimalUvarint(dst, uint64(1+len(n.Text)))
+		dst = append(dst, CanonText)
+		return append(dst, n.Text...), idx
+	case CanonUint:
+		if n.BigUint != nil {
+			dst = AppendMinimalUvarint(dst, uint64(1+bigUintLen(n.BigUint)))
+			dst = append(dst, CanonUint)
+			return AppendMinimalBigUint(dst, n.BigUint), idx
+		}
+		dst = AppendMinimalUvarint(dst, uint64(1+uvarintLen(n.Uint)))
+		dst = append(dst, CanonUint)
+		return AppendMinimalUvarint(dst, n.Uint), idx
+	case CanonList:
+		pLen := listSizes[idx]
+		idx++
+		dst = AppendMinimalUvarint(dst, uint64(pLen))
+		dst = append(dst, CanonList)
+		for _, ch := range n.Children {
+			dst, idx = ch.appendEncoded(dst, listSizes, idx)
+		}
+		return dst, idx
+	}
+	return dst, idx
+}
+
+type canonHashWriter struct {
+	h   hash.Hash
+	buf [256]byte
+	n   int
+}
+
+func (w *canonHashWriter) flush() {
+	if w.n > 0 {
+		_, _ = w.h.Write(w.buf[:w.n])
+		w.n = 0
+	}
+}
+
+func (w *canonHashWriter) writeByte(b byte) {
+	if w.n == len(w.buf) {
+		w.flush()
+	}
+	w.buf[w.n] = b
+	w.n++
+}
+
+func (w *canonHashWriter) writeString(s string) {
+	for len(s) > 0 {
+		if w.n == len(w.buf) {
+			w.flush()
+		}
+		copied := copy(w.buf[w.n:], s)
+		w.n += copied
+		s = s[copied:]
+	}
+}
+
+func (w *canonHashWriter) writeUvarint(v uint64) {
+	if len(w.buf)-w.n < 10 {
+		w.flush()
+	}
+	for v >= 0x80 {
+		w.buf[w.n] = byte(v) | 0x80
+		w.n++
+		v >>= 7
+	}
+	w.buf[w.n] = byte(v)
+	w.n++
+}
+
+func (w *canonHashWriter) writeBigUint(v *big.Int) {
+	if v == nil || v.Sign() == 0 {
+		w.writeByte(0)
+		return
+	}
+	if v.IsUint64() {
+		w.writeUvarint(v.Uint64())
+		return
+	}
+	words := v.Bits()
+	totalBits := v.BitLen()
+	for bit := 0; bit < totalBits; bit += 7 {
+		wi := bit / bits.UintSize
+		bo := uint(bit % bits.UintSize)
+		chunk := uint64(words[wi] >> bo)
+		if bo > bits.UintSize-7 && wi+1 < len(words) {
+			chunk |= uint64(words[wi+1]) << (bits.UintSize - bo)
+		}
+		b := byte(chunk & 0x7f)
+		if bit+7 < totalBits {
+			b |= 0x80
+		}
+		w.writeByte(b)
+	}
+}
+
+func (n CanonNode) writeEncoded(w *canonHashWriter, listSizes []int, idx int) int {
+	switch n.Form {
+	case CanonText:
+		w.writeUvarint(uint64(1 + len(n.Text)))
+		w.writeByte(CanonText)
+		w.writeString(n.Text)
+	case CanonUint:
+		if n.BigUint != nil {
+			w.writeUvarint(uint64(1 + bigUintLen(n.BigUint)))
+			w.writeByte(CanonUint)
+			w.writeBigUint(n.BigUint)
+			return idx
+		}
+		w.writeUvarint(uint64(1 + uvarintLen(n.Uint)))
+		w.writeByte(CanonUint)
+		w.writeUvarint(n.Uint)
+	case CanonList:
+		pLen := listSizes[idx]
+		idx++
+		w.writeUvarint(uint64(pLen))
+		w.writeByte(CanonList)
+		for _, ch := range n.Children {
+			idx = ch.writeEncoded(w, listSizes, idx)
+		}
+	}
+	return idx
+}
+
+func validateDomain(domain string) error {
+	for i := 0; i < len(domain); i++ {
+		if domain[i] == 0 || domain[i] >= 0x80 {
+			return fmt.Errorf("domain must be non-NUL ASCII: %q", domain)
+		}
+	}
+	return nil
+}
+
+// Encode serializes n as minimal-varint-length followed by [form byte | body].
+func (n CanonNode) Encode() ([]byte, error) {
+	var sizeBuf [64]int
+	total, sizes, err := n.encodedLen(sizeBuf[:0])
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, total)
+	out, _ = n.appendEncoded(out, sizes, 0)
 	return out, nil
 }
 
 // DomainPreimage builds ASCII domain || 0x00 || encoded canonical tree.
 func DomainPreimage(domain string, root CanonNode) ([]byte, error) {
-	for i := 0; i < len(domain); i++ {
-		if domain[i] == 0 || domain[i] >= 0x80 {
-			return nil, fmt.Errorf("domain must be non-NUL ASCII: %q", domain)
-		}
+	if err := validateDomain(domain); err != nil {
+		return nil, err
 	}
-	body, err := root.Encode()
+	var sizeBuf [64]int
+	bodyLen, sizes, err := root.encodedLen(sizeBuf[:0])
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, len(domain)+1+len(body))
+	out := make([]byte, 0, len(domain)+1+bodyLen)
 	out = append(out, domain...)
 	out = append(out, 0)
-	out = append(out, body...)
+	out, _ = root.appendEncoded(out, sizes, 0)
 	return out, nil
 }
 
 // DomainHash returns the lowercase hex SHA-256 of DomainPreimage(domain, root).
 func DomainHash(domain string, root CanonNode) (string, error) {
-	pre, err := DomainPreimage(domain, root)
+	if err := validateDomain(domain); err != nil {
+		return "", err
+	}
+	var sizeBuf [64]int
+	bodyLen, sizes, err := root.encodedLen(sizeBuf[:0])
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(pre)
-	return hex.EncodeToString(sum[:]), nil
+	if len(domain)+1+bodyLen <= 512 {
+		var stackBuf [512]byte
+		pre := append(stackBuf[:0], domain...)
+		pre = append(pre, 0)
+		pre, _ = root.appendEncoded(pre, sizes, 0)
+		sum := sha256.Sum256(pre)
+		return hex.EncodeToString(sum[:]), nil
+	}
+	return domainHashStreaming(domain, root, sizes), nil
+}
+
+func domainHashStreaming(domain string, root CanonNode, sizes []int) string {
+	w := canonHashWriter{h: sha256.New()}
+	w.writeString(domain)
+	w.writeByte(0)
+	root.writeEncoded(&w, sizes, 0)
+	w.flush()
+	var sum [sha256.Size]byte
+	w.h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:])
 }

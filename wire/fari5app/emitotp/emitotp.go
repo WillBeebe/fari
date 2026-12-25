@@ -34,6 +34,8 @@ type Options struct {
 	ElixirModule string
 	// Registry overrides the target capability registry (defaults to caps.Default()).
 	Registry *caps.Registry
+	// Verified supplies a precomputed *ir.VerifyResult to avoid redundant IR verification.
+	Verified *ir.VerifyResult
 }
 
 // Output holds the emitted Erlang/OTP source, Elixir client wrapper, digests,
@@ -64,8 +66,18 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 	if reg == nil {
 		reg = caps.Default()
 	}
-	adm, diags := reg.Admit(prog, caps.TargetErlangOTP)
-	if diags.HasErrors() || !adm.Admitted {
+	var (
+		adm   *caps.AdmissionReport
+		vr    *ir.VerifyResult
+		diags ir.DiagList
+	)
+	if opts.Verified != nil {
+		vr = opts.Verified
+		adm, diags = reg.AdmitPreverified(prog, caps.TargetErlangOTP, vr)
+	} else {
+		adm, vr, diags = reg.AdmitWithVerify(prog, caps.TargetErlangOTP)
+	}
+	if diags.HasErrors() || adm == nil || !adm.Admitted {
 		return nil, diags
 	}
 	if prog.UsesMillion8() {
@@ -85,9 +97,11 @@ func Emit(prog *ir.Program, opts Options) (*Output, error) {
 		exMod = "Fari.App." + camelModuleName(modName)
 	}
 
-	vr, vdiags := ir.Verify(prog)
-	if vdiags.HasErrors() {
-		return nil, vdiags
+	if vr == nil || !vr.Valid || vr.Diagnostics.HasErrors() {
+		if vr != nil && vr.Diagnostics.HasErrors() {
+			return nil, vr.Diagnostics
+		}
+		return nil, ir.DiagList{ir.NewDiag(ir.ErrTarget, ir.Span{}, "target %s requires valid verified IR", caps.TargetErlangOTP).WithTarget(string(caps.TargetErlangOTP))}
 	}
 
 	em := newEmitter(prog, modName, exMod, vr)

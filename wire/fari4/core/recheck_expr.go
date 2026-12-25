@@ -195,6 +195,9 @@ func (r *rechecker) recheckExpr(ir spec.ExprIR, env *recheckEnv) spec.Type {
 			r.addDiag(d)
 			env.exits[spec.ReturnExit()] = j
 		} else {
+			if env.exits == nil {
+				env.exits = make(spec.ExitMap, 1)
+			}
 			env.exits[spec.ReturnExit()] = st
 		}
 		env.unreachable = true
@@ -217,6 +220,9 @@ func (r *rechecker) recheckExpr(ir spec.ExprIR, env *recheckEnv) spec.Type {
 			r.addDiag(d)
 			env.exits[ek] = j
 		} else {
+			if env.exits == nil {
+				env.exits = make(spec.ExitMap, 1)
+			}
 			env.exits[ek] = st
 		}
 		env.unreachable = true
@@ -262,6 +268,9 @@ func (r *rechecker) recheckExpr(ir spec.ExprIR, env *recheckEnv) spec.Type {
 		st := env.snapshotExitState()
 		for _, sl := range env.usingSlots {
 			delete(st.Live, sl)
+		}
+		if env.exits == nil {
+			env.exits = make(spec.ExitMap, 1)
 		}
 		env.exits[spec.FailExit(e.Code)] = st
 		env.unreachable = true
@@ -501,6 +510,9 @@ func (r *rechecker) recheckMove(e *spec.IRMove, env *recheckEnv) spec.Type {
 			!ownedByOther && !origInDelta {
 			if _, pLive := env.delta[expectedOrig]; pLive {
 				if _, alreadyAliased := env.originAlias[orig]; !alreadyAliased {
+					if env.originAlias == nil {
+						env.originAlias = make(map[spec.OriginID]spec.OriginID, 1)
+					}
 					env.originAlias[orig] = expectedOrig
 					resolved = expectedOrig
 				}

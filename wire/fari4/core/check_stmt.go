@@ -58,7 +58,7 @@ func (c *checker) checkBodies() {
 	if len(c.file.Stmts) > 0 {
 		circuit := c.freshScope("circuit")
 		k := newStaticEnv(c.protocolDefs)
-		k.scopes[circuit] = true
+		putMap(&k.scopes, circuit, true)
 		// Top-level streams permit send/fail/play/publish/record/await/read/propose/commit/release/clock/present/supervise
 		// when checking legacy-style top-level scripts (checked against target in Recheck).
 		topEff := spec.NewEffectRow([]spec.Effect{
@@ -204,6 +204,9 @@ func (c *checker) checkRefrainDecl(d *spec.RefrainDecl) {
 					Span:   d.Span,
 				}
 			}
+		}
+		if ctx.exits == nil {
+			ctx.exits = make(spec.ExitMap, 1)
 		}
 		ctx.exits[spec.NormalExit()] = ctx.snapshotExitState(spec.PublicLabel())
 	}
@@ -805,7 +808,7 @@ func (c *checker) checkRepeatStmt(s *spec.RepeatStmt, ctx *checkCtx) (spec.ExprI
 	if bodyCtx.loopLabel == "" {
 		bodyCtx.loopLabel = "_loop"
 	}
-	bodyCtx.cost = spec.ZeroCost()
+	bodyCtx.cost = spec.CostSummary{}
 	bodyIR, _ := c.checkStmtBlock(s.Body, bodyCtx, nil)
 
 	// Verify loop body preserves entry linear/affine invariants if count != 1, and propagate when count == 1.
@@ -825,7 +828,7 @@ func (c *checker) checkRepeatStmt(s *spec.RepeatStmt, ctx *checkCtx) (spec.ExprI
 		}
 	}
 	for o, ce := range bodyCtx.consumed {
-		ctx.consumed[o] = ce
+		putMap(&ctx.consumed, o, ce)
 	}
 	// Discharge any loop-local linear bindings.
 	allowed := map[spec.OriginID]bool{}
@@ -906,7 +909,7 @@ func (c *checker) checkEncoreStmt(s *spec.EncoreStmt, ctx *checkCtx, expected sp
 
 	bodyCtx := ctx.clone()
 	bodyCtx.exits = spec.ExitMap{}
-	bodyCtx.cost = spec.ZeroCost()
+	bodyCtx.cost = spec.CostSummary{}
 	blockExp := expected
 	if blockExp != nil {
 		if ep, isUnit := unwrapNoLabel(blockExp).(*spec.TPrim); isUnit && ep.Kind == spec.PrimUnit {
@@ -968,7 +971,7 @@ func (c *checker) checkEncoreStmt(s *spec.EncoreStmt, ctx *checkCtx, expected sp
 		hCtx := ctx.clone()
 		hCtx.unreachable = false
 		hCtx.exits = spec.ExitMap{}
-		hCtx.cost = spec.ZeroCost()
+		hCtx.cost = spec.CostSummary{}
 		if len(failStates) > 0 {
 			acc := failStates[0]
 			for i := 1; i < len(failStates); i++ {
@@ -1007,7 +1010,7 @@ func (c *checker) checkEncoreStmt(s *spec.EncoreStmt, ctx *checkCtx, expected sp
 			}
 		}
 		for o, ce := range bodyCtx.consumed {
-			ctx.consumed[o] = ce
+			putMap(&ctx.consumed, o, ce)
 		}
 		if bodyCtx.unreachable {
 			ctx.unreachable = true
@@ -1169,7 +1172,7 @@ func (c *checker) checkUsingStmt(s *spec.UsingStmt, ctx *checkCtx, expected spec
 		}
 	}
 	for o, ce := range bodyCtx.consumed {
-		ctx.consumed[o] = ce
+		putMap(&ctx.consumed, o, ce)
 	}
 	if bodyCtx.unreachable {
 		ctx.unreachable = true
@@ -1217,7 +1220,7 @@ func (c *checker) checkScopeStmt(s *spec.ScopeStmt, ctx *checkCtx, expected spec
 	}
 
 	bodyCtx := ctx.clone()
-	bodyCtx.k.scopes[scopeID] = true
+	putMap(&bodyCtx.k.scopes, scopeID, true)
 	bodyCtx.k.addBinder(spec.Binder{Name: string(scopeID), Kind: spec.Kind{Tag: spec.KindScope}, Span: s.Span})
 	bodyCtx.circuit = scopeID
 	bodyCtx.exits = spec.ExitMap{}
@@ -1270,7 +1273,7 @@ func (c *checker) checkScopeStmt(s *spec.ScopeStmt, ctx *checkCtx, expected spec
 		}
 	}
 	for o, ce := range bodyCtx.consumed {
-		ctx.consumed[o] = ce
+		putMap(&ctx.consumed, o, ce)
 	}
 	if uEff, ok := ctx.observedEff.Union(bodyCtx.observedEff); ok {
 		ctx.observedEff = uEff
@@ -1309,16 +1312,16 @@ func (c *checker) checkOpenStmt(s *spec.OpenStmt, ctx *checkCtx, expected spec.T
 	c.skolemDepth++
 	defer func() { c.skolemDepth-- }()
 	c.registerSkolem(skName, c.skolemDepth)
-	bodyCtx.k.skolems[skName] = ex.Binder.Kind
+	putMap(&bodyCtx.k.skolems, skName, ex.Binder.Kind)
 	bodyCtx.k.addBinder(spec.Binder{Name: skName, Kind: ex.Binder.Kind, Span: s.Span})
 	if s.Static != "" && s.Static != skName {
-		bodyCtx.k.skAliases[s.Static] = skName
+		putMap(&bodyCtx.k.skAliases, s.Static, skName)
 		bodyCtx.k.addBinder(spec.Binder{Name: s.Static, Kind: ex.Binder.Kind, Span: s.Span})
 		switch ex.Binder.Kind.Tag {
 		case spec.KindType, spec.KindData:
-			bodyCtx.k.typeEqs[s.Static] = &spec.TVar{Name: skName, Kind: ex.Binder.Kind, Skolem: true}
+			putMap(&bodyCtx.k.typeEqs, s.Static, spec.Type(&spec.TVar{Name: skName, Kind: ex.Binder.Kind, Skolem: true}))
 		case spec.KindNat:
-			bodyCtx.k.natEqs[s.Static] = spec.NatVar(skName)
+			putMap(&bodyCtx.k.natEqs, s.Static, spec.NatVar(skName))
 		}
 	}
 
@@ -1394,7 +1397,7 @@ func (c *checker) checkOpenStmt(s *spec.OpenStmt, ctx *checkCtx, expected spec.T
 		}
 	}
 	for o, ce := range bodyCtx.consumed {
-		ctx.consumed[o] = ce
+		putMap(&ctx.consumed, o, ce)
 	}
 	if uEff, ok := ctx.observedEff.Union(bodyCtx.observedEff); ok {
 		ctx.observedEff = uEff

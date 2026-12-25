@@ -16,16 +16,21 @@ func (p *Program) GoLibrary(pkg string) ([]byte, error) {
 	if !token.IsIdentifier(pkg) || pkg == "_" || pkg == "main" {
 		return nil, fmt.Errorf("F5-TARGET: expected an importable Go package name, got %q", pkg)
 	}
-	return p.emitGo(pkg, false)
+	return p.emitGo(pkg, false, false)
 }
 
 // GoExecutable reads a bounded offline replay from stdin.
-func (p *Program) GoExecutable() ([]byte, error) { return p.emitGo("conversation", true) }
+func (p *Program) GoExecutable() ([]byte, error) { return p.emitGo("conversation", true, false) }
 
-func (p *Program) emitGo(pkg string, main bool) ([]byte, error) {
+// GoExecutableUnformatted reads a bounded offline replay from stdin without running go/format.Source.
+func (p *Program) GoExecutableUnformatted() ([]byte, error) {
+	return p.emitGo("conversation", true, true)
+}
+
+func (p *Program) emitGo(pkg string, main, skipFormat bool) ([]byte, error) {
 	mod := *p.module
 	mod.Interface.SourceDigest = p.raw
-	data, d := codegen.EmitAsyncGo(&mod, pkg)
+	data, d := codegen.EmitAsyncGoUnformatted(&mod, pkg)
 	if d != nil {
 		return nil, d
 	}
@@ -147,6 +152,9 @@ func main(){
 }
 `)
 		}
+	}
+	if skipFormat {
+		return b.Bytes(), nil
 	}
 	return format.Source(b.Bytes())
 }

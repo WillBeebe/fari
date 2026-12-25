@@ -53,13 +53,20 @@ func wasmConst(b []byte, n int) []byte {
 	return append(b, byte(n))
 }
 
-// CompileWasm emits an import-free Wasm module. Checked argument ordinals
-// index tables in private linear memory. An out-of-domain argument returns -1.
+// CompileWasm emits an import-free Wasm module. For finite decision tables,
+// checked argument ordinals index tables in private linear memory (an
+// out-of-domain argument returns -1). For general pure Fari 4 modules that
+// fall outside the finite table subset, CompileWasm falls back to the direct
+// expression Wasm compiler.
 func CompileWasm(src []byte) ([]byte, error) {
 	file, err := evaluateTables(src, true)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		return emitWasmTable(file), nil
 	}
+	return compileWasmExpr(src)
+}
+
+func emitWasmTable(file *tableFile) []byte {
 	count := len(file.Tables)
 	types, functions, exports, code := wasmUint(nil, count), wasmUint(nil, count), wasmUint(nil, count), wasmUint(nil, count)
 	var rows []byte
@@ -107,5 +114,5 @@ func CompileWasm(src []byte) ([]byte, error) {
 	out = wasmBlock(out, 10, code)
 	data := wasmUint([]byte{1, 0, 0x41, 0, 0x0b}, len(rows))
 	data = append(data, rows...)
-	return wasmBlock(out, 11, data), nil
+	return wasmBlock(out, 11, data)
 }

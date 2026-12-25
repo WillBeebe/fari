@@ -63,10 +63,23 @@ func (f *File) lower(c plan.Contract, cache *core.DeclInterfaceCache) (*spec.Mod
 	if _, err := fari4.CheckResolved(parsed, profile, nil); err != nil {
 		return nil, f.diagnostic(err, body)
 	}
-	emitActor(&b, c.WorkerCount(), fields.String(), strings.Join(args, ", "))
-	closed, diags := syntax.Parse(b.Bytes(), f.source.Name, profile)
+	var actorBuf bytes.Buffer
+	actorBuf.WriteString("fari 4\n")
+	emitActor(&actorBuf, c.WorkerCount(), fields.String(), strings.Join(args, ", "))
+	actorName := "<fari5-actor>"
+	if f.source.Name == actorName {
+		actorName = "<fari5-actor-generated>"
+	}
+	actorFile, diags := syntax.Parse(actorBuf.Bytes(), actorName, profile)
 	if diags.HasErrors() {
 		return nil, f.diagnostic(diags.Err(), body)
+	}
+	b.Write(actorBuf.Bytes()[len("fari 4\n"):])
+	closed := &spec.File{
+		Source: spec.NewSourceFile(f.source.Name, b.Bytes()),
+		Module: parsed.Module,
+		Header: parsed.Header,
+		Decls:  append(append([]spec.Decl(nil), parsed.Decls...), actorFile.Decls...),
 	}
 	mod, diags := core.CheckWithImports(closed, fari4.DefaultDeps(), profile, nil, cache)
 	if diags.HasErrors() {
@@ -93,7 +106,7 @@ func (f *File) diagnostic(err error, body int) error {
 		return err
 	}
 	convert := func(span spec.Span) spec.Span {
-		if span.Start.Offset < body || span.End.Offset > body+len(f.source.Bytes)-f.body {
+		if span.File != f.source.Name || span.Start.Offset < body || span.End.Offset > body+len(f.source.Bytes)-f.body {
 			return f.decision.span
 		}
 		return f.source.SpanOf(f.body+span.Start.Offset-body, f.body+span.End.Offset-body)

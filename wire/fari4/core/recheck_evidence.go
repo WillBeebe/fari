@@ -443,6 +443,9 @@ func (r *rechecker) refrainBodyCost(rf spec.RefrainIR, visiting map[string]bool)
 	// Go library bodies too. Otherwise repeatedly composing a function with
 	// no charged primitives can hide arbitrarily large fan-out at zero cost.
 	if r.prof.Target == spec.TargetGoLibrary && costBigOrZero(body.Cumulative, "steps").Sign() == 0 {
+		if body.Cumulative == nil {
+			body.Cumulative = make(map[string]*big.Int, 1)
+		}
 		body.Cumulative["steps"] = big.NewInt(1)
 	}
 	return body
@@ -487,6 +490,9 @@ func (r *rechecker) computeRefrainMinCost(rf spec.RefrainIR, visiting map[string
 		}
 		wBig := new(big.Int).SetUint64(steps)
 		if cur := costBigOrZero(cBody.Cumulative, "steps"); wBig.Cmp(cur) > 0 {
+			if cBody.Cumulative == nil {
+				cBody.Cumulative = make(map[string]*big.Int, 1)
+			}
 			cBody.Cumulative["steps"] = wBig
 		}
 	}
@@ -496,37 +502,37 @@ func (r *rechecker) computeRefrainMinCost(rf spec.RefrainIR, visiting map[string
 
 func (r *rechecker) computeMinExprCost(ir spec.ExprIR, currentFn string, visiting map[string]bool) spec.CostSummary {
 	if ir == nil {
-		return spec.ZeroCost()
+		return spec.CostSummary{}
 	}
 	switch e := ir.(type) {
 	case *spec.IRLet:
 		return r.costSeq(r.computeMinExprCost(e.Value, currentFn, visiting), r.computeMinExprCost(e.Body, currentFn, visiting))
 	case *spec.IRSeq:
-		acc := spec.ZeroCost()
+		var acc spec.CostSummary
 		for _, s := range e.Steps {
 			acc = r.costSeq(acc, r.computeMinExprCost(s, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRTuple:
-		acc := spec.ZeroCost()
+		var acc spec.CostSummary
 		for _, el := range e.Elems {
 			acc = r.costSeq(acc, r.computeMinExprCost(el, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRList:
-		acc := spec.ZeroCost()
+		var acc spec.CostSummary
 		for _, el := range e.Elems {
 			acc = r.costSeq(acc, r.computeMinExprCost(el, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRRecord:
-		acc := spec.ZeroCost()
+		var acc spec.CostSummary
 		for _, f := range e.Fields {
 			acc = r.costSeq(acc, r.computeMinExprCost(f.Value, currentFn, visiting))
 		}
 		return acc
 	case *spec.IRCtor:
-		acc := spec.ZeroCost()
+		var acc spec.CostSummary
 		for _, a := range e.Args {
 			acc = r.costSeq(acc, r.computeMinExprCost(a, currentFn, visiting))
 		}
@@ -550,17 +556,17 @@ func (r *rechecker) computeMinExprCost(ir spec.ExprIR, currentFn string, visitin
 		if (e.Op == "and" || e.Op == "or") && len(e.Args) == 2 {
 			return r.costSeq(
 				r.computeMinExprCost(e.Args[0], currentFn, visiting),
-				r.costBranch(spec.ZeroCost(), r.computeMinExprCost(e.Args[1], currentFn, visiting)),
+				r.costBranch(spec.CostSummary{}, r.computeMinExprCost(e.Args[1], currentFn, visiting)),
 			)
 		}
-		acc := spec.ZeroCost()
+		var acc spec.CostSummary
 		for _, a := range e.Args {
 			acc = r.costSeq(acc, r.computeMinExprCost(a, currentFn, visiting))
 		}
 		return r.costSeq(acc, r.recheckPrimCost(e))
 	case *spec.IRClosure:
 		// Constructing a closure does not execute its body.
-		return spec.ZeroCost()
+		return spec.CostSummary{}
 	case *spec.IRPack:
 		return r.computeMinExprCost(e.Value, currentFn, visiting)
 	case *spec.IROpen:
@@ -569,7 +575,7 @@ func (r *rechecker) computeMinExprCost(ir spec.ExprIR, currentFn string, visitin
 		cond := r.computeMinExprCost(e.Cond, currentFn, visiting)
 		return r.costSeq(cond, r.costBranch(r.computeMinExprCost(e.Then, currentFn, visiting), r.computeMinExprCost(e.Else, currentFn, visiting)))
 	case *spec.IRCase:
-		acc := spec.ZeroCost()
+		var acc spec.CostSummary
 		for _, sc := range e.Scrutinees {
 			acc = r.costSeq(acc, r.computeMinExprCost(sc, currentFn, visiting))
 		}
@@ -589,7 +595,7 @@ func (r *rechecker) computeMinExprCost(ir spec.ExprIR, currentFn string, visitin
 			}
 			if arm.Guard != nil {
 				guard := r.computeMinExprCost(arm.Guard, currentFn, visiting)
-				arms = r.costSeq(r.costBranch(spec.ZeroCost(), guard), arms)
+				arms = r.costSeq(r.costBranch(spec.CostSummary{}, guard), arms)
 			}
 		}
 		return r.costSeq(acc, arms)
@@ -618,34 +624,34 @@ func (r *rechecker) computeMinExprCost(ir spec.ExprIR, currentFn string, visitin
 	case *spec.IRServe:
 		return r.computeMinExprCost(e.Value, currentFn, visiting)
 	}
-	return spec.ZeroCost()
+	return spec.CostSummary{}
 }
 
 func (r *rechecker) recheckPrimCost(e *spec.IRPrim) spec.CostSummary {
 	// ops.go emits same_tokens (for Ref ==) and contains (for `contains` infix)
 	// without calling chargePrimCost, so leave their minimum cost at 0.
 	if e.Op == "same_tokens" || e.Op == "contains" {
-		return spec.ZeroCost()
+		return spec.CostSummary{}
 	}
 	tableOp := canonicalPrimTableOp(e.Op)
 	if tableOp == "" {
-		return spec.ZeroCost()
+		return spec.CostSummary{}
 	}
 	out := r.primTableDelta(tableOp, r.primElemBound(e))
 	if (e.Op == "alloc" || e.Op == "free") && len(e.Args) == 1 && e.Args[0] != nil {
 		if n, ok := constQtyValue(e.Args[0].IRType()); ok {
 			b := new(big.Int).SetUint64(n)
-			delta := spec.ZeroCost()
+			var delta spec.CostSummary
 			if e.Op == "alloc" {
-				delta.Cumulative["alloc_bytes"] = new(big.Int).Set(b)
-				delta.DeltaLow["alloc_bytes"] = new(big.Int).Set(b)
-				delta.DeltaHigh["alloc_bytes"] = new(big.Int).Set(b)
-				delta.Peak["alloc_bytes"] = new(big.Int).Set(b)
+				delta.Cumulative = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+				delta.DeltaLow = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+				delta.DeltaHigh = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+				delta.Peak = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
 			} else {
 				neg := new(big.Int).Neg(b)
-				delta.DeltaLow["alloc_bytes"] = new(big.Int).Set(neg)
-				delta.DeltaHigh["alloc_bytes"] = new(big.Int).Set(neg)
-				delta.Peak["alloc_bytes"] = big.NewInt(0)
+				delta.DeltaLow = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(neg)}
+				delta.DeltaHigh = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(neg)}
+				delta.Peak = map[string]*big.Int{"alloc_bytes": big.NewInt(0)}
 			}
 			out = r.costSeq(out, delta)
 		}
@@ -702,19 +708,20 @@ func (r *rechecker) primElemBound(e *spec.IRPrim) uint64 {
 func (r *rechecker) primTableDelta(op string, elemBound uint64) spec.CostSummary {
 	pc, ok := r.prof.PrimitiveCostOf(op)
 	if !ok {
-		return spec.ZeroCost()
+		return spec.CostSummary{}
 	}
 	steps := pc.Steps + pc.PerElement*elemBound
-	delta := spec.ZeroCost()
-	delta.Cumulative["steps"] = new(big.Int).SetUint64(steps)
+	delta := spec.CostSummary{
+		Cumulative: map[string]*big.Int{"steps": new(big.Int).SetUint64(steps)},
+		Depth:      1,
+	}
 	if pc.AllocBytes > 0 {
 		b := new(big.Int).SetUint64(pc.AllocBytes)
 		delta.Cumulative["alloc_bytes"] = new(big.Int).Set(b)
-		delta.DeltaLow["alloc_bytes"] = new(big.Int).Set(b)
-		delta.DeltaHigh["alloc_bytes"] = new(big.Int).Set(b)
-		delta.Peak["alloc_bytes"] = new(big.Int).Set(b)
+		delta.DeltaLow = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+		delta.DeltaHigh = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
+		delta.Peak = map[string]*big.Int{"alloc_bytes": new(big.Int).Set(b)}
 	}
-	delta.Depth = 1
 	return delta
 }
 
@@ -722,33 +729,64 @@ func (r *rechecker) costSeq(a, b spec.CostSummary) spec.CostSummary {
 	if r.deps.Cost != nil {
 		return r.deps.Cost.Seq(a, b)
 	}
+	if a.IsZero() {
+		return b.Clone()
+	}
+	if b.IsZero() {
+		return a.Clone()
+	}
 	out := a.Clone()
-	for k, v := range b.Cumulative {
-		if out.Cumulative[k] == nil {
-			out.Cumulative[k] = new(big.Int).Set(v)
-		} else {
-			out.Cumulative[k] = new(big.Int).Add(out.Cumulative[k], v)
+	if len(b.Cumulative) > 0 {
+		if out.Cumulative == nil {
+			out.Cumulative = make(map[string]*big.Int, len(b.Cumulative))
+		}
+		for k, v := range b.Cumulative {
+			if out.Cumulative[k] == nil {
+				out.Cumulative[k] = new(big.Int).Set(v)
+			} else {
+				out.Cumulative[k] = new(big.Int).Add(out.Cumulative[k], v)
+			}
 		}
 	}
-	for k, v := range b.DeltaLow {
-		if out.DeltaLow[k] == nil {
-			out.DeltaLow[k] = new(big.Int).Set(v)
-		} else {
-			out.DeltaLow[k] = new(big.Int).Add(out.DeltaLow[k], v)
+	if len(b.DeltaLow) > 0 {
+		if out.DeltaLow == nil {
+			out.DeltaLow = make(map[string]*big.Int, len(b.DeltaLow))
+		}
+		for k, v := range b.DeltaLow {
+			if out.DeltaLow[k] == nil {
+				out.DeltaLow[k] = new(big.Int).Set(v)
+			} else {
+				out.DeltaLow[k] = new(big.Int).Add(out.DeltaLow[k], v)
+			}
 		}
 	}
-	for k, v := range b.DeltaHigh {
-		if out.DeltaHigh[k] == nil {
-			out.DeltaHigh[k] = new(big.Int).Set(v)
-		} else {
-			out.DeltaHigh[k] = new(big.Int).Add(out.DeltaHigh[k], v)
+	if len(b.DeltaHigh) > 0 {
+		if out.DeltaHigh == nil {
+			out.DeltaHigh = make(map[string]*big.Int, len(b.DeltaHigh))
+		}
+		for k, v := range b.DeltaHigh {
+			if out.DeltaHigh[k] == nil {
+				out.DeltaHigh[k] = new(big.Int).Set(v)
+			} else {
+				out.DeltaHigh[k] = new(big.Int).Add(out.DeltaHigh[k], v)
+			}
 		}
 	}
-	for k, pb := range b.Peak {
-		da := costBigOrZero(a.DeltaHigh, k)
-		cand := new(big.Int).Add(da, pb)
-		if out.Peak[k] == nil || cand.Cmp(out.Peak[k]) > 0 {
-			out.Peak[k] = cand
+	if len(b.Peak) > 0 {
+		if out.Peak == nil {
+			out.Peak = make(map[string]*big.Int, len(b.Peak))
+		}
+		for k, pb := range b.Peak {
+			da := a.DeltaHigh[k]
+			var cand *big.Int
+			if da == nil {
+				cand = new(big.Int).Set(pb)
+			} else {
+				cand = new(big.Int).Add(da, pb)
+			}
+			if out.Peak[k] == nil || cand.Cmp(out.Peak[k]) > 0 {
+				out.Peak[k] = cand
+			}
 		}
 	}
 	out.Depth = a.Depth + b.Depth
@@ -759,15 +797,31 @@ func (r *rechecker) costBranch(a, b spec.CostSummary) spec.CostSummary {
 	if r.deps.Cost != nil {
 		return r.deps.Cost.Branch(a, b)
 	}
+	if a.IsZero() {
+		return b.Clone()
+	}
+	if b.IsZero() {
+		return a.Clone()
+	}
 	out := a.Clone()
-	for k, v := range b.Cumulative {
-		if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
-			out.Cumulative[k] = new(big.Int).Set(v)
+	if len(b.Cumulative) > 0 {
+		if out.Cumulative == nil {
+			out.Cumulative = make(map[string]*big.Int, len(b.Cumulative))
+		}
+		for k, v := range b.Cumulative {
+			if out.Cumulative[k] == nil || v.Cmp(out.Cumulative[k]) > 0 {
+				out.Cumulative[k] = new(big.Int).Set(v)
+			}
 		}
 	}
-	for k, v := range b.Peak {
-		if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
-			out.Peak[k] = new(big.Int).Set(v)
+	if len(b.Peak) > 0 {
+		if out.Peak == nil {
+			out.Peak = make(map[string]*big.Int, len(b.Peak))
+		}
+		for k, v := range b.Peak {
+			if out.Peak[k] == nil || v.Cmp(out.Peak[k]) > 0 {
+				out.Peak[k] = new(big.Int).Set(v)
+			}
 		}
 	}
 	if b.Depth > out.Depth {
@@ -780,26 +834,38 @@ func (r *rechecker) costLoop(body spec.CostSummary, count uint64) spec.CostSumma
 	if r.deps.Cost != nil {
 		return r.deps.Cost.Loop(body, count)
 	}
-	if count == 0 {
-		return spec.ZeroCost()
+	if count == 0 || body.IsZero() {
+		return spec.CostSummary{}
 	}
-	out := spec.ZeroCost()
+	var out spec.CostSummary
 	cnt := new(big.Int).SetUint64(count)
-	for k, v := range body.Cumulative {
-		out.Cumulative[k] = new(big.Int).Mul(v, cnt)
-	}
-	for k, v := range body.DeltaLow {
-		out.DeltaLow[k] = new(big.Int).Mul(v, cnt)
-	}
-	for k, v := range body.DeltaHigh {
-		out.DeltaHigh[k] = new(big.Int).Mul(v, cnt)
-	}
-	for k, p := range body.Peak {
-		pk := new(big.Int).Set(p)
-		if dh := body.DeltaHigh[k]; dh != nil && dh.Sign() > 0 && count > 1 {
-			pk.Add(pk, new(big.Int).Mul(dh, new(big.Int).SetUint64(count-1)))
+	if len(body.Cumulative) > 0 {
+		out.Cumulative = make(map[string]*big.Int, len(body.Cumulative))
+		for k, v := range body.Cumulative {
+			out.Cumulative[k] = new(big.Int).Mul(v, cnt)
 		}
-		out.Peak[k] = pk
+	}
+	if len(body.DeltaLow) > 0 {
+		out.DeltaLow = make(map[string]*big.Int, len(body.DeltaLow))
+		for k, v := range body.DeltaLow {
+			out.DeltaLow[k] = new(big.Int).Mul(v, cnt)
+		}
+	}
+	if len(body.DeltaHigh) > 0 {
+		out.DeltaHigh = make(map[string]*big.Int, len(body.DeltaHigh))
+		for k, v := range body.DeltaHigh {
+			out.DeltaHigh[k] = new(big.Int).Mul(v, cnt)
+		}
+	}
+	if len(body.Peak) > 0 {
+		out.Peak = make(map[string]*big.Int, len(body.Peak))
+		for k, p := range body.Peak {
+			pk := new(big.Int).Set(p)
+			if dh := body.DeltaHigh[k]; dh != nil && dh.Sign() > 0 && count > 1 {
+				pk.Add(pk, new(big.Int).Mul(dh, new(big.Int).SetUint64(count-1)))
+			}
+			out.Peak[k] = pk
+		}
 	}
 	out.Depth = body.Depth * count
 	return out

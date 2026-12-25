@@ -87,18 +87,37 @@ func Explain(prog *Program) (*ExplainReport, error) {
 	return res.Explain, nil
 }
 
-func buildExplainReport(prog *Program, state *verifyState) *ExplainReport {
+func buildExplainReport(prog *Program, state *verifyState, precomputed *VerifyResult) *ExplainReport {
 	abi := prog.ABI
 	if prog.EffectiveABI() == ABI2 && (abi == "" || abi == ABI) {
 		abi = ABI2
 	}
+	var srcDigest, canonDigest, ifaceDigest, planDigest string
+	if precomputed != nil {
+		srcDigest = precomputed.SourceDigest
+		canonDigest = precomputed.CanonicalSourceDigest
+		ifaceDigest = precomputed.InterfaceDigest
+		planDigest = precomputed.PlanDigest
+	}
+	if srcDigest == "" {
+		srcDigest = ComputeSourceDigest(prog)
+	}
+	if canonDigest == "" {
+		canonDigest = ComputeCanonicalSourceDigest(prog)
+	}
+	if ifaceDigest == "" {
+		ifaceDigest = ComputeInterfaceDigest(prog)
+	}
+	if planDigest == "" {
+		planDigest = computePlanDigestWithInterface(prog, ifaceDigest)
+	}
 	rep := &ExplainReport{
 		ABI:                   abi,
 		Module:                prog.Module,
-		SourceDigest:          ComputeSourceDigest(prog),
-		CanonicalSourceDigest: ComputeCanonicalSourceDigest(prog),
-		InterfaceDigest:       ComputeInterfaceDigest(prog),
-		PlanDigest:            ComputePlanDigest(prog),
+		SourceDigest:          srcDigest,
+		CanonicalSourceDigest: canonDigest,
+		InterfaceDigest:       ifaceDigest,
+		PlanDigest:            planDigest,
 		TypeBounds:            make(map[string]string),
 		InferredEffects:       make(map[string]string),
 	}

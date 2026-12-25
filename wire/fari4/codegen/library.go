@@ -27,6 +27,9 @@ type LibraryOptions struct {
 	MaxFiniteEnum int
 	// SourceDigest optionally overrides the embedded source SHA-256 hex digest.
 	SourceDigest string
+	// SkipFormat skips go/format.Source when the caller will format later or
+	// pass the source straight to go build.
+	SkipFormat bool
 	// Link is set only by the checked module loader.
 	Link *GoLink
 }
@@ -87,6 +90,9 @@ func emitGoLibrary(mod *spec.ModuleIR, opt LibraryOptions, async bool) ([]byte, 
 		e.body.WriteString(goActorRuntime)
 	}
 	raw := e.assemble()
+	if opt.SkipFormat {
+		return raw, nil
+	}
 	formatted, err := format.Source(raw)
 	if err != nil {
 		return nil, spec.NewDiag(

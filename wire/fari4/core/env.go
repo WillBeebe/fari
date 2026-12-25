@@ -136,78 +136,56 @@ type staticEnv struct {
 	protocols map[string]*spec.ProtocolDefIR
 }
 
-func newStaticEnv(protos map[string]*spec.ProtocolDefIR) *staticEnv {
-	return &staticEnv{
-		binders:   map[string]spec.Binder{},
-		skolems:   map[string]spec.Kind{},
-		preds:     map[string]map[spec.PredicateKind]bool{},
-		lacks:     map[string]map[string]bool{},
-		typeEqs:   map[string]spec.Type{},
-		natEqs:    map[string]spec.NatExpr{},
-		skAliases: map[string]string{},
-		scopes:    map[spec.ScopeID]bool{},
-		protocols: protos,
+func putMap[K comparable, V any](m *map[K]V, k K, v V) {
+	if *m == nil {
+		*m = make(map[K]V, 4)
 	}
+	(*m)[k] = v
+}
+
+func cloneNestedMap[K1, K2 comparable, V any](src map[K1]map[K2]V) map[K1]map[K2]V {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[K1]map[K2]V, len(src))
+	for k, inner := range src {
+		dst[k] = cloneMap(inner)
+	}
+	return dst
+}
+
+func newStaticEnv(protos map[string]*spec.ProtocolDefIR) *staticEnv {
+	return &staticEnv{protocols: protos}
 }
 
 func (k *staticEnv) clone() *staticEnv {
-	out := &staticEnv{
-		binders:   make(map[string]spec.Binder, len(k.binders)),
-		skolems:   make(map[string]spec.Kind, len(k.skolems)),
-		preds:     make(map[string]map[spec.PredicateKind]bool, len(k.preds)),
-		lacks:     make(map[string]map[string]bool, len(k.lacks)),
-		typeEqs:   make(map[string]spec.Type, len(k.typeEqs)),
-		natEqs:    make(map[string]spec.NatExpr, len(k.natEqs)),
-		skAliases: make(map[string]string, len(k.skAliases)),
-		scopes:    make(map[spec.ScopeID]bool, len(k.scopes)),
+	return &staticEnv{
+		binders:   cloneMap(k.binders),
+		skolems:   cloneMap(k.skolems),
+		preds:     cloneNestedMap(k.preds),
+		lacks:     cloneNestedMap(k.lacks),
+		typeEqs:   cloneMap(k.typeEqs),
+		natEqs:    cloneMap(k.natEqs),
+		skAliases: cloneMap(k.skAliases),
+		scopes:    cloneMap(k.scopes),
 		protocols: k.protocols,
 	}
-	for n, b := range k.binders {
-		out.binders[n] = b
-	}
-	for n, kd := range k.skolems {
-		out.skolems[n] = kd
-	}
-	for n, pm := range k.preds {
-		cp := make(map[spec.PredicateKind]bool, len(pm))
-		for pk, v := range pm {
-			cp[pk] = v
-		}
-		out.preds[n] = cp
-	}
-	for n, lm := range k.lacks {
-		cp := make(map[string]bool, len(lm))
-		for f, v := range lm {
-			cp[f] = v
-		}
-		out.lacks[n] = cp
-	}
-	for n, ty := range k.typeEqs {
-		out.typeEqs[n] = ty
-	}
-	for n, ne := range k.natEqs {
-		out.natEqs[n] = ne
-	}
-	for n, sk := range k.skAliases {
-		out.skAliases[n] = sk
-	}
-	for s, v := range k.scopes {
-		out.scopes[s] = v
-	}
-	return out
 }
 
 func (k *staticEnv) addBinder(b spec.Binder) {
-	k.binders[b.Name] = b
+	putMap(&k.binders, b.Name, b)
 	if b.Kind.Tag == spec.KindData {
 		k.addPred(b.Name, spec.PredData)
 	}
 	if b.Kind.Tag == spec.KindScope {
-		k.scopes[spec.ScopeID(b.Name)] = true
+		putMap(&k.scopes, spec.ScopeID(b.Name), true)
 	}
 }
 
 func (k *staticEnv) addPred(typeVar string, pred spec.PredicateKind) {
+	if k.preds == nil {
+		k.preds = make(map[string]map[spec.PredicateKind]bool, 4)
+	}
 	if k.preds[typeVar] == nil {
 		k.preds[typeVar] = map[spec.PredicateKind]bool{}
 	}
@@ -224,6 +202,9 @@ func (k *staticEnv) addPred(typeVar string, pred spec.PredicateKind) {
 }
 
 func (k *staticEnv) addLacks(rowVar, field string) {
+	if k.lacks == nil {
+		k.lacks = make(map[string]map[string]bool, 4)
+	}
 	if k.lacks[rowVar] == nil {
 		k.lacks[rowVar] = map[string]bool{}
 	}

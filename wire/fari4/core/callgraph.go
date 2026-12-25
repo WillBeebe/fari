@@ -126,6 +126,9 @@ func (c *checker) checkCallGraphAndAdmission() {
 						r.Name, steps, c.prof.MaxExpandedSteps,
 					))
 				}
+				if r.Cost.Cumulative == nil {
+					r.Cost.Cumulative = make(map[string]*big.Int, 1)
+				}
 				r.Cost.Cumulative["steps"] = new(big.Int).SetUint64(steps)
 				c.explainCosts[r.Name] = fmt.Sprintf("recursive_steps=%d (depth=%d, branching=%d, local=%d, fallback=%d)",
 					steps, *r.Depth, r.Branching, r.LocalCost, r.Fallback)

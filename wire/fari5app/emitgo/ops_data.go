@@ -5,9 +5,26 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/WillBeebe/fari/wire/fari5app/emitgo/internal/emitgow5"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
+
+func planBoundedAssign(outIsResult bool, okMin, okMax, maxBound uint64, hasLenExpr bool) (mode, helper string, checkMin bool, minVal, limit uint64) {
+	if outIsResult {
+		lim := okMax
+		if maxBound > 0 && (okMax == 0 || maxBound < okMax) {
+			lim = maxBound
+		}
+		return "result", "result", okMin > 0, okMin, lim
+	}
+	if okMax > 0 && hasLenExpr {
+		lim := okMax
+		if maxBound > 0 && maxBound < okMax {
+			lim = maxBound
+		}
+		return "trap", "trap", okMin > 0, okMin, lim
+	}
+	return "direct", "", false, 0, 0
+}
 
 func (c *exprCompiler) wrapBoundedAssign(target string, outT *ir.Type, maxBound uint64, valExpr string, lenExpr string, errMsg string) {
 	rt := c.em.resolveAlias(outT)
@@ -19,20 +36,17 @@ func (c *exprCompiler) wrapBoundedAssign(target string, outT *ir.Type, maxBound 
 	} else if rt != nil {
 		okMin, okMax = rt.Min, rt.Max
 	}
-	plan, err := emitgow5.TryPlanBoundedAssign(isRes, okMin, okMax, maxBound, lenExpr != "")
-	if err != nil {
-		panic(fmt.Sprintf("emitgow5.TryPlanBoundedAssign: %v", err))
-	}
-	if plan.Helper != "" {
-		c.em.useHelper(plan.Helper)
+	mode, helper, checkMin, minVal, limit := planBoundedAssign(isRes, okMin, okMax, maxBound, lenExpr != "")
+	if helper != "" {
+		c.em.useHelper(helper)
 	}
 	minPrefix := ""
-	if plan.CheckMin {
-		minPrefix = belowMin(plan.MinVal, lenExpr)
+	if checkMin {
+		minPrefix = belowMin(minVal, lenExpr)
 	}
-	switch plan.Mode {
+	switch mode {
 	case "result":
-		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) {\n", minPrefix, lenExpr, plan.Limit)
+		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) {\n", minPrefix, lenExpr, limit)
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: false, Err: %s}\n", target, c.em.goType(rt.Elem), c.em.goType(rt.Err), c.em.defaultErrExpr(rt.Err, errMsg))
 		c.out.WriteString("} else {\n")
 		fmt.Fprintf(c.out, "%s = F5Result[%s, %s]{Ok: true, Val: %s}\n", target, c.em.goType(rt.Elem), c.em.goType(rt.Err), valExpr)
@@ -40,7 +54,7 @@ func (c *exprCompiler) wrapBoundedAssign(target string, outT *ir.Type, maxBound 
 		return
 	case "trap":
 		fmt.Fprintf(c.out, "if %suint64(%s) > uint64(%d) { panic(F5TrapError{Code: %q, Message: %q}) }\n",
-			minPrefix, lenExpr, plan.Limit, string(ir.ErrBound), errMsg)
+			minPrefix, lenExpr, limit, string(ir.ErrBound), errMsg)
 	}
 	fmt.Fprintf(c.out, "%s = %s\n", target, valExpr)
 }
@@ -187,6 +201,10 @@ func (c *exprCompiler) emitCollOpTo(scope *lexScope, target string, e *ir.Expr, 
 		c.wrapSliceAssign(target, targetType, e.Capacity, sliced, inRange, "seq_slice")
 	case ir.CollSeqAppend:
 		c.em.useHelper("seq")
+		if e.Target != nil && (e.Target.Kind == ir.ExprVar || e.Target.Kind == ir.ExprMove) && c.uniqueSeqVars[recV] {
+			c.emitUniqueSeqAppendTo(target, targetType, e.Capacity, recV, argVs[0])
+			return false
+		}
 		app := fmt.Sprintf("_app_%d", c.em.allocID())
 		fmt.Fprintf(c.out, "%s := f5SeqAppend(%s, %s)\n", app, recV, argVs[0])
 		c.wrapBoundedAssign(target, targetType, e.Capacity, app, fmt.Sprintf("len(%s)", app), "seq_append capacity exceeded")
@@ -1080,10 +1098,12 @@ func (c *exprCompiler) emitTimeOpTo(scope *lexScope, target string, e *ir.Expr, 
 		rt := c.em.resolveAlias(targetType)
 		fmt.Fprintf(c.out, "%s = F5Timestamp(f5FromUnixMillis(int64(%s), %q))\n", target, ops[0], string(rt.Unit))
 	case ir.TimeAdd:
-		c.em.useHelper("math")
-		fmt.Fprintf(c.out, "%s = F5Timestamp(f5SignedBinOp(\"add\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+		c.em.useHelper("trap")
+		c.em.useHelper("math_add_i64")
+		fmt.Fprintf(c.out, "%s = F5Timestamp(f5AddI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 	case ir.TimeSub:
-		c.em.useHelper("math")
+		c.em.useHelper("trap")
+		c.em.useHelper("math_sub_i64")
 		var secondT *ir.Type
 		if e.Target != nil && len(e.Args) >= 1 {
 			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[0]))
@@ -1091,27 +1111,32 @@ func (c *exprCompiler) emitTimeOpTo(scope *lexScope, target string, e *ir.Expr, 
 			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[1]))
 		}
 		if secondT != nil && secondT.Kind == ir.TypeDuration {
-			fmt.Fprintf(c.out, "%s = F5Timestamp(f5SignedBinOp(\"sub\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+			fmt.Fprintf(c.out, "%s = F5Timestamp(f5SubI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 		} else {
-			fmt.Fprintf(c.out, "%s = F5Duration(f5SignedBinOp(\"sub\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+			fmt.Fprintf(c.out, "%s = F5Duration(f5SubI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 		}
 	case ir.TimeDiff:
-		c.em.useHelper("math")
-		fmt.Fprintf(c.out, "%s = F5Duration(f5SignedBinOp(\"sub\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+		c.em.useHelper("trap")
+		c.em.useHelper("math_sub_i64")
+		fmt.Fprintf(c.out, "%s = F5Duration(f5SubI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 	case ir.TimeCompare:
 		fmt.Fprintf(c.out, "if int64(%s) < int64(%s) { %s = int8(-1) } else if int64(%s) > int64(%s) { %s = int8(1) } else { %s = int8(0) }\n",
 			ops[0], ops[1], target, ops[0], ops[1], target, target)
 	case ir.DurationAdd:
-		c.em.useHelper("math")
-		fmt.Fprintf(c.out, "%s = F5Duration(f5SignedBinOp(\"add\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+		c.em.useHelper("trap")
+		c.em.useHelper("math_add_i64")
+		fmt.Fprintf(c.out, "%s = F5Duration(f5AddI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 	case ir.DurationSub:
-		c.em.useHelper("math")
-		fmt.Fprintf(c.out, "%s = F5Duration(f5SignedBinOp(\"sub\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+		c.em.useHelper("trap")
+		c.em.useHelper("math_sub_i64")
+		fmt.Fprintf(c.out, "%s = F5Duration(f5SubI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 	case ir.DurationMul:
-		c.em.useHelper("math")
-		fmt.Fprintf(c.out, "%s = F5Duration(f5SignedBinOp(\"mul\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+		c.em.useHelper("trap")
+		c.em.useHelper("math_mul_i64")
+		fmt.Fprintf(c.out, "%s = F5Duration(f5MulI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 	case ir.DurationDiv:
-		c.em.useHelper("math")
+		c.em.useHelper("trap")
+		c.em.useHelper("math_div_i64")
 		var secondT *ir.Type
 		if e.Target != nil && len(e.Args) >= 1 {
 			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[0]))
@@ -1119,9 +1144,9 @@ func (c *exprCompiler) emitTimeOpTo(scope *lexScope, target string, e *ir.Expr, 
 			secondT = c.em.resolveAlias(c.exprType(scope, e.Args[1]))
 		}
 		if secondT != nil && secondT.Kind == ir.TypeDuration {
-			fmt.Fprintf(c.out, "%s = f5SignedBinOp(\"div\", int64(%s), int64(%s), \"checked\")\n", target, ops[0], ops[1])
+			fmt.Fprintf(c.out, "%s = f5DivI64(int64(%s), int64(%s))\n", target, ops[0], ops[1])
 		} else {
-			fmt.Fprintf(c.out, "%s = F5Duration(f5SignedBinOp(\"div\", int64(%s), int64(%s), \"checked\"))\n", target, ops[0], ops[1])
+			fmt.Fprintf(c.out, "%s = F5Duration(f5DivI64(int64(%s), int64(%s)))\n", target, ops[0], ops[1])
 		}
 	case ir.DurationToUnit:
 		rtOut := c.em.resolveAlias(targetType)
