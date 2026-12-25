@@ -60,6 +60,7 @@ const usage = `usage: faric version
        faric go -html -package name [-o file.go] file.fari
        faric go -custody -package name [-o file.go] file.fari
        faric rust [-o file.rs] file.fari
+       faric blood [-o directory] file.fari
        faric build [-target both|go|rust] [-o executable] file.fari
        faric run [-target both|go|rust] file.fari [program flags]
        faric app -experimental-app [-caps-json | -profile go|js|python|otp|c|wasm|service|workflow|store|protocol|cli|client|bundle|ui|swift] [-wit] [-prefix name] [-force] [-o file | -outdir dir] [-modules dir] [-importer path] file.fari
@@ -232,7 +233,7 @@ func command(args []string) (err error) {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
-	case "interface", "c", "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "css", "swift", "table", "canvas", "animation":
+	case "interface", "c", "wasm", "cabi", "erlang", "score", "midi", "build", "go", "rust", "blood", "css", "swift", "table", "canvas", "animation":
 		fs.StringVar(&output, "o", "", "output path")
 		if op == "build" {
 			fs.Func("css", "compile and embed a Fari stylesheet .fari file (repeatable)", func(v string) error {
@@ -753,6 +754,8 @@ func command(args []string) (err error) {
 			mode = 0644
 		}
 		return writeCodeOutputMode(output, ".go", generated, mode, force)
+	case "blood":
+		return writeBlood(file, src, output)
 	case "rust":
 		files, err := compiler.GenerateWithOptions(src, compiler.EmitOptions{Rust: true})
 		if err != nil {
