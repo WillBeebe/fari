@@ -3,6 +3,7 @@ package emitgo
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,7 @@ type lexBinding struct {
 	goVar   string
 	typ     *ir.Type
 	mutable bool
+	checked bool // parameter whose bounds were checked on entry
 }
 
 type loopFrame struct {
@@ -1378,6 +1380,16 @@ func (c *exprCompiler) emitCallTo(scope *lexScope, target string, e *ir.Expr) bo
 					calleeGo = c.em.uniqueImplFuncName(callee.Name)
 				}
 			}
+		}
+	}
+	if callee != nil && callee.Effects.IsPure() && calleeGo == c.em.implFuncName(callee.Name) {
+		if mask := c.checkedArgMask(scope, callee, e.Args); mask != 0 {
+			if c.em.neededCheckedImpls == nil {
+				c.em.neededCheckedImpls = make(map[string]bool)
+			}
+			c.em.neededCheckedImpls[callee.Name] = true
+			calleeGo = c.em.checkedImplFuncName(callee.Name)
+			args = slices.Insert(args, argOffset, fmt.Sprintf("%#x", mask))
 		}
 	}
 	callExpr := fmt.Sprintf("%s(%s)", calleeGo, strings.Join(args, ", "))

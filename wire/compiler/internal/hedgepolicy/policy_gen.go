@@ -34,11 +34,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 32
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -700,15 +703,23 @@ func fn_hp_empty() []HedgeEmitPart {
 }
 
 func f5Impl_hp_push(f5Depth int, v_xs_4 []HedgeEmitPart, v_p_5 HedgeEmitPart) []HedgeEmitPart {
+	return f5Checked_hp_push(f5Depth, 0, v_xs_4, v_p_5)
+}
+
+func f5Checked_hp_push(f5Depth int, f5Checked uint64, v_xs_4 []HedgeEmitPart, v_p_5 HedgeEmitPart) []HedgeEmitPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_4
-	if err := f5Valid_6(v_xs_4); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_4); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_p_5
-	if err := f5Valid_7(v_p_5); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_7(v_p_5); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_10 []HedgeEmitPart
 	{
@@ -772,7 +783,7 @@ func f5Impl_hpt(f5Depth int, v_xs_19 []HedgeEmitPart, v_s_20 string) []HedgeEmit
 	_ = _tmp_23
 	_tmp_23 = HPartKind{Tag: "HPText"}
 	_tmp_22 = HedgeEmitPart{Kind: _tmp_23, Text: v_s_20, Num: uint64(0)}
-	_f5Ret_21 = f5Impl_hp_push(f5Depth, v_xs_19, _tmp_22)
+	_f5Ret_21 = f5Checked_hp_push(f5Depth, 0x1, v_xs_19, _tmp_22)
 	return _f5Ret_21
 }
 
@@ -795,7 +806,7 @@ func f5Impl_hpu(f5Depth int, v_xs_24 []HedgeEmitPart, v_u_25 uint64) []HedgeEmit
 	_ = _tmp_28
 	_tmp_28 = HPartKind{Tag: "HPUint"}
 	_tmp_27 = HedgeEmitPart{Kind: _tmp_28, Text: "", Num: v_u_25}
-	_f5Ret_26 = f5Impl_hp_push(f5Depth, v_xs_24, _tmp_27)
+	_f5Ret_26 = f5Checked_hp_push(f5Depth, 0x1, v_xs_24, _tmp_27)
 	return _f5Ret_26
 }
 
@@ -804,15 +815,23 @@ func fn_hpu(v_xs_24 []HedgeEmitPart, v_u_25 uint64) []HedgeEmitPart {
 }
 
 func f5Impl_hpq(f5Depth int, v_xs_29 []HedgeEmitPart, v_s_30 string) []HedgeEmitPart {
+	return f5Checked_hpq(f5Depth, 0, v_xs_29, v_s_30)
+}
+
+func f5Checked_hpq(f5Depth int, f5Checked uint64, v_xs_29 []HedgeEmitPart, v_s_30 string) []HedgeEmitPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_29
-	if err := f5Valid_6(v_xs_29); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_29); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_30
-	if err := f5Valid_31(v_s_30); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_31(v_s_30); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_32 []HedgeEmitPart
 	var _tmp_33 HedgeEmitPart
@@ -821,7 +840,7 @@ func f5Impl_hpq(f5Depth int, v_xs_29 []HedgeEmitPart, v_s_30 string) []HedgeEmit
 	_ = _tmp_34
 	_tmp_34 = HPartKind{Tag: "HPQuote"}
 	_tmp_33 = HedgeEmitPart{Kind: _tmp_34, Text: v_s_30, Num: uint64(0)}
-	_f5Ret_32 = f5Impl_hp_push(f5Depth, v_xs_29, _tmp_33)
+	_f5Ret_32 = f5Checked_hp_push(f5Depth, 0x1, v_xs_29, _tmp_33)
 	return _f5Ret_32
 }
 
@@ -843,7 +862,7 @@ func f5Impl_hp_slot(f5Depth int, v_xs_35 []HedgeEmitPart) []HedgeEmitPart {
 	_ = _tmp_38
 	_tmp_38 = HPartKind{Tag: "HPRecourseSlot"}
 	_tmp_37 = HedgeEmitPart{Kind: _tmp_38, Text: "", Num: uint64(0)}
-	_f5Ret_36 = f5Impl_hp_push(f5Depth, v_xs_35, _tmp_37)
+	_f5Ret_36 = f5Checked_hp_push(f5Depth, 0x1, v_xs_35, _tmp_37)
 	return _f5Ret_36
 }
 
@@ -1072,12 +1091,18 @@ func fn_str_eq(v_a_66 string, v_b_67 string) bool {
 }
 
 func f5Impl_err_bounds(f5Depth int, v_kind_90 uint8, v_target_91 string) BoundsCheckResult {
+	return f5Checked_err_bounds(f5Depth, 0, v_kind_90, v_target_91)
+}
+
+func f5Checked_err_bounds(f5Depth int, f5Checked uint64, v_kind_90 uint8, v_target_91 string) BoundsCheckResult {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_kind_90
 	_ = v_target_91
-	if err := f5Valid_31(v_target_91); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_31(v_target_91); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_92 BoundsCheckResult
 	_f5Ret_92 = BoundsCheckResult{Ok: false, ErrKind: v_kind_90, BeamRounds: uint64(0), NextTickets: uint64(0), NextWork: uint64(0), BadTarget: v_target_91}
@@ -1089,11 +1114,17 @@ func fn_err_bounds(v_kind_90 uint8, v_target_91 string) BoundsCheckResult {
 }
 
 func f5Impl_check_hedge_ticket_len(f5Depth int, v_ticket_93 string, v_max_round_94 uint64, v_max_arms_95 uint64) uint8 {
+	return f5Checked_check_hedge_ticket_len(f5Depth, 0, v_ticket_93, v_max_round_94, v_max_arms_95)
+}
+
+func f5Checked_check_hedge_ticket_len(f5Depth int, f5Checked uint64, v_ticket_93 string, v_max_round_94 uint64, v_max_arms_95 uint64) uint8 {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_ticket_93
-	if err := f5Valid_31(v_ticket_93); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_31(v_ticket_93); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_max_round_94
 	_ = v_max_arms_95
@@ -1332,7 +1363,7 @@ func f5Impl_check_hedge_decl_bounds(f5Depth int, v_keep_124 uint64, v_depth_125 
 										var _tmp_154 uint64
 										_ = _tmp_154
 										_tmp_154 = f5SubU64(v_beam_rounds_144, uint64(1))
-										_tmp_153 = f5Impl_check_hedge_ticket_len(f5Depth, v_ticket_128, _tmp_154, v_max_arms_126)
+										_tmp_153 = f5Checked_check_hedge_ticket_len(f5Depth, 0x1, v_ticket_128, _tmp_154, v_max_arms_126)
 										var v_tl_err_155 uint8 = _tmp_153
 										_ = v_tl_err_155
 										var _tmp_156 bool
@@ -1351,7 +1382,7 @@ func f5Impl_check_hedge_decl_bounds(f5Depth int, v_keep_124 uint64, v_depth_125 
 												_ = _tmp_158
 												_tmp_158 = (v_keep_124 > v_lim_mailbox_131)
 												if _tmp_158 {
-													_f5Ret_134 = f5Impl_err_bounds(f5Depth, uint8(5), v_first_pool_132)
+													_f5Ret_134 = f5Checked_err_bounds(f5Depth, 0x2, uint8(5), v_first_pool_132)
 												} else {
 													var _tmp_159 bool
 													_ = _tmp_159
@@ -2021,7 +2052,7 @@ func f5Impl_emit_hedge_pool(f5Depth int, v_idx_285 uint64, v_pool_286 string) []
 		}
 		var v_s0_291 []HedgeEmitPart = _tmp_288
 		_ = v_s0_291
-		_f5Ret_287 = f5Impl_hpq(f5Depth, v_s0_291, v_pool_286)
+		_f5Ret_287 = f5Checked_hpq(f5Depth, 0x2, v_s0_291, v_pool_286)
 	}
 	return _f5Ret_287
 }

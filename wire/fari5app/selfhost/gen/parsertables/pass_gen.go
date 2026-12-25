@@ -37,11 +37,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 64
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -1223,11 +1226,17 @@ func f5Valid_251(v string) error {
 }
 
 func f5Impl_op_precedence(f5Depth int, v_op_1 OpKind) uint8 {
+	return f5Checked_op_precedence(f5Depth, 0, v_op_1)
+}
+
+func f5Checked_op_precedence(f5Depth int, f5Checked uint64, v_op_1 OpKind) uint8 {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_op_1
-	if err := f5Valid_2(v_op_1); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_2(v_op_1); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_3 uint8
 	_scrut_4 := v_op_1
@@ -1396,27 +1405,35 @@ func TryOpPrecedence(v_op_1 OpKind) (ret uint8, err error) {
 }
 
 func f5Impl_needs_parens(f5Depth int, v_parent_6 OpKind, v_child_7 OpKind, v_is_right_8 bool) bool {
+	return f5Checked_needs_parens(f5Depth, 0, v_parent_6, v_child_7, v_is_right_8)
+}
+
+func f5Checked_needs_parens(f5Depth int, f5Checked uint64, v_parent_6 OpKind, v_child_7 OpKind, v_is_right_8 bool) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_parent_6
-	if err := f5Valid_2(v_parent_6); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_2(v_parent_6); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_child_7
-	if err := f5Valid_2(v_child_7); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_2(v_child_7); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_is_right_8
 	var _f5Ret_9 bool
 	{
 		var _tmp_10 uint8
 		_ = _tmp_10
-		_tmp_10 = f5Impl_op_precedence(f5Depth, v_parent_6)
+		_tmp_10 = f5Checked_op_precedence(f5Depth, 0x1, v_parent_6)
 		var v_pp_11 uint8 = _tmp_10
 		_ = v_pp_11
 		var _tmp_12 uint8
 		_ = _tmp_12
-		_tmp_12 = f5Impl_op_precedence(f5Depth, v_child_7)
+		_tmp_12 = f5Checked_op_precedence(f5Depth, 0x1, v_child_7)
 		var v_cp_13 uint8 = _tmp_12
 		_ = v_cp_13
 		_scrut_14 := v_parent_6
@@ -2648,7 +2665,7 @@ func f5Impl_eval_paren_checksum_step(f5Depth int, v_cur_sum_292 uint64, v_parent
 		_ = _tmp_297
 		var _tmp_298 uint8
 		_ = _tmp_298
-		_tmp_298 = f5Impl_op_precedence(f5Depth, v_parent_op_293)
+		_tmp_298 = f5Checked_op_precedence(f5Depth, 0x1, v_parent_op_293)
 		var _castV_299 uint64
 		var _castE_300 error
 		_castV_299, _castE_300 = f5CastUInt[uint8, uint64](_tmp_298, 18446744073709551615)
@@ -2663,7 +2680,7 @@ func f5Impl_eval_paren_checksum_step(f5Depth int, v_cur_sum_292 uint64, v_parent
 		_ = _tmp_302
 		var _tmp_303 uint8
 		_ = _tmp_303
-		_tmp_303 = f5Impl_op_precedence(f5Depth, v_child_op_294)
+		_tmp_303 = f5Checked_op_precedence(f5Depth, 0x1, v_child_op_294)
 		var _castV_304 uint64
 		var _castE_305 error
 		_castV_304, _castE_305 = f5CastUInt[uint8, uint64](_tmp_303, 18446744073709551615)
@@ -2676,7 +2693,7 @@ func f5Impl_eval_paren_checksum_step(f5Depth int, v_cur_sum_292 uint64, v_parent
 		_ = v_cp_306
 		var _tmp_307 bool
 		_ = _tmp_307
-		_tmp_307 = f5Impl_needs_parens(f5Depth, v_parent_op_293, v_child_op_294, v_is_right_295)
+		_tmp_307 = f5Checked_needs_parens(f5Depth, 0x3, v_parent_op_293, v_child_op_294, v_is_right_295)
 		var v_need_308 bool = _tmp_307
 		_ = v_need_308
 		var _tmp_309 uint64

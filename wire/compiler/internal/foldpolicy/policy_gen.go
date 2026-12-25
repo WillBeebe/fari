@@ -34,11 +34,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 32
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -1451,6 +1454,241 @@ func f5Cmp_2522(a, b GoRepKind) int {
 }
 
 func f5Eq_2523(a, b GoRepKind) bool { return f5Cmp_2522(a, b) == 0 }
+
+func f5ImplUnique_append_u16_16(f5Depth int, v_xs_2606 []uint16, v_v_2607 uint16) []uint16 {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_xs_2606
+	if err := f5Valid_3(v_xs_2606); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_v_2607
+	var _f5Ret_2608 []uint16
+	{
+		var _tmp_2609 F5Result[[]uint16, F5Unit]
+		_ = _tmp_2609
+		if uint64(len(v_xs_2606)) >= uint64(16) {
+			_tmp_2609 = F5Result[[]uint16, F5Unit]{Ok: false, Err: F5Unit{}}
+		} else {
+			_tmp_2609 = F5Result[[]uint16, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2606, v_v_2607)}
+		}
+		var v_res_2610 F5Result[[]uint16, F5Unit] = _tmp_2609
+		_ = v_res_2610
+		_scrut_2611 := v_res_2610
+		_ = _scrut_2611
+		_matched_2612 := false
+		if !_matched_2612 {
+			if _scrut_2611.Ok {
+				_okV_2613 := _scrut_2611.Val
+				_ = _okV_2613
+				var v_next_2614 []uint16 = _okV_2613
+				_ = v_next_2614
+				_matched_2612 = true
+				_f5Ret_2608 = v_next_2614
+			}
+		}
+		if !_matched_2612 {
+			if !_scrut_2611.Ok {
+				_errV_2615 := _scrut_2611.Err
+				_ = _errV_2615
+				_matched_2612 = true
+				_f5Ret_2608 = v_xs_2606
+			}
+		}
+		if !_matched_2612 {
+			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
+		}
+	}
+	return _f5Ret_2608
+}
+
+func f5ImplUnique_append_u16_large(f5Depth int, v_xs_2616 []uint16, v_v_2617 uint16) []uint16 {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_xs_2616
+	if err := f5Valid_15(v_xs_2616); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_v_2617
+	var _f5Ret_2618 []uint16
+	{
+		var _tmp_2619 F5Result[[]uint16, F5Unit]
+		_ = _tmp_2619
+		if uint64(len(v_xs_2616)) >= uint64(131072) {
+			_tmp_2619 = F5Result[[]uint16, F5Unit]{Ok: false, Err: F5Unit{}}
+		} else {
+			_tmp_2619 = F5Result[[]uint16, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2616, v_v_2617)}
+		}
+		var v_res_2620 F5Result[[]uint16, F5Unit] = _tmp_2619
+		_ = v_res_2620
+		_scrut_2621 := v_res_2620
+		_ = _scrut_2621
+		_matched_2622 := false
+		if !_matched_2622 {
+			if _scrut_2621.Ok {
+				_okV_2623 := _scrut_2621.Val
+				_ = _okV_2623
+				var v_next_2624 []uint16 = _okV_2623
+				_ = v_next_2624
+				_matched_2622 = true
+				_f5Ret_2618 = v_next_2624
+			}
+		}
+		if !_matched_2622 {
+			if !_scrut_2621.Ok {
+				_errV_2625 := _scrut_2621.Err
+				_ = _errV_2625
+				_matched_2622 = true
+				_f5Ret_2618 = v_xs_2616
+			}
+		}
+		if !_matched_2622 {
+			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
+		}
+	}
+	return _f5Ret_2618
+}
+
+func f5ImplUnique_append_u8_large(f5Depth int, v_xs_2626 []uint8, v_v_2627 uint8) []uint8 {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_xs_2626
+	if err := f5Valid_27(v_xs_2626); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_v_2627
+	var _f5Ret_2628 []uint8
+	{
+		var _tmp_2629 F5Result[[]uint8, F5Unit]
+		_ = _tmp_2629
+		if uint64(len(v_xs_2626)) >= uint64(65536) {
+			_tmp_2629 = F5Result[[]uint8, F5Unit]{Ok: false, Err: F5Unit{}}
+		} else {
+			_tmp_2629 = F5Result[[]uint8, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2626, v_v_2627)}
+		}
+		var v_res_2630 F5Result[[]uint8, F5Unit] = _tmp_2629
+		_ = v_res_2630
+		_scrut_2631 := v_res_2630
+		_ = _scrut_2631
+		_matched_2632 := false
+		if !_matched_2632 {
+			if _scrut_2631.Ok {
+				_okV_2633 := _scrut_2631.Val
+				_ = _okV_2633
+				var v_next_2634 []uint8 = _okV_2633
+				_ = v_next_2634
+				_matched_2632 = true
+				_f5Ret_2628 = v_next_2634
+			}
+		}
+		if !_matched_2632 {
+			if !_scrut_2631.Ok {
+				_errV_2635 := _scrut_2631.Err
+				_ = _errV_2635
+				_matched_2632 = true
+				_f5Ret_2628 = v_xs_2626
+			}
+		}
+		if !_matched_2632 {
+			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
+		}
+	}
+	return _f5Ret_2628
+}
+
+func f5ImplUnique_append_i32_64(f5Depth int, v_xs_2636 []int32, v_v_2637 int32) []int32 {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_xs_2636
+	if err := f5Valid_39(v_xs_2636); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_v_2637
+	var _f5Ret_2638 []int32
+	{
+		var _tmp_2639 F5Result[[]int32, F5Unit]
+		_ = _tmp_2639
+		if uint64(len(v_xs_2636)) >= uint64(64) {
+			_tmp_2639 = F5Result[[]int32, F5Unit]{Ok: false, Err: F5Unit{}}
+		} else {
+			_tmp_2639 = F5Result[[]int32, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2636, v_v_2637)}
+		}
+		var v_res_2640 F5Result[[]int32, F5Unit] = _tmp_2639
+		_ = v_res_2640
+		_scrut_2641 := v_res_2640
+		_ = _scrut_2641
+		_matched_2642 := false
+		if !_matched_2642 {
+			if _scrut_2641.Ok {
+				_okV_2643 := _scrut_2641.Val
+				_ = _okV_2643
+				var v_next_2644 []int32 = _okV_2643
+				_ = v_next_2644
+				_matched_2642 = true
+				_f5Ret_2638 = v_next_2644
+			}
+		}
+		if !_matched_2642 {
+			if !_scrut_2641.Ok {
+				_errV_2645 := _scrut_2641.Err
+				_ = _errV_2645
+				_matched_2642 = true
+				_f5Ret_2638 = v_xs_2636
+			}
+		}
+		if !_matched_2642 {
+			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
+		}
+	}
+	return _f5Ret_2638
+}
+
+func f5ImplUnique_append_u8_8k(f5Depth int, v_xs_2646 []uint8, v_v_2647 uint8) []uint8 {
+	f5Depth = f5AssertDepth(f5Depth)
+	_ = f5Depth
+	_ = v_xs_2646
+	if err := f5Valid_54(v_xs_2646); err != nil {
+		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	}
+	_ = v_v_2647
+	var _f5Ret_2648 []uint8
+	{
+		var _tmp_2649 F5Result[[]uint8, F5Unit]
+		_ = _tmp_2649
+		if uint64(len(v_xs_2646)) >= uint64(8192) {
+			_tmp_2649 = F5Result[[]uint8, F5Unit]{Ok: false, Err: F5Unit{}}
+		} else {
+			_tmp_2649 = F5Result[[]uint8, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2646, v_v_2647)}
+		}
+		var v_res_2650 F5Result[[]uint8, F5Unit] = _tmp_2649
+		_ = v_res_2650
+		_scrut_2651 := v_res_2650
+		_ = _scrut_2651
+		_matched_2652 := false
+		if !_matched_2652 {
+			if _scrut_2651.Ok {
+				_okV_2653 := _scrut_2651.Val
+				_ = _okV_2653
+				var v_next_2654 []uint8 = _okV_2653
+				_ = v_next_2654
+				_matched_2652 = true
+				_f5Ret_2648 = v_next_2654
+			}
+		}
+		if !_matched_2652 {
+			if !_scrut_2651.Ok {
+				_errV_2655 := _scrut_2651.Err
+				_ = _errV_2655
+				_matched_2652 = true
+				_f5Ret_2648 = v_xs_2646
+			}
+		}
+		if !_matched_2652 {
+			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
+		}
+	}
+	return _f5Ret_2648
+}
 
 func f5Impl_append_u16_16(f5Depth int, v_xs_1 []uint16, v_v_2 uint16) []uint16 {
 	f5Depth = f5AssertDepth(f5Depth)
@@ -4064,11 +4302,17 @@ func fn_bytes_cmp_8k(v_a_586 []uint8, v_b_587 []uint8) int8 {
 }
 
 func f5Impl_slice_u8_8k(f5Depth int, v_s_620 []uint8, v_start_621 uint64, v_stop_622 uint64) []uint8 {
+	return f5Checked_slice_u8_8k(f5Depth, 0, v_s_620, v_start_621, v_stop_622)
+}
+
+func f5Checked_slice_u8_8k(f5Depth int, f5Checked uint64, v_s_620 []uint8, v_start_621 uint64, v_stop_622 uint64) []uint8 {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_620
-	if err := f5Valid_54(v_s_620); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_54(v_s_620); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_start_621
 	_ = v_stop_622
@@ -4282,7 +4526,7 @@ func f5Impl_first_of_seq8k(f5Depth int, v_s_641 []uint8) []uint8 {
 				}
 				var v_j_676 uint64 = _tmp_661
 				_ = v_j_676
-				_f5Ret_642 = f5Impl_slice_u8_8k(f5Depth, v_s_641, v_i_659, v_j_676)
+				_f5Ret_642 = f5Checked_slice_u8_8k(f5Depth, 0x1, v_s_641, v_i_659, v_j_676)
 			}
 		}
 	}
@@ -4820,7 +5064,7 @@ func f5Impl_trim_seq8k(f5Depth int, v_s_779 []uint8) []uint8 {
 		}
 		var v_stop_813 uint64 = _tmp_798
 		_ = v_stop_813
-		_f5Ret_780 = f5Impl_slice_u8_8k(f5Depth, v_s_779, v_start_797, v_stop_813)
+		_f5Ret_780 = f5Checked_slice_u8_8k(f5Depth, 0x1, v_s_779, v_start_797, v_stop_813)
 	}
 	return _f5Ret_780
 }
@@ -4830,17 +5074,25 @@ func fn_trim_seq8k(v_s_779 []uint8) []uint8 {
 }
 
 func f5Impl_slice_eq_4k_2k(f5Depth int, v_s_814 string, v_start_815 uint64, v_stop_816 uint64, v_pat_817 string) bool {
+	return f5Checked_slice_eq_4k_2k(f5Depth, 0, v_s_814, v_start_815, v_stop_816, v_pat_817)
+}
+
+func f5Checked_slice_eq_4k_2k(f5Depth int, f5Checked uint64, v_s_814 string, v_start_815 uint64, v_stop_816 uint64, v_pat_817 string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_814
-	if err := f5Valid_818(v_s_814); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_818(v_s_814); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_start_815
 	_ = v_stop_816
 	_ = v_pat_817
-	if err := f5Valid_819(v_pat_817); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x8 == 0 {
+		if err := f5Valid_819(v_pat_817); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_820 bool
 	{
@@ -4960,16 +5212,24 @@ func fn_slice_eq_4k_2k(v_s_814 string, v_start_815 uint64, v_stop_816 uint64, v_
 }
 
 func f5Impl_has_substr_at_4k(f5Depth int, v_s_845 string, v_pos_846 uint64, v_pat_847 string) bool {
+	return f5Checked_has_substr_at_4k(f5Depth, 0, v_s_845, v_pos_846, v_pat_847)
+}
+
+func f5Checked_has_substr_at_4k(f5Depth int, f5Checked uint64, v_s_845 string, v_pos_846 uint64, v_pat_847 string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_845
-	if err := f5Valid_818(v_s_845); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_818(v_s_845); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_pos_846
 	_ = v_pat_847
-	if err := f5Valid_819(v_pat_847); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x4 == 0 {
+		if err := f5Valid_819(v_pat_847); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_848 bool
 	{
@@ -5075,17 +5335,25 @@ func fn_has_substr_at_4k(v_s_845 string, v_pos_846 uint64, v_pat_847 string) boo
 }
 
 func f5Impl_slice_in_members(f5Depth int, v_s_871 string, v_start_872 uint64, v_stop_873 uint64, v_members_874 []string) bool {
+	return f5Checked_slice_in_members(f5Depth, 0, v_s_871, v_start_872, v_stop_873, v_members_874)
+}
+
+func f5Checked_slice_in_members(f5Depth int, f5Checked uint64, v_s_871 string, v_start_872 uint64, v_stop_873 uint64, v_members_874 []string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_871
-	if err := f5Valid_818(v_s_871); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_818(v_s_871); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_start_872
 	_ = v_stop_873
 	_ = v_members_874
-	if err := f5Valid_875(v_members_874); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x8 == 0 {
+		if err := f5Valid_875(v_members_874); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_876 bool
 	{
@@ -5132,7 +5400,7 @@ func f5Impl_slice_in_members(f5Depth int, v_s_871 string, v_start_872 uint64, v_
 					_ = v_pat_889
 					var _tmp_890 bool
 					_ = _tmp_890
-					_tmp_890 = f5Impl_slice_eq_4k_2k(f5Depth, v_s_871, v_start_872, v_stop_873, v_pat_889)
+					_tmp_890 = f5Checked_slice_eq_4k_2k(f5Depth, 0x1, v_s_871, v_start_872, v_stop_873, v_pat_889)
 					if _tmp_890 {
 						var _tmp_891 bool
 						_ = _tmp_891
@@ -5163,15 +5431,23 @@ func fn_slice_in_members(v_s_871 string, v_start_872 uint64, v_stop_873 uint64, 
 }
 
 func f5Impl_eval_any_in(f5Depth int, v_s_894 string, v_members_895 []string) bool {
+	return f5Checked_eval_any_in(f5Depth, 0, v_s_894, v_members_895)
+}
+
+func f5Checked_eval_any_in(f5Depth int, f5Checked uint64, v_s_894 string, v_members_895 []string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_894
-	if err := f5Valid_818(v_s_894); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_818(v_s_894); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_members_895
-	if err := f5Valid_875(v_members_895); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_875(v_members_895); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_896 bool
 	{
@@ -5333,7 +5609,7 @@ func f5Impl_eval_any_in(f5Depth int, v_s_894 string, v_members_895 []string) boo
 					_ = v_we_939
 					var _tmp_940 bool
 					_ = _tmp_940
-					_tmp_940 = f5Impl_slice_in_members(f5Depth, v_s_894, v_ws_921, v_we_939, v_members_895)
+					_tmp_940 = f5Checked_slice_in_members(f5Depth, 0x9, v_s_894, v_ws_921, v_we_939, v_members_895)
 					if _tmp_940 {
 						var _tmp_941 bool
 						_ = _tmp_941
@@ -5364,15 +5640,23 @@ func fn_eval_any_in(v_s_894 string, v_members_895 []string) bool {
 }
 
 func f5Impl_eval_all_in(f5Depth int, v_s_944 string, v_members_945 []string) bool {
+	return f5Checked_eval_all_in(f5Depth, 0, v_s_944, v_members_945)
+}
+
+func f5Checked_eval_all_in(f5Depth int, f5Checked uint64, v_s_944 string, v_members_945 []string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_944
-	if err := f5Valid_818(v_s_944); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_818(v_s_944); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_members_945
-	if err := f5Valid_875(v_members_945); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_875(v_members_945); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_946 bool
 	{
@@ -5538,7 +5822,7 @@ func f5Impl_eval_all_in(f5Depth int, v_s_944 string, v_members_945 []string) boo
 					_ = _tmp_991
 					var _tmp_992 bool
 					_ = _tmp_992
-					_tmp_992 = f5Impl_slice_in_members(f5Depth, v_s_944, v_ws_972, v_we_990, v_members_945)
+					_tmp_992 = f5Checked_slice_in_members(f5Depth, 0x9, v_s_944, v_ws_972, v_we_990, v_members_945)
 					_tmp_991 = !_tmp_992
 					if _tmp_991 {
 						var _tmp_993 bool
@@ -5603,19 +5887,19 @@ func f5Impl_eval_set_str(f5Depth int, v_op_996 SetTestOp, v_s_997 string, v_memb
 		if !_matched_1006 {
 			if _scrut_1005.Tag == "SetIn" {
 				_matched_1006 = true
-				_f5Ret_1000 = f5Impl_slice_in_members(f5Depth, v_s_997, uint64(0), v_sn_1002, v_members_998)
+				_f5Ret_1000 = f5Checked_slice_in_members(f5Depth, 0x9, v_s_997, uint64(0), v_sn_1002, v_members_998)
 			}
 		}
 		if !_matched_1006 {
 			if _scrut_1005.Tag == "SetAnyIn" {
 				_matched_1006 = true
-				_f5Ret_1000 = f5Impl_eval_any_in(f5Depth, v_s_997, v_members_998)
+				_f5Ret_1000 = f5Checked_eval_any_in(f5Depth, 0x3, v_s_997, v_members_998)
 			}
 		}
 		if !_matched_1006 {
 			if _scrut_1005.Tag == "SetAllIn" {
 				_matched_1006 = true
-				_f5Ret_1000 = f5Impl_eval_all_in(f5Depth, v_s_997, v_members_998)
+				_f5Ret_1000 = f5Checked_eval_all_in(f5Depth, 0x3, v_s_997, v_members_998)
 			}
 		}
 		if !_matched_1006 {
@@ -5623,7 +5907,7 @@ func f5Impl_eval_set_str(f5Depth int, v_op_996 SetTestOp, v_s_997 string, v_memb
 				_matched_1006 = true
 				var _tmp_1007 bool
 				_ = _tmp_1007
-				_tmp_1007 = f5Impl_eval_any_in(f5Depth, v_s_997, v_members_998)
+				_tmp_1007 = f5Checked_eval_any_in(f5Depth, 0x3, v_s_997, v_members_998)
 				_f5Ret_1000 = !_tmp_1007
 			}
 		}
@@ -5668,7 +5952,7 @@ func f5Impl_eval_set_str(f5Depth int, v_op_996 SetTestOp, v_s_997 string, v_memb
 							_ = v_pat_1018
 							var _tmp_1019 bool
 							_ = _tmp_1019
-							_tmp_1019 = f5Impl_has_substr_at_4k(f5Depth, v_s_997, uint64(0), v_pat_1018)
+							_tmp_1019 = f5Checked_has_substr_at_4k(f5Depth, 0x1, v_s_997, uint64(0), v_pat_1018)
 							if _tmp_1019 {
 								var _tmp_1020 bool
 								_ = _tmp_1020
@@ -5745,7 +6029,7 @@ func f5Impl_eval_set_str(f5Depth int, v_op_996 SetTestOp, v_s_997 string, v_memb
 								var _tmp_1038 uint64
 								_ = _tmp_1038
 								_tmp_1038 = f5SubU64(v_sn_1002, v_pn_1035)
-								_tmp_1036 = f5Impl_has_substr_at_4k(f5Depth, v_s_997, _tmp_1038, v_pat_1033)
+								_tmp_1036 = f5Checked_has_substr_at_4k(f5Depth, 0x1, v_s_997, _tmp_1038, v_pat_1033)
 							} else {
 								_tmp_1036 = false
 							}
@@ -5855,7 +6139,7 @@ func f5Impl_eval_set_str(f5Depth int, v_op_996 SetTestOp, v_s_997 string, v_memb
 												}
 												var _tmp_1067 bool
 												_ = _tmp_1067
-												_tmp_1067 = f5Impl_has_substr_at_4k(f5Depth, v_s_997, v_pos_1058, v_pat_1052)
+												_tmp_1067 = f5Checked_has_substr_at_4k(f5Depth, 0x1, v_s_997, v_pos_1058, v_pat_1052)
 												if _tmp_1067 {
 													var _tmp_1068 bool
 													_ = _tmp_1068
@@ -6476,11 +6760,17 @@ func fn_def_fold_out() FlatFoldOut {
 }
 
 func f5Impl_get_out(f5Depth int, v_outs_1171 []FlatFoldOut, v_idx_1172 int32) FlatFoldOut {
+	return f5Checked_get_out(f5Depth, 0, v_outs_1171, v_idx_1172)
+}
+
+func f5Checked_get_out(f5Depth int, f5Checked uint64, v_outs_1171 []FlatFoldOut, v_idx_1172 int32) FlatFoldOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_outs_1171
-	if err := f5Valid_66(v_outs_1171); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_66(v_outs_1171); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_idx_1172
 	var _f5Ret_1173 FlatFoldOut
@@ -6544,15 +6834,23 @@ func fn_get_out(v_outs_1171 []FlatFoldOut, v_idx_1172 int32) FlatFoldOut {
 }
 
 func f5Impl_common_arg_rep(f5Depth int, v_outs_1185 []FlatFoldOut, v_indices_1186 []int32) GoRepKind {
+	return f5Checked_common_arg_rep(f5Depth, 0, v_outs_1185, v_indices_1186)
+}
+
+func f5Checked_common_arg_rep(f5Depth int, f5Checked uint64, v_outs_1185 []FlatFoldOut, v_indices_1186 []int32) GoRepKind {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_outs_1185
-	if err := f5Valid_66(v_outs_1185); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_66(v_outs_1185); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_indices_1186
-	if err := f5Valid_39(v_indices_1186); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_39(v_indices_1186); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1187 GoRepKind
 	{
@@ -6586,7 +6884,7 @@ func f5Impl_common_arg_rep(f5Depth int, v_outs_1185 []FlatFoldOut, v_indices_118
 				} else {
 					_tmp_1193 = int32(-1)
 				}
-				_tmp_1192 = f5Impl_get_out(f5Depth, v_outs_1185, _tmp_1193)
+				_tmp_1192 = f5Checked_get_out(f5Depth, 0x1, v_outs_1185, _tmp_1193)
 				_tmp_1191 = _tmp_1192.Rep
 				var v_first_1195 GoRepKind = _tmp_1191
 				_ = v_first_1195
@@ -6637,7 +6935,7 @@ func f5Impl_common_arg_rep(f5Depth int, v_outs_1185 []FlatFoldOut, v_indices_118
 								} else {
 									_tmp_1208 = int32(-1)
 								}
-								_tmp_1207 = f5Impl_get_out(f5Depth, v_outs_1185, _tmp_1208)
+								_tmp_1207 = f5Checked_get_out(f5Depth, 0x1, v_outs_1185, _tmp_1208)
 								_tmp_1206 = _tmp_1207.Rep
 								var v_r_1210 GoRepKind = _tmp_1206
 								_ = v_r_1210
@@ -6683,15 +6981,23 @@ func fn_common_arg_rep(v_outs_1185 []FlatFoldOut, v_indices_1186 []int32) GoRepK
 }
 
 func f5Impl_all_args_pure(f5Depth int, v_outs_1217 []FlatFoldOut, v_indices_1218 []int32) bool {
+	return f5Checked_all_args_pure(f5Depth, 0, v_outs_1217, v_indices_1218)
+}
+
+func f5Checked_all_args_pure(f5Depth int, f5Checked uint64, v_outs_1217 []FlatFoldOut, v_indices_1218 []int32) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_outs_1217
-	if err := f5Valid_66(v_outs_1217); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_66(v_outs_1217); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_indices_1218
-	if err := f5Valid_39(v_indices_1218); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_39(v_indices_1218); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1219 bool
 	{
@@ -6740,7 +7046,7 @@ func f5Impl_all_args_pure(f5Depth int, v_outs_1217 []FlatFoldOut, v_indices_1218
 					} else {
 						_tmp_1233 = int32(-1)
 					}
-					_tmp_1232 = f5Impl_get_out(f5Depth, v_outs_1217, _tmp_1233)
+					_tmp_1232 = f5Checked_get_out(f5Depth, 0x1, v_outs_1217, _tmp_1233)
 					_tmp_1231 = _tmp_1232.IsPure
 					_tmp_1230 = !_tmp_1231
 					if _tmp_1230 {
@@ -6792,19 +7098,29 @@ func fn_empty_rep_16() []GoRepKind {
 }
 
 func f5Impl_overload_matches(f5Depth int, v_ov_reps_1241 []GoRepKind, v_item_args_1242 []int32, v_outs_1243 []FlatFoldOut) bool {
+	return f5Checked_overload_matches(f5Depth, 0, v_ov_reps_1241, v_item_args_1242, v_outs_1243)
+}
+
+func f5Checked_overload_matches(f5Depth int, f5Checked uint64, v_ov_reps_1241 []GoRepKind, v_item_args_1242 []int32, v_outs_1243 []FlatFoldOut) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_ov_reps_1241
-	if err := f5Valid_1244(v_ov_reps_1241); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_1244(v_ov_reps_1241); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_item_args_1242
-	if err := f5Valid_39(v_item_args_1242); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_39(v_item_args_1242); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_outs_1243
-	if err := f5Valid_66(v_outs_1243); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x4 == 0 {
+		if err := f5Valid_66(v_outs_1243); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1245 bool
 	{
@@ -6879,7 +7195,7 @@ func f5Impl_overload_matches(f5Depth int, v_ov_reps_1241 []GoRepKind, v_item_arg
 						} else {
 							_tmp_1264 = int32(-1)
 						}
-						_tmp_1263 = f5Impl_get_out(f5Depth, v_outs_1243, _tmp_1264)
+						_tmp_1263 = f5Checked_get_out(f5Depth, 0x1, v_outs_1243, _tmp_1264)
 						_tmp_1262 = _tmp_1263.Rep
 						var v_got_1266 GoRepKind = _tmp_1262
 						_ = v_got_1266
@@ -6920,15 +7236,23 @@ func fn_overload_matches(v_ov_reps_1241 []GoRepKind, v_item_args_1242 []int32, v
 }
 
 func f5Impl_match_call_ret_rep(f5Depth int, v_item_1272 FlatFoldItem, v_outs_1273 []FlatFoldOut) GoRepKind {
+	return f5Checked_match_call_ret_rep(f5Depth, 0, v_item_1272, v_outs_1273)
+}
+
+func f5Checked_match_call_ret_rep(f5Depth int, f5Checked uint64, v_item_1272 FlatFoldItem, v_outs_1273 []FlatFoldOut) GoRepKind {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_item_1272
-	if err := f5Valid_1274(v_item_1272); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_1274(v_item_1272); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_outs_1273
-	if err := f5Valid_66(v_outs_1273); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_66(v_outs_1273); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1279 GoRepKind
 	{
@@ -6999,7 +7323,7 @@ func f5Impl_match_call_ret_rep(f5Depth int, v_item_1272 FlatFoldItem, v_outs_127
 					var _tmp_1301 []int32
 					_ = _tmp_1301
 					_tmp_1301 = v_item_1272.Args
-					_tmp_1299 = f5Impl_overload_matches(f5Depth, _tmp_1300, _tmp_1301, v_outs_1273)
+					_tmp_1299 = f5Checked_overload_matches(f5Depth, 0x4, _tmp_1300, _tmp_1301, v_outs_1273)
 					if _tmp_1299 {
 						var _tmp_1302 GoRepKind
 						_ = _tmp_1302
@@ -7033,11 +7357,17 @@ func fn_match_call_ret_rep(v_item_1272 FlatFoldItem, v_outs_1273 []FlatFoldOut) 
 }
 
 func f5Impl_out_from_child(f5Depth int, v_outs_1306 []FlatFoldOut, v_idx_1307 int32, v_vk_1308 uint8) FlatFoldOut {
+	return f5Checked_out_from_child(f5Depth, 0, v_outs_1306, v_idx_1307, v_vk_1308)
+}
+
+func f5Checked_out_from_child(f5Depth int, f5Checked uint64, v_outs_1306 []FlatFoldOut, v_idx_1307 int32, v_vk_1308 uint8) FlatFoldOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_outs_1306
-	if err := f5Valid_66(v_outs_1306); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_66(v_outs_1306); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_idx_1307
 	_ = v_vk_1308
@@ -7045,7 +7375,7 @@ func f5Impl_out_from_child(f5Depth int, v_outs_1306 []FlatFoldOut, v_idx_1307 in
 	{
 		var _tmp_1310 FlatFoldOut
 		_ = _tmp_1310
-		_tmp_1310 = f5Impl_get_out(f5Depth, v_outs_1306, v_idx_1307)
+		_tmp_1310 = f5Checked_get_out(f5Depth, 0x1, v_outs_1306, v_idx_1307)
 		var v_c_1311 FlatFoldOut = _tmp_1310
 		_ = v_c_1311
 		var _tmp_1312 FlatFoldOut
@@ -7089,15 +7419,23 @@ func fn_out_from_child(v_outs_1306 []FlatFoldOut, v_idx_1307 int32, v_vk_1308 ui
 }
 
 func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []FlatFoldOut) FlatFoldOut {
+	return f5Checked_fold_bin_item(f5Depth, 0, v_item_1321, v_outs_1322)
+}
+
+func f5Checked_fold_bin_item(f5Depth int, f5Checked uint64, v_item_1321 FlatFoldItem, v_outs_1322 []FlatFoldOut) FlatFoldOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_item_1321
-	if err := f5Valid_1274(v_item_1321); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_1274(v_item_1321); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_outs_1322
-	if err := f5Valid_66(v_outs_1322); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_66(v_outs_1322); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1323 FlatFoldOut
 	{
@@ -7106,7 +7444,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 		var _tmp_1325 int32
 		_ = _tmp_1325
 		_tmp_1325 = v_item_1321.Left
-		_tmp_1324 = f5Impl_get_out(f5Depth, v_outs_1322, _tmp_1325)
+		_tmp_1324 = f5Checked_get_out(f5Depth, 0x1, v_outs_1322, _tmp_1325)
 		var v_lo_1326 FlatFoldOut = _tmp_1324
 		_ = v_lo_1326
 		var _tmp_1327 FlatFoldOut
@@ -7114,7 +7452,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 		var _tmp_1328 int32
 		_ = _tmp_1328
 		_tmp_1328 = v_item_1321.Right
-		_tmp_1327 = f5Impl_get_out(f5Depth, v_outs_1322, _tmp_1328)
+		_tmp_1327 = f5Checked_get_out(f5Depth, 0x1, v_outs_1322, _tmp_1328)
 		var v_ro_1329 FlatFoldOut = _tmp_1327
 		_ = v_ro_1329
 		var _tmp_1330 bool
@@ -7414,7 +7752,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 							var _tmp_1406 uint8
 							_ = _tmp_1406
 							_tmp_1406 = v_item_1321.Vkind
-							_f5Ret_1323 = f5Impl_out_from_child(f5Depth, v_outs_1322, _tmp_1405, _tmp_1406)
+							_f5Ret_1323 = f5Checked_out_from_child(f5Depth, 0x1, v_outs_1322, _tmp_1405, _tmp_1406)
 						} else {
 							var _tmp_1407 bool
 							_ = _tmp_1407
@@ -7430,7 +7768,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 								var _tmp_1409 uint8
 								_ = _tmp_1409
 								_tmp_1409 = v_item_1321.Vkind
-								_f5Ret_1323 = f5Impl_out_from_child(f5Depth, v_outs_1322, _tmp_1408, _tmp_1409)
+								_f5Ret_1323 = f5Checked_out_from_child(f5Depth, 0x1, v_outs_1322, _tmp_1408, _tmp_1409)
 							} else {
 								_f5Ret_1323 = v_base_out_1400
 							}
@@ -7454,7 +7792,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 							var _tmp_1412 uint8
 							_ = _tmp_1412
 							_tmp_1412 = v_item_1321.Vkind
-							_f5Ret_1323 = f5Impl_out_from_child(f5Depth, v_outs_1322, _tmp_1411, _tmp_1412)
+							_f5Ret_1323 = f5Checked_out_from_child(f5Depth, 0x1, v_outs_1322, _tmp_1411, _tmp_1412)
 						} else {
 							_f5Ret_1323 = v_base_out_1400
 						}
@@ -7480,7 +7818,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 							var _tmp_1416 uint8
 							_ = _tmp_1416
 							_tmp_1416 = v_item_1321.Vkind
-							_f5Ret_1323 = f5Impl_out_from_child(f5Depth, v_outs_1322, _tmp_1415, _tmp_1416)
+							_f5Ret_1323 = f5Checked_out_from_child(f5Depth, 0x1, v_outs_1322, _tmp_1415, _tmp_1416)
 						} else {
 							var _tmp_1417 bool
 							_ = _tmp_1417
@@ -7519,7 +7857,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 									var _tmp_1423 uint8
 									_ = _tmp_1423
 									_tmp_1423 = v_item_1321.Vkind
-									_f5Ret_1323 = f5Impl_out_from_child(f5Depth, v_outs_1322, _tmp_1422, _tmp_1423)
+									_f5Ret_1323 = f5Checked_out_from_child(f5Depth, 0x1, v_outs_1322, _tmp_1422, _tmp_1423)
 								} else {
 									var _tmp_1424 bool
 									_ = _tmp_1424
@@ -7565,7 +7903,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 							var _tmp_1429 uint8
 							_ = _tmp_1429
 							_tmp_1429 = v_item_1321.Vkind
-							_f5Ret_1323 = f5Impl_out_from_child(f5Depth, v_outs_1322, _tmp_1428, _tmp_1429)
+							_f5Ret_1323 = f5Checked_out_from_child(f5Depth, 0x1, v_outs_1322, _tmp_1428, _tmp_1429)
 						} else {
 							_f5Ret_1323 = v_base_out_1400
 						}
@@ -7611,7 +7949,7 @@ func f5Impl_fold_bin_item(f5Depth int, v_item_1321 FlatFoldItem, v_outs_1322 []F
 								var _tmp_1436 uint8
 								_ = _tmp_1436
 								_tmp_1436 = v_item_1321.Vkind
-								_f5Ret_1323 = f5Impl_out_from_child(f5Depth, v_outs_1322, _tmp_1435, _tmp_1436)
+								_f5Ret_1323 = f5Checked_out_from_child(f5Depth, 0x1, v_outs_1322, _tmp_1435, _tmp_1436)
 							} else {
 								var _tmp_1437 bool
 								_ = _tmp_1437
@@ -7653,15 +7991,23 @@ func fn_fold_bin_item(v_item_1321 FlatFoldItem, v_outs_1322 []FlatFoldOut) FlatF
 }
 
 func f5Impl_fold_minmax_item(f5Depth int, v_item_1440 FlatFoldItem, v_outs_1441 []FlatFoldOut) FlatFoldOut {
+	return f5Checked_fold_minmax_item(f5Depth, 0, v_item_1440, v_outs_1441)
+}
+
+func f5Checked_fold_minmax_item(f5Depth int, f5Checked uint64, v_item_1440 FlatFoldItem, v_outs_1441 []FlatFoldOut) FlatFoldOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_item_1440
-	if err := f5Valid_1274(v_item_1440); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_1274(v_item_1440); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_outs_1441
-	if err := f5Valid_66(v_outs_1441); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_66(v_outs_1441); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1442 FlatFoldOut
 	{
@@ -7717,7 +8063,7 @@ func f5Impl_fold_minmax_item(f5Depth int, v_item_1440 FlatFoldItem, v_outs_1441 
 					} else {
 						_tmp_1457 = int32(-1)
 					}
-					_tmp_1456 = f5Impl_get_out(f5Depth, v_outs_1441, _tmp_1457)
+					_tmp_1456 = f5Checked_get_out(f5Depth, 0x1, v_outs_1441, _tmp_1457)
 					var v_ao_1460 FlatFoldOut = _tmp_1456
 					_ = v_ao_1460
 					var _tmp_1461 bool
@@ -7787,7 +8133,7 @@ func f5Impl_fold_minmax_item(f5Depth int, v_item_1440 FlatFoldItem, v_outs_1441 
 				} else {
 					_tmp_1473 = int32(-1)
 				}
-				_tmp_1472 = f5Impl_get_out(f5Depth, v_outs_1441, _tmp_1473)
+				_tmp_1472 = f5Checked_get_out(f5Depth, 0x1, v_outs_1441, _tmp_1473)
 				_tmp_1471 = _tmp_1472.Lit
 				_tmp_1470 = _tmp_1471.NumVal
 				var v_init_v_1476 uint64 = _tmp_1470
@@ -7839,7 +8185,7 @@ func f5Impl_fold_minmax_item(f5Depth int, v_item_1440 FlatFoldItem, v_outs_1441 
 							} else {
 								_tmp_1490 = int32(-1)
 							}
-							_tmp_1489 = f5Impl_get_out(f5Depth, v_outs_1441, _tmp_1490)
+							_tmp_1489 = f5Checked_get_out(f5Depth, 0x1, v_outs_1441, _tmp_1490)
 							_tmp_1488 = _tmp_1489.Lit
 							_tmp_1487 = _tmp_1488.NumVal
 							var v_v_1493 uint64 = _tmp_1487
@@ -7963,7 +8309,7 @@ func f5Impl_fold_minmax_item(f5Depth int, v_item_1440 FlatFoldItem, v_outs_1441 
 							} else {
 								_tmp_1521 = int32(-1)
 							}
-							_tmp_1520 = f5Impl_get_out(f5Depth, v_outs_1441, _tmp_1521)
+							_tmp_1520 = f5Checked_get_out(f5Depth, 0x1, v_outs_1441, _tmp_1521)
 							var v_ao_1524 FlatFoldOut = _tmp_1520
 							_ = v_ao_1524
 							var _tmp_1525 bool
@@ -8027,15 +8373,23 @@ func fn_fold_minmax_item(v_item_1440 FlatFoldItem, v_outs_1441 []FlatFoldOut) Fl
 }
 
 func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 []FlatFoldOut) FlatFoldOut {
+	return f5Checked_fold_prefer_item(f5Depth, 0, v_item_1536, v_outs_1537)
+}
+
+func f5Checked_fold_prefer_item(f5Depth int, f5Checked uint64, v_item_1536 FlatFoldItem, v_outs_1537 []FlatFoldOut) FlatFoldOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_item_1536
-	if err := f5Valid_1274(v_item_1536); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_1274(v_item_1536); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_outs_1537
-	if err := f5Valid_66(v_outs_1537); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_66(v_outs_1537); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1538 FlatFoldOut
 	var _tmp_1539 bool
@@ -8048,7 +8402,7 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 			var _tmp_1541 int32
 			_ = _tmp_1541
 			_tmp_1541 = v_item_1536.PreferCond
-			_tmp_1540 = f5Impl_get_out(f5Depth, v_outs_1537, _tmp_1541)
+			_tmp_1540 = f5Checked_get_out(f5Depth, 0x1, v_outs_1537, _tmp_1541)
 			var v_co_1542 FlatFoldOut = _tmp_1540
 			_ = v_co_1542
 			var _tmp_1543 int32
@@ -8091,12 +8445,12 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 			_ = v_a1_idx_1550
 			var _tmp_1551 FlatFoldOut
 			_ = _tmp_1551
-			_tmp_1551 = f5Impl_get_out(f5Depth, v_outs_1537, v_a0_idx_1546)
+			_tmp_1551 = f5Checked_get_out(f5Depth, 0x1, v_outs_1537, v_a0_idx_1546)
 			var v_a0_1552 FlatFoldOut = _tmp_1551
 			_ = v_a0_1552
 			var _tmp_1553 FlatFoldOut
 			_ = _tmp_1553
-			_tmp_1553 = f5Impl_get_out(f5Depth, v_outs_1537, v_a1_idx_1550)
+			_tmp_1553 = f5Checked_get_out(f5Depth, 0x1, v_outs_1537, v_a1_idx_1550)
 			var v_a1_1554 FlatFoldOut = _tmp_1553
 			_ = v_a1_1554
 			var _tmp_1555 bool
@@ -8122,7 +8476,7 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 						{
 							var _tmp_1561 FlatFoldOut
 							_ = _tmp_1561
-							_tmp_1561 = f5Impl_get_out(f5Depth, v_outs_1537, v_a1_idx_1550)
+							_tmp_1561 = f5Checked_get_out(f5Depth, 0x1, v_outs_1537, v_a1_idx_1550)
 							var v_ko_1562 FlatFoldOut = _tmp_1561
 							_ = v_ko_1562
 							var _tmp_1563 FlatFoldOut
@@ -8182,7 +8536,7 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 									_ = v_pick_1576
 									var _tmp_1577 FlatFoldOut
 									_ = _tmp_1577
-									_tmp_1577 = f5Impl_get_out(f5Depth, v_outs_1537, v_pick_1576)
+									_tmp_1577 = f5Checked_get_out(f5Depth, 0x1, v_outs_1537, v_pick_1576)
 									var v_ko_1578 FlatFoldOut = _tmp_1577
 									_ = v_ko_1578
 									var _tmp_1579 FlatFoldOut
@@ -8228,7 +8582,7 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 									_ = v_pair_seq_1589
 									var _tmp_1590 GoRepKind
 									_ = _tmp_1590
-									_tmp_1590 = f5Impl_common_arg_rep(f5Depth, v_outs_1537, v_pair_seq_1589)
+									_tmp_1590 = f5Checked_common_arg_rep(f5Depth, 0x1, v_outs_1537, v_pair_seq_1589)
 									var v_rep_1591 GoRepKind = _tmp_1590
 									_ = v_rep_1591
 									var _tmp_1592 FlatFoldOut
@@ -8277,7 +8631,7 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 					_ = v_pair_seq_1601
 					var _tmp_1602 GoRepKind
 					_ = _tmp_1602
-					_tmp_1602 = f5Impl_common_arg_rep(f5Depth, v_outs_1537, v_pair_seq_1601)
+					_tmp_1602 = f5Checked_common_arg_rep(f5Depth, 0x1, v_outs_1537, v_pair_seq_1601)
 					var v_rep_1603 GoRepKind = _tmp_1602
 					_ = v_rep_1603
 					var _tmp_1604 FlatFoldOut
@@ -8375,7 +8729,7 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 						_ = v_a_idx_1629
 						var _tmp_1630 FlatFoldOut
 						_ = _tmp_1630
-						_tmp_1630 = f5Impl_get_out(f5Depth, v_outs_1537, v_a_idx_1629)
+						_tmp_1630 = f5Checked_get_out(f5Depth, 0x1, v_outs_1537, v_a_idx_1629)
 						var v_ao_1631 FlatFoldOut = _tmp_1630
 						_ = v_ao_1631
 						var _tmp_1632 KnownBoolResult
@@ -8534,7 +8888,7 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 						_ = v_pick_1670
 						var _tmp_1671 FlatFoldOut
 						_ = _tmp_1671
-						_tmp_1671 = f5Impl_get_out(f5Depth, v_outs_1537, v_pick_1670)
+						_tmp_1671 = f5Checked_get_out(f5Depth, 0x1, v_outs_1537, v_pick_1670)
 						var v_ko_1672 FlatFoldOut = _tmp_1671
 						_ = v_ko_1672
 						var _tmp_1673 FlatFoldOut
@@ -8569,12 +8923,12 @@ func f5Impl_fold_prefer_item(f5Depth int, v_item_1536 FlatFoldItem, v_outs_1537 
 					{
 						var _tmp_1680 GoRepKind
 						_ = _tmp_1680
-						_tmp_1680 = f5Impl_common_arg_rep(f5Depth, v_outs_1537, v_kept_1650)
+						_tmp_1680 = f5Checked_common_arg_rep(f5Depth, 0x1, v_outs_1537, v_kept_1650)
 						var v_rep_1681 GoRepKind = _tmp_1680
 						_ = v_rep_1681
 						var _tmp_1682 bool
 						_ = _tmp_1682
-						_tmp_1682 = f5Impl_all_args_pure(f5Depth, v_outs_1537, v_kept_1650)
+						_tmp_1682 = f5Checked_all_args_pure(f5Depth, 0x1, v_outs_1537, v_kept_1650)
 						var v_pure_ok_1683 bool = _tmp_1682
 						_ = v_pure_ok_1683
 						var _tmp_1684 FlatFoldOut
@@ -8736,15 +9090,23 @@ func fn_lex_kind_compat(v_ck_1703 FlatLit, v_best_1704 FlatLit) bool {
 }
 
 func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 []FlatFoldOut) FlatFoldOut {
+	return f5Checked_fold_bestof_item(f5Depth, 0, v_item_1711, v_outs_1712)
+}
+
+func f5Checked_fold_bestof_item(f5Depth int, f5Checked uint64, v_item_1711 FlatFoldItem, v_outs_1712 []FlatFoldOut) FlatFoldOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_item_1711
-	if err := f5Valid_1274(v_item_1711); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_1274(v_item_1711); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_outs_1712
-	if err := f5Valid_66(v_outs_1712); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_66(v_outs_1712); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1713 FlatFoldOut
 	{
@@ -8761,7 +9123,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 		var _tmp_1718 []int32
 		_ = _tmp_1718
 		_tmp_1718 = v_item_1711.Args
-		_tmp_1717 = f5Impl_common_arg_rep(f5Depth, v_outs_1712, _tmp_1718)
+		_tmp_1717 = f5Checked_common_arg_rep(f5Depth, 0x1, v_outs_1712, _tmp_1718)
 		var v_rep_1719 GoRepKind = _tmp_1717
 		_ = v_rep_1719
 		var _tmp_1720 bool
@@ -8822,7 +9184,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 						} else {
 							_tmp_1734 = int32(-1)
 						}
-						_tmp_1733 = f5Impl_get_out(f5Depth, v_outs_1712, _tmp_1734)
+						_tmp_1733 = f5Checked_get_out(f5Depth, 0x1, v_outs_1712, _tmp_1734)
 						var v_co_1737 FlatFoldOut = _tmp_1733
 						_ = v_co_1737
 						var _tmp_1738 FlatFoldOut
@@ -8844,7 +9206,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 						} else {
 							_tmp_1739 = int32(-1)
 						}
-						_tmp_1738 = f5Impl_get_out(f5Depth, v_outs_1712, _tmp_1739)
+						_tmp_1738 = f5Checked_get_out(f5Depth, 0x1, v_outs_1712, _tmp_1739)
 						var v_so_1742 FlatFoldOut = _tmp_1738
 						_ = v_so_1742
 						var _tmp_1743 bool
@@ -8995,7 +9357,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 				} else {
 					_tmp_1774 = int32(-1)
 				}
-				_tmp_1773 = f5Impl_get_out(f5Depth, v_outs_1712, _tmp_1774)
+				_tmp_1773 = f5Checked_get_out(f5Depth, 0x1, v_outs_1712, _tmp_1774)
 				_tmp_1772 = _tmp_1773.Lit
 				var v_c0_1777 FlatLit = _tmp_1772
 				_ = v_c0_1777
@@ -9022,7 +9384,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 				} else {
 					_tmp_1781 = int32(-1)
 				}
-				_tmp_1780 = f5Impl_get_out(f5Depth, v_outs_1712, _tmp_1781)
+				_tmp_1780 = f5Checked_get_out(f5Depth, 0x1, v_outs_1712, _tmp_1781)
 				_tmp_1779 = _tmp_1780.Lit
 				_tmp_1778 = _tmp_1779.NumVal
 				var v_s0_1784 uint64 = _tmp_1778
@@ -9134,7 +9496,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 								} else {
 									_tmp_1811 = int32(-1)
 								}
-								_tmp_1810 = f5Impl_get_out(f5Depth, v_outs_1712, _tmp_1811)
+								_tmp_1810 = f5Checked_get_out(f5Depth, 0x1, v_outs_1712, _tmp_1811)
 								_tmp_1809 = _tmp_1810.Lit
 								var v_ck_1814 FlatLit = _tmp_1809
 								_ = v_ck_1814
@@ -9161,7 +9523,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 								} else {
 									_tmp_1818 = int32(-1)
 								}
-								_tmp_1817 = f5Impl_get_out(f5Depth, v_outs_1712, _tmp_1818)
+								_tmp_1817 = f5Checked_get_out(f5Depth, 0x1, v_outs_1712, _tmp_1818)
 								_tmp_1816 = _tmp_1817.Lit
 								_tmp_1815 = _tmp_1816.NumVal
 								var v_sk_1821 uint64 = _tmp_1815
@@ -9340,7 +9702,7 @@ func f5Impl_fold_bestof_item(f5Depth int, v_item_1711 FlatFoldItem, v_outs_1712 
 						_ = v_pick_1865
 						var _tmp_1866 FlatFoldOut
 						_ = _tmp_1866
-						_tmp_1866 = f5Impl_get_out(f5Depth, v_outs_1712, v_pick_1865)
+						_tmp_1866 = f5Checked_get_out(f5Depth, 0x1, v_outs_1712, v_pick_1865)
 						var v_ko_1867 FlatFoldOut = _tmp_1866
 						_ = v_ko_1867
 						var _tmp_1868 FlatFoldOut
@@ -9391,15 +9753,23 @@ func fn_fold_bestof_item(v_item_1711 FlatFoldItem, v_outs_1712 []FlatFoldOut) Fl
 }
 
 func f5Impl_fold_cond_cmp_item(f5Depth int, v_item_1877 FlatFoldItem, v_outs_1878 []FlatFoldOut) FlatFoldOut {
+	return f5Checked_fold_cond_cmp_item(f5Depth, 0, v_item_1877, v_outs_1878)
+}
+
+func f5Checked_fold_cond_cmp_item(f5Depth int, f5Checked uint64, v_item_1877 FlatFoldItem, v_outs_1878 []FlatFoldOut) FlatFoldOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_item_1877
-	if err := f5Valid_1274(v_item_1877); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_1274(v_item_1877); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_outs_1878
-	if err := f5Valid_66(v_outs_1878); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_66(v_outs_1878); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_1879 FlatFoldOut
 	{
@@ -9408,7 +9778,7 @@ func f5Impl_fold_cond_cmp_item(f5Depth int, v_item_1877 FlatFoldItem, v_outs_187
 		var _tmp_1881 int32
 		_ = _tmp_1881
 		_tmp_1881 = v_item_1877.Left
-		_tmp_1880 = f5Impl_get_out(f5Depth, v_outs_1878, _tmp_1881)
+		_tmp_1880 = f5Checked_get_out(f5Depth, 0x1, v_outs_1878, _tmp_1881)
 		var v_lo_1882 FlatFoldOut = _tmp_1880
 		_ = v_lo_1882
 		var _tmp_1883 FlatFoldOut
@@ -9416,7 +9786,7 @@ func f5Impl_fold_cond_cmp_item(f5Depth int, v_item_1877 FlatFoldItem, v_outs_187
 		var _tmp_1884 int32
 		_ = _tmp_1884
 		_tmp_1884 = v_item_1877.Right
-		_tmp_1883 = f5Impl_get_out(f5Depth, v_outs_1878, _tmp_1884)
+		_tmp_1883 = f5Checked_get_out(f5Depth, 0x1, v_outs_1878, _tmp_1884)
 		var v_ro_1885 FlatFoldOut = _tmp_1883
 		_ = v_ro_1885
 		var _tmp_1886 bool
@@ -10072,13 +10442,13 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 	if !_matched_2012 {
 		if _scrut_2011.Tag == "ItemBin" {
 			_matched_2012 = true
-			_f5Ret_2009 = f5Impl_fold_bin_item(f5Depth, v_item_2007, v_outs_2008)
+			_f5Ret_2009 = f5Checked_fold_bin_item(f5Depth, 0x3, v_item_2007, v_outs_2008)
 		}
 	}
 	if !_matched_2012 {
 		if _scrut_2011.Tag == "ItemMinMax" {
 			_matched_2012 = true
-			_f5Ret_2009 = f5Impl_fold_minmax_item(f5Depth, v_item_2007, v_outs_2008)
+			_f5Ret_2009 = f5Checked_fold_minmax_item(f5Depth, 0x3, v_item_2007, v_outs_2008)
 		}
 	}
 	if !_matched_2012 {
@@ -10090,7 +10460,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2035 int32
 				_ = _tmp_2035
 				_tmp_2035 = v_item_2007.Left
-				_tmp_2034 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2035)
+				_tmp_2034 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2035)
 				var v_lo_2036 FlatFoldOut = _tmp_2034
 				_ = v_lo_2036
 				var _tmp_2037 bool
@@ -10171,7 +10541,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2055 int32
 				_ = _tmp_2055
 				_tmp_2055 = v_item_2007.Left
-				_tmp_2054 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2055)
+				_tmp_2054 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2055)
 				var v_lo_2056 FlatFoldOut = _tmp_2054
 				_ = v_lo_2056
 				var _tmp_2057 bool
@@ -10252,7 +10622,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2075 int32
 				_ = _tmp_2075
 				_tmp_2075 = v_item_2007.Left
-				_tmp_2074 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2075)
+				_tmp_2074 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2075)
 				var v_lo_2076 FlatFoldOut = _tmp_2074
 				_ = v_lo_2076
 				var _tmp_2077 bool
@@ -10333,7 +10703,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2095 int32
 				_ = _tmp_2095
 				_tmp_2095 = v_item_2007.Left
-				_tmp_2094 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2095)
+				_tmp_2094 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2095)
 				var v_lo_2096 FlatFoldOut = _tmp_2094
 				_ = v_lo_2096
 				var _tmp_2097 bool
@@ -10414,7 +10784,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2115 int32
 				_ = _tmp_2115
 				_tmp_2115 = v_item_2007.Left
-				_tmp_2114 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2115)
+				_tmp_2114 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2115)
 				var v_lo_2116 FlatFoldOut = _tmp_2114
 				_ = v_lo_2116
 				var _tmp_2117 bool
@@ -10506,13 +10876,13 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 	if !_matched_2012 {
 		if _scrut_2011.Tag == "ItemPrefer" {
 			_matched_2012 = true
-			_f5Ret_2009 = f5Impl_fold_prefer_item(f5Depth, v_item_2007, v_outs_2008)
+			_f5Ret_2009 = f5Checked_fold_prefer_item(f5Depth, 0x3, v_item_2007, v_outs_2008)
 		}
 	}
 	if !_matched_2012 {
 		if _scrut_2011.Tag == "ItemBestOf" {
 			_matched_2012 = true
-			_f5Ret_2009 = f5Impl_fold_bestof_item(f5Depth, v_item_2007, v_outs_2008)
+			_f5Ret_2009 = f5Checked_fold_bestof_item(f5Depth, 0x3, v_item_2007, v_outs_2008)
 		}
 	}
 	if !_matched_2012 {
@@ -10521,7 +10891,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 			{
 				var _tmp_2137 GoRepKind
 				_ = _tmp_2137
-				_tmp_2137 = f5Impl_match_call_ret_rep(f5Depth, v_item_2007, v_outs_2008)
+				_tmp_2137 = f5Checked_match_call_ret_rep(f5Depth, 0x3, v_item_2007, v_outs_2008)
 				var v_r_2138 GoRepKind = _tmp_2137
 				_ = v_r_2138
 				var _tmp_2139 FlatFoldOut
@@ -10549,7 +10919,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2144 int32
 				_ = _tmp_2144
 				_tmp_2144 = v_item_2007.Left
-				_tmp_2143 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2144)
+				_tmp_2143 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2144)
 				var v_lo_2145 FlatFoldOut = _tmp_2143
 				_ = v_lo_2145
 				var _tmp_2146 KnownBoolResult
@@ -10635,7 +11005,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 	if !_matched_2012 {
 		if _scrut_2011.Tag == "ItemCondCmp" {
 			_matched_2012 = true
-			_f5Ret_2009 = f5Impl_fold_cond_cmp_item(f5Depth, v_item_2007, v_outs_2008)
+			_f5Ret_2009 = f5Checked_fold_cond_cmp_item(f5Depth, 0x3, v_item_2007, v_outs_2008)
 		}
 	}
 	if !_matched_2012 {
@@ -10647,7 +11017,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2167 int32
 				_ = _tmp_2167
 				_tmp_2167 = v_item_2007.Left
-				_tmp_2166 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2167)
+				_tmp_2166 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2167)
 				var v_fl_2168 FlatFoldOut = _tmp_2166
 				_ = v_fl_2168
 				var _tmp_2169 FlatFoldOut
@@ -10655,7 +11025,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2170 int32
 				_ = _tmp_2170
 				_tmp_2170 = v_item_2007.Lo
-				_tmp_2169 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2170)
+				_tmp_2169 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2170)
 				var v_flo_2171 FlatFoldOut = _tmp_2169
 				_ = v_flo_2171
 				var _tmp_2172 FlatFoldOut
@@ -10663,7 +11033,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2173 int32
 				_ = _tmp_2173
 				_tmp_2173 = v_item_2007.Hi
-				_tmp_2172 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2173)
+				_tmp_2172 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2173)
 				var v_fhi_2174 FlatFoldOut = _tmp_2172
 				_ = v_fhi_2174
 				var _tmp_2175 bool
@@ -10789,7 +11159,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2202 int32
 				_ = _tmp_2202
 				_tmp_2202 = v_item_2007.Left
-				_tmp_2201 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2202)
+				_tmp_2201 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2202)
 				var v_fl_2203 FlatFoldOut = _tmp_2201
 				_ = v_fl_2203
 				var _tmp_2204 FlatFoldOut
@@ -10840,7 +11210,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2213 int32
 				_ = _tmp_2213
 				_tmp_2213 = v_item_2007.A
-				_tmp_2212 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2213)
+				_tmp_2212 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2213)
 				var v_ao_2214 FlatFoldOut = _tmp_2212
 				_ = v_ao_2214
 				var _tmp_2215 bool
@@ -10887,7 +11257,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2225 int32
 				_ = _tmp_2225
 				_tmp_2225 = v_item_2007.A
-				_tmp_2224 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2225)
+				_tmp_2224 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2225)
 				var v_ao_2226 FlatFoldOut = _tmp_2224
 				_ = v_ao_2226
 				var _tmp_2227 FlatFoldOut
@@ -10895,7 +11265,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2228 int32
 				_ = _tmp_2228
 				_tmp_2228 = v_item_2007.B
-				_tmp_2227 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2228)
+				_tmp_2227 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2228)
 				var v_bo_2229 FlatFoldOut = _tmp_2227
 				_ = v_bo_2229
 				var _tmp_2230 bool
@@ -11011,7 +11381,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2256 int32
 				_ = _tmp_2256
 				_tmp_2256 = v_item_2007.A
-				_tmp_2255 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2256)
+				_tmp_2255 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2256)
 				var v_ao_2257 FlatFoldOut = _tmp_2255
 				_ = v_ao_2257
 				var _tmp_2258 FlatFoldOut
@@ -11019,7 +11389,7 @@ func f5Impl_fold_one_item(f5Depth int, v_item_2007 FlatFoldItem, v_outs_2008 []F
 				var _tmp_2259 int32
 				_ = _tmp_2259
 				_tmp_2259 = v_item_2007.B
-				_tmp_2258 = f5Impl_get_out(f5Depth, v_outs_2008, _tmp_2259)
+				_tmp_2258 = f5Checked_get_out(f5Depth, 0x1, v_outs_2008, _tmp_2259)
 				var v_bo_2260 FlatFoldOut = _tmp_2258
 				_ = v_bo_2260
 				var _tmp_2261 bool
@@ -12555,239 +12925,4 @@ func TrySpecFoldProp(v_x_2586 int64) (ret bool, err error) {
 		}
 	}()
 	return SpecFoldProp(v_x_2586), nil
-}
-
-func f5ImplUnique_append_u16_16(f5Depth int, v_xs_2606 []uint16, v_v_2607 uint16) []uint16 {
-	f5Depth = f5AssertDepth(f5Depth)
-	_ = f5Depth
-	_ = v_xs_2606
-	if err := f5Valid_3(v_xs_2606); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
-	}
-	_ = v_v_2607
-	var _f5Ret_2608 []uint16
-	{
-		var _tmp_2609 F5Result[[]uint16, F5Unit]
-		_ = _tmp_2609
-		if uint64(len(v_xs_2606)) >= uint64(16) {
-			_tmp_2609 = F5Result[[]uint16, F5Unit]{Ok: false, Err: F5Unit{}}
-		} else {
-			_tmp_2609 = F5Result[[]uint16, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2606, v_v_2607)}
-		}
-		var v_res_2610 F5Result[[]uint16, F5Unit] = _tmp_2609
-		_ = v_res_2610
-		_scrut_2611 := v_res_2610
-		_ = _scrut_2611
-		_matched_2612 := false
-		if !_matched_2612 {
-			if _scrut_2611.Ok {
-				_okV_2613 := _scrut_2611.Val
-				_ = _okV_2613
-				var v_next_2614 []uint16 = _okV_2613
-				_ = v_next_2614
-				_matched_2612 = true
-				_f5Ret_2608 = v_next_2614
-			}
-		}
-		if !_matched_2612 {
-			if !_scrut_2611.Ok {
-				_errV_2615 := _scrut_2611.Err
-				_ = _errV_2615
-				_matched_2612 = true
-				_f5Ret_2608 = v_xs_2606
-			}
-		}
-		if !_matched_2612 {
-			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
-		}
-	}
-	return _f5Ret_2608
-}
-
-func f5ImplUnique_append_u16_large(f5Depth int, v_xs_2616 []uint16, v_v_2617 uint16) []uint16 {
-	f5Depth = f5AssertDepth(f5Depth)
-	_ = f5Depth
-	_ = v_xs_2616
-	if err := f5Valid_15(v_xs_2616); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
-	}
-	_ = v_v_2617
-	var _f5Ret_2618 []uint16
-	{
-		var _tmp_2619 F5Result[[]uint16, F5Unit]
-		_ = _tmp_2619
-		if uint64(len(v_xs_2616)) >= uint64(131072) {
-			_tmp_2619 = F5Result[[]uint16, F5Unit]{Ok: false, Err: F5Unit{}}
-		} else {
-			_tmp_2619 = F5Result[[]uint16, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2616, v_v_2617)}
-		}
-		var v_res_2620 F5Result[[]uint16, F5Unit] = _tmp_2619
-		_ = v_res_2620
-		_scrut_2621 := v_res_2620
-		_ = _scrut_2621
-		_matched_2622 := false
-		if !_matched_2622 {
-			if _scrut_2621.Ok {
-				_okV_2623 := _scrut_2621.Val
-				_ = _okV_2623
-				var v_next_2624 []uint16 = _okV_2623
-				_ = v_next_2624
-				_matched_2622 = true
-				_f5Ret_2618 = v_next_2624
-			}
-		}
-		if !_matched_2622 {
-			if !_scrut_2621.Ok {
-				_errV_2625 := _scrut_2621.Err
-				_ = _errV_2625
-				_matched_2622 = true
-				_f5Ret_2618 = v_xs_2616
-			}
-		}
-		if !_matched_2622 {
-			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
-		}
-	}
-	return _f5Ret_2618
-}
-
-func f5ImplUnique_append_u8_large(f5Depth int, v_xs_2626 []uint8, v_v_2627 uint8) []uint8 {
-	f5Depth = f5AssertDepth(f5Depth)
-	_ = f5Depth
-	_ = v_xs_2626
-	if err := f5Valid_27(v_xs_2626); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
-	}
-	_ = v_v_2627
-	var _f5Ret_2628 []uint8
-	{
-		var _tmp_2629 F5Result[[]uint8, F5Unit]
-		_ = _tmp_2629
-		if uint64(len(v_xs_2626)) >= uint64(65536) {
-			_tmp_2629 = F5Result[[]uint8, F5Unit]{Ok: false, Err: F5Unit{}}
-		} else {
-			_tmp_2629 = F5Result[[]uint8, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2626, v_v_2627)}
-		}
-		var v_res_2630 F5Result[[]uint8, F5Unit] = _tmp_2629
-		_ = v_res_2630
-		_scrut_2631 := v_res_2630
-		_ = _scrut_2631
-		_matched_2632 := false
-		if !_matched_2632 {
-			if _scrut_2631.Ok {
-				_okV_2633 := _scrut_2631.Val
-				_ = _okV_2633
-				var v_next_2634 []uint8 = _okV_2633
-				_ = v_next_2634
-				_matched_2632 = true
-				_f5Ret_2628 = v_next_2634
-			}
-		}
-		if !_matched_2632 {
-			if !_scrut_2631.Ok {
-				_errV_2635 := _scrut_2631.Err
-				_ = _errV_2635
-				_matched_2632 = true
-				_f5Ret_2628 = v_xs_2626
-			}
-		}
-		if !_matched_2632 {
-			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
-		}
-	}
-	return _f5Ret_2628
-}
-
-func f5ImplUnique_append_i32_64(f5Depth int, v_xs_2636 []int32, v_v_2637 int32) []int32 {
-	f5Depth = f5AssertDepth(f5Depth)
-	_ = f5Depth
-	_ = v_xs_2636
-	if err := f5Valid_39(v_xs_2636); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
-	}
-	_ = v_v_2637
-	var _f5Ret_2638 []int32
-	{
-		var _tmp_2639 F5Result[[]int32, F5Unit]
-		_ = _tmp_2639
-		if uint64(len(v_xs_2636)) >= uint64(64) {
-			_tmp_2639 = F5Result[[]int32, F5Unit]{Ok: false, Err: F5Unit{}}
-		} else {
-			_tmp_2639 = F5Result[[]int32, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2636, v_v_2637)}
-		}
-		var v_res_2640 F5Result[[]int32, F5Unit] = _tmp_2639
-		_ = v_res_2640
-		_scrut_2641 := v_res_2640
-		_ = _scrut_2641
-		_matched_2642 := false
-		if !_matched_2642 {
-			if _scrut_2641.Ok {
-				_okV_2643 := _scrut_2641.Val
-				_ = _okV_2643
-				var v_next_2644 []int32 = _okV_2643
-				_ = v_next_2644
-				_matched_2642 = true
-				_f5Ret_2638 = v_next_2644
-			}
-		}
-		if !_matched_2642 {
-			if !_scrut_2641.Ok {
-				_errV_2645 := _scrut_2641.Err
-				_ = _errV_2645
-				_matched_2642 = true
-				_f5Ret_2638 = v_xs_2636
-			}
-		}
-		if !_matched_2642 {
-			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
-		}
-	}
-	return _f5Ret_2638
-}
-
-func f5ImplUnique_append_u8_8k(f5Depth int, v_xs_2646 []uint8, v_v_2647 uint8) []uint8 {
-	f5Depth = f5AssertDepth(f5Depth)
-	_ = f5Depth
-	_ = v_xs_2646
-	if err := f5Valid_54(v_xs_2646); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
-	}
-	_ = v_v_2647
-	var _f5Ret_2648 []uint8
-	{
-		var _tmp_2649 F5Result[[]uint8, F5Unit]
-		_ = _tmp_2649
-		if uint64(len(v_xs_2646)) >= uint64(8192) {
-			_tmp_2649 = F5Result[[]uint8, F5Unit]{Ok: false, Err: F5Unit{}}
-		} else {
-			_tmp_2649 = F5Result[[]uint8, F5Unit]{Ok: true, Val: f5SeqAppendUnique(v_xs_2646, v_v_2647)}
-		}
-		var v_res_2650 F5Result[[]uint8, F5Unit] = _tmp_2649
-		_ = v_res_2650
-		_scrut_2651 := v_res_2650
-		_ = _scrut_2651
-		_matched_2652 := false
-		if !_matched_2652 {
-			if _scrut_2651.Ok {
-				_okV_2653 := _scrut_2651.Val
-				_ = _okV_2653
-				var v_next_2654 []uint8 = _okV_2653
-				_ = v_next_2654
-				_matched_2652 = true
-				_f5Ret_2648 = v_next_2654
-			}
-		}
-		if !_matched_2652 {
-			if !_scrut_2651.Ok {
-				_errV_2655 := _scrut_2651.Err
-				_ = _errV_2655
-				_matched_2652 = true
-				_f5Ret_2648 = v_xs_2646
-			}
-		}
-		if !_matched_2652 {
-			panic(F5TrapError{Code: "F5-COVER", Message: "non-exhaustive match"})
-		}
-	}
-	return _f5Ret_2648
 }
