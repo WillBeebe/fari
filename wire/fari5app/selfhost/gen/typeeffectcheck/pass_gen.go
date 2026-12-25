@@ -34,11 +34,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 64
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -1694,16 +1697,24 @@ func TryEffCode(v_e_10 EffKind) (ret uint8, err error) {
 }
 
 func f5Impl_check_binary_types(f5Depth int, v_op_group_15 uint8, v_lhs_16 TypeTag, v_rhs_17 TypeTag) CheckVerdict {
+	return f5Checked_check_binary_types(f5Depth, 0, v_op_group_15, v_lhs_16, v_rhs_17)
+}
+
+func f5Checked_check_binary_types(f5Depth int, f5Checked uint64, v_op_group_15 uint8, v_lhs_16 TypeTag, v_rhs_17 TypeTag) CheckVerdict {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_op_group_15
 	_ = v_lhs_16
-	if err := f5Valid_2(v_lhs_16); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_2(v_lhs_16); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_rhs_17
-	if err := f5Valid_2(v_rhs_17); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x4 == 0 {
+		if err := f5Valid_2(v_rhs_17); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_18 CheckVerdict
 	var _tmp_19 bool
@@ -4275,7 +4286,7 @@ func f5Impl_check_ir_binary_op(f5Depth int, v_bin_op_593 string, v_lhs_594 TypeT
 				if _tmp_615 {
 					var _tmp_616 CheckVerdict
 					_ = _tmp_616
-					_tmp_616 = f5Impl_check_binary_types(f5Depth, uint8(0), v_lhs_594, v_rhs_595)
+					_tmp_616 = f5Checked_check_binary_types(f5Depth, 0x6, uint8(0), v_lhs_594, v_rhs_595)
 					_f5Ret_597 = BinaryRuleResult{Applicable: true, Verdict: _tmp_616}
 				} else {
 					var _tmp_617 CheckVerdict
@@ -4355,7 +4366,7 @@ func f5Impl_check_ir_binary_op(f5Depth int, v_bin_op_593 string, v_lhs_594 TypeT
 					_ = v_eff_rhs_630
 					var _tmp_631 CheckVerdict
 					_ = _tmp_631
-					_tmp_631 = f5Impl_check_binary_types(f5Depth, uint8(0), v_lhs_594, v_eff_rhs_630)
+					_tmp_631 = f5Checked_check_binary_types(f5Depth, 0x2, uint8(0), v_lhs_594, v_eff_rhs_630)
 					_f5Ret_597 = BinaryRuleResult{Applicable: true, Verdict: _tmp_631}
 				}
 			} else {
@@ -4372,7 +4383,7 @@ func f5Impl_check_ir_binary_op(f5Depth int, v_bin_op_593 string, v_lhs_594 TypeT
 				if _tmp_632 {
 					var _tmp_634 CheckVerdict
 					_ = _tmp_634
-					_tmp_634 = f5Impl_check_binary_types(f5Depth, uint8(1), v_lhs_594, v_rhs_595)
+					_tmp_634 = f5Checked_check_binary_types(f5Depth, 0x6, uint8(1), v_lhs_594, v_rhs_595)
 					_f5Ret_597 = BinaryRuleResult{Applicable: true, Verdict: _tmp_634}
 				} else {
 					var _tmp_635 bool
@@ -4416,7 +4427,7 @@ func f5Impl_check_ir_binary_op(f5Depth int, v_bin_op_593 string, v_lhs_594 TypeT
 					if _tmp_635 {
 						var _tmp_641 CheckVerdict
 						_ = _tmp_641
-						_tmp_641 = f5Impl_check_binary_types(f5Depth, uint8(2), v_lhs_594, v_rhs_595)
+						_tmp_641 = f5Checked_check_binary_types(f5Depth, 0x6, uint8(2), v_lhs_594, v_rhs_595)
 						_f5Ret_597 = BinaryRuleResult{Applicable: true, Verdict: _tmp_641}
 					} else {
 						var _tmp_642 CheckVerdict

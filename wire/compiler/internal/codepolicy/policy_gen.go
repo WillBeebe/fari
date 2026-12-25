@@ -34,11 +34,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 32
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -789,15 +792,23 @@ func fn_empty_parts() []EmitPart {
 }
 
 func f5Impl_push_part(f5Depth int, v_xs_4 []EmitPart, v_p_5 EmitPart) []EmitPart {
+	return f5Checked_push_part(f5Depth, 0, v_xs_4, v_p_5)
+}
+
+func f5Checked_push_part(f5Depth int, f5Checked uint64, v_xs_4 []EmitPart, v_p_5 EmitPart) []EmitPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_4
-	if err := f5Valid_6(v_xs_4); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_4); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_p_5
-	if err := f5Valid_7(v_p_5); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_7(v_p_5); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_10 []EmitPart
 	{
@@ -844,15 +855,23 @@ func fn_push_part(v_xs_4 []EmitPart, v_p_5 EmitPart) []EmitPart {
 }
 
 func f5Impl_push_s(f5Depth int, v_xs_19 []EmitPart, v_s_20 string) []EmitPart {
+	return f5Checked_push_s(f5Depth, 0, v_xs_19, v_s_20)
+}
+
+func f5Checked_push_s(f5Depth int, f5Checked uint64, v_xs_19 []EmitPart, v_s_20 string) []EmitPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_19
-	if err := f5Valid_6(v_xs_19); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_19); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_20
-	if err := f5Valid_9(v_s_20); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_9(v_s_20); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_21 []EmitPart
 	var _tmp_22 EmitPart
@@ -861,7 +880,7 @@ func f5Impl_push_s(f5Depth int, v_xs_19 []EmitPart, v_s_20 string) []EmitPart {
 	_ = _tmp_23
 	_tmp_23 = EmitPartKind{Tag: "PartText"}
 	_tmp_22 = EmitPart{Kind: _tmp_23, Text: v_s_20, Num: uint64(0), Tabs: uint32(0)}
-	_f5Ret_21 = f5Impl_push_part(f5Depth, v_xs_19, _tmp_22)
+	_f5Ret_21 = f5Checked_push_part(f5Depth, 0x1, v_xs_19, _tmp_22)
 	return _f5Ret_21
 }
 
@@ -884,7 +903,7 @@ func f5Impl_push_u(f5Depth int, v_xs_24 []EmitPart, v_u_25 uint64) []EmitPart {
 	_ = _tmp_28
 	_tmp_28 = EmitPartKind{Tag: "PartUint"}
 	_tmp_27 = EmitPart{Kind: _tmp_28, Text: "", Num: v_u_25, Tabs: uint32(0)}
-	_f5Ret_26 = f5Impl_push_part(f5Depth, v_xs_24, _tmp_27)
+	_f5Ret_26 = f5Checked_push_part(f5Depth, 0x1, v_xs_24, _tmp_27)
 	return _f5Ret_26
 }
 
@@ -907,7 +926,7 @@ func f5Impl_push_arg(f5Depth int, v_xs_29 []EmitPart, v_idx_30 uint64) []EmitPar
 	_ = _tmp_33
 	_tmp_33 = EmitPartKind{Tag: "PartArg"}
 	_tmp_32 = EmitPart{Kind: _tmp_33, Text: "", Num: v_idx_30, Tabs: uint32(0)}
-	_f5Ret_31 = f5Impl_push_part(f5Depth, v_xs_29, _tmp_32)
+	_f5Ret_31 = f5Checked_push_part(f5Depth, 0x1, v_xs_29, _tmp_32)
 	return _f5Ret_31
 }
 
@@ -930,7 +949,7 @@ func f5Impl_push_qarg(f5Depth int, v_xs_34 []EmitPart, v_idx_35 uint64) []EmitPa
 	_ = _tmp_38
 	_tmp_38 = EmitPartKind{Tag: "PartQuoteArg"}
 	_tmp_37 = EmitPart{Kind: _tmp_38, Text: "", Num: v_idx_35, Tabs: uint32(0)}
-	_f5Ret_36 = f5Impl_push_part(f5Depth, v_xs_34, _tmp_37)
+	_f5Ret_36 = f5Checked_push_part(f5Depth, 0x1, v_xs_34, _tmp_37)
 	return _f5Ret_36
 }
 
@@ -959,7 +978,7 @@ func f5Impl_push_t(f5Depth int, v_xs_39 []EmitPart, v_tabs_40 uint32) []EmitPart
 		_ = _tmp_44
 		_tmp_44 = EmitPartKind{Tag: "PartTabs"}
 		_tmp_43 = EmitPart{Kind: _tmp_44, Text: "", Num: uint64(0), Tabs: v_tabs_40}
-		_f5Ret_41 = f5Impl_push_part(f5Depth, v_xs_39, _tmp_43)
+		_f5Ret_41 = f5Checked_push_part(f5Depth, 0x1, v_xs_39, _tmp_43)
 	}
 	return _f5Ret_41
 }
@@ -989,7 +1008,7 @@ func f5Impl_emit_hoist_var(f5Depth int, v_name_45 string, v_is_arr_46 bool, v_nu
 		_ = _tmp_53
 		_tmp_53 = f5Impl_empty_parts(f5Depth)
 		_tmp_52 = f5Impl_push_s(f5Depth, _tmp_53, "\nvar ")
-		_tmp_51 = f5Impl_push_s(f5Depth, _tmp_52, v_name_45)
+		_tmp_51 = f5Checked_push_s(f5Depth, 0x2, _tmp_52, v_name_45)
 		_tmp_50 = f5Impl_push_s(f5Depth, _tmp_51, " = ")
 		var v_o1_54 []EmitPart = _tmp_50
 		_ = v_o1_54
@@ -1067,9 +1086,9 @@ func f5Impl_emit_set_var_section(f5Depth int, v_stage_60 uint8, v_prefix_61 stri
 		_ = _tmp_70
 		_tmp_70 = f5Impl_empty_parts(f5Depth)
 		_tmp_69 = f5Impl_push_s(f5Depth, _tmp_70, "\nvar ")
-		_tmp_68 = f5Impl_push_s(f5Depth, _tmp_69, v_prefix_61)
+		_tmp_68 = f5Checked_push_s(f5Depth, 0x2, _tmp_69, v_prefix_61)
 		_tmp_67 = f5Impl_push_s(f5Depth, _tmp_68, "setm_")
-		_tmp_66 = f5Impl_push_s(f5Depth, _tmp_67, v_canonical_62)
+		_tmp_66 = f5Checked_push_s(f5Depth, 0x2, _tmp_67, v_canonical_62)
 		_f5Ret_64 = f5Impl_push_s(f5Depth, _tmp_66, " = map[string]struct{}{")
 	} else {
 		var _tmp_71 bool
@@ -1100,9 +1119,9 @@ func f5Impl_emit_set_var_section(f5Depth int, v_stage_60 uint8, v_prefix_61 stri
 					_ = _tmp_79
 					_tmp_79 = f5Impl_empty_parts(f5Depth)
 					_tmp_78 = f5Impl_push_s(f5Depth, _tmp_79, "\nfunc ")
-					_tmp_77 = f5Impl_push_s(f5Depth, _tmp_78, v_prefix_61)
+					_tmp_77 = f5Checked_push_s(f5Depth, 0x2, _tmp_78, v_prefix_61)
 					_tmp_76 = f5Impl_push_s(f5Depth, _tmp_77, "has_")
-					_tmp_75 = f5Impl_push_s(f5Depth, _tmp_76, v_canonical_62)
+					_tmp_75 = f5Checked_push_s(f5Depth, 0x2, _tmp_76, v_canonical_62)
 					_tmp_74 = f5Impl_push_s(f5Depth, _tmp_75, "(s string) bool {\n")
 					var v_f0_80 []EmitPart = _tmp_74
 					_ = v_f0_80
@@ -1115,9 +1134,9 @@ func f5Impl_emit_set_var_section(f5Depth int, v_stage_60 uint8, v_prefix_61 stri
 					var _tmp_84 []EmitPart
 					_ = _tmp_84
 					_tmp_84 = f5Impl_push_s(f5Depth, v_f0_80, "\t_, ok := ")
-					_tmp_83 = f5Impl_push_s(f5Depth, _tmp_84, v_prefix_61)
+					_tmp_83 = f5Checked_push_s(f5Depth, 0x2, _tmp_84, v_prefix_61)
 					_tmp_82 = f5Impl_push_s(f5Depth, _tmp_83, "setm_")
-					_tmp_81 = f5Impl_push_s(f5Depth, _tmp_82, v_canonical_62)
+					_tmp_81 = f5Checked_push_s(f5Depth, 0x2, _tmp_82, v_canonical_62)
 					_f5Ret_64 = f5Impl_push_s(f5Depth, _tmp_81, "[s]\n\treturn ok\n}\n")
 				}
 			} else {
@@ -1137,9 +1156,9 @@ func f5Impl_emit_set_var_section(f5Depth int, v_stage_60 uint8, v_prefix_61 stri
 					_ = _tmp_90
 					_tmp_90 = f5Impl_empty_parts(f5Depth)
 					_tmp_89 = f5Impl_push_s(f5Depth, _tmp_90, "\nfunc ")
-					_tmp_88 = f5Impl_push_s(f5Depth, _tmp_89, v_prefix_61)
+					_tmp_88 = f5Checked_push_s(f5Depth, 0x2, _tmp_89, v_prefix_61)
 					_tmp_87 = f5Impl_push_s(f5Depth, _tmp_88, "has_")
-					_tmp_86 = f5Impl_push_s(f5Depth, _tmp_87, v_canonical_62)
+					_tmp_86 = f5Checked_push_s(f5Depth, 0x2, _tmp_87, v_canonical_62)
 					_f5Ret_64 = f5Impl_push_s(f5Depth, _tmp_86, "(s string) bool {\n\tswitch s {\n\tcase ")
 				} else {
 					var _tmp_91 bool
@@ -1167,9 +1186,9 @@ func f5Impl_emit_set_var_section(f5Depth int, v_stage_60 uint8, v_prefix_61 stri
 							_ = _tmp_98
 							_tmp_98 = f5Impl_empty_parts(f5Depth)
 							_tmp_97 = f5Impl_push_s(f5Depth, _tmp_98, "\nvar ")
-							_tmp_96 = f5Impl_push_s(f5Depth, _tmp_97, v_prefix_61)
+							_tmp_96 = f5Checked_push_s(f5Depth, 0x2, _tmp_97, v_prefix_61)
 							_tmp_95 = f5Impl_push_s(f5Depth, _tmp_96, "sets_")
-							_tmp_94 = f5Impl_push_s(f5Depth, _tmp_95, v_canonical_62)
+							_tmp_94 = f5Checked_push_s(f5Depth, 0x2, _tmp_95, v_canonical_62)
 							_f5Ret_64 = f5Impl_push_s(f5Depth, _tmp_94, " = []string{")
 						} else {
 							var _tmp_99 bool
@@ -1337,10 +1356,10 @@ func f5Impl_push_space_scan(f5Depth int, v_xs_114 []EmitPart, v_prefix_115 strin
 		_ = _tmp_133
 		var _tmp_134 []EmitPart
 		_ = _tmp_134
-		_tmp_134 = f5Impl_push_s(f5Depth, v_xs_114, "\nfunc ")
-		_tmp_133 = f5Impl_push_s(f5Depth, _tmp_134, v_prefix_115)
-		_tmp_132 = f5Impl_push_s(f5Depth, _tmp_133, v_name_116)
-		_tmp_131 = f5Impl_push_s(f5Depth, _tmp_132, v_sig_117)
+		_tmp_134 = f5Checked_push_s(f5Depth, 0x1, v_xs_114, "\nfunc ")
+		_tmp_133 = f5Checked_push_s(f5Depth, 0x2, _tmp_134, v_prefix_115)
+		_tmp_132 = f5Checked_push_s(f5Depth, 0x2, _tmp_133, v_name_116)
+		_tmp_131 = f5Checked_push_s(f5Depth, 0x2, _tmp_132, v_sig_117)
 		_tmp_130 = f5Impl_push_s(f5Depth, _tmp_131, " bool {\n")
 		var v_o1_135 []EmitPart = _tmp_130
 		_ = v_o1_135
@@ -1374,7 +1393,7 @@ func f5Impl_push_space_scan(f5Depth int, v_xs_114 []EmitPart, v_prefix_115 strin
 		var _tmp_144 []EmitPart
 		_ = _tmp_144
 		_tmp_144 = f5Impl_push_s(f5Depth, v_o4_141, "\t\tj := i + 1\n\t\tfor j < n && s[j] != ' ' {\n\t\t\tj++\n\t\t}\n\t\tif ")
-		_tmp_143 = f5Impl_push_s(f5Depth, _tmp_144, v_check_119)
+		_tmp_143 = f5Checked_push_s(f5Depth, 0x2, _tmp_144, v_check_119)
 		_tmp_142 = f5Impl_push_s(f5Depth, _tmp_143, " {\n\t\t\treturn ")
 		var v_o5_145 []EmitPart = _tmp_142
 		_ = v_o5_145
@@ -1384,7 +1403,7 @@ func f5Impl_push_space_scan(f5Depth int, v_xs_114 []EmitPart, v_prefix_115 strin
 		_ = _tmp_147
 		var _tmp_148 []EmitPart
 		_ = _tmp_148
-		_tmp_148 = f5Impl_push_s(f5Depth, v_o5_145, v_hit_ret_120)
+		_tmp_148 = f5Checked_push_s(f5Depth, 0x2, v_o5_145, v_hit_ret_120)
 		_tmp_147 = f5Impl_push_s(f5Depth, _tmp_148, "\n\t\t}\n\t\ti = j + 1\n\t}\n\treturn ")
 		_tmp_146 = f5Impl_push_s(f5Depth, _tmp_147, v_final_ret_129)
 		_f5Ret_124 = f5Impl_push_s(f5Depth, _tmp_146, "\n}\n")
@@ -1423,9 +1442,9 @@ func f5Impl_push_str_list_pred(f5Depth int, v_xs_149 []EmitPart, v_prefix_150 st
 		_ = _tmp_155
 		var _tmp_156 []EmitPart
 		_ = _tmp_156
-		_tmp_156 = f5Impl_push_s(f5Depth, v_xs_149, "\nfunc ")
-		_tmp_155 = f5Impl_push_s(f5Depth, _tmp_156, v_prefix_150)
-		_tmp_154 = f5Impl_push_s(f5Depth, _tmp_155, v_name_151)
+		_tmp_156 = f5Checked_push_s(f5Depth, 0x1, v_xs_149, "\nfunc ")
+		_tmp_155 = f5Checked_push_s(f5Depth, 0x2, _tmp_156, v_prefix_150)
+		_tmp_154 = f5Checked_push_s(f5Depth, 0x2, _tmp_155, v_name_151)
 		var v_o1_157 []EmitPart = _tmp_154
 		_ = v_o1_157
 		var _tmp_158 []EmitPart
@@ -1433,7 +1452,7 @@ func f5Impl_push_str_list_pred(f5Depth int, v_xs_149 []EmitPart, v_prefix_150 st
 		var _tmp_159 []EmitPart
 		_ = _tmp_159
 		_tmp_159 = f5Impl_push_s(f5Depth, v_o1_157, "(s string, list []string) bool {\n\tfor _, m := range list {\n\t\tif ")
-		_tmp_158 = f5Impl_push_s(f5Depth, _tmp_159, v_stdlib_fn_152)
+		_tmp_158 = f5Checked_push_s(f5Depth, 0x2, _tmp_159, v_stdlib_fn_152)
 		var v_o2_160 []EmitPart = _tmp_158
 		_ = v_o2_160
 		_f5Ret_153 = f5Impl_push_s(f5Depth, v_o2_160, "(s, m) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n")

@@ -47,11 +47,13 @@ func (e *emitter) buildRuntimeSection() string {
 			maxDepth = 64
 		}
 		fmt.Fprintf(&b, "const f5MaxCallDepth = %d\n\n", maxDepth)
-		fmt.Fprintf(&b, "func f5AssertDepth(depth int) int {\n")
-		fmt.Fprintf(&b, "\tnext := depth + 1\n")
-		fmt.Fprintf(&b, "\tif next > f5MaxCallDepth {\n")
-		fmt.Fprintf(&b, "\t\tpanic(F5TrapError{Code: \"F5-BOUND\", Message: %s.Sprintf(\"call depth %%d exceeds MaxCallDepth %%d\", next, f5MaxCallDepth)})\n", f5fmt)
-		fmt.Fprintf(&b, "\t}\n\treturn next\n}\n\n")
+		// The trap lives in its own function so that Go can inline the check,
+		// which runs on every call.
+		b.WriteString("func f5AssertDepth(depth int) int {\n")
+		b.WriteString("\tif depth >= f5MaxCallDepth { f5TrapDepth(depth + 1) }\n")
+		b.WriteString("\treturn depth + 1\n}\n\n")
+		b.WriteString("func f5TrapDepth(depth int) {\n")
+		fmt.Fprintf(&b, "\tpanic(F5TrapError{Code: \"F5-BOUND\", Message: %s.Sprintf(\"call depth %%d exceeds MaxCallDepth %%d\", depth, f5MaxCallDepth)})\n}\n\n", f5fmt)
 	}
 
 	if e.helpers["option"] {

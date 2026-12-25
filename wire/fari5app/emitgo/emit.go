@@ -331,6 +331,10 @@ type emitter struct {
 	uniqueImplNames   map[string]string
 	neededUniqueImpls map[string]bool
 
+	funcChunks         []funcChunk
+	checkedImplNames   map[string]string
+	neededCheckedImpls map[string]bool // functions called with a checked parameter
+
 	needsP2P3Runtime bool
 	diags            ir.DiagList
 }
@@ -496,6 +500,7 @@ func (e *emitter) generate() (string, error) {
 
 	// Emit closure dispatchers after all expressions have registered MakeClosure variants.
 	e.emitClosureDispatchers()
+	e.writeFuncChunks()
 	if e.diags.HasErrors() {
 		return "", &EmitError{Target: e.target, Diagnostics: e.diags}
 	}
@@ -589,26 +594,21 @@ func (e *emitter) emitFuncDecl(fn *ir.FuncDecl) error {
 	}
 	implParams = append(implParams, "f5Depth int")
 	implParams = append(implParams, params...)
-	fmt.Fprintf(&b, "func %s(%s) %s {\n", implName, strings.Join(implParams, ", "), retGo)
-	if needsRT {
-		b.WriteString("\t_ = f5rt\n")
+	prologue := func(b *strings.Builder, masked bool) {
+		if needsRT {
+			b.WriteString("\t_ = f5rt\n")
+		}
+		b.WriteString("\tf5Depth = f5AssertDepth(f5Depth)\n")
+		b.WriteString("\t_ = f5Depth\n")
+		// Validate all parameters against static Fari bounds BEFORE evaluating body steps.
+		e.emitParamChecks(b, fn, paramOrder, masked)
 	}
-	b.WriteString("\tf5Depth = f5AssertDepth(f5Depth)\n")
-	b.WriteString("\t_ = f5Depth\n")
 	e.useHelper("depth")
 	e.useHelper("trap")
-
-	// Validate all parameters against static Fari bounds BEFORE evaluating body steps.
-	for i, p := range fn.Params {
-		vb := paramOrder[i]
-		fmt.Fprintf(&b, "\t_ = %s\n", vb.goVar)
-		vFn := e.ensureValidator(p.Type)
-		if vFn != "" {
-			fmt.Fprintf(&b, "\tif err := %s(%s); err != nil {\n", vFn, vb.goVar)
-			fmt.Fprintf(&b, "\t\tpanic(F5TrapError{Code: %q, Message: err.Error()})\n", string(ir.ErrBound))
-			b.WriteString("\t}\n")
-		}
-	}
+	fmt.Fprintf(&b, "func %s(%s) %s {\n", implName, strings.Join(implParams, ", "), retGo)
+	prologue(&b, false)
+	chunk := funcChunk{fnName: fn.Name, plain: b.String()}
+	b.Reset()
 
 	// Compensation stack when fn uses compensate effect.
 	hasComp := fn.Effects.Contains(string(ir.EffCompensate))
@@ -697,7 +697,22 @@ func (e *emitter) emitFuncDecl(fn *ir.FuncDecl) error {
 		b.WriteString("}\n\n")
 	}
 
-	e.funcsBuf.WriteString(b.String())
+	chunk.rest = b.String()
+	// Calls that pass a checked parameter are only generated for pure callees.
+	if !needsRT {
+		b.Reset()
+		checkedName := e.checkedImplFuncName(fn.Name)
+		names := make([]string, len(paramOrder))
+		for i, vb := range paramOrder {
+			names[i] = vb.goVar
+		}
+		fmt.Fprintf(&b, "func %s(%s) %s {\n", implName, strings.Join(implParams, ", "), retGo)
+		fmt.Fprintf(&b, "\treturn %s(%s)\n}\n\n", checkedName, strings.Join(append([]string{"f5Depth", "0"}, names...), ", "))
+		fmt.Fprintf(&b, "func %s(%s) %s {\n", checkedName, strings.Join(append([]string{"f5Depth int", "f5Checked uint64"}, params...), ", "), retGo)
+		prologue(&b, true)
+		chunk.masked = b.String()
+	}
+	e.funcChunks = append(e.funcChunks, chunk)
 	return nil
 }
 
@@ -730,16 +745,7 @@ func (e *emitter) emitUniqueFuncImpl(fn *ir.FuncDecl) error {
 	e.useHelper("depth")
 	e.useHelper("trap")
 
-	for i, p := range fn.Params {
-		vb := paramOrder[i]
-		fmt.Fprintf(&b, "\t_ = %s\n", vb.goVar)
-		vFn := e.ensureValidator(p.Type)
-		if vFn != "" {
-			fmt.Fprintf(&b, "\tif err := %s(%s); err != nil {\n", vFn, vb.goVar)
-			fmt.Fprintf(&b, "\t\tpanic(F5TrapError{Code: %q, Message: err.Error()})\n", string(ir.ErrBound))
-			b.WriteString("\t}\n")
-		}
-	}
+	e.emitParamChecks(&b, fn, paramOrder, false)
 
 	uniqueBinds, _ := analyzeLinearSeqUse(e, fn.Body, fn.Params[pIdx].Name, -1)
 	ec := &exprCompiler{

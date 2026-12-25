@@ -33,11 +33,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 32
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -964,15 +967,23 @@ func fn_empty_parts() []GoPart {
 }
 
 func f5Impl_gp(f5Depth int, v_xs_4 []GoPart, v_p_5 GoPart) []GoPart {
+	return f5Checked_gp(f5Depth, 0, v_xs_4, v_p_5)
+}
+
+func f5Checked_gp(f5Depth int, f5Checked uint64, v_xs_4 []GoPart, v_p_5 GoPart) []GoPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_4
-	if err := f5Valid_6(v_xs_4); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_4); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_p_5
-	if err := f5Valid_7(v_p_5); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_7(v_p_5); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_10 []GoPart
 	{
@@ -1019,15 +1030,23 @@ func fn_gp(v_xs_4 []GoPart, v_p_5 GoPart) []GoPart {
 }
 
 func f5Impl_gt(f5Depth int, v_xs_19 []GoPart, v_s_20 string) []GoPart {
+	return f5Checked_gt(f5Depth, 0, v_xs_19, v_s_20)
+}
+
+func f5Checked_gt(f5Depth int, f5Checked uint64, v_xs_19 []GoPart, v_s_20 string) []GoPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_19
-	if err := f5Valid_6(v_xs_19); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_19); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_20
-	if err := f5Valid_9(v_s_20); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_9(v_s_20); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_21 []GoPart
 	var _tmp_22 GoPart
@@ -1036,7 +1055,7 @@ func f5Impl_gt(f5Depth int, v_xs_19 []GoPart, v_s_20 string) []GoPart {
 	_ = _tmp_23
 	_tmp_23 = GoPartKind{Tag: "GoText"}
 	_tmp_22 = GoPart{Kind: _tmp_23, Text: v_s_20, Num: uint64(0), Snum: int64(0)}
-	_f5Ret_21 = f5Impl_gp(f5Depth, v_xs_19, _tmp_22)
+	_f5Ret_21 = f5Checked_gp(f5Depth, 0x1, v_xs_19, _tmp_22)
 	return _f5Ret_21
 }
 
@@ -1045,15 +1064,23 @@ func fn_gt(v_xs_19 []GoPart, v_s_20 string) []GoPart {
 }
 
 func f5Impl_gq(f5Depth int, v_xs_24 []GoPart, v_s_25 string) []GoPart {
+	return f5Checked_gq(f5Depth, 0, v_xs_24, v_s_25)
+}
+
+func f5Checked_gq(f5Depth int, f5Checked uint64, v_xs_24 []GoPart, v_s_25 string) []GoPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_24
-	if err := f5Valid_6(v_xs_24); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_24); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_25
-	if err := f5Valid_9(v_s_25); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_9(v_s_25); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_26 []GoPart
 	var _tmp_27 GoPart
@@ -1062,7 +1089,7 @@ func f5Impl_gq(f5Depth int, v_xs_24 []GoPart, v_s_25 string) []GoPart {
 	_ = _tmp_28
 	_tmp_28 = GoPartKind{Tag: "GoQuote"}
 	_tmp_27 = GoPart{Kind: _tmp_28, Text: v_s_25, Num: uint64(0), Snum: int64(0)}
-	_f5Ret_26 = f5Impl_gp(f5Depth, v_xs_24, _tmp_27)
+	_f5Ret_26 = f5Checked_gp(f5Depth, 0x1, v_xs_24, _tmp_27)
 	return _f5Ret_26
 }
 
@@ -1085,7 +1112,7 @@ func f5Impl_gu(f5Depth int, v_xs_29 []GoPart, v_u_30 uint64) []GoPart {
 	_ = _tmp_33
 	_tmp_33 = GoPartKind{Tag: "GoUint"}
 	_tmp_32 = GoPart{Kind: _tmp_33, Text: "", Num: v_u_30, Snum: int64(0)}
-	_f5Ret_31 = f5Impl_gp(f5Depth, v_xs_29, _tmp_32)
+	_f5Ret_31 = f5Checked_gp(f5Depth, 0x1, v_xs_29, _tmp_32)
 	return _f5Ret_31
 }
 
@@ -1108,7 +1135,7 @@ func f5Impl_gi(f5Depth int, v_xs_34 []GoPart, v_n_35 int64) []GoPart {
 	_ = _tmp_38
 	_tmp_38 = GoPartKind{Tag: "GoInt64"}
 	_tmp_37 = GoPart{Kind: _tmp_38, Text: "", Num: uint64(0), Snum: v_n_35}
-	_f5Ret_36 = f5Impl_gp(f5Depth, v_xs_34, _tmp_37)
+	_f5Ret_36 = f5Checked_gp(f5Depth, 0x1, v_xs_34, _tmp_37)
 	return _f5Ret_36
 }
 
@@ -1131,7 +1158,7 @@ func f5Impl_gspaces(f5Depth int, v_xs_39 []GoPart, v_n_40 uint64) []GoPart {
 	_ = _tmp_43
 	_tmp_43 = GoPartKind{Tag: "GoSpaces"}
 	_tmp_42 = GoPart{Kind: _tmp_43, Text: "", Num: v_n_40, Snum: int64(0)}
-	_f5Ret_41 = f5Impl_gp(f5Depth, v_xs_39, _tmp_42)
+	_f5Ret_41 = f5Checked_gp(f5Depth, 0x1, v_xs_39, _tmp_42)
 	return _f5Ret_41
 }
 
@@ -1170,7 +1197,7 @@ func f5Impl_gind(f5Depth int, v_xs_44 []GoPart, v_d_45 int64) []GoPart {
 			_tmp_50 = _castV_51
 		}
 		_tmp_48 = GoPart{Kind: _tmp_49, Text: "", Num: _tmp_50, Snum: int64(0)}
-		_f5Ret_46 = f5Impl_gp(f5Depth, v_xs_44, _tmp_48)
+		_f5Ret_46 = f5Checked_gp(f5Depth, 0x1, v_xs_44, _tmp_48)
 	}
 	return _f5Ret_46
 }
@@ -1210,7 +1237,7 @@ func f5Impl_rind(f5Depth int, v_xs_53 []GoPart, v_d_54 int64) []GoPart {
 			_tmp_59 = _castV_60
 		}
 		_tmp_57 = GoPart{Kind: _tmp_58, Text: "", Num: _tmp_59, Snum: int64(0)}
-		_f5Ret_55 = f5Impl_gp(f5Depth, v_xs_53, _tmp_57)
+		_f5Ret_55 = f5Checked_gp(f5Depth, 0x1, v_xs_53, _tmp_57)
 	}
 	return _f5Ret_55
 }
@@ -1233,7 +1260,7 @@ func f5Impl_gsrc(f5Depth int, v_xs_62 []GoPart) []GoPart {
 	_ = _tmp_65
 	_tmp_65 = GoPartKind{Tag: "GoSourceLit"}
 	_tmp_64 = GoPart{Kind: _tmp_65, Text: "", Num: uint64(0), Snum: int64(0)}
-	_f5Ret_63 = f5Impl_gp(f5Depth, v_xs_62, _tmp_64)
+	_f5Ret_63 = f5Checked_gp(f5Depth, 0x1, v_xs_62, _tmp_64)
 	return _f5Ret_63
 }
 
@@ -1255,7 +1282,7 @@ func f5Impl_grustrt(f5Depth int, v_xs_66 []GoPart) []GoPart {
 	_ = _tmp_69
 	_tmp_69 = GoPartKind{Tag: "GoRustRuntime"}
 	_tmp_68 = GoPart{Kind: _tmp_69, Text: "", Num: uint64(0), Snum: int64(0)}
-	_f5Ret_67 = f5Impl_gp(f5Depth, v_xs_66, _tmp_68)
+	_f5Ret_67 = f5Checked_gp(f5Depth, 0x1, v_xs_66, _tmp_68)
 	return _f5Ret_67
 }
 
@@ -1277,7 +1304,7 @@ func f5Impl_gdefs(f5Depth int, v_xs_70 []GoPart) []GoPart {
 	_ = _tmp_73
 	_tmp_73 = GoPartKind{Tag: "GoDefaults"}
 	_tmp_72 = GoPart{Kind: _tmp_73, Text: "", Num: uint64(0), Snum: int64(0)}
-	_f5Ret_71 = f5Impl_gp(f5Depth, v_xs_70, _tmp_72)
+	_f5Ret_71 = f5Checked_gp(f5Depth, 0x1, v_xs_70, _tmp_72)
 	return _f5Ret_71
 }
 
@@ -1299,7 +1326,7 @@ func f5Impl_ginsttext(f5Depth int, v_xs_74 []GoPart) []GoPart {
 	_ = _tmp_77
 	_tmp_77 = GoPartKind{Tag: "GoInstText"}
 	_tmp_76 = GoPart{Kind: _tmp_77, Text: "", Num: uint64(0), Snum: int64(0)}
-	_f5Ret_75 = f5Impl_gp(f5Depth, v_xs_74, _tmp_76)
+	_f5Ret_75 = f5Checked_gp(f5Depth, 0x1, v_xs_74, _tmp_76)
 	return _f5Ret_75
 }
 
@@ -1321,7 +1348,7 @@ func f5Impl_ginsttoks(f5Depth int, v_xs_78 []GoPart) []GoPart {
 	_ = _tmp_81
 	_tmp_81 = GoPartKind{Tag: "GoInstTokens"}
 	_tmp_80 = GoPart{Kind: _tmp_81, Text: "", Num: uint64(0), Snum: int64(0)}
-	_f5Ret_79 = f5Impl_gp(f5Depth, v_xs_78, _tmp_80)
+	_f5Ret_79 = f5Checked_gp(f5Depth, 0x1, v_xs_78, _tmp_80)
 	return _f5Ret_79
 }
 
@@ -1344,7 +1371,7 @@ func f5Impl_garg(f5Depth int, v_xs_82 []GoPart, v_idx_83 uint64) []GoPart {
 	_ = _tmp_86
 	_tmp_86 = GoPartKind{Tag: "GoArg"}
 	_tmp_85 = GoPart{Kind: _tmp_86, Text: "", Num: v_idx_83, Snum: int64(0)}
-	_f5Ret_84 = f5Impl_gp(f5Depth, v_xs_82, _tmp_85)
+	_f5Ret_84 = f5Checked_gp(f5Depth, 0x1, v_xs_82, _tmp_85)
 	return _f5Ret_84
 }
 
@@ -1367,7 +1394,7 @@ func f5Impl_gqarg(f5Depth int, v_xs_87 []GoPart, v_idx_88 uint64) []GoPart {
 	_ = _tmp_91
 	_tmp_91 = GoPartKind{Tag: "GoQuoteArg"}
 	_tmp_90 = GoPart{Kind: _tmp_91, Text: "", Num: v_idx_88, Snum: int64(0)}
-	_f5Ret_89 = f5Impl_gp(f5Depth, v_xs_87, _tmp_90)
+	_f5Ret_89 = f5Checked_gp(f5Depth, 0x1, v_xs_87, _tmp_90)
 	return _f5Ret_89
 }
 
@@ -1376,11 +1403,17 @@ func fn_gqarg(v_xs_87 []GoPart, v_idx_88 uint64) []GoPart {
 }
 
 func f5Impl_gr(f5Depth int, v_xs_92 []GoPart, v_delta_93 int64) []GoPart {
+	return f5Checked_gr(f5Depth, 0, v_xs_92, v_delta_93)
+}
+
+func f5Checked_gr(f5Depth int, f5Checked uint64, v_xs_92 []GoPart, v_delta_93 int64) []GoPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_92
-	if err := f5Valid_6(v_xs_92); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_92); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_delta_93
 	var _f5Ret_94 []GoPart
@@ -1390,7 +1423,7 @@ func f5Impl_gr(f5Depth int, v_xs_92 []GoPart, v_delta_93 int64) []GoPart {
 	_ = _tmp_96
 	_tmp_96 = GoPartKind{Tag: "GoRelIndent"}
 	_tmp_95 = GoPart{Kind: _tmp_96, Text: "", Num: uint64(0), Snum: v_delta_93}
-	_f5Ret_94 = f5Impl_gp(f5Depth, v_xs_92, _tmp_95)
+	_f5Ret_94 = f5Checked_gp(f5Depth, 0x1, v_xs_92, _tmp_95)
 	return _f5Ret_94
 }
 
@@ -2046,9 +2079,9 @@ func f5Impl_emit_go_lib_file_head(f5Depth int, v_version_232 int64, v_sha_hex_23
 		_tmp_245 = f5Impl_gt(f5Depth, _tmp_246, "// Code generated by faric from Fari source ")
 		_tmp_244 = f5Impl_gi(f5Depth, _tmp_245, v_version_232)
 		_tmp_243 = f5Impl_gt(f5Depth, _tmp_244, ". DO NOT EDIT.\n// Source SHA256: ")
-		_tmp_242 = f5Impl_gt(f5Depth, _tmp_243, v_sha_hex_233)
+		_tmp_242 = f5Checked_gt(f5Depth, 0x2, _tmp_243, v_sha_hex_233)
 		_tmp_241 = f5Impl_gt(f5Depth, _tmp_242, "\n\npackage ")
-		_tmp_240 = f5Impl_gt(f5Depth, _tmp_241, v_pkg_234)
+		_tmp_240 = f5Checked_gt(f5Depth, 0x2, _tmp_241, v_pkg_234)
 		_tmp_239 = f5Impl_gt(f5Depth, _tmp_240, "\n\n")
 		var v_h0_247 []GoPart = _tmp_239
 		_ = v_h0_247
@@ -2212,7 +2245,7 @@ func f5Impl_emit_go_lib_struct_section(f5Depth int, v_stage_276 uint8, v_version
 		_ = _tmp_286
 		_tmp_286 = f5Impl_empty_parts(f5Depth)
 		_tmp_285 = f5Impl_gt(f5Depth, _tmp_286, "type ")
-		_tmp_284 = f5Impl_gt(f5Depth, _tmp_285, v_fn_name_278)
+		_tmp_284 = f5Checked_gt(f5Depth, 0x2, _tmp_285, v_fn_name_278)
 		_f5Ret_282 = f5Impl_gt(f5Depth, _tmp_284, "Input struct {\n")
 	} else {
 		var _tmp_287 bool
@@ -2235,11 +2268,11 @@ func f5Impl_emit_go_lib_struct_section(f5Depth int, v_stage_276 uint8, v_version
 			_ = _tmp_294
 			_tmp_294 = f5Impl_empty_parts(f5Depth)
 			_tmp_293 = f5Impl_gt(f5Depth, _tmp_294, "}\n\nfunc Default")
-			_tmp_292 = f5Impl_gt(f5Depth, _tmp_293, v_fn_name_278)
+			_tmp_292 = f5Checked_gt(f5Depth, 0x2, _tmp_293, v_fn_name_278)
 			_tmp_291 = f5Impl_gt(f5Depth, _tmp_292, "Input() ")
-			_tmp_290 = f5Impl_gt(f5Depth, _tmp_291, v_fn_name_278)
+			_tmp_290 = f5Checked_gt(f5Depth, 0x2, _tmp_291, v_fn_name_278)
 			_tmp_289 = f5Impl_gt(f5Depth, _tmp_290, "Input {\n\treturn ")
-			_tmp_288 = f5Impl_gt(f5Depth, _tmp_289, v_fn_name_278)
+			_tmp_288 = f5Checked_gt(f5Depth, 0x2, _tmp_289, v_fn_name_278)
 			_f5Ret_282 = f5Impl_gt(f5Depth, _tmp_288, "Input{\n")
 		} else {
 			var _tmp_295 bool
@@ -2263,7 +2296,7 @@ func f5Impl_emit_go_lib_struct_section(f5Depth int, v_stage_276 uint8, v_version
 					_ = _tmp_300
 					_tmp_300 = f5Impl_empty_parts(f5Depth)
 					_tmp_299 = f5Impl_gt(f5Depth, _tmp_300, "type ")
-					_tmp_298 = f5Impl_gt(f5Depth, _tmp_299, v_result_type_279)
+					_tmp_298 = f5Checked_gt(f5Depth, 0x2, _tmp_299, v_result_type_279)
 					_f5Ret_282 = f5Impl_gt(f5Depth, _tmp_298, " struct {\n")
 				} else {
 					var _tmp_301 bool
@@ -2303,15 +2336,15 @@ func f5Impl_emit_go_lib_struct_section(f5Depth int, v_stage_276 uint8, v_version
 							_ = _tmp_314
 							_tmp_314 = f5Impl_empty_parts(f5Depth)
 							_tmp_313 = f5Impl_gt(f5Depth, _tmp_314, "// ")
-							_tmp_312 = f5Impl_gt(f5Depth, _tmp_313, v_fn_name_278)
+							_tmp_312 = f5Checked_gt(f5Depth, 0x2, _tmp_313, v_fn_name_278)
 							_tmp_311 = f5Impl_gt(f5Depth, _tmp_312, " evaluates a Fari ")
 							_tmp_310 = f5Impl_gi(f5Depth, _tmp_311, v_version_277)
 							_tmp_309 = f5Impl_gt(f5Depth, _tmp_310, " program locally.\nfunc ")
-							_tmp_308 = f5Impl_gt(f5Depth, _tmp_309, v_fn_name_278)
+							_tmp_308 = f5Checked_gt(f5Depth, 0x2, _tmp_309, v_fn_name_278)
 							_tmp_307 = f5Impl_gt(f5Depth, _tmp_308, "(in ")
-							_tmp_306 = f5Impl_gt(f5Depth, _tmp_307, v_fn_name_278)
+							_tmp_306 = f5Checked_gt(f5Depth, 0x2, _tmp_307, v_fn_name_278)
 							_tmp_305 = f5Impl_gt(f5Depth, _tmp_306, "Input) (")
-							_tmp_304 = f5Impl_gt(f5Depth, _tmp_305, v_result_type_279)
+							_tmp_304 = f5Checked_gt(f5Depth, 0x2, _tmp_305, v_result_type_279)
 							_f5Ret_282 = f5Impl_gt(f5Depth, _tmp_304, ", error) {\n")
 						} else {
 							var _tmp_315 []GoPart
@@ -2334,13 +2367,13 @@ func f5Impl_emit_go_lib_struct_section(f5Depth int, v_stage_276 uint8, v_version
 							_ = _tmp_323
 							_tmp_323 = f5Impl_empty_parts(f5Depth)
 							_tmp_322 = f5Impl_gt(f5Depth, _tmp_323, "// ")
-							_tmp_321 = f5Impl_gt(f5Depth, _tmp_322, v_fn_name_278)
+							_tmp_321 = f5Checked_gt(f5Depth, 0x2, _tmp_322, v_fn_name_278)
 							_tmp_320 = f5Impl_gt(f5Depth, _tmp_321, " evaluates a Fari ")
 							_tmp_319 = f5Impl_gi(f5Depth, _tmp_320, v_version_277)
 							_tmp_318 = f5Impl_gt(f5Depth, _tmp_319, " program locally. A nil input uses the source default.\nfunc ")
-							_tmp_317 = f5Impl_gt(f5Depth, _tmp_318, v_fn_name_278)
+							_tmp_317 = f5Checked_gt(f5Depth, 0x2, _tmp_318, v_fn_name_278)
 							_tmp_316 = f5Impl_gt(f5Depth, _tmp_317, "(input []uint16) (")
-							_tmp_315 = f5Impl_gt(f5Depth, _tmp_316, v_result_type_279)
+							_tmp_315 = f5Checked_gt(f5Depth, 0x2, _tmp_316, v_result_type_279)
 							_f5Ret_282 = f5Impl_gt(f5Depth, _tmp_315, ", error) {\n")
 						}
 					}
@@ -2416,7 +2449,7 @@ func f5Impl_emit_go_lib_struct_field(f5Depth int, v_kind_324 uint8, v_pad_spaces
 		_ = _tmp_338
 		_tmp_338 = f5Impl_empty_parts(f5Depth)
 		_tmp_337 = f5Impl_gt(f5Depth, _tmp_338, v_ind_330)
-		_tmp_336 = f5Impl_gt(f5Depth, _tmp_337, v_key_326)
+		_tmp_336 = f5Checked_gt(f5Depth, 0x2, _tmp_337, v_key_326)
 		_tmp_335 = f5Impl_gspaces(f5Depth, _tmp_336, v_pad_spaces_325)
 		_tmp_334 = f5Impl_garg(f5Depth, _tmp_335, uint64(0))
 		_f5Ret_327 = f5Impl_gt(f5Depth, _tmp_334, v_suf_333)
@@ -2475,7 +2508,7 @@ func f5Impl_emit_go_lib_epilogue_head(f5Depth int, v_result_type_339 string, v_i
 		_ = _tmp_350
 		_tmp_350 = f5Impl_empty_parts(f5Depth)
 		_tmp_349 = f5Impl_gt(f5Depth, _tmp_350, v_open_346)
-		_tmp_348 = f5Impl_gt(f5Depth, _tmp_349, v_result_type_339)
+		_tmp_348 = f5Checked_gt(f5Depth, 0x2, _tmp_349, v_result_type_339)
 		_tmp_347 = f5Impl_gt(f5Depth, _tmp_348, "{")
 		var v_r0_351 []GoPart = _tmp_347
 		_ = v_r0_351
@@ -2772,7 +2805,7 @@ func f5Impl_emit_go_dec_cli_section(f5Depth int, v_stage_410 uint8, v_single_411
 				var _tmp_420 []GoPart
 				_ = _tmp_420
 				_tmp_420 = f5Impl_gt(f5Depth, v_s0_418, "\t\tdecName = ")
-				_tmp_419 = f5Impl_gq(f5Depth, _tmp_420, v_name_412)
+				_tmp_419 = f5Checked_gq(f5Depth, 0x2, _tmp_420, v_name_412)
 				_f5Ret_414 = f5Impl_gt(f5Depth, _tmp_419, "\n")
 			} else {
 				_f5Ret_414 = f5Impl_gt(f5Depth, v_s0_418, "\t\tos.Exit(stage.ExitCode(os.Stderr, errors.New(\"select a decision with -decision NAME (available: ")
@@ -2799,7 +2832,7 @@ func f5Impl_emit_go_dec_cli_section(f5Depth int, v_stage_410 uint8, v_single_411
 				}
 				var v_a0_425 []GoPart = _tmp_422
 				_ = v_a0_425
-				_f5Ret_414 = f5Impl_gt(f5Depth, v_a0_425, v_name_412)
+				_f5Ret_414 = f5Checked_gt(f5Depth, 0x2, v_a0_425, v_name_412)
 			}
 		} else {
 			var _tmp_426 bool
@@ -2838,9 +2871,9 @@ func f5Impl_emit_go_dec_cli_section(f5Depth int, v_stage_410 uint8, v_single_411
 					_ = _tmp_435
 					_tmp_435 = f5Impl_empty_parts(f5Depth)
 					_tmp_434 = f5Impl_gt(f5Depth, _tmp_435, "\tcase ")
-					_tmp_433 = f5Impl_gq(f5Depth, _tmp_434, v_name_412)
+					_tmp_433 = f5Checked_gq(f5Depth, 0x2, _tmp_434, v_name_412)
 					_tmp_432 = f5Impl_gt(f5Depth, _tmp_433, ":\n\t\tfari_dec_")
-					_tmp_431 = f5Impl_gt(f5Depth, _tmp_432, v_name_412)
+					_tmp_431 = f5Checked_gt(f5Depth, 0x2, _tmp_432, v_name_412)
 					_f5Ret_414 = f5Impl_gt(f5Depth, _tmp_431, "(pass)\n")
 				} else {
 					var _tmp_436 []GoPart
@@ -3256,7 +3289,7 @@ func f5Impl_emit_go_set_cli_case(f5Depth int, v_version_512 int64, v_in_sym_max_
 					var _tmp_533 []GoPart
 					_ = _tmp_533
 					_tmp_533 = f5Impl_gt(f5Depth, v_c0_525, "\t\t\ttoks, err := ")
-					_tmp_532 = f5Impl_gt(f5Depth, _tmp_533, v_h_parse_glyphs_514)
+					_tmp_532 = f5Checked_gt(f5Depth, 0x2, _tmp_533, v_h_parse_glyphs_514)
 					_tmp_528 = f5Impl_gt(f5Depth, _tmp_532, "(v)\n")
 				}
 				var v_c1_534 []GoPart = _tmp_528
@@ -3562,7 +3595,7 @@ func f5Impl_emit_go_set_cli_case(f5Depth int, v_version_512 int64, v_in_sym_max_
 						var _tmp_628 []GoPart
 						_ = _tmp_628
 						_tmp_628 = f5Impl_gt(f5Depth, v_c0_525, "\t\t\tif err := ")
-						_tmp_627 = f5Impl_gt(f5Depth, _tmp_628, v_h_validate_text_515)
+						_tmp_627 = f5Checked_gt(f5Depth, 0x2, _tmp_628, v_h_validate_text_515)
 						_tmp_626 = f5Impl_gt(f5Depth, _tmp_627, "(v); err != nil {\n\t\t\t\tos.Exit(stage.ExitCode(os.Stderr, fmt.Errorf(\"input ")
 						var _tmp_629 string
 						_ = _tmp_629
@@ -4273,14 +4306,14 @@ func f5Impl_g_val(f5Depth int, v_xs_762 []GoPart, v_name_763 string) []GoPart {
 	_ = _tmp_765
 	_tmp_765 = (v_name_763 == "input")
 	if _tmp_765 {
-		_f5Ret_764 = f5Impl_gt(f5Depth, v_xs_762, "s.Input")
+		_f5Ret_764 = f5Checked_gt(f5Depth, 0x1, v_xs_762, "s.Input")
 	} else {
 		var _tmp_766 []GoPart
 		_ = _tmp_766
 		var _tmp_767 []GoPart
 		_ = _tmp_767
-		_tmp_767 = f5Impl_gt(f5Depth, v_xs_762, "v_")
-		_tmp_766 = f5Impl_gt(f5Depth, _tmp_767, v_name_763)
+		_tmp_767 = f5Checked_gt(f5Depth, 0x1, v_xs_762, "v_")
+		_tmp_766 = f5Checked_gt(f5Depth, 0x2, _tmp_767, v_name_763)
 		_f5Ret_764 = f5Impl_gt(f5Depth, _tmp_766, ".Tokens")
 	}
 	return _f5Ret_764
@@ -4306,14 +4339,14 @@ func f5Impl_r_val(f5Depth int, v_xs_768 []GoPart, v_name_769 string) []GoPart {
 	_ = _tmp_771
 	_tmp_771 = (v_name_769 == "input")
 	if _tmp_771 {
-		_f5Ret_770 = f5Impl_gt(f5Depth, v_xs_768, "input")
+		_f5Ret_770 = f5Checked_gt(f5Depth, 0x1, v_xs_768, "input")
 	} else {
 		var _tmp_772 []GoPart
 		_ = _tmp_772
 		var _tmp_773 []GoPart
 		_ = _tmp_773
-		_tmp_773 = f5Impl_gt(f5Depth, v_xs_768, "v_")
-		_tmp_772 = f5Impl_gt(f5Depth, _tmp_773, v_name_769)
+		_tmp_773 = f5Checked_gt(f5Depth, 0x1, v_xs_768, "v_")
+		_tmp_772 = f5Checked_gt(f5Depth, 0x2, _tmp_773, v_name_769)
 		_f5Ret_770 = f5Impl_gt(f5Depth, _tmp_772, ".tokens")
 	}
 	return _f5Ret_770
@@ -4346,13 +4379,13 @@ func f5Impl_g_test(f5Depth int, v_xs_774 []GoPart, v_trace_775 bool, v_line_776 
 		_ = _tmp_781
 		var _tmp_782 []GoPart
 		_ = _tmp_782
-		_tmp_782 = f5Impl_gt(f5Depth, v_xs_774, "stage.TraceTest(")
+		_tmp_782 = f5Checked_gt(f5Depth, 0x1, v_xs_774, "stage.TraceTest(")
 		_tmp_781 = f5Impl_gi(f5Depth, _tmp_782, v_line_776)
 		_tmp_780 = f5Impl_gt(f5Depth, _tmp_781, ", ")
-		_tmp_779 = f5Impl_gt(f5Depth, _tmp_780, v_body_777)
+		_tmp_779 = f5Checked_gt(f5Depth, 0x2, _tmp_780, v_body_777)
 		_f5Ret_778 = f5Impl_gt(f5Depth, _tmp_779, ")")
 	} else {
-		_f5Ret_778 = f5Impl_gt(f5Depth, v_xs_774, v_body_777)
+		_f5Ret_778 = f5Checked_gt(f5Depth, 0x3, v_xs_774, v_body_777)
 	}
 	return _f5Ret_778
 }
@@ -4421,7 +4454,7 @@ func f5Impl_emit_stream_head(f5Depth int, v_version_783 int64, v_digest_784 stri
 				_tmp_800 = f5Impl_gt(f5Depth, _tmp_801, ". DO NOT EDIT.\npackage main\n\nimport \"github.com/WillBeebe/fari/wire/stage\"\n\nfunc main() {\n\tstage.")
 				_tmp_799 = f5Impl_gt(f5Depth, _tmp_800, v_go_main_795)
 				_tmp_798 = f5Impl_gt(f5Depth, _tmp_799, "(")
-				_tmp_797 = f5Impl_gq(f5Depth, _tmp_798, v_digest_784)
+				_tmp_797 = f5Checked_gq(f5Depth, 0x2, _tmp_798, v_digest_784)
 				_tmp_796 = f5Impl_gt(f5Depth, _tmp_797, ", ")
 				var v_ga_804 []GoPart = _tmp_796
 				_ = v_ga_804
@@ -4492,7 +4525,7 @@ func f5Impl_emit_stream_head(f5Depth int, v_version_783 int64, v_digest_784 stri
 				_tmp_821 = f5Impl_gt(f5Depth, _tmp_822, "// Code generated by faric from Fari source ")
 				_tmp_820 = f5Impl_gi(f5Depth, _tmp_821, v_version_783)
 				_tmp_819 = f5Impl_gt(f5Depth, _tmp_820, ". DO NOT EDIT.\nfn main() {\n    run(")
-				_tmp_818 = f5Impl_gq(f5Depth, _tmp_819, v_digest_784)
+				_tmp_818 = f5Checked_gq(f5Depth, 0x2, _tmp_819, v_digest_784)
 				_tmp_817 = f5Impl_gt(f5Depth, _tmp_818, ", &[")
 				var v_ra_823 []GoPart = _tmp_817
 				_ = v_ra_823
@@ -4641,7 +4674,7 @@ func f5Impl_emit_stream_release(f5Depth int, v_want_go_844 bool, v_want_rust_845
 			_tmp_855 = f5Impl_empty_parts(f5Depth)
 			_tmp_854 = f5Impl_gind(f5Depth, _tmp_855, v_go_d_850)
 			_tmp_853 = f5Impl_gt(f5Depth, _tmp_854, "stage.Release(&v_")
-			_tmp_852 = f5Impl_gt(f5Depth, _tmp_853, v_name_847)
+			_tmp_852 = f5Checked_gt(f5Depth, 0x2, _tmp_853, v_name_847)
 			_tmp_851 = f5Impl_gt(f5Depth, _tmp_852, ")\n")
 		} else {
 			_tmp_851 = f5Impl_empty_parts(f5Depth)
@@ -4662,7 +4695,7 @@ func f5Impl_emit_stream_release(f5Depth int, v_want_go_844 bool, v_want_rust_845
 			_tmp_861 = f5Impl_empty_parts(f5Depth)
 			_tmp_860 = f5Impl_rind(f5Depth, _tmp_861, v_stmt_depth_846)
 			_tmp_859 = f5Impl_gt(f5Depth, _tmp_860, "drop(v_")
-			_tmp_858 = f5Impl_gt(f5Depth, _tmp_859, v_name_847)
+			_tmp_858 = f5Checked_gt(f5Depth, 0x2, _tmp_859, v_name_847)
 			_tmp_857 = f5Impl_gt(f5Depth, _tmp_858, ");\n")
 		} else {
 			_tmp_857 = f5Impl_empty_parts(f5Depth)
@@ -6582,10 +6615,10 @@ func f5Impl_add_fail_msg(f5Depth int, v_xs_1392 []GoPart, v_ind_1393 int64, v_ms
 			_ = _tmp_1401
 			var _tmp_1402 []GoPart
 			_ = _tmp_1402
-			_tmp_1402 = f5Impl_gr(f5Depth, v_xs_1392, v_ind_1393)
+			_tmp_1402 = f5Checked_gr(f5Depth, 0x1, v_xs_1392, v_ind_1393)
 			_tmp_1401 = f5Impl_garg(f5Depth, _tmp_1402, uint64(1))
 			_tmp_1400 = f5Impl_gt(f5Depth, _tmp_1401, " = ")
-			_tmp_1399 = f5Impl_gq(f5Depth, _tmp_1400, v_msg_1394)
+			_tmp_1399 = f5Checked_gq(f5Depth, 0x2, _tmp_1400, v_msg_1394)
 			_tmp_1398 = f5Impl_gt(f5Depth, _tmp_1399, "\n")
 			var v_s0_1403 []GoPart = _tmp_1398
 			_ = v_s0_1403
@@ -6617,7 +6650,7 @@ func f5Impl_add_fail_msg(f5Depth int, v_xs_1392 []GoPart, v_ind_1393 int64, v_ms
 			_ = _tmp_1411
 			var _tmp_1412 []GoPart
 			_ = _tmp_1412
-			_tmp_1412 = f5Impl_gr(f5Depth, v_xs_1392, v_ind_1393)
+			_tmp_1412 = f5Checked_gr(f5Depth, 0x1, v_xs_1392, v_ind_1393)
 			_tmp_1411 = f5Impl_gt(f5Depth, _tmp_1412, "return ")
 			var v_s0_1413 []GoPart = _tmp_1411
 			_ = v_s0_1413
@@ -6638,7 +6671,7 @@ func f5Impl_add_fail_msg(f5Depth int, v_xs_1392 []GoPart, v_ind_1393 int64, v_ms
 			var _tmp_1418 []GoPart
 			_ = _tmp_1418
 			_tmp_1418 = f5Impl_gt(f5Depth, v_s1_1416, "errors.New(")
-			_tmp_1417 = f5Impl_gq(f5Depth, _tmp_1418, v_msg_1394)
+			_tmp_1417 = f5Checked_gq(f5Depth, 0x2, _tmp_1418, v_msg_1394)
 			_f5Ret_1397 = f5Impl_gt(f5Depth, _tmp_1417, ")\n")
 		}
 	}
@@ -7404,7 +7437,7 @@ func f5Impl_emit_go_decode(f5Depth int, v_kind_1596 uint8, v_max_syms_1597 int64
 						var _tmp_1628 []GoPart
 						_ = _tmp_1628
 						_tmp_1628 = f5Impl_gt(f5Depth, v_a0_1624, "errors.New(\"")
-						_tmp_1627 = f5Impl_gt(f5Depth, _tmp_1628, v_label_1599)
+						_tmp_1627 = f5Checked_gt(f5Depth, 0x2, _tmp_1628, v_label_1599)
 						_tmp_1626 = f5Impl_gt(f5Depth, _tmp_1627, " exceeds ")
 						_tmp_1625 = f5Impl_gi(f5Depth, _tmp_1626, v_max_syms_1597)
 						_tmp_1620 = f5Impl_gt(f5Depth, _tmp_1625, " symbols\")\n")
@@ -7428,7 +7461,7 @@ func f5Impl_emit_go_decode(f5Depth int, v_kind_1596 uint8, v_max_syms_1597 int64
 						_tmp_1635 = f5Impl_gr(f5Depth, v_l0_1616, int64(1))
 						_tmp_1634 = f5Impl_garg(f5Depth, _tmp_1635, uint64(1))
 						_tmp_1633 = f5Impl_gt(f5Depth, _tmp_1634, " = \"")
-						_tmp_1632 = f5Impl_gt(f5Depth, _tmp_1633, v_label_1599)
+						_tmp_1632 = f5Checked_gt(f5Depth, 0x2, _tmp_1633, v_label_1599)
 						_tmp_1631 = f5Impl_gt(f5Depth, _tmp_1632, " exceeds ")
 						_tmp_1630 = f5Impl_gi(f5Depth, _tmp_1631, v_max_syms_1597)
 						_tmp_1629 = f5Impl_gt(f5Depth, _tmp_1630, " symbols\"\n")
@@ -8792,7 +8825,7 @@ func f5Impl_emit_go1_lib_head(f5Depth int, v_fn_name_2022 string, v_has_route_20
 			var _tmp_2032 []GoPart
 			_ = _tmp_2032
 			_tmp_2032 = f5Impl_gt(f5Depth, v_e_2028, "type ")
-			_tmp_2031 = f5Impl_gt(f5Depth, _tmp_2032, v_fn_name_2022)
+			_tmp_2031 = f5Checked_gt(f5Depth, 0x2, _tmp_2032, v_fn_name_2022)
 			_tmp_2029 = f5Impl_gt(f5Depth, _tmp_2031, "Result struct {\n\tLast   []uint16\n\tRoutes map[string]string\n}\n\n")
 		} else {
 			_tmp_2029 = v_e_2028
@@ -8810,9 +8843,9 @@ func f5Impl_emit_go1_lib_head(f5Depth int, v_fn_name_2022 string, v_has_route_20
 		var _tmp_2038 []GoPart
 		_ = _tmp_2038
 		_tmp_2038 = f5Impl_gt(f5Depth, v_s0_2033, "// ")
-		_tmp_2037 = f5Impl_gt(f5Depth, _tmp_2038, v_fn_name_2022)
+		_tmp_2037 = f5Checked_gt(f5Depth, 0x2, _tmp_2038, v_fn_name_2022)
 		_tmp_2036 = f5Impl_gt(f5Depth, _tmp_2037, " evaluates a Fari program locally. A nil input uses the source default.\nfunc ")
-		_tmp_2035 = f5Impl_gt(f5Depth, _tmp_2036, v_fn_name_2022)
+		_tmp_2035 = f5Checked_gt(f5Depth, 0x2, _tmp_2036, v_fn_name_2022)
 		_tmp_2034 = f5Impl_gt(f5Depth, _tmp_2035, "(input []uint16) (")
 		var v_s1_2039 []GoPart = _tmp_2034
 		_ = v_s1_2039
@@ -8823,7 +8856,7 @@ func f5Impl_emit_go1_lib_head(f5Depth int, v_fn_name_2022 string, v_has_route_20
 		} else {
 			var _tmp_2041 []GoPart
 			_ = _tmp_2041
-			_tmp_2041 = f5Impl_gt(f5Depth, v_s1_2039, v_fn_name_2022)
+			_tmp_2041 = f5Checked_gt(f5Depth, 0x2, v_s1_2039, v_fn_name_2022)
 			_tmp_2040 = f5Impl_gt(f5Depth, _tmp_2041, "Result")
 		}
 		var v_s2_2042 []GoPart = _tmp_2040
@@ -9089,7 +9122,7 @@ func f5Impl_lib1_ret_res(f5Depth int, v_xs_2099 []GoPart, v_has_last_2100 bool, 
 		_ = _tmp_2105
 		var _tmp_2106 []GoPart
 		_ = _tmp_2106
-		_tmp_2106 = f5Impl_gt(f5Depth, v_xs_2099, "\treturn ")
+		_tmp_2106 = f5Checked_gt(f5Depth, 0x1, v_xs_2099, "\treturn ")
 		_tmp_2105 = f5Impl_garg(f5Depth, _tmp_2106, uint64(0))
 		_tmp_2104 = f5Impl_gt(f5Depth, _tmp_2105, "{")
 		var v_s0_2107 []GoPart = _tmp_2104
@@ -9380,7 +9413,7 @@ func f5Impl_lib1_respond(f5Depth int, v_xs_2171 []GoPart, v_d_2172 int64, v_dire
 		_ = _tmp_2177
 		var _tmp_2178 []GoPart
 		_ = _tmp_2178
-		_tmp_2178 = f5Impl_gr(f5Depth, v_xs_2171, v_d_2172)
+		_tmp_2178 = f5Checked_gr(f5Depth, 0x1, v_xs_2171, v_d_2172)
 		_tmp_2177 = f5Impl_gt(f5Depth, _tmp_2178, "return ")
 		_tmp_2176 = f5Impl_garg(f5Depth, _tmp_2177, v_val_idx_2174)
 		_f5Ret_2175 = f5Impl_gt(f5Depth, _tmp_2176, ", nil\n")
@@ -9393,7 +9426,7 @@ func f5Impl_lib1_respond(f5Depth int, v_xs_2171 []GoPart, v_d_2172 int64, v_dire
 		_ = _tmp_2181
 		var _tmp_2182 []GoPart
 		_ = _tmp_2182
-		_tmp_2182 = f5Impl_gr(f5Depth, v_xs_2171, v_d_2172)
+		_tmp_2182 = f5Checked_gr(f5Depth, 0x1, v_xs_2171, v_d_2172)
 		_tmp_2181 = f5Impl_garg(f5Depth, _tmp_2182, uint64(1))
 		_tmp_2180 = f5Impl_gt(f5Depth, _tmp_2181, " = ")
 		_tmp_2179 = f5Impl_garg(f5Depth, _tmp_2180, v_val_idx_2174)
@@ -9426,7 +9459,7 @@ func f5Impl_lib1_fail_arg(f5Depth int, v_xs_2183 []GoPart, v_d_2184 int64, v_msg
 	_ = _tmp_2190
 	var _tmp_2191 []GoPart
 	_ = _tmp_2191
-	_tmp_2191 = f5Impl_gr(f5Depth, v_xs_2183, v_d_2184)
+	_tmp_2191 = f5Checked_gr(f5Depth, 0x1, v_xs_2183, v_d_2184)
 	_tmp_2190 = f5Impl_gt(f5Depth, _tmp_2191, "return ")
 	_tmp_2189 = f5Impl_garg(f5Depth, _tmp_2190, uint64(0))
 	_tmp_2188 = f5Impl_gt(f5Depth, _tmp_2189, ", errors.New(")
@@ -11065,7 +11098,7 @@ func f5Impl_add_fail_arg(f5Depth int, v_xs_2666 []GoPart, v_ind_2667 int64, v_ms
 				_ = _tmp_2676
 				var _tmp_2677 []GoPart
 				_ = _tmp_2677
-				_tmp_2677 = f5Impl_gr(f5Depth, v_xs_2666, v_ind_2667)
+				_tmp_2677 = f5Checked_gr(f5Depth, 0x1, v_xs_2666, v_ind_2667)
 				_tmp_2676 = f5Impl_garg(f5Depth, _tmp_2677, uint64(1))
 				_tmp_2675 = f5Impl_gt(f5Depth, _tmp_2676, " = ")
 				_tmp_2674 = f5Impl_garg(f5Depth, _tmp_2675, v_msg_arg_2668)
@@ -11079,7 +11112,7 @@ func f5Impl_add_fail_arg(f5Depth int, v_xs_2666 []GoPart, v_ind_2667 int64, v_ms
 				_ = _tmp_2680
 				var _tmp_2681 []GoPart
 				_ = _tmp_2681
-				_tmp_2681 = f5Impl_gr(f5Depth, v_xs_2666, v_ind_2667)
+				_tmp_2681 = f5Checked_gr(f5Depth, 0x1, v_xs_2666, v_ind_2667)
 				_tmp_2680 = f5Impl_garg(f5Depth, _tmp_2681, uint64(1))
 				_tmp_2679 = f5Impl_gt(f5Depth, _tmp_2680, " = ")
 				_tmp_2678 = f5Impl_gqarg(f5Depth, _tmp_2679, v_msg_arg_2668)
@@ -11115,7 +11148,7 @@ func f5Impl_add_fail_arg(f5Depth int, v_xs_2666 []GoPart, v_ind_2667 int64, v_ms
 			_ = _tmp_2690
 			var _tmp_2691 []GoPart
 			_ = _tmp_2691
-			_tmp_2691 = f5Impl_gr(f5Depth, v_xs_2666, v_ind_2667)
+			_tmp_2691 = f5Checked_gr(f5Depth, 0x1, v_xs_2666, v_ind_2667)
 			_tmp_2690 = f5Impl_gt(f5Depth, _tmp_2691, "return ")
 			var v_s0_2692 []GoPart = _tmp_2690
 			_ = v_s0_2692

@@ -34,11 +34,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 32
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -1252,15 +1255,23 @@ func fn_empty_parts() []ActPart {
 }
 
 func f5Impl_ap_p(f5Depth int, v_xs_4 []ActPart, v_p_5 ActPart) []ActPart {
+	return f5Checked_ap_p(f5Depth, 0, v_xs_4, v_p_5)
+}
+
+func f5Checked_ap_p(f5Depth int, f5Checked uint64, v_xs_4 []ActPart, v_p_5 ActPart) []ActPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_4
-	if err := f5Valid_6(v_xs_4); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_4); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_p_5
-	if err := f5Valid_7(v_p_5); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_7(v_p_5); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_11 []ActPart
 	{
@@ -1307,15 +1318,23 @@ func fn_ap_p(v_xs_4 []ActPart, v_p_5 ActPart) []ActPart {
 }
 
 func f5Impl_apt(f5Depth int, v_xs_20 []ActPart, v_s_21 string) []ActPart {
+	return f5Checked_apt(f5Depth, 0, v_xs_20, v_s_21)
+}
+
+func f5Checked_apt(f5Depth int, f5Checked uint64, v_xs_20 []ActPart, v_s_21 string) []ActPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_20
-	if err := f5Valid_6(v_xs_20); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_20); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_21
-	if err := f5Valid_9(v_s_21); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_9(v_s_21); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_22 []ActPart
 	{
@@ -1330,7 +1349,7 @@ func f5Impl_apt(f5Depth int, v_xs_20 []ActPart, v_s_21 string) []ActPart {
 		_ = _tmp_26
 		_tmp_26 = ActPartKind{Tag: "ActText"}
 		_tmp_25 = ActPart{Kind: _tmp_26, Text: v_s_21, Num: uint64(0), Snum: int64(0), Tokens: v_et_24}
-		_f5Ret_22 = f5Impl_ap_p(f5Depth, v_xs_20, _tmp_25)
+		_f5Ret_22 = f5Checked_ap_p(f5Depth, 0x1, v_xs_20, _tmp_25)
 	}
 	return _f5Ret_22
 }
@@ -1363,7 +1382,7 @@ func f5Impl_apq(f5Depth int, v_xs_27 []ActPart, v_s_28 string) []ActPart {
 		_ = _tmp_33
 		_tmp_33 = ActPartKind{Tag: "ActQuote"}
 		_tmp_32 = ActPart{Kind: _tmp_33, Text: v_s_28, Num: uint64(0), Snum: int64(0), Tokens: v_et_31}
-		_f5Ret_29 = f5Impl_ap_p(f5Depth, v_xs_27, _tmp_32)
+		_f5Ret_29 = f5Checked_ap_p(f5Depth, 0x1, v_xs_27, _tmp_32)
 	}
 	return _f5Ret_29
 }
@@ -1393,7 +1412,7 @@ func f5Impl_api(f5Depth int, v_xs_34 []ActPart, v_n_35 int64) []ActPart {
 		_ = _tmp_40
 		_tmp_40 = ActPartKind{Tag: "ActInt64"}
 		_tmp_39 = ActPart{Kind: _tmp_40, Text: "", Num: uint64(0), Snum: v_n_35, Tokens: v_et_38}
-		_f5Ret_36 = f5Impl_ap_p(f5Depth, v_xs_34, _tmp_39)
+		_f5Ret_36 = f5Checked_ap_p(f5Depth, 0x1, v_xs_34, _tmp_39)
 	}
 	return _f5Ret_36
 }
@@ -1420,7 +1439,7 @@ func f5Impl_ap_nums(f5Depth int, v_xs_41 []ActPart, v_toks_42 []uint16) []ActPar
 	_ = _tmp_45
 	_tmp_45 = ActPartKind{Tag: "ActNums"}
 	_tmp_44 = ActPart{Kind: _tmp_45, Text: "", Num: uint64(0), Snum: int64(0), Tokens: v_toks_42}
-	_f5Ret_43 = f5Impl_ap_p(f5Depth, v_xs_41, _tmp_44)
+	_f5Ret_43 = f5Checked_ap_p(f5Depth, 0x1, v_xs_41, _tmp_44)
 	return _f5Ret_43
 }
 
@@ -1448,7 +1467,7 @@ func f5Impl_ap_src(f5Depth int, v_xs_46 []ActPart) []ActPart {
 		_ = _tmp_51
 		_tmp_51 = ActPartKind{Tag: "ActSourceLiteral"}
 		_tmp_50 = ActPart{Kind: _tmp_51, Text: "", Num: uint64(0), Snum: int64(0), Tokens: v_et_49}
-		_f5Ret_47 = f5Impl_ap_p(f5Depth, v_xs_46, _tmp_50)
+		_f5Ret_47 = f5Checked_ap_p(f5Depth, 0x1, v_xs_46, _tmp_50)
 	}
 	return _f5Ret_47
 }
@@ -1478,7 +1497,7 @@ func f5Impl_ap_mark(f5Depth int, v_xs_52 []ActPart, v_idx_53 uint64) []ActPart {
 		_ = _tmp_58
 		_tmp_58 = ActPartKind{Tag: "ActBodyMarker"}
 		_tmp_57 = ActPart{Kind: _tmp_58, Text: "", Num: v_idx_53, Snum: int64(0), Tokens: v_et_56}
-		_f5Ret_54 = f5Impl_ap_p(f5Depth, v_xs_52, _tmp_57)
+		_f5Ret_54 = f5Checked_ap_p(f5Depth, 0x1, v_xs_52, _tmp_57)
 	}
 	return _f5Ret_54
 }
@@ -1511,7 +1530,7 @@ func f5Impl_ap_fielduc(f5Depth int, v_xs_59 []ActPart, v_s_60 string) []ActPart 
 		_ = _tmp_66
 		_tmp_66 = ActPartKind{Tag: "ActFieldUc"}
 		_tmp_65 = ActPart{Kind: _tmp_66, Text: v_s_60, Num: uint64(0), Snum: int64(0), Tokens: v_et_64}
-		_f5Ret_62 = f5Impl_ap_p(f5Depth, v_xs_59, _tmp_65)
+		_f5Ret_62 = f5Checked_ap_p(f5Depth, 0x1, v_xs_59, _tmp_65)
 	}
 	return _f5Ret_62
 }
@@ -1541,7 +1560,7 @@ func f5Impl_ap_arg(f5Depth int, v_xs_67 []ActPart, v_idx_68 uint64) []ActPart {
 		_ = _tmp_73
 		_tmp_73 = ActPartKind{Tag: "ActArg"}
 		_tmp_72 = ActPart{Kind: _tmp_73, Text: "", Num: v_idx_68, Snum: int64(0), Tokens: v_et_71}
-		_f5Ret_69 = f5Impl_ap_p(f5Depth, v_xs_67, _tmp_72)
+		_f5Ret_69 = f5Checked_ap_p(f5Depth, 0x1, v_xs_67, _tmp_72)
 	}
 	return _f5Ret_69
 }
@@ -1571,7 +1590,7 @@ func f5Impl_ap_qarg(f5Depth int, v_xs_74 []ActPart, v_idx_75 uint64) []ActPart {
 		_ = _tmp_80
 		_tmp_80 = ActPartKind{Tag: "ActQuoteArg"}
 		_tmp_79 = ActPart{Kind: _tmp_80, Text: "", Num: v_idx_75, Snum: int64(0), Tokens: v_et_78}
-		_f5Ret_76 = f5Impl_ap_p(f5Depth, v_xs_74, _tmp_79)
+		_f5Ret_76 = f5Checked_ap_p(f5Depth, 0x1, v_xs_74, _tmp_79)
 	}
 	return _f5Ret_76
 }
@@ -1581,11 +1600,17 @@ func fn_ap_qarg(v_xs_74 []ActPart, v_idx_75 uint64) []ActPart {
 }
 
 func f5Impl_to_act16(f5Depth int, v_src_81 []ActPart) []ActPart {
+	return f5Checked_to_act16(f5Depth, 0, v_src_81)
+}
+
+func f5Checked_to_act16(f5Depth int, f5Checked uint64, v_src_81 []ActPart) []ActPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_src_81
-	if err := f5Valid_6(v_src_81); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_src_81); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_82 []ActPart
 	{
@@ -1743,7 +1768,7 @@ func f5Impl_act_err(f5Depth int, v_xs_119 []ActPart) ActCheckRes {
 	var _f5Ret_120 ActCheckRes
 	var _tmp_121 []ActPart
 	_ = _tmp_121
-	_tmp_121 = f5Impl_to_act16(f5Depth, v_xs_119)
+	_tmp_121 = f5Checked_to_act16(f5Depth, 0x1, v_xs_119)
 	_f5Ret_120 = ActCheckRes{Ok: false, Val: int64(0), ErrParts: _tmp_121}
 	return _f5Ret_120
 }
@@ -1765,7 +1790,7 @@ func f5Impl_act_err_msg(f5Depth int, v_msg_122 string) ActCheckRes {
 	var _tmp_126 []ActPart
 	_ = _tmp_126
 	_tmp_126 = f5Impl_empty_parts(f5Depth)
-	_tmp_125 = f5Impl_apt(f5Depth, _tmp_126, v_msg_122)
+	_tmp_125 = f5Checked_apt(f5Depth, 0x2, _tmp_126, v_msg_122)
 	_f5Ret_124 = f5Impl_act_err(f5Depth, _tmp_125)
 	return _f5Ret_124
 }
@@ -1883,11 +1908,17 @@ func fn_is_space(v_b_137 uint8) bool {
 }
 
 func f5Impl_skip_spaces(f5Depth int, v_s_143 string, v_pos_144 uint64) F5Tuple2[uint64, bool] {
+	return f5Checked_skip_spaces(f5Depth, 0, v_s_143, v_pos_144)
+}
+
+func f5Checked_skip_spaces(f5Depth int, f5Checked uint64, v_s_143 string, v_pos_144 uint64) F5Tuple2[uint64, bool] {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_143
-	if err := f5Valid_9(v_s_143); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_9(v_s_143); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_pos_144
 	var _f5Ret_145 F5Tuple2[uint64, bool]
@@ -1972,16 +2003,24 @@ func fn_skip_spaces(v_s_143 string, v_pos_144 uint64) F5Tuple2[uint64, bool] {
 }
 
 func f5Impl_has_prefix_at(f5Depth int, v_s_165 string, v_pos_166 uint64, v_pat_167 string) bool {
+	return f5Checked_has_prefix_at(f5Depth, 0, v_s_165, v_pos_166, v_pat_167)
+}
+
+func f5Checked_has_prefix_at(f5Depth int, f5Checked uint64, v_s_165 string, v_pos_166 uint64, v_pat_167 string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_165
-	if err := f5Valid_9(v_s_165); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_9(v_s_165); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_pos_166
 	_ = v_pat_167
-	if err := f5Valid_168(v_pat_167); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x4 == 0 {
+		if err := f5Valid_168(v_pat_167); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_169 bool
 	{
@@ -2089,11 +2128,17 @@ func fn_has_prefix_at(v_s_165 string, v_pos_166 uint64, v_pat_167 string) bool {
 }
 
 func f5Impl_scan_ident64(f5Depth int, v_s_193 string, v_pos_194 uint64) ActScanRes {
+	return f5Checked_scan_ident64(f5Depth, 0, v_s_193, v_pos_194)
+}
+
+func f5Checked_scan_ident64(f5Depth int, f5Checked uint64, v_s_193 string, v_pos_194 uint64) ActScanRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_193
-	if err := f5Valid_9(v_s_193); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_9(v_s_193); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_pos_194
 	var _f5Ret_195 ActScanRes
@@ -2245,17 +2290,23 @@ func TryScanIdent64(v_s_193 string, v_pos_194 uint64) (ret ActScanRes, err error
 }
 
 func f5Impl_scan_ident_eq(f5Depth int, v_s_224 string) ActIdentEqRes {
+	return f5Checked_scan_ident_eq(f5Depth, 0, v_s_224)
+}
+
+func f5Checked_scan_ident_eq(f5Depth int, f5Checked uint64, v_s_224 string) ActIdentEqRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_224
-	if err := f5Valid_9(v_s_224); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_9(v_s_224); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_225 ActIdentEqRes
 	{
 		var _tmp_226 ActScanRes
 		_ = _tmp_226
-		_tmp_226 = f5Impl_scan_ident64(f5Depth, v_s_224, uint64(0))
+		_tmp_226 = f5Checked_scan_ident64(f5Depth, 0x1, v_s_224, uint64(0))
 		var v_id_227 ActScanRes = _tmp_226
 		_ = v_id_227
 		var _tmp_228 bool
@@ -2273,7 +2324,7 @@ func f5Impl_scan_ident_eq(f5Depth int, v_s_224 string) ActIdentEqRes {
 				var _tmp_231 uint64
 				_ = _tmp_231
 				_tmp_231 = v_id_227.Stop
-				_tmp_230 = f5Impl_skip_spaces(f5Depth, v_s_224, _tmp_231)
+				_tmp_230 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_224, _tmp_231)
 				var v_sp_232 F5Tuple2[uint64, bool] = _tmp_230
 				_ = v_sp_232
 				var _tmp_233 uint64
@@ -2323,7 +2374,7 @@ func f5Impl_scan_ident_eq(f5Depth int, v_s_224 string) ActIdentEqRes {
 						_ = _tmp_243
 						_tmp_243 = v_sp_232.F0
 						_tmp_242 = f5AddU64(_tmp_243, uint64(1))
-						_tmp_241 = f5Impl_skip_spaces(f5Depth, v_s_224, _tmp_242)
+						_tmp_241 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_224, _tmp_242)
 						var v_rhs_244 F5Tuple2[uint64, bool] = _tmp_241
 						_ = v_rhs_244
 						var _tmp_245 uint64
@@ -2363,11 +2414,17 @@ func TryScanIdentEq(v_s_224 string) (ret ActIdentEqRes, err error) {
 }
 
 func f5Impl_parse_non_neg_int_span(f5Depth int, v_raw_248 string, v_lo_249 uint64, v_hi_250 uint64, v_max_val_251 int64) ActIntRes {
+	return f5Checked_parse_non_neg_int_span(f5Depth, 0, v_raw_248, v_lo_249, v_hi_250, v_max_val_251)
+}
+
+func f5Checked_parse_non_neg_int_span(f5Depth int, f5Checked uint64, v_raw_248 string, v_lo_249 uint64, v_hi_250 uint64, v_max_val_251 int64) ActIntRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_raw_248
-	if err := f5Valid_252(v_raw_248); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_252(v_raw_248); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_lo_249
 	_ = v_hi_250
@@ -2577,18 +2634,24 @@ func fn_parse_non_neg_int_span(v_raw_248 string, v_lo_249 uint64, v_hi_250 uint6
 }
 
 func f5Impl_parse_non_neg_int(f5Depth int, v_raw_302 string, v_max_val_303 int64) ActIntRes {
+	return f5Checked_parse_non_neg_int(f5Depth, 0, v_raw_302, v_max_val_303)
+}
+
+func f5Checked_parse_non_neg_int(f5Depth int, f5Checked uint64, v_raw_302 string, v_max_val_303 int64) ActIntRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_raw_302
-	if err := f5Valid_61(v_raw_302); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_61(v_raw_302); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_max_val_303
 	var _f5Ret_304 ActIntRes
 	var _tmp_305 uint64
 	_ = _tmp_305
 	_tmp_305 = uint64(len(v_raw_302))
-	_f5Ret_304 = f5Impl_parse_non_neg_int_span(f5Depth, v_raw_302, uint64(0), _tmp_305, v_max_val_303)
+	_f5Ret_304 = f5Checked_parse_non_neg_int_span(f5Depth, 0x1, v_raw_302, uint64(0), _tmp_305, v_max_val_303)
 	return _f5Ret_304
 }
 
@@ -2611,11 +2674,17 @@ func TryParseNonNegInt(v_raw_302 string, v_max_val_303 int64) (ret ActIntRes, er
 }
 
 func f5Impl_scan_indexed_ident(f5Depth int, v_raw_306 string) ActIdxIdentRes {
+	return f5Checked_scan_indexed_ident(f5Depth, 0, v_raw_306)
+}
+
+func f5Checked_scan_indexed_ident(f5Depth int, f5Checked uint64, v_raw_306 string) ActIdxIdentRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_raw_306
-	if err := f5Valid_252(v_raw_306); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_252(v_raw_306); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_307 ActIdxIdentRes
 	{
@@ -2626,7 +2695,7 @@ func f5Impl_scan_indexed_ident(f5Depth int, v_raw_306 string) ActIdxIdentRes {
 		_ = v_n_309
 		var _tmp_310 ActScanRes
 		_ = _tmp_310
-		_tmp_310 = f5Impl_scan_ident64(f5Depth, v_raw_306, uint64(0))
+		_tmp_310 = f5Checked_scan_ident64(f5Depth, 0x1, v_raw_306, uint64(0))
 		var v_id_311 ActScanRes = _tmp_310
 		_ = v_id_311
 		var _tmp_312 bool
@@ -2868,7 +2937,7 @@ func f5Impl_parse_indexed_ref(f5Depth int, v_raw_356 string, v_max_int_357 int64
 		_ = v_n_360
 		var _tmp_361 ActScanRes
 		_ = _tmp_361
-		_tmp_361 = f5Impl_scan_ident64(f5Depth, v_raw_356, uint64(0))
+		_tmp_361 = f5Checked_scan_ident64(f5Depth, 0x1, v_raw_356, uint64(0))
 		var v_id_362 ActScanRes = _tmp_361
 		_ = v_id_362
 		var _tmp_363 bool
@@ -2964,7 +3033,7 @@ func f5Impl_parse_indexed_ref(f5Depth int, v_raw_356 string, v_max_int_357 int64
 				_ = v_has_brk_384
 				var _tmp_385 ActIdxIdentRes
 				_ = _tmp_385
-				_tmp_385 = f5Impl_scan_indexed_ident(f5Depth, v_raw_356)
+				_tmp_385 = f5Checked_scan_indexed_ident(f5Depth, 0x1, v_raw_356)
 				var v_si_386 ActIdxIdentRes = _tmp_385
 				_ = v_si_386
 				var _tmp_387 bool
@@ -2992,7 +3061,7 @@ func f5Impl_parse_indexed_ref(f5Depth int, v_raw_356 string, v_max_int_357 int64
 						var _tmp_392 uint64
 						_ = _tmp_392
 						_tmp_392 = v_si_386.IdxStop
-						_tmp_390 = f5Impl_parse_non_neg_int_span(f5Depth, v_raw_356, _tmp_391, _tmp_392, v_max_int_357)
+						_tmp_390 = f5Checked_parse_non_neg_int_span(f5Depth, 0x1, v_raw_356, _tmp_391, _tmp_392, v_max_int_357)
 						var v_pr_393 ActIntRes = _tmp_390
 						_ = v_pr_393
 						var _tmp_394 bool
@@ -3042,11 +3111,17 @@ func TryParseIndexedRef(v_raw_356 string, v_max_int_357 int64) (ret ActIdxRefRes
 }
 
 func f5Impl_scan_actor_endpoint(f5Depth int, v_s_399 string, v_pos_400 uint64, v_v2_401 bool) ActScanRes {
+	return f5Checked_scan_actor_endpoint(f5Depth, 0, v_s_399, v_pos_400, v_v2_401)
+}
+
+func f5Checked_scan_actor_endpoint(f5Depth int, f5Checked uint64, v_s_399 string, v_pos_400 uint64, v_v2_401 bool) ActScanRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_399
-	if err := f5Valid_9(v_s_399); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_9(v_s_399); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_pos_400
 	_ = v_v2_401
@@ -3055,7 +3130,7 @@ func f5Impl_scan_actor_endpoint(f5Depth int, v_s_399 string, v_pos_400 uint64, v
 	_ = _tmp_403
 	_tmp_403 = !v_v2_401
 	if _tmp_403 {
-		_f5Ret_402 = f5Impl_scan_ident64(f5Depth, v_s_399, v_pos_400)
+		_f5Ret_402 = f5Checked_scan_ident64(f5Depth, 0x1, v_s_399, v_pos_400)
 	} else {
 		{
 			var _tmp_404 uint64
@@ -3165,7 +3240,7 @@ func f5Impl_parse_actor_reply(f5Depth int, v_s_422 string) ActSplitRes {
 	_ = _tmp_424
 	var _tmp_425 bool
 	_ = _tmp_425
-	_tmp_425 = f5Impl_has_prefix_at(f5Depth, v_s_422, uint64(0), "reply")
+	_tmp_425 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_422, uint64(0), "reply")
 	_tmp_424 = !_tmp_425
 	if _tmp_424 {
 		_f5Ret_423 = ActSplitRes{Ok: false, Tag: "", Start: uint64(0), Stop: uint64(0), RestPos: uint64(0)}
@@ -3173,7 +3248,7 @@ func f5Impl_parse_actor_reply(f5Depth int, v_s_422 string) ActSplitRes {
 		{
 			var _tmp_426 F5Tuple2[uint64, bool]
 			_ = _tmp_426
-			_tmp_426 = f5Impl_skip_spaces(f5Depth, v_s_422, uint64(5))
+			_tmp_426 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_422, uint64(5))
 			var v_sp_427 F5Tuple2[uint64, bool] = _tmp_426
 			_ = v_sp_427
 			var _tmp_428 uint64
@@ -3232,7 +3307,7 @@ func f5Impl_parse_actor_reply(f5Depth int, v_s_422 string) ActSplitRes {
 					var _tmp_440 uint64
 					_ = _tmp_440
 					_tmp_440 = v_sp_427.F0
-					_tmp_439 = f5Impl_has_prefix_at(f5Depth, v_s_422, _tmp_440, "<echo>")
+					_tmp_439 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_422, _tmp_440, "<echo>")
 					if _tmp_439 {
 						var _tmp_441 uint64
 						_ = _tmp_441
@@ -3247,7 +3322,7 @@ func f5Impl_parse_actor_reply(f5Depth int, v_s_422 string) ActSplitRes {
 						var _tmp_444 uint64
 						_ = _tmp_444
 						_tmp_444 = v_sp_427.F0
-						_tmp_443 = f5Impl_has_prefix_at(f5Depth, v_s_422, _tmp_444, "<which>")
+						_tmp_443 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_422, _tmp_444, "<which>")
 						if _tmp_443 {
 							var _tmp_445 uint64
 							_ = _tmp_445
@@ -3262,7 +3337,7 @@ func f5Impl_parse_actor_reply(f5Depth int, v_s_422 string) ActSplitRes {
 							var _tmp_448 uint64
 							_ = _tmp_448
 							_tmp_448 = v_sp_427.F0
-							_tmp_447 = f5Impl_has_prefix_at(f5Depth, v_s_422, _tmp_448, "<refer>")
+							_tmp_447 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_422, _tmp_448, "<refer>")
 							if _tmp_447 {
 								var _tmp_449 uint64
 								_ = _tmp_449
@@ -3293,7 +3368,7 @@ func f5Impl_parse_actor_reply(f5Depth int, v_s_422 string) ActSplitRes {
 							var _tmp_455 uint64
 							_ = _tmp_455
 							_tmp_455 = v_kp_451.F2
-							_tmp_454 = f5Impl_skip_spaces(f5Depth, v_s_422, _tmp_455)
+							_tmp_454 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_422, _tmp_455)
 							var v_r2_456 F5Tuple2[uint64, bool] = _tmp_454
 							_ = v_r2_456
 							var _tmp_457 string
@@ -3331,11 +3406,17 @@ func TryParseActorReply(v_s_422 string) (ret ActSplitRes, err error) {
 }
 
 func f5Impl_scan_thresh(f5Depth int, v_s_459 string, v_pos_460 uint64) ActScanRes {
+	return f5Checked_scan_thresh(f5Depth, 0, v_s_459, v_pos_460)
+}
+
+func f5Checked_scan_thresh(f5Depth int, f5Checked uint64, v_s_459 string, v_pos_460 uint64) ActScanRes {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_459
-	if err := f5Valid_9(v_s_459); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_9(v_s_459); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_pos_460
 	var _f5Ret_461 ActScanRes
@@ -3654,7 +3735,7 @@ func f5Impl_parse_actor_threshold(f5Depth int, v_s_531 string) ActScanRes {
 	_ = _tmp_533
 	var _tmp_534 bool
 	_ = _tmp_534
-	_tmp_534 = f5Impl_has_prefix_at(f5Depth, v_s_531, uint64(0), "if")
+	_tmp_534 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_531, uint64(0), "if")
 	_tmp_533 = !_tmp_534
 	if _tmp_533 {
 		_f5Ret_532 = ActScanRes{Ok: false, Start: uint64(0), Stop: uint64(0)}
@@ -3662,7 +3743,7 @@ func f5Impl_parse_actor_threshold(f5Depth int, v_s_531 string) ActScanRes {
 		{
 			var _tmp_535 F5Tuple2[uint64, bool]
 			_ = _tmp_535
-			_tmp_535 = f5Impl_skip_spaces(f5Depth, v_s_531, uint64(2))
+			_tmp_535 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_531, uint64(2))
 			var v_s1_536 F5Tuple2[uint64, bool] = _tmp_535
 			_ = v_s1_536
 			var _tmp_537 bool
@@ -3681,7 +3762,7 @@ func f5Impl_parse_actor_threshold(f5Depth int, v_s_531 string) ActScanRes {
 				var _tmp_541 uint64
 				_ = _tmp_541
 				_tmp_541 = v_s1_536.F0
-				_tmp_540 = f5Impl_has_prefix_at(f5Depth, v_s_531, _tmp_541, "confident")
+				_tmp_540 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_531, _tmp_541, "confident")
 				_tmp_537 = !_tmp_540
 			}
 			if _tmp_537 {
@@ -3696,7 +3777,7 @@ func f5Impl_parse_actor_threshold(f5Depth int, v_s_531 string) ActScanRes {
 					_ = _tmp_544
 					_tmp_544 = v_s1_536.F0
 					_tmp_543 = f5AddU64(_tmp_544, uint64(9))
-					_tmp_542 = f5Impl_skip_spaces(f5Depth, v_s_531, _tmp_543)
+					_tmp_542 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_531, _tmp_543)
 					var v_s2_545 F5Tuple2[uint64, bool] = _tmp_542
 					_ = v_s2_545
 					var _tmp_546 bool
@@ -3714,7 +3795,7 @@ func f5Impl_parse_actor_threshold(f5Depth int, v_s_531 string) ActScanRes {
 							var _tmp_549 uint64
 							_ = _tmp_549
 							_tmp_549 = v_s2_545.F0
-							_tmp_548 = f5Impl_scan_thresh(f5Depth, v_s_531, _tmp_549)
+							_tmp_548 = f5Checked_scan_thresh(f5Depth, 0x1, v_s_531, _tmp_549)
 							var v_tr_550 ActScanRes = _tmp_548
 							_ = v_tr_550
 							var _tmp_551 bool
@@ -3785,7 +3866,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 		_ = v_fail_560
 		var _tmp_561 ActIdentEqRes
 		_ = _tmp_561
-		_tmp_561 = f5Impl_scan_ident_eq(f5Depth, v_s_556)
+		_tmp_561 = f5Checked_scan_ident_eq(f5Depth, 0x1, v_s_556)
 		var v_eq_562 ActIdentEqRes = _tmp_561
 		_ = v_eq_562
 		var _tmp_563 bool
@@ -3804,7 +3885,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 			var _tmp_567 uint64
 			_ = _tmp_567
 			_tmp_567 = v_eq_562.RhsPos
-			_tmp_566 = f5Impl_has_prefix_at(f5Depth, v_s_556, _tmp_567, "send")
+			_tmp_566 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_556, _tmp_567, "send")
 			_tmp_563 = !_tmp_566
 		}
 		if _tmp_563 {
@@ -3819,7 +3900,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 				_ = _tmp_570
 				_tmp_570 = v_eq_562.RhsPos
 				_tmp_569 = f5AddU64(_tmp_570, uint64(4))
-				_tmp_568 = f5Impl_skip_spaces(f5Depth, v_s_556, _tmp_569)
+				_tmp_568 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_556, _tmp_569)
 				var v_s1_571 F5Tuple2[uint64, bool] = _tmp_568
 				_ = v_s1_571
 				var _tmp_572 bool
@@ -3837,7 +3918,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 						var _tmp_575 uint64
 						_ = _tmp_575
 						_tmp_575 = v_s1_571.F0
-						_tmp_574 = f5Impl_scan_actor_endpoint(f5Depth, v_s_556, _tmp_575, v_v2_557)
+						_tmp_574 = f5Checked_scan_actor_endpoint(f5Depth, 0x1, v_s_556, _tmp_575, v_v2_557)
 						var v_fr_576 ActScanRes = _tmp_574
 						_ = v_fr_576
 						var _tmp_577 bool
@@ -3855,7 +3936,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 								var _tmp_580 uint64
 								_ = _tmp_580
 								_tmp_580 = v_fr_576.Stop
-								_tmp_579 = f5Impl_skip_spaces(f5Depth, v_s_556, _tmp_580)
+								_tmp_579 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_556, _tmp_580)
 								var v_s2_581 F5Tuple2[uint64, bool] = _tmp_579
 								_ = v_s2_581
 								var _tmp_582 bool
@@ -3874,7 +3955,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 									var _tmp_586 uint64
 									_ = _tmp_586
 									_tmp_586 = v_s2_581.F0
-									_tmp_585 = f5Impl_has_prefix_at(f5Depth, v_s_556, _tmp_586, "to")
+									_tmp_585 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_556, _tmp_586, "to")
 									_tmp_582 = !_tmp_585
 								}
 								if _tmp_582 {
@@ -3889,7 +3970,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 										_ = _tmp_589
 										_tmp_589 = v_s2_581.F0
 										_tmp_588 = f5AddU64(_tmp_589, uint64(2))
-										_tmp_587 = f5Impl_skip_spaces(f5Depth, v_s_556, _tmp_588)
+										_tmp_587 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_556, _tmp_588)
 										var v_s3_590 F5Tuple2[uint64, bool] = _tmp_587
 										_ = v_s3_590
 										var _tmp_591 bool
@@ -3907,7 +3988,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 												var _tmp_594 uint64
 												_ = _tmp_594
 												_tmp_594 = v_s3_590.F0
-												_tmp_593 = f5Impl_scan_actor_endpoint(f5Depth, v_s_556, _tmp_594, v_v2_557)
+												_tmp_593 = f5Checked_scan_actor_endpoint(f5Depth, 0x1, v_s_556, _tmp_594, v_v2_557)
 												var v_tr_595 ActScanRes = _tmp_593
 												_ = v_tr_595
 												var _tmp_596 bool
@@ -3925,7 +4006,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 														var _tmp_599 uint64
 														_ = _tmp_599
 														_tmp_599 = v_tr_595.Stop
-														_tmp_598 = f5Impl_skip_spaces(f5Depth, v_s_556, _tmp_599)
+														_tmp_598 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_556, _tmp_599)
 														var v_s4_600 F5Tuple2[uint64, bool] = _tmp_598
 														_ = v_s4_600
 														var _tmp_601 bool
@@ -3945,7 +4026,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 																var _tmp_605 uint64
 																_ = _tmp_605
 																_tmp_605 = v_s4_600.F0
-																_tmp_604 = f5Impl_has_prefix_at(f5Depth, v_s_556, _tmp_605, "<say>")
+																_tmp_604 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_556, _tmp_605, "<say>")
 																if _tmp_604 {
 																	var _tmp_606 uint64
 																	_ = _tmp_606
@@ -3960,7 +4041,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 																	var _tmp_609 uint64
 																	_ = _tmp_609
 																	_tmp_609 = v_s4_600.F0
-																	_tmp_608 = f5Impl_has_prefix_at(f5Depth, v_s_556, _tmp_609, "<teach>")
+																	_tmp_608 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_556, _tmp_609, "<teach>")
 																	if _tmp_608 {
 																		var _tmp_610 uint64
 																		_ = _tmp_610
@@ -3990,7 +4071,7 @@ func f5Impl_parse_actor_send(f5Depth int, v_s_556 string, v_v2_557 bool) ActSend
 																		var _tmp_616 uint64
 																		_ = _tmp_616
 																		_tmp_616 = v_kp_612.F2
-																		_tmp_615 = f5Impl_skip_spaces(f5Depth, v_s_556, _tmp_616)
+																		_tmp_615 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_556, _tmp_616)
 																		var v_s5_617 F5Tuple2[uint64, bool] = _tmp_615
 																		_ = v_s5_617
 																		var _tmp_618 bool
@@ -4103,7 +4184,7 @@ func f5Impl_has_ident_eq_keyword(f5Depth int, v_s_630 string, v_kw_631 string) b
 		_ = _tmp_637
 		var _tmp_638 bool
 		_ = _tmp_638
-		_tmp_638 = f5Impl_has_prefix_at(f5Depth, v_s_630, uint64(0), v_kw_631)
+		_tmp_638 = f5Checked_has_prefix_at(f5Depth, 0x5, v_s_630, uint64(0), v_kw_631)
 		if _tmp_638 {
 			var _tmp_639 bool
 			_ = _tmp_639
@@ -4136,7 +4217,7 @@ func f5Impl_has_ident_eq_keyword(f5Depth int, v_s_630 string, v_kw_631 string) b
 			{
 				var _tmp_642 ActIdentEqRes
 				_ = _tmp_642
-				_tmp_642 = f5Impl_scan_ident_eq(f5Depth, v_s_630)
+				_tmp_642 = f5Checked_scan_ident_eq(f5Depth, 0x1, v_s_630)
 				var v_eq_643 ActIdentEqRes = _tmp_642
 				_ = v_eq_643
 				var _tmp_644 bool
@@ -4153,7 +4234,7 @@ func f5Impl_has_ident_eq_keyword(f5Depth int, v_s_630 string, v_kw_631 string) b
 					var _tmp_647 uint64
 					_ = _tmp_647
 					_tmp_647 = v_eq_643.RhsPos
-					_tmp_646 = f5Impl_has_prefix_at(f5Depth, v_s_630, _tmp_647, v_kw_631)
+					_tmp_646 = f5Checked_has_prefix_at(f5Depth, 0x5, v_s_630, _tmp_647, v_kw_631)
 					if _tmp_646 {
 						var _tmp_648 bool
 						_ = _tmp_648
@@ -4233,7 +4314,7 @@ func f5Impl_parse_actor_await_v1(f5Depth int, v_s_655 string) ActPairRes {
 		_ = v_fail_658
 		var _tmp_659 ActIdentEqRes
 		_ = _tmp_659
-		_tmp_659 = f5Impl_scan_ident_eq(f5Depth, v_s_655)
+		_tmp_659 = f5Checked_scan_ident_eq(f5Depth, 0x1, v_s_655)
 		var v_eq_660 ActIdentEqRes = _tmp_659
 		_ = v_eq_660
 		var _tmp_661 F5Tuple4[bool, uint64, uint64, uint64]
@@ -4249,7 +4330,7 @@ func f5Impl_parse_actor_await_v1(f5Depth int, v_s_655 string) ActPairRes {
 			var _tmp_665 uint64
 			_ = _tmp_665
 			_tmp_665 = v_eq_660.RhsPos
-			_tmp_664 = f5Impl_has_prefix_at(f5Depth, v_s_655, _tmp_665, "await")
+			_tmp_664 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_655, _tmp_665, "await")
 			_tmp_663 = !_tmp_664
 			if _tmp_663 {
 				_tmp_661 = F5Tuple4[bool, uint64, uint64, uint64]{F0: false, F1: uint64(0), F2: uint64(0), F3: uint64(0)}
@@ -4272,7 +4353,7 @@ func f5Impl_parse_actor_await_v1(f5Depth int, v_s_655 string) ActPairRes {
 			{
 				var _tmp_670 ActScanRes
 				_ = _tmp_670
-				_tmp_670 = f5Impl_scan_ident64(f5Depth, v_s_655, uint64(0))
+				_tmp_670 = f5Checked_scan_ident64(f5Depth, 0x1, v_s_655, uint64(0))
 				var v_w_671 ActScanRes = _tmp_670
 				_ = v_w_671
 				var _tmp_672 bool
@@ -4304,7 +4385,7 @@ func f5Impl_parse_actor_await_v1(f5Depth int, v_s_655 string) ActPairRes {
 				} else {
 					var _tmp_679 bool
 					_ = _tmp_679
-					_tmp_679 = f5Impl_has_prefix_at(f5Depth, v_s_655, uint64(0), "await")
+					_tmp_679 = f5Checked_has_prefix_at(f5Depth, 0x1, v_s_655, uint64(0), "await")
 					_tmp_672 = !_tmp_679
 				}
 				if _tmp_672 {
@@ -4334,7 +4415,7 @@ func f5Impl_parse_actor_await_v1(f5Depth int, v_s_655 string) ActPairRes {
 				var _tmp_685 uint64
 				_ = _tmp_685
 				_tmp_685 = v_st_681.F3
-				_tmp_684 = f5Impl_skip_spaces(f5Depth, v_s_655, _tmp_685)
+				_tmp_684 = f5Checked_skip_spaces(f5Depth, 0x1, v_s_655, _tmp_685)
 				var v_sp_686 F5Tuple2[uint64, bool] = _tmp_684
 				_ = v_sp_686
 				var _tmp_687 bool
@@ -4352,7 +4433,7 @@ func f5Impl_parse_actor_await_v1(f5Depth int, v_s_655 string) ActPairRes {
 						var _tmp_690 uint64
 						_ = _tmp_690
 						_tmp_690 = v_sp_686.F0
-						_tmp_689 = f5Impl_scan_ident64(f5Depth, v_s_655, _tmp_690)
+						_tmp_689 = f5Checked_scan_ident64(f5Depth, 0x1, v_s_655, _tmp_690)
 						var v_tk_691 ActScanRes = _tmp_689
 						_ = v_tk_691
 						var _tmp_692 bool
@@ -4428,7 +4509,7 @@ func f5Impl_parse_actor_assign(f5Depth int, v_s_701 string) ActSplitRes {
 	{
 		var _tmp_703 ActIdentEqRes
 		_ = _tmp_703
-		_tmp_703 = f5Impl_scan_ident_eq(f5Depth, v_s_701)
+		_tmp_703 = f5Checked_scan_ident_eq(f5Depth, 0x1, v_s_701)
 		var v_eq_704 ActIdentEqRes = _tmp_703
 		_ = v_eq_704
 		var _tmp_705 bool
@@ -4760,7 +4841,7 @@ func f5Impl_ap_go_ctrl(f5Depth int, v_xs_768 []ActPart, v_c_769 ActControl) []Ac
 	_ = _tmp_778
 	var _tmp_779 []ActPart
 	_ = _tmp_779
-	_tmp_779 = f5Impl_apt(f5Depth, v_xs_768, "\tif err := s.Control(")
+	_tmp_779 = f5Checked_apt(f5Depth, 0x1, v_xs_768, "\tif err := s.Control(")
 	var _tmp_780 string
 	_ = _tmp_780
 	_tmp_780 = v_c_769.Op
@@ -4816,7 +4897,7 @@ func f5Impl_ap_rust_ctrl(f5Depth int, v_xs_784 []ActPart, v_c_785 ActControl) []
 	_ = _tmp_793
 	var _tmp_794 []ActPart
 	_ = _tmp_794
-	_tmp_794 = f5Impl_apt(f5Depth, v_xs_784, "s.control(")
+	_tmp_794 = f5Checked_apt(f5Depth, 0x1, v_xs_784, "s.control(")
 	var _tmp_795 string
 	_ = _tmp_795
 	_tmp_795 = v_c_785.Op
@@ -10264,7 +10345,7 @@ func f5Impl_parse_duration_ns(f5Depth int, v_raw_2172 string) ActCheckRes {
 					var _tmp_2219 uint64
 					_ = _tmp_2219
 					_tmp_2219 = v_match_res_2203.F1
-					_tmp_2218 = f5Impl_parse_non_neg_int_span(f5Depth, v_raw_2172, uint64(0), _tmp_2219, int64(9223372036854775807))
+					_tmp_2218 = f5Checked_parse_non_neg_int_span(f5Depth, 0x1, v_raw_2172, uint64(0), _tmp_2219, int64(9223372036854775807))
 					var v_pr_2220 ActIntRes = _tmp_2218
 					_ = v_pr_2220
 					var _tmp_2221 bool
@@ -10432,7 +10513,7 @@ func f5Impl_check_supervisor_syntax(f5Depth int, v_f_len_2237 uint64, v_f1_ident
 			{
 				var _tmp_2257 ActIntRes
 				_ = _tmp_2257
-				_tmp_2257 = f5Impl_parse_non_neg_int(f5Depth, v_restarts_raw_2244, v_max_restarts_2245)
+				_tmp_2257 = f5Checked_parse_non_neg_int(f5Depth, 0x1, v_restarts_raw_2244, v_max_restarts_2245)
 				var v_nr_2258 ActIntRes = _tmp_2257
 				_ = v_nr_2258
 				var _tmp_2259 bool
@@ -10553,7 +10634,7 @@ func f5Impl_check_thread_pool_decl(f5Depth int, v_in_branch_2265 bool, v_has_spa
 				{
 					var _tmp_2286 ActIntRes
 					_ = _tmp_2286
-					_tmp_2286 = f5Impl_parse_non_neg_int(f5Depth, v_n_raw_2272, v_max_actors_2276)
+					_tmp_2286 = f5Checked_parse_non_neg_int(f5Depth, 0x1, v_n_raw_2272, v_max_actors_2276)
 					var v_nr_2287 ActIntRes = _tmp_2286
 					_ = v_nr_2287
 					var _tmp_2288 bool
@@ -10688,15 +10769,23 @@ func fn_ap64_empty() []ActPart {
 }
 
 func f5Impl_ap64_p(f5Depth int, v_xs_2313 []ActPart, v_p_2314 ActPart) []ActPart {
+	return f5Checked_ap64_p(f5Depth, 0, v_xs_2313, v_p_2314)
+}
+
+func f5Checked_ap64_p(f5Depth int, f5Checked uint64, v_xs_2313 []ActPart, v_p_2314 ActPart) []ActPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_2313
-	if err := f5Valid_2315(v_xs_2313); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_2315(v_xs_2313); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_p_2314
-	if err := f5Valid_7(v_p_2314); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_7(v_p_2314); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_2316 []ActPart
 	{
@@ -10743,15 +10832,23 @@ func fn_ap64_p(v_xs_2313 []ActPart, v_p_2314 ActPart) []ActPart {
 }
 
 func f5Impl_ap64_t(f5Depth int, v_xs_2325 []ActPart, v_s_2326 string) []ActPart {
+	return f5Checked_ap64_t(f5Depth, 0, v_xs_2325, v_s_2326)
+}
+
+func f5Checked_ap64_t(f5Depth int, f5Checked uint64, v_xs_2325 []ActPart, v_s_2326 string) []ActPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_2325
-	if err := f5Valid_2315(v_xs_2325); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_2315(v_xs_2325); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_2326
-	if err := f5Valid_9(v_s_2326); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_9(v_s_2326); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_2327 []ActPart
 	var _tmp_2328 ActPart
@@ -10763,7 +10860,7 @@ func f5Impl_ap64_t(f5Depth int, v_xs_2325 []ActPart, v_s_2326 string) []ActPart 
 	_ = _tmp_2330
 	_tmp_2330 = make([]uint16, 0)
 	_tmp_2328 = ActPart{Kind: _tmp_2329, Text: v_s_2326, Num: uint64(0), Snum: int64(0), Tokens: _tmp_2330}
-	_f5Ret_2327 = f5Impl_ap64_p(f5Depth, v_xs_2325, _tmp_2328)
+	_f5Ret_2327 = f5Checked_ap64_p(f5Depth, 0x1, v_xs_2325, _tmp_2328)
 	return _f5Ret_2327
 }
 
@@ -10789,7 +10886,7 @@ func f5Impl_ap64_i(f5Depth int, v_xs_2331 []ActPart, v_v_2332 int64) []ActPart {
 	_ = _tmp_2336
 	_tmp_2336 = make([]uint16, 0)
 	_tmp_2334 = ActPart{Kind: _tmp_2335, Text: "", Num: uint64(0), Snum: v_v_2332, Tokens: _tmp_2336}
-	_f5Ret_2333 = f5Impl_ap64_p(f5Depth, v_xs_2331, _tmp_2334)
+	_f5Ret_2333 = f5Checked_ap64_p(f5Depth, 0x1, v_xs_2331, _tmp_2334)
 	return _f5Ret_2333
 }
 
@@ -10815,7 +10912,7 @@ func f5Impl_ap64_arg(f5Depth int, v_xs_2337 []ActPart, v_idx_2338 uint64) []ActP
 	_ = _tmp_2342
 	_tmp_2342 = make([]uint16, 0)
 	_tmp_2340 = ActPart{Kind: _tmp_2341, Text: "", Num: v_idx_2338, Snum: int64(0), Tokens: _tmp_2342}
-	_f5Ret_2339 = f5Impl_ap64_p(f5Depth, v_xs_2337, _tmp_2340)
+	_f5Ret_2339 = f5Checked_ap64_p(f5Depth, 0x1, v_xs_2337, _tmp_2340)
 	return _f5Ret_2339
 }
 
@@ -10841,7 +10938,7 @@ func f5Impl_ap64_qarg(f5Depth int, v_xs_2343 []ActPart, v_idx_2344 uint64) []Act
 	_ = _tmp_2348
 	_tmp_2348 = make([]uint16, 0)
 	_tmp_2346 = ActPart{Kind: _tmp_2347, Text: "", Num: v_idx_2344, Snum: int64(0), Tokens: _tmp_2348}
-	_f5Ret_2345 = f5Impl_ap64_p(f5Depth, v_xs_2343, _tmp_2346)
+	_f5Ret_2345 = f5Checked_ap64_p(f5Depth, 0x1, v_xs_2343, _tmp_2346)
 	return _f5Ret_2345
 }
 
@@ -10867,7 +10964,7 @@ func f5Impl_ap64_ind(f5Depth int, v_xs_2349 []ActPart, v_extra_2350 uint64) []Ac
 	_ = _tmp_2354
 	_tmp_2354 = make([]uint16, 0)
 	_tmp_2352 = ActPart{Kind: _tmp_2353, Text: "", Num: v_extra_2350, Snum: int64(0), Tokens: _tmp_2354}
-	_f5Ret_2351 = f5Impl_ap64_p(f5Depth, v_xs_2349, _tmp_2352)
+	_f5Ret_2351 = f5Checked_ap64_p(f5Depth, 0x1, v_xs_2349, _tmp_2352)
 	return _f5Ret_2351
 }
 
@@ -10892,7 +10989,7 @@ func f5Impl_ap64_if_err(f5Depth int, v_xs_2355 []ActPart, v_extra_2356 uint64) [
 	_ = _tmp_2360
 	var _tmp_2361 []ActPart
 	_ = _tmp_2361
-	_tmp_2361 = f5Impl_ap64_t(f5Depth, v_xs_2355, "; err != nil {\n")
+	_tmp_2361 = f5Checked_ap64_t(f5Depth, 0x1, v_xs_2355, "; err != nil {\n")
 	var _tmp_2362 uint64
 	_ = _tmp_2362
 	_tmp_2362 = f5AddU64(v_extra_2356, uint64(1))

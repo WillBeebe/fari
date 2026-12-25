@@ -34,11 +34,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 64
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -2650,15 +2653,23 @@ func TryIsUnterminatedState(v_st_368 LexState) (ret bool, err error) {
 }
 
 func f5Impl_scan_chunk(f5Depth int, v_init_state_372 LexState, v_input_373 []uint8) LexBuilder {
+	return f5Checked_scan_chunk(f5Depth, 0, v_init_state_372, v_input_373)
+}
+
+func f5Checked_scan_chunk(f5Depth int, f5Checked uint64, v_init_state_372 LexState, v_input_373 []uint8) LexBuilder {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_init_state_372
-	if err := f5Valid_256(v_init_state_372); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_256(v_init_state_372); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_input_373
-	if err := f5Valid_374(v_input_373); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_374(v_input_373); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_375 LexBuilder
 	{
@@ -2834,7 +2845,7 @@ func f5Impl_scan_tokens(f5Depth int, v_input_418 []uint8) LexBuilder {
 		var _tmp_421 LexState
 		_ = _tmp_421
 		_tmp_421 = LexState{Tag: "StReady"}
-		_tmp_420 = f5Impl_scan_chunk(f5Depth, _tmp_421, v_input_418)
+		_tmp_420 = f5Checked_scan_chunk(f5Depth, 0x2, _tmp_421, v_input_418)
 		var v_out_422 LexBuilder = _tmp_420
 		_ = v_out_422
 		var _tmp_423 uint64

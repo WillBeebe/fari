@@ -33,11 +33,14 @@ type F5Unit struct{}
 const f5MaxCallDepth = 32
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5Option[T any] struct {
@@ -699,15 +702,23 @@ func fn_py_empty() []PyPart {
 }
 
 func f5Impl_pyp(f5Depth int, v_xs_4 []PyPart, v_p_5 PyPart) []PyPart {
+	return f5Checked_pyp(f5Depth, 0, v_xs_4, v_p_5)
+}
+
+func f5Checked_pyp(f5Depth int, f5Checked uint64, v_xs_4 []PyPart, v_p_5 PyPart) []PyPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_4
-	if err := f5Valid_6(v_xs_4); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_4); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_p_5
-	if err := f5Valid_7(v_p_5); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_7(v_p_5); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_10 []PyPart
 	{
@@ -754,15 +765,23 @@ func fn_pyp(v_xs_4 []PyPart, v_p_5 PyPart) []PyPart {
 }
 
 func f5Impl_pyt(f5Depth int, v_xs_19 []PyPart, v_s_20 string) []PyPart {
+	return f5Checked_pyt(f5Depth, 0, v_xs_19, v_s_20)
+}
+
+func f5Checked_pyt(f5Depth int, f5Checked uint64, v_xs_19 []PyPart, v_s_20 string) []PyPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_19
-	if err := f5Valid_6(v_xs_19); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_19); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_20
-	if err := f5Valid_9(v_s_20); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_9(v_s_20); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_21 []PyPart
 	var _tmp_22 PyPart
@@ -771,7 +790,7 @@ func f5Impl_pyt(f5Depth int, v_xs_19 []PyPart, v_s_20 string) []PyPart {
 	_ = _tmp_23
 	_tmp_23 = PyPartKind{Tag: "PyText"}
 	_tmp_22 = PyPart{Kind: _tmp_23, Text: v_s_20, Num: uint64(0)}
-	_f5Ret_21 = f5Impl_pyp(f5Depth, v_xs_19, _tmp_22)
+	_f5Ret_21 = f5Checked_pyp(f5Depth, 0x1, v_xs_19, _tmp_22)
 	return _f5Ret_21
 }
 
@@ -794,7 +813,7 @@ func f5Impl_pyu(f5Depth int, v_xs_24 []PyPart, v_u_25 uint64) []PyPart {
 	_ = _tmp_28
 	_tmp_28 = PyPartKind{Tag: "PyUint"}
 	_tmp_27 = PyPart{Kind: _tmp_28, Text: "", Num: v_u_25}
-	_f5Ret_26 = f5Impl_pyp(f5Depth, v_xs_24, _tmp_27)
+	_f5Ret_26 = f5Checked_pyp(f5Depth, 0x1, v_xs_24, _tmp_27)
 	return _f5Ret_26
 }
 
@@ -803,15 +822,23 @@ func fn_pyu(v_xs_24 []PyPart, v_u_25 uint64) []PyPart {
 }
 
 func f5Impl_pyq(f5Depth int, v_xs_29 []PyPart, v_s_30 string) []PyPart {
+	return f5Checked_pyq(f5Depth, 0, v_xs_29, v_s_30)
+}
+
+func f5Checked_pyq(f5Depth int, f5Checked uint64, v_xs_29 []PyPart, v_s_30 string) []PyPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_29
-	if err := f5Valid_6(v_xs_29); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_29); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_30
-	if err := f5Valid_9(v_s_30); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_9(v_s_30); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_31 []PyPart
 	var _tmp_32 PyPart
@@ -820,7 +847,7 @@ func f5Impl_pyq(f5Depth int, v_xs_29 []PyPart, v_s_30 string) []PyPart {
 	_ = _tmp_33
 	_tmp_33 = PyPartKind{Tag: "PyQuote"}
 	_tmp_32 = PyPart{Kind: _tmp_33, Text: v_s_30, Num: uint64(0)}
-	_f5Ret_31 = f5Impl_pyp(f5Depth, v_xs_29, _tmp_32)
+	_f5Ret_31 = f5Checked_pyp(f5Depth, 0x1, v_xs_29, _tmp_32)
 	return _f5Ret_31
 }
 
@@ -829,15 +856,23 @@ func fn_pyq(v_xs_29 []PyPart, v_s_30 string) []PyPart {
 }
 
 func f5Impl_pyid(f5Depth int, v_xs_34 []PyPart, v_s_35 string) []PyPart {
+	return f5Checked_pyid(f5Depth, 0, v_xs_34, v_s_35)
+}
+
+func f5Checked_pyid(f5Depth int, f5Checked uint64, v_xs_34 []PyPart, v_s_35 string) []PyPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_34
-	if err := f5Valid_6(v_xs_34); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_34); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_s_35
-	if err := f5Valid_36(v_s_35); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_36(v_s_35); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_37 []PyPart
 	var _tmp_38 PyPart
@@ -846,7 +881,7 @@ func f5Impl_pyid(f5Depth int, v_xs_34 []PyPart, v_s_35 string) []PyPart {
 	_ = _tmp_39
 	_tmp_39 = PyPartKind{Tag: "PyIdent"}
 	_tmp_38 = PyPart{Kind: _tmp_39, Text: v_s_35, Num: uint64(0)}
-	_f5Ret_37 = f5Impl_pyp(f5Depth, v_xs_34, _tmp_38)
+	_f5Ret_37 = f5Checked_pyp(f5Depth, 0x1, v_xs_34, _tmp_38)
 	return _f5Ret_37
 }
 
@@ -855,11 +890,17 @@ func fn_pyid(v_xs_34 []PyPart, v_s_35 string) []PyPart {
 }
 
 func f5Impl_pyind(f5Depth int, v_xs_40 []PyPart, v_extra_41 uint64) []PyPart {
+	return f5Checked_pyind(f5Depth, 0, v_xs_40, v_extra_41)
+}
+
+func f5Checked_pyind(f5Depth int, f5Checked uint64, v_xs_40 []PyPart, v_extra_41 uint64) []PyPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_40
-	if err := f5Valid_6(v_xs_40); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_40); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_extra_41
 	var _f5Ret_42 []PyPart
@@ -869,7 +910,7 @@ func f5Impl_pyind(f5Depth int, v_xs_40 []PyPart, v_extra_41 uint64) []PyPart {
 	_ = _tmp_44
 	_tmp_44 = PyPartKind{Tag: "PyIndent"}
 	_tmp_43 = PyPart{Kind: _tmp_44, Text: "", Num: v_extra_41}
-	_f5Ret_42 = f5Impl_pyp(f5Depth, v_xs_40, _tmp_43)
+	_f5Ret_42 = f5Checked_pyp(f5Depth, 0x1, v_xs_40, _tmp_43)
 	return _f5Ret_42
 }
 
@@ -892,7 +933,7 @@ func f5Impl_pyarg(f5Depth int, v_xs_45 []PyPart, v_idx_46 uint64) []PyPart {
 	_ = _tmp_49
 	_tmp_49 = PyPartKind{Tag: "PyArg"}
 	_tmp_48 = PyPart{Kind: _tmp_49, Text: "", Num: v_idx_46}
-	_f5Ret_47 = f5Impl_pyp(f5Depth, v_xs_45, _tmp_48)
+	_f5Ret_47 = f5Checked_pyp(f5Depth, 0x1, v_xs_45, _tmp_48)
 	return _f5Ret_47
 }
 
@@ -915,7 +956,7 @@ func f5Impl_pyqarg(f5Depth int, v_xs_50 []PyPart, v_idx_51 uint64) []PyPart {
 	_ = _tmp_54
 	_tmp_54 = PyPartKind{Tag: "PyQuoteArg"}
 	_tmp_53 = PyPart{Kind: _tmp_54, Text: "", Num: v_idx_51}
-	_f5Ret_52 = f5Impl_pyp(f5Depth, v_xs_50, _tmp_53)
+	_f5Ret_52 = f5Checked_pyp(f5Depth, 0x1, v_xs_50, _tmp_53)
 	return _f5Ret_52
 }
 
@@ -938,7 +979,7 @@ func f5Impl_pymissarg(f5Depth int, v_xs_55 []PyPart, v_idx_56 uint64) []PyPart {
 	_ = _tmp_59
 	_tmp_59 = PyPartKind{Tag: "PyMissingRouteArg"}
 	_tmp_58 = PyPart{Kind: _tmp_59, Text: "", Num: v_idx_56}
-	_f5Ret_57 = f5Impl_pyp(f5Depth, v_xs_55, _tmp_58)
+	_f5Ret_57 = f5Checked_pyp(f5Depth, 0x1, v_xs_55, _tmp_58)
 	return _f5Ret_57
 }
 
@@ -965,7 +1006,7 @@ func f5Impl_pylerr(f5Depth int, v_xs_60 []PyPart, v_line_61 uint64, v_msg_62 str
 	_ = _tmp_66
 	_tmp_66 = PyPartKind{Tag: "PyLineErr"}
 	_tmp_65 = PyPart{Kind: _tmp_66, Text: v_msg_62, Num: v_line_61}
-	_f5Ret_64 = f5Impl_pyp(f5Depth, v_xs_60, _tmp_65)
+	_f5Ret_64 = f5Checked_pyp(f5Depth, 0x1, v_xs_60, _tmp_65)
 	return _f5Ret_64
 }
 
@@ -992,7 +1033,7 @@ func f5Impl_pylerr1(f5Depth int, v_xs_67 []PyPart, v_line_68 uint64, v_msg_69 st
 	_ = _tmp_72
 	_tmp_72 = PyPartKind{Tag: "PyLineErrArg1"}
 	_tmp_71 = PyPart{Kind: _tmp_72, Text: v_msg_69, Num: v_line_68}
-	_f5Ret_70 = f5Impl_pyp(f5Depth, v_xs_67, _tmp_71)
+	_f5Ret_70 = f5Checked_pyp(f5Depth, 0x1, v_xs_67, _tmp_71)
 	return _f5Ret_70
 }
 
@@ -1001,15 +1042,23 @@ func fn_pylerr1(v_xs_67 []PyPart, v_line_68 uint64, v_msg_69 string) []PyPart {
 }
 
 func f5Impl_str_eq_short(f5Depth int, v_a_73 string, v_b_74 string) bool {
+	return f5Checked_str_eq_short(f5Depth, 0, v_a_73, v_b_74)
+}
+
+func f5Checked_str_eq_short(f5Depth int, f5Checked uint64, v_a_73 string, v_b_74 string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_a_73
-	if err := f5Valid_75(v_a_73); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_75(v_a_73); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_b_74
-	if err := f5Valid_76(v_b_74); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_76(v_b_74); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_77 bool
 	{
@@ -1111,15 +1160,23 @@ func fn_str_eq_short(v_a_73 string, v_b_74 string) bool {
 }
 
 func f5Impl_bytes16_eq(f5Depth int, v_a_99 []uint8, v_b_100 string) bool {
+	return f5Checked_bytes16_eq(f5Depth, 0, v_a_99, v_b_100)
+}
+
+func f5Checked_bytes16_eq(f5Depth int, f5Checked uint64, v_a_99 []uint8, v_b_100 string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_a_99
-	if err := f5Valid_101(v_a_99); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_101(v_a_99); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_b_100
-	if err := f5Valid_102(v_b_100); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x2 == 0 {
+		if err := f5Valid_102(v_b_100); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_103 bool
 	{
@@ -1272,61 +1329,61 @@ func f5Impl_is_py_kw16(f5Depth int, v_b_125 []uint8) bool {
 				_ = _tmp_141
 				var _tmp_142 bool
 				_ = _tmp_142
-				_tmp_142 = f5Impl_bytes16_eq(f5Depth, v_b_125, "False")
+				_tmp_142 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "False")
 				if _tmp_142 {
 					_tmp_141 = true
 				} else {
-					_tmp_141 = f5Impl_bytes16_eq(f5Depth, v_b_125, "None")
+					_tmp_141 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "None")
 				}
 				if _tmp_141 {
 					_tmp_140 = true
 				} else {
-					_tmp_140 = f5Impl_bytes16_eq(f5Depth, v_b_125, "True")
+					_tmp_140 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "True")
 				}
 				if _tmp_140 {
 					_tmp_139 = true
 				} else {
-					_tmp_139 = f5Impl_bytes16_eq(f5Depth, v_b_125, "and")
+					_tmp_139 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "and")
 				}
 				if _tmp_139 {
 					_tmp_138 = true
 				} else {
-					_tmp_138 = f5Impl_bytes16_eq(f5Depth, v_b_125, "as")
+					_tmp_138 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "as")
 				}
 				if _tmp_138 {
 					_tmp_137 = true
 				} else {
-					_tmp_137 = f5Impl_bytes16_eq(f5Depth, v_b_125, "assert")
+					_tmp_137 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "assert")
 				}
 				if _tmp_137 {
 					_tmp_136 = true
 				} else {
-					_tmp_136 = f5Impl_bytes16_eq(f5Depth, v_b_125, "async")
+					_tmp_136 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "async")
 				}
 				if _tmp_136 {
 					_tmp_135 = true
 				} else {
-					_tmp_135 = f5Impl_bytes16_eq(f5Depth, v_b_125, "await")
+					_tmp_135 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "await")
 				}
 				if _tmp_135 {
 					_tmp_134 = true
 				} else {
-					_tmp_134 = f5Impl_bytes16_eq(f5Depth, v_b_125, "break")
+					_tmp_134 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "break")
 				}
 				if _tmp_134 {
 					_tmp_133 = true
 				} else {
-					_tmp_133 = f5Impl_bytes16_eq(f5Depth, v_b_125, "class")
+					_tmp_133 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "class")
 				}
 				if _tmp_133 {
 					_tmp_132 = true
 				} else {
-					_tmp_132 = f5Impl_bytes16_eq(f5Depth, v_b_125, "continue")
+					_tmp_132 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "continue")
 				}
 				if _tmp_132 {
 					_tmp_131 = true
 				} else {
-					_tmp_131 = f5Impl_bytes16_eq(f5Depth, v_b_125, "def")
+					_tmp_131 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "def")
 				}
 				var v_a_143 bool = _tmp_131
 				_ = v_a_143
@@ -1354,61 +1411,61 @@ func f5Impl_is_py_kw16(f5Depth int, v_b_125 []uint8) bool {
 				_ = _tmp_154
 				var _tmp_155 bool
 				_ = _tmp_155
-				_tmp_155 = f5Impl_bytes16_eq(f5Depth, v_b_125, "del")
+				_tmp_155 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "del")
 				if _tmp_155 {
 					_tmp_154 = true
 				} else {
-					_tmp_154 = f5Impl_bytes16_eq(f5Depth, v_b_125, "elif")
+					_tmp_154 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "elif")
 				}
 				if _tmp_154 {
 					_tmp_153 = true
 				} else {
-					_tmp_153 = f5Impl_bytes16_eq(f5Depth, v_b_125, "else")
+					_tmp_153 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "else")
 				}
 				if _tmp_153 {
 					_tmp_152 = true
 				} else {
-					_tmp_152 = f5Impl_bytes16_eq(f5Depth, v_b_125, "except")
+					_tmp_152 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "except")
 				}
 				if _tmp_152 {
 					_tmp_151 = true
 				} else {
-					_tmp_151 = f5Impl_bytes16_eq(f5Depth, v_b_125, "finally")
+					_tmp_151 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "finally")
 				}
 				if _tmp_151 {
 					_tmp_150 = true
 				} else {
-					_tmp_150 = f5Impl_bytes16_eq(f5Depth, v_b_125, "for")
+					_tmp_150 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "for")
 				}
 				if _tmp_150 {
 					_tmp_149 = true
 				} else {
-					_tmp_149 = f5Impl_bytes16_eq(f5Depth, v_b_125, "from")
+					_tmp_149 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "from")
 				}
 				if _tmp_149 {
 					_tmp_148 = true
 				} else {
-					_tmp_148 = f5Impl_bytes16_eq(f5Depth, v_b_125, "global")
+					_tmp_148 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "global")
 				}
 				if _tmp_148 {
 					_tmp_147 = true
 				} else {
-					_tmp_147 = f5Impl_bytes16_eq(f5Depth, v_b_125, "if")
+					_tmp_147 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "if")
 				}
 				if _tmp_147 {
 					_tmp_146 = true
 				} else {
-					_tmp_146 = f5Impl_bytes16_eq(f5Depth, v_b_125, "import")
+					_tmp_146 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "import")
 				}
 				if _tmp_146 {
 					_tmp_145 = true
 				} else {
-					_tmp_145 = f5Impl_bytes16_eq(f5Depth, v_b_125, "in")
+					_tmp_145 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "in")
 				}
 				if _tmp_145 {
 					_tmp_144 = true
 				} else {
-					_tmp_144 = f5Impl_bytes16_eq(f5Depth, v_b_125, "is")
+					_tmp_144 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "is")
 				}
 				var v_c_156 bool = _tmp_144
 				_ = v_c_156
@@ -1434,56 +1491,56 @@ func f5Impl_is_py_kw16(f5Depth int, v_b_125 []uint8) bool {
 				_ = _tmp_166
 				var _tmp_167 bool
 				_ = _tmp_167
-				_tmp_167 = f5Impl_bytes16_eq(f5Depth, v_b_125, "lambda")
+				_tmp_167 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "lambda")
 				if _tmp_167 {
 					_tmp_166 = true
 				} else {
-					_tmp_166 = f5Impl_bytes16_eq(f5Depth, v_b_125, "nonlocal")
+					_tmp_166 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "nonlocal")
 				}
 				if _tmp_166 {
 					_tmp_165 = true
 				} else {
-					_tmp_165 = f5Impl_bytes16_eq(f5Depth, v_b_125, "not")
+					_tmp_165 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "not")
 				}
 				if _tmp_165 {
 					_tmp_164 = true
 				} else {
-					_tmp_164 = f5Impl_bytes16_eq(f5Depth, v_b_125, "or")
+					_tmp_164 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "or")
 				}
 				if _tmp_164 {
 					_tmp_163 = true
 				} else {
-					_tmp_163 = f5Impl_bytes16_eq(f5Depth, v_b_125, "pass")
+					_tmp_163 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "pass")
 				}
 				if _tmp_163 {
 					_tmp_162 = true
 				} else {
-					_tmp_162 = f5Impl_bytes16_eq(f5Depth, v_b_125, "raise")
+					_tmp_162 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "raise")
 				}
 				if _tmp_162 {
 					_tmp_161 = true
 				} else {
-					_tmp_161 = f5Impl_bytes16_eq(f5Depth, v_b_125, "return")
+					_tmp_161 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "return")
 				}
 				if _tmp_161 {
 					_tmp_160 = true
 				} else {
-					_tmp_160 = f5Impl_bytes16_eq(f5Depth, v_b_125, "try")
+					_tmp_160 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "try")
 				}
 				if _tmp_160 {
 					_tmp_159 = true
 				} else {
-					_tmp_159 = f5Impl_bytes16_eq(f5Depth, v_b_125, "while")
+					_tmp_159 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "while")
 				}
 				if _tmp_159 {
 					_tmp_158 = true
 				} else {
-					_tmp_158 = f5Impl_bytes16_eq(f5Depth, v_b_125, "with")
+					_tmp_158 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "with")
 				}
 				if _tmp_158 {
 					_tmp_157 = true
 				} else {
-					_tmp_157 = f5Impl_bytes16_eq(f5Depth, v_b_125, "yield")
+					_tmp_157 = f5Checked_bytes16_eq(f5Depth, 0x1, v_b_125, "yield")
 				}
 				var v_d_168 bool = _tmp_157
 				_ = v_d_168
@@ -2323,11 +2380,17 @@ func TryPyIdentBytes(v_s_304 string) (ret []uint8, err error) {
 }
 
 func f5Impl_py_snake_ascii(f5Depth int, v_s_344 string) []uint8 {
+	return f5Checked_py_snake_ascii(f5Depth, 0, v_s_344)
+}
+
+func f5Checked_py_snake_ascii(f5Depth int, f5Checked uint64, v_s_344 string) []uint8 {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_s_344
-	if err := f5Valid_227(v_s_344); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_227(v_s_344); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_345 []uint8
 	{
@@ -2872,7 +2935,7 @@ func f5Impl_py_pascal_ascii(f5Depth int, v_s_474 string) []uint8 {
 	{
 		var _tmp_476 []uint8
 		_ = _tmp_476
-		_tmp_476 = f5Impl_py_snake_ascii(f5Depth, v_s_474)
+		_tmp_476 = f5Checked_py_snake_ascii(f5Depth, 0x1, v_s_474)
 		var v_sn_477 []uint8 = _tmp_476
 		_ = v_sn_477
 		var _tmp_478 uint64
@@ -3098,17 +3161,17 @@ func f5Impl_emit_py_prelude(f5Depth int, v_version_517 int32, v_has_pkg_518 bool
 		_ = v_h1_535
 		var _tmp_536 bool
 		_ = _tmp_536
-		_tmp_536 = f5Impl_str_eq_short(f5Depth, v_route_adapter_519, "http")
+		_tmp_536 = f5Checked_str_eq_short(f5Depth, 0x1, v_route_adapter_519, "http")
 		var v_is_http_537 bool = _tmp_536
 		_ = v_is_http_537
 		var _tmp_538 bool
 		_ = _tmp_538
-		_tmp_538 = f5Impl_str_eq_short(f5Depth, v_route_adapter_519, "wsgi")
+		_tmp_538 = f5Checked_str_eq_short(f5Depth, 0x1, v_route_adapter_519, "wsgi")
 		var v_is_wsgi_539 bool = _tmp_538
 		_ = v_is_wsgi_539
 		var _tmp_540 bool
 		_ = _tmp_540
-		_tmp_540 = f5Impl_str_eq_short(f5Depth, v_route_adapter_519, "asgi")
+		_tmp_540 = f5Checked_str_eq_short(f5Depth, 0x1, v_route_adapter_519, "asgi")
 		var v_is_asgi_541 bool = _tmp_540
 		_ = v_is_asgi_541
 		var _tmp_542 []PyPart
@@ -3388,7 +3451,7 @@ func f5Impl_emit_py_sig_params(f5Depth int, v_xs_598 []PyPart, v_has_named_599 b
 				_ = _tmp_607
 				var _tmp_608 []PyPart
 				_ = _tmp_608
-				_tmp_608 = f5Impl_pyt(f5Depth, v_xs_598, "(inp: ")
+				_tmp_608 = f5Checked_pyt(f5Depth, 0x1, v_xs_598, "(inp: ")
 				_tmp_607 = f5Impl_pyarg(f5Depth, _tmp_608, uint64(1))
 				_tmp_604 = f5Impl_pyt(f5Depth, _tmp_607, v_d_606)
 			}
@@ -3403,7 +3466,7 @@ func f5Impl_emit_py_sig_params(f5Depth int, v_xs_598 []PyPart, v_has_named_599 b
 				}
 				var v_d_610 string = _tmp_609
 				_ = v_d_610
-				_tmp_604 = f5Impl_pyt(f5Depth, v_xs_598, v_d_610)
+				_tmp_604 = f5Checked_pyt(f5Depth, 0x1, v_xs_598, v_d_610)
 			}
 		}
 		var v_s0_611 []PyPart = _tmp_604
@@ -4406,7 +4469,7 @@ func f5Impl_emit_py_route_adapter_body(f5Depth int, v_adapter_842 string) []PyPa
 		_ = v_e_845
 		var _tmp_846 bool
 		_ = _tmp_846
-		_tmp_846 = f5Impl_str_eq_short(f5Depth, v_adapter_842, "wsgi")
+		_tmp_846 = f5Checked_str_eq_short(f5Depth, 0x1, v_adapter_842, "wsgi")
 		if _tmp_846 {
 			{
 				var _tmp_847 []PyPart
@@ -4422,7 +4485,7 @@ func f5Impl_emit_py_route_adapter_body(f5Depth int, v_adapter_842 string) []PyPa
 		} else {
 			var _tmp_850 bool
 			_ = _tmp_850
-			_tmp_850 = f5Impl_str_eq_short(f5Depth, v_adapter_842, "asgi")
+			_tmp_850 = f5Checked_str_eq_short(f5Depth, 0x1, v_adapter_842, "asgi")
 			if _tmp_850 {
 				{
 					var _tmp_851 []PyPart
@@ -4438,7 +4501,7 @@ func f5Impl_emit_py_route_adapter_body(f5Depth int, v_adapter_842 string) []PyPa
 			} else {
 				var _tmp_854 bool
 				_ = _tmp_854
-				_tmp_854 = f5Impl_str_eq_short(f5Depth, v_adapter_842, "http")
+				_tmp_854 = f5Checked_str_eq_short(f5Depth, 0x1, v_adapter_842, "http")
 				if _tmp_854 {
 					{
 						var _tmp_855 []PyPart
@@ -4590,7 +4653,7 @@ func f5Impl_emit_py_stubs_frame(f5Depth int, v_stage_866 uint8, v_version_867 in
 				_ = _tmp_885
 				var _tmp_886 bool
 				_ = _tmp_886
-				_tmp_886 = f5Impl_str_eq_short(f5Depth, v_route_adapter_869, "http")
+				_tmp_886 = f5Checked_str_eq_short(f5Depth, 0x1, v_route_adapter_869, "http")
 				if _tmp_886 {
 					_tmp_885 = f5Impl_pyt(f5Depth, v_s1_884, "from http.server import BaseHTTPRequestHandler\n")
 				} else {
@@ -4620,19 +4683,19 @@ func f5Impl_emit_py_stubs_frame(f5Depth int, v_stage_866 uint8, v_version_867 in
 				_ = _tmp_892
 				var _tmp_893 bool
 				_ = _tmp_893
-				_tmp_893 = f5Impl_str_eq_short(f5Depth, v_route_adapter_869, "wsgi")
+				_tmp_893 = f5Checked_str_eq_short(f5Depth, 0x1, v_route_adapter_869, "wsgi")
 				if _tmp_893 {
 					_tmp_892 = f5Impl_pyt(f5Depth, v_e_872, "\ndef make_wsgi_app(input_builder: Callable[[Mapping[str, Any]], Any] | None = ...) -> Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]: ...\nwsgi_app: Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]\n")
 				} else {
 					var _tmp_894 bool
 					_ = _tmp_894
-					_tmp_894 = f5Impl_str_eq_short(f5Depth, v_route_adapter_869, "asgi")
+					_tmp_894 = f5Checked_str_eq_short(f5Depth, 0x1, v_route_adapter_869, "asgi")
 					if _tmp_894 {
 						_tmp_892 = f5Impl_pyt(f5Depth, v_e_872, "\ndef make_asgi_app(input_builder: Callable[[Mapping[str, Any]], Any] | None = ...) -> Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]: ...\nasgi_app: Callable[[Mapping[str, Any], Callable[..., Any], Callable[..., Any]], Any]\n")
 					} else {
 						var _tmp_895 bool
 						_ = _tmp_895
-						_tmp_895 = f5Impl_str_eq_short(f5Depth, v_route_adapter_869, "http")
+						_tmp_895 = f5Checked_str_eq_short(f5Depth, 0x1, v_route_adapter_869, "http")
 						if _tmp_895 {
 							_tmp_892 = f5Impl_pyt(f5Depth, v_e_872, "\ndef make_http_handler(input_builder: Callable[[BaseHTTPRequestHandler], Any] | None = ...) -> type[BaseHTTPRequestHandler]: ...\nFariHTTPRequestHandler: type[BaseHTTPRequestHandler]\n")
 						} else {
@@ -4668,20 +4731,26 @@ func TryEmitPyStubsFrame(v_stage_866 uint8, v_version_867 int32, v_has_pkg_868 b
 }
 
 func f5Impl_is_eq_ne_op(f5Depth int, v_op_897 string) bool {
+	return f5Checked_is_eq_ne_op(f5Depth, 0, v_op_897)
+}
+
+func f5Checked_is_eq_ne_op(f5Depth int, f5Checked uint64, v_op_897 string) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_op_897
-	if err := f5Valid_75(v_op_897); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_75(v_op_897); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_898 bool
 	var _tmp_899 bool
 	_ = _tmp_899
-	_tmp_899 = f5Impl_str_eq_short(f5Depth, v_op_897, "==")
+	_tmp_899 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_897, "==")
 	if _tmp_899 {
 		_f5Ret_898 = true
 	} else {
-		_f5Ret_898 = f5Impl_str_eq_short(f5Depth, v_op_897, "!=")
+		_f5Ret_898 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_897, "!=")
 	}
 	return _f5Ret_898
 }
@@ -4691,40 +4760,46 @@ func fn_is_eq_ne_op(v_op_897 string) bool {
 }
 
 func f5Impl_bin_fn_prefix(f5Depth int, v_op_900 string) string {
+	return f5Checked_bin_fn_prefix(f5Depth, 0, v_op_900)
+}
+
+func f5Checked_bin_fn_prefix(f5Depth int, f5Checked uint64, v_op_900 string) string {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_op_900
-	if err := f5Valid_75(v_op_900); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_75(v_op_900); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	var _f5Ret_901 string
 	var _tmp_902 bool
 	_ = _tmp_902
-	_tmp_902 = f5Impl_str_eq_short(f5Depth, v_op_900, "plus")
+	_tmp_902 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_900, "plus")
 	if _tmp_902 {
 		_f5Ret_901 = "_f2_add("
 	} else {
 		var _tmp_903 bool
 		_ = _tmp_903
-		_tmp_903 = f5Impl_str_eq_short(f5Depth, v_op_900, "minus")
+		_tmp_903 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_900, "minus")
 		if _tmp_903 {
 			_f5Ret_901 = "_f2_sub("
 		} else {
 			var _tmp_904 bool
 			_ = _tmp_904
-			_tmp_904 = f5Impl_str_eq_short(f5Depth, v_op_900, "times")
+			_tmp_904 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_900, "times")
 			if _tmp_904 {
 				_f5Ret_901 = "_f2_mul("
 			} else {
 				var _tmp_905 bool
 				_ = _tmp_905
-				_tmp_905 = f5Impl_str_eq_short(f5Depth, v_op_900, "divided by")
+				_tmp_905 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_900, "divided by")
 				if _tmp_905 {
 					_f5Ret_901 = "_f2_div("
 				} else {
 					var _tmp_906 bool
 					_ = _tmp_906
-					_tmp_906 = f5Impl_str_eq_short(f5Depth, v_op_900, "percent of")
+					_tmp_906 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_900, "percent of")
 					if _tmp_906 {
 						_f5Ret_901 = "_f2_pct("
 					} else {
@@ -5247,7 +5322,7 @@ func f5Impl_emit_py_expr_node(f5Depth int, v_want_997 uint8, v_kind_998 uint8, v
 						{
 							var _tmp_1036 string
 							_ = _tmp_1036
-							_tmp_1036 = f5Impl_bin_fn_prefix(f5Depth, v_op_999)
+							_tmp_1036 = f5Checked_bin_fn_prefix(f5Depth, 0x1, v_op_999)
 							var v_bpre_1037 string = _tmp_1036
 							_ = v_bpre_1037
 							var _tmp_1038 bool
@@ -5298,7 +5373,7 @@ func f5Impl_emit_py_expr_node(f5Depth int, v_want_997 uint8, v_kind_998 uint8, v
 								_ = _tmp_1050
 								var _tmp_1051 []PyPart
 								_ = _tmp_1051
-								_tmp_1051 = f5Impl_pyt(f5Depth, v_e_1007, v_op_999)
+								_tmp_1051 = f5Checked_pyt(f5Depth, 0x2, v_e_1007, v_op_999)
 								_tmp_1050 = f5Impl_pyt(f5Depth, _tmp_1051, "(")
 								_tmp_1049 = f5Impl_pyarg(f5Depth, _tmp_1050, uint64(0))
 								_tmp_1048 = f5Impl_pyt(f5Depth, _tmp_1049, ")")
@@ -5470,7 +5545,7 @@ func f5Impl_emit_py_expr_node(f5Depth int, v_want_997 uint8, v_kind_998 uint8, v
 															_ = _tmp_1096
 															var _tmp_1097 bool
 															_ = _tmp_1097
-															_tmp_1097 = f5Impl_str_eq_short(f5Depth, v_op_999, "lowest")
+															_tmp_1097 = f5Checked_str_eq_short(f5Depth, 0x1, v_op_999, "lowest")
 															if _tmp_1097 {
 																_tmp_1096 = "], False, "
 															} else {
@@ -5629,7 +5704,7 @@ func f5Impl_emit_py_cond_node(f5Depth int, v_kind_1120 uint8, v_op_1121 string) 
 			_tmp_1132 = f5Impl_pyt(f5Depth, v_e_1124, "(")
 			_tmp_1131 = f5Impl_pyarg(f5Depth, _tmp_1132, uint64(0))
 			_tmp_1130 = f5Impl_pyt(f5Depth, _tmp_1131, " ")
-			_tmp_1129 = f5Impl_pyt(f5Depth, _tmp_1130, v_op_1121)
+			_tmp_1129 = f5Checked_pyt(f5Depth, 0x2, _tmp_1130, v_op_1121)
 			_tmp_1128 = f5Impl_pyt(f5Depth, _tmp_1129, " ")
 			_tmp_1127 = f5Impl_pyarg(f5Depth, _tmp_1128, uint64(1))
 			_tmp_1126 = f5Impl_pyt(f5Depth, _tmp_1127, ")")
@@ -5685,7 +5760,7 @@ func f5Impl_emit_py_cond_node(f5Depth int, v_kind_1120 uint8, v_op_1121 string) 
 					var _tmp_1150 []PyPart
 					_ = _tmp_1150
 					_tmp_1150 = f5Impl_pyt(f5Depth, v_e_1124, "_f2_set_match(")
-					_tmp_1149 = f5Impl_pyq(f5Depth, _tmp_1150, v_op_1121)
+					_tmp_1149 = f5Checked_pyq(f5Depth, 0x2, _tmp_1150, v_op_1121)
 					_tmp_1148 = f5Impl_pyt(f5Depth, _tmp_1149, ", ")
 					_tmp_1147 = f5Impl_pyarg(f5Depth, _tmp_1148, uint64(0))
 					_tmp_1146 = f5Impl_pyt(f5Depth, _tmp_1147, ", ")
@@ -5840,7 +5915,7 @@ func f5Impl_emit_py_match_cell(f5Depth int, v_kind_1171 uint8, v_op_1172 string,
 			if _tmp_1182 {
 				var _tmp_1183 bool
 				_ = _tmp_1183
-				_tmp_1183 = f5Impl_is_eq_ne_op(f5Depth, v_op_1172)
+				_tmp_1183 = f5Checked_is_eq_ne_op(f5Depth, 0x1, v_op_1172)
 				if _tmp_1183 {
 					var _tmp_1184 []PyPart
 					_ = _tmp_1184
@@ -5857,7 +5932,7 @@ func f5Impl_emit_py_match_cell(f5Depth int, v_kind_1171 uint8, v_op_1172 string,
 					_tmp_1189 = f5Impl_pyt(f5Depth, v_e_1177, "(")
 					_tmp_1188 = f5Impl_pyarg(f5Depth, _tmp_1189, uint64(0))
 					_tmp_1187 = f5Impl_pyt(f5Depth, _tmp_1188, " ")
-					_tmp_1186 = f5Impl_pyt(f5Depth, _tmp_1187, v_op_1172)
+					_tmp_1186 = f5Checked_pyt(f5Depth, 0x2, _tmp_1187, v_op_1172)
 					_tmp_1185 = f5Impl_pyt(f5Depth, _tmp_1186, " ")
 					_tmp_1184 = f5Impl_pyarg(f5Depth, _tmp_1185, uint64(1))
 					_tmp_1178 = f5Impl_pyt(f5Depth, _tmp_1184, ")")
@@ -5880,7 +5955,7 @@ func f5Impl_emit_py_match_cell(f5Depth int, v_kind_1171 uint8, v_op_1172 string,
 					_tmp_1195 = f5Impl_pyarg(f5Depth, _tmp_1196, uint64(0))
 					_tmp_1194 = f5Impl_pyt(f5Depth, _tmp_1195, ")")
 					_tmp_1193 = f5Impl_pyt(f5Depth, _tmp_1194, " ")
-					_tmp_1192 = f5Impl_pyt(f5Depth, _tmp_1193, v_op_1172)
+					_tmp_1192 = f5Checked_pyt(f5Depth, 0x2, _tmp_1193, v_op_1172)
 					_tmp_1191 = f5Impl_pyt(f5Depth, _tmp_1192, " ")
 					_tmp_1190 = f5Impl_pyarg(f5Depth, _tmp_1191, uint64(1))
 					_tmp_1178 = f5Impl_pyt(f5Depth, _tmp_1190, ")")
@@ -5927,7 +6002,7 @@ func f5Impl_emit_py_match_cell(f5Depth int, v_kind_1171 uint8, v_op_1172 string,
 					var _tmp_1211 []PyPart
 					_ = _tmp_1211
 					_tmp_1211 = f5Impl_pyt(f5Depth, v_e_1177, "_f2_set_match(")
-					_tmp_1210 = f5Impl_pyq(f5Depth, _tmp_1211, v_op_1172)
+					_tmp_1210 = f5Checked_pyq(f5Depth, 0x2, _tmp_1211, v_op_1172)
 					_tmp_1209 = f5Impl_pyt(f5Depth, _tmp_1210, ", _f2_decode_text(")
 					_tmp_1208 = f5Impl_pyarg(f5Depth, _tmp_1209, uint64(0))
 					_tmp_1207 = f5Impl_pyt(f5Depth, _tmp_1208, "), ")
@@ -5968,16 +6043,24 @@ func TryEmitPyMatchCell(v_kind_1171 uint8, v_op_1172 string, v_neg_1173 bool) (r
 }
 
 func f5Impl_py_bind_var(f5Depth int, v_xs_1213 []PyPart, v_extra_1214 uint64, v_name_1215 string, v_arg_idx_1216 uint64) []PyPart {
+	return f5Checked_py_bind_var(f5Depth, 0, v_xs_1213, v_extra_1214, v_name_1215, v_arg_idx_1216)
+}
+
+func f5Checked_py_bind_var(f5Depth int, f5Checked uint64, v_xs_1213 []PyPart, v_extra_1214 uint64, v_name_1215 string, v_arg_idx_1216 uint64) []PyPart {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
 	_ = v_xs_1213
-	if err := f5Valid_6(v_xs_1213); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x1 == 0 {
+		if err := f5Valid_6(v_xs_1213); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_extra_1214
 	_ = v_name_1215
-	if err := f5Valid_36(v_name_1215); err != nil {
-		panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+	if f5Checked&0x4 == 0 {
+		if err := f5Valid_36(v_name_1215); err != nil {
+			panic(F5TrapError{Code: "F5-BOUND", Message: err.Error()})
+		}
 	}
 	_ = v_arg_idx_1216
 	var _f5Ret_1217 []PyPart
@@ -5991,9 +6074,9 @@ func f5Impl_py_bind_var(f5Depth int, v_xs_1213 []PyPart, v_extra_1214 uint64, v_
 	_ = _tmp_1221
 	var _tmp_1222 []PyPart
 	_ = _tmp_1222
-	_tmp_1222 = f5Impl_pyind(f5Depth, v_xs_1213, v_extra_1214)
+	_tmp_1222 = f5Checked_pyind(f5Depth, 0x1, v_xs_1213, v_extra_1214)
 	_tmp_1221 = f5Impl_pyt(f5Depth, _tmp_1222, "v_")
-	_tmp_1220 = f5Impl_pyid(f5Depth, _tmp_1221, v_name_1215)
+	_tmp_1220 = f5Checked_pyid(f5Depth, 0x2, _tmp_1221, v_name_1215)
 	_tmp_1219 = f5Impl_pyt(f5Depth, _tmp_1220, " = ")
 	_tmp_1218 = f5Impl_pyarg(f5Depth, _tmp_1219, v_arg_idx_1216)
 	_f5Ret_1217 = f5Impl_pyt(f5Depth, _tmp_1218, "\n")
@@ -6041,7 +6124,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 					_ = _tmp_1236
 					_tmp_1236 = f5Impl_pyind(f5Depth, v_e_1232, uint64(0))
 					_tmp_1235 = f5Impl_pyt(f5Depth, _tmp_1236, "try:\n")
-					_tmp_1234 = f5Impl_py_bind_var(f5Depth, _tmp_1235, uint64(1), v_name_1224, uint64(0))
+					_tmp_1234 = f5Checked_py_bind_var(f5Depth, 0x4, _tmp_1235, uint64(1), v_name_1224, uint64(0))
 					var v_s0_1237 []PyPart = _tmp_1234
 					_ = v_s0_1237
 					var _tmp_1238 []PyPart
@@ -6050,10 +6133,10 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 					_ = _tmp_1239
 					_tmp_1239 = f5Impl_pyind(f5Depth, v_s0_1237, uint64(0))
 					_tmp_1238 = f5Impl_pyt(f5Depth, _tmp_1239, "except FariRuntimeError:\n")
-					_f5Ret_1230 = f5Impl_py_bind_var(f5Depth, _tmp_1238, uint64(1), v_name_1224, uint64(1))
+					_f5Ret_1230 = f5Checked_py_bind_var(f5Depth, 0x4, _tmp_1238, uint64(1), v_name_1224, uint64(1))
 				}
 			} else {
-				_f5Ret_1230 = f5Impl_py_bind_var(f5Depth, v_e_1232, uint64(0), v_name_1224, uint64(0))
+				_f5Ret_1230 = f5Checked_py_bind_var(f5Depth, 0x4, v_e_1232, uint64(0), v_name_1224, uint64(0))
 			}
 		} else {
 			var _tmp_1240 bool
@@ -6096,7 +6179,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 						_ = _tmp_1251
 						_tmp_1251 = f5Impl_pyind(f5Depth, v_e_1232, uint64(0))
 						_tmp_1250 = f5Impl_pyt(f5Depth, _tmp_1251, "for ")
-						_tmp_1249 = f5Impl_pyt(f5Depth, _tmp_1250, v_name_1224)
+						_tmp_1249 = f5Checked_pyt(f5Depth, 0x2, _tmp_1250, v_name_1224)
 						_tmp_1248 = f5Impl_pyt(f5Depth, _tmp_1249, " in range(")
 						_tmp_1247 = f5Impl_pyu(f5Depth, _tmp_1248, v_count_1227)
 						_f5Ret_1230 = f5Impl_pyt(f5Depth, _tmp_1247, "):\n")
@@ -6235,7 +6318,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 											if _tmp_1284 {
 												var _tmp_1285 bool
 												_ = _tmp_1285
-												_tmp_1285 = f5Impl_str_eq_short(f5Depth, v_str_kind_1225, "part")
+												_tmp_1285 = f5Checked_str_eq_short(f5Depth, 0x1, v_str_kind_1225, "part")
 												if _tmp_1285 {
 													{
 														var _tmp_1286 []PyPart
@@ -6274,13 +6357,13 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 														_ = _tmp_1298
 														_tmp_1298 = f5Impl_pyind(f5Depth, v_s1_1295, uint64(0))
 														_tmp_1297 = f5Impl_pyt(f5Depth, _tmp_1298, "v_")
-														_tmp_1296 = f5Impl_pyid(f5Depth, _tmp_1297, v_name_1224)
+														_tmp_1296 = f5Checked_pyid(f5Depth, 0x2, _tmp_1297, v_name_1224)
 														_f5Ret_1230 = f5Impl_pyt(f5Depth, _tmp_1296, " = _p\n")
 													}
 												} else {
 													var _tmp_1299 bool
 													_ = _tmp_1299
-													_tmp_1299 = f5Impl_str_eq_short(f5Depth, v_str_kind_1225, "end")
+													_tmp_1299 = f5Checked_str_eq_short(f5Depth, 0x1, v_str_kind_1225, "end")
 													if _tmp_1299 {
 														{
 															var _tmp_1300 []PyPart
@@ -6321,7 +6404,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 															_ = _tmp_1313
 															_tmp_1313 = f5Impl_pyind(f5Depth, v_s1_1309, uint64(0))
 															_tmp_1312 = f5Impl_pyt(f5Depth, _tmp_1313, "v_")
-															_tmp_1311 = f5Impl_pyid(f5Depth, _tmp_1312, v_name_1224)
+															_tmp_1311 = f5Checked_pyid(f5Depth, 0x2, _tmp_1312, v_name_1224)
 															_tmp_1310 = f5Impl_pyt(f5Depth, _tmp_1311, " = tuple(_acc)\n")
 															var v_s2_1314 []PyPart = _tmp_1310
 															_ = v_s2_1314
@@ -6333,13 +6416,13 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 															_ = _tmp_1317
 															_tmp_1317 = f5Impl_pyind(f5Depth, v_s2_1314, uint64(0))
 															_tmp_1316 = f5Impl_pyt(f5Depth, _tmp_1317, "_last = v_")
-															_tmp_1315 = f5Impl_pyid(f5Depth, _tmp_1316, v_name_1224)
+															_tmp_1315 = f5Checked_pyid(f5Depth, 0x2, _tmp_1316, v_name_1224)
 															_f5Ret_1230 = f5Impl_pyt(f5Depth, _tmp_1315, "\n")
 														}
 													} else {
 														var _tmp_1318 bool
 														_ = _tmp_1318
-														_tmp_1318 = f5Impl_str_eq_short(f5Depth, v_str_kind_1225, "cancel")
+														_tmp_1318 = f5Checked_str_eq_short(f5Depth, 0x1, v_str_kind_1225, "cancel")
 														if _tmp_1318 {
 															{
 																var _tmp_1319 []PyPart
@@ -6364,7 +6447,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																_ = _tmp_1326
 																_tmp_1326 = f5Impl_pyind(f5Depth, v_s0_1323, uint64(0))
 																_tmp_1325 = f5Impl_pyt(f5Depth, _tmp_1326, "v_")
-																_tmp_1324 = f5Impl_pyid(f5Depth, _tmp_1325, v_name_1224)
+																_tmp_1324 = f5Checked_pyid(f5Depth, 0x2, _tmp_1325, v_name_1224)
 																_f5Ret_1230 = f5Impl_pyt(f5Depth, _tmp_1324, " = ()\n")
 															}
 														} else {
@@ -6383,7 +6466,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																_ = _tmp_1332
 																_tmp_1332 = f5Impl_pyind(f5Depth, v_e_1232, uint64(0))
 																_tmp_1331 = f5Impl_pyt(f5Depth, _tmp_1332, "v_")
-																_tmp_1330 = f5Impl_pyid(f5Depth, _tmp_1331, v_name_1224)
+																_tmp_1330 = f5Checked_pyid(f5Depth, 0x2, _tmp_1331, v_name_1224)
 																_tmp_1329 = f5Impl_pyt(f5Depth, _tmp_1330, " = ")
 																_tmp_1328 = f5Impl_pyarg(f5Depth, _tmp_1329, uint64(0))
 																_tmp_1327 = f5Impl_pyt(f5Depth, _tmp_1328, "\n")
@@ -6397,7 +6480,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																_ = _tmp_1336
 																_tmp_1336 = f5Impl_pyind(f5Depth, v_s0_1333, uint64(0))
 																_tmp_1335 = f5Impl_pyt(f5Depth, _tmp_1336, "_last = v_")
-																_tmp_1334 = f5Impl_pyid(f5Depth, _tmp_1335, v_name_1224)
+																_tmp_1334 = f5Checked_pyid(f5Depth, 0x2, _tmp_1335, v_name_1224)
 																_f5Ret_1230 = f5Impl_pyt(f5Depth, _tmp_1334, "\n")
 															}
 														}
@@ -6428,7 +6511,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 															_ = _tmp_1343
 															_tmp_1343 = f5Impl_pyind(f5Depth, v_e_1232, uint64(0))
 															_tmp_1342 = f5Impl_pyt(f5Depth, _tmp_1343, "except FariRuntimeError as ")
-															_tmp_1341 = f5Impl_pyt(f5Depth, _tmp_1342, v_str_kind_1225)
+															_tmp_1341 = f5Checked_pyt(f5Depth, 0x2, _tmp_1342, v_str_kind_1225)
 															_tmp_1340 = f5Impl_pyt(f5Depth, _tmp_1341, ":\n")
 															var v_s0_1344 []PyPart = _tmp_1340
 															_ = v_s0_1344
@@ -6453,9 +6536,9 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																_ = _tmp_1352
 																_tmp_1352 = f5Impl_pyind(f5Depth, v_s0_1344, uint64(1))
 																_tmp_1351 = f5Impl_pyt(f5Depth, _tmp_1352, "v_")
-																_tmp_1350 = f5Impl_pyid(f5Depth, _tmp_1351, v_name_1224)
+																_tmp_1350 = f5Checked_pyid(f5Depth, 0x2, _tmp_1351, v_name_1224)
 																_tmp_1349 = f5Impl_pyt(f5Depth, _tmp_1350, " = _f2_encode_ascii_raw(str(")
-																_tmp_1348 = f5Impl_pyt(f5Depth, _tmp_1349, v_str_kind_1225)
+																_tmp_1348 = f5Checked_pyt(f5Depth, 0x2, _tmp_1349, v_str_kind_1225)
 																_tmp_1345 = f5Impl_pyt(f5Depth, _tmp_1348, "))\n")
 															} else {
 																_tmp_1345 = v_s0_1344
@@ -6550,7 +6633,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																	_tmp_1377 = f5Impl_pyt(f5Depth, _tmp_1378, "_routes[")
 																	_tmp_1376 = f5Impl_pyqarg(f5Depth, _tmp_1377, uint64(1))
 																	_tmp_1375 = f5Impl_pyt(f5Depth, _tmp_1376, "] = \"true\" if _f2_decode_bool(v_")
-																	_tmp_1374 = f5Impl_pyid(f5Depth, _tmp_1375, v_name_1224)
+																	_tmp_1374 = f5Checked_pyid(f5Depth, 0x2, _tmp_1375, v_name_1224)
 																	_f5Ret_1230 = f5Impl_pyt(f5Depth, _tmp_1374, ") else \"false\"\n")
 																} else {
 																	{
@@ -6564,7 +6647,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																		_ = _tmp_1382
 																		_tmp_1382 = f5Impl_pyind(f5Depth, v_s2_1373, v_sub_1357)
 																		_tmp_1381 = f5Impl_pyt(f5Depth, _tmp_1382, "if len(v_")
-																		_tmp_1380 = f5Impl_pyid(f5Depth, _tmp_1381, v_name_1224)
+																		_tmp_1380 = f5Checked_pyid(f5Depth, 0x2, _tmp_1381, v_name_1224)
 																		_tmp_1379 = f5Impl_pyt(f5Depth, _tmp_1380, ") == 0:\n")
 																		var v_s3_1383 []PyPart = _tmp_1379
 																		_ = v_s3_1383
@@ -6596,9 +6679,9 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																		var _tmp_1394 []PyPart
 																		_ = _tmp_1394
 																		_tmp_1394 = f5Impl_pyind(f5Depth, v_s4_1389, v_sub_1357)
-																		_tmp_1393 = f5Impl_pyt(f5Depth, _tmp_1394, v_str_kind_1225)
+																		_tmp_1393 = f5Checked_pyt(f5Depth, 0x2, _tmp_1394, v_str_kind_1225)
 																		_tmp_1392 = f5Impl_pyt(f5Depth, _tmp_1393, " = _f2_decode_text(v_")
-																		_tmp_1391 = f5Impl_pyid(f5Depth, _tmp_1392, v_name_1224)
+																		_tmp_1391 = f5Checked_pyid(f5Depth, 0x2, _tmp_1392, v_name_1224)
 																		_tmp_1390 = f5Impl_pyt(f5Depth, _tmp_1391, ")\n")
 																		var v_s5_1395 []PyPart = _tmp_1390
 																		_ = v_s5_1395
@@ -6616,7 +6699,7 @@ func f5Impl_emit_py_stmt(f5Depth int, v_op_kind_1223 uint8, v_name_1224 string, 
 																		_tmp_1399 = f5Impl_pyt(f5Depth, _tmp_1400, "_routes[")
 																		_tmp_1398 = f5Impl_pyqarg(f5Depth, _tmp_1399, uint64(1))
 																		_tmp_1397 = f5Impl_pyt(f5Depth, _tmp_1398, "] = ")
-																		_tmp_1396 = f5Impl_pyt(f5Depth, _tmp_1397, v_str_kind_1225)
+																		_tmp_1396 = f5Checked_pyt(f5Depth, 0x2, _tmp_1397, v_str_kind_1225)
 																		_f5Ret_1230 = f5Impl_pyt(f5Depth, _tmp_1396, "\n")
 																	}
 																}
@@ -6731,7 +6814,7 @@ func f5Impl_emit_py_ruling(f5Depth int, v_kind_1401 string, v_has_cond_1402 bool
 		_ = _tmp_1427
 		_tmp_1427 = f5Impl_pyind(f5Depth, v_s1_1423, v_sub_1412)
 		_tmp_1426 = f5Impl_pyt(f5Depth, _tmp_1427, "_ruling = ")
-		_tmp_1425 = f5Impl_pyq(f5Depth, _tmp_1426, v_kind_1401)
+		_tmp_1425 = f5Checked_pyq(f5Depth, 0x2, _tmp_1426, v_kind_1401)
 		_tmp_1424 = f5Impl_pyt(f5Depth, _tmp_1425, "\n")
 		var v_s2_1428 []PyPart = _tmp_1424
 		_ = v_s2_1428
@@ -6860,7 +6943,7 @@ func f5Impl_emit_py_encore(f5Depth int, v_stage_1442 uint8, v_iv_1443 string, v_
 			_ = _tmp_1459
 			_tmp_1459 = f5Impl_pyind(f5Depth, v_e_1451, uint64(0))
 			_tmp_1458 = f5Impl_pyt(f5Depth, _tmp_1459, "for ")
-			_tmp_1457 = f5Impl_pyt(f5Depth, _tmp_1458, v_iv_1443)
+			_tmp_1457 = f5Checked_pyt(f5Depth, 0x2, _tmp_1458, v_iv_1443)
 			_tmp_1456 = f5Impl_pyt(f5Depth, _tmp_1457, " in range(")
 			_tmp_1455 = f5Impl_pyu(f5Depth, _tmp_1456, v_attempts_1445)
 			_tmp_1454 = f5Impl_pyt(f5Depth, _tmp_1455, "):\n")
@@ -6884,7 +6967,7 @@ func f5Impl_emit_py_encore(f5Depth int, v_stage_1442 uint8, v_iv_1443 string, v_
 				_tmp_1464 = f5Impl_pyt(f5Depth, _tmp_1465, "break\n")
 				_tmp_1463 = f5Impl_pyind(f5Depth, _tmp_1464, uint64(1))
 				_tmp_1462 = f5Impl_pyt(f5Depth, _tmp_1463, "except FariRuntimeError as ")
-				_tmp_1461 = f5Impl_pyt(f5Depth, _tmp_1462, v_ev_1444)
+				_tmp_1461 = f5Checked_pyt(f5Depth, 0x2, _tmp_1462, v_ev_1444)
 				_tmp_1460 = f5Impl_pyt(f5Depth, _tmp_1461, ":\n")
 				var v_s0_1466 []PyPart = _tmp_1460
 				_ = v_s0_1466
@@ -6902,7 +6985,7 @@ func f5Impl_emit_py_encore(f5Depth int, v_stage_1442 uint8, v_iv_1443 string, v_
 				_ = _tmp_1472
 				_tmp_1472 = f5Impl_pyind(f5Depth, v_s0_1466, uint64(2))
 				_tmp_1471 = f5Impl_pyt(f5Depth, _tmp_1472, "if ")
-				_tmp_1470 = f5Impl_pyt(f5Depth, _tmp_1471, v_iv_1443)
+				_tmp_1470 = f5Checked_pyt(f5Depth, 0x2, _tmp_1471, v_iv_1443)
 				_tmp_1469 = f5Impl_pyt(f5Depth, _tmp_1470, " + 1 >= ")
 				_tmp_1468 = f5Impl_pyu(f5Depth, _tmp_1469, v_attempts_1445)
 				_tmp_1467 = f5Impl_pyt(f5Depth, _tmp_1468, ":\n")
@@ -6931,9 +7014,9 @@ func f5Impl_emit_py_encore(f5Depth int, v_stage_1442 uint8, v_iv_1443 string, v_
 							_ = _tmp_1481
 							_tmp_1481 = f5Impl_pyind(f5Depth, v_s1_1473, uint64(3))
 							_tmp_1480 = f5Impl_pyt(f5Depth, _tmp_1481, "v_")
-							_tmp_1479 = f5Impl_pyid(f5Depth, _tmp_1480, v_err_var_1446)
+							_tmp_1479 = f5Checked_pyid(f5Depth, 0x2, _tmp_1480, v_err_var_1446)
 							_tmp_1478 = f5Impl_pyt(f5Depth, _tmp_1479, " = _f2_encode_ascii_raw(str(")
-							_tmp_1477 = f5Impl_pyt(f5Depth, _tmp_1478, v_ev_1444)
+							_tmp_1477 = f5Checked_pyt(f5Depth, 0x2, _tmp_1478, v_ev_1444)
 							_tmp_1474 = f5Impl_pyt(f5Depth, _tmp_1477, "))\n")
 						} else {
 							_tmp_1474 = v_s1_1473
@@ -7021,7 +7104,7 @@ func f5Impl_emit_py_recourse_ladder(f5Depth int, v_stage_1485 uint8, v_tmp_1486 
 				var _tmp_1498 []PyPart
 				_ = _tmp_1498
 				_tmp_1498 = f5Impl_pyind(f5Depth, v_e_1489, uint64(0))
-				_tmp_1497 = f5Impl_pyt(f5Depth, _tmp_1498, v_tmp_1486)
+				_tmp_1497 = f5Checked_pyt(f5Depth, 0x2, _tmp_1498, v_tmp_1486)
 				_tmp_1496 = f5Impl_pyt(f5Depth, _tmp_1497, " = ")
 				_tmp_1495 = f5Impl_pyarg(f5Depth, _tmp_1496, uint64(0))
 				_tmp_1494 = f5Impl_pyt(f5Depth, _tmp_1495, "\n")
@@ -7041,7 +7124,7 @@ func f5Impl_emit_py_recourse_ladder(f5Depth int, v_stage_1485 uint8, v_tmp_1486 
 				_ = _tmp_1505
 				_tmp_1505 = f5Impl_pyind(f5Depth, v_s0_1499, uint64(0))
 				_tmp_1504 = f5Impl_pyt(f5Depth, _tmp_1505, "if ")
-				_tmp_1503 = f5Impl_pyt(f5Depth, _tmp_1504, v_tmp_1486)
+				_tmp_1503 = f5Checked_pyt(f5Depth, 0x2, _tmp_1504, v_tmp_1486)
 				_tmp_1502 = f5Impl_pyt(f5Depth, _tmp_1503, " == \"\":\n")
 				_tmp_1501 = f5Impl_pyind(f5Depth, _tmp_1502, uint64(1))
 				_tmp_1500 = f5Impl_pyt(f5Depth, _tmp_1501, "raise FariRuntimeError(\"empty item in recourse ladder\")\n")
@@ -7055,7 +7138,7 @@ func f5Impl_emit_py_recourse_ladder(f5Depth int, v_stage_1485 uint8, v_tmp_1486 
 				_ = _tmp_1509
 				_tmp_1509 = f5Impl_pyind(f5Depth, v_s1_1506, uint64(0))
 				_tmp_1508 = f5Impl_pyt(f5Depth, _tmp_1509, "_recourse.append(")
-				_tmp_1507 = f5Impl_pyt(f5Depth, _tmp_1508, v_tmp_1486)
+				_tmp_1507 = f5Checked_pyt(f5Depth, 0x2, _tmp_1508, v_tmp_1486)
 				_f5Ret_1487 = f5Impl_pyt(f5Depth, _tmp_1507, ")\n")
 			}
 		}
@@ -7123,7 +7206,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 			var _tmp_1524 []PyPart
 			_ = _tmp_1524
 			_tmp_1524 = f5Impl_pyind(f5Depth, v_e_1519, uint64(0))
-			_tmp_1523 = f5Impl_pyt(f5Depth, _tmp_1524, v_matched_1512)
+			_tmp_1523 = f5Checked_pyt(f5Depth, 0x2, _tmp_1524, v_matched_1512)
 			_tmp_1522 = f5Impl_pyt(f5Depth, _tmp_1523, " = ")
 			_tmp_1521 = f5Impl_pyarg(f5Depth, _tmp_1522, uint64(0))
 			_f5Ret_1517 = f5Impl_pyt(f5Depth, _tmp_1521, "\n")
@@ -7144,7 +7227,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 					_tmp_1529 = f5Impl_pyind(f5Depth, v_e_1519, uint64(0))
 					_tmp_1528 = f5Impl_pyt(f5Depth, _tmp_1529, "try:\n")
 					_tmp_1527 = f5Impl_pyind(f5Depth, _tmp_1528, uint64(1))
-					_tmp_1526 = f5Impl_pyt(f5Depth, _tmp_1527, v_matched_1512)
+					_tmp_1526 = f5Checked_pyt(f5Depth, 0x2, _tmp_1527, v_matched_1512)
 					_f5Ret_1517 = f5Impl_pyt(f5Depth, _tmp_1526, " = False\n")
 				} else {
 					var _tmp_1530 []PyPart
@@ -7152,7 +7235,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 					var _tmp_1531 []PyPart
 					_ = _tmp_1531
 					_tmp_1531 = f5Impl_pyind(f5Depth, v_e_1519, uint64(0))
-					_tmp_1530 = f5Impl_pyt(f5Depth, _tmp_1531, v_matched_1512)
+					_tmp_1530 = f5Checked_pyt(f5Depth, 0x2, _tmp_1531, v_matched_1512)
 					_f5Ret_1517 = f5Impl_pyt(f5Depth, _tmp_1530, " = False\n")
 				}
 			} else {
@@ -7175,7 +7258,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 						_ = _tmp_1538
 						_tmp_1538 = f5Impl_pyind(f5Depth, v_e_1519, uint64(0))
 						_tmp_1537 = f5Impl_pyt(f5Depth, _tmp_1538, "if not ")
-						_tmp_1536 = f5Impl_pyt(f5Depth, _tmp_1537, v_matched_1512)
+						_tmp_1536 = f5Checked_pyt(f5Depth, 0x2, _tmp_1537, v_matched_1512)
 						_tmp_1535 = f5Impl_pyt(f5Depth, _tmp_1536, " and (")
 						_tmp_1534 = f5Impl_pyarg(f5Depth, _tmp_1535, uint64(0))
 						_tmp_1533 = f5Impl_pyt(f5Depth, _tmp_1534, "):\n")
@@ -7199,9 +7282,9 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 							_ = _tmp_1544
 							var _tmp_1545 []PyPart
 							_ = _tmp_1545
-							_tmp_1545 = f5Impl_py_bind_var(f5Depth, v_s0_1539, uint64(1), v_vn_1513, uint64(1))
+							_tmp_1545 = f5Checked_py_bind_var(f5Depth, 0x4, v_s0_1539, uint64(1), v_vn_1513, uint64(1))
 							_tmp_1544 = f5Impl_pyind(f5Depth, _tmp_1545, uint64(1))
-							_tmp_1543 = f5Impl_pyt(f5Depth, _tmp_1544, v_matched_1512)
+							_tmp_1543 = f5Checked_pyt(f5Depth, 0x2, _tmp_1544, v_matched_1512)
 							_f5Ret_1517 = f5Impl_pyt(f5Depth, _tmp_1543, " = True\n")
 						}
 					}
@@ -7225,7 +7308,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 							_ = _tmp_1552
 							_tmp_1552 = f5Impl_pyind(f5Depth, v_e_1519, uint64(0))
 							_tmp_1551 = f5Impl_pyt(f5Depth, _tmp_1552, "if not ")
-							_tmp_1550 = f5Impl_pyt(f5Depth, _tmp_1551, v_matched_1512)
+							_tmp_1550 = f5Checked_pyt(f5Depth, 0x2, _tmp_1551, v_matched_1512)
 							_tmp_1549 = f5Impl_pyt(f5Depth, _tmp_1550, " and (")
 							_tmp_1548 = f5Impl_pyarg(f5Depth, _tmp_1549, uint64(0))
 							_tmp_1547 = f5Impl_pyt(f5Depth, _tmp_1548, "):\n")
@@ -7236,7 +7319,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 							var _tmp_1555 []PyPart
 							_ = _tmp_1555
 							_tmp_1555 = f5Impl_pyind(f5Depth, v_s0_1553, uint64(1))
-							_tmp_1554 = f5Impl_pyt(f5Depth, _tmp_1555, v_matched_1512)
+							_tmp_1554 = f5Checked_pyt(f5Depth, 0x2, _tmp_1555, v_matched_1512)
 							_f5Ret_1517 = f5Impl_pyt(f5Depth, _tmp_1554, " = True\n")
 						}
 					} else {
@@ -7253,7 +7336,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 								_ = _tmp_1559
 								_tmp_1559 = f5Impl_pyind(f5Depth, v_e_1519, uint64(0))
 								_tmp_1558 = f5Impl_pyt(f5Depth, _tmp_1559, "if not ")
-								_tmp_1557 = f5Impl_pyt(f5Depth, _tmp_1558, v_matched_1512)
+								_tmp_1557 = f5Checked_pyt(f5Depth, 0x2, _tmp_1558, v_matched_1512)
 								var v_s0_1560 []PyPart = _tmp_1557
 								_ = v_s0_1560
 								var _tmp_1561 []PyPart
@@ -7282,7 +7365,7 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 								_ = _tmp_1568
 								_tmp_1568 = f5Impl_pyind(f5Depth, v_e_1519, uint64(0))
 								_tmp_1567 = f5Impl_pyt(f5Depth, _tmp_1568, "except FariRuntimeError as ")
-								_tmp_1566 = f5Impl_pyt(f5Depth, _tmp_1567, v_ev_1514)
+								_tmp_1566 = f5Checked_pyt(f5Depth, 0x2, _tmp_1567, v_ev_1514)
 								_tmp_1565 = f5Impl_pyt(f5Depth, _tmp_1566, ":\n")
 								var v_s0_1569 []PyPart = _tmp_1565
 								_ = v_s0_1569
@@ -7307,9 +7390,9 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 									_ = _tmp_1577
 									_tmp_1577 = f5Impl_pyind(f5Depth, v_s0_1569, uint64(1))
 									_tmp_1576 = f5Impl_pyt(f5Depth, _tmp_1577, "v_")
-									_tmp_1575 = f5Impl_pyid(f5Depth, _tmp_1576, v_err_var_1515)
+									_tmp_1575 = f5Checked_pyid(f5Depth, 0x2, _tmp_1576, v_err_var_1515)
 									_tmp_1574 = f5Impl_pyt(f5Depth, _tmp_1575, " = _f2_encode_ascii_raw(str(")
-									_tmp_1573 = f5Impl_pyt(f5Depth, _tmp_1574, v_ev_1514)
+									_tmp_1573 = f5Checked_pyt(f5Depth, 0x2, _tmp_1574, v_ev_1514)
 									_tmp_1570 = f5Impl_pyt(f5Depth, _tmp_1573, "))\n")
 								} else {
 									_tmp_1570 = v_s0_1569
@@ -7335,10 +7418,10 @@ func f5Impl_emit_py_match(f5Depth int, v_stage_1510 uint8, v_line_1511 uint64, v
 										_tmp_1583 = f5Impl_pyt(f5Depth, _tmp_1584, "raise FariRuntimeError(")
 										_tmp_1582 = f5Impl_pyarg(f5Depth, _tmp_1583, uint64(0))
 										_tmp_1581 = f5Impl_pyt(f5Depth, _tmp_1582, ") from ")
-										_tmp_1580 = f5Impl_pyt(f5Depth, _tmp_1581, v_ev_1514)
+										_tmp_1580 = f5Checked_pyt(f5Depth, 0x2, _tmp_1581, v_ev_1514)
 										_f5Ret_1517 = f5Impl_pyt(f5Depth, _tmp_1580, "\n")
 									} else {
-										_f5Ret_1517 = f5Impl_py_bind_var(f5Depth, v_s1_1578, uint64(1), v_vn_1513, uint64(0))
+										_f5Ret_1517 = f5Checked_py_bind_var(f5Depth, 0x4, v_s1_1578, uint64(1), v_vn_1513, uint64(0))
 									}
 								} else {
 									if v_flag0_1516 {
