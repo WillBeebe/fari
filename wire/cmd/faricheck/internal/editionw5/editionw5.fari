@@ -1,0 +1,81 @@
+fari 5
+
+export application editionw5
+
+profile
+    name "editionw5"
+    max_loop_steps 4096
+    max_alloc_bytes 1048576
+    max_call_depth 32
+end
+
+export choice EditionVerdict
+    AllowedFari5
+    AllowedException
+    MissingException
+    InvalidExceptionMetadata
+    ExceptionEditionMismatch
+    StylesheetDeclarationMismatch
+    StaleException
+    UnsupportedEdition
+end
+
+export choice ModuleTagVerdict
+    TagValid
+    TagHistoricalNonSIV
+    TagInvalidSIV
+end
+
+export pure fn evaluate_file(
+    edition: Int32,
+    has_export_stylesheet: Bool,
+    has_exception: Bool,
+    exception_has_owner: Bool,
+    exception_has_reason: Bool,
+    exception_has_category: Bool,
+    exception_edition_matches: Bool,
+    exception_requires_stylesheet: Bool
+) -> EditionVerdict
+    if edition < 0i32 || edition > 5i32 then
+        UnsupportedEdition
+    else if edition == 5i32 then
+        if has_exception then
+            StaleException
+        else
+            AllowedFari5
+        end
+    else if !has_exception then
+        MissingException
+    else if !exception_has_owner || !exception_has_reason || !exception_has_category then
+        InvalidExceptionMetadata
+    else if !exception_edition_matches then
+        ExceptionEditionMismatch
+    else if exception_requires_stylesheet && !has_export_stylesheet then
+        StylesheetDeclarationMismatch
+    else
+        AllowedException
+    end end end end end end
+end
+
+export pure fn evaluate_module_tag(
+    has_major_suffix: Bool,
+    major_suffix: Int32,
+    tag_major: Int32,
+    is_historical_archived: Bool
+) -> ModuleTagVerdict
+    if tag_major < 0i32 then
+        TagInvalidSIV
+    else if !has_major_suffix then
+        if tag_major == 0i32 || tag_major == 1i32 then
+            TagValid
+        else if is_historical_archived then
+            TagHistoricalNonSIV
+        else
+            TagInvalidSIV
+        end end
+    else if major_suffix >= 2i32 && tag_major == major_suffix then
+        TagValid
+    else
+        TagInvalidSIV
+    end end end
+end

@@ -10,6 +10,7 @@ __pycache__/
 *.json
 !site/vercel.json
 !/docs/fari4/media-eval.json
+!/docs/fari-edition-inventory.json
 !/examples/fari5/caption.json
 !/wire/fari5/testdata/reject.json
 !/wire/fari5/testdata/traces.json

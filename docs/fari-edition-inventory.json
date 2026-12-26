@@ -1,0 +1,1122 @@
+{
+  "schema": "fari.edition-inventory/1",
+  "default_edition": 5,
+  "policy_summary": "New supported executable behavior, policies, state transitions, and validation verdicts must use Fari 5. Keep Go for I/O, orchestration, and tooling. Non-Fari-5 files require an explicit owner-attributed exception in this inventory.",
+  "module_versioning": {
+    "product_release_line": "v5.x",
+    "published_product_tags": [
+      "v5.0.0-rc.1",
+      "v5.0.0",
+      "v5.0.1",
+      "v5.1.0",
+      "v5.2.0"
+    ],
+    "modules": [
+      {
+        "path": "github.com/WillBeebe/fari/wire",
+        "dir": "wire",
+        "status": "active",
+        "major_suffix": "",
+        "release_line": "wire/v0.x.y",
+        "next_unused_tag": "wire/v0.1.0",
+        "product_mapping": "Product/compiler v5.x maps to wire/v0.x.y on unchanged module path github.com/WillBeebe/fari/wire; public proxy resolution for wire/v0.1.0 is unpublished/pending.",
+        "v5_migration_requires_breaking_decision": true,
+        "historical_non_siv_tags": [
+          {
+            "tag": "wire/v5.0.1",
+            "commit": "56c6a7a8bbb2670230676c4beeeb879e7030cd49",
+            "note": "Archived non-SIV tag (wire/go.mod has no /v5 suffix); do not retag or delete."
+          },
+          {
+            "tag": "wire/v5.1.0",
+            "commit": "3c7ceace12a8166ad723539c6bc99d22eee62b61",
+            "note": "Archived non-SIV tag (wire/go.mod has no /v5 suffix); do not retag or delete."
+          },
+          {
+            "tag": "wire/v5.2.0",
+            "commit": "598c5406e254139014807bfbed39c14a1b48dea0",
+            "note": "Archived non-SIV tag (wire/go.mod has no /v5 suffix); do not retag or delete."
+          }
+        ],
+        "wire_schemas": [
+          "fari/stream/v0",
+          "fari/stream/v1",
+          "fari/pair/v0",
+          "fari/file/v1",
+          "fari.conversation/1",
+          "fari.conversation/2",
+          "fari.application/1",
+          "fari.application/2",
+          "fari.table/1",
+          "FGI1"
+        ]
+      },
+      {
+        "path": "github.com/WillBeebe/fari/file",
+        "dir": "file",
+        "status": "planned_f03",
+        "major_suffix": "",
+        "release_line": "file/v0.x.y",
+        "next_unused_tag": "file/v0.1.0",
+        "product_mapping": "Planned F03 sibling protocol library for fari/file/v1 with independent file/v0.x.y release line; must not import github.com/WillBeebe/fari/wire.",
+        "wire_schemas": [
+          "fari/file/v1"
+        ]
+      }
+    ],
+    "wire_schemas": [
+      "fari/stream/v0",
+      "fari/stream/v1",
+      "fari/pair/v0",
+      "fari/file/v1",
+      "fari.conversation/1",
+      "fari.conversation/2",
+      "fari.application/1",
+      "fari.application/2",
+      "fari.table/1",
+      "FGI1"
+    ]
+  },
+  "exceptions": [
+    {
+      "path": "examples/actors.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/afterimage.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/answering_circle.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/choir.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/encore.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/decisions.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/hedge_host.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/hedge_policy.fari",
+      "edition": 2,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 2 hedge policy (wire/hedge/policy_gen.go) verified in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "examples/fari2/hedge_scripted.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/ladder.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/launch_gate.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/member_pin.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/ruling.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/task_tier.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari2/threshold.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari3/alphabet.fari",
+      "edition": 3,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 3 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari3/answer.fari",
+      "edition": 3,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 3 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari3/choir.fari",
+      "edition": 3,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 3 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari3/recognize.fari",
+      "edition": 3,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 3 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/attention.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/clarify_trace.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/guide.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/mirror_pair.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/motif.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/requests.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/ruling.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/fari4/signal.fari",
+      "edition": 4,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 4 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/finish_my_phrase.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/first.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/first_doubt.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/hello.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/listen_back.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/migrate.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/migrate_blind.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/pool.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/quorum.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/read_file/read_memory.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/read_file/read_text.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/remember.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/repair.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/server-glyphs.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/server.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/six_voices/round.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/ada.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/aegis.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/alice.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/arb.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/balsa.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/baru.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/carrie.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/grace.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/hamina.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/josephine.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/luna.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/nausicaa.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/neo0.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/neo1.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/neo2.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/neo3.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/oodgeroo.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/ripley.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/sarah.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/sati.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/savitribai.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/voices/somerville.fari",
+      "edition": 1,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 1 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "examples/vote.fari",
+      "edition": 2,
+      "category": "legacy_example_guide",
+      "owner": "fari-language-docs",
+      "reason": "Published Fari 2 language guide, example, and multi-edition conformance corpus.",
+      "exit_criteria": "Retained as frozen historical edition 1-4 guide/example while editions 1-4 remain supported."
+    },
+    {
+      "path": "fari/beat_choice.fari",
+      "edition": 4,
+      "category": "quarantined_python_sdk",
+      "owner": "fari-python-sdk-quarantine",
+      "reason": "Quarantined legacy Python SDK Fari 4 policy source (fari/ per AGENTS.md).",
+      "exit_criteria": "Quarantined legacy bindings; do not add new Python or Fari 4 policies."
+    },
+    {
+      "path": "fari/beat_harmonics.fari",
+      "edition": 4,
+      "category": "quarantined_python_sdk",
+      "owner": "fari-python-sdk-quarantine",
+      "reason": "Quarantined legacy Python SDK Fari 4 policy source (fari/ per AGENTS.md).",
+      "exit_criteria": "Quarantined legacy bindings; do not add new Python or Fari 4 policies."
+    },
+    {
+      "path": "fari/calibration_vote.fari",
+      "edition": 4,
+      "category": "quarantined_python_sdk",
+      "owner": "fari-python-sdk-quarantine",
+      "reason": "Quarantined legacy Python SDK Fari 4 policy source (fari/ per AGENTS.md).",
+      "exit_criteria": "Quarantined legacy bindings; do not add new Python or Fari 4 policies."
+    },
+    {
+      "path": "fari/revision.fari",
+      "edition": 4,
+      "category": "quarantined_python_sdk",
+      "owner": "fari-python-sdk-quarantine",
+      "reason": "Quarantined legacy Python SDK Fari 4 policy source (fari/ per AGENTS.md).",
+      "exit_criteria": "Quarantined legacy bindings; do not add new Python or Fari 4 policies."
+    },
+    {
+      "path": "games/checkers/features.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/fixtures.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/opponent.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/replay-theme.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "games/checkers/replay.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/rules.fari",
+      "edition": 4,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Fari 4 web/game surface program or included scene/module fragment.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/scene.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/score_policy.fari",
+      "edition": 4,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Fari 4 web/game surface program or included scene/module fragment.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/theme.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "games/checkers/train.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/checkers/weights.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/tell/forecast.fari",
+      "edition": 4,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Fari 4 web/game surface program or included scene/module fragment.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/tell/scene.fari",
+      "edition": 0,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Headerless Fari 4 game/scene fragment included by parent Fari 4 export game program.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "games/tell/theme.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/blueprint.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/identity.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/listen/listen.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/memoria/blueprint.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/memoria/identity.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/memoria/shell.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/memoria/style.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/memoria/tokens.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/player/player.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/shell.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/style.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "site/tokens.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "web/hello.fari",
+      "edition": 4,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Fari 4 web/game surface program or included scene/module fragment.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "web/listen/app.fari",
+      "edition": 4,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Fari 4 web/game surface program or included scene/module fragment.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "web/listen/theme.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "web/todo/app.fari",
+      "edition": 4,
+      "category": "fari4_web_game_surface",
+      "owner": "fari-surfaces",
+      "reason": "Fari 4 web/game surface program or included scene/module fragment.",
+      "exit_criteria": "Fari 5 web/game target replacement achieves feature and output parity with faric web / faric game."
+    },
+    {
+      "path": "web/todo/theme.fari",
+      "edition": 4,
+      "category": "fari4_stylesheet",
+      "owner": "fari-site-and-css",
+      "reason": "Required Fari 4 export stylesheet source compiled via faric css; Fari 5 has no stylesheet compiler replacement yet.",
+      "exit_criteria": "Fari 5 stylesheet syntax and deterministic CSS codegen achieve byte-for-byte parity with faric css."
+    },
+    {
+      "path": "wire/cmd/faric/testdata/mark.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/cmd/faric/testdata/notice.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/cmd/faric/testdata/toggle.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/cmd/farisite/auditpolicy/auditpolicy.fari",
+      "edition": 4,
+      "category": "legacy_site_policy",
+      "owner": "fari-site-and-css",
+      "reason": "Existing Fari 4 site audit policy (wire/cmd/farisite/auditpolicy/auditpolicy_fari.go).",
+      "exit_criteria": "Migrate to Fari 5 export application with byte/behavior parity across wire/cmd/farisite tests."
+    },
+    {
+      "path": "wire/compiler/internal/syntaxpolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 compiler syntax policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari4/coordinator/internal/coordpolicy/actor.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 async coordinator actor policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari4/core/internal/corepolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 core typechecker policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari4/internal/targetpolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 target admission policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari4/media/internal/windowpolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 media window policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari4/media/otp/level.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/modules/testdata/audio.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/modules/testdata/policy.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/modules/testdata/round/checked.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/modules/testdata/round/legacy.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/modules/testdata/votes.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/sessions/internal/sessionpolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 session policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari4/spec/internal/costpolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 cost algebra policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari4/surface/testdata/selection.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/surface/testdata/task_steps.fari",
+      "edition": 4,
+      "category": "pinned_test_fixture",
+      "owner": "fari-compiler-tests",
+      "reason": "Pinned Fari 4 compiler, module-loader, surface, or OTP reference fixture.",
+      "exit_criteria": "Retained for Fari 4 compatibility regression coverage until Fari 4 support is retired."
+    },
+    {
+      "path": "wire/fari4/syntax/internal/parsepolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 parser policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/fari5app/selfhost/specs/lexer_tables_spec.fari",
+      "edition": 0,
+      "category": "fari5_selfhost_spec_dsl",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Fari 5 selfhost generator specification DSL (generator ...) without top-level fari 5 header.",
+      "exit_criteria": "Retained as selfhost generator spec DSL; add explicit header or distinct extension only in a coordinated selfhost update."
+    },
+    {
+      "path": "wire/fari5app/selfhost/specs/lower_opt_spec.fari",
+      "edition": 0,
+      "category": "fari5_selfhost_spec_dsl",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Fari 5 selfhost generator specification DSL (generator ...) without top-level fari 5 header.",
+      "exit_criteria": "Retained as selfhost generator spec DSL; add explicit header or distinct extension only in a coordinated selfhost update."
+    },
+    {
+      "path": "wire/fari5app/selfhost/specs/parser_tables_spec.fari",
+      "edition": 0,
+      "category": "fari5_selfhost_spec_dsl",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Fari 5 selfhost generator specification DSL (generator ...) without top-level fari 5 header.",
+      "exit_criteria": "Retained as selfhost generator spec DSL; add explicit header or distinct extension only in a coordinated selfhost update."
+    },
+    {
+      "path": "wire/fari5app/selfhost/specs/plan_verify_spec.fari",
+      "edition": 0,
+      "category": "fari5_selfhost_spec_dsl",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Fari 5 selfhost generator specification DSL (generator ...) without top-level fari 5 header.",
+      "exit_criteria": "Retained as selfhost generator spec DSL; add explicit header or distinct extension only in a coordinated selfhost update."
+    },
+    {
+      "path": "wire/fari5app/selfhost/specs/type_effect_check_spec.fari",
+      "edition": 0,
+      "category": "fari5_selfhost_spec_dsl",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Fari 5 selfhost generator specification DSL (generator ...) without top-level fari 5 header.",
+      "exit_criteria": "Retained as selfhost generator spec DSL; add explicit header or distinct extension only in a coordinated selfhost update."
+    },
+    {
+      "path": "wire/grammar/stream_policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 stream grammar policy (wire/grammar/stream_policy_gen.go) verified in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/internal/kindpolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 kind unification policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/internal/observation/internal/mediapolicy/actor.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 async observation actor policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    },
+    {
+      "path": "wire/internal/roundpolicy/policy.fari",
+      "edition": 4,
+      "category": "pinned_selfhost_policy",
+      "owner": "fari-compiler-selfhost",
+      "reason": "Pinned selfhost Fari 4 round policy verified by SHA-256 in wire/fari5app/compat.",
+      "exit_criteria": "Migrate policy to Fari 5 export application/conversation and update wire/fari5app/compat baseline with full parity."
+    }
+  ]
+}

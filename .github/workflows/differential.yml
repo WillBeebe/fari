@@ -3,9 +3,9 @@ name: Compiler differential tests
 on:
   push:
     branches: [main]
-    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check-applications.sh", ".github/workflows/differential.yml"]
+    paths: ["wire/**", "examples/**", "docs/fari-edition-inventory.json", "docs/versioning.md", "**/*.fari", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check-applications.sh", ".github/workflows/differential.yml"]
   pull_request:
-    paths: ["wire/**", "examples/**", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check-applications.sh", ".github/workflows/differential.yml"]
+    paths: ["wire/**", "examples/**", "docs/fari-edition-inventory.json", "docs/versioning.md", "**/*.fari", "scripts/build-observation.sh", "scripts/check-differential.sh", "scripts/check-applications.sh", ".github/workflows/differential.yml"]
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
@@ -49,6 +49,8 @@ jobs:
           cache-dependency-path: wire/go.sum
       - name: Check Fari audio and video profiles
         run: go -C wire run -mod=readonly ./cmd/faricheck media
+      - name: Check Fari 5 edition inventory and Go module versioning policy
+        run: go -C wire run -mod=readonly ./cmd/faricheck editions
       - name: Verify that missing, skipped and failing tests block the native checks
         run: go -C wire test -mod=readonly -count=1 -v ./cmd/faricheck
 

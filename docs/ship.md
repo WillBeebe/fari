@@ -15,7 +15,7 @@
 
 ## Fari 5 release
 
-`v5.0.0` identifies the compiler and source edition. It leaves the Go module path, stream protocol, notation preview and source editions 1–4 in place. The compiler checks PCM16 audio, gray8 stills and video, bounded UTF-8 captions, unique temporal joins, deadlines and declared perception requests. The [guide](fari5.md) describes the host boundary and [two examples](../examples/fari5).
+`v5.0.0` (and subsequent `v5.x` root tags) identifies the compiler and source edition. It leaves the Go module path (`github.com/WillBeebe/fari/wire`, targeting `wire/v0.x.y` tags), stream protocol, notation preview and source editions 1–4 in place — see [docs/versioning.md](versioning.md) for the exact product-to-Go-module tag mapping and Fari 5 edition policy. The compiler checks PCM16 audio, gray8 stills and video, bounded UTF-8 captions, unique temporal joins, deadlines and declared perception requests. The [guide](fari5.md) describes the host boundary and [two examples](../examples/fari5).
 
 To rebuild the compiler from a clean checkout of the release tag, run the following commands from the repository root with Go 1.27.4. The module targets Go 1.26 or newer. The compiler builds offline without external Go packages. A live host or a replay also needs the matching `wire` sources and their pinned modules.
 
