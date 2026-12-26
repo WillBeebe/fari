@@ -113,13 +113,13 @@ func buildLocalModuleZip(t *testing.T, srcDir, modPath, version, zipOut string) 
 	}
 }
 
-func writeProxyVersion(t *testing.T, proxyRoot, wireDir, modPath, version, commitHash, ref string) {
+func writeProxyVersion(t *testing.T, proxyRoot, modDir, modPath, version, commitHash, ref string) {
 	t.Helper()
 	vDir := filepath.Join(proxyRoot, filepath.FromSlash(escapeModulePath(modPath)), "@v")
 	if err := os.MkdirAll(vDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	goMod, err := os.ReadFile(filepath.Join(wireDir, "go.mod"))
+	goMod, err := os.ReadFile(filepath.Join(modDir, "go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func writeProxyVersion(t *testing.T, proxyRoot, wireDir, modPath, version, commi
 		"Origin": map[string]any{
 			"VCS":    "git",
 			"URL":    "https://github.com/WillBeebe/fari",
-			"Subdir": "wire",
+			"Subdir": filepath.Base(modDir),
 			"Ref":    ref,
 			"Hash":   commitHash,
 		},
@@ -147,7 +147,7 @@ func writeProxyVersion(t *testing.T, proxyRoot, wireDir, modPath, version, commi
 	if err := os.WriteFile(filepath.Join(vDir, "list"), []byte(version+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	buildLocalModuleZip(t, wireDir, modPath, version, filepath.Join(vDir, version+".zip"))
+	buildLocalModuleZip(t, modDir, modPath, version, filepath.Join(vDir, version+".zip"))
 }
 
 func TestLocalModuleProxyResolutionAndProvenance(t *testing.T) {
@@ -172,7 +172,7 @@ func TestLocalModuleProxyResolutionAndProvenance(t *testing.T) {
 		if out, err := exec.Command("git", "-C", repoRoot, "rev-parse", "HEAD").Output(); err == nil {
 			commitHash = strings.TrimSpace(string(out))
 		}
-		// Tag-to-commit provenance check on any present historical tags, and confirm v0.1.0 tags are still unpublished.
+		// Tag-to-commit provenance check on present published tags, and confirm inventory next_unused_tag entries remain unused.
 		wantHistorical := map[string]string{
 			"v5.0.0-rc.1": "6f0bf12bd22e40c6ca4136c2826bd49ba5ee3dff",
 			"v5.0.0":      "1c2ec180d1ec6c6b8a9b65e39eff3a5c4cdc1f9e",
@@ -182,6 +182,8 @@ func TestLocalModuleProxyResolutionAndProvenance(t *testing.T) {
 			"wire/v5.0.1": "56c6a7a8bbb2670230676c4beeeb879e7030cd49",
 			"wire/v5.1.0": "3c7ceace12a8166ad723539c6bc99d22eee62b61",
 			"wire/v5.2.0": "598c5406e254139014807bfbed39c14a1b48dea0",
+			"wire/v0.1.0": "73714867615645814789b2d6f66da2d88510a10e",
+			"file/v0.1.0": "e5a3b4073d13aa880c8decddab2f4e9457aeea67",
 		}
 		for tag, wantSHA := range wantHistorical {
 			if gitTagExists(repoRoot, tag) {
@@ -194,15 +196,28 @@ func TestLocalModuleProxyResolutionAndProvenance(t *testing.T) {
 				}
 			}
 		}
-		for _, unused := range []string{"wire/v0.1.0", "file/v0.1.0"} {
-			if gitTagExists(repoRoot, unused) {
-				t.Fatalf("expected %s to remain unused/unpublished during F01 fixture verification", unused)
+		invRaw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(editionInventoryRelPath)))
+		if err != nil {
+			t.Fatalf("read edition inventory: %v", err)
+		}
+		var inv editionInventory
+		if err := json.Unmarshal(invRaw, &inv); err != nil {
+			t.Fatalf("decode edition inventory: %v", err)
+		}
+		for _, m := range inv.ModuleVersioning.Modules {
+			if gitTagExists(repoRoot, m.NextUnusedTag) {
+				t.Fatalf("expected inventory next_unused_tag %s for %s to remain unused", m.NextUnusedTag, m.Path)
 			}
 		}
 	}
 
 	const modPath = "github.com/WillBeebe/fari/wire"
+	const fileModPath = "github.com/WillBeebe/fari/file"
+	fileDir := filepath.Join(repoRoot, "file")
 	posProxy := filepath.Join(t.TempDir(), "proxy-pos")
+	if _, err := os.Stat(filepath.Join(fileDir, "go.mod")); err == nil {
+		writeProxyVersion(t, posProxy, fileDir, fileModPath, "v0.1.0", commitHash, "refs/tags/file/v0.1.0")
+	}
 	writeProxyVersion(t, posProxy, wireDir, modPath, "v0.1.0", commitHash, "refs/tags/wire/v0.1.0")
 
 	freshCache := filepath.Join(t.TempDir(), "modcache")
@@ -406,6 +421,42 @@ func TestResolvedWireV010RuntimeAndSchemas(t *testing.T) {
 	}
 	if cachedInfo.Version != "v0.1.0" || origin == nil || origin.Ref != "refs/tags/wire/v0.1.0" || origin.Hash != commitHash {
 		t.Fatalf("tag-to-commit provenance mismatch: dlOrigin=%+v info=%s want ref=refs/tags/wire/v0.1.0 hash=%s", dlMeta.Origin, string(infoBytes), commitHash)
+	}
+
+	if _, err := os.Stat(filepath.Join(fileDir, "go.mod")); err == nil {
+		fileDLJSON := runConsumerGo("mod", "download", "-json", fileModPath+"@v0.1.0")
+		var fileDLMeta struct {
+			Version string
+			Info    string
+			Origin  *struct {
+				Ref  string
+				Hash string
+			}
+		}
+		if err := json.Unmarshal([]byte(fileDLJSON), &fileDLMeta); err != nil {
+			t.Fatalf("decode file go mod download -json: %v\n%s", err, fileDLJSON)
+		}
+		fileInfoBytes, err := os.ReadFile(fileDLMeta.Info)
+		if err != nil {
+			t.Fatalf("read file .info: %v", err)
+		}
+		var fileCachedInfo struct {
+			Version string
+			Origin  *struct {
+				Ref  string
+				Hash string
+			}
+		}
+		if err := json.Unmarshal(fileInfoBytes, &fileCachedInfo); err != nil {
+			t.Fatalf("decode file .info: %v", err)
+		}
+		fileOrigin := fileDLMeta.Origin
+		if fileOrigin == nil {
+			fileOrigin = fileCachedInfo.Origin
+		}
+		if fileCachedInfo.Version != "v0.1.0" || fileOrigin == nil || fileOrigin.Ref != "refs/tags/file/v0.1.0" || fileOrigin.Hash != commitHash {
+			t.Fatalf("file tag-to-commit provenance mismatch: origin=%+v info=%s", fileOrigin, string(fileInfoBytes))
+		}
 	}
 
 	testOut := runConsumerGo("test", "-count=1", "-v", ".")

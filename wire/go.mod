@@ -10,6 +10,7 @@ require (
 )
 
 require (
+	github.com/WillBeebe/fari/file v0.1.0
 	github.com/google/jsonschema-go v0.4.2 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.4.1 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect

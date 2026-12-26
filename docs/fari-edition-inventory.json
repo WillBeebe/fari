@@ -18,8 +18,8 @@
         "status": "active",
         "major_suffix": "",
         "release_line": "wire/v0.x.y",
-        "next_unused_tag": "wire/v0.1.0",
-        "product_mapping": "Product/compiler v5.x maps to wire/v0.x.y on unchanged module path github.com/WillBeebe/fari/wire; public proxy resolution for wire/v0.1.0 is unpublished/pending.",
+        "next_unused_tag": "wire/v0.3.0",
+        "product_mapping": "Product/compiler v5.x maps to wire/v0.x.y on unchanged module path github.com/WillBeebe/fari/wire; wire/v0.1.0 is published and wire/v0.2.0 accompanies v5.3.0.",
         "v5_migration_requires_breaking_decision": true,
         "historical_non_siv_tags": [
           {
@@ -54,11 +54,11 @@
       {
         "path": "github.com/WillBeebe/fari/file",
         "dir": "file",
-        "status": "planned_f03",
+        "status": "active",
         "major_suffix": "",
         "release_line": "file/v0.x.y",
-        "next_unused_tag": "file/v0.1.0",
-        "product_mapping": "Planned F03 sibling protocol library for fari/file/v1 with independent file/v0.x.y release line; must not import github.com/WillBeebe/fari/wire.",
+        "next_unused_tag": "file/v0.2.0",
+        "product_mapping": "F03 sibling protocol library for fari/file/v1 with independent file/v0.x.y release line (file/v0.1.0 published); must not import github.com/WillBeebe/fari/wire.",
         "wire_schemas": [
           "fari/file/v1"
         ]

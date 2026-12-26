@@ -1,5 +1,7 @@
 github.com/WillBeebe/comlink v1.7.0 h1:y8sXKvG4bTqRnub4lpY2WgWJN6JY/EXzDEzEWBqN3z4=
 github.com/WillBeebe/comlink v1.7.0/go.mod h1:YgVtgLCTqdxpK5PHM8gU/1RMSySZ9zxyPUTEB2ZL7s8=
+github.com/WillBeebe/fari/file v0.1.0 h1:mSSuHIZQt/iaXuhXyTVGXAfEZEhMccGYyxG/dbSM5iw=
+github.com/WillBeebe/fari/file v0.1.0/go.mod h1:pZkxdT0P9iECe17RHBQ7YGG/zpe5+4wGWDMr3WeNYjY=
 github.com/WillBeebe/mater v0.3.0 h1:l5nkQiLXRKVsSQ7S2W9cTmF7O0sS2DOwR8TKq5BX5Tk=
 github.com/WillBeebe/mater v0.3.0/go.mod h1:WunKY2clP0Gg+21lRbF5ikLtvwl4oBdN3toZSYBQ1Vs=
 github.com/WillBeebe/nexum/v3 v3.10.0 h1:iBTBdUpu60nZcGWm1X126BfjZhFvjBcfqpU4j7bcMKk=

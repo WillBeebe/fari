@@ -11,7 +11,7 @@
 
 The wire encoding is implemented byte-for-byte identically in:
 
-- `github.com/WillBeebe/fari/wire/file` (`fari/wire/file/`) and CLI `fari/wire/cmd/farifile`
+- `github.com/WillBeebe/fari/file` (`fari/file/`, independent `fari/file/v1` library) and forwarding wrapper `github.com/WillBeebe/fari/wire/file` (`fari/wire/file/`) + CLI `fari/wire/cmd/farifile`
 - `github.com/WillBeebe/speculum/farifile` (`speculum/farifile/`)
 
 ---
@@ -231,13 +231,13 @@ Because `Flags` is signed, embedded and detached `.faris` files are not intercha
 - **Strict JSON parsing**: Duplicate keys, case-variant keys (`"schema"` vs `"Schema"`), unknown fields, and non-canonical whitespace are rejected at every nesting depth.
 - **Bounded parsing & safe file I/O**: `ReadFileSafe` and `WriteFileSafe` reject symlinks, non-regular files, TOCTOU file swaps (`os.SameFile`), and files exceeding `MaxFileBytes` (`64 MiB`), and publish outputs atomically without leaving partial files on error.
 - **Secret hygiene**: Shared secrets (`ss`), `KEK`, `CEK`, `PayloadKey`, and deterministic ephemeral scalar buffers are explicitly zeroed with `clear(...)`.
-- **No process execution**: `fari/wire/file` and `fari/wire/cmd/farifile` never import `os/exec`.
+- **No process execution**: `fari/file`, `fari/wire/file`, and `fari/wire/cmd/farifile` never import `os/exec`.
 
 ---
 
 ## 7. Deterministic Test Vectors (V1–V4)
 
-All four vectors are verified in `fari/wire/file/file_test.go` and produce byte-for-byte identical outputs across `github.com/WillBeebe/fari/wire/file` and `github.com/WillBeebe/speculum/farifile`:
+All four vectors are verified in `fari/file/file_test.go` (and forwarding wrapper checks in `fari/wire/file/forward_test.go` and produce byte-for-byte identical outputs across `github.com/WillBeebe/fari/wire/file` and `github.com/WillBeebe/speculum/farifile`:
 
 | Vector | Format | Inputs | Wire Length | Whole-File SHA-256 | Footer SHA-256 |
 | :--- | :--- | :--- | ---: | :--- | :--- |

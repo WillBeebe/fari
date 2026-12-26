@@ -1,4 +1,11 @@
 // Package canonical keeps source normalization independent of file containers.
+//
+// Authoritative source: file/canonical/text.go in github.com/WillBeebe/fari/file.
+// Narrow parity-pinned waiver (bb-3-21a6f692 / Option 2): this stdlib-only
+// mirror is retained in wire/internal/canonical so wire/cmd/faric builds offline
+// with an empty GOMODCACHE and GOPROXY=off. Keep Text byte-identical to
+// file/canonical/text.go; drift fails wire/internal/canonical/text_test.go and
+// wire/file/forward_test.go.
 package canonical
 
 import "bytes"
