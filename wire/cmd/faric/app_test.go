@@ -1207,3 +1207,60 @@ func TestFaricAppInternalImporterAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestFaricAppMaterGraphDeclarationsAndReducers(t *testing.T) {
+	t.Setenv("FARI_EXPERIMENTAL_APP", "")
+	declPath := "../../fari5app/examples/mater_graph_declarations.fari"
+	redPath := "../../fari5app/examples/mater_reducers.fari"
+	badLoopPath := "../../fari5app/examples/testdata/mater_invalid_loop_bound.fari"
+
+	// Reproducible go_lib output across two clean directories using default -profile go and -target go_lib.
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	declA := filepath.Join(dirA, "mater_graph_declarations.go")
+	declB := filepath.Join(dirB, "mater_graph_declarations.go")
+	redA := filepath.Join(dirA, "mater_reducers.go")
+	redB := filepath.Join(dirB, "mater_reducers.go")
+
+	for _, args := range [][]string{
+		{"app", "-experimental-app", "-target", "go_lib", "-package", "matergraph", "-o", declA, declPath},
+		{"app", "-experimental-app", "-profile", "go", "-target", "go_lib", "-package", "matergraph", "-o", declB, declPath},
+		{"app", "-experimental-app", "-target", "go_lib", "-package", "materreducers", "-o", redA, redPath},
+		{"app", "-experimental-app", "-profile", "go", "-target", "go_lib", "-package", "materreducers", "-o", redB, redPath},
+	} {
+		if err := command(args); err != nil {
+			t.Fatalf("%v failed: %v", args, err)
+		}
+	}
+	bDeclA, err := os.ReadFile(declA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bDeclB, err := os.ReadFile(declB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bDeclA, bDeclB) || !bytes.Contains(bDeclA, []byte(`FariTarget          = "go_lib"`)) {
+		t.Fatalf("declarations go_lib output mismatch or missing FariTarget=go_lib")
+	}
+	bRedA, err := os.ReadFile(redA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bRedB, err := os.ReadFile(redB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bRedA, bRedB) || !bytes.Contains(bRedA, []byte(`FariTarget          = "go_lib"`)) {
+		t.Fatalf("reducers go_lib output mismatch or missing FariTarget=go_lib")
+	}
+
+	// Compile-time excessive loop bound MUST fail closed with F5-BOUND and write no output file.
+	badOut := filepath.Join(dirA, "bad_loop.go")
+	if _, err := captureCommandStdout(t, []string{"app", "-experimental-app", "-target", "go_lib", "-o", badOut, badLoopPath}); err == nil || !strings.Contains(err.Error(), string(ir.ErrBound)) {
+		t.Fatalf("expected F5-BOUND compile error for %s, got %v", badLoopPath, err)
+	}
+	if _, err := os.Stat(badOut); !os.IsNotExist(err) {
+		t.Fatalf("failed compilation wrote unexpected output %s", badOut)
+	}
+}
