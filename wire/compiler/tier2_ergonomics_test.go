@@ -848,6 +848,7 @@ func TestPilotParityExec(t *testing.T) {
 		}
 		cmd := exec.Command("go", "test", "-count=1", "./...")
 		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOWORK=off")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("runtime parity go test failed: %v\n%s", err, out)
 		}
@@ -1568,6 +1569,7 @@ func TestRegressions(t *testing.T) {
 	}
 	cmd := exec.Command("go", "test", "-count=1", "./...")
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("regression library go test failed: %v\n%s", err, out)
 	}

@@ -279,7 +279,7 @@ func main() {
 	}
 	goCmd := exec.Command("go", "run", ".")
 	goCmd.Dir = dir
-	goCmd.Env = append(os.Environ(), "GOPROXY=off")
+	goCmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
 	goOut, err := goCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go diff runner failed: %v\n%s", err, goOut)

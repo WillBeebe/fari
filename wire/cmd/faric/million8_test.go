@@ -582,6 +582,7 @@ func TestMillion8WordToolsAppCLI(t *testing.T) {
 	}
 	goTestCmd := exec.Command("go", "test", "-mod=readonly", "-count=1", ".")
 	goTestCmd.Dir = modDir
+	goTestCmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := goTestCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go test on emitted word_tools Go failed: %v\n%s", err, out)
 	}

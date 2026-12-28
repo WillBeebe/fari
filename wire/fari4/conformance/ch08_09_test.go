@@ -311,7 +311,7 @@ func c08_runGoModuleTests(t *testing.T, modPath string, pkgs []c08_goPkgFiles) {
 	}
 	cmd := exec.Command("go", "test", "./...")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off")
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated Go module tests failed (%s): %v\n%s", modPath, err, out)
 	}

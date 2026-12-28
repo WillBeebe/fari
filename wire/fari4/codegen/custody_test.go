@@ -571,6 +571,7 @@ func TestDriverEndToEndAndRuntimeGuards(t *testing.T) {
 
 	cmd := exec.Command("go", "test", "-v", "-count=1", "./...")
 	cmd.Dir = tmpDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("generated Go custody driver test failed: %v\n%s", err, string(out))
@@ -836,6 +837,7 @@ func TestCheckedArithAndPrivateAliases(t *testing.T) {
 	}
 	cmd := exec.Command("go", "test", "-v", "-count=1", "./...")
 	cmd.Dir = tmpDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated privacy & checked-arith driver test failed: %v\n%s", err, string(out))
 	}

@@ -57,7 +57,7 @@ func runGeneratedLibTest(t *testing.T, pkg string, genSrc []byte, driver string)
 	}
 	cmd := exec.Command("go", "test", "-v", ".")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off")
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("generated library go test failed: %v\n%s\n--- generated ---\n%s", err, out, genSrc)
@@ -90,7 +90,7 @@ func runGeneratedExec(t *testing.T, modName string, genSrc []byte, withWireRepla
 	}
 	cmd := exec.Command("go", "run", ".")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off")
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

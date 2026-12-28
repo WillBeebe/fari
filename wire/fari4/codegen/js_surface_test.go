@@ -418,6 +418,7 @@ func mustPickStatusAll() surf.Intent {
 	}
 	cmd := exec.Command("go", "run", ".")
 	cmd.Dir = goDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "GO_V3_OK") {
 		t.Fatalf("generated Go v3 run failed: err=%v\n%s", err, out)
 	}

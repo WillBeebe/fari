@@ -447,6 +447,7 @@ func TestBoundariesMultiAndAllocs(t *testing.T) {
 	}
 	cmd := exec.Command("go", "test", "-count=1", "./...")
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated AC test suite failed: %v\n%s", err, out)
 	}

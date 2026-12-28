@@ -134,7 +134,7 @@ func ex_checkGoLibraryCompiles(t *testing.T, pkg string, genSrc []byte, driver s
 		cmd = exec.Command("go", "build", ".")
 	}
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off")
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated Go library %q failed to compile/test: %v\n%s\n--- generated ---\n%s", pkg, err, out, genSrc)
 	}

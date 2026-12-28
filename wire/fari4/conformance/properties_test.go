@@ -2508,7 +2508,7 @@ func unpackOutcomeTbl(key string, o mvtbl.Outcome) guideRow {
 
 		cmd := exec.Command("go", "run", ".")
 		cmd.Dir = tmp
-		cmd.Env = append(os.Environ(), "GOPROXY=off")
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("compiled Go library driver failed: %v\noutput:\n%s", err, string(out))

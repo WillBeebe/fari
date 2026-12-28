@@ -337,7 +337,7 @@ func TestGeneratedAssignment(t *testing.T) {
 	}
 	cmd := exec.Command("go", "test", "-v", ".")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off")
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated library go test failed: %v\n%s\n--- generated ---\n%s", err, out, libSrc)
 	}
