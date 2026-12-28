@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,6 +35,12 @@ func TestSixBitStreamProfile(t *testing.T) {
 func TestDualFari3FromAudio(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs both native backends")
+	}
+	if _, err := exec.LookPath("rustc"); err != nil {
+		t.Skip("needs rustc")
+	}
+	if b, _ := exec.Command("go", "env", "CGO_ENABLED").Output(); strings.TrimSpace(string(b)) != "1" {
+		t.Skip("needs cgo")
 	}
 	module, err := filepath.Abs("../..")
 	if err != nil {
