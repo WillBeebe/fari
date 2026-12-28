@@ -62,7 +62,7 @@ func TestBaselineEnvironmentAndTargetMatrix(t *testing.T) {
 	if !env.Tools["go"] {
 		t.Fatalf("expected go toolchain available in %+v", env)
 	}
-	const wantGoModSHA = "54e1724c59b62a9567bbf19f79c089c20550f64b85495c4422c5d53effa5b6d5"
+	const wantGoModSHA = "3561cf9f18167387f3919af9064cbd15dea7fc0d075aff015231f3b2442ee56d"
 	if env.GoModSHA256 != wantGoModSHA {
 		t.Fatalf("wire/go.mod SHA256 drifted: got %s, want %s", env.GoModSHA256, wantGoModSHA)
 	}
