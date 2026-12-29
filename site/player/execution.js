@@ -9,6 +9,56 @@ class FariRun {
   async *events(source, decision) {
     const signal = this.controller.signal;
     signal.throwIfAborted();
+    const result = await this.trace(source, decision);
+    // An <end> frame contains the entire utterance. Keep the earlier source
+    // locations so its first notes illuminate the corresponding <part> lines.
+    const pending = new Map();
+    for (const event of result.events || []) {
+      signal.throwIfAborted();
+      if (event.Kind === 'part') {
+        if (!pending.has(event.From)) pending.set(event.From, []);
+        pending.get(event.From).push(event);
+      } else if (event.Kind === 'end' || event.Kind === 'cancel') {
+        if (event.Kind === 'end') event.parts = pending.get(event.From);
+        pending.delete(event.From);
+      }
+      yield event;
+    }
+    if (result.error) throw new Error(result.error);
+  }
+
+  async trace(source, decision) {
+    const signal = this.controller.signal;
+    // The local server can return the same trace without transferring the
+    // whole interpreter through the desktop's forwarded port.
+    if (typeof location !== 'undefined' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      const timeout = AbortSignal.timeout(10000);
+      try {
+        const response = await fetch('/player/trace', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({source, decision}),
+          signal: AbortSignal.any([signal, timeout])
+        });
+        if (response.ok && response.headers.get('Content-Type')?.includes('application/json')) {
+          return await response.json();
+        }
+        if (![404, 405].includes(response.status) && !response.ok) {
+          throw new Error('The local Fari evaluator returned HTTP ' + response.status + '.');
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (timeout.aborted) throw new Error('The local Fari evaluator timed out after 10 seconds.');
+        throw error;
+      }
+    }
+    return this.workerTrace(source, decision);
+  }
+
+  async workerTrace(source, decision) {
+    const signal = this.controller.signal;
+    signal.throwIfAborted();
     const worker = new Worker('/player/worker.js');
     let result, timer, abort;
     try {
@@ -25,21 +75,7 @@ class FariRun {
       clearTimeout(timer);
       worker.terminate();
     }
-    // An <end> frame contains the entire utterance. Keep the earlier source
-    // locations so its first notes illuminate the corresponding <part> lines.
-    const pending = new Map();
-    for (const event of result.events || []) {
-      signal.throwIfAborted();
-      if (event.Kind === 'part') {
-        if (!pending.has(event.From)) pending.set(event.From, []);
-        pending.get(event.From).push(event);
-      } else if (event.Kind === 'end' || event.Kind === 'cancel') {
-        if (event.Kind === 'end') event.parts = pending.get(event.From);
-        pending.delete(event.From);
-      }
-      yield event;
-    }
-    if (result.error) throw new Error(result.error);
+    return result;
   }
 
   // The two players share the mapping from payload symbols to source columns.

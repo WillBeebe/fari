@@ -16,6 +16,8 @@ type EvalOptions struct {
 	ActorSystem  *ActorSystem
 	Schedule     *OrchestrationSchedule
 	ReplayMode   bool
+	// OnStep observes each expression evaluated after its budget check.
+	OnStep func(ir.Span)
 }
 
 // EffectStubFunc optionally supplies deterministic effect responses during standalone
@@ -258,6 +260,7 @@ type evalSession struct {
 	cancelled      bool
 	cancelReason   string
 	replayMode     bool
+	onStep         func(ir.Span)
 }
 
 func newEvalSession(prog *ir.Program, lim Limits, opts *EvalOptions) *evalSession {
@@ -279,6 +282,7 @@ func newEvalSession(prog *ir.Program, lim Limits, opts *EvalOptions) *evalSessio
 		s.actors = opts.ActorSystem
 		s.schedule = opts.Schedule
 		s.replayMode = opts.ReplayMode
+		s.onStep = opts.OnStep
 	}
 	return s
 }
@@ -520,6 +524,9 @@ func (ev *evalSession) evalExpr(env *envFrame, e *ir.Expr) (Value, error) {
 	}
 	if err := ev.budget.chargeSteps(string(e.Kind), 1, e.Span); err != nil {
 		return Value{}, err
+	}
+	if ev.onStep != nil {
+		ev.onStep(e.Span)
 	}
 
 	switch e.Kind {

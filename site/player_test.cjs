@@ -74,3 +74,43 @@ test('errors preserve the failing line and oversized programs fail early', async
   await assert.rejects(run('fari 3\nunknown instruction'), /line 2:/);
   await assert.rejects(run('fari 3\n#' + 'é'.repeat(32768)), /64 KiB/);
 });
+
+test('Fari 5 examples produce real application results', async () => {
+  for (const [name, expected] of [
+    ['orbital_rescue.fari', /Dock/],
+    ['consensus_signal.fari', /true/],
+    ['signal_remix.fari', /Signal acquired/],
+    ['million8_capsule.fari', /999999/],
+  ]) {
+    const events = await run(FariExamples[name]);
+    assert.match(events.at(-1).output, expected);
+  }
+  const signal = FariExamples['signal_remix.fari'];
+  const trace = await run(signal);
+  const steps = trace.filter(event => event.step).map(event => signal.split('\n')[event.step - 1]);
+  assert.ok(steps.some(line => line.includes('Signal acquired')));
+  assert.ok(!steps.some(line => line.includes('Listening in the dark')));
+  const results = [];
+  for await (const event of new FariRun().events(FariExamples['million8_capsule.fari'], 'verify_capsule')) results.push(event);
+  assert.match(results.at(-1).output, /Ok/);
+});
+
+test('instrumental soundtracks render distinct audio for the same Fari notes', () => {
+  const sound = require('./dist/player/sound.js');
+  const ctx = {
+    sampleRate: 16000,
+    createBuffer(channels, length) {
+      const data = Array.from({length: channels}, () => new Float32Array(length));
+      return {getChannelData: channel => data[channel]};
+    },
+  };
+  const cell = {left: 8, right: null, duration: 0.3, level: 1};
+  const samples = ['classic', 'symphony', 'cathedral'].map(mode =>
+    sound.buffer(ctx, cell, 1, mode).getChannelData(0));
+  for (const channel of samples) {
+    assert.ok(channel.every(Number.isFinite));
+    assert.ok(channel.some(sample => Math.abs(sample) > 0.01));
+  }
+  assert.notDeepEqual(samples[0], samples[1]);
+  assert.notDeepEqual(samples[1], samples[2]);
+});

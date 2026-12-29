@@ -2674,7 +2674,7 @@ const FariSound = (() => {
     return { cells, duration: ms / 1000 };
   }
 
-  function buffer(ctx, cell, speed = 1) {
+  function buffer(ctx, cell, speed = 1, mode = "classic") {
     const rate = ctx.sampleRate;
     const frames = Math.round(rate * cell.duration / speed);
     const audio = ctx.createBuffer(2, frames, rate);
@@ -2695,8 +2695,31 @@ const FariSound = (() => {
       const bright = Math.exp(-5 * u);
       const x = Math.sin(a * i) + bright * 0.24 * Math.sin(2 * a * i);
       const y = Math.sin(b * i) + bright * 0.13 * Math.sin(3 * b * i);
-      left[i] = gain * (x + 0.55 * y);
-      right[i] = gain * (y + 0.55 * x);
+      if (mode === "symphony" || mode === "cathedral") {
+        const t = i / rate;
+        const envelope = volume * Math.min(1, t * 35) * Math.min(1, (1 - u) * 6);
+        const tone = phase => {
+          if (!phase) return 0;
+          const p = phase * i;
+          if (mode === "symphony") {
+            const vibrato = 0.12 * Math.sin(2 * Math.PI * 5 * t);
+            return (Math.sin(p + vibrato) + 0.32 * Math.sin(2 * p) +
+              0.18 * Math.sin(3 * p) + 0.10 * Math.sin(4 * p) +
+              0.48 * Math.sin(p / 2) + 0.25 * Math.sin(p * 1.5)) / 2.34;
+          }
+          // Detuned singers with vowel-like resonances in the upper partials.
+          const vibrato = 0.15 * Math.sin(2 * Math.PI * 4.7 * t);
+          return (Math.sin(p * 0.995 + vibrato) + Math.sin(p * 1.005 - vibrato) +
+            0.45 * Math.sin(p / 2) + 0.32 * Math.sin(2 * p) +
+            0.24 * Math.sin(3 * p) + 0.16 * Math.sin(5 * p)) / 3.17;
+        };
+        const l = tone(a), r = tone(b);
+        left[i] = envelope * (l + 0.45 * r);
+        right[i] = envelope * (r + 0.65 * l);
+      } else {
+        left[i] = gain * (x + 0.55 * y);
+        right[i] = gain * (y + 0.55 * x);
+      }
     }
     return audio;
   }

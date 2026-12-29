@@ -195,4 +195,80 @@ await aside
 migrate relay to node_b
 await west
 await east`,
+  'orbital_rescue.fari': `fari 5
+export application orbital_rescue
+
+profile name "rescue" max_loop_steps 1024 max_alloc_bytes 65536
+
+export choice Verdict
+  Dock
+  Hold
+  Abort
+end
+
+pure fn assess(fuel: UInt32, distance: UInt32, aligned: Bool) -> Verdict
+  if fuel < 15u32 then
+    Abort
+  else
+    if distance <= 4u32 && aligned then Dock else Hold end
+  end
+end
+
+export pure fn rescue() -> Verdict
+  assess(82u32, 3u32, true)
+end`,
+  'consensus_signal.fari': `fari 5
+export application consensus_signal
+
+profile name "quorum" max_loop_steps 1024 max_alloc_bytes 65536
+
+export record CouncilResult
+  votes: UInt32
+  accepted: Bool
+end
+
+pure fn confirm(votes: UInt32, total: UInt32) -> CouncilResult
+  CouncilResult { votes: votes, accepted: votes >= 3u32 && total >= 5u32 }
+end
+
+export pure fn council() -> CouncilResult
+  confirm(4u32, 5u32)
+end`,
+  'signal_remix.fari': `fari 5
+export application signal_remix
+
+profile name "signal" max_loop_steps 1024 max_alloc_bytes 65536
+
+export pure fn transmission() -> Utf8<0, 80>
+  let signal: UInt32 = 88u32
+  if signal >= 80u32 then
+    "Signal acquired. Welcome home."
+  else
+    "Listening in the dark."
+  end
+end`,
+  'million8_capsule.fari': `fari 5
+export application million8_capsule
+
+# Eight million-symbol identifiers, packed into twenty bytes.
+profile name "capsule" max_loop_steps 256 max_alloc_bytes 4096 max_call_depth 8
+
+pure fn beacon() -> Million8<Raw>
+  million8("<000001><000042><065536><999999><000017><001234><000003><000008>")
+end
+
+export pure fn transmit() -> Utf8<64, 64>
+  spell8(beacon())
+end
+
+export pure fn pack_capsule() -> Bytes<20, 20>
+  pack8(beacon())
+end
+
+export pure fn verify_capsule() -> Result<Million8<Raw>, Unit>
+  match unpack8(pack8(beacon()))
+    Ok(word) -> parse8(spell8(word))
+    Err(_) -> Err(())
+  end
+end`,
 };

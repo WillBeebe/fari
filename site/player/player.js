@@ -11,6 +11,7 @@
   const play = $('#play');
   const seek = $('#seek');
   const speed = $('#speed');
+  const soundtrack = $('#soundtrack');
   const volume = $('#volume');
   const canvas = $('canvas');
   let runMode = true;
@@ -192,14 +193,27 @@
 
   // The audio clock drives both the scheduler and the visual playhead. Only a
   // short window is queued, even for a large file or a long-running loop.
-  let ctx, master, origin, next, timer, frame, rate = 1;
+  let ctx, master, origin, startAt, next, timer, frame, rate = 1;
   const sounds = new Map();
   const queued = new Set();
-  function sound(cell, when, offset = 0) {
-    const key = [cell.left, cell.right, cell.level, cell.duration, cell.voice].join('/');
-    if (!sounds.has(key)) sounds.set(key, FariSound.buffer(ctx, cell, rate));
+  let runSequence;
+  function audibleTime() {
+    const stamp = ctx.getOutputTimestamp?.();
+    if (stamp?.performanceTime > 0) {
+      return Math.max(0, Math.min(ctx.currentTime,
+        stamp.contextTime + (performance.now() - stamp.performanceTime) / 1000));
+    }
+    return Math.max(0, ctx.currentTime - (ctx.baseLatency || 0) - (ctx.outputLatency || 0));
+  }
+  function noteBuffer(cell) {
+    const key = [soundtrack.value, cell.left, cell.right, cell.level, cell.duration, cell.voice].join('/');
+    if (!sounds.has(key)) sounds.set(key, FariSound.buffer(ctx, cell, rate, soundtrack.value));
+    return sounds.get(key);
+  }
+  function queueBuffer(buffer, when, offset = 0, playbackRate = 1) {
     const voice = ctx.createBufferSource();
-    voice.buffer = sounds.get(key);
+    voice.buffer = buffer;
+    voice.playbackRate.value = playbackRate;
     voice.connect(master);
     queued.add(voice);
     voice.onended = () => queued.delete(voice);
@@ -212,18 +226,21 @@
       const when = origin + cell.start / rate;
       if (when > now + 0.4) break;
       next++;
-      if (when + cell.duration / rate <= now) continue;
-      sound(cell, Math.max(now, when), Math.max(0, now - when));
+      const buffer = noteBuffer(cell);
+      const at = Math.max(ctx.currentTime, when, startAt);
+      const late = at - when;
+      if (late < buffer.duration) queueBuffer(buffer, at, late);
     }
   }
   function cancel() {
+    runSequence?.interrupt();
     clearInterval(timer);
     cancelAnimationFrame(frame);
     for (const voice of queued) voice.stop();
     queued.clear();
   }
   function timeNow() {
-    return Math.max(0, Math.min(score.duration, (ctx.currentTime - origin) * rate));
+    return Math.max(0, Math.min(score.duration, (audibleTime() - origin) * rate));
   }
   function advance() {
     position = timeNow();
@@ -238,8 +255,10 @@
   function start() {
     cancel();
     if (position >= score.duration) position = 0;
-    origin = ctx.currentTime - position / rate;
     next = locate(score.cells, position, c => c.start);
+    noteBuffer(score.cells[next]);
+    startAt = ctx.currentTime + 0.04;
+    origin = startAt - position / rate;
     playing = true;
     schedule();
     timer = setInterval(schedule, 100);
@@ -314,9 +333,17 @@
   };
   speed.onchange = () => {
     if (playing) position = timeNow();
+    if (runMode && run) cancel();
     rate = Number(speed.value);
     sounds.clear();
     if (playing) start();
+  };
+  soundtrack.onchange = () => {
+    if (playing) position = timeNow();
+    sounds.clear();
+    if (soundtrack.value === 'voices' && !runMode) mode(true);
+    else if (runMode && run) resetRun();
+    else if (playing) start();
   };
   let previousVolume = 75;
   volume.oninput = () => {
@@ -389,6 +416,7 @@
   function mode(execute) {
     if (runMode === execute) return;
     resetRun();
+    if (!execute && soundtrack.value === 'voices') soundtrack.value = 'classic';
     runMode = execute;
     document.body.classList.toggle('run-mode', execute);
     $('#execute').setAttribute('aria-pressed', execute);
@@ -439,20 +467,168 @@
   };
 
   const speedValue = () => rate;
-  async function instruction(task, event, text) {
+  // Schedule consecutive notes against one audio clock, with a short
+  // lookahead. The cursor follows the sound reaching the output device.
+  async function playRunCells(task, cells, onCell) {
+    if (!cells.length) return;
+    if (ctx?.state !== 'running') {
+      for (const cell of cells) {
+        await task.hold(0, speedValue);
+        if (task.skipping) break;
+        onCell(cell);
+        await task.hold(cell.duration * 1000, speedValue);
+      }
+      return;
+    }
+    const duration = cells.at(-1).start + cells.at(-1).duration;
+    let offset = 0, origin = 0, startAt = 0, segmentRate = rate, next = 0;
+    let started = false, shown = -1;
+    const sequence = {
+      interrupt() {
+        if (started) {
+          offset = Math.max(offset, Math.min(duration, (audibleTime() - origin) * segmentRate));
+          started = false;
+        }
+      }
+    };
+    runSequence = sequence;
+    try {
+      while (!task.skipping && offset < duration) {
+        await task.hold(0, speedValue);
+        if (task.skipping || offset >= duration) break;
+        if (!started) {
+          segmentRate = rate;
+          next = locate(cells, offset, c => c.start);
+          if (!cells[next].buffer) noteBuffer(cells[next]);
+          startAt = ctx.currentTime + 0.04;
+          origin = startAt - offset / segmentRate;
+          started = true;
+        }
+        const now = ctx.currentTime;
+        while (next < cells.length) {
+          const cell = cells[next];
+          const when = origin + cell.start / segmentRate;
+          if (when > now + 0.3) break;
+          next++;
+          const buffer = cell.buffer || noteBuffer(cell);
+          const playbackRate = cell.buffer ? segmentRate : 1;
+          const at = Math.max(ctx.currentTime, when, startAt);
+          const late = (at - when) * playbackRate;
+          if (late < buffer.duration) queueBuffer(buffer, at, late, playbackRate);
+        }
+        const heard = (audibleTime() - origin) * segmentRate;
+        if (heard >= offset) {
+          offset = Math.min(duration, heard);
+          const index = locate(cells, offset, c => c.start);
+          if (index !== shown) {
+            shown = index;
+            onCell(cells[index]);
+          }
+        }
+        if (offset < duration)
+          await new Promise(resolve => setTimeout(resolve, 12));
+      }
+    } finally {
+      if (runSequence === sequence) runSequence = null;
+    }
+  }
+
+  function prepareSpeech(task, text, voice = 'a') {
+    const clipped = text.slice(0, 480);
+    const key = JSON.stringify([clipped, voice]);
+    task.speech ??= new Map();
+    if (!task.speech.has(key)) {
+      const audio = (async () => {
+        try {
+          const response = await fetch('/player/speech', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({text: clipped, voice}),
+            signal: AbortSignal.any([task.controller.signal, AbortSignal.timeout(10000)])
+          });
+          if (!response.ok) return null;
+          return await ctx.decodeAudioData(await response.arrayBuffer());
+        } catch {
+          return null;
+        }
+      })();
+      task.speech.set(key, audio);
+      if (task.speech.size > 48) task.speech.delete(task.speech.keys().next().value);
+    }
+    return task.speech.get(key);
+  }
+
+  function speechCue(event, rows) {
+    if (event.step) {
+      const code = rows[event.step - 1].trim();
+      const result = event.iteration ? 'Pass ' + event.iteration : event.test;
+      if (!/<[a-z]+>/.test(code))
+        return [code + (result != null ? '. Result: ' + result : ''), 'a'];
+    } else if (event.Line && event.Tokens?.length && !['part', 'cancel'].includes(event.Kind)) {
+      return [(event.Name || event.From) + ', ' + event.Kind + '. ' + spokenPayload(event), event.From];
+    } else if (event.output) {
+      return [event.output, 'a'];
+    }
+  }
+
+  async function speak(task, cue, show) {
+    if (task.skipping) return;
+    const buffer = await prepareSpeech(task, ...cue);
+    task.controller.signal.throwIfAborted();
+    if (task.skipping) return;
+    if (!buffer) {
+      show();
+      notify('Local speech unavailable. Start farisite serve with FFmpeg flite.');
+      await task.hold(420, speedValue);
+      return;
+    }
+    await playRunCells(task, [{start: 0, duration: buffer.duration, buffer}], show);
+  }
+
+  function spokenPayload(frame) {
+    const tokens = frame.Tokens;
+    const text = [];
+    if (tokens.length % 2 === 0 && tokens.every(n => n < 16)) {
+      for (let i = 0; i < tokens.length; i += 2) text.push(tokens[i] * 16 + tokens[i + 1]);
+      if (text.every(n => n >= 32 && n <= 126)) return String.fromCharCode(...text.slice(0, 400));
+    }
+    return 'Symbols ' + tokens.slice(0, 80).join(', ');
+  }
+  async function output(task, event, rows) {
+    let shown = false;
+    const show = () => {
+      if (shown) return;
+      shown = true;
+      logEvent(event.output, null, null, 'output');
+    };
+    if (soundtrack.value === 'voices') return speak(task, speechCue(event, rows), show);
+    await playRunCells(task, FariSound.score(event.output.slice(0, 256)).cells, show);
+  }
+
+  async function instruction(task, event, rows) {
     if (task.skipping) {
       task.skipping = false;
       task.setPaused(true);
     }
-    task.steps++;
-    $('#step-count').textContent = task.steps + (task.steps === 1 ? ' step' : ' steps');
+    const text = rows[event.step - 1];
     const code = text.trim();
     const result = event.iteration ? 'Pass ' + event.iteration : event.test;
-    pointTo(event.step, text.length - text.trimStart().length, code.match(/^\S+/)?.[0].length || 1);
-    setStatus(task.paused ? 'Paused' : 'Running');
-    $('#progress').textContent = 'Line ' + event.step + (result != null ? ' · ' + result : '');
-    logEvent(code, event.step, result);
-    await task.hold(result != null ? 720 : /<[a-z]+>/.test(code) ? 160 : 420, speedValue);
+    const cue = soundtrack.value === 'voices' ? speechCue(event, rows) : null;
+    let shown = false;
+    const show = () => {
+      if (shown) return;
+      shown = true;
+      task.steps++;
+      $('#step-count').textContent = task.steps + (task.steps === 1 ? ' step' : ' steps');
+      const width = cue ? code.length : code.match(/^\S+/)?.[0].length || 1;
+      pointTo(event.step, text.length - text.trimStart().length, width);
+      setStatus(task.paused ? 'Paused' : 'Running');
+      $('#progress').textContent = 'Line ' + event.step + (result != null ? ' · ' + result : '');
+      logEvent(code, event.step, result);
+    };
+    if (task.paused || !cue) show();
+    if (cue) await speak(task, cue, show);
+    else await task.hold(result != null ? 720 : /<[a-z]+>/.test(code) ? 160 : 420, speedValue);
   }
 
   // Only executed payloads sound in Run mode. A copied payload stays on its
@@ -460,17 +636,32 @@
   async function receipt(task, frame, rows) {
     const tokens = frame.Tokens || [];
     const glyphs = tokens.slice(0, 24).map(n => '<' + String(n).padStart(2, '0') + '>').join('');
-    logEvent((frame.Name || frame.From) + '  <' + frame.Kind + '> ' + glyphs + (tokens.length > 24 ? '…' : ''), null, null, 'output');
-    if (!tokens.length || ['part', 'cancel'].includes(frame.Kind)) return;
-    const ms = tokens.length > 32 ? 75 : 300;
-    for (const {note, line, col, width} of FariRun.notes(frame, rows)) {
-      if (task.skipping) break;
-      $('#progress').textContent = 'Line ' + line;
-      if (width) pointTo(line, col, width);
-      if (ctx?.state === 'running' && master)
-        sound({left: note, right: null, duration: ms / 1000, level: 1, voice: frame.From}, ctx.currentTime);
-      await task.hold(ms, speedValue);
+    let shown = false;
+    const show = () => {
+      if (shown) return;
+      shown = true;
+      logEvent((frame.Name || frame.From) + '  <' + frame.Kind + '> ' + glyphs + (tokens.length > 24 ? '…' : ''), null, null, 'output');
+    };
+    if (!tokens.length || ['part', 'cancel'].includes(frame.Kind)) return show();
+    if (soundtrack.value === 'voices') {
+      await speak(task, speechCue(frame, rows), () => {
+        show();
+        const text = rows[frame.Line - 1];
+        pointTo(frame.Line, text.length - text.trimStart().length, text.trim().length);
+        $('#progress').textContent = 'Line ' + frame.Line;
+      });
+      return;
     }
+    const duration = tokens.length > 32 ? 0.075 : 0.3;
+    const cells = Array.from(FariRun.notes(frame, rows), (note, index) => ({
+      ...note, start: index * duration, duration, left: note.note, right: null, level: 1, voice: frame.From
+    }));
+    await playRunCells(task, cells, cell => {
+      show();
+      $('#progress').textContent = 'Line ' + cell.line;
+      if (cell.width) pointTo(cell.line, cell.col, cell.width);
+      else pointTo(cell.line, 0, 1);
+    });
   }
 
   async function beginRun(manual) {
@@ -487,16 +678,31 @@
     };
     try { ensureAudio().catch(silent); } catch { silent(); }
     try {
-      for await (const event of task.events(code, $('#decision').value)) {
+      const events = [];
+      let traceError;
+      try {
+        for await (const event of task.events(code, $('#decision').value)) events.push(event);
+      } catch (error) {
+        traceError = error;
+      }
+      for (let i = 0; i < events.length; i++) {
         if (run !== task) return;
+        if (soundtrack.value === 'voices') {
+          for (const upcoming of events.slice(i, i + 6)) {
+            const cue = speechCue(upcoming, rows);
+            if (cue) prepareSpeech(task, ...cue);
+          }
+        }
+        const event = events[i];
         if (event.step) {
-          await instruction(task, event, rows[event.step - 1]);
+          await instruction(task, event, rows);
         } else if (event.Line) {
           await receipt(task, event, rows);
         } else if (event.output) {
-          logEvent(event.output, null, null, 'output');
+          await output(task, event, rows);
         }
       }
+      if (traceError) throw traceError;
       if (run !== task) return;
       run = null;
       setStatus('Finished');
@@ -518,7 +724,12 @@
     playing = false;
     position = 0;
     score = FariSound.score(source.value);
-    const choices = Array.from(source.value.matchAll(/^[ \t]*decision[ \t]+([a-z]\w*)[ \t]*(?:#.*)?$/gm), m => new Option(m[1], m[1]));
+    const isApplication = /^\s*export application /m.test(source.value);
+    $('#decision').setAttribute('aria-label', isApplication ? 'Function to run' : 'Decision to run');
+    const entryPattern = isApplication
+      ? /^[ \t]*export pure fn[ \t]+([a-z]\w*)\(\s*\)/gm
+      : /^[ \t]*decision[ \t]+([a-z]\w*)[ \t]*(?:#.*)?$/gm;
+    const choices = Array.from(source.value.matchAll(entryPattern), m => new Option(m[1], m[1]));
     const selected = $('#decision').value;
     $('#decision').replaceChildren(...choices);
     if (choices.some(option => option.value === selected)) $('#decision').value = selected;

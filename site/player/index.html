@@ -62,6 +62,15 @@
         </button>
         <div class="time"><span id="elapsed">00:00.0</span><span class="slash">/</span><span id="duration">00:00.0</span></div>
         <div id="progress" class="run-only">Ready to run</div>
+        <label class="soundtrack">
+          <span>Soundtrack</span>
+          <select id="soundtrack" aria-label="Soundtrack">
+            <option value="classic">Classic</option>
+            <option value="symphony">Symphony</option>
+            <option value="cathedral">Cathedral</option>
+            <option value="voices">All Voices</option>
+          </select>
+        </label>
         <label class="speed">
           <select id="speed" aria-label="Playback speed" title="Playback speed">
             <option value="0.5">0.5×</option>
@@ -139,8 +148,9 @@
   <dialog aria-labelledby="about-title" id="about">
     <form method="dialog"><button aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></svg></button></form>
     <h2 id="about-title">About playback</h2>
-    <p><b>Run</b> checks and executes Fari in a browser worker. Your code stays on this device. The cursor follows the execution trace, including comparisons and loop passes. Press the right arrow to advance one step. Edits stop playback.</p>
+    <p><b>Run</b> checks and executes Fari locally, using the browser interpreter or the local Fari server. The cursor follows the execution trace, including comparisons and loop passes. Press the right arrow to advance one step. Edits stop playback.</p>
     <p>Messages play as notes. Actors run in a deterministic local simulation. Routes are previews. Signing, live peers and persistent memory require the native runtime. Programs are limited to 64 KiB and 10,000 trace events.</p>
+    <p>Choose Classic, Symphony or Cathedral to hear the same symbols in different timbres. All Voices reads executed instructions and messages aloud using the local speech service. Select Run for spoken narration.</p>
     <p><b>Source</b> plays the text in order, including comments and both sides of a branch. Each glyph from <code>&lt;00&gt;</code> to <code>&lt;63&gt;</code> plays one note. Drag the waveform or click a line number to seek.</p>
     <p>While editing, use <kbd>⌘</kbd> or <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to play or pause.</p>
   </dialog>

@@ -8,7 +8,7 @@ const FariSyntax = (() => {
     decision fail grant deny because unless defer escalate match set phrases contains starts ends
     empty and or not true false none lower trim plus minus times percent divided of min max between
     recourse prefer over best by highest lowest tiebreak lexical quorum majority unanimous veto abstain tally
-    refrain encore rest first after depth return`.split(/\s+/));
+    refrain encore rest first after depth return export application pure fn let record choice profile then`.split(/\s+/));
   const pattern = /"[^"]*"?|#.*|<(?:[0-5]\d|6[0-3])>|<[a-z]+>|[$@][a-z]\w*|\/[\w/-]+|[a-zA-Z_]\w*|\d+(?:\.\d+)?[a-zA-Z%]*|->|[=<>!|]+/g;
   function tokenType(token) {
     if (keywords.has(token)) return 'keyword';
@@ -41,16 +41,18 @@ const FariSyntax = (() => {
   }
   function bounds(row, col, width) {
     const range = document.createRange();
-    let remaining = col;
-    for (const child of row.childNodes) {
-      const text = child.firstChild || child;
-      if (remaining < text.length || !child.nextSibling) {
-        range.setStart(text, remaining);
-        range.setEnd(text, Math.min(text.length, remaining + width));
-        break;
+    if (!row.firstChild) return range.getBoundingClientRect();
+    function endpoint(offset) {
+      let remaining = Math.max(0, offset);
+      for (const child of row.childNodes) {
+        const text = child.firstChild || child;
+        if (remaining <= text.length || !child.nextSibling)
+          return [text, Math.min(remaining, text.length)];
+        remaining -= text.length;
       }
-      remaining -= text.length;
     }
+    range.setStart(...endpoint(col));
+    range.setEnd(...endpoint(col + width));
     return range.getBoundingClientRect();
   }
   return { line, bounds };

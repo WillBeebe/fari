@@ -236,10 +236,12 @@ func run(args []string, stdout io.Writer) error {
 			return runAudit(args[1:], stdout)
 		case "wasm-refresh":
 			return runWasmRefresh(args[1:], stdout)
+		case "serve":
+			return runServe(args[1:], stdout)
 		case "css":
 			return runCSS(args[1:], stdout)
 		default:
-			return fmt.Errorf("unknown subcommand %q (valid: build, check, audit, wasm-refresh, css)", args[0])
+			return fmt.Errorf("unknown subcommand %q (valid: build, check, audit, wasm-refresh, css, serve)", args[0])
 		}
 	}
 	return runBuildOrCheck(args, false, stdout)

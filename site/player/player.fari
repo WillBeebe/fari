@@ -252,6 +252,20 @@ export stylesheet fari_player
   rule ".slash"
     color = "#60626b"
   end
+  rule ".soundtrack"
+    display = "flex"
+    align_items = "center"
+    gap = "6px"
+    font_size = "12px"
+    color = "var(--muted)"
+  end
+  rule ".soundtrack select"
+    border = "1px solid #3a3e44"
+    background = "var(--panel)"
+    color = "var(--ink)"
+    padding = "6px"
+    font_size = "13px"
+  end
   rule ".speed"
     position = "relative"
   end
@@ -675,7 +689,11 @@ export stylesheet fari_player
     rule ".timeline"
       height = "clamp(86px, 13svh, 120px)"
     end
+    rule ".soundtrack span"
+      display = "none"
+    end
     rule ".transport"
+      flex_wrap = "wrap"
       gap = "0"
       margin_top = "10px"
     end
