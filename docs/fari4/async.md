@@ -4,7 +4,7 @@ The `-async` target compiles one Fari 4 transition into a Go mailbox owner or an
 
 ## Replay a flash and a tone
 
-From the Fari root, with Bash, Go 1.26+ and OTP 27+ installed, run
+From the Fari root, with Bash, Go 1.27+ and OTP 27+ installed, run
 
 ```sh
 out=$(mktemp -d)
@@ -97,7 +97,7 @@ After both fixes, a 32-seed equivalence sweep (`seeds 1..32`, budget `64` each) 
 
 ## Run the native release checks
 
-The full Go suite builds the Rust audio runner and Swift surfaces as well as the async actors. Use Go 1.26+, Rust with a C compiler, Swift 6, Erlang/OTP 27+ and Elixir. The distribution test needs loopback listeners. From the Fari checkout run
+The full Go suite builds the Rust audio runner and Swift surfaces as well as the async actors. Use Go 1.27+, Rust with a C compiler, Swift 6, Erlang/OTP 27+ and Elixir. The distribution test needs loopback listeners. From the Fari checkout run
 
 ```sh
 FARI_REQUIRE_OTP=1 FARI_REQUIRE_ELIXIR=1 FARI_OTP_DISTRIBUTION=1 \

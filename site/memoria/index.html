@@ -294,7 +294,7 @@
   <div class="split">
     <div>
       <h2>Try it on your own machine.</h2>
-      <p class="lede mut">You need Go 1.26 or newer. You don’t need a graphics card, an account or, once it’s downloaded, a network.</p>
+      <p class="lede mut">You need Go 1.27 or newer. You don’t need a graphics card, an account or, once it’s downloaded, a network.</p>
       <div class="cmd">
         <pre class="code" id="cmd-verify" tabindex="0"><code>git clone https://github.com/WillBeebe/memoria.git
 cd memoria
@@ -309,7 +309,7 @@ go test -race -short ./...</code></pre>
       <p class="lede mut">Give it this. It covers what Memoria may do and how to check the work. The longer version is <a href="https://github.com/WillBeebe/memoria/blob/main/AGENTS.md">AGENTS.md</a>.</p>
       <div class="cmd">
         <pre class="code" id="agent-brief-text" tabindex="0"><code>Memoria (layer 06 of Catena 1.0.1, commit 8b7bb890)
-- Go 1.26+ standard library only, plus small rules written in Fari.
+- Go 1.27+ standard library only, plus small rules written in Fari.
 - Memoria advises. It never grants a lease, overrides a review or changes model weights.
 - Open a snapshot by its full 64-character SHA-256: bank.Open(root, room, version). Never read &lt;room&gt;/current to decide anything.
 - Keep forecasts (handoff/votes.fari) out of observed rooms (tell-abc-v1).

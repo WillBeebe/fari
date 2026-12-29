@@ -14,7 +14,7 @@ expect heard == hello
 serve / $heard
 ```
 
-With Go 1.26+ installed, the compiler builds offline. Checking and emitting source require only the compiler. Native `build` and `run` also need the [wire checkout](../wire) and its pinned modules. For dual execution, install a C compiler, cgo and Rust 1.74+ with the 2021 edition. The CLI writes new output files only.
+With Go 1.27+ installed, the compiler builds offline. Checking and emitting source require only the compiler. Native `build` and `run` also need the [wire checkout](../wire) and its pinned modules. For dual execution, install a C compiler, cgo and Rust 1.74+ with the 2021 edition. The CLI writes new output files only.
 
 ```sh
 mkdir -p bin

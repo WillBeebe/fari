@@ -16,7 +16,7 @@ games. Fari 5 puts sound, pictures and captions on one clock.
 
 ## Compile a rule offline
 
-From a checkout of `https://github.com/WillBeebe/fari` with Go 1.26+ installed,
+From a checkout of `https://github.com/WillBeebe/fari` with Go 1.27+ installed,
 check a Fari 2 rule and build an importable Go package.
 
 ```sh
@@ -176,7 +176,7 @@ queues and workers that start on demand.
 
 ## Local wire demo (from the Fari repository)
 
-From a checkout of `https://github.com/WillBeebe/fari` with Go 1.26+,
+From a checkout of `https://github.com/WillBeebe/fari` with Go 1.27+,
 Python 3.11+, and access to the pinned Comlink and Nexum modules:
 
 ```sh

@@ -5,7 +5,7 @@ REPO_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 WIRE_DIR="$REPO_DIR/wire"
 export PATH="$PATH:/usr/local/go/bin"
 case "$(go version 2>/dev/null || true)" in
-  *"go1.26."* | *"go1.27."*) ;;
+  *"go1.27."*) ;;
   *)
     case "$(uname -m)" in
       aarch64|arm64) arch=arm64 ;;
@@ -13,7 +13,7 @@ case "$(go version 2>/dev/null || true)" in
     esac
     rm -rf /tmp/go-toolchain
     mkdir -p /tmp/go-toolchain
-    curl -fsSL "https://go.dev/dl/go1.26.0.linux-${arch}.tar.gz" | tar -C /tmp/go-toolchain -xz
+    curl -fsSL "https://go.dev/dl/go1.27.0.linux-${arch}.tar.gz" | tar -C /tmp/go-toolchain -xz
     export PATH="/tmp/go-toolchain/go/bin:$PATH"
     ;;
 esac
