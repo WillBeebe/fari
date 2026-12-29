@@ -66,8 +66,11 @@ func EvalExprWithEnv(prog *ir.Program, expr *ir.Expr, bindings []NamedInput, exp
 	return res.Value, nil
 }
 
-// TypeFromValue returns the IR type corresponding to b.Value when no explicit IR type is given.
+// TypeFromValue returns the declared type, or the IR type corresponding to b.Value when none is given.
 func (b NamedInput) TypeFromValue() *ir.Type {
+	if b.Type != nil {
+		return b.Type
+	}
 	return irTypeOfValue(b.Value)
 }
 

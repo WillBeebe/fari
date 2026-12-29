@@ -143,6 +143,9 @@ func (c *VirtualClock) Clone() *VirtualClock {
 type NamedInput struct {
 	Name  string     `json:"name"`
 	Value eval.Value `json:"value"`
+	// Type is the declared type, which a value alone cannot show: an empty Seq
+	// does not say what it holds, and text does not say how long it may be.
+	Type *ir.Type `json:"-"`
 }
 
 // ReproEvent represents one minimized event in a PortableRepro.

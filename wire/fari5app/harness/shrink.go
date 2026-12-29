@@ -293,7 +293,7 @@ func ShrinkNamedInputs(inputs []NamedInput, maxSteps int, stillFails func([]Name
 	}
 	cur := make([]NamedInput, len(inputs))
 	for i, in := range inputs {
-		cur[i] = NamedInput{Name: in.Name, Value: in.Value.Clone()}
+		cur[i] = NamedInput{Name: in.Name, Value: in.Value.Clone(), Type: in.Type}
 	}
 	totalSteps := 0
 	for i := range cur {
@@ -305,7 +305,7 @@ func ShrinkNamedInputs(inputs []NamedInput, maxSteps int, stillFails func([]Name
 		shrunk, s := ShrinkValue(cur[idx].Value, perInput, func(cand eval.Value) bool {
 			next := make([]NamedInput, len(cur))
 			for j, it := range cur {
-				next[j] = NamedInput{Name: it.Name, Value: it.Value.Clone()}
+				next[j] = NamedInput{Name: it.Name, Value: it.Value.Clone(), Type: it.Type}
 			}
 			next[idx].Value = cand
 			return stillFails(next)

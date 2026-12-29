@@ -872,7 +872,6 @@ func evaluateGivens(prog *ir.Program, givens []GivenBinding, clockMS int64, limi
 		if err != nil {
 			return nil, nil, fmt.Errorf("given %q eval failed at %s: %w", g.Name, g.Span, err)
 		}
-		out = append(out, NamedInput{Name: g.Name, Value: v})
 		gt := g.Type
 		if gt == nil && g.Expr != nil {
 			gt = g.Expr.Type
@@ -881,6 +880,7 @@ func evaluateGivens(prog *ir.Program, givens []GivenBinding, clockMS int64, limi
 			gt = irTypeOfValue(v)
 		}
 		types[g.Name] = gt
+		out = append(out, NamedInput{Name: g.Name, Value: v, Type: gt})
 	}
 	return out, types, nil
 }
