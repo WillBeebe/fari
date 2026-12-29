@@ -255,10 +255,9 @@ func evalCallOutcome(prog *ir.Program, vr *ir.VerifyResult, fn *ir.FuncDecl, arg
 	})
 	if evalErr != nil {
 		status := OutcomeInfraError
-		trapCode := ""
-		if code, ok := eval.ErrCodeOf(evalErr); ok && code != eval.ErrInvalidProgram {
+		trapCode := evaluatorTrapCode(evalErr)
+		if trapCode != "" {
 			status = OutcomeTrap
-			trapCode = canonicalEvalTrapCode(code, evalErr.Error())
 		}
 		return TargetOutcome{
 			Target:   TargetEval,

@@ -28,6 +28,21 @@ The [health fold](../wire/fari5app/examples/health_fold.fari) accepts at most 64
 
 `test` exits unsuccessfully with `status: "no_tests"` in the JSON report if the program has neither a scenario nor a property. Use `check` for validation without running tests.
 
+## Step limits
+
+The verifier checks each `repeat` and `fold` bound against the profile's
+`max_loop_steps`. The reference evaluator also uses this ceiling for cumulative
+work in a pure call. With default charges, even returning the literal `true`
+costs two steps, one for the call and one for the literal. A one-step limit
+produces `E-BUDGET`. Differential reports distinguish this as `F5-EVAL-STEPS`
+so an unrelated bounds trap on another target cannot pass as a match.
+
+Check `evaluator_step_meter` separately from `bounded_loops` in `-caps-json`.
+Only the reference evaluation in `test_runner` has this meter. Generated
+targets can complete the same call, which still fails the comparison. Enforce
+independent time and memory limits in the host. If the exact step meter is
+required, reject targets where the feature is false or missing.
+
 ## Application JSON versus host values
 
 `json_encode` and `json_decode` use the application data model. A 64-bit integer is a JSON number, not a quoted string: for example, `9007199254740993` must survive a round trip exactly. In JavaScript use the generated codec, not a conversion through `Number`. A choice uses a `variant` discriminator with its payload fields at the same object level, for example `{"count":2,"variant":"Ready"}`. These are application documents, not the in-memory representation of a generated Go struct, a JavaScript binding, or a transport message.

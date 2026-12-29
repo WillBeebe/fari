@@ -63,6 +63,9 @@ type EvalError struct {
 	Span    ir.Span     `json:"span,omitempty"`
 	Diags   ir.DiagList `json:"diags,omitempty"`
 	Detail  string      `json:"detail,omitempty"`
+	// StepLimitExceeded distinguishes aggregate evaluator exhaustion from
+	// local bounds (e.g. a fold), which can also report E-BUDGET.
+	StepLimitExceeded bool `json:"step_limit_exceeded,omitempty"`
 }
 
 // Error implements the error interface.
@@ -296,7 +299,9 @@ func (b *budgetTracker) chargeSteps(op string, n uint64, sp ir.Span) error {
 		cost = b.chargeCost(op, 1)
 	}
 	if b.limits.MaxSteps > 0 && (cost > b.limits.MaxSteps || b.usage.Steps > b.limits.MaxSteps-cost) {
-		return newErr(ErrBudgetExceeded, sp, "step budget exceeded: used %d + %d > max %d", b.usage.Steps, cost, b.limits.MaxSteps)
+		err := newErr(ErrBudgetExceeded, sp, "step budget exceeded: used %d + %d > max %d", b.usage.Steps, cost, b.limits.MaxSteps)
+		err.StepLimitExceeded = true
+		return err
 	}
 	b.usage.Steps += cost
 	// Enforce active function MaxWork ceilings.

@@ -70,6 +70,10 @@ func TestAllEightTargetsAndMatrixExport(t *testing.T) {
 		if spec.Features[caps.FeatHostHandles] {
 			t.Fatalf("target %s must never admit host handles", ts.Target)
 		}
+		meter, reported := matrix.FeatureMatrix[string(ts.Target)][string(caps.FeatEvaluatorStepMeter)]
+		if !reported || meter != (ts.Target == caps.TargetTestRunner) || meter != spec.Features[caps.FeatEvaluatorStepMeter] {
+			t.Fatalf("incorrect evaluator step meter for %s: reported=%v enabled=%v", ts.Target, reported, meter)
+		}
 	}
 }
 

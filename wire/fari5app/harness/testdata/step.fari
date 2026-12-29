@@ -1,0 +1,12 @@
+fari 5
+export application step
+profile name "step" max_loop_steps 1 max_alloc_bytes 4096 max_call_depth 8
+
+export pure fn available() -> Bool
+    true
+end
+
+scenario fixed
+    entry available
+    seed 1
+end

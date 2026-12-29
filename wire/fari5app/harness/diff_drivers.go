@@ -12,6 +12,19 @@ import (
 
 // --- Canonical trap-code normalization across all 5 runtimes ---
 
+// An exhausted evaluator can stop before reaching the operation that traps
+// on another target. Keep those failures distinct in live and saved runners.
+func evaluatorTrapCode(err error) string {
+	ee, ok := err.(*eval.EvalError)
+	if !ok || ee == nil || ee.Code == eval.ErrInvalidProgram {
+		return ""
+	}
+	if ee.StepLimitExceeded {
+		return "F5-EVAL-STEPS"
+	}
+	return canonicalEvalTrapCode(ee.Code, ee.Error())
+}
+
 func canonicalEvalTrapCode(code eval.ErrCode, msg string) string {
 	switch code {
 	case eval.ErrDivByZero:

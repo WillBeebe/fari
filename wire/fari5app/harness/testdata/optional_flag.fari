@@ -1,0 +1,21 @@
+fari 5
+export application optional_flag
+
+export record Packet
+  flag: JsonPresence<Bool> omit_if_missing
+end
+
+export pure fn roundtrip(raw: Utf8<1, 64>) -> Result<Utf8<0, 64>, Utf8<0, 64>>
+  let packet: Packet = json_decode<Packet, Utf8<0, 64>>(raw)?
+  json_encode(packet)
+end
+
+export pure fn classify(raw: Utf8<1, 64>) -> Result<Int64, Utf8<0, 64>>
+  let packet: Packet = json_decode<Packet, Utf8<0, 64>>(raw)?
+  let tag: Int64 = match packet.flag
+    Missing -> 0
+    Null -> 1
+    Present(value) -> if value then 3 else 2 end
+  end
+  Ok(tag)
+end
