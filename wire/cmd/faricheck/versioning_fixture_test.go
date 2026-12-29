@@ -215,8 +215,32 @@ func TestLocalModuleProxyResolutionAndProvenance(t *testing.T) {
 	const fileModPath = "github.com/WillBeebe/fari/file"
 	fileDir := filepath.Join(repoRoot, "file")
 	posProxy := filepath.Join(t.TempDir(), "proxy-pos")
+	var fileVersion string
 	if _, err := os.Stat(filepath.Join(fileDir, "go.mod")); err == nil {
-		writeProxyVersion(t, posProxy, fileDir, fileModPath, "v0.1.0", commitHash, "refs/tags/file/v0.1.0")
+		// Serve the exact sibling dependency used by wire. A warm developer
+		// cache can otherwise hide a missing version in this local proxy.
+		cmd := exec.Command("go", "mod", "edit", "-json")
+		cmd.Dir = wireDir
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local")
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mod struct {
+			Require []struct{ Path, Version string }
+		}
+		if err := json.Unmarshal(raw, &mod); err != nil {
+			t.Fatal(err)
+		}
+		for _, dep := range mod.Require {
+			if dep.Path == fileModPath {
+				fileVersion = dep.Version
+			}
+		}
+		if fileVersion == "" {
+			t.Fatalf("missing %s requirement in wire/go.mod", fileModPath)
+		}
+		writeProxyVersion(t, posProxy, fileDir, fileModPath, fileVersion, commitHash, "refs/tags/file/"+fileVersion)
 	}
 	writeProxyVersion(t, posProxy, wireDir, modPath, "v0.1.0", commitHash, "refs/tags/wire/v0.1.0")
 
@@ -423,8 +447,11 @@ func TestResolvedWireV010RuntimeAndSchemas(t *testing.T) {
 		t.Fatalf("tag-to-commit provenance mismatch: dlOrigin=%+v info=%s want ref=refs/tags/wire/v0.1.0 hash=%s", dlMeta.Origin, string(infoBytes), commitHash)
 	}
 
-	if _, err := os.Stat(filepath.Join(fileDir, "go.mod")); err == nil {
-		fileDLJSON := runConsumerGo("mod", "download", "-json", fileModPath+"@v0.1.0")
+	if fileVersion != "" {
+		if got := strings.TrimSpace(runConsumerGo("list", "-m", "-f", "{{.Version}}", fileModPath)); got != fileVersion {
+			t.Fatalf("consumer resolved file %q, want %q", got, fileVersion)
+		}
+		fileDLJSON := runConsumerGo("mod", "download", "-json", fileModPath+"@"+fileVersion)
 		var fileDLMeta struct {
 			Version string
 			Info    string
@@ -454,7 +481,7 @@ func TestResolvedWireV010RuntimeAndSchemas(t *testing.T) {
 		if fileOrigin == nil {
 			fileOrigin = fileCachedInfo.Origin
 		}
-		if fileCachedInfo.Version != "v0.1.0" || fileOrigin == nil || fileOrigin.Ref != "refs/tags/file/v0.1.0" || fileOrigin.Hash != commitHash {
+		if fileCachedInfo.Version != fileVersion || fileOrigin == nil || fileOrigin.Ref != "refs/tags/file/"+fileVersion || fileOrigin.Hash != commitHash {
 			t.Fatalf("file tag-to-commit provenance mismatch: origin=%+v info=%s", fileOrigin, string(fileInfoBytes))
 		}
 	}
