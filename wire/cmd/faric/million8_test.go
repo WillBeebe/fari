@@ -191,7 +191,7 @@ func buildAVCheckReplay8Trace(t *testing.T, cue string, band12, rails, delta, mo
 		}},
 		{Op: "observe8", Track: "frames", Sample: &testObsSample{
 			Epoch: 1, Seq: 1, Interval: testInterval{Start: 10, End: 40},
-			CaptureID: "cam",
+			CaptureID:   "cam",
 			PackedWords: mustPackWords(t, frameWords),
 		}},
 		{Op: "observe8", Track: "motion", Sample: &testObsSample{
@@ -273,11 +273,11 @@ func TestMillion8ConversationCLI(t *testing.T) {
 		InterfaceDigest string `json:"interface_digest"`
 		ABI             string `json:"abi"`
 		Million8        struct {
-			Catalog         string   `json:"catalog"`
-			CatalogProfile  string   `json:"catalog_profile"`
-			Clock           string   `json:"clock"`
-			Audience        string   `json:"audience"`
-			RequiredDomains []int    `json:"required_domains"`
+			Catalog         string `json:"catalog"`
+			CatalogProfile  string `json:"catalog_profile"`
+			Clock           string `json:"clock"`
+			Audience        string `json:"audience"`
+			RequiredDomains []int  `json:"required_domains"`
 			Tracks          []struct {
 				ID              string `json:"id"`
 				Domain          int    `json:"domain"`
@@ -297,15 +297,15 @@ func TestMillion8ConversationCLI(t *testing.T) {
 				Kind  string `json:"kind"`
 			} `json:"joins"`
 			Measures []struct {
-				Name     string `json:"name"`
-				Op       string `json:"op"`
-				Track    string `json:"track"`
-				WordIndex int   `json:"word_index"`
-				Lane     int    `json:"lane"`
-				FlatID   int    `json:"flat_id"`
-				Unit     string `json:"unit"`
-				Rounding string `json:"rounding"`
-				Selector struct {
+				Name      string `json:"name"`
+				Op        string `json:"op"`
+				Track     string `json:"track"`
+				WordIndex int    `json:"word_index"`
+				Lane      int    `json:"lane"`
+				FlatID    int    `json:"flat_id"`
+				Unit      string `json:"unit"`
+				Rounding  string `json:"rounding"`
+				Selector  struct {
 					Band  *uint64 `json:"band"`
 					Field string  `json:"field"`
 					TileX *uint64 `json:"tile_x"`
@@ -425,9 +425,9 @@ func TestMillion8ConversationCLI(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name        string
-		trace       []byte
-		wantReply   string
+		name      string
+		trace     []byte
+		wantReply string
 	}{
 		{
 			name:      "yes",

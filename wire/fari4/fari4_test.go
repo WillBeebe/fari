@@ -616,8 +616,8 @@ end
 	}
 	rep2 := fari4.ExplainModule(mod)
 	wantKeys2 := map[string]string{
-		"param:pack.box<U>":      "ms",
-		"param:pack.box<T>":      "Quantity<bytes,1,64>",
+		"param:pack.box<U>":       "ms",
+		"param:pack.box<T>":       "Quantity<bytes,1,64>",
 		"param:pack.box.measured": "Quantity<ms,0,50>",
 		"param:pack.box.payload":  "Quantity<bytes,1,64>",
 		"param:pack.node.dur":     "Quantity<ms,0,10>",
