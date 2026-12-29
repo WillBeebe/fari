@@ -120,7 +120,7 @@ The opt-in [application profile](docs/applications.md) adds bounded computation,
 
 ### Compile a decision offline
 
-With Go 1.26+ installed, run these commands from the checkout root. They check a rule and generate an importable Go function using only the standard library and this checkout:
+With Go 1.27+ installed, run these commands from the checkout root. They check a rule and generate an importable Go function using only the standard library and this checkout:
 
 ```sh
 out=$(mktemp -d)
@@ -169,7 +169,7 @@ Use `stream.New` for v0. Serialize turns across the pair. A successful send reco
 
 ### Local Clarification Demo (From Source)
 
-Requires Go 1.26+, Python 3.11+, and access to the pinned Comlink and Nexum modules:
+Requires Go 1.27+, Python 3.11+, and access to the pinned Comlink and Nexum modules:
 
 ```sh
 (cd wire && go build -mod=readonly -o wire .)

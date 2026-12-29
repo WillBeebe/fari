@@ -7,7 +7,7 @@
 | Wire protocol (`fari/stream/v0`, `v1`) | Usable (experimental) | Nine canonical frame kinds over Comlink and Nexum decision graphs. `fari/stream/v0` stays frozen and byte-compatible alongside domain-separated `v1` ([docs/fari2.md](fari2.md)). |
 | [`github.com/WillBeebe/fari/wire`](../wire) | Experimental | [Signed streams](../wire/stream), a [Comlink adapter](../wire/comlink) for the public `github.com/WillBeebe/comlink/handset` package, and a [bounded Go worker pool](../wire/threadpool). |
 | [Fari Notation `1.0.0-rc.1`](../tokenizer/README.md) | Preview | Reproducibly built 512-entry BPE tokenizer trained strictly on 4,096 synthetic examples. No model weights. Keep `LiteralNotes` separate from frame parsing. |
-| [`faric` compiler](../wire/cmd/faric) | Experimental | Build, check and emit source offline with Go 1.26+. Standalone pure Go policy libraries use only the standard library. |
+| [`faric` compiler](../wire/cmd/faric) | Experimental | Build, check and emit source offline with Go 1.27+. Standalone pure Go policy libraries use only the standard library. |
 | [Fari 5 conversations](fari5.md) | Stable compiler release | Generated Go adapters require the pinned media runtime. OTP actors consume admitted snapshots. Replay is simulated. See the [release gates](fari5-plan.md). |
 | [Native execution](source.md#the-two-targets) | Experimental | Requires a trusted wire checkout and its pinned modules. The separate [comparison runner](../wire/internal/compare) covers Fari 1 and compatible Fari 2 and 3 streams. Fari 2 and 3 actors and decisions require `-target go`. |
 | [Fari 3 and sound](fari3.md) | Experimental | Six-bit raw glyphs, reversible PCM source spelling across all source versions and 16-bit wire payload audio. Protect source and performance recordings like plaintext code and data. |
@@ -17,7 +17,7 @@
 
 `v5.0.0` (and subsequent `v5.x` root tags) identifies the compiler and source edition. It leaves the Go module path (`github.com/WillBeebe/fari/wire`, targeting `wire/v0.x.y` tags), stream protocol, notation preview and source editions 1–4 in place — see [docs/versioning.md](versioning.md) for the exact product-to-Go-module tag mapping and Fari 5 edition policy. The compiler checks PCM16 audio, gray8 stills and video, bounded UTF-8 captions, unique temporal joins, deadlines and declared perception requests. The [guide](fari5.md) describes the host boundary and [two examples](../examples/fari5).
 
-To rebuild the compiler from a clean checkout of the release tag, run the following commands from the repository root with Go 1.27.4. The module targets Go 1.26 or newer. The compiler builds offline without external Go packages. A live host or a replay also needs the matching `wire` sources and their pinned modules.
+To rebuild the compiler from a clean checkout of the release tag, run the following commands from the repository root with Go 1.27.4. The module targets Go 1.27 or newer. The compiler builds offline without external Go packages. A live host or a replay also needs the matching `wire` sources and their pinned modules.
 
 ```sh
 export GOWORK=off FARI_WIRE="$PWD/wire"

@@ -1,6 +1,6 @@
 # Build the original Fari speech study
 
-These standalone scripts fit the original unweighted channel and its 23 listeners. They use the Fari bridge from this checkout. Run the commands from the repository root on an MLX-compatible Apple Silicon Mac with Go 1.26+, Python 3.12 and uv. Offline mode requires cached dependencies. The smoke test uses generated values and needs no Mothers checkout, enrolled homes or model artifacts.
+These standalone scripts fit the original unweighted channel and its 23 listeners. They use the Fari bridge from this checkout. Run the commands from the repository root on an MLX-compatible Apple Silicon Mac with Go 1.27+, Python 3.12 and uv. Offline mode requires cached dependencies. The smoke test uses generated values and needs no Mothers checkout, enrolled homes or model artifacts.
 
 ```sh
 umask 077

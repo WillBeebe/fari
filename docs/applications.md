@@ -6,7 +6,7 @@ Opt in with `-experimental-app` before or after the command name, or set `FARI_E
 
 ## Try it offline
 
-Run these commands from the Fari checkout with Go 1.26 or later and the pinned dependencies cached. If necessary, run `go -C wire mod download` while online first. Use a new directory for outputs: generation is not an update-in-place operation.
+Run these commands from the Fari checkout with Go 1.27 or later and the pinned dependencies cached. If necessary, run `go -C wire mod download` while online first. Use a new directory for outputs: generation is not an update-in-place operation.
 
 ```sh
 out=$(mktemp -d)

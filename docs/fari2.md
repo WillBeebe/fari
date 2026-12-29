@@ -938,7 +938,7 @@ Because `faric` compiles the Rust file and `libfarirt.a` from the same checkout 
 
 ### Exact commands to run on a machine with Rust
 
-Run from the checkout root with Go 1.26+, the pinned modules, cgo, a C compiler and Rust 1.74+ (2021 edition). Check the verbose test output for skipped native tests.
+Run from the checkout root with Go 1.27+, the pinned modules, cgo, a C compiler and Rust 1.74+ (2021 edition). Check the verbose test output for skipped native tests.
 
 ```sh
 mkdir -p bin

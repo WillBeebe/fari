@@ -20,7 +20,7 @@ One Python context opens one encrypted call between two disposable local Comlink
 
 ## Try a clarification
 
-From the checkout root on macOS or Linux with Go 1.26+ and Python 3.10+, build the bridge and run the following example. Add `GOPROXY=off` to the Go command to require cached dependencies.
+From the checkout root on macOS or Linux with Go 1.27+ and Python 3.10+, build the bridge and run the following example. Add `GOPROXY=off` to the Go command to require cached dependencies.
 
 ```sh
 (cd wire && go build -mod=readonly -o wire .)

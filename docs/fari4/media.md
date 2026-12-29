@@ -2,7 +2,7 @@
 
 A [window](../../wire/fari4/media/window.go) joins measurements from up to 64 required tracks in one scope, epoch and audience. A [checked Fari policy](../../wire/fari4/media/internal/windowpolicy/policy.fari) decides admission, replacement, backpressure, preview, commitment, abstention and effect acceptance. Go owns the bounded store, exact rational arithmetic, cancellation and capability checks. The host retains original media.
 
-Run the tests from the Fari root with Go 1.26+ and Erlang/OTP 27+.
+Run the tests from the Fari root with Go 1.27+ and Erlang/OTP 27+.
 
 ```sh
 FARI_REQUIRE_OTP=1 go -C wire test -race -count=1 ./fari4/media/...

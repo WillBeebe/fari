@@ -2,7 +2,7 @@
 
 The [checked Fari transition](../../wire/fari4/coordinator/internal/coordpolicy/actor.fari) runs on the reference interpreter, a generated Go owner and an OTP server. [Go](../../wire/fari4/coordinator/run.go) and [OTP](../../wire/fari4/coordinator/otp/fari_coordinator.erl) can both submit requests, cancel and drain work through a supplied transport. [Replay](../../wire/fari4/coordinator/coordinator.go) reconstructs decisions and effects from recorded events without a clock or transport.
 
-From the Fari root, run the following with Go 1.26+ and OTP 27+.
+From the Fari root, run the following with Go 1.27+ and OTP 27+.
 
 ```sh
 FARI_REQUIRE_OTP=1 go -C wire test -race -count=1 -v ./fari4/coordinator/...
