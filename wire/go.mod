@@ -3,14 +3,14 @@ module github.com/WillBeebe/fari/wire
 go 1.26.0
 
 require (
-	github.com/WillBeebe/comlink v1.8.1
-	github.com/WillBeebe/nexum/v3 v3.12.1
+	github.com/WillBeebe/comlink v1.8.2
+	github.com/WillBeebe/nexum/v3 v3.12.2
 	github.com/rivo/uniseg v0.4.7
 	golang.org/x/text v0.44.0
 )
 
 require (
-	github.com/WillBeebe/fari/file v0.2.1
+	github.com/WillBeebe/fari/file v0.2.2
 	github.com/google/jsonschema-go v0.4.2 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.4.1 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
