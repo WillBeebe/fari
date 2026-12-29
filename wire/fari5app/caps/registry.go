@@ -79,6 +79,9 @@ const (
 	FeatScenarios      FeatureKey = "p7_scenarios"
 	FeatHostHandles    FeatureKey = "host_handles"
 	FeatMillion8       FeatureKey = "million8"
+	// FeatEvaluatorStepMeter covers aggregate evaluator charges for pure
+	// calls, expressions and iterations, independent of static loop bounds.
+	FeatEvaluatorStepMeter FeatureKey = "evaluator_step_meter"
 )
 
 // NumericSemantics captures exact target integer/boolean/float representation properties.
@@ -643,5 +646,10 @@ func buildDefaultRegistry() *Registry {
 		},
 	}
 
+	// Report a definite answer even for generated targets. The meter belongs
+	// to the test runner's reference evaluation, including differential runs.
+	for target, spec := range specs {
+		spec.Features[FeatEvaluatorStepMeter] = target == TargetTestRunner
+	}
 	return &Registry{specs: specs}
 }

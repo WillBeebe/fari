@@ -195,8 +195,10 @@ func EmitRunners(prog *ir.Program, opts RunnerOptions) (*RunnerBundle, error) {
 		exp := evalCaseExpectation{tc: tc}
 		if eErr != nil {
 			exp.errStr = eErr.Error()
-			if code, ok := eval.ErrCodeOf(eErr); ok {
-				exp.trapCode = canonicalEvalTrapCode(code, eErr.Error())
+			exp.trapCode = evaluatorTrapCode(eErr)
+			if exp.trapCode == "" {
+				// A missing code would allow any target trap to pass.
+				return nil, fmt.Errorf("case %q failed reference evaluation: %w", tc.Name, eErr)
 			}
 		} else {
 			exp.val = er.Value
