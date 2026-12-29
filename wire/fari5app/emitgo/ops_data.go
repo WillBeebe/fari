@@ -1245,8 +1245,13 @@ func (c *exprCompiler) emitMakeClosureTo(scope *lexScope, target string, e *ir.E
 	c.em.useHelper("depth")
 	c.em.useHelper("trap")
 	clBody.WriteString("\tf5Depth = f5AssertDepth(f5Depth)\n\t_ = f5Depth\n")
-	for _, b := range clScope.vars {
-		fmt.Fprintf(&clBody, "\t_ = %s\n", b.goVar)
+	varNames := make([]string, 0, len(clScope.vars))
+	for name := range clScope.vars {
+		varNames = append(varNames, name)
+	}
+	sort.Strings(varNames)
+	for _, name := range varNames {
+		fmt.Fprintf(&clBody, "\t_ = %s\n", clScope.vars[name].goVar)
 	}
 	clEC := &exprCompiler{
 		em:      c.em,
