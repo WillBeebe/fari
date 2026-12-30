@@ -3,6 +3,7 @@ package emitotp
 import (
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
@@ -120,6 +121,16 @@ func (e *emitter) selectExpr(ex *ir.Expr, pre *[]string) string {
 	return resVar
 }
 
+// readyArg lists the 1-based branches whose results are taken first, in order.
+func (e *emitter) readyArg(ex *ir.Expr) string {
+	ready := ir.ReadyBranches(e.prog, ex)
+	out := make([]string, len(ready))
+	for i, idx := range ready {
+		out[i] = strconv.Itoa(idx + 1)
+	}
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
 func (e *emitter) raceExpr(ex *ir.Expr, pre *[]string) string {
 	fns := make([]string, len(ex.Branches))
 	rt := e.resolveType(ex.Type)
@@ -136,11 +147,7 @@ func (e *emitter) raceExpr(ex *ir.Expr, pre *[]string) string {
 	// Decision #306: A normally returned Result::Err(e) is a legitimate typed value and WINS the race.
 	// Only wrap winning value in {ok, Val} if outer race type is Result<T, E> while branches return bare T.
 	wrapOuterResult := outIsResult && !branchesAreResult
-	tieBreak := "order"
-	if ex.TieBreak == "name" {
-		tieBreak = "name"
-	}
-	return fmt.Sprintf("fari_race([%s], %s, %s, %t)", strings.Join(fns, ", "), otpDeadlineArg(ex.DeadlineMS), tieBreak, wrapOuterResult)
+	return fmt.Sprintf("fari_race([%s], %s, %s, %t)", strings.Join(fns, ", "), e.readyArg(ex), otpDeadlineArg(ex.DeadlineMS), wrapOuterResult)
 }
 
 func (e *emitter) joinExpr(ex *ir.Expr, pre *[]string) string {
@@ -164,7 +171,7 @@ func (e *emitter) quorumExpr(ex *ir.Expr, pre *[]string) string {
 	unwrapBranchResult := false
 	rt := e.resolveType(ex.Type)
 	wrapResult := rt != nil && rt.Kind == ir.TypeResult
-	errVal := e.resultErrErl(ex.Type, "E-QUORUM-FAILED", "quorum failed")
+	errVal := e.resultErrErl(ex.Type, "E-QUORUM-FAILED", ir.QuorumFailure(ex))
 	seqT := rt
 	if wrapResult && rt.Elem != nil {
 		seqT = e.resolveType(rt.Elem)
@@ -187,7 +194,7 @@ func (e *emitter) quorumExpr(ex *ir.Expr, pre *[]string) string {
 	if ex.TieBreak == "branch_order" {
 		tieBreak = "branch_order"
 	}
-	return fmt.Sprintf("fari_quorum(%d, [%s], %s, %s, %t, %t, %s)", ex.Quorum, strings.Join(fns, ", "), otpDeadlineArg(ex.DeadlineMS), tieBreak, unwrapBranchResult, wrapResult, errVal)
+	return fmt.Sprintf("fari_quorum(%d, [%s], %s, %s, %s, %t, %t, %s)", ex.Quorum, strings.Join(fns, ", "), e.readyArg(ex), otpDeadlineArg(ex.DeadlineMS), tieBreak, unwrapBranchResult, wrapResult, errVal)
 }
 
 func (e *emitter) performExpr(ex *ir.Expr, pre *[]string) string {

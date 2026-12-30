@@ -3,6 +3,7 @@ package harness
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -140,6 +141,21 @@ func canonicalTrapCode(code, msg string) string {
 	}
 	return c
 }
+
+// goGrantingHost is formatted with the granted capabilities.
+const goGrantingHost = `
+type f5HarnessHost struct{}
+
+func (f5HarnessHost) HasCapability(name string) bool { return %#v[name] }
+
+func (f5HarnessHost) CallEffect(_ context.Context, req F5EffectRequest) (F5EffectResponse, error) {
+	return F5EffectResponse{}, fmt.Errorf("no executor for effect %%s", req.Effect)
+}
+
+func (f5HarnessHost) ReconcileEffect(_ context.Context, req F5EffectRequest) (F5EffectResponse, error) {
+	return F5EffectResponse{}, fmt.Errorf("no executor for effect %%s", req.Effect)
+}
+`
 
 // --- Go driver safe JSON marshaling (handles Float64 NaN/+Inf/-Inf without failing json.Marshal) ---
 
@@ -787,7 +803,8 @@ classify_fari_trap(error, timeout) -> {trap, <<"F5-EFFECT">>};
 classify_fari_trap(_, _) -> infra.
 `
 
-const erlCanonHelper = `encode_canon(ok, #{kind := unit}) -> <<"{\"kind\":\"unit\"}">>;
+const erlCanonHelper = `encode_canon({fari_ticket, _, _, _, _}, #{kind := ticket}) -> <<"{\"kind\":\"ticket\"}">>;
+encode_canon(ok, #{kind := unit}) -> <<"{\"kind\":\"unit\"}">>;
 encode_canon(B, #{kind := bool}) when is_boolean(B) ->
     iolist_to_binary([<<"{\"kind\":\"bool\",\"v\":">>, atom_to_binary(B, utf8), <<"}">>]);
 encode_canon(I, #{kind := int}) when is_integer(I) ->
@@ -888,13 +905,23 @@ escape_chars([C | Rest], Acc) ->
     escape_chars(Rest, <<Acc/binary, C>>).
 `
 
-func buildBatchErlCallScript(mod, drvMod string, prog *ir.Program, cases []BatchCallCase) (string, error) {
+func buildBatchErlCallScript(mod, drvMod string, prog *ir.Program, cases []BatchCallCase, granted map[string]bool) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "-module('%s').\n-export([run/0]).\n\n", drvMod)
 	b.WriteString("run() ->\n")
 	fmt.Fprintf(&b, "    Mod = '%s',\n", mod)
 	b.WriteString("    case code:ensure_loaded(Mod) of\n")
 	b.WriteString("        {module, Mod} ->\n")
+	if len(granted) > 0 {
+		names := []string{}
+		for name, ok := range granted {
+			if ok {
+				names = append(names, fmt.Sprintf("<<%q>>", name))
+			}
+		}
+		slices.Sort(names)
+		fmt.Fprintf(&b, "            put(fari_capabilities, [%s]),\n", strings.Join(names, ", "))
+	}
 	b.WriteString("            Items = [\n")
 	for idx, tc := range cases {
 		fn := prog.LookupFunc(tc.FnName)
@@ -1052,6 +1079,8 @@ func goSchemaToErlLiteral(prog *ir.Program, t *ir.Type, seen map[string]bool) st
 			vs[i] = fmt.Sprintf("%s => [%s]", quoteErlBinary(vr.Name), strings.Join(fs, ", "))
 		}
 		return fmt.Sprintf("#{kind => choice, variants => #{%s}}", strings.Join(vs, ", "))
+	case ir.TypeTicket:
+		return "#{kind => ticket}"
 	default:
 		return "#{kind => other}"
 	}

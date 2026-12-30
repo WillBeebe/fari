@@ -194,6 +194,9 @@ func CanonicalJSONFromEval(prog *ir.Program, t *ir.Type, v eval.Value) any {
 			fields[f.Name] = CanonicalJSONFromEval(prog, lookupVariantFieldType(rt, v.Variant, f.Name), f.Value)
 		}
 		return map[string]any{"kind": "choice", "tag": v.Variant, "fields": fields}
+	case eval.ValTicket:
+		// Each target numbers its tickets its own way; only holding one is comparable.
+		return map[string]any{"kind": "ticket"}
 	default:
 		return map[string]any{"kind": "other", "v": v.String()}
 	}

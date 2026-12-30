@@ -560,9 +560,41 @@ func writeJsonString(buf *bytes.Buffer, s string) {
 	buf.Write(b)
 }
 
+// jsonUnpairedSurrogate reports whether raw escapes half of a UTF-16 pair. No Unicode
+// text can hold one, and encoding/json would silently replace it.
+func jsonUnpairedSurrogate(raw []byte) bool {
+	unit := func(i int) uint64 {
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+			return 0
+		}
+		v, _ := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		return v
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		switch u := unit(i); {
+		case u >= 0xD800 && u <= 0xDBFF:
+			if lo := unit(i + 6); lo < 0xDC00 || lo > 0xDFFF {
+				return true
+			}
+			i += 11
+		case u >= 0xDC00 && u <= 0xDFFF:
+			return true
+		default:
+			i++
+		}
+	}
+	return false
+}
+
 func parseStrictJson(raw []byte, sp ir.Span) (*JsonVal, error) {
 	if !utf8.Valid(raw) {
 		return nil, newErr(ErrInvalidUTF8, sp, "JSON input is not valid UTF-8")
+	}
+	if jsonUnpairedSurrogate(raw) {
+		return nil, newErr(ErrJsonInvalid, sp, "JSON input escapes an unpaired surrogate")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()

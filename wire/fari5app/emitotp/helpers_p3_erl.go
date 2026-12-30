@@ -6,7 +6,7 @@ func (e *emitter) emitHelperP3Lib(out *strings.Builder) {
 	out.WriteString(`
 %% --- Effects, Tickets, Actors & P3 Orchestration Helpers ---
 -compile({nowarn_unused_function, [
-    fari_capture_pd/0, fari_restore_pd/1, fari_cap_allowed/1,
+    fari_capture_pd/0, fari_restore_pd/1, fari_cap_allowed/1, fari_ticket_allowed/1, fari_inherit_host/1,
     fari_with_effect_handler/2, fari_with_effect_handler/3,
     fari_perform/8, fari_perform_ticket/9, fari_ticket_loop/3,
     fari_ticket_await/2, fari_ticket_poll/1, fari_ticket_cancel/1, fari_reconcile/4,
@@ -15,8 +15,8 @@ func (e *emitter) emitHelperP3Lib(out *strings.Builder) {
     fari_select/6, fari_select_poll/5, fari_select_scan/7, fari_select_wait/5, fari_select_unsub/2, fari_select_fail/4,
     fari_deadline/6, fari_deadline_state/7, fari_deadline_wrap/2, fari_deadline_timeout/3,
     fari_retry/5, fari_retry_state/6, fari_retry_delay/2, fari_retry_is_retryable/2, fari_retry_loop/6, fari_retry_state_loop/7,
-    fari_race/4, fari_race_wait/6, fari_join/5, fari_join_wait/8,
-    fari_quorum/7, fari_quorum_wait/11, fari_retire_workers/2, fari_drain_tag/1
+    fari_race/4, fari_race_wait/7, fari_next_branch/4, fari_join/5, fari_join_wait/8,
+    fari_quorum/8, fari_quorum_wait/12, fari_retire_workers/2, fari_drain_tag/1
 ]}).
 
 fari_capture_pd() ->
@@ -35,6 +35,16 @@ fari_restore_pd({EH, Caps, RH, MaxC, Calls}) ->
     case MaxC of undefined -> erase(fari_max_calls); _ -> put(fari_max_calls, MaxC) end,
     case Calls of undefined -> erase(fari_effect_calls); _ -> put(fari_effect_calls, Calls) end,
     ok.
+
+%% A server started inside with_effect_handler uses that host, unless its options name one.
+fari_inherit_host(Opts) ->
+    lists:foldl(fun({Key, PDKey}, Acc) ->
+        case get(PDKey) of
+            undefined -> Acc;
+            V -> maps:merge(#{Key => V}, Acc)
+        end
+    end, Opts, [{effect_handler, fari_effect_handler}, {capabilities, fari_capabilities},
+                {reconcile_handler, fari_reconcile_handler}]).
 
 fari_with_effect_handler(Handler, Fun) ->
     fari_with_effect_handler(Handler, #{}, Fun).
@@ -137,8 +147,16 @@ fari_perform(Eff, Cap, ReqVal, MaxReqB, MaxResB, DeadlineMS, _Delivery, _Idemp) 
             end
     end.
 
+%% With neither a handler nor a capability list there is no host to authorize the effect.
+fari_ticket_allowed(Cap) ->
+    case Cap =/= <<>> andalso get(fari_effect_handler) =:= undefined
+             andalso get(fari_capabilities) =:= undefined of
+        true -> false;
+        false -> fari_cap_allowed(Cap)
+    end.
+
 fari_perform_ticket(Eff, Cap, ReqVal, MaxReqB, MaxResB, DeadlineMS, Delivery, Idemp, ContID) ->
-    case fari_cap_allowed(Cap) of
+    case fari_ticket_allowed(Cap) of
         false -> erlang:error({fari_effect_error, Eff, missing_capability});
         true -> ok
     end,
@@ -287,17 +305,12 @@ fari_reconcile(Tk, OpID, OutKind, ErrVal) ->
     end.
 
 fari_spawn(ActorName, InitOpt) ->
-    ParentPD = fari_capture_pd(),
-    {EH, Caps, RH, _, _} = ParentPD,
     Base = #{actor => ActorName},
-    Opts0 = case InitOpt of
+    Opts = case InitOpt of
         {init_val, V} -> Base#{init_state => V};
         _ -> Base
     end,
-    Opts1 = case EH of undefined -> Opts0; _ -> Opts0#{effect_handler => EH} end,
-    Opts2 = case Caps of undefined -> Opts1; _ -> Opts1#{capabilities => Caps} end,
-    Opts3 = case RH of undefined -> Opts2; _ -> Opts2#{reconcile_handler => RH} end,
-    case start_link(1, Opts3) of
+    case start_link(1, Opts) of
         {ok, Pid} -> {actor_ref, Pid, 1, ActorName};
         {error, Reason} -> erlang:error({fari_spawn_failed, ActorName, Reason})
     end.
@@ -711,7 +724,7 @@ fari_retry_state_loop(Attempt, MaxAttempts, BackoffSpec, Retryable, CurMuts, Bod
 %% Decision #306: distinct runtime envelopes ({val, V} vs {failed, Err}).
 %% A normally returned Result::Err(e) arrives as {val, {err, E}} and wins if observed first;
 %% only traps/crashes/cancellations arrive as {failed, _} / DOWN and are skipped for surviving siblings.
-fari_race(Fns, DeadlineMS, _TieBreak, WrapOuterResult) ->
+fari_race(Fns, Ready, DeadlineMS, WrapOuterResult) ->
     Parent = self(),
     ParentPD = fari_capture_pd(),
     Tag = make_ref(),
@@ -727,33 +740,52 @@ fari_race(Fns, DeadlineMS, _TieBreak, WrapOuterResult) ->
         end),
         {Idx, Pid, MRef}
     end, lists:zip(lists:seq(1, length(Fns)), Fns)),
-    fari_race_wait(Tag, Workers, length(Workers), DeadlineAt, WrapOuterResult, none).
+    fari_race_wait(Tag, Workers, Ready, length(Workers), DeadlineAt, WrapOuterResult, none).
 
-fari_race_wait(Tag, Workers, 0, _DeadlineAt, _WrapOuterResult, LastErr) ->
+fari_race_wait(Tag, Workers, _Ready, 0, _DeadlineAt, _WrapOuterResult, LastErr) ->
     fari_retire_workers(Tag, Workers),
     case LastErr of
         {some, {C, R, S}} -> erlang:raise(C, R, S);
         {some, E} -> erlang:error({fari_race_failed, E});
         none -> erlang:error({fari_race_failed, all_failed})
     end;
-fari_race_wait(Tag, Workers, Remaining, DeadlineAt, WrapOuterResult, LastErr) ->
-    RemMS = fari_rem_ms(DeadlineAt),
-    receive
-        {Tag, _Idx, {val, Val}} ->
+fari_race_wait(Tag, Workers, Ready, Remaining, DeadlineAt, WrapOuterResult, _LastErr) ->
+    case fari_next_branch(Tag, Workers, Ready, DeadlineAt) of
+        {_Idx, {ret, {val, Val}}, _Rest} ->
             fari_retire_workers(Tag, Workers),
             case WrapOuterResult of
                 true -> {ok, Val};
                 false -> Val
             end;
-        {Tag, _Idx, {failed, Err}} ->
-            fari_race_wait(Tag, Workers, Remaining - 1, DeadlineAt, WrapOuterResult, {some, Err});
-        {'DOWN', _MRef, process, _Pid, normal} ->
-            fari_race_wait(Tag, Workers, Remaining, DeadlineAt, WrapOuterResult, LastErr);
-        {'DOWN', _MRef, process, _Pid, Reason} ->
-            fari_race_wait(Tag, Workers, Remaining - 1, DeadlineAt, WrapOuterResult, {some, Reason})
-    after RemMS ->
-        fari_retire_workers(Tag, Workers),
-        erlang:error(deadline_exceeded)
+        {_Idx, {ret, {failed, Err}}, Rest} ->
+            fari_race_wait(Tag, Workers, Rest, Remaining - 1, DeadlineAt, WrapOuterResult, {some, Err});
+        {_Idx, {down, Reason}, Rest} ->
+            fari_race_wait(Tag, Workers, Rest, Remaining - 1, DeadlineAt, WrapOuterResult, {some, Reason});
+        timeout ->
+            fari_retire_workers(Tag, Workers),
+            erlang:error(deadline_exceeded)
+    end.
+
+%% Returns the next branch to finish. Branches in Ready never wait for anything outside
+%% the program, so they are taken first and in that order; the rest as they arrive.
+fari_next_branch(Tag, Workers, [Idx | Rest], DeadlineAt) ->
+    {Idx, _Pid, MRef} = lists:keyfind(Idx, 1, Workers),
+    receive
+        {Tag, Idx, Val} -> {Idx, {ret, Val}, Rest};
+        {'DOWN', MRef, process, _, Reason} when Reason =/= normal -> {Idx, {down, Reason}, Rest}
+    after fari_rem_ms(DeadlineAt) ->
+        timeout
+    end;
+fari_next_branch(Tag, Workers, [], DeadlineAt) ->
+    receive
+        {Tag, Idx, Val} -> {Idx, {ret, Val}, []};
+        {'DOWN', MRef, process, _, Reason} when Reason =/= normal ->
+            case lists:keyfind(MRef, 3, Workers) of
+                {Idx, _Pid, MRef} -> {Idx, {down, Reason}, []};
+                false -> fari_next_branch(Tag, Workers, [], DeadlineAt)
+            end
+    after fari_rem_ms(DeadlineAt) ->
+        timeout
     end.
 
 fari_join(Fns, DeadlineMS, AsSeq, WrapResult, ErrVal) ->
@@ -803,7 +835,7 @@ fari_join_wait(Tag, Workers, Acc, Remaining, DeadlineAt, AsSeq, WrapResult, ErrV
         end
     end.
 
-fari_quorum(K, Fns, DeadlineMS, TieBreak, UnwrapBranchResult, WrapResult, ErrVal) ->
+fari_quorum(K, Fns, Ready, DeadlineMS, TieBreak, UnwrapBranchResult, WrapResult, ErrVal) ->
     Parent = self(),
     ParentPD = fari_capture_pd(),
     Tag = make_ref(),
@@ -816,9 +848,9 @@ fari_quorum(K, Fns, DeadlineMS, TieBreak, UnwrapBranchResult, WrapResult, ErrVal
         end),
         {Idx, Pid, MRef}
     end, lists:zip(lists:seq(1, N), Fns)),
-    fari_quorum_wait(Tag, Workers, K, N, [], 0, DeadlineAt, TieBreak, UnwrapBranchResult, WrapResult, ErrVal).
+    fari_quorum_wait(Tag, Workers, Ready, K, N, [], 0, DeadlineAt, TieBreak, UnwrapBranchResult, WrapResult, ErrVal).
 
-fari_quorum_wait(Tag, Workers, K, _N, Answers, _Failed, _DeadlineAt, TieBreak, _UnwrapBr, WrapResult, _ErrVal) when length(Answers) >= K ->
+fari_quorum_wait(Tag, Workers, _Ready, K, _N, Answers, _Failed, _DeadlineAt, TieBreak, _UnwrapBr, WrapResult, _ErrVal) when length(Answers) >= K ->
     fari_retire_workers(Tag, Workers),
     Sorted = case TieBreak of
         branch_order -> lists:sort(fun({I1, _}, {I2, _}) -> I1 =< I2 end, Answers);
@@ -829,31 +861,28 @@ fari_quorum_wait(Tag, Workers, K, _N, Answers, _Failed, _DeadlineAt, TieBreak, _
         true -> {ok, Vals};
         false -> Vals
     end;
-fari_quorum_wait(Tag, Workers, K, N, _Answers, Failed, _DeadlineAt, _TieBreak, _UnwrapBr, WrapResult, ErrVal) when N - Failed < K ->
+fari_quorum_wait(Tag, Workers, _Ready, K, N, _Answers, Failed, _DeadlineAt, _TieBreak, _UnwrapBr, WrapResult, ErrVal) when N - Failed < K ->
     fari_retire_workers(Tag, Workers),
     case WrapResult of
         true -> {err, ErrVal};
         false -> erlang:error(quorum_failed)
     end;
-fari_quorum_wait(Tag, Workers, K, N, Answers, Failed, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal) ->
-    RemMS = fari_rem_ms(DeadlineAt),
-    receive
-        {Tag, _Idx, {err, _}} when UnwrapBr ->
-            fari_quorum_wait(Tag, Workers, K, N, Answers, Failed + 1, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
-        {Tag, Idx, {ok, Val}} when UnwrapBr ->
-            fari_quorum_wait(Tag, Workers, K, N, Answers ++ [{Idx, Val}], Failed, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
-        {Tag, Idx, Val} ->
-            fari_quorum_wait(Tag, Workers, K, N, Answers ++ [{Idx, Val}], Failed, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
-        {'DOWN', _MRef, process, _Pid, normal} ->
-            fari_quorum_wait(Tag, Workers, K, N, Answers, Failed, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
-        {'DOWN', _MRef, process, _Pid, _Err} ->
-            fari_quorum_wait(Tag, Workers, K, N, Answers, Failed + 1, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal)
-    after RemMS ->
-        fari_retire_workers(Tag, Workers),
-        case WrapResult of
-            true -> {err, ErrVal};
-            false -> erlang:error(deadline_exceeded)
-        end
+fari_quorum_wait(Tag, Workers, Ready, K, N, Answers, Failed, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal) ->
+    case fari_next_branch(Tag, Workers, Ready, DeadlineAt) of
+        {_Idx, {ret, {err, _}}, Rest} when UnwrapBr ->
+            fari_quorum_wait(Tag, Workers, Rest, K, N, Answers, Failed + 1, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
+        {Idx, {ret, {ok, Val}}, Rest} when UnwrapBr ->
+            fari_quorum_wait(Tag, Workers, Rest, K, N, Answers ++ [{Idx, Val}], Failed, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
+        {Idx, {ret, Val}, Rest} ->
+            fari_quorum_wait(Tag, Workers, Rest, K, N, Answers ++ [{Idx, Val}], Failed, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
+        {_Idx, {down, _}, Rest} ->
+            fari_quorum_wait(Tag, Workers, Rest, K, N, Answers, Failed + 1, DeadlineAt, TieBreak, UnwrapBr, WrapResult, ErrVal);
+        timeout ->
+            fari_retire_workers(Tag, Workers),
+            case WrapResult of
+                true -> {err, ErrVal};
+                false -> erlang:error(deadline_exceeded)
+            end
     end.
 
 fari_retire_workers(Tag, Workers) ->

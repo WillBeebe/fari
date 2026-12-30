@@ -492,6 +492,8 @@ func normalizeParsedTargetValue(prog *ir.Program, t *ir.Type, raw any) (any, err
 			}
 		}
 		return map[string]any{"kind": "choice", "tag": tag, "fields": fields}, nil
+	case ir.TypeTicket:
+		return map[string]any{"kind": "ticket"}, nil
 	default:
 		return map[string]any{"kind": "other", "v": fmt.Sprint(raw)}, nil
 	}

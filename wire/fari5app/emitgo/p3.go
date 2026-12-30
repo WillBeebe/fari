@@ -544,23 +544,49 @@ func (c *exprCompiler) emitJoinTo(scope *lexScope, target string, e *ir.Expr, ta
 	return false
 }
 
+// emitBranchChans declares name as the channels to receive branch results from,
+// one receive per branch, in the order ir.ReadyBranches gives. Branches that may
+// wait share the last channel and are received as they arrive. It returns the
+// channel each branch sends to.
+func (c *exprCompiler) emitBranchChans(name, msgType string, e *ir.Expr) []string {
+	ready := ir.ReadyBranches(c.em.prog, e)
+	sendTo := make([]string, len(e.Branches))
+	fmt.Fprintf(c.out, "\t%s := make([]chan %s, %d)\n", name, msgType, len(e.Branches))
+	for pos, i := range ready {
+		sendTo[i] = fmt.Sprintf("%s[%d]", name, pos)
+		fmt.Fprintf(c.out, "\t%s = make(chan %s, 1)\n", sendTo[i], msgType)
+	}
+	if rest := len(e.Branches) - len(ready); rest > 0 {
+		shared := fmt.Sprintf("%s[%d]", name, len(ready))
+		fmt.Fprintf(c.out, "\t%s = make(chan %s, %d)\n\tfor i := %d; i < %d; i++ { %s[i] = %s }\n",
+			shared, msgType, rest, len(ready)+1, len(e.Branches), name, shared)
+		for i := range sendTo {
+			if sendTo[i] == "" {
+				sendTo[i] = shared
+			}
+		}
+	}
+	return sendTo
+}
+
 func (c *exprCompiler) emitRaceTo(scope *lexScope, target string, e *ir.Expr, targetType *ir.Type) bool {
 	f5ctx := c.em.useImport("f5ctx", "context")
 	f5sync := c.em.useImport("f5sync", "sync")
 	goT := c.em.goType(targetType)
 	id := c.em.allocID()
-	fmt.Fprintf(c.out, "{\n\trctx, rcancel := %s.WithCancel(f5rt.ctx)\n\tdefer rcancel()\n\ttype _rMsg_%d struct { val %s; err error }\n\trCh := make(chan _rMsg_%d, %d)\n\tvar rwg %s.WaitGroup\n",
-		f5ctx, id, goT, id, len(e.Branches), f5sync)
-	for _, br := range e.Branches {
-		fmt.Fprintf(c.out, "\trwg.Add(1)\n\tgo func() {\n\t\tdefer rwg.Done()\n\t\tdefer func() { if r := recover(); r != nil { if te, ok := r.(F5TrapError); ok { rCh <- _rMsg_%d{err: te}; return }; rCh <- _rMsg_%d{err: F5TrapError{Code: %q, Message: \"race panic\"}} } }()\n",
-			id, id, string(ir.ErrEffect))
+	fmt.Fprintf(c.out, "{\n\trctx, rcancel := %s.WithCancel(f5rt.ctx)\n\tdefer rcancel()\n\ttype _rMsg_%d struct { val %s; err error }\n\tvar rwg %s.WaitGroup\n",
+		f5ctx, id, goT, f5sync)
+	sendTo := c.emitBranchChans("rCh", fmt.Sprintf("_rMsg_%d", id), e)
+	for i, br := range e.Branches {
+		fmt.Fprintf(c.out, "\trwg.Add(1)\n\tgo func() {\n\t\tdefer rwg.Done()\n\t\tdefer func() { if r := recover(); r != nil { if te, ok := r.(F5TrapError); ok { %s <- _rMsg_%d{err: te}; return }; %s <- _rMsg_%d{err: F5TrapError{Code: %q, Message: \"race panic\"}} } }()\n",
+			sendTo[i], id, sendTo[i], id, string(ir.ErrEffect))
 		fmt.Fprintf(c.out, "\t\tf5rt := f5rt.CloneContext(rctx)\n\t\t_ = f5rt\n\t\tvar out %s\n", goT)
 		_ = c.emitExprTo(newLexScope(scope), "out", br.Expr, targetType)
-		fmt.Fprintf(c.out, "\t\trCh <- _rMsg_%d{val: out}\n\t}()\n", id)
+		fmt.Fprintf(c.out, "\t\t%s <- _rMsg_%d{val: out}\n\t}()\n", sendTo[i], id)
 	}
-	fmt.Fprintf(c.out, "\twon := false\n\tvar firstErr error\n\tfor i := 0; i < %d; i++ {\n\t\tm := <-rCh\n\t\tif m.err == nil && !won { %s = m.val; won = true; rcancel(); break } else if firstErr == nil { firstErr = m.err }\n\t}\n",
-		len(e.Branches), target)
-	c.out.WriteString("\trcancel()\n\trwg.Wait()\n\tif !won { if te, ok := firstErr.(F5TrapError); ok { panic(te) }; panic(F5TrapError{Code: \"F5-EFFECT\", Message: \"all race branches failed\"}) }\n}\n")
+	fmt.Fprintf(c.out, "\twon := false\n\tvar lastErr error\n\tfor _, ch := range rCh {\n\t\tm := <-ch\n\t\tif m.err == nil { %s = m.val; won = true; rcancel(); break }\n\t\tlastErr = m.err\n\t}\n",
+		target)
+	c.out.WriteString("\trcancel()\n\trwg.Wait()\n\tif !won { if te, ok := lastErr.(F5TrapError); ok { panic(te) }; panic(F5TrapError{Code: \"F5-EFFECT\", Message: \"all race branches failed\"}) }\n}\n")
 	return false
 }
 
@@ -576,29 +602,31 @@ func (c *exprCompiler) emitQuorumTo(scope *lexScope, target string, e *ir.Expr, 
 	elemT := seqT.Elem
 	elemGo := c.em.goType(elemT)
 	id := c.em.allocID()
-	fmt.Fprintf(c.out, "{\n\tqctx, qcancel := %s.WithCancel(f5rt.ctx)\n\tdefer qcancel()\n\ttype _qMsg_%d struct { idx int; val %s; err error }\n\tqCh := make(chan _qMsg_%d, %d)\n\tvar qwg %s.WaitGroup\n",
-		f5ctx, id, elemGo, id, len(e.Branches), f5sync)
+	fmt.Fprintf(c.out, "{\n\tqctx, qcancel := %s.WithCancel(f5rt.ctx)\n\tdefer qcancel()\n\ttype _qMsg_%d struct { idx int; val %s; err error }\n\tvar qwg %s.WaitGroup\n",
+		f5ctx, id, elemGo, f5sync)
+	sendTo := c.emitBranchChans("qCh", fmt.Sprintf("_qMsg_%d", id), e)
 	for i, br := range e.Branches {
-		fmt.Fprintf(c.out, "\tqwg.Add(1)\n\tgo func() {\n\t\tdefer qwg.Done()\n\t\tdefer func() { if r := recover(); r != nil { if te, ok := r.(F5TrapError); ok { qCh <- _qMsg_%d{idx: %d, err: te}; return }; qCh <- _qMsg_%d{idx: %d, err: F5TrapError{Code: %q, Message: \"quorum panic\"}} } }()\n",
-			id, i, id, i, string(ir.ErrEffect))
+		fmt.Fprintf(c.out, "\tqwg.Add(1)\n\tgo func() {\n\t\tdefer qwg.Done()\n\t\tdefer func() { if r := recover(); r != nil { if te, ok := r.(F5TrapError); ok { %s <- _qMsg_%d{idx: %d, err: te}; return }; %s <- _qMsg_%d{idx: %d, err: F5TrapError{Code: %q, Message: \"quorum panic\"}} } }()\n",
+			sendTo[i], id, i, sendTo[i], id, i, string(ir.ErrEffect))
 		fmt.Fprintf(c.out, "\t\tf5rt := f5rt.CloneContext(qctx)\n\t\t_ = f5rt\n\t\tvar out %s\n", elemGo)
 		_ = c.emitExprTo(newLexScope(scope), "out", br.Expr, elemT)
-		fmt.Fprintf(c.out, "\t\tqCh <- _qMsg_%d{idx: %d, val: out}\n\t}()\n", id, i)
+		fmt.Fprintf(c.out, "\t\t%s <- _qMsg_%d{idx: %d, val: out}\n\t}()\n", sendTo[i], id, i)
 	}
-	fmt.Fprintf(c.out, "\tcollected := make([]_qMsg_%d, 0, %d)\n\tfor i := 0; i < %d; i++ {\n\t\tm := <-qCh\n\t\tif m.err == nil {\n\t\t\tcollected = append(collected, m)\n\t\t\tif uint64(len(collected)) >= %d { qcancel(); break }\n\t\t}\n\t}\n\tqcancel()\n\tqwg.Wait()\n",
-		id, len(e.Branches), len(e.Branches), e.Quorum)
+	fmt.Fprintf(c.out, "\tcollected := make([]_qMsg_%d, 0, %d)\n\tfor _, ch := range qCh {\n\t\tm := <-ch\n\t\tif m.err == nil {\n\t\t\tcollected = append(collected, m)\n\t\t\tif uint64(len(collected)) >= %d { qcancel(); break }\n\t\t}\n\t}\n\tqcancel()\n\tqwg.Wait()\n",
+		id, len(e.Branches), e.Quorum)
 	if e.TieBreak == "branch_order" {
 		f5sort := c.em.useImport("f5sort", "sort")
 		fmt.Fprintf(c.out, "\t%s.SliceStable(collected, func(i, j int) bool { return collected[i].idx < collected[j].idx })\n", f5sort)
 	}
 	fmt.Fprintf(c.out, "\tans := make([]%s, len(collected))\n\tfor i, cm := range collected { ans[i] = cm.val }\n", elemGo)
 	fmt.Fprintf(c.out, "\tif uint64(len(ans)) < %d {\n", e.Quorum)
+	failure := ir.QuorumFailure(e)
 	if isRes {
-		fmt.Fprintf(c.out, "\t\t%s = F5Result[%s, %s]{Ok: false, Err: %s}\n", target, c.em.goType(seqT), c.em.goType(rtOut.Err), c.em.defaultErrExpr(rtOut.Err, "quorum not reached"))
+		fmt.Fprintf(c.out, "\t\t%s = F5Result[%s, %s]{Ok: false, Err: %s}\n", target, c.em.goType(seqT), c.em.goType(rtOut.Err), c.em.defaultErrExpr(rtOut.Err, "E-QUORUM-FAILED: "+failure))
 		c.out.WriteString("\t} else {\n")
 		fmt.Fprintf(c.out, "\t\t%s = F5Result[%s, %s]{Ok: true, Val: ans}\n\t}\n}\n", target, c.em.goType(seqT), c.em.goType(rtOut.Err))
 	} else {
-		fmt.Fprintf(c.out, "\t\tpanic(F5TrapError{Code: %q, Message: \"quorum not reached\"})\n\t}\n\t%s = ans\n}\n", string(ir.ErrBound), target)
+		fmt.Fprintf(c.out, "\t\tpanic(F5TrapError{Code: %q, Message: %q})\n\t}\n\t%s = ans\n}\n", string(ir.ErrEffect), "E-QUORUM-FAILED: "+failure, target)
 	}
 	return false
 }

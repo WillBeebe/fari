@@ -479,11 +479,11 @@ func (ev *evalSession) evalQuorumExpr(env *envFrame, e *ir.Expr) (Value, error) 
 	}
 
 	if uint64(len(collected)) < e.Quorum {
-		msg := fmt.Sprintf("quorum K=%d/%d failed (got %d successes, %d failures: %v)", e.Quorum, len(e.Branches), len(collected), len(failures), failures)
+		msg := ir.QuorumFailure(e)
 		if isResult {
 			return ResultErr(makeErrorValue(ev.prog, outRT.Err, ErrQuorumFailed, msg)), nil
 		}
-		return Value{}, newErr(ErrQuorumFailed, e.Span, "%s", msg)
+		return Value{}, newErr(ErrQuorumFailed, e.Span, "%s (got %d successes, %d failures: %v)", msg, len(collected), len(failures), failures)
 	}
 
 	seqVal := Value{Kind: ValSeq, Cap: capLim, Elems: collected}

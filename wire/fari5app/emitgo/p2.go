@@ -103,6 +103,9 @@ type F5RecordedEvent struct {
 	Err         string ` + "`json:\"err,omitempty\"`" + `
 }
 
+// F5EffectHost performs effects. Each request names the capability it needs. A host
+// that also has a method HasCapability(name string) bool is asked before a request
+// or ticket is recorded, so an effect it does not allow never starts.
 type F5EffectHost interface {
 	CallEffect(ctx ` + f5ctx + `.Context, req F5EffectRequest) (F5EffectResponse, error)
 	ReconcileEffect(ctx ` + f5ctx + `.Context, req F5EffectRequest) (F5EffectResponse, error)
@@ -589,12 +592,28 @@ func (rt *f5Runtime) hasMatchingOutcomeLocked(feed map[string][]F5RecordedEvent,
 	return false
 }
 
+// authorizeEffect refuses an effect the host may not perform. Replay and supplied
+// observations never reach a host, so they need none.
+func (rt *f5Runtime) authorizeEffect(spec F5EffectSpec) error {
+	if spec.Capability == "" { return nil }
+	rt.shared.mu.Lock()
+	replayed := rt.shared.replayMode || rt.shared.inStep && rt.shared.hasStepObs
+	rt.shared.mu.Unlock()
+	if replayed { return nil }
+	if rt.host != nil {
+		lister, ok := rt.host.(interface{ HasCapability(name string) bool })
+		if !ok || lister.HasCapability(spec.Capability) { return nil }
+	}
+	return ` + f5fmt + `.Errorf("E-EFFECT-UNAUTH: effect %s requires host capability %q", spec.Name, spec.Capability)
+}
+
 func (rt *f5Runtime) reserveTicketEffect(spec F5EffectSpec, reqVal any, contID string, capRaw []byte, cancelFn func()) (string, string, []byte, error) {
 	reqRaw, err := ` + f5json + `.Marshal(reqVal)
 	if err != nil { return "", "", nil, err }
 	if spec.MaxRequestBytes > 0 && uint64(len(reqRaw)) > spec.MaxRequestBytes {
 		return "", "", nil, ` + f5fmt + `.Errorf("effect %s request %d bytes exceeds max %d", spec.Name, len(reqRaw), spec.MaxRequestBytes)
 	}
+	if err := rt.authorizeEffect(spec); err != nil { return "", "", nil, err }
 	rt.shared.mu.Lock()
 	defer rt.shared.mu.Unlock()
 	if rt.shared.hasCallBudget {
@@ -839,6 +858,7 @@ func (rt *f5Runtime) performEffectDiscarded(ctx ` + f5ctx + `.Context, spec F5Ef
 	if spec.MaxRequestBytes > 0 && uint64(len(reqRaw)) > spec.MaxRequestBytes {
 		return ` + f5fmt + `.Errorf("effect %s request %d bytes exceeds max %d", spec.Name, len(reqRaw), spec.MaxRequestBytes)
 	}
+	if err := rt.authorizeEffect(spec); err != nil { return err }
 	rt.shared.mu.Lock()
 	if rt.shared.inStep {
 		if !rt.shared.replayMode && rt.shared.hasStepObs && rt.hasMatchingOutcomeLocked(rt.shared.stepObsFeed, spec.Name, "", "") {
@@ -905,6 +925,7 @@ func (rt *f5Runtime) performEffect(ctx ` + f5ctx + `.Context, spec F5EffectSpec,
 	if spec.MaxRequestBytes > 0 && uint64(len(reqRaw)) > spec.MaxRequestBytes {
 		return "", ` + f5fmt + `.Errorf("effect %s request %d bytes exceeds max %d", spec.Name, len(reqRaw), spec.MaxRequestBytes)
 	}
+	if err := rt.authorizeEffect(spec); err != nil { return "", err }
 	return rt.performEffectReserved(ctx, spec, "", "", reqRaw, outDst, overrideTimeoutMS, contID, false, false)
 }
 
