@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,13 +89,13 @@ func RunDifferentialCall(prog *ir.Program, fnName string, args []eval.Value, opt
 		var out TargetOutcome
 		switch tg {
 		case TargetGo:
-			out = runGoSingleCall(prog, fn, args, timeout)
+			out = runGoSingleCall(prog, fn, args, optCaps(opts), timeout)
 		case TargetPython:
 			out = runPythonSingleCall(prog, fn, args, optPyBin(opts), timeout)
 		case TargetJS:
 			out = runJSSingleCall(prog, fn, args, optJSBin(opts), timeout)
 		case TargetOTP:
-			out = runOTPSingleCall(prog, fn, args, optErlBin(opts), optErlcBin(opts), timeout)
+			out = runOTPSingleCall(prog, fn, args, optCaps(opts), optErlBin(opts), optErlcBin(opts), timeout)
 		default:
 			out = unsupportedTargetOutcome(tg, fmt.Sprintf("unsupported target %q (supported: eval, go, python, js, otp)", tg))
 		}
@@ -201,13 +203,13 @@ func RunDifferentialBatch(prog *ir.Program, cases []BatchCallCase, opts *RunOpti
 	for _, tg := range nonEval {
 		switch tg {
 		case TargetGo:
-			perTarget[tg] = runGoBatch(prog, cases, timeout)
+			perTarget[tg] = runGoBatch(prog, cases, optCaps(opts), timeout)
 		case TargetPython:
 			perTarget[tg] = runPythonBatch(prog, cases, optPyBin(opts), timeout)
 		case TargetJS:
 			perTarget[tg] = runJSBatch(prog, cases, optJSBin(opts), timeout)
 		case TargetOTP:
-			perTarget[tg] = runOTPBatch(prog, cases, optErlBin(opts), optErlcBin(opts), timeout)
+			perTarget[tg] = runOTPBatch(prog, cases, optCaps(opts), optErlBin(opts), optErlcBin(opts), timeout)
 		default:
 			u := unsupportedTargetOutcome(tg, fmt.Sprintf("unsupported target %q (supported: eval, go, python, js, otp)", tg))
 			perTarget[tg] = repeatOutcome(u, len(cases))
@@ -413,7 +415,7 @@ func classifyEmitError(tg TargetKind, err error) TargetOutcome {
 
 // --- Go single & batch execution ---
 
-func runGoSingleCall(prog *ir.Program, fn *ir.FuncDecl, args []eval.Value, timeout time.Duration) TargetOutcome {
+func runGoSingleCall(prog *ir.Program, fn *ir.FuncDecl, args []eval.Value, granted map[string]bool, timeout time.Duration) TargetOutcome {
 	emitProg := stripP7Specs(prog)
 	if out, ok := checkTargetAdmission(emitProg, TargetGo); !ok {
 		return out
@@ -424,10 +426,10 @@ func runGoSingleCall(prog *ir.Program, fn *ir.FuncDecl, args []eval.Value, timeo
 	if err != nil {
 		return classifyEmitError(TargetGo, err)
 	}
-	return ExecuteGoCall(emitProg, gOut.Code, pkg, fn, args, timeout)
+	return executeGoBatch(emitProg, gOut.Code, pkg, oneCall(fn, args), granted, timeout)[0]
 }
 
-func runGoBatch(prog *ir.Program, cases []BatchCallCase, timeout time.Duration) []TargetOutcome {
+func runGoBatch(prog *ir.Program, cases []BatchCallCase, granted map[string]bool, timeout time.Duration) []TargetOutcome {
 	emitProg := stripP7Specs(prog)
 	if out, ok := checkTargetAdmission(emitProg, TargetGo); !ok {
 		return repeatOutcome(out, len(cases))
@@ -438,14 +440,14 @@ func runGoBatch(prog *ir.Program, cases []BatchCallCase, timeout time.Duration) 
 	if err != nil {
 		return repeatOutcome(classifyEmitError(TargetGo, err), len(cases))
 	}
-	return ExecuteGoBatch(emitProg, gOut.Code, pkg, cases, timeout)
+	return executeGoBatch(emitProg, gOut.Code, pkg, cases, granted, timeout)
 }
 
 // ExecuteGoCall compiles generated Go package source `goCode` in an isolated temp module,
 // calls fn(args...), and returns a canonical TargetOutcome. Exported so offline mutation
 // tests can pass mutated Go source directly into the differential harness.
 func ExecuteGoCall(prog *ir.Program, goCode []byte, pkg string, fn *ir.FuncDecl, args []eval.Value, timeout time.Duration) TargetOutcome {
-	outs := ExecuteGoBatch(prog, goCode, pkg, []BatchCallCase{{Name: fn.Name, FnName: fn.Name, Args: args, Span: fn.Span}}, timeout)
+	outs := ExecuteGoBatch(prog, goCode, pkg, oneCall(fn, args), timeout)
 	if len(outs) == 0 {
 		return infraErrorOutcome(TargetGo, 1, "no Go batch outcome returned")
 	}
@@ -455,6 +457,16 @@ func ExecuteGoCall(prog *ir.Program, goCode []byte, pkg string, fn *ir.FuncDecl,
 // ExecuteGoBatch compiles generated Go package source `goCode` once in an isolated temp module
 // and executes all cases in deterministic order.
 func ExecuteGoBatch(prog *ir.Program, goCode []byte, pkg string, cases []BatchCallCase, timeout time.Duration) []TargetOutcome {
+	return executeGoBatch(prog, goCode, pkg, cases, nil, timeout)
+}
+
+func oneCall(fn *ir.FuncDecl, args []eval.Value) []BatchCallCase {
+	return []BatchCallCase{{Name: fn.Name, FnName: fn.Name, Args: args, Span: fn.Span}}
+}
+
+// executeGoBatch runs functions that reach a host with one that grants exactly the
+// granted capabilities and, like an evaluator without a stub, performs nothing.
+func executeGoBatch(prog *ir.Program, goCode []byte, pkg string, cases []BatchCallCase, granted map[string]bool, timeout time.Duration) []TargetOutcome {
 	if len(cases) == 0 {
 		return nil
 	}
@@ -480,8 +492,19 @@ func ExecuteGoBatch(prog *ir.Program, goCode []byte, pkg string, cases []BatchCa
 	}
 
 	var drv strings.Builder
-	fmt.Fprintf(&drv, "package %s\n\nimport (\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"math\"\n\t\"reflect\"\n\t\"strings\"\n\t\"testing\"\n)\n\n", pkg)
+	hosted := func(name string) bool {
+		return len(granted) > 0 && bytes.Contains(goCode, []byte("\nfunc "+name+"WithHost(host F5EffectHost"))
+	}
+	needsHost := slices.ContainsFunc(cases, func(tc BatchCallCase) bool { return hosted(emitgo.ExportedIdent(tc.FnName)) })
+	hostImport := ""
+	if needsHost {
+		hostImport = "\t\"context\"\n"
+	}
+	fmt.Fprintf(&drv, "package %s\n\nimport (\n%s\t\"encoding/json\"\n\t\"fmt\"\n\t\"math\"\n\t\"reflect\"\n\t\"strings\"\n\t\"testing\"\n)\n\n", pkg, hostImport)
 	drv.WriteString(goSafeJSONHelper)
+	if needsHost {
+		fmt.Fprintf(&drv, goGrantingHost, granted)
+	}
 	drv.WriteString("\nfunc TestDiffBatch(t *testing.T) {\n")
 	for idx, tc := range cases {
 		fn := prog.LookupFunc(tc.FnName)
@@ -506,6 +529,10 @@ func ExecuteGoBatch(prog *ir.Program, goCode []byte, pkg string, cases []BatchCa
 		fmt.Fprintf(&drv, "\tfunc() {\n")
 		if fn.Export {
 			callName := "Try" + emitgo.ExportedIdent(fn.Name)
+			if name := emitgo.ExportedIdent(fn.Name); hosted(name) {
+				callName = name + "WithHost"
+				argExprs = slices.Insert(argExprs, 0, "F5EffectHost(f5HarnessHost{})")
+			}
 			fmt.Fprintf(&drv, "\t\tv, err := %s(%s)\n", callName, strings.Join(argExprs, ", "))
 		} else {
 			retGo := goTypeExpr(prog, fn.Return)
@@ -755,7 +782,7 @@ func ExecuteJSBatch(prog *ir.Program, jsCode []byte, cases []BatchCallCase, gjsB
 
 // --- OTP (erlc + erl) single & batch execution ---
 
-func runOTPSingleCall(prog *ir.Program, fn *ir.FuncDecl, args []eval.Value, erlBin, erlcBin string, timeout time.Duration) TargetOutcome {
+func runOTPSingleCall(prog *ir.Program, fn *ir.FuncDecl, args []eval.Value, granted map[string]bool, erlBin, erlcBin string, timeout time.Duration) TargetOutcome {
 	emitProg := stripP7Specs(prog)
 	if out, ok := checkTargetAdmission(emitProg, TargetOTP); !ok {
 		return out
@@ -765,10 +792,10 @@ func runOTPSingleCall(prog *ir.Program, fn *ir.FuncDecl, args []eval.Value, erlB
 	if err != nil {
 		return classifyEmitError(TargetOTP, err)
 	}
-	return ExecuteOTPCall(emitProg, oOut.Erlang, mod, fn, args, erlBin, erlcBin, timeout)
+	return executeOTPBatch(emitProg, oOut.Erlang, mod, oneCall(fn, args), granted, erlBin, erlcBin, timeout)[0]
 }
 
-func runOTPBatch(prog *ir.Program, cases []BatchCallCase, erlBin, erlcBin string, timeout time.Duration) []TargetOutcome {
+func runOTPBatch(prog *ir.Program, cases []BatchCallCase, granted map[string]bool, erlBin, erlcBin string, timeout time.Duration) []TargetOutcome {
 	emitProg := stripP7Specs(prog)
 	if out, ok := checkTargetAdmission(emitProg, TargetOTP); !ok {
 		return repeatOutcome(out, len(cases))
@@ -778,13 +805,13 @@ func runOTPBatch(prog *ir.Program, cases []BatchCallCase, erlBin, erlcBin string
 	if err != nil {
 		return repeatOutcome(classifyEmitError(TargetOTP, err), len(cases))
 	}
-	return ExecuteOTPBatch(emitProg, oOut.Erlang, mod, cases, erlBin, erlcBin, timeout)
+	return executeOTPBatch(emitProg, oOut.Erlang, mod, cases, granted, erlBin, erlcBin, timeout)
 }
 
 // ExecuteOTPCall compiles generated Erlang source `erlCode` with `erlc` and runs fn(args...)
 // in an isolated offline BEAM node (`erl -noshell`), emitting canonical JSON for parity checks.
 func ExecuteOTPCall(prog *ir.Program, erlCode []byte, mod string, fn *ir.FuncDecl, args []eval.Value, erlBin, erlcBin string, timeout time.Duration) TargetOutcome {
-	outs := ExecuteOTPBatch(prog, erlCode, mod, []BatchCallCase{{Name: fn.Name, FnName: fn.Name, Args: args, Span: fn.Span}}, erlBin, erlcBin, timeout)
+	outs := ExecuteOTPBatch(prog, erlCode, mod, oneCall(fn, args), erlBin, erlcBin, timeout)
 	if len(outs) == 0 {
 		return infraErrorOutcome(TargetOTP, 1, "no OTP batch outcome returned")
 	}
@@ -794,6 +821,10 @@ func ExecuteOTPCall(prog *ir.Program, erlCode []byte, mod string, fn *ir.FuncDec
 // ExecuteOTPBatch compiles generated Erlang source `erlCode` once with `erlc` and executes
 // all cases in deterministic order inside a single offline BEAM invocation.
 func ExecuteOTPBatch(prog *ir.Program, erlCode []byte, mod string, cases []BatchCallCase, erlBin, erlcBin string, timeout time.Duration) []TargetOutcome {
+	return executeOTPBatch(prog, erlCode, mod, cases, nil, erlBin, erlcBin, timeout)
+}
+
+func executeOTPBatch(prog *ir.Program, erlCode []byte, mod string, cases []BatchCallCase, granted map[string]bool, erlBin, erlcBin string, timeout time.Duration) []TargetOutcome {
 	if len(cases) == 0 {
 		return nil
 	}
@@ -818,7 +849,7 @@ func ExecuteOTPBatch(prog *ir.Program, erlCode []byte, mod string, cases []Batch
 		return repeatOutcome(infraErrorOutcome(TargetOTP, 1, err.Error()), len(cases))
 	}
 
-	drvSrc, encErr := buildBatchErlCallScript(mod, drvMod, prog, cases)
+	drvSrc, encErr := buildBatchErlCallScript(mod, drvMod, prog, cases, granted)
 	if encErr != nil {
 		if isUnsupportedEncodingErr(encErr) {
 			return repeatOutcome(unsupportedTargetOutcome(TargetOTP, encErr.Error()), len(cases))

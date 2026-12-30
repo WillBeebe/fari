@@ -366,7 +366,7 @@ start_link(Epoch, Capacity, Counter) when is_integer(Capacity) ->
 start_link(Epoch, Opts, Counter) when is_integer(Epoch), Epoch >= 0, Epoch =< 18446744073709551615, is_map(Opts) ->
     TargetActor = maps:get(actor, Opts, maps:get(actor, default_actor_opts(), undefined)),
     BaseOpts = actor_default_opts(TargetActor),
-    Merged = maps:merge(BaseOpts, Opts),
+    Merged = fari_inherit_host(maps:merge(BaseOpts, Opts)),
     Cap = maps:get(mailbox_limit, Merged, maps:get(capacity, Merged, 64)),
     ReqMaxPending = maps:get(max_pending_tickets, Merged, 0),
     case {is_integer(Cap) andalso Cap >= 1 andalso Cap =< 65536, is_integer(ReqMaxPending) andalso ReqMaxPending >= 0} of
@@ -393,18 +393,18 @@ start_supervisor(Epoch) ->
 start_supervisor(Epoch, CapacityOrOpts) when is_integer(CapacityOrOpts) ->
     start_supervisor(Epoch, #{capacity => CapacityOrOpts, mailbox_limit => CapacityOrOpts});
 start_supervisor(Epoch, Opts) when is_integer(Epoch), Epoch >= 0, is_map(Opts) ->
-    Merged = maps:merge(default_actor_opts(), Opts),
+    Merged = fari_inherit_host(maps:merge(default_actor_opts(), Opts)),
     supervisor:start_link(?MODULE, {tree, Epoch, Merged}).
 
 start_supervisor(SupName, Epoch, Opts) when is_atom(SupName), is_integer(Epoch), Epoch >= 0, is_map(Opts) ->
     SupMod = list_to_atom(atom_to_list(?MODULE) ++ "_sup"),
     case code:ensure_loaded(SupMod) of
         {module, SupMod} ->
-            SupMod:start_link(SupName, Epoch, Opts);
+            SupMod:start_link(SupName, Epoch, fari_inherit_host(Opts));
         _ ->
             case lists:member(SupName, supervisors()) of
                 true ->
-                    Merged = maps:merge(maps:merge(default_actor_opts(), supervisor_default_opts(SupName)), Opts),
+                    Merged = fari_inherit_host(maps:merge(maps:merge(default_actor_opts(), supervisor_default_opts(SupName)), Opts)),
                     supervisor:start_link(?MODULE, {tree, Epoch, Merged});
                 false ->
                     {error, {unknown_supervisor, SupName}}

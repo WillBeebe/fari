@@ -737,9 +737,41 @@ func emitAppJsonRuntimeHelpers(f5json, f5bytes, f5sort, f5io, f5fmt, f5math, f5s
 	return err == nil && !` + f5math + `.IsNaN(fv) && !` + f5math + `.IsInf(fv, 0)
 }
 
+// f5AppJsonUnpairedSurrogate reports whether raw escapes half of a UTF-16 pair. No Unicode
+// text can hold one, and encoding/json would silently replace it.
+func f5AppJsonUnpairedSurrogate(raw []byte) bool {
+	unit := func(i int) uint64 {
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+			return 0
+		}
+		v, _ := ` + f5strconv + `.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		return v
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		switch u := unit(i); {
+		case u >= 0xD800 && u <= 0xDBFF:
+			if lo := unit(i + 6); lo < 0xDC00 || lo > 0xDFFF {
+				return true
+			}
+			i += 11
+		case u >= 0xDC00 && u <= 0xDFFF:
+			return true
+		default:
+			i++
+		}
+	}
+	return false
+}
+
 func f5AppJsonParseStrict(raw []byte) (F5JsonValue, error) {
 	if !` + f5utf8 + `.Valid(raw) {
 		return F5JsonValue{}, ` + f5fmt + `.Errorf("JSON input is not valid UTF-8")
+	}
+	if f5AppJsonUnpairedSurrogate(raw) {
+		return F5JsonValue{}, ` + f5fmt + `.Errorf("JSON input escapes an unpaired surrogate")
 	}
 	dec := ` + f5json + `.NewDecoder(` + f5bytes + `.NewReader(raw))
 	dec.UseNumber()
