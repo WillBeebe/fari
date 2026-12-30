@@ -379,30 +379,20 @@ func f5UInt64ToFixed(v uint64, scale, prec uint8) (F5Fixed, error) {
 }
 
 func f5FixedToFloat64(v int64, scale uint8) float64 {
-	return float64(v) / ` + f5math + `.Pow10(int(scale))
+	f, _ := new(` + f5big + `.Rat).SetFrac(` + f5big + `.NewInt(v), f5Pow10Big(scale)).Float64()
+	return f
 }
 
 func f5Float64ToFixed(v float64, scale, prec uint8, rnd string) (F5Fixed, error) {
 	if ` + f5math + `.IsNaN(v) || ` + f5math + `.IsInf(v, 0) {
 		return 0, ` + f5fmt + `.Errorf("non-finite float to fixed")
 	}
-	scaled := v * ` + f5math + `.Pow10(int(scale))
-	var r float64
-	switch rnd {
-	case "half_even": r = ` + f5math + `.RoundToEven(scaled)
-	case "half_up": r = ` + f5math + `.Round(scaled)
-	case "floor": r = ` + f5math + `.Floor(scaled)
-	case "ceil": r = ` + f5math + `.Ceil(scaled)
-	default: r = ` + f5math + `.Trunc(scaled)
-	}
-	if r < float64(` + f5math + `.MinInt64) || r >= 9223372036854775808.0 {
-		return 0, ` + f5fmt + `.Errorf("float to fixed overflow")
-	}
-	iv := int64(r)
-	if !f5FixedFitsPrecision(iv, prec) {
-		return 0, ` + f5fmt + `.Errorf("float to fixed overflow")
-	}
-	return F5Fixed(iv), nil
+	exact := new(` + f5big + `.Rat).SetFloat64(v)
+	res, err := f5DivRoundBig(new(` + f5big + `.Int).Mul(exact.Num(), f5Pow10Big(scale)), exact.Denom(), rnd)
+	if err != nil { return 0, err }
+	minB, maxB := f5FixedBounds(prec)
+	if res.Cmp(minB) < 0 || res.Cmp(maxB) > 0 { return 0, ` + f5fmt + `.Errorf("float to fixed overflow") }
+	return F5Fixed(res.Int64()), nil
 }
 
 func absInt64(x int64) uint64 {

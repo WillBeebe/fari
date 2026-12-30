@@ -1021,7 +1021,8 @@ func (c *exprCompiler) emitBinaryTo(scope *lexScope, target string, e *ir.Expr, 
 			case ir.OpSub:
 				opExpr = fmt.Sprintf("(%s - %s)", lv, rv)
 			case ir.OpMul:
-				opExpr = fmt.Sprintf("(%s * %s)", lv, rv)
+				// The conversion rounds here. Without it Go may fuse the product into a later sum.
+				opExpr = fmt.Sprintf("float64(%s * %s)", lv, rv)
 			case ir.OpDiv:
 				c.em.useHelper("trap")
 				fmt.Fprintf(c.out, "if %s == 0 { panic(F5TrapError{Code: %q, Message: \"division by zero\"}) }\n", rv, string(ir.ErrBound))

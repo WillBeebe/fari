@@ -496,3 +496,75 @@ end
 		}
 	}
 }
+
+func TestFloatJSONTextAgrees(t *testing.T) {
+	var cases []agreementCase
+	for _, c := range []struct {
+		x    float64
+		text string
+	}{
+		{0, "0"}, {math.Copysign(0, -1), "-0"}, {1, "1"}, {-1.5, "-1.5"}, {999999.5, "999999.5"},
+		{1e6, "1e+06"}, {-1234567.5, "-1.2345675e+06"}, {1e16, "1e+16"}, {123456789012345680, "1.2345678901234568e+17"}, {1e21, "1e+21"},
+		{0.0001, "0.0001"}, {0.00001, "1e-05"}, {-1.05e-7, "-1.05e-07"}, {5e-324, "5e-324"}, {math.MaxFloat64, "1.7976931348623157e+308"},
+	} {
+		arg := []eval.Value{eval.Float64Val(c.x, ir.DefaultFloat64Policy())}
+		cases = append(cases, agreementCase{"plain", arg, `"v":"` + c.text + `"`}, agreementCase{"nested", arg, `[` + c.text + `,1000000]`},
+			agreementCase{"literal", arg, `[` + c.text + `,1000000]`})
+	}
+	checkAgreement(t, `
+export pure fn plain(a: Float64) -> Result<Utf8<0, 64>, Unit>
+  json_encode(a)
+end
+export pure fn nested(a: Float64) -> Result<Utf8<0, 64>, Unit>
+  json_encode(Some((a, 1000000i32)))
+end
+export pure fn literal(a: Float64) -> Result<Utf8<0, 64>, Unit>
+  json_encode(json_array[json_number(a), json_number(1000000i32)])
+end
+`, []TargetKind{TargetEval, TargetGo, TargetPython, TargetJS}, cases)
+}
+
+// Go may fuse a product into the sum that follows it, which skips a rounding.
+func TestFloatProductsRoundBeforeTheyAreAdded(t *testing.T) {
+	f := func(x float64) eval.Value { return eval.Float64Val(x, ir.DefaultFloat64Policy()) }
+	checkAgreement(t, `
+export pure fn minus(x: Float64) -> Float64
+  x * x - x * x
+end
+export pure fn plus(x: Float64, y: Float64) -> Float64
+  let square: Float64 = x * x
+  y + square
+end
+`, []TargetKind{TargetEval, TargetGo, TargetPython, TargetJS}, []agreementCase{
+		{"minus", []eval.Value{f(0.2)}, `"v":"0"`},
+		{"minus", []eval.Value{f(1.1)}, `"v":"0"`},
+		{"plus", []eval.Value{f(0.1), f(-0.010000000000000002)}, `"v":"0"`},
+	})
+}
+
+func TestFixedAndFloatConvertExactly(t *testing.T) {
+	var src strings.Builder
+	var cases []agreementCase
+	for _, m := range []struct{ mode, up, down string }{
+		{"half_even", "2", "-2"}, {"half_up", "2", "-2"}, {"trunc", "2", "-2"}, {"floor", "2", "-3"}, {"ceil", "3", "-2"},
+	} {
+		src.WriteString(strings.ReplaceAll(`
+export pure fn to_MODE(a: Float64) -> Fixed<1, 6, MODE>
+  a as Fixed<1, 6, MODE>
+end
+`, "MODE", m.mode))
+		// The nearest Float64 to 0.2 is slightly above it.
+		cases = append(cases,
+			agreementCase{"to_" + m.mode, []eval.Value{eval.Float64Val(0.2, ir.DefaultFloat64Policy())}, `"v":"` + m.up + `"`},
+			agreementCase{"to_" + m.mode, []eval.Value{eval.Float64Val(-0.2, ir.DefaultFloat64Policy())}, `"v":"` + m.down + `"`})
+	}
+	src.WriteString(`
+export pure fn back(a: Fixed<6, 18, half_even>) -> Float64
+  a as Float64
+end
+`)
+	for i := int64(0); i < 60; i++ {
+		cases = append(cases, agreementCase{"back", []eval.Value{eval.FixedVal(999999999999999999-i*6567387534289, 6, 18, ir.RoundHalfEven)}, `"kind":"float"`})
+	}
+	checkAgreement(t, src.String(), []TargetKind{TargetEval, TargetGo, TargetPython, TargetJS}, cases)
+}
