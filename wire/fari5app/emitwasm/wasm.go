@@ -821,6 +821,17 @@ func (f *w5FnCompiler) emitExpr(e *ir.Expr, wantWT wasmValType) error {
 	}
 }
 
+// storeLocal moves the value on the stack to a new local. A Unit value is not
+// on the stack and has no local, but it still needs an entry in vars.
+func (f *w5FnCompiler) storeLocal(wt wasmValType, ty *ir.Type) w5Local {
+	if wt == wasmTypeVoid {
+		return w5Local{idx: -1, wt: wt, ty: ty}
+	}
+	idx := f.allocLocal(wt)
+	f.emitLocalSet(idx)
+	return w5Local{idx: idx, wt: wt, ty: ty}
+}
+
 func (f *w5FnCompiler) emitLet(e *ir.Expr, wantWT wasmValType) error {
 	valTy := f.inferType(e.Value)
 	valWT, err := f.c.valType(valTy, e.Span)
@@ -830,7 +841,7 @@ func (f *w5FnCompiler) emitLet(e *ir.Expr, wantWT wasmValType) error {
 	if err := f.emitExpr(e.Value, valWT); err != nil {
 		return err
 	}
-	if e.Name == "" || e.Name == "_" || valWT == wasmTypeVoid {
+	if e.Name == "" || e.Name == "_" {
 		if valWT != wasmTypeVoid {
 			f.emitOp(0x1a)
 		}
@@ -839,10 +850,8 @@ func (f *w5FnCompiler) emitLet(e *ir.Expr, wantWT wasmValType) error {
 		}
 		return nil
 	}
-	locIdx := f.allocLocal(valWT)
-	f.emitLocalSet(locIdx)
 	saved := f.cloneVars()
-	f.vars[e.Name] = w5Local{idx: locIdx, wt: valWT, ty: valTy}
+	f.vars[e.Name] = f.storeLocal(valWT, valTy)
 	if e.Body != nil {
 		err = f.emitExpr(e.Body, wantWT)
 		f.vars = saved
@@ -919,12 +928,7 @@ func (f *w5FnCompiler) emitStmt(st *ir.Stmt) error {
 		if err := f.emitExpr(st.Value, wt); err != nil {
 			return err
 		}
-		if wt == wasmTypeVoid {
-			return nil
-		}
-		loc := f.allocLocal(wt)
-		f.emitLocalSet(loc)
-		f.vars[st.Name] = w5Local{idx: loc, wt: wt, ty: vt}
+		f.vars[st.Name] = f.storeLocal(wt, vt)
 		return nil
 
 	case ir.StmtAssign:

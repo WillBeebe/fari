@@ -106,6 +106,56 @@ func (f *w5FnCompiler) emitFloatGuard(ty *ir.Type) {
 	f.emitLocalGet(xLoc)
 }
 
+// emitFloatDivGuard traps on a zero divisor when the policy refuses what the
+// division would give. It leaves both operands on the stack.
+func (f *w5FnCompiler) emitFloatDivGuard(ty *ir.Type) {
+	pol := f.c.effectiveFloatPolicy(ty)
+	if pol.Inf == ir.InfAllow && pol.NaN != ir.NaNReject {
+		return
+	}
+	a, b := f.allocLocal(wasmTypeF64), f.allocLocal(wasmTypeF64)
+	isZero := func(loc int) {
+		f.emitLocalGet(loc)
+		f.code = appendF64Const(f.code, 0)
+		f.emitOp(0x61)
+	}
+	f.emitLocalSet(b)
+	f.emitLocalSet(a)
+	isZero(b)
+	if pol.Inf == ir.InfAllow { // only 0/0 is refused
+		isZero(a)
+		f.emitOp(0x71)
+	}
+	f.emitOp(0x04, 0x40)
+	f.emitTrap(errDivByZero)
+	f.emitOp(0x0b)
+	f.emitLocalGet(a)
+	f.emitLocalGet(b)
+}
+
+// emitFixedPrecision holds the Fixed on the stack to its declared digits.
+func (f *w5FnCompiler) emitFixedPrecision(ty *ir.Type, policy ir.OverflowPolicy) {
+	most := int64(limitsOf(ty).pos)
+	loc := f.allocLocal(wasmTypeI64)
+	f.emitLocalSet(loc)
+	for _, side := range []struct {
+		limit   int64
+		outside byte
+	}{{most, 0x55}, {-most, 0x53}} { // i64.gt_s, i64.lt_s
+		f.emitLocalGet(loc)
+		f.code = appendI64Const(f.code, side.limit)
+		f.emitOp(side.outside, 0x04, 0x40)
+		if policy == ir.OverflowSaturating {
+			f.code = appendI64Const(f.code, side.limit)
+			f.emitLocalSet(loc)
+		} else {
+			f.emitTrap(errOverflow)
+		}
+		f.emitOp(0x0b)
+	}
+	f.emitLocalGet(loc)
+}
+
 func (f *w5FnCompiler) emitConst(e *ir.Expr) error {
 	ty := f.c.resolveType(f.inferType(e))
 	switch e.ConstKind {
@@ -305,7 +355,13 @@ func (f *w5FnCompiler) emitBinary(e *ir.Expr) error {
 	if err != nil {
 		return err
 	}
-	if wt == wasmTypeVoid {
+	if wt == wasmTypeVoid { // equal, once both sides have run
+		if err := f.emitExpr(e.Left, wt); err != nil {
+			return err
+		}
+		if err := f.emitExpr(e.Right, wt); err != nil {
+			return err
+		}
 		if e.BinOp == ir.OpEq || e.BinOp == ir.OpLe || e.BinOp == ir.OpGe {
 			f.code = appendI32Const(f.code, 1)
 		} else {
@@ -351,6 +407,7 @@ func (f *w5FnCompiler) emitBinary(e *ir.Expr) error {
 			f.emitOp(0xa2)
 			f.emitFloatGuard(lt)
 		case ir.OpDiv:
+			f.emitFloatDivGuard(lt)
 			f.emitOp(0xa3)
 			f.emitFloatGuard(lt)
 		case ir.OpEq:
@@ -400,7 +457,13 @@ func (f *w5FnCompiler) emitBinary(e *ir.Expr) error {
 		if lt.Kind == ir.TypeFixed && (e.BinOp == ir.OpMul || e.BinOp == ir.OpDiv || e.BinOp == ir.OpMod) {
 			return ir.NewDiag(ir.ErrTarget, e.Span, "wasm target does not support Fixed %q", e.BinOp).WithTarget(targetName)
 		}
-		return f.emitIntArith(e.BinOp, wt, unsigned, policy, lt)
+		if err := f.emitIntArith(e.BinOp, wt, unsigned, policy, lt); err != nil {
+			return err
+		}
+		if lt.Kind == ir.TypeFixed && lt.Precision > 0 && lt.Precision < 19 {
+			f.emitFixedPrecision(lt, policy)
+		}
+		return nil
 	default:
 		return ir.NewDiag(ir.ErrTarget, e.Span, "wasm target does not support binary op %q", e.BinOp).WithTarget(targetName)
 	}
