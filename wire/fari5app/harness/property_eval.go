@@ -179,7 +179,7 @@ func RunProperty(prog *ir.Program, prop ir.PropertySpec, seed uint64, opts *RunO
 			if gErr != nil {
 				return nil, fmt.Errorf("property %s case %d generator %s: %w", prop.Name, c, qb.Name, gErr)
 			}
-			inputs[qi] = NamedInput{Name: qb.Name, Value: v}
+			inputs[qi] = NamedInput{Name: qb.Name, Value: v, Type: qb.Type}
 		}
 
 		nowMS := optClockMS(opts)
