@@ -78,7 +78,7 @@ const E = inst.exports;
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("wasm runner failed (%v):\n%s\n--- driver ---\n%s", err, string(out), script)
+		t.Fatalf("wasm runner failed (%v):\n%s\n--- driver ---\n%s", err, string(out), script[:min(len(script), 8000)])
 	}
 	return strings.TrimSpace(string(out))
 }

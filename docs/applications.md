@@ -68,7 +68,7 @@ A cast that drops digits rounds the way a type tells it to. The modes are `half_
 - **From `Fixed` to an integer:** the mode of the type being cast. A `Fixed<2, 9, floor>` holding `-0.10` becomes `-1`, the same way that dividing it rounds.
 - **From `Float64` to an integer:** the mode of the `Float64` type, which is the profile's `float_rounding` unless the type names its own.
 
-Without a named mode, all of them use `half_even`. To round one cast differently, go through a `Fixed` with no decimals: `(price as Fixed<0, 9, ceil>) as Int64`. An unsigned target still refuses a negative result, so `-0.10` with `floor` is an overflow, not `0`. This rule covers the reference evaluator and the Go, Python, JavaScript and Erlang backends; Erlang has no `Float64`. The C backend declines these casts, and the WebAssembly backend does not follow the rule yet.
+Without a named mode, all of them use `half_even`. To round one cast differently, go through a `Fixed` with no decimals: `(price as Fixed<0, 9, ceil>) as Int64`. An unsigned target still refuses a negative result, so `-0.10` with `floor` is an overflow, not `0`. This rule covers the reference evaluator and the Go, Python, JavaScript, Erlang and WebAssembly backends; Erlang has no `Float64`. C declines numeric casts to or from `Fixed` and casts from `Float64` to an integer; WebAssembly declines a cast to `Result`.
 
 ## Application JSON versus host values
 

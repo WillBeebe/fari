@@ -295,23 +295,6 @@ func (sc *fnScope) emitBinary(e *ir.Expr, targetType *ir.Type) string {
 	return "undefined"
 }
 
-// castRounding is the rounding that the types of a cast name: a Fixed target's
-// own, otherwise that of the type being cast.
-func (em *emitter) castRounding(srcT, dstT *ir.Type) ir.RoundingMode {
-	if dstT.Kind == ir.TypeResult {
-		dstT = em.resolveType(dstT.Elem)
-	}
-	switch {
-	case dstT != nil && dstT.Kind == ir.TypeFixed:
-		return dstT.Rounding
-	case srcT != nil && srcT.Kind == ir.TypeFixed:
-		return srcT.Rounding
-	case srcT != nil && srcT.Kind == ir.TypeFloat64:
-		return em.effectiveFloatPolicy(srcT).Rounding
-	}
-	return ""
-}
-
 func (sc *fnScope) emitCast(e *ir.Expr, targetType *ir.Type) string {
 	srcT := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Value))
 	dstT := sc.em.resolveType(targetType)
@@ -322,7 +305,11 @@ func (sc *fnScope) emitCast(e *ir.Expr, targetType *ir.Type) string {
 		return sc.emitExpr(e.Value, srcT)
 	}
 	pol := resolveJSOverflow(e.Overflow)
-	rm := resolveJSRounding(e.Rounding, sc.em.castRounding(srcT, dstT))
+	numT := dstT
+	if dstT.Kind == ir.TypeResult {
+		numT = sc.em.resolveType(dstT.Elem)
+	}
+	rm := resolveJSRounding(e.Rounding, ir.CastRounding(srcT, numT, sc.em.effectiveFloatPolicy(srcT)))
 	if dstT.Kind == ir.TypeResult {
 		val := sc.emitOperand(e.Value, srcT)
 		if sc.terminated {
