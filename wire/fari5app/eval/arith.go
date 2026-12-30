@@ -673,9 +673,17 @@ func castPlain(prog *ir.Program, val Value, targetType *ir.Type, policy ir.Overf
 }
 
 func castNumeric(prog *ir.Program, val Value, rt *ir.Type, policy ir.OverflowPolicy, rounding ir.RoundingMode, sp ir.Span) (Value, error) {
+	// A Fixed target names the rounding; otherwise the type being cast does.
 	rm := rounding
-	if rm == "" && rt.Kind == ir.TypeFixed && rt.Rounding != "" {
-		rm = rt.Rounding
+	if rm == "" {
+		switch {
+		case rt.Kind == ir.TypeFixed:
+			rm = rt.Rounding
+		case val.Kind == ValFixed:
+			rm = val.Rounding
+		case val.Kind == ValFloat64:
+			rm = val.FloatPolicy.Rounding
+		}
 	}
 	if rm == "" {
 		rm = ir.RoundHalfEven

@@ -60,6 +60,16 @@ targets can complete the same call, which still fails the comparison. Enforce
 independent time and memory limits in the host. If the exact step meter is
 required, reject targets where the feature is false or missing.
 
+## Rounding in casts
+
+A cast that drops digits rounds the way a type tells it to. The modes are `half_even`, `half_up`, `trunc`, `floor` and `ceil`.
+
+- **To `Fixed`:** the target type's mode. `2.5` as `Fixed<0, 9, floor>` is `2`.
+- **From `Fixed` to an integer:** the mode of the type being cast. A `Fixed<2, 9, floor>` holding `-0.10` becomes `-1`, the same way that dividing it rounds.
+- **From `Float64` to an integer:** the mode of the `Float64` type, which is the profile's `float_rounding` unless the type names its own.
+
+Without a named mode, all of them use `half_even`. To round one cast differently, go through a `Fixed` with no decimals: `(price as Fixed<0, 9, ceil>) as Int64`. An unsigned target still refuses a negative result, so `-0.10` with `floor` is an overflow, not `0`. This rule covers the reference evaluator and the Go, Python, JavaScript and Erlang backends; Erlang has no `Float64`. The C backend declines these casts, and the WebAssembly backend does not follow the rule yet.
+
 ## Application JSON versus host values
 
 `json_encode` and `json_decode` use the application data model. A 64-bit integer is a JSON number, not a quoted string: for example, `9007199254740993` must survive a round trip exactly. In JavaScript use the generated codec, not a conversion through `Number`. A choice uses a `variant` discriminator with its payload fields at the same object level, for example `{"count":2,"variant":"Ready"}`. These are application documents, not the in-memory representation of a generated Go struct, a JavaScript binding, or a transport message.

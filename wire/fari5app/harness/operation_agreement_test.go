@@ -393,3 +393,106 @@ end
 		{"to_wide", []eval.Value{f(-100)}, "F5-ARITH-OVERFLOW"}, {"to_wide", []eval.Value{f(300)}, `"3"`},
 	})
 }
+
+// A cast to an integer rounds the way the type being cast says to.
+func TestCastToIntegerFollowsTheSourceRounding(t *testing.T) {
+	inputs := []int64{-250, -190, -150, -50, -10, 10, 50, 150, 190, 250} // hundredths
+	want := []struct {
+		mode ir.RoundingMode
+		ints string
+	}{
+		{ir.RoundHalfEven, "-2 -2 -2 0 0 0 0 2 2 2"},
+		{ir.RoundHalfUp, "-3 -2 -2 -1 0 0 1 2 2 3"},
+		{ir.RoundTrunc, "-2 -1 -1 0 0 0 0 1 1 2"},
+		{ir.RoundFloor, "-3 -2 -2 -1 -1 0 0 1 1 2"},
+		{ir.RoundCeil, "-2 -1 -1 0 0 1 1 2 2 3"},
+	}
+	var fixedSrc, floatSrc strings.Builder
+	var fixedCases, floatCases []agreementCase
+	for _, w := range want {
+		m := string(w.mode)
+		fixedSrc.WriteString(strings.ReplaceAll(`
+export pure fn plain_MODE(a: Fixed<2, 9, MODE>) -> Int8
+  a as Int8
+end
+export pure fn result_MODE(a: Fixed<2, 9, MODE>) -> Result<Int8, Unit>
+  a as Result<Int8, Unit>
+end
+export pure fn unsigned_MODE(a: Fixed<2, 9, MODE>) -> UInt16
+  a as UInt16
+end
+export pure fn sum_MODE(a: Fixed<2, 9, MODE>) -> Int8
+  let zero: Fixed<2, 9, MODE> = fixed(0, 2)
+  (a + zero) as Int8
+end
+export pure fn named_MODE(a: Fixed<2, 9, half_even>) -> Int8
+  (a as Fixed<2, 9, MODE>) as Int8
+end
+export pure fn narrow_MODE(a: Fixed<2, 9, half_even>) -> Result<Fixed<0, 9, MODE>, Unit>
+  a as Result<Fixed<0, 9, MODE>, Unit>
+end
+`, "MODE", m))
+		floatSrc.WriteString(strings.ReplaceAll(`
+export pure fn plain_MODE(a: Float64<reject, reject, MODE>) -> Int8
+  a as Int8
+end
+export pure fn result_MODE(a: Float64<reject, reject, MODE>) -> Result<Int8, Unit>
+  a as Result<Int8, Unit>
+end
+export pure fn unsigned_MODE(a: Float64<reject, reject, MODE>) -> UInt16
+  a as UInt16
+end
+`, "MODE", m))
+		policy := ir.DefaultFloat64Policy()
+		policy.Rounding = w.mode
+		for i, n := range strings.Fields(w.ints) {
+			quoted, unsigned := `"`+n+`"`, `"`+n+`"`
+			if strings.HasPrefix(n, "-") {
+				unsigned = "F5-ARITH-OVERFLOW"
+			}
+			fixed := []eval.Value{eval.FixedVal(inputs[i], 2, 9, w.mode)}
+			even := []eval.Value{eval.FixedVal(inputs[i], 2, 9, ir.RoundHalfEven)}
+			float := []eval.Value{eval.Float64Val(float64(inputs[i])/100, policy)}
+			fixedCases = append(fixedCases,
+				agreementCase{"plain_" + m, fixed, quoted},
+				agreementCase{"result_" + m, fixed, quoted},
+				agreementCase{"unsigned_" + m, fixed, unsigned},
+				agreementCase{"sum_" + m, fixed, quoted},
+				agreementCase{"named_" + m, even, quoted},
+				agreementCase{"narrow_" + m, even, quoted})
+			floatCases = append(floatCases,
+				agreementCase{"plain_" + m, float, quoted},
+				agreementCase{"result_" + m, float, quoted},
+				agreementCase{"unsigned_" + m, float, unsigned})
+		}
+	}
+	t.Run("Fixed", func(t *testing.T) { checkAgreement(t, fixedSrc.String(), allTargets, fixedCases) })
+	t.Run("Float64", func(t *testing.T) { checkAgreement(t, floatSrc.String(), allTargets[:4], floatCases) })
+}
+
+// Float64 without labels takes its rounding from the profile.
+func TestCastToIntegerFollowsTheProfileRounding(t *testing.T) {
+	prog := compileFor(t, "profile_rounding.fari", `fari 5
+export application agreement
+
+profile name "agreement" max_loop_steps 65536 max_alloc_bytes 1048576 max_call_depth 24 allow_float64 true float_rounding floor
+
+export pure fn plain(a: Float64) -> Int8
+  a as Int8
+end
+export pure fn literal() -> Int8
+  -0.5 as Int8
+end
+`)
+	policy := ir.DefaultFloat64Policy()
+	policy.Rounding = ir.RoundFloor
+	calls := []BatchCallCase{
+		{Name: "plain", FnName: "plain", Args: []eval.Value{eval.Float64Val(-0.1, policy)}},
+		{Name: "literal", FnName: "literal"},
+	}
+	for _, r := range requireAgreement(t, prog, calls, &RunOptions{Targets: allTargets[:4]}) {
+		if got := r.Outcomes[0].ValueJSON; !strings.Contains(got, `"-1"`) {
+			t.Errorf("%s: evaluator returned %s, want -1", r.Case.Name, got)
+		}
+	}
+}
