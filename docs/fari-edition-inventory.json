@@ -18,8 +18,8 @@
         "status": "active",
         "major_suffix": "",
         "release_line": "wire/v0.x.y",
-        "next_unused_tag": "wire/v0.4.0",
-        "product_mapping": "Product/compiler v5.x maps to wire/v0.x.y on unchanged module path github.com/WillBeebe/fari/wire; wire/v0.1.0 is published, wire/v0.2.0 accompanies v5.3.0, wire/v0.3.0 accompanies v5.4.0, and wire/v0.3.1 accompanies v5.4.1.",
+        "next_unused_tag": "wire/v0.6.0",
+        "product_mapping": "Product/compiler v5.x maps to wire/v0.x.y on unchanged module path github.com/WillBeebe/fari/wire; wire/v0.1.0 is published, wire/v0.2.0 accompanies v5.3.0, wire/v0.3.0 accompanies v5.4.0, wire/v0.3.1 accompanies v5.4.1, wire/v0.4.0 accompanies v5.5.0, and wire/v0.5.0 is published (Go 1.27, comlink/endpoint migration, comlink v1.9.0).",
         "v5_migration_requires_breaking_decision": true,
         "historical_non_siv_tags": [
           {
