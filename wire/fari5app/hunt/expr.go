@@ -2,6 +2,7 @@ package hunt
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -9,6 +10,14 @@ type choice struct {
 	weight int
 	op     string
 	write  func() *node
+}
+
+// smallOps are the forms WebAssembly compiles. Those it takes only for some
+// types check for that themselves.
+var smallOps = []string{
+	"", "if", "match", "block", "fold", "repeat", "unwrap_or", "call", "propagate", "tuple", "record", "record-update", "choice",
+	"compare", "equal", "logic", "not", "is-some", "text-test", "float-test", "int~", "int-neg", "int-abs", "fixed-neg", "fixed-abs",
+	"float64-neg", "float64-abs", "text-len", "len", "some", "seq-get", "byte-at", "ok", "err", "seq", "seq-append",
 }
 
 // expr writes an expression of type t, at most d levels deep.
@@ -174,7 +183,11 @@ func (b *body) fold(t *typ, d int) *node {
 	var over *typ
 	item := b.orderable(0)
 	elem, max := item, pick(b.r, b.collSizes)
-	switch b.n(6) {
+	kind := b.n(6)
+	if b.small {
+		kind = 5
+	}
+	switch kind {
 	case 0:
 		over = setOf(item, max)
 	case 1:
@@ -225,6 +238,14 @@ func (b *body) checked(t *typ, op string, call ...any) *node {
 
 // specific lists the forms that depend on t.
 func (b *body) specific(t *typ, d int) []choice {
+	cs := b.forms(t, d)
+	if b.small {
+		cs = slices.DeleteFunc(cs, func(c choice) bool { return !slices.Contains(smallOps, c.op) })
+	}
+	return cs
+}
+
+func (b *body) forms(t *typ, d int) []choice {
 	switch t.kind {
 	case kBool:
 		return b.boolForms(d)
@@ -303,12 +324,18 @@ func (b *body) boolForms(d int) []choice {
 	cs := []choice{
 		{10, "compare", func() *node {
 			t := b.orderable(1)
+			if b.small {
+				t = pick(b.r, []*typ{b.anInt(), b.anInt(), b.real(), tTime, tDur, tBool, b.choices[0]})
+			}
 			return is("compare-"+t.kindName(), "(", b.operand(t, d-1), " "+pick(b.r, []string{"<", "<=", ">", ">=", "==", "!="})+" ", b.operand(t, d-1), ")")
 		}},
 		{4, "equal", func() *node {
 			t := b.orderable(1)
 			if b.host && b.chance(15) {
 				t = tFloat
+			}
+			if b.small && (t.kind == kOption || t.kind == kTuple || t.kind == kRecord || t.kind == kChoice) {
+				t = pick(b.r, []*typ{b.text(), bytesOf(pick(b.r, b.textSizes)), b.choices[0]})
 			}
 			return is("equal-"+t.kindName(), "(", b.named(t, d-1), pick(b.r, []string{" == ", " != "}), b.named(t, d-1), ")")
 		}},
@@ -319,6 +346,9 @@ func (b *body) boolForms(d int) []choice {
 		{2, "is-some", func() *node { return is("", "is_some(", b.named(b.near(optionOf(b.value(1)), anyType), d-1), ")") }},
 		{4, "text-test", func() *node {
 			op := pick(b.r, []string{"contains", "starts_with", "ends_with", "eq"})
+			if b.small {
+				op = "eq"
+			}
 			return is("text-"+op, b.named(b.text(), d-1), "."+op+"(", b.named(b.text(), d-1), ")")
 		}},
 		{2, "has", func() *node {
@@ -391,7 +421,7 @@ func (b *body) intForms(t *typ, d int) []choice {
 			if b.chance(20) {
 				from = b.real()
 			}
-			if b.chance(40) {
+			if b.chance(40) && !b.small {
 				return b.checked(t, "cast-checked-"+from.kindName(), b.operand(from, d-1), " as Result<"+t.name+", Unit>")
 			}
 			return mk(t, "cast-"+from.kindName(), "(", b.operand(from, d-1), " as "+t.name+")")
@@ -406,7 +436,11 @@ func (b *body) intForms(t *typ, d int) []choice {
 	case tU64:
 		cs = append(cs,
 			choice{3, "text-len", func() *node {
-				return mk(t, "", b.named(b.text(), d-1), pick(b.r, []string{".byte_len()", ".scalar_len()"}))
+				ops := []string{".byte_len()", ".scalar_len()"}
+				if b.small {
+					ops = ops[:1]
+				}
+				return mk(t, "", b.named(b.text(), d-1), pick(b.r, ops))
 			}},
 			choice{4, "len", func() *node {
 				c := b.collection()
@@ -429,7 +463,11 @@ func (b *body) collection() *typ {
 		return t
 	}
 	e, n := b.orderable(1), pick(b.r, b.collSizes)
-	switch b.n(6) {
+	kind := b.n(6)
+	if b.small {
+		kind = 4 + b.n(2)
+	}
+	switch kind {
 	case 0:
 		return mapOf(e, b.value(0), n)
 	case 1:
@@ -458,6 +496,8 @@ func (b *body) realForms(t *typ, d int) []choice {
 			ops := []string{" + ", " - ", " * ", " / ", " % "}
 			if t.kind == kFloat {
 				ops = ops[:4]
+			} else if b.small {
+				ops = ops[:2]
 			}
 			op := pick(b.r, ops)
 			return mk(t, name+strings.ReplaceAll(op, " ", ""), "(", b.named(t, d-1), op, b.named(t, d-1), ")")

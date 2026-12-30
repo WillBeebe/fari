@@ -26,6 +26,10 @@ const (
 	TargetPython TargetKind = "python"
 	TargetJS     TargetKind = "js"
 	TargetOTP    TargetKind = "otp"
+
+	// TargetWasm compiles only part of the language, so it is not among
+	// AllSupportedTargets. RunDifferentialCall and RunDifferentialBatch take it.
+	TargetWasm TargetKind = "wasm"
 )
 
 // IsKnownTarget reports whether t is a recognized P7 harness target.

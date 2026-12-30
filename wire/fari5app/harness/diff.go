@@ -52,7 +52,7 @@ type BatchCaseResult struct {
 }
 
 // RunDifferentialCall executes fnName(args...) on TargetEval plus every requested target
-// (TargetGo, TargetPython, TargetJS, TargetOTP) strictly offline, comparing canonicalized
+// (TargetGo, TargetPython, TargetJS, TargetOTP, TargetWasm) strictly offline, comparing canonicalized
 // results (or genuine Fari runtime trap parity) and emitting a PortableRepro with exact
 // Span on any divergence, unsupported target, or infrastructure/compile error.
 func RunDifferentialCall(prog *ir.Program, fnName string, args []eval.Value, opts *RunOptions) (*DifferentialResult, error) {
@@ -96,8 +96,10 @@ func RunDifferentialCall(prog *ir.Program, fnName string, args []eval.Value, opt
 			out = runJSSingleCall(prog, fn, args, optJSBin(opts), timeout)
 		case TargetOTP:
 			out = runOTPSingleCall(prog, fn, args, optCaps(opts), optErlBin(opts), optErlcBin(opts), timeout)
+		case TargetWasm:
+			out = runWasmBatch(prog, []BatchCallCase{{Name: fnName, FnName: fnName, Args: args}}, optJSBin(opts), timeout)[0]
 		default:
-			out = unsupportedTargetOutcome(tg, fmt.Sprintf("unsupported target %q (supported: eval, go, python, js, otp)", tg))
+			out = unsupportedTargetOutcome(tg, fmt.Sprintf("unsupported target %q (supported: eval, go, python, js, otp, wasm)", tg))
 		}
 		outcomes = append(outcomes, out)
 		if mm := compareOutcomes(wantOutcome, out); mm != "" {
@@ -210,8 +212,10 @@ func RunDifferentialBatch(prog *ir.Program, cases []BatchCallCase, opts *RunOpti
 			perTarget[tg] = runJSBatch(prog, cases, optJSBin(opts), timeout)
 		case TargetOTP:
 			perTarget[tg] = runOTPBatch(prog, cases, optCaps(opts), optErlBin(opts), optErlcBin(opts), timeout)
+		case TargetWasm:
+			perTarget[tg] = runWasmBatch(prog, cases, optJSBin(opts), timeout)
 		default:
-			u := unsupportedTargetOutcome(tg, fmt.Sprintf("unsupported target %q (supported: eval, go, python, js, otp)", tg))
+			u := unsupportedTargetOutcome(tg, fmt.Sprintf("unsupported target %q (supported: eval, go, python, js, otp, wasm)", tg))
 			perTarget[tg] = repeatOutcome(u, len(cases))
 		}
 	}

@@ -25,6 +25,7 @@ func TestHuntCommandRejectsBadUse(t *testing.T) {
 		{[]string{"hunt", "-experimental-app", "-targets", "eval"}, "needs a backend"},
 		{[]string{"hunt", "-experimental-app", "-outdir", t.TempDir()}, "already exists"},
 		{[]string{"-experimental-app", "hunt", "-targets", "js"}, "js does not work here"},
+		{[]string{"-experimental-app", "hunt", "-targets", "wasm"}, "wasm does not work here"},
 	} {
 		if err := command(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: got %v, want %q", tc.args, err, tc.want)
