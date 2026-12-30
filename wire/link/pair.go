@@ -14,15 +14,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/limits"
-	"github.com/WillBeebe/comlink/handset"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type peer struct {
-	phone  *handset.Phone
-	events chan handset.Event
+	phone  *endpoint.Phone
+	events chan endpoint.Event
 	key    nex.Identity
 	*replica
 }
@@ -45,17 +45,17 @@ func connect(ctx context.Context, dir string, issuer circuit.Identity, self, oth
 	if err != nil {
 		return nil, err
 	}
-	cfg := handset.Config{
+	cfg := endpoint.Config{
 		Identity: id, Credential: cred,
 		Roots: map[string]string{"mother00": base64.StdEncoding.EncodeToString(cred.Mother)},
-		Local: &handset.LocalConfig{Dir: dir, Peers: []string{number(other)}, Only: true},
+		Local: &endpoint.LocalConfig{Dir: dir, Peers: []string{number(other)}, Only: true},
 	}
 	key, err := nex.NewIdentity() // Decision key separate from disposable handset.
 	if err != nil {
 		return nil, err
 	}
-	p := &peer{key: key, events: make(chan handset.Event, 8)}
-	p.phone, err = handset.Connect(ctx, cfg, "", "", "", func(e handset.Event) {
+	p := &peer{key: key, events: make(chan endpoint.Event, 8)}
+	p.phone, err = endpoint.Connect(ctx, cfg, "", "", "", func(e endpoint.Event) {
 		select {
 		case p.events <- e:
 		case <-ctx.Done():
@@ -64,15 +64,15 @@ func connect(ctx context.Context, dir string, issuer circuit.Identity, self, oth
 	return p, err
 }
 
-func (p *peer) receive(ctx context.Context, call, kind, from string) (handset.Event, error) {
+func (p *peer) receive(ctx context.Context, call, kind, from string) (endpoint.Event, error) {
 	select {
 	case e := <-p.events:
 		if e.Call != call || e.Type != kind || e.Packet.From != number(from) {
-			return handset.Event{}, errors.New("unexpected handset event")
+			return endpoint.Event{}, errors.New("unexpected handset event")
 		}
 		return e, nil
 	case <-ctx.Done():
-		return handset.Event{}, ctx.Err()
+		return endpoint.Event{}, ctx.Err()
 	}
 }
 

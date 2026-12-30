@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/comlink"
 	fari "github.com/WillBeebe/fari/wire/stream"
 	"github.com/WillBeebe/nexum/v3/circuit"
@@ -23,18 +23,18 @@ import (
 
 // The caller owns the answered call, its event loop and its cleanup.
 func ExampleBind() {
-	connect := func(phone *handset.Phone, call, bundle string, a, b, peerPhone nex.Public, receive func(fari.Frame)) (*comlink.Endpoint, error) {
+	connect := func(phone *endpoint.Phone, call, bundle string, a, b, peerPhone nex.Public, receive func(fari.Frame)) (*comlink.Endpoint, error) {
 		s, err := fari.New(call, bundle, a, b)
 		if err != nil {
 			return nil, err
 		}
 		phone.EnableBinaryDataChannel(call, true)
-		endpoint, err := comlink.Bind(s, phone, peerPhone, b)
+		ep, err := comlink.Bind(s, phone, peerPhone, b)
 		if err != nil {
 			return nil, err
 		}
-		phone.HandleData(fari.Prefix, endpoint.Handler(receive))
-		return endpoint, nil
+		phone.HandleData(fari.Prefix, ep.Handler(receive))
+		return ep, nil
 	}
 	_ = connect
 }
@@ -52,9 +52,9 @@ func TestAcceptedComlinkCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := make(chan handset.Event, 8)
+	events := make(chan endpoint.Event, 8)
 	number := func(seat string) string { return "fari0000" + strings.Repeat(seat, 120) }
-	connect := func(self, peer string) *handset.Phone {
+	connect := func(self, peer string) *endpoint.Phone {
 		t.Helper()
 		key, err := circuit.NewIdentity()
 		if err != nil {
@@ -68,12 +68,12 @@ func TestAcceptedComlinkCall(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg := handset.Config{
+		cfg := endpoint.Config{
 			Identity: key, Credential: cred,
 			Roots: map[string]string{"fari0000": base64.StdEncoding.EncodeToString(cred.Mother)},
-			Local: &handset.LocalConfig{Dir: dir, Peers: []string{number(peer)}, Only: true},
+			Local: &endpoint.LocalConfig{Dir: dir, Peers: []string{number(peer)}, Only: true},
 		}
-		p, err := handset.Connect(ctx, cfg, "", "", "", func(ev handset.Event) { events <- ev })
+		p, err := endpoint.Connect(ctx, cfg, "", "", "", func(ev endpoint.Event) { events <- ev })
 		if errors.Is(err, syscall.EPERM) {
 			t.Skipf("Unix sockets unavailable: %v", err)
 		}
@@ -113,7 +113,7 @@ func TestAcceptedComlinkCall(t *testing.T) {
 	}
 	var endpoints [2]*comlink.Endpoint
 	inbox := make(chan fari.Frame, 2)
-	for i, phone := range []*handset.Phone{a, b} {
+	for i, phone := range []*endpoint.Phone{a, b} {
 		p.ends[i], err = fari.New(call, nex.Hash("bundle"), p.pubs[0], p.pubs[1])
 		if err != nil {
 			t.Fatal(err)
@@ -163,7 +163,7 @@ func TestAcceptedComlinkCall(t *testing.T) {
 	pv1 := newPair(t)
 	var epV1 [2]*comlink.Endpoint
 	inboxV1 := make(chan fari.Frame, 2)
-	for i, phone := range []*handset.Phone{a, b} {
+	for i, phone := range []*endpoint.Phone{a, b} {
 		pv1.ends[i], err = fari.NewV1(call, nex.Hash("bundle-v1"), pv1.pubs[0], pv1.pubs[1])
 		if err != nil {
 			t.Fatal(err)

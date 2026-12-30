@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/limits"
-	"github.com/WillBeebe/comlink/handset"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
@@ -34,8 +34,8 @@ type Channel struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	dir, other, call string
-	phone            *handset.Phone
-	events           chan handset.Event
+	phone            *endpoint.Phone
+	events           chan endpoint.Event
 	conn             net.Conn
 	stopTransport    func() error
 	draining, closed chan struct{}
@@ -74,7 +74,7 @@ func openChannel(ctx context.Context, transport io.ReadWriteCloser, caller bool,
 		limit: lim.ChannelBytes,
 		ctx:   ctx, cancel: cancel, stopTransport: sync.OnceValue(transport.Close),
 		// One full message may arrive before the application calls Receive.
-		events:   make(chan handset.Event, (lim.ChannelBytes+channelChunk-1)/channelChunk+3),
+		events:   make(chan endpoint.Event, (lim.ChannelBytes+channelChunk-1)/channelChunk+3),
 		draining: make(chan struct{}), closed: make(chan struct{}),
 	}
 	context.AfterFunc(ctx, func() { c.stopTransport() })
@@ -120,12 +120,12 @@ func (c *Channel) open(t io.ReadWriteCloser, caller bool, binding string) error 
 	if err != nil {
 		return err
 	}
-	cfg := handset.Config{
+	cfg := endpoint.Config{
 		Identity: id, Credential: cred,
 		Roots: map[string]string{"mother00": base64.StdEncoding.EncodeToString(cred.Mother)},
-		Local: &handset.LocalConfig{Dir: c.dir, Peers: []string{other}, Only: true},
+		Local: &endpoint.LocalConfig{Dir: c.dir, Peers: []string{other}, Only: true},
 	}
-	c.phone, err = handset.Connect(c.ctx, cfg, "", "", "", func(e handset.Event) {
+	c.phone, err = endpoint.Connect(c.ctx, cfg, "", "", "", func(e endpoint.Event) {
 		select {
 		case c.events <- e:
 		case <-c.closed:
@@ -253,7 +253,7 @@ func (c *Channel) forward(local net.Conn, in io.Reader, out io.Writer) {
 	})
 }
 
-func (c *Channel) next(kind string) (handset.Event, error) {
+func (c *Channel) next(kind string) (endpoint.Event, error) {
 	// Failed handshakes can disconnect before the handset has a call to
 	// close. After setup, consume queued speech before the closed event.
 	var failed <-chan struct{}
@@ -263,18 +263,18 @@ func (c *Channel) next(kind string) (handset.Event, error) {
 	select {
 	case e := <-c.events:
 		if e.Type == "closed" || e.Type == "disconnected" {
-			return handset.Event{}, io.EOF
+			return endpoint.Event{}, io.EOF
 		}
 		if e.Type != kind || e.Packet.From != c.other || e.Call == "" || (c.call != "" && c.call != e.Call) {
-			return handset.Event{}, errors.New("unexpected channel event")
+			return endpoint.Event{}, errors.New("unexpected channel event")
 		}
 		return e, nil
 	case <-c.ctx.Done():
-		return handset.Event{}, c.ctx.Err()
+		return endpoint.Event{}, c.ctx.Err()
 	case <-c.closed:
-		return handset.Event{}, io.ErrClosedPipe
+		return endpoint.Event{}, io.ErrClosedPipe
 	case <-failed:
-		return handset.Event{}, io.ErrUnexpectedEOF
+		return endpoint.Event{}, io.ErrUnexpectedEOF
 	}
 }
 

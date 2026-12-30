@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/stream"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -19,7 +19,7 @@ import (
 // Bind to construct it and send through this endpoint for the call's lifetime.
 type Endpoint struct {
 	stream   *stream.Stream
-	phone    *handset.Phone
+	phone    *endpoint.Phone
 	peer     string
 	remoteID string
 	localID  string
@@ -30,7 +30,7 @@ type Endpoint struct {
 // Bind checks the accepted call against the independently pinned handset
 // and decision author. Both phones must have binary channel v2 enabled.
 // Register the endpoint's Handler before either side sends.
-func Bind(s *stream.Stream, phone *handset.Phone, peerPhone, peerAuthor nex.Public) (*Endpoint, error) {
+func Bind(s *stream.Stream, phone *endpoint.Phone, peerPhone, peerAuthor nex.Public) (*Endpoint, error) {
 	if s == nil || peerPhone.Validate() != nil || peerAuthor.Validate() != nil {
 		return nil, errors.New("fari: invalid peer keys")
 	}
@@ -91,7 +91,7 @@ func (e *Endpoint) Send(ctx context.Context, key nex.Identity, kind string, toke
 // PrefixV1 for v1). Install it via phone.HandleData(stream.Prefix(), endpoint.Handler(receive)).
 // For multiple Fari calls on a phone, use one prefix handler that dispatches by call ID.
 // The receive callback runs inline and should return promptly.
-func (e *Endpoint) Handler(receive func(stream.Frame)) handset.DataHandler {
+func (e *Endpoint) Handler(receive func(stream.Frame)) endpoint.DataHandler {
 	prefix := []byte(e.stream.Prefix())
 	return func(call string, sender nex.Public, data []byte) (string, error) {
 		body, ok := bytes.CutPrefix(data, prefix)

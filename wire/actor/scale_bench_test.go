@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/fari/wire/link"
-	"github.com/WillBeebe/comlink/handset"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -211,8 +211,8 @@ func BenchmarkActorScale(b *testing.B) {
 }
 
 type benchPeer struct {
-	phone  *handset.Phone
-	events chan handset.Event
+	phone  *endpoint.Phone
+	events chan endpoint.Event
 	key    nex.Identity
 }
 
@@ -235,14 +235,14 @@ func benchConnectPeer(ctx context.Context, dir string, issuer circuit.Identity, 
 	if err != nil {
 		return nil, err
 	}
-	cfg := handset.Config{
+	cfg := endpoint.Config{
 		Identity:   id,
 		Credential: cred,
 		Roots:      map[string]string{"mother00": base64.StdEncoding.EncodeToString(cred.Mother)},
-		Local:      &handset.LocalConfig{Dir: dir, Peers: []string{benchNumber(other)}, Only: true},
+		Local:      &endpoint.LocalConfig{Dir: dir, Peers: []string{benchNumber(other)}, Only: true},
 	}
-	p := &benchPeer{key: key, events: make(chan handset.Event, 16)}
-	p.phone, err = handset.Connect(ctx, cfg, "", "", "", func(e handset.Event) {
+	p := &benchPeer{key: key, events: make(chan endpoint.Event, 16)}
+	p.phone, err = endpoint.Connect(ctx, cfg, "", "", "", func(e endpoint.Event) {
 		select {
 		case p.events <- e:
 		case <-ctx.Done():
@@ -251,15 +251,15 @@ func benchConnectPeer(ctx context.Context, dir string, issuer circuit.Identity, 
 	return p, err
 }
 
-func benchReceive(ctx context.Context, p *benchPeer, call, kind, from string) (handset.Event, error) {
+func benchReceive(ctx context.Context, p *benchPeer, call, kind, from string) (endpoint.Event, error) {
 	select {
 	case e := <-p.events:
 		if e.Call != call || e.Type != kind || e.Packet.From != benchNumber(from) {
-			return handset.Event{}, fmt.Errorf("unexpected event: %+v", e)
+			return endpoint.Event{}, fmt.Errorf("unexpected event: %+v", e)
 		}
 		return e, nil
 	case <-ctx.Done():
-		return handset.Event{}, ctx.Err()
+		return endpoint.Event{}, ctx.Err()
 	}
 }
 
@@ -281,7 +281,7 @@ type benchEnvelope struct {
 // exact per-ticket sub-operations matching wire/link/pair.go and wire/actor/mesh.go:
 //   - temp_dir: os.MkdirTemp + os.RemoveAll
 //   - key_generation: 3x circuit.NewIdentity + 2x circuit.Mint + 2x nex.NewIdentity + 2x Public
-//   - handset_connect: 2x handset.Connect + Dial/ring/answer setup + 2x phone.Close (per-ticket pre-created subdirs)
+//   - handset_connect: 2x endpoint.Connect + Dial/ring/answer setup + 2x phone.Close (per-ticket pre-created subdirs)
 //   - signing: SHA-256 binding + 2x decision.New + 2x (decision.Sign + Graph.Merge Sender/Receiver + canonical JSON)
 //   - transfer: 2x (phone.Act("say") + receive + Packet json.Marshal) over an open call
 //   - full_pair_ticket: complete sequential link.WithPairContext + 2x pair.Send reference baseline
@@ -329,7 +329,7 @@ func BenchmarkActorScaleBreakdown(b *testing.B) {
 
 	b.Run("handset_connect", func(b *testing.B) {
 		// Pre-generate identities, credentials, and directories so this stage
-		// isolates handset.Connect + Dial/Answer + Close cleanly.
+		// isolates endpoint.Connect + Dial/Answer + Close cleanly.
 		b.StopTimer()
 		issuer, err := circuit.NewIdentity()
 		if err != nil {
@@ -359,17 +359,17 @@ func BenchmarkActorScaleBreakdown(b *testing.B) {
 
 		for i := 0; i < b.N; i++ {
 			ctx, cancel := context.WithTimeout(b.Context(), 10*time.Second)
-			evA := make(chan handset.Event, 8)
-			evB := make(chan handset.Event, 8)
-			cfgA := handset.Config{
+			evA := make(chan endpoint.Event, 8)
+			evB := make(chan endpoint.Event, 8)
+			cfgA := endpoint.Config{
 				Identity: idA, Credential: credA, Roots: roots,
-				Local: &handset.LocalConfig{Dir: dirs[i], Peers: []string{benchNumber("b")}, Only: true},
+				Local: &endpoint.LocalConfig{Dir: dirs[i], Peers: []string{benchNumber("b")}, Only: true},
 			}
-			cfgB := handset.Config{
+			cfgB := endpoint.Config{
 				Identity: idB, Credential: credB, Roots: roots,
-				Local: &handset.LocalConfig{Dir: dirs[i], Peers: []string{benchNumber("a")}, Only: true},
+				Local: &endpoint.LocalConfig{Dir: dirs[i], Peers: []string{benchNumber("a")}, Only: true},
 			}
-			pA, err := handset.Connect(ctx, cfgA, "", "", "", func(e handset.Event) {
+			pA, err := endpoint.Connect(ctx, cfgA, "", "", "", func(e endpoint.Event) {
 				select {
 				case evA <- e:
 				case <-ctx.Done():
@@ -379,7 +379,7 @@ func BenchmarkActorScaleBreakdown(b *testing.B) {
 				cancel()
 				b.Fatal(err)
 			}
-			pB, err := handset.Connect(ctx, cfgB, "", "", "", func(e handset.Event) {
+			pB, err := endpoint.Connect(ctx, cfgB, "", "", "", func(e endpoint.Event) {
 				select {
 				case evB <- e:
 				case <-ctx.Done():
@@ -397,7 +397,7 @@ func BenchmarkActorScaleBreakdown(b *testing.B) {
 				cancel()
 				b.Fatal(err)
 			}
-			var got handset.Event
+			var got endpoint.Event
 			select {
 			case got = <-evB:
 			case <-ctx.Done():

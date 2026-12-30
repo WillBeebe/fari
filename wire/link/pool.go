@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/limits"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -22,8 +22,8 @@ import (
 
 // DefaultPairPoolLanes returns the default number of independent local Comlink
 // handset pairs held by a v1 PairPool. Each pair uses MaxCalls=1 so calls never
-// serialize on a single handset.Phone.mu during circuit verification, while
-// remaining bounded well below handset.MaxCallsLimit (128).
+// serialize on a single endpoint.Phone.mu during circuit verification, while
+// remaining bounded well below endpoint.MaxCallsLimit (128).
 func DefaultPairPoolLanes() int {
 	return min(max(runtime.GOMAXPROCS(0)*2, 8), 64)
 }
@@ -39,19 +39,19 @@ type PairPoolStats struct {
 
 type lanePeer struct {
 	num    string
-	phone  *handset.Phone
-	events chan handset.Event
+	phone  *endpoint.Phone
+	events chan endpoint.Event
 }
 
-func (p *lanePeer) receiveFrom(ctx context.Context, call, kind, fromNum string) (handset.Event, error) {
+func (p *lanePeer) receiveFrom(ctx context.Context, call, kind, fromNum string) (endpoint.Event, error) {
 	select {
 	case e := <-p.events:
 		if e.Call != call || e.Type != kind || e.Packet.From != fromNum {
-			return handset.Event{}, errors.New("unexpected handset event")
+			return endpoint.Event{}, errors.New("unexpected handset event")
 		}
 		return e, nil
 	case <-ctx.Done():
-		return handset.Event{}, ctx.Err()
+		return endpoint.Event{}, ctx.Err()
 	}
 }
 
@@ -139,8 +139,8 @@ func NewPairPoolV1(ctx context.Context, maxLanes int) (*PairPool, error) {
 	if maxLanes <= 0 {
 		maxLanes = DefaultPairPoolLanes()
 	}
-	if maxLanes > handset.MaxCallsLimit {
-		maxLanes = handset.MaxCallsLimit
+	if maxLanes > endpoint.MaxCallsLimit {
+		maxLanes = endpoint.MaxCallsLimit
 	}
 	run, cancel := context.WithCancel(ctx)
 	p := &PairPool{
@@ -241,16 +241,16 @@ func (p *PairPool) connectPeer(selfNum, otherNum string) (*lanePeer, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := handset.Config{
+	cfg := endpoint.Config{
 		Identity:   id,
 		Credential: cred,
 		Roots:      p.roots,
-		Local:      &handset.LocalConfig{Dir: p.dir, Peers: []string{otherNum}, Only: true},
+		Local:      &endpoint.LocalConfig{Dir: p.dir, Peers: []string{otherNum}, Only: true},
 	}
-	lp := &lanePeer{num: selfNum, events: make(chan handset.Event, 8)}
+	lp := &lanePeer{num: selfNum, events: make(chan endpoint.Event, 8)}
 	// Bind the handset lifetime to p.ctx so completing one ticket never tears
 	// down the shared listener or drops subsequent events.
-	lp.phone, err = handset.Connect(p.ctx, cfg, "", "", "", func(e handset.Event) {
+	lp.phone, err = endpoint.Connect(p.ctx, cfg, "", "", "", func(e endpoint.Event) {
 		select {
 		case lp.events <- e:
 		case <-p.ctx.Done():
