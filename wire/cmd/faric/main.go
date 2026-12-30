@@ -65,9 +65,10 @@ const usage = `usage: faric version
        faric run [-target both|go|rust] file.fari [program flags]
        faric app -experimental-app [-caps-json | -profile go|js|python|otp|c|wasm|service|workflow|store|protocol|cli|client|bundle|ui|swift] [-wit] [-prefix name] [-force] [-o file | -outdir dir] [-modules dir] [-importer path] file.fari
        faric test -experimental-app [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-shrink-max N] [-modules dir] [-importer path] [-runners-dir dir] [-json] [-o report.json] file.fari
+       faric hunt -experimental-app [-seed N] [-programs N] [-time 1m] [-targets go,python,js,otp] [-workers N] [-json] [-outdir dir]
        faric assess [-root dir] [-workspace] [-target all|fari50|app] [-json] [-o report] [dir]
 
-Application profiles and commands (faric app, faric test, and fari 5 export application in check|fmt|explain|interface) require -experimental-app or FARI_EXPERIMENTAL_APP=1.
+Application profiles and commands (faric app, faric test, faric hunt, and fari 5 export application in check|fmt|explain|interface) require -experimental-app or FARI_EXPERIMENTAL_APP=1.
 faric assess and all non-application commands work without opt-in.
 
 Commands that read Fari source also accept a Fari WAV. Treat it as code.
@@ -108,6 +109,12 @@ func command(args []string) (err error) {
 			} else {
 				return err
 			}
+		case "hunt":
+			if err := runHuntCommand(args[2:], true, presetVal, os.Stderr); errors.Is(err, flag.ErrHelp) {
+				return nil
+			} else {
+				return err
+			}
 		case "check", "fmt", "explain", "interface":
 			flagArg := "-experimental-app=false"
 			if presetVal {
@@ -115,7 +122,7 @@ func command(args []string) (err error) {
 			}
 			return command(append([]string{args[1], flagArg}, args[2:]...))
 		default:
-			return fmt.Errorf("-experimental-app applies only to app, test, check, fmt, explain, or interface (got %q)", args[1])
+			return fmt.Errorf("-experimental-app applies only to app, test, hunt, check, fmt, explain, or interface (got %q)", args[1])
 		}
 	}
 	switch op {
@@ -153,6 +160,12 @@ func command(args []string) (err error) {
 		}
 	case "test":
 		if err := runTestCommand(args[1:], false, false, os.Stderr); errors.Is(err, flag.ErrHelp) {
+			return nil
+		} else {
+			return err
+		}
+	case "hunt":
+		if err := runHuntCommand(args[1:], false, false, os.Stderr); errors.Is(err, flag.ErrHelp) {
 			return nil
 		} else {
 			return err

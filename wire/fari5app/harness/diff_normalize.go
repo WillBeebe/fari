@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -143,7 +144,7 @@ func normalizeParsedTargetValue(prog *ir.Program, t *ir.Type, raw any) (any, err
 		if raw == nil {
 			return map[string]any{"kind": "seq", "v": []any{}}, nil
 		}
-		arr, ok := raw.([]any)
+		arr, ok := jsonItems(prog, rt.Elem, raw)
 		if !ok {
 			return nil, fmt.Errorf("expected JSON array for Seq, got %T (%v)", raw, raw)
 		}
@@ -196,9 +197,6 @@ func normalizeParsedTargetValue(prog *ir.Program, t *ir.Type, raw any) (any, err
 			}
 			entries = append(entries, []any{kv, vv})
 		}
-		sort.SliceStable(entries, func(i, j int) bool {
-			return compareCanonValues(entries[i][0], entries[j][0]) < 0
-		})
 		out := make([]any, len(entries))
 		for i, e := range entries {
 			out[i] = e
@@ -215,7 +213,7 @@ func normalizeParsedTargetValue(prog *ir.Program, t *ir.Type, raw any) (any, err
 		}
 		var rawItems []any
 		if rawItemsVal != nil {
-			rawItems, ok = rawItemsVal.([]any)
+			rawItems, ok = jsonItems(prog, rt.Elem, rawItemsVal)
 			if !ok {
 				return nil, fmt.Errorf("expected JSON array for Set.items, got %T", rawItemsVal)
 			}
@@ -228,9 +226,6 @@ func normalizeParsedTargetValue(prog *ir.Program, t *ir.Type, raw any) (any, err
 			}
 			items = append(items, nv)
 		}
-		sort.SliceStable(items, func(i, j int) bool {
-			return compareCanonValues(items[i], items[j]) < 0
-		})
 		return map[string]any{"kind": "set", "items": items}, nil
 	case ir.TypeQueue:
 		m, ok := raw.(map[string]any)
@@ -243,7 +238,7 @@ func normalizeParsedTargetValue(prog *ir.Program, t *ir.Type, raw any) (any, err
 		}
 		var rawItems []any
 		if rawItemsVal != nil {
-			rawItems, ok = rawItemsVal.([]any)
+			rawItems, ok = jsonItems(prog, rt.Elem, rawItemsVal)
 			if !ok {
 				return nil, fmt.Errorf("expected JSON array for Queue.items, got %T", rawItemsVal)
 			}
@@ -664,4 +659,22 @@ func extractPrefixedLine(s, prefix string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// jsonItems reads a JSON array. Go writes a slice of UInt8 as base64 text.
+func jsonItems(prog *ir.Program, elem *ir.Type, raw any) ([]any, bool) {
+	text, isText := raw.(string)
+	if et := resolveAliasProg(prog, elem); !isText || et == nil || et.Kind != ir.TypeUInt8 {
+		arr, ok := raw.([]any)
+		return arr, ok
+	}
+	b, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		return nil, false
+	}
+	out := make([]any, len(b))
+	for i, c := range b {
+		out[i] = json.Number(strconv.Itoa(int(c)))
+	}
+	return out, true
 }
