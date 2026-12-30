@@ -247,11 +247,11 @@ func f5FloatToInt64(v float64, minV, maxV int64, rnd string) (int64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < float64(minV) || r >= 9223372036854775808.0 {
-		return 0, f5fmt.Errorf("float cast out of signed range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside Int64", v)
 	}
 	iv := int64(r)
 	if iv < minV || iv > maxV {
-		return 0, f5fmt.Errorf("float cast out of bounds [%d, %d]: %v", minV, maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v not in [%d, %d]", v, minV, maxV)
 	}
 	return iv, nil
 }
@@ -262,11 +262,11 @@ func f5FloatToUInt64(v float64, maxV uint64, rnd string) (uint64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < 0 || r >= 18446744073709551616.0 {
-		return 0, f5fmt.Errorf("float cast out of uint range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside UInt64", v)
 	}
 	uv := uint64(r)
 	if uv > maxV {
-		return 0, f5fmt.Errorf("float cast exceeds uint max %d: %v", maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v > %d", v, maxV)
 	}
 	return uv, nil
 }

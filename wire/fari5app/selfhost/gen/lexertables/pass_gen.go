@@ -1726,13 +1726,12 @@ func f5Impl_lookup_keyword(f5Depth int, v_word_59 string) KeywordClass {
 		var _tmp_186 F5Option[KeywordClass]
 		_ = _tmp_186
 		_tmp_186 = f5MapGet(v_m41_185, v_word_59, f5Cmp_52)
+		var _tmp_187 KeywordClass
+		_ = _tmp_187
+		_tmp_187 = KeywordClass{Tag: "KwNone"}
+		_f5Ret_60 = _tmp_187
 		if _tmp_186.Some {
 			_f5Ret_60 = _tmp_186.Val
-		} else {
-			var _tmp_187 KeywordClass
-			_ = _tmp_187
-			_tmp_187 = KeywordClass{Tag: "KwNone"}
-			_f5Ret_60 = _tmp_187
 		}
 	}
 	return _f5Ret_60

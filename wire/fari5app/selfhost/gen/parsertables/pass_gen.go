@@ -244,11 +244,11 @@ func f5FloatToInt64(v float64, minV, maxV int64, rnd string) (int64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < float64(minV) || r >= 9223372036854775808.0 {
-		return 0, f5fmt.Errorf("float cast out of signed range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside Int64", v)
 	}
 	iv := int64(r)
 	if iv < minV || iv > maxV {
-		return 0, f5fmt.Errorf("float cast out of bounds [%d, %d]: %v", minV, maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v not in [%d, %d]", v, minV, maxV)
 	}
 	return iv, nil
 }
@@ -259,11 +259,11 @@ func f5FloatToUInt64(v float64, maxV uint64, rnd string) (uint64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < 0 || r >= 18446744073709551616.0 {
-		return 0, f5fmt.Errorf("float cast out of uint range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside UInt64", v)
 	}
 	uv := uint64(r)
 	if uv > maxV {
-		return 0, f5fmt.Errorf("float cast exceeds uint max %d: %v", maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v > %d", v, maxV)
 	}
 	return uv, nil
 }
@@ -1751,13 +1751,12 @@ func f5Impl_classify_decl(f5Depth int, v_word_32 string) DeclKind {
 		var _tmp_102 F5Option[DeclKind]
 		_ = _tmp_102
 		_tmp_102 = f5MapGet(v_m22_101, v_word_32, f5Cmp_25)
+		var _tmp_103 DeclKind
+		_ = _tmp_103
+		_tmp_103 = DeclKind{Tag: "DeclUnknown"}
+		_f5Ret_33 = _tmp_103
 		if _tmp_102.Some {
 			_f5Ret_33 = _tmp_102.Val
-		} else {
-			var _tmp_103 DeclKind
-			_ = _tmp_103
-			_tmp_103 = DeclKind{Tag: "DeclUnknown"}
-			_f5Ret_33 = _tmp_103
 		}
 	}
 	return _f5Ret_33

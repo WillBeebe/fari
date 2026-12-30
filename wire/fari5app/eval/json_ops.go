@@ -854,6 +854,29 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 			elems[i] = v
 		}
 		return Value{Kind: ValSeq, Cap: rt.Max, Elems: elems}, nil
+	case ir.TypeSet, ir.TypeQueue:
+		if j.Kind != ir.JsonArray {
+			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected JSON array for %s", path, rt.Kind)
+		}
+		out := Value{Kind: ValQueue, Cap: rt.Max}
+		if rt.Kind == ir.TypeSet {
+			out.Kind = ValSet
+		}
+		for i, el := range j.Array {
+			v, err := jsonValToTypedValue(prog, rt.Elem, el, fmt.Sprintf("%s[%d]", path, i), sp)
+			if err != nil {
+				return Value{}, err
+			}
+			if rt.Kind == ir.TypeSet {
+				out = setAddSorted(out, v) // a repeated item counts once
+			} else {
+				out.Elems = append(out.Elems, v)
+			}
+			if uint64(len(out.Elems)) > rt.Max {
+				return Value{}, newErr(ErrBoundsViolation, sp, "%s: %s length exceeds max %d", path, rt.Kind, rt.Max)
+			}
+		}
+		return out, nil
 	case ir.TypeTuple:
 		if j.Kind != ir.JsonArray || len(j.Array) != len(rt.Elems) {
 			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected JSON array of length %d for Tuple", path, len(rt.Elems))

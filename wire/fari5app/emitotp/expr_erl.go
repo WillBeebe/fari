@@ -1,8 +1,10 @@
 package emitotp
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -193,6 +195,63 @@ func (e *emitter) expr(ex *ir.Expr, tail bool) string {
 	return wrapPrelude(pre, res)
 }
 
+// operands emits expressions that are evaluated left to right. Code that one of
+// them needs to run first goes into pre, ahead of the values before it, so
+// those values are bound to variables there to keep their turn.
+func (e *emitter) operands(pre *[]string, exprs ...*ir.Expr) []string {
+	out := make([]string, len(exprs))
+	for i, ex := range exprs {
+		mark := len(*pre)
+		out[i] = e.emitExpr(ex, false, pre)
+		if len(*pre) == mark {
+			continue
+		}
+		var earlier []string
+		for j := range i {
+			out[j] = e.pin(&earlier, out[j])
+		}
+		*pre = slices.Insert(*pre, mark, earlier...)
+	}
+	return out
+}
+
+// pin makes sure code is evaluated once, now, and returns what stands for its value.
+func (e *emitter) pin(pre *[]string, code string) string {
+	if isErlAtomic(code) {
+		return code
+	}
+	v := e.freshVar("Arg")
+	*pre = append(*pre, fmt.Sprintf("%s = %s", v, code))
+	return v
+}
+
+// isErlAtomic reports whether code is a variable, a number or a plain atom.
+func isErlAtomic(code string) bool {
+	return code != "" && strings.IndexFunc(code, func(r rune) bool {
+		return r != '_' && r != '@' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+	}) == -1
+}
+
+func fieldValues(fields []ir.FieldInit) []*ir.Expr {
+	out := make([]*ir.Expr, len(fields))
+	for i, f := range fields {
+		out[i] = f.Value
+	}
+	return out
+}
+
+// opOperands lists the operands of a data operation in evaluation order.
+func opOperands(ex *ir.Expr) []*ir.Expr {
+	var out []*ir.Expr
+	if ex.Target != nil {
+		out = append(out, ex.Target)
+	}
+	if ex.Value != nil {
+		out = append(out, ex.Value)
+	}
+	return append(out, ex.Args...)
+}
+
 func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 	if ex == nil {
 		return "ok"
@@ -243,24 +302,20 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 		e.earlyRet = true
 		return fmt.Sprintf("throw({fari_return, %s})", val(ex.Value))
 	case ir.ExprTuple:
-		parts := make([]string, len(ex.Args))
-		for i, a := range ex.Args {
-			parts[i] = val(a)
-		}
-		return "{" + strings.Join(parts, ", ") + "}"
+		return "{" + strings.Join(e.operands(pre, ex.Args...), ", ") + "}"
 	case ir.ExprTupleIndex:
 		return fmt.Sprintf("element(%d, %s)", ex.Index+1, val(ex.Target))
 	case ir.ExprRecord:
-		parts := make([]string, len(ex.Fields))
+		parts := e.operands(pre, fieldValues(ex.Fields)...)
 		for i, f := range ex.Fields {
-			parts[i] = fmt.Sprintf("%s => %s", otpAtom(f.Name), val(f.Value))
+			parts[i] = fmt.Sprintf("%s => %s", otpAtom(f.Name), parts[i])
 		}
 		return "#{" + strings.Join(parts, ", ") + "}"
 	case ir.ExprRecordUpdate:
-		tgt := val(ex.Target)
-		parts := make([]string, len(ex.Fields))
+		ops := e.operands(pre, append([]*ir.Expr{ex.Target}, fieldValues(ex.Fields)...)...)
+		tgt, parts := ops[0], ops[1:]
 		for i, f := range ex.Fields {
-			parts[i] = fmt.Sprintf("%s := %s", otpAtom(f.Name), val(f.Value))
+			parts[i] = fmt.Sprintf("%s := %s", otpAtom(f.Name), parts[i])
 		}
 		return fmt.Sprintf("(%s)#{%s}", tgt, strings.Join(parts, ", "))
 	case ir.ExprField:
@@ -271,11 +326,22 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 		}
 		if len(ex.Fields) > 0 {
 			fieldMap := make(map[string]string, len(ex.Fields))
-			for _, f := range ex.Fields {
-				fieldMap[f.Name] = val(f.Value)
-			}
+			values := e.operands(pre, fieldValues(ex.Fields)...)
 			parts := []string{otpAtom(ex.Variant)}
 			ordered, found := e.choiceVariantFields(ex.TypeName, ex.Type, ex.Variant)
+			// The tuple holds the fields as declared, but they are evaluated as written.
+			reordered := false
+			if found && len(ordered) == len(ex.Fields) {
+				for i, f := range ex.Fields {
+					reordered = reordered || ordered[i].Name != f.Name
+				}
+			}
+			for i, f := range ex.Fields {
+				if reordered {
+					values[i] = e.pin(pre, values[i])
+				}
+				fieldMap[f.Name] = values[i]
+			}
 			if found && len(ordered) == len(ex.Fields) {
 				for _, decl := range ordered {
 					if v, ok := fieldMap[decl.Name]; ok {
@@ -291,9 +357,7 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 			return "{" + strings.Join(parts, ", ") + "}"
 		}
 		parts := []string{otpAtom(ex.Variant)}
-		for _, a := range ex.Args {
-			parts = append(parts, val(a))
-		}
+		parts = append(parts, e.operands(pre, ex.Args...)...)
 		return "{" + strings.Join(parts, ", ") + "}"
 	case ir.ExprOptionSome:
 		return fmt.Sprintf("{some, %s}", val(ex.Value))
@@ -302,18 +366,10 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 	case ir.ExprOptionIsSome:
 		return fmt.Sprintf("(case %s of {some, _} -> true; none -> false end)", val(ex.Target))
 	case ir.ExprOptionUnwrapOr:
-		tgt := val(ex.Target)
-		if len(e.assignedOuterVarsExpr(ex.Value, nil)) > 0 {
-			tv := e.freshVar("OptT")
-			*pre = append(*pre, fmt.Sprintf("%s = %s", tv, tgt))
-			tgt = tv
-		}
-		// Match eval/eval.go:660-672: always evaluate fallback even when Target is Some.
-		fb := val(ex.Value)
-		fbv := e.freshVar("OptFb")
-		*pre = append(*pre, fmt.Sprintf("%s = %s", fbv, fb))
-		ov := e.freshVar("OptV")
-		return fmt.Sprintf("(case %s of {some, %s} -> %s; none -> %s end)", tgt, ov, ov, fbv)
+		// The fallback runs whether or not it is needed.
+		ops := e.operands(pre, ex.Target, ex.Value)
+		ov, fb := e.freshVar("OptV"), e.freshVar("OptFb")
+		return fmt.Sprintf("(case {%s, %s} of {{some, %s}, _} -> %s; {none, %s} -> %s end)", ops[0], ops[1], ov, ov, fb, fb)
 	case ir.ExprResultOk:
 		return fmt.Sprintf("{ok, %s}", val(ex.Value))
 	case ir.ExprResultErr:
@@ -350,11 +406,7 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 	case ir.ExprContinue:
 		return e.emitContinue(ex.Label, ex.Args, pre)
 	case ir.ExprSeqLit:
-		parts := make([]string, len(ex.Args))
-		for i, a := range ex.Args {
-			parts[i] = val(a)
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
+		return "[" + strings.Join(e.operands(pre, ex.Args...), ", ") + "]"
 	case ir.ExprCollectionOp:
 		return e.collectionOpExpr(ex, pre)
 	case ir.ExprStringOp:
@@ -370,20 +422,12 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 		if fn == nil {
 			return e.fail(ex.Span, "call references undeclared function %q", ex.Name)
 		}
-		args := make([]string, len(ex.Args))
-		for i, a := range ex.Args {
-			args[i] = val(a)
-		}
-		return fmt.Sprintf("f_%s(%s)", ex.Name, strings.Join(args, ", "))
+		return fmt.Sprintf("f_%s(%s)", ex.Name, strings.Join(e.operands(pre, ex.Args...), ", "))
 	case ir.ExprMakeClosure:
 		return e.makeClosureExpr(ex, pre)
 	case ir.ExprCallClosure:
-		tgt := val(ex.Target)
-		args := make([]string, len(ex.Args))
-		for i, a := range ex.Args {
-			args[i] = val(a)
-		}
-		return fmt.Sprintf("(%s)(%s)", tgt, strings.Join(args, ", "))
+		ops := e.operands(pre, append([]*ir.Expr{ex.Target}, ex.Args...)...)
+		return fmt.Sprintf("(%s)(%s)", ops[0], strings.Join(ops[1:], ", "))
 	case ir.ExprPerform:
 		return e.performExpr(ex, pre)
 	case ir.ExprCheckpoint:
@@ -417,7 +461,8 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 			wrapRes = true
 			errVal = e.makeErrorErl(rt.Err, "E-ACTOR-BACKPRESSURE", "send failed")
 		}
-		return fmt.Sprintf("fari_send(%s, %s, %s, %t, %s)", val(ex.Target), hOpt, val(ex.Value), wrapRes, errVal)
+		ops := e.operands(pre, ex.Target, ex.Value)
+		return fmt.Sprintf("fari_send(%s, %s, %s, %t, %s)", ops[0], hOpt, ops[1], wrapRes, errVal)
 	case ir.ExprAsk:
 		hOpt := "undefined"
 		if ex.Name != "" {
@@ -429,7 +474,8 @@ func (e *emitter) emitExpr(ex *ir.Expr, tail bool, pre *[]string) string {
 			wrapRes = true
 			errVal = e.makeErrorErl(rt.Err, "E-ACTOR-BACKPRESSURE", "ask failed")
 		}
-		return fmt.Sprintf("fari_ask(%s, %s, %s, %s, %t, %s)", val(ex.Target), hOpt, val(ex.Value), otpDeadlineArg(ex.TimeoutMS), wrapRes, errVal)
+		ops := e.operands(pre, ex.Target, ex.Value)
+		return fmt.Sprintf("fari_ask(%s, %s, %s, %s, %t, %s)", ops[0], hOpt, ops[1], otpDeadlineArg(ex.TimeoutMS), wrapRes, errVal)
 	case ir.ExprSelect:
 		return e.selectExpr(ex, pre)
 	case ir.ExprRace:
@@ -574,13 +620,8 @@ func (e *emitter) binaryExpr(ex *ir.Expr, pre *[]string) string {
 		r := e.expr(ex.Right, false)
 		return fmt.Sprintf("(%s orelse %s)", l, r)
 	}
-	l := e.emitExpr(ex.Left, false, pre)
-	if len(e.assignedOuterVarsExpr(ex.Right, nil)) > 0 {
-		lv := e.freshVar("Lhs")
-		*pre = append(*pre, fmt.Sprintf("%s = %s", lv, l))
-		l = lv
-	}
-	r := e.emitExpr(ex.Right, false, pre)
+	ops := e.operands(pre, ex.Left, ex.Right)
+	l, r := ops[0], ops[1]
 	lt := e.resolveType(e.exprTypeOf(ex.Left))
 	pol := string(ex.Overflow)
 	if pol == "" {
@@ -652,10 +693,11 @@ func (e *emitter) makeClosureExpr(ex *ir.Expr, pre *[]string) string {
 	savedEarly := e.earlyRet
 	savedProp := e.propCatch
 
-	capVals := make([]string, len(ex.Captures))
+	captured := make([]*ir.Expr, len(ex.Captures))
 	for i, c := range ex.Captures {
-		capVals[i] = e.emitExpr(c.Value, false, pre)
+		captured[i] = c.Value
 	}
+	capVals := e.operands(pre, captured...)
 
 	e.loopStack = nil
 	e.earlyRet = false
@@ -705,12 +747,28 @@ func (e *emitter) makeClosureExpr(ex *ir.Expr, pre *[]string) string {
 
 func (e *emitter) collectionOpExpr(ex *ir.Expr, pre *[]string) string {
 	target := ""
+	exprs := ex.Args
 	if ex.Target != nil {
-		target = e.emitExpr(ex.Target, false, pre)
+		exprs = append([]*ir.Expr{ex.Target}, exprs...)
 	}
-	args := make([]string, len(ex.Args))
-	for i, a := range ex.Args {
-		args[i] = e.emitExpr(a, false, pre)
+	callable := cmp.Or(ex.KeyFn, ex.Closure)
+	if callable != nil {
+		exprs = append(slices.Clone(exprs), callable)
+	}
+	args := e.operands(pre, exprs...)
+	fn := ""
+	if callable != nil {
+		fn, args = args[len(args)-1], args[:len(args)-1]
+	}
+	if ex.Target != nil {
+		target, args = args[0], args[1:]
+	}
+	switch ex.CollOp {
+	case ir.CollSeqMap, ir.CollSeqFilter, ir.CollSeqPartition, ir.CollMapHas, ir.CollMapGet, ir.CollMapDelete, ir.CollSetHas, ir.CollSetAdd, ir.CollSetRemove:
+		// The Erlang function for these takes the collection last.
+		if len(args) == 0 || !isErlAtomic(args[0]) {
+			target = e.pin(pre, target)
+		}
 	}
 	switch ex.CollOp {
 	case ir.CollSeqLen, ir.CollSetLen, ir.CollQueueLen:
@@ -724,25 +782,23 @@ func (e *emitter) collectionOpExpr(ex *ir.Expr, pre *[]string) string {
 	case ir.CollSeqReverse:
 		return fmt.Sprintf("lists:reverse(%s)", target)
 	case ir.CollSeqMap:
-		fn := e.collCallable(ex, pre)
+		fn := e.collCallable(ex, fn)
 		return fmt.Sprintf("lists:map(%s, %s)", fn, target)
 	case ir.CollSeqFilter:
-		fn := e.collCallable(ex, pre)
+		fn := e.collCallable(ex, fn)
 		return fmt.Sprintf("lists:filter(%s, %s)", fn, target)
 	case ir.CollSeqPartition:
-		fn := e.collCallable(ex, pre)
+		fn := e.collCallable(ex, fn)
 		return fmt.Sprintf("lists:partition(%s, %s)", fn, target)
 	case ir.CollSeqZip:
 		return fmt.Sprintf("fari_seq_zip(%s, %s)", target, args[0])
 	case ir.CollSeqSort:
 		desc := ex.SortOrder == ir.OrderDesc
 		if ex.KeyFn != nil {
-			kf := e.emitExpr(ex.KeyFn, false, pre)
-			return fmt.Sprintf("fari_seq_sort_key(%s, %s, %t)", target, kf, desc)
+			return fmt.Sprintf("fari_seq_sort_key(%s, %s, %t)", target, fn, desc)
 		}
 		if ex.Closure != nil {
-			cf := e.emitExpr(ex.Closure, false, pre)
-			return fmt.Sprintf("fari_seq_sort_fn(%s, %s, %t)", target, cf, desc)
+			return fmt.Sprintf("fari_seq_sort_fn(%s, %s, %t)", target, fn, desc)
 		}
 		if ex.Name != "" {
 			fn := e.funcs[ex.Name]
@@ -830,13 +886,13 @@ func (e *emitter) collectionOpExpr(ex *ir.Expr, pre *[]string) string {
 		return e.wrapCollOp(ex, pushCall, "pqueue_len", "pqueue_push")
 	case ir.CollPQueuePop:
 		outRT := e.resolveType(ex.Type)
-		wantPair := e.pqPopWantsPair(outRT)
+		wantPair := e.pqPopWantsPair(e.resolveType(e.exprTypeOf(ex.Target)), outRT)
 		return e.popShapeExpr(target, func(cVar string) string {
 			return fmt.Sprintf("fari_pqueue_pop(%s, %t)", cVar, wantPair)
 		}, outRT)
 	case ir.CollPQueuePeek:
 		outRT := e.resolveType(ex.Type)
-		wantPair := e.pqPeekWantsPair(outRT)
+		wantPair := outRT != nil && outRT.Kind == ir.TypeOption && e.isPQueuePair(e.resolveType(e.exprTypeOf(ex.Target)), outRT.Elem)
 		return fmt.Sprintf("fari_pqueue_peek(%s, %t)", target, wantPair)
 	case ir.CollArenaNew:
 		capN := ex.Capacity
@@ -860,41 +916,30 @@ func (e *emitter) collectionOpExpr(ex *ir.Expr, pre *[]string) string {
 	}
 }
 
-func (e *emitter) isTuplePairType(t *ir.Type) bool {
+// isPQueuePair reports whether t is an item of queue together with its
+// priority, not an item that happens to be a pair.
+func (e *emitter) isPQueuePair(queue, t *ir.Type) bool {
 	rt := e.resolveType(t)
-	return rt != nil && rt.Kind == ir.TypeTuple && len(rt.Elems) == 2
+	return queue != nil && queue.Priority != nil && rt != nil && rt.Kind == ir.TypeTuple && len(rt.Elems) == 2 &&
+		e.typesEqual(rt.Elems[0], queue.Elem) && e.typesEqual(rt.Elems[1], queue.Priority)
 }
 
-func (e *emitter) pqPeekWantsPair(outRT *ir.Type) bool {
-	if outRT != nil && outRT.Kind == ir.TypeOption {
-		return e.isTuplePairType(outRT.Elem)
-	}
-	return false
-}
-
-func (e *emitter) pqPopWantsPair(outRT *ir.Type) bool {
+func (e *emitter) pqPopWantsPair(queue, outRT *ir.Type) bool {
 	if outRT == nil {
 		return false
 	}
 	if outRT.Kind == ir.TypeTuple && len(outRT.Elems) == 2 {
 		opt := e.resolveType(outRT.Elems[0])
-		if opt != nil && opt.Kind == ir.TypeOption && e.isTuplePairType(opt.Elem) {
-			return true
-		}
+		return opt != nil && opt.Kind == ir.TypeOption && e.isPQueuePair(queue, opt.Elem)
 	}
-	if outRT.Kind == ir.TypeOption {
-		inner := e.resolveType(outRT.Elem)
-		if inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
-			if e.isTuplePairType(inner.Elems[0]) {
-				return true
-			}
-			sec := e.resolveType(inner.Elems[1])
-			if sec != nil && sec.Kind != ir.TypePQueue {
-				return true
-			}
-		}
+	if outRT.Kind != ir.TypeOption {
+		return false
 	}
-	return false
+	if e.isPQueuePair(queue, outRT.Elem) {
+		return true
+	}
+	inner := e.resolveType(outRT.Elem)
+	return inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 && e.isPQueuePair(queue, inner.Elems[0])
 }
 
 func (e *emitter) collBounds(ex *ir.Expr) (minL, maxL uint64, isRes bool) {
@@ -988,9 +1033,9 @@ func (e *emitter) arenaAllocShapeExpr(target, nodeExpr string, outType *ir.Type)
 	return fmt.Sprintf("case fari_arena_alloc(%s, %s, %s) of {ok, {_, %s}} -> {ok, %s}; {err, _} = %s -> %s end", target, nodeExpr, errErl, refV, refV, errV, errV)
 }
 
-func (e *emitter) collCallable(ex *ir.Expr, pre *[]string) string {
-	if ex.Closure != nil {
-		return e.emitExpr(ex.Closure, false, pre)
+func (e *emitter) collCallable(ex *ir.Expr, closure string) string {
+	if closure != "" {
+		return closure
 	}
 	if ex.Name != "" {
 		if e.funcs[ex.Name] == nil {
@@ -1013,16 +1058,7 @@ func (e *emitter) wrapStrBytesOp(ex *ir.Expr, valExpr, opName string) string {
 }
 
 func (e *emitter) stringOpExpr(ex *ir.Expr, pre *[]string) string {
-	var ops []string
-	if ex.Target != nil {
-		ops = append(ops, e.emitExpr(ex.Target, false, pre))
-	}
-	if ex.Value != nil {
-		ops = append(ops, e.emitExpr(ex.Value, false, pre))
-	}
-	for _, a := range ex.Args {
-		ops = append(ops, e.emitExpr(a, false, pre))
-	}
+	ops := e.operands(pre, opOperands(ex)...)
 	minL, maxL, isRes := e.collBounds(ex)
 	switch ex.StringOp {
 	case ir.StrByteLen:
@@ -1030,7 +1066,7 @@ func (e *emitter) stringOpExpr(ex *ir.Expr, pre *[]string) string {
 	case ir.StrScalarLen:
 		return fmt.Sprintf("length(unicode:characters_to_list(%s, utf8))", ops[0])
 	case ir.StrByteAt:
-		return fmt.Sprintf("(case (%s) < byte_size(%s) of true -> {some, binary:at(%s, %s)}; false -> none end)", ops[1], ops[0], ops[0], ops[1])
+		return fmt.Sprintf("fari_byte_at(%s, %s)", ops[0], ops[1])
 	case ir.StrScalarAt:
 		return fmt.Sprintf("fari_scalar_at(%s, %s)", ops[0], ops[1])
 	case ir.StrByteSlice:
@@ -1046,7 +1082,7 @@ func (e *emitter) stringOpExpr(ex *ir.Expr, pre *[]string) string {
 	case ir.StrEndsWith:
 		return fmt.Sprintf("fari_ends_with(%s, %s)", ops[0], ops[1])
 	case ir.StrTrim:
-		return e.wrapStrBytesOp(ex, fmt.Sprintf("string:trim(%s)", ops[0]), "trim")
+		return e.wrapStrBytesOp(ex, fmt.Sprintf("fari_str_trim(%s)", ops[0]), "trim")
 	case ir.StrSplit:
 		var elemMin, elemMax uint64
 		outRT := e.resolveType(ex.Type)
@@ -1063,6 +1099,9 @@ func (e *emitter) stringOpExpr(ex *ir.Expr, pre *[]string) string {
 		errVal := e.resultErrErl(ex.Type, "E-BOUNDS", "split bounds violation")
 		return fmt.Sprintf("fari_str_split_bounded(%s, %s, %d, %d, %d, %d, %t, %s)", ops[0], ops[1], minL, maxL, elemMin, elemMax, isRes, errVal)
 	case ir.StrJoin:
+		if !isErlAtomic(ops[1]) {
+			ops[0] = e.pin(pre, ops[0])
+		}
 		return e.wrapStrBytesOp(ex, fmt.Sprintf("iolist_to_binary(lists:join(%s, %s))", ops[1], ops[0]), "join")
 	case ir.StrConcat:
 		return e.wrapStrBytesOp(ex, fmt.Sprintf("<<(%s)/binary, (%s)/binary>>", ops[0], ops[1]), "concat")
@@ -1079,22 +1118,13 @@ func (e *emitter) stringOpExpr(ex *ir.Expr, pre *[]string) string {
 }
 
 func (e *emitter) bytesOpExpr(ex *ir.Expr, pre *[]string) string {
-	var ops []string
-	if ex.Target != nil {
-		ops = append(ops, e.emitExpr(ex.Target, false, pre))
-	}
-	if ex.Value != nil {
-		ops = append(ops, e.emitExpr(ex.Value, false, pre))
-	}
-	for _, a := range ex.Args {
-		ops = append(ops, e.emitExpr(a, false, pre))
-	}
+	ops := e.operands(pre, opOperands(ex)...)
 	minL, maxL, isRes := e.collBounds(ex)
 	switch ex.BytesOp {
 	case ir.BytesLen:
 		return fmt.Sprintf("byte_size(%s)", ops[0])
 	case ir.BytesAt:
-		return fmt.Sprintf("(case (%s) < byte_size(%s) of true -> {some, binary:at(%s, %s)}; false -> none end)", ops[1], ops[0], ops[0], ops[1])
+		return fmt.Sprintf("fari_byte_at(%s, %s)", ops[0], ops[1])
 	case ir.BytesSlice:
 		errVal := e.resultErrErl(ex.Type, "E-BOUNDS", "bytes_slice bounds violation")
 		return fmt.Sprintf("fari_bytes_slice(%s, %s, %s, %d, %d, %t, %s)", ops[0], ops[1], ops[2], minL, maxL, isRes, errVal)
@@ -1126,28 +1156,22 @@ func (e *emitter) firstOperandExpr(ex *ir.Expr) *ir.Expr {
 }
 
 func (e *emitter) timeOpExpr(ex *ir.Expr, pre *[]string) string {
-	var ops []string
-	if ex.Target != nil {
-		ops = append(ops, e.emitExpr(ex.Target, false, pre))
-	}
-	if ex.Value != nil {
-		ops = append(ops, e.emitExpr(ex.Value, false, pre))
-	}
-	for _, a := range ex.Args {
-		ops = append(ops, e.emitExpr(a, false, pre))
+	ops := e.operands(pre, opOperands(ex)...)
+	minV, maxV, _ := intRangeForType(ir.TInt64())
+	arith := func(op string) string {
+		return fmt.Sprintf("fari_int_binop(%s, %s, %s, checked, %s, %s)", op, minV, maxV, ops[0], ops[1])
 	}
 	switch ex.TimeOp {
 	case ir.TimeAdd, ir.DurationAdd:
-		return fmt.Sprintf("((%s) + (%s))", ops[0], ops[1])
+		return arith("add")
 	case ir.TimeSub, ir.TimeDiff, ir.DurationSub:
-		return fmt.Sprintf("((%s) - (%s))", ops[0], ops[1])
+		return arith("sub")
 	case ir.DurationMul:
-		return fmt.Sprintf("((%s) * (%s))", ops[0], ops[1])
+		return arith("mul")
 	case ir.DurationDiv:
-		divZ := e.freshVar("DivZ")
-		return fmt.Sprintf("(case (%s) of 0 -> erlang:error(badarith); %s -> (%s) div %s end)", ops[1], divZ, ops[0], divZ)
+		return arith("'div'")
 	case ir.TimeCompare:
-		return fmt.Sprintf("(if %s < %s -> -1; %s > %s -> 1; true -> 0 end)", ops[0], ops[1], ops[0], ops[1])
+		return fmt.Sprintf("fari_compare(%s, %s)", ops[0], ops[1])
 	case ir.TimeUnixMillis:
 		srcT := e.resolveType(e.exprTypeOf(e.firstOperandExpr(ex)))
 		fromU := ir.TimeMS
@@ -1210,9 +1234,9 @@ func (e *emitter) jsonLitExpr(ex *ir.Expr, pre *[]string) string {
 		}
 		return v
 	case ir.JsonArray:
-		parts := make([]string, len(ex.Args))
+		parts := e.operands(pre, ex.Args...)
 		for i, a := range ex.Args {
-			ev := e.emitExpr(a, false, pre)
+			ev := parts[i]
 			if at := e.exprTypeOf(a); at != nil {
 				parts[i] = fmt.Sprintf("fari_to_json_term(%s, %s)", ev, e.jsonTypeSpec(at, a.Span, false, map[string]bool{}))
 			} else {
@@ -1228,9 +1252,9 @@ func (e *emitter) jsonLitExpr(ex *ir.Expr, pre *[]string) string {
 		}
 		return arr
 	case ir.JsonObject:
-		parts := make([]string, len(ex.Fields))
+		parts := e.operands(pre, fieldValues(ex.Fields)...)
 		for i, f := range ex.Fields {
-			ev := e.emitExpr(f.Value, false, pre)
+			ev := parts[i]
 			if ft := e.exprTypeOf(f.Value); ft != nil {
 				parts[i] = fmt.Sprintf("%s => fari_json_nullify_missing(fari_to_json_term(%s, %s))", otpBinary(f.Name), ev, e.jsonTypeSpec(ft, f.Span, false, map[string]bool{}))
 			} else {
@@ -1288,30 +1312,27 @@ func (e *emitter) jsonOpExpr(ex *ir.Expr, pre *[]string) string {
 		}
 		return fmt.Sprintf("fari_json_decode(%s, %s, %s)", e.emitExpr(in, false, pre), spec, errVal)
 	case ir.JsonPresenceOf, ir.JsonGetField:
+		if in == nil {
+			return e.fail(ex.Span, "json op %s requires target JsonValue", ex.JsonOp)
+		}
+		var key *ir.Expr
+		switch {
+		case ex.Field != "":
+		case ex.Target != nil && ex.Value != nil:
+			key = ex.Value
+		case ex.Target != nil && len(ex.Args) > 0:
+			key = ex.Args[0]
+		case ex.Target == nil && len(ex.Args) > 1:
+			key = ex.Args[1]
+		default:
+			return e.fail(ex.Span, "json op %s requires field name", ex.JsonOp)
+		}
 		var targetExpr, keyExpr string
-		if ex.Target != nil {
-			targetExpr = e.emitExpr(ex.Target, false, pre)
-			if ex.Field != "" {
-				keyExpr = otpBinary(ex.Field)
-			} else if ex.Value != nil {
-				keyExpr = e.emitExpr(ex.Value, false, pre)
-			} else if len(ex.Args) > 0 {
-				keyExpr = e.emitExpr(ex.Args[0], false, pre)
-			} else {
-				return e.fail(ex.Span, "json op %s requires field name", ex.JsonOp)
-			}
+		if key == nil {
+			targetExpr, keyExpr = e.emitExpr(in, false, pre), otpBinary(ex.Field)
 		} else {
-			if in == nil {
-				return e.fail(ex.Span, "json op %s requires target JsonValue", ex.JsonOp)
-			}
-			targetExpr = e.emitExpr(in, false, pre)
-			if ex.Field != "" {
-				keyExpr = otpBinary(ex.Field)
-			} else if len(ex.Args) > 1 {
-				keyExpr = e.emitExpr(ex.Args[1], false, pre)
-			} else {
-				return e.fail(ex.Span, "json op %s requires field name", ex.JsonOp)
-			}
+			ops := e.operands(pre, in, key)
+			targetExpr, keyExpr = ops[0], ops[1]
 		}
 		outKind := "presence"
 		fieldSpec := "any"

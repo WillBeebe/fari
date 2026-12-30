@@ -519,7 +519,11 @@ func (ev *evalSession) evalCollectionOp(env *envFrame, e *ir.Expr) (Value, error
 			return Value{}, err
 		}
 		best := target.PQItems[bestIdx]
-		return OptionSome(formatPQItem(ev.prog, outRT, best)), nil
+		var itemT *ir.Type
+		if outRT != nil && outRT.Kind == ir.TypeOption {
+			itemT = outRT.Elem
+		}
+		return OptionSome(formatPQItem(ev.prog, itemT, best)), nil
 	case ir.CollPQueuePop:
 		if len(target.PQItems) == 0 {
 			return formatPopResult(ev.prog, outRT, false, Value{}, target.Clone()), nil
@@ -545,7 +549,7 @@ func (ev *evalSession) evalCollectionOp(env *envFrame, e *ir.Expr) (Value, error
 		if err := ev.budget.chargeAlloc(nextPQ.ApproxBytes(), e.Span); err != nil {
 			return Value{}, err
 		}
-		itemVal := formatPQPopElem(ev.prog, outRT, best)
+		itemVal := formatPQItem(ev.prog, popItemType(ev.prog, outRT), best)
 		return formatPopResult(ev.prog, outRT, true, itemVal, nextPQ), nil
 
 	// --- Arena ops ---
@@ -590,14 +594,6 @@ func (ev *evalSession) evalCollectionOp(env *envFrame, e *ir.Expr) (Value, error
 func (ev *evalSession) evalSeqSort(env *envFrame, e *ir.Expr, target Value) (Value, error) {
 	n := len(target.Elems)
 	desc := e.SortOrder == ir.OrderDesc
-	if n <= 1 {
-		res := target.Clone()
-		if err := ev.budget.chargeAlloc(res.ApproxBytes(), e.Span); err != nil {
-			return Value{}, err
-		}
-		return res, nil
-	}
-
 	// Case 1: KeyFn or 1-arg key extractor.
 	var keyExpr *ir.Expr
 	var fnName string
@@ -804,44 +800,39 @@ func pqueueBestIndex(pq Value) (int, error) {
 	return bestIdx, nil
 }
 
+// formatPQItem returns what outRT asks for: the item, or the item with its
+// priority. An item can itself be a pair, so the shape of outRT alone does not
+// tell. The item's own fit does: no value is both a T and a (T, P).
 func formatPQItem(prog *ir.Program, outRT *ir.Type, it PQueueItem) Value {
-	if outRT != nil && outRT.Kind == ir.TypeOption && it.HasPriority {
-		inner := resolveNamed(prog, outRT.Elem)
-		if inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
+	if it.HasPriority && outRT != nil {
+		if _, err := ValidateValue(prog, outRT, it.Elem, "item", ir.Span{}); err != nil {
 			return TupleVal(it.Elem, it.Priority)
 		}
 	}
 	return it.Elem.Clone()
 }
 
-func formatPQPopElem(prog *ir.Program, outRT *ir.Type, it PQueueItem) Value {
-	if !it.HasPriority || outRT == nil {
-		return it.Elem.Clone()
-	}
-	checkTuplePair := func(t *ir.Type) bool {
-		rt := resolveNamed(prog, t)
-		return rt != nil && rt.Kind == ir.TypeTuple && len(rt.Elems) == 2
+// popItemType finds the item in the type of a pop: (Option<item>, queue),
+// Option<(item, queue)> or Option<item>.
+func popItemType(prog *ir.Program, outRT *ir.Type) *ir.Type {
+	if outRT == nil {
+		return nil
 	}
 	if outRT.Kind == ir.TypeTuple && len(outRT.Elems) == 2 {
-		opt := resolveNamed(prog, outRT.Elems[0])
-		if opt != nil && opt.Kind == ir.TypeOption && checkTuplePair(opt.Elem) {
-			return TupleVal(it.Elem, it.Priority)
+		if opt := resolveNamed(prog, outRT.Elems[0]); opt != nil && opt.Kind == ir.TypeOption {
+			return opt.Elem
+		}
+		return nil
+	}
+	if outRT.Kind != ir.TypeOption {
+		return nil
+	}
+	if inner := resolveNamed(prog, outRT.Elem); inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
+		if sec := resolveNamed(prog, inner.Elems[1]); sec != nil && sec.Kind == ir.TypePQueue {
+			return inner.Elems[0]
 		}
 	}
-	if outRT.Kind == ir.TypeOption {
-		inner := resolveNamed(prog, outRT.Elem)
-		if inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
-			// Option<(E, PQ)> vs Option<((E, P), PQ)> vs Option<(E, P)>
-			if checkTuplePair(inner.Elems[0]) {
-				return TupleVal(it.Elem, it.Priority)
-			}
-			sec := resolveNamed(prog, inner.Elems[1])
-			if sec != nil && sec.Kind != ir.TypePQueue {
-				return TupleVal(it.Elem, it.Priority)
-			}
-		}
-	}
-	return it.Elem.Clone()
+	return outRT.Elem
 }
 
 func formatPopResult(prog *ir.Program, outRT *ir.Type, hasElem bool, elem Value, nextContainer Value) Value {

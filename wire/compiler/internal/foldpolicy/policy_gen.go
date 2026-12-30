@@ -262,11 +262,11 @@ func f5FloatToInt64(v float64, minV, maxV int64, rnd string) (int64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < float64(minV) || r >= 9223372036854775808.0 {
-		return 0, f5fmt.Errorf("float cast out of signed range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside Int64", v)
 	}
 	iv := int64(r)
 	if iv < minV || iv > maxV {
-		return 0, f5fmt.Errorf("float cast out of bounds [%d, %d]: %v", minV, maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v not in [%d, %d]", v, minV, maxV)
 	}
 	return iv, nil
 }
@@ -277,11 +277,11 @@ func f5FloatToUInt64(v float64, maxV uint64, rnd string) (uint64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < 0 || r >= 18446744073709551616.0 {
-		return 0, f5fmt.Errorf("float cast out of uint range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside UInt64", v)
 	}
 	uv := uint64(r)
 	if uv > maxV {
-		return 0, f5fmt.Errorf("float cast exceeds uint max %d: %v", maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v > %d", v, maxV)
 	}
 	return uv, nil
 }
@@ -6817,13 +6817,12 @@ func f5Checked_get_out(f5Depth int, f5Checked uint64, v_outs_1171 []FlatFoldOut,
 		} else {
 			_tmp_1180 = F5Option[FlatFoldOut]{Some: false}
 		}
+		var _tmp_1184 FlatFoldOut
+		_ = _tmp_1184
+		_tmp_1184 = f5Impl_def_fold_out(f5Depth)
+		_f5Ret_1173 = _tmp_1184
 		if _tmp_1180.Some {
 			_f5Ret_1173 = _tmp_1180.Val
-		} else {
-			var _tmp_1184 FlatFoldOut
-			_ = _tmp_1184
-			_tmp_1184 = f5Impl_def_fold_out(f5Depth)
-			_f5Ret_1173 = _tmp_1184
 		}
 	}
 	return _f5Ret_1173
@@ -7167,13 +7166,12 @@ func f5Checked_overload_matches(f5Depth int, f5Checked uint64, v_ov_reps_1241 []
 						} else {
 							_tmp_1259 = F5Option[GoRepKind]{Some: false}
 						}
+						var _tmp_1260 GoRepKind
+						_ = _tmp_1260
+						_tmp_1260 = GoRepKind{Tag: "RepSlice"}
+						_tmp_1258 = _tmp_1260
 						if _tmp_1259.Some {
 							_tmp_1258 = _tmp_1259.Val
-						} else {
-							var _tmp_1260 GoRepKind
-							_ = _tmp_1260
-							_tmp_1260 = GoRepKind{Tag: "RepSlice"}
-							_tmp_1258 = _tmp_1260
 						}
 						var v_want_1261 GoRepKind = _tmp_1258
 						_ = v_want_1261
@@ -7299,19 +7297,18 @@ func f5Checked_match_call_ret_rep(f5Depth int, f5Checked uint64, v_item_1272 Fla
 					} else {
 						_tmp_1293 = F5Option[CallOverload]{Some: false}
 					}
+					var _tmp_1295 CallOverload
+					_ = _tmp_1295
+					var _tmp_1296 []GoRepKind
+					_ = _tmp_1296
+					_tmp_1296 = f5Impl_empty_rep_16(f5Depth)
+					var _tmp_1297 GoRepKind
+					_ = _tmp_1297
+					_tmp_1297 = GoRepKind{Tag: "RepSlice"}
+					_tmp_1295 = CallOverload{Reps: _tmp_1296, RetRep: _tmp_1297}
+					_tmp_1292 = _tmp_1295
 					if _tmp_1293.Some {
 						_tmp_1292 = _tmp_1293.Val
-					} else {
-						var _tmp_1295 CallOverload
-						_ = _tmp_1295
-						var _tmp_1296 []GoRepKind
-						_ = _tmp_1296
-						_tmp_1296 = f5Impl_empty_rep_16(f5Depth)
-						var _tmp_1297 GoRepKind
-						_ = _tmp_1297
-						_tmp_1297 = GoRepKind{Tag: "RepSlice"}
-						_tmp_1295 = CallOverload{Reps: _tmp_1296, RetRep: _tmp_1297}
-						_tmp_1292 = _tmp_1295
 					}
 					var v_ov_1298 CallOverload = _tmp_1292
 					_ = v_ov_1298

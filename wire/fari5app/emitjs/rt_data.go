@@ -516,21 +516,15 @@ function _fariRegexReplace(pat, s, repl, maxInput, maxSteps, outMax, mode, errVa
   if (!_fariCheckRegexInput(s, maxInput, maxSteps, mode, errVal)) return _fariErr(errVal);
   _fariUtf8Encode(repl);
   const isNameChar = /[\p{L}\p{N}_]/u;
-  const res = s.replace(new RegExp(pat, "gu"), (...args) => {
-    const whole = args[0];
-    const groups = args.slice(1, args.length - 2);
-    let named = null;
-    if (args.length > 3 && typeof args[args.length - 1] === "object" && args[args.length - 1] !== null) {
-      named = args[args.length - 1];
-      groups.pop();
-    }
+  const expand = (m) => {
+    const named = m.groups;
     const resolveGroup = (name) => {
       if (named && Object.prototype.hasOwnProperty.call(named, name)) {
         return named[name] || "";
       }
       if (/^[0-9]+$/.test(name)) {
         const idx = parseInt(name, 10);
-        return idx === 0 ? whole : (groups[idx - 1] || "");
+        return m[idx] || "";
       }
       return "";
     };
@@ -567,7 +561,21 @@ function _fariRegexReplace(pat, s, repl, maxInput, maxSteps, outMax, mode, errVa
       out += "$";
     }
     return out;
-  });
+  };
+  // Not String.replace: it also replaces an empty match that touches the match before it.
+  const rx = new RegExp(pat, "gu");
+  let res = "", last = 0, pos = 0;
+  while (pos <= s.length) {
+    rx.lastIndex = pos;
+    const m = rx.exec(s);
+    if (m === null) break;
+    const end = m.index + m[0].length;
+    res += s.slice(last, m.index);
+    if (end > last || m.index === 0) res += expand(m);
+    last = end;
+    pos = Math.max(end, pos + (s.codePointAt(pos) > 0xffff ? 2 : 1));
+  }
+  res += s.slice(last);
   if (outMax > 0 && _fariUtf8Encode(res).length > outMax) {
     if (mode === "result") return _fariErr(errVal);
     _fariFail("F5-BOUND", "regex_replace exceeds max bytes " + outMax);

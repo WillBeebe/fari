@@ -425,13 +425,29 @@ func (c *exprCompiler) emitExprTo(scope *lexScope, target string, e *ir.Expr, ta
 		if term {
 			return true
 		}
-		fmt.Fprintf(c.out, "if %s.Some {\n", tv)
-		assign(fmt.Sprintf("%s.Val", tv))
-		c.out.WriteString("} else {\n")
-		fv, fTerm := c.emitExpr(scope, e.Value)
-		if !fTerm {
+		if k := e.Value.Kind; k == ir.ExprConst || k == ir.ExprVar {
+			fmt.Fprintf(c.out, "if %s.Some {\n", tv)
+			assign(fmt.Sprintf("%s.Val", tv))
+			c.out.WriteString("} else {\n")
+			fv, _ := c.emitExpr(scope, e.Value)
 			assign(fv)
+			c.out.WriteString("}\n")
+			return false
 		}
+		// The fallback runs whether or not it is needed, since it can trap. It
+		// may assign the variable the option is read from, so keep the option.
+		opt := tv
+		if !strings.HasPrefix(tv, "_tmp_") {
+			opt = fmt.Sprintf("_opt_%d", c.em.allocID())
+			fmt.Fprintf(c.out, "%s := %s\n_ = %s\n", opt, tv, opt)
+		}
+		fv, fTerm := c.emitExpr(scope, e.Value)
+		if fTerm {
+			return true
+		}
+		assign(fv)
+		fmt.Fprintf(c.out, "if %s.Some {\n", opt)
+		assign(fmt.Sprintf("%s.Val", opt))
 		c.out.WriteString("}\n")
 		return false
 

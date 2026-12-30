@@ -2,6 +2,7 @@ package emitgo
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -189,8 +190,9 @@ func (c *exprCompiler) emitCollOpTo(scope *lexScope, target string, e *ir.Expr, 
 	case ir.CollSeqGet:
 		c.em.useHelper("option")
 		elGo := c.em.goType(recT.Elem)
-		fmt.Fprintf(c.out, "if uint64(%s) < uint64(len(%s)) {\n", argVs[0], recV)
-		fmt.Fprintf(c.out, "%s = F5Option[%s]{Some: true, Val: %s[%s]}\n", target, elGo, recV, argVs[0])
+		idx := c.indexCode(e.Args[0], argVs[0])
+		fmt.Fprintf(c.out, "if uint64(%s) < uint64(len(%s)) {\n", idx, recV)
+		fmt.Fprintf(c.out, "%s = F5Option[%s]{Some: true, Val: %s[%s]}\n", target, elGo, recV, idx)
 		c.out.WriteString("} else {\n")
 		fmt.Fprintf(c.out, "%s = F5Option[%s]{Some: false}\n}\n", target, elGo)
 	case ir.CollSeqSlice:
@@ -346,8 +348,7 @@ func (c *exprCompiler) emitCollOpTo(scope *lexScope, target string, e *ir.Expr, 
 		}
 		prioCmp := c.em.ensureCmpFunc(c.pqueuePrioType(recT))
 		if rtOut.Kind == ir.TypeOption {
-			inner := c.em.resolveAlias(rtOut.Elem)
-			if recT.Priority != nil && inner != nil && inner.Kind == ir.TypeTuple && len(inner.Elems) == 2 {
+			if c.isPQueuePair(rtOut.Elem, recT) {
 				c.em.tupleArities[2] = true
 				fmt.Fprintf(c.out, "%s = f5PQueuePeekPair(%s, %s, %q)\n", target, recV, prioCmp, ord)
 				break
@@ -364,13 +365,7 @@ func (c *exprCompiler) emitCollOpTo(scope *lexScope, target string, e *ir.Expr, 
 		prioCmp := c.em.ensureCmpFunc(c.pqueuePrioType(recT))
 		var popCall string
 		hasPair := false
-		// Check whether targetType extracts (Elem, Priority) or Elem.
-		elemCheck := func(t *ir.Type) bool {
-			r := c.em.resolveAlias(t)
-			return r != nil && r.Kind == ir.TypeTuple && len(r.Elems) == 2 && recT.Priority != nil &&
-				c.em.canonicalTypeKey(r.Elems[0]) == c.em.canonicalTypeKey(recT.Elem) &&
-				c.em.canonicalTypeKey(r.Elems[1]) == c.em.canonicalTypeKey(recT.Priority)
-		}
+		elemCheck := func(t *ir.Type) bool { return c.isPQueuePair(t, recT) }
 		if rtOut.Kind == ir.TypeOption {
 			if elemCheck(rtOut.Elem) {
 				hasPair = true
@@ -592,8 +587,7 @@ func (c *exprCompiler) emitStringOpTo(scope *lexScope, target string, e *ir.Expr
 		fmt.Fprintf(c.out, "%s = uint64(%s.RuneCountInString(%s))\n", target, f5utf8, ops[0])
 	case ir.StrByteAt:
 		c.em.useHelper("option")
-		fmt.Fprintf(c.out, "if uint64(%s) < uint64(len(%s)) { %s = F5Option[uint8]{Some: true, Val: %s[%s]} } else { %s = F5Option[uint8]{Some: false} }\n",
-			ops[1], ops[0], target, ops[0], ops[1], target)
+		c.emitByteAt(target, lastOperand(e), ops[0], ops[1])
 	case ir.StrScalarAt:
 		c.em.useHelper("str")
 		c.em.useHelper("option")
@@ -671,8 +665,7 @@ func (c *exprCompiler) emitBytesOpTo(scope *lexScope, target string, e *ir.Expr,
 		fmt.Fprintf(c.out, "%s = uint64(len(%s))\n", target, ops[0])
 	case ir.BytesAt:
 		c.em.useHelper("option")
-		fmt.Fprintf(c.out, "if uint64(%s) < uint64(len(%s)) { %s = F5Option[uint8]{Some: true, Val: %s[%s]} } else { %s = F5Option[uint8]{Some: false} }\n",
-			ops[1], ops[0], target, ops[0], ops[1], target)
+		c.emitByteAt(target, lastOperand(e), ops[0], ops[1])
 	case ir.BytesEq:
 		f5bytes := c.em.useImport("f5bytes", "bytes")
 		fmt.Fprintf(c.out, "%s = %s.Equal(%s, %s)\n", target, f5bytes, ops[0], ops[1])
@@ -1450,4 +1443,41 @@ func (e *emitter) emitClosureDispatchers() {
 		b.WriteString("}\n\n")
 		e.closuresBuf.WriteString(b.String())
 	}
+}
+
+// indexCode returns index as something Go lets a program index with. It refuses
+// a constant that does not fit int, even behind a check that is never true.
+func (c *exprCompiler) indexCode(index *ir.Expr, code string) string {
+	for index != nil && index.Kind == ir.ExprCast {
+		index = index.Value
+	}
+	if index == nil || index.Kind != ir.ExprConst || index.UintVal <= math.MaxInt64 {
+		return code
+	}
+	idx := fmt.Sprintf("_idx_%d", c.em.allocID())
+	fmt.Fprintf(c.out, "%s := uint64(%s)\n", idx, code)
+	return idx
+}
+
+func lastOperand(e *ir.Expr) *ir.Expr {
+	if len(e.Args) > 0 {
+		return e.Args[len(e.Args)-1]
+	}
+	return e.Value
+}
+
+// emitByteAt reads one byte of a string or byte slice.
+func (c *exprCompiler) emitByteAt(target string, index *ir.Expr, from, code string) {
+	idx := c.indexCode(index, code)
+	fmt.Fprintf(c.out, "if uint64(%s) < uint64(len(%s)) { %s = F5Option[uint8]{Some: true, Val: %s[%s]} } else { %s = F5Option[uint8]{Some: false} }\n",
+		idx, from, target, from, idx, target)
+}
+
+// isPQueuePair reports whether t is an item of queue together with its
+// priority, not an item that happens to be a pair.
+func (c *exprCompiler) isPQueuePair(t, queue *ir.Type) bool {
+	r := c.em.resolveAlias(t)
+	return r != nil && r.Kind == ir.TypeTuple && len(r.Elems) == 2 && queue.Priority != nil &&
+		c.em.canonicalTypeKey(r.Elems[0]) == c.em.canonicalTypeKey(queue.Elem) &&
+		c.em.canonicalTypeKey(r.Elems[1]) == c.em.canonicalTypeKey(queue.Priority)
 }
