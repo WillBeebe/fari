@@ -2,6 +2,7 @@ package emitwasm
 
 import (
 	"math"
+	"slices"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
@@ -165,15 +166,12 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 		if err != nil {
 			return err
 		}
-		byName := make(map[string]*ir.Expr, len(e.Fields))
-		for _, fi := range e.Fields {
-			byName[fi.Name] = fi.Value
+		locs, err := f.emitFieldInits(layout, e.Fields)
+		if err != nil {
+			return err
 		}
-		args := make([]*ir.Expr, len(layout.fields))
-		for i, fl := range layout.fields {
-			args[i] = byName[fl.name]
-		}
-		return f.emitAllocLayout(layout, 0, false, args)
+		f.emitStoreLayout(layout, 0, false, locs)
+		return nil
 
 	case ir.ExprRecordUpdate:
 		layout, err := f.c.layoutType(f.inferType(e.Target), "", e.Span)
@@ -185,43 +183,20 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 		}
 		srcLoc := f.allocLocal(wasmTypeI32)
 		f.emitLocalSet(srcLoc)
-		byName := make(map[string]*ir.Expr, len(e.Fields))
-		for _, fi := range e.Fields {
-			byName[fi.Name] = fi.Value
+		locs, err := f.emitFieldInits(layout, e.Fields)
+		if err != nil {
+			return err
 		}
-		valLocs := make([]int, len(layout.fields))
 		for i, fl := range layout.fields {
-			if fl.wt == wasmTypeVoid {
-				if err := f.emitExpr(byName[fl.name], wasmTypeVoid); err != nil {
-					return err
-				}
+			if fl.wt == wasmTypeVoid || locs[i] >= 0 {
 				continue
 			}
-			loc := f.allocLocal(fl.wt)
-			if override, ok := byName[fl.name]; ok {
-				if err := f.emitExpr(override, fl.wt); err != nil {
-					return err
-				}
-			} else {
-				f.emitLocalGet(srcLoc)
-				f.emitLoad(fl.wt, fl.offset)
-			}
-			f.emitLocalSet(loc)
-			valLocs[i] = loc
+			f.emitLocalGet(srcLoc)
+			f.emitLoad(fl.wt, fl.offset)
+			locs[i] = f.allocLocal(fl.wt)
+			f.emitLocalSet(locs[i])
 		}
-		dstLoc := f.allocLocal(wasmTypeI32)
-		f.code = appendI32Const(f.code, int32(max(layout.size, 8)))
-		f.code = wasmUint(append(f.code, 0x10), f.c.allocFunc)
-		f.emitLocalSet(dstLoc)
-		for i, fl := range layout.fields {
-			if fl.wt == wasmTypeVoid {
-				continue
-			}
-			f.emitLocalGet(dstLoc)
-			f.emitLocalGet(valLocs[i])
-			f.emitStore(fl.wt, fl.offset)
-		}
-		f.emitLocalGet(dstLoc)
+		f.emitStoreLayout(layout, 0, false, locs)
 		return nil
 
 	case ir.ExprField:
@@ -250,6 +225,31 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 	return ir.NewDiag(ir.ErrTarget, e.Span, "unsupported composite %q", e.Kind)
 }
 
+// emitFieldInits evaluates record fields in the order they are written, which
+// need not be the order they are declared. It gives the local of each declared
+// field, or -1 for one that is Unit or not written.
+func (f *w5FnCompiler) emitFieldInits(layout w5Layout, inits []ir.FieldInit) ([]int, error) {
+	locs := make([]int, len(layout.fields))
+	for i := range locs {
+		locs[i] = -1
+	}
+	for _, init := range inits {
+		i := slices.IndexFunc(layout.fields, func(fl w5FieldLayout) bool { return fl.name == init.Name })
+		if i < 0 {
+			return nil, ir.NewDiag(ir.ErrType, init.Span, "unknown record field %q", init.Name)
+		}
+		fl := layout.fields[i]
+		if err := f.emitExpr(init.Value, fl.wt); err != nil {
+			return nil, err
+		}
+		if fl.wt != wasmTypeVoid {
+			locs[i] = f.allocLocal(fl.wt)
+			f.emitLocalSet(locs[i])
+		}
+	}
+	return locs, nil
+}
+
 func (f *w5FnCompiler) emitAllocLayout(layout w5Layout, tag uint32, hasTag bool, args []*ir.Expr) error {
 	argLocs := make([]int, len(layout.fields))
 	for i, fl := range layout.fields {
@@ -264,6 +264,12 @@ func (f *w5FnCompiler) emitAllocLayout(layout w5Layout, tag uint32, hasTag bool,
 			}
 		}
 	}
+	f.emitStoreLayout(layout, tag, hasTag, argLocs)
+	return nil
+}
+
+// emitStoreLayout allocates the layout and fills it from one local per field.
+func (f *w5FnCompiler) emitStoreLayout(layout w5Layout, tag uint32, hasTag bool, argLocs []int) {
 	ptrLoc := f.allocLocal(wasmTypeI32)
 	f.code = appendI32Const(f.code, int32(max(layout.size, 8)))
 	f.code = wasmUint(append(f.code, 0x10), f.c.allocFunc)
@@ -282,7 +288,6 @@ func (f *w5FnCompiler) emitAllocLayout(layout w5Layout, tag uint32, hasTag bool,
 		f.emitStore(fl.wt, fl.offset)
 	}
 	f.emitLocalGet(ptrLoc)
-	return nil
 }
 
 func (f *w5FnCompiler) emitSeqLit(e *ir.Expr) error {

@@ -301,3 +301,65 @@ end
 	}
 	checkAgreement(t, functions, withWasm, cases)
 }
+
+// Fields run in the order they are written, not the order they are declared.
+func TestWasmRunsRecordFieldsInWrittenOrder(t *testing.T) {
+	n := func(n uint64) eval.Value { return eval.UIntValWithKind(n, ir.TypeUInt8) }
+	checkAgreement(t, `
+export record R
+  a: UInt8
+  u: Unit
+  b: UInt8
+end
+export pure fn check(a: UInt8) -> Unit
+  let b: UInt8 = 1u8 / a
+  ()
+end
+export pure fn written(a: UInt8) -> R
+  R { b: 1u8 / a, u: (), a: a - 1u8 }
+end
+export pure fn declared(a: UInt8) -> R
+  R { a: a - 1u8, u: (), b: 1u8 / a }
+end
+export pure fn unit_first(a: UInt8) -> R
+  R { u: check(a), b: 7u8, a: a - 1u8 }
+end
+export pure fn unit_last(a: UInt8) -> R
+  R { b: 7u8, a: a - 1u8, u: check(a) }
+end
+export pure fn update(a: UInt8) -> R
+  let r: R = R { a: 8u8, u: (), b: 9u8 }
+  R { ..r, b: 1u8 / a, a: a - 1u8 }
+end
+export pure fn update_unit(a: UInt8) -> R
+  let r: R = R { a: 8u8, u: (), b: 9u8 }
+  R { ..r, u: check(a), a: a - 1u8 }
+end
+export pure fn update_base(a: UInt8) -> R
+  R { ..written(a), a: a - 1u8 }
+end
+export pure fn leave(a: UInt8) -> UInt8
+  let r: R = R { b: do
+    if a == 0u8 then
+      return 42u8
+    end
+    a
+  end, u: (), a: a - 1u8 }
+  r.a * 10u8 + r.b
+end
+`, withWasm, []agreementCase{
+		{"written", []eval.Value{n(0)}, "F5-DIV-ZERO"},
+		{"written", []eval.Value{n(1)}, `"1"`},
+		{"declared", []eval.Value{n(0)}, "F5-ARITH-OVERFLOW"},
+		{"unit_first", []eval.Value{n(0)}, "F5-DIV-ZERO"},
+		{"unit_first", []eval.Value{n(3)}, `"2"`},
+		{"unit_last", []eval.Value{n(0)}, "F5-ARITH-OVERFLOW"},
+		{"update", []eval.Value{n(0)}, "F5-DIV-ZERO"},
+		{"update", []eval.Value{n(1)}, `"1"`},
+		{"update_unit", []eval.Value{n(0)}, "F5-DIV-ZERO"},
+		{"update_unit", []eval.Value{n(3)}, `"9"`},
+		{"update_base", []eval.Value{n(0)}, "F5-DIV-ZERO"},
+		{"leave", []eval.Value{n(0)}, `"42"`},
+		{"leave", []eval.Value{n(3)}, `"23"`},
+	})
+}
