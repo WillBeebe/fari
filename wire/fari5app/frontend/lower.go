@@ -211,6 +211,7 @@ func (l *lowerer) lowerTypeDeclBody(td TypeDecl, subst map[string]*ir.Type) *ir.
 			})
 		}
 		t := ir.TRecord("", fields...)
+		t.JSONClosed = td.JSONForm != ""
 		t.Span = td.Span
 		return t
 	case DeclChoice:
@@ -238,6 +239,7 @@ func (l *lowerer) lowerTypeDeclBody(td TypeDecl, subst map[string]*ir.Type) *ir.
 			})
 		}
 		t := ir.TChoice("", variants...)
+		t.JSONString = td.JSONForm != ""
 		t.Span = td.Span
 		return t
 	default:

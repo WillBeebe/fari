@@ -70,6 +70,9 @@ func (b *body) json(t *typ, d int) string {
 		return "{" + strings.Join(object(t.fields), ",") + "}"
 	case kChoice:
 		v := pick(b.r, t.variants)
+		if t.jsonForm != b.chance(5) {
+			return fmt.Sprintf("%q", v.name)
+		}
 		return "{" + strings.Join(append(object(v.fields), fmt.Sprintf(`"variant":%q`, v.name)), ",") + "}"
 	}
 	return pick(b.r, []string{"null", "{}", "[]", "0"})

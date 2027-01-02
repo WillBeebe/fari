@@ -189,3 +189,54 @@ end
 		})
 	}
 }
+
+func TestChoiceAsJSONStringAgrees(t *testing.T) {
+	prog := compileFor(t, "named.fari", `fari 5
+export application named_agreement
+
+profile name "named_agreement" max_loop_steps 64 max_alloc_bytes 65536 max_call_depth 16
+
+export choice Verdict json "string"
+  keep
+  nil_only
+  True
+end
+
+export record Reply json "closed"
+  strategy: Verdict
+  other: Option<Verdict> omit_if_missing
+end
+
+export fn decode(raw: Utf8<0, 256>) -> Result<Reply, Unit>
+  json_decode<Reply, Unit>(raw)
+end
+
+export fn encode(v: Reply) -> Result<Utf8<0, 256>, Unit>
+  json_encode(v)
+end
+
+export fn round_trip(raw: Utf8<0, 256>) -> Result<Utf8<0, 256>, Unit>
+  let v: Reply = json_decode<Reply, Unit>(raw)?
+  json_encode(v)
+end
+`)
+	accepted := []string{`{"strategy":"keep"}`, `{"strategy":"nil_only","other":"True"}`, `{"strategy":"\u006beep","other":null}`}
+	refused := []string{`{"strategy":"Keep"}`, `{"strategy":""}`, `{"strategy":"true"}`, `{"strategy":true}`, `{"strategy":null}`,
+		`{"strategy":{"variant":"keep"}}`, `{"strategy":["keep"]}`, `{"strategy":0}`, `{}`, `{"strategy":"keep","other":"no"}`,
+		`{"strategy":"keep","extra":0}`, `{"strategy":"keep","Strategy":"keep"}`}
+	var cases []BatchCallCase
+	for _, fn := range []string{"decode", "round_trip"} {
+		for _, raw := range append(slices.Clone(accepted), refused...) {
+			cases = append(cases, BatchCallCase{Name: fn + " " + raw, FnName: fn, Args: []eval.Value{eval.StringVal(raw)}})
+		}
+	}
+	results := requireAgreement(t, prog, cases, &RunOptions{Targets: []TargetKind{TargetEval, TargetGo, TargetPython, TargetJS, TargetOTP}})
+	for i, r := range results {
+		if ok := strings.Contains(r.Outcomes[0].ValueJSON, `"ok":true`); ok != (i%(len(accepted)+len(refused)) < len(accepted)) {
+			t.Errorf("%s: evaluator returned %s", r.Case.Name, r.Outcomes[0].ValueJSON)
+		}
+	}
+	if got := results[len(accepted)+len(refused)+1].Outcomes[0].ValueJSON; !strings.Contains(got, `{\"other\":\"True\",\"strategy\":\"nil_only\"}`) {
+		t.Errorf("round trip returned %s", got)
+	}
+}

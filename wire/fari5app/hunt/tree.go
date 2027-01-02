@@ -42,6 +42,7 @@ type typ struct {
 	elems    []*typ
 	fields   []field
 	variants []variant
+	jsonForm bool // a choice that JSON writes as a string, or a record that refuses other keys
 }
 
 type field struct {

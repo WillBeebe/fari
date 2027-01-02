@@ -443,7 +443,11 @@ func (em *emitter) typeSchemaJSONNamed(t *ir.Type, declName string, seen map[str
 			fields[i] = fmt.Sprintf(`{"name":%s,"jsonName":%s,"omitIfMissing":%t,"type":%s}`,
 				pyQuote(f.Name), pyQuote(jname), f.OmitIfMissing, em.typeSchemaJSON(f.Type, seen))
 		}
-		return fmt.Sprintf(`{"kind":"Record","name":%s,"fields":[%s]}`, pyQuote(recName), strings.Join(fields, ","))
+		form := ""
+		if r.JSONClosed {
+			form = `"jsonClosed":true,`
+		}
+		return fmt.Sprintf(`{"kind":"Record",%s"name":%s,"fields":[%s]}`, form, pyQuote(recName), strings.Join(fields, ","))
 	case ir.TypeChoice:
 		chName := r.Name
 		if chName == "" {
@@ -469,7 +473,11 @@ func (em *emitter) typeSchemaJSONNamed(t *ir.Type, declName string, seen map[str
 			}
 			vars[i] = fmt.Sprintf(`{"name":%s,"tag":%d,"fields":[%s]}`, pyQuote(v.Name), v.Tag, strings.Join(vfields, ","))
 		}
-		return fmt.Sprintf(`{"kind":"Choice","name":%s,"variants":[%s]}`, pyQuote(chName), strings.Join(vars, ","))
+		form := ""
+		if r.JSONString {
+			form = `"jsonString":true,`
+		}
+		return fmt.Sprintf(`{"kind":"Choice",%s"name":%s,"variants":[%s]}`, form, pyQuote(chName), strings.Join(vars, ","))
 	case ir.TypeClosure:
 		return fmt.Sprintf(`{"kind":"Closure","tag":%s}`, pyQuote(r.ClosureTag))
 	default:

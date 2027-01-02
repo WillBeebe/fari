@@ -36,13 +36,13 @@ func (g *gen) palette() {
 
 func newGen(r *harness.RNG, small bool) *gen {
 	g := &gen{r: r, small: small, host: r.Uint64n(3) == 0, ints: ints, fixed: fixedTypes, textSizes: textSizes, collSizes: collSizes}
-	enum := &typ{kind: kChoice, name: "C0"}
+	enum := &typ{kind: kChoice, name: "C0", jsonForm: g.chance(50)}
 	for i := range 2 + g.n(3) {
 		enum.variants = append(enum.variants, variant{name: fmt.Sprintf("E%d", i)})
 	}
 	g.declare(enum)
 	for i := range 2 {
-		rec := &typ{kind: kRecord, name: fmt.Sprintf("R%d", i)}
+		rec := &typ{kind: kRecord, name: fmt.Sprintf("R%d", i), jsonForm: g.chance(50)}
 		for j := range 1 + g.n(3) {
 			rec.fields = append(rec.fields, field{fmt.Sprintf("f%d", j), g.orderable(1)})
 		}
@@ -67,13 +67,21 @@ func (g *gen) fresh(prefix string) string { g.names++; return fmt.Sprintf("%s%d"
 func (g *gen) declare(t *typ) {
 	var b strings.Builder
 	if t.kind == kRecord {
-		b.WriteString("export record " + t.name + "\n")
+		b.WriteString("export record " + t.name)
+		if t.jsonForm {
+			b.WriteString(` json "closed"`)
+		}
+		b.WriteString("\n")
 		for _, f := range t.fields {
 			b.WriteString("  " + f.name + ": " + f.t.name + "\n")
 		}
 		g.records = append(g.records, t)
 	} else {
-		b.WriteString("export choice " + t.name + "\n")
+		b.WriteString("export choice " + t.name)
+		if t.jsonForm {
+			b.WriteString(` json "string"`)
+		}
+		b.WriteString("\n")
 		for _, v := range t.variants {
 			b.WriteString("  " + v.name)
 			for i, f := range v.fields {

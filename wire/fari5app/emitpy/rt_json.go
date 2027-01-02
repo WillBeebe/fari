@@ -421,6 +421,8 @@ def _fari_to_json_plain(val: Any, schema: dict[str, Any] | None) -> Any:
         return obj
     if kind == "Choice":
         vtag = getattr(val, "__fari_variant__", getattr(val, "tag", None))
+        if s.get("jsonString"):
+            return vtag
         obj = {"variant": vtag}
         for vd in s["variants"]:
             if vd["name"] == vtag:
@@ -580,6 +582,8 @@ def _fari_decode_json_ast(ast: FariJsonValue | None, schema: dict[str, Any] | No
         if ast.kind != "object":
             raise ValueError("expected object for Record")
         m = dict(ast.entries)
+        if s.get("jsonClosed") and set(m) - {f["jsonName"] for f in s["fields"]}:
+            raise ValueError("undeclared JSON key for Record")
         ctor = globals().get(s["name"]) if s.get("name") else None
         kwargs: dict[str, Any] = {}
         for f in s["fields"]:
@@ -594,6 +598,14 @@ def _fari_decode_json_ast(ast: FariJsonValue | None, schema: dict[str, Any] | No
                     raise ValueError(f"missing field {f['jsonName']}")
                 kwargs[f["name"]] = _fari_decode_json_ast(raw_f, f["type"])
         return ctor(**kwargs) if ctor is not None else kwargs
+    if kind == "Choice" and s.get("jsonString"):
+        if ast.kind != "string":
+            raise ValueError("expected string for Choice")
+        for vd in s["variants"]:
+            if vd["name"] == ast.value:
+                ctor = globals().get(f"{s['name']}_{vd['name']}") if s.get("name") else None
+                return ctor() if ctor is not None else {"tag": vd["name"]}
+        raise ValueError(f"unknown Choice variant {ast.value}")
     if kind == "Choice":
         if ast.kind != "object":
             raise ValueError("expected object for Choice")

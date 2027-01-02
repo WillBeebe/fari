@@ -209,6 +209,11 @@ type Type struct {
 	Elems    []*Type       `json:"elems,omitempty"`
 	Fields   []FieldDecl   `json:"fields,omitempty"`
 	Variants []VariantDecl `json:"variants,omitempty"`
+	// JSONString makes a Choice without payloads a JSON string, the variant's name,
+	// in place of an object with a "variant" key.
+	JSONString bool `json:"json_string,omitempty"`
+	// JSONClosed makes json_decode refuse keys that a Record does not declare.
+	JSONClosed bool `json:"json_closed,omitempty"`
 
 	// Defunctionalized closure metadata.
 	Params          []*Type          `json:"params,omitempty"`
