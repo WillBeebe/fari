@@ -450,6 +450,7 @@ function _fariToJsonPlain(val, schema) {
     }
     case "Choice": {
       const vname = _fariChoiceVariant(val);
+      if (s.jsonString) return vname;
       const vdef = s.variants.find((vd) => vd.name === vname);
       const obj = Object.create(null);
       obj["variant"] = vname;
@@ -601,6 +602,7 @@ function _fariDecodeJsonAst(ast, schema) {
     case "Record": {
       if (ast.kind !== "object") throw "expected JSON object for Record";
       const map = new Map(ast.entries);
+      if (s.jsonClosed && ast.entries.some(([k]) => !s.fields.some((f) => f.jsonName === k))) throw "undeclared JSON key for Record";
       const out = {};
       for (const f of s.fields) {
         const rawF = map.get(f.jsonName) || _FARI_JSON_MISSING;
@@ -617,6 +619,12 @@ function _fariDecodeJsonAst(ast, schema) {
       return _fariBrand("record", out);
     }
     case "Choice": {
+      if (s.jsonString) {
+        if (ast.kind !== "string") throw "expected JSON string for Choice";
+        const named = s.variants.find((vd) => vd.name === ast.value);
+        if (!named) throw "unknown Choice variant " + ast.value;
+        return _fariChoiceBrand(named.name, { tag: named.name, __tag: named.tag });
+      }
       if (ast.kind !== "object") throw "expected JSON object for Choice";
       const map = new Map(ast.entries);
       const varN = map.get("variant");

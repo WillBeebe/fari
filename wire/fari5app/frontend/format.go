@@ -300,13 +300,17 @@ func (fm *formatter) writeTypeDecl(td TypeDecl) {
 	if len(mods) > 0 {
 		prefix = strings.Join(mods, " ") + " "
 	}
+	form := ""
+	if td.JSONForm != "" {
+		form = " json " + strconv.Quote(td.JSONForm)
+	}
 	switch td.Kind {
 	case DeclAlias:
 		fm.line("%stype %s%s = %s", prefix, td.Name, formatTypeParams(td.Params), formatTypeExpr(td.Body))
 	case DeclArena:
 		fm.line("%sarena %s<%s, %d>", prefix, td.Name, formatTypeExpr(td.ArenaElem), td.ArenaMax)
 	case DeclRecord:
-		fm.line("%srecord %s%s", prefix, td.Name, formatTypeParams(td.Params))
+		fm.line("%srecord %s%s%s", prefix, td.Name, formatTypeParams(td.Params), form)
 		fm.indent++
 		for _, fld := range td.Fields {
 			extra := ""
@@ -321,7 +325,7 @@ func (fm *formatter) writeTypeDecl(td TypeDecl) {
 		fm.indent--
 		fm.line("end")
 	case DeclChoice:
-		fm.line("%schoice %s%s", prefix, td.Name, formatTypeParams(td.Params))
+		fm.line("%schoice %s%s%s", prefix, td.Name, formatTypeParams(td.Params), form)
 		fm.indent++
 		for _, v := range td.Variants {
 			tagPfx := ""

@@ -638,10 +638,24 @@ func (p *parser) parseTypeAliasDecl(start ir.Span, export, opaque bool) TypeDecl
 	}
 }
 
+// parseJSONForm reads the optional json "form" after the name of a record or
+// choice. A field or variant can also be called json, but no string follows one.
+func (p *parser) parseJSONForm(name, want string) string {
+	if p.peekAt(1).Kind != TokString || !p.eatWord("json") {
+		return ""
+	}
+	form, sp, ok := p.parseString("json form")
+	if ok && form != want {
+		p.errorAt(sp, "unknown json form %q for %s (only %q)", form, name, want)
+	}
+	return form
+}
+
 func (p *parser) parseRecordDecl(start ir.Span, export, opaque bool) TypeDecl {
 	p.next() // KwRecord
 	nameTok, _ := p.expectIdent("record name")
 	params := p.parseTypeParams()
+	form := p.parseJSONForm(nameTok.Lexeme, "closed")
 	p.skipNewlines()
 	var fields []FieldSpec
 	for p.peek().Kind != KwEnd && p.peek().Kind != TokEOF {
@@ -678,13 +692,14 @@ func (p *parser) parseRecordDecl(start ir.Span, export, opaque bool) TypeDecl {
 	}
 	endTok, _ := p.expect(KwEnd, "'end' closing record "+nameTok.Lexeme)
 	return TypeDecl{
-		Kind:   DeclRecord,
-		Name:   nameTok.Lexeme,
-		Export: export,
-		Opaque: opaque,
-		Params: params,
-		Fields: fields,
-		Span:   spanJoin(start, endTok.Span),
+		Kind:     DeclRecord,
+		Name:     nameTok.Lexeme,
+		Export:   export,
+		Opaque:   opaque,
+		Params:   params,
+		Fields:   fields,
+		JSONForm: form,
+		Span:     spanJoin(start, endTok.Span),
 	}
 }
 
@@ -692,6 +707,7 @@ func (p *parser) parseChoiceDecl(start ir.Span, export, opaque bool) TypeDecl {
 	p.next() // KwChoice
 	nameTok, _ := p.expectIdent("choice name")
 	params := p.parseTypeParams()
+	form := p.parseJSONForm(nameTok.Lexeme, "string")
 	p.skipNewlines()
 	var variants []VariantSpec
 	for p.peek().Kind != KwEnd && p.peek().Kind != TokEOF {
@@ -749,6 +765,7 @@ func (p *parser) parseChoiceDecl(start ir.Span, export, opaque bool) TypeDecl {
 		Opaque:   opaque,
 		Params:   params,
 		Variants: variants,
+		JSONForm: form,
 		Span:     spanJoin(start, endTok.Span),
 	}
 }

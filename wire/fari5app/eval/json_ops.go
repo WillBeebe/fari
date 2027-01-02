@@ -423,6 +423,9 @@ func valueToJsonValTyped(prog *ir.Program, typ *ir.Type, v Value, sp ir.Span) (*
 				}
 			}
 		}
+		if chT != nil && chT.JSONString {
+			return &JsonVal{Kind: ir.JsonString, Str: v.Variant}, nil
+		}
 		fieldDecls := make(map[string]ir.FieldDecl)
 		if matched != nil {
 			for _, df := range matched.Fields {
@@ -922,9 +925,24 @@ func jsonValToTypedValue(prog *ir.Program, typ *ir.Type, j *JsonVal, path string
 				return Value{}, err
 			}
 			fields[i] = NamedValue{Name: df.Name, Value: fv}
+			delete(byKey, jKey)
+		}
+		if rt.JSONClosed && len(byKey) > 0 {
+			return Value{}, newErr(ErrJsonInvalid, sp, "%s: undeclared JSON keys for Record %s", path, resolvedName)
 		}
 		return RecordVal(resolvedName, fields...), nil
 	case ir.TypeChoice:
+		if rt.JSONString {
+			if j.Kind != ir.JsonString {
+				return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected JSON string for Choice %s, got %s", path, rt.Name, j.Kind)
+			}
+			for _, vr := range rt.Variants {
+				if vr.Name == j.Str {
+					return ChoiceVal(resolvedName, vr.Name, vr.Tag), nil
+				}
+			}
+			return Value{}, newErr(ErrJsonInvalid, sp, "%s: unknown Choice variant %q on %s", path, j.Str, rt.Name)
+		}
 		if j.Kind != ir.JsonObject {
 			return Value{}, newErr(ErrJsonInvalid, sp, "%s: expected JSON object for Choice %s", path, rt.Name)
 		}

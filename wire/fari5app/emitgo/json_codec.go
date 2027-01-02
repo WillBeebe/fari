@@ -67,7 +67,7 @@ func (e *emitter) jsonCodecTypeKey(t *ir.Type, seen map[string]bool) string {
 		for i, f := range t.Fields {
 			parts[i] = fmt.Sprintf("%s|%s|%v|%s", f.Name, f.JsonName, f.OmitIfMissing, e.jsonCodecTypeKey(f.Type, seen))
 		}
-		return "Rec{" + strings.Join(parts, ";") + "}"
+		return fmt.Sprintf("Rec(%v){%s}", t.JSONClosed, strings.Join(parts, ";"))
 	case ir.TypeChoice:
 		if nm := e.namedBodies[t]; nm != "" {
 			return "NamedCh:" + nm
@@ -80,10 +80,18 @@ func (e *emitter) jsonCodecTypeKey(t *ir.Type, seen map[string]bool) string {
 			}
 			parts[i] = fmt.Sprintf("%s(%s)", vr.Name, strings.Join(fparts, ","))
 		}
-		return "Ch{" + strings.Join(parts, "|") + "}"
+		return fmt.Sprintf("Ch(%v){%s}", t.JSONString, strings.Join(parts, "|"))
 	default:
 		return string(t.Kind)
 	}
+}
+
+func quotedVariants(t *ir.Type) string {
+	names := make([]string, len(t.Variants))
+	for i, v := range t.Variants {
+		names[i] = fmt.Sprintf("%q", v.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 func (e *emitter) jsonFail(sp ir.Span, format string, args ...any) string {
@@ -296,6 +304,13 @@ func (e *emitter) ensureAppJsonEncoder(t *ir.Type, sp ir.Span) string {
 		fmt.Fprintf(&b, "\t%s.Slice(kvs, func(i, j int) bool { return kvs[i].Key < kvs[j].Key })\n", f5sort)
 		b.WriteString("\t_ = v\n\treturn F5JsonValue{Kind: F5JsonKindObject, Fields: kvs}, nil\n")
 	case ir.TypeChoice:
+		if rt.JSONString {
+			f5fmt := e.useImport("f5fmt", "fmt")
+			fmt.Fprintf(&b, "\tswitch v.Tag {\n\tcase %s:\n", quotedVariants(rt))
+			b.WriteString("\t\treturn F5JsonValue{Kind: F5JsonKindString, Str: string(v.Tag)}, nil\n\t}\n")
+			fmt.Fprintf(&b, "\treturn F5JsonValue{}, %s.Errorf(\"invalid choice variant tag %%q\", v.Tag)\n", f5fmt)
+			break
+		}
 		meta := e.choiceMetaMap(t)
 		f5sort := e.useImport("f5sort", "sort")
 		f5fmt := e.useImport("f5fmt", "fmt")
@@ -617,9 +632,22 @@ func (e *emitter) ensureAppJsonDecoder(t *ir.Type, sp ir.Span) string {
 			b.WriteString("\t} else {\n")
 			fmt.Fprintf(&b, "\t\tdv, err := %s(rawF)\n\t\tif err != nil { return zero, err }\n", fDec)
 			fmt.Fprintf(&b, "\t\tout.%s = dv\n\t}\n", goF)
+			if rt.JSONClosed {
+				fmt.Fprintf(&b, "\tdelete(byKey, %q)\n", jKey)
+			}
+		}
+		if rt.JSONClosed {
+			fmt.Fprintf(&b, "\tif len(byKey) > 0 { return zero, %s.Errorf(\"undeclared JSON keys for Record\") }\n", f5fmt)
 		}
 		b.WriteString("\t_ = byKey\n\treturn out, nil\n")
 	case ir.TypeChoice:
+		if rt.JSONString {
+			f5fmt := e.useImport("f5fmt", "fmt")
+			fmt.Fprintf(&b, "\tif j.Kind != F5JsonKindString { return zero, %s.Errorf(\"expected JSON string for Choice\") }\n", f5fmt)
+			fmt.Fprintf(&b, "\tswitch j.Str {\n\tcase %s:\n\t\tzero.Tag = j.Str\n\t\treturn zero, nil\n\t}\n", quotedVariants(rt))
+			fmt.Fprintf(&b, "\treturn zero, %s.Errorf(\"unknown Choice variant %%q\", j.Str)\n", f5fmt)
+			break
+		}
 		meta := e.choiceMetaMap(t)
 		f5fmt := e.useImport("f5fmt", "fmt")
 		fmt.Fprintf(&b, "\tif j.Kind != F5JsonKindObject { return zero, %s.Errorf(\"expected JSON object for Choice\") }\n", f5fmt)

@@ -72,6 +72,7 @@ type TypeDecl struct {
 	Body      *TypeExpr     // DeclAlias
 	Fields    []FieldSpec   // DeclRecord
 	Variants  []VariantSpec // DeclChoice
+	JSONForm  string        // json "string" on DeclChoice, json "closed" on DeclRecord
 	ArenaElem *TypeExpr     // DeclArena
 	ArenaMax  uint64        // DeclArena
 	Span      ir.Span

@@ -337,6 +337,9 @@ func (vs *verifyState) checkType(t *Type, sp Span, owner string, visiting map[st
 			}
 			seenNames[v.Name] = true
 			seenTags[v.Tag] = true
+			if t.JSONString && len(v.Fields) > 0 {
+				vs.addDiag(NewDiag(ErrKind, v.Span, "choice variant %s.%s has fields, so %s cannot be a JSON string", owner, v.Name, owner))
+			}
 			fNames := make(map[string]bool, len(v.Fields))
 			for _, f := range v.Fields {
 				if f.Name == "" || fNames[f.Name] {

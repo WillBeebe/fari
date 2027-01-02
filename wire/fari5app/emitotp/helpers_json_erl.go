@@ -72,6 +72,9 @@ func (e *emitter) jsonTypeSpec(t *ir.Type, sp ir.Span, forDecode bool, seen map[
 			}
 			parts[i] = fmt.Sprintf("{%s, %s, %s, %t}", otpAtom(f.Name), otpBinary(jKey), e.jsonTypeSpec(f.Type, sp, forDecode, seen), f.OmitIfMissing)
 		}
+		if t.JSONClosed && forDecode {
+			return "{closed_record, [" + strings.Join(parts, ", ") + "]}"
+		}
 		return "{record, [" + strings.Join(parts, ", ") + "]}"
 	case ir.TypeChoice:
 		vParts := make([]string, len(t.Variants))
@@ -88,6 +91,12 @@ func (e *emitter) jsonTypeSpec(t *ir.Type, sp ir.Span, forDecode bool, seen map[
 				fParts[j] = fmt.Sprintf("{%s, %s, %s, %t}", otpAtom(f.Name), otpBinary(jKey), e.jsonTypeSpec(f.Type, sp, forDecode, seen), f.OmitIfMissing)
 			}
 			vParts[i] = fmt.Sprintf("{%s, %s, [%s]}", otpAtom(vr.Name), otpBinary(vr.Name), strings.Join(fParts, ", "))
+		}
+		if t.JSONString {
+			for i, vr := range t.Variants {
+				vParts[i] = fmt.Sprintf("{%s, %s}", otpAtom(vr.Name), otpBinary(vr.Name))
+			}
+			return "{names, [" + strings.Join(vParts, ", ") + "]}"
 		}
 		return "{choice, [" + strings.Join(vParts, ", ") + "]}"
 	case ir.TypeNamed:
@@ -452,6 +461,9 @@ fari_to_json_term(Val, {record, FieldSpecs}) when is_map(Val) ->
                 end
         end
     end, #{}, FieldSpecs);
+fari_to_json_term(Val, {names, Names}) ->
+    {Val, Name} = lists:keyfind(Val, 1, Names),
+    Name;
 fari_to_json_term(Val, {choice, VariantSpecs}) ->
     fari_to_json_choice(Val, VariantSpecs);
 fari_to_json_term(Val, any) ->
@@ -562,6 +574,11 @@ fari_json_decode_typed(Val, {seq, ElemSpec, MinL, MaxL}) when is_list(Val) ->
     end;
 fari_json_decode_typed(Val, {tuple, Specs}) when is_list(Val), length(Val) =:= length(Specs) ->
     list_to_tuple([fari_json_decode_typed(V, S) || {V, S} <- lists:zip(Val, Specs)]);
+fari_json_decode_typed(Val, {closed_record, FieldSpecs}) when is_map(Val) ->
+    case maps:without([K || {_, K, _, _} <- FieldSpecs], Val) of
+        Rest when map_size(Rest) =:= 0 -> fari_json_decode_typed(Val, {record, FieldSpecs});
+        _ -> erlang:error(undeclared_record_key)
+    end;
 fari_json_decode_typed(Val, {record, FieldSpecs}) when is_map(Val) ->
     lists:foldl(fun({AtomName, JsonKey, FSpec, OmitMissing}, Acc) ->
         case maps:find(JsonKey, Val) of
@@ -574,6 +591,11 @@ fari_json_decode_typed(Val, {record, FieldSpecs}) when is_map(Val) ->
                 end
         end
     end, #{}, FieldSpecs);
+fari_json_decode_typed(Val, {names, Names}) when is_binary(Val) ->
+    case lists:keyfind(Val, 2, Names) of
+        {Atom, Val} -> Atom;
+        false -> erlang:error(unknown_choice_variant)
+    end;
 fari_json_decode_typed(Val, {choice, VariantSpecs}) when is_map(Val) ->
     case maps:find(<<"variant">>, Val) of
         {ok, VName} when is_binary(VName) ->

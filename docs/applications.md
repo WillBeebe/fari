@@ -2,7 +2,7 @@
 
 `export application` defines a bounded program with the `fari.application/1` interface. It is separate from [`export conversation`](fari5.md). A conversation does not need a new flag, and the application compiler does not change the conversation format.
 
-Opt in with `-experimental-app` before or after the command name, or set `FARI_EXPERIMENTAL_APP=1` for the commands that handle application source: `app`, `test`, `hunt`, `check`, `fmt`, `explain` and `interface`. For applications with imports, pass `-modules dir` to resolve pinned dependencies. For `internal/` dependencies, identify the importing module explicitly: `-importer` on `app` and `test`, or `-module` on `check`, `explain` and `interface`. `assess` does not require opt-in.
+Opt in with `-experimental-app` before or after the command name, or set `FARI_EXPERIMENTAL_APP=1` for the commands that handle application source: `app`, `test`, `hunt`, `schema`, `check`, `fmt`, `explain` and `interface`. For applications with imports, pass `-modules dir` to resolve pinned dependencies. For `internal/` dependencies, identify the importing module explicitly: `-importer` on `app` and `test`, or `-module` on `check`, `explain` and `interface`. `assess` does not require opt-in.
 
 ## Try it offline
 
@@ -74,6 +74,45 @@ Without a named mode, all of them use `half_even`. To round one cast differently
 ## Application JSON versus host values
 
 `json_encode` and `json_decode` use the application data model. A 64-bit integer is a JSON number, not a quoted string: for example, `9007199254740993` must survive a round trip exactly. In JavaScript use the generated codec, not a conversion through `Number`. A choice uses a `variant` discriminator with its payload fields at the same object level, for example `{"count":2,"variant":"Ready"}`. These are application documents, not the in-memory representation of a generated Go struct, a JavaScript binding, or a transport message.
+
+A choice whose variants have no fields can be written as a plain string instead. Mark it with `json "string"`:
+
+```fari
+export choice Strategy json "string"
+  nil_only
+  keep
+end
+```
+
+`Strategy.keep` is now `"keep"`, not `{"variant":"keep"}`. `json_decode` then refuses the object form. This changes only application JSON. The transport messages that the service and client profiles generate keep their own form.
+
+`json_decode` ignores keys that a record does not declare. Mark the record with `json "closed"` to refuse them:
+
+```fari
+export record Reply json "closed"
+  strategy: Strategy
+end
+```
+
+## Describe a type as JSON Schema
+
+`schema` turns Fari types into JSON Schema, so that whoever writes a value can be held to the type while writing it. Most servers for language models accept such a schema as the reply format.
+
+```sh
+faric schema -experimental-app replies.fari
+faric schema -experimental-app -type BoolParams -shape -o replies.json replies.fari
+faric schema -experimental-app -outdir replies replies.fari
+```
+
+The output is one JSON object with a schema for each exported record and choice, under its name in snake case. `-outdir` also writes a Go package and an Erlang module in which `decode_bool_params` reads the same JSON into the type. Erlang has no `Float64`, `Set` or `Queue` decoder, so select `-decoders go` for those.
+
+- The schema never allows a shape that `json_decode` refuses. It is stricter in two places: it allows no unknown keys, even where `json_decode` would ignore them, and no `null` for a field marked `omit_if_missing`, which can be left out instead. `JsonValue` with a depth of 1 is a boolean, a number or a string.
+- Properties keep the order of the declaration. A model fills them in that order, so put a `reason` before the answer it should support.
+- Limits become `maxLength`, `minimum`, `maxItems` and so on. Use `-shape` for a host that accepts only the keywords that describe a shape. The decoder checks the limits either way.
+- `Utf8` limits count bytes, while JSON Schema counts characters. Text outside ASCII can fit the schema and still be refused by the decoder. So can a number that JSON Schema accepts as an integer but that is not written as one, such as `1.0`.
+- A type that contains itself, and a type without a JSON form such as `PQueue`, is an error.
+
+A schema says what a reply looks like, not whether it is right. Keep the wrong answers possible and check them after decoding.
 
 ## Generate a service and its inspector
 

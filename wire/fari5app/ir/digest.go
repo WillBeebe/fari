@@ -511,6 +511,9 @@ func (cs *canonState) canonType(t *Type, depth int) canonNode {
 			fs[i] = cs.canonFieldDecl(f, depth+1)
 		}
 		extra = append(extra, cList(fs...))
+		if t.JSONClosed {
+			extra = append(extra, cText("json closed"))
+		}
 	case TypeChoice:
 		vs := make([]canonNode, len(t.Variants))
 		for i, v := range t.Variants {
@@ -521,6 +524,9 @@ func (cs *canonState) canonType(t *Type, depth int) canonNode {
 			vs[i] = cList(cText(v.Name), cUint(uint64(v.Tag)), cList(fs...))
 		}
 		extra = append(extra, cList(vs...))
+		if t.JSONString { // only when set, so that earlier digests stay as they were
+			extra = append(extra, cText("json string"))
+		}
 	case TypeClosure:
 		ps := make([]canonNode, len(t.Params))
 		for i, p := range t.Params {

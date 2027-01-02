@@ -433,6 +433,10 @@ func normalizeParsedTargetValue(prog *ir.Program, t *ir.Type, raw any) (any, err
 				fv, exists = m[f.Name]
 			}
 			if !exists {
+				if ft := resolveAliasProg(prog, f.Type); f.OmitIfMissing && ft != nil && ft.Kind == ir.TypeOption {
+					fields[f.Name] = map[string]any{"kind": "option", "some": false}
+					continue
+				}
 				return nil, fmt.Errorf("missing required record field %q (json %q)", f.Name, jName)
 			}
 			nv, err := normalizeParsedTargetValue(prog, f.Type, fv)
