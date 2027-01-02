@@ -283,11 +283,11 @@ func (sc *fnScope) emitCast(e *ir.Expr, targetType *ir.Type) string {
 		return sc.emitExpr(e.Value, srcT)
 	}
 	pol := resolvePyOverflow(e.Overflow)
-	var dstRnd ir.RoundingMode
-	if dstT.Kind == ir.TypeFixed {
-		dstRnd = dstT.Rounding
+	numT := dstT
+	if dstT.Kind == ir.TypeResult {
+		numT = sc.em.resolveType(dstT.Elem)
 	}
-	rm := resolvePyRounding(e.Rounding, dstRnd)
+	rm := resolvePyRounding(e.Rounding, ir.CastRounding(srcT, numT, sc.em.effectiveFloatPolicy(srcT)))
 	if dstT.Kind == ir.TypeResult {
 		val := sc.emitOperand(e.Value, srcT)
 		inner := sc.em.resolveType(dstT.Elem)

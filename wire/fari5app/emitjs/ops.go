@@ -305,11 +305,11 @@ func (sc *fnScope) emitCast(e *ir.Expr, targetType *ir.Type) string {
 		return sc.emitExpr(e.Value, srcT)
 	}
 	pol := resolveJSOverflow(e.Overflow)
-	var dstRnd ir.RoundingMode
-	if dstT.Kind == ir.TypeFixed {
-		dstRnd = dstT.Rounding
+	numT := dstT
+	if dstT.Kind == ir.TypeResult {
+		numT = sc.em.resolveType(dstT.Elem)
 	}
-	rm := resolveJSRounding(e.Rounding, dstRnd)
+	rm := resolveJSRounding(e.Rounding, ir.CastRounding(srcT, numT, sc.em.effectiveFloatPolicy(srcT)))
 	if dstT.Kind == ir.TypeResult {
 		val := sc.emitOperand(e.Value, srcT)
 		if sc.terminated {

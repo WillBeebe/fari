@@ -4,6 +4,15 @@ const jsRuntimeJsonAndValidate = `// --- Strict RFC-8259 JSONValue parser, codec
 const _FARI_JSON_MISSING = Object.freeze(_fariBrand("json", { kind: "missing" }));
 const _FARI_JSON_NULL = Object.freeze(_fariBrand("json", { kind: "null" }));
 
+// The shortest digits that read back as x, laid out as Go's strconv writes them.
+function _fariJsonFloat(x) {
+  if (!Number.isFinite(x)) _fariFail("F5-JSON", "non-finite Float64 cannot be represented in JSON");
+  if (x === 0) return Object.is(x, -0) ? "-0" : "0";
+  const abs = Math.abs(x);
+  if (abs >= 1e-4 && abs < 1e6) return String(x);
+  return x.toExponential().replace(/([+-])(\d)$/, (_, sign, digit) => sign + "0" + digit);
+}
+
 function _fariJsonLitNum(val) {
   if (typeof val === "bigint") {
     return _fariBrand("json", { kind: "number", value: Number(val), raw: val.toString() });
@@ -387,8 +396,10 @@ function _fariToJsonPlain(val, schema) {
   }
   switch (s.kind) {
     case "Unit": return null;
-    case "Bool": case "Int8": case "Int16": case "Int32": case "UInt8": case "UInt16": case "UInt32": case "Float64": case "Utf8":
+    case "Bool": case "Int8": case "Int16": case "Int32": case "UInt8": case "UInt16": case "UInt32": case "Utf8":
       return val;
+    case "Float64":
+      return _fariJsonRawToken(_fariJsonFloat(val));
     case "Int64": case "UInt64":
       return _fariJsonRawToken(typeof val === "bigint" ? val.toString() : String(val));
     case "Fixed":

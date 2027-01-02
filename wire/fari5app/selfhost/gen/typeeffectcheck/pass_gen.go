@@ -2296,13 +2296,12 @@ func f5Impl_restrict_to_base(f5Depth int, v_base_141 F5Map[string, SymEntry], v_
 				_ = _tmp_156
 				_tmp_156 = v_kv_152.F0
 				_tmp_155 = f5MapGet(v_arm_142, _tmp_156, f5Cmp_87)
+				var _tmp_157 SymEntry
+				_ = _tmp_157
+				_tmp_157 = v_kv_152.F1
+				_tmp_154 = _tmp_157
 				if _tmp_155.Some {
 					_tmp_154 = _tmp_155.Val
-				} else {
-					var _tmp_157 SymEntry
-					_ = _tmp_157
-					_tmp_157 = v_kv_152.F1
-					_tmp_154 = _tmp_157
 				}
 				var v_updated_158 SymEntry = _tmp_154
 				_ = v_updated_158

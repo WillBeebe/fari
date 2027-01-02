@@ -271,11 +271,11 @@ func f5FloatToInt64(v float64, minV, maxV int64, rnd string) (int64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < float64(minV) || r >= 9223372036854775808.0 {
-		return 0, f5fmt.Errorf("float cast out of signed range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside Int64", v)
 	}
 	iv := int64(r)
 	if iv < minV || iv > maxV {
-		return 0, f5fmt.Errorf("float cast out of bounds [%d, %d]: %v", minV, maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v not in [%d, %d]", v, minV, maxV)
 	}
 	return iv, nil
 }
@@ -286,11 +286,11 @@ func f5FloatToUInt64(v float64, maxV uint64, rnd string) (uint64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < 0 || r >= 18446744073709551616.0 {
-		return 0, f5fmt.Errorf("float cast out of uint range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside UInt64", v)
 	}
 	uv := uint64(r)
 	if uv > maxV {
-		return 0, f5fmt.Errorf("float cast exceeds uint max %d: %v", maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v > %d", v, maxV)
 	}
 	return uv, nil
 }
@@ -5342,16 +5342,15 @@ func f5Impl_split_top_level_spans(f5Depth int, v_toks_995 []LexTokSpan, v_raw_99
 					} else {
 						_tmp_1039 = F5Option[LexTokSpan]{Some: false}
 					}
+					var _tmp_1040 LexTokSpan
+					_ = _tmp_1040
+					var _tmp_1041 LexTokKind
+					_ = _tmp_1041
+					_tmp_1041 = LexTokKind{Tag: "TokWord"}
+					_tmp_1040 = LexTokSpan{Kind: _tmp_1041, Off: uint32(0), Start: uint32(0), Stop: uint32(0)}
+					_tmp_1038 = _tmp_1040
 					if _tmp_1039.Some {
 						_tmp_1038 = _tmp_1039.Val
-					} else {
-						var _tmp_1040 LexTokSpan
-						_ = _tmp_1040
-						var _tmp_1041 LexTokKind
-						_ = _tmp_1041
-						_tmp_1041 = LexTokKind{Tag: "TokWord"}
-						_tmp_1040 = LexTokSpan{Kind: _tmp_1041, Off: uint32(0), Start: uint32(0), Stop: uint32(0)}
-						_tmp_1038 = _tmp_1040
 					}
 					var v_tk_1042 LexTokSpan = _tmp_1038
 					_ = v_tk_1042
@@ -5705,16 +5704,15 @@ func f5Impl_find_top_level_tok_word(f5Depth int, v_toks_1116 []LexTokSpan, v_raw
 					} else {
 						_tmp_1136 = F5Option[LexTokSpan]{Some: false}
 					}
+					var _tmp_1137 LexTokSpan
+					_ = _tmp_1137
+					var _tmp_1138 LexTokKind
+					_ = _tmp_1138
+					_tmp_1138 = LexTokKind{Tag: "TokWord"}
+					_tmp_1137 = LexTokSpan{Kind: _tmp_1138, Off: uint32(0), Start: uint32(0), Stop: uint32(0)}
+					_tmp_1135 = _tmp_1137
 					if _tmp_1136.Some {
 						_tmp_1135 = _tmp_1136.Val
-					} else {
-						var _tmp_1137 LexTokSpan
-						_ = _tmp_1137
-						var _tmp_1138 LexTokKind
-						_ = _tmp_1138
-						_tmp_1138 = LexTokKind{Tag: "TokWord"}
-						_tmp_1137 = LexTokSpan{Kind: _tmp_1138, Off: uint32(0), Start: uint32(0), Stop: uint32(0)}
-						_tmp_1135 = _tmp_1137
 					}
 					var v_tk_1139 LexTokSpan = _tmp_1135
 					_ = v_tk_1139

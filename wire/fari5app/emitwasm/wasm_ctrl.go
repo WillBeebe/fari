@@ -2,6 +2,7 @@ package emitwasm
 
 import (
 	"math"
+	"slices"
 
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
 )
@@ -71,15 +72,9 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 			return err
 		}
 		ptrLoc := f.allocLocal(wasmTypeI32)
-		f.emitLocalTee(ptrLoc)
-		f.emitLoad(wasmTypeI32, 0)
-		f.emitOp(0x04, byte(elWT))
-		f.labels++
-		if elWT != wasmTypeVoid {
-			f.emitLocalGet(ptrLoc)
-			f.emitLoad(elWT, 8)
-		}
-		f.emitOp(0x05)
+		f.emitLocalSet(ptrLoc)
+		// The fallback is an argument like any other: it runs even when the
+		// option holds a value.
 		fb := e.Value
 		if fb == nil {
 			fb = e.Else
@@ -87,7 +82,18 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 		if err := f.emitExpr(fb, elWT); err != nil {
 			return err
 		}
-		f.labels--
+		if elWT == wasmTypeVoid {
+			return nil
+		}
+		fbLoc := f.allocLocal(elWT)
+		f.emitLocalSet(fbLoc)
+		f.emitLocalGet(ptrLoc)
+		f.emitLoad(wasmTypeI32, 0)
+		f.emitOp(0x04, byte(elWT))
+		f.emitLocalGet(ptrLoc)
+		f.emitLoad(elWT, 8)
+		f.emitOp(0x05)
+		f.emitLocalGet(fbLoc)
 		f.emitOp(0x0b)
 		return nil
 
@@ -160,15 +166,12 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 		if err != nil {
 			return err
 		}
-		byName := make(map[string]*ir.Expr, len(e.Fields))
-		for _, fi := range e.Fields {
-			byName[fi.Name] = fi.Value
+		locs, err := f.emitFieldInits(layout, e.Fields)
+		if err != nil {
+			return err
 		}
-		args := make([]*ir.Expr, len(layout.fields))
-		for i, fl := range layout.fields {
-			args[i] = byName[fl.name]
-		}
-		return f.emitAllocLayout(layout, 0, false, args)
+		f.emitStoreLayout(layout, 0, false, locs)
+		return nil
 
 	case ir.ExprRecordUpdate:
 		layout, err := f.c.layoutType(f.inferType(e.Target), "", e.Span)
@@ -180,40 +183,20 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 		}
 		srcLoc := f.allocLocal(wasmTypeI32)
 		f.emitLocalSet(srcLoc)
-		byName := make(map[string]*ir.Expr, len(e.Fields))
-		for _, fi := range e.Fields {
-			byName[fi.Name] = fi.Value
+		locs, err := f.emitFieldInits(layout, e.Fields)
+		if err != nil {
+			return err
 		}
-		valLocs := make([]int, len(layout.fields))
 		for i, fl := range layout.fields {
-			if fl.wt == wasmTypeVoid {
+			if fl.wt == wasmTypeVoid || locs[i] >= 0 {
 				continue
 			}
-			loc := f.allocLocal(fl.wt)
-			if override, ok := byName[fl.name]; ok {
-				if err := f.emitExpr(override, fl.wt); err != nil {
-					return err
-				}
-			} else {
-				f.emitLocalGet(srcLoc)
-				f.emitLoad(fl.wt, fl.offset)
-			}
-			f.emitLocalSet(loc)
-			valLocs[i] = loc
+			f.emitLocalGet(srcLoc)
+			f.emitLoad(fl.wt, fl.offset)
+			locs[i] = f.allocLocal(fl.wt)
+			f.emitLocalSet(locs[i])
 		}
-		dstLoc := f.allocLocal(wasmTypeI32)
-		f.code = appendI32Const(f.code, int32(max(layout.size, 8)))
-		f.code = wasmUint(append(f.code, 0x10), f.c.allocFunc)
-		f.emitLocalSet(dstLoc)
-		for i, fl := range layout.fields {
-			if fl.wt == wasmTypeVoid {
-				continue
-			}
-			f.emitLocalGet(dstLoc)
-			f.emitLocalGet(valLocs[i])
-			f.emitStore(fl.wt, fl.offset)
-		}
-		f.emitLocalGet(dstLoc)
+		f.emitStoreLayout(layout, 0, false, locs)
 		return nil
 
 	case ir.ExprField:
@@ -242,6 +225,31 @@ func (f *w5FnCompiler) emitComposite(e *ir.Expr) error {
 	return ir.NewDiag(ir.ErrTarget, e.Span, "unsupported composite %q", e.Kind)
 }
 
+// emitFieldInits evaluates record fields in the order they are written, which
+// need not be the order they are declared. It gives the local of each declared
+// field, or -1 for one that is Unit or not written.
+func (f *w5FnCompiler) emitFieldInits(layout w5Layout, inits []ir.FieldInit) ([]int, error) {
+	locs := make([]int, len(layout.fields))
+	for i := range locs {
+		locs[i] = -1
+	}
+	for _, init := range inits {
+		i := slices.IndexFunc(layout.fields, func(fl w5FieldLayout) bool { return fl.name == init.Name })
+		if i < 0 {
+			return nil, ir.NewDiag(ir.ErrType, init.Span, "unknown record field %q", init.Name)
+		}
+		fl := layout.fields[i]
+		if err := f.emitExpr(init.Value, fl.wt); err != nil {
+			return nil, err
+		}
+		if fl.wt != wasmTypeVoid {
+			locs[i] = f.allocLocal(fl.wt)
+			f.emitLocalSet(locs[i])
+		}
+	}
+	return locs, nil
+}
+
 func (f *w5FnCompiler) emitAllocLayout(layout w5Layout, tag uint32, hasTag bool, args []*ir.Expr) error {
 	argLocs := make([]int, len(layout.fields))
 	for i, fl := range layout.fields {
@@ -256,6 +264,12 @@ func (f *w5FnCompiler) emitAllocLayout(layout w5Layout, tag uint32, hasTag bool,
 			}
 		}
 	}
+	f.emitStoreLayout(layout, tag, hasTag, argLocs)
+	return nil
+}
+
+// emitStoreLayout allocates the layout and fills it from one local per field.
+func (f *w5FnCompiler) emitStoreLayout(layout w5Layout, tag uint32, hasTag bool, argLocs []int) {
 	ptrLoc := f.allocLocal(wasmTypeI32)
 	f.code = appendI32Const(f.code, int32(max(layout.size, 8)))
 	f.code = wasmUint(append(f.code, 0x10), f.c.allocFunc)
@@ -274,7 +288,6 @@ func (f *w5FnCompiler) emitAllocLayout(layout w5Layout, tag uint32, hasTag bool,
 		f.emitStore(fl.wt, fl.offset)
 	}
 	f.emitLocalGet(ptrLoc)
-	return nil
 }
 
 func (f *w5FnCompiler) emitSeqLit(e *ir.Expr) error {
@@ -388,17 +401,17 @@ func (f *w5FnCompiler) emitFold(e *ir.Expr, wantWT wasmValType) error {
 		accWT:      accWT,
 	})
 	saved := f.cloneVars()
-	if e.ElemVar != "" && elWT != wasmTypeVoid {
-		elLoc := f.allocLocal(elWT)
-		f.emitLocalGet(seqLoc)
-		f.emitLocalGet(idxLoc)
-		f.code = appendI32Const(f.code, 8)
-		f.emitOp(0x6c, 0x6a)
-		f.emitLoad(elWT, 8)
-		f.emitLocalSet(elLoc)
-		f.vars[e.ElemVar] = w5Local{idx: elLoc, wt: elWT, ty: seqTy.Elem}
+	if e.ElemVar != "" {
+		if elWT != wasmTypeVoid {
+			f.emitLocalGet(seqLoc)
+			f.emitLocalGet(idxLoc)
+			f.code = appendI32Const(f.code, 8)
+			f.emitOp(0x6c, 0x6a)
+			f.emitLoad(elWT, 8)
+		}
+		f.vars[e.ElemVar] = f.storeLocal(elWT, seqTy.Elem)
 	}
-	if e.AccVar != "" && accWT != wasmTypeVoid {
+	if e.AccVar != "" {
 		f.vars[e.AccVar] = w5Local{idx: accLoc, wt: accWT, ty: accTy}
 	}
 	if e.IndexVar != "" {
@@ -446,11 +459,13 @@ func (f *w5FnCompiler) emitFoldCtrl(e *ir.Expr) error {
 	for i := len(f.loops) - 1; i >= 0; i-- {
 		if f.loops[i].isFold {
 			lf := f.loops[i]
-			if lf.accWT != wasmTypeVoid && e.Value != nil {
+			if e.Value != nil {
 				if err := f.emitExpr(e.Value, lf.accWT); err != nil {
 					return err
 				}
-				f.emitLocalSet(lf.accLoc)
+				if lf.accWT != wasmTypeVoid {
+					f.emitLocalSet(lf.accLoc)
+				}
 			}
 			target := lf.contDepth
 			if e.Kind == ir.ExprFoldBreak {
@@ -574,6 +589,10 @@ func (f *w5FnCompiler) emitRepeatCtrl(e *ir.Expr) error {
 					return err
 				}
 				f.emitLocalSet(lf.resLoc)
+			} else if e.Value != nil {
+				if err := f.emitArmBody(e.Value, wasmTypeVoid); err != nil {
+					return err
+				}
 			}
 			f.code = wasmUint(append(f.code, 0x0c), f.labels-lf.breakDepth)
 			return nil
@@ -582,11 +601,14 @@ func (f *w5FnCompiler) emitRepeatCtrl(e *ir.Expr) error {
 		if len(e.Args) > 0 && len(lf.initLocs) > 0 {
 			tmps := make([]int, len(e.Args))
 			for j, arg := range e.Args {
-				if j >= len(lf.initLocs) || lf.initLocs[j].idx < 0 {
+				if j >= len(lf.initLocs) {
 					continue
 				}
 				if err := f.emitExpr(arg, lf.initLocs[j].wt); err != nil {
 					return err
+				}
+				if lf.initLocs[j].wt == wasmTypeVoid {
+					continue
 				}
 				t := f.allocLocal(lf.initLocs[j].wt)
 				f.emitLocalSet(t)
@@ -605,4 +627,3 @@ func (f *w5FnCompiler) emitRepeatCtrl(e *ir.Expr) error {
 	}
 	return ir.NewDiag(ir.ErrTarget, e.Span, "%q outside repeat loop", e.Kind)
 }
-

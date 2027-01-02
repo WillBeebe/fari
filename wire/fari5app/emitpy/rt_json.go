@@ -6,6 +6,17 @@ _FARI_JSON_NULL = FariJsonValue(kind="null")
 _FARI_JSON_NUM_RE = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 
+def _fari_json_float(x: float) -> str:
+    """The shortest digits that read back as x, laid out as Go's strconv writes them."""
+    if not math.isfinite(x):
+        raise ValueError("non-finite JSON float")
+    text = repr(x)
+    if x == 0.0 or 1e-4 <= abs(x) < 1e6:
+        return text.removesuffix(".0")
+    digits = text.lstrip("-").split("e")[0].replace(".", "").strip("0")
+    return f"{x:.{len(digits) - 1}e}"
+
+
 def _fari_json_lit_num(val: Any) -> FariJsonValue:
     if isinstance(val, bool):
         _fari_fail("F5-TYPE", "bool cannot be JSON number")
@@ -21,8 +32,7 @@ def _fari_json_lit_num(val: Any) -> FariJsonValue:
     if isinstance(val, float):
         if not math.isfinite(val):
             _fari_fail("F5-JSON", "non-finite Float64 cannot be represented in JSON")
-        n = 0.0 if val == 0.0 else val
-        return FariJsonValue(kind="number", value=n, raw=repr(n))
+        return FariJsonValue(kind="number", value=val, raw=_fari_json_float(val))
     _fari_fail("F5-TYPE", f"invalid JSON number value {type(val).__name__}")
 
 
@@ -309,9 +319,7 @@ def _fari_json_serialize(node: Any) -> str:
     if isinstance(node, int):
         return str(node)
     if isinstance(node, float):
-        if not math.isfinite(node):
-            raise ValueError("non-finite JSON float")
-        return "0" if node == 0.0 else json.dumps(node, allow_nan=False)
+        return _fari_json_float(node)
     if isinstance(node, str):
         _fari_utf8_encode(node)
         return json.dumps(node, ensure_ascii=False)

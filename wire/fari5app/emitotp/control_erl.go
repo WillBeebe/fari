@@ -1176,10 +1176,7 @@ func (e *emitter) emitBreak(label, valExpr string) string {
 }
 
 func (e *emitter) emitContinue(label string, argExprs []*ir.Expr, pre *[]string) string {
-	explicitArgs := make([]string, len(argExprs))
-	for i, a := range argExprs {
-		explicitArgs[i] = e.emitExpr(a, false, pre)
-	}
+	explicitArgs := e.operands(pre, argExprs...)
 	frame, ok := e.findLoopFrame(label)
 	if !ok {
 		return fmt.Sprintf("throw({fari_loop_continue, %s, [%s], []})", otpAtom(label), strings.Join(explicitArgs, ", "))
@@ -1205,8 +1202,8 @@ func (e *emitter) foldExpr(ex *ir.Expr, pre *[]string) string {
 	if collExpr == nil && len(ex.Args) > 0 {
 		collExpr = ex.Args[0]
 	}
-	collV := e.emitExpr(collExpr, false, pre)
-	initV := e.emitExpr(ex.Init, false, pre)
+	ops := e.operands(pre, collExpr, ex.Init)
+	collV, initV := ops[0], ops[1]
 
 	elName := ex.ElemVar
 	if elName == "" {

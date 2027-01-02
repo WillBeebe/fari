@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/fari/wire/fari5app/emitwasm"
 	"github.com/WillBeebe/fari/wire/fari5app/eval"
 	"github.com/WillBeebe/fari/wire/fari5app/harness"
 	"github.com/WillBeebe/fari/wire/fari5app/ir"
@@ -18,7 +19,7 @@ func TestGeneratedProgramsCompileAndUseTheirArguments(t *testing.T) {
 	total, valid, varied := 0, 0, 0
 	seen := map[string]bool{}
 	for seed := range uint64(12) {
-		g := newGen(harness.NewRNG(seed + 1))
+		g := newGen(harness.NewRNG(seed+1), false)
 		for i := range 25 {
 			u := g.unit(fmt.Sprintf("t%d", i))
 			total++
@@ -142,5 +143,54 @@ func TestNormalKeepsTheCause(t *testing.T) {
 	b := normal("go test failed: exit status 1\n# x\nhunt/hunt.go:77:3: cannot use f5Peek(v_22, \"bc\") (value of type F5[F5[x]]) as F5[y] value")
 	if a != b || !strings.Contains(a, "Peek") {
 		t.Errorf("%q and %q", a, b)
+	}
+}
+
+func TestSmallProgramsStayWithinWebAssembly(t *testing.T) {
+	total, compiled := 0, 0
+	seen := map[string]bool{}
+	for seed := range uint64(12) {
+		g := newGen(harness.NewRNG(seed+1), true)
+		for i := range 25 {
+			u := g.unit(fmt.Sprintf("t%d", i))
+			prog, err := compile(g.decls, u.text())
+			if err != nil {
+				continue
+			}
+			total++
+			if _, err := emitwasm.Emit(prog, emitwasm.Options{}); err != nil {
+				if total-compiled < 5 {
+					t.Logf("declined: %v\n%s", err, u.text())
+				}
+				continue
+			}
+			compiled++
+			for _, op := range u.constructs() {
+				seen[op] = true
+			}
+		}
+	}
+	if total < 200 || compiled*20 < total*19 {
+		t.Errorf("only %d of %d functions compile to WebAssembly", compiled, total)
+	}
+	if len(seen) < 60 {
+		t.Errorf("only %d constructs compiled", len(seen))
+	}
+}
+
+func TestOnlyWebAssemblyChangesTheProgramsOfASeed(t *testing.T) {
+	four := []harness.TargetKind{harness.TargetGo, harness.TargetPython, harness.TargetJS, harness.TargetOTP}
+	for _, tc := range []struct {
+		targets   []harness.TargetKind
+		odd, even bool
+	}{
+		{four, false, false},
+		{append(slices.Clone(four), harness.TargetWasm), false, true},
+		{[]harness.TargetKind{harness.TargetEval, harness.TargetWasm}, true, true},
+	} {
+		h := &hunter{opts: Options{Run: harness.RunOptions{Targets: tc.targets}}}
+		if odd, even := h.small(7), h.small(8); odd != tc.odd || even != tc.even {
+			t.Errorf("%v: small is %v for odd seeds and %v for even ones", tc.targets, odd, even)
+		}
 	}
 }

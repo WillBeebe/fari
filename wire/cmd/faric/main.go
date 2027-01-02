@@ -65,7 +65,7 @@ const usage = `usage: faric version
        faric run [-target both|go|rust] file.fari [program flags]
        faric app -experimental-app [-caps-json | -profile go|js|python|otp|c|wasm|service|workflow|store|protocol|cli|client|bundle|ui|swift] [-wit] [-prefix name] [-force] [-o file | -outdir dir] [-modules dir] [-importer path] file.fari
        faric test -experimental-app [-seed N] [-targets eval,go,python,js,otp] [-spec spec.fari] [-shrink-max N] [-modules dir] [-importer path] [-runners-dir dir] [-json] [-o report.json] file.fari
-       faric hunt -experimental-app [-seed N] [-programs N] [-time 1m] [-targets go,python,js,otp] [-workers N] [-json] [-outdir dir]
+       faric hunt -experimental-app [-seed N] [-programs N] [-time 1m] [-targets go,python,js,otp,wasm] [-workers N] [-json] [-outdir dir]
        faric assess [-root dir] [-workspace] [-target all|fari50|app] [-json] [-o report] [dir]
 
 Application profiles and commands (faric app, faric test, faric hunt, and fari 5 export application in check|fmt|explain|interface) require -experimental-app or FARI_EXPERIMENTAL_APP=1.

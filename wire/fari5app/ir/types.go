@@ -47,6 +47,21 @@ func (r RoundingMode) Valid() bool {
 	return w5ValidBounded16(string(r), irw5IsValidRoundingMode)
 }
 
+// CastRounding is the rounding that the types of a numeric cast name: a Fixed
+// target's own, otherwise that of the type being cast. Both types are resolved,
+// and float is the policy in force for src.
+func CastRounding(src, dst *Type, float Float64Policy) RoundingMode {
+	switch {
+	case dst != nil && dst.Kind == TypeFixed:
+		return dst.Rounding
+	case src != nil && src.Kind == TypeFixed:
+		return src.Rounding
+	case src != nil && src.Kind == TypeFloat64:
+		return float.Rounding
+	}
+	return ""
+}
+
 // NaNPolicy defines handling of IEEE-754 NaN values under the opt-in Float64 profile.
 type NaNPolicy string
 

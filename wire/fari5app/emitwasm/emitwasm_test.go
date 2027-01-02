@@ -78,7 +78,7 @@ const E = inst.exports;
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("wasm runner failed (%v):\n%s\n--- driver ---\n%s", err, string(out), script)
+		t.Fatalf("wasm runner failed (%v):\n%s\n--- driver ---\n%s", err, string(out), script[:min(len(script), 8000)])
 	}
 	return strings.TrimSpace(string(out))
 }
@@ -429,8 +429,9 @@ expectTrap(2, () => E.sat_div_i32(10, 0), "sat_div_i32 div0");
 expectTrap(3, () => E.shl_i8(1, 8), "shl_i8 8");
 expectTrap(3, () => E.shl_i8(1, -1), "shl_i8 -1");
 expectTrap(3, () => E.shr_u64(1n, 64n), "shr_u64 64");
-expectTrap(4, () => E.fdiv_rej(0.0, 0.0), "fdiv_rej NaN");
-expectTrap(4, () => E.fdiv_rej(1.0, 0.0), "fdiv_rej Inf");
+expectTrap(2, () => E.fdiv_rej(0.0, 0.0), "fdiv_rej 0/0");
+expectTrap(2, () => E.fdiv_rej(1.0, 0.0), "fdiv_rej 1/0");
+expectTrap(4, () => E.fdiv_rej(1e300, 1e-300), "fdiv_rej Inf");
 if (E.fdiv_canon(1.0, 0.0) !== Infinity) throw new Error("fdiv_canon InfAllow");
 const fbuf = new ArrayBuffer(8);
 new Float64Array(fbuf)[0] = E.fdiv_canon(0.0, 0.0);

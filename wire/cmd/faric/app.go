@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -732,7 +733,7 @@ func preflightOutputFile(path, wantExt string) error {
 }
 
 // parseTestTargets reads a -targets list, dropping repeats.
-func parseTestTargets(cmd, list string) ([]harness.TargetKind, error) {
+func parseTestTargets(cmd, list string, known []harness.TargetKind) ([]harness.TargetKind, error) {
 	var parsed []harness.TargetKind
 	seen := map[harness.TargetKind]bool{}
 	for _, tok := range strings.Split(list, ",") {
@@ -741,14 +742,16 @@ func parseTestTargets(cmd, list string) ([]harness.TargetKind, error) {
 			return nil, fmt.Errorf("invalid empty entry in %s -targets %q", cmd, list)
 		}
 		tk := harness.TargetKind(tok)
-		switch tk {
-		case harness.TargetEval, harness.TargetGo, harness.TargetPython, harness.TargetJS, harness.TargetOTP:
-			if !seen[tk] {
-				seen[tk] = true
-				parsed = append(parsed, tk)
+		if !slices.Contains(known, tk) {
+			names := make([]string, len(known))
+			for i, k := range known {
+				names[i] = string(k)
 			}
-		default:
-			return nil, fmt.Errorf("unknown %s target %q (want eval, go, python, js, otp)", cmd, tok)
+			return nil, fmt.Errorf("unknown %s target %q (want %s)", cmd, tok, strings.Join(names, ", "))
+		}
+		if !seen[tk] {
+			seen[tk] = true
+			parsed = append(parsed, tk)
 		}
 	}
 	return parsed, nil
@@ -819,7 +822,7 @@ func runTestCommand(args []string, presetSet, presetVal bool, stderr io.Writer) 
 		return errors.New(testUsage)
 	}
 
-	parsedTargets, err := parseTestTargets("faric test", targetsStr)
+	parsedTargets, err := parseTestTargets("faric test", targetsStr, harness.AllSupportedTargets())
 	if err != nil {
 		return err
 	}

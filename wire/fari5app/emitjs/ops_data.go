@@ -394,7 +394,11 @@ func (sc *fnScope) emitJsonLit(e *ir.Expr, targetType *ir.Type) string {
 		}
 		var jnum string
 		if e.Value != nil {
-			jnum = fmt.Sprintf("_fariJsonLitNum(%s)", sc.emitExpr(e.Value, nil))
+			num := sc.emitExpr(e.Value, nil)
+			if vt := sc.em.resolveType(sc.em.inferExpr(sc.types, e.Value)); vt != nil && vt.Kind == ir.TypeFloat64 {
+				num = fmt.Sprintf("_fariJsonFloat(%s)", num)
+			}
+			jnum = fmt.Sprintf("_fariJsonLitNum(%s)", num)
 		} else if e.StrVal != "" {
 			jnum = fmt.Sprintf("_fariJsonLitNum(%s)", jsQuote(e.StrVal))
 		} else if e.UintVal != 0 && e.IntVal == 0 {
@@ -403,7 +407,7 @@ func (sc *fnScope) emitJsonLit(e *ir.Expr, targetType *ir.Type) string {
 			if math.IsNaN(e.FloatVal) || math.IsInf(e.FloatVal, 0) {
 				jnum = "_fariJsonLitNum(Number.NaN)"
 			} else {
-				jnum = fmt.Sprintf("_fariJsonLitNum(%v)", e.FloatVal)
+				jnum = fmt.Sprintf("_fariJsonLitNum(_fariJsonFloat(%v))", e.FloatVal)
 			}
 		} else {
 			jnum = fmt.Sprintf("_fariJsonLitNum(\"%d\")", e.IntVal)

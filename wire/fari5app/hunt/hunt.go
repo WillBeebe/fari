@@ -140,7 +140,7 @@ func Run(ctx context.Context, opts Options, log func(format string, args ...any)
 // merge joins failures of one function that look the same on several targets.
 // They are reduced on the target that is quickest to run.
 func merge(fails []*failure) []*failure {
-	quick := []harness.TargetKind{harness.TargetPython, harness.TargetJS, harness.TargetGo, harness.TargetOTP}
+	quick := []harness.TargetKind{harness.TargetPython, harness.TargetJS, harness.TargetWasm, harness.TargetGo, harness.TargetOTP}
 	fails = slices.Clone(fails)
 	slices.SortStableFunc(fails, func(a, b *failure) int {
 		return slices.Index(quick, a.target) - slices.Index(quick, b.target)
@@ -261,7 +261,7 @@ func (f *failure) broken() bool { return strings.HasPrefix(f.kind, "backend brok
 // program generates one program and runs it on every target.
 func (h *hunter) program(seed uint64) []*failure {
 	rng := harness.NewRNG(seed)
-	g := newGen(rng)
+	g := newGen(rng, h.small(seed))
 	var jobs []*job
 	rejected := 0
 	for i := 0; len(jobs) < unitsPerProgram && i < 20*unitsPerProgram; i++ {
@@ -308,6 +308,14 @@ func (h *hunter) program(seed uint64) []*failure {
 	return out
 }
 
+// small reports whether a program should stay within what WebAssembly
+// compiles, which is a small part of the language. With other targets to
+// compare as well, every second program does.
+func (h *hunter) small(seed uint64) bool {
+	targets := h.targets()
+	return slices.Contains(targets, harness.TargetWasm) && (len(targets) == 1 || seed%2 == 0)
+}
+
 // constant reports whether every call gives the same answer, as when the
 // arguments never reach the result. Such a function has little to tell.
 func constant(prog *ir.Program, calls [][]eval.Value, name string) bool {
@@ -330,7 +338,7 @@ func constant(prog *ir.Program, calls [][]eval.Value, name string) bool {
 func (h *hunter) targets() []harness.TargetKind {
 	all := h.opts.Run.Targets
 	if len(all) == 0 {
-		all = harness.AllSupportedTargets()
+		all = append(harness.AllSupportedTargets(), harness.TargetWasm)
 	}
 	var out []harness.TargetKind
 	for _, t := range all {

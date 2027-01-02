@@ -337,7 +337,8 @@ func (e *emitter) reconcileExpr(ex *ir.Expr, pre *[]string) string {
 		}
 	}
 	errVal := e.resultErrErl(ex.Type, "E-DELIVERY-UNCERTAIN", "reconcile uncertain")
-	return fmt.Sprintf("fari_reconcile(%s, %s, %s, %s)", e.emitExpr(ex.Target, false, pre), e.emitExpr(ex.Value, false, pre), outKind, errVal)
+	ops := e.operands(pre, ex.Target, ex.Value)
+	return fmt.Sprintf("fari_reconcile(%s, %s, %s, %s)", ops[0], ops[1], outKind, errVal)
 }
 
 func (e *emitter) deadlineExpr(ex *ir.Expr, pre *[]string) string {
@@ -535,11 +536,11 @@ func (e *emitter) castExpr(ex *ir.Expr, pre *[]string) string {
 		fromU := srcT.Unit
 		toU := dstT.Unit
 		if fromU.Valid() && toU.Valid() {
-			scaled := fmt.Sprintf("fari_time_scale(%s, %s, %s)", vExpr, otpAtom(string(fromU)), otpAtom(string(toU)))
 			if isRes {
-				return "{ok, " + scaled + "}"
+				return fmt.Sprintf("fari_time_cast(%s, %s, %s, %s)", vExpr, otpAtom(string(fromU)), otpAtom(string(toU)),
+					e.resultErrErl(ex.Type, "E-BOUNDS", "cast_bounds"))
 			}
-			return scaled
+			return fmt.Sprintf("fari_time_scale(%s, %s, %s)", vExpr, otpAtom(string(fromU)), otpAtom(string(toU)))
 		}
 	}
 	if srcT != nil && srcT.Kind == ir.TypeUtf8 && dstT.Kind == ir.TypeBytes {

@@ -351,11 +351,11 @@ func f5FloatToInt64(v float64, minV, maxV int64, rnd string) (int64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < float64(minV) || r >= 9223372036854775808.0 {
-		return 0, f5fmt.Errorf("float cast out of signed range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside Int64", v)
 	}
 	iv := int64(r)
 	if iv < minV || iv > maxV {
-		return 0, f5fmt.Errorf("float cast out of bounds [%d, %d]: %v", minV, maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v not in [%d, %d]", v, minV, maxV)
 	}
 	return iv, nil
 }
@@ -366,11 +366,11 @@ func f5FloatToUInt64(v float64, maxV uint64, rnd string) (uint64, error) {
 	}
 	r := f5RoundFloat(v, rnd)
 	if r < 0 || r >= 18446744073709551616.0 {
-		return 0, f5fmt.Errorf("float cast out of uint range: %v", v)
+		return 0, f5fmt.Errorf("float cast overflow: %v is outside UInt64", v)
 	}
 	uv := uint64(r)
 	if uv > maxV {
-		return 0, f5fmt.Errorf("float cast exceeds uint max %d: %v", maxV, v)
+		return 0, f5fmt.Errorf("float cast overflow: %v > %d", v, maxV)
 	}
 	return uv, nil
 }
@@ -5265,13 +5265,12 @@ func f5Impl_emit_reactions_pair(f5Depth int, v_g0_827 []ActPart, v_r0_828 []ActP
 					} else {
 						_tmp_902 = F5Option[ActReaction]{Some: false}
 					}
+					var _tmp_907 ActReaction
+					_ = _tmp_907
+					_tmp_907 = f5Impl_def_reaction(f5Depth)
+					_tmp_901 = _tmp_907
 					if _tmp_902.Some {
 						_tmp_901 = _tmp_902.Val
-					} else {
-						var _tmp_907 ActReaction
-						_ = _tmp_907
-						_tmp_907 = f5Impl_def_reaction(f5Depth)
-						_tmp_901 = _tmp_907
 					}
 					var v_b_908 ActReaction = _tmp_901
 					_ = v_b_908
@@ -6071,13 +6070,12 @@ func f5Impl_emit_actor_v1(f5Depth int, v_req_1066 ActV1Req) ActV1Result {
 					} else {
 						_tmp_1130 = F5Option[ActThreadPool]{Some: false}
 					}
+					var _tmp_1132 ActThreadPool
+					_ = _tmp_1132
+					_tmp_1132 = f5Impl_def_pool(f5Depth)
+					_tmp_1129 = _tmp_1132
 					if _tmp_1130.Some {
 						_tmp_1129 = _tmp_1130.Val
-					} else {
-						var _tmp_1132 ActThreadPool
-						_ = _tmp_1132
-						_tmp_1132 = f5Impl_def_pool(f5Depth)
-						_tmp_1129 = _tmp_1132
 					}
 					var v_tp_1133 ActThreadPool = _tmp_1129
 					_ = v_tp_1133
@@ -6230,13 +6228,12 @@ func f5Impl_emit_actor_v1(f5Depth int, v_req_1066 ActV1Req) ActV1Result {
 					} else {
 						_tmp_1176 = F5Option[ActControl]{Some: false}
 					}
+					var _tmp_1178 ActControl
+					_ = _tmp_1178
+					_tmp_1178 = f5Impl_def_ctrl(f5Depth)
+					_tmp_1175 = _tmp_1178
 					if _tmp_1176.Some {
 						_tmp_1175 = _tmp_1176.Val
-					} else {
-						var _tmp_1178 ActControl
-						_ = _tmp_1178
-						_tmp_1178 = f5Impl_def_ctrl(f5Depth)
-						_tmp_1175 = _tmp_1178
 					}
 					var v_c_1179 ActControl = _tmp_1175
 					_ = v_c_1179
@@ -6375,13 +6372,12 @@ func f5Impl_emit_actor_v1(f5Depth int, v_req_1066 ActV1Req) ActV1Result {
 					} else {
 						_tmp_1217 = F5Option[ActSpawn]{Some: false}
 					}
+					var _tmp_1219 ActSpawn
+					_ = _tmp_1219
+					_tmp_1219 = f5Impl_def_spawn(f5Depth)
+					_tmp_1216 = _tmp_1219
 					if _tmp_1217.Some {
 						_tmp_1216 = _tmp_1217.Val
-					} else {
-						var _tmp_1219 ActSpawn
-						_ = _tmp_1219
-						_tmp_1219 = f5Impl_def_spawn(f5Depth)
-						_tmp_1216 = _tmp_1219
 					}
 					var v_a_1220 ActSpawn = _tmp_1216
 					_ = v_a_1220
@@ -6724,13 +6720,12 @@ func f5Impl_emit_actor_v1(f5Depth int, v_req_1066 ActV1Req) ActV1Result {
 					} else {
 						_tmp_1314 = F5Option[ActOp]{Some: false}
 					}
+					var _tmp_1316 ActOp
+					_ = _tmp_1316
+					_tmp_1316 = f5Impl_def_op(f5Depth)
+					_tmp_1313 = _tmp_1316
 					if _tmp_1314.Some {
 						_tmp_1313 = _tmp_1314.Val
-					} else {
-						var _tmp_1316 ActOp
-						_ = _tmp_1316
-						_tmp_1316 = f5Impl_def_op(f5Depth)
-						_tmp_1313 = _tmp_1316
 					}
 					var v_op_1317 ActOp = _tmp_1313
 					_ = v_op_1317
@@ -7284,13 +7279,12 @@ func f5Impl_emit_actor_v1(f5Depth int, v_req_1066 ActV1Req) ActV1Result {
 					} else {
 						_tmp_1477 = F5Option[ActHandler]{Some: false}
 					}
+					var _tmp_1479 ActHandler
+					_ = _tmp_1479
+					_tmp_1479 = f5Impl_def_handler(f5Depth)
+					_tmp_1476 = _tmp_1479
 					if _tmp_1477.Some {
 						_tmp_1476 = _tmp_1477.Val
-					} else {
-						var _tmp_1479 ActHandler
-						_ = _tmp_1479
-						_tmp_1479 = f5Impl_def_handler(f5Depth)
-						_tmp_1476 = _tmp_1479
 					}
 					var v_h_1480 ActHandler = _tmp_1476
 					_ = v_h_1480
@@ -7551,19 +7545,18 @@ func f5Impl_emit_actor_v1(f5Depth int, v_req_1066 ActV1Req) ActV1Result {
 							} else {
 								_tmp_1557 = F5Option[ActPart]{Some: false}
 							}
+							var _tmp_1558 ActPart
+							_ = _tmp_1558
+							var _tmp_1559 ActPartKind
+							_ = _tmp_1559
+							_tmp_1559 = ActPartKind{Tag: "ActText"}
+							var _tmp_1560 []uint16
+							_ = _tmp_1560
+							_tmp_1560 = make([]uint16, 0)
+							_tmp_1558 = ActPart{Kind: _tmp_1559, Text: "", Num: uint64(0), Snum: int64(0), Tokens: _tmp_1560}
+							_tmp_1556 = _tmp_1558
 							if _tmp_1557.Some {
 								_tmp_1556 = _tmp_1557.Val
-							} else {
-								var _tmp_1558 ActPart
-								_ = _tmp_1558
-								var _tmp_1559 ActPartKind
-								_ = _tmp_1559
-								_tmp_1559 = ActPartKind{Tag: "ActText"}
-								var _tmp_1560 []uint16
-								_ = _tmp_1560
-								_tmp_1560 = make([]uint16, 0)
-								_tmp_1558 = ActPart{Kind: _tmp_1559, Text: "", Num: uint64(0), Snum: int64(0), Tokens: _tmp_1560}
-								_tmp_1556 = _tmp_1558
 							}
 							_tmp_1555 = f5Impl_ap_p(f5Depth, v_acc_1544, _tmp_1556)
 							v_j_1543 = v_ni_1554
@@ -7618,13 +7611,12 @@ func f5Impl_emit_actor_v1(f5Depth int, v_req_1066 ActV1Req) ActV1Result {
 							} else {
 								_tmp_1574 = F5Option[ActHoist]{Some: false}
 							}
+							var _tmp_1576 ActHoist
+							_ = _tmp_1576
+							_tmp_1576 = f5Impl_def_hoist(f5Depth)
+							_tmp_1573 = _tmp_1576
 							if _tmp_1574.Some {
 								_tmp_1573 = _tmp_1574.Val
-							} else {
-								var _tmp_1576 ActHoist
-								_ = _tmp_1576
-								_tmp_1576 = f5Impl_def_hoist(f5Depth)
-								_tmp_1573 = _tmp_1576
 							}
 							var v_ho_1577 ActHoist = _tmp_1573
 							_ = v_ho_1577
@@ -8020,16 +8012,15 @@ func f5Impl_emit_actor_v2_shell(f5Depth int, v_req_1596 ActV2ShellReq) []ActPart
 					} else {
 						_tmp_1690 = F5Option[ActPart]{Some: false}
 					}
+					var _tmp_1691 ActPart
+					_ = _tmp_1691
+					var _tmp_1692 ActPartKind
+					_ = _tmp_1692
+					_tmp_1692 = ActPartKind{Tag: "ActText"}
+					_tmp_1691 = ActPart{Kind: _tmp_1692, Text: "", Num: uint64(0), Snum: int64(0), Tokens: v_et_1603}
+					_tmp_1689 = _tmp_1691
 					if _tmp_1690.Some {
 						_tmp_1689 = _tmp_1690.Val
-					} else {
-						var _tmp_1691 ActPart
-						_ = _tmp_1691
-						var _tmp_1692 ActPartKind
-						_ = _tmp_1692
-						_tmp_1692 = ActPartKind{Tag: "ActText"}
-						_tmp_1691 = ActPart{Kind: _tmp_1692, Text: "", Num: uint64(0), Snum: int64(0), Tokens: v_et_1603}
-						_tmp_1689 = _tmp_1691
 					}
 					var v_p_1693 ActPart = _tmp_1689
 					_ = v_p_1693

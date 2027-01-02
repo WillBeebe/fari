@@ -18,6 +18,7 @@ type gen struct {
 	choices []*typ
 	names   int
 	host    bool // use Float64 and regular expressions, which Erlang declines
+	small   bool // stay within what WebAssembly compiles
 
 	// The types and sizes the current function draws from. Few of each, so
 	// that values made in one place fit in another.
@@ -33,8 +34,8 @@ func (g *gen) palette() {
 	g.collSizes = []uint64{pick(g.r, collSizes), pick(g.r, collSizes)}
 }
 
-func newGen(r *harness.RNG) *gen {
-	g := &gen{r: r, host: r.Uint64n(3) == 0, ints: ints, fixed: fixedTypes, textSizes: textSizes, collSizes: collSizes}
+func newGen(r *harness.RNG, small bool) *gen {
+	g := &gen{r: r, small: small, host: r.Uint64n(3) == 0, ints: ints, fixed: fixedTypes, textSizes: textSizes, collSizes: collSizes}
 	enum := &typ{kind: kChoice, name: "C0"}
 	for i := range 2 + g.n(3) {
 		enum.variants = append(enum.variants, variant{name: fmt.Sprintf("E%d", i)})
@@ -138,7 +139,11 @@ func (g *gen) value(d int) *typ {
 		}
 		return g.orderable(d)
 	}
-	switch g.n(8) {
+	kind := g.n(8)
+	if g.small && (kind == 3 || kind == 4) {
+		kind = 0
+	}
+	switch kind {
 	case 0, 1, 2:
 		return seqOf(g.value(d-1), pick(g.r, g.collSizes))
 	case 3:
@@ -175,6 +180,9 @@ func (g *gen) function(name string, helpers []*fn) *fn {
 		b.scope = append(b.scope, binding{name: p.name, t: p.t})
 	}
 	aim := g.n(100)
+	if g.small {
+		aim = max(aim, 12)
+	}
 	switch {
 	case aim < 12: // decode one of several texts, chosen by an argument
 		which := param{g.fresh("a"), tU8}
@@ -216,6 +224,13 @@ func (g *gen) function(name string, helpers []*fn) *fn {
 // anyKind picks among the kinds of type evenly.
 func (g *gen) anyKind() *typ {
 	size := pick(g.r, g.collSizes)
+	if g.small {
+		real := pick(g.r, fixedTypes)
+		if g.host && g.r.Bool() {
+			real = tFloat
+		}
+		return pick(g.r, []*typ{tBool, tBool, pick(g.r, ints), pick(g.r, ints), real, optionOf(g.value(1)), optionOf(tU8), seqOf(g.value(1), size), g.value(2)})
+	}
 	switch g.n(15) {
 	case 0:
 		return tBool
@@ -379,6 +394,9 @@ func (b *body) statement() {
 			b.add("if ", cond, " then\nreturn ", b.under(b.ret, 1), "\nend")
 		}
 	case 4: // a closure value
+		if b.small {
+			return
+		}
 		arg, out := b.value(0), b.value(0)
 		name := b.fresh("k")
 		b.add("let "+name+" = ", b.lambda(out, 2, arg))

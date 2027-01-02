@@ -121,7 +121,7 @@ func (b *body) resultForms(t *typ, d int) []choice {
 	}
 	switch t.elem.kind {
 	case kInt, kUInt:
-		cs = append(cs, choice{4, "", func() *node {
+		cs = append(cs, choice{4, "cast-checked", func() *node {
 			from := b.anInt()
 			if b.host && b.chance(30) {
 				from = tFloat

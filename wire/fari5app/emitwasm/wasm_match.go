@@ -209,10 +209,10 @@ func (f *w5FnCompiler) emitCollOp(e *ir.Expr) error {
 		oldLoc := f.allocLocal(wasmTypeI32)
 		f.emitLocalSet(oldLoc)
 		var elemLoc int
+		if err := f.emitExpr(e.Args[0], elWT); err != nil {
+			return err
+		}
 		if elWT != wasmTypeVoid {
-			if err := f.emitExpr(e.Args[0], elWT); err != nil {
-				return err
-			}
 			elemLoc = f.allocLocal(elWT)
 			f.emitLocalSet(elemLoc)
 		}
@@ -434,6 +434,9 @@ func (f *w5FnCompiler) emitPat(pat *ir.Pattern, loc w5Local, binds map[string]w5
 		}
 		return true, nil
 	case ir.PatConst:
+		if loc.wt == wasmTypeVoid { // Unit has one value
+			return true, nil
+		}
 		ty := f.c.resolveType(loc.ty)
 		if ty != nil && (ty.Kind == ir.TypeUtf8 || ty.Kind == ir.TypeBytes) {
 			if err := f.emitConst(pat.Const); err != nil {

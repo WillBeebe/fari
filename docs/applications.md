@@ -30,17 +30,18 @@ The [health fold](../wire/fari5app/examples/health_fold.fari) accepts at most 64
 
 ## Hunt for backend disagreements
 
-`hunt` writes random programs, runs each one on the reference evaluator and on the Go, Python, JavaScript and Erlang backends, and reduces whatever differs to a small source file. It needs no input, only the tools of the targets you select: `go`, `python3`, `gjs`, `erl` and `erlc`.
+`hunt` writes random programs, runs each one on the reference evaluator and on the Go, Python, JavaScript, Erlang and WebAssembly backends, and reduces whatever differs to a small source file. It needs no input, only the tools of the targets you select: `go`, `python3`, `gjs` (for JavaScript and WebAssembly), `erl` and `erlc`.
 
 ```sh
 faric hunt -experimental-app -seed 1 -programs 10 -outdir hunt-1
 faric hunt -experimental-app -seed 100 -programs 1000 -time 10m -targets python,js
 ```
 
-The output directory holds `report.json` and one `.fari` file per finding, with the call and both answers in comments at the top. The command exits unsuccessfully if it finds anything. The same seed, program count and compiler give the same programs. `-time` stops new programs from starting; reducing what was already found takes longer.
+The output directory holds `report.json` and one `.fari` file per finding, with the call and both answers in comments at the top. The command exits unsuccessfully if it finds anything. The same seed, program count, targets and compiler give the same programs. `-time` stops new programs from starting; reducing what was already found takes longer.
 
 - A finding says that two answers differ. The evaluator is the reference, but read the program before deciding which side is wrong. If every backend gives the same other answer, suspect the evaluator.
 - `declined` functions use something that a backend refuses to compile, such as `Float64` on Erlang. A refusal is not a disagreement.
+- WebAssembly compiles a small part of the language, such as arithmetic, records, choices, `Seq` and casts. When it is a target, every second program stays within that part; when it is the only target, all of them do.
 - One function that a backend cannot build hides nothing: the program is split until that function is alone. It does make the hunt slower, so fix those first.
 - The programs use pure functions only. Effects, actors, services and user interfaces have [their own checks](../wire/fari5app/harness).
 - No findings means that these programs agreed. It does not prove that the backends do.
@@ -59,6 +60,16 @@ Only the reference evaluation in `test_runner` has this meter. Generated
 targets can complete the same call, which still fails the comparison. Enforce
 independent time and memory limits in the host. If the exact step meter is
 required, reject targets where the feature is false or missing.
+
+## Rounding in casts
+
+A cast that drops digits rounds the way a type tells it to. The modes are `half_even`, `half_up`, `trunc`, `floor` and `ceil`.
+
+- **To `Fixed`:** the target type's mode. `2.5` as `Fixed<0, 9, floor>` is `2`.
+- **From `Fixed` to an integer:** the mode of the type being cast. A `Fixed<2, 9, floor>` holding `-0.10` becomes `-1`, the same way that dividing it rounds.
+- **From `Float64` to an integer:** the mode of the `Float64` type, which is the profile's `float_rounding` unless the type names its own.
+
+Without a named mode, all of them use `half_even`. To round one cast differently, go through a `Fixed` with no decimals: `(price as Fixed<0, 9, ceil>) as Int64`. An unsigned target still refuses a negative result, so `-0.10` with `floor` is an overflow, not `0`. This rule covers the reference evaluator and the Go, Python, JavaScript, Erlang and WebAssembly backends; Erlang has no `Float64`. C declines numeric casts to or from `Fixed` and casts from `Float64` to an integer; WebAssembly declines a cast to `Result`.
 
 ## Application JSON versus host values
 

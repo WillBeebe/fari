@@ -740,7 +740,22 @@ def _fari_regex_replace(pat: str, s: str, repl: str, max_input: int, max_steps: 
             out.append("$")
             i += 1
         return "".join(out)
-    res = re.sub(pat, _expand, s)
+    # Not re.sub: it also replaces an empty match that touches the match before it.
+    parts: list[str] = []
+    rx = re.compile(pat)
+    last = pos = 0
+    while pos <= len(s):
+        m = rx.search(s, pos)
+        if m is None:
+            break
+        start, end = m.span()
+        parts.append(s[last:start])
+        if end > last or start == 0:
+            parts.append(_expand(m))
+        last = end
+        pos = max(end, pos + 1)
+    parts.append(s[last:])
+    res = "".join(parts)
     if out_max > 0 and len(_fari_utf8_encode(res)) > out_max:
         if mode == "result":
             return _fari_err(err_val)

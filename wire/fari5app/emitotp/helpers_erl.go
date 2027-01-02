@@ -15,7 +15,8 @@ func (e *emitter) emitHelperLib(out *strings.Builder) {
     fari_str_byte_slice/7, fari_str_scalar_slice/7, fari_bytes_slice/7, fari_bytes_hex_decode/5,
     fari_int_binop/6, fari_int_neg/4, fari_int_abs/4, fari_int_shift/4, fari_fit_int/4,
     fari_pow10/1, fari_div_round/3, fari_fit_fixed/4, fari_fixed_binop/7, fari_fixed_neg/4, fari_fixed_abs/4, fari_fixed_cmp/2,
-    fari_cast_int/5, fari_cast_fixed/7, fari_cast_fixed_to_int/6, fari_unit_ns/1, fari_time_scale/3,
+    fari_cast_int/5, fari_cast_fixed/7, fari_cast_fixed_to_int/6, fari_unit_ns/1, fari_time_scale/3, fari_time_cast/4, fari_compare/2,
+    fari_byte_at/2, fari_str_trim/1, fari_is_space/1,
     fari_comp_scope/1, fari_push_comp/1, fari_run_comps/1
 ]}).
 
@@ -230,6 +231,21 @@ fari_scalar_at(Bin, Idx) ->
         true -> {some, lists:nth(Idx + 1, Scalars)};
         false -> none
     end.
+
+fari_byte_at(Bin, Idx) when Idx < byte_size(Bin) -> {some, binary:at(Bin, Idx)};
+fari_byte_at(_Bin, _Idx) -> none.
+
+%% string:trim knows only some white space, and keeps a space that has a
+%% combining mark on it.
+fari_str_trim(Bin) ->
+    Left = lists:dropwhile(fun fari_is_space/1, unicode:characters_to_list(Bin, utf8)),
+    Kept = lists:dropwhile(fun fari_is_space/1, lists:reverse(Left)),
+    unicode:characters_to_binary(lists:reverse(Kept), utf8).
+
+fari_is_space(C) ->
+    (C >= 9 andalso C =< 13) orelse C =:= 16#20 orelse C =:= 16#85 orelse C =:= 16#A0 orelse
+    C =:= 16#1680 orelse (C >= 16#2000 andalso C =< 16#200A) orelse C =:= 16#2028 orelse C =:= 16#2029 orelse
+    C =:= 16#202F orelse C =:= 16#205F orelse C =:= 16#3000.
 
 fari_str_contains(_Hay, <<>>) -> true;
 fari_str_contains(Hay, Needle) -> binary:match(Hay, Needle) =/= nomatch.
@@ -509,9 +525,19 @@ fari_time_scale(V, From, To) ->
     FNs = fari_unit_ns(From),
     TNs = fari_unit_ns(To),
     if
-        FNs >= TNs -> V * (FNs div TNs);
+        FNs >= TNs -> fari_fit_int(V * (FNs div TNs), -9223372036854775808, 9223372036854775807, checked);
         true -> V div (TNs div FNs)
     end.
+
+fari_time_cast(V, From, To, ErrVal) ->
+    try fari_time_scale(V, From, To) of
+        Scaled -> {ok, Scaled}
+    catch error:{fari_overflow, _, _, _} -> {err, ErrVal}
+    end.
+
+fari_compare(A, B) when A < B -> -1;
+fari_compare(A, B) when A > B -> 1;
+fari_compare(_, _) -> 0.
 
 fari_comp_scope(BodyFn) ->
     Prev = case get(fari_comp_stack) of
