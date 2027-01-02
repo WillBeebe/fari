@@ -731,6 +731,29 @@ func preflightOutputFile(path, wantExt string) error {
 	return nil
 }
 
+// parseTestTargets reads a -targets list, dropping repeats.
+func parseTestTargets(cmd, list string) ([]harness.TargetKind, error) {
+	var parsed []harness.TargetKind
+	seen := map[harness.TargetKind]bool{}
+	for _, tok := range strings.Split(list, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return nil, fmt.Errorf("invalid empty entry in %s -targets %q", cmd, list)
+		}
+		tk := harness.TargetKind(tok)
+		switch tk {
+		case harness.TargetEval, harness.TargetGo, harness.TargetPython, harness.TargetJS, harness.TargetOTP:
+			if !seen[tk] {
+				seen[tk] = true
+				parsed = append(parsed, tk)
+			}
+		default:
+			return nil, fmt.Errorf("unknown %s target %q (want eval, go, python, js, otp)", cmd, tok)
+		}
+	}
+	return parsed, nil
+}
+
 func runTestCommand(args []string, presetSet, presetVal bool, stderr io.Writer) error {
 	fs := flag.NewFlagSet("faric test", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -796,26 +819,9 @@ func runTestCommand(args []string, presetSet, presetVal bool, stderr io.Writer) 
 		return errors.New(testUsage)
 	}
 
-	var parsedTargets []harness.TargetKind
-	seenTargets := map[harness.TargetKind]bool{}
-	for _, tok := range strings.Split(targetsStr, ",") {
-		tok = strings.TrimSpace(tok)
-		if tok == "" {
-			return fmt.Errorf("invalid empty entry in faric test -targets %q", targetsStr)
-		}
-		tk := harness.TargetKind(tok)
-		switch tk {
-		case harness.TargetEval, harness.TargetGo, harness.TargetPython, harness.TargetJS, harness.TargetOTP:
-			if !seenTargets[tk] {
-				seenTargets[tk] = true
-				parsedTargets = append(parsedTargets, tk)
-			}
-		default:
-			return fmt.Errorf("unknown faric test target %q (want eval, go, python, js, otp)", tok)
-		}
-	}
-	if len(parsedTargets) == 0 {
-		parsedTargets = []harness.TargetKind{harness.TargetEval}
+	parsedTargets, err := parseTestTargets("faric test", targetsStr)
+	if err != nil {
+		return err
 	}
 
 	file := fs.Arg(0)

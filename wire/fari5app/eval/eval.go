@@ -16,6 +16,9 @@ type EvalOptions struct {
 	ActorSystem  *ActorSystem
 	Schedule     *OrchestrationSchedule
 	ReplayMode   bool
+	// Verified is the result of ir.Verify on this same, unchanged program.
+	// Callers that make many calls set it to avoid verifying before each one.
+	Verified *ir.VerifyResult
 	// OnStep observes each expression evaluated after its budget check.
 	OnStep func(ir.Span)
 }
@@ -55,7 +58,13 @@ func EvalFunc(prog *ir.Program, fnName string, args []Value, opts *EvalOptions) 
 	if prog == nil {
 		return EvalResult{}, newErr(ErrInvalidProgram, ir.Span{}, "program is nil")
 	}
-	vr, diags := ir.Verify(prog)
+	var vr *ir.VerifyResult
+	var diags ir.DiagList
+	if opts != nil && opts.Verified != nil {
+		vr = opts.Verified
+	} else {
+		vr, diags = ir.Verify(prog)
+	}
 	if diags.HasErrors() || !vr.Valid {
 		return EvalResult{}, &EvalError{
 			Code:    ErrInvalidProgram,

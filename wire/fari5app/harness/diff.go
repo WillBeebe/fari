@@ -254,6 +254,7 @@ func evalCallOutcome(prog *ir.Program, vr *ir.VerifyResult, fn *ir.FuncDecl, arg
 		Limits:       optLimits(opts),
 		ClockMS:      optClockMS(opts),
 		Capabilities: optCaps(opts),
+		Verified:     vr,
 	})
 	if evalErr != nil {
 		status := OutcomeInfraError

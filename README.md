@@ -116,7 +116,7 @@ See [docs/transport.md](docs/transport.md) for the canonical JSON envelope, caus
 
 ### Build a Fari 5 application (experimental)
 
-The opt-in [application profile](docs/applications.md) adds bounded computation, state machines, actors, service bundles and UI rendering alongside the existing [conversation profile](docs/fari5.md). Start with `faric app -experimental-app -caps-json` for target support. `faric test` runs executable specifications; `faric assess` estimates migration candidates without converting source.
+The opt-in [application profile](docs/applications.md) adds bounded computation, state machines, actors, service bundles and UI rendering alongside the existing [conversation profile](docs/fari5.md). Start with `faric app -experimental-app -caps-json` for target support. `faric test` runs executable specifications; `faric hunt` compares the backends on random programs; `faric assess` estimates migration candidates without converting source.
 
 ### Compile a decision offline
 

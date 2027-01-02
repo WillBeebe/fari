@@ -2,7 +2,7 @@
 
 `export application` defines a bounded program with the `fari.application/1` interface. It is separate from [`export conversation`](fari5.md). A conversation does not need a new flag, and the application compiler does not change the conversation format.
 
-Opt in with `-experimental-app` before or after the command name, or set `FARI_EXPERIMENTAL_APP=1` for the commands that handle application source: `app`, `test`, `check`, `fmt`, `explain` and `interface`. For applications with imports, pass `-modules dir` to resolve pinned dependencies. For `internal/` dependencies, identify the importing module explicitly: `-importer` on `app` and `test`, or `-module` on `check`, `explain` and `interface`. `assess` does not require opt-in.
+Opt in with `-experimental-app` before or after the command name, or set `FARI_EXPERIMENTAL_APP=1` for the commands that handle application source: `app`, `test`, `hunt`, `check`, `fmt`, `explain` and `interface`. For applications with imports, pass `-modules dir` to resolve pinned dependencies. For `internal/` dependencies, identify the importing module explicitly: `-importer` on `app` and `test`, or `-module` on `check`, `explain` and `interface`. `assess` does not require opt-in.
 
 ## Try it offline
 
@@ -27,6 +27,23 @@ The [retry example](../wire/fari5app/examples/retry_budget.fari) combines an exp
 The [health fold](../wire/fari5app/examples/health_fold.fari) accepts at most 64 observations. It validates the full input before stopping at the third consecutive healthy sample. The Go output is an importable package, not a server or a process launcher. Use `-profile js` or `-profile python` with `-outdir` for portable code and declarations. Support is per operation: inspect the matrix from the compiler you actually built, and check diagnostics for the selected source. A profile name is not a guarantee that every program can run on that target.
 
 `test` exits unsuccessfully with `status: "no_tests"` in the JSON report if the program has neither a scenario nor a property. Use `check` for validation without running tests.
+
+## Hunt for backend disagreements
+
+`hunt` writes random programs, runs each one on the reference evaluator and on the Go, Python, JavaScript and Erlang backends, and reduces whatever differs to a small source file. It needs no input, only the tools of the targets you select: `go`, `python3`, `gjs`, `erl` and `erlc`.
+
+```sh
+faric hunt -experimental-app -seed 1 -programs 10 -outdir hunt-1
+faric hunt -experimental-app -seed 100 -programs 1000 -time 10m -targets python,js
+```
+
+The output directory holds `report.json` and one `.fari` file per finding, with the call and both answers in comments at the top. The command exits unsuccessfully if it finds anything. The same seed, program count and compiler give the same programs. `-time` stops new programs from starting; reducing what was already found takes longer.
+
+- A finding says that two answers differ. The evaluator is the reference, but read the program before deciding which side is wrong. If every backend gives the same other answer, suspect the evaluator.
+- `declined` functions use something that a backend refuses to compile, such as `Float64` on Erlang. A refusal is not a disagreement.
+- One function that a backend cannot build hides nothing: the program is split until that function is alone. It does make the hunt slower, so fix those first.
+- The programs use pure functions only. Effects, actors, services and user interfaces have [their own checks](../wire/fari5app/harness).
+- No findings means that these programs agreed. It does not prove that the backends do.
 
 ## Step limits
 
